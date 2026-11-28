@@ -52,6 +52,30 @@ if [[ ! -x "$BRIEVC" ]]; then
     exit 1
 fi
 
+# 2026-11-28 (stale-binary guard): a sweep against a binary OLDER than the
+# sources measures the past, not the present — the 2026-11-28 width-channel
+# session ran three "no change" sweeps against ./target/release/brievc built
+# the previous day while the fix lived in /scratch. A gate that silently
+# measures a stale build under-reports progress (and can even HIDE
+# regressions). Fail hard when the resolved binary predates any tracked Rust
+# source; CROSS_TARGET_ALLOW_STALE=1 overrides (records the override in the
+# summary). This is the same 'gate reports success by inspecting nothing'
+# class as the 2026-11-25 classifier bug.
+BRIEVC_MTIME=$(stat -c %Y "$BRIEVC")
+NEWEST_SRC=$(find src -name '*.rs' -newer "$BRIEVC" -print -quit 2>/dev/null || true)
+STALE_OVERRIDE=""
+if [[ -n "$NEWEST_SRC" ]]; then
+    if [ "${CROSS_TARGET_ALLOW_STALE:-0}" = "1" ]; then
+        STALE_OVERRIDE=" (CROSS_TARGET_ALLOW_STALE=1 override)"
+    else
+        echo "cross-target-ir: REFUSING to sweep — $BRIEVC is older than sources:" >&2
+        echo "  newest: $NEWEST_SRC" >&2
+        echo "  rebuild first (CARGO_TARGET_DIR=... cargo build --release) and pass" >&2
+        echo "  BRIEVC=<fresh binary>, or set CROSS_TARGET_ALLOW_STALE=1 to override." >&2
+        exit 1
+    fi
+fi
+
 # Declared base path, for the relative paths in the failure list.
 BRIEVC="$(cd "$(dirname "$BRIEVC")" && pwd)/$(basename "$BRIEVC")"
 ROOT="$(pwd)"
@@ -235,3 +259,4 @@ if [ "$stale_any" -ne 0 ]; then
     exit 1
 fi
 echo "cross-target-ir: PASS — emitted IR is valid for every shipped triple, at or below the declared baselines"
+echo "cross-target-ir: binary: $BRIEVC (built $(date -d @"$BRIEVC_MTIME" '+%Y-%m-%d %H:%M:%S'))$STALE_OVERRIDE"
