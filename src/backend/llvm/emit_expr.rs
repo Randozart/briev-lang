@@ -4894,12 +4894,27 @@ impl LlvmBackend {
             && (val.ty == Type::int() || matches!(val.ty, Type::Ptr(_)))
         {
             let conv = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{}  {} = inttoptr i64 {} to ptr",
-                indent, conv, val.name
-            )
-            .ok();
+            // 2026-11-28 (RC1): the operand's spelling is its RECORD — a
+            // ptr-RECORDED register (an `inttoptr`-produced handle stamped
+            // Int by the cast step) is already a pointer: bitcast. The
+            // hardcoded i64 re-cast `inttoptr i64 <ptr>` was arena_smoke's
+            // struct-literal base field.
+            if self.fun.value_llvm_ty.get(&val.name).map(|w| w == "ptr") == Some(true) {
+                writeln!(
+                    out,
+                    "{}  {} = bitcast ptr {} to ptr",
+                    indent, conv, val.name
+                )
+                .ok();
+            } else {
+                writeln!(
+                    out,
+                    "{}  {} = inttoptr i64 {} to ptr",
+                    indent, conv, val.name
+                )
+                .ok();
+            }
+            self.fun.record_value_width(&conv, "ptr");
             writeln!(out, "{}  store ptr {}, ptr {}", indent, conv, ptr_reg).ok();
             return;
         }
@@ -6599,13 +6614,27 @@ impl LlvmBackend {
             // 2026-08-11 (housekeeping 1b fix): the boxed self HANDLE is
             // `i{int_bits}` (a wasm32 List handle is i32) — inttoptr with the
             // target's integer width, not a hardcoded i64.
-            let iw = format!("i{}", self.ctx.int_bits);
+            //
+            // 2026-11-28 (RC1): the handle's spelling is its RECORD. That
+            // comment held for tier-1 handles; boxed tier-list/slice-view
+            // handles (24-byte header ABI, boxed_list_handle) are i64 words
+            // on EVERY target — `inttoptr i32 <i64>` was the
+            // state_column_slice/slice_basics member deref failure.
+            self.harvest_emitted_widths(out);
+            let iw = self
+                .fun
+                .value_llvm_ty
+                .get(&recv_reg.name)
+                .filter(|w| w.starts_with('i'))
+                .cloned()
+                .unwrap_or_else(|| format!("i{}", self.ctx.int_bits));
             writeln!(
                 out,
                 "{}{} = inttoptr {} {} to ptr",
                 indent, self_ptr, iw, recv_reg.name
             )
             .ok();
+            self.fun.record_value_width(&self_ptr, "ptr");
             self.fun.self_binding = Some((type_name.to_string(), self_ptr.clone()));
             // 2026-08-17 (cap column clobber): a boxed member body must never
             // inherit the ENCLOSING instance's self_prefix. The map's init
@@ -8255,12 +8284,28 @@ impl LlvmBackend {
             }
             // ptr ↔ i64: inttoptr/ptrtoint
             ("i64", "ptr") => {
-                writeln!(
-                    out,
-                    "{}  {} = inttoptr i64 {} to ptr",
-                    indent, result, arg_reg.name
-                )
-                .ok();
+                // 2026-11-28 (RC1): the operand's spelling is its RECORD —
+                // an Int-typed register carrying a ptr record (an
+                // `inttoptr`-produced handle fed through an Int-stamped
+                // let) is ALREADY a pointer: bitcast, don't re-cast
+                // (arena_smoke's box fill).
+                let recorded = self.fun.value_llvm_ty.get(&arg_reg.name).cloned();
+                if recorded.as_deref() == Some("ptr") {
+                    writeln!(
+                        out,
+                        "{}  {} = bitcast ptr {} to ptr",
+                        indent, result, arg_reg.name
+                    )
+                    .ok();
+                } else {
+                    writeln!(
+                        out,
+                        "{}  {} = inttoptr i64 {} to ptr",
+                        indent, result, arg_reg.name
+                    )
+                    .ok();
+                }
+                self.fun.record_value_width(&result, "ptr");
                 TypedRegister {
                     name: result,
                     ty: arg_reg.ty.clone(),
@@ -12164,6 +12209,20 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-11-28 (RC1): the integer width a Briev type resolves to on this
+    /// target — None for non-integer types. The type-side half of the
+    /// record-vs-type comparison: a record wider than the target word widens
+    /// the op only when the TYPE is also wider (Int64); a wide record over a
+    /// narrow type is the boxed-word ABI and truncates.
+    fn int_type_bits(&self, ty: &Type) -> Option<u32> {
+        let ll = self.llvm_type(ty);
+        if ll.starts_with('i') {
+            ll[1..].parse::<u32>().ok()
+        } else {
+            None
+        }
+    }
+
     /// Integer arithmetic wraps; no-wrap flags require a per-operation overflow proof.
     pub(super) fn emit_binary_op(
         &mut self,
@@ -12290,6 +12349,32 @@ impl LlvmBackend {
             // rehash contains-lane failure). Otherwise the target word.
             let op_bits = match (lb, rb) {
                 (Some(a), Some(b)) => format!("i{}", a.max(b)),
+                // 2026-11-28 (rbv_list_each_wasm regression): ONE wider
+                // record widens the op ONLY when the operand's Briev type is
+                // genuinely wider (Int64): the record then describes the
+                // VALUE. An i64 record over a narrow Int type (an argv word
+                // or atomic cell) is the WORD ABI, not the value's width —
+                // the op stays at the target word and the value truncates
+                // (spawn/spsc). Keying on the record alone produced
+                // `mul i32 <i64>` regressions both directions.
+                (Some(a), _)
+                    if a > self.ctx.int_bits as u32
+                        && self
+                            .int_type_bits(&l.ty)
+                            .map(|t| t > self.ctx.int_bits as u32)
+                            .unwrap_or(false) =>
+                {
+                    format!("i{}", a)
+                }
+                (_, Some(b))
+                    if b > self.ctx.int_bits as u32
+                        && self
+                            .int_type_bits(&r.ty)
+                            .map(|t| t > self.ctx.int_bits as u32)
+                            .unwrap_or(false) =>
+                {
+                    format!("i{}", b)
+                }
                 _ => self.binop_int_type(),
             };
             let op_num = op_bits[1..].parse::<u32>().ok();
@@ -12300,6 +12385,12 @@ impl LlvmBackend {
                 }
             };
             if wider(&lw, op_num) || wider(&rw, op_num) {
+                if std::env::var("BRIEV_NARROW_DEBUG").is_ok() {
+                    eprintln!(
+                        "[narrow] l={} lw={:?} r={} rw={:?} op_bits={}",
+                        l.name, lw, r.name, rw, op_bits
+                    );
+                }
                 let ln = self.narrow_emitted_to_width(out, indent, &l.name, &op_bits);
                 let rn = self.narrow_emitted_to_width(out, indent, &r.name, &op_bits);
                 if ln != l.name || rn != r.name {

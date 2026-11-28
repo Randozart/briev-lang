@@ -3801,6 +3801,16 @@ impl LlvmBackend {
         if from == *slot_llvm_ty {
             return val.to_string();
         }
+        // 2026-11-28 (RC1): a ptr-RECORDED handle at an integer slot is a
+        // ptrtoint, not an int conversion — convert_int_width correctly
+        // declines non-iN spellings, and the fall-through stored the raw ptr
+        // into the i64 slot (plain_ptr_smoke's `store i64 %t0` over a ptr).
+        if from == "ptr" && slot_llvm_ty.starts_with('i') {
+            let t = self.fun.gen_reg();
+            writeln!(out, "{indent}{t} = ptrtoint ptr {val} to {slot_llvm_ty}").ok();
+            self.fun.record_value_width(&t, slot_llvm_ty);
+            return t;
+        }
         self.convert_int_width(out, indent, val, &from, slot_llvm_ty)
             .unwrap_or_else(|| val.to_string())
     }
