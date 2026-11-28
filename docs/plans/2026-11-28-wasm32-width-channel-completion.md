@@ -511,3 +511,21 @@ touches `reset_register_names`/`restart_register_names` + the four call sites
 and needs the `rbv_list_each_wasm` regression re-run (its 2026-11-25 comment
 records the opposite failure mode). Recorded here as the next wave's exact
 first change; the sweep baseline stands at 4 until it lands.
+
+### §13.2 Addendum — #165 disposition retired (2026-11-28, post-wave)
+
+PR #165 (float-slot invalid IR) is MERGED into main (`ecb5ffee2`, ancestor of
+HEAD) and the sweep confirms its fixture class is fully absorbed by the
+record-channel work: the remaining-4 list contains NO float-slot fixtures
+(`float16_roundtrip`/`float64_precision`/`literal_float_coercion` all pass —
+the FloatToInt lane and ExtCall callee-ABI fixes from stages 3/5 cover the
+class). The "LIVE FOREIGN LANE — do not touch" exclusion in §12 is RETIRED:
+there are no foreign exclusions left. The debt is now uniformly
+"boxed-handle deref with a type-derived receiver spelling", root-caused in
+§13.1 (channel clears at name restarts).
+
+Tooling: `scripts/cross_target_ir.sh` now REFUSES to sweep when the resolved
+BRIEVC predates any tracked `src/*.rs` (the stale-binary trap that cost this
+session most of a day), with `CROSS_TARGET_ALLOW_STALE=1` as a recorded
+override, and prints the binary path + build timestamp in every PASS summary
+(`344fbc03f`).
