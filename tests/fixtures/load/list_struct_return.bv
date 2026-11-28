@@ -1,0 +1,43 @@
+// list_struct_return.bv — a `defn` that creates a `List<struct>`, appends to it,
+// and returns it must hand the caller LIVE element storage.
+//
+// BUGS.md 2026-11-22: "a `defn` that creates, appends to and returns a
+// `List<struct>` hands back a corrupt element store". The release pass did not
+// treat `dest <- value` as a store, so an owned local named inside the inserted
+// value (a struct's nested `List` field, or a directly inserted nested list)
+// was destroyed at the defn's exit while the returned container still pointed
+// at it. The caller then read a freed handle (SIGSEGV).
+//
+// `mk_nodes` covers the struct-with-`List`-field shape; `mk_nested` covers the
+// direct `List<List<Int>>` insert. Both must print their values.
+import "std/io.bv";
+
+obj Node { name: String; items: List<Int>; };
+
+defn mk_nodes() -> List<Node> {
+    let items: List<Int> = [];
+    items <- 11;
+    let xs: List<Node> = [];
+    xs <- Node { name: "a", items: items };
+    term xs;
+};
+
+defn mk_nested() -> List<List<Int>> {
+    let inner: List<Int> = [];
+    inner <- 7;
+    let xs: List<List<Int>> = [];
+    xs <- inner;
+    term xs;
+};
+
+node main [beginprogram][true] {
+    let xs: List<Node> = mk_nodes();
+    Print#(xs[0].name);
+    Print#(" ");
+    Print#(xs[0].items[0] as String);
+    Print#("\n");
+    let ys: List<List<Int>> = mk_nested();
+    Print#(ys[0][0] as String);
+    Print#("\n");
+    endprogram 0;
+};

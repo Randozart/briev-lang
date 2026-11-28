@@ -2635,6 +2635,23 @@ fn rewrite_list(
                 }
                 out.push(s);
             }
+            // 2026-11-28 (`List<struct>` return corruption): `dest <- value`
+            // publishes `value` into a container. The element store aliases the
+            // value's storage (a struct's nested handles included), so any owned
+            // local mentioned in `value` escapes the frame WITH the container and
+            // must not be released at scope exit — the container owns it now.
+            // This mirrors the Assign-into-non-local arm above (stored identifiers
+            // drop ownership rather than risk a use-after-free). Before this arm
+            // the statement fell into the catch-all, so the inserted value's
+            // owned locals stayed in `owned` and were destroyed at exit, leaving
+            // the returned container's element pointing at freed storage.
+            HirStmtKind::ArrowAssign { target, value, .. } => {
+                if let Some(t) = target {
+                    uses(t, owned, ctx);
+                }
+                use_arg(value, Mode::Escape, owned, ctx, "store");
+                out.push(s);
+            }
             _ => out.push(s),
         }
     }
@@ -3300,6 +3317,16 @@ fn use_stmt(s: &HirStmt, owned: &mut HashMap<String, OwnKind>, ctx: &mut Pass<'_
                 }
             }
         }
+        // 2026-11-28: `dest <- value` stores the value into a container, so its
+        // mentioned owned locals escape (see the ArrowAssign arm in
+        // `rewrite_list`). Kept in step with `rewrite_list` so a nested-body
+        // insert is treated identically to a top-level one.
+        HirStmtKind::ArrowAssign { target, value, .. } => {
+            if let Some(t) = target {
+                uses(t, owned, ctx);
+            }
+            use_arg(value, Mode::Escape, owned, ctx, "store");
+        }
         _ => {}
     }
 }
@@ -3509,6 +3536,84 @@ defn use() -> Int { let xs: List<Int> = [1, 2]; let n: Int = xs.Count#(); term n
             "dead owned List must be destroyed"
         );
         assert!(!has_free(use_fn, "xs"), "List must not go through Free#");
+    }
+
+    /// 2026-11-28 (`List<struct>` return corruption): `dest <- value` publishes
+    /// `value` into a container, so an owned local named inside it escapes with
+    /// the container and must NOT be released at the defn's exit. Before the
+    /// `ArrowAssign` arm the nested list was destroyed here, dangling the
+    /// returned container's element.
+    #[test]
+    fn inserting_an_owned_list_into_a_returned_container_transfers_it() {
+        let mut program = annotated(
+            r#"
+obj N { name: String; items: List<Int>; };
+defn mk() -> List<N> {
+    let items: List<Int> = [];
+    items <- 11;
+    let xs: List<N> = [];
+    xs <- N { name: "a", items: items };
+    term xs;
+};
+"#,
+        );
+        insert_releases(&mut program, &HashMap::new());
+        let mk = program.callables.iter().find(|c| c.name == "mk").unwrap();
+        assert!(
+            !has_destroy(mk, "items"),
+            "the nested list is owned by the returned container, not the frame"
+        );
+        assert!(
+            !has_destroy(mk, "xs"),
+            "the returned container transfers to the caller"
+        );
+    }
+
+    /// The direct nested-list shape (`xs <- items` with `items: List<Int>` into
+    /// a `List<List<Int>>`) takes the same ArrowAssign path.
+    #[test]
+    fn inserting_an_owned_list_into_a_returned_nested_list_transfers_it() {
+        let mut program = annotated(
+            r#"
+defn mk() -> List<List<Int>> {
+    let items: List<Int> = [];
+    items <- 7;
+    let xs: List<List<Int>> = [];
+    xs <- items;
+    term xs;
+};
+"#,
+        );
+        insert_releases(&mut program, &HashMap::new());
+        let mk = program.callables.iter().find(|c| c.name == "mk").unwrap();
+        assert!(
+            !has_destroy(mk, "items"),
+            "the inserted list escapes into the returned container"
+        );
+    }
+
+    /// Guard: a scalar insert names no owned local, so the fix does not disturb
+    /// the ordinary value-insert case — a genuinely dead owned local is still
+    /// released.
+    #[test]
+    fn inserting_a_scalar_leaves_unrelated_owned_locals_released() {
+        let mut program = annotated(
+            r#"
+defn use() -> Int {
+    let dead: List<Int> = [1, 2];
+    let xs: List<Int> = [];
+    xs <- 3;
+    let n: Int = dead.Count#() + xs.Count#();
+    term n;
+};
+"#,
+        );
+        insert_releases(&mut program, &HashMap::new());
+        let use_fn = program.callables.iter().find(|c| c.name == "use").unwrap();
+        assert!(
+            has_destroy(use_fn, "dead"),
+            "an owned local not published by the insert is still released"
+        );
     }
 
     #[test]
