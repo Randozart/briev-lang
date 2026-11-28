@@ -529,3 +529,43 @@ BRIEVC predates any tracked `src/*.rs` (the stale-binary trap that cost this
 session most of a day), with `CROSS_TARGET_ALLOW_STALE=1` as a recorded
 override, and prints the binary path + build timestamp in every PASS summary
 (`344fbc03f`).
+
+---
+
+## 14. Zero reached (2026-11-28, second wave)
+
+**wasm32 invalid-IR debt: 4 → 0** (`abf940378`), full sweep green on both
+shipped triples. The final four fixtures shared one consumer — the inline
+member-body boxed-self deref (emit_expr ~6600) whose 2026-08-11
+"List handle is i32" assumption is false for boxed tier-list handles — plus
+two ptr-record producers (`box_handle_for_slot`, struct-literal ptr field).
+
+### Record-vs-type decision rule (the wave's lasting content)
+
+An i64 record over a narrow Int type is ambiguous: for tier-1 handles it is
+the WORD ABI (argv slot, atomic cell — the value truncates to the target
+word); for Int64 operands it is the VALUE's width (the op widens). The binop
+adapter resolves it by the TYPE side:
+
+    record wider than target word + type wider (Int64)  → op at record width
+    record wider than target word + type narrow (Int)   → op at target word
+
+Instrumented via BRIEV_NARROW_DEBUG (kept; env-gated). Keying on the record
+alone regressed 3 fixtures; keying on the type alone re-opens the class.
+
+### Tooling + bookkeeping landed this wave
+
+- `cross_target_ir.sh` refuses a stale BRIEVC (`344fbc03f`): exit 1 when the
+  binary predates any `src/*.rs`, `CROSS_TARGET_ALLOW_STALE=1` recorded
+  override, binary path + build timestamp in every PASS summary.
+- #165 exclusion retired: merged (`ecb5ffee2`) and its fixture class fully
+  absorbed — no foreign exclusions remain.
+- `rbv_list_each_wasm`'s browser_json_values/bit_string_roundtrip IR-verify
+  failure verified PRE-EXISTING on main (stash-test at HEAD `afd182f5f`);
+  tracked as the follow-up call-ABI item (encode(String) call passes
+  `i64 %t3` over a ptr register — the marshaler's declared-type fallback).
+
+### One-way ratchet: complete
+
+config/cross-target-baseline.toml: `"wasm32-unknown-wasi" = 0`,
+`"aarch64-unknown-linux-gnu" = 0`. Any future invalid-IR emission fails CI.
