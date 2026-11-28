@@ -9,7 +9,11 @@
 #
 # A triple absent from this table has an implicit baseline of 0.
 #
-# 2026-11-25 (wasm32 supported-target plan, P0) — why wasm32 is not 0 yet:
+# 2026-11-28 (width-channel completion): wasm32 REACHED 0. The mechanism is
+#   Golden Rule 26 fully wired: every width conversion records its result
+#   (convert_int_width is the choke point) and every consumer asks the record
+#   before naming a width. History: 27 -> 22 (2026-11-26 gate), 22 -> 4
+#   (2026-11-28 stages 1-6, d54954ab9..ec7ee320a), 4 -> 0 (abf940378).
 #   wasm32 is a SHIPPED target (the `.rbv` web build), so the corpus includes
 #   every `*.rbv` program, and this count covers the whole surface:
 #     * `.rbv` (the web path), 29 programs: 0 invalid-IR failures. Latent.
