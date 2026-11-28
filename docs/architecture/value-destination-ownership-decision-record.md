@@ -1068,3 +1068,42 @@ selector losers) → 42.0 KB/call; allocations 1,148 → 904 per call; emitted
 `malloc` sites unchanged while `coll_destroy`/`free` sites grow.
 **Rollback:** delete the hoist pre-pass; the selector branch and the accounting
 invariants are independent of it.
+
+---
+
+### D40. An insert publishes the value's owned locals — DECIDED
+
+**2026-11-28.** An insert (`dest <- value`) stores the value into a container.
+The container's element store aliases the value's storage — including a
+struct's nested handles — so every owned local mentioned in `value` escapes
+the frame with the container. The release pass must therefore treat the
+insert's value as an escape position, exactly like a store into a non-local
+field, and drop ownership of those locals rather than release them at scope
+end.
+
+Before this decision `src/hir/owned_storage.rs`'s `rewrite_list` had no
+`ArrowAssign` arm: the statement fell into the catch-all, `uses()` never ran on
+the value, and an owned local named inside it was destroyed at the defn's exit
+while the returned container still referenced it. A `defn` that created a
+`List<struct>` with a nested `List` field, appended to it, and returned it
+handed the caller a dangling element handle (SIGSEGV). `List<List<Int>>`
+(inserting a nested list directly) failed the same way. `List<String>` and
+scalar inserts were safe by accident: no owned `List` local was named.
+
+**Rule:** an insert is a store. The target is a read (borrow); the value is an
+escape. `uses()` already visits struct-literal fields and list elements with
+`use_arg(.., Mode::Escape, ..)`; the `ArrowAssign` arm simply gives it the
+chance to run. The transfer is not a leak for the returned-container shape —
+the container owns the storage and the caller frees it when the container
+dies.
+
+**Evidence:** the two `List<struct>`/`List<List<Int>>` shapes SIGSEGV before
+and print correctly after; the only IR delta is the removal of a release that
+dangled the returned storage. Tests:
+`inserting_an_owned_list_into_a_returned_container_transfers_it`,
+`inserting_an_owned_list_into_a_returned_nested_list_transfers_it`,
+`inserting_a_scalar_leaves_unrelated_owned_locals_released`, and the native
+gate `tests/list_struct_return.rs`.
+**Rollback:** delete the `ArrowAssign` arms in `rewrite_list` and `use_stmt`;
+no other accounting depends on them.
+

@@ -591,7 +591,7 @@ dispatch the lane body when the defn is absent), then add the string-equality
 case to the fixture. Do NOT paper over it by changing `float_format`'s contract
 — the `%g` rendering is the specified one (SPEC §8.2 / C `%g`).
 
-## 2026-11-22 — a `defn` that creates, appends to and returns a `List<struct>` hands back a corrupt element store (OPEN)
+## 2026-11-22 — a `defn` that creates, appends to and returns a `List<struct>` hands back a corrupt element store (FIXED 2026-11-28)
 
 > 2026-11-26 cleanup: this body had been sitting under an orphaned header
 > ("The wave-8 contract tightening makes the kiosk daemon uncompilable"); the
@@ -661,6 +661,54 @@ here. The codegen defect itself is open and wants its own fix plus a
 `List<struct>`-return test in the backend suite; until then the rule for
 authors is: grow a `List<struct>` in a callee, or grow it in the frame that
 consumes it — never grow and return it from the same `defn`.
+
+### 2026-11-28 — FIXED (root cause: `dest <- value` was invisible to the release pass)
+
+The mechanism is now diagnosed and the fix is general, not shape-specific. A
+minimal repro isolates it from the ONNX types the entry was first seen with:
+
+```briev
+obj N { name: String; items: List<Int>; };
+defn mk() -> List<N> {
+    let items: List<Int> = [];
+    items <- 11;
+    let xs: List<N> = [];
+    xs <- N { name: "a", items: items };
+    term xs;
+};
+```
+
+`mk`'s emitted IR destroyed `items` (`call i64 @coll_destroy(i64 %items)`) at
+its exit while `xs[0].items` still held that handle; the caller read the freed
+block. `List<List<Int>>` (inserting a nested list directly) fails the same way.
+Shapes that already worked — the struct built in a callee, the list grown in
+the caller, `List<String>` — are unaffected.
+
+**Cause.** `src/hir/owned_storage.rs`'s statement walk `rewrite_list` had no
+`HirStmtKind::ArrowAssign` arm, so `dest <- value` fell into the catch-all and
+`uses()` was never run on the inserted value. An owned local named inside it
+(the struct's nested `List` field, or a directly inserted list) therefore
+stayed in the `owned` map and was released at scope exit, even though the
+insert had published it into the returned container. The machinery to catch it
+already existed — `uses()` visits struct-literal fields and list elements with
+`use_arg(.., Mode::Escape, ..)`, which drops mentioned identifiers from
+`owned` — it simply never ran for an `ArrowAssign`.
+
+**Fix.** Added the missing `ArrowAssign` arm to `rewrite_list` (and the
+matching arm to the nested-body walker `use_stmt`): visit the target as a read
+and the value as an escape, mirroring the existing Assign-into-non-local arm.
+The inserted value's owned locals now transfer to the container instead of
+being double-owned and freed. On x86-64 the only IR delta is the removal of a
+release that dangled the returned storage.
+
+**Tests.** `src/hir/owned_storage.rs` units
+`inserting_an_owned_list_into_a_returned_container_transfers_it`,
+`inserting_an_owned_list_into_a_returned_nested_list_transfers_it` (both red
+before the fix), and `inserting_a_scalar_leaves_unrelated_owned_locals_released`
+(guard: a scalar insert does not suppress an unrelated dead local's release).
+Native gate `tests/list_struct_return.rs` +
+`tests/fixtures/load/list_struct_return.bv` builds and runs both shapes at
+O0/O3, AST and HIR (`a 11` / `7`); it SIGSEGVs before the fix.
 
 ## 2026-11-22 — `lib/std/encoding.bv` cannot be imported by anything that also uses `std/string` (OPEN, latent)
 
