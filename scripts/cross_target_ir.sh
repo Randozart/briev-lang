@@ -40,6 +40,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+classify_failure() {
+    local log="$1"
+    if grep -qE 'rejected the module|LLVM rejected' "$log" 2>/dev/null; then
+        printf 'FAIL\n'
+    elif grep -qE 'walked the live program|try-mode miss|no endprogram' "$log" 2>/dev/null; then
+        printf 'REFUSED\n'
+    else
+        printf 'FAIL\n'
+    fi
+}
+
+
 BRIEVC="${BRIEVC:-./target/release/brievc}"
 NATIVE="${NATIVE_TRIPLE:-x86_64-unknown-linux-gnu}"
 BASELINE="${CROSS_TARGET_BASELINE:-config/cross-target-baseline.toml}"
@@ -50,6 +62,24 @@ if [ "${#TRIPLES[@]}" -eq 0 ]; then TRIPLES=(aarch64-unknown-linux-gnu); fi
 if [[ ! -x "$BRIEVC" ]]; then
     echo "cross-target-ir: $BRIEVC is not executable; build the compiler first" >&2
     exit 1
+fi
+
+
+
+# Declared base path, for the relative paths in the failure list.
+BRIEVC="$(cd "$(dirname "$BRIEVC")" && pwd)/$(basename "$BRIEVC")"
+ROOT="$(pwd)"
+
+# `--classify <log>`: apply the failure rule to ONE log and print FAIL / REFUSED.
+# Exists so the rule can be tested without a four-minute sweep — the ordering bug
+# this mode was added for was invisible until every log was inspected by hand.
+if [ "${1:-}" = "--classify" ]; then
+    if [ -z "${2:-}" ]; then
+        echo "usage: $0 --classify <logfile>" >&2
+        exit 2
+    fi
+    classify_failure "$2"
+    exit 0
 fi
 
 # 2026-11-28 (stale-binary guard): a sweep against a binary OLDER than the
@@ -76,9 +106,9 @@ if [[ -n "$NEWEST_SRC" ]]; then
     fi
 fi
 
-# Declared base path, for the relative paths in the failure list.
-BRIEVC="$(cd "$(dirname "$BRIEVC")" && pwd)/$(basename "$BRIEVC")"
-ROOT="$(pwd)"
+
+
+
 
 OUT="${CROSS_TARGET_ARTIFACTS:-target/cross-target-ir}"
 # One sweep per artifact directory. Two concurrent sweeps `rm -rf` each other's
@@ -117,16 +147,6 @@ fi
 # share a basename cannot overwrite each other's logs.
 slug() { printf '%s' "$1" | sed 's|/|_|g; s|\.|_|g'; }
 
-classify_failure() {
-    local log="$1"
-    if grep -qE 'rejected the module|LLVM rejected' "$log" 2>/dev/null; then
-        printf 'FAIL\n'
-    elif grep -qE 'walked the live program|try-mode miss|no endprogram' "$log" 2>/dev/null; then
-        printf 'REFUSED\n'
-    else
-        printf 'FAIL\n'
-    fi
-}
 
 # One program: native acceptance decides membership, then the sibling triple must
 # produce verifiable IR. Writes PASS / SKIP / FAIL to a per-program result file so
@@ -170,18 +190,6 @@ export -f run_one
 export -f slug
 export -f classify_failure
 export BRIEVC OUT
-
-# `--classify <log>`: apply the failure rule to ONE log and print FAIL / REFUSED.
-# Exists so the rule can be tested without a four-minute sweep — the ordering bug
-# this mode was added for was invisible until every log was inspected by hand.
-if [ "${1:-}" = "--classify" ]; then
-    if [ -z "${2:-}" ]; then
-        echo "usage: $0 --classify <logfile>" >&2
-        exit 2
-    fi
-    classify_failure "$2"
-    exit 0
-fi
 
 # Declared baseline for one triple (0 when the file does not mention it).
 # Takes the value AFTER `=` only: stripping non-digits from the whole line would
