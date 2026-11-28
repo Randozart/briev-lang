@@ -95,14 +95,28 @@ BRIEVC_MTIME=$(stat -c %Y "$BRIEVC")
 NEWEST_SRC=$(find src -name '*.rs' -newer "$BRIEVC" -print -quit 2>/dev/null || true)
 STALE_OVERRIDE=""
 if [[ -n "$NEWEST_SRC" ]]; then
-    if [ "${CROSS_TARGET_ALLOW_STALE:-0}" = "1" ]; then
-        STALE_OVERRIDE=" (CROSS_TARGET_ALLOW_STALE=1 override)"
+    # 2026-11-29 (CI false-stale fix): git checkout flattens mtimes — a fresh
+    # clone can legitimately have the binary newer-or-equal, but a source file
+    # restored LATER in checkout order trips -newer. Cargo is the authority on
+    # freshness: an incremental build is a no-op when current, and brings the
+    # binary current when genuinely stale. Only refuse if cargo could not
+    # reconcile it (a real edit after the last build).
+    if command -v cargo >/dev/null 2>&1; then
+        cargo build --release --bin brievc --quiet 2>&1 | head -3 >&2 || true
+        NEWEST_SRC=$(find src -name '*.rs' -newer "$BRIEVC" -print -quit 2>/dev/null || true)
+    fi
+    if [[ -n "$NEWEST_SRC" ]]; then
+        if [ "${CROSS_TARGET_ALLOW_STALE:-0}" = "1" ]; then
+            STALE_OVERRIDE=" (CROSS_TARGET_ALLOW_STALE=1 override)"
+        else
+            echo "cross-target-ir: REFUSING to sweep — $BRIEVC is older than sources:" >&2
+            echo "  newest: $NEWEST_SRC" >&2
+            echo "  rebuild first (CARGO_TARGET_DIR=... cargo build --release) and pass" >&2
+            echo "  BRIEVC=<fresh binary>, or set CROSS_TARGET_ALLOW_STALE=1 to override." >&2
+            exit 1
+        fi
     else
-        echo "cross-target-ir: REFUSING to sweep — $BRIEVC is older than sources:" >&2
-        echo "  newest: $NEWEST_SRC" >&2
-        echo "  rebuild first (CARGO_TARGET_DIR=... cargo build --release) and pass" >&2
-        echo "  BRIEVC=<fresh binary>, or set CROSS_TARGET_ALLOW_STALE=1 to override." >&2
-        exit 1
+        BRIEVC_MTIME=$(stat -c %Y "$BRIEVC")
     fi
 fi
 

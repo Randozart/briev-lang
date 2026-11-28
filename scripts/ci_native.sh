@@ -35,6 +35,10 @@ case "${1:-}" in
         # target on every PR. BRIEV_CROSS_TARGET_CHECK=1 additionally makes the
         # baseline test assert that config/cross-target-baseline.toml matches
         # reality, so a fixed bug forces the recorded number down.
+        # 2026-11-29: build FIRST — the sweep's stale-binary guard (344fbc03f)
+        # needs the binary fresher than the checkout's flattened mtimes, and
+        # cargo is the freshness authority.
+        cargo build --release --bin brievc
         bash scripts/cross_target_ir.sh aarch64-unknown-linux-gnu wasm32-unknown-wasi
         # The cheap half of the ratchet (record integrity: every shipped triple
         # declared, no silent raise, the web path still in the corpus). The
