@@ -11310,18 +11310,50 @@ impl LlvmBackend {
     /// (`icmp eq i64 <i32>`, the rehash contains-lane). Record-first:
     /// an iN record on the LEFT operand is the value's real form and the
     /// compare must name it; the type spelling is the fallback.
-    fn compare_width_for(&self, l: &TypedRegister, r: &TypedRegister) -> String {
-        if let Some(w) = self.fun.value_llvm_ty.get(&l.name) {
-            if w.starts_with('i') {
-                return w.clone();
-            }
+    fn compare_width_for(&mut self, out: &str, l: &TypedRegister, r: &TypedRegister) -> String {
+        // 2026-11-28 (daily_use_smoke): harvest before reading. The harvest is
+        // sequential and positional — the LAST definition of a reused name
+        // wins, which is exactly the dominance LLVM text guarantees. Without
+        // it, `.get()` answered with a fact from an EARLIER inlined body that
+        // reused the name (`%t9 = icmp ne i8 .., 0` at bit_string line 4290
+        // shadowed main's `%t9 = add i64`, naming `icmp eq i1 <i64>`).
+        self.harvest_emitted_widths(out);
+        let picked = {
+            // 2026-11-28 (daily_use_smoke regression): prefer THIS body's
+            // record. `.get()` (any-epoch) answered with a fact from an
+            // EARLIER body that reused this register name — an i1 recorded by
+            // a Bool fast path in an inlined member surfaced as
+            // `icmp eq i1 <i64>` in main's own match dispatch
+            // (test_hashmap_rehash foreach-dominance). get_current honors the
+            // epoch: this body's facts first, then any-epoch for values
+            // carried in from dominating blocks, then the type.
+            let via_current = |reg: &TypedRegister| -> Option<String> {
+                self.fun
+                    .value_llvm_ty
+                    .get_current(&reg.name)
+                    .cloned()
+                    .filter(|w| w.starts_with('i'))
+            };
+            let via_any = |reg: &TypedRegister| -> Option<String> {
+                self.fun
+                    .value_llvm_ty
+                    .get(&reg.name)
+                    .cloned()
+                    .filter(|w| w.starts_with('i'))
+            };
+            via_current(l)
+                .or_else(|| via_current(r))
+                .or_else(|| via_any(l))
+                .or_else(|| via_any(r))
+                .unwrap_or_else(|| self.llvm_type(&l.ty))
+        };
+        // TEMP: 2026-11-28 daily_use_smoke — names the comparator whose width
+        // came out i1 so the emission site is identifiable. Remove once the
+        // match-Bool regression is fixed.
+        if picked == "i1" && std::env::var("BRIEV_CMP_DEBUG").is_ok() {
+            eprintln!("[cmp1] l={} r={} picked=i1", l.name, r.name);
         }
-        if let Some(w) = self.fun.value_llvm_ty.get(&r.name) {
-            if w.starts_with('i') {
-                return w.clone();
-            }
-        }
-        self.llvm_type(&l.ty)
+        picked
     }
 
     /// Emit a literal pattern's integer value register.
@@ -12098,7 +12130,7 @@ impl LlvmBackend {
                 | BinaryOpKind::Gt
                 | BinaryOpKind::Ge
         ) {
-            self.compare_width_for(l, r)
+            self.compare_width_for(out, l, r)
         } else {
             self.llvm_type(&l.ty)
         };
@@ -12632,7 +12664,7 @@ impl LlvmBackend {
                     )
                     .ok();
                 } else {
-                    let cmp_ty = self.compare_width_for(l, r);
+                    let cmp_ty = self.compare_width_for(out, l, r);
                     writeln!(
                         out,
                         "{}{} = icmp eq {} {}, {}",
@@ -12689,7 +12721,7 @@ impl LlvmBackend {
                     )
                     .ok();
                 } else {
-                    let cmp_ty = self.compare_width_for(l, r);
+                    let cmp_ty = self.compare_width_for(out, l, r);
                     writeln!(
                         out,
                         "{}{} = icmp ne {} {}, {}",
@@ -12713,7 +12745,7 @@ impl LlvmBackend {
                     )
                     .ok();
                 } else {
-                    let cmp_ty = self.compare_width_for(l, r);
+                    let cmp_ty = self.compare_width_for(out, l, r);
                     writeln!(
                         out,
                         "{}{} = icmp slt {} {}, {}",
@@ -12737,7 +12769,7 @@ impl LlvmBackend {
                     )
                     .ok();
                 } else {
-                    let cmp_ty = self.compare_width_for(l, r);
+                    let cmp_ty = self.compare_width_for(out, l, r);
                     writeln!(
                         out,
                         "{}{} = icmp sle {} {}, {}",
@@ -12761,7 +12793,7 @@ impl LlvmBackend {
                     )
                     .ok();
                 } else {
-                    let cmp_ty = self.compare_width_for(l, r);
+                    let cmp_ty = self.compare_width_for(out, l, r);
                     writeln!(
                         out,
                         "{}{} = icmp sgt {} {}, {}",
@@ -12785,7 +12817,7 @@ impl LlvmBackend {
                     )
                     .ok();
                 } else {
-                    let cmp_ty = self.compare_width_for(l, r);
+                    let cmp_ty = self.compare_width_for(out, l, r);
                     writeln!(
                         out,
                         "{}{} = icmp sge {} {}, {}",

@@ -2282,6 +2282,31 @@ impl LlvmBackend {
     }
 
     /// Fast-path projections for Bool type.
+    /// 2026-11-28 (daily_use_smoke regression): canonicalize one Bool operand
+    /// to i1 before the fast-path's i1 opcodes. Record-first: an i1/i8 record
+    /// passes; a wider record truncs (and records); an absent record with the
+    /// bool type + i8 spelling passes as before.
+    fn canon_bool_operand(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        reg: &TypedRegister,
+    ) -> String {
+        self.harvest_emitted_widths(out);
+        let recorded = self.fun.value_llvm_ty.get(&reg.name).cloned();
+        match recorded.as_deref() {
+            Some("i1") | Some("i8") => reg.name.clone(),
+            Some(w) if w.starts_with('i') => {
+                let t = self.fun.gen_reg();
+                writeln!(out, "{}{} = trunc {} {} to i1", indent, t, w, reg.name).ok();
+                self.fun.record_value_width(&t, "i1");
+                t
+            }
+            _ if reg.ty == Type::bool_() && self.llvm_type(&reg.ty) == "i8" => reg.name.clone(),
+            _ => reg.name.clone(),
+        }
+    }
+
     fn projection_bool_fast_path(
         &mut self,
         out: &mut String,
@@ -2291,40 +2316,42 @@ impl LlvmBackend {
         v: &str,
         indent: &str,
     ) -> Option<TypedRegister> {
+        // 2026-11-28 (daily_use_smoke regression): the i1 opcodes here assume
+        // BOTH operands are canonical i1 — the dispatch only checked src.ty.
+        // A Bool-typed scrutinee whose register was emitted `add i64` (a
+        // match literal, an i64 word) produced `icmp eq i1 <i64>`
+        // (test_hashmap_rehash__foreach-dominance). Consult the RECORD of
+        // each operand: an i1/i8 record is canonical; anything wider is
+        // truncated to i1 first (an i1 compare of wide words is not the same
+        // predicate). Records absent + bool type → the historic i8 path is
+        // trusted as before.
+        self.harvest_emitted_widths(out);
+        let s = self.canon_bool_operand(out, indent, src);
+        let r = self.canon_bool_operand(out, indent, rhs);
         match name {
             "And" => {
-                writeln!(out, "{}{} = and i1 {}, {}", indent, v, src.name, rhs.name).ok();
+                writeln!(out, "{}{} = and i1 {}, {}", indent, v, s, r).ok();
                 Some(TypedRegister {
                     name: v.to_string(),
                     ty: Type::bool_(),
                 })
             }
             "Or" => {
-                writeln!(out, "{}{} = or i1 {}, {}", indent, v, src.name, rhs.name).ok();
+                writeln!(out, "{}{} = or i1 {}, {}", indent, v, s, r).ok();
                 Some(TypedRegister {
                     name: v.to_string(),
                     ty: Type::bool_(),
                 })
             }
             "Eq" => {
-                writeln!(
-                    out,
-                    "{}{} = icmp eq i1 {}, {}",
-                    indent, v, src.name, rhs.name
-                )
-                .ok();
+                writeln!(out, "{}{} = icmp eq i1 {}, {}", indent, v, s, r).ok();
                 Some(TypedRegister {
                     name: v.to_string(),
                     ty: Type::bool_(),
                 })
             }
             "Ne" => {
-                writeln!(
-                    out,
-                    "{}{} = icmp ne i1 {}, {}",
-                    indent, v, src.name, rhs.name
-                )
-                .ok();
+                writeln!(out, "{}{} = icmp ne i1 {}, {}", indent, v, s, r).ok();
                 Some(TypedRegister {
                     name: v.to_string(),
                     ty: Type::bool_(),

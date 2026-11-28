@@ -1806,7 +1806,14 @@ impl FunctionContext {
     /// Record the LLVM type a register was emitted as. The single writer for
     /// the width channel — call this instead of touching `value_llvm_ty`.
     pub fn record_value_width(&mut self, reg: impl Into<String>, llvm_ty: impl Into<String>) {
-        self.value_llvm_ty.insert(reg.into(), llvm_ty.into());
+        // TEMP: 2026-11-28 daily_use_smoke — names who records i1/i8 on a reg
+        // (the match-Bool comparator picks it up). Remove with the regression.
+        let reg_s: String = reg.into();
+        let ty_s: String = llvm_ty.into();
+        if (ty_s == "i1" || ty_s == "i8") && std::env::var("BRIEV_REC_DEBUG").is_ok() {
+            eprintln!("[rec] {} = {}", reg_s, ty_s);
+        }
+        self.value_llvm_ty.insert(reg_s, ty_s);
     }
 
     /// The recorded width for `reg`, current epoch only.
