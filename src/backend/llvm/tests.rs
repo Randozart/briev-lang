@@ -1400,7 +1400,7 @@ fn test_float_tuple_destructure_unboxes_f32_elements() {
         "f32 tuple elements must be unboxed from their i64 slots: {body}"
     );
     assert!(
-        body.contains("fadd fast float"),
+        body.contains("fadd float"),
         "float add expected: {body}"
     );
     assert_no_i64_in_float_positions(&ir);
@@ -1419,7 +1419,7 @@ fn test_float_tuple_destructure_unboxes_f64_elements() {
         "f64 tuple elements must be unboxed from their i64 slots: {body}"
     );
     assert!(
-        body.contains("fadd fast double"),
+        body.contains("fadd double"),
         "double add expected: {body}"
     );
     assert_no_i64_in_float_positions(&ir);
@@ -4655,8 +4655,8 @@ fn test_float_binary_add() {
     // The typechecker assigns Type::float() to Float literals and the constant
     // emitter stores Float as "float" in LLVM IR. Operations use the correct width.
     assert!(
-        output.contains("fadd fast float"),
-        "Float binary add should emit fadd fast float"
+        output.contains("fadd float"),
+        "Float binary add should emit fadd float"
     );
 }
 
@@ -8538,13 +8538,11 @@ fn test_batch_loop_dispatch_post_increment() {
     );
 }
 
-/// 2026-08-16 (sweep parity): the countdown's float-field backedge copies must
-/// carry `fast`. A bare `fadd float 0.0, %x` cannot fold to `x` under strict
-/// IEEE (the `-0.0`/signaling-NaN edge), so LLVM kept it as a live vector add
-/// on the loop-carried critical path — the sweep-family loss (sparse 1.37x,
-/// mid 1.08x, dense 1.48x). `fast` lets instcombine fold the value rename.
+/// A floating backedge carries a value bit-for-bit. In the August sweep
+/// benchmarks an arithmetic copy left an extra vector add on the critical
+/// path. A select can fold to its input while preserving signed zero and NaNs.
 #[test]
-fn test_countdown_field_backedge_copies_are_fast() {
+fn test_countdown_field_backedge_copies_preserve_bits() {
     let fld = |n: &str| {
         TopLevel::StateDecl(StateDecl {
             name: n.into(),
@@ -8650,8 +8648,8 @@ fn test_countdown_field_backedge_copies_are_fast() {
         &output[..output.len().min(1200)]
     );
     assert!(
-        output.contains("fadd fast float 0.0"),
-        "countdown field backedge copies must be fast-math value renames (foldable), got:\n{}",
+        output.contains("select i1 true, float "),
+        "countdown field backedge copies must be bit-preserving value renames (foldable), got:\n{}",
         &output[..output.len().min(12000)]
     );
     assert!(
@@ -13445,8 +13443,8 @@ txn add16 [y < 100][y <= 100] {
         .with_type_universe(universe);
     let ir = backend.generate(&items, None);
     assert!(
-        ir.contains("fadd fast half"),
-        "Float16 add must emit fadd fast half:\n{}",
+        ir.contains("fadd half"),
+        "Float16 add must emit fadd half:\n{}",
         &ir[..ir.len().min(3000)]
     );
     assert!(

@@ -766,18 +766,18 @@ pub(crate) fn template_for_op(op_name: &str, llvm_ty: &str, bytes: u64) -> Optio
     };
 
     match (op_name, is_float) {
-        ("Add", true) => Some(format!("%v = fadd fast {} %a, %b", float_llvm)),
-        ("Sub", true) => Some(format!("%v = fsub fast {} %a, %b", float_llvm)),
-        ("Mul", true) => Some(format!("%v = fmul fast {} %a, %b", float_llvm)),
-        ("Div", true) => Some(format!("%v = fdiv fast {} %a, %b", float_llvm)),
-        ("Rem", true) => Some(format!("%v = frem fast {} %a, %b", float_llvm)),
+        ("Add", true) => Some(format!("%v = fadd {} %a, %b", float_llvm)),
+        ("Sub", true) => Some(format!("%v = fsub {} %a, %b", float_llvm)),
+        ("Mul", true) => Some(format!("%v = fmul {} %a, %b", float_llvm)),
+        ("Div", true) => Some(format!("%v = fdiv {} %a, %b", float_llvm)),
+        ("Rem", true) => Some(format!("%v = frem {} %a, %b", float_llvm)),
         ("Eq", true) => Some(format!("%v = fcmp oeq {} %a, %b", float_llvm)),
         ("Neq", true) => Some(format!("%v = fcmp une {} %a, %b", float_llvm)),
         ("Lt", true) => Some(format!("%v = fcmp olt {} %a, %b", float_llvm)),
         ("Gt", true) => Some(format!("%v = fcmp ogt {} %a, %b", float_llvm)),
         ("Le", true) => Some(format!("%v = fcmp ole {} %a, %b", float_llvm)),
         ("Ge", true) => Some(format!("%v = fcmp oge {} %a, %b", float_llvm)),
-        ("Neg", true) => Some(format!("%v = fneg fast {} %a", float_llvm)),
+        ("Neg", true) => Some(format!("%v = fneg {} %a", float_llvm)),
         ("Abs", true) => Some(format!(
             "%v = call {} @llvm.fabs.{}({} %a)",
             float_llvm, float_llvm, float_llvm

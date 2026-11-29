@@ -1,3 +1,13 @@
+## 2026-11-29 — native float sweeps diverged from precise source-order results
+
+At `937ca53d5`, the Ubuntu package printed `1.87476027` for `sweep_sparse` and
+`1.9924041` for `sweep_mid`. Their original goldens were reproduced by two
+independent checks, the C references with contraction disabled and the emitted
+LLVM modules with fast flags removed. Ordinary scalar lowering had licensed
+reassociation and contraction. The corrected emitter passes all 15 native
+output comparisons. The countdown backedge now copies the exact value,
+including signed zero. See the [investigation](docs/plans/2026-11-29-141112-native-float-parity.md).
+
 ## 2026-11-29 — the width channel answered with another body's fact; native IR went invalid (FIXED)
 
 `main`'s CI was red from `afd182f5f` to `29996c226`. `Workspace tests` failed on

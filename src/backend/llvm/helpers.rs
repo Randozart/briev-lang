@@ -1809,7 +1809,7 @@ impl LlvmBackend {
         let fr = self.fun.next_reg_with_prefix("bfr");
         writeln!(
             out,
-            "{}{} = {} fast {} {}, {}",
+            "{}{} = {} {} {}, {}",
             indent, fr, float_op, llvm_ty, fa, fb
         )
         .ok();
@@ -1986,7 +1986,7 @@ impl LlvmBackend {
             let fb = self.ensure_float_reg(out, indent, &b);
             writeln!(
                 out,
-                "{}{} = fcmp fast {} float {}, {}",
+                "{}{} = fcmp {} float {}, {}",
                 indent, c, cond, fa, fb
             )
             .ok();

@@ -26,9 +26,9 @@ if [ "$#" -gt 0 ]; then
 else
     mapfile -t NAMES < <(find "$CORPUS_DIR" -name '*.bv' -printf '%f\n' | sed 's/\.bv$//' | sort)
     # Append benchmarks that have a golden (skip comment lines in bench.list).
-    while read -r bname bbound; do
+    while read -r bname bbound || [[ -n "$bname" ]]; do
         case "$bname" in ''|\#*) continue ;; esac
-        [ -f "$GOLDEN_DIR/$bname.stdout" ] && NAMES+=("$bname")
+        NAMES+=("$bname")
     done < "$BENCH_LIST"
 fi
 
@@ -41,7 +41,8 @@ for NAME in "${NAMES[@]}"; do
         BOUND="$(awk -v n="$NAME" '$1 == n {print $2}' "$BENCH_LIST")"
     fi
     if [ ! -f "$SRC" ] || [ ! -f "$GOLD" ]; then
-        echo "  SKIP $NAME (missing corpus/benchmark source or golden)"
+        echo "  FAIL $NAME (missing corpus/benchmark source or golden)"
+        FAIL=$((FAIL + 1)); FAILED_NAMES+=("$NAME")
         continue
     fi
 
@@ -77,3 +78,4 @@ if [ "$FAIL" -gt 0 ]; then
     printf '  failed: %s\n' "${FAILED_NAMES[*]}"
     exit 1
 fi
+(( PASS > 0 ))

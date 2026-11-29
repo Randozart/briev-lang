@@ -12391,7 +12391,6 @@ impl LlvmBackend {
         } else {
             &int_ty
         };
-        let fast = if is_float { " fast" } else { "" };
         let mut ret_ty = if is_double {
             Type::float64()
         } else if is_float {
@@ -12541,8 +12540,8 @@ impl LlvmBackend {
                 } else if is_float {
                     writeln!(
                         out,
-                        "{}{} = fadd{} {} {}, {}",
-                        indent, v, fast, ty_str, l.name, r.name
+                        "{}{} = fadd {} {}, {}",
+                        indent, v, ty_str, l.name, r.name
                     )
                     .ok();
                 } else {
@@ -12564,8 +12563,8 @@ impl LlvmBackend {
                 if is_float {
                     writeln!(
                         out,
-                        "{}{} = fsub{} {} {}, {}",
-                        indent, v, fast, ty_str, l.name, r.name
+                        "{}{} = fsub {} {}, {}",
+                        indent, v, ty_str, l.name, r.name
                     )
                     .ok();
                 } else {
@@ -12589,8 +12588,8 @@ impl LlvmBackend {
                 if is_float {
                     writeln!(
                         out,
-                        "{}{} = fmul{} {} {}, {}",
-                        indent, v, fast, ty_str, l.name, r.name
+                        "{}{} = fmul {} {}, {}",
+                        indent, v, ty_str, l.name, r.name
                     )
                     .ok();
                 } else {
@@ -12636,8 +12635,8 @@ impl LlvmBackend {
                     writeln!(out, "%{}:", cont).ok();
                     writeln!(
                         out,
-                        "{}  {} = fdiv{} {} {}, {}",
-                        indent, v, fast, ty_str, l.name, r.name
+                        "{}  {} = fdiv {} {}, {}",
+                        indent, v, ty_str, l.name, r.name
                     )
                     .ok();
                 } else {
