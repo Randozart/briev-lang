@@ -925,6 +925,17 @@ impl LlvmBackend {
                 self.emit_tuple(out, &v, &TupleElems::Hir(items), indent)
             }
             HirExprKind::Cast { inner, to, .. } => {
+                let literal = match &inner.kind {
+                    HirExprKind::Literal(HirLiteral::Float(f)) => Some(*f),
+                    HirExprKind::Unary { op: crate::ast::UnaryOpKind::Neg, inner } => match &inner.kind {
+                        HirExprKind::Literal(HirLiteral::Float(f)) => Some(-f),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(reg) = self.emit_explicit_float_literal(out, literal, to, indent) {
+                    return Some(reg);
+                }
                 let Some(src) = self.emit_hir_operand(out, inner, indent) else {
                     return None;
                 };
@@ -2505,6 +2516,17 @@ impl LlvmBackend {
             // 2026-07-30: Casting graph resolves protocol→protocol paths.
             // Falls through to LLVM coercion when no graph path exists.
             Expr::Cast(expr, target) => {
+                let literal = match expr.as_ref() {
+                    Expr::Float(f) => Some(*f),
+                    Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => match inner.as_ref() {
+                        Expr::Float(f) => Some(-f),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(reg) = self.emit_explicit_float_literal(out, literal, target, indent) {
+                    return reg;
+                }
                 let src = self.emit_expr(out, expr, indent);
                 self.emit_cast_operand(out, v, src, target, indent)
             }
@@ -13184,6 +13206,27 @@ impl LlvmBackend {
     }
 
     // ── Casting Graph Path Emission ──────────────────────────────────
+
+    /// 2026-11-29 (#153): a cast gives a decimal literal its precision before
+    /// first rounding. Named values still go through the normal widening lane.
+    /// Retire when contextual literal typing reaches both expression emitters.
+    fn emit_explicit_float_literal(
+        &mut self,
+        out: &mut String,
+        literal: Option<f64>,
+        target: &Type,
+        indent: &str,
+    ) -> Option<TypedRegister> {
+        let literal = literal?;
+        let width = self.llvm_type(target);
+        if !matches!(width.as_str(), "float" | "double") {
+            return None;
+        }
+        let reg = self.fun.gen_reg();
+        let mut emitted = self.emit_float_literal_at(out, &reg, literal, &width, indent);
+        emitted.ty = target.clone();
+        Some(emitted)
+    }
 
     /// 2026-11-22 (issue #153): prime the literal width for a DIRECT float
     /// literal that a declared float type will hold. Only a literal leaf

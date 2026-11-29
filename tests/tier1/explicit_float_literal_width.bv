@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+node main [beginprogram][true] {
+    let ex: Float64 = (1000000000000 as Int) as Float64; // exact
+    let lit: Float64 = 1000000000000.0;
+    let litcast: Float64 = 1000000000000.0 as Float64;
+    Print#((lit - ex) as Int as String);
+    Print#("\n");
+    Print#((litcast - ex) as Int as String);
+    Print#("\n");
+    let narrow: Float32 = 1000000000000.0;
+    Print#(((narrow as Float64) - ex) as Int as String);
+    Print#("\n");
+    Print#(((-1000000000000.0 as Float64) + ex) as Int as String);
+    endprogram 0;
+};
