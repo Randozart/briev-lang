@@ -1,0 +1,18 @@
+// ===----------------------------------------------------------------------===
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// ===----------------------------------------------------------------------===
+import "compiler/word_scan.bv";
+
+node main [beginprogram][true] {
+    Print#(word_end(" Sqrt#(", 1) as String); Print#(" ");
+    Print#(word_end("#Lh", 0) as String); Print#(" ");
+    Print#(word_end("A0_z$!", 0) as String); Print#(" ");
+    Print#(word_end("0bad", 0) as String); Print#(" ");
+    Print#(word_end("$(x)", 0) as String); Print#(" ");
+    Print#(word_end("aé", 0) as String); Print#(" ");
+    Print#(word_end("éz", 2) as String); Print#(" ");
+    Print#(word_end("", 0) as String); Print#(" ");
+    Print#(word_end("_", 1) as String); Print#(" ");
+    Print#(word_end("_", -1) as String); Print#("\n");
+    endprogram 0;
+};
