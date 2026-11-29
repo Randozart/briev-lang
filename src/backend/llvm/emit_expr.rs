@@ -182,7 +182,7 @@ fn concrete_type_name(ty: &Type) -> Option<&str> {
 // coll scaffolded ops.
 use crate::backend::llvm::intrinsics::{emit_intrinsic_call, template_for_op};
 use crate::backend::llvm::types;
-use crate::backend::llvm::{LlvmBackend, TypedRegister};
+use crate::backend::llvm::{LlvmBackend, TypedRegister, BOXED_WORD};
 
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use counsel::post;
@@ -1382,7 +1382,7 @@ impl LlvmBackend {
                 // loaded width so the very next consumer sees it — this is the
                 // producer-side record that the harvest alone cannot provide.
                 if load_ty == "i64" {
-                    self.fun.record_value_width(&loaded, "i64");
+                    self.fun.record_value_width(&loaded, BOXED_WORD);
                 }
                 return TypedRegister {
                     name: loaded,
@@ -2717,8 +2717,8 @@ impl LlvmBackend {
         // max(a,b) = (a>b ? a : b) — icmp+select (valid LLVM IR).
         // 2026-11-28 (RC1): the bounds live at the i64 word here (the clamp
         // names i64) — a target-word Int arg was passed raw (state_column_slice).
-        let lo_a = self.adapt_emitted_to_width(out, indent, &lo.name, "i64");
-        let hi_a = self.adapt_emitted_to_width(out, indent, &hi.name, "i64");
+        let lo_a = self.adapt_emitted_to_width(out, indent, &lo.name, BOXED_WORD);
+        let hi_a = self.adapt_emitted_to_width(out, indent, &hi.name, BOXED_WORD);
         let lo_lt_n = self.fun.gen_reg();
         writeln!(out, "{}{} = icmp slt i64 {}, {}", indent, lo_lt_n, lo_a, n).ok();
         let lo_c = self.fun.gen_reg();
@@ -2823,7 +2823,7 @@ impl LlvmBackend {
         let handle = self.boxed_list_handle(out, indent, &block);
         // target (the 24-byte header is i64-slot); recording it lets the
         // consumer's slot-spelling question answer honestly.
-        self.fun.record_value_width(&handle, "i64");
+        self.fun.record_value_width(&handle, BOXED_WORD);
         TypedRegister {
             name: handle,
             ty: crate::ast::Type::Applied("List".into(), vec![elem_ty]),
@@ -2890,7 +2890,7 @@ impl LlvmBackend {
     fn boxed_list_handle(&mut self, out: &mut String, indent: &str, block: &str) -> String {
         let handle = self.fun.gen_reg();
         writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, handle, block).ok();
-        self.fun.record_value_width(&handle, "i64");
+        self.fun.record_value_width(&handle, BOXED_WORD);
         handle
     }
 
@@ -3534,9 +3534,9 @@ impl LlvmBackend {
                 // 2026-11-28 (RC1): the helper's Int params are i64 words; a
                 // target-word Int arg (i32 record on wasm32) was passed raw
                 // (state_column_slice). Record-first adapt per argument.
-                let lo_a = self.adapt_emitted_to_width(out, indent, &lo.name, "i64");
-                let hi_a = self.adapt_emitted_to_width(out, indent, &hi.name, "i64");
-                let st_a = self.adapt_emitted_to_width(out, indent, &st.name, "i64");
+                let lo_a = self.adapt_emitted_to_width(out, indent, &lo.name, BOXED_WORD);
+                let hi_a = self.adapt_emitted_to_width(out, indent, &hi.name, BOXED_WORD);
+                let st_a = self.adapt_emitted_to_width(out, indent, &st.name, BOXED_WORD);
                 // 2026-09-10 (Family D): state prefix for pure-Briev gathers.
                 let gp = if self.ctx.defn_takes_state(&helper[1..]) {
                     "ptr %state, "
@@ -5165,7 +5165,7 @@ impl LlvmBackend {
         // width so the very next consumer sees it — this is the
         // producer-side record that the harvest alone cannot provide.
         if load_ty == "i64" {
-            self.fun.record_value_width(&loaded, "i64");
+            self.fun.record_value_width(&loaded, BOXED_WORD);
         }
         Some(TypedRegister {
             name: loaded,
@@ -5322,7 +5322,7 @@ impl LlvmBackend {
                     // next consumer's width question is answered by the
                     // emission itself, not by a type-derived guess.
                     if load_ty == "i64" {
-                        self.fun.record_value_width(&loaded, "i64");
+                        self.fun.record_value_width(&loaded, BOXED_WORD);
                     }
                     return TypedRegister {
                         name: loaded,
@@ -13715,6 +13715,7 @@ impl LlvmBackend {
                     let arg_ll_final;
                     let arg_final;
                     if self.ctx.defn_params.contains_key(fname) {
+                        let int_bits = self.ctx.int_bits;
                         let param_ll = self
                             .ctx
                             .defn_params
@@ -13723,7 +13724,16 @@ impl LlvmBackend {
                             .and_then(|t| {
                                 let graph = self.ctx.casting_graph.as_ref()?;
                                 let universe = self.ctx.type_universe.as_ref()?;
-                                Some(graph.resolve_llvm_type(universe, t, 64))
+                                // 2026-11-29: resolve the callee's parameter at
+                                // the TARGET's int width, not a hardcoded 64.
+                                // The defn is emitted at the target width
+                                // (`int_to_str(i32)` on wasm32); resolving `Int`
+                                // at 64 made the RC2 integer adaptation zext the
+                                // i32 index to i64 and call `int_to_str(i64)` —
+                                // a call-signature mismatch that traps at run
+                                // time (`collection_snapshot`). On x86-64
+                                // int_bits == 64, so the emission is unchanged.
+                                Some(graph.resolve_llvm_type(universe, t, int_bits))
                             })
                             .unwrap_or_else(|| arg_ll.clone());
                         if param_ll != arg_ll {
@@ -13957,7 +13967,7 @@ impl LlvmBackend {
                     // even as the last step (where the generic recorder stamps
                     // the Briev target's ptr type). Width adapters need the
                     // actual width, not the stamped one.
-                    self.fun.record_value_width(dst.clone(), "i64".to_string());
+                    self.fun.record_value_width(dst.clone(), BOXED_WORD.to_string());
                 }
                 crate::casting::graph::LaneKind::IntToPtr => {
                     // 2026-08-28: identity when the register is already a

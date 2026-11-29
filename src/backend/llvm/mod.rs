@@ -37,6 +37,7 @@ mod tests;
 
 pub use builder::LLVMBuilder;
 pub use context::{CompilerContext, FunctionContext, FunctionGuard};
+pub(crate) use context::BOXED_WORD;
 pub(crate) use helpers::WatchdogGateLabels;
 // 2026-11-12 (H5 phase A): emitter per-call specs (HIR body passed in, no
 // backend-wide body map).
@@ -2805,8 +2806,8 @@ impl LlvmBackend {
         self.harvest_emitted_widths(out);
         let size_reg = if self.fun.value_llvm_ty.get(size_reg).map(|w| w == "i32") == Some(true) {
             let w = self.fun.gen_reg();
-            writeln!(out, "{indent}{w} = zext i32 {size_reg} to i64").ok();
-            self.fun.record_value_width(&w, "i64");
+            writeln!(out, "{indent}{w} = zext i32 {size_reg} to {BOXED_WORD}").ok();
+            self.fun.record_value_width(&w, BOXED_WORD);
             w
         } else {
             size_reg.to_string()

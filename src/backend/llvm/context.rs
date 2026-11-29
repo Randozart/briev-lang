@@ -1068,8 +1068,9 @@ pub struct WidthFact {
 /// emission site: the invariant moved into the container instead of into the habits
 /// of ~40 call sites.
 ///
-/// Reads default to "any epoch" during the migration (`get`); `get_current` is the
-/// question a reader actually wants, and stage C switches callers to it.
+/// Reads are `get` (any epoch — a mid-body restart preserves facts) and
+/// `get_current` (this body only). A FUNCTION boundary clears the channel
+/// (`begin_function`), so no fact survives across a `define`.
 #[derive(Clone, Debug, Default)]
 pub struct WidthChannel {
     facts: HashMap<String, WidthFact>,
@@ -1112,8 +1113,10 @@ impl WidthChannel {
 
     /// The recorded type for `reg`, from any epoch.
     ///
-    /// During the migration this is what emitters ask; a producer that does not record
-    /// keeps the behaviour it had before the epoch existed.
+    /// A body's own facts are what a consumer wants; a previous body's fact is
+    /// only reachable where a mid-body restart (`restart_register_names`)
+    /// deliberately preserves it, so this stays the any-epoch read and
+    /// `begin_function` clears the channel at a real function boundary.
     pub fn get(&self, reg: &str) -> Option<&String> {
         self.facts.get(reg).map(|f| &f.llvm_ty)
     }
@@ -1739,6 +1742,13 @@ pub struct FunctionContext {
     pub state_ptr_cache: HashMap<usize, (String, String)>,
 }
 
+/// The boxed-word width: state slots, tuple/enum payloads, and the C ABI are
+/// `i64` on every triple — `FunctionContext::handle_int_ty` documents why. Named
+/// once so the width-literal ratchet measures target-width GUESSES, not this
+/// fixed representation width, and so a future target-parametric boxed word has
+/// one place to change.
+pub(crate) const BOXED_WORD: &str = "i64";
+
 impl FunctionContext {
     /// Generate a unique SSA register name: %tN
     /// Start a new SSA register namespace for a function body.
@@ -1797,9 +1807,19 @@ impl FunctionContext {
 
     /// Reset function state for a body boundary: the register counter, the
     /// `within` counter, and the body epoch move together.
+    ///
+    /// 2026-11-29: a FUNCTION boundary also clears the width channel. A register
+    /// name is reused at every function, so a fact recorded by a previous
+    /// function is not a fact about this body's value — a stale `ptr` fact made
+    /// `adapt_to_i64` emit `ptrtoint ptr %t6` on an i64 literal (invalid IR,
+    /// `obj_globals`, `router.rbv`). The mid-body `restart_register_names` does
+    /// NOT clear: an outlined body emitted into the same buffer keeps the facts
+    /// its earlier registers still carry (the slice/handle records the wasm32
+    /// sweep depends on).
     pub fn begin_function(&mut self) {
         self.txn_counter = 0;
         self.within_counter = 0;
+        self.value_llvm_ty.clear();
         self.begin_epoch();
     }
 
@@ -1845,7 +1865,7 @@ impl FunctionContext {
     /// change if the representation ever becomes target-parametric, and so emitters
     /// ask a question instead of writing a literal.
     pub fn handle_int_ty() -> &'static str {
-        "i64"
+        BOXED_WORD
     }
 
     pub fn gen_reg(&mut self) -> String {

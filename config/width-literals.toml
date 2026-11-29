@@ -43,6 +43,13 @@
 #
 # To lower a number: remove the literal (ask `operand_width`, `ctx.int_bits`, or
 # the casting graph), then set the measured value. Never raise one.
+#
+# 2026-11-29 (native width regressions): the width-channel wave added
+# `record_value_width(.., "i64")` stamps and boxed-word conversions. Those are
+# the boxed word, not a target guess, so they now spell it once —
+# `context::BOXED_WORD` — and the two files that carried the new literals drop:
+# emit_expr 439 -> 435, emit_toplevel 279 -> 276. helpers/intrinsics/mod were
+# brought back to their existing budgets the same way.
 
 [files]
 "builder.rs" = 14
@@ -50,10 +57,10 @@
 "collection_assignment.rs" = 10
 "context.rs" = 9
 "dispatch.rs" = 16
-"emit_expr.rs" = 439
+"emit_expr.rs" = 435
 "emit_hir_stmt.rs" = 5
 "emit_stmt.rs" = 82
-"emit_toplevel.rs" = 279
+"emit_toplevel.rs" = 276
 "helpers.rs" = 130
 "intrinsics.rs" = 172
 "kernel.rs" = 15

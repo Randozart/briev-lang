@@ -6,7 +6,7 @@
 
 use crate::ast::{Expr, Type};
 use crate::backend::llvm::emit_expr::{ArgsView, ExprView};
-use crate::backend::llvm::{AllocStrategy, LlvmBackend, TypedRegister as BTypedRegister};
+use crate::backend::llvm::{AllocStrategy, BOXED_WORD, LlvmBackend, TypedRegister as BTypedRegister};
 use crate::config::AllocConfig;
 use crate::hir::owned_storage::StaticClass;
 use std::fmt::Write;
@@ -3065,7 +3065,7 @@ fn emit_atomic_load(
     // record must say so, or the next consumer (an `add i32` at the target
     // word) names i32 over an unrecorded-then-type-guessed register
     // (spsc_smoke). The record-first consumer adapts (trunc) correctly.
-    backend.fun.record_value_width(v, "i64");
+    backend.fun.record_value_width(v, BOXED_WORD);
     BTypedRegister {
         name: v.to_string(),
         ty: Type::int(),
@@ -3088,12 +3088,12 @@ fn emit_atomic_store(
     // `add` (spsc `next` at the target word) fed `store atomic i64 <i32>`.
     // Widen to the slot's i64 with a record so the store names honestly.
     backend.harvest_emitted_widths(out);
-    let val = if backend.fun.value_llvm_ty.get(&val).map(|w| w == "i64") == Some(true) {
+    let val = if backend.fun.value_llvm_ty.get(&val).map(|w| w == BOXED_WORD) == Some(true) {
         val
     } else {
         let w = backend.fun.gen_reg();
-        writeln!(out, "{}{} = zext i32 {} to i64", indent, w, val).ok();
-        backend.fun.record_value_width(&w, "i64");
+        writeln!(out, "{}{} = zext i32 {} to {}", indent, w, val, BOXED_WORD).ok();
+        backend.fun.record_value_width(&w, BOXED_WORD);
         w
     };
     // 2026-07-15: LLVM 18 syntax: no comma before ordering, align required
