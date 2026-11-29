@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import "std/io.bv";
+node entry [beginprogram][true] { endprogram Print#(""); };
+test compare {
+    expect (str_to_int("0") == 0);
+    expect (str_to_int("  -42x") == -42);
+    expect (("0" as Int) == 0);
+    expect (("  -42x" as Int) == -42);
+    expect (("42" as UInt) == (42 as UInt));
+    expect (((1.25 as Float32) as String) == "1.25");
+    expect ((1.25 as String) == "1.25");
+};

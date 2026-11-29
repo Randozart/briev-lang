@@ -139,7 +139,8 @@ pub fn eval_expr(
             if let Some(bits) = crate::type_universe::bits_width(ty) {
                 return Ok(eval_bits_cast(v, bits));
             }
-            let cast_result = match target_protocol_category(ty).as_str() {
+            let category = target_protocol_category(ty);
+            let cast_result = match category.as_str() {
                 // 2026-11-14 (#96): the String→Data door exposes a real
                 // [length][bytes][NUL] block. Bits are inline interpreter
                 // strings, not pointer bits; fresh_string copies n+1 bytes.
@@ -217,12 +218,20 @@ pub fn eval_expr(
                     Ok(v)
                 }
                 "Int" | "UInt" => match v {
+                    // 2026-11-29: the String door parses decimal text through
+                    // the active prelude, including prefixes and signs. Raw
+                    // Data addresses retain their independent word door below.
+                    Value::Bits(_) => {
+                        let lane = if category == "UInt" { "str_to_uint" } else { "str_to_int" };
+                        call_user_fn(heap, bindings, functions, lane, vec![v.clone()]).unwrap_or(Ok(v))
+                    }
                     Value::Data(bits) => Ok(Value::int(bits as i64)),
                     Value::Atom(Atom::Bool(b)) => Ok(Value::Atom(Atom::Int(if b { 1 } else { 0 }))),
                     Value::Atom(Atom::Char(c)) => Ok(Value::Atom(Atom::Int(c as i64))),
                     // 2026-11-10 (fuzz finding): `f as Int` must TRUNCATE a
                     // Float (LLVM fptosi), not fall through to identity — the
                     // backend converts, so the reference must too (Rule 5).
+                    Value::Atom(Atom::Float32(f)) => Ok(Value::int(f as i64)),
                     Value::Atom(Atom::Float(f)) => Ok(Value::Atom(Atom::Int(f as i64))),
                     _ => Ok(v),
                 },
@@ -283,7 +292,7 @@ pub fn eval_expr(
                     let lane = match &v {
                         Value::Atom(Atom::Char(_)) => "char_to_str",
                         Value::Atom(Atom::Int(_)) => "int_to_str",
-                        Value::Atom(Atom::Float(_)) => "float_to_str",
+                        Value::Atom(Atom::Float(_) | Atom::Float32(_)) => "float_to_str",
                         Value::Atom(Atom::Bool(_)) => "bool_to_str",
                         // Already String-like (Value::Bits) — identity.
                         _ => return Ok(v),
