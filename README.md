@@ -89,6 +89,12 @@ covers direct references by name, so a local binding that shadows a state name
 may appear as a reference to that state. Execution order, object members and
 effects reached through calls are outside this view.
 
+Run `brievc reactor-proof program.bv` to inspect a closed native reactor with
+scalar state. The report can show quiescent exit, an unreachable node, a
+repeatable cycle, or a concrete state where multiple guards are true and
+their nodes touch the same state. Inconclusive cases print `unknown`.
+See the [reactor proof model](docs/architecture/reactor-flow-proofs.md) for the scope.
+
 ## Language variants
 
 The family portraits above are the logos. These are the little symbols you’ll see on the files.

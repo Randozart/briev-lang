@@ -49,7 +49,8 @@ fn main() {
             run_build(&run_args)
         }
         "check" => run_check(&args[2..]),
-        "mermaid" => run_mermaid(&args[2..]),
+        "mermaid" => run_reactor_view(&args[2..], false),
+        "reactor-proof" => run_reactor_view(&args[2..], true),
         "derive" => run_derive(&args[2..]),
         "accept" => run_accept(&args[2..]),
         "library" | "lib" => library::run_library_mode(&args[2..]),
@@ -187,6 +188,11 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
     );
     writeln!(out, 
         "  {} build <file.bv> --emit-hir             Emit canonical HIR at Typed/Provenanced",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} reactor-proof <file.bv>         Report reactor flow evidence",
         name
     );
     let _ = writeln!(
@@ -1939,23 +1945,28 @@ fn render_nav_html(pages: &[(String, String)]) -> String {
     )
 }
 
-fn run_mermaid(args: &[String]) -> Result<(), String> {
+fn run_reactor_view(args: &[String], proof: bool) -> Result<(), String> {
     use std::io::Write;
 
+    let command = if proof { "reactor-proof" } else { "mermaid" };
     let [file] = args else {
-        return Err("usage: brievc mermaid <file.bv>".into());
+        return Err(format!("usage: brievc {command} <file.bv>"));
     };
     if !file.ends_with(".bv") || file.starts_with('-') {
-        return Err("mermaid needs a native .bv file. Use brievc mermaid <file.bv>.".into());
+        return Err(format!("{command} needs a native .bv file. Use brievc {command} <file.bv>."));
     }
     let source = std::fs::read_to_string(file)
         .map_err(|error| format!("cannot read '{file}': {error}"))?;
     briev_compiler::pipeline::install_contract_gate_for_source(file);
-    let diagram = briev_compiler::mermaid::from_source(file, &source)?;
+    let report = if proof {
+        briev_compiler::analysis::reactor_proof::from_source(file, &source)?
+    } else {
+        briev_compiler::mermaid::from_source(file, &source)?
+    };
     std::io::stdout()
         .lock()
-        .write_all(diagram.as_bytes())
-        .map_err(|error| format!("cannot write Mermaid output: {error}"))
+        .write_all(report.as_bytes())
+        .map_err(|error| format!("cannot write {command} output: {error}"))
 }
 
 fn run_check(args: &[String]) -> Result<(), String> {

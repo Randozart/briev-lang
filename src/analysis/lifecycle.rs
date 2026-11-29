@@ -18,8 +18,8 @@
 //! set defn-liveness computes (reactive txns, beginprogram/bootstrap
 //! nodes, ISR handlers, and their transitive callees): the program is
 //! silent iff some live body reaches `endprogram`, `halt`, or `trap`, or
-//! a reside law declares intent. Otherwise the program runs until the
-//! process is killed — legal (stalling stays possible) but warned.
+//! a reside law declares intent. Closed hosted reactors may also exit at
+//! quiescence. This walk only checks for an explicit termination path.
 
 use crate::ast::{Contract, Expr, LifeCycleArm, Statement, TopLevel, Transaction};
 use std::collections::HashSet;
@@ -129,15 +129,15 @@ pub fn termination_warning(report: &TerminationReport) -> Option<crate::diagnost
     }
     Some(
         crate::diagnostics::Block::warning(
-            "no path ends this program — it runs until the process is killed",
+            "no explicit termination path found",
         )
         .why(
             "walked the live program (reactive txns, entry nodes, ISR handlers, \
              and their callees); no endprogram, halt, or trap is reachable",
         )
         .fix(
-            "end it where it settles — `hold <done> { endprogram; };` — or \
-             declare open-ended residency: `hold true { reside; };`",
+            "if the program needs an explicit exit, use `hold <done> { endprogram; };` \
+             or declare intentional residency with `hold true { reside; };`",
         ),
     )
 }

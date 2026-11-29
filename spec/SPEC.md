@@ -1985,13 +1985,12 @@ program's **termination policy** instead of a fact:
   residency is already the equilibrium behavior; the law suppresses the
   no-terminator warning while `G` is satisfiable.
 
-A lifecycle law carries exactly one lifecycle arm and no facts; fact laws
-are separate declarations. Programs with no reachable process terminator
-(`endprogram`, `halt`, `trap`) and no reside law trigger a warning — the
-program runs until the process is killed. Stalling remains legal; the
-warning names the fix (`when <done> { endprogram; };` or `when true
-{ reside; };`). Embedded targets use the same rule: one `when true
-{ reside; };` declares the always-on intent.
+A lifecycle law carries exactly one lifecycle arm and no facts. Fact laws
+are separate declarations. The compiler may warn when it finds no explicit
+process terminator (`endprogram`, `halt`, `trap`) and no reside law. A closed
+hosted reactor still exits at quiescence under §11.5, even without one of
+those terminators. Declared residency and external event waits follow their
+runtime and target rules.
 
 ### 9.5 Objects
 
