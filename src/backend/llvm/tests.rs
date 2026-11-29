@@ -15761,4 +15761,13 @@ fn a_previous_epoch_record_is_invisible_to_a_current_epoch_read() {
         None,
         "the migration reader is epoch-scoped too; a stale fact is not an answer"
     );
+    // 2026-11-29: the raw `get` reader is epoch-scoped as well. A stale `ptr`
+    // fact from another body made `adapt_to_i64` emit `ptrtoint ptr %t6` on an
+    // i64 literal (invalid IR, `obj_globals`); every consumer now reads only
+    // this body's fact.
+    assert_eq!(
+        fun.value_llvm_ty.get("%t7"),
+        None,
+        "the any-epoch reader is gone; a name answers only for the body that minted it"
+    );
 }

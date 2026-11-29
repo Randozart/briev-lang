@@ -2779,7 +2779,7 @@ impl LlvmBackend {
         self.harvest_emitted_widths(out);
         let recorded = self.fun.value_llvm_ty.get(&reg.name).cloned();
         if let Some(w) = recorded {
-            if w == "i64" {
+            if w == BOXED_WORD {
                 return reg.name.clone();
             }
             if w == "ptr" {
@@ -2789,7 +2789,7 @@ impl LlvmBackend {
                 // (accel_lane_report `store i64 %t45`).
                 let conv = self.fun.gen_reg();
                 writeln!(out, "{indent}{conv} = ptrtoint ptr {} to i64", reg.name).ok();
-                self.fun.record_value_width(conv.clone(), "i64");
+                self.fun.record_value_width(conv.clone(), BOXED_WORD);
                 return conv;
             }
         }

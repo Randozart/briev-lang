@@ -1,3 +1,46 @@
+## 2026-11-29 — the width channel answered with another body's fact; native IR went invalid (FIXED)
+
+`main`'s CI was red from `afd182f5f` to `29996c226`. `Workspace tests` failed on
+`obj_globals` (`daily_use_smoke`, `tier1_corpus`) and `router.rbv`
+(`rbv_router`) with invalid IR on x86-64 — not only on a 32-bit target:
+
+```llvm
+%t6 = add i64 0, 16                ; the literal `16`
+%t7 = ptrtoint ptr %t6 to i64      ; ptrtoint of an i64 — invalid
+%t5 = call i64 @buf_new(ptr %state, i64 %t7)
+```
+
+**Cause.** `WidthChannel::get` returned a register's fact from ANY epoch. A
+register name (`%t6`) is reused at every body boundary, so a fact recorded by a
+previous function is not a fact about this body's value. `begin_function`
+advances the epoch (hiding the fact from `get_current`) but does not clear the
+map, so the stale fact stayed visible to `get` — which every consumer used. In
+`obj_globals`, `main`'s init calls `buf_new(16)`; the argument register
+inherited a stale `ptr` fact and `adapt_to_i64` emitted `ptrtoint ptr %t6 to
+i64` on an i64 register. `router.rbv` is the same class at another consumer.
+
+The channel's own test already stated the intent
+(`a_previous_epoch_record_is_invisible_to_a_current_epoch_read`: "BOTH readers
+are epoch-scoped now"); the code had not followed. This is Golden Rule 26 — a
+fact about what was emitted belongs to the body that emitted it.
+
+**Fix.** `begin_function` clears the width channel, so no fact survives a
+`define`; the mid-body `restart_register_names` still preserves facts (an
+outlined body's earlier registers). Independently, the wave's new
+`record_value_width(.., "i64")` stamps and boxed-word conversions now spell the
+boxed word once (`context::BOXED_WORD`), so the decrease-only
+`width_literal_ratchet` measures target-width guesses rather than this fixed
+representation width: `emit_expr.rs` 439 → 435, `emit_toplevel.rs` 279 → 276,
+and `helpers.rs`/`intrinsics.rs`/`mod.rs` back to budget.
+
+**Evidence.** `obj_globals` prints its golden `3|8|9|1|4`; `router.rbv` builds.
+wasm32 cross-target sweep **129 checked, 0 failed** (the mid-body
+`restart_register_names` case the width plan's §13.1 flagged does not regress).
+`opt_level_parity`, `daily_use_smoke`, `rbv_router`, `rbv_list_each_wasm` and
+`width_literal_ratchet` pass; native emission is unchanged except where a stale
+fact produced a bogus cast. Plan:
+`docs/plans/2026-11-29-native-width-regressions.md`.
+
 ## 2026-11-25 — CORRECTION: the wasm32 IR debt was never 12. It is 27 (classifier bug, fixed in S1)
 
 **The entry below this one claimed 12 debt + 15 refusals. That was wrong.** The sweep
