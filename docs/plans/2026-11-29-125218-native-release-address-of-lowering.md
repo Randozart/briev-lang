@@ -43,3 +43,7 @@ verified 130 programs each for aarch64 Linux and wasm32 WASI with zero
 failures. All 13 determinism comparisons passed. Praetor reported 158
 diagnostics before and after, with reduced complexity in the touched paths.
 The clang 23.1.5 recommender ran. Two other matrix rows lacked u.data.
+
+The full workspace width ratchet measured two fewer hardcoded IR widths in
+each of emit_expr.rs and emit_stmt.rs. Lowered their ceilings to 433 and 80.
+All three width ratchet checks passed against the new counts.
