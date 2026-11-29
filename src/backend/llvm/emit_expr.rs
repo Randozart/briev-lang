@@ -10256,11 +10256,19 @@ impl LlvmBackend {
                 if carrier_replace.contains(&i) {
                     continue;
                 }
+                // 2026-11-28 (obj_globals regression): harvest before reading,
+                // and prefer THIS body's record. The any-epoch `.get()` answered
+                // with a stale ptr fact from an earlier body that reused the
+                // register name — an Int literal (`16` for buf_new's cap) then
+                // marshaled as `ptrtoint ptr <i64>` (the fp_cast arm's
+                // value_llvm_ty and this arm's reg_is_ptr both trusted it).
+                self.harvest_emitted_widths(out);
                 let value_llvm_ty = self
                     .fun
                     .value_llvm_ty
-                    .get(&reg.name)
+                    .get_current(&reg.name)
                     .cloned()
+                    .or_else(|| self.fun.value_llvm_ty.get(&reg.name).cloned())
                     .unwrap_or_else(|| self.llvm_type(&reg.ty));
                 // A boxed Bool/Char parameter is an i64 SSA register, but the
                 // callee's native ABI parameter is i8/i32 on wasm32. Unbox at
@@ -10545,6 +10553,14 @@ impl LlvmBackend {
                 name: int_v,
                 ty: ret_type,
             };
+        }
+        // 2026-11-28 (router): a String-returning defn lands as a raw ptr
+        // register (ret ABI ptr). Stamp the record so downstream slot stores
+        // (`store i64 <ptr>` in emit_field_init_value) see the ptr spelling —
+        // without it, val_ty fell back to llvm_type(Int-stamped)=i64 and the
+        // raw ptr stored verbatim.
+        if ret_llvm == "ptr" {
+            self.fun.record_value_width(v, "ptr");
         }
         TypedRegister {
             name: v.to_string(),
