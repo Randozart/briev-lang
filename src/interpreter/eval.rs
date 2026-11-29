@@ -1137,7 +1137,7 @@ fn eval_index(
         Value::Bits(bytes) => bytes
             .get(idx)
             .copied()
-            .map(|b| Value::bits(vec![b]))
+            .map(|byte| Value::int(i64::from(byte)))
             .ok_or_else(|| index_oob(idx, bytes.len())),
         other => Err(RuntimeError::TypeError {
             expected: "an indexable value (list, tuple, or bits)".into(),
@@ -3535,7 +3535,7 @@ mod tests {
     fn test_index_bits_byte() {
         let s = Expr::Quoted(b"abc".to_vec());
         let idx = Expr::Index(Box::new(s), Box::new(Expr::Decimal(1)));
-        assert_eq!(eval1(&idx), Value::bits(vec![b'b']));
+        assert_eq!(eval1(&idx), Value::int(i64::from(b'b')));
     }
 
     #[test]

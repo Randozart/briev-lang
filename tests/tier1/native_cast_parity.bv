@@ -2,6 +2,9 @@
 import "std/io.bv";
 node entry [beginprogram][true] { endprogram Print#(""); };
 test compare {
+    let digits: String = "09";
+    expect (digits[1] == 57);
+    expect ((digits[1:2] as Int) == 9);
     expect (str_to_int("0") == 0);
     expect (str_to_int("  -42x") == -42);
     expect (("0" as Int) == 0);
