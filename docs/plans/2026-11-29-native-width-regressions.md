@@ -22,6 +22,20 @@ Golden Rule 26 ("emission facts travel with the value").
 | `rbv_router::router_smoke_gate` | `router.rbv` emits invalid IR |
 | `width_literal_ratchet::no_file_exceeds_its_width_literal_budget` | budget exceeded |
 
+`Browser gates` (browser heap + collection snapshot) also fails, as a wasm
+runtime trap reproduced locally:
+
+```
+RuntimeError: unreachable
+    at collection_snapshot.wasm..Lint_to_str_bitcast_invalid
+    at collection_snapshot.wasm.grow_items
+```
+
+Its emitted IR calls `int_to_str` (declared `(i32)`) with an `i64` argument —
+a call-signature mismatch the local `mistyped_operands` check cannot see,
+because the argument register really is an i64 and the callee's own signature
+is not part of that check.
+
 `obj_globals` at `main`:
 
 ```llvm
@@ -104,6 +118,23 @@ emitted text changes.
 `helpers.rs`/`intrinsics.rs`/`mod.rs` return to their existing budgets. The
 config records the reason.
 
+### 3.3 Resolve a cast-lane callee's parameter at the target width
+
+`emit_cast_steps`'s `ExtCall` arm adapts the argument to the callee's declared
+parameter width. It resolved that width with a hardcoded `64`
+(`resolve_llvm_type(universe, t, 64)`), while the defn itself is emitted at the
+TARGET width — `int_to_str(i32)` on wasm32. So the RC2 integer adaptation saw
+`i32 → i64`, zero-extended the loop index, and emitted `call ptr
+@int_to_str(i64 …)`: a signature mismatch that traps at run time.
+
+```rust
+let int_bits = self.ctx.int_bits;
+Some(graph.resolve_llvm_type(universe, t, int_bits))
+```
+
+On x86-64 `int_bits == 64`, so the emission is unchanged; on wasm32 the
+argument now matches the callee (`call ptr @int_to_str(i32 %idx)`).
+
 ## 4. Invariants
 
 1. **wasm32 debt stays 0.** The sweep is the authoritative check
@@ -146,11 +177,24 @@ config records the reason.
   pure re-spelling). `emit_expr.rs` 439 → 435, `emit_toplevel.rs` 279 → 276.
 - **Verification:**
   - `obj_globals` → `3|8|9|1|4` (golden); `router.rbv` builds.
+  - `collection_snapshot` browser snapshot gate → passes (was a wasm trap).
   - `rbv_list_each_wasm` (incl. `pointer_cast_wasm`), `opt_level_parity`,
     `rbv_router`, `width_literal_ratchet` → pass.
-  - `daily_use_smoke` 53/53 (incl. `tier1_corpus_compiles_links_and_runs`).
+  - `daily_use_smoke` (incl. `tier1_corpus_compiles_links_and_runs`) → pass.
   - wasm32 cross-target sweep → **129 checked, 0 failed**.
   - epoch unit tests (incl. the raw-`get` assertion) → pass.
   - `cargo test --lib`, `scripts/gate.sh quick`, `ll_determinism_check --quick`
     → recorded with the commit.
+
+### Second fix (Browser gates)
+
+Found while the first fix was under review: the Browser gates job also fails on
+`main`, with `collection_snapshot` trapping in `grow_items`
+(`RuntimeError: unreachable`). Its emitted IR called `int_to_str` — declared
+`(i32)` — with an `i64` argument. `emit_cast_steps`'s `ExtCall` arm resolved
+the callee's parameter width with a hardcoded `64` while the defn is emitted at
+the TARGET width, so the RC2 integer adaptation zext'd the index. Resolving at
+`self.ctx.int_bits` fixes it; on x86-64 it is a no-op. Verified: the snapshot
+gate passes, the sweep is still 129/0, and native cast-lane fixtures are
+byte-identical.
 

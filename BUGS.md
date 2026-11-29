@@ -33,12 +33,19 @@ boxed word once (`context::BOXED_WORD`), so the decrease-only
 representation width: `emit_expr.rs` 439 → 435, `emit_toplevel.rs` 279 → 276,
 and `helpers.rs`/`intrinsics.rs`/`mod.rs` back to budget.
 
-**Evidence.** `obj_globals` prints its golden `3|8|9|1|4`; `router.rbv` builds.
-wasm32 cross-target sweep **129 checked, 0 failed** (the mid-body
-`restart_register_names` case the width plan's §13.1 flagged does not regress).
-`opt_level_parity`, `daily_use_smoke`, `rbv_router`, `rbv_list_each_wasm` and
-`width_literal_ratchet` pass; native emission is unchanged except where a stale
-fact produced a bogus cast. Plan:
+**Second cause, same wave (Browser gates).** `emit_cast_steps`'s `ExtCall` arm
+resolved the callee's parameter width with a hardcoded `64`, while the defn is
+emitted at the TARGET width — `int_to_str(i32)` on wasm32. The RC2 integer
+adaptation then zext'd the loop index and emitted `call ptr @int_to_str(i64 …)`,
+a signature mismatch that traps at run time (`collection_snapshot`: `RuntimeError:
+unreachable` in `grow_items`). Resolving at `self.ctx.int_bits` fixes it and is
+byte-identical on x86-64.
+
+**Evidence.** `obj_globals` prints its golden `3|8|9|1|4`; `router.rbv` builds;
+`collection_snapshot` passes its browser snapshot gate. wasm32 cross-target
+sweep **129 checked, 0 failed**. `opt_level_parity`, `daily_use_smoke`,
+`rbv_router`, `rbv_list_each_wasm` and `width_literal_ratchet` pass; native
+emission is unchanged except where a stale fact produced a bogus cast. Plan:
 `docs/plans/2026-11-29-native-width-regressions.md`.
 
 ## 2026-11-25 — CORRECTION: the wasm32 IR debt was never 12. It is 27 (classifier bug, fixed in S1)

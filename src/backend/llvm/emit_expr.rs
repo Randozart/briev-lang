@@ -13699,6 +13699,7 @@ impl LlvmBackend {
                     let arg_ll_final;
                     let arg_final;
                     if self.ctx.defn_params.contains_key(fname) {
+                        let int_bits = self.ctx.int_bits;
                         let param_ll = self
                             .ctx
                             .defn_params
@@ -13707,7 +13708,16 @@ impl LlvmBackend {
                             .and_then(|t| {
                                 let graph = self.ctx.casting_graph.as_ref()?;
                                 let universe = self.ctx.type_universe.as_ref()?;
-                                Some(graph.resolve_llvm_type(universe, t, 64))
+                                // 2026-11-29: resolve the callee's parameter at
+                                // the TARGET's int width, not a hardcoded 64.
+                                // The defn is emitted at the target width
+                                // (`int_to_str(i32)` on wasm32); resolving `Int`
+                                // at 64 made the RC2 integer adaptation zext the
+                                // i32 index to i64 and call `int_to_str(i64)` —
+                                // a call-signature mismatch that traps at run
+                                // time (`collection_snapshot`). On x86-64
+                                // int_bits == 64, so the emission is unchanged.
+                                Some(graph.resolve_llvm_type(universe, t, int_bits))
                             })
                             .unwrap_or_else(|| arg_ll.clone());
                         if param_ll != arg_ll {

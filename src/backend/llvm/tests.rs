@@ -11144,6 +11144,39 @@ fn test_cast_int_to_string_lane_emits_ptr_call() {
     );
 }
 
+/// 2026-11-29: on wasm32 the `Int → String` lane's callee declares `Int` as
+/// `i32`, so the argument must be `i32` too. Resolving the callee's parameter
+/// at a hardcoded 64 zext'd the index and emitted `call ptr @int_to_str(i64 …)`
+/// — a call-signature mismatch that traps at run time (`collection_snapshot`).
+#[test]
+fn test_cast_int_to_string_lane_matches_callee_width_on_wasm32() {
+    let src = r#"
+        defn f(n: Int) -> String {
+            term (n as String);
+        };
+    
+        let done: Bool = false;
+        node __test_go [done == false][done == true] { done = true; f(0); };
+    "#;
+    let mut items = parse_bv_source(src);
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    let mut pm = crate::plugin::PluginManager::new();
+    pm.run_ast(crate::ast::StageKind::Parsed, &mut items, &mut universe)
+        .expect("plugin stage failed");
+    let mut backend = LlvmBackend::new()
+        .with_type_universe(universe)
+        .with_target_triple("wasm32-unknown-wasi");
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("call ptr @int_to_str(i32"),
+        "wasm32: the lane must pass i32 to the i32-declared callee; got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("call ptr @int_to_str(i64"),
+        "the argument must match the callee's declared width; got:\n{ir}"
+    );
+}
+
 /// A Float64 state field initialized from a literal (positive and negative)
 /// must store a proper double — regression: the init boxed the FLOAT32 into
 /// the double slot (4 garbage low bytes, e.g. 3.25 → 5.33e-315).
