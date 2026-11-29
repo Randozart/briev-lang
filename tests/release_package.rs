@@ -50,7 +50,7 @@ fn fixture(root: &Path) {
     let cargo = root.join("bin/cargo");
     fs::write(
         &cargo,
-        "#!/bin/sh\n[ \"$*\" = 'build --release --bin brievc' ]\n",
+        "#!/bin/sh\n[ \"$*\" = 'build --locked --release --bin brievc' ]\n",
     )
     .unwrap();
     fs::set_permissions(cargo, fs::Permissions::from_mode(0o755)).unwrap();
@@ -61,6 +61,15 @@ fn release_archive_resources_are_direct_and_repeatable() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     fixture(root);
+    checked(Command::new("git").current_dir(root).arg("init"));
+    checked(
+        Command::new("git")
+            .current_dir(root)
+            .args(["add", "lib", "config", "plugins"]),
+    );
+    let cache = root.join("lib/ffi/native/target");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("host-only"), "unused").unwrap();
     let path = std::env::join_paths(
         std::iter::once(root.join("bin"))
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -105,6 +114,7 @@ fn release_archive_resources_are_direct_and_repeatable() {
     ] {
         assert_eq!(fs::read_to_string(tree.join(relative)).unwrap(), relative);
     }
+    assert!(!tree.join("lib/ffi/native/target").exists());
     assert!(!tree.join("config/config").exists());
     assert!(!tree.join("config/stale").exists());
     assert_ne!(

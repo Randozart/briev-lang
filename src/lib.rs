@@ -110,34 +110,31 @@ pub mod registry;
 ///   1. `BRIEV_HOME` env var (explicit override)
 ///   2. `<exe>/../share/briev` — the installed layout (`<prefix>/bin/brievc`
 ///      + `<prefix>/share/briev/lib`)
-///   3. `<exe>/../../` — the dev layout (`<repo>/target/{debug,release}/brievc`)
-///   4. `CARGO_MANIFEST_DIR` (cargo test / cargo run)
-///   5. `.`
+///   3. The executable directory in a self-contained release archive.
+///   4. `<exe>/../../` — the dev layout (`<repo>/target/{debug,release}/brievc`)
+///   5. `CARGO_MANIFEST_DIR` (cargo test / cargo run)
+///   6. `.`
 pub fn resource_root() -> std::path::PathBuf {
     use std::path::PathBuf;
-    if let Ok(home) = std::env::var("BRIEV_HOME") {
-        let p = PathBuf::from(home);
-        if p.join("lib").exists() {
-            return p;
+    let configured_root = |key| {
+        std::env::var(key).ok().map(PathBuf::from).filter(|p| p.join("lib").exists())
+    };
+    if let Some(home) = configured_root("BRIEV_HOME") {
+        return home;
+    }
+    let executable = std::env::current_exe().ok();
+    if let Some(dir) = executable.as_deref().and_then(std::path::Path::parent) {
+        let share = dir.join("../share/briev");
+        if share.join("lib").exists() {
+            return share;
+        }
+        if dir.join("lib/std").is_dir() && dir.join("config").is_dir() {
+            return dir.to_owned();
+        }
+        let dev = dir.join("../../");
+        if dev.join("lib").exists() {
+            return dev;
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let share = dir.join("../share/briev");
-            if share.join("lib").exists() {
-                return share;
-            }
-            let dev = dir.join("../../");
-            if dev.join("lib").exists() {
-                return dev;
-            }
-        }
-    }
-    if let Ok(m) = std::env::var("CARGO_MANIFEST_DIR") {
-        let p = PathBuf::from(m);
-        if p.join("lib").exists() {
-            return p;
-        }
-    }
-    PathBuf::from(".")
+    configured_root("CARGO_MANIFEST_DIR").unwrap_or_else(|| PathBuf::from("."))
 }

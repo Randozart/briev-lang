@@ -1,4 +1,32 @@
-# Briev v0.1.0-preview
+# Briev 1.0.0 native release candidate
+
+Qualification is in progress for x86-64 Linux on Ubuntu 24.04. The planned
+stable surface is native `.bv`. The published `v0.2.0` was accidental.
+The public stable release still needs candidate-specific test results.
+
+## Try the candidate archive
+
+Install the candidate toolchain on Ubuntu 24.04 and verify the checksum
+in the directory containing the downloaded archive and checksum file.
+
+```bash
+sudo apt-get install build-essential clang lld llvm z3
+sha256sum -c briev-v1.0.0.tar.gz.sha256
+tar -xzf briev-v1.0.0.tar.gz
+compiler="$PWD/briev-v1.0.0"
+project=$(mktemp -d)
+cp "$compiler/examples/hello.bv" "$project/"
+cd "$project"
+"$compiler/brievc" build hello.bv --out output
+./output/hello
+```
+
+The program should print `hello from briev`. Keep the executable with the
+sibling `lib`, `config` and `plugins` directories when moving the compiler.
+
+---
+
+## Historical notes for v0.1.0-preview
 
 **Date:** 2026-10-28
 **Support contract:** Tier 1 = native Linux `.bv` and browser wasm32 `.rbv`;

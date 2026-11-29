@@ -19,7 +19,7 @@ use std::process::Command;
 
 /// Build the shipped-layout root: the compiler binary plus one symlink per
 /// resource directory. Symlinks keep the test fast while still exercising the
-/// real resolution path (`resource_root()` + `BRIEV_HOME`).
+/// real resolution path (`resource_root()` beside the executable).
 fn shipped_root(base: &Path) -> PathBuf {
     let root = base.join("root");
     std::fs::create_dir_all(&root).expect("create root");
@@ -49,13 +49,13 @@ fn shipped_root(base: &Path) -> PathBuf {
     root
 }
 
-/// Compile the demo contract from `cwd`, with `BRIEV_HOME` pinned to `root` and
+/// Compile the demo contract from `cwd`, with `BRIEV_HOME` unset and
 /// the cargo-provided manifest dir removed so no dev fallback can mask a
 /// missing resource.
 fn compile_from(root: &Path, cwd: &Path) -> std::process::Output {
     Command::new(root.join("brievc"))
         .current_dir(cwd)
-        .env("BRIEV_HOME", root)
+        .env_remove("BRIEV_HOME")
         .env_remove("CARGO_MANIFEST_DIR")
         .args(["build", "demo.bv", "--library", "--out", "out"])
         .output()
