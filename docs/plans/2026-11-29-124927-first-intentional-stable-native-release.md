@@ -42,3 +42,13 @@ Run the recorded pointer program with the release compiler and retain the reject
 ## Status
 
 Planning complete. The five implementation and release steps are pending. The stable version number and minimum host/toolchain remain open until selected and tested.
+
+- 2026-11-29T12:57:42+01:00 — Randy selected version 1.0.0 and accepted Ubuntu as the support floor. Use the proposed Ubuntu 24.04 x86-64 floor; confirm the system LLVM and libc through clean-host execution before publishing. OpenVINO’s public Ubuntu 24.04 GitHub Actions workflow separates build, package and sample jobs: https://github.com/openvinotoolkit/openvino/blob/master/.github/workflows/ubuntu_24.yml . Use that artifact-consumer pattern for Briev; no private Jenkins configuration was inspected.
+
+### Ubuntu candidate qualification
+
+1. Build the candidate archive on Ubuntu 24.04 x86-64. Record the source SHA, package versions for clang and libc, archive inventory and SHA-256 alongside the artifact.
+2. In a separate Ubuntu 24.04 job, download the archive and checksum. Start without the source checkout, install only the documented prerequisites, unpack, and invoke the packaged compiler from a separate project directory with BRIEV_HOME unset. Compile and run the packaged example and compare stdout and exit status with the expected results.
+3. Retain both job logs and the digest consumed by the second job. A missing runtime file, a dependency on the checkout, or an output mismatch blocks promotion of those bytes. Rebuilding for publication invalidates the artifact test.
+
+The first pointer regression now passes on the development host with both emitters at O0 and O3. The quick gate passed. These results cover the local fix. Qualification on the proposed Ubuntu floor remains open.

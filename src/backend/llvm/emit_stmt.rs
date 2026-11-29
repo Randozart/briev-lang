@@ -2123,7 +2123,6 @@ pub(crate) fn emit_foreach_statement(
                 ));
             }
         }
-        let slot = backend.fun.gen_reg();
         if std::env::var_os("BRIEV_DBG_SLOT").is_some() {
             let mut known: Vec<String> = backend
                 .fun
@@ -2138,16 +2137,7 @@ pub(crate) fn emit_foreach_statement(
                 known.join(", ")
             );
         }
-        let llvm_ty = backend
-            .fun
-            .let_binding_types
-            .get(&name)
-            .map(|t| backend.llvm_type(t))
-            .unwrap_or_else(|| "i64".to_string());
-        writeln!(out, "{}{} = alloca {}, align 8", indent, slot, llvm_ty).ok();
-        writeln!(out, "{}store {} {}, ptr {}", indent, llvm_ty, cur, slot).ok();
-        backend.fun.let_bindings.insert(name.clone(), slot.clone());
-        backend.fun.let_binding_allocas.insert(slot.clone());
+        backend.local_storage_slot(out, indent, &name, cur);
     }
     // Determine the iteration source (SPEC §11.4 — ranges AND
     // collections are iterable). The loop counter is a memory slot;
@@ -3572,29 +3562,7 @@ pub(crate) fn emit_assign_statement(
             } else if let Some(reg) = backend.fun.let_bindings.get(name).cloned() {
                 // 2026-07-18: If the binding is a value register (not an alloca),
                 // the variable is being mutated — create an alloca and redirect.
-                let is_alloca = backend.fun.let_binding_allocas.contains(&reg)
-                    || backend.fun.param_slots.values().any(|s| s == &reg);
-                let slot = if is_alloca {
-                    reg
-                } else {
-                    let slot = backend.fun.gen_reg();
-                    // 2026-07-31: The slot type must match the binding's Briev
-                    // type — an outlined guard param that is a FLOAT state field
-                    // (e.g. `sum = 0.0` reset in accumulator_flush) is a `float`
-                    // register; boxing it as i64 produces
-                    // `store i64 %__cp_sum` on a float param (type error).
-                    let slot_ty = backend
-                        .fun
-                        .let_binding_types
-                        .get(name)
-                        .map(|t| backend.llvm_type(t))
-                        .unwrap_or_else(|| "i64".to_string());
-                    writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
-                    writeln!(out, "{}store {} {}, ptr {}", indent, slot_ty, reg, slot).ok();
-                    backend.fun.let_bindings.insert(name.clone(), slot.clone());
-                    backend.fun.let_binding_allocas.insert(slot.clone());
-                    slot
-                };
+                let slot = backend.local_storage_slot(out, indent, name, reg);
                 // 2026-10-05 (BUGS.md int-literal-float-init): the
                 // slot type comes from the BINDING (declared Float);
                 // the value register must match it — an Int rhs into

@@ -16,7 +16,9 @@
 use std::{path::Path, process::Command};
 
 fn checked(command: &mut Command) -> std::process::Output {
-    let output = command.output().expect("start list-struct-return regression");
+    let output = command
+        .output()
+        .expect("start list-struct-return regression");
     assert!(
         output.status.success(),
         "{command:?}: {}\n{}",
@@ -26,7 +28,7 @@ fn checked(command: &mut Command) -> std::process::Output {
     output
 }
 
-fn verify_mode(hir: bool) {
+fn verify_mode(hir: bool, fixture: &str, expected: &[u8]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let directory = tempfile::tempdir().unwrap();
     let mut compiler = Command::new(env!("CARGO_BIN_EXE_brievc"));
@@ -36,12 +38,12 @@ fn verify_mode(hir: bool) {
             .current_dir(root)
             .env("BRIEV_HOME", root)
             .arg("build")
-            .arg("tests/fixtures/load/list_struct_return.bv")
+            .arg(format!("tests/fixtures/load/{fixture}.bv"))
             .args(["--stdlib-path", "lib", "--config-dir", "config", "--out"])
             .arg(directory.path()),
     );
 
-    let ll = directory.path().join("list_struct_return.ll");
+    let ll = directory.path().join(format!("{fixture}.ll"));
     for level in ["-O0", "-O3"] {
         let binary = directory.path().join(format!("probe{level}"));
         checked(
@@ -52,14 +54,26 @@ fn verify_mode(hir: bool) {
                 .args(["-lm", "-ldl", "-o"])
                 .arg(&binary),
         );
-        let output = checked(Command::new("timeout").arg("20").arg(&binary));
-        assert_eq!(output.stdout, b"a 11\n7\n");
+        let output = checked(
+            Command::new("timeout")
+                .env("BRIEV_ADDRESS_VALUE", "runtime")
+                .arg("20")
+                .arg(&binary),
+        );
+        assert_eq!(output.stdout, expected);
     }
 }
 
 #[test]
 fn list_struct_return_executes() {
     for hir in [false, true] {
-        verify_mode(hir);
+        verify_mode(hir, "list_struct_return", b"a 11\n7\n");
+    }
+}
+
+#[test]
+fn reflected_local_address_round_trips() {
+    for hir in [false, true] {
+        verify_mode(hir, "reflected_local_address", b"originalruntime");
     }
 }

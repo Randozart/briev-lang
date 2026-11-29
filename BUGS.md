@@ -466,7 +466,7 @@ aarch64-unknown-linux-gnu` → **100 programs checked, 0 failed** (PASS). Pre-fi
 the same sweep failed on every arena/collection program; those pre-fix
 diagnostics are retained under
 `/tmp/opencode/codegen-bughunt/verify-aarch64/`.
-## 2026-11-23 — `x::Ptr as Int` emits invalid IR (OPEN, pre-existing)
+## 2026-11-23 — `x::Ptr as Int` emits invalid IR (fixed 2026-11-29)
 
 Found while building the wave-10 IR-identity experiment: the same program fails
 identically on the pre-wave-10 binary, so this predates the frame-accessor
@@ -489,16 +489,12 @@ error: the compiler produced invalid IR
       >  store i64 %t8, ptr %t13
 ```
 
-`resolve_reflect` types `::Ptr` as `Type::ptr(receiver)`, so the reflector yields a
-`ptr` SSA value; the `as Int` cast then has to materialize a `ptrtoint`, but the
-binding store uses the *destination* type (`i64`) for the store instruction
-while the operand is still the raw `ptr` — `store i64 <ptr>`. The cast adapter
-(`ensure_typed_value` / `adapt_to_i64`) is being bypassed on this path.
-
-Not load-bearing for wave-10: no corpus site casts `::Ptr` (the file that
-tripped it was a throwaway probe), which is why it has stayed latent. Fix
-direction: route the cast result through the same adapter every other
-ptr→int conversion uses, and add a tier1 fixture.
+The rejected store spilled the original String local into an integer slot while
+taking its address. The following pointer-to-integer conversion already emitted
+a valid instruction. Address-taking now shares the binding-typed slot used by
+assignment and loop carriers. The regression in
+`tests/fixtures/load/reflected_local_address.bv` writes through the address and
+observes the new value through the original local with both emitters at O0/O3.
 
 ## 2026-11-23 — stack-placed struct images outlive the frame that built them (#158, #159 — FIXED)
 

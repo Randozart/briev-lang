@@ -1,0 +1,13 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// Reading and writing through a reflected address must reach the same local.
+node entry [beginprogram][true] {
+    let s: String = "original";
+    let address: Int = s::Ptr as Int;
+    let p: Ptr<String> = address as Ptr<String>;
+    Print#(VolatileLoad#(p));
+    VolatileStore#(p, get_env!("BRIEV_ADDRESS_VALUE"));
+    Print#(s);
+    endprogram Print#("");
+};

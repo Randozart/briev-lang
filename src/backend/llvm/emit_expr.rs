@@ -548,6 +548,34 @@ impl LlvmBackend {
         }
     }
 
+    /// Address-taking, mutation and loop carriers all materialize the same local.
+    /// 2026-11-29: use the binding's load type for its spill (String SSA values
+    /// are pointers, float values are floats). Retire when local storage is
+    /// assigned before emission. This also preserves the 2026-07-31 outlined
+    /// float guard-param fix when the first use is an assignment.
+    pub(super) fn local_storage_slot(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        name: &str,
+        reg: String,
+    ) -> String {
+        if self.fun.let_binding_allocas.contains(&reg)
+            || self.fun.param_slots.values().any(|s| s == &reg)
+            || self.fun.native_parameter_slots.contains(&reg)
+        {
+            return reg;
+        }
+        let ty = self.get_local_type(name);
+        let slot_ty = self.llvm_type(&ty);
+        let slot = self.fun.gen_reg();
+        writeln!(out, "{indent}{slot} = alloca {slot_ty}, align 8").ok();
+        writeln!(out, "{indent}store {slot_ty} {reg}, ptr {slot}").ok();
+        self.fun.let_bindings.insert(name.to_owned(), slot.clone());
+        self.fun.let_binding_allocas.insert(slot.clone());
+        slot
+    }
+
     /// 2026-11-05 (H4 slice D): the AST AddrOf identifier path (state-field
     /// GEP / struct-literal alloca / let-slot spill / function pointer),
     /// extracted verbatim so the HIR native family shares ONE implementation.
@@ -591,19 +619,7 @@ impl LlvmBackend {
             }
         } else if let Some(reg) = self.get_local(name) {
             // 2026-07-24: &let_var — take address of let-bound variable.
-            let slot = if self.fun.let_binding_allocas.contains(&reg)
-                || self.fun.param_slots.values().any(|s| s == &reg)
-            {
-                reg
-            } else {
-                // SSA register — spill to alloca first.
-                let slot = self.fun.gen_reg();
-                writeln!(out, "{}{} = alloca i64, align 8", indent, slot).ok();
-                writeln!(out, "{}store i64 {}, ptr {}", indent, reg, slot).ok();
-                self.fun.let_bindings.insert(name.clone(), slot.clone());
-                self.fun.let_binding_allocas.insert(slot.clone());
-                slot
-            };
+            let slot = self.local_storage_slot(out, indent, name, reg);
             let ptr = self.fun.gen_reg();
             writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, ptr, slot).ok();
             TypedRegister {
