@@ -3411,10 +3411,10 @@ impl LlvmBackend {
             self.harvest_emitted_widths(out);
             let recorded = self.fun.value_llvm_ty.get(val).cloned();
             let field_ty = self.ctx.field_types.get(idx).cloned().unwrap_or_default();
-            if recorded.as_deref() == Some("ptr") && field_ty == "i64" {
+            if recorded.as_deref() == Some("ptr") && field_ty == BOXED_WORD {
                 let t = self.fun.gen_reg();
-                writeln!(out, "{indent}{t} = ptrtoint ptr {val} to i64").ok();
-                self.fun.record_value_width(&t, "i64");
+                writeln!(out, "{indent}{t} = ptrtoint ptr {val} to {BOXED_WORD}").ok();
+                self.fun.record_value_width(&t, BOXED_WORD);
                 return self.store_field_type(out, indent, idx, &t);
             }
         }
