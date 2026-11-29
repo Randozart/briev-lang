@@ -44,11 +44,21 @@ The first pair of brackets says when the node can fire. The second gives its goa
 
 That distinction matters to me. A contract like `[count == 3]` would be wrong if it meant “every increment produces three.” Here it tells you where the work is going. For the details of what the compiler can prove today, see the [language specification](spec/SPEC.md). For why I wanted to write programs this way in the first place, see [Topology over Timing](PRAXIS.md).
 
+### Two more Briev programs
+
+`$defn` defines a compile-time composite. Here, `aligned_size!(4)` expands where it’s called and gives the node a value. [Native source](examples/syntax/meta/val-composite.bv#L8-L18)
+
+![A Briev Dark source capture showing the aligned_size compile-time declaration and its call inside a node](assets/screenshots/native-composite.png)
+
+In Rendered Briev, the counter’s markup binds its text to `count` and its buttons to transactions on the same object. [Rendered Briev source](examples/counter.rbv#L24-L31)
+
+![A Briev Dark source capture showing the Counter view with a count binding and increment, decrement and reset buttons](assets/screenshots/rendered-counter.png)
+
 ## Try it
 
 The commands below were tested on Linux. For a fresh checkout, the [CI setup](.github/actions/compiler-tools/action.yml) lists the Rust, LLVM and solver tools used to build and test the compiler.
 
-Save the example above as `counter.bv` in the repository root, then run it.
+Save the first counter example as `counter.bv` in the repository root, then run it.
 
 ```sh
 cargo build --release --bin brievc
