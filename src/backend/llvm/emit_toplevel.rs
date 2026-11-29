@@ -2,7 +2,7 @@ use crate::ast::{BinaryOpKind, Expr, OutputType, Statement, TopLevel, Type};
 use crate::backend::llvm::emit_stmt::emit_statement;
 use crate::backend::llvm::helpers::{WordImageCopy, is_float_llvm_type};
 use crate::backend::llvm::{
-    LlvmBackend, TypedRegister, f32_to_f16_hex, float_to_llvm_hex, float64_to_llvm_hex,
+    BOXED_WORD, LlvmBackend, TypedRegister, f32_to_f16_hex, float_to_llvm_hex, float64_to_llvm_hex,
     llvm_type_byte_size, protocol_llvm_type,
 };
 use crate::type_universe::{ResolvedType, TypeUniverse};
@@ -5351,7 +5351,7 @@ impl LlvmBackend {
                 // `ptr` operand — invalid IR (`%ac0` defined i64, expected ptr;
                 // BUGS.md). Downstream call sites read reg_llvm_ty to choose the
                 // ptr/i64 conversion, so this must match the emitted value.
-                self.fun.record_value_width(conv.clone(), "i64".to_string());
+                self.fun.record_value_width(conv.clone(), BOXED_WORD.to_string());
                 // 2026-11-14 (#96): ABI pointer parameters use i64 handles
                 // even on wasm32; cast-width adaptation needs the emitted type.
                 self.fun
@@ -8357,8 +8357,8 @@ impl LlvmBackend {
                 // 2026-11-13 (aggregate-arg ABI): the handle is a real i64 SSA
                 // value — record it so outbound call marshalling converts it
                 // back to ptr instead of forwarding an i64 as a ptr operand.
-                self.fun.record_value_width(ac.clone(), "i64".to_string());
-                self.fun.record_value_width(ac.clone(), "i64".to_string());
+                self.fun.record_value_width(ac.clone(), BOXED_WORD.to_string());
+                self.fun.record_value_width(ac.clone(), BOXED_WORD.to_string());
                 conv = ac;
             } else if param_llvm_ty == "i64" {
                 conv = raw;
@@ -10651,7 +10651,7 @@ impl crate::backend::llvm::LlvmBackend {
             // declared width — an Int param is i32 on wasm32. Record the
             // emitted width so the next consumer adapts (trunc) instead of
             // emitting `mul i32 <i64>` (spawn_await_segments, spsc_smoke).
-            self.fun.record_value_width(&val, "i64");
+            self.fun.record_value_width(&val, BOXED_WORD);
             // Real declared types — Phase D arms dispatch on Event(_) here;
             // Int-typed wires and scalars share the i64 representation, so
             // the LOAD stays uniform either way.

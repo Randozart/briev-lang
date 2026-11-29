@@ -2779,7 +2779,7 @@ impl LlvmBackend {
         self.harvest_emitted_widths(out);
         let recorded = self.fun.value_llvm_ty.get(&reg.name).cloned();
         if let Some(w) = recorded {
-            if w == "i64" {
+            if w == BOXED_WORD {
                 return reg.name.clone();
             }
             if w == "ptr" {
@@ -2789,7 +2789,7 @@ impl LlvmBackend {
                 // (accel_lane_report `store i64 %t45`).
                 let conv = self.fun.gen_reg();
                 writeln!(out, "{indent}{conv} = ptrtoint ptr {} to i64", reg.name).ok();
-                self.fun.record_value_width(conv.clone(), "i64");
+                self.fun.record_value_width(conv.clone(), BOXED_WORD);
                 return conv;
             }
         }
@@ -3402,6 +3402,22 @@ impl LlvmBackend {
             return Some(());
         }
         let idx = *self.ctx.field_index_map.get(name)?;
+        // 2026-11-28 (router): a ptr-RECORDED value at an i64 state word is a
+        // ptrtoint — a String-returning call (`let path: String =
+        // current_path()`) returns a ptr register while the column is the
+        // boxed i64 word; storing it verbatim emitted `store i64 <ptr>`
+        // (router fixture, pre-existing on main).
+        {
+            self.harvest_emitted_widths(out);
+            let recorded = self.fun.value_llvm_ty.get(val).cloned();
+            let field_ty = self.ctx.field_types.get(idx).cloned().unwrap_or_default();
+            if recorded.as_deref() == Some("ptr") && field_ty == "i64" {
+                let t = self.fun.gen_reg();
+                writeln!(out, "{indent}{t} = ptrtoint ptr {val} to i64").ok();
+                self.fun.record_value_width(&t, "i64");
+                return self.store_field_type(out, indent, idx, &t);
+            }
+        }
         self.store_field_type(out, indent, idx, val)
     }
 
@@ -3811,11 +3827,17 @@ impl LlvmBackend {
         briev_ty: &Type,
         slot_llvm_ty: &str,
     ) -> String {
+        // 2026-11-28 (router): String/Blob are ptr-REPRESENTED values — a
+        // String-register stored into an i64 slot must ptrtoint (the router
+        // plain-global `let path: String = current_path()` stored the raw
+        // ptr). is_protocol_member is the rule-18 membership test.
         let handle_like = matches!(
             briev_ty,
             Type::Ptr(_) | Type::PtrConst(_) | Type::LayoutPtr(_)
         ) || matches!(briev_ty, Type::Custom(n) if self.ctx.struct_types.contains_key(n) || self.ctx.obj_types.contains(n))
-            || matches!(briev_ty, Type::Applied(n, _) if self.ctx.struct_types.contains_key(n) || self.ctx.obj_types.contains(n));
+            || matches!(briev_ty, Type::Applied(n, _) if self.ctx.struct_types.contains_key(n) || self.ctx.obj_types.contains(n))
+            || self.is_protocol_member(briev_ty, "String")
+            || self.is_protocol_member(briev_ty, "Blob");
         if !handle_like {
             return val.to_string();
         }
