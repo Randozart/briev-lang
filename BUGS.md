@@ -25,6 +25,25 @@ now leaves the unfired CUDA node's array at zero. On the same fixture and
 GPU, the enabled array still reports `1065353216` at both endpoints. The
 open discrepancy is the enabled integer kernel's output.
 
+The first [GPU qualification increment](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+contains this discrepancy. The CUDA image was using floating-point loads,
+addition and stores for the integer array. The derived PTX builder now
+rejects unsupported array representations, and dual-image builds retain
+the portable path. Native integer lowering on CUDA remains open.
+
+## 2026-11-29 — fused attention scratch differs across GPU lanes (open)
+
+The FP32 fused-attention replay with the declared zero seed passed all
+2,560 result values against the CPU oracle on both CUDA and Vulkan.
+Vulkan changed 2,560 values in the 81,920-element `o1` scratch array.
+The CUDA replay observed zero changed values. An independent oracle for the
+unnormalized accumulator matched all 81,920 scratch elements on Vulkan and
+found 2,560 mismatches on CUDA. A local PTX experiment storing the promoted
+accumulator matched the scratch and result oracles on CUDA. The runner exposes
+state arrays in its summaries. The [GPU effects plan](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+tracks the logical write contract and the proof needed to omit scratch
+materialization. The probe logs are in `target/gpu-qualification/`.
+
 ## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open)
 
 `benchmarks/bad_ptx_gate.sh` reports a CUDA max error of `9.89e-01` on

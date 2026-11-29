@@ -1594,6 +1594,9 @@ pub fn build_ptx_kernels(
         &std::collections::HashMap::new(),
         reuse.as_ref(),
     )?;
+    names
+        .iter()
+        .try_for_each(|name| validate_ptx_array_storage(name, &entries[*name].shape, &layout))?;
 
     let mut out = Vec::new();
     // 2026-10-01 (5d, Rule 24 retirement): the fused-attention family is
@@ -1719,6 +1722,31 @@ pub fn build_ptx_kernels(
         size_warnings.extend(ws);
     }
     Ok((out, size_warnings))
+}
+
+/// 2026-11-29: the derived PTX value path uses binary32 registers and only
+/// preserves binary16/binary32 array storage. Validate the analyzed array
+/// effects before choosing any kernel strategy. This prevents the same
+/// integer-as-float writes seen in the guarded dispatch fixture. Remove the
+/// restriction when typed lowering covers these effects on device.
+fn validate_ptx_array_storage(
+    node: &str,
+    shape: &crate::analysis::accel::KernelShape,
+    layout: &crate::backend::spirv::runner::SsboLayout,
+) -> Result<(), String> {
+    let incompatible = layout.fields.iter().find(|field| {
+        field.is_array
+            && !(field.type_is_float && matches!(field.elem_bytes, 2 | 4))
+            && (shape.read_buffers.contains(&field.name)
+                || shape.write_buffers.contains(&field.name))
+    });
+    let Some(field) = incompatible else {
+        return Ok(());
+    };
+    Err(format!(
+        "node '{node}' accesses array '{}', whose representation the CUDA backend cannot preserve. Use the Vulkan backend (--backend spirv) for this program",
+        field.name
+    ))
 }
 
 #[cfg(test)]

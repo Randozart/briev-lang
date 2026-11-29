@@ -45,6 +45,8 @@ fn abv_build_creates_output_and_preserves_both_guards() {
     let runner = std::fs::read_to_string(out.join("guarded_runner.c")).expect("emitted runner");
     assert!(runner.contains("kernel node 'choose_left'"));
     assert!(runner.contains("kernel node 'choose_right'"));
+    assert!(runner.contains("static const uint32_t kp0_len = 0u;"));
+    assert!(runner.contains("static const uint32_t kp1_len = 0u;"));
     let left_table = runner
         .split_once("static BrievField k0_fields[] = {")
         .and_then(|(_, tail)| tail.split_once("};"))
@@ -61,6 +63,23 @@ fn abv_build_creates_output_and_preserves_both_guards() {
         let path = out.join(format!("guarded_{name}.spv"));
         assert!(std::fs::metadata(path).expect("emitted kernel").len() > 20);
     }
+}
+
+#[test]
+fn explicit_ptx_build_rejects_unsupported_integer_array_storage() {
+    let project = tempfile::tempdir().expect("create project");
+    staged_program(project.path());
+    let result = run_in(
+        project.path(),
+        &["build", "guarded.abv", "--backend", "ptx"],
+    );
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        stderr.contains("node 'choose_left' accesses array 'input'"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Use the Vulkan backend"), "{stderr}");
 }
 
 #[test]

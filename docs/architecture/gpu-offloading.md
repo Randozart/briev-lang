@@ -214,6 +214,13 @@ set. Read-only buffers and host-owned counters stay out of this transfer. A
 failed ranged readback leaves host state untouched. Other drivers use their
 existing staging path. Image downloads use a separate driver callback.
 
+Derived CUDA kernels currently admit binary16 and binary32 array storage.
+The PTX builder checks the arrays a kernel reads or writes before lowering.
+An unsupported array representation makes a PTX-only build fail with a
+diagnostic. The dual-image build keeps its portable SPIR-V kernels. Lifting
+this restriction requires typed PTX loads, arithmetic, conversions and
+stores, verified against the same results on CUDA and Vulkan.
+
 ### The buffer-contract Foreach fix (found BY the gate's negative test)
 
 collect_stmt_buffers had no Foreach arm — cooperative kernels'

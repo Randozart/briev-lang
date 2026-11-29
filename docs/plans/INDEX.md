@@ -5,6 +5,10 @@ reference-only (never retroactively edited — AGENTS.md Rule 13).
 
 **Suite state:** `cargo test --lib` 3732 green (2026-11-12, incl. 7 owned-storage tests); daily corpus 41 green; quick gate 36 green; Task Board structured Chrome/API green; full runtime suite green; browser host/heap/snapshot gates green; determinism quick green.
 
+**GPU qualification (2026-11-29).** The [GPU correctness and effects plan](2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+tracks typed CUDA lowering, per-image write effects and matched device
+benchmarks. The first increment guards derived PTX array storage.
+
 **Production correctness strategy (adopted 2026-11-15):**
 [Production compiler correctness: evidence, oracles, and an execution plan](2026-11-14-production-correctness-strategy.md)
 preserves the audit of upstream `e9169750`. The
