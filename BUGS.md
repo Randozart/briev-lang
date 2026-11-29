@@ -20,6 +20,20 @@ The enabled array is wrong too. Its numeric lowering needs an independent
 check before this fixture can qualify CUDA. The Vulkan lane produced all four
 expected endpoints.
 
+The [written-field readback](benchmarks/results/2026-11-29-cuda-written-field-readback.md)
+now leaves the unfired CUDA node's array at zero. On the same fixture and
+GPU, the enabled array still reports `1065353216` at both endpoints. The
+open discrepancy is the enabled integer kernel's output.
+
+## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open)
+
+`benchmarks/bad_ptx_gate.sh` reports a CUDA max error of `9.89e-01` on
+both `0a603ae59` and the written-field readback candidate. The derived
+Vulkan lane passes. The fixture embeds offsets 16 and 4128 while the
+generated descriptor puts `a` at 0 and `res` at 4144. A temporary copy
+using the emitted offsets passes both lanes with zero error. The raw
+kernel keeps conservative write flags throughout.
+
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
 At `937ca53d5`, the Ubuntu package printed `1.87476027` for `sweep_sparse` and

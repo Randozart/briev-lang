@@ -45,6 +45,18 @@ fn abv_build_creates_output_and_preserves_both_guards() {
     let runner = std::fs::read_to_string(out.join("guarded_runner.c")).expect("emitted runner");
     assert!(runner.contains("kernel node 'choose_left'"));
     assert!(runner.contains("kernel node 'choose_right'"));
+    let left_table = runner
+        .split_once("static BrievField k0_fields[] = {")
+        .and_then(|(_, tail)| tail.split_once("};"))
+        .expect("choose_left field table")
+        .0;
+    for (name, write_flag) in [("input", "0"), ("left", "1"), ("i", "0")] {
+        let row = left_table
+            .lines()
+            .find(|line| line.contains(&format!("\"{name}\"")))
+            .expect("touched field");
+        assert_eq!(row.split(',').nth(5).map(str::trim), Some(write_flag));
+    }
     for name in ["choose_left", "choose_right"] {
         let path = out.join(format!("guarded_{name}.spv"));
         assert!(std::fs::metadata(path).expect("emitted kernel").len() > 20);

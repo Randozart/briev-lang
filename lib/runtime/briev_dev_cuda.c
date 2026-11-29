@@ -661,6 +661,35 @@ static int briev_dev_cuda_download_dev(void* handle) {
     return p_cuMemcpyDtoH(k->mapped_host, k->dev, k->bytes) == CUDA_SUCCESS;
 }
 
+// 2026-11-29: the resident projection includes input and intermediate arrays.
+// Pull only the written spans requested by the runtime. Removing this callback
+// restores the full-copy path through briev_dev_cuda_download_dev.
+static int briev_dev_cuda_download_ranges(void* handle,
+                                         const BrievTransferRange* ranges,
+                                         uint32_t count) {
+    BrievCudaKernel* k = (BrievCudaKernel*)handle;
+    if (!k || !k->mapped_host || !k->dev || !k->bytes) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const BrievTransferRange* r = &ranges[i];
+        if (r->offset > k->bytes || r->bytes > k->bytes - r->offset) {
+            return -1;
+        }
+    }
+    if (p_cuStreamSynchronize(cu_stream) != CUDA_SUCCESS) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const BrievTransferRange* r = &ranges[i];
+        if (p_cuMemcpyDtoH((char*)k->mapped_host + r->offset,
+                          k->dev + r->offset, r->bytes) != CUDA_SUCCESS) {
+            return -1;
+        }
+    }
+    return 1;
+}
+
 static void briev_dev_cuda_destroy_kernel(void* handle) {
     BrievCudaKernel* k = (BrievCudaKernel*)handle;
     if (!k) {
@@ -733,4 +762,5 @@ BrievDeviceDriver briev_dev_cuda = {
     briev_dev_cuda_push_strided,
     // 2026-09-18 (P1 lane-coverage fix): block-per-workitem dispatch flag.
     briev_dev_cuda_set_block_per_workitem,
+    briev_dev_cuda_download_ranges,
 };

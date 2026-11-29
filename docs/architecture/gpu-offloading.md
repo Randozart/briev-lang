@@ -204,6 +204,16 @@ is all-or-nothing per program: mixed resident/full-copy is unsound
 (full-copy packs the stale staging into VRAM). CPU-fallback coherence:
 `briev_accel_invalidate_resident` clears the seed after any CPU body.
 
+Both resident readback entry points scatter descriptor fields marked written.
+The generated runner uses the schedule's write set for ordinary kernel nodes.
+Authored PTX overrides and fused or split kernels retain conservative staging
+until their effects are carried by the emitted images. For known writes, CUDA
+requests the union of their projection byte ranges from device memory, then
+scatters in descriptor order. It waits for the stream even for an empty write
+set. Read-only buffers and host-owned counters stay out of this transfer. A
+failed ranged readback leaves host state untouched. Other drivers use their
+existing staging path. Image downloads use a separate driver callback.
+
 ### The buffer-contract Foreach fix (found BY the gate's negative test)
 
 collect_stmt_buffers had no Foreach arm — cooperative kernels'

@@ -369,7 +369,12 @@ pub fn gated_reuse_map(
 /// Emit a C `BrievField[]` table from a row subset. Empty tables get a
 /// dummy row (zero-size C arrays are invalid; the runtime never iterates it
 /// because the desc's n_fields is 0).
-fn emit_briev_field_table(out: &mut String, table_name: &str, rows: &[&RunnerField]) {
+fn emit_briev_field_table(
+    out: &mut String,
+    table_name: &str,
+    rows: &[&RunnerField],
+    array_write_flag: impl Fn(&RunnerField) -> u32,
+) {
     out.push_str(&format!("static BrievField {}[] = {{\n", table_name));
     if rows.is_empty() {
         out.push_str("    { 0, 0, 0, 0, 0, 0, 0 },\n");
@@ -382,12 +387,46 @@ fn emit_briev_field_table(out: &mut String, table_name: &str, rows: &[&RunnerFie
                 f.offset,
                 f.elem_bytes,
                 f.count,
-                if f.is_array { 1 } else { 0 },
+                if f.is_array { array_write_flag(f) } else { 0 },
                 f.proj_offset
             ));
         }
     }
     out.push_str("};\n");
+}
+
+/// 2026-11-29: ordinary runner kernels can use the schedule's node write set
+/// for readback. Retain touched-array staging for raw images and transformed
+/// schedules until each emitted image carries its own effects. To undo this
+/// selection, emit the conservative write flag for every touched array.
+fn runner_write_set<'a>(
+    kernel: &RunnerKernel,
+    program: &[TopLevel],
+    schedule: Option<&'a crate::analysis::gpu_schedule::GpuSchedule>,
+) -> Option<&'a [String]> {
+    let schedule = schedule?;
+    let name = &kernel.name;
+    if name != &kernel.owner || program.iter().any(|item| {
+        matches!(item, TopLevel::BadFn(f) if &f.name == name && f.target.as_deref() == Some("ptx"))
+    }) {
+        return None;
+    }
+    if schedule
+        .fusions
+        .iter()
+        .any(|f| &f.producer == name || &f.consumer == name)
+        || schedule
+            .chain_fusion
+            .as_ref()
+            .is_some_and(|f| &f.producer == name || &f.middle == name || &f.consumer == name)
+    {
+        return None;
+    }
+    schedule
+        .writes
+        .iter()
+        .find(|(node, _)| node == name)
+        .map(|(_, fields)| fields.as_slice())
 }
 
 fn c_ident(name: &str) -> String {
@@ -722,7 +761,12 @@ pub fn emit_runner(
     // The GLOBAL table — host layout, scalar reads, prints (all buffer
     // fields). Phase 3 enablement: the per-kernel tables below are what
     // each desc actually packs; this one is the union for diagnostics.
-    emit_briev_field_table(&mut out, "fields", &fields.iter().collect::<Vec<_>>());
+    emit_briev_field_table(
+        &mut out,
+        "fields",
+        &fields.iter().collect::<Vec<_>>(),
+        |_| 1,
+    );
     // Phase 3 enablement: the program SEED table — input arrays only (their
     // first-use txn reads them). The one-time resident seed uploads these;
     // kernel-written arrays are device-produced. Write-first reuse targets
@@ -732,14 +776,19 @@ pub fn emit_runner(
         .iter()
         .filter(|f| seed_names.iter().any(|n| n == &f.name))
         .collect();
-    emit_briev_field_table(&mut out, "seed_fields", &seed_rows);
+    emit_briev_field_table(&mut out, "seed_fields", &seed_rows, |_| 1);
     // Per-kernel touched tables — no kernel packs a field it does not touch.
     for (i, k) in kernels.iter().enumerate() {
         let rows: Vec<&RunnerField> = fields
             .iter()
             .filter(|f| k.touched_fields.iter().any(|n| n == &f.name))
             .collect();
-        emit_briev_field_table(&mut out, &format!("k{}_fields", i), &rows);
+        let writes = runner_write_set(k, program, schedule);
+        emit_briev_field_table(&mut out, &format!("k{}_fields", i), &rows, |f| {
+            writes.map_or(crate::accel_rt::BRIEV_FIELD_WRITE_UNKNOWN, |fields| {
+                u32::from(fields.contains(&f.name))
+            })
+        });
     }
     // 2026-09-02 (plan 2026-09-02-image-and-dehashtag, revised): the image
     // tables — one shared table per kernel set (the kernel's SSBO excluded
@@ -1781,6 +1830,33 @@ mod dispatch_tests {
         };
         overrides(&mut k);
         k
+    }
+
+    #[test]
+    fn readback_uses_node_writes_for_ordinary_kernels() {
+        use crate::analysis::gpu_schedule::{Fusion, GpuSchedule};
+
+        let mut k = kernel(&mut |k| k.owner = k.name.clone());
+        let mut schedule = GpuSchedule {
+            writes: vec![(k.name.clone(), vec!["out".into()])],
+            ..GpuSchedule::default()
+        };
+        let writes = runner_write_set(&k, &[], Some(&schedule)).unwrap();
+        assert_eq!(writes, ["out"]);
+        assert!(runner_write_set(&k, &[], None).is_none());
+
+        schedule.fusions.push(Fusion {
+            producer: k.name.clone(),
+            consumer: "scale".into(),
+            scale: 2.0,
+            out_field: "scaled".into(),
+            in_field: "out".into(),
+        });
+        assert!(runner_write_set(&k, &[], Some(&schedule)).is_none());
+
+        schedule.fusions.clear();
+        k.owner = "split_producer".into();
+        assert!(runner_write_set(&k, &[], Some(&schedule)).is_none());
     }
 
     /// 2026-09-30 (GEMM 4096³ CUDA IMA fix): a dual-image tensor kernel

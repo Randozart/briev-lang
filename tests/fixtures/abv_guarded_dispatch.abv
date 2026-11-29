@@ -3,11 +3,12 @@
 let mode: Int = 0;
 let i: Int = 0;
 let j: Int = 0;
+let input: Int[32];
 let left: Int[32];
 let right: Int[32];
 
 async node choose_left [i < 32 && mode == 0][i == 32] {
-    left[i] = i + 1;
+    left[i] = input[i] + i + 1;
     i = i + 1;
     term;
 };

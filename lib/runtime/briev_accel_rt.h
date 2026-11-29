@@ -49,7 +49,7 @@ typedef struct {
     uint64_t host_offset;  // byte offset of the field in the HOST %State
     uint64_t elem_bytes;   // array: element size; scalar: value size
     uint64_t count;        // array: element count; scalar: 1
-    uint32_t is_write;     // array written by the kernel (readback after)
+    uint32_t is_write;     // 0 read-only, 1 written, 2 conservatively written
     // 2026-09-01 (plan vec4-projection-layout): byte offset of the field in
     // the DEVICE projection — declared by the compiler's descriptor
     // emitters (vec4-eligible arrays are 16B-aligned there; host layouts
@@ -57,6 +57,8 @@ typedef struct {
     // compiler-owned, consumers derive.
     uint64_t proj_offset;
 } BrievField;
+
+#define BRIEV_FIELD_WRITE_UNKNOWN 2u
 
 // 2026-09-02 (plan 2026-09-02-image-and-dehashtag, revised): a texel-
 // formatted state array realized as a device storage image. NOT a
@@ -161,6 +163,11 @@ typedef struct BrievStridedCopy {
     size_t count;         // element count
 } BrievStridedCopy;
 
+typedef struct BrievTransferRange {
+    size_t offset;
+    size_t bytes;
+} BrievTransferRange;
+
 typedef struct BrievDeviceDriver {
     const char* name;            // "vulkan" | "opencl" | ...
     uint32_t capabilities;
@@ -238,6 +245,12 @@ typedef struct BrievDeviceDriver {
     // so the grid has `n` blocks (lane-mapped reduction: w = ctaid.x).
     // NULL → flat gid model.  Tail, zero-fill.
     int (*set_block_per_workitem)(void* kernel, uint32_t flag);
+    // Resident device-to-staging readback. Wait for submitted work even when
+    // count is zero. Return 1 when the requested bytes are current, 0 if the
+    // kernel has no resident results, and -1 on transfer failure.
+    // NULL retains the existing full download or directly mapped staging.
+    int (*download_ranges)(void* kernel, const BrievTransferRange* ranges,
+                           uint32_t count);
 } BrievDeviceDriver;
 
 extern BrievDeviceDriver briev_dev_cuda;
