@@ -77,7 +77,7 @@ Patches are unacceptable. There is no "go fast and break things."
    changes with targeted `git add`; never stash others' work. `git reset HEAD`
    is safe (unstaging only).
 9. **TESTS OR IT DOESN'T EXIST**: Every feature, code path, and match arm needs
-   tests. `cargo test --lib` before every commit.
+   tests. Select local checks by the per-commit checklist below.
 10. **NO PROTOTYPING**: Every optimization is a first-class pass in its proper
     module — never inline analysis into codegen as a shortcut.
 11. **EXECUTIVE REQUESTS ARE NOT OPTIONAL**: Told to fix a pattern? Do all of
@@ -374,12 +374,30 @@ contracts.
 - **Continuous commits** — commit after each logical step; auto-commit when a
   step is complete and tests pass (do not ask). `git add` only intended files;
   never amend; never use `git checkout --`/`git restore`.
-- **Per-commit checklist**: `bash scripts/gate.sh quick` green (nextest;
-  ~100 s warm), with `full` before pushes that touch shared analysis; `cargo build` no new
-  warnings; Praetor on changed files (complexity ≤ 15, lines ≤ 100, params ≤ 6;
-  `praetor validate --warn --target <dir>` per changed directory — **`--target`
-  takes a DIRECTORY, never a file**); Kani harnesses for safety-critical code;
-  update architecture docs if API contracts changed; log bugs in BUGS.md.
+- **Per-commit checklist** — select the checks from the entire change:
+  - **Prose only** (README, plans, contributor instructions, other documentation):
+    check the diff and affected local links/anchors. Run examples, commands or
+    documented workflows whose code, invocation or claimed behavior changed.
+    These checks suffice for the local commit. A Markdown file consumed as a
+    fixture or build input follows the code path.
+  - **Code or mixed changes** (including stdlib, tests, fixtures, build scripts
+    and configuration): run `bash scripts/gate.sh quick` and the compiler library
+    tests that quick excludes for conformance.
+
+    ```sh
+    cargo nextest run -p briev-compiler --lib -E 'test(~conformance_sweep)' --no-tests fail
+    ```
+
+    Without nextest, run `cargo test -p briev-compiler --lib conformance_sweep`
+    and require a successful summary with at least one test passed. Quick plus
+    this selection covers the active compiler library suite once. If quick’s
+    exclusion filter changes, update the complementary command with it.
+    Run `cargo build` with no new warnings and `praetor validate --warn --target <dir>`
+    for each changed source directory (complexity ≤ 15, lines ≤ 100, params ≤ 6). Run Kani for
+    safety-critical code and the applicable IR, device and benchmark checks.
+    Update architecture docs when API contracts change and log bugs in BUGS.md.
+  - Run `bash scripts/gate.sh full` before pushes touching shared analysis.
+    The local checklist applies alongside the existing CI and release gates.
 - **Regression guard**: inspect every match arm (silent regressions come from
   removed arms); verify optimized IR, not just tests; update architecture
   comments; never delete rationale comments — rewrite them.
@@ -423,7 +441,7 @@ contracts.
   Ad-hoc timing produces false hangs and imprecise numbers.
 - **Compare against baseline**: `bash benchmarks/compare_baseline.sh <name>`
 - **`.ll` determinism gate**: `bash benchmarks/ll_determinism_check.sh --quick`
-  (per-commit) / full mode (backend-touching commits) — compiles the corpus
+  (code commits) / full mode (backend-touching commits) — compiles the corpus
   twice in separate processes and byte-compares; enforces the sorted-HashMap
   iteration rule on emitted IR. `benchmarks/toolchain_matrix.sh` (S5-A):
   run before releases and on backend commits — per-installed-clang corpus
@@ -503,7 +521,7 @@ contracts.
 
 1. Read CLAUDE.md and this file for full context.
 2. Follow Contract-First Philosophy — never weaken contracts.
-3. Test with `cargo test --lib` before committing.
+3. Apply the per-commit checklist in Working Rules.
 4. Document bugs and root causes in BUGS.md.
 5. Never add Rust built-ins for things the standard library provides.
 6. **No prototyping**: every optimization is a first-class pass in its module.

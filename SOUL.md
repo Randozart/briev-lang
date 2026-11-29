@@ -56,7 +56,7 @@ Every decision passes these three questions:
    output → tests).
 
 7. **TESTS OR IT DOESN'T EXIST.** Every feature, code path, and branch needs
-   tests. Run the test suite before every commit.
+   tests. Select verification for each change using the [per-commit checklist](AGENTS.md#working-rules).
 
 8. **NO PROTOTYPING.** Every optimization is a first-class module in its
    proper location — never inline analysis into output as a shortcut.
