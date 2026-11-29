@@ -1,6 +1,23 @@
 # Briev: A Programming Language
-<sub>(Briev is pronounced and was formerly known as 'Brief', but that name was overrepresented.)</sub> 
-### TL;DR
+<sub>(Briev is pronounced and was formerly known as 'Brief', but that name was overrepresented.)</sub>
+
+## Native and web status
+
+Briev compiles native programs from `.bv` and browser applications from `.rbv`. Both targets are undergoing stabilization. On 29 November 2026 the native width and browser collection-snapshot fixes had landed. At `c94a1eb80`, the cross-target sweep checked 130 programs each on AArch64 Linux and wasm32 WASI with zero invalid modules. Runtime behavior has separate tests. [Width-fix verification](docs/plans/2026-11-29-native-width-regressions.md) · [Cross-target baselines](config/cross-target-baseline.toml)
+
+To try each target from the repository root:
+
+```sh
+cargo build --release --bin brievc
+./target/release/brievc build tests/tier1/checksum_smoke.bv --out target/demo/native
+./target/demo/native/checksum_smoke
+./target/release/brievc build tests/fixtures/collection_snapshot.rbv --split --out target/demo/web
+node tests/web_collection_snapshot.mjs target/demo/web/collection_snapshot.wasm
+```
+
+The native example prints `101010`. The web check boots the generated Wasm and exercises shared collections, Unicode, growth and reset. For release readiness, see the [remaining work and acceptance checks](docs/plans/2026-11-29-114936-native-web-readiness-and-artifacts.md). Earlier design decisions and handoffs are in the [plan index](docs/plans/INDEX.md) and [OpenCode archive](archive/opencode-plans).
+
+### Language features
 
 Briev is a programming language with the following features:
 
@@ -26,14 +43,12 @@ Briev is a programming language with the following features:
 - Extensible compile-time literals
 - A highlighter shipped with the repo
 
-And for those people for whom this is very important, even if the language itself is already robust enough:
-
-- A cute mascot called _Syn_
+The project mascot is _Syn_, the Cybersphinx.
 
 | <img src="assets/syn_present.png" alt="Syn showing you the logos" width="250"/><br/> <p align="center">*Syn*, the Cybersphinx<p> <p align="center"><sup><sub>(For those people who like a mascot to come with their language)</sup></sub><p> | <img src="assets/briev-logo.svg" alt="Briev" width="200"/><br/><p align="center">**Briev**<p><img src="assets/e-briev-logo.svg" alt="Electronics Briev" width="200"/><br/><p align="center">**Electronics Briev**<p><img src="assets/a-briev-logo.svg" alt="Accelerated Briev" width="200"/><br/><p align="center">**Accelerated Briev**<p> | <img src="assets/r-briev-logo.svg" alt="Rendered Briev" width="200"/><br/><p align="center">**Rendered Briev**<p><img src="assets/d-briev-logo.svg" alt="Data Briev" width="200"/><br/><p align="center">**Data Briev**<p><img src="assets/s-briev-logo.svg" alt="Silicon Briev" width="200"/><p align="center">**Silicon Briev**<p> |
 |---|---|---|
 
-## Briev Doesn't Break
+## Compilation targets
 
 Briev is a contract-enforced language designed for building verifiable state machines. It treats program execution as a series of verified state transitions rather than sequential instructions. The file extension selects the compilation target. Each one optimizes the same contract-proven logic for a different material:
 
@@ -182,16 +197,16 @@ The file extension selects which backend compiles your program (or, for `.beast`
 
 | Type | File Ext | Description | Compilation Target | Status |
 |------|----------|-------------|-------------------|--------|
-| <img src="assets/briev-icon.svg" alt="Briev" width="25"/> **Briev** | `.bv` | General-purpose systems logic | LLVM → native binary, optional SPIR-V offload | **Stable** |
+| <img src="assets/briev-icon.svg" alt="Briev" width="25"/> **Briev** | `.bv` | General-purpose systems logic | LLVM → native binary, optional SPIR-V offload | **Stabilizing** |
 | <img src="assets/a-briev-icon.svg" alt="Accelerated Briev" width="25"/> **Accelerated Briev** | `.abv` | GPU compute kernel | SPIR-V (+ PTX tier) | **Functional** |
-| <img src="assets/r-briev-icon.svg" alt="Rendered Briev" width="25"/> **Rendered Briev** | `.rbv` | Reactive web UI | WASM + JS shim | **Functional** |
+| <img src="assets/r-briev-icon.svg" alt="Rendered Briev" width="25"/> **Rendered Briev** | `.rbv` | Reactive web UI | WASM + JS shim | **Stabilizing** |
 | <img src="assets/e-briev-icon.svg" alt="Electronics Briev" width="25"/> **Electronics Briev** | `.ebv` | Electronics logic (component laws, ERC) | Electronics backend | **In development** |
 | <img src="assets/s-briev-icon.svg" alt="Silicon Briev" width="25"/> **Silicon Briev** | `.sbv` | Hardware logic graph | CIRCT → Verilog/VHDL | **Experimental** |
 | <img src="assets/d-briev-icon.svg" alt="Data Briev" width="25"/> **Data Briev** | `.dbv` / `.dbvl` | Configuration data | Parsed by Briev itself | **Stable** |
 | <img src="assets/bad-icon.svg" alt="BAD" width="25"/> **BAD** | `.bad` | Briev Assembly Dialect — portable assembly, universal core ISA, per-architecture dispatch | Cross-target native (x86_64, aarch64, riscv64, thumbv7m, PTX) | **Functional** |
 | <img src="assets/beast-icon.svg" alt="Beast" width="25"/> **Beast** | `.beast` / `.beastpack` | AST s-expression serialization for metaprogramming | `--emit-beast` format — not a compiled surface | **Format** |
 
-**Stability legend:** *Stable* = daily use; *Functional* = proven end-to-end (correctness gates green on all lanes / real-browser verified), with performance and surface work continuing; *In development / Experimental* = surface under construction; *Format* = serialized data for tooling, not a compiled surface.
+**Stabilizing** marks the native and web targets undergoing release qualification. *Stable* = daily use; *Functional* = proven end-to-end (correctness gates green on all lanes / real-browser verified), with performance and surface work continuing; *In development / Experimental* = surface under construction; *Format* = serialized data for tooling, not a compiled surface.
 
 Bare-metal targets (riscv64, Arm Cortex-M) compile from plain `.bv` via target triples — QEMU-verified, no C runtime.
 

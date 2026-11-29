@@ -457,3 +457,6 @@ examples/apps/task_board/frontend/task_board.html
 examples/counter.html
 examples/multi_page_a.html
 examples/multi_page_b.html
+
+# Preserve the previously tracked native compiler snapshot in its archive.
+!/archive/compiler-output/native/officina
