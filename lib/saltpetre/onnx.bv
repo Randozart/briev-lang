@@ -357,7 +357,7 @@ defn parse_tensor_loop(r: ProtoReader, name: String, dtype: Int, dims: List<Int>
     term tensor_from_proto(name, dtype, dims, raw, fbuf, ibuf, ext);
 };
 
-defn tensor_copy_f32(t: Tensor, bytes: String, count: Int) -> Void {
+defn tensor_copy_f32(t: Tensor, bytes: String, count: Int) [count <= t.n][true] -> Void {
     foreach i in 0..count {
         foreach b in 0..4 {
             tensor_byte_store(t, 4 * i + b, byte_at(bytes, 4 * i + b));
@@ -366,7 +366,7 @@ defn tensor_copy_f32(t: Tensor, bytes: String, count: Int) -> Void {
     term;
 };
 
-defn tensor_copy_int(t: Tensor, bytes: String, count: Int, width: Int) -> Void {
+defn tensor_copy_int(t: Tensor, bytes: String, count: Int, width: Int) [count <= t.n][true] -> Void {
     foreach i in 0..count {
         let v: Int = int_from_bytes_le(bytes, width * i, width);
         when width == 2 && v >= POW2_15 { v = v - POW2_16; };
@@ -376,7 +376,7 @@ defn tensor_copy_int(t: Tensor, bytes: String, count: Int, width: Int) -> Void {
     term;
 };
 
-defn tensor_copy_int8(t: Tensor, bytes: String, count: Int) -> Void {
+defn tensor_copy_int8(t: Tensor, bytes: String, count: Int) [count <= t.n][true] -> Void {
     foreach i in 0..count {
         let u: Int = byte_at(bytes, i);
         let v: Int = 0;

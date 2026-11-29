@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import "saltpetre/onnx.bv";
+node main [beginprogram][true] {
+    let t: Tensor = tensor_new(2);
+    tensor_copy_int8(t, "AB", 2);
+    Print#(tensor_get(t, 1) as Int as String);
+    tensor_drop(t);
+    endprogram 0;
+};
