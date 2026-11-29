@@ -52,3 +52,24 @@ Planning complete. The five implementation and release steps are pending. The st
 3. Retain both job logs and the digest consumed by the second job. A missing runtime file, a dependency on the checkout, or an output mismatch blocks promotion of those bytes. Rebuilding for publication invalidates the artifact test.
 
 The first pointer regression now passes on the development host with both emitters at O0 and O3. The quick gate passed. These results cover the local fix. Qualification on the proposed Ubuntu floor remains open.
+
+### Local qualification, 2026-11-29
+
+- The reflected local pointer round trip runs at O0/O3 on both emitters.
+  The pointer work passed 130 IR checks on each of aarch64 Linux and wasm32
+  WASI. With MovieLens 100K supplied, all three native toolchain-matrix rows
+  ran on clang 23.1.5.
+- The original #151 guard order and node examples check, including the trap
+  variant. The #153 explicit Float64 cast needed a second fix. The exact
+  trillion now survives both an annotation and an explicit cast, while a
+  widened Float32 still differs by 4096. The original #154 formatter and
+  #155 fractional JSON programs produced 1e+12 and 900000000.
+- The FFI initializer now builds, and the reference formatter trims 1.25
+  correctly. An extracted archive compiled hello in a separate project
+  with a fresh cache. The kiosk parser at 867b48a62d06908e6b2b8823b96c49db1c241513
+  exposed two missing destination bounds in the shipped ONNX library. Its
+  conv.onnx program produced x followed by 0 with those bounds declared.
+- Valgrind reproduced the residual family 1 leak on the development host.
+  The nine-byte reproducer passed with both emitters after receiver tracking
+  was corrected. Release qualification still requires the final source and
+  archive, full test results, and independent Ubuntu builds.

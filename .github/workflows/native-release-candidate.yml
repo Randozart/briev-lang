@@ -1,0 +1,89 @@
+name: Native release candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [release-candidate/native-1.0.0]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      matrix:
+        copy: [first, second]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/compiler-tools
+      - name: Start with independent build outputs
+        run: cargo clean
+      - name: Build the candidate and record its provenance
+        run: |
+          bash scripts/package_release.sh v1.0.0 target/candidate
+          git rev-parse HEAD > target/candidate/revision.txt
+          dpkg-query -W libc6 clang llvm lld z3 > target/candidate/packages.txt
+          rustc -vV > target/candidate/rustc.txt
+          cargo --version > target/candidate/cargo.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-candidate-${{ matrix.copy }}
+          path: |
+            target/candidate/*.tar.gz
+            target/candidate/*.sha256
+            target/candidate/*.txt
+          if-no-files-found: error
+  consume:
+    needs: package
+    runs-on: ubuntu-24.04
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-candidate-*
+      - name: Compare independent archives
+        run: cmp native-candidate-first/briev-v1.0.0.tar.gz native-candidate-second/briev-v1.0.0.tar.gz
+      - name: Compile and execute from a separate project
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential clang lld llvm z3
+          cd native-candidate-first
+          sha256sum -c briev-v1.0.0.tar.gz.sha256
+          test "$(cat revision.txt)" = "$GITHUB_SHA"
+          tar -xzf briev-v1.0.0.tar.gz
+          compiler="$PWD/briev-v1.0.0"
+          project=$(mktemp -d)
+          cp "$compiler/examples/hello.bv" "$project/"
+          cd "$project"
+          unset BRIEV_HOME CARGO_MANIFEST_DIR
+          "$compiler/brievc" build hello.bv --out output
+          output/hello > actual
+          printf 'hello from briev\n' > expected
+          cmp expected actual
+  ownership:
+    needs: package
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/compiler-tools
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-candidate-first
+          path: target/native-candidate
+      - name: Verify generated programs with the candidate compiler
+        env:
+          MEM_CASES: "8"
+          MEM_VALGRIND: "1"
+          MEM_FAMILY: ${{ matrix.family }}
+        run: |
+          sudo apt-get install -y --no-install-recommends valgrind
+          valgrind --version
+          cd target/native-candidate
+          sha256sum -c briev-v1.0.0.tar.gz.sha256
+          tar -xzf briev-v1.0.0.tar.gz
+          cd ../..
+          export MEM_COMPILER="$PWD/target/native-candidate/briev-v1.0.0/brievc"
+          cargo test --locked --test memory_campaign generated_memory_programs_are_memory_safe -- --exact --nocapture

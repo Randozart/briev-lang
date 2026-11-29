@@ -37,10 +37,8 @@ fn cases(family: u8) -> BoxedStrategy<Case> {
 /// Complete program per family. Every program ends `endprogram;` (exit 0) and
 /// observables go to stdout, so a nonzero exit or a signal is a real anomaly.
 ///
-/// Family 1 (`publish_into_parameter`) is a **standing finding** (2026-11-09):
-/// it detects the open publish-into-incoming-parameter leak (BUGS.md). It is
-/// kept out of the default family so `cargo test --all` stays green; the
-/// nightly lane runs it with Valgrind and tolerates the known failure.
+/// Family 1 exercises publication through an incoming receiver while scalar
+/// arguments are forwarded to a recursive allocation producer.
 fn program(case: &Case) -> String {
     match case.family {
         0 => escape_from_callee(case.size, case.depth, demo_fault()),
@@ -286,6 +284,9 @@ fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
 
 fn valgrind(binary: &Path) -> Result<(), String> {
     if Command::new("valgrind").arg("--version").output().is_err() {
+        if valgrind_explicit() {
+            return Err("MEM_VALGRIND requires valgrind on PATH".into());
+        }
         return Ok(());
     }
     let output = Command::new("timeout")
@@ -318,7 +319,7 @@ fn compare(case: &Case, directory: &Path) -> Result<(), String> {
     checked(
         Command::new("timeout")
             .arg("60")
-            .arg(env!("CARGO_BIN_EXE_brievc"))
+            .arg(std::env::var_os("MEM_COMPILER").unwrap_or_else(|| env!("CARGO_BIN_EXE_brievc").into()))
             .current_dir(root)
             .env("BRIEV_HOME", root)
             .arg("build")

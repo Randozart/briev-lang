@@ -38,10 +38,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Memory campaign (family ${{ matrix.family }})
-        # Family 1 covers publish-into-incoming-parameter (fixed by PR #81).
-        # Keep it non-blocking as a regression sentinel: a red result there is
-        # a real defect report, never hidden.
-        continue-on-error: ${{ matrix.family == 1 }}
         env:
           MEM_CASES: ${{ github.event.inputs.cases || '8' }}
           MEM_VALGRIND: "1"
