@@ -19,9 +19,11 @@
 // URI Components
 // ===== NATIVE DEFINITIONS =====
 
+import { count_char } from "std/string.bv";
+
 // Simple hex digit to int
 
-defn hex_digit_to_int(c: String) [CharCount#(c) == 1][term >= 0 && term <= 15] -> Int {
+defn hex_string_digit_to_int(c: String) [CharCount#(c) == 1][term >= 0 && term <= 15] -> Int {
   when c == "0" { term 0; };
   when c == "1" { term 1; };
   when c == "2" { term 2; };
@@ -42,7 +44,7 @@ defn hex_digit_to_int(c: String) [CharCount#(c) == 1][term >= 0 && term <= 15] -
 };
 
 // Int to hex digit
-defn int_to_hex_digit(n: Int) [n >= 0 && n <= 15][CharCount#(term) == 1] -> String {
+defn int_to_hex_string_digit(n: Int) [n >= 0 && n <= 15][CharCount#(term) == 1] -> String {
   when n == 0 { term "0"; };
   when n == 1 { term "1"; };
   when n == 2 { term "2"; };
@@ -66,7 +68,7 @@ defn int_to_hex_digit(n: Int) [n >= 0 && n <= 15][CharCount#(term) == 1] -> Stri
 defn byte_to_hex(b: Int) [b >= 0 && b <= 255][CharCount#(term) == 2] -> String {
   let high: Int = b / 16;
   let low: Int = b % 16;
-  term int_to_hex_digit(high) + int_to_hex_digit(low);
+  term int_to_hex_string_digit(high) + int_to_hex_string_digit(low);
 };
 
 // Simple URL encode (basic version - only encodes spaces)
@@ -92,11 +94,12 @@ defn url_encode_simple(s: String) [true][CharCount#(term) >= CharCount#(s)] -> S
 txn url_decode_loop(s: String, result: String, i: Int)
     [i < CharCount#(s)][i == CharCount#(s)] -> String
 {
-  when i + 2 < CharCount#(s) && s[i:(i+1)] == "%" && s[(i+1):(i+3)] == "20" {
+  let encoded_space: Bool = i + 2 < CharCount#(s) && s[i:(i+1)] == "%" && s[(i+1):(i+3)] == "20";
+  when encoded_space {
     result = result + " ";
     i = i + 3;
   };
-  when !(i + 2 < CharCount#(s) && s[i:(i+1)] == "%" && s[(i+1):(i+3)] == "20") {
+  when !encoded_space {
     result = result + s[i:(i+1)];
     i += 1;
   };
@@ -111,7 +114,7 @@ defn url_decode_simple(s: String) [true][CharCount#(term) <= CharCount#(s)] -> S
 txn is_hex_loop(s: String, i: Int)
     [i < CharCount#(s)][i == CharCount#(s)] -> Bool
 {
-  when !is_hex_digit(s[i:(i+1)]) {
+  when !is_hex_digit_string(s[i:(i+1)]) {
     term false;
   };
   i += 1;
@@ -137,84 +140,22 @@ defn reverse_string(s: String) [true][CharCount#(term) == CharCount#(s)] -> Stri
   term reverse_string_loop(s, "", CharCount#(s) - 1);
 };
 
-// Count occurrences (useful for validation)
-txn count_char_loop(s: String, c: String, count: Int, i: Int)
-    [i < CharCount#(s)][i == CharCount#(s)] -> Int
-{
-  when s[i:(i+1)] == c {
-    count += 1;
-  };
-  i += 1;
-  term count;
-};
-
-defn count_char(s: String, c: String) [CharCount#(c) == 1][term >= 0] -> Int {
-  term count_char_loop(s, c, 0, 0);
-};
-
-// Simple URL decode (basic version - only decodes %20)
-defn url_decode_simple(s: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
-  let result: String = "";
-  let i: Int = 0;
-  when i < CharCount#(s) {
-    when i + 2 < CharCount#(s) && s[i:(i+1)] == "%" && s[(i+1):(i+3)] == "20" {
-      result = result + " ";
-      i = i + 3;
-    };
-    when !(i + 2 < CharCount#(s) && s[i:(i+1)] == "%" && s[(i+1):(i+3)] == "20") {
-      result = result + s[i:(i+1)];
-      i += 1;
-    };
-  };
-  term result;
-};
-
 // Check if char is hex digit
-defn is_hex_digit(c: String) [true][term == true || term == false] -> Bool {
+defn is_hex_digit_string(c: String) [true][term == true || term == false] -> Bool {
   when c >= "0" && c <= "9" { term true; };
   when c >= "a" && c <= "f" { term true; };
   when c >= "A" && c <= "F" { term true; };
   term false;
 };
 
-// Check if string is valid hex
-defn is_hex_string(s: String) [true][term == true || term == false] -> Bool {
-  when CharCount#(s) == 0 { term false; };
-  let i: Int = 0;
-  let valid: Bool = true;
-  when i < CharCount#(s) && valid {
-    when is_hex_digit(s[i:(i+1)]) {
-      valid = true;
-    };
-    when !is_hex_digit(s[i:(i+1)]) {
-      valid = false;
-    };
-    i += 1;
-  };
-  term valid;
+defn int_to_hex_digit(n: Int) [n >= 0 && n <= 15][CharCount#(term) == 1] -> String {
+  term int_to_hex_string_digit(n);
 };
 
-// Reverse string (useful for some encodings)
-defn reverse_string(s: String) [true][CharCount#(term) == CharCount#(s)] -> String {
-  when CharCount#(s) <= 1 { term s; };
-  let result: String = "";
-  let i: Int = CharCount#(s) - 1;
-  when i >= 0 {
-    result = result + s[i:(i+1)];
-    i = i - 1;
-  };
-  term result;
+defn is_hex_digit(c: String) [true][term == true || term == false] -> Bool {
+  term is_hex_digit_string(c);
 };
 
-// Count occurrences (useful for validation)
-defn count_char(s: String, c: String) [CharCount#(c) == 1][term >= 0] -> Int {
-  let count: Int = 0;
-  let i: Int = 0;
-  when i < CharCount#(s) {
-    when s[i:(i+1)] == c {
-      count += 1;
-    };
-    i += 1;
-  };
-  term count;
+defn hex_digit_to_int(c: String) [CharCount#(c) == 1][term >= 0 && term <= 15] -> Int {
+  term hex_string_digit_to_int(c);
 };

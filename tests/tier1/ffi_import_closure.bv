@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import "ffi/init.bv";
+node entry [beginprogram][true] {
+    when CharCount#("a") == 1 { Print#(count_char("ababa", "a") as String); };
+    Print#(reverse_string("abc"));
+    Print#(url_decode_simple("%20%20x%20"));
+    endprogram Print#("|");
+};

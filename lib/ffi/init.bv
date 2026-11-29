@@ -14,5 +14,9 @@ import "std/io";
 import "std/string";
 import "std/time";
 import "std/collections";
-import "std/encoding";
+// The character library also exports is_hex_digit(Char). Keep the String
+// predicate accessible under an explicit name in the combined interface.
+import { hex_string_digit_to_int, int_to_hex_string_digit, byte_to_hex, url_encode_simple,
+         url_decode_simple, is_hex_string, reverse_string,
+         is_hex_digit_string } from "std/encoding";
 import "std/json";
