@@ -2791,14 +2791,14 @@ fn codegen(
                     .map(|p| p.to_path_buf()),
             )?;
             let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
-            let out_path = out.replace(".ll", ".spv");
+            let out_path = Path::new(&out).with_extension("spv");
+            create_runner_output_dir(&out_path)?;
             if kernels.len() == 1 {
                 std::fs::write(&out_path, &kernels[0].spirv)
-                    .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
-                println!("wrote {}", out_path);
+                    .map_err(|e| format!("cannot write '{}': {}", out_path.display(), e))?;
+                println!("wrote {}", out_path.display());
             } else {
-                let stem = std::path::Path::new(&out_path)
-                    .with_extension("")
+                let stem = out_path.with_extension("")
                     .to_string_lossy()
                     .to_string();
                 for k in &kernels {
@@ -2808,29 +2808,9 @@ fn codegen(
                     println!("wrote {}", p);
                 }
             }
-            // 2026-08-31 (plan abv-gpu-by-default item 4): .abv is PURE GPU
-            // code — emit the standalone runner (a self-contained C program
-            // embedding one .spv per kernel + the reactive scheduler). The
-            // user compiles it with any C compiler; `brievc run x.abv` does
-            // it automatically.
-            // `kernels` was built above (the .spv artifacts' single source);
-            // `brievc run x.abv` (Track A) drives the linked GPU runtime
-            // in-process — no runner .c file, no cc round trip.
-            if opts.run {
-                let prog = briev_compiler::backend::spirv::runner::prepare_run(
-                    items,
-                    universe,
-                    opts.int_bits,
-                    &kernels,
-                    Some(&analysis.gpu_schedule),
-                )?;
-                let counters = briev_compiler::gpu_rt::run_program(&prog)?;
-                for (k, c) in kernels.iter().zip(counters.iter()) {
-                    println!("[run] node '{}' finished: counter = {}", k.name, c);
-                }
-                output = String::new();
-                return Ok((output, ".spv"));
-            }
+            // 2026-11-29 (ABV runner parity): both routes use the emitted
+            // reactor. The retired CLI loop launched disabled kernels and
+            // derived geometry separately. See the guarded-dispatch fixture.
             let runner = briev_compiler::backend::spirv::runner::emit_runner(
                 items,
                 universe,
@@ -2838,37 +2818,19 @@ fn codegen(
                 &kernels,
                 Some(&analysis.gpu_schedule),
             )?;
-            let runner_path = out_path.replace(".spv", "_runner.c");
-            std::fs::write(&runner_path, &runner)
-                .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
-            // The runner #includes the runtime (single TU) — copy the
-            // runtime AND its device drivers beside it.
-            let rt_dir = briev_compiler::resource_root().join("lib/runtime");
-            let rt_dir_out = std::path::Path::new(&runner_path)
-                .parent()
-                .map(|d| d.to_path_buf())
-                .unwrap_or_else(std::path::PathBuf::new);
-            // 2026-09-21 (Family K): the header + the Rust-built
-            // orchestration archive + the driver archive. Runner cc line:
-            //   cc ... runner.c -I. -L. -lbriev_accel_rt -lbriev_gpu_rt -ldl -lpthread -lm
-            let briv_out = briev_compiler::resource_root().join("target/compiler-in-briv");
-            let rt_files = [
-                ("briev_accel_rt.h", rt_dir.as_path()),
-                ("libbriev_accel_rt.a", briv_out.as_path()),
-                ("libbriev_gpu_rt.a", briv_out.as_path()),
-            ];
-            for (rt_file, src_dir) in rt_files {
-                let dest = rt_dir_out.join(rt_file);
-                std::fs::copy(src_dir.join(rt_file), &dest).map_err(|e| {
-                    format!(
-                        "cannot copy runtime '{}' to '{}': {}",
-                        rt_file,
-                        dest.display(),
-                        e
-                    )
-                })?;
+            let runner_stem = out_path.with_extension("");
+            let runner_path = runner_stem.with_file_name(format!(
+                "{}_runner.c",
+                runner_stem.file_name().ok_or("missing runner name")?.to_string_lossy()
+            ));
+            std::fs::write(&runner_path, runner)
+                .map_err(|e| format!("cannot write '{}': {e}", runner_path.display()))?;
+            stage_accel_runner_runtime(&runner_path)?;
+            println!("wrote {}", runner_path.display());
+            if opts.run {
+                run_accel_runner(&runner_path)?;
+                return Ok((String::new(), ".spv"));
             }
-            println!("wrote {}", runner_path);
             output = String::new();
             ".spv"
         }
@@ -2917,31 +2879,7 @@ fn codegen(
             let runner_path = out_path.replace(".ptx", "_runner.c");
             std::fs::write(&runner_path, &runner)
                 .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
-            let rt_dir = briev_compiler::resource_root().join("lib/runtime");
-            let rt_dir_out = std::path::Path::new(&runner_path)
-                .parent()
-                .map(|d| d.to_path_buf())
-                .unwrap_or_else(std::path::PathBuf::new);
-            // 2026-09-21 (Family K): the header + the Rust-built
-            // orchestration archive + the driver archive. Runner cc line:
-            //   cc ... runner.c -I. -L. -lbriev_accel_rt -lbriev_gpu_rt -ldl -lpthread -lm
-            let briv_out = briev_compiler::resource_root().join("target/compiler-in-briv");
-            let rt_files = [
-                ("briev_accel_rt.h", rt_dir.as_path()),
-                ("libbriev_accel_rt.a", briv_out.as_path()),
-                ("libbriev_gpu_rt.a", briv_out.as_path()),
-            ];
-            for (rt_file, src_dir) in rt_files {
-                let dest = rt_dir_out.join(rt_file);
-                std::fs::copy(src_dir.join(rt_file), &dest).map_err(|e| {
-                    format!(
-                        "cannot copy runtime '{}' to '{}': {}",
-                        rt_file,
-                        dest.display(),
-                        e
-                    )
-                })?;
-            }
+            stage_accel_runner_runtime(Path::new(&runner_path))?;
             println!("wrote {}", runner_path);
             output = String::new();
             ".ptx"
@@ -3087,6 +3025,63 @@ fn emit_hir_snapshot(
 /// Returns items and universe at the Typed stage, ready for beastpack serialization.
 /// Used by `brievc bounty` — additive new function, no existing paths modified.
 
+fn create_runner_output_dir(path: &Path) -> Result<(), String> {
+    let parent = runner_directory(path);
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create output dir '{}': {e}", parent.display()))
+}
+
+fn runner_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn stage_accel_runner_runtime(runner: &Path) -> Result<(), String> {
+    let root = briev_compiler::resource_root();
+    let installed = root.join("lib/runtime");
+    let checkout = root.join("target/compiler-in-briv");
+    let directory = runner_directory(runner);
+    for name in ["briev_accel_rt.h", "libbriev_accel_rt.a", "libbriev_gpu_rt.a"] {
+        let source = installed.join(name);
+        let source = if source.is_file() { source } else { checkout.join(name) };
+        let dest = directory.join(name);
+        if std::fs::canonicalize(&source).ok().zip(std::fs::canonicalize(&dest).ok())
+            .is_some_and(|(src, dst)| src == dst) {
+            continue;
+        }
+        std::fs::copy(&source, &dest)
+            .map_err(|e| format!("cannot stage GPU runtime '{}': {e}", source.display()))?;
+    }
+    Ok(())
+}
+
+fn run_accel_runner(runner: &Path) -> Result<(), String> {
+    let directory = runner_directory(runner);
+    let binary = runner.with_extension("");
+    let linked = Command::new("cc")
+        .args(["-O2", "-DBRIEV_RUN_SUMMARY", "-I"])
+        .arg(directory)
+        .arg(runner)
+        .arg(directory.join("libbriev_accel_rt.a"))
+        .arg(directory.join("libbriev_gpu_rt.a"))
+        .args(["-ldl", "-lpthread", "-lm", "-o"])
+        .arg(&binary)
+        .status()
+        .map_err(|e| format!("cannot start cc for GPU runner: {e}"))?;
+    if !linked.success() {
+        return Err(format!("GPU runner link failed ({linked})"));
+    }
+    let binary = std::fs::canonicalize(&binary)
+        .map_err(|e| format!("cannot locate GPU runner '{}': {e}", binary.display()))?;
+    let status = Command::new(&binary).status()
+        .map_err(|e| format!("cannot start GPU runner '{}': {e}", binary.display()))?;
+    if !status.success() {
+        return Err(format!("GPU runner failed ({status})"));
+    }
+    Ok(())
+}
+
 /// Determine the output `.ll` file path from the input path and optional output directory.
 fn determine_out_path(file_path: &str, out_dir: Option<&str>) -> Result<String, String> {
     let p = Path::new(file_path);
@@ -3095,15 +3090,8 @@ fn determine_out_path(file_path: &str, out_dir: Option<&str>) -> Result<String, 
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("cannot determine output path from '{}'", file_path))?;
 
-    let parent = match out_dir {
-        Some(dir) => dir.trim_end_matches('/').to_string(),
-        None => p
-            .parent()
-            .map(|d| d.to_string_lossy().to_string())
-            .unwrap_or_else(|| ".".to_string()),
-    };
-
-    Ok(format!("{}/{}.ll", parent, base))
+    let parent = out_dir.map(Path::new).unwrap_or_else(|| runner_directory(p));
+    Ok(parent.join(format!("{base}.ll")).to_string_lossy().into_owned())
 }
 
 /// 2026-09-22: whether any top-level item is an authored machine entry —

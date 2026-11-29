@@ -22,6 +22,8 @@ fn checked(command: &mut Command) {
 fn fixture(root: &Path) {
     for relative in [
         "target/release/brievc",
+        "target/compiler-in-briv/libbriev_accel_rt.a",
+        "target/compiler-in-briv/libbriev_gpu_rt.a",
         "lib/std/prelude.bv",
         "lib/runtime/briev_rt.c",
         "config/targets.toml",
@@ -113,6 +115,12 @@ fn release_archive_resources_are_direct_and_repeatable() {
         "NOTICE",
     ] {
         assert_eq!(fs::read_to_string(tree.join(relative)).unwrap(), relative);
+    }
+    for archive in ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"] {
+        assert_eq!(
+            fs::read(tree.join("lib/runtime").join(archive)).unwrap(),
+            fs::read(root.join("target/compiler-in-briv").join(archive)).unwrap(),
+        );
     }
     assert!(!tree.join("lib/ffi/native/target").exists());
     assert!(!tree.join("config/config").exists());

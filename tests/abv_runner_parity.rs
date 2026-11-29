@@ -1,0 +1,115 @@
+// ===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// ===----------------------------------------------------------------------===//
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn run_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new("timeout")
+        .arg("45")
+        .arg(env!("CARGO_BIN_EXE_brievc"))
+        .args(args)
+        .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
+        .current_dir(dir)
+        .output()
+        .expect("run brievc")
+}
+
+fn staged_program(dir: &Path) {
+    std::fs::write(
+        dir.join("guarded.abv"),
+        include_bytes!("fixtures/abv_guarded_dispatch.abv"),
+    )
+    .expect("stage GPU program");
+}
+
+fn successful(result: Output) -> String {
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).expect("UTF-8 output")
+}
+
+#[test]
+fn abv_build_creates_output_and_preserves_both_guards() {
+    let project = tempfile::tempdir().expect("create project");
+    staged_program(project.path());
+    successful(run_in(
+        project.path(),
+        &["build", "guarded.abv", "--out", "new/nested"],
+    ));
+    let out = project.path().join("new/nested");
+    let runner = std::fs::read_to_string(out.join("guarded_runner.c")).expect("emitted runner");
+    assert!(runner.contains("kernel node 'choose_left'"));
+    assert!(runner.contains("kernel node 'choose_right'"));
+    for name in ["choose_left", "choose_right"] {
+        let path = out.join(format!("guarded_{name}.spv"));
+        assert!(std::fs::metadata(path).expect("emitted kernel").len() > 20);
+    }
+}
+
+#[test]
+#[ignore = "requires a GPU driver and Vulkan SPIR-V validation tools"]
+fn gpu_cli_and_packaged_runner_match() {
+    let project = tempfile::tempdir().expect("create project");
+    staged_program(project.path());
+    let cli = successful(run_in(
+        project.path(),
+        &["run", "guarded.abv", "--out", "cli"],
+    ));
+    successful(run_in(
+        project.path(),
+        &["build", "guarded.abv", "--out", "build"],
+    ));
+    let out = project.path().join("build");
+    let result = Command::new("cc")
+        .current_dir(&out)
+        .args(["-O2", "-DBRIEV_RUN_SUMMARY", "guarded_runner.c"])
+        .args([
+            "libbriev_accel_rt.a",
+            "libbriev_gpu_rt.a",
+            "-ldl",
+            "-lpthread",
+            "-lm",
+        ])
+        .args(["-o", "guarded_runner"])
+        .output()
+        .expect("link standalone runner");
+    successful(result);
+    let standalone = successful(
+        Command::new("timeout")
+            .args(["45", "./guarded_runner"])
+            .current_dir(&out)
+            .output()
+            .expect("execute standalone runner"),
+    );
+    for line in [
+        "i = 32",
+        "j = 0",
+        "[run]   left[0] = 1 | left[31] = 32",
+        "[run]   right[0] = 0 | right[31] = 0",
+    ] {
+        assert!(cli.lines().any(|actual| actual == line), "{cli}");
+        assert!(
+            standalone.lines().any(|actual| actual == line),
+            "{standalone}"
+        );
+    }
+    for name in ["choose_left", "choose_right"] {
+        let image = format!("guarded_{name}.spv");
+        let read = |dir: &str| {
+            std::fs::read(project.path().join(dir).join(&image)).expect("read emitted GPU image")
+        };
+        assert_eq!(read("cli"), read("build"), "{image}");
+        successful(
+            Command::new("spirv-val")
+                .args(["--target-env", "vulkan1.3"])
+                .arg(out.join(&image))
+                .output()
+                .expect("validate Vulkan shader"),
+        );
+    }
+}

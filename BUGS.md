@@ -1,3 +1,25 @@
+## 2026-11-29 — `brievc run` launched disabled GPU nodes (fixed)
+
+On an RTX 3060, a two-node `.abv` program with mutually exclusive mode
+guards wrote values into the disabled node’s output under `brievc run`.
+The generated C runner left its counter and buffer untouched. The CLI’s
+in-process loop walked kernel descriptors without evaluating the node
+guards. Both CLI entry points now use the generated reactor, with a
+[Vulkan regression](tests/abv_runner_parity.rs) checking both buffers and the
+emitted shader bytes. The same path now creates missing output directories.
+
+## 2026-11-29 — CUDA guarded integer runner reports incorrect arrays (open)
+
+The same [guarded fixture](tests/fixtures/abv_guarded_dispatch.abv) gives
+`i = 32`, `j = 0` on CUDA, yet the endpoints in both integer arrays read
+`1065353216`. A probe inserted after download in the pre-change standalone
+runner reproduced those exact values. Its active and inactive array
+descriptors share projection offset 64. That explains why a shared-buffer
+readback can expose the active result through the inactive descriptor.
+The enabled array is wrong too. Its numeric lowering needs an independent
+check before this fixture can qualify CUDA. The Vulkan lane produced all four
+expected endpoints.
+
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
 At `937ca53d5`, the Ubuntu package printed `1.87476027` for `sweep_sparse` and

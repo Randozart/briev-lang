@@ -175,17 +175,20 @@ ggml-cuda same-GPU anchors: GEMV 0.213ms (we win batched: 0.205ms), GEMM
 10.9ms / 12.6 TFLOP/s (our tiled: 42%; the gap IS tensor cores — their
 number on a SIMT-peak card is an fp16/tf32 path).
 
-### `brievc run x.abv` (Track A)
+### `brievc run x.abv`
 
-The RT (lib/runtime/briev_accel_rt.c) is compiled into brievc by build.rs
-(cc/ar probe-gated; the RT dlopens libvulkan at init — no link-time
-dependency). `run` reuses the SPIR-V backend's kernels + `prepare_run`
-(runner.rs — the run program shares ssbo_layout and dispatch geometry
-with the C runner: one source of truth) and drives the node phase machine
-in-process over FFI (src/gpu_rt.rs). Observable outputs: first+last
-element of each written field. The two-pass floor exists because the
-first resident launch takes the full-copy fallback (lazy staging alloc)
-and never seeds.
+The CLI links and executes the same generated host runner that `build`
+emits. The runner evaluates node guards, seeds host state, selects the
+device-specific dispatch geometry and downloads observable results. CLI
+runs include first and last array elements in the final state report and
+propagate link or execution failures. The host link uses `cc` and the GPU
+runtime archives staged alongside the source. The runtime loads device
+drivers dynamically. Installed compiler packages include the archives
+under `lib/runtime`.
+
+Measure host compilation and device initialization as cold-start costs.
+For steady-state measurements, use a linked runner and match the reference's
+input update, dispatch, synchronization and readback boundaries.
 
 ### Resident-launch soundness gate for `.bv` (Track B)
 

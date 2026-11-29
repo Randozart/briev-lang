@@ -583,6 +583,31 @@ fn emit_host_stmt(
 /// Emit the full self-contained runner C source. `kernels` = one entry per
 /// eligible node; each SPIR-V binary is a separate module whose entry point
 /// is "main".
+// 2026-11-29 (ABV runner parity): keep array observations on the CLI
+// after switching to the same executable scheduler as the build artifact.
+fn emit_run_summary(out: &mut String, fields: &[RunnerField]) {
+    out.push_str("#ifdef BRIEV_RUN_SUMMARY\n");
+    for field in fields.iter().filter(|f| f.is_array && f.count > 0) {
+        let (ty, spec, cast) = match (field.elem_bytes, field.type_is_float) {
+            (2, _) => ("uint16_t", "0x%04x", "(unsigned)"),
+            (4, true) => ("float", "%.4f", "(double)"),
+            (8, true) => ("double", "%.4f", ""),
+            (1, _) => ("int8_t", "%lld", "(long long)"),
+            (4, _) => ("int32_t", "%lld", "(long long)"),
+            (8, _) => ("int64_t", "%lld", "(long long)"),
+            _ => continue,
+        };
+        let first = field.offset;
+        let last_index = field.count - 1;
+        let last = first + last_index * u64::from(field.elem_bytes);
+        let name = &field.name;
+        out.push_str(&format!(
+            "  {{ {ty} first, last; memcpy(&first, state + {first}, sizeof(first)); memcpy(&last, state + {last}, sizeof(last)); printf(\"[run]   {name}[0] = {spec} | {name}[{last_index}] = {spec}\\n\", {cast}first, {cast}last); }}\n"
+        ));
+    }
+    out.push_str("#endif\n");
+}
+
 pub fn emit_runner(
     program: &[TopLevel],
     universe: &TypeUniverse,
@@ -963,6 +988,7 @@ pub fn emit_runner(
     for (i, k) in kernels.iter().enumerate() {
         out.push_str(&format!("  briev_accel_download({}, state);\n", i));
     }
+    emit_run_summary(&mut out, &fields);
     // Observability: dump scalar state.
     for f in &fields {
         if f.is_array {

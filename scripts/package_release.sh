@@ -33,6 +33,10 @@ git ls-files -z -- lib config plugins ':!lib/glue/generator' ':!*.archive' > "$i
 while IFS= read -r -d '' resource; do
     install -D -m 0644 "$resource" "$staging/$resource"
 done < "$inventory"
+# .abv build and run share the linked standalone GPU runner.
+for archive in libbriev_accel_rt.a libbriev_gpu_rt.a; do
+    install -D -m 0644 "target/compiler-in-briv/$archive" "$staging/lib/runtime/$archive"
+done
 # One runnable native example and one split-view example support the smoke test.
 mkdir -p "$staging/examples"
 cp examples/hello.bv "$staging/examples/hello.bv"
