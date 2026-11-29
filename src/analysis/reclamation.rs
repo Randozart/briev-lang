@@ -12,6 +12,7 @@ use crate::ast::{Expr, Statement, TopLevel};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod closed;
+pub(crate) mod publication;
 mod node_set;
 mod socket_effects;
 mod storage;
@@ -106,9 +107,8 @@ struct Graph {
     /// caller region) rather than an inert INHERIT whose allocations the
     /// caller's region would reclaim.
     incoming_store_owners: BTreeSet<String>,
-    /// 2026-11-09: publisher -> receiver parameter name (the incoming param the
-    /// store targets). Lets a call site find the argument bound to the receiver.
-    publish_receiver_param: BTreeMap<String, String>,
+    /// Call sites and receiver positions used to check where a callee publishes.
+    publication: crate::analysis::reclamation::publication::Publication,
     /// 2026-11-09: publisher -> (caller owner, receiver argument local node).
     /// `None` records a receiver argument that is not a bare caller local.
     publish_call_args: BTreeMap<String, Vec<(String, Option<Node>)>>,
@@ -153,7 +153,7 @@ impl Default for Graph {
             unsupported: BTreeSet::new(),
             methods: BTreeMap::new(),
             incoming_store_owners: BTreeSet::new(),
-            publish_receiver_param: BTreeMap::new(),
+            publication: Default::default(),
             publish_call_args: BTreeMap::new(),
             unmodeled_helpers: BTreeSet::new(),
             growers: BTreeSet::new(),
@@ -225,6 +225,7 @@ impl Graph {
     }
 
     fn solve(&mut self) {
+        self.publication.resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
         while self.propagate_once() {}
         for constraint in self.constraints.clone() {
             match constraint {

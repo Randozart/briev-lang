@@ -576,11 +576,8 @@ impl Builder<'_> {
             return;
         }
         if let Expr::Identifier(root_name) = root {
-            if self.param_names.contains(root_name.as_str()) {
-                self.graph.incoming_store_owners.insert(self.owner.into());
-                self.graph
-                    .publish_receiver_param
-                    .insert(self.owner.into(), root_name.clone());
+            if let Some(index) = self.parameter_index(root_name) {
+                self.graph.publication.store(self.owner, index);
             }
         }
     }
@@ -1250,19 +1247,15 @@ impl Builder<'_> {
     fn call(&mut self, name: &str, arguments: &[Expr]) -> Node {
         let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
         if let Some(generic) = self.graph.generics.get(name).cloned() {
-            let result = self.specialize(&generic, arguments, &args);
-            self.propagate_incoming_store(name, arguments);
-            return result;
+            return self.specialize(&generic, arguments, &args);
         }
         if let Some(target) = self.free_member_target(name, arguments) {
             let result = self.call_nodes(&target, &args);
             self.record_publish_call(&target, arguments);
-            self.propagate_incoming_store(&target, arguments);
             return result;
         }
         let result = self.call_nodes(name, &args);
         self.record_publish_call(name, arguments);
-        self.propagate_incoming_store(name, arguments);
         result
     }
 
@@ -1270,30 +1263,22 @@ impl Builder<'_> {
     /// a bare non-parameter local identifier for the receiver parameter. The
     /// escape check runs later (post-solve) in `Graph::site_is_safe`.
     fn record_publish_call(&mut self, target: &str, arguments: &[Expr]) {
-        let Some(receiver) = self.graph.publish_receiver_param.get(target).cloned() else {
+        use crate::analysis::reclamation::publication::Argument;
+        if !self.graph.bodies.contains_key(target) {
             return;
-        };
-        let Some(index) = self
-            .graph
-            .bodies
-            .get(target)
-            .and_then(|(params, _)| params.iter().position(|(name, _)| name == &receiver))
-        else {
-            return;
-        };
-        let local = match arguments.get(index) {
-            Some(Expr::Identifier(name))
-                if self.bindings.contains_key(name) && !self.param_names.contains(name) =>
-            {
-                Some(self.binding(name))
-            }
-            _ => None,
-        };
-        self.graph
-            .publish_call_args
-            .entry(target.into())
-            .or_default()
-            .push((self.owner.into(), local));
+        }
+        let args = arguments.iter().map(|arg| {
+            let parameter = projection_root_and_path(arg).and_then(|(root, _)| match root {
+                Expr::Identifier(name) => self.parameter_index(name),
+                _ => None,
+            });
+            let local = match arg {
+                Expr::Identifier(name) if !self.param_names.contains(name) => self.bindings.get(name).copied(),
+                _ => None,
+            };
+            Argument { parameter, local }
+        }).collect();
+        self.graph.publication.call(self.owner, target, args);
     }
 
     /// 2026-11-08: does this value expression produce (or name) storage that can
@@ -1307,30 +1292,8 @@ impl Builder<'_> {
         }
     }
 
-    /// 2026-11-08: propagate a callee's publish-into-incoming-parameter effect
-    /// to this callable at any argument projection depth. When the caller passes
-    /// an argument that is (or is rooted at) one of its own parameters — a bare
-    /// parameter, a field projection such as `w.t`, or a longer chain — and the
-    /// callee stores allocating storage into an incoming receiver, then this
-    /// callable likewise publishes into caller-owned memory. Without this the
-    /// caller was misclassified as a reclaimable function-region and its
-    /// teardown freed storage the caller still references (WebSocket key case).
-    /// Over-approximating here is safe: a barrier only disables region reclamation.
-    fn propagate_incoming_store(&mut self, callee: &str, arguments: &[Expr]) {
-        if !self.graph.incoming_store_owners.contains(callee) {
-            return;
-        }
-        let publishes = arguments.iter().any(|argument| {
-            projection_root_and_path(argument)
-                .map(|(root, _)| match root {
-                    Expr::Identifier(root_name) => self.param_names.contains(root_name.as_str()),
-                    _ => false,
-                })
-                .unwrap_or(false)
-        });
-        if publishes {
-            self.graph.incoming_store_owners.insert(self.owner.into());
-        }
+    fn parameter_index(&self, name: &str) -> Option<usize> {
+        self.graph.bodies.get(self.owner)?.0.iter().position(|(param, _)| param == name)
     }
 
     fn free_member_target(&self, name: &str, arguments: &[Expr]) -> Option<String> {
@@ -1392,6 +1355,7 @@ impl Builder<'_> {
             register(self.graph, std::slice::from_ref(&item), &live);
             build_owner(self.graph, &name);
         }
+        self.record_publish_call(&name, arguments);
         self.call_nodes(&name, args)
     }
 

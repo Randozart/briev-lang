@@ -3115,7 +3115,7 @@ same shape still leaks. The publisher barrier is correctly dropped (the emitted
 `publish` is INHERIT), so this is a distinct reclamation-of-recursive-producer
 defect, not the barrier. Logged below.
 
-## Recursive producer allocation is not reclaimed into the caller region — OPEN 2026-11-09
+## Recursive producer allocation is not reclaimed into the caller region — diagnosed 2026-11-29
 
 Distinct from the publish-barrier leak above. Repro variant where `make` recurses:
 
@@ -3129,6 +3129,16 @@ defn publish(h: Holder) -> Bool { h.addr = make(1); term true; };
 leave; Valgrind instead reports it definitely lost. The non-recursive variant is
 clean. Root cause is in how a recursive producer's allocation is (not) adopted
 by the active region — needs a dedicated investigation.
+
+**2026-11-29 reproduction and correction.** A control with a recursive
+producer and constant producer arguments is Valgrind-clean on the pre-fix
+candidate. Family 1 leaks even at recursion depth zero. Its caller forwards
+depth and size alongside a locally owned receiver. The previous analysis
+treated either forwarded parameter as a possible publication receiver and
+suspended the caller's region. The emitted producer already called
+`__briev_region_malloc`. The AST and HIR builders now record receiver
+positions and solve forwarding across call edges. The nine-byte regression
+prints 9 with zero definite losses and zero Memcheck errors on both emitters.
 
 ## Reclamation set unions dominate large application compilation — FIX IMPLEMENTED 2026-11-09
 

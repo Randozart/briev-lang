@@ -55,7 +55,7 @@ pub(super) struct Graph {
     pub(super) incoming_store_owners: BTreeSet<String>,
     pub(super) unmodeled_helpers: BTreeSet<String>,
     pub(super) growers: BTreeSet<String>,
-    pub(super) publish_receiver_param: BTreeMap<String, String>,
+    pub(super) publication: crate::analysis::reclamation::publication::Publication,
     pub(super) publish_call_args: BTreeMap<String, Vec<(String, Option<Node>)>>,
 }
 
@@ -91,7 +91,7 @@ impl Default for Graph {
             incoming_store_owners: BTreeSet::new(),
             unmodeled_helpers: BTreeSet::new(),
             growers: BTreeSet::new(),
-            publish_receiver_param: BTreeMap::new(),
+            publication: Default::default(),
             publish_call_args: BTreeMap::new(),
         }
     }
@@ -151,6 +151,7 @@ impl Graph {
     }
 
     pub(super) fn solve(&mut self) {
+        self.publication.resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
         while self.propagate_once() {}
         for constraint in self.constraints.clone() {
             match constraint {

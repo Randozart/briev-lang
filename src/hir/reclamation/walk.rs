@@ -548,11 +548,8 @@ impl Builder<'_> {
             return;
         }
         if let HirExprKind::Identifier(root_name) = &root.kind {
-            if self.param_names.contains(root_name.as_str()) {
-                self.graph.incoming_store_owners.insert(self.owner.into());
-                self.graph
-                    .publish_receiver_param
-                    .insert(self.owner.into(), root_name.clone());
+            if let Some(index) = self.parameter_index(root_name) {
+                self.graph.publication.store(self.owner, index);
             }
         }
     }
@@ -1358,19 +1355,15 @@ impl Builder<'_> {
     fn call(&mut self, name: &str, arguments: &[HirExpr]) -> Node {
         let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
         if let Some(generic) = self.graph.generics.get(name).cloned() {
-            let result = self.specialize(&generic, arguments, &args);
-            self.propagate_incoming_store(name, arguments);
-            return result;
+            return self.specialize(&generic, arguments, &args);
         }
         if let Some(target) = self.free_member_target(name, arguments) {
             let result = self.call_nodes(&target, &args);
             self.record_publish_call(&target, arguments);
-            self.propagate_incoming_store(&target, arguments);
             return result;
         }
         let result = self.call_nodes(name, &args);
         self.record_publish_call(name, arguments);
-        self.propagate_incoming_store(name, arguments);
         result
     }
 
@@ -1407,31 +1400,22 @@ impl Builder<'_> {
     }
 
     fn record_publish_call(&mut self, target: &str, arguments: &[HirExpr]) {
-        let Some(receiver) = self.graph.publish_receiver_param.get(target).cloned() else {
+        use crate::analysis::reclamation::publication::Argument;
+        if !self.graph.bodies.contains_key(target) {
             return;
-        };
-        let Some(index) = self
-            .graph
-            .bodies
-            .get(target)
-            .and_then(|(params, _)| params.iter().position(|(name, _)| name == &receiver))
-        else {
-            return;
-        };
-        let local = match arguments.get(index) {
-            Some(HirExpr {
-                kind: HirExprKind::Identifier(name),
-                ..
-            }) if self.bindings.contains_key(name) && !self.param_names.contains(name) => {
-                Some(self.binding(name))
-            }
-            _ => None,
-        };
-        self.graph
-            .publish_call_args
-            .entry(target.into())
-            .or_default()
-            .push((self.owner.into(), local));
+        }
+        let args = arguments.iter().map(|arg| {
+            let parameter = projection_root_and_path(arg).and_then(|(root, _)| match &root.kind {
+                HirExprKind::Identifier(name) => self.parameter_index(name),
+                _ => None,
+            });
+            let local = match &arg.kind {
+                HirExprKind::Identifier(name) if !self.param_names.contains(name) => self.bindings.get(name).copied(),
+                _ => None,
+            };
+            Argument { parameter, local }
+        }).collect();
+        self.graph.publication.call(self.owner, target, args);
     }
 
     fn value_allocates(&self, expr: &HirExpr) -> bool {
@@ -1441,23 +1425,8 @@ impl Builder<'_> {
         }
     }
 
-    fn propagate_incoming_store(&mut self, callee: &str, arguments: &[HirExpr]) {
-        if !self.graph.incoming_store_owners.contains(callee) {
-            return;
-        }
-        let publishes = arguments.iter().any(|argument| {
-            projection_root_and_path(argument)
-                .map(|(root, _)| match &root.kind {
-                    HirExprKind::Identifier(root_name) => {
-                        self.param_names.contains(root_name.as_str())
-                    }
-                    _ => false,
-                })
-                .unwrap_or(false)
-        });
-        if publishes {
-            self.graph.incoming_store_owners.insert(self.owner.into());
-        }
+    fn parameter_index(&self, name: &str) -> Option<usize> {
+        self.graph.bodies.get(self.owner)?.0.iter().position(|(param, _)| param == name)
     }
 
     fn free_member_target(&self, name: &str, arguments: &[HirExpr]) -> Option<String> {
@@ -1517,6 +1486,7 @@ impl Builder<'_> {
             register_definition(self.graph, &definition);
             build_owner(self.graph, &name);
         }
+        self.record_publish_call(&name, arguments);
         self.call_nodes(&name, args)
     }
 

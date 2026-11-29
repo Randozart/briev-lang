@@ -1361,3 +1361,11 @@ Ownership analysis omitted trait default bodies and concrete free-call member re
 ## Tuple field ownership provenance (2026-11-06)
 
 Tuple construction and destructuring merged unrelated fields. A scalar/string key inherited pointer contents from its paired value, making a synchronous send appear to publish the entire graph. Preserve index-labelled tuple fields through construction, let destructuring, and tuple patterns; raw memory loads remain conservative. Regressions exercise safe unselected fields and genuinely escaping selected/raw fields.
+
+For storage published through an incoming receiver, the AST and HIR walks
+record the parameter position of each receiver and the corresponding arguments
+at call sites. Forwarding composes across calls until the receiver sets stop
+changing. A scalar argument forwarded alongside a local receiver therefore
+leaves the caller's allocation region active. A receiver passed through an
+incoming projection retains the publication barrier. The separate escape
+analysis still determines whether a local actually survives its caller.
