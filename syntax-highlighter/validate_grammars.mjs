@@ -206,6 +206,38 @@ if (parsed.rbv && !parsed.rbv.patterns.some((x) => x.include === "source.briev")
   fail("rbv: source.briev include missing — Briev-as-default must color");
 ok(`corpus smoke (${positive.length} positive, ${negatives.length + 1} negative)`);
 
+// Check the actual captures, including the expansion marker. Other smoke
+// checks only require a rule with a matching scope somewhere in the grammar.
+const core = parsed.briev.repository;
+const declaration = new RegExp(core["compiletime-keywords"].patterns[0].match);
+const expansion = new RegExp(core["macro-calls"].patterns[0].match);
+const macroCases = [
+  [declaration, "$defn softmax_fused(", ["$defn", "softmax_fused"]],
+  [declaration, "$txn scale(x: Int)", ["$txn", "scale"]],
+  [declaration, "defn scale(x: Int)", []],
+  [expansion, "let r: Int = aligned_size!(4);", ["aligned_size", "!"]],
+  [expansion, "format!(\"value: {}\", value)", ["format", "!"]],
+  [expansion, "CustomMacro ! (value)", ["CustomMacro", "!"]],
+  [expansion, "f(x)", []],
+  [expansion, "!(ready)", []],
+  [expansion, "ready != waiting", []],
+  [expansion, "Print#(value)", []],
+];
+for (const [pattern, source, expected] of macroCases) {
+  const captured = pattern.exec(source)?.slice(1) ?? [];
+  if (JSON.stringify(captured) !== JSON.stringify(expected)) {
+    fail(`macro captures for ${source}: got ${JSON.stringify(captured)}`);
+  }
+}
+for (const patterns of [parsed.briev.patterns, core.expressions.patterns]) {
+  const includes = patterns.map((rule) => rule.include);
+  const macro = includes.indexOf("#macro-calls");
+  if (macro < 0 || macro > includes.indexOf("#operators")) {
+    fail("macro calls must precede the generic operator rules");
+  }
+}
+ok(`macro captures (${macroCases.length} cases)`);
+
 // ── 5. beast atoms stay in lockstep with the serializer ──────────────────
 const serPath = join(root, "src", "beast", "serialize.rs");
 if (existsSync(serPath)) {

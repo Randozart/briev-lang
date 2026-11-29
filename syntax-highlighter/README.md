@@ -23,6 +23,8 @@ Nested dialects: `.bv` files color `bad name(…) { … }` and
   comments, quantity literals (`330Ohm`, `3.3Volt`, `4k7`), compound
   assigns (`+=` … `>>=`), hash-words (`#Lh`, `#System`, `#Link<name>`,
   `###`), retired spellings (`#Int`) marked as errors
+- **Compile-time functions**: `$defn` and `$txn` names and `name!(...)`
+  expansion calls have their own color in both Briev themes
 - **Bracket Colorization**: Matching brackets highlighted in different colors
 - **Auto-closing**: Automatically closes `{}`, `[]`, `()`, and `""`
 - **Auto-indentation**: Smart indentation for Briev code blocks

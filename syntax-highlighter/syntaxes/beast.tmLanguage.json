@@ -44,7 +44,7 @@
       "comment": "2026-10-17: the exhaustive tag-atom set extracted from src/beast/serialize.rs atom() calls — the statement/expression/type tags the serializer emits as bare atoms. Data, not vocabulary guesses (Rule 3): when serialize.rs grows a tag, this list grows with it (validate_grammars.mjs diffs the two).",
       "patterns": [
         {
-          "match": "\\b(addrof|alignment|assign|binop|block|body|call|capture|cast|constant|contract|defn|deref|expr|field|gate|guarded|ident|if|index|init|let|list|maxbits|member|members|metadata|method|named|none|outputs|param|params|parent|pin|pins|plugin|pos|post|post_authority|pre|properties|protocol|quantity|refs|slot|slots|state|statement|string|term!|term|toplevel|trigger|tuple|txn|typedef|unop|yield)\\b",
+          "match": "\\b(addrof|alignment|assign|binop|block|body|call|cast|constant|contract|defn|deref|expr|field|gate|guarded|ident|if|index|init|let|list|maxbits|member|members|metadata|method|none|outputs|param|params|parent|pin|pins|plugin|post|post_authority|pre|properties|protocol|quantity|slot|slots|state|statement|string|term!|term|toplevel|trigger|tuple|txn|typedef|unop|yield)\\b",
           "name": "support.function.tag.beast"
         }
       ]

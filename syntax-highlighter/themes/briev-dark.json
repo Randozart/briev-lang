@@ -91,6 +91,10 @@
       "settings": { "foreground": "#DCDCAA", "fontStyle": "bold" }
     },
     {
+      "scope": ["entity.name.function.macro.briev", "punctuation.definition.macro.briev"],
+      "settings": { "foreground": "#C586C0" }
+    },
+    {
       "scope": "entity.name.function.briev",
       "settings": { "foreground": "#DCDCAA" }
     },

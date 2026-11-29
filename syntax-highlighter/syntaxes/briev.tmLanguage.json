@@ -19,6 +19,9 @@
       "include": "#bad-body"
     },
     {
+      "include": "#macro-calls"
+    },
+    {
       "include": "#keywords"
     },
     {
@@ -130,6 +133,13 @@
     "compiletime-keywords": {
       "patterns": [
         {
+          "match": "(?<![a-zA-Z0-9_#$])(\\$(?:defn|txn))[ \\t]+([a-zA-Z_][a-zA-Z0-9_#$]*)(?=[ \\t]*\\()",
+          "captures": {
+            "1": { "name": "support.constant.property-value.compiletime.briev" },
+            "2": { "name": "entity.name.function.macro.briev" }
+          }
+        },
+        {
           "match": "\\$(let|const|defn|txn)\\b",
           "name": "support.constant.property-value.compiletime.briev"
         }
@@ -187,6 +197,9 @@
         },
         {
           "include": "#booleans"
+        },
+        {
+          "include": "#macro-calls"
         },
         {
           "include": "#operators"
@@ -322,7 +335,7 @@
           "name": "keyword.control.briev"
         },
         {
-          "match": "\\b(let|const|init|type|trait|proto|struct|seq|union|enum|impl|obj|cell|extern|coll|defn|txn|node|asm|render|frgn|optional|export|import|from|as|op|term|endprogram|beginprogram|defer|rollback|mutex|match|hold|test|expect|when|foreach|spawn|await|free|keep|trg|within|async|sync|vol|out|spec|pack|atomic|trap|borrow|consume|owned|shared|borrowed|box|spill|quote|mem|reg|bootstrap|acquire|bartered|break|halt|pin|program|relaxed|release)\\b",
+          "match": "\\b(let|const|init|type|trait|proto|struct|seq|union|enum|impl|obj|cell|extern|coll|defn|txn|node|approx|exact|attr|asm|render|frgn|optional|export|import|from|as|op|term|endprogram|beginprogram|defer|rollback|mutex|match|hold|test|expect|when|foreach|spawn|await|free|keep|trg|within|async|sync|vol|out|spec|pack|atomic|trap|borrow|consume|owned|shared|borrowed|box|spill|quote|mem|reg|bootstrap|acquire|bartered|break|halt|pin|program|relaxed|release)\\b",
           "name": "keyword.control.briev"
         },
         {
@@ -348,6 +361,17 @@
         {
           "match": "//.*$",
           "name": "comment.line.briev"
+        }
+      ]
+    },
+    "macro-calls": {
+      "patterns": [
+        {
+          "match": "(?<![a-zA-Z0-9_#$])([a-zA-Z_#$][a-zA-Z0-9_#$]*)[ \\t]*(!)(?=[ \\t]*\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.macro.briev" },
+            "2": { "name": "punctuation.definition.macro.briev" }
+          }
         }
       ]
     },
