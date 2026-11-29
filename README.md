@@ -74,6 +74,21 @@ For the web version, try the counter already in the repository. Its state starts
 
 Open `target/demo/web/counter.html` in a browser. The first **+** should take the seeded counter from five to six. There’s a second counter on the page so you can see what happens to the other instance when you click.
 
+### Draw the reactor
+
+Use the native counter saved above to generate a Mermaid diagram.
+
+```sh
+./target/release/brievc mermaid counter.bv > counter.mmd
+```
+
+The diagram shows top-level reactive nodes, their guards and goals, triggers, and
+the state names their guards and bodies reference or assign. These are static
+relationships. They describe where to look in the source. The diagram currently
+covers direct references by name, so a local binding that shadows a state name
+may appear as a reference to that state. Execution order, object members and
+effects reached through calls are outside this view.
+
 ## Language variants
 
 The family portraits above are the logos. These are the little symbols you’ll see on the files.

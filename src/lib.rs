@@ -100,6 +100,7 @@ pub mod watch;
 pub mod wrapper;
 
 pub mod doc;
+pub mod mermaid;
 
 pub mod optimizer;
 pub mod registry;

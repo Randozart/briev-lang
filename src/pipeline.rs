@@ -1417,7 +1417,7 @@ pub fn effective_view_html(
     }
 }
 
-fn parse_and_check(
+pub(crate) fn parse_and_check(
     file_path: &str,
     source: &str,
     opts: &BuildOptions,

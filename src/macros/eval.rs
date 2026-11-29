@@ -1662,7 +1662,7 @@ fn eval_nav_call(
         // ── Diagnostics (2026-07-23) ────────────────────────────────
         "EmitInfo$" => {
             let msg = expect_str_arg(args, 0, "EmitInfo$", scope)?;
-            println!("info: {}", msg);
+            eprintln!("info: {}", msg);
             Ok(NavValue::Void)
         }
         "EmitWarning$" => {
