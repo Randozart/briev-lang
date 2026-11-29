@@ -124,7 +124,7 @@ fn apply_directive(line: &str, d: &mut Directives, stdout: &mut String) {
 fn link_and_run(scratch: &Path, name: &str) -> Result<(String, i32), String> {
     let ll = scratch.join(format!("{name}.ll"));
     let bin = scratch.join(name);
-    let rt = Path::new(env!("CARGO_MANIFEST_DIR")).join("lib/runtime/briev_rt.c");
+    let rt = briev_compiler::resource_root().join("lib/runtime/briev_rt.c");
     let link = Command::new("clang")
         .args([
             "-O3",

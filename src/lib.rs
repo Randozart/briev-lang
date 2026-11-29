@@ -122,19 +122,18 @@ pub fn resource_root() -> std::path::PathBuf {
     if let Some(home) = configured_root("BRIEV_HOME") {
         return home;
     }
-    let executable = std::env::current_exe().ok();
-    if let Some(dir) = executable.as_deref().and_then(std::path::Path::parent) {
-        let share = dir.join("../share/briev");
-        if share.join("lib").exists() {
-            return share;
-        }
-        if dir.join("lib/std").is_dir() && dir.join("config").is_dir() {
-            return dir.to_owned();
-        }
-        let dev = dir.join("../../");
-        if dev.join("lib").exists() {
-            return dev;
-        }
+    if let Some(root) = executable_resource_root() {
+        return root;
     }
     configured_root("CARGO_MANIFEST_DIR").unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 2026-11-29: both policy and module lookup must identify a Briev resource
+/// tree. An operating-system lib directory alone is not a development tree.
+pub(crate) fn executable_resource_root() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [dir.join("../share/briev"), dir.to_owned(), dir.join("../..")]
+        .into_iter()
+        .find(|root| root.join("lib/std").is_dir())
 }

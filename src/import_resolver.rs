@@ -411,7 +411,7 @@ impl ImportResolver {
     /// Resolve the stdlib root path, trying multiple sources in order:
     /// 1. Explicitly configured path (from --stdlib-path)
     /// 2. BRIEV_STDLIB_PATH env var
-    /// 3. Executable-relative (dev layout: target/release/ -> ../../lib/)
+    /// 3. BRIEV_HOME, then the executable-relative install, archive or development tree
     /// 4. root_path/lib/ (project-local)
     pub fn resolve_stdlib_root(&self) -> Option<PathBuf> {
         // 1. Explicitly configured
@@ -445,35 +445,10 @@ impl ImportResolver {
             }
         }
 
-        // 3. Executable-relative (dev layout)
-        if let Ok(exe_path) = std::env::current_exe() {
-            if let Some(exe_dir) = exe_path.parent() {
-                // Development: briev-compiler/target/release/ -> ../../lib/
-                let dev_p = exe_dir.join("../../lib/");
-                if dev_p.exists() {
-                    return Some(dev_p);
-                }
-                // Alternate: briev-compiler/target/debug/ -> ../../lib/
-                let debug_p = exe_dir.join("../../lib/");
-                if debug_p.exists() {
-                    return Some(debug_p);
-                }
-                // Installed: ~/.local/bin/ -> ~/.local/share/briev/lib/
-                // (the installer copies the source `lib/` there). Probe `std/`
-                // — the old `std/core` directory no longer exists.
-                let installed_p = exe_dir.join("../share/briev/lib");
-                if installed_p.join("std").is_dir() {
-                    return Some(installed_p);
-                }
-                // 2026-11-02 (package smoke): the reproducible release archive
-                // places `lib/` beside `brievc`, not under ../share. Without
-                // this probe a clean extracted package could not compile its
-                // own native examples (wasm worked through a different root).
-                let packaged_p = exe_dir.join("lib");
-                if packaged_p.join("std").is_dir() {
-                    return Some(packaged_p);
-                }
-            }
+        // 2026-11-02 archive and installed layouts share the resource locator.
+        // In a shallow extraction, ../../lib may be the OS library directory.
+        if let Some(root) = crate::executable_resource_root() {
+            return Some(root.join("lib"));
         }
 
         // 3b. The INVOCATION's working directory (2026-11-17). A generated or

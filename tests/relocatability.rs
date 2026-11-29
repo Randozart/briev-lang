@@ -21,7 +21,10 @@ use std::process::Command;
 /// resource directory. Symlinks keep the test fast while still exercising the
 /// real resolution path (`resource_root()` beside the executable).
 fn shipped_root(base: &Path) -> PathBuf {
-    let root = base.join("root");
+    // The Ubuntu archive under /work/pkg saw /lib at its development fallback.
+    // An unrelated ancestor lib directory must never mask the shipped stdlib.
+    std::fs::create_dir_all(base.join("lib")).unwrap();
+    let root = base.join("extract/root");
     std::fs::create_dir_all(&root).expect("create root");
     let exe = std::env::current_exe().expect("test exe path");
     let brievc_src = std::env::var_os("CARGO_BIN_EXE_brievc")

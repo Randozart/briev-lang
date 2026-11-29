@@ -59,6 +59,8 @@ jobs:
           output/hello > actual
           printf 'hello from briev\n' > expected
           cmp expected actual
+          cp expected hello.golden
+          "$compiler/brievc" test hello.bv --out test-output
   ownership:
     needs: package
     runs-on: ubuntu-24.04
