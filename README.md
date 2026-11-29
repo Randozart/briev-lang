@@ -4,7 +4,13 @@ Briev is a systems language for writing programs as state transitions. When I dr
 
 It’s pronounced *Brief*. That was the original name, but it turns out quite a few people had already had that idea.
 
-The declarative side owes a lot to Linus Åkesson’s *Dialog*. You can describe a world with predicates, and the system can work out what happens when somebody does something in it. I wanted to see how far I could take that idea in a systems language. Rust was an influence too. I like a compiler that catches a bad assumption while I can still see where I made it. And the reactor loop? That was inspired by, well... React.
+## How Briev came about
+
+The main sources of inspiration were Rust, by Graydon Hoare and the Rust community, and *Dialog*, by Linus Åkesson. I liked how much a strict compiler could catch just through good conventions. Dialog, in the tradition of Prolog, showed me something else: you could describe a world with predicates and give a player room to act in it. I wanted to see how far that idea would go in a systems language.
+
+And the reactor loop? That was inspired by, well... React. You set up the first billiard ball, and based on the variables present describing the overall state, the rest of the balls predictably scatter. In Briev, one node can change the state that makes the next node eligible to fire.
+
+There was another design question from the beginning: could I make a language so explicit that it would be impossible for an LLM to get it wrong? That was the ambition. The [design philosophy](docs/philosophy.md) gives the longer account, including how LLMs were actually used to build the compiler.
 
 <table>
 <tr>
@@ -57,6 +63,21 @@ For the web version, try the counter already in the repository. Its state starts
 ```
 
 Open `target/demo/web/counter.html` in a browser. The first **+** should take the seeded counter from five to six. There’s a second counter on the page so you can see what happens to the other instance when you click.
+
+## Language variants
+
+The family portraits above are the logos. These are the little symbols you’ll see on the files.
+
+| File icon | Extension | What you write and what it becomes |
+|---|---|---|
+| <img src="assets/briev-icon.svg" width="25" alt=""> **Briev** | `.bv` | General systems programs. LLVM produces native code; the target triple selects hosted Linux or a freestanding target. |
+| <img src="assets/r-briev-icon.svg" width="25" alt=""> **Rendered Briev** | `.rbv` | A view and the state behind it. The browser runs WebAssembly, and JavaScript connects the program to the page. |
+| <img src="assets/a-briev-icon.svg" width="25" alt=""> **Accelerated Briev** | `.abv` | A compute kernel that runs on a GPU. The direct backend emits SPIR-V. |
+| <img src="assets/e-briev-icon.svg" width="25" alt=""> **Electronics Briev** | `.ebv` | Components, pins and connections on a board. The electronics backend checks circuit rules and produces netlists. |
+| <img src="assets/s-briev-icon.svg" width="25" alt=""> **Silicon Briev** | `.sbv` | Logic intended to become hardware. The silicon backend lowers the design through CIRCT. |
+| <img src="assets/d-briev-icon.svg" width="25" alt=""> **Data Briev** | `.dbv`, `.dbvl` | Structured or line-oriented data. Briev itself uses these formats for configuration. |
+| <img src="assets/bad-icon.svg" width="25" alt=""> **Briev Assembly Dialect** | `.bad` | Portable assembly with target-specific instruction paths when you need to work close to the machine. |
+| <img src="assets/beast-icon.svg" width="25" alt=""> **Beast** | `.beast`, `.beastpack` | The syntax tree in serialized form, for inspection and metaprogramming. |
 
 ## Where the project stands
 

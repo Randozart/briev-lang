@@ -1,10 +1,6 @@
 # Learn Briev - Complete Tutorial
 
-**Version:** 0.16.0  
-**Last Updated:** 2026-06-22  
-**Status:** Complete ✅ (Pipe chaining added)
-
----
+Start with the [welcome lesson](00-welcome.md) for a small native program, or read [how Briev came about](../docs/philosophy.md) for the design in Randy’s own words.
 
 ## Learning Path
 
@@ -195,9 +191,9 @@ let (val, queue) = queue.dequeue();
 ### Documentation
 - [SPEC.md](../spec/SPEC.md) - Complete language specification
 - [QUICK-REFERENCE.md](../spec/QUICK-REFERENCE.md) - Syntax cheat sheet
-- [LANGUAGE-TUTORIAL.md](../spec/LANGUAGE-TUTORIAL.md) - Detailed tutorial
-- [METROPOLITAN_FFI.md](../METROPOLITAN_FFI.md) - FFI guide
-- [DATABRIEV_GUIDE.md](../DATABRIEV_GUIDE.md) - Configuration guide
+- [LANGUAGE-TUTORIAL.md](../spec/archived/LANGUAGE-TUTORIAL.md) - Historical tutorial
+- [METROPOLITAN_FFI.md](../docs/METROPOLITAN_FFI.md) - FFI guide
+- [DATABRIEV_GUIDE.md](../docs/DATABRIEV_GUIDE.md) - Configuration guide
 - [OPTIMIZATIONS.md](../OPTIMIZATIONS.md) - Performance guide
 
 ### Examples
