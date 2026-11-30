@@ -1,3 +1,12 @@
+## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
+
+Changing the [reactor batch fixture](benchmarks/gpu/reactor_batch.abv) to
+257 elements emits a 64-bit storage-buffer member at byte offset 2116.
+SPIR-V Tools rejects the module under standard Vulkan 1.3 layout rules.
+The 258-element control validates and computes every output correctly with
+a partial workgroup. The experiment launcher requires even counts until
+the compiler derives aligned offsets for the packed projection.
+
 ## 2026-11-30 — native lowering skipped methods on objects without fields (fixed)
 
 The type checker accepted a method on an empty object. Native lowering
