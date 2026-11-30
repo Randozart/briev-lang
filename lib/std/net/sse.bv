@@ -1,0 +1,410 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// sse - incremental Server-Sent Events framing (WHATWG HTML "server-sent
+// events") over a byte stream (net stack L3d, added 2026-11-30).
+//
+// WHAT THIS IS. The event-stream wire format an LLM HTTP client reads: a
+// stream of UTF-8 text lines, each `field: value`, events separated by a
+// blank line. `data:` lines within one event join with "\n"; a line starting
+// with `:` is a comment; `data: [DONE]` (OpenAI's stream terminator) is
+// surfaced as a distinct event kind, not as ordinary data.
+//
+// INCREMENTAL BY CONSTRUCTION. A TCP recv() delivers whatever bytes have
+// arrived - a whole event, half a line, or a chunk boundary in the middle of
+// a UTF-8 sequence or a CRLF pair. The parser keeps the unterminated tail in
+// `line` between feeds; `sse_feed` returns only the events a chunk COMPLETED.
+// The caller renders tokens as they arrive instead of buffering the whole
+// body (design-priorities D2/D6, "stream, do not buffer twice").
+//
+// LINE TERMINATION (WHATWG "interpreting an event stream"). Lines end with
+// CRLF, LF, or CR. The subtle case is a chunk boundary BETWEEN the CR and the
+// LF of a CRLF: the parser defers the CR as the tail of `line` until the next
+// feed, so `"...a\r"` + `"\nb..."` yields the single line "a", never an
+// extra empty line. `sse_finish` resolves a still-deferred CR at end of
+// stream.
+//
+// NUL AND DIGITS. Per spec: an `id:` value containing U+0000 NULL is ignored;
+// a `retry:` value that is not all ASCII digits is ignored. Both are checked
+// here rather than trusted.
+//
+// ENGINE NOTE. Mutations go through the parser's own methods (`set_line`,
+// `set_data`, ...); free defns read fields directly and call those methods.
+// This is the shape that runs in BOTH the reference interpreter and the LLVM
+// backend - free-defn field assignment is not an interpreter operation, so
+// the state writes live on the object (see net/evented.bv for the same
+// ownership/`obj` idiom).
+
+// SseEvent.kind values.
+//
+// SSE_EVENT - an ordinary dispatched event (data/event/id/retry carry the
+//             event's fields; `event` defaults to "message").
+// SSE_DONE  - the OpenAI stream terminator `data: [DONE]`. `data` still holds
+//             the literal "[DONE]" so a caller can log the raw wire value.
+const SSE_EVENT: Int = 0;
+const SSE_DONE: Int = 1;
+
+// SSE_NO_RETRY - SseEvent.retry / SseParser.retry when no `retry:` field has
+// been seen. Reconnection times are non-negative, so -1 is unambiguous.
+const SSE_NO_RETRY: Int = -1;
+
+// SseEvent - one dispatched event. `event` is the resolved event type
+// ("message" when the stream sent no `event:` line); `id` is the last event
+// ID active at dispatch; `retry` is the reconnection time last seen
+// (SSE_NO_RETRY until a `retry:` field arrives).
+obj SseEvent {
+    kind: Int;
+    data: String;
+    event: String;
+    id: String;
+    retry: Int;
+};
+
+// SseParser - the incremental framing state carried between feeds.
+//   line  - the unterminated tail of the previous chunk (may end with a lone
+//           CR awaiting the LF that proves it a CRLF)
+//   data  - the current event's data lines, each already suffixed with "\n"
+//   event - the current event's type buffer (reset per event)
+//   id    - the LAST event ID buffer (persists across events, per spec)
+//   retry - the reconnection time (persists across events, per spec)
+//
+// The setters exist so free defns can advance the state without assigning
+// object fields directly (which the reference interpreter does not support);
+// they are intentionally contract-free, as their whole job is the write.
+obj SseParser {
+    line: String;
+    data: String;
+    event: String;
+    id: String;
+    retry: Int;
+
+    defn set_line(v: String) { line = v; };
+    defn set_data(v: String) { data = v; };
+    defn set_event(v: String) { event = v; };
+    defn set_id(v: String) { id = v; };
+    defn set_retry(v: Int) { retry = v; };
+};
+
+// ── Construction ─────────────────────────────────────────────────────────
+
+// sse_new - a fresh parser: empty buffers, no ID, no reconnection time.
+defn sse_new()
+    [true]
+    [term.line::Length == 0 && term.data::Length == 0 && term.retry == SSE_NO_RETRY]
+    -> SseParser
+{
+    term SseParser { line: "", data: "", event: "", id: "", retry: SSE_NO_RETRY };
+};
+
+// ── Byte-level helpers (self-contained; SSE framing is defined on bytes) ──
+//
+// Byte scans rather than string.bv's collection helpers, for the same reason
+// http.bv gives: line framing is CR/LF on BYTES, and the parser must not
+// depend on Unicode character counts to find a terminator (a multi-byte
+// character must never be treated as a line end).
+
+// sse_owns - an OWNED copy of `s`. A String slice is a zero-copy VIEW of its
+// source (docs/architecture/slicing.md); a parser field that outlives the fed
+// buffer must own its bytes or it dangles once the buffer is released. This
+// copies `s::Length` BYTES (the stored byte header, not the character count),
+// so multi-byte UTF-8 data survives - the SSE payload is UTF-8 and `data:`
+// values may hold any character. (The prelude's fresh_string copies
+// CharCount# bytes and truncates non-ASCII; this module needs the byte count.)
+defn sse_owns(s: String)
+    [true]
+    [term::Length == s::Length]
+    -> String
+{
+    let n: Int = s::Length;
+    let buf: Int = Alloc#(8 + n + 1) as Int;
+    Store#(buf, n, 8);
+    Copy#(buf + 8, ((s as Data) as Int) + 8, n + 1);
+    let owned: String = (buf as Data) as String;
+    Free#(buf as Ptr<Bit<8>>);
+    term owned;
+};
+
+// sse_index_of_from - the byte index of the first `b` in `s` at or after `i`,
+// or -1. Tail recursion over the byte index.
+defn sse_index_of_from(s: String, b: Int, i: Int)
+    [i >= 0]
+    [term >= -1]
+    -> Int
+{
+    when i >= s::Length {
+        term -1;
+    };
+    when byte_at(s, i) == b {
+        term i;
+    };
+    term sse_index_of_from(s, b, i + 1);
+};
+
+// sse_index_of - the byte index of the first `b` in `s`, or -1.
+defn sse_index_of(s: String, b: Int)
+    [true]
+    [term >= -1]
+    -> Int
+{
+    term sse_index_of_from(s, b, 0);
+};
+
+// sse_starts_with - does `s` begin with the single byte `b`?
+defn sse_starts_with(s: String, b: Int)
+    [true]
+    [term == true || term == false]
+    -> Bool
+{
+    when s::Length == 0 {
+        term false;
+    };
+    term byte_at(s, 0) == b;
+};
+
+// sse_has_nul - does `s` contain a U+0000 byte? (The `id:` NUL rule.)
+defn sse_has_nul(s: String)
+    [true]
+    [term == true || term == false]
+    -> Bool
+{
+    term sse_index_of(s, 0) >= 0;
+};
+
+// sse_all_digits_from - are bytes `i`..end all ASCII 0-9? Tail recursion.
+defn sse_all_digits_from(s: String, i: Int)
+    [i >= 0]
+    [term == true || term == false]
+    -> Bool
+{
+    when i >= s::Length {
+        term true;
+    };
+    let b: Int = byte_at(s, i);
+    when b < 48 || b > 57 {
+        term false;
+    };
+    term sse_all_digits_from(s, i + 1);
+};
+
+// sse_all_digits - is `s` non-empty and composed ONLY of ASCII 0-9? (The
+// `retry:` rule: a value with any other byte is ignored, not partially read.)
+defn sse_all_digits(s: String)
+    [true]
+    [term == true || term == false]
+    -> Bool
+{
+    when s::Length == 0 {
+        term false;
+    };
+    term sse_all_digits_from(s, 0);
+};
+
+// sse_parse_digits - the base-ten value of an all-digit string. A non-digit
+// byte (only reachable if the caller skipped sse_all_digits) stops the scan,
+// so the accumulator is monotone and the postcondition `term >= acc` holds.
+defn sse_parse_digits(s: String, i: Int, acc: Int)
+    [i >= 0 && acc >= 0]
+    [term >= acc]
+    -> Int
+{
+    when i >= s::Length {
+        term acc;
+    };
+    let b: Int = byte_at(s, i);
+    when b < 48 || b > 57 {
+        term acc;
+    };
+    term sse_parse_digits(s, i + 1, acc * 10 + (b - 48));
+};
+
+// ── Line processing ──────────────────────────────────────────────────────
+
+// sse_dispatch - a blank line arrived: emit the pending event, then reset the
+// data and event-type buffers. The last-event-id and reconnection-time
+// buffers persist (WHATWG "dispatch the event"). Emits nothing when no `data:`
+// line was seen - a bare `event:` or `id:` is not an event.
+defn sse_dispatch(p: SseParser, events: List<SseEvent>)
+    [true]
+    [term.Count#() >= events.Count#()]
+    -> List<SseEvent>
+{
+    when p.data::Length == 0 {
+        p.set_event("");
+        term events;
+    };
+    // Drop the trailing "\n" the data accumulator appended for each line.
+    let payload: String = p.data[0:p.data::Length - 1];
+    let etype: String = "message";
+    when p.event::Length > 0 {
+        etype = p.event;
+    };
+    let kind: Int = SSE_EVENT;
+    when payload == "[DONE]" {
+        kind = SSE_DONE;
+    };
+    // The event outlives this call, so every string it carries is an OWNED
+    // copy, not a view into the parser's buffers (which the resets below
+    // release) - see sse_owns.
+    events <- SseEvent {
+        kind: kind,
+        data: sse_owns(payload),
+        event: sse_owns(etype),
+        id: sse_owns(p.id),
+        retry: p.retry,
+    };
+    p.set_data("");
+    p.set_event("");
+    term events;
+};
+
+// sse_process_line - apply one complete line to the parser. An empty line
+// dispatches; a line starting with `:` is a comment; otherwise the field name
+// is everything before the first `:` (whole line if none) and the value is
+// everything after it, with a single leading space removed. Unknown fields are
+// ignored.
+defn sse_process_line(p: SseParser, ln: String, events: List<SseEvent>)
+    [true]
+    [term.Count#() >= events.Count#()]
+    -> List<SseEvent>
+{
+    when ln::Length == 0 {
+        term sse_dispatch(p, events);
+    };
+    when sse_starts_with(ln, 58) { // ':'
+        term events;
+    };
+    let colon: Int = sse_index_of(ln, 58);
+    let field: String = ln;
+    let value: String = "";
+    when colon >= 0 {
+        field = ln[0:colon];
+        value = ln[colon + 1:ln::Length];
+    };
+    // A single leading space after the colon is part of the syntax, not data.
+    when value::Length > 0 && byte_at(value, 0) == 32 {
+        value = value[1:value::Length];
+    };
+    when field == "data" {
+        p.set_data(p.data + value + "\n");
+    };
+    when field == "event" {
+        // Own the value: `value` is a view into the fed buffer.
+        p.set_event(sse_owns(value));
+    };
+    when field == "id" {
+        when !sse_has_nul(value) {
+            p.set_id(sse_owns(value));
+        };
+    };
+    when field == "retry" {
+        when sse_all_digits(value) {
+            p.set_retry(sse_parse_digits(value, 0, 0));
+        };
+    };
+    term events;
+};
+
+// ── Incremental feed ─────────────────────────────────────────────────────
+
+// sse_scan - walk `buf` from `start` (the current line's first byte) at `i`,
+// terminating a line on CRLF, LF, or CR. A CR in the final byte position is
+// left in the parser's `line` buffer until the next feed can reveal a
+// following LF. The unterminated tail is published via p.set_line before
+// returning. Tail recursion over the byte index.
+defn sse_scan(p: SseParser, buf: String, i: Int, start: Int, events: List<SseEvent>)
+    [i >= 0 && start >= 0]
+    [true]
+    -> List<SseEvent>
+{
+    when i >= buf::Length {
+        p.set_line(sse_owns(buf[start:buf::Length]));
+        term events;
+    };
+    let b: Int = byte_at(buf, i);
+    when b == 13 { // CR
+        when i + 1 >= buf::Length {
+            // CR is the last byte: hold it until we can see whether LF follows.
+            // The tail must be owned: `buf` does not outlive this call.
+            p.set_line(sse_owns(buf[start:buf::Length]));
+            term events;
+        };
+        events = sse_process_line(p, buf[start:i], events);
+        let j: Int = i + 1;
+        when byte_at(buf, j) == 10 { // swallow the LF of a CRLF
+            j += 1;
+        };
+        term sse_scan(p, buf, j, j, events);
+    };
+    when b == 10 { // LF
+        events = sse_process_line(p, buf[start:i], events);
+        term sse_scan(p, buf, i + 1, i + 1, events);
+    };
+    term sse_scan(p, buf, i + 1, start, events);
+};
+
+// sse_feed - consume one chunk and return every event it COMPLETED (possibly
+// none). Bytes after the last line terminator stay in `p.line` for the next
+// call. The chunk need not be valid UTF-8 at its edges: framing is on bytes.
+defn sse_feed(p: SseParser, chunk: String)
+    [true]
+    [term.Count#() >= 0]
+    -> List<SseEvent>
+{
+    let buf: String = p.line + chunk;
+    p.set_line("");
+    let events: List<SseEvent> = [];
+    term sse_scan(p, buf, 0, 0, events);
+};
+
+// sse_finish - end of stream: treat any buffered tail as a final line (a
+// trailing lone CR is resolved as a terminator), then dispatch. A well-formed
+// stream ends every event with a blank line, so this is usually a no-op; it
+// is what makes a truncated-but-terminated final event observable. Returns at
+// most one event (the buffer holds at most one unterminated line).
+defn sse_finish(p: SseParser)
+    [true]
+    [term.Count#() <= 1]
+    -> List<SseEvent>
+{
+    let events: List<SseEvent> = [];
+    // Own the buffered tail before clearing the field: assignment to `line`
+    // releases the old buffer, and the tail must not be a view of it.
+    let tail: String = sse_owns(p.line);
+    p.set_line("");
+    when tail::Length > 0 {
+        let last: Int = tail::Length - 1;
+        when byte_at(tail, last) == 13 {
+            tail = tail[0:last];
+        };
+        events = sse_process_line(p, tail, events);
+    };
+    term sse_dispatch(p, events);
+};
+
+// sse_parse - convenience: parse a COMPLETE body in one call. Equivalent to
+// sse_feed followed by sse_finish, for callers that already hold the whole
+// response (tests, non-streaming calls).
+defn sse_parse(body: String)
+    [true]
+    [term.Count#() >= 0]
+    -> List<SseEvent>
+{
+    let p: SseParser = sse_new();
+    let events: List<SseEvent> = sse_feed(p, body);
+    let more: List<SseEvent> = sse_finish(p);
+    term sse_concat(events, more, 0);
+};
+
+// sse_concat - append every element of `tail` to `head` (returns `head`
+// extended). Tail recursion over the tail index.
+defn sse_concat(head: List<SseEvent>, tail: List<SseEvent>, i: Int)
+    [i >= 0]
+    [term.Count#() >= head.Count#()]
+    -> List<SseEvent>
+{
+    when i >= tail.Count#() {
+        term head;
+    };
+    head <- tail[i];
+    term sse_concat(head, tail, i + 1);
+};
