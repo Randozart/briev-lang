@@ -303,4 +303,13 @@ bindings come from prepared-session ownership. Input array uploads may
 change the device bytes at those bindings. Host observations, capacity
 flushes, differing commands, and unavailable recording support use fresh
 batches. Close releases the recording before the resources it borrows.
+
+For a flat, fixed-extent derived CUDA batch with no projected scalar
+reads, the runner can emit a candidate using scheduler order and the
+selected images' effects. The eager A/B path can record it during
+prepare without seeding the projection or running guards. Execution
+still derives the actual commands. On mismatch or a segment boundary,
+the candidate is discarded and the observed-batch path can learn
+the real sequence. Capture failure also leaves the observed-batch
+path available. Transfers continue to use the prepared port operations.
 [Native usage](../guides/running-abv.md#prepare-once-from-native-briev)

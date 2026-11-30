@@ -95,6 +95,17 @@ the eager split variant had the best throughput. The next design
 decision is how to select a replay schedule from the actual port uses
 and expected reuse. [Controlled frame replay experiment](../plans/2026-11-30-185120-prepared-cuda-eager-frame-replay.md)
 
+### Derive the CUDA replay candidate in the compiler
+
+The generated runner can pre-record a fixed compute batch and replay
+only when the live scheduler emits the same commands. A guard mismatch
+falls back to ordinary batching. In the same release-built program,
+eager recording improved the 31-frame loop **1.64×** at the ten-frame
+cadence and the 310-frame loop **1.06×**. Including session preparation
+gave no consistent gain. Eager recording stays an A/B control while
+Briev measures the costs of each policy.
+[Compiler increment and parity qualification](../plans/2026-11-30-190026-gpu-parity-and-derived-replay.md)
+
 ## Open questions
 
 - Can one emitted-kernel effects record safely drive scalar copies,

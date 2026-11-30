@@ -180,6 +180,11 @@ the output port that needed the completion. The
 [streaming example](../../examples/gpu/streaming/README.md) exercises
 both observation schedules and failure handling.
 
+For CUDA replay experiments, set `BRIEV_ABV_EAGER_REPLAY=1` to record
+an eligible compute batch during prepare. The wait trace reports
+recording, replay and discards when guards yield a different batch.
+The default still records after observing a repeated batch.
+
 ## GPU targets and authored kernels
 
 Derived signed 64-bit PTX kernels support static affine reads from

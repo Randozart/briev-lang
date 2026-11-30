@@ -424,6 +424,67 @@ fn emit_cuda_scalar_inputs(out: &mut String, kernels: &[RunnerKernel], fields: &
     out.push_str("};\n");
 }
 
+/// 2026-11-30: derive a recording candidate from flat CUDA dispatches in
+/// scheduler order. Runtime guards still run, and replay requires an exact
+/// command match. Removing this table leaves observed-batch replay intact.
+fn cuda_replay_candidate(
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+    consts: &HashMap<String, Expr>,
+) -> Option<Vec<(usize, i64)>> {
+    let schedule = schedule?;
+    if kernels.is_empty()
+        || schedule.order.len() != kernels.len()
+        || !schedule.fusions.is_empty()
+        || schedule.chain_fusion.is_some()
+    {
+        return None;
+    }
+    let integer_consts = consts
+        .iter()
+        .filter_map(|(name, expr)| match expr {
+            Expr::Decimal(value) => Some((name.clone(), *value)),
+            _ => None,
+        })
+        .collect();
+    schedule
+        .order
+        .iter()
+        .map(|name| {
+            let (index, kernel) = kernels.iter().enumerate().find(|(_, k)| k.name == *name)?;
+            if !supports_cuda_replay_candidate(kernel) {
+                return None;
+            }
+            let count = eval_count(&kernel.count_expr, &integer_consts)?;
+            (count > 0).then_some((index, count))
+        })
+        .collect()
+}
+
+fn supports_cuda_replay_candidate(kernel: &RunnerKernel) -> bool {
+    kernel.domain == KernelDomain::Shared
+        && kernel.name == kernel.owner
+        && !kernel.ptx.is_empty()
+        && kernel.cuda_scalar_reads.as_ref().is_some_and(Vec::is_empty)
+        && kernel.geometry == DispatchGeometry::Plain
+        && kernel.work_cols.is_none()
+        && !kernel.cooperative
+        && !kernel.tiled
+        && !kernel.tensor
+        && !kernel.ptx_tensor
+        && !kernel.fused_mma
+}
+
+fn emit_cuda_replay_candidate(out: &mut String, candidate: &[(usize, i64)]) {
+    out.push_str(
+        "static const struct { uint32_t kernel; uint64_t items; } cuda_replay_candidate[] = {\n",
+    );
+    for (index, count) in candidate {
+        out.push_str(&format!("    {{ {index}, {count}ULL }},\n"));
+    }
+    out.push_str("    { 0, 0 },\n};\n");
+}
+
 /// 2026-11-29: ordinary runner kernels can use the schedule's node write set
 /// for readback. Retain touched-array staging for raw images and transformed
 /// schedules until each emitted image carries its own effects. To undo this
@@ -1089,6 +1150,8 @@ pub fn emit_runner_artifact(
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
     out.push_str("#ifdef BRIEV_ABV_PREPARED\n");
     emit_cuda_scalar_inputs(&mut out, kernels, &fields);
+    let candidate = cuda_replay_candidate(kernels, schedule, &consts).unwrap_or_default();
+    emit_cuda_replay_candidate(&mut out, &candidate);
     out.push_str(include_str!("abv_prepared.inc"));
     out.push_str("#endif\n");
     out.push_str(include_str!("abv_host.inc"));

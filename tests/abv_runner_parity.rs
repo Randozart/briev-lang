@@ -33,6 +33,88 @@ fn successful(result: Output) -> String {
     String::from_utf8(result.stdout).expect("UTF-8 output")
 }
 
+fn cuda_candidate(runner: &str) -> &str {
+    runner
+        .split_once("cuda_replay_candidate[] = {\n")
+        .and_then(|(_, tail)| tail.split_once("};"))
+        .expect("emitted CUDA recording candidate")
+        .0
+}
+
+#[test]
+fn cuda_candidate_uses_reactor_order_and_constant_extents() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(
+        dir.join("frames.abv"),
+        include_str!("../examples/gpu/streaming/frames.abv"),
+    )
+    .unwrap();
+    successful(run_in(dir, &["build", "frames.abv"]));
+    let runner = std::fs::read_to_string(dir.join("frames_runner.c")).unwrap();
+    assert_eq!(
+        cuda_candidate(&runner),
+        "    { 1, 256ULL },\n    { 0, 16ULL },\n    { 0, 0 },\n"
+    );
+}
+
+#[test]
+#[ignore = "requires an NVIDIA CUDA device"]
+fn eager_cuda_replays_matching_commands_and_recovers_from_guard_mismatch() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let gpu = include_str!("fixtures/abv_guarded_dispatch.abv");
+    let host = r#"
+import gpu: "./guarded.abv";
+let input: Int[32];
+let left: Int[32];
+let right: Int[32];
+foreach k in 0..32 { input[k] = 3 * k; };
+let session = gpu.prepare();
+when session <= 0 { endprogram 1; };
+EXECUTIONS
+when gpu.close(session) != 0 { endprogram 7; };
+endprogram 0;
+"#;
+    let step = r#"
+when gpu.upload_input(session, &input) != 0 { endprogram 2; };
+when gpu.execute(session) != 0 { endprogram 3; };
+when gpu.read_left(session, &left) != 0 { endprogram 4; };
+when gpu.read_right(session, &right) != 0 { endprogram 5; };
+foreach k in 0..32 {
+    when left[k] != 4 * k + TURN + 1 || right[k] != EXPECTED { endprogram 6; };
+};
+"#;
+    let executions = step.replace("TURN", "0")
+        + "foreach k in 0..32 { input[k] = 3 * k + 1; };\n"
+        + &step.replace("TURN", "1");
+    let host = host.replace("EXECUTIONS", &executions);
+    for (guard, expected, replays) in [("mode == 0", "100 + k", 2), ("mode == 1", "0", 0)] {
+        std::fs::write(
+            dir.join("guarded.abv"),
+            gpu.replace("mode == 1", guard),
+        )
+        .unwrap();
+        std::fs::write(dir.join("host.bv"), host.replace("EXPECTED", expected)).unwrap();
+        let result = Command::new("timeout")
+            .args(["45", env!("CARGO_BIN_EXE_brievc"), "run", "host.bv", "--out", "native"])
+            .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
+            .env("BRIEV_ACCEL_DEVICE", "cuda")
+            .env("BRIEV_ABV_EAGER_REPLAY", "1")
+            .env("BRIEV_ABV_TRACE_WAITS", "1")
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        let trace = String::from_utf8_lossy(&result.stderr);
+        let record = trace.find("recorded eager CUDA batch commands=2").expect(&trace);
+        let seed = trace.find("completion initial projection").expect(&trace);
+        assert!(record < seed, "{trace}");
+        assert_eq!(trace.matches("replaying eager CUDA recording").count(), replays, "{trace}");
+        assert_eq!(trace.contains("eager CUDA recording discarded"), replays == 0, "{trace}");
+        successful(result);
+    }
+}
+
 #[test]
 fn abv_build_creates_output_and_preserves_both_guards() {
     let project = tempfile::tempdir().expect("create project");
@@ -121,6 +203,7 @@ fn gpu_targets_route_bad_only_to_the_compatible_image() {
     assert!(runner.contains("k0_len = 0u"));
     assert!(!runner.contains("kp0_len = 0u"));
     assert!(!runner.contains("k0_cuda_scalars"));
+    assert_eq!(cuda_candidate(&runner), "    { 0, 0 },\n");
 
     // Preserve a source-level error in the authored variant. Only a target
     // that includes CUDA should lower or validate the PTX body.
@@ -181,6 +264,9 @@ fn prepared_cuda_scalar_table_tracks_loads_from_its_image() {
         assert!(!table.contains("\"i\""), "{table}");
         assert_eq!(table.contains("\"bias\""), copies == 1, "{table}");
         assert!(runner.contains(&format!("{{ k0_cuda_scalars, {copies} }}")));
+        if copies > 0 {
+            assert_eq!(cuda_candidate(&runner), "    { 0, 0 },\n");
+        }
     }
 }
 
