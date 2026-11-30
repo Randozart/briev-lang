@@ -162,6 +162,39 @@ fn portable_package_drops_an_incomplete_cuda_lane() {
 }
 
 #[test]
+fn ptx_affine_reads_and_signed_shifts_require_static_bounds() {
+    let project = tempfile::tempdir().expect("create project");
+    let source = r#"
+let i: Int = 0;
+let input: Int[32];
+let output: Int[8];
+async node copy [i < 8][i == 8] {
+    output[i] = input[31 - 4 * i] >> 63;
+    i = i + 1;
+    term;
+};
+"#;
+    let dir = project.path();
+    let path = dir.join("affine.abv");
+    std::fs::write(&path, source).unwrap();
+    let _ = successful(run_in(dir, &["build", "affine.abv", "--backend", "ptx"]));
+    for (expr, diagnostic) in [
+        ("input[4 * i + 4]", "outside its 32 elements"),
+        ("input[4 * i - 1]", "outside its 32 elements"),
+        ("input[i * i]", "needs a static affine read index"),
+        ("output[7 - i]", "index writable array 'output' directly"),
+        ("input[i] >> 64", "constant count from 0 through 63"),
+        ("input[i] >> i", "constant count from 0 through 63"),
+    ] {
+        std::fs::write(&path, source.replace("input[31 - 4 * i] >> 63", expr)).unwrap();
+        let result = run_in(dir, &["build", "affine.abv", "--backend", "ptx"]);
+        assert!(!result.status.success(), "{expr}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(diagnostic), "{expr}: {stderr}");
+    }
+}
+
+#[test]
 fn explicit_ptx_build_rejects_unqualified_integer_division() {
     let project = tempfile::tempdir().expect("create project");
     let source = include_str!("fixtures/abv_guarded_dispatch.abv")

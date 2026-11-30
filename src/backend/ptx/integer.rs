@@ -46,7 +46,8 @@ pub(super) fn lower(
 
     let mut emitter = Emitter {
         index: &shape.index_var,
-        offsets: array_offsets(ctx, count)?,
+        arrays: array_projections(ctx)?,
+        count,
         consts: &consts,
         body: String::new(),
         registers: 0,
@@ -58,7 +59,7 @@ pub(super) fn lower(
         let Expr::Index(array, index) = lhs else {
             return Err("integer kernels write array elements".into());
         };
-        let address = emitter.address(array, index)?;
+        let address = emitter.address(array, index, true)?;
         let value = emitter.value(rhs)?;
         writeln!(emitter.body, "    st.global.u64 [{address}], {value};").unwrap();
     }
@@ -93,7 +94,14 @@ pub(super) fn lower(
     ))
 }
 
-fn array_offsets(ctx: &GeneralNodeCtx<'_>, count: u32) -> Result<HashMap<String, u64>, String> {
+#[derive(Clone, Copy)]
+struct ArrayProjection {
+    offset: u64,
+    elements: u64,
+    writable: bool,
+}
+
+fn array_projections(ctx: &GeneralNodeCtx<'_>) -> Result<HashMap<String, ArrayProjection>, String> {
     let mut types = SpirvBuilder::new().with_universe(ctx.universe, ctx.int_bits);
     let declarations = super::field_type_map(ctx.program);
     let mut offsets = HashMap::new();
@@ -121,19 +129,99 @@ fn array_offsets(ctx: &GeneralNodeCtx<'_>, count: u32) -> Result<HashMap<String,
             ));
         }
         let field = ctx.layout.fields.iter().find(|field| &field.name == name);
-        let Some(field) =
-            field.filter(|field| field.count >= u64::from(count) && field.elem_bytes == 8)
-        else {
-            return Err(format!("array '{name}' must cover all {count} work items"));
+        let Some(field) = field.filter(|field| {
+            field.is_array
+                && field.elem_bytes == 8
+                && field
+                    .count
+                    .checked_mul(u64::from(field.elem_bytes))
+                    .and_then(|bytes| field.proj_offset.checked_add(bytes))
+                    .is_some_and(|end| end <= ctx.layout.program_bytes)
+        }) else {
+            return Err(format!(
+                "array '{name}' has no qualified integer projection"
+            ));
         };
-        offsets.insert(name.clone(), field.proj_offset);
+        offsets.insert(
+            name.clone(),
+            ArrayProjection {
+                offset: field.proj_offset,
+                elements: field.count,
+                writable: ctx.shape.write_buffers.contains(name),
+            },
+        );
     }
     Ok(offsets)
 }
 
+/// Exact integer coefficients for an index over the static launch domain.
+/// 2026-11-30: A checked affine proof covers the entire domain at its two
+/// endpoints. Keeping the index expression in wrapping PTX arithmetic
+/// preserves Briev's semantics even when an intermediate wraps.
+struct AffineIndex {
+    stride: i128,
+    bias: i128,
+}
+
+impl AffineIndex {
+    fn from_expr(expr: &Expr, item: &str, consts: &HashMap<String, Expr>) -> Option<Self> {
+        match expr {
+            Expr::Identifier(name) if name == item => Some(Self { stride: 1, bias: 0 }),
+            Expr::BinaryOp(op, lhs, rhs) => Self::combine(
+                *op,
+                Self::from_expr(lhs, item, consts)?,
+                Self::from_expr(rhs, item, consts)?,
+            ),
+            Expr::UnaryOp(UnaryOpKind::Neg, value) => {
+                Self::from_expr(value, item, consts)?.scale(-1)
+            }
+            _ => Some(Self {
+                stride: 0,
+                bias: i128::from(super::expr_const_i64(expr, consts)?),
+            }),
+        }
+    }
+
+    fn combine(op: BinaryOpKind, lhs: Self, rhs: Self) -> Option<Self> {
+        match op {
+            BinaryOpKind::Add => Some(Self {
+                stride: lhs.stride.checked_add(rhs.stride)?,
+                bias: lhs.bias.checked_add(rhs.bias)?,
+            }),
+            BinaryOpKind::Sub => Some(Self {
+                stride: lhs.stride.checked_sub(rhs.stride)?,
+                bias: lhs.bias.checked_sub(rhs.bias)?,
+            }),
+            BinaryOpKind::Mul if lhs.stride == 0 => rhs.scale(lhs.bias),
+            BinaryOpKind::Mul if rhs.stride == 0 => lhs.scale(rhs.bias),
+            _ => None,
+        }
+    }
+
+    fn scale(self, factor: i128) -> Option<Self> {
+        Some(Self {
+            stride: self.stride.checked_mul(factor)?,
+            bias: self.bias.checked_mul(factor)?,
+        })
+    }
+
+    fn in_bounds(&self, count: u32, elements: u64) -> bool {
+        let Some(last) = self
+            .stride
+            .checked_mul(i128::from(count - 1))
+            .and_then(|span| self.bias.checked_add(span))
+        else {
+            return false;
+        };
+        let limit = i128::from(elements).min(i128::from(i64::MAX) + 1);
+        (0..limit).contains(&self.bias) && (0..limit).contains(&last)
+    }
+}
+
 struct Emitter<'a> {
     index: &'a str,
-    offsets: HashMap<String, u64>,
+    arrays: HashMap<String, ArrayProjection>,
+    count: u32,
     consts: &'a HashMap<String, Expr>,
     body: String,
     registers: u32,
@@ -146,20 +234,42 @@ impl Emitter<'_> {
         format!("%v{index}")
     }
 
-    fn address(&self, array: &Expr, index: &Expr) -> Result<String, String> {
+    fn address(&mut self, array: &Expr, index: &Expr, store: bool) -> Result<String, String> {
         let Expr::Identifier(name) = array else {
             return Err("integer kernels need a named array".into());
         };
-        if !matches!(index, Expr::Identifier(name) if name == self.index) {
+        let field = self
+            .arrays
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("array '{name}' has no qualified integer projection"))?;
+        if matches!(index, Expr::Identifier(name) if name == self.index) {
+            if u64::from(self.count) > field.elements {
+                return Err(format!(
+                    "array '{name}' must cover all {} work items",
+                    self.count
+                ));
+            }
+            return Ok(format!("%slot+{}", field.offset));
+        }
+        // A same-array read could otherwise observe another work item's write.
+        if store || field.writable {
             return Err(format!(
-                "index array '{name}' directly by the work-item counter"
+                "index writable array '{name}' directly by the work-item counter"
             ));
         }
-        let offset = self
-            .offsets
-            .get(name)
-            .ok_or_else(|| format!("array '{name}' has no qualified integer projection"))?;
-        Ok(format!("%slot+{offset}"))
+        let affine = AffineIndex::from_expr(index, self.index, self.consts)
+            .ok_or_else(|| format!("array '{name}' needs a static affine read index"))?;
+        if !affine.in_bounds(self.count, field.elements) {
+            return Err(format!(
+                "affine read of array '{name}' may index outside its {} elements",
+                field.elements
+            ));
+        }
+        let element = self.value(index)?;
+        let address = self.register();
+        writeln!(self.body, "    mad.lo.u64 {address}, {element}, 8, %base;").unwrap();
+        Ok(format!("{address}+{}", field.offset))
     }
 
     fn value(&mut self, expr: &Expr) -> Result<String, String> {
@@ -173,7 +283,7 @@ impl Emitter<'_> {
                 )),
             },
             Expr::Index(array, index) => {
-                let address = self.address(array, index)?;
+                let address = self.address(array, index, false)?;
                 let out = self.register();
                 writeln!(self.body, "    ld.global.u64 {out}, [{address}];").unwrap();
                 Ok(out)
@@ -196,6 +306,9 @@ impl Emitter<'_> {
     }
 
     fn binary(&mut self, op: &BinaryOpKind, lhs: &Expr, rhs: &Expr) -> Result<String, String> {
+        if *op == BinaryOpKind::Shr {
+            return self.shift_right(lhs, rhs);
+        }
         let instruction = match op {
             BinaryOpKind::Add => "add.u64",
             BinaryOpKind::Sub => "sub.u64",
@@ -206,6 +319,16 @@ impl Emitter<'_> {
         let rhs = self.value(rhs)?;
         let out = self.register();
         writeln!(self.body, "    {instruction} {out}, {lhs}, {rhs};").unwrap();
+        Ok(out)
+    }
+
+    fn shift_right(&mut self, lhs: &Expr, rhs: &Expr) -> Result<String, String> {
+        let shift = super::expr_const_i64(rhs, self.consts)
+            .filter(|amount| (0..64).contains(amount))
+            .ok_or("signed right shift requires a constant count from 0 through 63")?;
+        let value = self.value(lhs)?;
+        let out = self.register();
+        writeln!(self.body, "    shr.s64 {out}, {value}, {shift};").unwrap();
         Ok(out)
     }
 }

@@ -38,6 +38,16 @@ for period in 1 10; do
     done
 done
 
+for period in 1 10; do
+    BRIEV_ACCEL_VERBOSE=1 BRIEV_ACCEL_DEVICE=cuda BRIEV_DEFER=0 BRIEV_OBSERVE_EVERY="$period" \
+        "$out/native/host" >"$out/briev-cuda-$period.out" 2>"$out/briev-cuda-$period.log"
+    for node in detect count; do
+        grep -Fq "kernel '$node' compiled on 'cuda'" "$out/briev-cuda-$period.log"
+    done
+    cmp "$out/briev-$period-0.out" "$out/briev-cuda-$period.out"
+    printf 'Briev CUDA matched the Vulkan oracle at period %s\n' "$period"
+done
+
 "$brievc" build "$source_dir/frames.abv" --backend vulkan --out "$out/runtime" >"$out/runtime.log" 2>&1
 "${CC:-cc}" -O2 -I "$out/runtime" "-DABV_BRIDGE=\"$out/native/host.abv-import.c\"" \
     "$source_dir/deferred_failure.c" "$out/runtime/libbriev_accel_rt.a" "$out/runtime/libbriev_gpu_rt.a" \

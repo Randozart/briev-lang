@@ -182,6 +182,12 @@ both observation schedules and failure handling.
 
 ## GPU targets and authored kernels
 
+Derived signed 64-bit PTX kernels support static affine reads from
+read-only arrays when both ends of the work-item range fit the array.
+Arrays written within the kernel use direct work-item indexing. Signed
+arithmetic right shifts accept literal and named constant counts from
+0 through 63.
+
 A default `.abv` build can package several device images. An authored
 `bad<ptx>` unit replaces the matching CUDA kernel. Vulkan uses the
 portable Briev node lowered to SPIR-V. A mixed package includes the CUDA
