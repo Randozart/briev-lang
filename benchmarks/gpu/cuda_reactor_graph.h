@@ -8,7 +8,13 @@
 #define briev_cuda_prepare bench_cuda_prepare
 #define briev_cuda_prepared_io bench_cuda_prepared_io
 #define briev_cuda_prepared_dispatch bench_cuda_prepared_dispatch
+#define briev_cuda_request_prepared_context benchmark_briev_cuda_request_prepared_context
+#define briev_cuda_can_batch benchmark_briev_cuda_can_batch
+#define briev_cuda_submit_batch benchmark_briev_cuda_submit_batch
 #include "../../lib/runtime/briev_dev_cuda.c"
+#undef briev_cuda_submit_batch
+#undef briev_cuda_can_batch
+#undef briev_cuda_request_prepared_context
 #undef briev_cuda_prepared_dispatch
 #undef briev_cuda_prepared_io
 #undef briev_cuda_prepare

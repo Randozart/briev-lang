@@ -430,6 +430,17 @@ fn prepared_ports_use_the_imported_buffer_types() {
 
 #[test]
 #[ignore = "requires a resident Vulkan or CUDA device"]
+fn prepared_derived_batch_publishes_the_complete_chain() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).unwrap();
+    std::fs::write(dir.join("host.bv"), PREPARED_HOST).unwrap();
+    let output = successful(run_in(dir, &["run", "host.bv", "--out", "native"]));
+    assert_eq!(output.lines().last(), Some("2048"));
+}
+
+#[test]
+#[ignore = "requires a resident Vulkan or CUDA device"]
 fn prepared_stdlib_chain_reuses_buffers_and_rejects_expired_sessions() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();

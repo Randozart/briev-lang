@@ -100,8 +100,9 @@ typedef enum {
 // VkShaderStageFlagBits BIT mask (used in descriptor layout stageFlags).
 #define VK_SHADER_STAGE_COMPUTE_BIT 0x20u
 #define VK_BUFFER_USAGE_STORAGE_BUFFER_BIT 0x80u
-#define VK_BUFFER_USAGE_TRANSFER_SRC_BIT 0x2000u
-#define VK_BUFFER_USAGE_TRANSFER_DST_BIT 0x4000u
+// Core VkBufferUsageFlagBits, also required by vkCmdUpdateBuffer.
+#define VK_BUFFER_USAGE_TRANSFER_SRC_BIT 0x1u
+#define VK_BUFFER_USAGE_TRANSFER_DST_BIT 0x2u
 #define VK_DESCRIPTOR_TYPE_STORAGE_BUFFER 7u
 // 2026-09-02 (plan 2026-09-02-image-and-dehashtag, revised): image support.
 #define VK_DESCRIPTOR_TYPE_STORAGE_IMAGE 3u
@@ -303,6 +304,7 @@ static void (*vkCmdBindPipeline)(VkCommandBuffer, uint32_t, VkPipeline) = NULL;
 static void (*vkCmdBindDescriptorSets)(VkCommandBuffer, uint32_t, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*) = NULL;
 static void (*vkCmdDispatch)(VkCommandBuffer, uint32_t, uint32_t, uint32_t) = NULL;
 static void (*vkCmdCopyBuffer)(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const void*) = NULL;
+static void (*vkCmdUpdateBuffer)(VkCommandBuffer, VkBuffer, uint64_t, uint64_t, const void*) = NULL;
 // 2026-09-02: image lifecycle + transfer.
 static int (*vkCreateImage)(VkDevice, const void*, const void*, VkImage*) = NULL;
 static void (*vkDestroyImage)(VkDevice, uint64_t, const void*) = NULL;
@@ -376,6 +378,7 @@ static int load_vulkan_symbols(void) {
     LOAD(vkCmdBindDescriptorSets);
     LOAD(vkCmdDispatch);
     LOAD(vkCmdCopyBuffer);
+    LOAD(vkCmdUpdateBuffer);
     LOAD(vkCreateImage);
     LOAD(vkDestroyImage);
     LOAD(vkGetImageMemoryRequirements);
@@ -1638,6 +1641,72 @@ int briev_vk_prepared_dispatch(void *owner, void *handle, size_t x, size_t y) {
     launch.pipeline = image->pipeline;
     launch.local_total = image->local_total;
     return briev_dev_vulkan_launch_dev2d(&launch, x, y, 0, NULL, 0);
+}
+
+// 2026-11-30: Native imports emit this ordered stream from their generated
+// guards. Updates are inline command data, so distinct scalar snapshots may
+// use the same destination without aliasing a mutable staging slot.
+static int vulkan_record_prepared(BrievVulkanKernel *k, const BrievPreparedCommand *cmd) {
+    uint32_t shader = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    uint32_t earlier = shader | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    if (cmd->kind == BRIEV_PREPARED_SCALAR) {
+        size_t offset = cmd->scalar.offset, bytes = cmd->scalar.bytes;
+        if ((bytes != 4 && bytes != 8) || offset % 4 ||
+            offset > k->bytes || bytes > k->bytes - offset) return 0;
+        record_barrier(k, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, earlier, VK_ACCESS_TRANSFER_WRITE_BIT);
+        vkCmdUpdateBuffer(vk_cmd_buf, k->dev_buffer, offset, bytes, &cmd->scalar.value);
+        return 1;
+    }
+    BrievVulkanKernel *image = cmd->dispatch.kernel;
+    if (cmd->kind != BRIEV_PREPARED_DISPATCH || !image || !image->local_total) return 0;
+    record_barrier(k, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, earlier, shader);
+    vkCmdBindPipeline(vk_cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, image->pipeline);
+    vkCmdBindDescriptorSets(vk_cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+        vk_pipeline_layout, 0, 1, &k->desc_set, 0, NULL);
+    size_t x = cmd->dispatch.x, y = cmd->dispatch.y;
+    size_t groups = x ? 1 + (x - 1) / image->local_total : 1;
+    if (!y) y = 1;
+    if (groups > UINT32_MAX / y) return 0;
+    vkCmdDispatch(vk_cmd_buf, (uint32_t)(groups * y), 1, 1);
+    return 1;
+}
+
+static int vulkan_submit_prepared(BrievVulkanKernel *k) {
+    VkSubmitInfo info = {0};
+    info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    info.commandBufferCount = 1;
+    info.pCommandBuffers = &vk_cmd_buf;
+    if (!k->fence) {
+        VkFenceCreateInfo fence = {0};
+        fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (vkCreateFence(vk_device, &fence, NULL, &k->fence)) return 0;
+    }
+    if (vkResetFences(vk_device, 1, &k->fence) ||
+        vkQueueSubmit(vk_queue, 1, &info, k->fence)) return 0;
+    if (!getenv("BRIEV_ACCEL_BLOCKING_WAIT")) {
+        for (int spin = 0; spin < 4000; ++spin) {
+            if (vkGetFenceStatus(vk_device, k->fence) == VK_SUCCESS) return 1;
+        }
+    }
+    if (vkWaitForFences(vk_device, 1, &k->fence, 1, UINT64_MAX) == VK_SUCCESS) return 1;
+    vkDeviceWaitIdle(vk_device);
+    return 0;
+}
+
+int briev_vk_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
+    BrievVulkanKernel *k = owner;
+    if (!k || !count || count > BRIEV_PREPARED_BATCH_CAP) return 0;
+    VkCommandBufferBeginInfo begin = {0};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkResetCommandBuffer(vk_cmd_buf, 0) || vkBeginCommandBuffer(vk_cmd_buf, &begin)) return 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (!vulkan_record_prepared(k, commands + i)) return 0;
+    }
+    if (vkEndCommandBuffer(vk_cmd_buf)) return 0;
+    return vulkan_submit_prepared(k);
 }
 
 static void briev_dev_vulkan_destroy_kernel(void* handle) {

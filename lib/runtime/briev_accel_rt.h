@@ -262,6 +262,23 @@ int briev_cuda_prepared_io(void *owner, size_t offset, void *data, size_t bytes,
 int briev_cuda_prepared_dispatch(void *owner, void *image, size_t x, size_t y);
 int briev_vk_prepared_dispatch(void *owner, void *image, size_t x, size_t y);
 
+// Ordered commands from a single scheduler segment. A scalar value is
+// snapshotted when the scheduler enqueues it. Drivers drain before returning.
+#define BRIEV_PREPARED_BATCH_CAP 64
+typedef enum { BRIEV_PREPARED_SCALAR, BRIEV_PREPARED_DISPATCH } BrievPreparedKind;
+typedef struct {
+    BrievPreparedKind kind;
+    union {
+        struct { size_t offset, bytes; uint64_t value; } scalar;
+        struct { void *kernel; size_t x, y; } dispatch;
+    };
+} BrievPreparedCommand;
+
+void briev_cuda_request_prepared_context(int enabled);
+int briev_cuda_can_batch(void);
+int briev_cuda_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+int briev_vk_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+
 extern BrievDeviceDriver briev_dev_cuda;
 extern BrievDeviceDriver briev_dev_vulkan;
 extern BrievDeviceDriver briev_dev_opencl;

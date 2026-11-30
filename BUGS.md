@@ -16758,3 +16758,10 @@ LLVM symbol. Briev functions with `endprogram` also advertised LLVM
 body, and LLVM emission gives the Briev function its own symbol and treats process
 exits as observable non-returning effects. The CLI
 tests exercise ordered execution and the authored function's state ABI.
+
+## 2026-11-30 — Vulkan transfer buffer usage flags (resolved)
+
+The runtime's Vulkan buffer usage shim used the wrong bits for transfer
+source and destination. Permissive devices accepted copies, but the buffer
+descriptors did not declare those uses. The prepared command path uses the
+core Vulkan values `0x1` and `0x2` for copies and inline scalar updates.

@@ -285,11 +285,15 @@ nodes. Imported arrays remain addressable until close. Their device lifetimes
 extend past their last GPU consumer because a later host read can observe
 them. Both device images and the host tables use this same layout.
 
-The generated host scheduler drives both entry points. During prepared
-execution its dispatch wrappers use the shared projection, synchronize the
-kernel's scalar inputs, and leave array results resident. An explicit host
-array expression fetches the element it observes. Each Vulkan dispatch still
-records and submits a command buffer and waits. CUDA launches use the
-existing stream. Command-buffer replay and CUDA Graph capture remain
-benchmark capabilities. The current production session supports buffer-backed
-native imports on the CUDA and Vulkan drivers. [Native usage](../guides/running-abv.md#prepare-once-from-native-briev)
+The generated host scheduler drives both entry points. A prepared execution
+derives an ordered stream of scalar copies and dispatch commands from the
+same guards, extents and per-kernel field tables used for synchronous
+execution. Each scalar command owns the bytes visible when it was enqueued.
+A host observation, a full command buffer, or execution completion drains
+pending work. The host receives a result only after the required device work
+has completed. Vulkan records a fresh command buffer with transfer and
+compute dependencies. CUDA uses one ordered stream and drains it once per
+batch, with scalar values in pinned staging slots. Drivers without the
+required CUDA context or staging support use the synchronous path.
+Command-buffer and CUDA Graph replay remain benchmark capabilities.
+[Native usage](../guides/running-abv.md#prepare-once-from-native-briev)

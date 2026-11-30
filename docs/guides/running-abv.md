@@ -204,8 +204,9 @@ Each execution restarts the host scheduler with its initial scalars and
 retains device arrays, including weights and prior outputs. An input update
 requires another execution before reading results. Leave multiple executions
 between host reads when the program's contract permits it. A host-side guard
-that observes an array element still requires that element to be available
-on the CPU.
+that observes an array element completes pending device work before reading
+it. Between observations, the runtime groups ordered scalar updates and
+dispatches into batches.
 
 Run the complete example with `brievc run examples/gpu/prepared/host.bv`.
 It prints `2048`. [Native caller](../../examples/gpu/prepared/host.bv) ·
