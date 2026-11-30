@@ -9110,6 +9110,28 @@ impl LlvmBackend {
         .ok();
         let raw = self.fun.gen_reg();
         writeln!(out, "{}{} = load i64, ptr {}", indent, raw, slot).ok();
+        self.decode_boxed_payload_word(out, indent, &raw, member_ty)
+    }
+
+    /// Decode ONE boxed payload word — an i64 slot holding `adapt_to_i64`'s
+    /// output — back into a register of its declared member representation. This
+    /// is the inverse of construction boxing.
+    ///
+    /// 2026-11-30 (issue #175): a multi-field variant's payload elements were
+    /// bound straight from `load i64` while typed as the declared member, so a
+    /// String element reached its consumers as a raw i64 register carrying a
+    /// `String` type and the next String operation emitted
+    /// `ptrtoint ptr <i64>`. The single-payload binding already decoded through
+    /// this logic; the multi-payload binding bypassed it. One helper, called by
+    /// every payload projection, keeps a member representation unboxed
+    /// identically however many siblings share its variant.
+    pub(super) fn decode_boxed_payload_word(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        raw: &str,
+        member_ty: &Type,
+    ) -> TypedRegister {
         let llvm_ty = self.llvm_type(member_ty);
         // 2026-10-05 (json.bv): the payload slot holds an i64 box. A real ptr
         // payload is String/Blob ONLY — a struct/obj/enum handle ALSO maps to
@@ -9118,7 +9140,7 @@ impl LlvmBackend {
         // `inttoptr i64 <ptr>` and double-inttoptr'd field access.
         let name = if self.is_string_operand(member_ty) || self.is_blob_operand(member_ty) {
             let c = self.fun.gen_reg();
-            self.inttoptr_word(out, indent, &c, &raw);
+            self.inttoptr_word(out, indent, &c, raw);
             c
         } else if llvm_ty == "double" {
             let c = self.fun.gen_reg();
@@ -9141,7 +9163,7 @@ impl LlvmBackend {
             writeln!(out, "{}{} = trunc i64 {} to i8", indent, t, raw).ok();
             t
         } else {
-            raw
+            raw.to_string()
         };
         TypedRegister {
             name,
@@ -11671,11 +11693,13 @@ impl LlvmBackend {
                         .ok();
                         let ev = self.fun.gen_reg();
                         writeln!(out, "{}{} = load i64, ptr {}", indent, ev, eslot).ok();
-                        self.fun.last_val_temps.insert(bn.clone(), ev.clone());
-                        self.fun.last_val_types.insert(bn.clone(), et.clone());
-                        self.fun.let_bindings.insert(bn.clone(), ev);
-                        self.fun.let_binding_types.insert(bn.clone(), et.clone());
-                        self.fun.let_original_types.insert(bn.clone(), et);
+                        // 2026-11-30 (issue #175): decode the boxed element word
+                        // to the declared member representation (String -> ptr,
+                        // Bool -> i8, …) exactly as a single-payload binding
+                        // does. Binding the raw i64 under the member type made
+                        // consumers emit `ptrtoint ptr <i64>` (invalid IR).
+                        let decoded = self.decode_boxed_payload_word(out, indent, &ev, &et);
+                        self.bind_payload_name(bn, &decoded.name, &decoded.ty);
                     }
                 }
             }
@@ -12059,7 +12083,12 @@ impl LlvmBackend {
             .ok();
             let ev = self.fun.gen_reg();
             writeln!(out, "{}{} = load i64, ptr {}", indent, ev, eslot).ok();
-            self.bind_payload_name(bn, &ev, &et);
+            // 2026-11-30 (issue #175): decode the boxed element word to its
+            // declared member representation — see
+            // `decode_boxed_payload_word`. Binding the raw i64 as a String made
+            // the consumer emit `ptrtoint ptr <i64>` (invalid IR).
+            let decoded = self.decode_boxed_payload_word(out, indent, &ev, &et);
+            self.bind_payload_name(bn, &decoded.name, &decoded.ty);
         }
     }
 

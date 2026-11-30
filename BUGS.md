@@ -1,3 +1,41 @@
+## 2026-11-30 — multi-payload enum bindings loaded pointer fields as i64, then `ptrtoint`ed them (issue #175, FIXED)
+
+Binding two or more payload fields of a multi-field enum variant in `match`
+emitted invalid LLVM IR. For `enum E { A(String, String), B }` and
+`A(x, y) => x + y`, the payload tuple element was loaded as a raw word and bound
+under the element's declared type, so the concatenation `ptrtoint`ed that i64 as
+if it were a pointer:
+
+```llvm
+%t64 = load i64, ptr %t63     ; payload element 0 (a boxed String handle)
+%t67 = load i64, ptr %t66     ; payload element 1
+%t71 = ptrtoint ptr %t64 to i64   ; %t64 is i64 — invalid
+%t72 = ptrtoint ptr %t67 to i64
+```
+
+**Cause.** `bind_pattern`'s multi-payload arm (and the HIR twin
+`bind_hir_enum_multi`) loaded each element with `load i64` and recorded it
+directly in the binding maps typed as the declared member. The single-payload
+arm instead unboxes through `unwrap_union_payload` (String -> `inttoptr`, Float
+-> bitcast, Bool/Char -> trunc). The multi-payload arm bypassed that decode, so
+whenever it bound a register that a consumer used as a pointer (concat,
+`::Length`, print), the consumer re-boxed it and the module was rejected.
+
+**Scope.** Not limited to adjacent pointer fields: any multi-field variant that
+binds a pointer-typed element fails, including `A(String, Int, String)` and
+`A(Bool, String)`. (`A(String)` — the single-payload arm — was always fine, as
+was construction and wildcard destructuring.)
+
+**Fix.** Factor the single-payload decode into `decode_boxed_payload_word` and
+call it from both multi-payload arms; every projection now unboxes an element
+identically however many siblings share its variant.
+
+**Evidence.** The issue repro (`enum E { A(String, String), B }`) builds and
+prints `ab`; `tests/fixtures/enum_multi_payload_bind.bv` covers `(String,
+String)`, `(String, String, String)`, `(Bool, String)`, `(String, Int, String)`
+and a generic `Wrap<A, B>`; `crash_regressions::multi_pointer_payload_fields_are_unboxed_before_use`
+runs the emitted module through clang. Regression: `tests/enum_multi_payload_bind.rs`.
+
 ## 2026-11-30 — a returned struct forwarded into a struct parameter emitted invalid IR (#177)
 
 A `struct` value returned by one `defn` and passed as an argument to another

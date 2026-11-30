@@ -1,0 +1,66 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// Issue #175 regression: binding two or more pointer-typed payload fields of a
+// multi-field enum variant in `match` must unbox every element to its declared
+// representation.
+//
+// The old multi-payload binding loaded each element from the variant's payload
+// tuple image as a raw `i64` and bound that register under the element's
+// declared type. A `String` element therefore reached its consumers as an i64
+// register carrying type `String`, and the next String operation emitted
+// `ptrtoint ptr <i64>` — invalid LLVM IR, so the program never built.
+import "std/string.bv";
+
+enum Event {
+    Pair(String, String),
+    Triple(String, String, String),
+    Flagged(Bool, String),
+    Spaced(String, Int, String),
+    Empty,
+};
+
+// A generic enum with two payload type parameters — the fix must be a rule,
+// not a shape match on `String` siblings.
+enum Wrap<A, B> { Both(A, B), Neither };
+
+defn choose(flag: Bool, on_true: String, on_false: String) -> String {
+    when flag { term on_true; };
+    term on_false;
+};
+
+defn render(e: Event) -> String {
+    term match e {
+        Pair(a, b) => a + b,
+        Triple(a, b, c) => a + b + c,
+        Flagged(flag, s) => choose(flag, s, "flag=false"),
+        Spaced(a, n, b) => a + b,
+        Empty => "",
+    };
+};
+
+defn render_wrap(w: Wrap<String, String>) -> String {
+    term match w { Both(x, y) => y + x, Neither => "" };
+};
+
+let done: Bool = false;
+node main [!done][done] {
+    let pair: String = render(Pair("al", "pha"));
+    let triple: String = render(Triple("a", "b", "c"));
+    let flagged: String = render(Flagged(true, "yes"));
+    let spaced: String = render(Spaced("x", 7, "y"));
+    let wrap: Wrap<String, String> = Both("one", "two");
+    let wrapped: String = render_wrap(wrap);
+    println!("pair={}", pair);
+    println!("triple={}", triple);
+    println!("flagged={}", flagged);
+    println!("spaced={}", spaced);
+    println!("wrapped={}", wrapped);
+    when pair != "alpha" { endprogram 1; };
+    when triple != "abc" { endprogram 1; };
+    when flagged != "yes" { endprogram 1; };
+    when spaced != "xy" { endprogram 1; };
+    when wrapped != "twoone" { endprogram 1; };
+    done = true;
+    endprogram;
+};
