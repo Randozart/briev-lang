@@ -10486,6 +10486,20 @@ impl LlvmBackend {
                     // register is actually ptr, fall through and pass it as-is.
                     let conv = self.canonical_ptr(out, indent, &reg.name);
                     call_args.push(format!("ptr {}", conv));
+                } else if expected_ty == "ptr" && actual_ty.starts_with('i') {
+                    // 2026-11-30 (#177): a by-value aggregate (struct) argument
+                    // is an i{int_bits} image handle in SSA, but the callee's
+                    // parameter ABI is `ptr` (the FFI pointer form). Convert the
+                    // handle at the call boundary. The defn (stateful) branch
+                    // above already inttoptrs; the stateless path did not, so a
+                    // struct returned by one defn and passed to another emitted
+                    // `call i64 @use_it(ptr %handle)` with `%handle` defined i64
+                    // (invalid IR). `inttoptr_word` reads the operand's recorded
+                    // width, so the same arm covers i64 (x86-64) and i32
+                    // (wasm32) handles.
+                    let conv = self.fun.gen_reg();
+                    self.inttoptr_word(out, indent, &conv, &reg.name);
+                    call_args.push(format!("ptr {}", conv));
                 } else if expected_ty == "i64" && actual_ty.starts_with('i') && actual_ty != "i64" {
                     let conv = self.fun.gen_reg();
                     writeln!(
@@ -10570,6 +10584,16 @@ impl LlvmBackend {
             call_args.join(", ")
         )
         .ok();
+        // 2026-11-30 (#177): record the EMITTED width of the call result. A
+        // by-value struct's return ABI is the i{int_bits} image handle
+        // (`llvm_ret_abi_type`), while its parameter ABI is `ptr`
+        // (`llvm_type`). A result forwarded into another defn's struct
+        // parameter must therefore be inttoptr'd at the call boundary; without
+        // this record the marshaler falls back to `llvm_type(struct)` == `ptr`
+        // and forwards the i64 handle verbatim as a `ptr` operand (invalid IR).
+        // This is the call-result producer of the aggregate-handle width — the
+        // struct literal and the ptr-param prologue already record theirs.
+        self.fun.record_value_width(v, ret_llvm.clone());
         // 2026-10-20 (Arena fixture / Ptr ABI): a Ptr-returning defn uses the
         // ptr ABI (llvm_ret_abi_type), while every Briev consumer treats Ptr
         // as an i64 handle. Recover the i64 once at the call boundary — the
