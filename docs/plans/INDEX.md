@@ -15,6 +15,8 @@ reference-only (never retroactively edited — AGENTS.md Rule 13).
 
 **Metropolitan FFI repair.** The [WASM qualification plan](2026-11-30-222409-qualify-metropolitan-wasm-generator.md) records the compiler-to-Node test and the follow-up work on macro evaluation, strict imports, export ABI reflection and the subprocess bridge.
 
+**Plugin boundary hardening.** The [scheduler ownership plan](2026-11-30-233021-plugin-scheduler-ownership.md) records the scheduling, checked-edit and artifact publication contracts.
+
 **GPU qualification (2026-11-29).** The [GPU correctness and effects plan](2026-11-29-231052-gpu-correctness-effects-and-performance.md)
 tracks typed CUDA lowering, per-image write effects and matched device
 benchmarks. The first increment guards derived PTX array storage.

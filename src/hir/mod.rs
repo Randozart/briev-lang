@@ -407,7 +407,7 @@ defn f() -> Int { term 1; };
         let mut pm = PluginManager::new();
         pm.register(Box::new(DemoPlugin));
         let mut universe = TypeUniverse::new();
-        let program = lower_program_after_frontend(&mut items, &pm, &mut universe)
+        let program = lower_program_after_frontend(&mut items, &mut pm, &mut universe)
             .expect("plugin resolves before HIR");
         verify(&program).expect("valid HIR");
         assert_eq!(unsupported_counts(&program).total(), 0);

@@ -1069,6 +1069,7 @@ fn eval_nav_call(
         // Stage$.Insert$("path") → first arg is Identifier("Stage$")
         // Tag$("x").Insert$(y) → first arg is a Call chain (receiver)
         "Insert$" if is_stage_receiver(args) => {
+            sandbox.check(Capability::DiskRead, "Stage$.Insert$")?;
             let Some(pm) = pm else {
                 return Err("Stage$.Insert$: no PluginManager available".into());
             };
@@ -1306,7 +1307,7 @@ fn eval_nav_call(
                 return Err("Stage$.Remove$: no PluginManager available".into());
             };
             let name = expect_str_arg(args, 1, "Stage$.Remove$", scope)?;
-            stage_target::remove_plugin(pm, &name);
+            pm.schedule_disable(name)?;
             Ok(NavValue::Void)
         }
 

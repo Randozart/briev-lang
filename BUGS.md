@@ -1,3 +1,12 @@
+## 2026-11-30 — AST plugin dispatch could invalidate its own scheduler references
+
+The runner created a mutable manager reference from a shared raw pointer
+while holding references into the plugin registry. File-backed dynamic
+registration could reallocate that registry. Dispatch now owns callback
+handles, queues scheduling changes through a checked borrow, and commits
+them after a successful phase. File-backed registration also checks the
+existing disk-read capability. [Plugin hardening plan](docs/plans/2026-11-30-233021-plugin-scheduler-ownership.md)
+
 ## 2026-11-30 — the library WASM plugin failed to generate a callable bridge
 
 The generator hit an unsupported compile-time match expression before
