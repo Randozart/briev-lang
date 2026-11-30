@@ -7,6 +7,8 @@ reference-only (never retroactively edited — AGENTS.md Rule 13).
 
 **Next GPU application milestone.** The [stateful streaming plan](2026-11-30-144935-stateful-gpu-streaming.md) uses a frame processor to test which host waits Briev can remove, how it compares with hand-written CUDA Graphs, and whether another author can extend it on a second vendor’s GPU.
 
+**GPU observation graphs.** The [portable observation graph plan](2026-11-30-175225-portable-gpu-observation-graphs.md) records the backend strategy and the RTX 3060 experiment. Skipping unobserved summaries improved the grouped schedule. Grouping the same work reduced host waits and lowered throughput on this workload.
+
 **GPU qualification (2026-11-29).** The [GPU correctness and effects plan](2026-11-29-231052-gpu-correctness-effects-and-performance.md)
 tracks typed CUDA lowering, per-image write effects and matched device
 benchmarks. The first increment guards derived PTX array storage.
