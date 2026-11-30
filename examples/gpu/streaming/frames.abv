@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+let i: Int = 0;
+let j: Int = 0;
+let pixels: Int[256];
+let background: Int[256];
+let changed: Int[256];
+let summary: Int[16];
+
+async node detect [i < 256][i == 256] {
+    // For 8-bit pixels, the shifted threshold difference is -1 or 0.
+    changed[i] = (1 + (((pixels[i] - background[i]) * (pixels[i] - background[i]) - 64) >> 31));
+    background[i] = (3 * background[i] + pixels[i]) >> 2;
+    i = i + 1;
+    term;
+};
+
+async node count [i == 256 && j < 16][j == 16] {
+    summary[j] = changed[16 * j + 0] + changed[16 * j + 1] + changed[16 * j + 2] + changed[16 * j + 3] +
+        changed[16 * j + 4] + changed[16 * j + 5] + changed[16 * j + 6] + changed[16 * j + 7] +
+        changed[16 * j + 8] + changed[16 * j + 9] + changed[16 * j + 10] + changed[16 * j + 11] +
+        changed[16 * j + 12] + changed[16 * j + 13] + changed[16 * j + 14] + changed[16 * j + 15];
+    j = j + 1;
+    term;
+};

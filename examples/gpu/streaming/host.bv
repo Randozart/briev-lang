@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import gpu: "./frames.abv";
+
+let pixels: Int[256];
+let reference: Int[256];
+let actual_background: Int[256];
+let expected: Int[16];
+let actual: Int[16];
+let period: Int = get_env_int!("BRIEV_OBSERVE_EVERY");
+when period != 1 && period != 10 { endprogram 1; };
+let session = gpu.prepare();
+when session <= 0 { endprogram 2; };
+when gpu.upload_background(session, &reference) != 0 { endprogram 3; };
+
+let observations = 0;
+foreach frame in 0..31 {
+    foreach tile in 0..16 {
+        expected[tile] = 0;
+        foreach lane in 0..16 {
+            let index = tile * 16 + lane;
+            // Include steady scenes, small changes, and abrupt transitions.
+            let level = ((frame / 5) % 3) * 40;
+            let pixel = level + (index * 3 + frame) % 17;
+            pixels[index] = pixel;
+            let delta = pixel - reference[index];
+            when delta >= 8 || delta <= -8 {
+                expected[tile] = expected[tile] + 1;
+            };
+            reference[index] = (3 * reference[index] + pixel) / 4;
+        };
+    };
+    when gpu.upload_pixels(session, &pixels) != 0 { endprogram 4; };
+    when gpu.execute(session) != 0 { endprogram 5; };
+    when (frame + 1) % period == 0 || frame == 30 {
+        when gpu.read_summary(session, &actual) != 0 { endprogram 6; };
+        foreach tile in 0..16 {
+            when actual[tile] != expected[tile] { endprogram 7; };
+        };
+        observations = observations + 1;
+    };
+};
+when gpu.read_background(session, &actual_background) != 0 { endprogram 8; };
+foreach index in 0..256 {
+    when actual_background[index] != reference[index] { endprogram 9; };
+};
+when gpu.close(session) != 0 { endprogram 10; };
+endprogram Print#(observations);
