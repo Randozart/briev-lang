@@ -147,6 +147,73 @@ fn mixed_graph_preserves_numeric_work_item_values() {
 }
 
 #[test]
+#[ignore = "requires CUDA or Vulkan and a native linker"]
+fn native_host_calls_the_generated_reactor() {
+    native_host_oracle(false);
+    native_host_oracle(true);
+}
+
+fn native_host_oracle(float: bool) {
+    let project = tempfile::tempdir().expect("create project");
+    let mut source = include_str!("fixtures/abv_guarded_dispatch.abv").to_string();
+    if float {
+        source = source
+            .replace("Int[32]", "Float[32]")
+            .replace("input[i] + i + 1", "input[i] + (i as Float) + 1.0")
+            .replace("j + 100", "(j as Float) + 100.0");
+    }
+    std::fs::write(project.path().join("guarded.abv"), source).expect("stage GPU program");
+    successful(run_in(
+        project.path(),
+        &["build", "guarded.abv", "--out", "native"],
+    ));
+    let dir = project.path().join("native");
+    std::fs::write(
+        dir.join("host.c"),
+        include_bytes!("fixtures/abv_host_call.c"),
+    )
+    .expect("stage native host");
+    let mut cc = Command::new("cc");
+    cc.current_dir(&dir);
+    if float {
+        cc.arg("-DHOST_F32");
+    }
+    successful(
+        cc.args([
+            "-O2",
+            "-DBRIEV_ABV_LIBRARY",
+            "host.c",
+            "guarded_runner.c",
+            "libbriev_accel_rt.a",
+            "libbriev_gpu_rt.a",
+            "-Wl,--wrap=briev_accel_init",
+            "-Wl,--wrap=briev_accel_download",
+            "-ldl",
+            "-lpthread",
+            "-lm",
+            "-o",
+            "host",
+        ])
+        .output()
+        .expect("link native host"),
+    );
+    let output = successful(
+        Command::new("timeout")
+            .args(["45", "./host"])
+            .current_dir(&dir)
+            .output()
+            .expect("exercise native host"),
+    );
+    assert_eq!(
+        output.lines().collect::<Vec<_>>(),
+        [
+            "PASS validation before device initialization",
+            "PASS full outputs, fresh calls, and recovery after failed readback",
+        ]
+    );
+}
+
+#[test]
 #[ignore = "requires a GPU driver and Vulkan SPIR-V validation tools"]
 fn gpu_cli_and_packaged_runner_match() {
     let project = tempfile::tempdir().expect("create project");

@@ -413,6 +413,7 @@ pub extern "C" fn briev_accel_init(descs: *const BrievKernelDesc, n: u32) -> i32
     r.resident_seeded.clear();
     r.resident_seeded.resize(n as usize, 0);
     if !create_kernels(d, descs, n, verbose) {
+        briev_accel_shutdown();
         return 0;
     }
     1
@@ -443,7 +444,6 @@ fn create_kernels(
                     driver_name(d)
                 );
             }
-            r.driver = std::ptr::null();
             return false;
         }
         let Some((blob, blob_size)) = kernel_blob(d, kdesc, verbose) else {
@@ -451,18 +451,16 @@ fn create_kernels(
             continue;
         };
         let Some(handle) = compile_blob(d, kdesc, blob, blob_size, verbose) else {
-            r.driver = std::ptr::null();
             return false;
         };
+        r.kernels[i] = handle;
         apply_kernel_overrides(d, kdesc, handle);
         // 2026-09-02: image-resident arrays need the driver's image path.
         // Absent = loud refusal (a silent skip leaves the descriptor
         // unwritten and the kernel reading garbage).
         if kdesc.n_images > 0 && !setup_images(d, kdesc, handle) {
-            r.driver = std::ptr::null();
             return false;
         }
-        r.kernels[i] = handle;
     }
     true
 }
@@ -1112,10 +1110,9 @@ fn stage_device_writes(
         .iter()
         .any(|field| field.is_write == BRIEV_FIELD_WRITE_UNKNOWN);
     let Some(transfer) = d.download_ranges.filter(|_| !has_unknown_writes) else {
-        if let Some(full) = d.download_dev {
-            unsafe { (full)(kernel) };
-        }
-        return true;
+        return d
+            .download_dev
+            .is_none_or(|full| unsafe { full(kernel) != 0 });
     };
     let Some(ranges) = written_ranges(fields) else {
         eprintln!(
@@ -1321,6 +1318,7 @@ pub extern "C" fn briev_accel_shutdown() {
         }
     }
     r.resident_seeded = Vec::new();
+    r.program_seeded = false;
     r.kernels = Vec::new();
     r.driver = std::ptr::null();
     r.init_done = false;

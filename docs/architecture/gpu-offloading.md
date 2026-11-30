@@ -193,6 +193,13 @@ input update, dispatch, synchronization and readback boundaries.
 The [runner guide](../guides/running-abv.md) gives the shell and native-host
 entry points, including the current runtime lifecycle.
 
+Native library mode uses the same scheduler with typed, named bindings.
+Each call validates its buffer descriptors, seeds private state, and owns
+the device runtime until shutdown. The native launch wrappers check readback
+at each dispatch boundary so later projection reuse cannot overwrite a
+previously observed array. The wrapper publishes caller outputs only after
+the reactor finishes successfully.
+
 ### Resident-launch soundness gate for `.bv` (Track B)
 
 The resident path leaves results in VRAM between launches — the staging

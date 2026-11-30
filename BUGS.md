@@ -1,3 +1,14 @@
+## 2026-11-30 — restarting the GPU runtime retained its prior seed state (fixed)
+
+The resident runtime kept its program-seeded flag after shutdown. That
+flag belongs to the device session and now resets with the kernel handles.
+Partial initialization also releases any kernels it has created. Device
+readback now propagates failures on the full-download path, with an
+already-mapped Vulkan buffer counted as a successful readback.
+The [native host regression](tests/abv_runner_parity.rs) verifies a second
+call with different inputs and recovery after an injected readback error
+on CUDA and Vulkan. See the [implementation plan](docs/plans/2026-11-30-082906-abv-typed-native-call.md).
+
 ## 2026-11-29 — `brievc run` launched disabled GPU nodes (fixed)
 
 On an RTX 3060, a two-node `.abv` program with mutually exclusive mode

@@ -1612,8 +1612,11 @@ static void briev_dev_vulkan_shutdown(void) {
 static int briev_dev_vulkan_download_dev(void* handle) {
     BrievVulkanKernel* k = (BrievVulkanKernel*)handle;
     int verbose = g_verbose;
-    if (!k || k->dev_buffer == VK_NULL_HANDLE) {
-        return 0;  // nothing to pull — staging is already the source of truth
+    if (!k) {
+        return 0;
+    }
+    if (k->dev_buffer == VK_NULL_HANDLE) {
+        return 1;  // staging is already the source of truth
     }
     VkCommandBufferBeginInfo bbi = {0};
     vkResetCommandBuffer(vk_cmd_buf, 0);

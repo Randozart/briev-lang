@@ -46,7 +46,61 @@ executable as a subprocess and check its exit code.
 The console summary is for inspection and shows array endpoints. It
 provides no full-array data format.
 
-## Embed the low-level runtime
+## Call the reactor from C
+
+After the build above, save this as `target/demo/gpu-host/host.c`.
+
+```c
+#include "briev_accel_rt.h"
+#include <stdio.h>
+
+int main(void) {
+    int64_t input[32], left[32];
+    BrievAbvBuffer buffers[] = {
+        {"input", BRIEV_ABV_I64, 32, input, NULL},
+        {"left", BRIEV_ABV_I64, 32, NULL, left},
+    };
+    for (int i = 0; i < 32; ++i) input[i] = 10;
+    int status = briev_abv_run(buffers, 2);
+    if (status != BRIEV_ABV_OK) return status;
+    printf("%lld %lld\n", (long long)left[0], (long long)left[31]);
+    return 0;
+}
+```
+
+Compile the runner in library mode and link it with your host.
+
+```sh
+(
+  cd target/demo/gpu-host
+  cc -O2 -DBRIEV_ABV_LIBRARY host.c abv_guarded_dispatch_runner.c \
+    libbriev_accel_rt.a libbriev_gpu_rt.a -ldl -lpthread -lm -o host
+  ./host
+)
+```
+
+The example prints `11 42`. A call takes named one-dimensional signed
+64-bit or Float32 arrays. Use `BRIEV_ABV_I64` or `BRIEV_ABV_F32` and the
+declared element count. Bind inputs with `input` and request kernel-written
+arrays with `output`. One binding can provide both pointers for an array
+that is seeded and written. Omitted arguments keep the program’s initial
+state or leave the corresponding output private.
+
+Keep the descriptors and buffers valid through the call. Outputs for
+distinct bindings must use disjoint memory. A call validates its bindings
+before device initialization, then copies the inputs into private state.
+It publishes the outputs after the reactor and readbacks succeed. On an
+error, caller output buffers retain their prior contents. Status constants
+are in the staged [runtime header](../../lib/runtime/briev_accel_rt.h).
+
+Link one generated module and make calls serially. Each call starts from
+the program’s initial state and closes its device session at completion.
+The first host interface supports schedules with known kernel write sets
+and buffer-backed arrays. Image, split, fused schedule and authored PTX
+cases return `BRIEV_ABV_UNSUPPORTED` from this entry point. Input values
+must satisfy the source program’s contracts.
+
+## Embed individual kernels
 
 Use the generated runner and [runtime header](../../lib/runtime/briev_accel_rt.h)
 for the descriptors, host state layout, and device-specific dispatch
@@ -57,10 +111,10 @@ runtime with `briev_accel_shutdown`. Use the generated scheduling logic if
 your host needs to execute the whole reactor. A direct launch executes the
 selected kernel.
 
-The runtime has process-wide state and supports serial calls. The packed
-descriptors and offsets come from the same generated build as the device
-images. The [host interface plan](../plans/2026-11-30-080303-abv-host-ergonomics.md)
-tracks making that boundary callable through typed buffers.
+The runtime has process-wide state and supports serial calls. Use the
+packed descriptors and offsets from the same generated build as the
+device images. The [host interface plan](../plans/2026-11-30-080303-abv-host-ergonomics.md)
+tracks persistent sessions and Briev imports.
 
 Within a `.bv` program, GPU work can live in an
 [`accel` node](../../benchmarks/nbody_newton_accel.bv). A callable

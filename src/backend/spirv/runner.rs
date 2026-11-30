@@ -647,6 +647,99 @@ fn emit_run_summary(out: &mut String, fields: &[RunnerField]) {
     out.push_str("#endif\n");
 }
 
+fn abv_array_type(
+    fields: &HashMap<String, crate::ast::Type>,
+    builder: &mut SpirvBuilder,
+    field: &RunnerField,
+) -> Option<&'static str> {
+    use crate::casting::graph::SpirvShape;
+    let crate::ast::Type::Vector(element, dims) = fields.get(&field.name)? else {
+        return None;
+    };
+    if dims.len() != 1 || field.count == 0 {
+        return None;
+    }
+    match (builder.shape_of(element).ok()?, field.elem_bytes) {
+        (
+            SpirvShape::Int {
+                bits: 64,
+                signed: true,
+            },
+            8,
+        ) => Some("BRIEV_ABV_I64"),
+        (SpirvShape::Float { bits: 32 }, 4) => Some("BRIEV_ABV_F32"),
+        _ => None,
+    }
+}
+
+fn emit_abv_fields(
+    out: &mut String,
+    source: (&[TopLevel], &[RunnerField]),
+    seed: &[String],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+    builder: &mut SpirvBuilder,
+) {
+    let (program, fields) = source;
+    let types = collect_state_fields(program)
+        .into_iter()
+        .map(|field| (field.name, field.ty))
+        .collect();
+    out.push_str("static const AbvField abv_fields[] = {\n");
+    for field in fields {
+        let Some(kind) = abv_array_type(&types, builder, field) else {
+            continue;
+        };
+        // Eligibility below excludes kernels with unknown emitted writes.
+        let input = u32::from(seed.contains(&field.name));
+        let output = u32::from(schedule.is_some_and(|schedule| {
+            schedule
+                .writes
+                .iter()
+                .any(|(_, writes)| writes.contains(&field.name))
+        }));
+        out.push_str(&format!(
+            "  {{ \"{}\", {kind}, {}, {}, {}, {input}, {output} }},\n",
+            field.name,
+            field.count,
+            field.offset,
+            field.count * u64::from(field.elem_bytes),
+        ));
+    }
+    out.push_str("  {0},\n};\n");
+}
+
+fn supports_abv_host(
+    program: &[TopLevel],
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+) -> bool {
+    !kernels.is_empty()
+        && kernels.iter().all(|kernel| {
+            kernel.domain == KernelDomain::Shared
+                && kernel.image_plans.is_empty()
+                && runner_write_set(kernel, program, schedule).is_some()
+        })
+}
+
+fn emit_abv_entry(out: &mut String, supported: bool) {
+    out.push_str("#else\n#define ABV_STATUS(status) ((status) != BRIEV_ABV_OK)\n#endif\n");
+    out.push_str(
+        "static int abv_fail(int status) { (briev_accel_shutdown)(); return ABV_STATUS(status); }\n",
+    );
+    out.push_str("int main(void) {\n");
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    if !supported {
+        out.push_str("  return BRIEV_ABV_UNSUPPORTED;\n");
+    }
+    out.push_str("  AbvBinding resolved[sizeof(abv_fields) / sizeof(abv_fields[0])];\n");
+    out.push_str(
+        "  if (!abv_resolve(bindings, count, abv_fields, sizeof(resolved) / sizeof(resolved[0]) - 1, resolved)) return BRIEV_ABV_INVALID_BINDING;\n",
+    );
+    out.push_str("  memset(state, 0, sizeof(state));\n#endif\n");
+    out.push_str("  seed_state();\n");
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n  abv_copy_inputs(resolved, count, state);\n#endif\n");
+}
+
 pub fn emit_runner(
     program: &[TopLevel],
     universe: &TypeUniverse,
@@ -904,15 +997,23 @@ pub fn emit_runner(
     // Scheduler: one pass per iteration, declared node order, exit on
     // convergence. Kernel nodes dispatch resident-mode and fast-forward
     // their counter; host nodes run their scalar bodies.
-    out.push_str("int main(void) {\n");
-    out.push_str("  seed_state();\n");
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    out.push_str(include_str!("abv_host.inc"));
+    emit_abv_fields(
+        &mut out,
+        (program, &fields),
+        &seed_names,
+        schedule,
+        &mut SpirvBuilder::new().with_universe(universe, int_bits),
+    );
+    emit_abv_entry(&mut out, supports_abv_host(program, kernels, schedule));
     out.push_str(
-        "  if (!briev_accel_init(descs, N_KERNELS)) { fprintf(stderr, \"briev: no GPU device available\\n\"); return 1; }\n",
+        "  if (!briev_accel_init(descs, N_KERNELS)) { fprintf(stderr, \"briev: no GPU device available\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }\n",
     );
     out.push_str("  long guard = 0;\n");
     out.push_str("  for (;;) {\n");
     out.push_str(
-        "    if (++guard > 2000000000L) { fprintf(stderr, \"briev: run cap reached\\n\"); break; }\n",
+        "    if (++guard > 2000000000L) { fprintf(stderr, \"briev: run cap reached\\n\"); return abv_fail(BRIEV_ABV_RUN_LIMIT); }\n",
     );
     out.push_str("    int fired = 0;\n");
     let mut done_label_used = false;
@@ -1034,6 +1135,8 @@ pub fn emit_runner(
     // projection back before dumping scalars. Without this, device-local
     // runs (device-local working set ON) printed the PRIME launch's stale
     // values and multi-row cooperative results never reached the host.
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    out.push_str("  abv_copy_outputs(resolved, count, state);\n  (briev_accel_shutdown)();\n  return BRIEV_ABV_OK;\n#else\n");
     for (i, k) in kernels.iter().enumerate() {
         out.push_str(&format!("  briev_accel_download({}, state);\n", i));
     }
@@ -1057,7 +1160,7 @@ pub fn emit_runner(
             ));
         }
     }
-    out.push_str("  briev_accel_shutdown();\n  return 0;\n}\n");
+    out.push_str("  briev_accel_shutdown();\n  return 0;\n#endif\n}\n");
     Ok(out)
 }
 
@@ -1484,14 +1587,14 @@ fn dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> String {
     // exactly what the retired `dispatch_with_split` emitted.
     if let DispatchGeometry::Split { factor } = k.geometry {
         return format!(
-            "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci} * {factor})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci} * {factor})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     if k.fused_mma {
         // Phase 4b mma rung: one 16-row block per 32·nwarps lanes; the count
         // expr is the WORK count (M·N); ny = count / (16·on) blocks.
         return format!(
-            "      long long g_{ci} = n_{ci} / {};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, {}, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n",
+            "      long long g_{ci} = n_{ci} / {};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, {}, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n",
             k.fused_mma_blocks_div, k.block_threads
         );
     }
@@ -1523,7 +1626,7 @@ fn dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> String {
     if !k.ptx.is_empty() && k.tiled {
         let spirv = spirv_dispatch_geometry_stmt(k, kidx, ci);
         return format!(
-            "      if (briev_accel_cuda_lane()) {{\n        if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n      }} else {{\n{spirv}      }}\n"
+            "      if (briev_accel_cuda_lane()) {{\n        if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n      }} else {{\n{spirv}      }}\n"
         );
     }
     spirv_dispatch_geometry_stmt(k, kidx, ci)
@@ -1544,7 +1647,7 @@ fn ptx_tensor_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) ->
         // from the S3b single-warp warp-tile (also 64-thread blocks,
         // but shared_bytes=0) so the mw grid math applies.
         return format!(
-            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, n_{ci} / 64, 1)) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, n_{ci} / 64, 1)) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     // PTX tensor warp-tile (S3b): one 32×16 C tile per 32-lane block,
@@ -1552,7 +1655,7 @@ fn ptx_tensor_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) ->
     // fast-forward), blocks = count/(32*16). nx=32 → the driver's
     // launch_dev2d dispatches exactly ny blocks.
     format!(
-        "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, 32, n_{ci} / (32 * 16))) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+        "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, 32, n_{ci} / (32 * 16))) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
     )
 }
 
@@ -1572,7 +1675,7 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
         // (16 * 16).
         let r = k.tensor_tile_rows;
         return format!(
-            "      long long w_{ci} = (n_{ci} / (16 * {r} * 64)) * 32;\n      if (w_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, w_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      long long w_{ci} = (n_{ci} / (16 * {r} * 64)) * 32;\n      if (w_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, w_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     if k.tiled {
@@ -1589,7 +1692,7 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
         // small-N sweep (BUGS.md, the small-N entry).
         let local_x = gemm::THREADS * gemm::THREADS;
         return format!(
-            "      long long g_{ci} = (n_{ci} / (64 * 64)) * {local_x};\n      if (g_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      long long g_{ci} = (n_{ci} / (64 * 64)) * {local_x};\n      if (g_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     if k.cooperative {
@@ -1600,13 +1703,13 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
         // 2026-09-01: was `(n + 31) / 32` rows, which launched 32x too few
         // workgroups under the local_x-divided geometry (128 of 4096 rows).
         return format!(
-            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, 32, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n",
+            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, 32, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n",
             kidx
         );
     }
     if let Some(cols) = k.work_cols {
         return format!(
-            "      long long rows_{ci} = (n_{ci} + {cols} - 1) / {cols};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, {cols}, rows_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n",
+            "      long long rows_{ci} = (n_{ci} + {cols} - 1) / {cols};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, {cols}, rows_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n",
             kidx
         );
     }
@@ -1617,7 +1720,7 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
     // block_per_workitem is set in the desc (Vulkan/SPIR-V ignores it —
     // serial semantics, each thread = one work item).
     format!(
-        "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+        "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
     )
 }
 

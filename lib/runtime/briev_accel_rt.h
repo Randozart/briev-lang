@@ -298,6 +298,34 @@ int briev_accel_launch_resident_batch(uint32_t idx, void* state,
  * never call it. */
 int briev_accel_cuda_lane(void);
 int briev_accel_download(uint32_t idx, void* state);
+
+/* Compile one generated runner with BRIEV_ABV_LIBRARY to provide this entry
+ * point. Each serial call owns the accelerator runtime until it returns.
+ * A binding names one declared array. Both pointers may be provided for an
+ * input/output array. The caller owns the buffers through completion. */
+typedef enum BrievAbvType {
+    BRIEV_ABV_I64 = 1,
+    BRIEV_ABV_F32 = 2,
+} BrievAbvType;
+
+typedef struct BrievAbvBuffer {
+    const char* name;
+    BrievAbvType type;
+    size_t count;
+    const void* input;
+    void* output;
+} BrievAbvBuffer;
+
+enum {
+    BRIEV_ABV_OK = 0,
+    BRIEV_ABV_INVALID_BINDING = 1,
+    BRIEV_ABV_UNSUPPORTED = 2,
+    BRIEV_ABV_DEVICE_ERROR = 3,
+    BRIEV_ABV_RUN_LIMIT = 4,
+};
+
+int briev_abv_run(const BrievAbvBuffer* bindings, size_t count);
+
 int briev_accel_push_ranges(void* state, const size_t* ranges, uint32_t n);
 int briev_accel_push_strided(const BrievPushDesc* descs, uint32_t n);
 void briev_accel_shutdown(void);
