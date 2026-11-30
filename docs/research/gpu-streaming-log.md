@@ -72,6 +72,17 @@ value, and both CUDA and Vulkan produce the expected result. Authored
 BAD images retain conservative uploads. This run counted commands and
 checked correctness. [Implementation and reproduction](../plans/2026-11-30-180742-ptx-image-scalar-effects.md)
 
+### Time the scalar-upload change
+
+On the RTX 3060, the prepared CUDA stream rose from **35,815 to 41,412
+frames/s** with a readback every frame and from **44,965 to 52,924
+frames/s** with a readback every ten frames. Paired speedups were
+**1.16×** and **1.18×**, with 24 wins out of 24 at each cadence. The
+hand-written CUDA Graphs comparator reached **59,735** and **106,094
+frames/s** in the same run. The speedup measures the production
+scalar-upload change with the same Briev kernel images.
+[Paired timings and method](../plans/2026-11-30-184226-prepared-cuda-scalar-upload-timing.md)
+
 ## Open questions
 
 - Can one emitted-kernel effects record safely drive scalar copies,
