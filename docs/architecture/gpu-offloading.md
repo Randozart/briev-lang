@@ -190,6 +190,9 @@ Measure host compilation and device initialization as cold-start costs.
 For steady-state measurements, use a linked runner and match the reference's
 input update, dispatch, synchronization and readback boundaries.
 
+The [runner guide](../guides/running-abv.md) gives the shell and native-host
+entry points, including the current runtime lifecycle.
+
 ### Resident-launch soundness gate for `.bv` (Track B)
 
 The resident path leaves results in VRAM between launches — the staging

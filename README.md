@@ -74,6 +74,14 @@ For the web version, try the counter already in the repository. Its state starts
 
 Open `target/demo/web/counter.html` in a browser. The first **+** should take the seeded counter from five to six. There’s a second counter on the page so you can see what happens to the other instance when you click.
 
+For a GPU example, try two nodes with opposing guards. One fills its array while the other stays quiet.
+
+```sh
+./target/release/brievc run tests/fixtures/abv_guarded_dispatch.abv --out target/demo/gpu
+```
+
+The [Accelerated Briev guide](docs/guides/running-abv.md) shows how to reuse the executable or call the GPU runtime from a host.
+
 ### Draw the reactor
 
 Use the native counter saved above to generate a Mermaid diagram.
@@ -103,7 +111,7 @@ The family portraits above are the logos. These are the little symbols you’ll 
 |---|---|---|
 | <img src="assets/briev-icon.svg" width="25" alt=""> **Briev** | `.bv` | General systems programs. LLVM produces native code; the target triple selects hosted Linux or a freestanding target. |
 | <img src="assets/r-briev-icon.svg" width="25" alt=""> **Rendered Briev** | `.rbv` | A view and the state behind it. The browser runs WebAssembly, and JavaScript connects the program to the page. |
-| <img src="assets/a-briev-icon.svg" width="25" alt=""> **Accelerated Briev** | `.abv` | A compute kernel that runs on a GPU. The direct backend emits SPIR-V. |
+| <img src="assets/a-briev-icon.svg" width="25" alt=""> **Accelerated Briev** | `.abv` | A reactor whose nodes can run as GPU kernels. The build emits a host runner and device images for Vulkan or CUDA. |
 | <img src="assets/e-briev-icon.svg" width="25" alt=""> **Electronics Briev** | `.ebv` | Components, pins and connections on a board. The electronics backend checks circuit rules and produces netlists. |
 | <img src="assets/s-briev-icon.svg" width="25" alt=""> **Silicon Briev** | `.sbv` | Logic intended to become hardware. The silicon backend lowers the design through CIRCT. |
 | <img src="assets/d-briev-icon.svg" width="25" alt=""> **Data Briev** | `.dbv`, `.dbvl` | Structured or line-oriented data. Briev itself uses these formats for configuration. |

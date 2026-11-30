@@ -3056,13 +3056,15 @@ fn stage_accel_runner_runtime(runner: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run_accel_runner(runner: &Path) -> Result<(), String> {
-    let directory = runner_directory(runner);
+pub(crate) fn link_accel_runner(runner: &Path) -> Result<PathBuf, String> {
+    let runner = std::fs::canonicalize(runner)
+        .map_err(|e| format!("cannot locate GPU runner '{}': {e}", runner.display()))?;
+    let directory = runner_directory(&runner);
     let binary = runner.with_extension("");
     let linked = Command::new("cc")
         .args(["-O2", "-DBRIEV_RUN_SUMMARY", "-I"])
         .arg(directory)
-        .arg(runner)
+        .arg(&runner)
         .arg(directory.join("libbriev_accel_rt.a"))
         .arg(directory.join("libbriev_gpu_rt.a"))
         .args(["-ldl", "-lpthread", "-lm", "-o"])
@@ -3072,8 +3074,12 @@ fn run_accel_runner(runner: &Path) -> Result<(), String> {
     if !linked.success() {
         return Err(format!("GPU runner link failed ({linked})"));
     }
-    let binary = std::fs::canonicalize(&binary)
-        .map_err(|e| format!("cannot locate GPU runner '{}': {e}", binary.display()))?;
+    std::fs::canonicalize(&binary)
+        .map_err(|e| format!("cannot locate GPU runner executable '{}': {e}", binary.display()))
+}
+
+fn run_accel_runner(runner: &Path) -> Result<(), String> {
+    let binary = link_accel_runner(runner)?;
     let status = Command::new(&binary).status()
         .map_err(|e| format!("cannot start GPU runner '{}': {e}", binary.display()))?;
     if !status.success() {

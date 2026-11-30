@@ -76,6 +76,37 @@ fn abv_build_creates_output_and_preserves_both_guards() {
 }
 
 #[test]
+fn link_builds_a_reusable_runner_without_dispatching() {
+    let project = tempfile::tempdir().expect("create project");
+    staged_program(project.path());
+    let folder = "nested output/gpu";
+    successful(run_in(
+        project.path(),
+        &["build", "guarded.abv", "--out", folder],
+    ));
+    let binary = project.path().join(folder).join("guarded_runner");
+    assert!(!binary.exists());
+    let linked = successful(run_in(
+        project.path(),
+        &["link", "nested output/gpu/guarded_runner.c"],
+    ));
+    assert!(binary.is_file(), "link wrote no executable");
+    assert!(linked.starts_with("wrote "));
+    assert!(!linked.contains("[run]"));
+}
+
+#[test]
+fn link_reports_a_missing_runner() {
+    let project = tempfile::tempdir().expect("create project");
+    let result = run_in(project.path(), &["link", "missing_runner.c"]);
+    assert!(!result.status.success());
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("cannot locate GPU runner 'missing_runner.c'")
+    );
+}
+
+#[test]
 fn explicit_ptx_build_rejects_unqualified_integer_division() {
     let project = tempfile::tempdir().expect("create project");
     let source = include_str!("fixtures/abv_guarded_dispatch.abv")
@@ -129,20 +160,7 @@ fn gpu_cli_and_packaged_runner_match() {
         &["build", "guarded.abv", "--out", "build"],
     ));
     let out = project.path().join("build");
-    let result = Command::new("cc")
-        .current_dir(&out)
-        .args(["-O2", "-DBRIEV_RUN_SUMMARY", "guarded_runner.c"])
-        .args([
-            "libbriev_accel_rt.a",
-            "libbriev_gpu_rt.a",
-            "-ldl",
-            "-lpthread",
-            "-lm",
-        ])
-        .args(["-o", "guarded_runner"])
-        .output()
-        .expect("link standalone runner");
-    successful(result);
+    successful(run_in(project.path(), &["link", "build/guarded_runner.c"]));
     let standalone = successful(
         Command::new("timeout")
             .args(["45", "./guarded_runner"])

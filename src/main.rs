@@ -43,7 +43,7 @@ fn main() {
     let result = match args[1].as_str() {
         "build" => run_build(&args[2..]),
         "run" => {
-            // brievc run x.abv — compile + drive the GPU runtime in-process.
+            // The GPU build links and runs the generated host runner.
             let mut run_args: Vec<String> = vec!["--run".into()];
             run_args.extend(args[2..].iter().cloned());
             run_build(&run_args)
@@ -319,6 +319,11 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
     );
     writeln!(out, 
         "  {} link <library.so/a/o>         Analyze a foreign library for frgn declarations",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} link <program_runner.c>       Build a generated GPU runner executable",
         name
     );
     writeln!(out, 
@@ -2702,11 +2707,20 @@ fn run_bindings(args: &[String]) -> Result<(), String> {
     briev_compiler::glue::export::run_bindings_cli(file_path, language, &out_dir)
 }
 
-/// `briev link <library.so/a/o>`
-/// 2026-07-22: Analyze a foreign library and generate frgn declarations.
+/// Link a generated GPU runner or analyze a foreign library for declarations.
 fn run_link(args: &[String]) -> Result<(), String> {
-    let lib_path = args.first().ok_or("usage: briev link <library.so/a/o>")?;
-    let result = briev_compiler::glue::link::analyze_library(std::path::Path::new(lib_path))?;
+    let usage = "usage: brievc link <program_runner.c|library.so/a/o>";
+    let input = args.first().ok_or(usage)?;
+    let path = std::path::Path::new(input);
+    if input.ends_with("_runner.c") {
+        if args.len() != 1 {
+            return Err(usage.into());
+        }
+        let binary = compile::link_accel_runner(path)?;
+        println!("wrote {}", binary.display());
+        return Ok(());
+    }
+    let result = briev_compiler::glue::link::analyze_library(path)?;
     briev_compiler::glue::link::print_link_summary(&result);
     let bridge_bv = briev_compiler::glue::link::generate_bridge_bv(&result);
     println!("{}", bridge_bv);
