@@ -1013,9 +1013,15 @@ impl LlvmBackend {
                                     Some(crate::backend::llvm::float_to_llvm_str(*v, &field_ty))
                                 }
                                 Some(crate::ast::Expr::Decimal(n)) => Some(n.to_string()),
-                                Some(crate::ast::Expr::Bool(b)) => {
-                                    Some((if *b { "true" } else { "false" }).to_string())
-                                }
+                                Some(crate::ast::Expr::Bool(b)) => Some(
+                                    // 2026-11-30 (issue #176): a Bool phi seed
+                                    // is an integer constant (the field slot
+                                    // is an integer, i8 for a Bool), never the
+                                    // `true`/`false` keyword — share the
+                                    // declaration rule.
+                                    crate::backend::llvm::bool_literal_as_llvm_const(*b)
+                                        .to_string(),
+                                ),
                                 _ => None,
                             }
                         })
