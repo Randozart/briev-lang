@@ -107,6 +107,61 @@ fn link_reports_a_missing_runner() {
 }
 
 #[test]
+fn gpu_targets_route_bad_only_to_the_compatible_image() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let source = include_str!("../examples/gpu/bad_override.abv");
+    std::fs::write(dir.join("authored.abv"), source).unwrap();
+    let stdout = successful(run_in(
+        dir,
+        &["build", "authored.abv", "--backend", "ptx", "--out", "nvidia"],
+    ));
+    assert!(stdout.contains("CUDA image overridden"), "{stdout}");
+    let runner = std::fs::read_to_string(dir.join("nvidia/authored_runner.c")).unwrap();
+    assert!(runner.contains("k0_len = 0u"));
+    assert!(!runner.contains("kp0_len = 0u"));
+
+    // Preserve a source-level error in the authored variant. Only a target
+    // that includes CUDA should lower or validate the PTX body.
+    let incompatible = source.replace("rdctaid r2", "missing_opcode r2");
+    std::fs::write(dir.join("authored.abv"), incompatible).unwrap();
+    let stdout = successful(run_in(
+        dir,
+        &["build", "authored.abv", "--backend", "vulkan", "--out", "portable"],
+    ));
+    assert!(!stdout.contains("CUDA image overridden"));
+    let runner = std::fs::read_to_string(dir.join("portable/authored_runner.c")).unwrap();
+    assert!(runner.contains("kp0_len = 0u"));
+    assert!(runner.contains("ko0_len = 0u"));
+    assert!(!runner.contains("k0_len = 0u"));
+    let result = run_in(dir, &["build", "authored.abv", "--backend", "ptx"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("missing_opcode"));
+
+    let unsupported = source.replace("bad<ptx> scale", "bad<amdgpu> scale");
+    std::fs::write(dir.join("authored.abv"), unsupported).unwrap();
+    let result = run_in(dir, &["build", "authored.abv"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unsupported BAD target 'amdgpu'"));
+}
+
+#[test]
+fn portable_package_drops_an_incomplete_cuda_lane() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let mut source = include_str!("fixtures/abv_guarded_dispatch.abv")
+        .replace("input[i] + i + 1", "input[i] / 3");
+    source.push_str("\nbad<ptx> choose_right(state: Ptr) -> Int [true] {\nentry:\n    ret\n};\n");
+    std::fs::write(dir.join("guarded.abv"), source).unwrap();
+    let output = run_in(dir, &["build", "guarded.abv"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("CUDA package omitted"));
+    let runner = std::fs::read_to_string(dir.join("guarded_runner.c")).unwrap();
+    assert!(runner.contains("kp0_len = 0u"));
+    assert!(runner.contains("kp1_len = 0u"));
+}
+
+#[test]
 fn explicit_ptx_build_rejects_unqualified_integer_division() {
     let project = tempfile::tempdir().expect("create project");
     let source = include_str!("fixtures/abv_guarded_dispatch.abv")

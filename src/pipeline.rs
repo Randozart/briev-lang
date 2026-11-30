@@ -197,6 +197,8 @@ pub struct BuildOptions {
     pub validate_ir: bool,
     /// Selected backend (resolved from extension + --backend flag).
     pub backend: BackendKind,
+    /// Select only the Vulkan image for an explicit standalone GPU target.
+    pub vulkan_only: bool,
     /// Disable automatic stdlib import (for bare-metal/no-OS targets).
     pub no_stdlib: bool,
     /// Override stdlib search path.
@@ -384,6 +386,7 @@ impl Default for BuildOptions {
             emit_beast_stages: vec![],
             emit_hir: false,
             backend: BackendKind::Llvm,
+            vulkan_only: false,
             no_stdlib: false,
             stdlib_path: None,
             disable_plugins: vec![],

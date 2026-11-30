@@ -154,6 +154,22 @@ and buffer-backed arrays. Image, split, fused schedule and authored PTX
 cases return `BRIEV_ABV_UNSUPPORTED` from this entry point. Input values
 must satisfy the source program’s contracts.
 
+## GPU targets and authored kernels
+
+A default `.abv` build can package several device images. An authored
+`bad<ptx>` unit replaces the matching CUDA kernel. Vulkan uses the
+portable Briev node lowered to SPIR-V. A mixed package includes the CUDA
+lane only when every scheduled node has a CUDA implementation.
+
+- `brievc build reactor.abv --backend ptx` produces an NVIDIA-only package
+  with matching authored PTX overrides. The PTX target currently emits
+  `sm_86`.
+- `brievc build reactor.abv --backend vulkan` produces a Vulkan-only package
+  and skips PTX lowering, including any authored PTX bodies.
+
+Other GPU BAD target markers are rejected. See [GPU BAD units](../architecture/bad-dialect.md#gpu-targets--the-ptx-family-2026-10-01)
+for the authored kernel ABI.
+
 ## Embed individual kernels
 
 Use the generated runner and [runtime header](../../lib/runtime/briev_accel_rt.h)

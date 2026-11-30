@@ -278,23 +278,10 @@ fn cubin_workdir(pid: u32, seq: u64) -> std::path::PathBuf {
 }
 
 pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
-    use std::process::Command;
-    static CUBIN_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = CUBIN_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = cubin_workdir(std::process::id(), seq);
-    std::fs::create_dir_all(&dir).ok()?;
-    let in_path = dir.join("kernel.ptx");
-    let out_path = dir.join("kernel.cubin");
-    std::fs::write(&in_path, ptx).ok()?;
-    // BRIEV_DEBUG_PTX=<dir>: keep every emitted kernel PTX for inspection.
-    if let Ok(dst) = std::env::var("BRIEV_DEBUG_PTX") {
-        let _ = std::fs::create_dir_all(&dst);
-        let _ = std::fs::copy(
-            &in_path,
-            format!("{}/kernel_{}_{}.ptx", dst, std::process::id(), seq),
-        );
-    }
+    assemble_cubin(ptx, maxnreg).ok().flatten()
+}
 
+fn ptxas_candidates() -> Vec<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("TRITON_PTXAS") {
         candidates.push(std::path::PathBuf::from(p));
@@ -316,10 +303,37 @@ pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
         }
     }
 
+    candidates
+}
+
+/// Authored variants use the assembler diagnostic when a tool is available.
+/// A machine with no assembler can still package PTX for the driver JIT.
+pub(crate) fn assemble_cubin(ptx: &str, maxnreg: u32) -> Result<Option<Vec<u8>>, String> {
+    use std::process::Command;
+    static CUBIN_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = CUBIN_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = cubin_workdir(std::process::id(), seq);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create PTX workspace: {e}"))?;
+    let in_path = dir.join("kernel.ptx");
+    let out_path = dir.join("kernel.cubin");
+    if let Err(e) = std::fs::write(&in_path, ptx) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("cannot stage PTX: {e}"));
+    }
+    // BRIEV_DEBUG_PTX=<dir>: keep every emitted kernel PTX for inspection.
+    if let Ok(dst) = std::env::var("BRIEV_DEBUG_PTX") {
+        let _ = std::fs::create_dir_all(&dst);
+        let _ = std::fs::copy(
+            &in_path,
+            format!("{}/kernel_{}_{}.ptx", dst, std::process::id(), seq),
+        );
+    }
+
     let mut cubin = None;
-    for ptxas in &candidates {
+    let mut first_error = None;
+    for ptxas in ptxas_candidates() {
         let nreg = format!("{maxnreg}");
-        let out = Command::new(ptxas)
+        let out = Command::new(&ptxas)
             .args([
                 "-arch",
                 "sm_86",
@@ -332,6 +346,9 @@ pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
             .output();
         let Ok(out) = out else { continue };
         if !out.status.success() {
+            first_error.get_or_insert_with(|| format!(
+                "{} rejected sm_86 PTX: {}", ptxas.display(), String::from_utf8_lossy(&out.stderr).trim()
+            ));
             continue;
         }
         if let Ok(bytes) = std::fs::read(&out_path) {
@@ -342,9 +359,13 @@ pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
                 break;
             }
         }
+        first_error.get_or_insert_with(|| format!("{} did not emit a cubin", ptxas.display()));
     }
     let _ = std::fs::remove_dir_all(&dir);
-    cubin
+    match (cubin, first_error) {
+        (None, Some(error)) => Err(error),
+        (cubin, _) => Ok(cubin),
+    }
 }
 
 /// Module consts (literals only) for the general-kernel emitter and count

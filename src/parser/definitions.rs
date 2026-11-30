@@ -3360,6 +3360,11 @@ impl<'a> Parser<'a> {
         let target = if self.eat(&Token::Lt) {
             let t = self.expect_identifier()?;
             self.expect(Token::Gt)?;
+            if t != "ptx" {
+                return self.error_at_current(&format!(
+                    "unsupported BAD target '{t}'; use bad<ptx> for an NVIDIA kernel or plain bad for the host target"
+                ));
+            }
             Some(t)
         } else {
             None

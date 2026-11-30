@@ -304,8 +304,8 @@ fn desc_name(k: &BrievKernelDesc) -> String {
 // ── Device selection (config default + BRIEV_ACCEL_DEVICE + fallback) ──
 
 /// BRIEV_ACCEL_DEVICE names a specific driver — take it when available.
-fn env_preferred(chain: &[*const BrievDeviceDriver], env: &str) -> *const BrievDeviceDriver {
-    for &d in chain {
+fn env_preferred(chain: impl Iterator<Item = *const BrievDeviceDriver>, env: &str) -> *const BrievDeviceDriver {
+    for d in chain {
         let drv = unsafe { &*d };
         if driver_name(drv) != env {
             continue;
@@ -367,16 +367,26 @@ fn select_driver(descs: *const BrievKernelDesc, n: u32) -> *const BrievDeviceDri
             addr_of!(briev_dev_cuda),
         ]
     };
+    // Explicit single-image artifacts cannot initialize a driver that
+    // consumes none of their descriptors. Per-kernel omissions remain valid
+    // for the mixed packages that support them.
+    let candidates = chain.into_iter().filter(|&d| {
+        if descs.is_null() {
+            return false;
+        }
+        let driver = unsafe { &*d };
+        (0..n as usize).any(|i| kernel_blob(driver, unsafe { &*descs.add(i) }, false).is_some())
+    });
     if let Ok(env) = std::env::var("BRIEV_ACCEL_DEVICE") {
         if !env.is_empty() {
-            let picked = env_preferred(&chain, &env);
+            let picked = env_preferred(candidates.clone(), &env);
             if !picked.is_null() {
                 return picked;
             }
         }
         // env names a driver that is unavailable → fall through to the chain.
     }
-    for d in chain {
+    for d in candidates {
         let drv = unsafe { &*d };
         let ok = drv.available.map_or(false, |f| unsafe { (f)() } != 0);
         if ok {
@@ -476,9 +486,9 @@ fn kernel_blob(
 ) -> Option<(*const u8, u32)> {
     let (blob, blob_size) = if driver_name(d) == "cuda" {
         (kdesc.ptx, kdesc.ptx_size)
-    } else if matches!(driver_name(d).as_str(), "levelzero" | "opencl") && kdesc.opencl_size > 0 {
+    } else if matches!(driver_name(d).as_str(), "levelzero" | "opencl") {
         // 2026-11-08 (Stage F): Level Zero / NEO consume the OpenCL-flavored
-        // image; the Vulkan blob remains their fall-through when absent.
+        // image. This is a different shader environment from Vulkan.
         (kdesc.opencl_spirv, kdesc.opencl_size)
     } else {
         (kdesc.spirv, kdesc.spirv_size)

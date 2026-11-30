@@ -323,6 +323,19 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     compile_program(file_path, source, opts, None, false)
 }
 
+fn validate_bad_gpu_target(
+    items: &[briev_compiler::ast::TopLevel],
+    backend: BackendKind,
+) -> Result<(), String> {
+    if !matches!(backend, BackendKind::Spirv | BackendKind::Ptx)
+        && items.iter().any(|item| matches!(item,
+            briev_compiler::ast::TopLevel::BadFn(unit) if unit.target.is_some()))
+    {
+        return Err("bad<ptx> units require an accelerator reactor; declare the matching node in an .abv module".into());
+    }
+    Ok(())
+}
+
 fn compile_program(
     file_path: &str,
     source: &str,
@@ -474,6 +487,7 @@ fn compile_program(
     // the resolver's output and five later passes mutate the vector; `Span`
     // carries no file identity). Names are the one thing that survives.
     let own_decl_names = briev_compiler::analysis::verify_bodies::declared_names(&items);
+    validate_bad_gpu_target(&items, opts.backend)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?; // 2026-07-24: Extract stage blocks from imported files. The first
     // extract_inline_stage_blocks ran before import resolution, so stage
     // blocks in imported modules were not captured.
@@ -1997,7 +2011,7 @@ fn apply_bad_ptx_overrides(
                 param: &bf.params[0].0,
                 base_dir: base_dir.clone(),
             },
-        )?;
+        ).map_err(|error| format!("bad<ptx> unit '{}': {error}", bf.name))?;
         dump_bad_ptx_unit(&bf.name, &unit.ptx_text);
         announce_bad_ptx_unit(&bf.name, &unit);
         apply_unit_geometry(k, &unit);
@@ -2042,6 +2056,184 @@ fn apply_unit_geometry(
     if let Some(sb) = unit.shared_bytes {
         k.shared_bytes = sb;
     }
+}
+
+/// Attach the CUDA projection to a portable runner, preserving Vulkan images.
+fn attach_cuda_images(
+    items: &[briev_compiler::ast::TopLevel],
+    universe: &TypeUniverse,
+    opts: &BuildOptions,
+    analysis: &briev_compiler::backend::AnalysisResults,
+    kernels: &mut Vec<briev_compiler::backend::spirv::runner::RunnerKernel>,
+) -> Result<(), String> {
+    // 2026-09-17 (CyberLlama plan M2.0): dual-image kernels — merge
+    // the PTX tier's blobs into the SPIR-V kernels by node name so
+    // ONE runner serves both device lanes (the runtime's per-driver
+    // blob selection: cuda consumes desc.ptx, vulkan desc.spirv).
+    // Best-effort: shapes without a PTX lowering keep their Vulkan
+    // image only (per-kernel CPU fallback on the CUDA lane).
+    match briev_compiler::backend::ptx::build_ptx_kernels(
+        items,
+        universe,
+        opts.int_bits,
+        &analysis.accel,
+        &analysis.gpu_schedule,
+    ) {
+        Ok((ptx_kernels, ptx_warnings)) => {
+            // 2026-09-30 (D28/D29): declared-size alignment warnings
+            // surface with the other advisory diagnostics.
+            ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+            for k in kernels.iter_mut() {
+                if let Some(p) = ptx_kernels.iter().find(|p| p.name == k.name) {
+                    k.ptx = p.spirv.clone();
+                    // 2026-09-18 (P1 lane-coverage fix): propagate
+                    // the lane-reduction dispatch flag from the PTX
+                    // emitter to the merged runner kernel.
+                    if p.block_per_workitem {
+                        k.block_per_workitem = true;
+                    }
+                    // 2026-09-19 (M1 warp-sliced reductions, plan
+                    // general-machinery): the desc's block_threads
+                    // is what the CUDA lane launches with, and the
+                    // CUDA image is the PTX blob — take the PTX
+                    // emitter's geometry (warp-sliced kernels: 128
+                    // threads = 4 warp slices; the Vulkan lane
+                    // parses LocalSize and ignores this field).
+                    k.block_threads = p.block_threads;
+                    // 2026-09-30 (GEMM 4096³ CUDA IMA fix, BUGS.md):
+                    // the PTX tensor GRID CONTRACT is part of the
+                    // image — `shared_bytes` (the dynamic stage
+                    // arrays) and `ptx_tensor` (the CTA-tile decode
+                    // variant) must travel with the blob. Without
+                    // them the CUDA lane launched the PTX image with
+                    // the SPIR-V grid and zero dynamic shared memory
+                    // (half the CTAs, OOB smem writes → IMA). The
+                    // runner dispatches per lane via
+                    // `briev_accel_cuda_lane()`; Vulkan ignores both
+                    // fields (LocalSize comes from the SPIR-V).
+                    // Undo: remove together with the lane split in
+                    // `dispatch_geometry_stmt`.
+                    k.shared_bytes = p.shared_bytes;
+                    k.ptx_tensor = p.ptx_tensor;
+                }
+            }
+            // 2026-09-30 (Phase 2, item (B)): PTX companion kernels
+            // (e.g. a split combine) have no SPIR-V twin — carry
+            // them as CudaOnly projections.
+            append_ptx_companions(kernels, ptx_kernels);
+        }
+        Err(e) => {
+            println!(
+                "note: PTX images unavailable for this program ({e}); CUDA lane skipped"
+            );
+        }
+    }
+    // 2026-10-01 (bad-ptx-family plan M4): `bad<ptx> fn` kernel
+    // units override the matched node's CUDA-lane image (the fn
+    // name is the bridge key); the derived SPIR-V emission keeps
+    // serving the Vulkan lane. Default-inert with no units.
+    apply_bad_ptx_overrides(
+        items,
+        kernels,
+        std::path::Path::new(&opts.file_path)
+            .parent()
+            .map(|p| p.to_path_buf()),
+    )?;
+    discard_incomplete_cuda_lane(kernels);
+    Ok(())
+}
+
+fn discard_incomplete_cuda_lane(
+    kernels: &mut Vec<briev_compiler::backend::spirv::runner::RunnerKernel>,
+) {
+    use briev_compiler::backend::spirv::runner::KernelDomain;
+    let cuda_owners: std::collections::HashSet<_> = kernels.iter()
+        .filter(|k| !k.ptx.is_empty())
+        .map(|k| k.owner.as_str())
+        .collect();
+    if cuda_owners.is_empty() {
+        return;
+    }
+    let missing = kernels.iter().find(|k| {
+        k.domain != KernelDomain::CudaOnly && !cuda_owners.contains(k.owner.as_str())
+    });
+    let Some(missing) = missing else { return };
+    eprintln!("note: CUDA package omitted because node '{}' has no CUDA image; use the Vulkan image or provide a CUDA lowering for that node", missing.owner);
+    kernels.retain(|k| k.domain != KernelDomain::CudaOnly);
+    for k in kernels {
+        k.ptx.clear();
+        k.ptx_tensor = false;
+        k.domain = KernelDomain::Shared;
+    }
+}
+
+/// Emit a CUDA-only package. Its runner carries device bytes in the CUDA
+/// descriptor lane, including the same authored overrides as a dual package.
+fn emit_ptx_package(
+    items: &[briev_compiler::ast::TopLevel],
+    universe: &TypeUniverse,
+    opts: &BuildOptions,
+    analysis: &briev_compiler::backend::AnalysisResults,
+) -> Result<(), String> {
+    let (mut kernels, ptx_warnings) = briev_compiler::backend::ptx::build_ptx_kernels(
+        items,
+        universe,
+        opts.int_bits,
+        &analysis.accel,
+        &analysis.gpu_schedule,
+    )?;
+    // 2026-09-30 (D28/D29): declared-size alignment warnings.
+    ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+    apply_bad_ptx_overrides(
+        items,
+        &mut kernels,
+        Path::new(&opts.file_path).parent().map(Path::to_path_buf),
+    )?;
+    if kernels.is_empty() {
+        return Err("the PTX target has no eligible GPU kernels; add a device node or select another backend".into());
+    }
+    for k in &mut kernels {
+        if k.ptx.is_empty() {
+            k.ptx = std::mem::take(&mut k.spirv);
+        } else {
+            k.spirv.clear();
+        }
+    }
+    let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
+    let out_path = out.replace(".ll", ".ptx");
+    create_runner_output_dir(Path::new(&out_path))?;
+    if kernels.len() == 1 {
+        std::fs::write(&out_path, &kernels[0].ptx)
+            .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
+        println!("wrote {}", out_path);
+    } else {
+        let stem = std::path::Path::new(&out_path)
+            .with_extension("")
+            .to_string_lossy()
+            .to_string();
+        for k in &kernels {
+            let p = format!("{}_{}.ptx", stem, k.name);
+            std::fs::write(&p, &k.ptx)
+                .map_err(|e| format!("cannot write '{}': {}", p, e))?;
+            println!("wrote {}", p);
+        }
+    }
+    let runner = briev_compiler::backend::spirv::runner::emit_runner(
+        items,
+        universe,
+        opts.int_bits,
+        &kernels,
+        Some(&analysis.gpu_schedule),
+    )?;
+    let runner_path = out_path.replace(".ptx", "_runner.c");
+    std::fs::write(&runner_path, &runner)
+        .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
+    stage_accel_runner_runtime(Path::new(&runner_path))?;
+    println!("wrote {}", runner_path);
+    if opts.run {
+        run_accel_runner(Path::new(&runner_path))?;
+    }
+    Ok(())
 }
 
 /// One unit's pre-merge checks: the ABI (one `Ptr` state pointer) and
@@ -2836,79 +3028,13 @@ fn codegen(
                 &analysis,
                 Some(&reuse_map),
             )?;
-            // 2026-09-17 (CyberLlama plan M2.0): dual-image kernels — merge
-            // the PTX tier's blobs into the SPIR-V kernels by node name so
-            // ONE runner serves both device lanes (the runtime's per-driver
-            // blob selection: cuda consumes desc.ptx, vulkan desc.spirv).
-            // Best-effort: shapes without a PTX lowering keep their Vulkan
-            // image only (per-kernel CPU fallback on the CUDA lane).
-            match briev_compiler::backend::ptx::build_ptx_kernels(
-                items,
-                universe,
-                opts.int_bits,
-                &analysis.accel,
-                &analysis.gpu_schedule,
-            ) {
-                Ok((ptx_kernels, ptx_warnings)) => {
-                    // 2026-09-30 (D28/D29): declared-size alignment warnings
-                    // surface with the other advisory diagnostics.
-                    ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
-                    for k in &mut kernels {
-                        if let Some(p) = ptx_kernels.iter().find(|p| p.name == k.name) {
-                            k.ptx = p.spirv.clone();
-                            // 2026-09-18 (P1 lane-coverage fix): propagate
-                            // the lane-reduction dispatch flag from the PTX
-                            // emitter to the merged runner kernel.
-                            if p.block_per_workitem {
-                                k.block_per_workitem = true;
-                            }
-                            // 2026-09-19 (M1 warp-sliced reductions, plan
-                            // general-machinery): the desc's block_threads
-                            // is what the CUDA lane launches with, and the
-                            // CUDA image is the PTX blob — take the PTX
-                            // emitter's geometry (warp-sliced kernels: 128
-                            // threads = 4 warp slices; the Vulkan lane
-                            // parses LocalSize and ignores this field).
-                            k.block_threads = p.block_threads;
-                            // 2026-09-30 (GEMM 4096³ CUDA IMA fix, BUGS.md):
-                            // the PTX tensor GRID CONTRACT is part of the
-                            // image — `shared_bytes` (the dynamic stage
-                            // arrays) and `ptx_tensor` (the CTA-tile decode
-                            // variant) must travel with the blob. Without
-                            // them the CUDA lane launched the PTX image with
-                            // the SPIR-V grid and zero dynamic shared memory
-                            // (half the CTAs, OOB smem writes → IMA). The
-                            // runner dispatches per lane via
-                            // `briev_accel_cuda_lane()`; Vulkan ignores both
-                            // fields (LocalSize comes from the SPIR-V).
-                            // Undo: remove together with the lane split in
-                            // `dispatch_geometry_stmt`.
-                            k.shared_bytes = p.shared_bytes;
-                            k.ptx_tensor = p.ptx_tensor;
-                        }
-                    }
-                    // 2026-09-30 (Phase 2, item (B)): PTX companion kernels
-                    // (e.g. a split combine) have no SPIR-V twin — carry
-                    // them as CudaOnly projections.
-                    append_ptx_companions(&mut kernels, ptx_kernels);
+            if opts.vulkan_only {
+                for kernel in &mut kernels {
+                    kernel.opencl_spirv.clear();
                 }
-                Err(e) => {
-                    println!(
-                        "note: PTX images unavailable for this program ({e}); CUDA lane skipped"
-                    );
-                }
+            } else {
+                attach_cuda_images(items, universe, opts, &analysis, &mut kernels)?;
             }
-            // 2026-10-01 (bad-ptx-family plan M4): `bad<ptx> fn` kernel
-            // units override the matched node's CUDA-lane image (the fn
-            // name is the bridge key); the derived SPIR-V emission keeps
-            // serving the Vulkan lane. Default-inert with no units.
-            apply_bad_ptx_overrides(
-                items,
-                &mut kernels,
-                std::path::Path::new(&opts.file_path)
-                    .parent()
-                    .map(|p| p.to_path_buf()),
-            )?;
             let runner = briev_compiler::backend::spirv::runner::emit_runner_artifact(
                 items,
                 universe,
@@ -2958,52 +3084,7 @@ fn codegen(
             ".spv"
         }
         BackendKind::Ptx => {
-            // 2026-09-08 (plan 2026-09-08-ptx-tier-execution S2a): the PTX
-            // tier emits PTX TEXT blobs for the same frontend-selected
-            // kernels the SPIR-V backend lowers (same accel analysis +
-            // normalizer). The blob rides the identical `RunnerKernel` shape
-            // and `emit_runner`/`prepare_run` dispatch — the CUDA driver
-            // JITs the PTX via cuModuleLoadData. S2a surface: GEMM-shaped
-            // kernels only (see build_ptx_kernels' error).
-            let (kernels, ptx_warnings) = briev_compiler::backend::ptx::build_ptx_kernels(
-                items,
-                universe,
-                opts.int_bits,
-                &analysis.accel,
-                &analysis.gpu_schedule,
-            )?;
-            // 2026-09-30 (D28/D29): declared-size alignment warnings.
-            ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
-            let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
-            let out_path = out.replace(".ll", ".ptx");
-            if kernels.len() == 1 {
-                std::fs::write(&out_path, &kernels[0].spirv)
-                    .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
-                println!("wrote {}", out_path);
-            } else {
-                let stem = std::path::Path::new(&out_path)
-                    .with_extension("")
-                    .to_string_lossy()
-                    .to_string();
-                for k in &kernels {
-                    let p = format!("{}_{}.ptx", stem, k.name);
-                    std::fs::write(&p, &k.spirv)
-                        .map_err(|e| format!("cannot write '{}': {}", p, e))?;
-                    println!("wrote {}", p);
-                }
-            }
-            let runner = briev_compiler::backend::spirv::runner::emit_runner(
-                items,
-                universe,
-                opts.int_bits,
-                &kernels,
-                Some(&analysis.gpu_schedule),
-            )?;
-            let runner_path = out_path.replace(".ptx", "_runner.c");
-            std::fs::write(&runner_path, &runner)
-                .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
-            stage_accel_runner_runtime(Path::new(&runner_path))?;
-            println!("wrote {}", runner_path);
+            emit_ptx_package(items, universe, opts, &analysis)?;
             output = String::new();
             ".ptx"
         }

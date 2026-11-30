@@ -16765,3 +16765,13 @@ The runtime's Vulkan buffer usage shim used the wrong bits for transfer
 source and destination. Permissive devices accepted copies, but the buffer
 descriptors did not declare those uses. The prepared command path uses the
 core Vulkan values `0x1` and `0x2` for copies and inline scalar updates.
+
+
+## 2026-11-30 — Explicit PTX builds bypassed BAD overrides (resolved)
+
+An explicit PTX build emitted the derived kernel even when the portable
+package used an authored BAD kernel for the same node. Both routes now
+apply the authored override and package its bytes as a CUDA image. An
+on-device check also caught obsolete projection offsets in
+`examples/gpu/bad_override.abv`. The fixture uses the current offsets and
+the device gate requires the selected driver and the full output oracle.

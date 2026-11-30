@@ -175,7 +175,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         name
     );
     writeln!(out, 
-        "  {} build <file.bv> --backend <name> Select backend: llvm, circt, webstack, gpu",
+        "  {} build <file.bv> --backend <name> Select backend: llvm, circt, webstack, gpu, spirv, vulkan, ptx",
         name
     );
     writeln!(out, 
@@ -458,6 +458,35 @@ fn run_fmt(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_build_backend(
+    backend_override: Option<&str>,
+    file_path: &str,
+    config_dir: Option<&str>,
+) -> Result<(BackendKind, bool), String> {
+    let vulkan_only = backend_override == Some("vulkan");
+    if vulkan_only && get_extension(file_path) != ".abv" {
+        return Err("--backend vulkan requires an .abv reactor".into());
+    }
+    // Resolve backend: CLI override or extension lookup
+    let backend = match backend_override {
+        Some(_) if vulkan_only => BackendKind::Spirv,
+        Some(name) => TargetConfig::resolve(name)?,
+        None => {
+            let ext = get_extension(file_path);
+            let config = load_target_config(config_dir);
+            match config.lookup(&ext) {
+                // 2026-07-31: backend is Option now (target-tuning tables in the
+                // same file omit it); extension entries always set it, so a
+                // missing backend falls back to the LLVM default.
+                Some(entry) => TargetConfig::resolve(entry.backend.as_deref().unwrap_or("llvm"))?,
+                None => BackendKind::Llvm,
+            }
+        }
+    };
+
+    Ok((backend, vulkan_only))
+}
+
 /// Parse `build` subcommand arguments into a `BuildOptions`.
 ///
 /// Accepts:
@@ -605,7 +634,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
             i += 1;
         } else if arg == "--backend" {
             let name = args.get(i + 1).ok_or(
-                "--backend requires a name argument (llvm, circt, webstack, gpu, spirv, vm)",
+                "--backend requires a name argument (llvm, circt, webstack, gpu, spirv, vulkan, ptx, vm)",
             )?;
             backend_override = Some(name.clone());
             i += 2;
@@ -828,21 +857,11 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
 
     let file_path = file_path.ok_or("missing file argument")?;
 
-    // Resolve backend: CLI override or extension lookup
-    let backend = match &backend_override {
-        Some(name) => TargetConfig::resolve(name)?,
-        None => {
-            let ext = get_extension(&file_path);
-            let config = load_target_config(config_dir.as_deref());
-            match config.lookup(&ext) {
-                // 2026-07-31: backend is Option now (target-tuning tables in the
-                // same file omit it); extension entries always set it, so a
-                // missing backend falls back to the LLVM default.
-                Some(entry) => TargetConfig::resolve(entry.backend.as_deref().unwrap_or("llvm"))?,
-                None => BackendKind::Llvm,
-            }
-        }
-    };
+    let (backend, vulkan_only) = resolve_build_backend(
+        backend_override.as_deref(),
+        &file_path,
+        config_dir.as_deref(),
+    )?;
 
     Ok(compile::BuildOptions {
         run: run_flag,
@@ -856,6 +875,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         emit_beast_stages: emit_beast,
         emit_hir,
         backend,
+        vulkan_only,
         no_stdlib,
         stdlib_path,
         disable_plugins,
@@ -1246,6 +1266,7 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         emit_beast_stages: vec![],
         emit_hir: false,
         backend: briev_compiler::target::BackendKind::Vm,
+        vulkan_only: false,
         // 2026-08-23 (Plan 1 HCALL slice): the tamer archive must not carry
         // the LLVM-oriented stdlib prelude — those helpers are outside the
         // VM's declared surface (they'd fail the capability gate mid-stream)
