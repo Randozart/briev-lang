@@ -1,0 +1,186 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// http_client smoke - real loopback GET/POST round trips + a short-read error.
+//
+// net/http_client.bv is the client half of the net stack. The stdlib has no
+// threads or process API (os/thread.bv and os/process.bv are honest stubs), so
+// the "local test server" is a forked CHILD running an accept/respond loop over
+// 127.0.0.1 while the parent exercises the real client surface. The exchange is
+// genuine: request bytes out, response bytes back, framed by Content-Length.
+//
+// Three cases, one per connection (the client sends `Connection: close`):
+//   1. GET  /hello  -> 200, a custom header, a 5-byte body
+//   2. POST /echo   -> the JSON body is echoed back; the client must return it
+//                      byte-for-byte
+//   3. GET  /short  -> the server declares Content-Length: 10 but sends 4 body
+//                      bytes and closes; the client MUST report Err, never a
+//                      4-byte success
+//   4. GET  /chunked -> the server answers Transfer-Encoding: chunked; the
+//                      client frames only by Content-Length, so it MUST Err
+//                      rather than leak the chunk sizes as a payload
+//
+// Golden (four lines):
+//   1200|hello|yes
+//   11
+//   1
+//   1
+import "std/net/socket.bv";
+import "std/net/bytes.bv";
+import "std/net/http.bv";
+import "std/net/evented.bv";
+import "std/net/http_client.bv";
+import "std/result.bv";
+
+// High and uncommon; SO_REUSEADDR (set inside sock_bind_listen) covers a
+// TIME_WAIT rebind after a prior run.
+const TEST_PORT: Int = 39517;
+
+// send_text - send a String's payload bytes raw (MSG_NOSIGNAL). The test
+// server's writer; the production send path is exercised by http_client itself.
+defn send_text(conn: Socket, text: String)
+    [conn.fd >= -4096]
+    -> Int
+{
+    let count: Int = text::Length;
+    let data: Int = ((text as Data) as Int) + 8;
+    term SysCall#(44, conn.fd, data, count, 16384, 0, 0);
+};
+
+// read_request - read one complete request off `conn` (headers + the
+// Content-Length body) with the stdlib's chunked reader.
+defn read_request(conn: Socket)
+    [conn.fd >= -4096]
+    -> HttpParse
+{
+    let buf: ByteBuf = buf_new(8192);
+    term fill_request(conn, buf, 0, 0);
+};
+
+// server_get - accept one connection, drain its request, answer with a 200
+// carrying a custom header and a 5-byte body.
+defn server_get(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Test: yes\r\nContent-Length: 5\r\n\r\nhello");
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+// server_post - accept one connection, drain its request, echo the request body
+// back as the response body (Content-Length is the body's own length).
+defn server_post(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let body: String = parsed.request.body;
+    let head: String = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + (body::Length as String) + "\r\n\r\n";
+    let sent: Int = send_text(conn, head + body);
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+// server_short - accept one connection, drain its request, then lie: declare
+// Content-Length: 10 and send only 4 body bytes before closing.
+defn server_short(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabcd");
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+// server_chunked - accept one connection, drain its request, answer with a
+// chunked body. The client frames only by Content-Length, so this MUST be an
+// explicit Err rather than the raw chunk sizes leaking through as a payload.
+defn server_chunked(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+node entry [beginprogram][true] {
+    let listener: Socket = sock_tcp();
+    let bound: Int = sock_bind_listen(listener, TEST_PORT, 8);
+    when bound != 0 {
+        endprogram Print#("bind-failed\n");
+    };
+
+    // Fork the test server. The child runs the three canned exchanges and exits
+    // with a raw exit (never a reactor unwind, so no buffered output is flushed
+    // twice and the parent's stdout is the only observable).
+    let pid: Int = SysCall#(57, 0, 0, 0, 0, 0, 0);
+    when pid == 0 {
+        let ok_get: Int = server_get(listener);
+        let ok_post: Int = server_post(listener);
+        let ok_short: Int = server_short(listener);
+        let ok_chunked: Int = server_chunked(listener);
+        let code: Int = (ok_get + ok_post + ok_short + ok_chunked) - 4;
+        SysCall#(60, code, 0, 0, 0, 0, 0);
+    };
+
+    // 1. GET: status, body, and a header value.
+    let got: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/hello");
+    Print#(is_ok(got) as Int);
+    when is_ok(got) {
+        let response: HttpResponse = unwrap(got);
+        Print#(response.status);
+        Print#("|");
+        Print#(response.body);
+        Print#("|");
+        Print#(http_response_header(response, "X-Test"));
+        Print#("\n");
+    };
+
+    // 2. POST with a JSON body: the echoed body must match byte-for-byte.
+    let payload: String = "{\"n\":42,\"s\":\"round-trip\"}";
+    let posted: Result<HttpResponse, String> = http_post("127.0.0.1", TEST_PORT, "/echo", "Content-Type: application/json", payload);
+    Print#(is_ok(posted) as Int);
+    when is_ok(posted) {
+        let response: HttpResponse = unwrap(posted);
+        Print#((response.body == payload) as Int);
+        Print#("\n");
+    };
+
+    // 3. Short read: the server closes mid-body, so the client must Err.
+    let short: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/short");
+    Print#(is_err(short) as Int);
+    Print#("\n");
+
+    // 4. Chunked: unsupported framing must be an explicit Err.
+    let chunked: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked");
+    Print#(is_err(chunked) as Int);
+    Print#("\n");
+
+    let waited: Int = SysCall#(61, pid, 0, 0, 0, 0, 0);
+    endprogram;
+};
