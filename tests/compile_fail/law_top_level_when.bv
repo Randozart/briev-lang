@@ -1,4 +1,4 @@
-// The law head is `hold`; top-level `when` is a targeted error.
+// A strategy clause on a file-scope runtime guard still requires a static law.
 // EXPECT-ERROR: `when` is the runtime guard
 let x: Bool = true;
-when x { x = true; }
+when x { x = false; } through Fet;

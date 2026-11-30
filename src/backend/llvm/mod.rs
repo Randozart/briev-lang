@@ -68,7 +68,7 @@ fn escape_llvm_string(s: &str) -> String {
 /// callees' memory effects — `print_str` reaches `SysCall#` through
 /// `write_all`, and claiming argmemonly there let -O2 delete the buffer
 /// stores before write(2).
-/// Defns that may trap/halt directly or through a callee. Calls to these are
+/// Defns that may trap, halt or exit directly or through a callee. Calls to these are
 /// observable even when their result is unused; the defn attribute must not
 /// claim `willreturn` or LLVM can delete the whole call.
 ///
@@ -7745,9 +7745,6 @@ impl LlvmBackend {
                 .ctx
                 .defn_params
                 .keys()
-                // "main" is the backend-generated entry itself (`define @main`)
-                // — always present in the IR, never a gate casualty.
-                .filter(|n| *n != "main")
                 // 2026-11-16 (fn-pointer liveness fix): the old pattern
                 // `@{name}(` only matched DIRECT calls (`call i64 @name(...)`).
                 // Function-pointer values are stored in globals and loaded:
@@ -7760,7 +7757,10 @@ impl LlvmBackend {
                 // name that merely starts with `{name}` (e.g. `@cmp_int2` when
                 // scanning for `cmp_int`), so we check the character immediately
                 // after the name is a non-identifier.
-                .filter(|n| !self.ctx.live_defns.contains(*n) && ir_references_defn(&out, n))
+                .filter(|n| {
+                    !self.ctx.live_defns.contains(*n)
+                        && ir_references_defn(&out, self.definition_symbol(n))
+                })
                 .collect();
             missed.sort();
             if !missed.is_empty() {

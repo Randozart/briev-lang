@@ -16747,3 +16747,14 @@ it cannot have changed codegen. Re-running the failed job on the unchanged commi
 went **green**. Treat a lone `Native (parity)` red on a non-code change as a
 harness flake and re-run before bisecting — the same class as the "wasm exit 1"
 red that turned out to be a harness exception.
+
+
+## 2026-11-30 — Native scripting control flow and authored main (resolved)
+
+The top-level parser rejected runtime `foreach` and `when`. The script
+plugin also emitted an authored `defn main()` call to the process entry's
+LLVM symbol. Briev functions with `endprogram` also advertised LLVM
+`willreturn`, which could collapse the process entry during LTO. File-scope executable statements now move into the one-shot
+body, and LLVM emission gives the Briev function its own symbol and treats process
+exits as observable non-returning effects. The CLI
+tests exercise ordered execution and the authored function's state ABI.

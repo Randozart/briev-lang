@@ -1970,28 +1970,17 @@ Desugar rule:
 unrelated: it transfers ownership. `chain`/`into` are new keywords; a
 bare `trg` name as a chain sign-off is not a form — write `into <trg>;`.
 
-#### 9.4.2 The static `when` law (2026-09-22)
+#### 9.4.2 Static `hold` laws
 
-`when G { F₁; …; Fₙ }` declares `G ⟹ F₁ ∧ … ∧ Fₙ`, and the compiler must
-make it so. Its meaning is decided by **position**:
-
-- Inside a `defn` / `node` / `txn`, `when` is guarded/reactive behavior —
-  unchanged.
-- At **top level**, or in an **`obj`/`type` body**, `when` is a **static
-  forced fact**: the compiler propagates the consequence and verifies
-  consistency — anything that contradicts an in-force fact under a
-  satisfiable guard is a compile error. If even one satisfiable state
-  escapes, the compile refuses. "Make it so" is propagate + verify, never
-  synthesis (the solver adds no parts to honor the law).
+A `hold G { F₁; …; Fₙ };` declaration expresses `G ⟹ F₁ ∧ … ∧ Fₙ`.
+At file scope or in an `obj` or `type` body, the compiler propagates those
+facts and verifies their consistency for satisfiable guards.
 
 ```briev
-// software — an obj-body law forcing a member
-obj Sensor { when temperature > 100 { thermal_alarm = true; } }
-// top-level — a free-standing forced fact
-when usb_attached { j1.vbus.voltage = 5.0V; }
-// electronics — a type-body law (a regulator's behavior)
+obj Sensor { hold temperature > 100 { thermal_alarm = true; }; };
+hold usb_attached { j1.vbus.voltage = 5.0V; };
 type Regulator { pin in: Power; pin out: Power; pin gnd: Ground;
-    when in.voltage >= 5V { out.voltage = 3.3V; } }
+    hold in.voltage >= 5V { out.voltage = 3.3V; }; };
 ```
 
 Electronics law facts are conditional drives: a drive forcing the same net
@@ -2006,14 +1995,14 @@ opposite comparisons on the same lhs.
 
 #### 9.4.3 Lifecycle laws (2026-10-15)
 
-A top-level `when` law whose single arm is a lifecycle command states the
+A top-level `hold` law whose single arm is a lifecycle command states the
 program's **termination policy** instead of a fact:
 
-- `when G { endprogram; };` — the law `G ⟹ ended`. The compiler lowers it
+- `hold G { endprogram; };` — the law `G ⟹ ended`. The compiler lowers it
   to a reactive monitor (a `__briev_lifecycle_N` txn: the reactor
   evaluates `G` every tick and ends the process when it holds — the same
   cost class as any reactive txn watching `G`).
-- `when G { reside; };` — open-ended residency intent. Compile-time only:
+- `hold G { reside; };` — open-ended residency intent. Compile-time only:
   residency is already the equilibrium behavior; the law suppresses the
   no-terminator warning while `G` is satisfiable.
 
@@ -2871,6 +2860,14 @@ when ready {
 ```
 
 A `when` block has no implicit complementary branch.
+
+In a flat native `.bv` script, file-scope `when`, `foreach` and `endprogram`
+run in order in a synthesized one-shot node. Leading `let` declarations
+provide program state. After the first such statement, `let` binds a local
+in the script body. A file with these executable statements uses the
+implicit script entry. A separate script form uses a parameterless
+`defn main()` as its entry. The compiler calls that function once using the
+normal Briev function ABI.
 
 ### 11.3 `match`
 

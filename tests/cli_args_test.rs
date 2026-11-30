@@ -395,3 +395,49 @@ fn a_help_flag_after_the_double_dash_is_not_our_usage() {
         "`--help` past `--` must not print our usage block: {stdout}"
     );
 }
+
+#[test]
+fn native_script_runs_foreach_and_guards_in_order() {
+    let src = r#"
+let total: Int = 0;
+seq foreach n in 0..4 { total = total + n; };
+let observed = total;
+when observed != 6 { endprogram 1; };
+when observed == 6 { endprogram Print#(observed); };
+endprogram 2;
+"#;
+    let (stdout, code) = build_link_run_argv("script_order", src, &[]);
+    assert_eq!((stdout.as_str(), code), ("6", 0));
+}
+
+#[test]
+fn synthesized_main_calls_the_stateful_briev_function() {
+    let src = r#"
+let calls: Int = 0;
+defn main() {
+    calls = calls + 1;
+    when calls != 1 { endprogram 1; };
+    endprogram Print#(calls);
+};
+"#;
+    let (stdout, code) = build_link_run_argv("script_authored_main", src, &[]);
+    assert_eq!((stdout.as_str(), code), ("1", 0));
+}
+
+#[test]
+fn native_control_flow_requires_script_mode_at_file_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("control_in_reactor.bv");
+    std::fs::write(
+        &input,
+        "when true { endprogram 1; }; node work [true][true] { endprogram 0; };",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("check")
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("require a flat Briev script"));
+}

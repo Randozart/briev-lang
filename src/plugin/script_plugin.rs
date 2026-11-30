@@ -7,12 +7,11 @@
 //   1. `defn main()` exists (no explicit entry!): synthesize
 //        let script_done: Bool = false;
 //        node script_main [script_done == false][script_done] {
-//            <call to main() — emitted as briev_main by the backend>;
+//            main();
 //            script_done = true;
 //        };
-//   2. Only bare top-level statements (TopLevel::Statement Let) and no
-//      defn/txn/node: synthesize the same one-shot node whose body runs the
-//      script statements in order.
+//   2. Bare top-level statements and no defn/txn/node: synthesize a
+//      one-shot node whose body runs the script statements in order.
 //
 // Rules:
 //   - `[true]` is never emitted — the guard `script_done == false` is a
@@ -134,6 +133,7 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
     // Only act on script-style programs: no defn/txn/node (other than a defn
     // main) AND no explicit entry!. If there are reactive nodes, the entry
     // plugin / reactor owns the program.
+    let flat = program.iter().position(is_script_control);
     if !is_script_style(program) {
         return Ok(());
     }
@@ -148,8 +148,6 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
     // Case 1: defn main — the node just calls it once.
     if has_main_defn(program) {
         let body = vec![
-            // The backend renames `defn main` → `briev_main`; calling `main()`
-            // in the AST resolves to the same defn.
             Statement::Expression(Expr::Call("main".into(), vec![], None)),
             Statement::Assign(Expr::Identifier("script_done".into()), Expr::Bool(true)),
         ];
@@ -158,16 +156,44 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
     }
 
     // Case 2: bare top-level statements only.
-    let mut script_stmts = collect_script_statements(program);
+    let mut script_stmts = match flat {
+        Some(start) => take_script_body(program, start),
+        None => collect_script_statements(program),
+    };
     if script_stmts.is_empty() {
         return Ok(()); // nothing to wrap
     }
-    script_stmts.push(Statement::Assign(
+    let mark_done = Statement::Assign(
         Expr::Identifier("script_done".into()),
         Expr::Bool(true),
-    ));
+    );
+    if flat.is_some() {
+        // Set the one-shot flag before the script, which can exit early.
+        script_stmts.insert(0, mark_done);
+    } else {
+        script_stmts.push(mark_done);
+    }
     synthesize(program, script_stmts)?;
     Ok(())
+}
+
+pub(super) fn is_script_control(item: &TopLevel) -> bool {
+    matches!(item, TopLevel::Statement(stmt) if matches!(
+        stmt.as_ref(), Statement::Foreach { .. } | Statement::Guarded(..) | Statement::EndProgram(_)
+    ))
+}
+
+// Keep the leading file-scope declarations in program state. Statements
+// starting at the first executable step belong only to the one-shot body.
+fn take_script_body(program: &mut Vec<TopLevel>, start: usize) -> Vec<Statement> {
+    let mut body = Vec::new();
+    for item in program.split_off(start) {
+        match item {
+            TopLevel::Statement(stmt) => body.push(*stmt),
+            declaration => program.push(declaration),
+        }
+    }
+    body
 }
 
 /// A script-style program: no reactive node/txn, no sync<group>, no non-main

@@ -630,7 +630,8 @@ impl LlvmBackend {
             // 2026-07-24: &function_name emits function pointer.
             // Used by struct literals for method table entries.
             let ptr = self.fun.gen_reg();
-            writeln!(out, "{}{} = ptrtoint ptr @{} to i64", indent, ptr, name).ok();
+            let symbol = self.definition_symbol(name);
+            writeln!(out, "{}{} = ptrtoint ptr @{} to i64", indent, ptr, symbol).ok();
             TypedRegister {
                 name: ptr,
                 ty: Type::int(),
@@ -10539,6 +10540,7 @@ impl LlvmBackend {
         // inlined body's operands).
         // 2026-10-07: shared predicate (defns + frgns) — see
         // `callee_declares_void`.
+        let symbol = self.definition_symbol(name);
         let callee_is_void = self.callee_declares_void(name);
         if callee_is_void {
             let dummy = self.fun.gen_reg();
@@ -10546,7 +10548,7 @@ impl LlvmBackend {
                 out,
                 "{}call void @{}({})",
                 indent,
-                name,
+                symbol,
                 call_args.join(", ")
             )
             .ok();
@@ -10557,9 +10559,6 @@ impl LlvmBackend {
             };
         }
         let ret_llvm = self.llvm_ret_abi_type(&ret_type);
-        // 2026-08-05 (Phase 6): there is no `main` in Briev — no call-site
-        // renaming to `briev_main`; the symbol is the declaration name.
-        let symbol = name;
         writeln!(
             out,
             "{}{} = call {} @{}({})",

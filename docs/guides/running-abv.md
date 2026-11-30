@@ -179,7 +179,8 @@ runs the imported reactor as a whole.
 Import the accelerator under an alias. The compiler generates upload methods for
 its input arrays and read methods for its output arrays, with fixed element
 types and lengths. The example runs two stdlib row reductions over shared GPU
-buffers and reads the final two values.
+buffers and reads the final two values. Its native caller is a flat script
+with a synthesized one-shot node.
 
 ```briev
 let session = gpu.prepare();
