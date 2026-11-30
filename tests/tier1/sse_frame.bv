@@ -1,0 +1,148 @@
+// sse_frame - acceptance fixture for std/net/sse.bv (issue #3): incremental
+// Server-Sent Events framing.
+//
+// Exercises, in order:
+//   1. a complete scripted stream -> the expected event sequence (data join,
+//      event name, id, retry, comment ignored, [DONE] terminator)
+//   2. a chunk boundary in the middle of a line
+//   3. a CRLF split across the boundary between CR and LF
+//   4. a lone-CR terminator resolved by sse_finish
+//   5. the id-NUL and bad-retry rules
+//   6. unknown fields and empty-data events
+//   7. multi-byte UTF-8 data surviving the owned copy
+//
+// The `.golden` sidecar pins the compiled output (the reference interpreter
+// runs the `test` blocks below).
+
+import "std/net/sse.bv";
+
+// esc_nl - render a data payload on one golden line: newlines become the two
+// characters `\n` so multi-line joins are visible and stable. (The stdlib
+// `replace` is single-occurrence, so scan all bytes here.)
+defn esc_nl_from(s: String, i: Int, acc: String) -> String {
+    when i >= s::Length { term acc; };
+    when byte_at(s, i) == 10 { term esc_nl_from(s, i + 1, acc + "\\n"); };
+    term esc_nl_from(s, i + 1, acc + s[i:i + 1]);
+};
+
+defn esc_nl(d: String) -> String {
+    term esc_nl_from(d, 0, "");
+};
+
+// show_event - one deterministic line per event: kind|event|data|id|retry.
+defn show_event(e: SseEvent) -> String {
+    term (e.kind as String) + "|" + e.event + "|" + esc_nl(e.data)
+        + "|" + e.id + "|" + (e.retry as String);
+};
+
+// show_events - print one line per event.
+defn show_events(evs: List<SseEvent>) -> Void {
+    foreach i in 0..evs.Count#() {
+        Print#(show_event(evs[i]));
+        Print#("\n");
+    };
+};
+
+test complete_stream {
+    let body: String = "data: hello\n\ndata: world\ndata: second\nevent: delta\nid: 42\nretry: 1500\n\n: comment\ndata: [DONE]\n\n";
+    let evs: List<SseEvent> = sse_parse(body);
+    expect evs.Count#() == 3;
+    // event 0: plain message
+    expect evs[0].kind == SSE_EVENT;
+    expect evs[0].data == "hello";
+    expect evs[0].event == "message";
+    expect evs[0].id == "";
+    // event 1: multi-line data + event name + id + retry
+    expect evs[1].data == "world\nsecond";
+    expect evs[1].event == "delta";
+    expect evs[1].id == "42";
+    expect evs[1].retry == 1500;
+    // event 2: [DONE] terminator, id/retry persist
+    expect evs[2].kind == SSE_DONE;
+    expect evs[2].data == "[DONE]";
+    expect evs[2].id == "42";
+    expect evs[2].retry == 1500;
+};
+
+test chunk_boundary_mid_line {
+    let p: SseParser = sse_new();
+    expect sse_feed(p, "data: par").Count#() == 0;
+    expect sse_feed(p, "tial\ndata: two\n").Count#() == 0;
+    let evs: List<SseEvent> = sse_feed(p, "data: three\n\n");
+    expect evs.Count#() == 1;
+    expect evs[0].data == "partial\ntwo\nthree";
+};
+
+test crlf_split_across_chunks {
+    let p: SseParser = sse_new();
+    expect sse_feed(p, "event: x\r").Count#() == 0;
+    let evs: List<SseEvent> = sse_feed(p, "\ndata: y\r\n\r\n");
+    expect evs.Count#() == 1;
+    expect evs[0].event == "x";
+    expect evs[0].data == "y";
+};
+
+test lone_cr_terminator {
+    let evs: List<SseEvent> = sse_parse("data: z\r\r");
+    expect evs.Count#() == 1;
+    expect evs[0].data == "z";
+};
+
+test id_nul_and_bad_retry {
+    let body: String = "id: good\ndata: e\n\nid: b\0ad\ndata: f\n\nretry: 12x\ndata: g\n\nretry: 250\ndata: h\n\n";
+    let evs: List<SseEvent> = sse_parse(body);
+    expect evs.Count#() == 4;
+    expect evs[0].id == "good";
+    expect evs[1].id == "good"; // NUL-bearing id ignored
+    expect evs[2].retry == SSE_NO_RETRY; // non-digit retry ignored
+    expect evs[3].retry == 250;
+};
+
+test empty_data_event_and_unknown_field {
+    // `data:` with no value is still a dispatched event with empty data;
+    // an unknown field is ignored.
+    let evs: List<SseEvent> = sse_parse("foo: bar\ndata: q\n\ndata:\n\n");
+    expect evs.Count#() == 2;
+    expect evs[0].data == "q";
+    expect evs[1].data == "";
+};
+
+test utf8_data_owned_correctly {
+    // Multi-byte UTF-8 survives the owned copy: 5 characters, 6 bytes.
+    let evs: List<SseEvent> = sse_parse("data: héllo\n\n");
+    expect evs.Count#() == 1;
+    expect evs[0].data == "héllo";
+    expect evs[0].data::Length == 6;
+};
+
+node entry [beginprogram][true] {
+    // 1. complete scripted stream
+    show_events(sse_parse("data: hello\n\ndata: world\ndata: second\nevent: delta\nid: 42\nretry: 1500\n\n: comment\ndata: [DONE]\n\n"));
+
+    // 2. incremental feed with a mid-line boundary
+    let p: SseParser = sse_new();
+    show_events(sse_feed(p, "data: par"));
+    show_events(sse_feed(p, "tial\ndata: two\n"));
+    show_events(sse_feed(p, "data: three\n\n"));
+
+    // 3. CRLF split across the boundary between CR and LF
+    let q: SseParser = sse_new();
+    show_events(sse_feed(q, "event: x\r"));
+    show_events(sse_feed(q, "\ndata: y\r\n\r\n"));
+
+    // 4. lone-CR terminator, resolved by sse_finish at end of stream
+    let r: SseParser = sse_new();
+    show_events(sse_feed(r, "data: z\r\r"));
+    show_events(sse_finish(r));
+
+    // 5. id-NUL and bad-retry rules
+    show_events(sse_parse("id: good\ndata: e\n\nid: b\0ad\ndata: f\n\nretry: 12x\ndata: g\n\nretry: 250\ndata: h\n\n"));
+
+    // 6. unknown field ignored; empty-data event dispatched
+    show_events(sse_parse("foo: bar\ndata: q\n\ndata:\n\n"));
+
+    // 7. multi-byte UTF-8 data survives the owned copy
+    show_events(sse_parse("data: héllo\n\n"));
+
+    endprogram Print#("");
+};
