@@ -83,6 +83,18 @@ frames/s** in the same run. The speedup measures the production
 scalar-upload change with the same Briev kernel images.
 [Paired timings and method](../plans/2026-11-30-184226-prepared-cuda-scalar-upload-timing.md)
 
+### Prepare and replay a complete frame
+
+With the same generated Briev host and kernel images, preparing the
+full frame graph before the loop reached **102,657 frames/s** at the
+ten-frame cadence. The current release build reached **55,019** and
+the hand-written comparator reached **106,251**. Briev's stream
+synchronizations fell from **68 to 34**. Including graph setup, the
+31-frame run still took about **0.55 ms**. At the every-frame cadence
+the eager split variant had the best throughput. The next design
+decision is how to select a replay schedule from the actual port uses
+and expected reuse. [Controlled frame replay experiment](../plans/2026-11-30-185120-prepared-cuda-eager-frame-replay.md)
+
 ## Open questions
 
 - Can one emitted-kernel effects record safely drive scalar copies,
