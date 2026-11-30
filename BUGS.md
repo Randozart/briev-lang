@@ -1,3 +1,13 @@
+## 2026-11-30 — derived CUDA image faults in the four-column stdlib matmul chain (open)
+
+On the RTX 3060, synchronizing the first prepared CUDA Graph for the
+4,096-element FP32 matmul chain returned CUDA error 700. The derived
+Vulkan images passed the elementwise reference. Authored PTX variants
+on the same CUDA executor also passed. The root cause of the derived
+image failure is unconfirmed. The local reproduction bundle includes
+the portable fixture, the executor and the failure log. See the
+[prepared reactor experiment](docs/plans/2026-11-30-110454-prepared-reactor-stdlib-residency.md).
+
 ## 2026-11-30 — the CUDA async launch branch still waits for its stream (open)
 
 `cuda_launch_grid` calls `cuStreamSynchronize` before it checks the async
