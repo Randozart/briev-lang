@@ -652,6 +652,7 @@ fn push_deferred_combine(out: &mut Vec<RunnerKernel>, cp: CombinePush<'_>) -> Re
         shared_bytes: 0,
         touched_fields: crate::backend::spirv::runner::kernel_touched_fields(cp.shape),
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: true,
         geometry: crate::backend::spirv::runner::DispatchGeometry::Plain,
         owner: cp.name.to_string(),
@@ -866,6 +867,7 @@ fn general_kernel(ctx: &GeneralNodeCtx<'_>, p: GeneralKernelParts) -> RunnerKern
         shared_bytes: 0,
         touched_fields: crate::backend::spirv::runner::kernel_touched_fields(shape),
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: p.block_per_workitem,
         geometry: if p.def_split > 1 {
             crate::backend::spirv::runner::DispatchGeometry::Split {
@@ -1573,6 +1575,7 @@ fn gemm_runner_kernel(
         shared_bytes: out.shared_bytes,
         touched_fields: crate::backend::spirv::runner::kernel_touched_fields(shape),
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: false,
         geometry: crate::backend::spirv::runner::DispatchGeometry::Plain,
         owner: name.to_string(),

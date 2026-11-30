@@ -61,6 +61,17 @@ pruned graph improved **1.29×** over the unpruned generated graph in the
 paired comparison. Its advantage over synchronous replay was small.
 [Grouped graph experiment and traces](../plans/2026-11-30-175225-portable-gpu-observation-graphs.md)
 
+### Derive scalar uploads from the CUDA image
+
+The prepared runner now uses scalar read effects recorded during signed
+integer PTX emission. On the RTX 3060, the streaming fixture went from
+four commands per CUDA compute batch to two across all 31 frames, with
+the same output. A second fixture writes a new scalar value after device
+initialization. The compiler adds its upload when the kernel reads that
+value, and both CUDA and Vulkan produce the expected result. Authored
+BAD images retain conservative uploads. This run counted commands and
+checked correctness. [Implementation and reproduction](../plans/2026-11-30-180742-ptx-image-scalar-effects.md)
+
 ## Open questions
 
 - Can one emitted-kernel effects record safely drive scalar copies,
@@ -78,6 +89,6 @@ paired comparison. Its advantage over synchronous replay was small.
   copy, barrier, and wait? Use the existing wait trace and the same
   effects record that licenses scheduling decisions.
 
-The affine PTX and deferred Vulkan paths are implemented. CUDA transfer
-fusion, scalar-copy elision, and observation-based pruning are measured
-prototypes.
+The affine PTX and deferred Vulkan paths are implemented, along with
+scalar-copy elision for qualified prepared CUDA images. CUDA transfer
+fusion and observation-based pruning remain measured prototypes.

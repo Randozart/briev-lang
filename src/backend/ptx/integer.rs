@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // ===----------------------------------------------------------------------===//
 
-use std::{collections::HashMap, fmt::Write};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+};
 
 use crate::analysis::gpu_schedule::GpuSchedule;
 use crate::ast::{BinaryOpKind, Expr, Statement, Type, UnaryOpKind};
@@ -44,9 +47,13 @@ pub(super) fn lower(
         return Err("integer kernels require a flat, signed 64-bit work-item layout".into());
     }
 
+    let declarations = super::field_type_map(ctx.program);
+    let mut types = SpirvBuilder::new().with_universe(ctx.universe, ctx.int_bits);
     let mut emitter = Emitter {
         index: &shape.index_var,
-        arrays: array_projections(ctx)?,
+        arrays: array_projections(ctx, &declarations, &mut types)?,
+        scalars: scalar_projections(ctx, &declarations, &mut types),
+        scalar_reads: BTreeSet::new(),
         count,
         consts: &consts,
         body: String::new(),
@@ -81,7 +88,7 @@ pub(super) fn lower(
         emitter.registers.max(1),
         emitter.body
     );
-    Ok(general_kernel(
+    let mut kernel = general_kernel(
         ctx,
         GeneralKernelParts {
             kname: ctx.name.clone(),
@@ -91,7 +98,9 @@ pub(super) fn lower(
             block_per_workitem: false,
             def_split: 1,
         },
-    ))
+    );
+    kernel.cuda_scalar_reads = Some(emitter.scalar_reads.into_iter().collect());
+    Ok(kernel)
 }
 
 #[derive(Clone, Copy)]
@@ -101,9 +110,39 @@ struct ArrayProjection {
     writable: bool,
 }
 
-fn array_projections(ctx: &GeneralNodeCtx<'_>) -> Result<HashMap<String, ArrayProjection>, String> {
-    let mut types = SpirvBuilder::new().with_universe(ctx.universe, ctx.int_bits);
-    let declarations = super::field_type_map(ctx.program);
+const SIGNED_WORD: SpirvShape = SpirvShape::Int {
+    bits: 64,
+    signed: true,
+};
+
+fn scalar_projections(
+    ctx: &GeneralNodeCtx<'_>,
+    declarations: &HashMap<String, Type>,
+    types: &mut SpirvBuilder,
+) -> HashMap<String, u64> {
+    ctx.layout
+        .fields
+        .iter()
+        .filter_map(|field| {
+            if field.is_array
+                || field.elem_bytes != 8
+                || field.proj_offset.checked_add(8)? > ctx.layout.program_bytes
+                || !ctx.shape.scalar_ins.contains(&field.name)
+            {
+                return None;
+            }
+            let ty = declarations.get(&field.name)?;
+            (types.shape_of(ty).ok()? == SIGNED_WORD)
+                .then(|| (field.name.clone(), field.proj_offset))
+        })
+        .collect()
+}
+
+fn array_projections(
+    ctx: &GeneralNodeCtx<'_>,
+    declarations: &HashMap<String, Type>,
+    types: &mut SpirvBuilder,
+) -> Result<HashMap<String, ArrayProjection>, String> {
     let mut offsets = HashMap::new();
     for name in ctx
         .shape
@@ -117,13 +156,7 @@ fn array_projections(ctx: &GeneralNodeCtx<'_>) -> Result<HashMap<String, ArrayPr
             ));
         };
         let shape = types.shape_of(element)?;
-        if dimensions.len() != 1
-            || shape
-                != (SpirvShape::Int {
-                    bits: 64,
-                    signed: true,
-                })
-        {
+        if dimensions.len() != 1 || shape != SIGNED_WORD {
             return Err(format!(
                 "array '{name}' needs a one-dimensional signed 64-bit representation"
             ));
@@ -221,6 +254,8 @@ impl AffineIndex {
 struct Emitter<'a> {
     index: &'a str,
     arrays: HashMap<String, ArrayProjection>,
+    scalars: HashMap<String, u64>,
+    scalar_reads: BTreeSet<String>,
     count: u32,
     consts: &'a HashMap<String, Expr>,
     body: String,
@@ -276,12 +311,7 @@ impl Emitter<'_> {
         match expr {
             Expr::Decimal(value) => Ok(self.literal(*value)),
             Expr::Identifier(name) if name == self.index => Ok("%gid".into()),
-            Expr::Identifier(name) => match self.consts.get(name) {
-                Some(Expr::Decimal(value)) => Ok(self.literal(*value)),
-                _ => Err(format!(
-                    "value '{name}' needs a signed integer literal binding"
-                )),
-            },
+            Expr::Identifier(name) => self.scalar(name),
             Expr::Index(array, index) => {
                 let address = self.address(array, index, false)?;
                 let out = self.register();
@@ -297,6 +327,19 @@ impl Emitter<'_> {
             }
             _ => Err("integer kernels support literals, array reads, and wrapping +, -, *".into()),
         }
+    }
+
+    fn scalar(&mut self, name: &str) -> Result<String, String> {
+        if let Some(Expr::Decimal(value)) = self.consts.get(name) {
+            return Ok(self.literal(*value));
+        }
+        let offset = self.scalars.get(name).copied().ok_or_else(|| {
+            format!("value '{name}' needs a signed 64-bit scalar or literal binding")
+        })?;
+        let out = self.register();
+        writeln!(self.body, "    ld.global.u64 {out}, [%base+{offset}];").unwrap();
+        self.scalar_reads.insert(name.to_string());
+        Ok(out)
     }
 
     fn literal(&mut self, value: i64) -> String {

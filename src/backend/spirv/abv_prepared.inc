@@ -145,8 +145,14 @@ static int abv_scalar(const BrievField *f) {
 static int abv_dispatch(uint32_t index, size_t x, size_t y) {
     if (abv_fault) return 0;
     const BrievKernelDesc *desc = descs + index;
-    for (uint32_t i = 0; i < desc->n_fields; ++i) {
-        const BrievField *f = desc->fields + i;
+    const BrievField *fields = desc->fields;
+    uint32_t count = desc->n_fields;
+    if (abv_cuda && cuda_scalar_inputs[index].fields) {
+        fields = cuda_scalar_inputs[index].fields;
+        count = cuda_scalar_inputs[index].count;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const BrievField *f = fields + i;
         if (f->kind == BRIEV_FIELD_SCALAR && !abv_scalar(f)) return 0;
     }
     void *kernel = briev_prepared_kernel(index);

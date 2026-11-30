@@ -188,6 +188,12 @@ Arrays written within the kernel use direct work-item indexing. Signed
 arithmetic right shifts accept literal and named constant counts from
 0 through 63.
 
+Prepared CUDA dispatches upload the projected scalars loaded by a
+qualified signed 64-bit PTX image. The work-item counter comes from
+the device index. A scalar read from the device projection still
+queues the corresponding host value. Images without emitted scalar
+effects use the conservative touched-field table.
+
 A default `.abv` build can package several device images. An authored
 `bad<ptx>` unit replaces the matching CUDA kernel. Vulkan uses the
 portable Briev node lowered to SPIR-V. A mixed package includes the CUDA

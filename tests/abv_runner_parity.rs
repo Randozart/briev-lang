@@ -120,6 +120,7 @@ fn gpu_targets_route_bad_only_to_the_compatible_image() {
     let runner = std::fs::read_to_string(dir.join("nvidia/authored_runner.c")).unwrap();
     assert!(runner.contains("k0_len = 0u"));
     assert!(!runner.contains("kp0_len = 0u"));
+    assert!(!runner.contains("k0_cuda_scalars"));
 
     // Preserve a source-level error in the authored variant. Only a target
     // that includes CUDA should lower or validate the PTX body.
@@ -159,6 +160,83 @@ fn portable_package_drops_an_incomplete_cuda_lane() {
     let runner = std::fs::read_to_string(dir.join("guarded_runner.c")).unwrap();
     assert!(runner.contains("kp0_len = 0u"));
     assert!(runner.contains("kp1_len = 0u"));
+}
+
+#[test]
+fn prepared_cuda_scalar_table_tracks_loads_from_its_image() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    let source = include_str!("fixtures/abv_scalar_reads.abv");
+    for (body, copies) in [("input[i] + i", 0), ("input[i] + bias", 1)] {
+        std::fs::write(
+            dir.join("scalar.abv"),
+            source.replace("input[i] + bias", body),
+        )
+        .unwrap();
+        successful(run_in(dir, &["build", "scalar.abv"]));
+        let runner = std::fs::read_to_string(dir.join("scalar_runner.c")).unwrap();
+        let table = runner
+            .split_once("k0_cuda_scalars[] = {").unwrap().1
+            .split_once("};").unwrap().0;
+        assert!(!table.contains("\"i\""), "{table}");
+        assert_eq!(table.contains("\"bias\""), copies == 1, "{table}");
+        assert!(runner.contains(&format!("{{ k0_cuda_scalars, {copies} }}")));
+    }
+}
+
+#[test]
+#[ignore = "requires NVIDIA CUDA and Vulkan devices"]
+fn prepared_cuda_restores_a_real_scalar_read() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let gpu = include_str!("fixtures/abv_scalar_reads.abv");
+    let host = r#"
+import gpu: "./scalar.abv";
+let input: Int[32];
+let result: Int[32];
+foreach k in 0..32 { input[k] = 100 + k; };
+let session = gpu.prepare();
+when session <= 0 { endprogram 1; };
+when gpu.upload_input(session, &input) != 0 { endprogram 2; };
+when gpu.execute(session) != 0 { endprogram 3; };
+when gpu.read_result(session, &result) != 0 { endprogram 4; };
+foreach k in 0..32 { when result[k] != EXPECTED { endprogram 5; }; };
+when gpu.close(session) != 0 { endprogram 6; };
+endprogram 0;
+"#;
+    for (body, expected, commands) in [
+        ("input[i] + i", "100 + 2 * k", 1),
+        ("input[i] + bias", "107 + k", 2),
+    ] {
+        std::fs::write(dir.join("scalar.abv"), gpu.replace("input[i] + bias", body)).unwrap();
+        std::fs::write(dir.join("host.bv"), host.replace("EXPECTED", expected)).unwrap();
+        check_prepared_scalar_host(dir, "cuda", Some(commands));
+        check_prepared_scalar_host(dir, "vulkan", None);
+    }
+}
+
+fn check_prepared_scalar_host(dir: &std::path::Path, driver: &str, commands: Option<u32>) {
+    let result = Command::new("timeout")
+        .args(["45", env!("CARGO_BIN_EXE_brievc"), "run", "host.bv", "--out", "native"])
+        .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
+        .env("BRIEV_ACCEL_DEVICE", driver)
+        .env("BRIEV_ACCEL_VERBOSE", "1")
+        .env("BRIEV_ABV_TRACE_WAITS", "1")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let trace = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        trace.contains(&format!("kernel 'add' compiled on '{driver}'")),
+        "{trace}"
+    );
+    if let Some(commands) = commands {
+        assert!(
+            trace.contains(&format!("completion synchronous execute commands={commands}\n")),
+            "{trace}"
+        );
+    }
+    successful(result);
 }
 
 #[test]
