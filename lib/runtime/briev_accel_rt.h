@@ -278,6 +278,14 @@ void briev_cuda_request_prepared_context(int enabled);
 int briev_cuda_can_batch(void);
 int briev_cuda_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
 int briev_vk_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+// A recording borrows its session's device bindings until destroyed.
+// Recording never executes commands. A replay call waits before returning.
+void *briev_cuda_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+void *briev_vk_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+int briev_cuda_replay_batch(void *recording);
+int briev_vk_replay_batch(void *owner, void *recording);
+void briev_cuda_drop_batch(void *recording);
+void briev_vk_drop_batch(void *recording);
 
 extern BrievDeviceDriver briev_dev_cuda;
 extern BrievDeviceDriver briev_dev_vulkan;

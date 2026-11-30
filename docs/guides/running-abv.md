@@ -206,7 +206,10 @@ requires another execution before reading results. Leave multiple executions
 between host reads when the program's contract permits it. A host-side guard
 that observes an array element completes pending device work before reading
 it. Between observations, the runtime groups ordered scalar updates and
-dispatches into batches.
+dispatches into batches. Repeated executions can reuse a device recording
+when an uninterrupted batch has the same commands, scalar values and
+dispatch geometry within the session. Updating input arrays can reuse
+the recording when those conditions still hold.
 
 Run the complete example with `brievc run examples/gpu/prepared/host.bv`.
 It prints `2048`. [Native caller](../../examples/gpu/prepared/host.bv) ·

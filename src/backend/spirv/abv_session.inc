@@ -11,6 +11,7 @@ int briev_abv_run(const BrievAbvBuffer *bindings, size_t count) {
 
 static int abv_close(int64_t token) {
     if (!abv_owns(token)) return BRIEV_ABV_INVALID_BINDING;
+    abv_drop_recording();
     briev_accel_shutdown();
     abv_owner = NULL;
     abv_pending = 0;
@@ -31,8 +32,9 @@ static int abv_execute(int64_t token) {
         if (f->kind == BRIEV_FIELD_SCALAR) memset(state + f->host_offset, 0, f->elem_bytes);
     }
     seed_state();
+    abv_segmented = 0;
     int status = abv_schedule_body(NULL, 0);
-    if (status == BRIEV_ABV_OK && !abv_flush()) status = BRIEV_ABV_DEVICE_ERROR;
+    if (status == BRIEV_ABV_OK && !abv_submit_pending(!abv_segmented)) status = BRIEV_ABV_DEVICE_ERROR;
     abv_pending = 0;
     abv_executed = status == BRIEV_ABV_OK;
     abv_fault = !abv_executed;

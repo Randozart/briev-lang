@@ -929,9 +929,10 @@ static void record_copy(BrievVulkanKernel* k, int to_device,
     }
 }
 
-static void buffer_barrier(VkBuffer buffer, size_t bytes, uint32_t src_stage,
-                           uint32_t dst_stage, uint32_t src_access,
-                           uint32_t dst_access) {
+typedef struct { uint32_t stage, access; } VulkanBarrierScope;
+
+static void buffer_barrier(VkCommandBuffer command, VkBuffer buffer, size_t bytes,
+                           VulkanBarrierScope from, VulkanBarrierScope to) {
     // VkBufferMemoryBarrier — `buffer` MUST name the transferred buffer (a
     // null buffer makes the submission invalid and the GPU silently drops
     // the whole command buffer — found on device: y stayed zero).
@@ -940,20 +941,21 @@ static void buffer_barrier(VkBuffer buffer, size_t bytes, uint32_t src_stage,
              uint32_t dstQueueFamilyIndex; uint64_t buffer; uint64_t offset;
              uint64_t size; } bmb = {0};
     bmb.sType = 44; // VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER
-    bmb.srcAccessMask = src_access;
-    bmb.dstAccessMask = dst_access;
+    bmb.srcAccessMask = from.access;
+    bmb.dstAccessMask = to.access;
     bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     bmb.buffer = (uint64_t)buffer;
     bmb.offset = 0;
     bmb.size = bytes;
-    vkCmdPipelineBarrier(vk_cmd_buf, src_stage, dst_stage, 0,
+    vkCmdPipelineBarrier(command, from.stage, to.stage, 0,
                          0, NULL, 1, &bmb, 0, NULL);
 }
 
 static void record_barrier(BrievVulkanKernel *k, uint32_t from, uint32_t to,
                            uint32_t writes, uint32_t reads) {
-    buffer_barrier(k->dev_buffer, k->bytes, from, to, writes, reads);
+    buffer_barrier(vk_cmd_buf, k->dev_buffer, k->bytes,
+        (VulkanBarrierScope){from, writes}, (VulkanBarrierScope){to, reads});
 }
 
 static void vulkan_release_projection(BrievVulkanKernel *k) {
@@ -1615,8 +1617,9 @@ int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, i
     struct { uint64_t src, dst, size; } region = {offset, offset, bytes};
     vkCmdCopyBuffer(vk_cmd_buf, upload ? k->buffer : k->dev_buffer,
         upload ? k->dev_buffer : k->buffer, 1, &region);
-    if (!upload) buffer_barrier(k->buffer, k->bytes, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        0x4000u /* HOST */, VK_ACCESS_TRANSFER_WRITE_BIT, 0x2000u /* HOST_READ */);
+    if (!upload) buffer_barrier(vk_cmd_buf, k->buffer, k->bytes,
+        (VulkanBarrierScope){VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT},
+        (VulkanBarrierScope){0x4000u /* HOST */, 0x2000u /* HOST_READ */});
     if (vkEndCommandBuffer(vk_cmd_buf) != VK_SUCCESS) return 0;
     VkSubmitInfo info = {0};
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1646,38 +1649,40 @@ int briev_vk_prepared_dispatch(void *owner, void *handle, size_t x, size_t y) {
 // 2026-11-30: Native imports emit this ordered stream from their generated
 // guards. Updates are inline command data, so distinct scalar snapshots may
 // use the same destination without aliasing a mutable staging slot.
-static int vulkan_record_prepared(BrievVulkanKernel *k, const BrievPreparedCommand *cmd) {
+static int vulkan_record_prepared(VkCommandBuffer command, BrievVulkanKernel *k,
+                                  const BrievPreparedCommand *cmd) {
     uint32_t shader = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     uint32_t earlier = shader | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    VulkanBarrierScope from = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, earlier};
     if (cmd->kind == BRIEV_PREPARED_SCALAR) {
         size_t offset = cmd->scalar.offset, bytes = cmd->scalar.bytes;
         if ((bytes != 4 && bytes != 8) || offset % 4 ||
             offset > k->bytes || bytes > k->bytes - offset) return 0;
-        record_barrier(k, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, earlier, VK_ACCESS_TRANSFER_WRITE_BIT);
-        vkCmdUpdateBuffer(vk_cmd_buf, k->dev_buffer, offset, bytes, &cmd->scalar.value);
+        buffer_barrier(command, k->dev_buffer, k->bytes, from,
+            (VulkanBarrierScope){VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT});
+        vkCmdUpdateBuffer(command, k->dev_buffer, offset, bytes, &cmd->scalar.value);
         return 1;
     }
     BrievVulkanKernel *image = cmd->dispatch.kernel;
     if (cmd->kind != BRIEV_PREPARED_DISPATCH || !image || !image->local_total) return 0;
-    record_barrier(k, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, earlier, shader);
-    vkCmdBindPipeline(vk_cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, image->pipeline);
-    vkCmdBindDescriptorSets(vk_cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE,
+    buffer_barrier(command, k->dev_buffer, k->bytes, from,
+        (VulkanBarrierScope){VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, shader});
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, image->pipeline);
+    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE,
         vk_pipeline_layout, 0, 1, &k->desc_set, 0, NULL);
     size_t x = cmd->dispatch.x, y = cmd->dispatch.y;
     size_t groups = x ? 1 + (x - 1) / image->local_total : 1;
     if (!y) y = 1;
     if (groups > UINT32_MAX / y) return 0;
-    vkCmdDispatch(vk_cmd_buf, (uint32_t)(groups * y), 1, 1);
+    vkCmdDispatch(command, (uint32_t)(groups * y), 1, 1);
     return 1;
 }
 
-static int vulkan_submit_prepared(BrievVulkanKernel *k) {
+static int vulkan_submit_prepared(BrievVulkanKernel *k, VkCommandBuffer command) {
     VkSubmitInfo info = {0};
     info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     info.commandBufferCount = 1;
-    info.pCommandBuffers = &vk_cmd_buf;
+    info.pCommandBuffers = &command;
     if (!k->fence) {
         VkFenceCreateInfo fence = {0};
         fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
@@ -1695,18 +1700,46 @@ static int vulkan_submit_prepared(BrievVulkanKernel *k) {
     return 0;
 }
 
-int briev_vk_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
-    BrievVulkanKernel *k = owner;
-    if (!k || !count || count > BRIEV_PREPARED_BATCH_CAP) return 0;
+static int vulkan_record_batch(BrievVulkanKernel *k, const BrievPreparedCommand *commands,
+                               size_t count, VkCommandBuffer command, uint32_t flags) {
     VkCommandBufferBeginInfo begin = {0};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    if (vkResetCommandBuffer(vk_cmd_buf, 0) || vkBeginCommandBuffer(vk_cmd_buf, &begin)) return 0;
+    begin.flags = flags;
+    if (vkBeginCommandBuffer(command, &begin)) return 0;
     for (size_t i = 0; i < count; ++i) {
-        if (!vulkan_record_prepared(k, commands + i)) return 0;
+        if (!vulkan_record_prepared(command, k, commands + i)) return 0;
     }
-    if (vkEndCommandBuffer(vk_cmd_buf)) return 0;
-    return vulkan_submit_prepared(k);
+    return vkEndCommandBuffer(command) == VK_SUCCESS;
+}
+
+int briev_vk_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
+    if (!owner || !count || count > BRIEV_PREPARED_BATCH_CAP) return 0;
+    return !vkResetCommandBuffer(vk_cmd_buf, 0) &&
+        vulkan_record_batch(owner, commands, count, vk_cmd_buf, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT) &&
+        vulkan_submit_prepared(owner, vk_cmd_buf);
+}
+
+void *briev_vk_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
+    if (!owner || !count || count > BRIEV_PREPARED_BATCH_CAP) return NULL;
+    VkCommandBufferAllocateInfo alloc = {0};
+    alloc.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    alloc.commandPool = (uint64_t)(uintptr_t)vk_cmd_pool;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 1;
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(vk_device, &alloc, &command)) return NULL;
+    if (vulkan_record_batch(owner, commands, count, command, 0)) return command;
+    briev_vk_drop_batch(command);
+    return NULL;
+}
+
+int briev_vk_replay_batch(void *owner, void *recording) {
+    return vulkan_submit_prepared(owner, recording);
+}
+
+void briev_vk_drop_batch(void *recording) {
+    VkCommandBuffer command = recording;
+    vkFreeCommandBuffers(vk_device, (uint64_t)(uintptr_t)vk_cmd_pool, 1, &command);
 }
 
 static void briev_dev_vulkan_destroy_kernel(void* handle) {

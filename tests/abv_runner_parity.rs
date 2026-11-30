@@ -441,6 +441,37 @@ fn prepared_derived_batch_publishes_the_complete_chain() {
 
 #[test]
 #[ignore = "requires a resident Vulkan or CUDA device"]
+fn prepared_replay_uses_new_array_contents_and_releases_the_session() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).unwrap();
+    let host = PREPARED_HOST.replace(
+        "when gpu.close(session)",
+        r#"
+when gpu.execute(session) != 0 { endprogram 8; };
+foreach k in 0..32 { weights[k] = 2.0 as Float32; };
+when gpu.upload_weights(session, &weights) != 0 { endprogram 9; };
+when gpu.execute(session) != 0 { endprogram 10; };
+when gpu.read_result(session, &result) != 0 { endprogram 11; };
+when result[0] != (4096 as Float32) || result[1] != (8192 as Float32) { endprogram 12; };
+when gpu.close(session) != 0 { endprogram 13; };
+let next = gpu.prepare();
+when next <= 0 { endprogram 14; };
+when gpu.upload_data(next, &data) != 0 { endprogram 15; };
+when gpu.upload_weights(next, &weights) != 0 { endprogram 16; };
+when gpu.execute(next) != 0 { endprogram 17; };
+when gpu.execute(next) != 0 { endprogram 18; };
+when gpu.read_result(next, &result) != 0 { endprogram 19; };
+when result[0] != (4096 as Float32) || result[1] != (8192 as Float32) { endprogram 20; };
+when gpu.close(next)"#,
+    );
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    let output = successful(run_in(dir, &["run", "host.bv", "--out", "native"]));
+    assert_eq!(output.lines().last(), Some("8192"));
+}
+
+#[test]
+#[ignore = "requires a resident Vulkan or CUDA device"]
 fn prepared_stdlib_chain_reuses_buffers_and_rejects_expired_sessions() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();

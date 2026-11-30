@@ -11,7 +11,14 @@
 #define briev_cuda_request_prepared_context benchmark_briev_cuda_request_prepared_context
 #define briev_cuda_can_batch benchmark_briev_cuda_can_batch
 #define briev_cuda_submit_batch benchmark_briev_cuda_submit_batch
+#define briev_cuda_record_batch benchmark_briev_cuda_record_batch
+#define briev_cuda_replay_batch benchmark_briev_cuda_replay_batch
+#define briev_cuda_drop_batch benchmark_briev_cuda_drop_batch
+void briev_cuda_drop_batch(void *recording);
 #include "../../lib/runtime/briev_dev_cuda.c"
+#undef briev_cuda_drop_batch
+#undef briev_cuda_replay_batch
+#undef briev_cuda_record_batch
 #undef briev_cuda_submit_batch
 #undef briev_cuda_can_batch
 #undef briev_cuda_request_prepared_context

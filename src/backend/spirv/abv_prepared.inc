@@ -14,14 +14,71 @@ static BrievPreparedCommand abv_commands[BRIEV_PREPARED_BATCH_CAP];
 static size_t abv_pending;
 static int abv_batching;
 
-static int abv_flush(void) {
-    if (abv_fault) return 0;
-    if (!abv_pending) return 1;
+static BrievPreparedCommand abv_exemplar[BRIEV_PREPARED_BATCH_CAP];
+static size_t abv_exemplar_count;
+static int abv_segmented, abv_record_attempted;
+static void *abv_recording;
+
+// Equality over command operands, independent of C padding. Session
+// ownership preserves the projection and kernel bindings until close.
+static int abv_same_command(const BrievPreparedCommand *a, const BrievPreparedCommand *b) {
+    if (a->kind != b->kind) return 0;
+    if (a->kind == BRIEV_PREPARED_SCALAR) {
+        return a->scalar.offset == b->scalar.offset && a->scalar.bytes == b->scalar.bytes
+            && a->scalar.value == b->scalar.value;
+    }
+    return a->kind == BRIEV_PREPARED_DISPATCH && a->dispatch.kernel == b->dispatch.kernel
+        && a->dispatch.x == b->dispatch.x && a->dispatch.y == b->dispatch.y;
+}
+
+static int abv_replay_matches(void) {
+    if (abv_exemplar_count != abv_pending) return 0;
+    for (size_t i = 0; i < abv_pending; ++i) {
+        if (!abv_same_command(abv_commands + i, abv_exemplar + i)) return 0;
+    }
+    return 1;
+}
+
+static int abv_run_pending(int may_replay) {
+    int matches = may_replay && abv_replay_matches();
+    if (matches && !abv_record_attempted) {
+        abv_record_attempted = 1;
+        abv_recording = abv_cuda ? briev_cuda_record_batch(abv_owner, abv_commands, abv_pending)
+                                  : briev_vk_record_batch(abv_owner, abv_commands, abv_pending);
+    }
+    if (matches && abv_recording) {
+        // A failed launch may have executed device effects. Never retry it.
+        return abv_cuda ? briev_cuda_replay_batch(abv_recording)
+                        : briev_vk_replay_batch(abv_owner, abv_recording);
+    }
     int ok = abv_cuda ? briev_cuda_submit_batch(abv_owner, abv_commands, abv_pending)
                       : briev_vk_submit_batch(abv_owner, abv_commands, abv_pending);
+    if (ok && may_replay && !abv_record_attempted) {
+        memcpy(abv_exemplar, abv_commands, abv_pending * sizeof(abv_commands[0]));
+        abv_exemplar_count = abv_pending;
+    }
+    return ok;
+}
+
+static int abv_submit_pending(int may_replay) {
+    if (abv_fault) return 0;
+    if (!abv_pending) return 1;
+    int ok = abv_run_pending(may_replay);
     abv_pending = 0;
     abv_fault = !ok;
     return ok;
+}
+
+static int abv_flush(void) {
+    abv_segmented = 1;
+    return abv_submit_pending(0);
+}
+
+static void abv_drop_recording(void) {
+    if (!abv_recording) return;
+    if (abv_cuda) briev_cuda_drop_batch(abv_recording);
+    else briev_vk_drop_batch(abv_recording);
+    abv_recording = NULL;
 }
 
 static int abv_queue(BrievPreparedCommand command) {
@@ -100,7 +157,8 @@ static int64_t abv_prepare(void) {
     seed_state();
     abv_thread = pthread_self();
     abv_batching = !abv_cuda || briev_cuda_can_batch();
-    abv_pending = 0;
+    abv_pending = abv_exemplar_count = 0;
+    abv_record_attempted = 0;
     abv_seeded = abv_executed = abv_fault = 0;
     abv_session = ++abv_generation;
     return abv_session;

@@ -547,13 +547,13 @@ int briev_cuda_prepared_dispatch(void *owner, void *image, size_t x, size_t y) {
 }
 
 static int cuda_enqueue_prepared(BrievCudaKernel *owner, const BrievPreparedCommand *cmd,
-                                 size_t index) {
+                                 uint64_t *slot) {
     if (cmd->kind == BRIEV_PREPARED_SCALAR) {
         size_t offset = cmd->scalar.offset, bytes = cmd->scalar.bytes;
         if ((bytes != 4 && bytes != 8) || offset > owner->bytes ||
             bytes > owner->bytes - offset) return 0;
-        memcpy(cu_batch_scalars + index, &cmd->scalar.value, bytes);
-        return cu_batch_upload(owner->dev + offset, cu_batch_scalars + index,
+        memcpy(slot, &cmd->scalar.value, bytes);
+        return cu_batch_upload(owner->dev + offset, slot,
             bytes, cu_stream) == CUDA_SUCCESS;
     }
     BrievCudaKernel *k = cmd->dispatch.kernel;
@@ -571,10 +571,83 @@ int briev_cuda_submit_batch(void *owner, const BrievPreparedCommand *commands, s
     if (!owner || !briev_cuda_can_batch() || !count || count > BRIEV_PREPARED_BATCH_CAP)
         return 0;
     size_t i = 0;
-    while (i < count && cuda_enqueue_prepared(owner, commands + i, i)) ++i;
+    while (i < count && cuda_enqueue_prepared(owner, commands + i, cu_batch_scalars + i)) ++i;
     // A failed enqueue may leave a prefix in flight. Drain it before the
     // session can release or reuse the pinned staging slots.
     return p_cuStreamSynchronize(cu_stream) == CUDA_SUCCESS && i == count;
+}
+
+typedef struct CUgraph_st *CUgraph;
+typedef struct CUgraphExec_st *CUgraphExec;
+typedef int (*CudaGraphBegin)(CUstream, int);
+typedef int (*CudaGraphEnd)(CUstream, CUgraph *);
+typedef int (*CudaGraphInstantiate)(CUgraphExec *, CUgraph, unsigned long long);
+typedef int (*CudaGraphDestroy)(CUgraph);
+typedef int (*CudaGraphExecDestroy)(CUgraphExec);
+typedef int (*CudaGraphLaunch)(CUgraphExec, CUstream);
+
+typedef struct {
+    CUgraphExec executable;
+    uint64_t *scalars;
+    CudaGraphExecDestroy destroy;
+    CudaGraphLaunch launch;
+} CudaPreparedRecording;
+
+static CUgraph cuda_capture_batch(void *owner, const BrievPreparedCommand *commands,
+                                  size_t count, uint64_t *slots, CudaGraphDestroy destroy) {
+    CudaGraphBegin begin = dlsym(cu_lib, "cuStreamBeginCapture_v2");
+    CudaGraphEnd end = dlsym(cu_lib, "cuStreamEndCapture");
+    const int capture_thread_local = 1;
+    if (!begin || !end || begin(cu_stream, capture_thread_local)) return NULL;
+    size_t i = 0;
+    while (i < count && cuda_enqueue_prepared(owner, commands + i, slots + i)) ++i;
+    CUgraph graph = NULL;
+    int status = end(cu_stream, &graph);
+    if (!status && i == count) return graph;
+    if (graph) destroy(graph);
+    return NULL;
+}
+
+void *briev_cuda_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
+    if (!owner || !briev_cuda_can_batch() || !count || count > BRIEV_PREPARED_BATCH_CAP)
+        return NULL;
+    CudaGraphInstantiate instantiate = dlsym(cu_lib, "cuGraphInstantiateWithFlags");
+    CudaGraphDestroy drop_graph = dlsym(cu_lib, "cuGraphDestroy");
+    CudaPreparedRecording recording = {
+        .destroy = dlsym(cu_lib, "cuGraphExecDestroy"), .launch = dlsym(cu_lib, "cuGraphLaunch")
+    };
+    if (!instantiate || !drop_graph || !recording.destroy || !recording.launch) return NULL;
+    CudaPreparedRecording *saved = malloc(sizeof(*saved));
+    if (!saved) return NULL;
+    // CUDA Graph nodes retain host pointers. Give this recording its own
+    // immutable pinned slots so a later fresh batch cannot change its bytes.
+    void *slots = NULL;
+    if (p_cuMemAllocHost(&slots, count * sizeof(uint64_t), 0)) {
+        free(saved);
+        return NULL;
+    }
+    recording.scalars = slots;
+    CUgraph graph = cuda_capture_batch(owner, commands, count, recording.scalars, drop_graph);
+    int ok = graph && !instantiate(&recording.executable, graph, 0);
+    if (graph) drop_graph(graph);
+    *saved = recording;
+    if (ok) return saved;
+    briev_cuda_drop_batch(saved);
+    return NULL;
+}
+
+int briev_cuda_replay_batch(void *handle) {
+    CudaPreparedRecording *recording = handle;
+    int launched = recording->launch(recording->executable, cu_stream);
+    int completed = p_cuStreamSynchronize(cu_stream);
+    return launched == CUDA_SUCCESS && completed == CUDA_SUCCESS;
+}
+
+void briev_cuda_drop_batch(void *handle) {
+    CudaPreparedRecording *recording = handle;
+    if (recording->executable) recording->destroy(recording->executable);
+    p_cuMemFreeHost(recording->scalars);
+    free(recording);
 }
 
 // Full-copy launch: seeds the persistent page-locked host mirror + device

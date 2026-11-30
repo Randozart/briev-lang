@@ -295,5 +295,12 @@ has completed. Vulkan records a fresh command buffer with transfer and
 compute dependencies. CUDA uses one ordered stream and drains it once per
 batch, with scalar values in pinned staging slots. Drivers without the
 required CUDA context or staging support use the synchronous path.
-Command-buffer and CUDA Graph replay remain benchmark capabilities.
+The scheduler still derives the commands on every execution. After an
+uninterrupted batch repeats, its recording can be reused when all command
+operands match. Equality checks the command order and kinds, scalar offsets,
+widths and bytes, and the dispatch kernel handles and extents. Stable
+bindings come from prepared-session ownership. Input array uploads may
+change the device bytes at those bindings. Host observations, capacity
+flushes, differing commands, and unavailable recording support use fresh
+batches. Close releases the recording before the resources it borrows.
 [Native usage](../guides/running-abv.md#prepare-once-from-native-briev)
