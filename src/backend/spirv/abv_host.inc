@@ -77,11 +77,17 @@ static void abv_copy_outputs(const AbvBinding* resolved, size_t count, const uns
 // Pull immediately at each native launch boundary. A later kernel can
 // reuse a device slot while the host still observes its earlier array.
 static int abv_launch(uint32_t index, void* state, uint64_t work) {
+#ifdef BRIEV_ABV_PREPARED
+    if (abv_session) return abv_dispatch(index, work, 1);
+#endif
     return briev_accel_launch_resident(index, state, work)
         && briev_accel_download(index, state);
 }
 
 static int abv_launch_2d(uint32_t index, void* state, uint64_t x, uint64_t y) {
+#ifdef BRIEV_ABV_PREPARED
+    if (abv_session) return abv_dispatch(index, x, y);
+#endif
     return briev_accel_launch_resident_2d(index, state, x, y)
         && briev_accel_download(index, state);
 }
@@ -89,5 +95,9 @@ static int abv_launch_2d(uint32_t index, void* state, uint64_t x, uint64_t y) {
 #define briev_accel_launch_resident abv_launch
 #define briev_accel_launch_resident_2d abv_launch_2d
 // Retain the scheduler's source anchor used by standalone benchmark probes.
+#ifdef BRIEV_ABV_PREPARED
+#define main(...) abv_schedule_body(const BrievAbvBuffer* bindings, size_t count)
+#else
 #define main(...) briev_abv_run(const BrievAbvBuffer* bindings, size_t count)
+#endif
 #define ABV_STATUS(status) (status)

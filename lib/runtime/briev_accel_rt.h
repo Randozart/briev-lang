@@ -253,6 +253,15 @@ typedef struct BrievDeviceDriver {
                            uint32_t count);
 } BrievDeviceDriver;
 
+// Internal native-import API. Handles are borrowed until accelerator shutdown.
+void *briev_prepared_kernel(uint32_t index);
+int briev_vk_prepare(void *owner, size_t bytes);
+int briev_cuda_prepare(void *owner, size_t bytes);
+int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload);
+int briev_cuda_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload);
+int briev_cuda_prepared_dispatch(void *owner, void *image, size_t x, size_t y);
+int briev_vk_prepared_dispatch(void *owner, void *image, size_t x, size_t y);
+
 extern BrievDeviceDriver briev_dev_cuda;
 extern BrievDeviceDriver briev_dev_vulkan;
 extern BrievDeviceDriver briev_dev_opencl;

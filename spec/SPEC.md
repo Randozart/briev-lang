@@ -904,6 +904,17 @@ Values passed into the reactor must satisfy its source contracts. This
 interface currently supports one accelerated module per x86-64 Linux
 executable and a buffer-backed schedule with known writes.
 
+For a resident chain, `gpu.prepare()` returns a positive session token or
+a negative failure status. The preparing thread owns the session until
+`gpu.close(session)`. Only one session may be active. For each eligible
+input, `gpu.upload_<name>(session, &array)` copies the declared array from
+the caller. `gpu.execute(session)` starts the scheduler from its initial
+scalars and preserves device arrays across executions. A successful
+execution makes each output available through
+`gpu.read_<name>(session, &array)`. Uploading an input requires another
+execution before reading. Upload, execute, read and close return zero on
+success. A failed read leaves the caller's array unchanged.
+
 ### 7.3 Visibility and re-export
 
 Ordinary imports are private to the importing module.

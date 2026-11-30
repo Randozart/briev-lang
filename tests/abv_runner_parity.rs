@@ -413,3 +413,46 @@ fn native_abv_import_runs_both_representations() {
     let output = successful(run_in(dir, &["run", "host.bv", "--out", "float"]));
     assert_eq!(output.lines().last(), Some("101 132"), "{output}");
 }
+
+const PREPARED_HOST: &str = include_str!("../examples/gpu/prepared/host.bv");
+const PREPARED_GPU: &str = include_str!("../examples/gpu/prepared/reduce.abv");
+
+#[test]
+fn prepared_ports_use_the_imported_buffer_types() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).unwrap();
+    std::fs::write(dir.join("host.bv"), PREPARED_HOST).unwrap();
+    successful(run_in(dir, &["check", "host.bv"]));
+    std::fs::write(dir.join("host.bv"), PREPARED_HOST.replace("weights: Float32[32]", "weights: Float32[31]")).unwrap();
+    import_rejected(dir, "check", "host.bv", "Ptr<Float[32]>");
+}
+
+#[test]
+#[ignore = "requires a resident Vulkan or CUDA device"]
+fn prepared_stdlib_chain_reuses_buffers_and_rejects_expired_sessions() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    // The second node observes a first-stage output from its host guard.
+    let gpu = PREPARED_GPU.replace("i == 64 && j < 2", "i == 64 && partial[0] > 0.0 && j < 2");
+    std::fs::write(dir.join("reduce.abv"), gpu).unwrap();
+    let host = PREPARED_HOST.replace("when gpu.close(session)", r#"
+        when gpu.prepare() >= 0 { endprogram 8; };
+        foreach k in 0..32 { weights[k] = 2.0 as Float32; };
+        when gpu.upload_weights(session, &weights) != 0 { endprogram 9; };
+        when gpu.read_result(session, &result) != 1 { endprogram 10; };
+        when gpu.execute(session) != 0 { endprogram 11; };
+        when gpu.read_result(session, &result) != 0 { endprogram 12; };
+        when result[0] != (4096 as Float32) { endprogram 13; };
+        when result[1] != (8192 as Float32) { endprogram 14; };
+        when gpu.close(session) != 0 { endprogram 15; };
+        let next = gpu.prepare();
+        when next <= 0 { endprogram 16; };
+        when gpu.execute(session) != 1 { endprogram 17; };
+        when gpu.close(session) != 1 { endprogram 18; };
+        when gpu.read_result(next, &result) != 1 { endprogram 19; };
+        when gpu.close(next)"#);
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    let output = successful(run_in(dir, &["run", "host.bv", "--out", "native"]));
+    assert_eq!(output.lines().last(), Some("8192"));
+}

@@ -449,18 +449,9 @@ static int cuda_launch_grid(BrievCudaKernel* k, size_t nx, size_t ny,
     return rc == CUDA_SUCCESS;
 }
 
-// Full-copy launch: seeds the persistent page-locked host mirror + device
-// working set on the first call (that is when the projection size becomes
-// known — the same lazy-prime pattern as the Vulkan driver's `launch`),
-// then upload, dispatch, download into `proj_out`. Afterwards `mapped()`
-// returns the mirror and the resident path (launch_dev2d) takes over.
-static int briev_dev_cuda_launch(void* handle, const void* proj, size_t proj_bytes,
-                                 size_t global_n, void* proj_out) {
+int briev_cuda_prepare(void *handle, size_t proj_bytes) {
+    BrievCudaKernel *k = handle;
     int verbose = g_verbose;
-    BrievCudaKernel* k = (BrievCudaKernel*)handle;
-    if (!k || !k->func) {
-        return 0;
-    }
     if (k->mapped_host == NULL || k->bytes < proj_bytes) {
         if (g_verbose) fprintf(stderr, "[cuda] launch prime bytes=%zu (shared)\n", proj_bytes);
         // 2026-09-14 (gpu_schedule Phase 0): the program-level shared buffer
@@ -483,6 +474,37 @@ static int briev_dev_cuda_launch(void* handle, const void* proj, size_t proj_byt
         k->dev = g_shared_dev;
         k->bytes = g_shared_bytes;
     }
+    return k->bytes >= proj_bytes;
+}
+
+int briev_cuda_prepared_io(void *handle, size_t offset, void *data, size_t bytes, int upload) {
+    BrievCudaKernel *k = handle;
+    if (offset > k->bytes || bytes > k->bytes - offset) return 0;
+    if (p_cuStreamSynchronize(cu_stream) != CUDA_SUCCESS) return 0;
+    return (upload ? p_cuMemcpyHtoD(k->dev + offset, data, bytes)
+                   : p_cuMemcpyDtoH(data, k->dev + offset, bytes)) == CUDA_SUCCESS;
+}
+
+int briev_cuda_prepared_dispatch(void *owner, void *image, size_t x, size_t y) {
+    BrievCudaKernel *k = image;
+    k->dev = ((BrievCudaKernel *)owner)->dev;
+    if (k->block_per_workitem) x *= k->block_threads;
+    return cuda_launch_grid(k, x, y, k->shared_bytes, 1);
+}
+
+// Full-copy launch: seeds the persistent page-locked host mirror + device
+// working set on the first call (that is when the projection size becomes
+// known — the same lazy-prime pattern as the Vulkan driver's `launch`),
+// then upload, dispatch, download into `proj_out`. Afterwards `mapped()`
+// returns the mirror and the resident path (launch_dev2d) takes over.
+static int briev_dev_cuda_launch(void* handle, const void* proj, size_t proj_bytes,
+                                 size_t global_n, void* proj_out) {
+    int verbose = g_verbose;
+    BrievCudaKernel* k = (BrievCudaKernel*)handle;
+    if (!k || !k->func) {
+        return 0;
+    }
+    if (!briev_cuda_prepare(k, proj_bytes)) return 0;
     memcpy(k->mapped_host, proj, proj_bytes);
     if (p_cuMemcpyHtoD(k->dev, k->mapped_host, proj_bytes) != CUDA_SUCCESS) {
         if (verbose) fprintf(stderr, "[briev_accel/cuda] HtoD failed\n");

@@ -422,45 +422,33 @@ static int briev_dev_vulkan_available(void) {
 // Memory-type index with HOST_VISIBLE|HOST_COHERENT — the staging buffer must
 // be mappable and self-coherent; a hardcoded type 0 is not host-visible on
 // every device.
-static uint32_t pick_host_visible_type(VkPhysicalDevice pd) {
+static uint32_t projection_memory_type(uint32_t bits, uint32_t required, uint32_t avoid) {
     struct { uint32_t memoryTypeCount;
              struct { uint32_t propertyFlags; uint32_t heapIndex; } memoryTypes[VK_MAX_MEMORY_TYPES];
              uint32_t memoryHeapCount;
              struct { uint64_t size; uint32_t flags; } memoryHeaps[16]; } props;
-    vkGetPhysicalDeviceMemoryProperties(pd, &props);
-    for (uint32_t i = 0; i < props.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; i++) {
-        uint32_t f = props.memoryTypes[i].propertyFlags;
-        if ((f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) && (f & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
-            return i;
-        }
+    vkGetPhysicalDeviceMemoryProperties(vk_physical_device, &props);
+    uint32_t compatible = UINT32_MAX;
+    for (uint32_t i = 0; i < props.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; ++i) {
+        uint32_t flags = props.memoryTypes[i].propertyFlags;
+        if (!(bits & (1u << i)) || (flags & required) != required) continue;
+        if (!(flags & avoid)) return i;
+        compatible = i;
     }
-    for (uint32_t i = 0; i < props.memoryTypeCount && i < VK_MAX_MEMORY_TYPES; i++) {
-        if (props.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
-            return i;
-        }
-    }
-    return 0xFFFFFFFFu;
+    return compatible;
 }
 
-// Memory-type index with DEVICE_LOCAL — the GPU's own VRAM. The working set
-// (device-resident arrays) lives here; the host-visible buffer is only the
-// seed/staging window. 0xFFFFFFFF = none found → all-host fallback.
-static uint32_t vk_device_local_type = 0xFFFFFFFFu;
+static uint32_t staging_type(uint32_t bits) {
+    return projection_memory_type(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0);
+}
 
-static uint32_t pick_device_local_type(VkPhysicalDevice pd) {
-    // Mirrors VkPhysicalDeviceMemoryProperties (see pick_host_visible_type).
-    struct { uint32_t memoryTypeCount;
-             struct { uint32_t propertyFlags; uint32_t heapIndex; } memoryTypes[32];
-             uint32_t memoryHeapCount;
-             struct { uint64_t size; uint32_t flags; } memoryHeaps[16]; } props;
-    vkGetPhysicalDeviceMemoryProperties(pd, &props);
-    for (uint32_t i = 0; i < props.memoryTypeCount && i < 32; i++) {
-        uint32_t f = props.memoryTypes[i].propertyFlags;
-        if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) && !(f & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
-            return i;
-        }
-    }
-    return 0xFFFFFFFFu;
+// Prefer dedicated VRAM when available; unified-memory GPUs may expose
+// DEVICE_LOCAL and HOST_VISIBLE on the same heap.
+static uint32_t vk_device_local_type = UINT32_MAX;
+static uint32_t device_type(uint32_t bits) {
+    return projection_memory_type(bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
 }
 
 static int briev_dev_vulkan_init(void) {
@@ -545,8 +533,8 @@ static int briev_dev_vulkan_init(void) {
     // resolution from the queue family we just selected.
     vk_timestamp_valid_bits = qprops.families[vk_queue_family_index].timestampValidBits;
     if (verbose) fprintf(stderr, "[briev_accel/vulkan] timestampValidBits=%u\n", vk_timestamp_valid_bits);
-    vk_host_visible_type = pick_host_visible_type(vk_physical_device);
-    vk_device_local_type = pick_device_local_type(vk_physical_device);
+    vk_host_visible_type = staging_type(UINT32_MAX);
+    vk_device_local_type = device_type(UINT32_MAX);
     if (verbose) fprintf(stderr, "[briev_accel/vulkan] memtypes host=%u local=%u\n",
                          vk_host_visible_type, vk_device_local_type);
     if (vk_host_visible_type == 0xFFFFFFFFu) {
@@ -805,6 +793,7 @@ typedef struct {
      * launched with 16x the workgroups it can use since it landed — 16x the work,
      * and (with no tile guard in the kernel) writes outside its output. */
     size_t local_total;
+    int prepared;
     // 2026-09-02 (plan 2026-09-02-image-and-dehashtag, revised): image-
     // resident arrays (set 0, binding 1+). Download = image -> host-visible
     // scratch -> host %State (the runtime's memcpy target).
@@ -937,7 +926,7 @@ static void record_copy(BrievVulkanKernel* k, int to_device,
     }
 }
 
-static void record_barrier(BrievVulkanKernel* k, uint32_t src_stage,
+static void buffer_barrier(VkBuffer buffer, size_t bytes, uint32_t src_stage,
                            uint32_t dst_stage, uint32_t src_access,
                            uint32_t dst_access) {
     // VkBufferMemoryBarrier — `buffer` MUST name the transferred buffer (a
@@ -952,11 +941,176 @@ static void record_barrier(BrievVulkanKernel* k, uint32_t src_stage,
     bmb.dstAccessMask = dst_access;
     bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    bmb.buffer = (uint64_t)k->dev_buffer;
+    bmb.buffer = (uint64_t)buffer;
     bmb.offset = 0;
-    bmb.size = k->bytes;
+    bmb.size = bytes;
     vkCmdPipelineBarrier(vk_cmd_buf, src_stage, dst_stage, 0,
                          0, NULL, 1, &bmb, 0, NULL);
+}
+
+static void record_barrier(BrievVulkanKernel *k, uint32_t from, uint32_t to,
+                           uint32_t writes, uint32_t reads) {
+    buffer_barrier(k->dev_buffer, k->bytes, from, to, writes, reads);
+}
+
+static void vulkan_release_projection(BrievVulkanKernel *k) {
+    if (k->pool) vkDestroyDescriptorPool(vk_device, k->pool, NULL);
+    if (k->mapped) vkUnmapMemory(vk_device, k->memory);
+    if (k->buffer) vkDestroyBuffer(vk_device, k->buffer, NULL);
+    if (k->memory) vkFreeMemory(vk_device, k->memory, NULL);
+    if (k->dev_buffer) vkDestroyBuffer(vk_device, k->dev_buffer, NULL);
+    if (k->dev_memory) vkFreeMemory(vk_device, k->dev_memory, NULL);
+    k->pool = VK_NULL_HANDLE;
+    k->desc_set = VK_NULL_HANDLE;
+    k->mapped = NULL;
+    k->buffer = VK_NULL_HANDLE;
+    k->memory = VK_NULL_HANDLE;
+    k->dev_buffer = VK_NULL_HANDLE;
+    k->dev_memory = VK_NULL_HANDLE;
+    k->bytes = 0;
+    k->images_bound = 0;
+}
+
+static int vulkan_staging(BrievVulkanKernel *k, size_t proj_bytes) {
+    int verbose = g_verbose;
+    struct { uint32_t sType; const void* pNext; uint32_t flags; uint64_t size;
+             uint32_t usage; uint32_t sharing; uint32_t queueFamilyIndexCount;
+             const uint32_t* pQueueFamilyIndices; } binfo = {0};
+    binfo.sType = 8; // VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
+    binfo.size = proj_bytes;
+    binfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(vk_device, &binfo, NULL, &k->buffer) != VK_SUCCESS) {
+        if (verbose) fprintf(stderr, "[briev_accel/vulkan] buffer create failed\n");
+        return 0;
+    }
+    struct { uint64_t size; uint64_t alignment; uint32_t memoryTypeBits; } mem_reqs = {0};
+    vkGetBufferMemoryRequirements(vk_device, k->buffer, &mem_reqs);
+    // VkMemoryAllocateInfo { sType=5, pNext, allocationSize(u64), memoryTypeIndex }
+    struct { uint32_t sType; const void* pNext; uint64_t allocationSize;
+             uint32_t memoryTypeIndex; } alloc = {0};
+    alloc.sType = 5; // VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
+    alloc.allocationSize = mem_reqs.size;
+    alloc.memoryTypeIndex = staging_type(mem_reqs.memoryTypeBits);
+    if (alloc.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(vk_device, &alloc, NULL, &k->memory) != VK_SUCCESS) {
+        if (verbose) fprintf(stderr, "[briev_accel/vulkan] memory alloc failed\n");
+        vkDestroyBuffer(vk_device, k->buffer, NULL);
+        k->buffer = VK_NULL_HANDLE;
+        return 0;
+    }
+    if (vkBindBufferMemory(vk_device, k->buffer, k->memory, 0) != VK_SUCCESS) {
+        if (verbose) fprintf(stderr, "[briev_accel/vulkan] bind failed\n");
+        vkDestroyBuffer(vk_device, k->buffer, NULL);
+        vkFreeMemory(vk_device, k->memory, NULL);
+        k->memory = VK_NULL_HANDLE;
+        k->buffer = VK_NULL_HANDLE;
+        return 0;
+    }
+    // vkMapMemory is a SIX-arg call — the mapped pointer goes through
+    // the out-parameter (the old 5-arg/return-value signature made the
+    // driver write through an uninitialized register).
+    void* host_ptr = NULL;
+    int map_res = vkMapMemory(vk_device, k->memory, 0, proj_bytes, 0, &host_ptr);
+    if (map_res != VK_SUCCESS || !host_ptr) {
+        if (verbose) fprintf(stderr,
+            "[briev_accel/vulkan] map failed res=%d bytes=%llu alloc=%llu type=%u ptr=%p\n",
+            (int)map_res, (unsigned long long)proj_bytes,
+            (unsigned long long)mem_reqs.size, vk_host_visible_type, host_ptr);
+        vkDestroyBuffer(vk_device, k->buffer, NULL);
+        vkFreeMemory(vk_device, k->memory, NULL);
+        k->memory = VK_NULL_HANDLE;
+        k->buffer = VK_NULL_HANDLE;
+        return 0;
+    }
+    k->mapped = host_ptr;
+    k->bytes = proj_bytes;
+    return 1;
+}
+
+static void vulkan_device_buffer(BrievVulkanKernel *k, size_t proj_bytes) {
+    int verbose = g_verbose;
+    // Device-local working set (plan 2026-08-31-gpu-next): allocate the
+    // VRAM buffer the shader actually accesses. Non-fatal on failure —
+    // the all-host path remains correct, just PCIe-bound.
+    if (vk_device_local_type != 0xFFFFFFFFu) {
+        struct { uint32_t sType; const void* pNext; uint32_t flags; uint64_t size;
+                 uint32_t usage; uint32_t sharing; uint32_t queueFamilyIndexCount;
+                 const uint32_t* pQueueFamilyIndices; } dbinfo = {0};
+        dbinfo.sType = 8; // VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
+        dbinfo.size = proj_bytes;
+        dbinfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                     | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (vkCreateBuffer(vk_device, &dbinfo, NULL, &k->dev_buffer) == VK_SUCCESS) {
+            struct { uint64_t size; uint64_t alignment; uint32_t memoryTypeBits; } dreqs = {0};
+            vkGetBufferMemoryRequirements(vk_device, k->dev_buffer, &dreqs);
+            struct { uint32_t sType; const void* pNext; uint64_t allocationSize;
+                     uint32_t memoryTypeIndex; } dalloc = {0};
+            dalloc.sType = 5; // VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
+            dalloc.allocationSize = dreqs.size;
+            dalloc.memoryTypeIndex = device_type(dreqs.memoryTypeBits);
+            if (dalloc.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(vk_device, &dalloc, NULL, &k->dev_memory) == VK_SUCCESS
+                && vkBindBufferMemory(vk_device, k->dev_buffer, k->dev_memory, 0) == VK_SUCCESS) {
+                if (verbose) fprintf(stderr, "[briev_accel/vulkan] device-local working set ON (proj_bytes=%zu local_x=%zu)\n", proj_bytes, (size_t)k->local_x);
+            } else {
+                if (verbose) fprintf(stderr, "[briev_accel/vulkan] device-local alloc failed — all-host\n");
+                vkDestroyBuffer(vk_device, k->dev_buffer, NULL);
+                vkFreeMemory(vk_device, k->dev_memory, NULL);
+                k->dev_buffer = VK_NULL_HANDLE; k->dev_memory = VK_NULL_HANDLE;
+            }
+        } else {
+            if (verbose) fprintf(stderr, "[briev_accel/vulkan] device-local buffer create failed\n");
+            k->dev_buffer = VK_NULL_HANDLE;
+        }
+    }
+}
+
+static int vulkan_descriptor(BrievVulkanKernel *k, size_t proj_bytes) {
+    int verbose = g_verbose;
+    VkDescriptorPoolCreateInfo dpi = {0};
+    dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpi.maxSets = 1;
+    VkDescriptorPoolSize ps[2];
+    ps[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    ps[0].descriptorCount = 1;
+    ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    ps[1].descriptorCount = 1;
+    dpi.poolSizeCount = 2;
+    dpi.pPoolSizes = ps;
+    if (vkCreateDescriptorPool(vk_device, &dpi, NULL, &k->pool) != VK_SUCCESS) {
+        if (verbose) fprintf(stderr, "[briev_accel/vulkan] pool create failed\n");
+        return 0;
+    }
+    VkDescriptorSetAllocateInfo dsai = {0};
+    dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dsai.descriptorPool = (uint64_t)k->pool;
+    dsai.descriptorSetCount = 1;
+    dsai.pSetLayouts = &vk_desc_set_layout;
+    if (vkAllocateDescriptorSets(vk_device, &dsai, &k->desc_set) != VK_SUCCESS) {
+        if (verbose) fprintf(stderr, "[briev_accel/vulkan] descriptor alloc failed\n");
+        vkDestroyDescriptorPool(vk_device, k->pool, NULL);
+        k->pool = VK_NULL_HANDLE;
+        return 0;
+    }
+    // The shader reads the DEVICE buffer when one exists; the host-visible
+    // buffer is only the seed/sync window.
+    VkDescriptorBufferInfo bi = { (uint64_t)(k->dev_buffer ? k->dev_buffer : k->buffer), 0, proj_bytes };
+    VkWriteDescriptorSet wds = {0};
+    wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wds.dstSet = (uint64_t)k->desc_set;
+    wds.dstBinding = 0;
+    wds.descriptorCount = 1;
+    wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    wds.pBufferInfo = &bi;
+    vkUpdateDescriptorSets(vk_device, 1, &wds, 0, NULL);
+    return 1;
+}
+
+static int vulkan_projection(BrievVulkanKernel *k, size_t bytes) {
+    if (k->desc_set && k->bytes >= bytes) return 1;
+    vulkan_release_projection(k);
+    if (!vulkan_staging(k, bytes)) return 0;
+    vulkan_device_buffer(k, bytes);
+    return vulkan_descriptor(k, bytes);
 }
 
 // One launch = memcpy the projection into the kernel's PERSISTENT mapped
@@ -970,139 +1124,7 @@ static int briev_dev_vulkan_launch(void* handle, const void* proj, size_t proj_b
     BrievVulkanKernel* k = (BrievVulkanKernel*)handle;
     size_t local_n = k->local_total ? k->local_total : VK_LOCAL_SIZE_X;
 
-    if (k->buffer == VK_NULL_HANDLE || k->bytes < proj_bytes) {
-        // First launch (or the projection grew): allocate the persistent
-        // staging buffer + memory + descriptor pool + descriptor set.
-        if (k->buffer != VK_NULL_HANDLE) {
-            // Grow: tear the old set down first (rare — projections are
-            // fixed per program once the bound is known).
-            vkDestroyDescriptorPool(vk_device, k->pool, NULL);
-            vkUnmapMemory(vk_device, k->memory);
-            vkFreeMemory(vk_device, k->memory, NULL);
-            vkDestroyBuffer(vk_device, k->buffer, NULL);
-            k->buffer = VK_NULL_HANDLE;
-        }
-        struct { uint32_t sType; const void* pNext; uint32_t flags; uint64_t size;
-                 uint32_t usage; uint32_t sharing; uint32_t queueFamilyIndexCount;
-                 const uint32_t* pQueueFamilyIndices; } binfo = {0};
-        binfo.sType = 8; // VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
-        binfo.size = proj_bytes;
-        binfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-                    | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        if (vkCreateBuffer(vk_device, &binfo, NULL, &k->buffer) != VK_SUCCESS) {
-            if (verbose) fprintf(stderr, "[briev_accel/vulkan] buffer create failed\n");
-            return 0;
-        }
-        struct { uint64_t size; uint64_t alignment; uint32_t memoryTypeBits; } mem_reqs = {0};
-        vkGetBufferMemoryRequirements(vk_device, k->buffer, &mem_reqs);
-        // VkMemoryAllocateInfo { sType=5, pNext, allocationSize(u64), memoryTypeIndex }
-        struct { uint32_t sType; const void* pNext; uint64_t allocationSize;
-                 uint32_t memoryTypeIndex; } alloc = {0};
-        alloc.sType = 5; // VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
-        alloc.allocationSize = mem_reqs.size;
-        alloc.memoryTypeIndex = vk_host_visible_type;
-        if (vkAllocateMemory(vk_device, &alloc, NULL, &k->memory) != VK_SUCCESS) {
-            if (verbose) fprintf(stderr, "[briev_accel/vulkan] memory alloc failed\n");
-            vkDestroyBuffer(vk_device, k->buffer, NULL);
-            k->buffer = VK_NULL_HANDLE;
-            return 0;
-        }
-        if (vkBindBufferMemory(vk_device, k->buffer, k->memory, 0) != VK_SUCCESS) {
-            if (verbose) fprintf(stderr, "[briev_accel/vulkan] bind failed\n");
-            vkFreeMemory(vk_device, k->memory, NULL);
-            vkDestroyBuffer(vk_device, k->buffer, NULL);
-            k->buffer = VK_NULL_HANDLE;
-            return 0;
-        }
-        // vkMapMemory is a SIX-arg call — the mapped pointer goes through
-        // the out-parameter (the old 5-arg/return-value signature made the
-        // driver write through an uninitialized register).
-        void* host_ptr = NULL;
-        int map_res = vkMapMemory(vk_device, k->memory, 0, proj_bytes, 0, &host_ptr);
-        if (map_res != VK_SUCCESS || !host_ptr) {
-            if (verbose) fprintf(stderr,
-                "[briev_accel/vulkan] map failed res=%d bytes=%llu alloc=%llu type=%u ptr=%p\n",
-                (int)map_res, (unsigned long long)proj_bytes,
-                (unsigned long long)mem_reqs.size, vk_host_visible_type, host_ptr);
-            vkFreeMemory(vk_device, k->memory, NULL);
-            vkDestroyBuffer(vk_device, k->buffer, NULL);
-            k->buffer = VK_NULL_HANDLE;
-            return 0;
-        }
-        k->mapped = host_ptr;
-        k->bytes = proj_bytes;
-        // Device-local working set (plan 2026-08-31-gpu-next): allocate the
-        // VRAM buffer the shader actually accesses. Non-fatal on failure —
-        // the all-host path remains correct, just PCIe-bound.
-        if (vk_device_local_type != 0xFFFFFFFFu) {
-            struct { uint32_t sType; const void* pNext; uint32_t flags; uint64_t size;
-                     uint32_t usage; uint32_t sharing; uint32_t queueFamilyIndexCount;
-                     const uint32_t* pQueueFamilyIndices; } dbinfo = {0};
-            dbinfo.sType = 8; // VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
-            dbinfo.size = proj_bytes;
-            dbinfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-                         | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            if (vkCreateBuffer(vk_device, &dbinfo, NULL, &k->dev_buffer) == VK_SUCCESS) {
-                struct { uint64_t size; uint64_t alignment; uint32_t memoryTypeBits; } dreqs = {0};
-                vkGetBufferMemoryRequirements(vk_device, k->dev_buffer, &dreqs);
-                struct { uint32_t sType; const void* pNext; uint64_t allocationSize;
-                         uint32_t memoryTypeIndex; } dalloc = {0};
-                dalloc.sType = 5; // VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
-                dalloc.allocationSize = dreqs.size;
-                dalloc.memoryTypeIndex = vk_device_local_type;
-                if (vkAllocateMemory(vk_device, &dalloc, NULL, &k->dev_memory) == VK_SUCCESS
-                    && vkBindBufferMemory(vk_device, k->dev_buffer, k->dev_memory, 0) == VK_SUCCESS) {
-                    if (verbose) fprintf(stderr, "[briev_accel/vulkan] device-local working set ON (proj_bytes=%zu local_x=%zu)\n", proj_bytes, (size_t)k->local_x);
-                } else {
-                    if (verbose) fprintf(stderr, "[briev_accel/vulkan] device-local alloc failed — all-host\n");
-                    vkDestroyBuffer(vk_device, k->dev_buffer, NULL);
-                    vkFreeMemory(vk_device, k->dev_memory, NULL);
-                    k->dev_buffer = VK_NULL_HANDLE; k->dev_memory = VK_NULL_HANDLE;
-                }
-            } else {
-                if (verbose) fprintf(stderr, "[briev_accel/vulkan] device-local buffer create failed\n");
-                k->dev_buffer = VK_NULL_HANDLE;
-            }
-        }
-        VkDescriptorPoolCreateInfo dpi = {0};
-        dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpi.maxSets = 1;
-        VkDescriptorPoolSize ps[2];
-        ps[0].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        ps[0].descriptorCount = 1;
-        ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        ps[1].descriptorCount = 1;
-        dpi.poolSizeCount = 2;
-        dpi.pPoolSizes = ps;
-        if (vkCreateDescriptorPool(vk_device, &dpi, NULL, &k->pool) != VK_SUCCESS) {
-            if (verbose) fprintf(stderr, "[briev_accel/vulkan] pool create failed\n");
-            k->buffer = VK_NULL_HANDLE;
-            return 0;
-        }
-        VkDescriptorSetAllocateInfo dsai = {0};
-        dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        dsai.descriptorPool = (uint64_t)k->pool;
-        dsai.descriptorSetCount = 1;
-        dsai.pSetLayouts = &vk_desc_set_layout;
-        if (vkAllocateDescriptorSets(vk_device, &dsai, &k->desc_set) != VK_SUCCESS) {
-            if (verbose) fprintf(stderr, "[briev_accel/vulkan] descriptor alloc failed\n");
-            vkDestroyDescriptorPool(vk_device, k->pool, NULL);
-            k->pool = VK_NULL_HANDLE;
-            k->buffer = VK_NULL_HANDLE;
-            return 0;
-        }
-        // The shader reads the DEVICE buffer when one exists; the host-visible
-        // buffer is only the seed/sync window.
-        VkDescriptorBufferInfo bi = { (uint64_t)(k->dev_buffer ? k->dev_buffer : k->buffer), 0, proj_bytes };
-        VkWriteDescriptorSet wds = {0};
-        wds.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wds.dstSet = (uint64_t)k->desc_set;
-        wds.dstBinding = 0;
-        wds.descriptorCount = 1;
-        wds.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        wds.pBufferInfo = &bi;
-        vkUpdateDescriptorSets(vk_device, 1, &wds, 0, NULL);
-    }
+    if (!vulkan_projection(k, proj_bytes)) return 0;
     bind_image_descriptors(k);
 
     memcpy(k->mapped, proj, proj_bytes);
@@ -1468,6 +1490,9 @@ static int briev_dev_vulkan_launch_core(void* handle, size_t nx, size_t ny,
     if (k->query_pool != VK_NULL_HANDLE) {
         vkCmdResetQueryPool(vk_cmd_buf, k->query_pool, 0, 2);
     }
+    if (k->prepared) record_barrier(k, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(vk_cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, k->pipeline);
     vkCmdBindDescriptorSets(vk_cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, vk_pipeline_layout,
                             0, 1, &k->desc_set, 0, NULL);
@@ -1532,7 +1557,7 @@ static int briev_dev_vulkan_launch_core(void* handle, size_t nx, size_t ny,
             }
         }
     }
-    if (vkWaitForFences(vk_device, 1, &k->fence, 1, 30ULL * 1000 * 1000 * 1000) != VK_SUCCESS) {
+    if (vkWaitForFences(vk_device, 1, &k->fence, 1, k->prepared ? UINT64_MAX : 30000000000ULL) != VK_SUCCESS) {
         if (verbose) fprintf(stderr, "[briev_accel/vulkan] fence wait timed out\n");
         return 0;
     }
@@ -1565,17 +1590,62 @@ static int briev_dev_vulkan_launch_dev2d_batch(void* handle, size_t nx, size_t n
     return briev_dev_vulkan_launch_core(handle, nx, ny, times, full_sync, dirty, n_dirty);
 }
 
+// A prepared reactor binds every pipeline to the owner's one projection.
+int briev_vk_prepare(void *owner, size_t bytes) {
+    BrievVulkanKernel *k = owner;
+    return vulkan_projection(k, bytes) && k->dev_buffer;
+}
+
+int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload) {
+    BrievVulkanKernel *k = owner;
+    if (offset > k->bytes || bytes > k->bytes - offset) return 0;
+    char *mapped = (char *)k->mapped + offset;
+    if (upload) memcpy(mapped, data, bytes);
+    VkCommandBufferBeginInfo begin = {0};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkResetCommandBuffer(vk_cmd_buf, 0) != VK_SUCCESS ||
+        vkBeginCommandBuffer(vk_cmd_buf, &begin) != VK_SUCCESS) return 0;
+    record_barrier(k, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    struct { uint64_t src, dst, size; } region = {offset, offset, bytes};
+    vkCmdCopyBuffer(vk_cmd_buf, upload ? k->buffer : k->dev_buffer,
+        upload ? k->dev_buffer : k->buffer, 1, &region);
+    if (!upload) buffer_barrier(k->buffer, k->bytes, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        0x4000u /* HOST */, VK_ACCESS_TRANSFER_WRITE_BIT, 0x2000u /* HOST_READ */);
+    if (vkEndCommandBuffer(vk_cmd_buf) != VK_SUCCESS) return 0;
+    VkSubmitInfo info = {0};
+    info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    info.commandBufferCount = 1;
+    info.pCommandBuffers = &vk_cmd_buf;
+    if (!k->fence) {
+        VkFenceCreateInfo f = {0};
+        f.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        if (vkCreateFence(vk_device, &f, NULL, &k->fence) != VK_SUCCESS) return 0;
+    }
+    if (vkResetFences(vk_device, 1, &k->fence) != VK_SUCCESS ||
+        vkQueueSubmit(vk_queue, 1, &info, k->fence) != VK_SUCCESS ||
+        vkWaitForFences(vk_device, 1, &k->fence, 1, UINT64_MAX) != VK_SUCCESS) return 0;
+    if (!upload) memcpy(data, mapped, bytes);
+    return 1;
+}
+
+int briev_vk_prepared_dispatch(void *owner, void *handle, size_t x, size_t y) {
+    BrievVulkanKernel *k = owner, *image = handle;
+    BrievVulkanKernel launch = *k;
+    launch.prepared = 1;
+    launch.pipeline = image->pipeline;
+    launch.local_total = image->local_total;
+    return briev_dev_vulkan_launch_dev2d(&launch, x, y, 0, NULL, 0);
+}
+
 static void briev_dev_vulkan_destroy_kernel(void* handle) {
     BrievVulkanKernel* k = (BrievVulkanKernel*)handle;
     if (!k) {
         return;
     }
-    if (k->buffer != VK_NULL_HANDLE) {
-        vkDestroyDescriptorPool(vk_device, k->pool, NULL);
-        vkUnmapMemory(vk_device, k->memory);
-        vkFreeMemory(vk_device, k->memory, NULL);
-        vkDestroyBuffer(vk_device, k->buffer, NULL);
-    }
+    vulkan_release_projection(k);
     if (k->fence != VK_NULL_HANDLE) {
         vkDestroyFence(vk_device, k->fence, NULL);
     }

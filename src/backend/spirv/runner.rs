@@ -540,15 +540,20 @@ fn emit_scalar_read(
                     fname
                 ));
             };
-            let t = if fd.type_is_float {
-                "double"
-            } else {
-                "long long"
+            if *k < 0 || *k as u64 >= fd.count {
+                return Err(format!("index {k} exceeds array '{fname}' with {} elements", fd.count));
+            }
+            let t = match (fd.type_is_float, fd.elem_bytes) {
+                (true, 4) => "float",
+                (true, 8) => "double",
+                (false, 8) => "int64_t",
+                (false, 4) => "int32_t",
+                (false, 2) => "int16_t",
+                (false, 1) => "int8_t",
+                _ => return Err(format!("unsupported host observation width for '{fname}'")),
             };
-            out.push_str(&format!(
-                "(*({}*)(state + {} + {} * {}))",
-                t, fd.offset, k, fd.elem_bytes
-            ));
+            let delta = *k as u64 * u64::from(fd.elem_bytes);
+            out.push_str(&format!("ABV_INDEX({t}, {}, {})", fd.offset + delta, fd.proj_offset + delta));
             Ok(())
         }
         other => Err(format!(
@@ -768,8 +773,9 @@ fn supports_abv_host(
 fn emit_abv_entry(out: &mut String, supported: bool) {
     out.push_str("#else\n#define ABV_STATUS(status) ((status) != BRIEV_ABV_OK)\n#endif\n");
     out.push_str(
-        "static int abv_fail(int status) { (briev_accel_shutdown)(); return ABV_STATUS(status); }\n",
+        "static int abv_fail(int status) {\n#ifdef BRIEV_ABV_PREPARED\n  if (abv_session) return status;\n#endif\n  (briev_accel_shutdown)(); return ABV_STATUS(status); }\n",
     );
+    out.push_str("#ifndef ABV_INDEX\n#define ABV_INDEX(t,h,p) (*(t*)(state+(h)))\n#endif\n");
     out.push_str("int main(void) {\n");
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
     if !supported {
@@ -779,7 +785,7 @@ fn emit_abv_entry(out: &mut String, supported: bool) {
     out.push_str(
         "  if (!abv_resolve(bindings, count, abv_fields, sizeof(resolved) / sizeof(resolved[0]) - 1, resolved)) return BRIEV_ABV_INVALID_BINDING;\n",
     );
-    out.push_str("  memset(state, 0, sizeof(state));\n#endif\n");
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n  if (abv_session) goto schedule_prepared;\n#endif\n  memset(state, 0, sizeof(state));\n#endif\n");
     out.push_str("  seed_state();\n");
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n  abv_copy_inputs(resolved, count, state);\n#endif\n");
 }
@@ -1052,6 +1058,9 @@ pub fn emit_runner_artifact(
     // convergence. Kernel nodes dispatch resident-mode and fast-forward
     // their counter; host nodes run their scalar bodies.
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n");
+    out.push_str(include_str!("abv_prepared.inc"));
+    out.push_str("#endif\n");
     out.push_str(include_str!("abv_host.inc"));
     let ports = emit_abv_fields(
         &mut out,
@@ -1065,11 +1074,13 @@ pub fn emit_runner_artifact(
     out.push_str(
         "  if (!briev_accel_init(descs, N_KERNELS)) { fprintf(stderr, \"briev: no GPU device available\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }\n",
     );
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\nschedule_prepared: ;\n#endif\n");
     out.push_str("  long guard = 0;\n");
     out.push_str("  for (;;) {\n");
     out.push_str(
         "    if (++guard > 2000000000L) { fprintf(stderr, \"briev: run cap reached\\n\"); return abv_fail(BRIEV_ABV_RUN_LIMIT); }\n",
     );
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n    if (abv_fault) return BRIEV_ABV_DEVICE_ERROR;\n#endif\n");
     out.push_str("    int fired = 0;\n");
     let mut done_label_used = false;
     // 2026-09-14 (gpu_schedule Phase 1): iterate the node DAG's
@@ -1191,6 +1202,7 @@ pub fn emit_runner_artifact(
     // runs (device-local working set ON) printed the PRIME launch's stale
     // values and multi-row cooperative results never reached the host.
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n  if (abv_session) return abv_fault ? BRIEV_ABV_DEVICE_ERROR : BRIEV_ABV_OK;\n#endif\n");
     out.push_str("  abv_copy_outputs(resolved, count, state);\n  (briev_accel_shutdown)();\n  return BRIEV_ABV_OK;\n#else\n");
     for (i, k) in kernels.iter().enumerate() {
         out.push_str(&format!("  briev_accel_download({}, state);\n", i));

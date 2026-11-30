@@ -2147,6 +2147,15 @@ struct AbvCodegen<'a> {
     imported: bool,
 }
 
+impl AbvCodegen<'_> {
+    fn preserve_observable_ports(&self, schedule: &mut briev_compiler::analysis::gpu_schedule::GpuSchedule) {
+        // An import can be read after its last GPU consumer completes.
+        if self.capture.is_some() {
+            schedule.reuse_opportunities.clear();
+        }
+    }
+}
+
 fn codegen(
     items: &[briev_compiler::ast::TopLevel],
     universe: &mut TypeUniverse,
@@ -2813,6 +2822,7 @@ fn codegen(
                     )
                 );
             }
+            abv.preserve_observable_ports(&mut analysis.gpu_schedule);
             let reuse_map =
                 if briev_compiler::config_tuning::ir_lowering().gpu_schedule_buffer_reuse {
                     analysis.gpu_schedule.reuse_map()

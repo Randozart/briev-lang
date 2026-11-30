@@ -173,3 +173,39 @@ tracks persistent sessions and Briev imports.
 Within a `.bv` program, GPU work can live in an
 [`accel` node](../../benchmarks/nbody_newton_accel.bv). The [.abv module projection](../../spec/SPEC.md#72-aliases-and-selective-imports)
 runs the imported reactor as a whole.
+
+### Prepare once from native Briev
+
+Import the accelerator under an alias. The compiler generates upload methods for
+its input arrays and read methods for its output arrays, with fixed element
+types and lengths. The example runs two stdlib row reductions over shared GPU
+buffers and reads the final two values.
+
+```briev
+let session = gpu.prepare();
+when session <= 0 { endprogram 1; };
+when gpu.upload_data(session, &data) != 0 { endprogram 2; };
+when gpu.upload_weights(session, &weights) != 0 { endprogram 3; };
+when gpu.execute(session) != 0 { endprogram 4; };
+when gpu.read_result(session, &result) != 0 { endprogram 5; };
+when gpu.close(session) != 0 { endprogram 7; };
+```
+
+A positive session token owns the module until close. Other methods return
+zero on success. Use the token on the preparing OS thread. One session can be
+active at a time. A second prepare returns a negative status, and calls with
+a closed token return invalid binding (1). Recover from a device failure by
+closing the session and preparing again.
+
+Uploads copy from caller storage during the call. The first execution uploads
+the initial device projection. Later uploads replace only the named input.
+Each execution restarts the host scheduler with its initial scalars and
+retains device arrays, including weights and prior outputs. An input update
+requires another execution before reading results. Leave multiple executions
+between host reads when the program's contract permits it. A host-side guard
+that observes an array element still requires that element to be available
+on the CPU.
+
+Run the complete example with `brievc run examples/gpu/prepared/host.bv`.
+It prints `2048`. [Native caller](../../examples/gpu/prepared/host.bv) ·
+[Accelerator module](../../examples/gpu/prepared/reduce.abv)

@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import gpu: "./reduce.abv";
+
+let phase: Int = 0;
+let data: Float32[2048];
+let weights: Float32[32];
+let result: Float32[2];
+
+node calculate [phase == 0][phase == 1] {
+    phase = 1;
+    foreach k in 0..2048 { data[k] = (1 + k / 1024) as Float32; };
+    foreach k in 0..32 { weights[k] = 1.0 as Float32; };
+    let session = gpu.prepare();
+    when session <= 0 { endprogram 1; };
+    when gpu.upload_data(session, &data) != 0 { endprogram 2; };
+    when gpu.upload_weights(session, &weights) != 0 { endprogram 3; };
+    when gpu.execute(session) != 0 { endprogram 4; };
+    when gpu.read_result(session, &result) != 0 { endprogram 5; };
+    foreach k in 0..2 {
+        when result[k] != ((1024 * (k + 1)) as Float32) { endprogram 6; };
+    };
+    when gpu.close(session) != 0 { endprogram 7; };
+    endprogram Print#(result[1] as Int);
+};

@@ -5,7 +5,13 @@
 // Reuse the driver's PTX JIT and context setup in this benchmark translation
 // unit. The archive's original driver still serves the current-runtime arms.
 #define briev_dev_cuda benchmark_cuda_driver
+#define briev_cuda_prepare bench_cuda_prepare
+#define briev_cuda_prepared_io bench_cuda_prepared_io
+#define briev_cuda_prepared_dispatch bench_cuda_prepared_dispatch
 #include "../../lib/runtime/briev_dev_cuda.c"
+#undef briev_cuda_prepared_dispatch
+#undef briev_cuda_prepared_io
+#undef briev_cuda_prepare
 #undef briev_dev_cuda
 
 typedef struct CUgraph_st *Graph;

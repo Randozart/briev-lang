@@ -3,7 +3,7 @@
 // ===----------------------------------------------------------------------===//
 
 use crate::ast::{Expr, Statement, TopLevel};
-use crate::backend::spirv::runner::{AbvElement, RunnerArtifact};
+use crate::backend::spirv::runner::{AbvElement, AbvPort, RunnerArtifact};
 use std::fmt::Write;
 use std::path::Path;
 
@@ -13,6 +13,19 @@ const BRIDGE_SYMBOL: &str = "briev_abv_import_run";
 // No source identifier can spell this binding, so callers can only reach
 // the bridge through its typed receiver.
 const BRIDGE_BINDING: &str = "abv import bridge";
+const PREPARED_SYMBOL: &str = "briev_abv_import_prepared";
+const PREPARED_BINDING: &str = "abv prepared bridge";
+
+// Emit the Briev methods and C dispatch table in the same order. The first
+// three operation IDs belong to prepare, execute and close.
+fn transfers(ports: &[AbvPort]) -> impl Iterator<Item = (usize, &'static str)> {
+    ports.iter().enumerate().flat_map(|(i, p)| {
+        p.input
+            .then_some((i, "upload"))
+            .into_iter()
+            .chain(p.output.then_some((i, "read")))
+    })
+}
 
 /// 2026-11-30: Project the runner's checked buffer table as an ordinary
 /// alias receiver. The method alone narrows raw bridge addresses to fixed
@@ -39,11 +52,29 @@ pub(crate) fn project(
         params.push(format!("buffer_{i}: Int"));
         addresses.push(format!("buffer_{i} as Int"));
     }
+    let mut methods = String::new();
+    for (name, op, params, session) in [
+        ("prepare", 0, "", "0"),
+        ("execute", 1, "session: Int", "session"),
+        ("close", 2, "session: Int", "session"),
+    ] {
+        writeln!(
+            methods,
+            "defn {name}({params}) -> Int {{ term {PREPARED_SYMBOL}({op}, {session}, 0); }};"
+        )
+        .unwrap();
+    }
+    for (id, (i, verb)) in transfers(ports).enumerate() {
+        writeln!(methods, "defn {verb}_{}(session: Int, {}) -> Int {{ term {PREPARED_SYMBOL}({}, session, {}); }};",
+                 ports[i].name, args[i], id + 3, addresses[i]).unwrap();
+    }
     let source = format!(
         "frgn {BRIDGE_SYMBOL}({}) -> Int from #System;\n\
+         frgn {PREPARED_SYMBOL}(op_id: Int, session: Int, address: Int) -> Int from #System;\n\
          obj {object} {{\n\
              spec Bits: 0; spec Alignment: 1;\n\
              defn run({}) -> Int {{ term {BRIDGE_SYMBOL}({}); }};\n\
+             {methods}\n\
          }};\n\
          let {alias}: {object} = {object} {{}};\n",
         params.join(", "),
@@ -55,6 +86,7 @@ pub(crate) fn project(
     let mut items = crate::pipeline::parse(&filename, &tokens, &source)?;
     let [
         TopLevel::ForeignBinding(binding),
+        TopLevel::ForeignBinding(prepared),
         TopLevel::TypeDef(object),
         _,
     ] = items.as_mut_slice()
@@ -63,14 +95,22 @@ pub(crate) fn project(
             "{filename}: invalid generated accelerated interface"
         ));
     };
-    let [TopLevel::Definition(method)] = object.body.members.as_mut_slice() else {
-        return Err(format!("{filename}: invalid generated accelerated method"));
-    };
-    let [Statement::Term(Some(Expr::Call(name, _, _)))] = method.body.as_mut_slice() else {
-        return Err(format!("{filename}: invalid generated accelerated call"));
-    };
     binding.briev_name = Some(BRIDGE_BINDING.into());
-    *name = BRIDGE_BINDING.into();
+    prepared.briev_name = Some(PREPARED_BINDING.into());
+    for member in &mut object.body.members {
+        let TopLevel::Definition(method) = member else {
+            return Err(format!("{filename}: invalid generated accelerated method"));
+        };
+        let [Statement::Term(Some(Expr::Call(name, _, _)))] = method.body.as_mut_slice() else {
+            return Err(format!("{filename}: invalid generated accelerated call"));
+        };
+        *name = if name == BRIDGE_SYMBOL {
+            BRIDGE_BINDING
+        } else {
+            PREPARED_BINDING
+        }
+        .into();
+    }
     Ok(items)
 }
 
@@ -88,9 +128,8 @@ pub fn bridge_source(runner: &RunnerArtifact) -> Result<String, String> {
         .join(", ");
     let params = if params.is_empty() { "void" } else { &params };
     let mut out = format!(
-        "#define BRIEV_ABV_LIBRARY\n{}\n#include <pthread.h>\n\
+        "#define BRIEV_ABV_PREPARED\n#define BRIEV_ABV_LIBRARY\n{}\n#include <pthread.h>\n\
          int64_t {BRIDGE_SYMBOL}({params}) {{\n  \
-         static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;\n  \
          BrievAbvBuffer buffers[] = {{\n",
         runner.source
     );
@@ -112,12 +151,22 @@ pub fn bridge_source(runner: &RunnerArtifact) -> Result<String, String> {
         writeln!(out, "  if (!buffer_{i}) return BRIEV_ABV_INVALID_BINDING;")
             .map_err(|e| e.to_string())?;
     }
-    out.push_str(
-        "  if (pthread_mutex_lock(&lock) != 0) return BRIEV_ABV_DEVICE_ERROR;\n  \
-         int status = briev_accel_available() ? BRIEV_ABV_DEVICE_ERROR :\n      \
-         briev_abv_run(buffers, sizeof(buffers) / sizeof(buffers[0]) - 1);\n  \
-         pthread_mutex_unlock(&lock);\n  \
-         return status;\n}\n",
-    );
+    out.push_str("  return briev_abv_run(buffers, sizeof(buffers) / sizeof(buffers[0]) - 1);\n}\n");
+    emit_prepared_operations(&mut out, ports);
     Ok(out)
+}
+
+fn emit_prepared_operations(out: &mut String, ports: &[AbvPort]) {
+    out.push_str("static const struct { const char *name; int upload; } abv_operations[] = {\n");
+    for (i, verb) in transfers(ports) {
+        writeln!(
+            out,
+            "  {{ \"{}\", {} }},",
+            ports[i].name,
+            u8::from(verb == "upload")
+        )
+        .unwrap();
+    }
+    out.push_str("  {NULL, 0}\n};\n");
+    out.push_str(include_str!("backend/spirv/abv_session.inc"));
 }

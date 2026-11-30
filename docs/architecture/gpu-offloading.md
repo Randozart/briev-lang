@@ -275,3 +275,21 @@ Canonical type spelling is `Bit<N>` (BUGS.md "Bits tripwire"); the
 de-hashtag purge (fundamentals + protocols bare, hashword mechanisms
 stay) is planned in docs/plans/2026-09-01-float16-float-join-and-purge.md
 — Float16 : Float already landed as the first bare fundamental join.
+
+### Prepared native imports
+
+The import receiver provides prepare, execute, typed per-port upload/read,
+and close alongside its one-shot run method. A generation-checked session
+holds the runtime, compiled pipelines and a single projection for all kernel
+nodes. Imported arrays remain addressable until close. Their device lifetimes
+extend past their last GPU consumer because a later host read can observe
+them. Both device images and the host tables use this same layout.
+
+The generated host scheduler drives both entry points. During prepared
+execution its dispatch wrappers use the shared projection, synchronize the
+kernel's scalar inputs, and leave array results resident. An explicit host
+array expression fetches the element it observes. Each Vulkan dispatch still
+records and submits a command buffer and waits. CUDA launches use the
+existing stream. Command-buffer replay and CUDA Graph capture remain
+benchmark capabilities. The current production session supports buffer-backed
+native imports on the CUDA and Vulkan drivers. [Native usage](../guides/running-abv.md#prepare-once-from-native-briev)

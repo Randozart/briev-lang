@@ -1,3 +1,11 @@
+## 2026-11-30 — cooperative SPIR-V reduction dropped incomplete vector tiles (fixed)
+
+A 32-element row dot emitted a vector loop with zero iterations. Each
+32-lane group needed 128 elements for a four-wide iteration. Rows with a
+partial vector tile now use the scalar cooperative path. The prepared
+native example checks both layers of a 32-wide reduction against exact
+results. [Regression fixture](examples/gpu/prepared/reduce.abv)
+
 ## 2026-11-30 — derived CUDA image faults in the four-column stdlib matmul chain (open)
 
 On the RTX 3060, synchronizing the first prepared CUDA Graph for the

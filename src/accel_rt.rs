@@ -691,6 +691,18 @@ fn kernel_ready(r: &Rt, idx: u32) -> bool {
         && !r.kernels[idx as usize].is_null()
 }
 
+/// Borrow a compiled image only on drivers that implement prepared buffer ownership.
+#[unsafe(no_mangle)]
+pub extern "C" fn briev_prepared_kernel(index: u32) -> *mut core::ffi::c_void {
+    let r = rt();
+    if (r.driver == addr_of!(briev_dev_vulkan) || r.driver == addr_of!(briev_dev_cuda))
+        && kernel_ready(r, index)
+    {
+        return r.kernels[index as usize];
+    }
+    std::ptr::null_mut()
+}
+
 fn seeded_flag(r: &Rt, shared: bool, idx: u32) -> bool {
     if shared {
         r.program_seeded

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import "std/numeric.bv";
+
+let i: Int = 0;
+let j: Int = 0;
+let data: Float[2048];
+let weights: Float[32];
+let partial: Float[64];
+let result: Float[2];
+
+async node reduce_rows [i < 64][i == 64] {
+    dot!(data, weights, partial, 32, Float, i);
+    i = i + 1;
+    term;
+};
+
+async node reduce_groups [i == 64 && j < 2][j == 2] {
+    dot!(partial, weights, result, 32, Float, j);
+    j = j + 1;
+    term;
+};
