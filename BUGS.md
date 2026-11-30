@@ -1,3 +1,15 @@
+## 2026-11-30 — native lowering skipped methods on objects without fields (fixed)
+
+The type checker accepted a method on an empty object. Native lowering
+registered object members only for types with fields, so the call failed
+during emission. The member registry now includes method-bearing objects
+with no fields. The [native accelerator import fixture](tests/fixtures/abv_native_import.bv)
+uses one as its module alias and exercises its method on both GPU lanes.
+
+Selective imports could also retain a module's top-level `let` while
+dropping its declared type. The dependency closure now retains that type,
+including the methods needed by a Briev wrapper around an accelerator.
+
 ## 2026-11-30 — restarting the GPU runtime retained its prior seed state (fixed)
 
 The resident runtime kept its program-seeded flag after shutdown. That

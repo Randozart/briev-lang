@@ -190,6 +190,15 @@ Measure host compilation and device initialization as cold-start costs.
 For steady-state measurements, use a linked runner and match the reference's
 input update, dispatch, synchronization and readback boundaries.
 
+A native `.bv` import compiles the `.abv` source in its own pipeline.
+The runner artifact carries the same checked buffer table used to generate
+the C interface. The import resolver uses that table to synthesize the
+alias receiver's typed `run` member. The final native link includes the
+generated runner and an adapter to its typed C entry point. The adapter
+serializes calls because the runner and device runtime own static state.
+Each invocation still has a fresh GPU lifecycle and transactional output
+publication. The initial native link supports one accelerator module.
+
 The [runner guide](../guides/running-abv.md) gives the shell and native-host
 entry points, including the current runtime lifecycle.
 

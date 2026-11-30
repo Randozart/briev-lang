@@ -262,3 +262,154 @@ fn gpu_cli_and_packaged_runner_match() {
         );
     }
 }
+
+const ABV_IMPORT_HOST: &str = include_str!("fixtures/abv_native_import.bv");
+const ABV_IMPORT_GPU: &str = include_str!("fixtures/abv_guarded_dispatch.abv");
+
+fn stage_import(dir: &Path, host: &str, gpu: &str) {
+    std::fs::write(dir.join("host.bv"), host).expect("stage Briev caller");
+    std::fs::write(dir.join("abv_guarded_dispatch.abv"), gpu).expect("stage accelerator module");
+}
+
+fn import_rejected(dir: &Path, operation: &str, file: &str, expected: &str) {
+    let result = run_in(dir, &[operation, file]);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "accepted {file} with {operation}");
+    assert!(
+        error.contains(expected),
+        "{operation} {file}: expected {expected:?}, got {error}"
+    );
+}
+
+#[test]
+fn native_abv_import_checks_fixed_buffers_without_a_device() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    stage_import(dir, ABV_IMPORT_HOST, ABV_IMPORT_GPU);
+    successful(run_in(dir, &["check", "host.bv"]));
+    assert!(!dir.join("host.ll").exists());
+    assert!(!dir.join("abv_guarded_dispatch_runner.c").exists());
+    successful(run_in(dir, &["build", "host.bv", "--out", "nested output"]));
+    assert!(dir.join("nested output/host").is_file());
+
+    let (declarations, _) = ABV_IMPORT_HOST
+        .split_once("node calculate")
+        .expect("host node");
+    for (name, ty, expected) in [
+        ("count", "Int[31]", "Ptr<Int[32]>"),
+        ("element", "Int32[32]", "Ptr<Int[32]>"),
+    ] {
+        let host = declarations.replace("let left: Int[32];", &format!("let left: {ty};"));
+        let file = format!("{name}.bv");
+        std::fs::write(
+            dir.join(&file),
+            format!("{host} defn call() -> Int {{ term gpu.run(&input, &left, &right); }};"),
+        )
+        .expect("stage rejected caller");
+        import_rejected(dir, "check", &file, expected);
+        import_rejected(dir, "build", &file, expected);
+    }
+}
+
+#[test]
+fn native_abv_import_survives_selective_import_of_a_briev_wrapper() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    let host = ABV_IMPORT_HOST
+        .replace(
+            r#"import gpu: "./abv_guarded_dispatch.abv";"#,
+            r#"import { run_gpu } from "./bridge.bv";"#,
+        )
+        .replace("gpu.run(", "run_gpu(");
+    stage_import(dir, &host, ABV_IMPORT_GPU);
+    std::fs::write(
+        dir.join("bridge.bv"),
+        r#"import gpu: "./abv_guarded_dispatch.abv";
+export defn run_gpu(input: Ptr<Int[32]>, left: Ptr<Int[32]>, right: Ptr<Int[32]>) -> Int {
+    term gpu.run(input, left, right);
+};"#,
+    )
+    .expect("stage selectively imported wrapper");
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    assert!(dir.join("native/host").is_file());
+}
+
+#[test]
+fn native_abv_import_limits_the_projected_scope() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    stage_import(dir, ABV_IMPORT_HOST, ABV_IMPORT_GPU);
+    std::fs::write(
+        dir.join("bare.bv"),
+        "import \"./abv_guarded_dispatch.abv\";",
+    )
+    .expect("stage import without alias");
+    import_rejected(dir, "check", "bare.bv", "requires a module alias");
+    std::fs::write(
+        dir.join("web.rbv"),
+        "import gpu: \"./abv_guarded_dispatch.abv\";",
+    )
+    .expect("stage browser import");
+    import_rejected(dir, "check", "web.rbv", "require a native x86-64 Linux");
+    std::fs::write(dir.join("other.abv"), ABV_IMPORT_GPU).expect("stage another reactor");
+    std::fs::write(
+        dir.join("two.bv"),
+        format!("{ABV_IMPORT_HOST}\nimport other: \"./other.abv\";"),
+    )
+    .expect("stage multiple imports");
+    import_rejected(dir, "check", "two.bv", "can link one accelerated module");
+    std::fs::write(
+        dir.join("raw.bv"),
+        "import gpu: \"./abv_guarded_dispatch.abv\"; defn call() -> Int { term briev_abv_import_run(0, 0, 0); };",
+    ).expect("stage private bridge call");
+    import_rejected(dir, "check", "raw.bv", "is not defined in this program");
+    std::fs::write(
+        dir.join("private.bv"),
+        "import gpu: \"./abv_guarded_dispatch.abv\"; defn read() -> Int { term mode; };",
+    )
+    .expect("stage private module state reference");
+    import_rejected(dir, "check", "private.bv", "undefined variable 'mode'");
+    stage_import(
+        dir,
+        ABV_IMPORT_HOST,
+        include_str!("../examples/gpu/bad_override.abv"),
+    );
+    import_rejected(
+        dir,
+        "check",
+        "host.bv",
+        "schedule that cannot be called from a host",
+    );
+}
+
+#[test]
+#[ignore = "requires CUDA or Vulkan and a native linker"]
+fn native_abv_import_runs_both_representations() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    stage_import(dir, ABV_IMPORT_HOST, ABV_IMPORT_GPU);
+    let output = successful(run_in(dir, &["run", "host.bv", "--out", "int"]));
+    assert_eq!(output.lines().last(), Some("101 132"), "{output}");
+
+    let gpu = ABV_IMPORT_GPU
+        .replace("Int[32]", "Float[32]")
+        .replace("input[i] + i + 1", "input[i] + (i as Float) + 1.0")
+        .replace("j + 100", "(j as Float) + 100.0");
+    let host = ABV_IMPORT_HOST
+        .replace("Int[32]", "Float32[32]")
+        .replace("input[k] = base", "input[k] = base as Float32")
+        .replace(" = -1;", " = -1.0 as Float32;")
+        .replace("input[k] != base", "input[k] != (base as Float32)")
+        .replace(
+            "left[k] != base + k + 1",
+            "left[k] != ((base + k + 1) as Float32)",
+        )
+        .replace("right[k] != 0", "right[k] != (0.0 as Float32)")
+        .replace("left[k] != 101 + k", "left[k] != ((101 + k) as Float32)")
+        .replace("Print#(left[0])", "Print#(left[0] as Int)")
+        .replace("Print#(left[31])", "Print#(left[31] as Int)");
+    stage_import(dir, &host, &gpu);
+    let output = successful(run_in(dir, &["run", "host.bv", "--out", "float"]));
+    assert_eq!(output.lines().last(), Some("101 132"), "{output}");
+}

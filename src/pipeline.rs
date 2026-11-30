@@ -994,12 +994,21 @@ pub fn check_source_with_options(
     source: &str,
     stdlib_path: Option<String>,
 ) -> Result<(), String> {
+    check_source_with_abv(file_path, source, stdlib_path, None)
+}
+
+pub fn check_source_with_abv(
+    file_path: &str,
+    source: &str,
+    stdlib_path: Option<String>,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<(), String> {
     let opts = BuildOptions {
         file_path: file_path.to_string(),
         stdlib_path,
         ..Default::default()
     };
-    let (_items, _universe) = parse_and_check(file_path, source, &opts)?;
+    let (_items, _universe) = parse_and_check_with_abv(file_path, source, &opts, compile_abv)?;
     println!("OK");
     Ok(())
 }
@@ -1422,6 +1431,15 @@ pub(crate) fn parse_and_check(
     source: &str,
     opts: &BuildOptions,
 ) -> Result<(Vec<crate::ast::TopLevel>, TypeUniverse), String> {
+    parse_and_check_with_abv(file_path, source, opts, None)
+}
+
+fn parse_and_check_with_abv(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
     // 2026-08-18 (check/build divergence): `brievc check` MUST run the SAME
     // pipeline stages as `brievc build` before check_types — plugin manager +
     // lockfile, PreLex, inline stage blocks, comptime evaluation, the Parsed
@@ -1470,6 +1488,7 @@ pub(crate) fn parse_and_check(
     if let Some(ref stdlib_path) = opts.stdlib_path {
         resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
     }
+    resolver.compile_abv = compile_abv;
     resolver.plugin_factory = Some(module_plugin_factory(opts, file_path));
     // 2026-10-06 (package/module v0, folio): dependency import roots.
     // Check mode is read-only — it never writes folio.lock.

@@ -46,6 +46,60 @@ executable as a subprocess and check its exit code.
 The console summary is for inspection and shows array endpoints. It
 provides no full-array data format.
 
+## Import the reactor from Briev
+
+In a native `.bv` executable, use a module alias for the accelerated
+program. The compiler builds and links the GPU runner when it builds the
+caller.
+
+```briev
+import gpu: "./abv_guarded_dispatch.abv";
+
+let phase: Int = 0;
+let input: Int[32];
+let left: Int[32];
+let right: Int[32];
+
+node calculate [phase == 0][phase == 1] {
+    phase = 1;
+    foreach k in 0..32 {
+        input[k] = 10;
+    };
+    let status = gpu.run(&input, &left, &right);
+    when status != 0 { endprogram status; };
+    Print#(left[0]);
+    Print#(" ");
+    Print#(left[31]);
+    endprogram Print#("\n");
+};
+```
+
+Write the caller beside its [.abv module](../../tests/fixtures/abv_guarded_dispatch.abv)
+and run `brievc run caller.bv`. The program prints `11 42`. The disabled
+node's array stays zero. You can also run the checked-in
+[caller fixture](../../tests/fixtures/abv_native_import.bv), which checks
+every element across two calls and prints `101 132` after the second call.
+
+```sh
+./target/release/brievc check tests/fixtures/abv_native_import.bv
+./target/release/brievc run tests/fixtures/abv_native_import.bv --out target/demo/abv-import
+```
+
+Pass the address of each eligible one-dimensional buffer in declaration
+order. The projected method requires `Int[N]` for signed 64-bit elements
+and `Float32[N]` for 32-bit float elements, with the exact declared
+element count. A buffer that's both seeded and written takes one argument
+and is updated on success. A call starts from the accelerator's initial
+state, stages its inputs, and publishes outputs after successful readback.
+Output buffers for distinct arguments must be disjoint. The method returns
+zero on success or an error code from the [runtime header](../../lib/runtime/briev_accel_rt.h).
+It preserves outputs on failure. Input values must satisfy the source
+program's contracts.
+
+The import currently supports one accelerated module per native x86-64
+Linux executable. Its calls are synchronous and serialized. Use an ordinary
+buffer-backed GPU schedule with known writes.
+
 ## Call the reactor from C
 
 After the build above, save this as `target/demo/gpu-host/host.c`.
@@ -117,5 +171,5 @@ device images. The [host interface plan](../plans/2026-11-30-080303-abv-host-erg
 tracks persistent sessions and Briev imports.
 
 Within a `.bv` program, GPU work can live in an
-[`accel` node](../../benchmarks/nbody_newton_accel.bv). A callable
-`.abv` import is a planned [module projection](../../spec/SPEC.md#72-aliases-and-selective-imports).
+[`accel` node](../../benchmarks/nbody_newton_accel.bv). The [.abv module projection](../../spec/SPEC.md#72-aliases-and-selective-imports)
+runs the imported reactor as a whole.

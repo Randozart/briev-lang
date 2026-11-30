@@ -647,11 +647,41 @@ fn emit_run_summary(out: &mut String, fields: &[RunnerField]) {
     out.push_str("#endif\n");
 }
 
+/// The C binding table and native import share these checked representations.
+#[derive(Clone, Copy)]
+pub enum AbvElement {
+    I64,
+    F32,
+}
+
+impl AbvElement {
+    pub fn c_name(self) -> &'static str {
+        match self {
+            Self::I64 => "BRIEV_ABV_I64",
+            Self::F32 => "BRIEV_ABV_F32",
+        }
+    }
+}
+
+pub struct AbvPort {
+    pub name: String,
+    pub element: AbvElement,
+    pub count: u64,
+    pub input: bool,
+    pub output: bool,
+}
+
+pub struct RunnerArtifact {
+    pub source: String,
+    /// Present only when the whole schedule supports typed host calls.
+    pub ports: Option<Vec<AbvPort>>,
+}
+
 fn abv_array_type(
     fields: &HashMap<String, crate::ast::Type>,
     builder: &mut SpirvBuilder,
     field: &RunnerField,
-) -> Option<&'static str> {
+) -> Option<AbvElement> {
     use crate::casting::graph::SpirvShape;
     let crate::ast::Type::Vector(element, dims) = fields.get(&field.name)? else {
         return None;
@@ -666,8 +696,8 @@ fn abv_array_type(
                 signed: true,
             },
             8,
-        ) => Some("BRIEV_ABV_I64"),
-        (SpirvShape::Float { bits: 32 }, 4) => Some("BRIEV_ABV_F32"),
+        ) => Some(AbvElement::I64),
+        (SpirvShape::Float { bits: 32 }, 4) => Some(AbvElement::F32),
         _ => None,
     }
 }
@@ -678,34 +708,48 @@ fn emit_abv_fields(
     seed: &[String],
     schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
     builder: &mut SpirvBuilder,
-) {
+) -> Vec<AbvPort> {
     let (program, fields) = source;
     let types = collect_state_fields(program)
         .into_iter()
         .map(|field| (field.name, field.ty))
         .collect();
+    let mut ports = Vec::new();
     out.push_str("static const AbvField abv_fields[] = {\n");
     for field in fields {
-        let Some(kind) = abv_array_type(&types, builder, field) else {
+        let Some(element) = abv_array_type(&types, builder, field) else {
             continue;
         };
         // Eligibility below excludes kernels with unknown emitted writes.
-        let input = u32::from(seed.contains(&field.name));
-        let output = u32::from(schedule.is_some_and(|schedule| {
+        let input = seed.contains(&field.name);
+        let output = schedule.is_some_and(|schedule| {
             schedule
                 .writes
                 .iter()
                 .any(|(_, writes)| writes.contains(&field.name))
-        }));
+        });
         out.push_str(&format!(
-            "  {{ \"{}\", {kind}, {}, {}, {}, {input}, {output} }},\n",
+            "  {{ \"{}\", {}, {}, {}, {}, {}, {} }},\n",
             field.name,
+            element.c_name(),
             field.count,
             field.offset,
             field.count * u64::from(field.elem_bytes),
+            u32::from(input),
+            u32::from(output),
         ));
+        if input || output {
+            ports.push(AbvPort {
+                name: field.name.clone(),
+                element,
+                count: field.count,
+                input,
+                output,
+            });
+        }
     }
     out.push_str("  {0},\n};\n");
+    ports
 }
 
 fn supports_abv_host(
@@ -747,6 +791,16 @@ pub fn emit_runner(
     kernels: &[RunnerKernel],
     schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
 ) -> Result<String, String> {
+    Ok(emit_runner_artifact(program, universe, int_bits, kernels, schedule)?.source)
+}
+
+pub fn emit_runner_artifact(
+    program: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+) -> Result<RunnerArtifact, String> {
     let reuse = gated_reuse_map(schedule);
     let layout = ssbo_layout(
         program,
@@ -999,14 +1053,15 @@ pub fn emit_runner(
     // their counter; host nodes run their scalar bodies.
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
     out.push_str(include_str!("abv_host.inc"));
-    emit_abv_fields(
+    let ports = emit_abv_fields(
         &mut out,
         (program, &fields),
         &seed_names,
         schedule,
         &mut SpirvBuilder::new().with_universe(universe, int_bits),
     );
-    emit_abv_entry(&mut out, supports_abv_host(program, kernels, schedule));
+    let supported = supports_abv_host(program, kernels, schedule);
+    emit_abv_entry(&mut out, supported);
     out.push_str(
         "  if (!briev_accel_init(descs, N_KERNELS)) { fprintf(stderr, \"briev: no GPU device available\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }\n",
     );
@@ -1161,7 +1216,10 @@ pub fn emit_runner(
         }
     }
     out.push_str("  briev_accel_shutdown();\n  return 0;\n#endif\n}\n");
-    Ok(out)
+    Ok(RunnerArtifact {
+        source: out,
+        ports: supported.then_some(ports),
+    })
 }
 
 /// 2026-10-01 (KernelPlan Phase 2.4, plan

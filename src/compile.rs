@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use briev_compiler::abv_import::CompileAbv;
 use briev_compiler::ast::StageKind;
 use briev_compiler::backend::llvm::LlvmBackend;
-use briev_compiler::plugin::PluginManager;
+use briev_compiler::backend::spirv::runner::RunnerArtifact;
 use briev_compiler::plugin::loader::extract_inline_stage_blocks;
 use briev_compiler::target::{BackendKind, get_extension};
 use briev_compiler::type_universe::TypeUniverse;
@@ -28,7 +29,7 @@ pub use briev_compiler::backend::llvm::TrgUnresolvedAction;
 // and library consumers run the real path.
 pub use briev_compiler::pipeline::{
     BeastFilter, BeastPosition, BeastStage, BuildOptions, check_data_source, check_source,
-    check_source_with_options, compile_to_typed,
+    compile_to_typed,
 };
 use briev_compiler::pipeline::{
     CompiledView, ViewMountSpecs, build_plugin_manager, check_types, compile_view,
@@ -246,7 +247,89 @@ fn resolve_web_host_path(rel: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+pub fn check_source_with_options(
+    file_path: &str,
+    source: &str,
+    stdlib_path: Option<String>,
+) -> Result<(), String> {
+    let opts = BuildOptions {
+        file_path: file_path.to_string(),
+        stdlib_path: stdlib_path.clone(),
+        ..Default::default()
+    };
+    briev_compiler::pipeline::check_source_with_abv(
+        file_path,
+        source,
+        stdlib_path,
+        Some(abv_compiler(opts, true)),
+    )
+}
+
+fn validate_abv_host(host: &BuildOptions) -> Result<(), String> {
+    let triple = host.triple_override.clone().or_else(|| {
+        load_target_config(host)
+            .lookup(".bv")
+            .and_then(|entry| entry.target_triple.clone())
+    });
+    let native = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && triple.as_deref().is_none_or(|t| t.starts_with("x86_64-") && t.contains("linux"));
+    let executable = matches!(
+        (host.backend, host.int_bits, host.raw_bin, host.shared, host.library_mode),
+        (BackendKind::Llvm, 64, false, false, false)
+    );
+    let source = Path::new(&host.file_path);
+    if !native
+        || !executable
+        || get_extension(&host.file_path) != ".bv"
+        || briev_compiler::conformance::is_bare(source)
+    {
+        return Err("accelerated imports require a native x86-64 Linux Briev executable".into());
+    }
+    Ok(())
+}
+
+fn abv_compiler(host: BuildOptions, check: bool) -> Box<CompileAbv> {
+    Box::new(move |path| {
+        validate_abv_host(&host)?;
+        let file_path = path.to_str().ok_or("accelerated module path is not UTF-8")?;
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read accelerated module '{}': {e}", path.display()))?;
+        let opts = BuildOptions {
+            file_path: file_path.to_string(),
+            backend: BackendKind::Spirv,
+            stdlib_path: host.stdlib_path.clone(),
+            config_dir: host.config_dir.clone(),
+            no_stdlib: host.no_stdlib,
+            disable_plugins: host.disable_plugins.clone(),
+            enable_plugins: host.enable_plugins.clone(),
+            allow_read: host.allow_read,
+            allow_write: host.allow_write && !check,
+            allow_run: host.allow_run && !check,
+            allow_sys_query: host.allow_sys_query,
+            allow_net: host.allow_net && !check,
+            macro_budget: host.macro_budget,
+            ..Default::default()
+        };
+        let mut artifact = None;
+        briev_compiler::config_tuning::with_module_ir_lowering(|| {
+            compile_program(file_path, &source, &opts, Some(&mut artifact), check)
+        })
+        .map_err(|e| format!("accelerated module '{}': {e}", path.display()))?;
+        artifact.ok_or_else(|| format!("accelerated module '{}' emitted no runner", path.display()))
+    })
+}
+
 pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Result<(), String> {
+    compile_program(file_path, source, opts, None, false)
+}
+
+fn compile_program(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    mut capture_abv: Option<&mut Option<RunnerArtifact>>,
+    read_only: bool,
+) -> Result<(), String> {
     // ── Macro lockfile handling ────────────────────────────────────
     // 2026-07-23: If --update-lockfile, regenerate macro-lock.toml from
     // current plugin files and --allow-* flags. Otherwise validate the
@@ -363,6 +446,9 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     if let Some(ref stdlib_path) = opts.stdlib_path {
         resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
     }
+    // Imported reactors run their own full pipeline and keep their
+    // declarations out of the native program's resolved AST.
+    resolver.compile_abv = Some(abv_compiler(opts.clone(), read_only));
     resolver.plugin_factory = Some(briev_compiler::pipeline::module_plugin_factory(
         opts, file_path,
     ));
@@ -371,7 +457,11 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     // folio.lock (a no-op without git deps).
     for root in briev_compiler::packages::project_dependency_roots(
         file_path,
-        briev_compiler::packages::ResolveMode::Build,
+        if read_only {
+            briev_compiler::packages::ResolveMode::Check
+        } else {
+            briev_compiler::packages::ResolveMode::Build
+        },
     )
     .map_err(|e| e.to_string())?
     {
@@ -568,15 +658,17 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
         let mc = briev_compiler::macros::memcheck::run_memcheck(&items);
         briev_compiler::analysis::strict::enforce(&items, &mc)?;
         let report = briev_compiler::analysis::strict::render_report(&items, &mc);
-        let report_path = std::path::Path::new(file_path).with_extension("report.txt");
-        if let Err(e) = std::fs::write(&report_path, &report) {
-            return Err(format!(
-                "cannot write the `.s` verification report to {}: {}",
-                report_path.display(),
-                e
-            ));
+        if capture_abv.is_none() {
+            let report_path = std::path::Path::new(file_path).with_extension("report.txt");
+            if let Err(e) = std::fs::write(&report_path, &report) {
+                return Err(format!(
+                    "cannot write the `.s` verification report to {}: {}",
+                    report_path.display(),
+                    e
+                ));
+            }
+            eprintln!("[.s] verification report: {}", report_path.display());
         }
-        eprintln!("[.s] verification report: {}", report_path.display());
     }
     // 2026-08-22 (spec-conformance plan Phase 8, SPEC §12.2): task-handle
     // linearity — every spawn handle consumed exactly once; `free` proves a
@@ -1060,8 +1152,14 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     // there too (the freestanding path drops it, but don't even compile it).
     let skip_briev_rt = briev_compiler::conformance::is_bare(std::path::Path::new(file_path))
         || has_bootstrap_entry(&items);
-    let mut extra_objects =
-        collect_extra_objects(&items, &resolver, skip_briev_rt, opts.safe_mode)?;
+    if skip_briev_rt && resolver.accelerated_module.is_some() {
+        return Err("accelerated imports require a hosted Linux executable; remove the bootstrap entry or the import".into());
+    }
+    let mut extra_objects = if capture_abv.is_some() {
+        Vec::new()
+    } else {
+        collect_extra_objects(&items, &resolver, skip_briev_rt, opts.safe_mode)?
+    };
 
     // ── Frgn dispatch resolution ──────────────────────────────────────
     // 2026-07-22: Resolve each frgn declaration's dispatch strategy before
@@ -1095,7 +1193,7 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
 
     // 2026-07-26: Collect protocol library names from resolved frgns
     // for passing as -l<lib> flags to clang during linking.
-    let protocol_libs: Vec<String> = resolved_frgns
+    let mut protocol_libs: Vec<String> = resolved_frgns
         .values()
         .filter_map(|rf| {
             if let briev_compiler::analysis::frgn_dispatch::ResolvedFrgn::Inline {
@@ -1248,7 +1346,10 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     let (codegen_output, ext) = codegen(
         &items,
         &mut universe,
-        &pm,
+        AbvCodegen {
+            capture: capture_abv.as_deref_mut(),
+            imported: resolver.accelerated_module.is_some(),
+        },
         opts,
         alloc_strategies,
         needs_arena,
@@ -1263,6 +1364,9 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
         &component_initializers,
         &init_roots,
     )?;
+    if capture_abv.is_some() {
+        return Ok(());
+    }
 
     // 2026-10-06 (BUGS.md:5698): a user-declared `txn` that liveness drops is
     // never called and never fired — without this the program compiles to an
@@ -1420,20 +1524,15 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
             // staticlib (src/accel_rt.rs, built by build.rs alongside the
             // driver archive); --gc-sections drops it when the program has
             // no accel kernels.
-            let accel_lib =
-                briev_compiler::resource_root().join("target/compiler-in-briv/libbriev_accel_rt.a");
-            let driver_lib =
-                briev_compiler::resource_root().join("target/compiler-in-briv/libbriev_gpu_rt.a");
-            if accel_lib.exists() && driver_lib.exists() {
-                all_objects.push(accel_lib.clone());
-                all_objects.push(driver_lib.clone());
-            } else {
-                // Headless bootstrap (no cc/rustc for the drivers): the
-                // program still links; accel launches no-op to CPU.
-                eprintln!("[briev] accel runtime archives not built — CPU lane only");
-            }
             all_objects.sort();
             all_objects.dedup();
+            collect_accel_link_inputs(
+                Path::new(&out_path),
+                &resolver,
+                opts.no_link,
+                &mut all_objects,
+                &mut protocol_libs,
+            )?;
             // 2026-09-22 (universal-bootstrapper plan): --no-link with
             // --raw-bin skips the link entirely — the flat image is
             // objcopy'd from the bootstrap bad .o directly (an MBR-style
@@ -2043,10 +2142,15 @@ fn configure_llvm_target(opts: &BuildOptions, mut b: LlvmBackend) -> LlvmBackend
     b
 }
 
+struct AbvCodegen<'a> {
+    capture: Option<&'a mut Option<RunnerArtifact>>,
+    imported: bool,
+}
+
 fn codegen(
     items: &[briev_compiler::ast::TopLevel],
     universe: &mut TypeUniverse,
-    _pm: &PluginManager,
+    abv: AbvCodegen<'_>,
     opts: &BuildOptions,
     alloc_strategies: std::collections::HashMap<
         usize,
@@ -2230,6 +2334,11 @@ fn codegen(
         Some(&*universe),
         effective_accel_mode,
     );
+    if abv.imported && !analysis.accel.is_empty() {
+        return Err(
+            "the native reactor and an imported accelerated module would share the GPU runtime; move the native offload into the imported module".into(),
+        );
+    }
     // 2026-11-16 (per-worker arena plan, Part D.1): install the gate-validated
     // plan. `analyze_program` runs the same collection without the effect
     // summary (the refusal is compile_source's job), so the authoritative plan
@@ -2790,6 +2899,17 @@ fn codegen(
                     .parent()
                     .map(|p| p.to_path_buf()),
             )?;
+            let runner = briev_compiler::backend::spirv::runner::emit_runner_artifact(
+                items,
+                universe,
+                opts.int_bits,
+                &kernels,
+                Some(&analysis.gpu_schedule),
+            )?;
+            if let Some(target) = abv.capture {
+                *target = Some(runner);
+                return Ok((String::new(), ".spv"));
+            }
             let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
             let out_path = Path::new(&out).with_extension("spv");
             create_runner_output_dir(&out_path)?;
@@ -2811,19 +2931,12 @@ fn codegen(
             // 2026-11-29 (ABV runner parity): both routes use the emitted
             // reactor. The retired CLI loop launched disabled kernels and
             // derived geometry separately. See the guarded-dispatch fixture.
-            let runner = briev_compiler::backend::spirv::runner::emit_runner(
-                items,
-                universe,
-                opts.int_bits,
-                &kernels,
-                Some(&analysis.gpu_schedule),
-            )?;
             let runner_stem = out_path.with_extension("");
             let runner_path = runner_stem.with_file_name(format!(
                 "{}_runner.c",
                 runner_stem.file_name().ok_or("missing runner name")?.to_string_lossy()
             ));
-            std::fs::write(&runner_path, runner)
+            std::fs::write(&runner_path, runner.source)
                 .map_err(|e| format!("cannot write '{}': {e}", runner_path.display()))?;
             stage_accel_runner_runtime(&runner_path)?;
             println!("wrote {}", runner_path.display());
@@ -3037,14 +3150,82 @@ fn runner_directory(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
-fn stage_accel_runner_runtime(runner: &Path) -> Result<(), String> {
+fn accel_runtime_path(name: &str) -> PathBuf {
     let root = briev_compiler::resource_root();
-    let installed = root.join("lib/runtime");
-    let checkout = root.join("target/compiler-in-briv");
+    let installed = root.join("lib/runtime").join(name);
+    if installed.is_file() {
+        installed
+    } else {
+        root.join("target/compiler-in-briv").join(name)
+    }
+}
+
+fn accel_archive_paths() -> Result<[PathBuf; 2], String> {
+    let paths = ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"].map(accel_runtime_path);
+    if let Some(path) = paths.iter().find(|path| !path.is_file()) {
+        return Err(format!(
+            "missing GPU runtime '{}'; rebuild or install the compiler with GPU support",
+            path.display()
+        ));
+    }
+    Ok(paths)
+}
+
+fn collect_accel_link_inputs(
+    out: &Path,
+    resolver: &briev_compiler::import_resolver::ImportResolver,
+    no_link: bool,
+    objects: &mut Vec<PathBuf>,
+    protocol_libs: &mut Vec<String>,
+) -> Result<(), String> {
+    if no_link {
+        return Ok(());
+    }
+    if let Some((_, runner)) = &resolver.accelerated_module {
+        // The generated object must precede the runtime archives it references.
+        objects.push(compile_abv_object(out, runner)?);
+        objects.extend(accel_archive_paths()?);
+        protocol_libs.push("pthread".into());
+        return Ok(());
+    }
+    let checkout = briev_compiler::resource_root().join("target/compiler-in-briv");
+    let archives = ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"].map(|name| checkout.join(name));
+    if archives.iter().all(|path| path.is_file()) {
+        objects.extend(archives);
+        objects.sort();
+        objects.dedup();
+    } else {
+        eprintln!("[briev] accel runtime archives not built — CPU lane only");
+    }
+    Ok(())
+}
+
+fn compile_abv_object(out: &Path, runner: &RunnerArtifact) -> Result<PathBuf, String> {
+    let source = out.with_extension("abv-import.c");
+    let object = out.with_extension("abv-import.o");
+    std::fs::write(&source, briev_compiler::abv_import::bridge_source(runner)?)
+        .map_err(|e| format!("cannot write '{}': {e}", source.display()))?;
+    let header = accel_runtime_path("briev_accel_rt.h");
+    let include = header.parent().ok_or("GPU runtime header needs a directory")?;
+    let status = Command::new("clang")
+        .args(["-O2", "-fPIC", "-pthread", "-I"])
+        .arg(include)
+        .arg("-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .map_err(|e| format!("cannot compile accelerated import with clang: {e}"))?;
+    if !status.success() {
+        return Err(format!("clang failed to compile accelerated import '{}'", source.display()));
+    }
+    Ok(object)
+}
+
+fn stage_accel_runner_runtime(runner: &Path) -> Result<(), String> {
     let directory = runner_directory(runner);
     for name in ["briev_accel_rt.h", "libbriev_accel_rt.a", "libbriev_gpu_rt.a"] {
-        let source = installed.join(name);
-        let source = if source.is_file() { source } else { checkout.join(name) };
+        let source = accel_runtime_path(name);
         let dest = directory.join(name);
         if std::fs::canonicalize(&source).ok().zip(std::fs::canonicalize(&dest).ok())
             .is_some_and(|(src, dst)| src == dst) {

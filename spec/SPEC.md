@@ -881,7 +881,28 @@ There is no overloading: the unqualified namespace holds one declaration per nam
 
 Glob imports are invalid.
 
-> **2026-09-27 (import aliases).** An import alias (`import board: "fpga.sbv";`) names the module's projected interface instance; access through it is ordinary member access on a compiler-synthesized object. No dialect projects an interface instance yet, so today the alias records provenance only. Instance-shaped modules (`.sbv` port surfaces, `.abv` buffer surfaces) will require the alias — a bare import grafts declarations only, and an instance surface has none to graft. There is no qualified-access operator and no second import grammar; `=` is never an import form.
+An import alias names an instance-shaped module's projected interface.
+Access through it uses ordinary member syntax. Instance-shaped modules
+require an alias. There is no separate qualified-access operator.
+
+```briev
+import gpu: "./kernel.abv";
+```
+
+A native `.bv` caller invokes the accelerated reactor as
+`gpu.run(&input, &output)`, supplying its eligible buffers in declaration
+order. The method takes typed addresses of concrete one-dimensional
+arrays. The element representation and count must match the module's
+interface. Signed 64-bit and 32-bit floating-point elements project to
+`Int` and `Float32`. A buffer used in both directions appears once.
+Accelerator state and nodes stay within the imported reactor.
+
+The call returns `0` on success and an integer status on failure. Each
+call starts with fresh reactor state and publishes output arrays only
+after successful completion. Distinct output buffers must be disjoint.
+Values passed into the reactor must satisfy its source contracts. This
+interface currently supports one accelerated module per x86-64 Linux
+executable and a buffer-backed schedule with known writes.
 
 ### 7.3 Visibility and re-export
 

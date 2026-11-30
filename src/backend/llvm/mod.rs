@@ -4634,13 +4634,11 @@ impl LlvmBackend {
                             });
                     }
                 }
+                // 2026-11-30: method-only objects also need registration.
+                // An accelerated import has a callable receiver and zero fields.
                 TopLevel::TypeDef(td)
-                    if !td.body.slots.is_empty()
-                        && !td
-                            .body
-                            .slots
-                            .iter()
-                            .all(|s| s.name.starts_with("__variant_")) =>
+                    if (td.body.slots.is_empty() && !td.body.members.is_empty())
+                        || td.body.slots.iter().any(|s| !s.name.starts_with("__variant_")) =>
                 {
                     let mut fields: Vec<(String, Type)> = td
                         .body
