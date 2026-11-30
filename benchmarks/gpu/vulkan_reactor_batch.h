@@ -34,6 +34,7 @@ typedef struct {
     unsigned char *mapped;
     float timestamp_period;
     uint32_t timestamp_bits;
+    uint64_t recordings, submissions;
 } Vulkan;
 
 static void device_uuid(const uint8_t *bytes, char uuid[37]) {
@@ -221,7 +222,7 @@ static void setup_vulkan(Vulkan *vk, const char *uuid) {
     VK_CHECK(vkAllocateCommandBuffers(vk->device, &commands, &vk->command));
     VkFenceCreateInfo fence = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
     VK_CHECK(vkCreateFence(vk->device, &fence, NULL, &vk->fence));
-    if (vk->timestamp_bits) {
+    if (vk->timestamp_bits && getenv("BRIEV_REACTOR_TIMESTAMPS")) {
         VkQueryPoolCreateInfo query = { .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
             .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 6 };
         VK_CHECK(vkCreateQueryPool(vk->device, &query, NULL, &vk->query));
@@ -258,19 +259,20 @@ static void copy_field(Vulkan *vk, const BrievField *field, int upload) {
         upload ? vk->work.handle : vk->host.handle, 1, &area);
 }
 
-static void begin(Vulkan *vk) {
+static void begin(Vulkan *vk, VkCommandBufferUsageFlags flags) {
     VK_CHECK(vkResetCommandBuffer(vk->command, 0));
     VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+        .flags = flags };
     VK_CHECK(vkBeginCommandBuffer(vk->command, &begin));
+    ++vk->recordings;
 }
 
 static void submit(Vulkan *vk) {
-    VK_CHECK(vkEndCommandBuffer(vk->command));
     VK_CHECK(vkResetFences(vk->device, 1, &vk->fence));
     VkSubmitInfo info = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
         .commandBufferCount = 1, .pCommandBuffers = &vk->command };
     VK_CHECK(vkQueueSubmit(vk->queue, 1, &info, vk->fence));
+    ++vk->submissions;
     VK_CHECK(vkWaitForFences(vk->device, 1, &vk->fence, VK_TRUE, 30000000000ULL));
 }
 
@@ -287,33 +289,52 @@ static void dispatch(Vulkan *vk, uint32_t node, uint32_t n, int omit) {
         vk->query, node * 2 + 1);
 }
 
-static void run_vulkan(Vulkan *vk, const BrievField *input, const BrievField *outputs[3],
-                       int eager, int batch, int negative) {
-    if (batch) begin(vk);
-    for (uint32_t node = 0; node < 3; ++node) {
-        if (!batch) begin(vk);
-        if (node == 0) {
-            if (negative) vkCmdFillBuffer(vk->command, vk->work.handle, 0, VK_WHOLE_SIZE, 0);
-            if (negative) barrier(vk, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+static void record_node(Vulkan *vk, const BrievField *input, const BrievField *output,
+                        uint32_t node, int negative) {
+    if (node == 0) {
+        if (negative) {
+            vkCmdFillBuffer(vk->command, vk->work.handle, 0, VK_WHOLE_SIZE, 0);
+            barrier(vk, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            copy_field(vk, input, 1);
-            barrier(vk, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        } else {
-            barrier(vk, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         }
-        dispatch(vk, node, (uint32_t)input->count, negative && node == 0);
-        if (eager || node == 2) {
-            barrier(vk, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-            copy_field(vk, outputs[node], 0);
-            barrier(vk, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
-        }
-        if (!batch) submit(vk);
+        copy_field(vk, input, 1);
+        barrier(vk, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    } else {
+        barrier(vk, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
-    if (batch) submit(vk);
+    dispatch(vk, node, (uint32_t)input->count, negative && node == 0);
+    if (!output) return;
+    barrier(vk, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    copy_field(vk, output, 0);
+    barrier(vk, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+}
+
+static void record_vulkan_batch(Vulkan *vk, const BrievField *input, const BrievField *output,
+                                VkCommandBufferUsageFlags flags, int negative) {
+    begin(vk, flags);
+    for (uint32_t node = 0; node < 3; ++node) {
+        record_node(vk, input, node == 2 ? output : NULL, node, negative);
+    }
+    VK_CHECK(vkEndCommandBuffer(vk->command));
+}
+
+static void run_vulkan(Vulkan *vk, const BrievField *input, const BrievField *outputs[3],
+                       int eager, int batch) {
+    if (batch) {
+        record_vulkan_batch(vk, input, outputs[2], VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, 0);
+        submit(vk);
+        return;
+    }
+    for (uint32_t node = 0; node < 3; ++node) {
+        begin(vk, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+        record_node(vk, input, eager || node == 2 ? outputs[node] : NULL, node, 0);
+        VK_CHECK(vkEndCommandBuffer(vk->command));
+        submit(vk);
+    }
 }
 
 static double vulkan_gpu_time(Vulkan *vk) {

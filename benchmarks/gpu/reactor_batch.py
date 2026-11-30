@@ -75,8 +75,8 @@ def read_trial(text, count):
     if len(rows) != count or any(wall <= 0 for _, wall, _ in rows):
         raise RuntimeError("benchmark returned incomplete measurements")
     info = {k: int(v) for k, v in re.findall(
-        r"\b(setup_ns|first_call_ns|submits|input_bytes|output_bytes)=(-?\d+)", text)}
-    if len(info) != 5:
+        r"\b(setup_ns|replay_setup_ns|first_call_ns|recordings|submissions|graph_nodes|input_bytes|output_bytes)=(-?\d+)", text)}
+    if len(info) < 7:
         raise RuntimeError("benchmark did not report its timing and transfer boundaries")
     wall = sorted(wall for _, wall, _ in rows)
     info["p50_ns"] = statistics.median(wall)
@@ -87,7 +87,7 @@ def read_trial(text, count):
 
 
 def comparison_modes(args, device, build_dir, env):
-    modes = ["vk-eager", "vk-deferred", "vk-batch"]
+    modes = ["vk-eager", "vk-deferred", "vk-batch", "vk-replay"]
     if not args.cuda:
         return modes
 
@@ -101,7 +101,7 @@ def comparison_modes(args, device, build_dir, env):
     if cuda_uuid not in {line.split(",")[0].strip() for line in nv.splitlines()}:
         raise RuntimeError("Vulkan UUID is absent from the CUDA device inventory")
     env["CUDA_VISIBLE_DEVICES"] = cuda_uuid
-    modes.extend(("cuda", "cuda-async"))
+    modes.extend(("cuda", "cuda-async", "cuda-stream", "cuda-graph"))
     return modes
 
 
@@ -117,6 +117,13 @@ def measure_trial(args, binary, modes, env, trial):
         yield mode, read_trial(text, args.samples)
 
 
+def verify_omission(args, binary, env, mode):
+    _, error = command([binary, mode, args.device, "1"], binary.parent,
+                       binary.parent / f"{mode}.log", env=env, allowed=3)
+    if "oracle mismatch sample=0 stage=2" not in error:
+        raise RuntimeError(f"omitting the producer in {mode} failed for an unexpected reason")
+
+
 def run(args):
     build_dir = args.output.resolve()
     binary = build(args, build_dir)
@@ -124,6 +131,9 @@ def run(args):
     env.pop("BRIEV_BATCH_COHERENT_FIRST", None)
     if args.coherent_first:
         env["BRIEV_BATCH_COHERENT_FIRST"] = "1"
+    env.pop("BRIEV_REACTOR_TIMESTAMPS", None)
+    if args.timestamps:
+        env["BRIEV_REACTOR_TIMESTAMPS"] = "1"
     devices, _ = command([binary, "--list"], build_dir, build_dir / "devices.log", env=env)
     if args.list:
         print(devices, end="")
@@ -132,10 +142,9 @@ def run(args):
     if len(selected) != 1:
         raise RuntimeError("select a Vulkan UUID from --list")
     modes = comparison_modes(args, selected[0], build_dir, env)
-    _, error = command([binary, "vk-negative", args.device, "1"], build_dir,
-                       build_dir / "negative.log", env=env, allowed=3)
-    if "oracle mismatch sample=0 stage=2" not in error:
-        raise RuntimeError("omitting the producer failed for an unexpected reason")
+    verify_omission(args, binary, env, "vk-negative")
+    if args.cuda:
+        verify_omission(args, binary, env, "cuda-negative")
     results = {mode: [] for mode in modes}
     records = (measure_trial(args, binary, modes, env, turn) for turn in range(args.trials))
     for mode, sample in itertools.chain.from_iterable(records):
@@ -147,20 +156,23 @@ def write_results(args, build_dir, binary, device, results):
     revision, _ = command(["git", "rev-parse", "HEAD"], ROOT)
     artifact_paths = [binary, args.compiler, build_dir / "reactor_batch.abv",
                       build_dir / "reactor_batch_runner.c", *sorted(build_dir.glob("*.spv*")),
-                      SOURCES / "reactor_batch.c", SOURCES / "vulkan_reactor_batch.h", Path(__file__)]
+                      SOURCES / "reactor_batch.c", SOURCES / "vulkan_reactor_batch.h",
+                      SOURCES / "cuda_reactor_graph.h", ROOT / "lib/runtime/briev_dev_cuda.c", Path(__file__)]
     evidence = {
         "revision": revision.strip(), "device": device, "elements": args.elements,
-        "samples_per_trial": args.samples, "coherent_first": args.coherent_first, "trials": results,
+        "samples_per_trial": args.samples, "coherent_first": args.coherent_first,
+        "timestamps": args.timestamps, "trials": results,
         "sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in artifact_paths},
     }
     (build_dir / "results.json").write_text(json.dumps(evidence, indent=2) + "\n")
     print(device)
-    print("mode          p50 us   p95 us   device span us   setup ms   first call us")
+    print("mode          p50 us   p95 us   device span us   setup ms   record us   first call us")
     for mode, trials in results.items():
         median = lambda key: statistics.median(t[key] for t in trials)
         span = "n/a" if trials[0]["device_span_p50_ns"] is None else f"{median('device_span_p50_ns') / 1e3:0.1f}"
         print(f"{mode:12} {median('p50_ns') / 1e3:7.1f}  {median('p95_ns') / 1e3:7.1f}"
-              f"  {span:>14}  {median('setup_ns') / 1e6:9.1f}  {median('first_call_ns') / 1e3:13.1f}")
+              f"  {span:>14}  {median('setup_ns') / 1e6:9.1f}"
+              f"  {median('replay_setup_ns') / 1e3:9.1f}  {median('first_call_ns') / 1e3:13.1f}")
     print(build_dir / "results.json")
 
 
@@ -172,6 +184,7 @@ def main():
     parser.add_argument("--cuda", action="store_true", help="also measure Briev CUDA on the same NVIDIA UUID")
     parser.add_argument("--coherent-first", action="store_true",
                         help="use first coherent staging memory type as a control")
+    parser.add_argument("--timestamps", action="store_true", help="add Vulkan GPU timestamp instrumentation")
     parser.add_argument("--elements", type=int, default=65536, help="even number of Float32 elements")
     parser.add_argument("--samples", type=int, default=64)
     parser.add_argument("--trials", type=int, default=10)

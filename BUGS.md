@@ -1,3 +1,11 @@
+## 2026-11-30 — the CUDA async launch branch still waits for its stream (open)
+
+`cuda_launch_grid` calls `cuStreamSynchronize` before it checks the async
+flag. The async branch then ignores the wait result. The benchmark keeps
+that path as a current-runtime control and measures a separate stream
+reference with one completion wait after all three kernels and readback.
+See the [replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+
 ## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
 
 Changing the [reactor batch fixture](benchmarks/gpu/reactor_batch.abv) to
