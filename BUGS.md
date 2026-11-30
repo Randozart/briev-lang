@@ -146,6 +146,128 @@ representation bug in local-array identifier reads.
 
 **Status.** Open; out of scope for #177 (different code path — identifier
 reads / index stores, not the call marshaler).
+## 2026-11-30 — cooperative SPIR-V reduction dropped incomplete vector tiles (fixed)
+
+A 32-element row dot emitted a vector loop with zero iterations. Each
+32-lane group needed 128 elements for a four-wide iteration. Rows with a
+partial vector tile now use the scalar cooperative path. The prepared
+native example checks both layers of a 32-wide reduction against exact
+results. [Regression fixture](examples/gpu/prepared/reduce.abv)
+
+## 2026-11-30 — derived CUDA image faults in the four-column stdlib matmul chain (open)
+
+On the RTX 3060, synchronizing the first prepared CUDA Graph for the
+4,096-element FP32 matmul chain returned CUDA error 700. The derived
+Vulkan images passed the elementwise reference. Authored PTX variants
+on the same CUDA executor also passed. The root cause of the derived
+image failure is unconfirmed. The local reproduction bundle includes
+the portable fixture, the executor and the failure log. See the
+[prepared reactor experiment](docs/plans/2026-11-30-110454-prepared-reactor-stdlib-residency.md).
+
+## 2026-11-30 — the CUDA async launch branch still waits for its stream (open)
+
+`cuda_launch_grid` calls `cuStreamSynchronize` before it checks the async
+flag. The async branch then ignores the wait result. The benchmark keeps
+that path as a current-runtime control and measures a separate stream
+reference with one completion wait after all three kernels and readback.
+See the [replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+
+## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
+
+Changing the [reactor batch fixture](benchmarks/gpu/reactor_batch.abv) to
+257 elements emits a 64-bit storage-buffer member at byte offset 2116.
+SPIR-V Tools rejects the module under standard Vulkan 1.3 layout rules.
+The 258-element control validates and computes every output correctly with
+a partial workgroup. The experiment launcher requires even counts until
+the compiler derives aligned offsets for the packed projection.
+
+## 2026-11-30 — native lowering skipped methods on objects without fields (fixed)
+
+The type checker accepted a method on an empty object. Native lowering
+registered object members only for types with fields, so the call failed
+during emission. The member registry now includes method-bearing objects
+with no fields. The [native accelerator import fixture](tests/fixtures/abv_native_import.bv)
+uses one as its module alias and exercises its method on both GPU lanes.
+
+Selective imports could also retain a module's top-level `let` while
+dropping its declared type. The dependency closure now retains that type,
+including the methods needed by a Briev wrapper around an accelerator.
+
+## 2026-11-30 — restarting the GPU runtime retained its prior seed state (fixed)
+
+The resident runtime kept its program-seeded flag after shutdown. That
+flag belongs to the device session and now resets with the kernel handles.
+Partial initialization also releases any kernels it has created. Device
+readback now propagates failures on the full-download path, with an
+already-mapped Vulkan buffer counted as a successful readback.
+The [native host regression](tests/abv_runner_parity.rs) verifies a second
+call with different inputs and recovery after an injected readback error
+on CUDA and Vulkan. See the [implementation plan](docs/plans/2026-11-30-082906-abv-typed-native-call.md).
+
+## 2026-11-29 — `brievc run` launched disabled GPU nodes (fixed)
+
+On an RTX 3060, a two-node `.abv` program with mutually exclusive mode
+guards wrote values into the disabled node’s output under `brievc run`.
+The generated C runner left its counter and buffer untouched. The CLI’s
+in-process loop walked kernel descriptors without evaluating the node
+guards. Both CLI entry points now use the generated reactor, with a
+[Vulkan regression](tests/abv_runner_parity.rs) checking both buffers and the
+emitted shader bytes. The same path now creates missing output directories.
+
+## 2026-11-29 — CUDA guarded integer runner reports incorrect arrays (fixed for signed 64-bit elementwise nodes)
+
+The same [guarded fixture](tests/fixtures/abv_guarded_dispatch.abv) gives
+`i = 32`, `j = 0` on CUDA, yet the endpoints in both integer arrays read
+`1065353216`. A probe inserted after download in the pre-change standalone
+runner reproduced those exact values. Its active and inactive array
+descriptors share projection offset 64. That explains why a shared-buffer
+readback can expose the active result through the inactive descriptor.
+The enabled array is wrong too. Its numeric lowering needs an independent
+check before this fixture can qualify CUDA. The Vulkan lane produced all four
+expected endpoints.
+
+The [written-field readback](benchmarks/results/2026-11-29-cuda-written-field-readback.md)
+now leaves the unfired CUDA node's array at zero. On the same fixture and
+GPU, the enabled array still reports `1065353216` at both endpoints. The
+open discrepancy is the enabled integer kernel's output.
+
+The first [GPU qualification increment](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+contains this discrepancy. The CUDA image was using floating-point loads,
+addition and stores for the integer array. The derived PTX builder now
+rejects unsupported array representations, and dual-image builds retain
+the portable path. Native integer lowering on CUDA remains open.
+
+The [typed PTX increment](docs/plans/2026-11-30-073346-typed-ptx-and-observable-accumulators.md)
+qualifies the guarded case without turning off the storage check. CUDA and
+Vulkan both match the 64-slot oracle with signed boundary and wrapping values.
+Other integer representations and operations still need qualification.
+
+## 2026-11-29 — fused attention scratch differs across GPU lanes (fixed for the qualified unsplit reduction)
+
+The FP32 fused-attention replay with the declared zero seed passed all
+2,560 result values against the CPU oracle on both CUDA and Vulkan.
+Vulkan changed 2,560 values in the 81,920-element `o1` scratch array.
+The CUDA replay observed zero changed values. An independent oracle for the
+unnormalized accumulator matched all 81,920 scratch elements on Vulkan and
+found 2,560 mismatches on CUDA. A local PTX experiment storing the promoted
+accumulator matched the scratch and result oracles on CUDA. The runner exposes
+state arrays in its summaries. The [GPU effects plan](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+tracks the logical write contract and the proof needed to omit scratch
+materialization. The probe logs are in `target/gpu-qualification/`.
+
+The unsplit CUDA tail now publishes the additive accumulator with one
+writer per cell. The device oracle passes all 81,920 scratch cells and all
+2,560 normalized outputs for both zero and nonzero incoming values. Split
+and unqualified accumulator shapes remain outside this repair.
+
+## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open)
+
+`benchmarks/bad_ptx_gate.sh` reports a CUDA max error of `9.89e-01` on
+both `0a603ae59` and the written-field readback candidate. The derived
+Vulkan lane passes. The fixture embeds offsets 16 and 4128 while the
+generated descriptor puts `a` at 0 and `res` at 4144. A temporary copy
+using the emitted offsets passes both lanes with zero error. The raw
+kernel keeps conservative write flags throughout.
 
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
@@ -16773,3 +16895,31 @@ it cannot have changed codegen. Re-running the failed job on the unchanged commi
 went **green**. Treat a lone `Native (parity)` red on a non-code change as a
 harness flake and re-run before bisecting — the same class as the "wasm exit 1"
 red that turned out to be a harness exception.
+
+
+## 2026-11-30 — Native scripting control flow and authored main (resolved)
+
+The top-level parser rejected runtime `foreach` and `when`. The script
+plugin also emitted an authored `defn main()` call to the process entry's
+LLVM symbol. Briev functions with `endprogram` also advertised LLVM
+`willreturn`, which could collapse the process entry during LTO. File-scope executable statements now move into the one-shot
+body, and LLVM emission gives the Briev function its own symbol and treats process
+exits as observable non-returning effects. The CLI
+tests exercise ordered execution and the authored function's state ABI.
+
+## 2026-11-30 — Vulkan transfer buffer usage flags (resolved)
+
+The runtime's Vulkan buffer usage shim used the wrong bits for transfer
+source and destination. Permissive devices accepted copies, but the buffer
+descriptors did not declare those uses. The prepared command path uses the
+core Vulkan values `0x1` and `0x2` for copies and inline scalar updates.
+
+
+## 2026-11-30 — Explicit PTX builds bypassed BAD overrides (resolved)
+
+An explicit PTX build emitted the derived kernel even when the portable
+package used an authored BAD kernel for the same node. Both routes now
+apply the authored override and package its bytes as a CUDA image. An
+on-device check also caught obsolete projection offsets in
+`examples/gpu/bad_override.abv`. The fixture uses the current offsets and
+the device gate requires the selected driver and the full output oracle.

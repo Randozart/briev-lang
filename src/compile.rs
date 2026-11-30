@@ -14,9 +14,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use briev_compiler::abv_import::CompileAbv;
 use briev_compiler::ast::StageKind;
 use briev_compiler::backend::llvm::LlvmBackend;
-use briev_compiler::plugin::PluginManager;
+use briev_compiler::backend::spirv::runner::RunnerArtifact;
 use briev_compiler::plugin::loader::extract_inline_stage_blocks;
 use briev_compiler::target::{BackendKind, get_extension};
 use briev_compiler::type_universe::TypeUniverse;
@@ -28,7 +29,7 @@ pub use briev_compiler::backend::llvm::TrgUnresolvedAction;
 // and library consumers run the real path.
 pub use briev_compiler::pipeline::{
     BeastFilter, BeastPosition, BeastStage, BuildOptions, check_data_source, check_source,
-    check_source_with_options, compile_to_typed,
+    compile_to_typed,
 };
 use briev_compiler::pipeline::{
     CompiledView, ViewMountSpecs, build_plugin_manager, check_types, compile_view,
@@ -246,7 +247,102 @@ fn resolve_web_host_path(rel: &str) -> Option<std::path::PathBuf> {
     None
 }
 
+pub fn check_source_with_options(
+    file_path: &str,
+    source: &str,
+    stdlib_path: Option<String>,
+) -> Result<(), String> {
+    let opts = BuildOptions {
+        file_path: file_path.to_string(),
+        stdlib_path: stdlib_path.clone(),
+        ..Default::default()
+    };
+    briev_compiler::pipeline::check_source_with_abv(
+        file_path,
+        source,
+        stdlib_path,
+        Some(abv_compiler(opts, true)),
+    )
+}
+
+fn validate_abv_host(host: &BuildOptions) -> Result<(), String> {
+    let triple = host.triple_override.clone().or_else(|| {
+        load_target_config(host)
+            .lookup(".bv")
+            .and_then(|entry| entry.target_triple.clone())
+    });
+    let native = cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        && triple.as_deref().is_none_or(|t| t.starts_with("x86_64-") && t.contains("linux"));
+    let executable = matches!(
+        (host.backend, host.int_bits, host.raw_bin, host.shared, host.library_mode),
+        (BackendKind::Llvm, 64, false, false, false)
+    );
+    let source = Path::new(&host.file_path);
+    if !native
+        || !executable
+        || get_extension(&host.file_path) != ".bv"
+        || briev_compiler::conformance::is_bare(source)
+    {
+        return Err("accelerated imports require a native x86-64 Linux Briev executable".into());
+    }
+    Ok(())
+}
+
+fn abv_compiler(host: BuildOptions, check: bool) -> Box<CompileAbv> {
+    Box::new(move |path| {
+        validate_abv_host(&host)?;
+        let file_path = path.to_str().ok_or("accelerated module path is not UTF-8")?;
+        let source = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read accelerated module '{}': {e}", path.display()))?;
+        let opts = BuildOptions {
+            file_path: file_path.to_string(),
+            backend: BackendKind::Spirv,
+            stdlib_path: host.stdlib_path.clone(),
+            config_dir: host.config_dir.clone(),
+            no_stdlib: host.no_stdlib,
+            disable_plugins: host.disable_plugins.clone(),
+            enable_plugins: host.enable_plugins.clone(),
+            allow_read: host.allow_read,
+            allow_write: host.allow_write && !check,
+            allow_run: host.allow_run && !check,
+            allow_sys_query: host.allow_sys_query,
+            allow_net: host.allow_net && !check,
+            macro_budget: host.macro_budget,
+            ..Default::default()
+        };
+        let mut artifact = None;
+        briev_compiler::config_tuning::with_module_ir_lowering(|| {
+            compile_program(file_path, &source, &opts, Some(&mut artifact), check)
+        })
+        .map_err(|e| format!("accelerated module '{}': {e}", path.display()))?;
+        artifact.ok_or_else(|| format!("accelerated module '{}' emitted no runner", path.display()))
+    })
+}
+
 pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Result<(), String> {
+    compile_program(file_path, source, opts, None, false)
+}
+
+fn validate_bad_gpu_target(
+    items: &[briev_compiler::ast::TopLevel],
+    backend: BackendKind,
+) -> Result<(), String> {
+    if !matches!(backend, BackendKind::Spirv | BackendKind::Ptx)
+        && items.iter().any(|item| matches!(item,
+            briev_compiler::ast::TopLevel::BadFn(unit) if unit.target.is_some()))
+    {
+        return Err("bad<ptx> units require an accelerator reactor; declare the matching node in an .abv module".into());
+    }
+    Ok(())
+}
+
+fn compile_program(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    mut capture_abv: Option<&mut Option<RunnerArtifact>>,
+    read_only: bool,
+) -> Result<(), String> {
     // ── Macro lockfile handling ────────────────────────────────────
     // 2026-07-23: If --update-lockfile, regenerate macro-lock.toml from
     // current plugin files and --allow-* flags. Otherwise validate the
@@ -363,6 +459,9 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     if let Some(ref stdlib_path) = opts.stdlib_path {
         resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
     }
+    // Imported reactors run their own full pipeline and keep their
+    // declarations out of the native program's resolved AST.
+    resolver.compile_abv = Some(abv_compiler(opts.clone(), read_only));
     resolver.plugin_factory = Some(briev_compiler::pipeline::module_plugin_factory(
         opts, file_path,
     ));
@@ -371,7 +470,11 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     // folio.lock (a no-op without git deps).
     for root in briev_compiler::packages::project_dependency_roots(
         file_path,
-        briev_compiler::packages::ResolveMode::Build,
+        if read_only {
+            briev_compiler::packages::ResolveMode::Check
+        } else {
+            briev_compiler::packages::ResolveMode::Build
+        },
     )
     .map_err(|e| e.to_string())?
     {
@@ -384,6 +487,7 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     // the resolver's output and five later passes mutate the vector; `Span`
     // carries no file identity). Names are the one thing that survives.
     let own_decl_names = briev_compiler::analysis::verify_bodies::declared_names(&items);
+    validate_bad_gpu_target(&items, opts.backend)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?; // 2026-07-24: Extract stage blocks from imported files. The first
     // extract_inline_stage_blocks ran before import resolution, so stage
     // blocks in imported modules were not captured.
@@ -568,15 +672,17 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
         let mc = briev_compiler::macros::memcheck::run_memcheck(&items);
         briev_compiler::analysis::strict::enforce(&items, &mc)?;
         let report = briev_compiler::analysis::strict::render_report(&items, &mc);
-        let report_path = std::path::Path::new(file_path).with_extension("report.txt");
-        if let Err(e) = std::fs::write(&report_path, &report) {
-            return Err(format!(
-                "cannot write the `.s` verification report to {}: {}",
-                report_path.display(),
-                e
-            ));
+        if capture_abv.is_none() {
+            let report_path = std::path::Path::new(file_path).with_extension("report.txt");
+            if let Err(e) = std::fs::write(&report_path, &report) {
+                return Err(format!(
+                    "cannot write the `.s` verification report to {}: {}",
+                    report_path.display(),
+                    e
+                ));
+            }
+            eprintln!("[.s] verification report: {}", report_path.display());
         }
-        eprintln!("[.s] verification report: {}", report_path.display());
     }
     // 2026-08-22 (spec-conformance plan Phase 8, SPEC §12.2): task-handle
     // linearity — every spawn handle consumed exactly once; `free` proves a
@@ -1060,8 +1166,14 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     // there too (the freestanding path drops it, but don't even compile it).
     let skip_briev_rt = briev_compiler::conformance::is_bare(std::path::Path::new(file_path))
         || has_bootstrap_entry(&items);
-    let mut extra_objects =
-        collect_extra_objects(&items, &resolver, skip_briev_rt, opts.safe_mode)?;
+    if skip_briev_rt && resolver.accelerated_module.is_some() {
+        return Err("accelerated imports require a hosted Linux executable; remove the bootstrap entry or the import".into());
+    }
+    let mut extra_objects = if capture_abv.is_some() {
+        Vec::new()
+    } else {
+        collect_extra_objects(&items, &resolver, skip_briev_rt, opts.safe_mode)?
+    };
 
     // ── Frgn dispatch resolution ──────────────────────────────────────
     // 2026-07-22: Resolve each frgn declaration's dispatch strategy before
@@ -1095,7 +1207,7 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
 
     // 2026-07-26: Collect protocol library names from resolved frgns
     // for passing as -l<lib> flags to clang during linking.
-    let protocol_libs: Vec<String> = resolved_frgns
+    let mut protocol_libs: Vec<String> = resolved_frgns
         .values()
         .filter_map(|rf| {
             if let briev_compiler::analysis::frgn_dispatch::ResolvedFrgn::Inline {
@@ -1248,7 +1360,10 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     let (codegen_output, ext) = codegen(
         &items,
         &mut universe,
-        &pm,
+        AbvCodegen {
+            capture: capture_abv.as_deref_mut(),
+            imported: resolver.accelerated_module.is_some(),
+        },
         opts,
         alloc_strategies,
         needs_arena,
@@ -1263,6 +1378,9 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
         &component_initializers,
         &init_roots,
     )?;
+    if capture_abv.is_some() {
+        return Ok(());
+    }
 
     // 2026-10-06 (BUGS.md:5698): a user-declared `txn` that liveness drops is
     // never called and never fired — without this the program compiles to an
@@ -1420,20 +1538,15 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
             // staticlib (src/accel_rt.rs, built by build.rs alongside the
             // driver archive); --gc-sections drops it when the program has
             // no accel kernels.
-            let accel_lib =
-                briev_compiler::resource_root().join("target/compiler-in-briv/libbriev_accel_rt.a");
-            let driver_lib =
-                briev_compiler::resource_root().join("target/compiler-in-briv/libbriev_gpu_rt.a");
-            if accel_lib.exists() && driver_lib.exists() {
-                all_objects.push(accel_lib.clone());
-                all_objects.push(driver_lib.clone());
-            } else {
-                // Headless bootstrap (no cc/rustc for the drivers): the
-                // program still links; accel launches no-op to CPU.
-                eprintln!("[briev] accel runtime archives not built — CPU lane only");
-            }
             all_objects.sort();
             all_objects.dedup();
+            collect_accel_link_inputs(
+                Path::new(&out_path),
+                &resolver,
+                opts.no_link,
+                &mut all_objects,
+                &mut protocol_libs,
+            )?;
             // 2026-09-22 (universal-bootstrapper plan): --no-link with
             // --raw-bin skips the link entirely — the flat image is
             // objcopy'd from the bootstrap bad .o directly (an MBR-style
@@ -1898,7 +2011,7 @@ fn apply_bad_ptx_overrides(
                 param: &bf.params[0].0,
                 base_dir: base_dir.clone(),
             },
-        )?;
+        ).map_err(|error| format!("bad<ptx> unit '{}': {error}", bf.name))?;
         dump_bad_ptx_unit(&bf.name, &unit.ptx_text);
         announce_bad_ptx_unit(&bf.name, &unit);
         apply_unit_geometry(k, &unit);
@@ -1943,6 +2056,184 @@ fn apply_unit_geometry(
     if let Some(sb) = unit.shared_bytes {
         k.shared_bytes = sb;
     }
+}
+
+/// Attach the CUDA projection to a portable runner, preserving Vulkan images.
+fn attach_cuda_images(
+    items: &[briev_compiler::ast::TopLevel],
+    universe: &TypeUniverse,
+    opts: &BuildOptions,
+    analysis: &briev_compiler::backend::AnalysisResults,
+    kernels: &mut Vec<briev_compiler::backend::spirv::runner::RunnerKernel>,
+) -> Result<(), String> {
+    // 2026-09-17 (CyberLlama plan M2.0): dual-image kernels — merge
+    // the PTX tier's blobs into the SPIR-V kernels by node name so
+    // ONE runner serves both device lanes (the runtime's per-driver
+    // blob selection: cuda consumes desc.ptx, vulkan desc.spirv).
+    // Best-effort: shapes without a PTX lowering keep their Vulkan
+    // image only (per-kernel CPU fallback on the CUDA lane).
+    match briev_compiler::backend::ptx::build_ptx_kernels(
+        items,
+        universe,
+        opts.int_bits,
+        &analysis.accel,
+        &analysis.gpu_schedule,
+    ) {
+        Ok((ptx_kernels, ptx_warnings)) => {
+            // 2026-09-30 (D28/D29): declared-size alignment warnings
+            // surface with the other advisory diagnostics.
+            ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+            for k in kernels.iter_mut() {
+                if let Some(p) = ptx_kernels.iter().find(|p| p.name == k.name) {
+                    k.ptx = p.spirv.clone();
+                    // 2026-09-18 (P1 lane-coverage fix): propagate
+                    // the lane-reduction dispatch flag from the PTX
+                    // emitter to the merged runner kernel.
+                    if p.block_per_workitem {
+                        k.block_per_workitem = true;
+                    }
+                    // 2026-09-19 (M1 warp-sliced reductions, plan
+                    // general-machinery): the desc's block_threads
+                    // is what the CUDA lane launches with, and the
+                    // CUDA image is the PTX blob — take the PTX
+                    // emitter's geometry (warp-sliced kernels: 128
+                    // threads = 4 warp slices; the Vulkan lane
+                    // parses LocalSize and ignores this field).
+                    k.block_threads = p.block_threads;
+                    // 2026-09-30 (GEMM 4096³ CUDA IMA fix, BUGS.md):
+                    // the PTX tensor GRID CONTRACT is part of the
+                    // image — `shared_bytes` (the dynamic stage
+                    // arrays) and `ptx_tensor` (the CTA-tile decode
+                    // variant) must travel with the blob. Without
+                    // them the CUDA lane launched the PTX image with
+                    // the SPIR-V grid and zero dynamic shared memory
+                    // (half the CTAs, OOB smem writes → IMA). The
+                    // runner dispatches per lane via
+                    // `briev_accel_cuda_lane()`; Vulkan ignores both
+                    // fields (LocalSize comes from the SPIR-V).
+                    // Undo: remove together with the lane split in
+                    // `dispatch_geometry_stmt`.
+                    k.shared_bytes = p.shared_bytes;
+                    k.ptx_tensor = p.ptx_tensor;
+                }
+            }
+            // 2026-09-30 (Phase 2, item (B)): PTX companion kernels
+            // (e.g. a split combine) have no SPIR-V twin — carry
+            // them as CudaOnly projections.
+            append_ptx_companions(kernels, ptx_kernels);
+        }
+        Err(e) => {
+            println!(
+                "note: PTX images unavailable for this program ({e}); CUDA lane skipped"
+            );
+        }
+    }
+    // 2026-10-01 (bad-ptx-family plan M4): `bad<ptx> fn` kernel
+    // units override the matched node's CUDA-lane image (the fn
+    // name is the bridge key); the derived SPIR-V emission keeps
+    // serving the Vulkan lane. Default-inert with no units.
+    apply_bad_ptx_overrides(
+        items,
+        kernels,
+        std::path::Path::new(&opts.file_path)
+            .parent()
+            .map(|p| p.to_path_buf()),
+    )?;
+    discard_incomplete_cuda_lane(kernels);
+    Ok(())
+}
+
+fn discard_incomplete_cuda_lane(
+    kernels: &mut Vec<briev_compiler::backend::spirv::runner::RunnerKernel>,
+) {
+    use briev_compiler::backend::spirv::runner::KernelDomain;
+    let cuda_owners: std::collections::HashSet<_> = kernels.iter()
+        .filter(|k| !k.ptx.is_empty())
+        .map(|k| k.owner.as_str())
+        .collect();
+    if cuda_owners.is_empty() {
+        return;
+    }
+    let missing = kernels.iter().find(|k| {
+        k.domain != KernelDomain::CudaOnly && !cuda_owners.contains(k.owner.as_str())
+    });
+    let Some(missing) = missing else { return };
+    eprintln!("note: CUDA package omitted because node '{}' has no CUDA image; use the Vulkan image or provide a CUDA lowering for that node", missing.owner);
+    kernels.retain(|k| k.domain != KernelDomain::CudaOnly);
+    for k in kernels {
+        k.ptx.clear();
+        k.ptx_tensor = false;
+        k.domain = KernelDomain::Shared;
+    }
+}
+
+/// Emit a CUDA-only package. Its runner carries device bytes in the CUDA
+/// descriptor lane, including the same authored overrides as a dual package.
+fn emit_ptx_package(
+    items: &[briev_compiler::ast::TopLevel],
+    universe: &TypeUniverse,
+    opts: &BuildOptions,
+    analysis: &briev_compiler::backend::AnalysisResults,
+) -> Result<(), String> {
+    let (mut kernels, ptx_warnings) = briev_compiler::backend::ptx::build_ptx_kernels(
+        items,
+        universe,
+        opts.int_bits,
+        &analysis.accel,
+        &analysis.gpu_schedule,
+    )?;
+    // 2026-09-30 (D28/D29): declared-size alignment warnings.
+    ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
+    apply_bad_ptx_overrides(
+        items,
+        &mut kernels,
+        Path::new(&opts.file_path).parent().map(Path::to_path_buf),
+    )?;
+    if kernels.is_empty() {
+        return Err("the PTX target has no eligible GPU kernels; add a device node or select another backend".into());
+    }
+    for k in &mut kernels {
+        if k.ptx.is_empty() {
+            k.ptx = std::mem::take(&mut k.spirv);
+        } else {
+            k.spirv.clear();
+        }
+    }
+    let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
+    let out_path = out.replace(".ll", ".ptx");
+    create_runner_output_dir(Path::new(&out_path))?;
+    if kernels.len() == 1 {
+        std::fs::write(&out_path, &kernels[0].ptx)
+            .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
+        println!("wrote {}", out_path);
+    } else {
+        let stem = std::path::Path::new(&out_path)
+            .with_extension("")
+            .to_string_lossy()
+            .to_string();
+        for k in &kernels {
+            let p = format!("{}_{}.ptx", stem, k.name);
+            std::fs::write(&p, &k.ptx)
+                .map_err(|e| format!("cannot write '{}': {}", p, e))?;
+            println!("wrote {}", p);
+        }
+    }
+    let runner = briev_compiler::backend::spirv::runner::emit_runner(
+        items,
+        universe,
+        opts.int_bits,
+        &kernels,
+        Some(&analysis.gpu_schedule),
+    )?;
+    let runner_path = out_path.replace(".ptx", "_runner.c");
+    std::fs::write(&runner_path, &runner)
+        .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
+    stage_accel_runner_runtime(Path::new(&runner_path))?;
+    println!("wrote {}", runner_path);
+    if opts.run {
+        run_accel_runner(Path::new(&runner_path))?;
+    }
+    Ok(())
 }
 
 /// One unit's pre-merge checks: the ABI (one `Ptr` state pointer) and
@@ -2043,10 +2334,24 @@ fn configure_llvm_target(opts: &BuildOptions, mut b: LlvmBackend) -> LlvmBackend
     b
 }
 
+struct AbvCodegen<'a> {
+    capture: Option<&'a mut Option<RunnerArtifact>>,
+    imported: bool,
+}
+
+impl AbvCodegen<'_> {
+    fn preserve_observable_ports(&self, schedule: &mut briev_compiler::analysis::gpu_schedule::GpuSchedule) {
+        // An import can be read after its last GPU consumer completes.
+        if self.capture.is_some() {
+            schedule.reuse_opportunities.clear();
+        }
+    }
+}
+
 fn codegen(
     items: &[briev_compiler::ast::TopLevel],
     universe: &mut TypeUniverse,
-    _pm: &PluginManager,
+    abv: AbvCodegen<'_>,
     opts: &BuildOptions,
     alloc_strategies: std::collections::HashMap<
         usize,
@@ -2230,6 +2535,11 @@ fn codegen(
         Some(&*universe),
         effective_accel_mode,
     );
+    if abv.imported && !analysis.accel.is_empty() {
+        return Err(
+            "the native reactor and an imported accelerated module would share the GPU runtime; move the native offload into the imported module".into(),
+        );
+    }
     // 2026-11-16 (per-worker arena plan, Part D.1): install the gate-validated
     // plan. `analyze_program` runs the same collection without the effect
     // summary (the refusal is compile_source's job), so the authoritative plan
@@ -2704,6 +3014,7 @@ fn codegen(
                     )
                 );
             }
+            abv.preserve_observable_ports(&mut analysis.gpu_schedule);
             let reuse_map =
                 if briev_compiler::config_tuning::ir_lowering().gpu_schedule_buffer_reuse {
                     analysis.gpu_schedule.reuse_map()
@@ -2717,88 +3028,33 @@ fn codegen(
                 &analysis,
                 Some(&reuse_map),
             )?;
-            // 2026-09-17 (CyberLlama plan M2.0): dual-image kernels — merge
-            // the PTX tier's blobs into the SPIR-V kernels by node name so
-            // ONE runner serves both device lanes (the runtime's per-driver
-            // blob selection: cuda consumes desc.ptx, vulkan desc.spirv).
-            // Best-effort: shapes without a PTX lowering keep their Vulkan
-            // image only (per-kernel CPU fallback on the CUDA lane).
-            match briev_compiler::backend::ptx::build_ptx_kernels(
+            if opts.vulkan_only {
+                for kernel in &mut kernels {
+                    kernel.opencl_spirv.clear();
+                }
+            } else {
+                attach_cuda_images(items, universe, opts, &analysis, &mut kernels)?;
+            }
+            let runner = briev_compiler::backend::spirv::runner::emit_runner_artifact(
                 items,
                 universe,
                 opts.int_bits,
-                &analysis.accel,
-                &analysis.gpu_schedule,
-            ) {
-                Ok((ptx_kernels, ptx_warnings)) => {
-                    // 2026-09-30 (D28/D29): declared-size alignment warnings
-                    // surface with the other advisory diagnostics.
-                    ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
-                    for k in &mut kernels {
-                        if let Some(p) = ptx_kernels.iter().find(|p| p.name == k.name) {
-                            k.ptx = p.spirv.clone();
-                            // 2026-09-18 (P1 lane-coverage fix): propagate
-                            // the lane-reduction dispatch flag from the PTX
-                            // emitter to the merged runner kernel.
-                            if p.block_per_workitem {
-                                k.block_per_workitem = true;
-                            }
-                            // 2026-09-19 (M1 warp-sliced reductions, plan
-                            // general-machinery): the desc's block_threads
-                            // is what the CUDA lane launches with, and the
-                            // CUDA image is the PTX blob — take the PTX
-                            // emitter's geometry (warp-sliced kernels: 128
-                            // threads = 4 warp slices; the Vulkan lane
-                            // parses LocalSize and ignores this field).
-                            k.block_threads = p.block_threads;
-                            // 2026-09-30 (GEMM 4096³ CUDA IMA fix, BUGS.md):
-                            // the PTX tensor GRID CONTRACT is part of the
-                            // image — `shared_bytes` (the dynamic stage
-                            // arrays) and `ptx_tensor` (the CTA-tile decode
-                            // variant) must travel with the blob. Without
-                            // them the CUDA lane launched the PTX image with
-                            // the SPIR-V grid and zero dynamic shared memory
-                            // (half the CTAs, OOB smem writes → IMA). The
-                            // runner dispatches per lane via
-                            // `briev_accel_cuda_lane()`; Vulkan ignores both
-                            // fields (LocalSize comes from the SPIR-V).
-                            // Undo: remove together with the lane split in
-                            // `dispatch_geometry_stmt`.
-                            k.shared_bytes = p.shared_bytes;
-                            k.ptx_tensor = p.ptx_tensor;
-                        }
-                    }
-                    // 2026-09-30 (Phase 2, item (B)): PTX companion kernels
-                    // (e.g. a split combine) have no SPIR-V twin — carry
-                    // them as CudaOnly projections.
-                    append_ptx_companions(&mut kernels, ptx_kernels);
-                }
-                Err(e) => {
-                    println!(
-                        "note: PTX images unavailable for this program ({e}); CUDA lane skipped"
-                    );
-                }
-            }
-            // 2026-10-01 (bad-ptx-family plan M4): `bad<ptx> fn` kernel
-            // units override the matched node's CUDA-lane image (the fn
-            // name is the bridge key); the derived SPIR-V emission keeps
-            // serving the Vulkan lane. Default-inert with no units.
-            apply_bad_ptx_overrides(
-                items,
-                &mut kernels,
-                std::path::Path::new(&opts.file_path)
-                    .parent()
-                    .map(|p| p.to_path_buf()),
+                &kernels,
+                Some(&analysis.gpu_schedule),
             )?;
+            if let Some(target) = abv.capture {
+                *target = Some(runner);
+                return Ok((String::new(), ".spv"));
+            }
             let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
-            let out_path = out.replace(".ll", ".spv");
+            let out_path = Path::new(&out).with_extension("spv");
+            create_runner_output_dir(&out_path)?;
             if kernels.len() == 1 {
                 std::fs::write(&out_path, &kernels[0].spirv)
-                    .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
-                println!("wrote {}", out_path);
+                    .map_err(|e| format!("cannot write '{}': {}", out_path.display(), e))?;
+                println!("wrote {}", out_path.display());
             } else {
-                let stem = std::path::Path::new(&out_path)
-                    .with_extension("")
+                let stem = out_path.with_extension("")
                     .to_string_lossy()
                     .to_string();
                 for k in &kernels {
@@ -2808,141 +3064,27 @@ fn codegen(
                     println!("wrote {}", p);
                 }
             }
-            // 2026-08-31 (plan abv-gpu-by-default item 4): .abv is PURE GPU
-            // code — emit the standalone runner (a self-contained C program
-            // embedding one .spv per kernel + the reactive scheduler). The
-            // user compiles it with any C compiler; `brievc run x.abv` does
-            // it automatically.
-            // `kernels` was built above (the .spv artifacts' single source);
-            // `brievc run x.abv` (Track A) drives the linked GPU runtime
-            // in-process — no runner .c file, no cc round trip.
+            // 2026-11-29 (ABV runner parity): both routes use the emitted
+            // reactor. The retired CLI loop launched disabled kernels and
+            // derived geometry separately. See the guarded-dispatch fixture.
+            let runner_stem = out_path.with_extension("");
+            let runner_path = runner_stem.with_file_name(format!(
+                "{}_runner.c",
+                runner_stem.file_name().ok_or("missing runner name")?.to_string_lossy()
+            ));
+            std::fs::write(&runner_path, runner.source)
+                .map_err(|e| format!("cannot write '{}': {e}", runner_path.display()))?;
+            stage_accel_runner_runtime(&runner_path)?;
+            println!("wrote {}", runner_path.display());
             if opts.run {
-                let prog = briev_compiler::backend::spirv::runner::prepare_run(
-                    items,
-                    universe,
-                    opts.int_bits,
-                    &kernels,
-                    Some(&analysis.gpu_schedule),
-                )?;
-                let counters = briev_compiler::gpu_rt::run_program(&prog)?;
-                for (k, c) in kernels.iter().zip(counters.iter()) {
-                    println!("[run] node '{}' finished: counter = {}", k.name, c);
-                }
-                output = String::new();
-                return Ok((output, ".spv"));
+                run_accel_runner(&runner_path)?;
+                return Ok((String::new(), ".spv"));
             }
-            let runner = briev_compiler::backend::spirv::runner::emit_runner(
-                items,
-                universe,
-                opts.int_bits,
-                &kernels,
-                Some(&analysis.gpu_schedule),
-            )?;
-            let runner_path = out_path.replace(".spv", "_runner.c");
-            std::fs::write(&runner_path, &runner)
-                .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
-            // The runner #includes the runtime (single TU) — copy the
-            // runtime AND its device drivers beside it.
-            let rt_dir = briev_compiler::resource_root().join("lib/runtime");
-            let rt_dir_out = std::path::Path::new(&runner_path)
-                .parent()
-                .map(|d| d.to_path_buf())
-                .unwrap_or_else(std::path::PathBuf::new);
-            // 2026-09-21 (Family K): the header + the Rust-built
-            // orchestration archive + the driver archive. Runner cc line:
-            //   cc ... runner.c -I. -L. -lbriev_accel_rt -lbriev_gpu_rt -ldl -lpthread -lm
-            let briv_out = briev_compiler::resource_root().join("target/compiler-in-briv");
-            let rt_files = [
-                ("briev_accel_rt.h", rt_dir.as_path()),
-                ("libbriev_accel_rt.a", briv_out.as_path()),
-                ("libbriev_gpu_rt.a", briv_out.as_path()),
-            ];
-            for (rt_file, src_dir) in rt_files {
-                let dest = rt_dir_out.join(rt_file);
-                std::fs::copy(src_dir.join(rt_file), &dest).map_err(|e| {
-                    format!(
-                        "cannot copy runtime '{}' to '{}': {}",
-                        rt_file,
-                        dest.display(),
-                        e
-                    )
-                })?;
-            }
-            println!("wrote {}", runner_path);
             output = String::new();
             ".spv"
         }
         BackendKind::Ptx => {
-            // 2026-09-08 (plan 2026-09-08-ptx-tier-execution S2a): the PTX
-            // tier emits PTX TEXT blobs for the same frontend-selected
-            // kernels the SPIR-V backend lowers (same accel analysis +
-            // normalizer). The blob rides the identical `RunnerKernel` shape
-            // and `emit_runner`/`prepare_run` dispatch — the CUDA driver
-            // JITs the PTX via cuModuleLoadData. S2a surface: GEMM-shaped
-            // kernels only (see build_ptx_kernels' error).
-            let (kernels, ptx_warnings) = briev_compiler::backend::ptx::build_ptx_kernels(
-                items,
-                universe,
-                opts.int_bits,
-                &analysis.accel,
-                &analysis.gpu_schedule,
-            )?;
-            // 2026-09-30 (D28/D29): declared-size alignment warnings.
-            ptx_warnings.iter().for_each(|w| eprintln!("warning: {w}"));
-            let out = determine_out_path(&opts.file_path, opts.out_dir.as_deref())?;
-            let out_path = out.replace(".ll", ".ptx");
-            if kernels.len() == 1 {
-                std::fs::write(&out_path, &kernels[0].spirv)
-                    .map_err(|e| format!("cannot write '{}': {}", out_path, e))?;
-                println!("wrote {}", out_path);
-            } else {
-                let stem = std::path::Path::new(&out_path)
-                    .with_extension("")
-                    .to_string_lossy()
-                    .to_string();
-                for k in &kernels {
-                    let p = format!("{}_{}.ptx", stem, k.name);
-                    std::fs::write(&p, &k.spirv)
-                        .map_err(|e| format!("cannot write '{}': {}", p, e))?;
-                    println!("wrote {}", p);
-                }
-            }
-            let runner = briev_compiler::backend::spirv::runner::emit_runner(
-                items,
-                universe,
-                opts.int_bits,
-                &kernels,
-                Some(&analysis.gpu_schedule),
-            )?;
-            let runner_path = out_path.replace(".ptx", "_runner.c");
-            std::fs::write(&runner_path, &runner)
-                .map_err(|e| format!("cannot write '{}': {}", runner_path, e))?;
-            let rt_dir = briev_compiler::resource_root().join("lib/runtime");
-            let rt_dir_out = std::path::Path::new(&runner_path)
-                .parent()
-                .map(|d| d.to_path_buf())
-                .unwrap_or_else(std::path::PathBuf::new);
-            // 2026-09-21 (Family K): the header + the Rust-built
-            // orchestration archive + the driver archive. Runner cc line:
-            //   cc ... runner.c -I. -L. -lbriev_accel_rt -lbriev_gpu_rt -ldl -lpthread -lm
-            let briv_out = briev_compiler::resource_root().join("target/compiler-in-briv");
-            let rt_files = [
-                ("briev_accel_rt.h", rt_dir.as_path()),
-                ("libbriev_accel_rt.a", briv_out.as_path()),
-                ("libbriev_gpu_rt.a", briv_out.as_path()),
-            ];
-            for (rt_file, src_dir) in rt_files {
-                let dest = rt_dir_out.join(rt_file);
-                std::fs::copy(src_dir.join(rt_file), &dest).map_err(|e| {
-                    format!(
-                        "cannot copy runtime '{}' to '{}': {}",
-                        rt_file,
-                        dest.display(),
-                        e
-                    )
-                })?;
-            }
-            println!("wrote {}", runner_path);
+            emit_ptx_package(items, universe, opts, &analysis)?;
             output = String::new();
             ".ptx"
         }
@@ -3087,6 +3229,137 @@ fn emit_hir_snapshot(
 /// Returns items and universe at the Typed stage, ready for beastpack serialization.
 /// Used by `brievc bounty` — additive new function, no existing paths modified.
 
+fn create_runner_output_dir(path: &Path) -> Result<(), String> {
+    let parent = runner_directory(path);
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("cannot create output dir '{}': {e}", parent.display()))
+}
+
+fn runner_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn accel_runtime_path(name: &str) -> PathBuf {
+    let root = briev_compiler::resource_root();
+    let installed = root.join("lib/runtime").join(name);
+    if installed.is_file() {
+        installed
+    } else {
+        root.join("target/compiler-in-briv").join(name)
+    }
+}
+
+fn accel_archive_paths() -> Result<[PathBuf; 2], String> {
+    let paths = ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"].map(accel_runtime_path);
+    if let Some(path) = paths.iter().find(|path| !path.is_file()) {
+        return Err(format!(
+            "missing GPU runtime '{}'; rebuild or install the compiler with GPU support",
+            path.display()
+        ));
+    }
+    Ok(paths)
+}
+
+fn collect_accel_link_inputs(
+    out: &Path,
+    resolver: &briev_compiler::import_resolver::ImportResolver,
+    no_link: bool,
+    objects: &mut Vec<PathBuf>,
+    protocol_libs: &mut Vec<String>,
+) -> Result<(), String> {
+    if no_link {
+        return Ok(());
+    }
+    if let Some((_, runner)) = &resolver.accelerated_module {
+        // The generated object must precede the runtime archives it references.
+        objects.push(compile_abv_object(out, runner)?);
+        objects.extend(accel_archive_paths()?);
+        protocol_libs.push("pthread".into());
+        return Ok(());
+    }
+    let checkout = briev_compiler::resource_root().join("target/compiler-in-briv");
+    let archives = ["libbriev_accel_rt.a", "libbriev_gpu_rt.a"].map(|name| checkout.join(name));
+    if archives.iter().all(|path| path.is_file()) {
+        objects.extend(archives);
+        objects.sort();
+        objects.dedup();
+    } else {
+        eprintln!("[briev] accel runtime archives not built — CPU lane only");
+    }
+    Ok(())
+}
+
+fn compile_abv_object(out: &Path, runner: &RunnerArtifact) -> Result<PathBuf, String> {
+    let source = out.with_extension("abv-import.c");
+    let object = out.with_extension("abv-import.o");
+    std::fs::write(&source, briev_compiler::abv_import::bridge_source(runner)?)
+        .map_err(|e| format!("cannot write '{}': {e}", source.display()))?;
+    let header = accel_runtime_path("briev_accel_rt.h");
+    let include = header.parent().ok_or("GPU runtime header needs a directory")?;
+    let status = Command::new("clang")
+        .args(["-O2", "-fPIC", "-pthread", "-I"])
+        .arg(include)
+        .arg("-c")
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .status()
+        .map_err(|e| format!("cannot compile accelerated import with clang: {e}"))?;
+    if !status.success() {
+        return Err(format!("clang failed to compile accelerated import '{}'", source.display()));
+    }
+    Ok(object)
+}
+
+fn stage_accel_runner_runtime(runner: &Path) -> Result<(), String> {
+    let directory = runner_directory(runner);
+    for name in ["briev_accel_rt.h", "libbriev_accel_rt.a", "libbriev_gpu_rt.a"] {
+        let source = accel_runtime_path(name);
+        let dest = directory.join(name);
+        if std::fs::canonicalize(&source).ok().zip(std::fs::canonicalize(&dest).ok())
+            .is_some_and(|(src, dst)| src == dst) {
+            continue;
+        }
+        std::fs::copy(&source, &dest)
+            .map_err(|e| format!("cannot stage GPU runtime '{}': {e}", source.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn link_accel_runner(runner: &Path) -> Result<PathBuf, String> {
+    let runner = std::fs::canonicalize(runner)
+        .map_err(|e| format!("cannot locate GPU runner '{}': {e}", runner.display()))?;
+    let directory = runner_directory(&runner);
+    let binary = runner.with_extension("");
+    let linked = Command::new("cc")
+        .args(["-O2", "-DBRIEV_RUN_SUMMARY", "-I"])
+        .arg(directory)
+        .arg(&runner)
+        .arg(directory.join("libbriev_accel_rt.a"))
+        .arg(directory.join("libbriev_gpu_rt.a"))
+        .args(["-ldl", "-lpthread", "-lm", "-o"])
+        .arg(&binary)
+        .status()
+        .map_err(|e| format!("cannot start cc for GPU runner: {e}"))?;
+    if !linked.success() {
+        return Err(format!("GPU runner link failed ({linked})"));
+    }
+    std::fs::canonicalize(&binary)
+        .map_err(|e| format!("cannot locate GPU runner executable '{}': {e}", binary.display()))
+}
+
+fn run_accel_runner(runner: &Path) -> Result<(), String> {
+    let binary = link_accel_runner(runner)?;
+    let status = Command::new(&binary).status()
+        .map_err(|e| format!("cannot start GPU runner '{}': {e}", binary.display()))?;
+    if !status.success() {
+        return Err(format!("GPU runner failed ({status})"));
+    }
+    Ok(())
+}
+
 /// Determine the output `.ll` file path from the input path and optional output directory.
 fn determine_out_path(file_path: &str, out_dir: Option<&str>) -> Result<String, String> {
     let p = Path::new(file_path);
@@ -3095,15 +3368,8 @@ fn determine_out_path(file_path: &str, out_dir: Option<&str>) -> Result<String, 
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("cannot determine output path from '{}'", file_path))?;
 
-    let parent = match out_dir {
-        Some(dir) => dir.trim_end_matches('/').to_string(),
-        None => p
-            .parent()
-            .map(|d| d.to_string_lossy().to_string())
-            .unwrap_or_else(|| ".".to_string()),
-    };
-
-    Ok(format!("{}/{}.ll", parent, base))
+    let parent = out_dir.map(Path::new).unwrap_or_else(|| runner_directory(p));
+    Ok(parent.join(format!("{base}.ll")).to_string_lossy().into_owned())
 }
 
 /// 2026-09-22: whether any top-level item is an authored machine entry —

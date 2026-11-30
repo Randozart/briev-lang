@@ -75,6 +75,7 @@ typedef int (*cu_mem_alloc)(CUdeviceptr*, size_t);
 typedef int (*cu_mem_free)(CUdeviceptr);
 typedef int (*cu_memcpy_htod)(CUdeviceptr, const void*, size_t);
 typedef int (*cu_memcpy_dtoh)(void*, CUdeviceptr, size_t);
+typedef int (*cu_memcpy_htod_async)(CUdeviceptr, const void*, size_t, CUstream);
 // CUDA_MEMCPY2D shim (driver ABI, 64-bit Linux: 16 eight-byte fields,
 // no padding surprises). Only the host→device pitched form is used.
 #define CU_MEMORYTYPE_HOST 1
@@ -138,6 +139,18 @@ static cu_mem_host_free p_cuMemFreeHost = NULL;
 static cu_module_unload p_cuModuleUnload = NULL;
 static cu_ctx_destroy p_cuCtxDestroy = NULL;
 static cu_stream_create p_cuStreamCreate = NULL;
+
+static int cu_prepared_context_requested;
+static cu_memcpy_htod_async cu_batch_upload;
+static uint64_t *cu_batch_scalars;
+
+void briev_cuda_request_prepared_context(int enabled) {
+    cu_prepared_context_requested = enabled;
+}
+
+int briev_cuda_can_batch(void) {
+    return cu_batch_scalars != NULL;
+}
 
 /// One compiled PTX kernel + its device resources.
 typedef struct {
@@ -216,7 +229,8 @@ static int cu_resolve(void) {
         p_cuCtxCreate == NULL || p_cuModuleLoadData == NULL ||
         p_cuModuleGetFunction == NULL || p_cuMemAlloc == NULL ||
         p_cuMemcpyHtoD == NULL || p_cuMemcpyDtoH == NULL ||
-        p_cuLaunchKernel == NULL || p_cuStreamSynchronize == NULL) {
+        p_cuLaunchKernel == NULL || p_cuStreamSynchronize == NULL ||
+        p_cuStreamCreate == NULL || p_cuCtxDestroy == NULL) {
         dlclose(cu_lib);
         cu_lib = NULL;
         return 0;
@@ -256,6 +270,30 @@ static int briev_dev_cuda_available(void) {
     return 0;
 }
 
+// 2026-11-30: The legacy context accepted synchronous copies but returned
+// INVALID_CONTEXT for the prepared command stream's asynchronous transfers.
+static int cuda_open_prepared_context(void) {
+    if (!cu_prepared_context_requested || !p_cuCtxCreate_v4) return 0;
+    cu_memcpy_htod_async upload = dlsym(cu_lib, "cuMemcpyHtoDAsync_v2");
+    cu_mem_alloc alloc = dlsym(cu_lib, "cuMemAlloc_v2");
+    cu_mem_free release = dlsym(cu_lib, "cuMemFree_v2");
+    cu_memcpy_htod copy_to = dlsym(cu_lib, "cuMemcpyHtoD_v2");
+    cu_memcpy_dtoh copy_from = dlsym(cu_lib, "cuMemcpyDtoH_v2");
+    cu_mem_host_alloc pin = dlsym(cu_lib, "cuMemHostAlloc");
+    cu_ctx_destroy close = dlsym(cu_lib, "cuCtxDestroy_v2");
+    if (!upload || !alloc || !release || !copy_to || !copy_from || !pin || !close ||
+        !p_cuMemFreeHost) return 0;
+    if (p_cuCtxCreate_v4(&cu_ctx, NULL, CU_CTX_SCHED_AUTO, cu_device)) return 0;
+    p_cuMemAlloc = alloc;
+    p_cuMemFree = release;
+    p_cuMemcpyHtoD = copy_to;
+    p_cuMemcpyDtoH = copy_from;
+    p_cuMemAllocHost = pin;
+    p_cuCtxDestroy = close;
+    cu_batch_upload = upload;
+    return 1;
+}
+
 static int briev_dev_cuda_init(void) {
     int verbose = g_verbose;
     if (!cu_resolve()) {
@@ -284,12 +322,17 @@ static int briev_dev_cuda_init(void) {
     if (p_cuCtxCreate_v4 == NULL && cu_lib != NULL) {
         p_cuCtxCreate_v4 = (cu_ctx_create_v4)dlsym(cu_lib, "cuCtxCreate_v4");
     }
-    if (p_cuCtxCreate(&cu_ctx, CU_CTX_SCHED_AUTO, cu_device) != CUDA_SUCCESS) {
+    if (!cuda_open_prepared_context() &&
+        p_cuCtxCreate(&cu_ctx, CU_CTX_SCHED_AUTO, cu_device) != CUDA_SUCCESS) {
         if (verbose) fprintf(stderr, "[briev_accel/cuda] cuCtxCreate failed\n");
         return 0;
     }
-    if (p_cuStreamCreate(&cu_stream, 0x01u /* CU_STREAM_NON_BLOCKING */) != CUDA_SUCCESS) {
-        p_cuStreamCreate(&cu_stream, 0u);
+    if (p_cuStreamCreate(&cu_stream, 0x01u /* CU_STREAM_NON_BLOCKING */) != CUDA_SUCCESS &&
+        p_cuStreamCreate(&cu_stream, 0u) != CUDA_SUCCESS) {
+        p_cuCtxDestroy(cu_ctx);
+        cu_ctx = NULL;
+        cu_batch_upload = NULL;
+        return 0;
     }
     if (p_cuDeviceGetName(cu_device_name, (int)sizeof(cu_device_name), cu_device) != CUDA_SUCCESS) {
         snprintf(cu_device_name, sizeof(cu_device_name), "cuda:%d", chosen);
@@ -412,8 +455,8 @@ static int briev_dev_cuda_set_shared_bytes(void* handle, uint32_t n) {
 // (ceil(nx/64), ny, 1) — the kernel reconstructs i = y*nx + x from
 // %ctaid.y/%ctaid.x/%tid.x, the same convention as the SPIR-V 2D dispatch.
 // One param: the projection pointer (kernel `.param .b64 param0`).
-static int cuda_launch_grid(BrievCudaKernel* k, size_t nx, size_t ny,
-                            size_t shared_bytes, int sync) {
+static int cuda_enqueue_grid(BrievCudaKernel* k, size_t nx, size_t ny,
+                             size_t shared_bytes) {
     unsigned bx = k->block_threads > 0 ? k->block_threads : cu_local_x;
     unsigned gx = (unsigned)((nx + bx - 1) / bx);
     unsigned gy = (unsigned)ny;
@@ -435,7 +478,13 @@ static int cuda_launch_grid(BrievCudaKernel* k, size_t nx, size_t ny,
         }
         return 0;
     }
-    rc = p_cuStreamSynchronize(cu_stream);
+    return 1;
+}
+
+static int cuda_launch_grid(BrievCudaKernel* k, size_t nx, size_t ny,
+                            size_t shared_bytes, int sync) {
+    if (!cuda_enqueue_grid(k, nx, ny, shared_bytes)) return 0;
+    int rc = p_cuStreamSynchronize(cu_stream);
     if (!sync) {
         // 2026-09-14 (gpu_schedule Phase 2): async submit — the stream
         // orders the kernels; no host wait. The sync happens at download.
@@ -449,18 +498,9 @@ static int cuda_launch_grid(BrievCudaKernel* k, size_t nx, size_t ny,
     return rc == CUDA_SUCCESS;
 }
 
-// Full-copy launch: seeds the persistent page-locked host mirror + device
-// working set on the first call (that is when the projection size becomes
-// known — the same lazy-prime pattern as the Vulkan driver's `launch`),
-// then upload, dispatch, download into `proj_out`. Afterwards `mapped()`
-// returns the mirror and the resident path (launch_dev2d) takes over.
-static int briev_dev_cuda_launch(void* handle, const void* proj, size_t proj_bytes,
-                                 size_t global_n, void* proj_out) {
+int briev_cuda_prepare(void *handle, size_t proj_bytes) {
+    BrievCudaKernel *k = handle;
     int verbose = g_verbose;
-    BrievCudaKernel* k = (BrievCudaKernel*)handle;
-    if (!k || !k->func) {
-        return 0;
-    }
     if (k->mapped_host == NULL || k->bytes < proj_bytes) {
         if (g_verbose) fprintf(stderr, "[cuda] launch prime bytes=%zu (shared)\n", proj_bytes);
         // 2026-09-14 (gpu_schedule Phase 0): the program-level shared buffer
@@ -483,6 +523,146 @@ static int briev_dev_cuda_launch(void* handle, const void* proj, size_t proj_byt
         k->dev = g_shared_dev;
         k->bytes = g_shared_bytes;
     }
+    if (cu_batch_upload && !cu_batch_scalars) {
+        void *slots = NULL;
+        if (!p_cuMemAllocHost(&slots, BRIEV_PREPARED_BATCH_CAP * sizeof(uint64_t), 0))
+            cu_batch_scalars = slots;
+    }
+    return k->bytes >= proj_bytes;
+}
+
+int briev_cuda_prepared_io(void *handle, size_t offset, void *data, size_t bytes, int upload) {
+    BrievCudaKernel *k = handle;
+    if (offset > k->bytes || bytes > k->bytes - offset) return 0;
+    if (p_cuStreamSynchronize(cu_stream) != CUDA_SUCCESS) return 0;
+    return (upload ? p_cuMemcpyHtoD(k->dev + offset, data, bytes)
+                   : p_cuMemcpyDtoH(data, k->dev + offset, bytes)) == CUDA_SUCCESS;
+}
+
+int briev_cuda_prepared_dispatch(void *owner, void *image, size_t x, size_t y) {
+    BrievCudaKernel *k = image;
+    k->dev = ((BrievCudaKernel *)owner)->dev;
+    if (k->block_per_workitem) x *= k->block_threads;
+    return cuda_launch_grid(k, x, y, k->shared_bytes, 1);
+}
+
+static int cuda_enqueue_prepared(BrievCudaKernel *owner, const BrievPreparedCommand *cmd,
+                                 uint64_t *slot) {
+    if (cmd->kind == BRIEV_PREPARED_SCALAR) {
+        size_t offset = cmd->scalar.offset, bytes = cmd->scalar.bytes;
+        if ((bytes != 4 && bytes != 8) || offset > owner->bytes ||
+            bytes > owner->bytes - offset) return 0;
+        memcpy(slot, &cmd->scalar.value, bytes);
+        return cu_batch_upload(owner->dev + offset, slot,
+            bytes, cu_stream) == CUDA_SUCCESS;
+    }
+    BrievCudaKernel *k = cmd->dispatch.kernel;
+    if (cmd->kind != BRIEV_PREPARED_DISPATCH || !k || !k->func) return 0;
+    size_t x = cmd->dispatch.x;
+    if (k->block_per_workitem) {
+        if (k->block_threads && x > SIZE_MAX / k->block_threads) return 0;
+        x *= k->block_threads;
+    }
+    k->dev = owner->dev;
+    return cuda_enqueue_grid(k, x, cmd->dispatch.y, k->shared_bytes);
+}
+
+int briev_cuda_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
+    if (!owner || !briev_cuda_can_batch() || !count || count > BRIEV_PREPARED_BATCH_CAP)
+        return 0;
+    size_t i = 0;
+    while (i < count && cuda_enqueue_prepared(owner, commands + i, cu_batch_scalars + i)) ++i;
+    // A failed enqueue may leave a prefix in flight. Drain it before the
+    // session can release or reuse the pinned staging slots.
+    return p_cuStreamSynchronize(cu_stream) == CUDA_SUCCESS && i == count;
+}
+
+typedef struct CUgraph_st *CUgraph;
+typedef struct CUgraphExec_st *CUgraphExec;
+typedef int (*CudaGraphBegin)(CUstream, int);
+typedef int (*CudaGraphEnd)(CUstream, CUgraph *);
+typedef int (*CudaGraphInstantiate)(CUgraphExec *, CUgraph, unsigned long long);
+typedef int (*CudaGraphDestroy)(CUgraph);
+typedef int (*CudaGraphExecDestroy)(CUgraphExec);
+typedef int (*CudaGraphLaunch)(CUgraphExec, CUstream);
+
+typedef struct {
+    CUgraphExec executable;
+    uint64_t *scalars;
+    CudaGraphExecDestroy destroy;
+    CudaGraphLaunch launch;
+} CudaPreparedRecording;
+
+static CUgraph cuda_capture_batch(void *owner, const BrievPreparedCommand *commands,
+                                  size_t count, uint64_t *slots, CudaGraphDestroy destroy) {
+    CudaGraphBegin begin = dlsym(cu_lib, "cuStreamBeginCapture_v2");
+    CudaGraphEnd end = dlsym(cu_lib, "cuStreamEndCapture");
+    const int capture_thread_local = 1;
+    if (!begin || !end || begin(cu_stream, capture_thread_local)) return NULL;
+    size_t i = 0;
+    while (i < count && cuda_enqueue_prepared(owner, commands + i, slots + i)) ++i;
+    CUgraph graph = NULL;
+    int status = end(cu_stream, &graph);
+    if (!status && i == count) return graph;
+    if (graph) destroy(graph);
+    return NULL;
+}
+
+void *briev_cuda_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count) {
+    if (!owner || !briev_cuda_can_batch() || !count || count > BRIEV_PREPARED_BATCH_CAP)
+        return NULL;
+    CudaGraphInstantiate instantiate = dlsym(cu_lib, "cuGraphInstantiateWithFlags");
+    CudaGraphDestroy drop_graph = dlsym(cu_lib, "cuGraphDestroy");
+    CudaPreparedRecording recording = {
+        .destroy = dlsym(cu_lib, "cuGraphExecDestroy"), .launch = dlsym(cu_lib, "cuGraphLaunch")
+    };
+    if (!instantiate || !drop_graph || !recording.destroy || !recording.launch) return NULL;
+    CudaPreparedRecording *saved = malloc(sizeof(*saved));
+    if (!saved) return NULL;
+    // CUDA Graph nodes retain host pointers. Give this recording its own
+    // immutable pinned slots so a later fresh batch cannot change its bytes.
+    void *slots = NULL;
+    if (p_cuMemAllocHost(&slots, count * sizeof(uint64_t), 0)) {
+        free(saved);
+        return NULL;
+    }
+    recording.scalars = slots;
+    CUgraph graph = cuda_capture_batch(owner, commands, count, recording.scalars, drop_graph);
+    int ok = graph && !instantiate(&recording.executable, graph, 0);
+    if (graph) drop_graph(graph);
+    *saved = recording;
+    if (ok) return saved;
+    briev_cuda_drop_batch(saved);
+    return NULL;
+}
+
+int briev_cuda_replay_batch(void *handle) {
+    CudaPreparedRecording *recording = handle;
+    int launched = recording->launch(recording->executable, cu_stream);
+    int completed = p_cuStreamSynchronize(cu_stream);
+    return launched == CUDA_SUCCESS && completed == CUDA_SUCCESS;
+}
+
+void briev_cuda_drop_batch(void *handle) {
+    CudaPreparedRecording *recording = handle;
+    if (recording->executable) recording->destroy(recording->executable);
+    p_cuMemFreeHost(recording->scalars);
+    free(recording);
+}
+
+// Full-copy launch: seeds the persistent page-locked host mirror + device
+// working set on the first call (that is when the projection size becomes
+// known — the same lazy-prime pattern as the Vulkan driver's `launch`),
+// then upload, dispatch, download into `proj_out`. Afterwards `mapped()`
+// returns the mirror and the resident path (launch_dev2d) takes over.
+static int briev_dev_cuda_launch(void* handle, const void* proj, size_t proj_bytes,
+                                 size_t global_n, void* proj_out) {
+    int verbose = g_verbose;
+    BrievCudaKernel* k = (BrievCudaKernel*)handle;
+    if (!k || !k->func) {
+        return 0;
+    }
+    if (!briev_cuda_prepare(k, proj_bytes)) return 0;
     memcpy(k->mapped_host, proj, proj_bytes);
     if (p_cuMemcpyHtoD(k->dev, k->mapped_host, proj_bytes) != CUDA_SUCCESS) {
         if (verbose) fprintf(stderr, "[briev_accel/cuda] HtoD failed\n");
@@ -661,6 +841,35 @@ static int briev_dev_cuda_download_dev(void* handle) {
     return p_cuMemcpyDtoH(k->mapped_host, k->dev, k->bytes) == CUDA_SUCCESS;
 }
 
+// 2026-11-29: the resident projection includes input and intermediate arrays.
+// Pull only the written spans requested by the runtime. Removing this callback
+// restores the full-copy path through briev_dev_cuda_download_dev.
+static int briev_dev_cuda_download_ranges(void* handle,
+                                         const BrievTransferRange* ranges,
+                                         uint32_t count) {
+    BrievCudaKernel* k = (BrievCudaKernel*)handle;
+    if (!k || !k->mapped_host || !k->dev || !k->bytes) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const BrievTransferRange* r = &ranges[i];
+        if (r->offset > k->bytes || r->bytes > k->bytes - r->offset) {
+            return -1;
+        }
+    }
+    if (p_cuStreamSynchronize(cu_stream) != CUDA_SUCCESS) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        const BrievTransferRange* r = &ranges[i];
+        if (p_cuMemcpyDtoH((char*)k->mapped_host + r->offset,
+                          k->dev + r->offset, r->bytes) != CUDA_SUCCESS) {
+            return -1;
+        }
+    }
+    return 1;
+}
+
 static void briev_dev_cuda_destroy_kernel(void* handle) {
     BrievCudaKernel* k = (BrievCudaKernel*)handle;
     if (!k) {
@@ -678,6 +887,9 @@ static void briev_dev_cuda_shutdown(void) {
     if (cu_stream && p_cuStreamSynchronize) {
         p_cuStreamSynchronize(cu_stream);
     }
+    if (cu_batch_scalars) p_cuMemFreeHost(cu_batch_scalars);
+    cu_batch_scalars = NULL;
+    cu_batch_upload = NULL;
     if (g_shared_host && p_cuMemFreeHost) {
         p_cuMemFreeHost(g_shared_host);
         g_shared_host = NULL;
@@ -733,4 +945,5 @@ BrievDeviceDriver briev_dev_cuda = {
     briev_dev_cuda_push_strided,
     // 2026-09-18 (P1 lane-coverage fix): block-per-workitem dispatch flag.
     briev_dev_cuda_set_block_per_workitem,
+    briev_dev_cuda_download_ranges,
 };

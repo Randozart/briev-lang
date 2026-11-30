@@ -6196,14 +6196,14 @@ fn test_no_schema_import_no_validation() {
     let _output = backend.generate(&program, None);
     // 2026-10-15 (lifecycle laws): the termination warning now fires for a
     // program with no reachable terminator — this test's program is a bare
-    // StateDecl (a zombie by the new rule), so assert the SCHEMA contract
+    // StateDecl with no explicit terminator, so assert the SCHEMA contract
     // specifically: no schema-validation warnings, not an empty warning
     // list.
     assert!(
         backend
             .warnings()
             .iter()
-            .all(|w| w.contains("no path ends this program")),
+            .all(|w| w.contains("no explicit termination path found")),
         "no schema import should produce no schema warnings: {:?}",
         backend.warnings()
     );

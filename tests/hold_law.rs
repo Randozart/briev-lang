@@ -98,11 +98,12 @@ fn mechanism_body_uses_hold_and_through() {
 }
 
 #[test]
-fn top_level_when_is_rejected_with_fix() {
-    let err = parse_err("let x: Bool = true;\nwhen x { x = true; }\n");
-    assert!(err.contains("hold"), "{err}");
-    assert!(err.contains("runtime guard"), "{err}");
+fn top_level_when_is_a_script_guard() {
+    let items = parse("let x: Bool = true;\nwhen x { x = false; };\n");
+    assert!(matches!(&items[1], TopLevel::Statement(s)
+        if matches!(s.as_ref(), briev_compiler::ast::Statement::Guarded(..))));
 }
+
 
 #[test]
 fn obj_body_when_is_rejected_with_fix() {

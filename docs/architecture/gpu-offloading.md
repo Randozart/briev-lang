@@ -175,17 +175,39 @@ ggml-cuda same-GPU anchors: GEMV 0.213ms (we win batched: 0.205ms), GEMM
 10.9ms / 12.6 TFLOP/s (our tiled: 42%; the gap IS tensor cores — their
 number on a SIMT-peak card is an fp16/tf32 path).
 
-### `brievc run x.abv` (Track A)
+### `brievc run x.abv`
 
-The RT (lib/runtime/briev_accel_rt.c) is compiled into brievc by build.rs
-(cc/ar probe-gated; the RT dlopens libvulkan at init — no link-time
-dependency). `run` reuses the SPIR-V backend's kernels + `prepare_run`
-(runner.rs — the run program shares ssbo_layout and dispatch geometry
-with the C runner: one source of truth) and drives the node phase machine
-in-process over FFI (src/gpu_rt.rs). Observable outputs: first+last
-element of each written field. The two-pass floor exists because the
-first resident launch takes the full-copy fallback (lazy staging alloc)
-and never seeds.
+The CLI links and executes the same generated host runner that `build`
+emits. The runner evaluates node guards, seeds host state, selects the
+device-specific dispatch geometry and downloads observable results. CLI
+runs include first and last array elements in the final state report and
+propagate link or execution failures. The host link uses `cc` and the GPU
+runtime archives staged alongside the source. The runtime loads device
+drivers dynamically. Installed compiler packages include the archives
+under `lib/runtime`.
+
+Measure host compilation and device initialization as cold-start costs.
+For steady-state measurements, use a linked runner and match the reference's
+input update, dispatch, synchronization and readback boundaries.
+
+A native `.bv` import compiles the `.abv` source in its own pipeline.
+The runner artifact carries the same checked buffer table used to generate
+the C interface. The import resolver uses that table to synthesize the
+alias receiver's typed `run` member. The final native link includes the
+generated runner and an adapter to its typed C entry point. The adapter
+serializes calls because the runner and device runtime own static state.
+Each invocation still has a fresh GPU lifecycle and transactional output
+publication. The initial native link supports one accelerator module.
+
+The [runner guide](../guides/running-abv.md) gives the shell and native-host
+entry points, including the current runtime lifecycle.
+
+Native library mode uses the same scheduler with typed, named bindings.
+Each call validates its buffer descriptors, seeds private state, and owns
+the device runtime until shutdown. The native launch wrappers check readback
+at each dispatch boundary so later projection reuse cannot overwrite a
+previously observed array. The wrapper publishes caller outputs only after
+the reactor finishes successfully.
 
 ### Resident-launch soundness gate for `.bv` (Track B)
 
@@ -200,6 +222,33 @@ is_write fields); anything else keeps the exact full-copy path. The gate
 is all-or-nothing per program: mixed resident/full-copy is unsound
 (full-copy packs the stale staging into VRAM). CPU-fallback coherence:
 `briev_accel_invalidate_resident` clears the seed after any CPU body.
+
+Both resident readback entry points scatter descriptor fields marked written.
+The generated runner uses the schedule's write set for ordinary kernel nodes.
+Authored PTX overrides and fused or split kernels retain conservative staging
+until their effects are carried by the emitted images. For known writes, CUDA
+requests the union of their projection byte ranges from device memory, then
+scatters in descriptor order. It waits for the stream even for an empty write
+set. Read-only buffers and host-owned counters stay out of this transfer. A
+failed ranged readback leaves host state untouched. Other drivers use their
+existing staging path. Image downloads use a separate driver callback.
+
+Derived CUDA kernels admit binary16 and binary32 arrays on the floating
+path. The typed integer path admits one-dimensional signed 64-bit arrays
+in flat nodes with a constant work-item count. Each access uses the
+work-item index directly. The operations are literals, loads, stores,
+negation and wrapping addition, subtraction and multiplication. The
+builder resolves the array representation through the casting graph and
+checks the projection extent before emitting PTX. Unqualified cases
+produce a diagnostic in a PTX-only build and use the portable path in a
+dual-image build.
+
+For an unsplit promoted binary32 reduction whose additive accumulator
+update addresses the same cell read by normalization, one warp publishes
+the source accumulator. It adds the incoming value to the reduced
+contribution, stores the result, then normalizes. The block rejoins after
+the write. Split reductions need a separate effect and storage contract
+because their intermediate records occupy the accumulator projection.
 
 ### The buffer-contract Foreach fix (found BY the gate's negative test)
 
@@ -226,3 +275,32 @@ Canonical type spelling is `Bit<N>` (BUGS.md "Bits tripwire"); the
 de-hashtag purge (fundamentals + protocols bare, hashword mechanisms
 stay) is planned in docs/plans/2026-09-01-float16-float-join-and-purge.md
 — Float16 : Float already landed as the first bare fundamental join.
+
+### Prepared native imports
+
+The import receiver provides prepare, execute, typed per-port upload/read,
+and close alongside its one-shot run method. A generation-checked session
+holds the runtime, compiled pipelines and a single projection for all kernel
+nodes. Imported arrays remain addressable until close. Their device lifetimes
+extend past their last GPU consumer because a later host read can observe
+them. Both device images and the host tables use this same layout.
+
+The generated host scheduler drives both entry points. A prepared execution
+derives an ordered stream of scalar copies and dispatch commands from the
+same guards, extents and per-kernel field tables used for synchronous
+execution. Each scalar command owns the bytes visible when it was enqueued.
+A host observation, a full command buffer, or execution completion drains
+pending work. The host receives a result only after the required device work
+has completed. Vulkan records a fresh command buffer with transfer and
+compute dependencies. CUDA uses one ordered stream and drains it once per
+batch, with scalar values in pinned staging slots. Drivers without the
+required CUDA context or staging support use the synchronous path.
+The scheduler still derives the commands on every execution. After an
+uninterrupted batch repeats, its recording can be reused when all command
+operands match. Equality checks the command order and kinds, scalar offsets,
+widths and bytes, and the dispatch kernel handles and extents. Stable
+bindings come from prepared-session ownership. Input array uploads may
+change the device bytes at those bindings. Host observations, capacity
+flushes, differing commands, and unavailable recording support use fresh
+batches. Close releases the recording before the resources it borrows.
+[Native usage](../guides/running-abv.md#prepare-once-from-native-briev)

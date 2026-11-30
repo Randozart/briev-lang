@@ -451,7 +451,7 @@ impl<'a> Parser<'a> {
 
     /// True when the current token is a statement modifier and the run of
     /// modifiers ahead terminates at `foreach`.
-    fn statement_modifiers_target_foreach(&self) -> bool {
+    pub(super) fn statement_modifiers_target_foreach(&self) -> bool {
         let mut i = self.pos;
         loop {
             match self.tokens.get(i).map(|(t, _)| t) {

@@ -11,15 +11,17 @@
 # authored kernel's decode/addressing and the bridge's merge geometry.
 #
 # Usage: bad_ptx_gate.sh [fixture.abv]
-set -uo pipefail
+set -euo pipefail
 
 FIXTURE=${1:-examples/gpu/bad_override.abv}
 N=1024
 
-OUT=$(mktemp -d /tmp/opencode/bptxgate.XXXXXX)
+OUT=$(mktemp -d)
+BRIEVC=${BRIEVC:-./target/release/brievc}
 NAME=$(basename "${FIXTURE%.abv}")
 
-./target/release/brievc build "$FIXTURE" --out "$OUT" | grep -E "bad<ptx>" || true
+"$BRIEVC" build "$FIXTURE" --out "$OUT" | tee "$OUT/build.log"
+rg -q "CUDA image overridden" "$OUT/build.log"
 RUNNER="$OUT/${NAME}_runner.c"
 [ -f "$RUNNER" ] || { echo "no runner generated"; exit 1; }
 
@@ -60,6 +62,7 @@ tail = f'''
     }}
     printf("GATE {NAME}: max_abs=%.2e -> %s\\n",
            max_abs, max_abs < 1e-6 ? "PASS" : "FAIL");
+    if (max_abs >= 1e-6) return 21;
   }}
 '''
 
@@ -69,12 +72,11 @@ open(runner_path, 'w').write(src)
 print("gate harness injected", file=sys.stderr)
 PYEOF
 
-cc -O2 -I"$OUT" -L"$OUT" -o "$OUT/gate" "$RUNNER" -lbriev_accel_rt -lbriev_gpu_rt -lvulkan -lOpenCL -lcuda -lpthread -lm || {
-    echo "gate compile failed"; exit 1;
-}
-
-echo "== CUDA lane (authored bad<ptx> unit) =="
-BRIEV_ACCEL_DEVICE=cuda "$OUT/gate" 2>/dev/null | grep GATE || true
-echo "== VULKAN lane (derived SPIR-V) =="
-BRIEV_ACCEL_DEVICE=vulkan "$OUT/gate" 2>/dev/null | grep GATE || true
+"$BRIEVC" link "$RUNNER"
+for backend in cuda vulkan; do
+    BRIEV_ACCEL_DEVICE="$backend" BRIEV_ACCEL_VERBOSE=1 "$OUT/${NAME}_runner" \
+        >"$OUT/$backend.out" 2>"$OUT/$backend.log"
+    rg -q "compiled on '$backend'" "$OUT/$backend.log"
+    rg "GATE ${NAME}: .*PASS" "$OUT/$backend.out"
+done
 echo "artifacts: $OUT"
