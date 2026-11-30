@@ -1,3 +1,30 @@
+## 2026-11-30 — `const NAME: Bool = …` emitted the `true`/`false` keyword into an i8 global
+
+**Symptom.** A top-level `const FLAG: Bool = false;` emitted
+`@FLAG = constant i8 false`; LLVM rejected the module ("constant expression
+type mismatch: got type 'i1' but expected 'i8'"). The analogous plain-global
+`let done: Bool = false;` path was already fixed on 2026-11-11; `const` did not
+get the same `1`/`0` treatment.
+
+**Cause.** The `TopLevel::Constant` declaration printer mapped `Expr::Bool(b)`
+to the `true`/`false` keyword regardless of the LLVM storage type. Bool storage
+is an integer slot (`i8` for a module-scope const/global and for a Bool `%State`
+field), and the keyword form is only valid in an `i1` position. The plain-global
+printer had its own inline `1`/`0` fix, so the two declaration forms had
+diverged.
+
+**Fix.** One shared rule, `bool_literal_as_llvm_const` (`src/backend/llvm/mod.rs`),
+renders a Bool literal as the width-agnostic integer `1`/`0`. The `const`
+printer (value + dedup key), the plain-global printer, and the counted-loop phi
+seed (`loop_engine/counter.rs`) all route through it, so no boolean constant
+initialiser can spell the keyword again.
+
+Regression: `tests/directives/const_bool_global.bv` (EXPECT-STDOUT 6),
+`test_const_bool_global_emits_integer_constant` and
+`test_countdown_bool_field_phi_seeds_integer` (`src/backend/llvm/tests.rs`).
+
+**Status.** Fixed 2026-11-30.
+
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
 At `937ca53d5`, the Ubuntu package printed `1.87476027` for `sweep_sparse` and

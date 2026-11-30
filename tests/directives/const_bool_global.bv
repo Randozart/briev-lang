@@ -1,0 +1,18 @@
+// 2026-11-30 regression (issue #176): a top-level `const NAME: Bool = false;`
+// emitted the `true`/`false` keyword into an i8 global, so LLVM rejected the
+// module ("constant expression type mismatch: got type 'i1' but expected
+// 'i8'"). Bool storage is an integer slot, so every boolean constant
+// initialiser must lower to 1/0 — the rule the plain-global `let` path adopted
+// on 2026-11-11. This exercises both polarities and reads them at runtime.
+// EXPECT-STDOUT: 6
+const FLAG: Bool = false;
+const ON: Bool = true;
+let done: Bool = false;
+let x: Int = 0;
+node main [done == false][done] {
+    when FLAG { x = 1; };
+    when ON { x = x + 6; };
+    Print#(x); Print#('\n');
+    done = true;
+    term;
+};
