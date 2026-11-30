@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// spec: 17.1
+// Issue #179: fresh_string must copy BYTES. A String's [len] header is the
+// stored byte length (`::Length`); CharCount# is the UTF-8 codepoint count
+// and is strictly smaller for multi-byte text. The pre-fix body used the
+// character count as the byte length, so "h\xc3\xa9llo" (8 bytes, 6 chars)
+// copied only 6 payload bytes and stored 6 in its header.
+//
+// This fixture pins all three observable facts for the copy:
+//   - ::Length is the source's byte count (8), not its char count (6);
+//   - the content is byte-identical (equality + per-byte values + the NUL);
+//   - CharCount# survives (bytes copied exactly, so chars follow).
+// Golden:
+//   src bytes=8 chars=6
+//   cpy bytes=8 chars=6
+//   eq=true
+//   bytes=104,195,131,194,169,108,108,111,
+//   tail=0
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    let src: String = "h\xc3\xa9llo";          // 8 bytes, 6 UTF-8 chars
+    let copied: String = fresh_string(src);
+    Print#("src bytes="); Print#(src::Length as String);
+    Print#(" chars="); Print#(CharCount#(src) as String); Print#("\n");
+    Print#("cpy bytes="); Print#(copied::Length as String);
+    Print#(" chars="); Print#(CharCount#(copied) as String); Print#("\n");
+    Print#("eq="); Print#((src == copied) as String); Print#("\n");
+    Print#("bytes=");
+    foreach i in 0..copied::Length {
+        Print#(byte_at(copied, i) as String); Print#(",");
+    };
+    Print#("\n");
+    // The byte one past the payload must still be the copied NUL terminator.
+    Print#("tail="); Print#(byte_at(copied, copied::Length) as String); Print#("\n");
+    endprogram;
+};

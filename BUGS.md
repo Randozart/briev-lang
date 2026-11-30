@@ -1,3 +1,24 @@
+## 2026-11-30 — `fresh_string` copied UTF-8 characters, not bytes (issue #179, FIXED)
+
+`fresh_string` — the prelude's OWNED String copy, defined identically in the
+native `lib/std/cast_lanes.bv` and browser `lib/std/cast_portable.bv` twins —
+computed `n = CharCount#(text)` (the UTF-8 codepoint count) and then used `n`
+as the BYTE length: `Store#(buf, n, 8)` wrote the `[len]` header and
+`Copy#(buf + 8, src + 8, n + 1)` copied `n + 1` bytes. For any non-ASCII text
+chars < bytes, so the copy was truncated and its header short. The same file's
+`briev_str_substr` already read the stored byte length (`Load#(addr, 8)`), and
+`::Length` is the stored header everywhere else (SPEC §17.1).
+
+**Repro** (`"h\xc3\xa9llo"` = 8 bytes, 6 chars): the copy read
+`copy len=6 chars=4`, and `cpy=[hM-CM-^CM-BM-)l]` — two bytes short.
+
+**Fix.** Both twins use `let n: Int = text::Length;`, and the postcondition now
+pins both counts (`CharCount#(term) == CharCount#(text) && term::Length ==
+text::Length`). Same rule in `lib/std/db/pg.bv` (`GrowBuf` caps sized from the
+SQL byte length). Regression: `tests/tier1/fresh_string_bytes.bv` (+
+`.golden`) asserts bytes/chars, content equality, per-byte values, and the
+copied NUL. Remaining byte/char confusion in slice *bounds* (not this copy
+rule) is a separate follow-up.
 ## 2026-11-30 — `const NAME: Bool = …` emitted the `true`/`false` keyword into an i8 global
 
 **Symptom.** A top-level `const FLAG: Bool = false;` emitted

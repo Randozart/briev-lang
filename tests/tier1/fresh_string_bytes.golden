@@ -1,0 +1,5 @@
+src bytes=8 chars=6
+cpy bytes=8 chars=6
+eq=true
+bytes=104,195,131,194,169,108,108,111,
+tail=0

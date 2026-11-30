@@ -504,7 +504,11 @@ defn pg_cstr_len_acc(buf: ByteBuf, off: Int, n: Int)
 // then read the result to ReadyForQuery. Text-format columns. For one-off
 // statements with no parameters (e.g. SELECT 1, DDL).
 defn pg_simple_query(c: PgConn, sql: String) -> PgResult {
-    let payload_cap: Int = max_int(CharCount#(sql) + 1, 1);
+    // 2026-11-30 (issue #179 rule): the GrowBuf cap is a BYTE count — size it
+    // from the stored byte length, not the UTF-8 codepoint count (a multi-byte
+    // SQL string would under-size the first allocation). grow_to_fit still
+    // grows on overflow, so this is a capacity hint, not a bound.
+    let payload_cap: Int = max_int(sql::Length + 1, 1);
     let payload: GrowBuf = grow_new(payload_cap).put_cstr(sql);
     let rc: Int = pg_send_msg(c, 81, payload);        // 'Q' = 81
     grow_free(payload);
@@ -540,7 +544,8 @@ defn pg_exec(c: PgConn, sql: String, params: List<String>) -> PgResult {
         let e: List<String> = [];
         term PgResult { ok: false, ncols: 0, nrows: 0, fields: e, err_code: "", err_msg: "invalid parameter count" };
     };
-    let parse_cap: Int = max_int(CharCount#(sql) + 8, 1);
+    // Same byte-count rule as pg_simple_query: Parse carries the SQL bytes.
+    let parse_cap: Int = max_int(sql::Length + 8, 1);
     // Parse 'P': name(cstr, empty) + query(cstr) + param-type-count(i16be, 0 =
     // let the server infer all types).
     let parse: GrowBuf = grow_new(parse_cap)
