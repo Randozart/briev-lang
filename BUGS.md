@@ -25,6 +25,15 @@ shape and both the stateful and stateless call paths. Only structs carry the
 mismatch — `obj`, tuples, enums, unions and arrays have `llvm_ret_abi_type ==
 llvm_type`.
 
+**Second cause, same defect (wasm32).** `close_struct_image` emitted the literal
+handle at `i{int_bits}` (i32 on wasm32), but a struct's `%State` slot, its
+`ptr`-parameter prologue, and its return ABI are all the boxed word (i64). On
+wasm32 a struct-returning defn therefore emitted `ret i64 <i32 handle>` — the
+cross-target gate's `'%t6' defined with type 'i32' but expected 'i64'`. The
+handle width is now derived from the same source as the return ABI
+(`llvm_ret_abi_type`): a `struct` handle is the boxed word (i64), an `obj`
+handle stays `i{int_bits}`. x86-64 is byte-identical (both are i64 there).
+
 **Regression.** `tests/tier1/struct_return_arg_abi.bv` (+ `.golden`) and
 `backend::llvm::crash_regressions::struct_returned_by_value_marshals_to_ptr_at_a_call`.
 

@@ -4705,10 +4705,17 @@ impl LlvmBackend {
         alloca_reg: &str,
     ) -> TypedRegister {
         let result = self.fun.gen_reg();
-        // 2026-08-11 (wasm32 obj-member fix): obj/struct handles are
-        // i{int_bits} (i32 on wasm32), not a hardcoded i64 — the state slot
-        // they land in is the same width. x86_64 (int_bits=64) is unchanged.
-        let hw = format!("i{}", self.ctx.int_bits);
+        // 2026-11-30 (#177, wasm32): the handle width must match the width the
+        // value is consumed at — the %State slot (`push_field_type`), the
+        // parameter prologue, and the return ABI. A `struct` (StaticStruct) is a
+        // by-value aggregate whose handle is the BOXED WORD (i64) on every
+        // target; an `obj` handle is the pointer-width `i{int_bits}`. The old
+        // hardcoded `i{int_bits}` was right for an obj but made a struct literal
+        // an i32 handle on wasm32 while `ret i64` / the i64 state slot expected
+        // i64 (`'%t6' defined with type 'i32' but expected 'i64'`). Deriving the
+        // width from the same source as the return ABI keeps them in lockstep;
+        // x86_64 (int_bits=64) is unchanged.
+        let hw = self.llvm_ret_abi_type(&crate::ast::Type::Custom(type_name.to_string()));
         writeln!(
             out,
             "{}  {} = ptrtoint ptr {} to {}",
@@ -4716,10 +4723,10 @@ impl LlvmBackend {
         )
         .ok();
         // 2026-11-13 (aggregate-arg ABI): the literal is handed out as an
-        // i{int_bits} handle while its Briev type is the struct/obj (whose
+        // integer handle while its Briev type is the struct/obj (whose
         // llvm_type is `ptr`). Record the emitted SSA type so an outbound call
-        // converts the handle back to ptr instead of forwarding an i64 operand
-        // where the callee signature declares `ptr` (BUGS.md).
+        // converts the handle back to ptr instead of forwarding the handle
+        // operand where the callee signature declares `ptr` (BUGS.md).
         self.fun.record_value_width(result.clone(), hw.clone());
         // 2026-07-24: Record the alloca pointer so &let_var on a struct-typed
         // binding retrieves the stack address, not the ptrtoint value.
