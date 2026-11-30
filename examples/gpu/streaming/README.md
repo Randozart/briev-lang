@@ -22,11 +22,21 @@ four at period ten, including the final partial group. It checks the
 actual Briev driver and verifies that an intentionally wrong reference
 fails. Build and run logs go to `target/streaming-baseline/` by default.
 
-Both hosts complete each frame before reusing its input buffer.
-Observing every ten frames skips 27 summary readbacks. Each frame
-still has an upload and a synchronous execution. This gate qualifies
-correctness. Timing requires paired runs with instrumentation outside
-the measured interval.
+The gate runs both the synchronous and deferred paths. Deferred Vulkan
+queues copies of each new input and executes the queued frames in order
+at a summary readback. CUDA Graphs uses a ring of pinned input slots
+and waits before reusing a slot. At period ten, the Briev bridge reports
+four batch completions and ten total completions, including transfers.
+The synchronous implementation reports 31 batch completions and 67
+total completions at the same observation cadence. The gate also
+injects a submission failure and checks explicit wait and capacity drains.
+
+Set `BRIEV_STREAM_TIMING=1` to print one observation latency in
+nanoseconds per line before the final observation count. A sample
+starts after the previous observation's validation (or after setup
+for the first sample) and ends when the summary is ready. The final
+background check and teardown are outside these samples. Keep
+`BRIEV_ABV_TRACE_WAITS` unset during timing.
 
 The current derived PTX path rejects the indexed tile reduction. Briev
 builds the portable SPIR-V path for this application. The independent

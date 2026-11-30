@@ -154,6 +154,32 @@ and buffer-backed arrays. Image, split, fused schedule and authored PTX
 cases return `BRIEV_ABV_UNSUPPORTED` from this entry point. Input values
 must satisfy the source program’s contracts.
 
+## Queue work before observing a prepared reactor
+
+A Vulkan prepared session supports `gpu.enqueue(session)`. It queues one
+reactor execution using the currently uploaded inputs. After the first
+enqueue, subsequent compatible uploads copy the caller's bytes into
+the ordered command queue. The caller can immediately reuse its input
+array. Each queued execution observes the writes of earlier executions.
+
+An output read completes queued work before publishing its result.
+`gpu.wait(session)` completes queued work without a readback.
+`gpu.execute(session)` completes queued work and its own execution before
+returning, then returns the session to synchronous uploads. Closing a
+deferred session drains the queue and releases the session.
+
+Device failures are retained by the session and reported at the
+completion boundary. A failed read leaves the caller's array intact.
+The bounded queue may complete work early at capacity, a device-dependent
+host guard, or an upload that cannot use the inline Vulkan transfer.
+CUDA prepared sessions return `BRIEV_ABV_UNSUPPORTED` for enqueue.
+
+Set `BRIEV_ABV_TRACE_WAITS=1` to log completion reasons and command
+counts. A count of zero denotes a synchronous transfer. A read names
+the output port that needed the completion. The
+[streaming example](../../examples/gpu/streaming/README.md) exercises
+both observation schedules and failure handling.
+
 ## GPU targets and authored kernels
 
 A default `.abv` build can package several device images. An authored

@@ -12,7 +12,7 @@ static void *abv_owner;
 
 static BrievPreparedCommand abv_commands[BRIEV_PREPARED_BATCH_CAP];
 static size_t abv_pending;
-static int abv_batching;
+static int abv_batching, abv_deferred, abv_trace;
 
 static BrievPreparedCommand abv_exemplar[BRIEV_PREPARED_BATCH_CAP];
 static size_t abv_exemplar_count;
@@ -60,18 +60,31 @@ static int abv_run_pending(int may_replay) {
     return ok;
 }
 
-static int abv_submit_pending(int may_replay) {
+static void abv_discard_pending(void) {
+    for (size_t i = 0; i < abv_pending; ++i) {
+        BrievPreparedCommand *command = abv_commands + i;
+        if (command->kind == BRIEV_PREPARED_UPLOAD) free((void *)command->upload.data);
+    }
+    abv_pending = 0;
+}
+
+static void abv_completion(const char *reason, size_t commands) {
+    if (abv_trace) fprintf(stderr, "[briev_abv] completion %s commands=%zu\n", reason, commands);
+}
+
+static int abv_submit_pending(int may_replay, const char *reason) {
     if (abv_fault) return 0;
     if (!abv_pending) return 1;
-    int ok = abv_run_pending(may_replay);
-    abv_pending = 0;
+    abv_completion(reason, abv_pending);
+    int ok = abv_run_pending(may_replay && !abv_deferred);
+    abv_discard_pending();
     abv_fault = !ok;
     return ok;
 }
 
-static int abv_flush(void) {
+static int abv_flush(const char *reason) {
     abv_segmented = 1;
-    return abv_submit_pending(0);
+    return abv_submit_pending(0, reason);
 }
 
 static void abv_drop_recording(void) {
@@ -82,7 +95,7 @@ static void abv_drop_recording(void) {
 }
 
 static int abv_queue(BrievPreparedCommand command) {
-    if (abv_pending == BRIEV_PREPARED_BATCH_CAP && !abv_flush()) return 0;
+    if (abv_pending == BRIEV_PREPARED_BATCH_CAP && !abv_flush("command capacity")) return 0;
     abv_commands[abv_pending++] = command;
     return 1;
 }
@@ -96,12 +109,32 @@ static int abv_transfer(size_t offset, void *data, size_t bytes, int upload) {
                     : briev_vk_prepared_io(abv_owner, offset, data, bytes, upload);
 }
 
+static int abv_upload(size_t offset, const void *data, size_t bytes) {
+    if (!abv_deferred || bytes > BRIEV_PREPARED_INLINE_UPLOAD_MAX || (offset | bytes) % 4) {
+        if (!abv_submit_pending(0, "upload staging limit")) return 0;
+        abv_completion("synchronous upload", 0);
+        return abv_transfer(offset, (void *)data, bytes, 1);
+    }
+    // The host may reuse the source array as soon as upload returns.
+    // Vulkan records these bytes inline before the batch releases its copy.
+    void *snapshot = malloc(bytes);
+    if (!snapshot) return 0;
+    memcpy(snapshot, data, bytes);
+    BrievPreparedCommand command = { .kind = BRIEV_PREPARED_UPLOAD,
+        .upload = { offset, bytes, snapshot } };
+    if (abv_queue(command)) return 1;
+    free(snapshot);
+    return 0;
+}
+
 // The generated scheduler supplies the dispatch order and extents. The
 // reflected field table supplies each dispatch's scalar input snapshots.
 static int abv_scalar(const BrievField *f) {
     void *value = state + f->host_offset;
     if (!abv_batching || (f->elem_bytes != 4 && f->elem_bytes != 8) || f->proj_offset % 4) {
-        return abv_flush() && abv_transfer(f->proj_offset, value, f->elem_bytes, 1);
+        if (!abv_flush("scalar staging")) return 0;
+        abv_completion("scalar upload", 0);
+        return abv_transfer(f->proj_offset, value, f->elem_bytes, 1);
     }
     BrievPreparedCommand command = { .kind = BRIEV_PREPARED_SCALAR,
         .scalar = { .offset = f->proj_offset, .bytes = f->elem_bytes } };
@@ -127,8 +160,12 @@ static int abv_dispatch(uint32_t index, size_t x, size_t y) {
 
 // A host guard that inspects a device value is itself an observation.
 static void *abv_observe(size_t host, size_t projection, size_t bytes) {
-    if (abv_session && (!abv_flush() || !abv_transfer(projection, state + host, bytes, 0)))
-        abv_fault = 1;
+    if (!abv_session) return state + host;
+    if (!abv_flush("host guard")) abv_fault = 1;
+    else {
+        abv_completion("host guard readback", 0);
+        if (!abv_transfer(projection, state + host, bytes, 0)) abv_fault = 1;
+    }
     return state + host;
 }
 #define ABV_INDEX(t,h,p) (*(t*)abv_observe(h,p,sizeof(t)))
@@ -156,10 +193,11 @@ static int64_t abv_prepare(void) {
     memset(state, 0, sizeof(state));
     seed_state();
     abv_thread = pthread_self();
+    abv_trace = getenv("BRIEV_ABV_TRACE_WAITS") != NULL;
     abv_batching = !abv_cuda || briev_cuda_can_batch();
     abv_pending = abv_exemplar_count = 0;
     abv_record_attempted = 0;
-    abv_seeded = abv_executed = abv_fault = 0;
+    abv_seeded = abv_executed = abv_fault = abv_deferred = 0;
     abv_session = ++abv_generation;
     return abv_session;
 fail:
@@ -175,19 +213,28 @@ static int abv_seed(void) {
         const BrievField *f = fields + i;
         memcpy(projection + f->proj_offset, state + f->host_offset, f->count * f->elem_bytes);
     }
+    abv_completion("initial projection", 0);
     int ok = abv_transfer(0, projection, bytes, 1);
     free(projection);
     return ok;
 }
 
+static int abv_read(const BrievField *f, void *mirror, size_t bytes) {
+    if (!abv_submit_pending(0, f->name)) return 0;
+    abv_completion(f->name, 0);
+    return abv_transfer(f->proj_offset, mirror, bytes, 0);
+}
+
 static int abv_port_io(int64_t token, size_t index, void *array, int upload) {
-    if (!abv_owns(token) || !array || (!upload && !abv_executed)) return BRIEV_ABV_INVALID_BINDING;
+    if (!abv_owns(token) || !array) return BRIEV_ABV_INVALID_BINDING;
     if (abv_fault) return BRIEV_ABV_DEVICE_ERROR;
+    if (!upload && !abv_executed) return BRIEV_ABV_INVALID_BINDING;
     const BrievField *f = fields + index;
     size_t bytes = f->elem_bytes * f->count;
     void *mirror = state + f->host_offset;
     if (upload && !abv_seeded) memcpy(mirror, array, bytes);
-    else if (!abv_transfer(f->proj_offset, upload ? array : mirror, bytes, upload)) {
+    else if (upload ? !abv_upload(f->proj_offset, array, bytes)
+                    : !abv_read(f, mirror, bytes)) {
         abv_fault = 1;
         return BRIEV_ABV_DEVICE_ERROR;
     }

@@ -1663,6 +1663,15 @@ static int vulkan_record_prepared(VkCommandBuffer command, BrievVulkanKernel *k,
         vkCmdUpdateBuffer(command, k->dev_buffer, offset, bytes, &cmd->scalar.value);
         return 1;
     }
+    if (cmd->kind == BRIEV_PREPARED_UPLOAD) {
+        size_t offset = cmd->upload.offset, bytes = cmd->upload.bytes;
+        if (!cmd->upload.data || !bytes || bytes > BRIEV_PREPARED_INLINE_UPLOAD_MAX ||
+            (offset | bytes) % 4 || offset > k->bytes || bytes > k->bytes - offset) return 0;
+        buffer_barrier(command, k->dev_buffer, k->bytes, from,
+            (VulkanBarrierScope){VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT});
+        vkCmdUpdateBuffer(command, k->dev_buffer, offset, bytes, cmd->upload.data);
+        return 1;
+    }
     BrievVulkanKernel *image = cmd->dispatch.kernel;
     if (cmd->kind != BRIEV_PREPARED_DISPATCH || !image || !image->local_total) return 0;
     buffer_barrier(command, k->dev_buffer, k->bytes, from,

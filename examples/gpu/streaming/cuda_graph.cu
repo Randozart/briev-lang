@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #include <cuda_runtime.h>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -76,8 +77,13 @@ int main(int argc, char **argv) {
         return 2;
     }
     const int period = std::atoi(argv[1]);
+    const char *mode = std::getenv("BRIEV_DEFER");
+    const bool deferred = mode && std::strcmp(mode, "1") == 0;
+    const char *timing_mode = std::getenv("BRIEV_STREAM_TIMING");
+    const bool timing = timing_mode && std::strcmp(timing_mode, "1") == 0;
+    const int slots = deferred ? period : 1;
     Pixel *input, *observed, *pixels, *background, *changed, *summary;
-    check(cudaMallocHost(&input, extent * sizeof(Pixel)));
+    check(cudaMallocHost(&input, slots * extent * sizeof(Pixel)));
     check(cudaMallocHost(&observed, side * sizeof(Pixel)));
     check(cudaMalloc(&pixels, extent * sizeof(Pixel)));
     check(cudaMalloc(&background, extent * sizeof(Pixel)));
@@ -86,22 +92,34 @@ int main(int argc, char **argv) {
     check(cudaMemset(background, 0, extent * sizeof(Pixel)));
     cudaStream_t stream;
     check(cudaStreamCreate(&stream));
-    const auto step = capture(stream, input, pixels, background, changed, summary, nullptr);
-    const auto read = capture(stream, input, pixels, background, changed, summary, observed);
+    std::array<cudaGraphExec_t, 10> step{}, read{};
+    for (int slot = 0; slot < slots; ++slot) {
+        Pixel *frame = input + slot * extent;
+        step[slot] = capture(stream, frame, pixels, background, changed, summary, nullptr);
+        read[slot] = capture(stream, frame, pixels, background, changed, summary, observed);
+    }
 
     std::array<Pixel, extent> reference{}, actual{};
+    std::array<Pixel, frames> window_ns{};
     int observations = 0;
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
     for (int frame = 0; frame < frames; ++frame) {
-        const auto expected = reference_frame(frame, input, reference);
+        const int slot = frame % slots;
+        const auto expected = reference_frame(frame, input + slot * extent, reference);
         const bool observe = (frame + 1) % period == 0 || frame + 1 == frames;
-        check(cudaGraphLaunch(observe ? read : step, stream));
-        check(cudaStreamSynchronize(stream));
+        check(cudaGraphLaunch(observe ? read[slot] : step[slot], stream));
+        // The observed frame completes the group before any input slot is reused.
+        if (!deferred || observe) check(cudaStreamSynchronize(stream));
         if (!observe) continue;
+        window_ns[observations] = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now() - start).count();
         if (std::memcmp(observed, expected.data(), side * sizeof(Pixel))) {
             std::fprintf(stderr, "summary mismatch at frame %d\n", frame + 1);
             return 3;
         }
         ++observations;
+        start = Clock::now();
     }
     check(cudaMemcpy(actual.data(), background, extent * sizeof(Pixel),
                      cudaMemcpyDeviceToHost));
@@ -110,8 +128,10 @@ int main(int argc, char **argv) {
         return 4;
     }
 
-    check(cudaGraphExecDestroy(read));
-    check(cudaGraphExecDestroy(step));
+    for (int slot = 0; slot < slots; ++slot) {
+        check(cudaGraphExecDestroy(read[slot]));
+        check(cudaGraphExecDestroy(step[slot]));
+    }
     check(cudaStreamDestroy(stream));
     check(cudaFree(summary));
     check(cudaFree(changed));
@@ -119,5 +139,9 @@ int main(int argc, char **argv) {
     check(cudaFree(pixels));
     check(cudaFreeHost(observed));
     check(cudaFreeHost(input));
+    if (timing) {
+        for (int i = 0; i < observations; ++i)
+            std::printf("%lld\n", (long long)window_ns[i]);
+    }
     std::printf("%d\n", observations);
 }

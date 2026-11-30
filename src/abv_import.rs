@@ -16,8 +16,7 @@ const BRIDGE_BINDING: &str = "abv import bridge";
 const PREPARED_SYMBOL: &str = "briev_abv_import_prepared";
 const PREPARED_BINDING: &str = "abv prepared bridge";
 
-// Emit the Briev methods and C dispatch table in the same order. The first
-// three operation IDs belong to prepare, execute and close.
+// Nonnegative operation IDs retain the existing prepared bridge layout.
 fn transfers(ports: &[AbvPort]) -> impl Iterator<Item = (usize, &'static str)> {
     ports.iter().enumerate().flat_map(|(i, p)| {
         p.input
@@ -57,6 +56,8 @@ pub(crate) fn project(
         ("prepare", 0, "", "0"),
         ("execute", 1, "session: Int", "session"),
         ("close", 2, "session: Int", "session"),
+        ("enqueue", -1, "session: Int", "session"),
+        ("wait", -2, "session: Int", "session"),
     ] {
         writeln!(
             methods,

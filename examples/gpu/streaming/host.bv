@@ -6,13 +6,17 @@ let reference: Int[256];
 let actual_background: Int[256];
 let expected: Int[16];
 let actual: Int[16];
+let window_ns: Int[31];
 let period: Int = get_env_int!("BRIEV_OBSERVE_EVERY");
+let deferred: Int = get_env_int!("BRIEV_DEFER");
+let timing: Int = get_env_int!("BRIEV_STREAM_TIMING");
 when period != 1 && period != 10 { endprogram 1; };
 let session = gpu.prepare();
 when session <= 0 { endprogram 2; };
 when gpu.upload_background(session, &reference) != 0 { endprogram 3; };
 
 let observations = 0;
+let start_ns: Int = ClockMonotonicNs#();
 foreach frame in 0..31 {
     foreach tile in 0..16 {
         expected[tile] = 0;
@@ -30,13 +34,20 @@ foreach frame in 0..31 {
         };
     };
     when gpu.upload_pixels(session, &pixels) != 0 { endprogram 4; };
-    when gpu.execute(session) != 0 { endprogram 5; };
+    when deferred == 0 {
+        when gpu.execute(session) != 0 { endprogram 5; };
+    };
+    when deferred != 0 {
+        when gpu.enqueue(session) != 0 { endprogram 5; };
+    };
     when (frame + 1) % period == 0 || frame == 30 {
         when gpu.read_summary(session, &actual) != 0 { endprogram 6; };
+        window_ns[observations] = ClockMonotonicNs#() - start_ns;
         foreach tile in 0..16 {
             when actual[tile] != expected[tile] { endprogram 7; };
         };
         observations = observations + 1;
+        start_ns = ClockMonotonicNs#();
     };
 };
 when gpu.read_background(session, &actual_background) != 0 { endprogram 8; };
@@ -44,4 +55,8 @@ foreach index in 0..256 {
     when actual_background[index] != reference[index] { endprogram 9; };
 };
 when gpu.close(session) != 0 { endprogram 10; };
+foreach sample in 0..((timing & 1) * observations) {
+    let printed = Print#(window_ns[sample]);
+    let newline = Print#("\n");
+};
 endprogram Print#(observations);
