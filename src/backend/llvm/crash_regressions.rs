@@ -263,6 +263,41 @@ fn aggregate_value_arguments_marshal_handle_to_ptr() {
     }
 }
 
+#[test]
+fn struct_returned_by_value_marshals_to_ptr_at_a_call() {
+    // 2026-11-30 (#177): a by-value struct's return ABI packs the image as an
+    // i{int_bits} handle (`llvm_ret_abi_type`), while its parameter ABI is
+    // `ptr` (`llvm_type`). The call-result register's emitted width was never
+    // recorded, so the marshaler fell back to `llvm_type(struct) == ptr` and
+    // forwarded the i64 handle verbatim as a `ptr` operand — invalid IR
+    // (`%tN` defined i64, used as ptr). Both halves are required: a struct
+    // RETURNED from one defn AND accepted as a parameter by another. The
+    // stateless-call path (no `%state`) is the one that lacked the conversion.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        struct P { a: Int; n: Int; };
+        defn mk(s: Int) -> P { term P { a: s, n: 1 }; };
+        defn use_it(p: P) -> Int { term p.a; };
+        defn forward(s: Int) -> Int { let x: P = mk(s); term use_it(x); };
+        out let res: Int = 0;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            res = forward(7);
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
 fn assert_unique_ssa_definitions(ir: &str) {
     let mut names = std::collections::HashSet::new();
     for line in ir.lines().map(str::trim) {

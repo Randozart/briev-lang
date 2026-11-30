@@ -35,6 +35,70 @@ prints `ab`; `tests/fixtures/enum_multi_payload_bind.bv` covers `(String,
 String)`, `(String, String, String)`, `(Bool, String)`, `(String, Int, String)`
 and a generic `Wrap<A, B>`; `crash_regressions::multi_pointer_payload_fields_are_unboxed_before_use`
 runs the emitted module through clang. Regression: `tests/enum_multi_payload_bind.rs`.
+## 2026-11-30 — a returned struct forwarded into a struct parameter emitted invalid IR (#177)
+
+A `struct` value returned by one `defn` and passed as an argument to another
+`defn` emitted invalid LLVM: the return ABI packs the object image as an
+`i{int_bits}` handle (`llvm_ret_abi_type`), while the parameter ABI is `ptr`
+(`llvm_type`). The call site fed the `i64` return straight into the `ptr`
+parameter:
+
+```llvm
+%t13 = call i64 @mk(i64 %t14)
+%t18 = call i64 @use_it(ptr %t13)   ; %t13 defined i64, used as ptr
+```
+
+**Cause.** The call-result register's emitted width was never recorded in the
+width channel, so the argument marshaler fell back to `llvm_type(struct) == ptr`
+and forwarded the `i64` handle verbatim as a `ptr` operand. The struct literal
+and the `ptr`-parameter prologue already record their emitted width (#94); the
+call-result producer did not. The stateless-defn call path (no `%state`) also
+lacked the aggregate `i64 → ptr` conversion that the stateful path has.
+
+**Fix.** Record the call result's emitted width as its return ABI type
+(`emit_expr.rs`, `finish_user_call`), and inttoptr an integer handle at a `ptr`
+parameter in the stateless call path. Both are general: they cover every struct
+shape and both the stateful and stateless call paths. Only structs carry the
+mismatch — `obj`, tuples, enums, unions and arrays have `llvm_ret_abi_type ==
+llvm_type`.
+
+**Second cause, same defect (wasm32).** `close_struct_image` emitted the literal
+handle at `i{int_bits}` (i32 on wasm32), but a struct's `%State` slot, its
+`ptr`-parameter prologue, and its return ABI are all the boxed word (i64). On
+wasm32 a struct-returning defn therefore emitted `ret i64 <i32 handle>` — the
+cross-target gate's `'%t6' defined with type 'i32' but expected 'i64'`. The
+handle width is now derived from the same source as the return ABI
+(`llvm_ret_abi_type`): a `struct` handle is the boxed word (i64), an `obj`
+handle stays `i{int_bits}`. x86-64 is byte-identical (both are i64 there).
+
+**Regression.** `tests/tier1/struct_return_arg_abi.bv` (+ `.golden`) and
+`backend::llvm::crash_regressions::struct_returned_by_value_marshals_to_ptr_at_a_call`.
+
+## 2026-11-30 — a LOCAL fixed-size array element store loads the array by value (open)
+
+While checking the #177 aggregate-ABI class, a separate defect surfaced: a
+LOCAL fixed-size array element store emits invalid IR. A top-level (state)
+array works; a local array does not:
+
+```briev
+defn mk() -> Int[4] { let a: Int[4]; a[0] = 7; term a; };
+```
+
+```llvm
+%t0 = alloca [4 x i64]
+%t3 = load [4 x i64], ptr %t0, align 8      ; the array loaded BY VALUE
+%t5 = getelementptr [4 x i64], ptr %t3, ... ; the loaded value used as a ptr
+```
+
+**Cause.** `emit_expr` on an array-typed local identifier returns a by-value
+`load [N x i64]` of the alloca instead of the alloca pointer, so the
+`Expr::Index` store path (`emit_stmt.rs`) GEPs the loaded value. This is NOT
+the #177 return/parameter ABI mismatch — the array return/parameter ABI is
+consistent (`llvm_ret_abi_type == llvm_type == [N x i64]`). It is a
+representation bug in local-array identifier reads.
+
+**Status.** Open; out of scope for #177 (different code path — identifier
+reads / index stores, not the call marshaler).
 
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
