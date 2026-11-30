@@ -1,3 +1,14 @@
+## 2026-11-30 — the library WASM plugin failed to generate a callable bridge
+
+The generator hit an unsupported compile-time match expression before
+emitting files. Its build script and loader also expected different
+filenames, and exports with more than six parameters lost their arguments.
+The integer bridge now forwards arbitrary fixed arity, links the selected
+symbols, and checks their arity before exposing them. The regression
+builds the artifacts and calls them from Node. The compile-time match
+gap and the malformed protocol generator remain tracked in the repair
+plan. [Repair plan](docs/plans/2026-11-30-222409-qualify-metropolitan-wasm-generator.md)
+
 ## 2026-11-30 — multi-payload enum bindings loaded pointer fields as i64, then `ptrtoint`ed them (issue #175, FIXED)
 
 Binding two or more payload fields of a multi-field enum variant in `match`

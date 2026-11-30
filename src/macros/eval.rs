@@ -1627,8 +1627,7 @@ fn eval_nav_call(
                 NavValue::TopLevel(tl) => tl,
                 _ => return Err("TypeInfo$: first arg must be a Selection or TopLevel".into()),
             };
-            let result = type_info_from_toplevel(tl, &field)?;
-            Ok(NavValue::Str(result))
+            type_info_value(tl, &field, universe)
         }
 
         // ── External Commands (2026-07-22) ───────────────────────────
@@ -2117,6 +2116,44 @@ fn nav_to_string(val: &NavValue) -> String {
         NavValue::Selection(sel) => format!("Selection({})", sel.count()),
         _ => format!("{:?}", val),
     }
+}
+
+fn type_info_value(tl: &TopLevel, field: &str, universe: &TypeUniverse) -> Result<NavValue, String> {
+    match field {
+        "signature.integer" => Ok(NavValue::Bool(has_integer_signature(tl, universe))),
+        _ => type_info_from_toplevel(tl, field).map(NavValue::Str),
+    }
+}
+
+/// 2026-11-30: let bridge libraries reject aggregate, pointer and generic
+/// signatures before emitting artifacts. Hidden ABI arguments are separate
+/// from this source-signature query.
+fn has_integer_signature(tl: &TopLevel, universe: &TypeUniverse) -> bool {
+    let item = match tl {
+        TopLevel::Export(export) => export.inner.as_ref(),
+        item => item,
+    };
+    let TopLevel::Definition(defn) = item else {
+        return false;
+    };
+    let graph = crate::casting::graph::CastingGraph::new();
+    let integer = |ty: &crate::ast::Type| {
+        matches!(ty, crate::ast::Type::Custom(_))
+            && matches!(
+                crate::type_universe::operators::protocol_category(universe, ty).as_deref(),
+                Some("Int" | "UInt")
+            )
+            && graph.compute_bits(universe, ty).is_none_or(|bits| bits <= 64)
+    };
+    let result_is_supported = match &defn.output_type {
+        Some(OutputType::Single(ty)) => integer(ty),
+        None => matches!(defn.outputs.as_slice(), [ty] if integer(ty)),
+        _ => false,
+    };
+    result_is_supported
+        && defn.type_params.is_empty()
+        && defn.variadic_param.is_none()
+        && defn.parameters.iter().all(|(_, ty)| integer(ty))
 }
 
 /// Extract type information from a TopLevel AST node by field path.

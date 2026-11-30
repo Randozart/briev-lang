@@ -160,12 +160,16 @@ pass the `verify_bodies` gate that runs at `:838`.
 | `params.count` | `defn`, `txn` | `"2"` |
 | `params.0.name` | `defn`, `txn` | `"a"` |
 | `params.0.type` | `defn`, `txn` | `"Int"` |
+| `signature.integer` | `defn` | `true` for fixed integer parameters and one integer result |
 | `output_type` | `defn` | `"Int"` |
 | `outputs.count` | `defn` | `"0"` |
 | `path` | `import` | `"std/io.bv"` |
 
 `TypeInfo$` delegates through `TopLevel::Export` — calling it on an export node
 automatically queries the inner definition.
+The integer-signature query uses protocol families and declared widths.
+It describes the source signature. A bridge must account for additional
+ABI arguments such as an implicit state pointer.
 
 ---
 

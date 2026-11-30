@@ -1,103 +1,78 @@
-// gen_wasm.bv — Tier 2: WebAssembly bridge generator
-// 2026-07-24: Generates a JavaScript bridge for Briev exports compiled to WASM.
-// Overhead: ~75ns per call (vs 131ns for koffi, ~5ms for subprocess).
+// gen_wasm.bv — Node.js bridge for integer WebAssembly exports.
+// 2026-11-30: Pass arguments directly to the WebAssembly engine, which owns
+// Number and BigInt conversion. Check the linked arity before exposing it.
 //
-// 2026-07-25: With --int-bits 32, WASM exports i32 functions that return plain
-// JS numbers (no BigInt). The generated bridge passes arguments straight through
-// — the caller provides numbers, WASM receives i32, returns i32. No BigInt
-// wrapping needed. Remove (a, b) => add(BigInt(a), BigInt(b)) wrappers.
-// For native (--int-bits 64), WASM exports i64 and JS must use BigInt.
-//
-// Two-phase workflow:
-//   1. briev build my_module.bv --llvm     → produces my_module.ll
-//   2. bash wasm_build.sh                  → compiles .ll → .wasm, ready for JS
-//
-// The bridge.mjs wraps the .wasm with named export functions.
-//
-// Requirements: llc (wasm32 target), wasm-ld, Node.js
-//
-// Usage:
-//   import "lib/ffi/gen_wasm";
-//   // Then: briev build my_module.bv --llvm
-//   // Then: bash ffi-out/wasm/build.sh
+// import "ffi/gen_wasm";
+// brievc build my_module.bv --llvm --triple wasm32-unknown-wasi --allow-write
+// bash ffi-out/wasm/build.sh path/to/my_module.ll
+// The generated bridge.mjs and briev_bridge.wasm sit beside each other.
 
-$defn gen_wasm_bridge(exports: Selection, bridge_name: String) -> String {
-    let code = "// " + bridge_name + " — Briev WASM bridge (auto-generated)\n";
-    code += "// Overhead: ~75ns per call\n\n";
-    code += "import { readFileSync } from 'fs';\n";
-    code += "import { fileURLToPath } from 'url';\n";
-    code += "import path from 'path';\n\n";
-    code += "const __dirname = path.dirname(fileURLToPath(import.meta.url));\n\n";
-    code += "let _exports = null;\n\n";
-    code += "export async function init() {\n";
-    code += "    const wasmPath = path.join(__dirname, '" + bridge_name + ".wasm');\n";
-    code += "    const wasm = readFileSync(wasmPath);\n";
-    code += "    const mod = new WebAssembly.Module(wasm);\n";
-    code += "    const instance = new WebAssembly.Instance(mod);\n";
-    code += "    instance.exports.init_state();\n";
-    code += "    _exports = instance.exports;\n";
-    code += "}\n\n";
-
+$defn gen_wasm_bridge(exports: Selection) -> String {
+    let code = "import { readFileSync } from 'node:fs';\n\n";
+    code = code + "const signatures = [\n";
     foreach(exp in exports) {
         let name = TypeInfo$(exp, "name");
-        let pcount_str = TypeInfo$(exp, "params.count");
-        let pcount = 0;
-        match pcount_str {
-            "1" => { pcount = 1; };
-            "2" => { pcount = 2; };
-            "3" => { pcount = 3; };
-            "4" => { pcount = 4; };
-            "5" => { pcount = 5; };
-            "6" => { pcount = 6; };
-            _ => {};
+        when name == "init" {
+            EmitError$("gen_wasm: export 'init' conflicts with the bridge initializer; rename the export");
         };
-        let jsarg = "";
-        match pcount {
-            1 => { jsarg = "a0"; };
-            2 => { jsarg = "a0, a1"; };
-            3 => { jsarg = "a0, a1, a2"; };
-            4 => { jsarg = "a0, a1, a2, a3"; };
-            5 => { jsarg = "a0, a1, a2, a3, a4"; };
-            6 => { jsarg = "a0, a1, a2, a3, a4, a5"; };
-            _ => {};
+        when StrReplace$(StrReplace$(name, "#", ""), "$", "") != name {
+            EmitError$("gen_wasm: export '" + name + "' contains '#' or '$'; use a plain identifier");
         };
-
-        code = code + "export function " + name + "(" + jsarg + ") {\n";
-        code = code + "    return _exports." + name + "(" + jsarg + ");\n";
-        code = code + "}\n\n";
+        when !TypeInfo$(exp, "signature.integer") {
+            EmitError$("gen_wasm: export '" + name + "' requires a fixed integer signature; use integer parameters and one integer result");
+        };
+        let arity = TypeInfo$(exp, "params.count");
+        code = code + "    ['" + name + "', " + arity + "],\n";
     };
-
+    code = code + "];\nlet bindings;\n\n";
+    code = code + "export async function init() {\n";
+    code = code + "    if (bindings) return;\n";
+    code = code + "    const bytes = readFileSync(new URL('./briev_bridge.wasm', import.meta.url));\n";
+    code = code + "    const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n";
+    code = code + "    for (const [name, arity] of signatures) {\n";
+    code = code + "        const fn = instance.exports[name];\n";
+    code = code + "        if (typeof fn !== 'function' || fn.length !== arity) {\n";
+    code = code + "            throw new TypeError('Briev WASM export ' + name + ' must be a state-free function with ' + arity + ' parameters');\n";
+    code = code + "        }\n";
+    code = code + "    }\n    bindings = instance.exports;\n}\n\n";
+    code = code + "function invoke(name, args) {\n";
+    code = code + "    if (!bindings) throw new Error('Call and await init() before invoking a Briev WASM export');\n";
+    code = code + "    const fn = bindings[name];\n";
+    code = code + "    if (args.length !== fn.length) throw new TypeError(name + ' expects ' + fn.length + ' arguments');\n";
+    code = code + "    return fn(...args);\n}\n";
+    foreach(exp in exports) {
+        let name = TypeInfo$(exp, "name");
+        code = code + "const briev_" + name + " = (...args) => invoke('" + name + "', args);\n";
+        code = code + "export { briev_" + name + " as '" + name + "' };\n";
+    };
     term code;
 };
 
-$defn gen_build_script(ll_path: String, wasm_path: String) -> String {
-    let script = "#!/usr/bin/env bash\n";
-    script += "# Build script for Briev WASM module (auto-generated)\n";
-    script += "set -euo pipefail\n\n";
-    script += "LLC=" + "$" + "{LLC:-llc}\n";
-    script += "LD=" + "$" + "{LD:-wasm-ld}\n";
-    script += "LL_PATH=" + "$" + "{1:-" + ll_path + "}\n";
-    script += "WASM_PATH=" + "$" + "{2:-" + wasm_path + "}\n\n";
-    script += "echo \"  llc: " + "$" + "LL_PATH\"\n";
-    script += "$" + "LLC -march=wasm32 -filetype=obj \"$" + "LL_PATH\" -o \"$" + "{LL_PATH%.ll}.o\"\n";
-    script += "$" + "LD --no-entry --export-all \"$" + "{LL_PATH%.ll}.o\" -o \"$" + "WASM_PATH\"\n";
-    script += "echo \"  wrote: $WASM_PATH\"\n";
+$defn gen_wasm_build(exports: Selection) -> String {
+    let script = "#!/usr/bin/env bash\nset -euo pipefail\n";
+    script = script + "if [[ $# != 1 ]]; then echo 'Usage: build.sh <wasm32.ll>' >&2; exit 2; fi\n";
+    script = script + "if ! grep -q '^target triple = \"wasm32-' -- \"$1\"; then\n";
+    script = script + "    echo 'Build the input with brievc --llvm --triple wasm32-unknown-wasi' >&2; exit 2\nfi\n";
+    script = script + "out_dir=$(cd -- \"$(dirname -- \"$0\")\" && pwd)\n";
+    script = script + "tmp=$(mktemp -d -- \"$out_dir/.wasm-build.XXXXXX\")\n";
+    script = script + "trap 'rm -rf -- \"$tmp\"' EXIT\n";
+    script = script + "\"${LLC:-llc}\" -march=wasm32 -filetype=obj -o \"$tmp/module.o\" -- \"$1\"\n";
+    script = script + "\"${WASM_LD:-wasm-ld}\" --no-entry";
+    foreach(exp in exports) {
+        script = script + " --export=" + TypeInfo$(exp, "name");
+    };
+    script = script + " \"$tmp/module.o\" -o \"$tmp/briev_bridge.wasm\"\n";
+    script = script + "mv -- \"$tmp/briev_bridge.wasm\" \"$out_dir/briev_bridge.wasm\"\n";
     term script;
 };
 
 $(Normalized @ highest) {
     let exports = Tag$("export");
     when exports.Count$() > 0 {
-        EmitInfo$("gen_wasm: generating bridge and build script");
-
-        let js_code = gen_wasm_bridge(exports, "briev_bridge");
-        FileWrite$("ffi-out/wasm/bridge.mjs", js_code, true);
-
-        let build_script = gen_build_script("module.ll", "module.wasm");
-        FileWrite$("ffi-out/wasm/build.sh", build_script, true);
-
-        EmitInfo$("gen_wasm: ffi-out/wasm/bridge.mjs");
-        EmitInfo$("gen_wasm: ffi-out/wasm/build.sh");
-        EmitInfo$("gen_wasm: run 'bash ffi-out/wasm/build.sh <path.ll>' to compile");
+        let bridge = gen_wasm_bridge(exports);
+        let build = gen_wasm_build(exports);
+        FileWrite$("ffi-out/wasm/bridge.mjs", bridge, true);
+        FileWrite$("ffi-out/wasm/build.sh", build, true);
+        EmitInfo$("gen_wasm: run bash ffi-out/wasm/build.sh <wasm32.ll>");
     };
 };

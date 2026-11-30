@@ -13,6 +13,8 @@ reference-only (never retroactively edited — AGENTS.md Rule 13).
 
 **GPU observation graphs.** The [portable observation graph plan](2026-11-30-175225-portable-gpu-observation-graphs.md) records the backend strategy and the RTX 3060 experiment. Skipping unobserved summaries improved the grouped schedule. Grouping the same work reduced host waits and lowered throughput on this workload.
 
+**Metropolitan FFI repair.** The [WASM qualification plan](2026-11-30-222409-qualify-metropolitan-wasm-generator.md) records the compiler-to-Node test and the follow-up work on macro evaluation, strict imports, export ABI reflection and the subprocess bridge.
+
 **GPU qualification (2026-11-29).** The [GPU correctness and effects plan](2026-11-29-231052-gpu-correctness-effects-and-performance.md)
 tracks typed CUDA lowering, per-image write effects and matched device
 benchmarks. The first increment guards derived PTX array storage.
