@@ -1,0 +1,34 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_return_arg_abi — a `struct` value returned by one `defn` and passed as
+// an argument to another `defn`.
+//
+// 2026-11-30 (#177): a by-value struct's return ABI packs the object image as an
+// i{int_bits} handle (`llvm_ret_abi_type`), while its parameter ABI is `ptr`
+// (`llvm_type`). The call-result register's emitted width was never recorded, so
+// the stateless-call marshaler fell back to `llvm_type(struct) == ptr` and
+// forwarded the i64 handle verbatim as a `ptr` operand — invalid IR (`%tN`
+// defined i64, used as ptr) that the emitted-module check rejected. The fix
+// records the call result's emitted width and inttoptrs the handle at the call
+// boundary. Both halves are required: a struct RETURNED from one defn AND
+// accepted as a parameter by another.
+//
+// spec: 8.4
+import "std/io.bv";
+
+struct P { a: Int; n: Int; };
+
+defn mk(s: Int) -> P { term P { a: s, n: 1 }; };
+defn use_it(p: P) -> Int { term p.a; };
+
+test a_returned_struct_reaches_a_struct_parameter {
+    let x: P = mk(7);
+    expect use_it(x) == 7;
+};
+
+node main [beginprogram][true] {
+    let x: P = mk(7);
+    Print#(use_it(x) as String);
+    endprogram Print#("");
+};
