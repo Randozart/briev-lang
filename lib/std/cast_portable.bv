@@ -1097,15 +1097,25 @@ import "std/coll_arena.bv";
 // string.bv import (and its namespace) just for the copy. Build the
 // [len][bytes] block, let the Data->String door copy it, free the
 // intermediate (the int_to_str pattern).
-defn fresh_string(text: String) [true][CharCount#(term) == CharCount#(text)] -> String {
-    let n: Int = CharCount#(text);
+// 2026-11-30 (issue #179): copy BYTES, not characters. A String's [len]
+// header is the STORED byte length (`text::Length`, the O(1) header read);
+// `CharCount#` is the UTF-8 codepoint scan and is strictly smaller for any
+// multi-byte text. Using it truncated the copy and wrote a short header on
+// every non-ASCII string. This matches briev_str_substr (Load#(addr, 8)) and
+// the byte-length convention String uses everywhere else. The postcondition
+// pins both counts: bytes are copied exactly, so chars follow.
+defn fresh_string(text: String)
+    [true][CharCount#(term) == CharCount#(text) && term::Length == text::Length]
+    -> String
+{
+    let n: Int = text::Length;
     let buf: Int = Alloc#(8 + n + 1) as Int;
     Store#(buf, n, 8);
     Copy#(buf + 8, ((text as Data) as Int) + 8, n + 1);
     let owned: String = (buf as Data) as String;
     Free#(buf as Ptr<Bit<8>>);
     term owned;
-}
+};
 
 // fresh_string — an OWNED copy of any String: the scaffold-allocated
 // object is always freed; the backing block is freed only when it does NOT
