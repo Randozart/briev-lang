@@ -45,8 +45,18 @@ fn abv_build_creates_output_and_preserves_both_guards() {
     let runner = std::fs::read_to_string(out.join("guarded_runner.c")).expect("emitted runner");
     assert!(runner.contains("kernel node 'choose_left'"));
     assert!(runner.contains("kernel node 'choose_right'"));
-    assert!(runner.contains("static const uint32_t kp0_len = 0u;"));
-    assert!(runner.contains("static const uint32_t kp1_len = 0u;"));
+    for index in [0, 1] {
+        let prefix = format!("static const uint32_t kp{index}_len = ");
+        let size = runner
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|size| size.strip_suffix("u;"))
+            .and_then(|size| size.parse::<u32>().ok());
+        assert!(
+            size.is_some_and(|size| size > 0),
+            "missing PTX for kernel {index}"
+        );
+    }
     let left_table = runner
         .split_once("static BrievField k0_fields[] = {")
         .and_then(|(_, tail)| tail.split_once("};"))
@@ -66,9 +76,11 @@ fn abv_build_creates_output_and_preserves_both_guards() {
 }
 
 #[test]
-fn explicit_ptx_build_rejects_unsupported_integer_array_storage() {
+fn explicit_ptx_build_rejects_unqualified_integer_division() {
     let project = tempfile::tempdir().expect("create project");
-    staged_program(project.path());
+    let source = include_str!("fixtures/abv_guarded_dispatch.abv")
+        .replace("input[i] + i + 1", "input[i] / 3");
+    std::fs::write(project.path().join("guarded.abv"), source).expect("stage division fixture");
     let result = run_in(
         project.path(),
         &["build", "guarded.abv", "--backend", "ptx"],
@@ -80,6 +92,27 @@ fn explicit_ptx_build_rejects_unsupported_integer_array_storage() {
         "{stderr}"
     );
     assert!(stderr.contains("Use the Vulkan backend"), "{stderr}");
+    assert!(stderr.contains("wrapping +, -, * arithmetic"), "{stderr}");
+}
+
+#[test]
+#[ignore = "requires CUDA or Vulkan"]
+fn mixed_graph_preserves_numeric_work_item_values() {
+    let project = tempfile::tempdir().expect("create project");
+    let source = include_str!("fixtures/abv_guarded_dispatch.abv")
+        .replace("right: Int", "right: Float")
+        .replace("mode == 1", "mode == 0")
+        .replace("j + 100", "(j as Float) * 0.5");
+    std::fs::write(project.path().join("mixed.abv"), source).expect("stage mixed fixture");
+    let stdout = successful(run_in(project.path(), &["run", "mixed.abv"]));
+    for line in [
+        "i = 32",
+        "j = 32",
+        "[run]   left[0] = 1 | left[31] = 32",
+        "[run]   right[0] = 0.0000 | right[31] = 15.5000",
+    ] {
+        assert!(stdout.lines().any(|actual| actual == line), "{stdout}");
+    }
 }
 
 #[test]

@@ -8,6 +8,8 @@ reference-only (never retroactively edited — AGENTS.md Rule 13).
 **GPU qualification (2026-11-29).** The [GPU correctness and effects plan](2026-11-29-231052-gpu-correctness-effects-and-performance.md)
 tracks typed CUDA lowering, per-image write effects and matched device
 benchmarks. The first increment guards derived PTX array storage.
+The [typed PTX and accumulator increment](2026-11-30-073346-typed-ptx-and-observable-accumulators.md)
+adds signed 64-bit array kernels and restores an observable unsplit accumulator.
 
 **Production correctness strategy (adopted 2026-11-15):**
 [Production compiler correctness: evidence, oracles, and an execution plan](2026-11-14-production-correctness-strategy.md)

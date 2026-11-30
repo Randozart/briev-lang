@@ -8,7 +8,7 @@ guards. Both CLI entry points now use the generated reactor, with a
 [Vulkan regression](tests/abv_runner_parity.rs) checking both buffers and the
 emitted shader bytes. The same path now creates missing output directories.
 
-## 2026-11-29 — CUDA guarded integer runner reports incorrect arrays (open)
+## 2026-11-29 — CUDA guarded integer runner reports incorrect arrays (fixed for signed 64-bit elementwise nodes)
 
 The same [guarded fixture](tests/fixtures/abv_guarded_dispatch.abv) gives
 `i = 32`, `j = 0` on CUDA, yet the endpoints in both integer arrays read
@@ -31,7 +31,12 @@ addition and stores for the integer array. The derived PTX builder now
 rejects unsupported array representations, and dual-image builds retain
 the portable path. Native integer lowering on CUDA remains open.
 
-## 2026-11-29 — fused attention scratch differs across GPU lanes (open)
+The [typed PTX increment](docs/plans/2026-11-30-073346-typed-ptx-and-observable-accumulators.md)
+qualifies the guarded case without turning off the storage check. CUDA and
+Vulkan both match the 64-slot oracle with signed boundary and wrapping values.
+Other integer representations and operations still need qualification.
+
+## 2026-11-29 — fused attention scratch differs across GPU lanes (fixed for the qualified unsplit reduction)
 
 The FP32 fused-attention replay with the declared zero seed passed all
 2,560 result values against the CPU oracle on both CUDA and Vulkan.
@@ -43,6 +48,11 @@ accumulator matched the scratch and result oracles on CUDA. The runner exposes
 state arrays in its summaries. The [GPU effects plan](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
 tracks the logical write contract and the proof needed to omit scratch
 materialization. The probe logs are in `target/gpu-qualification/`.
+
+The unsplit CUDA tail now publishes the additive accumulator with one
+writer per cell. The device oracle passes all 81,920 scratch cells and all
+2,560 normalized outputs for both zero and nonzero incoming values. Split
+and unqualified accumulator shapes remain outside this repair.
 
 ## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open)
 

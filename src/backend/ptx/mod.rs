@@ -47,6 +47,7 @@ pub mod tensor;
 /// emitter — non-GEMM eligible nodes (the row-ops between GEMMs in an
 /// attention-decode graph). See general.rs.
 pub mod general;
+mod integer;
 
 /// PTX entry point name — the CUDA driver's `create_kernel` resolves "main"
 /// (`cuModuleGetFunction`). Must never drift from `briev_dev_cuda.c`.
@@ -1594,10 +1595,6 @@ pub fn build_ptx_kernels(
         &std::collections::HashMap::new(),
         reuse.as_ref(),
     )?;
-    names
-        .iter()
-        .try_for_each(|name| validate_ptx_array_storage(name, &entries[*name].shape, &layout))?;
-
     let mut out = Vec::new();
     // 2026-10-01 (5d, Rule 24 retirement): the fused-attention family is
     // DELETED — the composite + fused online lowering reached decode
@@ -1612,26 +1609,33 @@ pub fn build_ptx_kernels(
         // per node — the D28 size checks consult it.
         let irr_free = !node_irr(program, name);
         let e = &entries[name];
+        if let Some(field) = non_float_array(&e.shape, &layout) {
+            let ctx = GeneralNodeCtx {
+                name: name.clone(),
+                shape: &e.shape,
+                program,
+                layout: &layout,
+                universe,
+                int_bits,
+                irr_free,
+            };
+            let kernel = integer::lower(&ctx, schedule).map_err(|why| {
+                format!(
+                    "node '{name}' accesses array '{}': {why}. Use the Vulkan backend (--backend spirv) for this program",
+                    field.name
+                )
+            })?;
+            out.push(kernel);
+            continue;
+        }
         // 2026-09-14 (gpu_schedule Phase 4a): a fused consumer's work is done
         // by its producer's epilogue — no kernel is emitted for it. The
         // schedule already gates f16 fusions on the f16-acc tier; f32 always
         // fuses. (2026-09-15: the f16 packed-acc epilogue is verified
         // correct; the f32-acc f16 producer has no packed-acc epilogue and
         // would silently drop the scale, so the schedule excludes it.)
-        let fused = schedule.fusions.iter().find(|f| f.consumer == *name);
-        if let Some(f) = fused {
-            let a_elem = layout
-                .fields
-                .iter()
-                .find(|fl| fl.name == f.in_field)
-                .map(|fl| fl.elem_bytes)
-                .unwrap_or(4);
-            if crate::analysis::gpu_schedule::fusion_applies(
-                a_elem as u64,
-                crate::config_tuning::ir_lowering().ptx_tensor_f16acc,
-            ) {
-                continue;
-            }
+        if fused_consumer_applies(schedule, &layout, name) {
+            continue;
         }
         // 2026-09-17 (M2a increment 3): a recognized cooperative reduction
         // (row softmax, row dot) routes to its dedicated cooperative PTX
@@ -1724,29 +1728,41 @@ pub fn build_ptx_kernels(
     Ok((out, size_warnings))
 }
 
-/// 2026-11-29: the derived PTX value path uses binary32 registers and only
-/// preserves binary16/binary32 array storage. Validate the analyzed array
-/// effects before choosing any kernel strategy. This prevents the same
-/// integer-as-float writes seen in the guarded dispatch fixture. Remove the
-/// restriction when typed lowering covers these effects on device.
-fn validate_ptx_array_storage(
-    node: &str,
-    shape: &crate::analysis::accel::KernelShape,
+fn fused_consumer_applies(
+    schedule: &crate::analysis::gpu_schedule::GpuSchedule,
     layout: &crate::backend::spirv::runner::SsboLayout,
-) -> Result<(), String> {
-    let incompatible = layout.fields.iter().find(|field| {
+    name: &str,
+) -> bool {
+    let Some(fusion) = schedule
+        .fusions
+        .iter()
+        .find(|fusion| fusion.consumer == name)
+    else {
+        return false;
+    };
+    let bytes = layout
+        .fields
+        .iter()
+        .find(|field| field.name == fusion.in_field)
+        .map_or(4, |field| u64::from(field.elem_bytes));
+    crate::analysis::gpu_schedule::fusion_applies(
+        bytes,
+        crate::config_tuning::ir_lowering().ptx_tensor_f16acc,
+    )
+}
+
+/// 2026-11-30: only binary16/binary32 projections can enter the legacy
+/// floating emitters. Other representations need a qualified typed image.
+fn non_float_array<'a>(
+    shape: &crate::analysis::accel::KernelShape,
+    layout: &'a crate::backend::spirv::runner::SsboLayout,
+) -> Option<&'a crate::backend::spirv::runner::RunnerField> {
+    layout.fields.iter().find(|field| {
         field.is_array
             && !(field.type_is_float && matches!(field.elem_bytes, 2 | 4))
             && (shape.read_buffers.contains(&field.name)
                 || shape.write_buffers.contains(&field.name))
-    });
-    let Some(field) = incompatible else {
-        return Ok(());
-    };
-    Err(format!(
-        "node '{node}' accesses array '{}', whose representation the CUDA backend cannot preserve. Use the Vulkan backend (--backend spirv) for this program",
-        field.name
-    ))
+    })
 }
 
 #[cfg(test)]

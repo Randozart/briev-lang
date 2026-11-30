@@ -214,12 +214,22 @@ set. Read-only buffers and host-owned counters stay out of this transfer. A
 failed ranged readback leaves host state untouched. Other drivers use their
 existing staging path. Image downloads use a separate driver callback.
 
-Derived CUDA kernels currently admit binary16 and binary32 array storage.
-The PTX builder checks the arrays a kernel reads or writes before lowering.
-An unsupported array representation makes a PTX-only build fail with a
-diagnostic. The dual-image build keeps its portable SPIR-V kernels. Lifting
-this restriction requires typed PTX loads, arithmetic, conversions and
-stores, verified against the same results on CUDA and Vulkan.
+Derived CUDA kernels admit binary16 and binary32 arrays on the floating
+path. The typed integer path admits one-dimensional signed 64-bit arrays
+in flat nodes with a constant work-item count. Each access uses the
+work-item index directly. The operations are literals, loads, stores,
+negation and wrapping addition, subtraction and multiplication. The
+builder resolves the array representation through the casting graph and
+checks the projection extent before emitting PTX. Unqualified cases
+produce a diagnostic in a PTX-only build and use the portable path in a
+dual-image build.
+
+For an unsplit promoted binary32 reduction whose additive accumulator
+update addresses the same cell read by normalization, one warp publishes
+the source accumulator. It adds the incoming value to the reduced
+contribution, stores the result, then normalizes. The block rejoins after
+the write. Split reductions need a separate effect and storage contract
+because their intermediate records occupy the accumulator projection.
 
 ### The buffer-contract Foreach fix (found BY the gate's negative test)
 
