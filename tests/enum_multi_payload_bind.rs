@@ -15,8 +15,8 @@ use std::process::Command;
 fn multi_pointer_payload_fields_bind_and_run() {
     let root = env!("CARGO_MANIFEST_DIR");
     let fixture = Path::new(root).join("tests/fixtures/enum_multi_payload_bind.bv");
-    let out = Path::new("/tmp/opencode/briev-enum_multi_payload_bind");
-    let _ = std::fs::remove_dir_all(out);
+    let directory = tempfile::tempdir().expect("create fixture output directory");
+    let out = directory.path();
 
     let build = Command::new(env!("CARGO_BIN_EXE_brievc"))
         .args([

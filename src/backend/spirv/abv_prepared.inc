@@ -16,8 +16,15 @@ static int abv_batching, abv_deferred, abv_trace;
 
 static BrievPreparedCommand abv_exemplar[BRIEV_PREPARED_BATCH_CAP];
 static size_t abv_exemplar_count;
-static int abv_segmented, abv_record_attempted;
+static int abv_segmented, abv_record_attempted, abv_eager_recording;
 static void *abv_recording;
+
+static void abv_drop_recording(void) {
+    if (!abv_recording) return;
+    if (abv_cuda) briev_cuda_drop_batch(abv_recording);
+    else briev_vk_drop_batch(abv_recording);
+    abv_recording = NULL;
+}
 
 // Equality over command operands, independent of C padding. Session
 // ownership preserves the projection and kernel bindings until close.
@@ -41,12 +48,21 @@ static int abv_replay_matches(void) {
 
 static int abv_run_pending(int may_replay) {
     int matches = may_replay && abv_replay_matches();
+    // A mismatch or segment boundary restores ordinary batching so the
+    // observed-batch path can learn the actual command list afresh.
+    if (abv_eager_recording && !matches) {
+        if (abv_trace) fprintf(stderr, "[briev_abv] eager CUDA recording discarded\n");
+        abv_drop_recording();
+        abv_exemplar_count = abv_record_attempted = abv_eager_recording = 0;
+    }
     if (matches && !abv_record_attempted) {
         abv_record_attempted = 1;
         abv_recording = abv_cuda ? briev_cuda_record_batch(abv_owner, abv_commands, abv_pending)
                                   : briev_vk_record_batch(abv_owner, abv_commands, abv_pending);
     }
     if (matches && abv_recording) {
+        if (abv_eager_recording && abv_trace)
+            fprintf(stderr, "[briev_abv] replaying eager CUDA recording\n");
         // A failed launch may have executed device effects. Never retry it.
         return abv_cuda ? briev_cuda_replay_batch(abv_recording)
                         : briev_vk_replay_batch(abv_owner, abv_recording);
@@ -85,13 +101,6 @@ static int abv_submit_pending(int may_replay, const char *reason) {
 static int abv_flush(const char *reason) {
     abv_segmented = 1;
     return abv_submit_pending(0, reason);
-}
-
-static void abv_drop_recording(void) {
-    if (!abv_recording) return;
-    if (abv_cuda) briev_cuda_drop_batch(abv_recording);
-    else briev_vk_drop_batch(abv_recording);
-    abv_recording = NULL;
 }
 
 static int abv_queue(BrievPreparedCommand command) {
@@ -145,8 +154,14 @@ static int abv_scalar(const BrievField *f) {
 static int abv_dispatch(uint32_t index, size_t x, size_t y) {
     if (abv_fault) return 0;
     const BrievKernelDesc *desc = descs + index;
-    for (uint32_t i = 0; i < desc->n_fields; ++i) {
-        const BrievField *f = desc->fields + i;
+    const BrievField *fields = desc->fields;
+    uint32_t count = desc->n_fields;
+    if (abv_cuda && cuda_scalar_inputs[index].fields) {
+        fields = cuda_scalar_inputs[index].fields;
+        count = cuda_scalar_inputs[index].count;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const BrievField *f = fields + i;
         if (f->kind == BRIEV_FIELD_SCALAR && !abv_scalar(f)) return 0;
     }
     void *kernel = briev_prepared_kernel(index);
@@ -169,6 +184,28 @@ static void *abv_observe(size_t host, size_t projection, size_t bytes) {
     return state + host;
 }
 #define ABV_INDEX(t,h,p) (*(t*)abv_observe(h,p,sizeof(t)))
+
+// 2026-11-30: measure eager setup against the observed-batch default.
+// Capture borrows prepared bindings and never runs the scheduler or seed.
+static void abv_record_cuda_candidate(void) {
+    size_t count = sizeof(cuda_replay_candidate) / sizeof(cuda_replay_candidate[0]) - 1;
+    if (!abv_cuda || !abv_batching || !count || count > BRIEV_PREPARED_BATCH_CAP) return;
+    const char *policy = getenv("BRIEV_ABV_EAGER_REPLAY");
+    if (!policy || strcmp(policy, "1")) return;
+    for (size_t i = 0; i < count; ++i) {
+        uint64_t items = cuda_replay_candidate[i].items;
+        if (items > SIZE_MAX) return;
+        void *kernel = briev_prepared_kernel(cuda_replay_candidate[i].kernel);
+        if (!kernel) return;
+        abv_exemplar[i] = (BrievPreparedCommand){ .kind = BRIEV_PREPARED_DISPATCH,
+            .dispatch = { kernel, (size_t)items, 1 } };
+    }
+    abv_recording = briev_cuda_record_batch(abv_owner, abv_exemplar, count);
+    if (!abv_recording) return;
+    abv_exemplar_count = count;
+    abv_eager_recording = abv_record_attempted = 1;
+    if (abv_trace) fprintf(stderr, "[briev_abv] recorded eager CUDA batch commands=%zu\n", count);
+}
 
 static int64_t abv_prepare(void) {
     if (abv_session || briev_accel_available() || abv_generation == INT64_MAX)
@@ -196,8 +233,9 @@ static int64_t abv_prepare(void) {
     abv_trace = getenv("BRIEV_ABV_TRACE_WAITS") != NULL;
     abv_batching = !abv_cuda || briev_cuda_can_batch();
     abv_pending = abv_exemplar_count = 0;
-    abv_record_attempted = 0;
+    abv_record_attempted = abv_eager_recording = 0;
     abv_seeded = abv_executed = abv_fault = abv_deferred = 0;
+    abv_record_cuda_candidate();
     abv_session = ++abv_generation;
     return abv_session;
 fail:

@@ -2050,6 +2050,7 @@ fn apply_unit_geometry(
     unit: &briev_compiler::backend::bad::BadKernel,
 ) {
     k.ptx = unit.blob.clone();
+    k.cuda_scalar_reads = None;
     if let Some(bt) = unit.block_threads {
         k.block_threads = bt;
     }
@@ -2086,6 +2087,7 @@ fn attach_cuda_images(
             for k in kernels.iter_mut() {
                 if let Some(p) = ptx_kernels.iter().find(|p| p.name == k.name) {
                     k.ptx = p.spirv.clone();
+                    k.cuda_scalar_reads = p.cuda_scalar_reads.clone();
                     // 2026-09-18 (P1 lane-coverage fix): propagate
                     // the lane-reduction dispatch flag from the PTX
                     // emitter to the merged runner kernel.
@@ -2162,6 +2164,7 @@ fn discard_incomplete_cuda_lane(
     kernels.retain(|k| k.domain != KernelDomain::CudaOnly);
     for k in kernels {
         k.ptx.clear();
+        k.cuda_scalar_reads = None;
         k.ptx_tensor = false;
         k.domain = KernelDomain::Shared;
     }

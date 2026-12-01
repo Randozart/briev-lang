@@ -1,35 +1,60 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-// http_client smoke - real loopback GET/POST round trips + a short-read error.
+// http_client smoke - real loopback GET/POST round trips + framing errors.
 //
 // net/http_client.bv is the client half of the net stack. The stdlib has no
 // threads or process API (os/thread.bv and os/process.bv are honest stubs), so
 // the "local test server" is a forked CHILD running an accept/respond loop over
 // 127.0.0.1 while the parent exercises the real client surface. The exchange is
-// genuine: request bytes out, response bytes back, framed by Content-Length.
+// genuine: request bytes out, response bytes back.
 //
-// Three cases, one per connection (the client sends `Connection: close`):
-//   1. GET  /hello  -> 200, a custom header, a 5-byte body
-//   2. POST /echo   -> the JSON body is echoed back; the client must return it
-//                      byte-for-byte
-//   3. GET  /short  -> the server declares Content-Length: 10 but sends 4 body
-//                      bytes and closes; the client MUST report Err, never a
-//                      4-byte success
-//   4. GET  /chunked -> the server answers Transfer-Encoding: chunked; the
-//                      client frames only by Content-Length, so it MUST Err
-//                      rather than leak the chunk sizes as a payload
+// Nine loopback cases, one per connection (the client sends
+// `Connection: close`), plus one pure complete-buffer parse:
+//   1. GET  /hello    -> 200, a custom header, a 5-byte body
+//   2. POST /echo     -> the JSON body is echoed back; the client must return it
+//                        byte-for-byte
+//   3. GET  /short    -> the server declares Content-Length: 10 but sends 4
+//                        body bytes and closes; the client MUST report Err,
+//                        never a 4-byte success
+//   4. GET  /chunked  -> the server answers Transfer-Encoding: chunked with two
+//                        chunks; the client must reassemble the body exactly
+//   5. GET  /chunked_split -> the same body, but delivered in FOUR fragments
+//                        (split inside a chunk's data, inside a size line, and
+//                        inside the trailer) with sleeps between sends, so the
+//                        decoder must survive reads that do not align with any
+//                        chunk unit
+//   6. GET  /chunked_trailer -> a chunked body carrying a NON-EMPTY trailer,
+//                        delivered split across reads with a split INSIDE the
+//                        trailer line; the body must reassemble exactly and the
+//                        call must succeed
+//   7. GET  /chunked_ows -> a chunked response whose Transfer-Encoding value
+//                        carries extra surrounding OWS ("  chunked  "); the
+//                        client must trim it and decode as chunked
+//   8. GET  /chunked_bad -> a chunked response with a non-hex size line; the
+//                        client MUST Err ("malformed_chunk_size"), never hang
+//   9. GET  /chunked_big -> a chunk declaring 16 MiB; the client MUST Err
+//                        ("response_too_large"), never buffer it
+//  10. complete-buffer `http_parse_response` on the same chunked framing, with a
+//                        `;chunk-ext` suffix that must be ignored
 //
-// Golden (four lines):
+// Golden (ten lines):
 //   1200|hello|yes
 //   11
 //   1
-//   1
+//   1|hello world
+//   1|hello world
+//   1|hello
+//   1|ows
+//   1|malformed_chunk_size
+//   1|response_too_large
+//   1|abcde
 import "std/net/socket.bv";
 import "std/net/bytes.bv";
 import "std/net/http.bv";
 import "std/net/evented.bv";
 import "std/net/http_client.bv";
+import "std/os/time.bv";
 import "std/result.bv";
 
 // High and uncommon; SO_REUSEADDR (set inside sock_bind_listen) covers a
@@ -111,8 +136,8 @@ defn server_short(listener: Socket)
 };
 
 // server_chunked - accept one connection, drain its request, answer with a
-// chunked body. The client frames only by Content-Length, so this MUST be an
-// explicit Err rather than the raw chunk sizes leaking through as a payload.
+// chunked body of two chunks ("hello" + " world") reassembling to
+// "hello world", terminated by the zero chunk and an empty trailer.
 defn server_chunked(listener: Socket)
     [listener.fd >= -4096]
     -> Int
@@ -123,7 +148,119 @@ defn server_chunked(listener: Socket)
         let closed: Int = sock_close(conn);
         term 0;
     };
-    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n");
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+// server_chunked_split - the same "hello world" chunked body, but the server
+// sends it in four fragments with a real sleep between each. `send` copies the
+// bytes into the peer's receive queue synchronously, so after the first send the
+// client's recv returns only the first fragment; the sleep guarantees the next
+// fragment is not yet queued. This forces the decoder to resume across reads
+// that split a chunk's DATA ("hel" | "lo"), a SIZE LINE ("6" | "\r\n world"),
+// and the TRAILER terminator ("0\r\n" | "\r\n").
+defn server_chunked_split(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let s0: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel");
+    let w0: Int = sleep_ms(100);
+    let s1: Int = send_text(conn, "lo\r\n6");
+    let w1: Int = sleep_ms(100);
+    let s2: Int = send_text(conn, "\r\n world\r\n0\r\n");
+    let w2: Int = sleep_ms(100);
+    let s3: Int = send_text(conn, "\r\n");
+    let closed: Int = sock_close(conn);
+    term ((s0 > 0 && s1 > 0 && s2 > 0 && s3 > 0)) as Int;
+};
+
+// server_chunked_trailer - a chunked response whose trailer is NON-EMPTY
+// ("X-Trailer: v"), delivered in three fragments with a split INSIDE the
+// trailer line (between "X-Trai" and "ler: v\r\n\r\n"). The body is a single
+// "hello" chunk; the client must reassemble it exactly and the call must
+// succeed, exercising the trailer-skipping path and its incremental resume.
+//
+// Honest scope: with one response per connection the exact trailer CONSUMPTION
+// is not separately observable (nothing follows the trailer on the wire and the
+// caller reads only the body), so this asserts the skipping path completes
+// rather than pinning a specific leftover-byte count.
+defn server_chunked_trailer(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let s0: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel");
+    let w0: Int = sleep_ms(100);
+    let s1: Int = send_text(conn, "lo\r\n0\r\nX-Trai");
+    let w1: Int = sleep_ms(100);
+    let s2: Int = send_text(conn, "ler: v\r\n\r\n");
+    let closed: Int = sock_close(conn);
+    term ((s0 > 0 && s1 > 0 && s2 > 0)) as Int;
+};
+
+// server_chunked_ows - a chunked response whose Transfer-Encoding value carries
+// extra OPTIONAL whitespace around the coding ("  chunked  "). RFC 7230 allows
+// OWS around a field value, so this must be recognized as chunked and the body
+// reassembled exactly; a naive equality against the untrimmed value would
+// reject it as unsupported_transfer_encoding.
+defn server_chunked_ows(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding:   chunked  \r\n\r\n3\r\nows\r\n0\r\n\r\n");
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+// server_chunked_bad - a chunked response whose size line is not hex. The
+// decoder must reject it as an Err instead of looping forever.
+defn server_chunked_bad(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZZ\r\nhello\r\n0\r\n\r\n");
+    let closed: Int = sock_close(conn);
+    term (sent > 0) as Int;
+};
+
+// server_chunked_big - a chunk whose declared size (0xFFFFFF = 16 MiB) exceeds
+// the buffer cap. The decoder must report response_too_large, never try to
+// buffer it (and never hang waiting for bytes that will not come).
+defn server_chunked_big(listener: Socket)
+    [listener.fd >= -4096]
+    -> Int
+{
+    let conn: Socket = sock_accept(listener);
+    let parsed: HttpParse = read_request(conn);
+    when parsed.status != HTTP_COMPLETE {
+        let closed: Int = sock_close(conn);
+        term 0;
+    };
+    let sent: Int = send_text(conn, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFF\r\n");
     let closed: Int = sock_close(conn);
     term (sent > 0) as Int;
 };
@@ -135,7 +272,7 @@ node entry [beginprogram][true] {
         endprogram Print#("bind-failed\n");
     };
 
-    // Fork the test server. The child runs the three canned exchanges and exits
+    // Fork the test server. The child runs the canned exchanges and exits
     // with a raw exit (never a reactor unwind, so no buffered output is flushed
     // twice and the parent's stdout is the only observable).
     let pid: Int = SysCall#(57, 0, 0, 0, 0, 0, 0);
@@ -144,7 +281,12 @@ node entry [beginprogram][true] {
         let ok_post: Int = server_post(listener);
         let ok_short: Int = server_short(listener);
         let ok_chunked: Int = server_chunked(listener);
-        let code: Int = (ok_get + ok_post + ok_short + ok_chunked) - 4;
+        let ok_split: Int = server_chunked_split(listener);
+        let ok_trailer: Int = server_chunked_trailer(listener);
+        let ok_ows: Int = server_chunked_ows(listener);
+        let ok_bad: Int = server_chunked_bad(listener);
+        let ok_big: Int = server_chunked_big(listener);
+        let code: Int = (ok_get + ok_post + ok_short + ok_chunked + ok_split + ok_trailer + ok_ows + ok_bad + ok_big) - 9;
         SysCall#(60, code, 0, 0, 0, 0, 0);
     };
 
@@ -176,10 +318,77 @@ node entry [beginprogram][true] {
     Print#(is_err(short) as Int);
     Print#("\n");
 
-    // 4. Chunked: unsupported framing must be an explicit Err.
+    // 4. Chunked: the two chunks must reassemble byte-for-byte.
     let chunked: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked");
-    Print#(is_err(chunked) as Int);
-    Print#("\n");
+    Print#(is_ok(chunked) as Int);
+    when is_ok(chunked) {
+        let response: HttpResponse = unwrap(chunked);
+        Print#("|");
+        Print#(response.body);
+        Print#("\n");
+    };
+
+    // 5. Chunked split across reads: same reassembled body.
+    let split: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked_split");
+    Print#(is_ok(split) as Int);
+    when is_ok(split) {
+        let response: HttpResponse = unwrap(split);
+        Print#("|");
+        Print#(response.body);
+        Print#("\n");
+    };
+
+    // 6. Chunked with a non-empty trailer delivered split across reads (a split
+    // inside the trailer line): the body must reassemble exactly and the call
+    // must succeed.
+    let trailer: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked_trailer");
+    Print#(is_ok(trailer) as Int);
+    when is_ok(trailer) {
+        let response: HttpResponse = unwrap(trailer);
+        Print#("|");
+        Print#(response.body);
+        Print#("\n");
+    };
+
+    // 7. Transfer-Encoding with extra surrounding OWS: the client must trim the
+    // value, recognize "chunked", and reassemble the body exactly.
+    let ows: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked_ows");
+    Print#(is_ok(ows) as Int);
+    when is_ok(ows) {
+        let response: HttpResponse = unwrap(ows);
+        Print#("|");
+        Print#(response.body);
+        Print#("\n");
+    };
+
+    // 8. Malformed chunk size line: an explicit Err, not a hang.
+    let bad: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked_bad");
+    Print#(is_err(bad) as Int);
+    when is_err(bad) {
+        Print#("|");
+        Print#(unwrap_err(bad));
+        Print#("\n");
+    };
+
+    // 9. Oversized chunk: response_too_large, never an attempt to buffer 16 MiB.
+    let big: Result<HttpResponse, String> = http_get("127.0.0.1", TEST_PORT, "/chunked_big");
+    Print#(is_err(big) as Int);
+    when is_err(big) {
+        Print#("|");
+        Print#(unwrap_err(big));
+        Print#("\n");
+    };
+
+    // 10. Complete-buffer parser (no socket): the same chunked framing decoded
+    // from a String, including a `;chunk-ext` suffix that must be ignored.
+    let complete: Result<HttpResponse, String> = http_parse_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;a=b\r\nabc\r\n2\r\nde\r\n0\r\n\r\n");
+    Print#(is_ok(complete) as Int);
+    when is_ok(complete) {
+        let response: HttpResponse = unwrap(complete);
+        Print#("|");
+        Print#(response.body);
+        Print#("\n");
+    };
 
     let waited: Int = SysCall#(61, pid, 0, 0, 0, 0, 0);
     endprogram;

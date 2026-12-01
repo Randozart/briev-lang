@@ -133,6 +133,9 @@ pub struct RunnerKernel {
     /// `.spirv` field keeps serving the Vulkan/OpenCL lanes; `build_ptx_
     /// kernels` blobs are merged in by the compile pipeline (compile.rs).
     pub ptx: Vec<u8>,
+    /// Projected scalar loads proven by the CUDA emitter. An empty list
+    /// proves no loads. None retains the conservative touched-field set.
+    pub cuda_scalar_reads: Option<Vec<String>>,
     /// 2026-09-18 (P1 lane-coverage fix): each block IS one work item.
     /// The lane-mapped reduction needs all32 lanes of each warp alive for
     /// full d-coverage; the grid must be `count` blocks (not
@@ -393,6 +396,93 @@ fn emit_briev_field_table(
         }
     }
     out.push_str("};\n");
+}
+
+fn emit_cuda_scalar_inputs(out: &mut String, kernels: &[RunnerKernel], fields: &[RunnerField]) {
+    let mut entries = String::new();
+    for (index, kernel) in kernels.iter().enumerate() {
+        let rows = kernel.cuda_scalar_reads.as_ref().and_then(|reads| {
+            if kernel.ptx.is_empty() {
+                return None;
+            }
+            let rows: Vec<_> = fields
+                .iter()
+                .filter(|field| !field.is_array && reads.contains(&field.name))
+                .collect();
+            (rows.len() == reads.len()).then_some(rows)
+        });
+        let Some(rows) = rows else {
+            entries.push_str("    { NULL, 0 },\n");
+            continue;
+        };
+        let name = format!("k{index}_cuda_scalars");
+        emit_briev_field_table(out, &name, &rows, |_| 0);
+        entries.push_str(&format!("    {{ {name}, {} }},\n", rows.len()));
+    }
+    out.push_str("static const struct { const BrievField *fields; uint32_t count; } cuda_scalar_inputs[] = {\n");
+    out.push_str(&entries);
+    out.push_str("};\n");
+}
+
+/// 2026-11-30: derive a recording candidate from flat CUDA dispatches in
+/// scheduler order. Runtime guards still run, and replay requires an exact
+/// command match. Removing this table leaves observed-batch replay intact.
+fn cuda_replay_candidate(
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+    consts: &HashMap<String, Expr>,
+) -> Option<Vec<(usize, i64)>> {
+    let schedule = schedule?;
+    if kernels.is_empty()
+        || schedule.order.len() != kernels.len()
+        || !schedule.fusions.is_empty()
+        || schedule.chain_fusion.is_some()
+    {
+        return None;
+    }
+    let integer_consts = consts
+        .iter()
+        .filter_map(|(name, expr)| match expr {
+            Expr::Decimal(value) => Some((name.clone(), *value)),
+            _ => None,
+        })
+        .collect();
+    schedule
+        .order
+        .iter()
+        .map(|name| {
+            let (index, kernel) = kernels.iter().enumerate().find(|(_, k)| k.name == *name)?;
+            if !supports_cuda_replay_candidate(kernel) {
+                return None;
+            }
+            let count = eval_count(&kernel.count_expr, &integer_consts)?;
+            (count > 0).then_some((index, count))
+        })
+        .collect()
+}
+
+fn supports_cuda_replay_candidate(kernel: &RunnerKernel) -> bool {
+    kernel.domain == KernelDomain::Shared
+        && kernel.name == kernel.owner
+        && !kernel.ptx.is_empty()
+        && kernel.cuda_scalar_reads.as_ref().is_some_and(Vec::is_empty)
+        && kernel.geometry == DispatchGeometry::Plain
+        && kernel.work_cols.is_none()
+        && !kernel.cooperative
+        && !kernel.tiled
+        && !kernel.tensor
+        && !kernel.ptx_tensor
+        && !kernel.fused_mma
+}
+
+fn emit_cuda_replay_candidate(out: &mut String, candidate: &[(usize, i64)]) {
+    out.push_str(
+        "static const struct { uint32_t kernel; uint64_t items; } cuda_replay_candidate[] = {\n",
+    );
+    for (index, count) in candidate {
+        out.push_str(&format!("    {{ {index}, {count}ULL }},\n"));
+    }
+    out.push_str("    { 0, 0 },\n};\n");
 }
 
 /// 2026-11-29: ordinary runner kernels can use the schedule's node write set
@@ -1059,6 +1149,9 @@ pub fn emit_runner_artifact(
     // their counter; host nodes run their scalar bodies.
     out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
     out.push_str("#ifdef BRIEV_ABV_PREPARED\n");
+    emit_cuda_scalar_inputs(&mut out, kernels, &fields);
+    let candidate = cuda_replay_candidate(kernels, schedule, &consts).unwrap_or_default();
+    emit_cuda_replay_candidate(&mut out, &candidate);
     out.push_str(include_str!("abv_prepared.inc"));
     out.push_str("#endif\n");
     out.push_str(include_str!("abv_host.inc"));
@@ -1370,6 +1463,7 @@ pub(crate) fn emit_node_kernel(
         // 2026-09-17 (M2.0): the SPIR-V producer carries no CUDA image;
         // compile.rs merges build_ptx_kernels blobs in by node name.
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: false,
         geometry: DispatchGeometry::Plain,
         owner: name.clone(),
@@ -1996,6 +2090,7 @@ mod dispatch_tests {
             shared_bytes: 0,
             touched_fields: Vec::new(),
             ptx: Vec::new(),
+            cuda_scalar_reads: None,
             block_per_workitem: false,
             geometry: DispatchGeometry::Plain,
             owner: "k".into(),

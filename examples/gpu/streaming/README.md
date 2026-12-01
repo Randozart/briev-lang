@@ -16,8 +16,7 @@ run the device gate from the repository root.
 bash examples/gpu/streaming/verify.sh
 ```
 
-The gate runs the Briev host with Vulkan and the independent CUDA
-Graphs implementation. It expects 31 observations at period one and
+The gate expects 31 observations at period one and
 four at period ten, including the final partial group. It checks the
 actual Briev driver and verifies that an intentionally wrong reference
 fails. Build and run logs go to `target/streaming-baseline/` by default.
@@ -38,7 +37,8 @@ for the first sample) and ends when the summary is ready. The final
 background check and teardown are outside these samples. Keep
 `BRIEV_ABV_TRACE_WAITS` unset during timing.
 
-The current derived PTX path rejects the indexed tile reduction. Briev
-builds the portable SPIR-V path for this application. The independent
-CUDA comparator uses two kernels and graph variants with or without a
-summary copy. [Streaming strategy](../../../docs/plans/2026-11-30-144935-stateful-gpu-streaming.md)
+The same reactor builds derived PTX and SPIR-V. The device gate checks
+both observation schedules under synchronous Briev CUDA, along with
+synchronous and deferred Briev Vulkan. The independent CUDA comparator
+uses two kernels and graph variants with or without a summary copy.
+[Streaming strategy](../../../docs/plans/2026-11-30-144935-stateful-gpu-streaming.md)

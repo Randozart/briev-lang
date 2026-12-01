@@ -82,6 +82,7 @@ prints `ab`; `tests/fixtures/enum_multi_payload_bind.bv` covers `(String,
 String)`, `(String, String, String)`, `(Bool, String)`, `(String, Int, String)`
 and a generic `Wrap<A, B>`; `crash_regressions::multi_pointer_payload_fields_are_unboxed_before_use`
 runs the emitted module through clang. Regression: `tests/enum_multi_payload_bind.rs`.
+
 ## 2026-11-30 — a returned struct forwarded into a struct parameter emitted invalid IR (#177)
 
 A `struct` value returned by one `defn` and passed as an argument to another
@@ -146,6 +147,7 @@ representation bug in local-array identifier reads.
 
 **Status.** Open; out of scope for #177 (different code path — identifier
 reads / index stores, not the call marshaler).
+
 ## 2026-11-30 — cooperative SPIR-V reduction dropped incomplete vector tiles (fixed)
 
 A 32-element row dot emitted a vector loop with zero iterations. Each

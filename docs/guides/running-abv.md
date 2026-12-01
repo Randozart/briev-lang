@@ -180,7 +180,24 @@ the output port that needed the completion. The
 [streaming example](../../examples/gpu/streaming/README.md) exercises
 both observation schedules and failure handling.
 
+For CUDA replay experiments, set `BRIEV_ABV_EAGER_REPLAY=1` to record
+an eligible compute batch during prepare. The wait trace reports
+recording, replay and discards when guards yield a different batch.
+The default still records after observing a repeated batch.
+
 ## GPU targets and authored kernels
+
+Derived signed 64-bit PTX kernels support static affine reads from
+read-only arrays when both ends of the work-item range fit the array.
+Arrays written within the kernel use direct work-item indexing. Signed
+arithmetic right shifts accept literal and named constant counts from
+0 through 63.
+
+Prepared CUDA dispatches upload the projected scalars loaded by a
+qualified signed 64-bit PTX image. The work-item counter comes from
+the device index. A scalar read from the device projection still
+queues the corresponding host value. Images without emitted scalar
+effects use the conservative touched-field table.
 
 A default `.abv` build can package several device images. An authored
 `bad<ptx>` unit replaces the matching CUDA kernel. Vulkan uses the
