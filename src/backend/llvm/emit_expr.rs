@@ -182,7 +182,7 @@ fn concrete_type_name(ty: &Type) -> Option<&str> {
 // coll scaffolded ops.
 use crate::backend::llvm::intrinsics::{emit_intrinsic_call, template_for_op};
 use crate::backend::llvm::types;
-use crate::backend::llvm::{LlvmBackend, TypedRegister, BOXED_WORD};
+use crate::backend::llvm::{BOXED_WORD, LlvmBackend, TypedRegister};
 
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use counsel::post;
@@ -928,7 +928,10 @@ impl LlvmBackend {
             HirExprKind::Cast { inner, to, .. } => {
                 let literal = match &inner.kind {
                     HirExprKind::Literal(HirLiteral::Float(f)) => Some(*f),
-                    HirExprKind::Unary { op: crate::ast::UnaryOpKind::Neg, inner } => match &inner.kind {
+                    HirExprKind::Unary {
+                        op: crate::ast::UnaryOpKind::Neg,
+                        inner,
+                    } => match &inner.kind {
                         HirExprKind::Literal(HirLiteral::Float(f)) => Some(-f),
                         _ => None,
                     },
@@ -11181,7 +11184,12 @@ impl LlvmBackend {
             result_ty = Type::void();
             "void".to_string()
         } else {
-            self.llvm_type(&result_ty)
+            // 2026-12-01 (issue #188): a struct-typed match result is
+            // returned as an i64 box (the heap-allocated handle), NOT as a
+            // raw `ptr`. `llvm_type` returns `"ptr"` for a struct, which
+            // contradicts the `define i64` and the i64 phi incoming values.
+            // Use `llvm_ret_abi_type`, which returns `"i64"` for structs.
+            self.llvm_ret_abi_type(&result_ty)
         };
         // 2026-09-24 (BUGS.md void-match phi): a statement-position match
         // whose arms are all valueless (`match x { 0 => {hp[i]=3;}; _ => {};};`)
@@ -14084,7 +14092,8 @@ impl LlvmBackend {
                     // even as the last step (where the generic recorder stamps
                     // the Briev target's ptr type). Width adapters need the
                     // actual width, not the stamped one.
-                    self.fun.record_value_width(dst.clone(), BOXED_WORD.to_string());
+                    self.fun
+                        .record_value_width(dst.clone(), BOXED_WORD.to_string());
                 }
                 crate::casting::graph::LaneKind::IntToPtr => {
                     // 2026-08-28: identity when the register is already a

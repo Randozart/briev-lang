@@ -1,0 +1,12 @@
+import "std/result.bv";
+struct Outer { a: String; };
+defn mk() [true][is_ok(term) || is_err(term)] -> Result<Outer, String> {
+    term Ok(Outer { a: "x" });
+};
+node main [beginprogram][true] {
+    let r: Result<Outer, String> = mk();
+    match r {
+        Ok(v) => { let o: Outer = v; println!(o.a); endprogram 0; }
+        Err(_) => { trap; }
+    };
+};

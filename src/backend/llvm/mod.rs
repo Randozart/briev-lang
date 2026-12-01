@@ -36,8 +36,8 @@ mod metadata_tests;
 mod tests;
 
 pub use builder::LLVMBuilder;
-pub use context::{CompilerContext, FunctionContext, FunctionGuard};
 pub(crate) use context::BOXED_WORD;
+pub use context::{CompilerContext, FunctionContext, FunctionGuard};
 pub(crate) use helpers::WatchdogGateLabels;
 // 2026-11-12 (H5 phase A): emitter per-call specs (HIR body passed in, no
 // backend-wide body map).
@@ -554,11 +554,7 @@ pub(crate) fn zero_literal_for_llvm_type(llvm_ty: &str) -> &'static str {
 /// too). Do not special-case one declaration form: a Bool literal that reaches
 /// any declaration printer must lower through here.
 pub(crate) fn bool_literal_as_llvm_const(b: bool) -> &'static str {
-    if b {
-        "1"
-    } else {
-        "0"
-    }
+    if b { "1" } else { "0" }
 }
 
 /// Recursively evaluate a constant expression tree to a concrete f64.
@@ -4065,6 +4061,7 @@ impl LlvmBackend {
         self.ctx.enum_lowering = crate::backend::llvm::enum_lowering::EnumLoweringPlan::build(
             &self.ctx.generalized_destination_ownership,
             &enum_layout_planner,
+            &self.ctx.generic_defns,
         );
         self.ctx.defn_object_sret = crate::analysis::object_repr::build_object_representation_plan(
             &reordered_items,
@@ -4660,7 +4657,11 @@ impl LlvmBackend {
                 // An accelerated import has a callable receiver and zero fields.
                 TopLevel::TypeDef(td)
                     if (td.body.slots.is_empty() && !td.body.members.is_empty())
-                        || td.body.slots.iter().any(|s| !s.name.starts_with("__variant_")) =>
+                        || td
+                            .body
+                            .slots
+                            .iter()
+                            .any(|s| !s.name.starts_with("__variant_")) =>
                 {
                     let mut fields: Vec<(String, Type)> = td
                         .body

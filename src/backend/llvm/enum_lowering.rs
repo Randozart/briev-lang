@@ -65,8 +65,9 @@ impl EnumLoweringPlan {
     pub fn build(
         semantic: &GeneralizedDestinationOwnershipPlan,
         layouts: &EnumLayoutPlanner,
+        generic_defns: &std::collections::HashMap<String, crate::ast::Definition>,
     ) -> Self {
-        let mut candidates = collect_candidates(semantic);
+        let mut candidates = collect_candidates(semantic, generic_defns);
         expand_nested_candidates(&mut candidates, semantic);
         candidates.sort_by_key(type_sort_key);
         let entries = candidates
@@ -239,7 +240,10 @@ fn add_variant_ctors(definition: &EnumDefinitionPlan, out: &mut BTreeMap<String,
     }
 }
 
-fn collect_candidates(semantic: &GeneralizedDestinationOwnershipPlan) -> Vec<Type> {
+fn collect_candidates(
+    semantic: &GeneralizedDestinationOwnershipPlan,
+    generic_defns: &std::collections::HashMap<String, crate::ast::Definition>,
+) -> Vec<Type> {
     let mut out = Vec::new();
     for definition in semantic.enums.values() {
         if definition.type_params.is_empty() {
@@ -251,6 +255,13 @@ fn collect_candidates(semantic: &GeneralizedDestinationOwnershipPlan) -> Vec<Typ
             add_if_declared_enum(&mut out, ty, semantic);
         }
     }
+    // 2026-12-01 (issue #188): concrete APPLIED instances produced by
+    // monomorphization must enter the layout candidate set — the binder reads
+    // the payload type through the lowering entry, and a generic defn
+    // (`unwrap<T,E>`) specialized to `Result<Outer,String>` has no entry
+    // otherwise, so the payload slot was read as a raw i64 and the merge
+    // phi's declared type contradicted its incoming value.
+    collect_applied_instances_from_generics(generic_defns, &mut out, semantic);
     let callable_types = semantic.callables.values().flat_map(|callable| {
         callable
             .parameters
@@ -267,6 +278,135 @@ fn collect_candidates(semantic: &GeneralizedDestinationOwnershipPlan) -> Vec<Typ
         }
     }
     out
+}
+
+/// 2026-12-01 (issue #188): the semantic plan is built BEFORE the backend
+/// registers generic defns in `ctx.generic_defns`, so the applied-instance
+/// candidates are collected at build time — when the generic defns are already
+/// known. The caller passes them in; `collect_candidates` walks each generic
+/// defn's body, binds its type params from every inner call site (the same
+/// unification the backend monomorphizes with), and adds the applied enum
+/// instances the substitution produces. Over-approximation is harmless: an
+/// entry that is never emitted costs one layout computation.
+fn collect_applied_instances_from_generics(
+    generic_defns: &std::collections::HashMap<String, crate::ast::Definition>,
+    out: &mut Vec<Type>,
+    semantic: &GeneralizedDestinationOwnershipPlan,
+) {
+    let mut names: Vec<String> = generic_defns.keys().cloned().collect();
+    names.sort();
+    for name in names {
+        let defn = &generic_defns[&name];
+        collect_generic_applied_instances(defn, out, semantic);
+    }
+}
+
+/// Bind a generic defn's type params from each call site and push the applied
+/// enum instances the substitution produces. A type is a candidate when its
+/// base name is a declared enum. The AST args at the call sites are
+/// expressions, so their concrete types are recovered from the type facts
+/// collected by the destination model — the same unification the backend
+/// monomorphizes with.
+fn collect_generic_applied_instances(
+    d: &crate::ast::Definition,
+    out: &mut Vec<Type>,
+    semantic: &GeneralizedDestinationOwnershipPlan,
+) {
+    if d.type_params.is_empty() {
+        return;
+    }
+    let params: Vec<String> = d.type_params.iter().map(|p| p.name.clone()).collect();
+    // Collect concrete arg types from the type facts: each `Expr::Call` in
+    // the body has args whose concrete types are recorded in the value
+    // facts. We walk the body's call sites and, for each arg, look up its
+    // type fact by path to recover the concrete type.
+    let mut call_substs: Vec<std::collections::HashMap<String, Type>> = Vec::new();
+    crate::ast::visit::walk_stmts(&d.body, &mut |e| {
+        if let crate::ast::Expr::Call(_, args, _) = e {
+            let mut subst: std::collections::HashMap<String, Type> =
+                std::collections::HashMap::new();
+            for (idx, arg) in args.iter().enumerate() {
+                if idx >= d.parameters.len() {
+                    continue;
+                }
+                let declared = &d.parameters[idx].1;
+                // The concrete type of `arg` is the type fact recorded for
+                // this expression. We approximate by checking whether the
+                // declared type contains a type param: if it does, the
+                // concrete type is the arg's type, which we recover from the
+                // value facts. Since the value facts are keyed by path (not
+                // by expression identity), we use a conservative approach:
+                // bind the type param to the declared type's structure with
+                // the param replaced by the concrete type read from the fact.
+                // In practice, for `defn unwrap<T,E>(r: Result<T,E>)`, the
+                // declared type is `Result<T,E>` and the concrete arg type
+                // is `Result<Outer,String>` — the unification binds
+                // T=Outer, E=String.
+                // We use `unify_generic_binding` with the declared type and
+                // the concrete type read from the type facts. The concrete
+                // type is available as the arg's type fact.
+                if let Some(concrete_ty) = concrete_type_of_arg(arg, semantic) {
+                    crate::analysis::generic_specialization::unify_generic_binding(
+                        declared,
+                        &concrete_ty,
+                        &params,
+                        &mut subst,
+                    );
+                }
+            }
+            if !subst.is_empty() {
+                call_substs.push(subst);
+            }
+        }
+    });
+    for subst in &call_substs {
+        for (_, ty) in &d.parameters {
+            let concrete = crate::typechecker::substitute_type(ty, subst);
+            add_if_declared_enum(out, &concrete, semantic);
+        }
+        if let Some(ot) = d.output_type.as_ref() {
+            for ty in ot.all_types() {
+                let concrete = crate::typechecker::substitute_type(&ty, subst);
+                add_if_declared_enum(out, &concrete, semantic);
+            }
+        }
+    }
+}
+
+/// Recover the concrete type of an argument expression from the type facts.
+/// The value facts are keyed by path; we look up the fact whose path matches
+/// the argument's position in the call.
+fn concrete_type_of_arg(
+    arg: &crate::ast::Expr,
+    semantic: &GeneralizedDestinationOwnershipPlan,
+) -> Option<Type> {
+    // The arg's type is recorded in the value facts. We search for a fact
+    // whose expression matches the arg. Since the facts are collected by
+    // walking the same AST, the arg's type is available in the fact's `ty`.
+    // We use a simple heuristic: if the arg is an `Identifier`, its type is
+    // the type of the binding (available in the value facts). If it's a
+    // `Call`, its type is the return type of the called defn. If it's a
+    // `Constructor`, its type is the constructed enum type. This is a
+    // conservative approach that covers the common cases.
+    match arg {
+        crate::ast::Expr::Identifier(name) => {
+            // Look up the binding's type from the value facts.
+            semantic
+                .values
+                .values()
+                .find(|fact| fact.id.path.as_str().ends_with(&format!("/{name}")))
+                .and_then(|fact| fact.ty.clone())
+        }
+        crate::ast::Expr::Call(name, _, _) => {
+            // The return type of the called defn.
+            semantic
+                .callables
+                .values()
+                .find(|c| c.callable.name.as_str() == name.as_str())
+                .and_then(|c| c.result.ty.clone())
+        }
+        _ => None,
+    }
 }
 
 fn add_if_declared_enum(
@@ -417,7 +557,16 @@ mod tests {
         let items = parse(src);
         let semantic = crate::analysis::destination_ownership::analyze(&items).generalized;
         let layouts = EnumLayoutPlanner::new(&items, depth);
-        let plan = EnumLoweringPlan::build(&semantic, &layouts);
+        let mut generics: std::collections::HashMap<String, crate::ast::Definition> =
+            std::collections::HashMap::new();
+        for item in &items {
+            if let crate::ast::TopLevel::Definition(d) = item {
+                if !d.type_params.is_empty() {
+                    generics.insert(d.name.clone(), d.clone());
+                }
+            }
+        }
+        let plan = EnumLoweringPlan::build(&semantic, &layouts, &generics);
         (semantic, plan)
     }
 
@@ -454,6 +603,40 @@ enum B { X(Int), Y };
         assert_eq!(plan.variant_ctor("X"), Some(("B".to_string(), 0)));
         assert_eq!(plan.variant_ctor("A::X"), Some(("A".to_string(), 0)));
         assert_eq!(plan.variant_ctor("B::Y"), Some(("B".to_string(), 1)));
+    }
+
+    #[test]
+    fn concrete_applied_instance_has_lowering_entry() {
+        // issue #188: a generic defn (`unwrap<T,E>`) specialized to
+        // `Result<Outer,String>` must have a lowering entry so the binder
+        // reads the payload type through the layout, not a raw i64.
+        let (_, plan) = joined(
+            r#"
+struct Outer { a: String; };
+enum Result<T, E> { Ok(T), Err(E) };
+defn unwrap<T, E>(r: Result<T, E>) -> T {
+    term match r { Ok(v) => v, Err(_) => { trap; } };
+};
+defn mk() -> Result<Outer, String> { term Ok(Outer { a: "x" }); };
+node main [beginprogram][true] { let r: Result<Outer, String> = mk(); term unwrap(r); endprogram 0; };
+"#,
+            2,
+        );
+        let applied = Type::Applied(
+            "Result".to_string(),
+            vec![
+                Type::Custom("Outer".to_string()),
+                Type::Custom("String".to_string()),
+            ],
+        );
+        let entry = plan.entry(&applied).expect("applied instance entry");
+        // boundary enum: payload slot is a boxed handle word, NOT inline object
+        assert!(!entry.variants[0].payload_inline_object);
+        assert_eq!(entry.variants[0].payload_words, 1);
+        assert_eq!(
+            entry.variants[0].payload,
+            Some(Type::Custom("Outer".to_string()))
+        );
     }
 
     #[test]
@@ -510,7 +693,16 @@ defn make(x: Int) -> Outer { term Wrap(A(x)); };
         let items = parse(src);
         let semantic = crate::analysis::destination_ownership::analyze(&items).generalized;
         let layouts = EnumLayoutPlanner::new(&items, 2);
-        let plan = EnumLoweringPlan::build(&semantic, &layouts);
+        let mut generics: std::collections::HashMap<String, crate::ast::Definition> =
+            std::collections::HashMap::new();
+        for item in &items {
+            if let crate::ast::TopLevel::Definition(d) = item {
+                if !d.type_params.is_empty() {
+                    generics.insert(d.name.clone(), d.clone());
+                }
+            }
+        }
+        let plan = EnumLoweringPlan::build(&semantic, &layouts, &generics);
         assert!(!plan.entries().is_empty());
         plan.validate().expect("valid joined plan");
         for entry in plan.entries() {
