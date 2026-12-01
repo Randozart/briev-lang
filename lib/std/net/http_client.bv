@@ -1,7 +1,8 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-// http_client - HTTP/1.1 request writer + Content-Length response parser (L3c).
+// http_client - HTTP/1.1 request writer + response parser (Content-Length and
+// chunked) (L3c).
 //
 // 2026-11-30 (stdlib gap, Codebender issue #1): the net stack ships an HTTP/1.1
 // SERVER (net/http.bv + net/server_loop.bv) but no CLIENT. Every Briev program
@@ -12,16 +13,27 @@
 //   * a request WRITER - method, request-target, Host, caller headers, an
 //     optional Content-Length-delimited body, `Connection: close`;
 //   * a response PARSER - status line, header block, and the body framed by
-//     Content-Length;
+//     Content-Length OR `Transfer-Encoding: chunked`;
 //   * a small surface - `http_get(host, port, path)` and
 //     `http_post(host, port, path, headers, body)`, both returning `Result`.
 //
 // HONEST SCOPE (read before trusting the name):
-//   * Content-Length framing ONLY. A `Transfer-Encoding: chunked` response is
-//     not decoded - the parser rejects it (Err) rather than mis-framing a body.
+//   * Response framing is Content-Length OR `Transfer-Encoding: chunked`. A
+//     chunked body is decoded incrementally (hex size line, that many data
+//     bytes, CRLF; repeat until a zero-length chunk; then the trailer) and
+//     reassembled byte-for-byte. A chunk size line, a chunk body, and the
+//     trailer may each be split across TCP reads - nothing assumes one read per
+//     chunk. A `Transfer-Encoding` other than chunked is still an explicit Err
+//     rather than a mis-framed body. Chunked REQUEST bodies are out of scope
+//     (the writer always frames by Content-Length).
+//   * A malformed chunk size line (non-hex, empty, or overflowing) is an Err,
+//     never an infinite loop. A chunk larger than the buffer cap is
+//     `response_too_large`. The whole ENCODED response (headers + chunk
+//     overhead + body) must fit in HTTP_CLIENT_MAX_RESPONSE.
 //   * A SHORT READ is an ERROR. If the peer closes before the declared
-//     Content-Length body has arrived, the call returns Err; a truncated body
-//     is never reported as success.
+//     Content-Length body - or before the final chunk and trailer - has
+//     arrived, the call returns Err; a truncated body is never reported as
+//     success.
 //   * Host resolution is numeric IPv4 (plus the literal "localhost"). There is
 //     no DNS resolver in the stdlib, so a hostname is an Err, not a silent
 //     failure.
@@ -37,7 +49,7 @@ import "std/net/bytes.bv";
 import "std/net/http.bv";
 import "std/net/evented.bv";
 import "std/result.bv";
-import { starts_with } from "std/string.bv";
+import { starts_with, trim } from "std/string.bv";
 
 // ── Response ─────────────────────────────────────────────────────────────
 
@@ -182,16 +194,264 @@ defn response_header_block(head: String, sep: Int)
     term head[line_end + 2:sep];
 };
 
-// response_uses_chunked - does the header block carry a Transfer-Encoding? This
-// client frames only by Content-Length, so a chunked response must be rejected
-// rather than mistaken for an EOF-framed body (which would hand the caller the
-// raw chunk sizes as payload). Case-insensitive, like every header lookup.
-defn response_uses_chunked(headers: String)
+// response_transfer_encoding - the value of the Transfer-Encoding response
+// header (case-insensitive name lookup, whitespace-trimmed), or "" when the
+// header is absent.
+defn response_transfer_encoding(headers: String)
+    [true]
+    [CharCount#(term) >= 0]
+    -> String
+{
+    term trim(http_header_scan(headers, "Transfer-Encoding", 0));
+};
+
+// response_has_transfer_encoding - does the header block carry a
+// Transfer-Encoding at all? When it does but the coding is not chunked this
+// client cannot frame the body, so the parser must reject rather than mistake
+// an encoded/EOF-framed stream for plain payload.
+defn response_has_transfer_encoding(headers: String)
     [true]
     [term == true || term == false]
     -> Bool
 {
-    term CharCount#(http_header_scan(headers, "Transfer-Encoding", 0)) > 0;
+    term CharCount#(response_transfer_encoding(headers)) > 0;
+};
+
+// response_is_chunked - is the Transfer-Encoding `chunked` (case-insensitive)?
+// Only the chunked coding is decoded; any other coding is an explicit Err. A
+// token list carrying additional codings (e.g. "gzip, chunked") does not match
+// and is rejected as unsupported, matching the module's honest scope.
+defn response_is_chunked(headers: String)
+    [true]
+    [term == true || term == false]
+    -> Bool
+{
+    term str_eq_ci(response_transfer_encoding(headers), "chunked");
+};
+
+// ── Chunked transfer decoding ────────────────────────────────────────────
+//
+// RFC 7230 §4.1 framing: a hex size line (CRLF-terminated, optionally followed
+// by `;chunk-ext` which is ignored), then that many data bytes, then CRLF;
+// repeat until a zero-length chunk, then the trailer (header lines ended by a
+// blank line). The scanner below is PURE and INCREMENTAL over a ByteBuf: it
+// parses as many complete units as `avail` bytes allow and reports NEED_MORE
+// otherwise, so a size line, a chunk body, and the trailer may each be split
+// across TCP reads. `body` accumulates the decoded payload; the caller owns it
+// and must free it (chunk_finish / chunk_fail do).
+//
+// The same scanner serves both the socket reader (`http_read_chunked`, refills
+// via recv_into on NEED_MORE) and the complete-buffer parser
+// (`http_parse_response`, a ByteBuf view over the response String), so both
+// surfaces frame identically (DRY; no second implementation to drift).
+
+const CHUNK_NEED_MORE: Int = 0;
+const CHUNK_DONE: Int = 1;
+const CHUNK_BAD: Int = 2;
+
+// ChunkState - the scanner's verdict. `status` is CHUNK_*. On NEED_MORE `pos`
+// is the offset to resume from (the start of the incomplete unit, so resuming
+// re-parses it); on DONE `pos` is one past the trailer; on BAD `error` is the
+// message. `body` is always the live accumulator (free it).
+obj ChunkState {
+    status: Int;
+    pos:    Int;
+    body:   ByteBuf;
+    error:  String;
+};
+
+defn chunk_need_more(pos: Int, body: ByteBuf)
+    [pos >= 0]
+    [term.status == CHUNK_NEED_MORE]
+    -> ChunkState
+{
+    term ChunkState { status: CHUNK_NEED_MORE, pos: pos, body: body, error: fresh_string("") };
+};
+
+defn chunk_done(pos: Int, body: ByteBuf)
+    [pos >= 0]
+    [term.status == CHUNK_DONE]
+    -> ChunkState
+{
+    term ChunkState { status: CHUNK_DONE, pos: pos, body: body, error: fresh_string("") };
+};
+
+defn chunk_bad(error: String, body: ByteBuf)
+    [true]
+    [term.status == CHUNK_BAD]
+    -> ChunkState
+{
+    term ChunkState { status: CHUNK_BAD, pos: 0, body: body, error: error };
+};
+
+// find_crlf - the index in [from, avail) of the first CRLF, or -1. A byte scan
+// so the scanner never materializes a String mid-frame.
+defn find_crlf(buf: ByteBuf, from: Int, avail: Int)
+    [from >= 0 && avail >= from && avail <= buf.len]
+    [term >= -1 && (term == -1 || (term >= from && term + 2 <= avail))]
+    -> Int
+{
+    foreach index in from..avail {
+        when index + 1 < avail && get_u8(buf, index) == 13 && get_u8(buf, index + 1) == 10 {
+            term index;
+        };
+    };
+    term -1;
+};
+
+// hex_value - the value of an ASCII hex digit ('0'-'9', 'a'-'f', 'A'-'F'), or
+// -1 when `c` is not a hex digit.
+defn hex_value(c: Int)
+    [c >= 0 && c <= 255]
+    [term >= -1 && term <= 15]
+    -> Int
+{
+    when c >= 48 && c <= 57 {
+        term c - 48;
+    };
+    when c >= 97 && c <= 102 {
+        term c - 87;
+    };
+    when c >= 65 && c <= 70 {
+        term c - 55;
+    };
+    term -1;
+};
+
+// chunk_size_digits - parse the hex size from buf[k..end), stopping at a `;`
+// chunk-extension (the rest of the line is ignored). `value`/`digits` are the
+// running accumulator. An empty size, a non-hex byte, or a value past the
+// buffer cap is an Err; the cap bound also catches hex overflow without a
+// separate 64-bit width check.
+defn chunk_size_digits(buf: ByteBuf, k: Int, end: Int, value: Int, digits: Int)
+    [k >= 0 && end >= k && end <= buf.len && value >= 0 && digits >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<Int, String>
+{
+    when k >= end {
+        when digits == 0 {
+            term Err("malformed_chunk_size");
+        };
+        term Ok(value);
+    };
+    let c: Int = get_u8(buf, k);
+    when c == 59 {
+        when digits == 0 {
+            term Err("malformed_chunk_size");
+        };
+        term Ok(value);
+    };
+    let d: Int = hex_value(c);
+    when d < 0 {
+        term Err("malformed_chunk_size");
+    };
+    let next: Int = value * 16 + d;
+    when next > HTTP_CLIENT_MAX_RESPONSE {
+        term Err("response_too_large");
+    };
+    term chunk_size_digits(buf, k + 1, end, next, digits + 1);
+};
+
+// chunk_size_at - the chunk size on the size line buf[start..end), or Err.
+defn chunk_size_at(buf: ByteBuf, start: Int, end: Int)
+    [start >= 0 && end >= start && end <= buf.len]
+    [is_ok(term) || is_err(term)]
+    -> Result<Int, String>
+{
+    term chunk_size_digits(buf, start, end, 0, 0);
+};
+
+// chunk_scan - decode complete chunks from `pos` within buf[0..avail), appending
+// payload to `body`. Returns NEED_MORE(pos) at the first incomplete unit,
+// DONE(pos) after the zero chunk AND its trailer, or BAD(error) on a malformed
+// size line / missing data CRLF / oversized chunk.
+defn chunk_scan(buf: ByteBuf, pos: Int, avail: Int, body: ByteBuf)
+    [pos >= 0 && avail >= pos && avail <= buf.len]
+    [term.status == CHUNK_NEED_MORE || term.status == CHUNK_DONE || term.status == CHUNK_BAD]
+    -> ChunkState
+{
+    let nl: Int = find_crlf(buf, pos, avail);
+    when nl < 0 {
+        term chunk_need_more(pos, body);
+    };
+    when nl < pos || nl + 2 > avail {
+        term chunk_bad("malformed_chunk", body);
+    };
+    let size: Result<Int, String> = chunk_size_at(buf, pos, nl);
+    when is_err(size) {
+        term chunk_bad(unwrap_err(size), body);
+    };
+    let count: Int = unwrap(size);
+    when count < 0 {
+        term chunk_bad("malformed_chunk", body);
+    };
+    when count == 0 {
+        term chunk_trailer(buf, pos, nl + 2, avail, body);
+    };
+    let data_start: Int = nl + 2;
+    when data_start + count + 2 > HTTP_CLIENT_MAX_RESPONSE {
+        term chunk_bad("response_too_large", body);
+    };
+    when data_start + count + 2 > avail {
+        term chunk_need_more(pos, body);
+    };
+    check data_start + count + 2 <= avail;
+    when get_u8(buf, data_start + count) != 13 || get_u8(buf, data_start + count + 1) != 10 {
+        term chunk_bad("malformed_chunk", body);
+    };
+    when body.len + count > body.cap {
+        term chunk_bad("response_too_large", body);
+    };
+    let grown: ByteBuf = put_bytes(body, buf.ptr + data_start, count);
+    term chunk_scan(buf, data_start + count + 2, avail, grown);
+};
+
+// chunk_trailer - after the zero-length chunk: skip header lines until the
+// blank line. `size_pos` is the zero chunk's size-line offset, returned as the
+// resume point on NEED_MORE so a split trailer re-parses from the zero chunk.
+defn chunk_trailer(buf: ByteBuf, size_pos: Int, pos: Int, avail: Int, body: ByteBuf)
+    [size_pos >= 0 && pos > size_pos && avail >= pos && avail <= buf.len]
+    [term.status == CHUNK_NEED_MORE || term.status == CHUNK_DONE || term.status == CHUNK_BAD]
+    -> ChunkState
+{
+    let nl: Int = find_crlf(buf, pos, avail);
+    when nl < 0 {
+        term chunk_need_more(size_pos, body);
+    };
+    when nl < pos || nl + 2 > avail {
+        term chunk_bad("malformed_chunk", body);
+    };
+    when nl == pos {
+        term chunk_done(nl + 2, body);
+    };
+    term chunk_trailer(buf, size_pos, nl + 2, avail, body);
+};
+
+// chunk_finish - materialize the decoded `body` into a String and build the
+// response, then free the accumulator. Every path frees it exactly once.
+defn chunk_finish(body: ByteBuf, status: Int, headers: String)
+    [status >= 0]
+    [is_ok(term)]
+    -> Result<HttpResponse, String>
+{
+    when body.len < 0 {
+        term chunk_fail(body, "malformed_chunk");
+    };
+    check body.len >= 0;
+    let text: String = buf_slice_string(body, 0, body.len);
+    buf_free(body);
+    term Ok(HttpResponse { status: status, headers: headers, body: text });
+};
+
+// chunk_fail - free the accumulator and return the scanner's error. Every
+// error path frees it exactly once.
+defn chunk_fail(body: ByteBuf, message: String)
+    [true]
+    [is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    buf_free(body);
+    term Err(message);
 };
 
 // http_parse_response - parse a COMPLETE response buffer (status line, headers,
@@ -214,11 +474,17 @@ defn http_parse_response(text: String)
         term Err("malformed_http_response");
     };
     let headers: String = response_header_block(head, sep);
-    when response_uses_chunked(headers) {
+    when response_has_transfer_encoding(headers) && !response_is_chunked(headers) {
         term Err("unsupported_transfer_encoding");
     };
     when status == 204 || status == 304 {
         term Ok(HttpResponse { status: status, headers: headers, body: fresh_string("") });
+    };
+    when response_is_chunked(headers) {
+        when sep + 4 > text::Length {
+            term Err("malformed_http_response");
+        };
+        term http_parse_chunked(text, sep + 4, status, headers);
     };
     let length: Int = response_content_length(head);
     let start: Int = sep + 4;
@@ -235,6 +501,31 @@ defn http_parse_response(text: String)
         term Err("short_read_body");
     };
     term Ok(HttpResponse { status: status, headers: headers, body: text[start:start + length] });
+};
+
+// http_parse_chunked - parse a COMPLETE chunked body at `start` (just past the
+// header blank line) using the SAME scanner as the socket reader. A view
+// ByteBuf over the response String's payload bytes lets chunk_scan read them
+// directly; the accumulator is the only allocation, freed on every path. A body
+// that ends before the zero chunk + trailer is a short read.
+defn http_parse_chunked(text: String, start: Int, status: Int, headers: String)
+    [start >= 0 && start <= text::Length && status >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let len: Int = text::Length;
+    let base: Int = ((text as Data) as Int) + 8;
+    let view: ByteBuf = ByteBuf { ptr: base, len: len, cap: len };
+    let body: ByteBuf = buf_new(HTTP_CLIENT_MAX_RESPONSE);
+    check start <= len && len <= view.len;
+    let scan: ChunkState = chunk_scan(view, start, len, body);
+    when scan.status == CHUNK_BAD {
+        term chunk_fail(scan.body, scan.error);
+    };
+    when scan.status == CHUNK_DONE {
+        term chunk_finish(scan.body, status, headers);
+    };
+    term chunk_fail(scan.body, "short_read_body");
 };
 
 // ── Response reader ──────────────────────────────────────────────────────
@@ -288,8 +579,15 @@ defn http_read_head(conn: Socket, buf: ByteBuf, fed: Int)
             term Err("malformed_http_response");
         };
         let headers: String = response_header_block(head, sep);
-        when response_uses_chunked(headers) {
+        when status == 204 || status == 304 {
+            term Ok(HttpResponse { status: status, headers: headers, body: fresh_string("") });
+        };
+        when response_has_transfer_encoding(headers) && !response_is_chunked(headers) {
             term Err("unsupported_transfer_encoding");
+        };
+        when response_is_chunked(headers) {
+            let body: ByteBuf = buf_new(HTTP_CLIENT_MAX_RESPONSE);
+            term http_read_chunked(conn, buf, fed, sep + 4, body, status, headers);
         };
         let length: Int = response_content_length(head);
         term http_read_body(conn, buf, fed, sep + 4, status, length, headers);
@@ -306,6 +604,46 @@ defn http_read_head(conn: Socket, buf: ByteBuf, fed: Int)
     };
     let extended: ByteBuf = buf.claim(got);
     term http_read_head(conn, extended, fed + got);
+};
+
+// http_read_chunked - phase 2 (chunked): drive the pure chunk_scan over the
+// accumulated buffer, refilling the socket on NEED_MORE. `pos` is the offset of
+// the next incomplete unit (a size line, a chunk body, or the zero chunk whose
+// trailer is still arriving); `body` accumulates decoded payload and is freed
+// by chunk_finish/chunk_fail. EOF before the trailer is a short read.
+defn http_read_chunked(conn: Socket, buf: ByteBuf, fed: Int, pos: Int, body: ByteBuf, status: Int, headers: String)
+    [conn.fd >= -4096 && fed >= 0 && fed == buf.len && fed <= buf.cap && pos >= 0 && pos <= fed && status >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let scan: ChunkState = chunk_scan(buf, pos, fed, body);
+    when scan.status == CHUNK_BAD {
+        term chunk_fail(scan.body, scan.error);
+    };
+    when scan.status == CHUNK_DONE {
+        term chunk_finish(scan.body, status, headers);
+    };
+    when scan.pos < 0 {
+        term chunk_fail(scan.body, "malformed_chunk");
+    };
+    when scan.pos > fed {
+        term chunk_fail(scan.body, "malformed_chunk");
+    };
+    when fed >= buf.cap {
+        term chunk_fail(scan.body, "response_too_large");
+    };
+    let got: Int = recv_into(conn, buf, fed, buf.cap - fed, 0);
+    when got < 0 {
+        term chunk_fail(scan.body, "recv_failed");
+    };
+    when got == 0 {
+        term chunk_fail(scan.body, "short_read_body");
+    };
+    let extended: ByteBuf = buf.claim(got);
+    when scan.pos > fed + got {
+        term chunk_fail(scan.body, "malformed_chunk");
+    };
+    term http_read_chunked(conn, extended, fed + got, scan.pos, scan.body, status, headers);
 };
 
 // http_read_body - phase 2: accumulate the Content-Length body (or the rest of
