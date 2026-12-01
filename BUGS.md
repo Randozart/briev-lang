@@ -16994,3 +16994,27 @@ apply the authored override and package its bytes as a CUDA image. An
 on-device check also caught obsolete projection offsets in
 `examples/gpu/bad_override.abv`. The fixture uses the current offsets and
 the device gate requires the selected driver and the full output oracle.
+
+## 2026-12-01 — Struct-typed Result payload destructure (issue #188, resolved)
+
+A function returning `Result<S, E>` where `S` is a value `struct` produced
+invalid IR when the caller destructured the result (`unwrap` or inline
+`match`). The monomorphized `unwrap$Outer$String` was emitted with
+`define i64`, and its merge block's phi expected `ptr` where the Ok arm
+loaded `i64`.
+
+**Root cause:** the match merge phi's declared type was computed from
+`llvm_type(result_ty)`, which returns `"ptr"` for a struct. But the match
+result is returned as an i64 box (the heap-allocated handle), so the phi
+should be `i64`. The two disagree → LLVM rejects the module.
+
+**Fix:** use `llvm_ret_abi_type` for the merge phi, which returns `"i64"`
+for structs, matching the `define i64` and the phi incoming values. Also
+extend `EnumLoweringPlan::build` to collect concrete APPLIED instances
+produced by monomorphization, so `enum_payload_type` answers the concrete
+type (not `None`) for `Result<Outer, String>`.
+
+**Tests:** `tests/fixtures/result_struct_unwrap.bv` (unwrap),
+`tests/tier1/result_struct_match.bv` (inline match), enum corpus,
+conformance sweep, full gate (4719/4719), determinism (ALL DETERMINISTIC),
+cross-target (PASS).
