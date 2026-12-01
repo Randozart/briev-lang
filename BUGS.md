@@ -36,6 +36,30 @@ except `struct`, so no other shape's emission moved.
 both `unwrap` and `match`, with `List<Int>`, `enum` and inline-constructed
 `Result` controls.
 
+## 2026-12-01 — a plain binding pattern loses its scrutinee type, mismatching the merge phi (open)
+
+Surfaced while fixing #188; a **distinct** defect (binding-pattern type, not the
+merge-phi ABI). `match` on a non-`Int` scrutinee with a plain name binding emits
+invalid IR:
+
+```briev
+defn pick(s: String) -> String { term match s { q => q }; };
+```
+```llvm
+%t2 = inttoptr i64 %ac0 to ptr          ; scrutinee read at its declared repr (ptr)
+%t0 = phi i64 [ 0, … ], [ %t2, … ]      ; binding typed Int → i64, incoming ptr
+```
+
+**Cause.** `bind_pattern` / `bind_hir_pattern` record a `Pattern::Binding` name
+as `Type::int()` regardless of the scrutinee, while the scrutinee register is
+emitted at its declared representation. The match merge phi then takes `i64`
+from the (wrong) binding type over a `ptr` edge. The same file's enum-variant
+binding already resolves its declared payload type (2026-10-05 json.bv); the
+plain binding arm was never migrated.
+
+**Status.** Open; out of scope for #188. Fix is to bind the scrutinee's type and
+re-check the merge phi against the value representation.
+
 ## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
 
 Calling an `obj` method in **free-function form** (`put_u8(buf, val)`) inside a
