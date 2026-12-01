@@ -1,0 +1,502 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// http_client - HTTP/1.1 request writer + Content-Length response parser (L3c).
+//
+// 2026-11-30 (stdlib gap, Codebender issue #1): the net stack ships an HTTP/1.1
+// SERVER (net/http.bv + net/server_loop.bv) but no CLIENT. Every Briev program
+// that wanted to *make* an HTTP request either reached for the webstack's
+// browser `fetch` binding (JS only) or hand-rolled the framing. This module is
+// the client half, over the L2 socket:
+//
+//   * a request WRITER - method, request-target, Host, caller headers, an
+//     optional Content-Length-delimited body, `Connection: close`;
+//   * a response PARSER - status line, header block, and the body framed by
+//     Content-Length;
+//   * a small surface - `http_get(host, port, path)` and
+//     `http_post(host, port, path, headers, body)`, both returning `Result`.
+//
+// HONEST SCOPE (read before trusting the name):
+//   * Content-Length framing ONLY. A `Transfer-Encoding: chunked` response is
+//     not decoded - the parser rejects it (Err) rather than mis-framing a body.
+//   * A SHORT READ is an ERROR. If the peer closes before the declared
+//     Content-Length body has arrived, the call returns Err; a truncated body
+//     is never reported as success.
+//   * Host resolution is numeric IPv4 (plus the literal "localhost"). There is
+//     no DNS resolver in the stdlib, so a hostname is an Err, not a silent
+//     failure.
+//   * One request per connection (`Connection: close`), matching the server
+//     module's declared scope. Keep-alive and pipelining are out.
+//
+// Pure Briev: transport is net/socket.bv (raw syscalls), the buffers are
+// net/bytes.bv, and the header scanning reuses net/http.bv's byte-accurate
+// string helpers (DRY over the server's parser).
+
+import "std/net/socket.bv";
+import "std/net/bytes.bv";
+import "std/net/http.bv";
+import "std/net/evented.bv";
+import "std/result.bv";
+import { starts_with } from "std/string.bv";
+
+// ── Response ─────────────────────────────────────────────────────────────
+
+// HttpResponse - a parsed response. `headers` is the RAW header block (every
+// "Name: value" line joined by CRLF, WITHOUT the status line and WITHOUT the
+// trailing blank line), so a lookup scans it without a map allocation - the
+// same simplicity/cost trade net/http.bv's HttpRequest makes for requests.
+// `body` is the Content-Length-delimited payload (empty when none).
+obj HttpResponse {
+    status:  Int;
+    headers: String;
+    body:    String;
+};
+
+// http_response_header - the value of header `name` in a parsed response, or ""
+// when absent. Case-insensitive on the name (RFC 7230): delegates to the
+// server parser's scanner so request and response header lookup agree.
+defn http_response_header(response: HttpResponse, name: String)
+    [true]
+    [CharCount#(term) >= 0]
+    -> String
+{
+    term http_header_scan(response.headers, name, 0);
+};
+
+// ── Limits ───────────────────────────────────────────────────────────────
+
+// HTTP_CLIENT_MAX_RESPONSE - the largest response buffered (status line +
+// headers + body). Beyond this the connection is abandoned with Err rather than
+// growing without bound. 1 MiB is ample for the control-plane JSON this client
+// targets; a streaming client would frame incrementally into a GrowBuf instead.
+const HTTP_CLIENT_MAX_RESPONSE: Int = 1048576;
+
+// ── Request writer ───────────────────────────────────────────────────────
+
+// http_request - build a complete HTTP/1.1 request into a fresh GrowBuf:
+//   <method> <path> HTTP/1.1 CRLF
+//   Host: <host> CRLF
+//   <headers> CRLF                (only when headers is non-empty)
+//   Content-Length: <body bytes> CRLF
+//   Connection: close CRLF
+//   CRLF
+//   <body>
+// `host` is the Host header value (the caller passes "name" or "name:port");
+// `headers` is zero or more raw "Name: value" lines joined by CRLF and WITHOUT
+// a trailing CRLF (the writer appends one). Content-Length is always emitted so
+// a bodyless request is still unambiguous. The caller owns the GrowBuf and
+// frees it after sending.
+defn http_request(method: String, path: String, host: String, headers: String, body: String)
+    [true]
+    [term.len >= body::Length]
+    -> GrowBuf
+{
+    let sink: GrowBuf = grow_new(256);
+    let s0: GrowBuf = put_str(sink, method);
+    let s1: GrowBuf = put_str(s0, " ");
+    let s2: GrowBuf = put_str(s1, path);
+    let s3: GrowBuf = put_str(s2, " HTTP/1.1\r\nHost: ");
+    let s4: GrowBuf = put_str(s3, host);
+    let s5: GrowBuf = put_str(s4, "\r\n");
+    let s6: GrowBuf = http_request_headers(s5, headers);
+    let s7: GrowBuf = put_str(s6, "Content-Length: ");
+    let s8: GrowBuf = put_str(s7, body::Length as String);
+    let s9: GrowBuf = put_str(s8, "\r\nConnection: close\r\n\r\n");
+    term put_str(s9, body);
+};
+
+// http_request_headers - append the caller's header lines (each terminated by
+// CRLF) to the request, or nothing when the caller supplied no headers.
+defn http_request_headers(sink: GrowBuf, headers: String)
+    [true]
+    [term.len >= sink.len]
+    -> GrowBuf
+{
+    when CharCount#(headers) == 0 {
+        term sink;
+    };
+    let with_block: GrowBuf = put_str(sink, headers);
+    term put_str(with_block, "\r\n");
+};
+
+// ── Response parsing ─────────────────────────────────────────────────────
+
+// response_status - the 3-digit status code of a response whose first line is
+// "HTTP/1.1 <code> ..." (or HTTP/1.0), or -1 when the line is not a valid
+// status line. ASCII digits only, 100..599.
+defn response_status(text: String)
+    [true]
+    [term >= -1 && term <= 599]
+    -> Int
+{
+    when CharCount#(text) < 12 {
+        term -1;
+    };
+    when !starts_with(text, "HTTP/1.1 ") && !starts_with(text, "HTTP/1.0 ") {
+        term -1;
+    };
+    let code: String = text[9:12];
+    let n: Int = code as Int;
+    when n < 100 || n > 599 {
+        term -1;
+    };
+    term n;
+};
+
+// response_content_length - the Content-Length of a response head (status line
+// + header block), or -1 when the header is absent or not a non-negative
+// integer. -1 is the "length unknown" verdict the framer needs; the server
+// parser's http_content_length collapses absent and 0, which is fine for a
+// request body but not for framing a response.
+defn response_content_length(head: String)
+    [true]
+    [term >= -1]
+    -> Int
+{
+    let line_end: Int = str_find(head, "\r\n");
+    let block: String = http_header_block(head, line_end);
+    let value: String = http_header_scan(block, "Content-Length", 0);
+    when CharCount#(value) == 0 {
+        term -1;
+    };
+    let n: Int = value as Int;
+    when n < 0 {
+        term -1;
+    };
+    term n;
+};
+
+// response_header_block - the header lines of a head (status line + headers +
+// blank line) as one CRLF-joined String WITHOUT the status line and WITHOUT the
+// trailing blank line. `sep` is the index of the terminating CRLFCRLF, so the
+// head's length is `sep + 4`. A headerless response yields "".
+defn response_header_block(head: String, sep: Int)
+    [sep >= 0]
+    [CharCount#(term) >= 0]
+    -> String
+{
+    let line_end: Int = str_find(head, "\r\n");
+    when line_end < 0 || line_end + 2 > sep {
+        term fresh_string("");
+    };
+    term head[line_end + 2:sep];
+};
+
+// response_uses_chunked - does the header block carry a Transfer-Encoding? This
+// client frames only by Content-Length, so a chunked response must be rejected
+// rather than mistaken for an EOF-framed body (which would hand the caller the
+// raw chunk sizes as payload). Case-insensitive, like every header lookup.
+defn response_uses_chunked(headers: String)
+    [true]
+    [term == true || term == false]
+    -> Bool
+{
+    term CharCount#(http_header_scan(headers, "Transfer-Encoding", 0)) > 0;
+};
+
+// http_parse_response - parse a COMPLETE response buffer (status line, headers,
+// body) into an HttpResponse, or Err when the framing is malformed. The body is
+// exactly Content-Length bytes when the header is present, otherwise the rest
+// of the buffer (an EOF-framed body). A Content-Length that runs past the
+// buffer is a short read and an Err.
+defn http_parse_response(text: String)
+    [true]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let sep: Int = str_find(text, "\r\n\r\n");
+    when sep < 0 {
+        term Err("malformed_http_response");
+    };
+    let head: String = text[0:sep + 4];
+    let status: Int = response_status(head);
+    when status < 0 {
+        term Err("malformed_http_response");
+    };
+    let headers: String = response_header_block(head, sep);
+    when response_uses_chunked(headers) {
+        term Err("unsupported_transfer_encoding");
+    };
+    when status == 204 || status == 304 {
+        term Ok(HttpResponse { status: status, headers: headers, body: fresh_string("") });
+    };
+    let length: Int = response_content_length(head);
+    let start: Int = sep + 4;
+    when start > CharCount#(text) {
+        term Err("malformed_http_response");
+    };
+    when length < 0 {
+        term Ok(HttpResponse { status: status, headers: headers, body: text[start:CharCount#(text)] });
+    };
+    when length > CharCount#(text) {
+        term Err("short_read_body");
+    };
+    when start + length > CharCount#(text) {
+        term Err("short_read_body");
+    };
+    term Ok(HttpResponse { status: status, headers: headers, body: text[start:start + length] });
+};
+
+// ── Response reader ──────────────────────────────────────────────────────
+
+// http_read_response - read one complete response from `conn` and parse it.
+// Blocks on the socket (the caller owns the receive budget); returns Err on a
+// receive failure, a malformed response, an over-large response, or a SHORT
+// READ (EOF before the declared body arrived).
+defn http_read_response(conn: Socket)
+    [conn.fd >= -4096]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let buf: ByteBuf = buf_new(HTTP_CLIENT_MAX_RESPONSE);
+    term http_read_head(conn, buf, 0);
+};
+
+// find_header_end - the index of the first CRLFCRLF in buf[0..fed), or -1.
+// A byte scan (framing is defined on bytes) so the reader never allocates a
+// String until the header block is complete.
+defn find_header_end(buf: ByteBuf, fed: Int)
+    [fed >= 0 && fed <= buf.cap]
+    [term >= -1]
+    -> Int
+{
+    foreach index in 0..fed {
+        when index + 3 < fed && get_u8(buf, index) == 13 && get_u8(buf, index + 1) == 10 &&
+            get_u8(buf, index + 2) == 13 && get_u8(buf, index + 3) == 10 {
+            term index;
+        };
+    };
+    term -1;
+};
+
+// http_read_head - phase 1: accumulate until the header terminator arrives,
+// then parse the status line and Content-Length and hand off to the body phase.
+// `fed` is the valid prefix of `buf`.
+defn http_read_head(conn: Socket, buf: ByteBuf, fed: Int)
+    [conn.fd >= -4096 && fed >= 0 && fed == buf.len && fed <= buf.cap]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let sep: Int = find_header_end(buf, fed);
+    when sep >= 0 {
+        when sep + 4 > fed {
+            term Err("malformed_http_response");
+        };
+        let head: String = buf_slice_string(buf, 0, sep + 4);
+        let status: Int = response_status(head);
+        when status < 0 {
+            term Err("malformed_http_response");
+        };
+        let headers: String = response_header_block(head, sep);
+        when response_uses_chunked(headers) {
+            term Err("unsupported_transfer_encoding");
+        };
+        let length: Int = response_content_length(head);
+        term http_read_body(conn, buf, fed, sep + 4, status, length, headers);
+    };
+    when fed >= buf.cap {
+        term Err("response_too_large");
+    };
+    let got: Int = recv_into(conn, buf, fed, buf.cap - fed, 0);
+    when got < 0 {
+        term Err("recv_failed");
+    };
+    when got == 0 {
+        term Err("short_read_headers");
+    };
+    let extended: ByteBuf = buf.claim(got);
+    term http_read_head(conn, extended, fed + got);
+};
+
+// http_read_body - phase 2: accumulate the Content-Length body (or the rest of
+// the stream when Content-Length is absent). `start` is the body's offset in
+// `buf`. EOF before a known length is satisfied is a short read and an Err.
+defn http_read_body(conn: Socket, buf: ByteBuf, fed: Int, start: Int, status: Int, length: Int, headers: String)
+    [conn.fd >= -4096 && fed >= 0 && fed == buf.len && fed <= buf.cap && start >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    when status == 204 || status == 304 {
+        term Ok(HttpResponse { status: status, headers: headers, body: fresh_string("") });
+    };
+    when length < 0 {
+        term http_read_eof_body(conn, buf, fed, start, status, headers);
+    };
+    when length > buf.cap {
+        term Err("response_too_large");
+    };
+    when fed >= start + length {
+        term Ok(HttpResponse { status: status, headers: headers, body: buf_slice_string(buf, start, length) });
+    };
+    when fed >= buf.cap {
+        term Err("response_too_large");
+    };
+    let got: Int = recv_into(conn, buf, fed, buf.cap - fed, 0);
+    when got < 0 {
+        term Err("recv_failed");
+    };
+    when got == 0 {
+        term Err("short_read_body");
+    };
+    let extended: ByteBuf = buf.claim(got);
+    term http_read_body(conn, extended, fed + got, start, status, length, headers);
+};
+
+// http_read_eof_body - the Content-Length-absent case: the body ends when the
+// peer closes, so read to EOF and return everything after `start`.
+defn http_read_eof_body(conn: Socket, buf: ByteBuf, fed: Int, start: Int, status: Int, headers: String)
+    [conn.fd >= -4096 && fed >= 0 && fed == buf.len && fed <= buf.cap && start >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    when fed >= buf.cap {
+        term Err("response_too_large");
+    };
+    let got: Int = recv_into(conn, buf, fed, buf.cap - fed, 0);
+    when got < 0 {
+        term Err("recv_failed");
+    };
+    when got == 0 {
+        when start > fed {
+            term Err("malformed_http_response");
+        };
+        term Ok(HttpResponse { status: status, headers: headers, body: buf_slice_string(buf, start, fed - start) });
+    };
+    let extended: ByteBuf = buf.claim(got);
+    term http_read_eof_body(conn, extended, fed + got, start, status, headers);
+};
+
+// ── Host resolution (numeric IPv4 only) ──────────────────────────────────
+
+// host_ipv4 - the 32-bit host-order IPv4 address for a numeric host, or Err.
+// "localhost" maps to LOOPBACK. There is no DNS in the stdlib, so any other
+// hostname is an explicit Err rather than a connection to the wrong place.
+defn host_ipv4(host: String)
+    [true]
+    [is_ok(term) || is_err(term)]
+    -> Result<Int, String>
+{
+    when host == "localhost" {
+        term Ok(LOOPBACK);
+    };
+    term parse_dotted_quad(host);
+};
+
+// parse_dotted_quad - parse "a.b.c.d" (each octet 0..255, 1..3 digits) into the
+// host-order integer ip_v4/make_sockaddr_in expect. Rejects anything else
+// (wrong field count, empty field, non-digit, octet > 255).
+defn parse_dotted_quad(host: String)
+    [true]
+    [is_ok(term) || is_err(term)]
+    -> Result<Int, String>
+{
+    let count: Int = CharCount#(host);
+    let addr: Int = 0;
+    let octet: Int = 0;
+    let digits: Int = 0;
+    let fields: Int = 0;
+    foreach index in 0..count {
+        let c: Int = host[index];
+        when c >= 48 && c <= 57 {
+            octet = octet * 10 + (c - 48);
+            digits += 1;
+            when digits > 3 || octet > 255 {
+                term Err("bad_host");
+            };
+        };
+        when c == 46 {
+            when digits == 0 {
+                term Err("bad_host");
+            };
+            addr = (addr << 8) | octet;
+            octet = 0;
+            digits = 0;
+            fields += 1;
+        };
+        when c != 46 && (c < 48 || c > 57) {
+            term Err("bad_host");
+        };
+    };
+    when digits == 0 || fields != 3 {
+        term Err("bad_host");
+    };
+    addr = (addr << 8) | octet;
+    term Ok(addr);
+};
+
+// ── Round trip ───────────────────────────────────────────────────────────
+
+// http_round_trip - connect to host:port, send `request`, read and parse the
+// response, and close. Owns `request` (frees it on every path). Returns Err at
+// the first failure: bad host/port, socket, connect, send, or the reader's
+// verdict.
+defn http_round_trip(host: String, port: Int, request: GrowBuf)
+    [request.len >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    when port < 1 || port > 65535 {
+        grow_free(request);
+        term Err("bad_port");
+    };
+    let addr: Result<Int, String> = host_ipv4(host);
+    when is_err(addr) {
+        grow_free(request);
+        term Err(unwrap_err(addr));
+    };
+    let ip: Int = unwrap(addr);
+    when ip < 0 || ip > 4294967295 {
+        grow_free(request);
+        term Err("bad_host");
+    };
+    let sock: Socket = sock_tcp();
+    when sock.fd < 0 {
+        grow_free(request);
+        term Err("socket_failed");
+    };
+    let connected: Int = sock_connect(sock, ip, port);
+    when connected < 0 {
+        let closed: Int = sock_close(sock);
+        grow_free(request);
+        term Err("connect_failed");
+    };
+    let total: Int = request.len;
+    let wire: ByteBuf = ByteBuf { ptr: request.ptr, len: request.len, cap: request.cap };
+    let sent: Int = sock_send(sock, wire, total);
+    when sent != total {
+        let closed: Int = sock_close(sock);
+        grow_free(request);
+        term Err("send_failed");
+    };
+    grow_free(request);
+    let response: Result<HttpResponse, String> = http_read_response(sock);
+    let closed: Int = sock_close(sock);
+    term response;
+};
+
+// ── Public surface ───────────────────────────────────────────────────────
+
+// http_get - GET `path` from host:port. The Host header carries "host:port".
+// Returns the parsed response (status, headers, body) or Err.
+defn http_get(host: String, port: Int, path: String)
+    [true]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let host_header: String = host + ":" + (port as String);
+    let request: GrowBuf = http_request("GET", path, host_header, "", "");
+    term http_round_trip(host, port, request);
+};
+
+// http_post - POST `path` to host:port with `headers` (raw "Name: value" lines
+// joined by CRLF, no trailing CRLF) and `body` (sent verbatim, framed by
+// Content-Length). Returns the parsed response or Err.
+defn http_post(host: String, port: Int, path: String, headers: String, body: String)
+    [true]
+    [is_ok(term) || is_err(term)]
+    -> Result<HttpResponse, String>
+{
+    let host_header: String = host + ":" + (port as String);
+    let request: GrowBuf = http_request("POST", path, host_header, headers, body);
+    term http_round_trip(host, port, request);
+};
