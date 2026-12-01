@@ -128,7 +128,10 @@ out defn float_to_str(f: Float) [true][term::Length >= 0] -> String {
 // exponent range, so a value widened from the parser is rendered without a
 // second rounding.
 out defn float64_to_str(f: Float64) [true][term::Length >= 0] -> String {
-    term float64_format(f, 6);
+    // 2026-12-01 (#154): binary64 needs 9 significant digits to render the
+    // full 53-bit mantissa without a second rounding. The f32 formatter uses
+    // 6 (correct for binary32's 24-bit mantissa).
+    term float64_format(f, 9);
 };
 
 // char_to_str — build a [len: i64][byte][NUL] buffer, then hand it through

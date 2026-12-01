@@ -1,0 +1,19 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// float64_to_string — the binary64 String door (issue #154).
+//
+// A Float64 value must render at full binary64 precision when cast to String:
+// the formatter reads all 53 significand bits and uses 9 significant digits
+// (not the 6 used by the binary32 formatter).
+//
+// Before the fix: `f as String` printed 6 sig figs (e.g., "3.14159").
+// After the fix: `f as String` prints 9 sig figs (e.g., "3.14159265").
+// spec: 8.2
+
+defn main() [true][term >= 0] -> Int {
+    let f: Float64 = 3.141592653589793;
+    let s: String = f as String;
+    println!(s);
+    endprogram 0;
+};

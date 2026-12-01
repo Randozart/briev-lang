@@ -1961,6 +1961,32 @@ mod tests {
     }
 
     #[test]
+    fn test_float64_to_string_variant_lane() {
+        let graph = CastingGraph::new();
+        let universe = crate::type_universe::TypeUniverse::new();
+
+        // Check type_to_protocol for Float64
+        let ty = Type::Custom("Float64".to_string());
+        let (cat, var) = graph.type_to_protocol(&universe, &ty);
+        assert_eq!(cat, "Float", "Float64 should resolve to Float category");
+        assert_eq!(var, "Float64", "Float64 should be a variant");
+
+        // Check find_path for Float64 → String
+        let path = graph.find_path(&cat, &var, "String", "");
+        assert!(path.is_some(), "Float64 → String should have a path");
+
+        if let Some(steps) = path {
+            assert_eq!(steps.len(), 1, "Should be a single step");
+            let step = &steps[0];
+            assert!(
+                matches!(&step.lane, LaneKind::ExtCall(name) if *name == "float64_to_str"),
+                "Lane should be float64_to_str, got: {:?}",
+                step.lane
+            );
+        }
+    }
+
+    #[test]
     fn test_type_to_protocol_primitives() {
         let graph = CastingGraph::new();
         let universe = crate::type_universe::TypeUniverse::new(); // Compiler constructs (no universe needed)
