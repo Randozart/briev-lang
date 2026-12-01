@@ -312,7 +312,7 @@ pub fn wrap_selection(
 /// 2026-11-16 (S5): a top-level item whose presence changes the type surface.
 /// `defn`s are deliberately excluded — their bodies face `verify_bodies`, not
 /// the stage guard.
-fn structural_toplevel(item: &TopLevel) -> bool {
+pub fn structural_toplevel(item: &TopLevel) -> bool {
     matches!(
         item,
         TopLevel::ProtocolDef(_) | TopLevel::TypeDef(_) | TopLevel::ForeignBinding(_)

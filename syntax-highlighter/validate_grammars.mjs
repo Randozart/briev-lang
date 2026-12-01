@@ -112,6 +112,7 @@ const positive = [
   ["bad", "_start: [r10 preserved]\n", "entity.name.function.label.bad", "bad: label + contract"],
   // bld — real file examples/bld/boot_protected_x86.bld, src/parser/bld.rs
   // briev core
+  ["briev", "render Counter {\n", "keyword.control.render.briev", "briev: named render attachment"],
   ["briev", "state let x: Int = 0;\n", "keyword.control.briev", "briev: state assertion"],
   ["briev", "plain let y: Int = 1;\n", "keyword.control.briev", "briev: plain assertion"],
   ["briev", "op Add(Int): int_add(#Lh, #Rh);\n", "hashword.briev", "briev: #Lh/#Rh exact"],

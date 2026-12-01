@@ -881,7 +881,39 @@ There is no overloading: the unqualified namespace holds one declaration per nam
 
 Glob imports are invalid.
 
-> **2026-09-27 (import aliases).** An import alias (`import board: "fpga.sbv";`) names the module's projected interface instance; access through it is ordinary member access on a compiler-synthesized object. No dialect projects an interface instance yet, so today the alias records provenance only. Instance-shaped modules (`.sbv` port surfaces, `.abv` buffer surfaces) will require the alias — a bare import grafts declarations only, and an instance surface has none to graft. There is no qualified-access operator and no second import grammar; `=` is never an import form.
+An import alias names an instance-shaped module's projected interface.
+Access through it uses ordinary member syntax. Instance-shaped modules
+require an alias. There is no separate qualified-access operator.
+
+```briev
+import gpu: "./kernel.abv";
+```
+
+A native `.bv` caller invokes the accelerated reactor as
+`gpu.run(&input, &output)`, supplying its eligible buffers in declaration
+order. The method takes typed addresses of concrete one-dimensional
+arrays. The element representation and count must match the module's
+interface. Signed 64-bit and 32-bit floating-point elements project to
+`Int` and `Float32`. A buffer used in both directions appears once.
+Accelerator state and nodes stay within the imported reactor.
+
+The call returns `0` on success and an integer status on failure. Each
+call starts with fresh reactor state and publishes output arrays only
+after successful completion. Distinct output buffers must be disjoint.
+Values passed into the reactor must satisfy its source contracts. This
+interface currently supports one accelerated module per x86-64 Linux
+executable and a buffer-backed schedule with known writes.
+
+For a resident chain, `gpu.prepare()` returns a positive session token or
+a negative failure status. The preparing thread owns the session until
+`gpu.close(session)`. Only one session may be active. For each eligible
+input, `gpu.upload_<name>(session, &array)` copies the declared array from
+the caller. `gpu.execute(session)` starts the scheduler from its initial
+scalars and preserves device arrays across executions. A successful
+execution makes each output available through
+`gpu.read_<name>(session, &array)`. Uploading an input requires another
+execution before reading. Upload, execute, read and close return zero on
+success. A failed read leaves the caller's array unchanged.
 
 ### 7.3 Visibility and re-export
 
@@ -1938,28 +1970,17 @@ Desugar rule:
 unrelated: it transfers ownership. `chain`/`into` are new keywords; a
 bare `trg` name as a chain sign-off is not a form — write `into <trg>;`.
 
-#### 9.4.2 The static `when` law (2026-09-22)
+#### 9.4.2 Static `hold` laws
 
-`when G { F₁; …; Fₙ }` declares `G ⟹ F₁ ∧ … ∧ Fₙ`, and the compiler must
-make it so. Its meaning is decided by **position**:
-
-- Inside a `defn` / `node` / `txn`, `when` is guarded/reactive behavior —
-  unchanged.
-- At **top level**, or in an **`obj`/`type` body**, `when` is a **static
-  forced fact**: the compiler propagates the consequence and verifies
-  consistency — anything that contradicts an in-force fact under a
-  satisfiable guard is a compile error. If even one satisfiable state
-  escapes, the compile refuses. "Make it so" is propagate + verify, never
-  synthesis (the solver adds no parts to honor the law).
+A `hold G { F₁; …; Fₙ };` declaration expresses `G ⟹ F₁ ∧ … ∧ Fₙ`.
+At file scope or in an `obj` or `type` body, the compiler propagates those
+facts and verifies their consistency for satisfiable guards.
 
 ```briev
-// software — an obj-body law forcing a member
-obj Sensor { when temperature > 100 { thermal_alarm = true; } }
-// top-level — a free-standing forced fact
-when usb_attached { j1.vbus.voltage = 5.0V; }
-// electronics — a type-body law (a regulator's behavior)
+obj Sensor { hold temperature > 100 { thermal_alarm = true; }; };
+hold usb_attached { j1.vbus.voltage = 5.0V; };
 type Regulator { pin in: Power; pin out: Power; pin gnd: Ground;
-    when in.voltage >= 5V { out.voltage = 3.3V; } }
+    hold in.voltage >= 5V { out.voltage = 3.3V; }; };
 ```
 
 Electronics law facts are conditional drives: a drive forcing the same net
@@ -1974,24 +1995,23 @@ opposite comparisons on the same lhs.
 
 #### 9.4.3 Lifecycle laws (2026-10-15)
 
-A top-level `when` law whose single arm is a lifecycle command states the
+A top-level `hold` law whose single arm is a lifecycle command states the
 program's **termination policy** instead of a fact:
 
-- `when G { endprogram; };` — the law `G ⟹ ended`. The compiler lowers it
+- `hold G { endprogram; };` — the law `G ⟹ ended`. The compiler lowers it
   to a reactive monitor (a `__briev_lifecycle_N` txn: the reactor
   evaluates `G` every tick and ends the process when it holds — the same
   cost class as any reactive txn watching `G`).
-- `when G { reside; };` — open-ended residency intent. Compile-time only:
+- `hold G { reside; };` — open-ended residency intent. Compile-time only:
   residency is already the equilibrium behavior; the law suppresses the
   no-terminator warning while `G` is satisfiable.
 
-A lifecycle law carries exactly one lifecycle arm and no facts; fact laws
-are separate declarations. Programs with no reachable process terminator
-(`endprogram`, `halt`, `trap`) and no reside law trigger a warning — the
-program runs until the process is killed. Stalling remains legal; the
-warning names the fix (`when <done> { endprogram; };` or `when true
-{ reside; };`). Embedded targets use the same rule: one `when true
-{ reside; };` declares the always-on intent.
+A lifecycle law carries exactly one lifecycle arm and no facts. Fact laws
+are separate declarations. The compiler may warn when it finds no explicit
+process terminator (`endprogram`, `halt`, `trap`) and no reside law. A closed
+hosted reactor still exits at quiescence under §11.5, even without one of
+those terminators. Declared residency and external event waits follow their
+runtime and target rules.
 
 ### 9.5 Objects
 
@@ -2840,6 +2860,14 @@ when ready {
 ```
 
 A `when` block has no implicit complementary branch.
+
+In a flat native `.bv` script, file-scope `when`, `foreach` and `endprogram`
+run in order in a synthesized one-shot node. Leading `let` declarations
+provide program state. After the first such statement, `let` binds a local
+in the script body. A file with these executable statements uses the
+implicit script entry. A separate script form uses a parameterless
+`defn main()` as its entry. The compiler calls that function once using the
+normal Briev function ABI.
 
 ### 11.3 `match`
 

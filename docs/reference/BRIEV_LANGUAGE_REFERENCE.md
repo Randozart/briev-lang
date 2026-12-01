@@ -256,41 +256,25 @@ const FLAGS: UInt = 0xFF;
 
 ## Top-Level Statements (Scripting Mode)
 
-Executable statements written at global scope are automatically wrapped in a
-synthesized `node __init` that fires once at startup.
+A flat native `.bv` script gets a synthesized node that runs once. Write
+`foreach`, `when` and `endprogram` at file scope to run them in order.
 
 ```briev
-let message: String = "Hello, Briev!";
-println(message);           // top-level — no txn wrapper needed
+let total: Int = 0;
+foreach n in 0..4 { total = total + n; };
+let observed = total;
+when observed != 6 { endprogram 1; };
+endprogram Print#(observed);
 ```
 
-The compiler generates a one-shot transaction equivalent to:
+This prints `6`. Leading `let` declarations belong to program state.
+A `let` after the first executable statement belongs to the one-shot
+body. `endprogram` exits immediately. A file with a declared reactor or
+entry places runtime control flow inside that body's braces. Use `hold`
+for static laws.
 
-```briev
-let message: String = "Hello, Briev!";
-let __booted_0: Int = 0;
-node __init [!__booted_0][__booted_0] {
-    println(message);
-    __booted_0 = 1;
-    term;
-};
-```
-
-**Rules:**
-- All declarations (`let`, `const`, `struct`, `enum`, `defn`, `txn`, `frgn`)
-  must precede top-level statements. A declaration after a statement is a
-  compile error.
-- Statements execute in program order, exactly once, then the program exits.
-- `escape` inside a top-level statement atomically rolls back all state
-  changes.
-- The `__init` transaction is subject to normal optimizer treatment:
-  pure const scripts may be precomputed; scripts with FFI emit runtime code.
-
-**Pipeline position:** `Program::synthesize_init_txn()` is called after
-import resolution, before desugaring, in `run_llvm_compile`, `run_check`,
-and `run_rbv`.
-
-Requires `.bv`, `.sbv`, `.rbv`, `.srbv` extensions (standard or strict tiers).
+A script can also use a parameterless `defn main()` as its entry. The
+synthesized node calls it once.
 
 ---
 

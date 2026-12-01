@@ -3,7 +3,7 @@
 // CUDA-lane image is authored here as a bad<ptx> kernel unit (the bridge
 // overrides it by name). The derived SPIR-V emission keeps serving the
 // Vulkan lane. Kernel addressing uses the PROJECTION offsets from the
-// generated desc (a@16, res@4128 — see k0_fields in the runner output).
+// generated desc (a@0, res@4144 — see k0_fields in the runner output).
 import "std/numeric.bv";
 
 const N: Int = 1024;
@@ -27,9 +27,9 @@ start:
     add r2, r2, r3
     jge r2, 1024, done
     mul r4, r2, 4
-    add r5, r1, 4128
+    add r5, r1, 4144
     add r5, r5, r4
-    add r6, r1, 16
+    add r6, r1, 0
     add r6, r6, r4
 site ptx =>
     ld.global.f32 %fs1, [%rd6]

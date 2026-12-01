@@ -115,6 +115,9 @@ pub struct ImportResolver {
     /// How to undo: drop this field, the `run_ast` block in `resolve_import`,
     /// and `pipeline::module_plugin_factory`.
     pub plugin_factory: Option<Box<dyn Fn(&str) -> Result<crate::plugin::PluginManager, String>>>,
+    pub compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+    pub accelerated_module: Option<(PathBuf, crate::backend::spirv::runner::RunnerArtifact)>,
+
 }
 
 /// 2026-10-20 (PR #26 reconciliation — trait defaults cross-module):
@@ -286,6 +289,14 @@ fn referenced_type_names(item: &TopLevel) -> Vec<String> {
                 type_names(ty, &mut out);
             }
         }
+        // 2026-11-30: Keeping a module's state must also keep its declared
+        // type. A selectively imported function can call a method through
+        // that state, as with a generated accelerator import receiver.
+        TopLevel::Statement(statement) => {
+            if let crate::ast::Statement::Let { ty: Some(ty), .. } = statement.as_ref() {
+                type_names(ty, &mut out);
+            }
+        }
         // 2026-08-23 (enum construction follow-up): top-level DEFINITIONS
         // and TRANSACTIONS were never walked — `import { is_ok } from
         // "std/result"` dropped the Result TYPEDEF because is_ok's PARAM
@@ -381,6 +392,8 @@ impl ImportResolver {
             modules: Vec::new(),
             item_origins: Vec::new(),
             plugin_factory: None,
+            compile_abv: None,
+            accelerated_module: None,
         }
     }
 
@@ -1088,6 +1101,10 @@ impl ImportResolver {
             resolved_path.to_string_lossy().to_string(),
         ));
 
+        if classify(&resolved_path) == Some(SourceKind::Accelerator) {
+            return self.resolve_accelerated_import(import, &resolved_path);
+        }
+
         // 2026-07-01: Cycle detection
         if !self.in_progress.insert(import.path().to_string()) {
             return Err(format!(
@@ -1219,6 +1236,39 @@ impl ImportResolver {
         result
     }
 
+    fn resolve_accelerated_import(
+        &mut self,
+        import: &Import,
+        path: &Path,
+    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
+        let Some(alias) = import.alias.as_deref().filter(|_| import.symbols.is_empty()) else {
+            return Err(format!(
+                "accelerated import '{}' requires a module alias; write `import gpu: \"{}\";`",
+                import.path(), import.path()
+            ));
+        };
+        let canonical = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some((prior, _)) = &self.accelerated_module {
+            if *prior != canonical {
+                return Err(format!(
+                    "cannot import both '{}' and '{}'; a native program can link one accelerated module",
+                    prior.display(), path.display()
+                ));
+            }
+        } else {
+            let compile = self.compile_abv.as_ref().ok_or_else(|| format!(
+                "accelerated import '{}' requires a native Briev compiler entry point",
+                import.path()
+            ))?;
+            self.accelerated_module = Some((canonical.clone(), compile(&canonical)?));
+        }
+        let (_, runner) = self.accelerated_module.as_ref().ok_or("missing accelerated module")?;
+        let items = crate::abv_import::project(path, alias, runner)?;
+        let origin = self.push_module(import.path(), path);
+        let origins = vec![Some(origin); items.len()];
+        Ok((items, origins))
+    }
+
     /// 2026-09-25 (Wave 1 C3): run a module's dialect prelude after parse
     /// and before nested resolution. The module's dialect plugins (scoped by
     /// `config/targets.dbvl` through the factory) run at Parsed on the freshly
@@ -1246,7 +1296,7 @@ impl ImportResolver {
             return Ok(());
         }
         if let Some(ref factory) = self.plugin_factory {
-            let pm = factory(module_path)?;
+            let mut pm = factory(module_path)?;
             pm.run_ast(
                 StageKind::Parsed,
                 program,

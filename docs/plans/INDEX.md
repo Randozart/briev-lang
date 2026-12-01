@@ -5,6 +5,24 @@ reference-only (never retroactively edited — AGENTS.md Rule 13).
 
 **Suite state:** `cargo test --lib` 3732 green (2026-11-12, incl. 7 owned-storage tests); daily corpus 41 green; quick gate 36 green; Task Board structured Chrome/API green; full runtime suite green; browser host/heap/snapshot gates green; determinism quick green.
 
+**Next GPU application milestone.** The [stateful streaming plan](2026-11-30-144935-stateful-gpu-streaming.md) uses a frame processor to test which host waits Briev can remove, how it compares with hand-written CUDA Graphs, and whether another author can extend it on a second vendor’s GPU.
+
+**GPU research log.** The [streaming research log](../research/gpu-streaming-log.md) follows the experiments from Vulkan batching through CUDA graph scheduling and records which hypotheses held up.
+
+**GPU parity qualification.** The [parity and derived replay plan](2026-11-30-190026-gpu-parity-and-derived-replay.md) defines matched cold and warm measurements, the proposed parity band, and the path from compute replay to transfer and observation planning.
+
+**GPU observation graphs.** The [portable observation graph plan](2026-11-30-175225-portable-gpu-observation-graphs.md) records the backend strategy and the RTX 3060 experiment. Skipping unobserved summaries improved the grouped schedule. Grouping the same work reduced host waits and lowered throughput on this workload.
+
+**Metropolitan FFI repair.** The [WASM qualification plan](2026-11-30-222409-qualify-metropolitan-wasm-generator.md) records the compiler-to-Node test and the follow-up work on macro evaluation, strict imports, export ABI reflection and the subprocess bridge.
+
+**Plugin boundary hardening.** The [scheduler ownership plan](2026-11-30-233021-plugin-scheduler-ownership.md) records the scheduling, checked-edit and artifact publication contracts.
+
+**GPU qualification (2026-11-29).** The [GPU correctness and effects plan](2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+tracks typed CUDA lowering, per-image write effects and matched device
+benchmarks. The first increment guards derived PTX array storage.
+The [typed PTX and accumulator increment](2026-11-30-073346-typed-ptx-and-observable-accumulators.md)
+adds signed 64-bit array kernels and restores an observable unsplit accumulator.
+
 **Production correctness strategy (adopted 2026-11-15):**
 [Production compiler correctness: evidence, oracles, and an execution plan](2026-11-14-production-correctness-strategy.md)
 preserves the audit of upstream `e9169750`. The

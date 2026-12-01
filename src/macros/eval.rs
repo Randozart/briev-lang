@@ -20,7 +20,9 @@ use super::stage_target;
 use super::text_ops::TextSelection;
 use crate::ast::StageKind;
 use crate::ast::top::*;
-use crate::ast::{BinaryOpKind, Expr, ImportKind, PropertyValue, Statement, TopLevel, Type};
+use crate::ast::{
+    BinaryOpKind, Expr, ImportKind, MatchArm, Pattern, PropertyValue, Statement, TopLevel, Type,
+};
 use crate::plugin::PluginManager;
 use crate::type_universe::TypeUniverse;
 use std::collections::{BTreeSet, HashMap};
@@ -619,6 +621,28 @@ pub fn eval_nav_chain(
         }
         // 2026-07-24: Struct literal in macro DSL — for now, return Void.
         Expr::StructLiteral { .. } => Ok(NavValue::Void),
+        // 2026-12-01 (stage-validation plan S3): compile-time match
+        // EXPRESSIONS — parity with the statement form (first matching arm
+        // wins, guards evaluated in scope, arm body is a value expression).
+        // The WASM generator avoids match tables entirely; the general
+        // evaluator must handle the parsed Expr::Match.
+        Expr::Match(scrutinee, arms) => {
+            let val = eval_nav_chain(scrutinee, program, universe, stage, scope, sandbox, pm)?;
+            for arm in arms {
+                if !pattern_matches_nav(&arm.pattern, &val) {
+                    continue;
+                }
+                if let Some(guard) = &arm.guard {
+                    let guard_val =
+                        eval_nav_chain(guard, program, universe, stage, scope, sandbox, pm)?;
+                    if !nav_is_truthy(&guard_val) {
+                        continue;
+                    }
+                }
+                return eval_nav_chain(&arm.body, program, universe, stage, scope, sandbox, pm);
+            }
+            Err(format!("match expression: no arm matched {:?}", val))
+        }
         other => Err(format!("expected a $ navigation call, got {:?}", other)),
     }
 }
@@ -1069,6 +1093,7 @@ fn eval_nav_call(
         // Stage$.Insert$("path") → first arg is Identifier("Stage$")
         // Tag$("x").Insert$(y) → first arg is a Call chain (receiver)
         "Insert$" if is_stage_receiver(args) => {
+            sandbox.check(Capability::DiskRead, "Stage$.Insert$")?;
             let Some(pm) = pm else {
                 return Err("Stage$.Insert$: no PluginManager available".into());
             };
@@ -1178,6 +1203,21 @@ fn eval_nav_call(
                     // 2026-07-23: Mark replaced indices as tainted and record expansion trace.
                     let indices = collect_toplevel_indices(&sel);
                     let desc = format!("ReplaceWith$ -> {}", node_summary(&repl_node));
+                    // 2026-12-01 (stage-validation plan S1): replacing a node
+                    // is a synthesis — the structural guard applies the same
+                    // way as for Insert$, or the replacement silently changes
+                    // the type surface past `Resolved`.
+                    if let TopLevel::ProtocolDef(_)
+                    | TopLevel::TypeDef(_)
+                    | TopLevel::ForeignBinding(_) = &repl_node
+                    {
+                        if stage > StageKind::Resolved {
+                            return Err(format!(
+                                "stage {:?}: cannot synthesize a structural declaration                  (protocol, type definition, or foreign binding) by replacement                  after `Resolved` — the type surface is frozen at that stage;                  body-bearing `defn`s are still allowed (they face                  `verify_bodies`)",
+                                stage
+                            ));
+                        }
+                    }
                     replace_selection(program, &sel, repl_node)?;
                     if let Some(pm_inner) = pm {
                         for i in &indices {
@@ -1306,7 +1346,7 @@ fn eval_nav_call(
                 return Err("Stage$.Remove$: no PluginManager available".into());
             };
             let name = expect_str_arg(args, 1, "Stage$.Remove$", scope)?;
-            stage_target::remove_plugin(pm, &name);
+            pm.schedule_disable(name)?;
             Ok(NavValue::Void)
         }
 
@@ -1374,20 +1414,17 @@ fn eval_nav_call(
                     pm_inner.vfs.insert(vfs_path, content);
                 }
             } else {
-                // Explicit persist: write to physical disk
-                if let Some(parent) = std::path::Path::new(&path).parent() {
-                    if !parent.as_os_str().is_empty() {
-                        std::fs::create_dir_all(parent).map_err(|e| {
-                            format!(
-                                "FileWrite$: cannot create dir '{}': {}",
-                                parent.display(),
-                                e
-                            )
-                        })?;
-                    }
-                }
-                std::fs::write(&path, &content)
-                    .map_err(|e| format!("FileWrite$: cannot write '{}': {}", path, e))?;
+                // 2026-12-01 (stage-validation plan S2): explicit persist
+                // STAGES the artifact instead of writing immediately. The
+                // build flushes staged artifacts to disk only at success —
+                // a failed build leaves no partial artifacts on disk. Last
+                // write wins per path; the flush is idempotent.
+                let Some(pm_inner) = pm.as_mut() else {
+                    return Err(
+                        "FileWrite$: persist needs a PluginManager to stage the artifact".into(),
+                    );
+                };
+                pm_inner.staged_artifacts.insert(path.clone(), content);
             }
             Ok(NavValue::Void)
         }
@@ -1627,8 +1664,7 @@ fn eval_nav_call(
                 NavValue::TopLevel(tl) => tl,
                 _ => return Err("TypeInfo$: first arg must be a Selection or TopLevel".into()),
             };
-            let result = type_info_from_toplevel(tl, &field)?;
-            Ok(NavValue::Str(result))
+            type_info_value(tl, &field, universe)
         }
 
         // ── External Commands (2026-07-22) ───────────────────────────
@@ -1662,7 +1698,7 @@ fn eval_nav_call(
         // ── Diagnostics (2026-07-23) ────────────────────────────────
         "EmitInfo$" => {
             let msg = expect_str_arg(args, 0, "EmitInfo$", scope)?;
-            println!("info: {}", msg);
+            eprintln!("info: {}", msg);
             Ok(NavValue::Void)
         }
         "EmitWarning$" => {
@@ -2117,6 +2153,50 @@ fn nav_to_string(val: &NavValue) -> String {
         NavValue::Selection(sel) => format!("Selection({})", sel.count()),
         _ => format!("{:?}", val),
     }
+}
+
+fn type_info_value(
+    tl: &TopLevel,
+    field: &str,
+    universe: &TypeUniverse,
+) -> Result<NavValue, String> {
+    match field {
+        "signature.integer" => Ok(NavValue::Bool(has_integer_signature(tl, universe))),
+        _ => type_info_from_toplevel(tl, field).map(NavValue::Str),
+    }
+}
+
+/// 2026-11-30: let bridge libraries reject aggregate, pointer and generic
+/// signatures before emitting artifacts. Hidden ABI arguments are separate
+/// from this source-signature query.
+fn has_integer_signature(tl: &TopLevel, universe: &TypeUniverse) -> bool {
+    let item = match tl {
+        TopLevel::Export(export) => export.inner.as_ref(),
+        item => item,
+    };
+    let TopLevel::Definition(defn) = item else {
+        return false;
+    };
+    let graph = crate::casting::graph::CastingGraph::new();
+    let integer = |ty: &crate::ast::Type| {
+        matches!(ty, crate::ast::Type::Custom(_))
+            && matches!(
+                crate::type_universe::operators::protocol_category(universe, ty).as_deref(),
+                Some("Int" | "UInt")
+            )
+            && graph
+                .compute_bits(universe, ty)
+                .is_none_or(|bits| bits <= 64)
+    };
+    let result_is_supported = match &defn.output_type {
+        Some(OutputType::Single(ty)) => integer(ty),
+        None => matches!(defn.outputs.as_slice(), [ty] if integer(ty)),
+        _ => false,
+    };
+    result_is_supported
+        && defn.type_params.is_empty()
+        && defn.variadic_param.is_none()
+        && defn.parameters.iter().all(|(_, ty)| integer(ty))
 }
 
 /// Extract type information from a TopLevel AST node by field path.
@@ -4554,6 +4634,212 @@ mod tests {
             NavValue::Int(v) => assert_eq!(v, 7, "fixed param value returned"),
             other => panic!("expected Int, got {other:?}"),
         }
+    }
+
+    // ── 2026-12-01 (stage-validation plan S3): match-expression parity ──
+
+    /// Build a `match` EXPRESSION: scrutinee + arms, first match wins.
+    fn match_expr(scrutinee: Expr, arms: Vec<MatchArm>) -> Expr {
+        Expr::Match(Box::new(scrutinee), arms)
+    }
+
+    /// S3: a matched arm returns its body value (statement-form parity).
+    #[test]
+    fn match_expression_matched_arm_returns_body() {
+        let expr = match_expr(
+            Expr::Decimal(1),
+            vec![
+                MatchArm {
+                    pattern: Pattern::Literal(Expr::Decimal(2)),
+                    guard: None,
+                    body: Box::new(Expr::Decimal(99)),
+                },
+                MatchArm {
+                    pattern: Pattern::Wildcard,
+                    guard: None,
+                    body: Box::new(Expr::Decimal(10)),
+                },
+            ],
+        );
+        let mut program = vec![];
+        let mut universe = TypeUniverse::new();
+        let result = eval_nav_chain(
+            &expr,
+            &mut program,
+            &mut universe,
+            StageKind::Parsed,
+            &empty_scope(),
+            &mut test_sandbox(),
+            &mut None,
+        )
+        .expect("first matching arm wins");
+        assert!(
+            matches!(result, NavValue::Int(10)),
+            "wildcard arm body returned, got {result:?}"
+        );
+    }
+
+    /// S3: a failing guard skips the arm; a passing guard returns the body.
+    #[test]
+    fn match_expression_guard_is_evaluated() {
+        let guarded = MatchArm {
+            pattern: Pattern::Literal(Expr::Decimal(1)),
+            guard: Some(Expr::Bool(false)),
+            body: Box::new(Expr::Decimal(99)),
+        };
+        let passing = MatchArm {
+            pattern: Pattern::Literal(Expr::Decimal(1)),
+            guard: Some(Expr::Bool(true)),
+            body: Box::new(Expr::Decimal(42)),
+        };
+        let mut program = vec![];
+        let mut universe = TypeUniverse::new();
+        let failed = eval_nav_chain(
+            &match_expr(Expr::Decimal(1), vec![guarded]),
+            &mut program,
+            &mut universe,
+            StageKind::Parsed,
+            &empty_scope(),
+            &mut test_sandbox(),
+            &mut None,
+        );
+        assert!(
+            failed.is_err(),
+            "failing guard must skip the arm (no arm matched), got {failed:?}"
+        );
+        let ok = eval_nav_chain(
+            &match_expr(Expr::Decimal(1), vec![passing]),
+            &mut program,
+            &mut universe,
+            StageKind::Parsed,
+            &empty_scope(),
+            &mut test_sandbox(),
+            &mut None,
+        )
+        .expect("passing guard returns body");
+        assert!(
+            matches!(ok, NavValue::Int(42)),
+            "guarded arm body returned, got {ok:?}"
+        );
+    }
+
+    // ── 2026-12-01 (stage-validation plan S2): artifact publication ──
+
+    /// Run a `FileWrite$` with persist=true through the evaluator and return
+    /// the resulting PluginManager.
+    fn pm_after_persist_write(path: &str, content: &str) -> PluginManager {
+        let mut pm = PluginManager::new();
+        pm_after_persist_write_into(&mut pm, path.to_string(), content.to_string());
+        pm
+    }
+
+    /// Write a persisted artifact into an existing manager (shared by the
+    /// staging and last-write-wins tests).
+    fn pm_after_persist_write_into(pm: &mut PluginManager, path: String, content: String) {
+        let expr = Expr::Call(
+            "FileWrite$".into(),
+            vec![
+                Expr::Quoted(path.into_bytes()),
+                Expr::Quoted(content.into_bytes()),
+                Expr::Bool(true),
+            ],
+            None,
+        );
+        let mut sandbox = test_sandbox();
+        eval_nav_chain(
+            &expr,
+            &mut vec![],
+            &mut TypeUniverse::new(),
+            StageKind::Parsed,
+            &empty_scope(),
+            &mut sandbox,
+            &mut Some(pm),
+        )
+        .expect("persist write stages the artifact");
+    }
+
+    /// S2 (I4): a persist write does NOT touch the disk — it stages into the
+    /// PluginManager. A failed build therefore publishes nothing.
+    #[test]
+    fn persist_write_stages_without_disk_write() {
+        let pm = pm_after_persist_write("/tmp/briev-s2-probe.txt", "hello");
+        assert!(
+            std::path::Path::new("/tmp/briev-s2-probe.txt").exists() == false,
+            "persist write must not hit the disk before publication"
+        );
+        assert_eq!(
+            pm.staged_artifacts.get("/tmp/briev-s2-probe.txt"),
+            Some(&"hello".to_string()),
+            "artifact staged in the PluginManager"
+        );
+    }
+
+    /// S2 (I5): publication flushes staged artifacts to disk; a second
+    /// publication of the same staged set is idempotent.
+    #[test]
+    fn publish_flushes_and_is_idempotent() {
+        let mut pm = pm_after_persist_write("/tmp/briev-s2-pub.txt", "hello");
+        pm.publish_staged_artifacts().expect("publication succeeds");
+        assert_eq!(
+            std::fs::read_to_string("/tmp/briev-s2-pub.txt").ok(),
+            Some("hello".to_string()),
+            "artifact published on success"
+        );
+        // Second publication of the same staged set — same bytes, no error.
+        pm.publish_staged_artifacts()
+            .expect("republication succeeds");
+        assert_eq!(
+            std::fs::read_to_string("/tmp/briev-s2-pub.txt").ok(),
+            Some("hello".to_string()),
+            "republication is idempotent"
+        );
+        let _ = std::fs::remove_file("/tmp/briev-s2-pub.txt");
+    }
+
+    /// S2: last write wins for a repeated path; VFS writes are untouched.
+    #[test]
+    fn persist_last_write_wins_and_vfs_is_untouched() {
+        let mut pm = pm_after_persist_write("/tmp/briev-s2-lw.txt", "first");
+        pm_after_persist_write_into(
+            &mut pm,
+            "/tmp/briev-s2-lw.txt".to_string(),
+            "v2".to_string(),
+        );
+        assert_eq!(
+            pm.staged_artifacts.get("/tmp/briev-s2-lw.txt"),
+            Some(&"v2".to_string()),
+            "last write wins per path"
+        );
+        let _ = std::fs::remove_file("/tmp/briev-s2-lw.txt");
+    }
+
+    /// S3: no arm matching is an error (statement form silently ends Void).
+    #[test]
+    fn match_expression_no_match_is_error() {
+        let expr = match_expr(
+            Expr::Decimal(5),
+            vec![MatchArm {
+                pattern: Pattern::Literal(Expr::Decimal(1)),
+                guard: None,
+                body: Box::new(Expr::Decimal(1)),
+            }],
+        );
+        let mut program = vec![];
+        let mut universe = TypeUniverse::new();
+        let err = eval_nav_chain(
+            &expr,
+            &mut program,
+            &mut universe,
+            StageKind::Parsed,
+            &empty_scope(),
+            &mut test_sandbox(),
+            &mut None,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("no arm matched"),
+            "no-match diagnostic names the scrutinee: {err}"
+        );
     }
 }
 

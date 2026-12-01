@@ -770,7 +770,10 @@ primary kernel-level GPU escape; `Asm#` stays CPU/LLVM — see
 `primitive-coverage.md` gap #1). A `spirv` family is **future, not
 implemented**: SPIR-V assembly text is SSA-id/type-explicit, a poor fit
 for the line-oriented dialect; the derived SPIR-V emission owns the
-Vulkan lane.
+Vulkan lane. An explicit `--backend ptx` accelerator build uses the same
+override path. An explicit `--backend vulkan` build lowers only the
+portable node and leaves the authored PTX body outside that build. The
+default `.abv` package can include both images.
 
 ### Authoring
 
@@ -784,8 +787,8 @@ start:
     add r2, r2, r3
     jge r2, 1024, done
     mul r4, r2, 4
-    add r5, r1, 4128        // res base + i*4
-    add r6, r1, 16          // a base + i*4
+    add r5, r1, 4144        // res base + i*4
+    add r6, r1, 0          // a base + i*4
 site ptx =>
     ld.global.f32 %fs1, [%rd6]
     st.global.f32 [%rd5], %fs1

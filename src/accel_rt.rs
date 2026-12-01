@@ -35,6 +35,7 @@ use std::time::Instant;
 
 pub const BRIEV_FIELD_ARRAY: u32 = 1;
 pub const BRIEV_FIELD_SCALAR: u32 = 2;
+pub const BRIEV_FIELD_WRITE_UNKNOWN: u32 = 2;
 pub const BRIEV_DEV_CAP_ZERO_COPY: u32 = 0x1;
 pub const BRIEV_DEV_CAP_SHARED_STATE: u32 = 0x2;
 
@@ -174,6 +175,15 @@ type SetU32Fn = unsafe extern "C" fn(*mut core::ffi::c_void, u32) -> i32;
 type UploadRangesFn = unsafe extern "C" fn(*mut core::ffi::c_void, *const usize, u32) -> i32;
 type PushStridedFn =
     unsafe extern "C" fn(*mut core::ffi::c_void, *const BrievStridedCopy, u32) -> i32;
+type DownloadRangesFn =
+    unsafe extern "C" fn(*mut core::ffi::c_void, *const TransferRange, u32) -> i32;
+
+#[repr(C)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct TransferRange {
+    offset: usize,
+    bytes: usize,
+}
 
 #[repr(C)]
 pub struct BrievDeviceDriver {
@@ -198,6 +208,7 @@ pub struct BrievDeviceDriver {
     pub upload_ranges: Option<UploadRangesFn>,
     pub push_strided: Option<PushStridedFn>,
     pub set_block_per_workitem: Option<SetU32Fn>,
+    pub download_ranges: Option<DownloadRangesFn>,
 }
 
 // Driver tables (defined in the C drivers; referenced as data symbols).
@@ -293,8 +304,8 @@ fn desc_name(k: &BrievKernelDesc) -> String {
 // ── Device selection (config default + BRIEV_ACCEL_DEVICE + fallback) ──
 
 /// BRIEV_ACCEL_DEVICE names a specific driver — take it when available.
-fn env_preferred(chain: &[*const BrievDeviceDriver], env: &str) -> *const BrievDeviceDriver {
-    for &d in chain {
+fn env_preferred(chain: impl Iterator<Item = *const BrievDeviceDriver>, env: &str) -> *const BrievDeviceDriver {
+    for d in chain {
         let drv = unsafe { &*d };
         if driver_name(drv) != env {
             continue;
@@ -356,16 +367,26 @@ fn select_driver(descs: *const BrievKernelDesc, n: u32) -> *const BrievDeviceDri
             addr_of!(briev_dev_cuda),
         ]
     };
+    // Explicit single-image artifacts cannot initialize a driver that
+    // consumes none of their descriptors. Per-kernel omissions remain valid
+    // for the mixed packages that support them.
+    let candidates = chain.into_iter().filter(|&d| {
+        if descs.is_null() {
+            return false;
+        }
+        let driver = unsafe { &*d };
+        (0..n as usize).any(|i| kernel_blob(driver, unsafe { &*descs.add(i) }, false).is_some())
+    });
     if let Ok(env) = std::env::var("BRIEV_ACCEL_DEVICE") {
         if !env.is_empty() {
-            let picked = env_preferred(&chain, &env);
+            let picked = env_preferred(candidates.clone(), &env);
             if !picked.is_null() {
                 return picked;
             }
         }
         // env names a driver that is unavailable → fall through to the chain.
     }
-    for d in chain {
+    for d in candidates {
         let drv = unsafe { &*d };
         let ok = drv.available.map_or(false, |f| unsafe { (f)() } != 0);
         if ok {
@@ -402,6 +423,7 @@ pub extern "C" fn briev_accel_init(descs: *const BrievKernelDesc, n: u32) -> i32
     r.resident_seeded.clear();
     r.resident_seeded.resize(n as usize, 0);
     if !create_kernels(d, descs, n, verbose) {
+        briev_accel_shutdown();
         return 0;
     }
     1
@@ -432,7 +454,6 @@ fn create_kernels(
                     driver_name(d)
                 );
             }
-            r.driver = std::ptr::null();
             return false;
         }
         let Some((blob, blob_size)) = kernel_blob(d, kdesc, verbose) else {
@@ -440,18 +461,16 @@ fn create_kernels(
             continue;
         };
         let Some(handle) = compile_blob(d, kdesc, blob, blob_size, verbose) else {
-            r.driver = std::ptr::null();
             return false;
         };
+        r.kernels[i] = handle;
         apply_kernel_overrides(d, kdesc, handle);
         // 2026-09-02: image-resident arrays need the driver's image path.
         // Absent = loud refusal (a silent skip leaves the descriptor
         // unwritten and the kernel reading garbage).
         if kdesc.n_images > 0 && !setup_images(d, kdesc, handle) {
-            r.driver = std::ptr::null();
             return false;
         }
-        r.kernels[i] = handle;
     }
     true
 }
@@ -467,9 +486,9 @@ fn kernel_blob(
 ) -> Option<(*const u8, u32)> {
     let (blob, blob_size) = if driver_name(d) == "cuda" {
         (kdesc.ptx, kdesc.ptx_size)
-    } else if matches!(driver_name(d).as_str(), "levelzero" | "opencl") && kdesc.opencl_size > 0 {
+    } else if matches!(driver_name(d).as_str(), "levelzero" | "opencl") {
         // 2026-11-08 (Stage F): Level Zero / NEO consume the OpenCL-flavored
-        // image; the Vulkan blob remains their fall-through when absent.
+        // image. This is a different shader environment from Vulkan.
         (kdesc.opencl_spirv, kdesc.opencl_size)
     } else {
         (kdesc.spirv, kdesc.spirv_size)
@@ -682,6 +701,18 @@ fn kernel_ready(r: &Rt, idx: u32) -> bool {
         && !r.kernels[idx as usize].is_null()
 }
 
+/// Borrow a compiled image only on drivers that implement prepared buffer ownership.
+#[unsafe(no_mangle)]
+pub extern "C" fn briev_prepared_kernel(index: u32) -> *mut core::ffi::c_void {
+    let r = rt();
+    if (r.driver == addr_of!(briev_dev_vulkan) || r.driver == addr_of!(briev_dev_cuda))
+        && kernel_ready(r, index)
+    {
+        return r.kernels[index as usize];
+    }
+    std::ptr::null_mut()
+}
+
 fn seeded_flag(r: &Rt, shared: bool, idx: u32) -> bool {
     if shared {
         r.program_seeded
@@ -695,51 +726,7 @@ fn seeded_flag(r: &Rt, shared: bool, idx: u32) -> bool {
 /// re-copying read-only inputs.
 #[unsafe(no_mangle)]
 pub extern "C" fn briev_accel_download_written(idx: u32, state: *mut core::ffi::c_void) -> i32 {
-    let r = rt();
-    let Some(d) = driver() else {
-        return 0;
-    };
-    // 2026-11-08 (Stage F): a driver without the residency ops (OpenCL)
-    // dispatches through the full-copy `launch`, which already unpacks every
-    // written field into host state — there is nothing left to pull.
-    if resident_ops_missing(d) {
-        return kernel_ready(r, idx) as i32;
-    }
-    let shared = d.capabilities & BRIEV_DEV_CAP_SHARED_STATE != 0;
-    if !kernel_ready(r, idx) || !seeded_flag(r, shared, idx) {
-        return 0;
-    }
-    let kernel = r.kernels[idx as usize];
-    let Some(mapped_fn) = d.mapped else {
-        return 0;
-    };
-    let mapped = unsafe { (mapped_fn)(kernel) } as *mut u8;
-    if mapped.is_null() {
-        return 0;
-    }
-    if let Some(f) = d.download_dev {
-        unsafe { (f)(kernel) };
-    }
-    let k = unsafe { &*r.descs.add(idx as usize) };
-    // 2026-09-02: image-resident arrays pull via the driver's image path —
-    // they are not SSBO fields.
-    if k.n_images > 0 {
-        download_images_or_warn(d, kernel, k, state, "");
-    }
-    for i in 0..k.n_fields as usize {
-        let f = unsafe { &*k.fields.add(i) };
-        if f.is_write == 0 {
-            continue;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                mapped.add(f.proj_offset as usize),
-                (state as *mut u8).add(f.host_offset as usize),
-                (f.count * f.elem_bytes) as usize,
-            );
-        }
-    }
-    1
+    briev_accel_download(idx, state)
 }
 
 /// CPU-fallback coherence (Track B): after a CPU accel body writes HOST
@@ -1104,16 +1091,77 @@ fn batch_sequential(idx: u32, state: *mut core::ffi::c_void, nx: u64, ny: u64, t
     1
 }
 
-/// Pull the FULL projection back to the host state (end of a resident run
-/// — observables read host state). Returns 0 when residency isn't active
-/// for `idx` (the caller's state is then already current).
+/// Return the union of written projection spans, independent of scatter order.
+fn written_ranges(fields: &[BrievField]) -> Option<Vec<TransferRange>> {
+    let mut spans = Vec::new();
+    for field in fields.iter().filter(|field| field.is_write != 0) {
+        let bytes = usize::try_from(field.count.checked_mul(field.elem_bytes)?).ok()?;
+        if bytes == 0 {
+            continue;
+        }
+        let start = usize::try_from(field.proj_offset).ok()?;
+        spans.push(start..start.checked_add(bytes)?);
+    }
+    spans.sort_unstable_by_key(|span| span.start);
+    let mut ranges: Vec<TransferRange> = Vec::new();
+    for span in spans {
+        if let Some(last) = ranges.last_mut()
+            && span.start <= last.offset + last.bytes
+        {
+            last.bytes = last.bytes.max(span.end - last.offset);
+        } else {
+            ranges.push(TransferRange {
+                offset: span.start,
+                bytes: span.len(),
+            });
+        }
+    }
+    Some(ranges)
+}
+
+fn stage_device_writes(
+    d: &BrievDeviceDriver,
+    kernel: *mut core::ffi::c_void,
+    k: &BrievKernelDesc,
+    fields: &[BrievField],
+) -> bool {
+    // 2026-11-29: pull only the written ranges on drivers that support it.
+    // Other drivers keep the original staging behavior, including Vulkan
+    // with directly mapped memory, where a full pull may legitimately do nothing.
+    let has_unknown_writes = fields
+        .iter()
+        .any(|field| field.is_write == BRIEV_FIELD_WRITE_UNKNOWN);
+    let Some(transfer) = d.download_ranges.filter(|_| !has_unknown_writes) else {
+        return d
+            .download_dev
+            .is_none_or(|full| unsafe { full(kernel) != 0 });
+    };
+    let Some(ranges) = written_ranges(fields) else {
+        eprintln!(
+            "[briev_accel] kernel '{}' has an invalid write span",
+            desc_name(k)
+        );
+        return false;
+    };
+    let status = unsafe { transfer(kernel, ranges.as_ptr(), ranges.len() as u32) };
+    if status < 0 {
+        eprintln!(
+            "[briev_accel] kernel '{}' could not read back device writes",
+            desc_name(k)
+        );
+    }
+    status == 1
+}
+
+/// Publish written fields and images at the end of a resident run.
+/// Returns 0 if residency is inactive or a ranged readback fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn briev_accel_download(idx: u32, state: *mut core::ffi::c_void) -> i32 {
     let r = rt();
     let Some(d) = driver() else {
         return 0;
     };
-    // 2026-11-08 (Stage F): a driver without the residency ops (OpenCL)
+    // 2026-11-08 (Stage F): a driver without the residency ops
     // dispatches through the full-copy `launch`, which already unpacks every
     // written field into host state — nothing left to pull.
     if resident_ops_missing(d) {
@@ -1131,31 +1179,31 @@ pub extern "C" fn briev_accel_download(idx: u32, state: *mut core::ffi::c_void) 
     if mapped.is_null() {
         return 0;
     }
-    // 2026-09-01: with the device-local working set, results land in VRAM
-    // — pull them into the staging window before the host-side copy.
-    if let Some(f) = d.download_dev {
-        unsafe { (f)(kernel) };
-    }
     let k = unsafe { &*r.descs.add(idx as usize) };
+    let fields = if k.n_fields == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(k.fields, k.n_fields as usize) }
+    };
+    if !stage_device_writes(d, kernel, k, fields) {
+        return 0;
+    }
+    // 2026-09-02: image-resident arrays pull through a separate driver path.
     if k.n_images > 0 {
         download_images_or_warn(d, kernel, k, state, desc_name(k).as_str());
     }
-    for i in 0..k.n_fields as usize {
-        let f = unsafe { &*k.fields.add(i) };
-        // 2026-09-28 (probe: gemm_small standalone runner printed `i = 0`
-        // instead of `i = 4096`): scalars are host-owned — GPU kernels never
-        // write state scalars (state-scalar writes stay on the CPU host,
-        // src/analysis/accel.rs `assign_is_kernel`), so the device's scalar
-        // slots hold only the seed-time value. The runner fast-forwards its
-        // counters host-side AFTER the launch; copying the stale device slot
-        // back clobbered them (silent wrong observables for every generated
-        // runner). `briev_accel_download_written` and the legacy C runtime
-        // both skip unwritten fields — the full pull must too. Undo: drop
-        // this guard and re-run `brievc build examples/gpu/gemm_small.abv`
-        // + the standalone runner to see the counter revert to 0.
-        if f.is_write == 0 {
-            continue;
-        }
+    // 2026-09-28 (probe: gemm_small standalone runner printed `i = 0`
+    // instead of `i = 4096`): scalars are host-owned — GPU kernels never
+    // write state scalars (state-scalar writes stay on the CPU host,
+    // src/analysis/accel.rs `assign_is_kernel`), so the device's scalar
+    // slots hold only the seed-time value. The runner fast-forwards its
+    // counters host-side AFTER the launch; publishing the stale device slot
+    // clobbered them. Undo: drop the write filter and re-run the standalone
+    // runner for `examples/gpu/gemm_small.abv` to see the counter revert to 0.
+    for f in fields
+        .iter()
+        .filter(|f| f.is_write != 0 && f.count != 0 && f.elem_bytes != 0)
+    {
         unsafe {
             std::ptr::copy_nonoverlapping(
                 mapped.add(f.proj_offset as usize),
@@ -1292,6 +1340,7 @@ pub extern "C" fn briev_accel_shutdown() {
         }
     }
     r.resident_seeded = Vec::new();
+    r.program_seeded = false;
     r.kernels = Vec::new();
     r.driver = std::ptr::null();
     r.init_done = false;
@@ -1398,6 +1447,50 @@ mod self_test {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    fn transfer_field(proj_offset: u64, count: u64, is_write: u32) -> BrievField {
+        BrievField {
+            name: c"field".as_ptr(),
+            kind: BRIEV_FIELD_ARRAY,
+            host_offset: 0,
+            elem_bytes: 4,
+            count,
+            is_write,
+            proj_offset,
+        }
+    }
+
+    #[test]
+    fn written_ranges_skip_inputs_and_merge_connected_spans() {
+        let fields = [
+            transfer_field(40, 1, 1),
+            transfer_field(8, 2, 1),
+            transfer_field(16, 1, 1),
+            transfer_field(4, 2, 1),
+            transfer_field(20, 5, 0),
+            transfer_field(24, 0, 1),
+        ];
+        assert_eq!(
+            written_ranges(&fields).unwrap(),
+            [
+                TransferRange {
+                    offset: 4,
+                    bytes: 16
+                },
+                TransferRange {
+                    offset: 40,
+                    bytes: 4
+                },
+            ]
+        );
+        assert!(written_ranges(&fields[4..]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn written_ranges_reject_overflow() {
+        assert!(written_ranges(&[transfer_field(0, u64::MAX, 1)]).is_none());
+        assert!(written_ranges(&[transfer_field(usize::MAX as u64, 1, 1)]).is_none());
+    }
+
     // 2026-09-24 (BUGS.md accel self-test race): both tests swap the SAME
     // process-global `rt()` driver/init_done around their scenario — run in
     // parallel (default test threads), one test's cleanup
@@ -1493,6 +1586,7 @@ mod self_test {
             upload_ranges: None,
             push_strided: None,
             set_block_per_workitem: None,
+            download_ranges: None,
         };
         let r = rt();
         r.driver = &fake as *const BrievDeviceDriver;
@@ -1590,6 +1684,7 @@ mod self_test {
             upload_ranges: None,
             push_strided: None,
             set_block_per_workitem: None,
+            download_ranges: None,
         };
         let r = rt();
         r.driver = &fake as *const BrievDeviceDriver;

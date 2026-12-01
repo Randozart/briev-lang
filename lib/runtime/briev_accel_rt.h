@@ -49,7 +49,7 @@ typedef struct {
     uint64_t host_offset;  // byte offset of the field in the HOST %State
     uint64_t elem_bytes;   // array: element size; scalar: value size
     uint64_t count;        // array: element count; scalar: 1
-    uint32_t is_write;     // array written by the kernel (readback after)
+    uint32_t is_write;     // 0 read-only, 1 written, 2 conservatively written
     // 2026-09-01 (plan vec4-projection-layout): byte offset of the field in
     // the DEVICE projection — declared by the compiler's descriptor
     // emitters (vec4-eligible arrays are 16B-aligned there; host layouts
@@ -57,6 +57,8 @@ typedef struct {
     // compiler-owned, consumers derive.
     uint64_t proj_offset;
 } BrievField;
+
+#define BRIEV_FIELD_WRITE_UNKNOWN 2u
 
 // 2026-09-02 (plan 2026-09-02-image-and-dehashtag, revised): a texel-
 // formatted state array realized as a device storage image. NOT a
@@ -161,6 +163,11 @@ typedef struct BrievStridedCopy {
     size_t count;         // element count
 } BrievStridedCopy;
 
+typedef struct BrievTransferRange {
+    size_t offset;
+    size_t bytes;
+} BrievTransferRange;
+
 typedef struct BrievDeviceDriver {
     const char* name;            // "vulkan" | "opencl" | ...
     uint32_t capabilities;
@@ -238,7 +245,52 @@ typedef struct BrievDeviceDriver {
     // so the grid has `n` blocks (lane-mapped reduction: w = ctaid.x).
     // NULL → flat gid model.  Tail, zero-fill.
     int (*set_block_per_workitem)(void* kernel, uint32_t flag);
+    // Resident device-to-staging readback. Wait for submitted work even when
+    // count is zero. Return 1 when the requested bytes are current, 0 if the
+    // kernel has no resident results, and -1 on transfer failure.
+    // NULL retains the existing full download or directly mapped staging.
+    int (*download_ranges)(void* kernel, const BrievTransferRange* ranges,
+                           uint32_t count);
 } BrievDeviceDriver;
+
+// Internal native-import API. Handles are borrowed until accelerator shutdown.
+void *briev_prepared_kernel(uint32_t index);
+int briev_vk_prepare(void *owner, size_t bytes);
+int briev_cuda_prepare(void *owner, size_t bytes);
+int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload);
+int briev_cuda_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload);
+int briev_cuda_prepared_dispatch(void *owner, void *image, size_t x, size_t y);
+int briev_vk_prepared_dispatch(void *owner, void *image, size_t x, size_t y);
+
+// Ordered commands from a single scheduler segment. A scalar value is
+// snapshotted when the scheduler enqueues it. Drivers drain before returning.
+#define BRIEV_PREPARED_BATCH_CAP 64
+typedef enum {
+    BRIEV_PREPARED_SCALAR, BRIEV_PREPARED_DISPATCH, BRIEV_PREPARED_UPLOAD
+} BrievPreparedKind;
+typedef struct {
+    BrievPreparedKind kind;
+    union {
+        struct { size_t offset, bytes; uint64_t value; } scalar;
+        struct { void *kernel; size_t x, y; } dispatch;
+        struct { size_t offset, bytes; const void *data; } upload;
+    };
+} BrievPreparedCommand;
+
+#define BRIEV_PREPARED_INLINE_UPLOAD_MAX 65536u
+
+void briev_cuda_request_prepared_context(int enabled);
+int briev_cuda_can_batch(void);
+int briev_cuda_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+int briev_vk_submit_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+// A recording borrows its session's device bindings until destroyed.
+// Recording never executes commands. A replay call waits before returning.
+void *briev_cuda_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+void *briev_vk_record_batch(void *owner, const BrievPreparedCommand *commands, size_t count);
+int briev_cuda_replay_batch(void *recording);
+int briev_vk_replay_batch(void *owner, void *recording);
+void briev_cuda_drop_batch(void *recording);
+void briev_vk_drop_batch(void *recording);
 
 extern BrievDeviceDriver briev_dev_cuda;
 extern BrievDeviceDriver briev_dev_vulkan;
@@ -285,6 +337,34 @@ int briev_accel_launch_resident_batch(uint32_t idx, void* state,
  * never call it. */
 int briev_accel_cuda_lane(void);
 int briev_accel_download(uint32_t idx, void* state);
+
+/* Compile one generated runner with BRIEV_ABV_LIBRARY to provide this entry
+ * point. Each serial call owns the accelerator runtime until it returns.
+ * A binding names one declared array. Both pointers may be provided for an
+ * input/output array. The caller owns the buffers through completion. */
+typedef enum BrievAbvType {
+    BRIEV_ABV_I64 = 1,
+    BRIEV_ABV_F32 = 2,
+} BrievAbvType;
+
+typedef struct BrievAbvBuffer {
+    const char* name;
+    BrievAbvType type;
+    size_t count;
+    const void* input;
+    void* output;
+} BrievAbvBuffer;
+
+enum {
+    BRIEV_ABV_OK = 0,
+    BRIEV_ABV_INVALID_BINDING = 1,
+    BRIEV_ABV_UNSUPPORTED = 2,
+    BRIEV_ABV_DEVICE_ERROR = 3,
+    BRIEV_ABV_RUN_LIMIT = 4,
+};
+
+int briev_abv_run(const BrievAbvBuffer* bindings, size_t count);
+
 int briev_accel_push_ranges(void* state, const size_t* ranges, uint32_t n);
 int briev_accel_push_strided(const BrievPushDesc* descs, uint32_t n);
 void briev_accel_shutdown(void);

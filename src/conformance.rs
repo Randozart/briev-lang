@@ -297,6 +297,7 @@ fn collect_dir(dir: &Path, out: &mut Vec<(PathBuf, SourceKind)>) {
 
 /// 2026-08-22 (Phase 10): parse + typecheck one source under its classified
 /// profile — the sweep's per-file gate.
+#[cfg(test)]
 fn frontend_check(path: &str, src: &str) -> Result<(), String> {
     // 2026-08-23 (Phase 10 continuation): the REAL pipeline entry now lives
     // in the lib (src/pipeline.rs) — the sweep runs the same
@@ -312,7 +313,41 @@ fn frontend_check(path: &str, src: &str) -> Result<(), String> {
         let t = l.trim_start();
         t.strip_prefix("// target: ").map(|v| v.trim().to_string())
     });
-    crate::pipeline::check_source_for(path, src, triple.as_deref())
+    if triple.is_some() || classify(Path::new(path)) != Some(SourceKind::Briev) {
+        return crate::pipeline::check_source_for(path, src, triple.as_deref());
+    }
+    check_native_frontend(path, src)
+}
+
+// The binary owns accelerator code generation. When the actual resolver requests
+// that capability (including through a transitive import), check the entire host
+// through the current workspace binary, with the same typed import projection.
+#[cfg(test)]
+fn check_native_frontend(path: &str, src: &str) -> Result<(), String> {
+    let needs_driver = std::rc::Rc::new(std::cell::Cell::new(false));
+    let requested = needs_driver.clone();
+    let driver = Box::new(move |_: &Path| {
+        requested.set(true);
+        Err("accelerated import requires the native driver".to_owned())
+    });
+    crate::pipeline::install_contract_gate_from_config();
+    let result = crate::pipeline::check_source_with_abv(path, src, None, Some(driver));
+    if !needs_driver.get() {
+        return result;
+    }
+    let checked = std::process::Command::new(env!("CARGO"))
+        .args(["run", "--locked", "--quiet", "--bin", "brievc", "--", "check", path])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .map_err(|e| format!("cannot run native conformance check: {e}"))?;
+    if checked.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "native check failed ({}): {}",
+        checked.status,
+        String::from_utf8_lossy(&checked.stderr)
+    ))
 }
 
 #[cfg(test)]

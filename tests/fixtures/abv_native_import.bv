@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import gpu: "./abv_guarded_dispatch.abv";
+
+let phase: Int = 0;
+let input: Int[32];
+let left: Int[32];
+let right: Int[32];
+
+node calculate [phase == 0][phase == 1] {
+    phase = 1;
+    foreach sample in 0..2 {
+        let base = 10 + sample * 90;
+        foreach k in 0..32 {
+            input[k] = base;
+            left[k] = -1;
+            right[k] = -1;
+        };
+        let status = gpu.run(&input, &left, &right);
+        when status != 0 { endprogram status; };
+        foreach k in 0..32 {
+            when input[k] != base || left[k] != base + k + 1 || right[k] != 0 {
+                endprogram 70;
+            };
+        };
+    };
+    let rejected = gpu.run(&input, &left, &left);
+    when rejected != 1 { endprogram 71; };
+    foreach k in 0..32 {
+        when left[k] != 101 + k || right[k] != 0 { endprogram 72; };
+    };
+    Print#(left[0]);
+    Print#(" ");
+    Print#(left[31]);
+    endprogram Print#("\n");
+};

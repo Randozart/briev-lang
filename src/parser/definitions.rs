@@ -131,12 +131,16 @@ impl<'a> Parser<'a> {
             Some(Token::Hold) => self.parse_top_level_hold_law(),
             // 2026-11-10 (SPEC §8.11): `test domain { … };`
             Some(Token::Test) => self.parse_test_block(),
-            // Hard cut: the law head is `hold`; top-level `when` is a
-            // wrong-keyword error with the fix.
-            Some(Token::When) => self.error_at_current(
-                "`when` is the runtime guard and belongs inside a defn/node/txn body; \
-                 a static law of fact is declared with `hold`: `hold <cond> { <facts> }`",
-            ),
+            // Script control flow uses the ordinary statement grammar. A
+            // static law still starts with `hold`.
+            Some(Token::When | Token::Foreach | Token::EndProgram) => {
+                self.parse_statement().map(|stmt| TopLevel::Statement(Box::new(stmt)))
+            }
+            Some(Token::Seq | Token::Approx | Token::Exact)
+                if self.statement_modifiers_target_foreach() =>
+            {
+                self.parse_statement().map(|stmt| TopLevel::Statement(Box::new(stmt)))
+            }
             Some(Token::Txn) => self
                 .parse_transaction(false, false)
                 .map(TopLevel::Transaction),
@@ -3356,6 +3360,11 @@ impl<'a> Parser<'a> {
         let target = if self.eat(&Token::Lt) {
             let t = self.expect_identifier()?;
             self.expect(Token::Gt)?;
+            if t != "ptx" {
+                return self.error_at_current(&format!(
+                    "unsupported BAD target '{t}'; use bad<ptx> for an NVIDIA kernel or plain bad for the host target"
+                ));
+            }
             Some(t)
         } else {
             None

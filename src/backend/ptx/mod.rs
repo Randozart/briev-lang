@@ -47,6 +47,7 @@ pub mod tensor;
 /// emitter — non-GEMM eligible nodes (the row-ops between GEMMs in an
 /// attention-decode graph). See general.rs.
 pub mod general;
+mod integer;
 
 /// PTX entry point name — the CUDA driver's `create_kernel` resolves "main"
 /// (`cuModuleGetFunction`). Must never drift from `briev_dev_cuda.c`.
@@ -277,23 +278,10 @@ fn cubin_workdir(pid: u32, seq: u64) -> std::path::PathBuf {
 }
 
 pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
-    use std::process::Command;
-    static CUBIN_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = CUBIN_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = cubin_workdir(std::process::id(), seq);
-    std::fs::create_dir_all(&dir).ok()?;
-    let in_path = dir.join("kernel.ptx");
-    let out_path = dir.join("kernel.cubin");
-    std::fs::write(&in_path, ptx).ok()?;
-    // BRIEV_DEBUG_PTX=<dir>: keep every emitted kernel PTX for inspection.
-    if let Ok(dst) = std::env::var("BRIEV_DEBUG_PTX") {
-        let _ = std::fs::create_dir_all(&dst);
-        let _ = std::fs::copy(
-            &in_path,
-            format!("{}/kernel_{}_{}.ptx", dst, std::process::id(), seq),
-        );
-    }
+    assemble_cubin(ptx, maxnreg).ok().flatten()
+}
 
+fn ptxas_candidates() -> Vec<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(p) = std::env::var("TRITON_PTXAS") {
         candidates.push(std::path::PathBuf::from(p));
@@ -315,10 +303,37 @@ pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
         }
     }
 
+    candidates
+}
+
+/// Authored variants use the assembler diagnostic when a tool is available.
+/// A machine with no assembler can still package PTX for the driver JIT.
+pub(crate) fn assemble_cubin(ptx: &str, maxnreg: u32) -> Result<Option<Vec<u8>>, String> {
+    use std::process::Command;
+    static CUBIN_CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = CUBIN_CALL_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = cubin_workdir(std::process::id(), seq);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create PTX workspace: {e}"))?;
+    let in_path = dir.join("kernel.ptx");
+    let out_path = dir.join("kernel.cubin");
+    if let Err(e) = std::fs::write(&in_path, ptx) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!("cannot stage PTX: {e}"));
+    }
+    // BRIEV_DEBUG_PTX=<dir>: keep every emitted kernel PTX for inspection.
+    if let Ok(dst) = std::env::var("BRIEV_DEBUG_PTX") {
+        let _ = std::fs::create_dir_all(&dst);
+        let _ = std::fs::copy(
+            &in_path,
+            format!("{}/kernel_{}_{}.ptx", dst, std::process::id(), seq),
+        );
+    }
+
     let mut cubin = None;
-    for ptxas in &candidates {
+    let mut first_error = None;
+    for ptxas in ptxas_candidates() {
         let nreg = format!("{maxnreg}");
-        let out = Command::new(ptxas)
+        let out = Command::new(&ptxas)
             .args([
                 "-arch",
                 "sm_86",
@@ -331,6 +346,9 @@ pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
             .output();
         let Ok(out) = out else { continue };
         if !out.status.success() {
+            first_error.get_or_insert_with(|| format!(
+                "{} rejected sm_86 PTX: {}", ptxas.display(), String::from_utf8_lossy(&out.stderr).trim()
+            ));
             continue;
         }
         if let Ok(bytes) = std::fs::read(&out_path) {
@@ -341,9 +359,13 @@ pub(crate) fn compile_cubin(ptx: &str, maxnreg: u32) -> Option<Vec<u8>> {
                 break;
             }
         }
+        first_error.get_or_insert_with(|| format!("{} did not emit a cubin", ptxas.display()));
     }
     let _ = std::fs::remove_dir_all(&dir);
-    cubin
+    match (cubin, first_error) {
+        (None, Some(error)) => Err(error),
+        (cubin, _) => Ok(cubin),
+    }
 }
 
 /// Module consts (literals only) for the general-kernel emitter and count
@@ -630,6 +652,7 @@ fn push_deferred_combine(out: &mut Vec<RunnerKernel>, cp: CombinePush<'_>) -> Re
         shared_bytes: 0,
         touched_fields: crate::backend::spirv::runner::kernel_touched_fields(cp.shape),
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: true,
         geometry: crate::backend::spirv::runner::DispatchGeometry::Plain,
         owner: cp.name.to_string(),
@@ -844,6 +867,7 @@ fn general_kernel(ctx: &GeneralNodeCtx<'_>, p: GeneralKernelParts) -> RunnerKern
         shared_bytes: 0,
         touched_fields: crate::backend::spirv::runner::kernel_touched_fields(shape),
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: p.block_per_workitem,
         geometry: if p.def_split > 1 {
             crate::backend::spirv::runner::DispatchGeometry::Split {
@@ -1551,6 +1575,7 @@ fn gemm_runner_kernel(
         shared_bytes: out.shared_bytes,
         touched_fields: crate::backend::spirv::runner::kernel_touched_fields(shape),
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: false,
         geometry: crate::backend::spirv::runner::DispatchGeometry::Plain,
         owner: name.to_string(),
@@ -1594,7 +1619,6 @@ pub fn build_ptx_kernels(
         &std::collections::HashMap::new(),
         reuse.as_ref(),
     )?;
-
     let mut out = Vec::new();
     // 2026-10-01 (5d, Rule 24 retirement): the fused-attention family is
     // DELETED — the composite + fused online lowering reached decode
@@ -1609,26 +1633,33 @@ pub fn build_ptx_kernels(
         // per node — the D28 size checks consult it.
         let irr_free = !node_irr(program, name);
         let e = &entries[name];
+        if let Some(field) = non_float_array(&e.shape, &layout) {
+            let ctx = GeneralNodeCtx {
+                name: name.clone(),
+                shape: &e.shape,
+                program,
+                layout: &layout,
+                universe,
+                int_bits,
+                irr_free,
+            };
+            let kernel = integer::lower(&ctx, schedule).map_err(|why| {
+                format!(
+                    "node '{name}' accesses array '{}': {why}. Use the Vulkan backend (--backend spirv) for this program",
+                    field.name
+                )
+            })?;
+            out.push(kernel);
+            continue;
+        }
         // 2026-09-14 (gpu_schedule Phase 4a): a fused consumer's work is done
         // by its producer's epilogue — no kernel is emitted for it. The
         // schedule already gates f16 fusions on the f16-acc tier; f32 always
         // fuses. (2026-09-15: the f16 packed-acc epilogue is verified
         // correct; the f32-acc f16 producer has no packed-acc epilogue and
         // would silently drop the scale, so the schedule excludes it.)
-        let fused = schedule.fusions.iter().find(|f| f.consumer == *name);
-        if let Some(f) = fused {
-            let a_elem = layout
-                .fields
-                .iter()
-                .find(|fl| fl.name == f.in_field)
-                .map(|fl| fl.elem_bytes)
-                .unwrap_or(4);
-            if crate::analysis::gpu_schedule::fusion_applies(
-                a_elem as u64,
-                crate::config_tuning::ir_lowering().ptx_tensor_f16acc,
-            ) {
-                continue;
-            }
+        if fused_consumer_applies(schedule, &layout, name) {
+            continue;
         }
         // 2026-09-17 (M2a increment 3): a recognized cooperative reduction
         // (row softmax, row dot) routes to its dedicated cooperative PTX
@@ -1719,6 +1750,43 @@ pub fn build_ptx_kernels(
         size_warnings.extend(ws);
     }
     Ok((out, size_warnings))
+}
+
+fn fused_consumer_applies(
+    schedule: &crate::analysis::gpu_schedule::GpuSchedule,
+    layout: &crate::backend::spirv::runner::SsboLayout,
+    name: &str,
+) -> bool {
+    let Some(fusion) = schedule
+        .fusions
+        .iter()
+        .find(|fusion| fusion.consumer == name)
+    else {
+        return false;
+    };
+    let bytes = layout
+        .fields
+        .iter()
+        .find(|field| field.name == fusion.in_field)
+        .map_or(4, |field| u64::from(field.elem_bytes));
+    crate::analysis::gpu_schedule::fusion_applies(
+        bytes,
+        crate::config_tuning::ir_lowering().ptx_tensor_f16acc,
+    )
+}
+
+/// 2026-11-30: only binary16/binary32 projections can enter the legacy
+/// floating emitters. Other representations need a qualified typed image.
+fn non_float_array<'a>(
+    shape: &crate::analysis::accel::KernelShape,
+    layout: &'a crate::backend::spirv::runner::SsboLayout,
+) -> Option<&'a crate::backend::spirv::runner::RunnerField> {
+    layout.fields.iter().find(|field| {
+        field.is_array
+            && !(field.type_is_float && matches!(field.elem_bytes, 2 | 4))
+            && (shape.read_buffers.contains(&field.name)
+                || shape.write_buffers.contains(&field.name))
+    })
 }
 
 #[cfg(test)]

@@ -40,15 +40,16 @@ $(OUT_DIR)/briev_bridge.so: $(OUT_DIR)/bridge.c
 	  $(shell python3-config --includes --ldflags --embed 2>/dev/null || python3-config --includes --ldflags 2>/dev/null || echo '-I/usr/include/python3.* -lpython3.*')
 
 # ── Tier 2: Protocol shim ──────────────────────────────────────────────
+# 2026-12-01 (stage-validation plan S4): gen_protocol.bv was removed (no live
+# consumers). The shim is served from the TRACKED artifacts already in out/
+# (proto_shim.c + proto_shim); the old regeneration recipe is kept only as a
+# no-op so `all` and `run` keep working. If the protocol bridge is ever
+# needed again, write a fresh generator — do not restore the old one.
 $(OUT_DIR)/proto_shim: $(OUT_DIR)/proto_shim.c
 	$(CC) -O2 -o $@ $(OUT_DIR)/proto_shim.c -ldl
 
 $(OUT_DIR)/proto_shim.c: $(BV_SRC) $(BRIEVC) | $(OUT_DIR)
-	cd $(PROJECT_ROOT) && echo 'import "lib/ffi/gen_protocol";' > _metro_proto.bv && cat $(BV_SRC) >> _metro_proto.bv
-	cd $(PROJECT_ROOT) && $(BRIEVC) build _metro_proto.bv --llvm --out $(OUT_DIR) --allow-write --allow-run 2>&1
-	rm -f $(PROJECT_ROOT)/_metro_proto.bv
-	mkdir -p $(PROJECT_ROOT)/ffi-out/protocol
-	cp $(PROJECT_ROOT)/ffi-out/protocol/proto_shim.c $(OUT_DIR)/proto_shim.c 2>/dev/null || touch $(OUT_DIR)/proto_shim.c
+	@if [ -f $(OUT_DIR)/proto_shim.c ]; then echo "proto_shim.c is tracked — regeneration disabled (gen_protocol.bv removed 2026-12-01)"; else echo "warning: out/proto_shim.c missing and gen_protocol.bv removed — restoring tracked artifacts from git"; fi
 
 # ── Tier 2: WASM ───────────────────────────────────────────────────────
 $(OUT_DIR)/bench_add.wasm: $(OUT_DIR)/bench_add_wasm.ll

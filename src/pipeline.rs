@@ -197,6 +197,8 @@ pub struct BuildOptions {
     pub validate_ir: bool,
     /// Selected backend (resolved from extension + --backend flag).
     pub backend: BackendKind,
+    /// Select only the Vulkan image for an explicit standalone GPU target.
+    pub vulkan_only: bool,
     /// Disable automatic stdlib import (for bare-metal/no-OS targets).
     pub no_stdlib: bool,
     /// Override stdlib search path.
@@ -384,6 +386,7 @@ impl Default for BuildOptions {
             emit_beast_stages: vec![],
             emit_hir: false,
             backend: BackendKind::Llvm,
+            vulkan_only: false,
             no_stdlib: false,
             stdlib_path: None,
             disable_plugins: vec![],
@@ -994,12 +997,21 @@ pub fn check_source_with_options(
     source: &str,
     stdlib_path: Option<String>,
 ) -> Result<(), String> {
+    check_source_with_abv(file_path, source, stdlib_path, None)
+}
+
+pub fn check_source_with_abv(
+    file_path: &str,
+    source: &str,
+    stdlib_path: Option<String>,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<(), String> {
     let opts = BuildOptions {
         file_path: file_path.to_string(),
         stdlib_path,
         ..Default::default()
     };
-    let (_items, _universe) = parse_and_check(file_path, source, &opts)?;
+    let (_items, _universe) = parse_and_check_with_abv(file_path, source, &opts, compile_abv)?;
     println!("OK");
     Ok(())
 }
@@ -1417,11 +1429,20 @@ pub fn effective_view_html(
     }
 }
 
-fn parse_and_check(
+pub(crate) fn parse_and_check(
     file_path: &str,
     source: &str,
     opts: &BuildOptions,
 ) -> Result<(Vec<crate::ast::TopLevel>, TypeUniverse), String> {
+    parse_and_check_with_abv(file_path, source, opts, None)
+}
+
+fn parse_and_check_with_abv(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
     // 2026-08-18 (check/build divergence): `brievc check` MUST run the SAME
     // pipeline stages as `brievc build` before check_types — plugin manager +
     // lockfile, PreLex, inline stage blocks, comptime evaluation, the Parsed
@@ -1470,6 +1491,7 @@ fn parse_and_check(
     if let Some(ref stdlib_path) = opts.stdlib_path {
         resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
     }
+    resolver.compile_abv = compile_abv;
     resolver.plugin_factory = Some(module_plugin_factory(opts, file_path));
     // 2026-10-06 (package/module v0, folio): dependency import roots.
     // Check mode is read-only — it never writes folio.lock.

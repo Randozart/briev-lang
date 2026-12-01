@@ -44,16 +44,6 @@ The first pair of brackets says when the node can fire. The second gives its goa
 
 That distinction matters to me. A contract like `[count == 3]` would be wrong if it meant “every increment produces three.” Here it tells you where the work is going. For the details of what the compiler can prove today, see the [language specification](spec/SPEC.md). For why I wanted to write programs this way in the first place, see [Topology over Timing](PRAXIS.md).
 
-### Two more Briev programs
-
-`$defn` defines a compile-time composite. Here, `aligned_size!(4)` expands where it’s called and gives the node a value. [Native source](examples/syntax/meta/val-composite.bv#L8-L18)
-
-![A Briev Dark source capture showing the aligned_size compile-time declaration and its call inside a node](assets/screenshots/native-composite.png)
-
-In Rendered Briev, the counter’s markup binds its text to `count` and its buttons to transactions on the same object. [Rendered Briev source](examples/counter.rbv#L24-L31)
-
-![A Briev Dark source capture showing the Counter view with a count binding and increment, decrement and reset buttons](assets/screenshots/rendered-counter.png)
-
 ## Try it
 
 The commands below were tested on Linux. For a fresh checkout, the [CI setup](.github/actions/compiler-tools/action.yml) lists the Rust, LLVM and solver tools used to build and test the compiler.
@@ -74,7 +64,38 @@ For the web version, try the counter already in the repository. Its state starts
 
 Open `target/demo/web/counter.html` in a browser. The first **+** should take the seeded counter from five to six. There’s a second counter on the page so you can see what happens to the other instance when you click.
 
-## Language variants
+For a GPU example, try two nodes with opposing guards. One fills its array while the other stays quiet.
+
+```sh
+./target/release/brievc run tests/fixtures/abv_guarded_dispatch.abv --out target/demo/gpu
+```
+
+The [Accelerated Briev guide](docs/guides/running-abv.md) shows how to reuse the executable or call the GPU runtime from a host.
+
+### Draw the reactor
+
+Use the native counter saved above to generate a Mermaid diagram.
+
+```sh
+./target/release/brievc mermaid counter.bv > counter.mmd
+```
+
+The diagram shows top-level reactive nodes, their guards and goals, triggers, and
+the state names their guards and bodies reference or assign. These are static
+relationships. They describe where to look in the source. The diagram currently
+covers direct references by name, so a local binding that shadows a state name
+may appear as a reference to that state. Execution order, object members and
+effects reached through calls are outside this view.
+
+Run `brievc reactor-proof program.bv` to inspect a closed native reactor with
+scalar state. The report can show quiescent exit, an unreachable node, a
+repeatable cycle, or a concrete state where multiple guards are true and
+their nodes touch the same state. Inconclusive cases print `unknown`.
+See the [reactor proof model](docs/architecture/reactor-flow-proofs.md) for the scope.
+
+## Ecosystem
+
+### Language variants
 
 The family portraits above are the logos. These are the little symbols you’ll see on the files.
 
@@ -82,12 +103,64 @@ The family portraits above are the logos. These are the little symbols you’ll 
 |---|---|---|
 | <img src="assets/briev-icon.svg" width="25" alt=""> **Briev** | `.bv` | General systems programs. LLVM produces native code; the target triple selects hosted Linux or a freestanding target. |
 | <img src="assets/r-briev-icon.svg" width="25" alt=""> **Rendered Briev** | `.rbv` | A view and the state behind it. The browser runs WebAssembly, and JavaScript connects the program to the page. |
-| <img src="assets/a-briev-icon.svg" width="25" alt=""> **Accelerated Briev** | `.abv` | A compute kernel that runs on a GPU. The direct backend emits SPIR-V. |
+| <img src="assets/a-briev-icon.svg" width="25" alt=""> **Accelerated Briev** | `.abv` | A reactor whose nodes can run as GPU kernels. The build emits a host runner and device images for Vulkan or CUDA. |
 | <img src="assets/e-briev-icon.svg" width="25" alt=""> **Electronics Briev** | `.ebv` | Components, pins and connections on a board. The electronics backend checks circuit rules and produces netlists. |
 | <img src="assets/s-briev-icon.svg" width="25" alt=""> **Silicon Briev** | `.sbv` | Logic intended to become hardware. The silicon backend lowers the design through CIRCT. |
 | <img src="assets/d-briev-icon.svg" width="25" alt=""> **Data Briev** | `.dbv`, `.dbvl` | Structured or line-oriented data. Briev itself uses these formats for configuration. |
 | <img src="assets/bad-icon.svg" width="25" alt=""> **Briev Assembly Dialect** | `.bad` | Portable assembly with target-specific instruction paths when you need to work close to the machine. |
 | <img src="assets/beast-icon.svg" width="25" alt=""> **Beast** | `.beast`, `.beastpack` | The syntax tree in serialized form, for inspection and metaprogramming. |
+
+### What the files look like
+
+`$defn` defines a compile-time composite. Here, `aligned_size!(4)` expands where it’s called and gives the node a value. [`.bv` source](examples/syntax/meta/val-composite.bv#L8-L18)
+
+![Native Briev with a highlighted compile-time composite declaration and expansion](assets/screenshots/native-composite.png)
+
+If you prefer indentation, `.f.bv` gives you the same language with indented blocks and no statement semicolons. Brackets still hold the node’s guard and goal. [`.f.bv` source](.smoke/smoke-formatted.f.bv#L4-L16)
+
+![Formatted Briev with an indented match and reactor node](assets/screenshots/formatted-node.png)
+
+The counter’s markup binds its text to `count` and its buttons to transactions on the same object. [`.rbv` source](examples/counter.rbv#L24-L31)
+
+![Rendered Briev counter with highlighted HTML tags, text binding and click handlers](assets/screenshots/rendered-counter.png)
+
+Two GPU nodes write to different arrays. The guards select which one gets to run. [`.abv` source](tests/fixtures/abv_guarded_dispatch.abv#L10-L20)
+
+![Accelerated Briev reactor with two guarded nodes writing to arrays](assets/screenshots/accelerated-reactor.png)
+
+A connector, resistor and LED carry electrical values and part information. The rest of the file gives the circuit’s pin and current constraints. [`.ebv` source](examples/electronics/led_blinker.ebv#L21-L44)
+
+![Electronics Briev declarations for a connector, resistor and LED with units](assets/screenshots/electronics-led.png)
+
+The declarations here are the pins on a die. The pin classes describe how each one can be used. [`.sbv` source](examples/silicon/sensor_die.sbv#L15-L19)
+
+![Silicon Briev die boundary with I/O, power and ground pins](assets/screenshots/silicon-pins.png)
+
+The structured form gives a registry entry a schema. [`.dbv` source](examples/data-briev/registry.dbv)
+
+![Data Briev schema with a key and four typed fields](assets/screenshots/data-schema.png)
+
+The line-oriented form imports that schema and gives each adapter one row. [`.dbvl` source](examples/data-briev/adapters.dbvl)
+
+![Line-oriented Data Briev with a schema import and three adapter rows](assets/screenshots/data-lines.png)
+
+A short assembly definition writes the Briev banner over a RISC-V UART. [`.bad` source](examples/bad/boot_plus_rv64.bad#L7-L17)
+
+![Briev Assembly Dialect defining a UART banner](assets/screenshots/assembly-banner.png)
+
+The compiler can write a program’s syntax tree as parenthesized text. Here’s the node from the first screenshot after parsing. [`.beast` format](docs/architecture/ir-layers-and-naming.md)
+
+![Beast parser snapshot showing the node's contract and macro call](assets/screenshots/beast-tree.png)
+
+`.beastpack` stores a compressed syntax tree in a binary container. The hex view shows its header and the first bytes of the compressed data. [`.beastpack` format](docs/architecture/ir-layers-and-naming.md)
+
+![Beastpack hex view with the format signature, header fields and compressed data tinted separately](assets/screenshots/beastpack-hex.png)
+
+Two other [dotted profiles](spec/SPEC.md#32-dotted-profiles) keep the base syntax. `.s.bv` asks for stricter verification. `.b.bv` explicitly requests bare-metal code generation. [Strict source](examples/strict_demo.s.bv) · [Bare-metal source](examples/hello_rv64.b.bv#L15-L24)
+
+![Strict Briev example with a guarded node and pointer operations](assets/screenshots/strict-node.png)
+
+![Bare-metal Briev writing a string directly to a RISC-V UART](assets/screenshots/bare-uart.png)
 
 ## Where the project stands
 

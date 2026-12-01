@@ -64,7 +64,7 @@ pub fn dispatch_intrinsic(
 /// `EmitInfo$(msg)` — Emit a compiler info message.
 fn intrinsic_emit_info(args: &[Expr]) -> Result<(), String> {
     let msg = expect_string_arg(args, 0, "EmitInfo$")?;
-    println!("info: {}", msg);
+    eprintln!("info: {}", msg);
     Ok(())
 }
 

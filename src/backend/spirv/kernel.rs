@@ -2085,7 +2085,10 @@ fn emit_cooperative_reduce(
     // 4 consecutive floats per iteration — one vec4 load instead of 4 scalar
     // loads. The stride becomes 128 (4 elements × 32 lanes) instead of 32.
     let vec4_indices = collect_dedup_vec4_indices(lower, &fbody, &item);
-    let use_vec4 = !vec4_indices.is_empty()
+    // A vector iteration consumes four elements per lane. Incomplete tiles
+    // use the scalar stride so every declared element contributes.
+    let use_vec4 = inner_len.is_multiple_of(128)
+        && !vec4_indices.is_empty()
         && vec4_indices.iter().all(|(fname, _)| {
             lower
                 .vec4_fields
