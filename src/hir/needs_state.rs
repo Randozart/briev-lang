@@ -321,6 +321,10 @@ fn expr_needs_state(expr: &HirExpr, ctx: &Ctx<'_>) -> bool {
 }
 
 /// Call leaf: state intrinsic, txn, always-stateful, or a stateful callee.
+/// 2026-12-01 (#186): a free-function/UFCS call to an obj member
+/// (`put_u8(buf, val)` → `GrowBuf.put_u8`) is inlined like the dot form; when
+/// `callee` is not a top-level defn the member's union over types decides
+/// (mirrors [`method_needs_state`] and the AST walk's `Expr::Call` arm).
 fn call_needs_state(callee: &str, args: &[HirExpr], ctx: &Ctx<'_>) -> bool {
     let leaf = STATE_INTRINSICS.contains(&callee)
         || ctx.txns.contains(callee)
@@ -329,7 +333,7 @@ fn call_needs_state(callee: &str, args: &[HirExpr], ctx: &Ctx<'_>) -> bool {
             .regular
             .contains_key(callee)
             .then(|| *ctx.needs.get(callee).unwrap_or(&true))
-            .unwrap_or(false);
+            .unwrap_or_else(|| method_stateful_on_any_type(callee, ctx.regular, ctx.needs));
     leaf || args.iter().any(|a| expr_needs_state(a, ctx))
 }
 

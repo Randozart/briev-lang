@@ -68,6 +68,14 @@ fn curated_needs_state_parity() {
         "trait T { defn d(this: Self) -> Int { let p: Int = Malloc#(8); term p; }; };",
         "trait-default",
     );
+    // 2026-12-01 (#186): the FREE-FUNCTION/UFCS form of a stateful obj member
+    // (`make(c)`, no dot) forces the caller stateful just like the dot form;
+    // the AST and HIR walks must agree (before the fix both read the bare name
+    // as an external call and left the caller stateless → undefined `%state`).
+    assert_parity(
+        "obj Cell { v: Int;\n  defn make(this: Cell) -> Int { let p: Int = Malloc#(8); term p; };\n};\ndefn use_free(c: Cell) -> Int { term make(c); };",
+        "free-call-method",
+    );
 }
 
 fn bv_files(root: &Path, out: &mut Vec<PathBuf>) {

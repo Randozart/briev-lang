@@ -1,3 +1,47 @@
+## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
+
+Calling an `obj` method in **free-function form** (`put_u8(buf, val)`) inside a
+`defn` emitted invalid LLVM IR:
+
+```llvm
+define i64 @app1(i64 %arg0, i64 %arg1) {           ; no %state parameter
+  %t5 = call i64 @grow_to_fit(ptr %state, ...)      ; %state is undefined here
+```
+
+The method form (`buf.put_u8(val)`) was fine; the dot form is what differed.
+
+**Cause.** The free-function/UFCS call is inlined by
+`emit_expr::try_emit_free_call_as_member` exactly like the dot form, so a
+stateful member body references `%state`. Whether the *caller* is emitted with a
+`%state` parameter is decided by the `needs_state` least fixpoint
+(`analysis::export_abi`). Its `Expr::Call` arm consulted only top-level defn
+names (`regular.contains_key(name)`); an obj member is indexed under a
+type-qualified key (`GrowBuf::put_u8`), so a bare `put_u8(buf, val)` looked like
+an external/frgn call and returned stateless. The `Expr::MethodCall` arm already
+ORed in `method_is_stateful_on_any_type`, which is why the dot form worked. The
+HIR mirror (`hir::needs_state::call_needs_state`) had the identical gap.
+
+**Fix.** Both `needs_state` walkers now consult the member union for a bare
+`name` that is not a top-level defn — a top-level defn still wins the bare name
+(matching `try_emit_free_call_as_member`'s early return), so the precedence is
+preserved. Same sound over-approximation (an unused threaded `%state` param) the
+dot-call arm already uses.
+
+**Scope.** General, not GrowBuf-specific: any `obj` member called in
+free-function form whose body reaches state (a state field, txn, or a
+state-carrying intrinsic such as `Malloc#`) previously marked its caller
+stateless.
+
+**Evidence.** The issue repro now emits `define i64 @app1(ptr %state, i64 %arg0,
+i64 %arg1)`; a semantic check reads back a correct append across a realloc.
+`tests/tier1/free_call_member_receiver.bv` (+ `.golden`, printing `2656626566`)
+pins the free form against the method form end-to-end. Unit tests
+`free_call_to_stateful_member_forces_caller_state`,
+`free_call_to_stateless_member_keeps_caller_stateless`, and
+`free_call_prefers_top_level_defn_over_stateful_member` in
+`analysis::export_abi::tests`; the HIR/AST parity gate
+(`tests/hir_needs_state_parity.rs`) gained the free-call case.
+
 ## 2026-11-30 — AST plugin dispatch could invalidate its own scheduler references
 
 The runner created a mutable manager reference from a shared raw pointer
