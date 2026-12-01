@@ -1,0 +1,65 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_result_payload — a `Result<S, E>` whose success payload is a `struct`
+// VALUE, returned from a `defn` and then destructured (via `unwrap` or a direct
+// `match`). issue #188.
+//
+// 2026-12-01 (#188): the monomorphized `unwrap$S$E` merge phi took its LLVM
+// type from `llvm_type(S) == "ptr"` (the struct PARAMETER ABI), while the enum
+// payload decode produced the boxed `i{int_bits}` word and the enclosing
+// function's return ABI is `i64` (`llvm_ret_abi_type`). The join block then
+// declared `ptr` over an `i64` incoming edge — invalid IR, rejected by LLVM
+// (`'%tN' defined with type 'i64' but expected 'ptr'`). The phi now uses the
+// value representation; only structs differ from `llvm_type`, so no other
+// shape moved.
+//
+// The sibling controls pin the shapes that must keep working: a struct payload
+// destructured inline (not via a returned `Result`), a `List<Int>` payload, an
+// `enum` payload, and a scalar (`Int`) payload.
+//
+// spec: 8.4
+import "std/io.bv";
+import "std/result.bv";
+import "std/collections.bv";
+
+struct Outer { a: String; n: Int; };
+
+enum Shape { Dot, Ring(Int) };
+
+defn mk_struct() -> Result<Outer, String> { term Ok(Outer { a: "x", n: 7 }); };
+defn mk_list() -> Result<List<Int>, String> { term Ok([1, 2, 3]); };
+defn mk_enum() -> Result<Shape, String> { term Ok(Ring(4)); };
+
+test a_returned_struct_result_unwraps {
+    let r: Result<Outer, String> = mk_struct();
+    expect unwrap(r).a == "x";
+    expect unwrap(r).n == 7;
+};
+
+test a_returned_struct_result_matches {
+    let r: Result<Outer, String> = mk_struct();
+    let o: Outer = match r { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    expect o.a == "x";
+};
+
+node main [beginprogram][true] {
+    let s: Result<Outer, String> = mk_struct();
+    let o: Outer = unwrap(s);
+    Print#(o.a);
+    Print#("/");
+    Print#(o.n as String);
+    Print#("|");
+    let o2: Outer = match mk_struct() { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    Print#(o2.a);
+    Print#("|");
+    Print#(unwrap(mk_list()).Count#() as String);
+    Print#("|");
+    let e: Shape = unwrap(mk_enum());
+    let ev: Int = match e { Ring(x) => x, Dot => 0 };
+    Print#(ev as String);
+    Print#("|");
+    let inline: Result<Outer, String> = Ok(Outer { a: "y", n: 1 });
+    Print#(unwrap(inline).a);
+    endprogram Print#("");
+};

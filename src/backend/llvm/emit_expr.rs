@@ -11177,11 +11177,26 @@ impl LlvmBackend {
         }
         // 2026-10-05 (json.bv): a match with any void arm yields no value —
         // force the void path (no phi, no boxing).
+        //
+        // 2026-12-01 (#188): the phi merges arm VALUES, so its LLVM type must
+        // be the value representation, not `llvm_type`. For a `struct` the two
+        // disagree: `llvm_type(struct) == "ptr"` is the PARAMETER ABI (a boxed
+        // image pointer), while a struct value produced (payload decode, call
+        // result, literal) and transferred (return, argument) is the boxed
+        // `i{int_bits}` word — `llvm_ret_abi_type` (see BUGS.md #177, which
+        // records that only structs carry this mismatch). Binding an enum
+        // `Ok(v)` payload to its declared struct type therefore left the phi
+        // `ptr` over an `i64` incoming edge (`'%tN' defined with type 'i64' but
+        // expected 'ptr'`) whenever a function-returned `Result<S, E>` was
+        // destructured. Using the value representation keeps the phi, the arm
+        // edges, and the enclosing `ret` on one type; for every non-struct
+        // result `llvm_ret_abi_type == llvm_type`, so the emission is
+        // unchanged.
         let llvm_ty = if has_void {
             result_ty = Type::void();
             "void".to_string()
         } else {
-            self.llvm_type(&result_ty)
+            self.llvm_ret_abi_type(&result_ty)
         };
         // 2026-09-24 (BUGS.md void-match phi): a statement-position match
         // whose arms are all valueless (`match x { 0 => {hp[i]=3;}; _ => {};};`)

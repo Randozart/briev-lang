@@ -1,3 +1,41 @@
+## 2026-12-01 — a function-returned `Result<S, E>` with a `struct` payload destructured to invalid IR (issue #188, FIXED)
+
+A `defn` returning `Result<S, E>` where `S` is a `struct` value compiled to
+invalid LLVM whenever the caller destructured the result — via `unwrap(r)` or a
+direct `match r { Ok(v) => … }`:
+
+```llvm
+define i64 @unwrap$Outer$String(i64 %arg0) {
+  …
+.match_end_2:
+  %t0 = phi ptr [ null, %.match_next_2_1 ], [ %t19, %.match_arm_2_0 ]  ; %t19 defined i64
+  ret i64 %t0
+}
+```
+
+`obj`, `List<T>` and `enum` payloads were fine, as was returning the `Result`
+without destructuring.
+
+**Cause.** `emit_match` derived the merge phi's LLVM type from
+`llvm_type(result_ty)`. For a `struct` that is `"ptr"` — the PARAMETER ABI —
+while a struct value produced (enum payload decode, call result, literal) and
+transferred (return, argument) is the boxed `i{int_bits}` word
+(`llvm_ret_abi_type`; see #177, which records that only structs carry this
+mismatch). Binding the `Ok(v)` payload to its declared type `Outer` therefore
+left the phi `ptr` over an `i64` incoming edge, and the enclosing `ret i64` on a
+`ptr` register. `unwrap$String$String` escaped because a String payload decodes
+to a real `ptr`; a scalar payload (`Result<Int, E>`) escaped because it decodes
+to `i64`.
+
+**Fix.** The match phi now uses the value representation
+(`llvm_ret_abi_type`) rather than `llvm_type`. The two agree for every type
+except `struct`, so no other shape's emission moved.
+
+**Evidence.** `tests/tier1/struct_result_payload.bv` (+ `.golden`, printing
+`x/7|x|3|4|y`) destructures a function-returned `Result<Outer, String>` via
+both `unwrap` and `match`, with `List<Int>`, `enum` and inline-constructed
+`Result` controls.
+
 ## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
 
 Calling an `obj` method in **free-function form** (`put_u8(buf, val)`) inside a
