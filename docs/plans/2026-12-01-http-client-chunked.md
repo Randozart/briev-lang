@@ -31,9 +31,14 @@ larger than the buffer cap is an `Err` (`malformed_chunk_size` /
 Framing is implemented once, as a pure incremental scanner over a `ByteBuf`:
 
 - `chunk_scan(buf, pos, avail, body)` parses as many complete chunks as
-  `avail` bytes allow, appending decoded data to a `GrowBuf` body, and returns a
-  `ChunkState` carrying `{ status, pos, body, error }` where `status` is
-  `CHUNK_NEED_MORE | CHUNK_DONE | CHUNK_BAD`.
+  `avail` bytes allow, appending decoded data to a bounded `ByteBuf` body, and
+  returns a `ChunkState` carrying `{ status, pos, body, error }` where `status`
+  is `CHUNK_NEED_MORE | CHUNK_DONE | CHUNK_BAD`. The accumulator is a `ByteBuf`
+  (fixed capacity, explicit `body.len + count > body.cap` room check), **not** a
+  `GrowBuf`: a growing buffer's append method on a `defn` parameter emits
+  invalid IR (upstream issue **#186**), so a buffer threaded through the
+  recursive scanner must be the bounded one. `HTTP_CLIENT_MAX_RESPONSE` already
+  caps the response, so the bounded form loses nothing.
 - `chunk_trailer` consumes the trailer after the zero chunk.
 - `find_crlf`, `hex_value`, `chunk_size_at` are byte-level helpers.
 - The socket reader `http_read_chunked` drives `chunk_scan`, refills via
@@ -43,6 +48,10 @@ Framing is implemented once, as a pure incremental scanner over a `ByteBuf`:
 
 `Transfer-Encoding` recognition is narrowed from "any TE" to "the value is
 `chunked`" (case-insensitive); any other TE is still `unsupported_transfer_encoding`.
+The value is stripped of leading/trailing OWS (SP / HTAB, RFC 7230 §3.2.3) by a
+local `response_ows_trim` helper, so `Transfer-Encoding:   chunked  ` is
+recognized. `std/string.bv`'s `trim` cannot be used: it is a no-op stub
+(`term s;`) — see Follow-ups.
 
 ## Honest scope / remaining limits
 
@@ -61,9 +70,29 @@ Framing is implemented once, as a pure incremental scanner over a `ByteBuf`:
 - `/chunked_split` — the same body delivered in four fragments (split inside a
   chunk's data, inside a size line, and inside the trailer), forced with
   `sleep_ms` between `send` calls.
+- `/chunked_trailer` — a chunked body with a NON-EMPTY trailer
+  (`0\r\nX-Trailer: v\r\n\r\n`), delivered split across reads with a split
+  inside the trailer line; the body must reassemble exactly and the call must
+  succeed. With one response per connection the exact trailer *consumption* is
+  not separately observable, so this exercises the trailer-skipping path and its
+  incremental resume rather than pinning a leftover-byte count.
+- `/chunked_ows` — a chunked response whose `Transfer-Encoding` value carries
+  extra surrounding OWS (`"  chunked  "`); the OWS must be stripped so the
+  coding is recognized and the body reassembled exactly.
 - `/chunked_bad` — a non-hex size line must be an `Err("malformed_chunk_size")`.
+- `/chunked_big` — a chunk declaring 16 MiB must be `Err("response_too_large")`.
 
-GET / POST / short-read cases are preserved.
+A tenth, socket-free case parses the same chunked framing (with a `;chunk-ext`
+suffix) through `http_parse_response`. GET / POST / short-read cases are
+preserved.
+
+## Follow-ups
+
+- `std/string.bv`'s `trim` / `trim_left` / `trim_right` / `trim_start` /
+  `trim_end` are no-op stubs (`term s;`). `http_client.bv` works around this
+  with its own OWS helper; the stdlib gap should be fixed separately (the
+  real implementations `trim_str` / `trim_left_str` / `trim_right_str` already
+  exist in that file and can replace the stubs).
 
 ## Verification
 
