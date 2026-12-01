@@ -387,7 +387,8 @@ pub fn analyze(items: &[TopLevel]) -> DestinationOwnershipPlan {
 
     let recursive = recursive_callables(&specs);
     let summaries = summarize_callables(&specs, &recursive);
-    let facts = analyze_callables(&specs, &summaries, &recursive);
+    let field_index = embedded_field_index(items);
+    let facts = analyze_callables(&specs, &summaries, &recursive, &field_index);
 
     let mut plan = DestinationOwnershipPlan {
         callables: summaries,
@@ -570,6 +571,7 @@ fn analyze_callables(
     specs: &BTreeMap<String, CallableSpec>,
     summaries: &BTreeMap<String, CallableSummary>,
     recursive: &BTreeSet<String>,
+    field_index: &EmbeddedFieldIndex,
 ) -> Vec<CallableDestinationFacts> {
     let mut exported_names = BTreeSet::new();
     for spec in specs.values() {
@@ -586,6 +588,7 @@ fn analyze_callables(
                 summaries,
                 exported_names.contains(&spec.owner),
                 recursive.contains(&spec.name),
+                field_index,
             )
         })
         .collect()
@@ -597,6 +600,7 @@ fn analyze_callable(
     summaries: &BTreeMap<String, CallableSummary>,
     exported_owner: bool,
     direct_recursive: bool,
+    field_index: &EmbeddedFieldIndex,
 ) -> CallableDestinationFacts {
     let mut analyzer = BodyAnalyzer {
         owner: spec.owner.clone(),
@@ -610,6 +614,7 @@ fn analyze_callable(
         loop_depth: 0,
         expr_serial: 0,
         joins: HashMap::new(),
+        field_index,
     };
     let mut scope = Scope {
         values: HashMap::new(),
@@ -828,6 +833,82 @@ pub(super) struct Scope {
     pub(super) values: HashMap<String, ValueId>,
 }
 
+/// 2026-12-01 (#190 follow-up, F2): the field-type oracle a walker needs to
+/// decide whether a projection aliases its receiver's storage.
+///
+/// A field whose storage is INLINE in the receiver — a plain (`static`) struct,
+/// a tuple, or a fixed array — makes a projection point INTO the receiver, so a
+/// sink on the projection must reach the receiver. A handle field (`String`,
+/// `List`, `obj`, `Ptr`) is a pointer to separate storage: escaping it does not
+/// escape the receiver, and joining would over-approximate (`term p.x` on a
+/// scalar field must keep `p` frame-eligible). Only the plain-struct kind is
+/// inline; an `obj` field is stored as a handle (`%Holder = type { i64 }`).
+#[derive(Default, Clone)]
+pub(crate) struct EmbeddedFieldIndex {
+    /// `"Type.field"` → the field's declared type.
+    fields: BTreeMap<String, Type>,
+    /// Names of plain (`static`) struct types, whose fields are inline.
+    inline_types: BTreeSet<String>,
+}
+
+impl EmbeddedFieldIndex {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn add_static_struct(&mut self, name: &str, fields: &[(String, Type)]) {
+        self.inline_types.insert(name.to_string());
+        for (field, ty) in fields {
+            self.fields.insert(format!("{name}.{field}"), ty.clone());
+        }
+    }
+
+    pub(crate) fn add_obj(&mut self, name: &str, fields: &[(String, Type)]) {
+        for (field, ty) in fields {
+            self.fields.insert(format!("{name}.{field}"), ty.clone());
+        }
+    }
+    /// Whether a value of `ty` stored as a field is INLINE in its receiver.
+    fn field_is_inline(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Tuple(_) | Type::Vector(_, _) => true,
+            Type::Custom(name) | Type::Applied(name, _) => self.inline_types.contains(name),
+            _ => false,
+        }
+    }
+
+    /// Whether `receiver_ty.field` points into the receiver's storage.
+    pub(crate) fn projection_aliases_receiver(&self, receiver_ty: &Type, field: &str) -> bool {
+        let owner = match receiver_ty {
+            Type::Custom(name) | Type::Applied(name, _) => name,
+            _ => return false,
+        };
+        self.fields
+            .get(&format!("{owner}.{field}"))
+            .is_some_and(|ty| self.field_is_inline(ty))
+    }
+}
+
+/// Build the [`EmbeddedFieldIndex`] from the AST's top-level type declarations.
+pub(crate) fn embedded_field_index(items: &[TopLevel]) -> EmbeddedFieldIndex {
+    let mut index = EmbeddedFieldIndex::new();
+    for item in items {
+        match item {
+            TopLevel::StaticStruct(def) => index.add_static_struct(&def.name, &def.fields),
+            TopLevel::Obj(def) => {
+                let fields: Vec<(String, Type)> = def
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty.clone()))
+                    .collect();
+                index.add_obj(&def.name, &fields);
+            }
+            _ => {}
+        }
+    }
+    index
+}
+
 impl Scope {
     pub(super) fn lookup(&self, name: &str) -> Option<ValueId> {
         self.values.get(name).cloned()
@@ -860,6 +941,9 @@ pub(super) struct BodyAnalyzer<'a> {
     /// through a `match` kept its frame image — the caller then read a dead
     /// slot (silent at -O2).
     pub(super) joins: HashMap<ValueId, Vec<ValueId>>,
+    /// 2026-12-01 (#190 follow-up, F2): the field-type oracle that decides
+    /// whether a projection aliases its receiver (see `EmbeddedFieldIndex`).
+    pub(super) field_index: &'a EmbeddedFieldIndex,
 }
 
 impl<'a> BodyAnalyzer<'a> {

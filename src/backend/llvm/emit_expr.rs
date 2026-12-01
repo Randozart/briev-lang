@@ -11196,7 +11196,7 @@ impl LlvmBackend {
             result_ty = Type::void();
             "void".to_string()
         } else {
-            self.llvm_ret_abi_type(&result_ty)
+            self.match_merge_phi_llvm_ty(out, &result_ty, &phi_incoming)
         };
         // 2026-09-24 (BUGS.md void-match phi): a statement-position match
         // whose arms are all valueless (`match x { 0 => {hp[i]=3;}; _ => {};};`)
@@ -11272,6 +11272,50 @@ impl LlvmBackend {
         TypedRegister {
             name: v.to_string(),
             ty: result_ty,
+        }
+    }
+
+    /// 2026-12-01 (#188 follow-up, F1): the LLVM type the `match` merge phi
+    /// must carry.
+    ///
+    /// The phi merges arm VALUES, so its type is the arm registers' emitted
+    /// representation. `llvm_ret_abi_type(result_ty)` is the RETURN ABI: for a
+    /// `Ptr<T>` it spells `ptr`, while a `Ptr<T>` VALUE is the target-word
+    /// handle (`i{int_bits}`; the Ptr-returning call site in `emit_user_call`
+    /// ptrtoints it back). A plain binding arm (`match p { q => q }`) therefore
+    /// left the phi `ptr` over an `i64` incoming edge — invalid IR
+    /// (`'%ac0' defined with type 'i64' but expected 'ptr'`), a program that
+    /// built and ran before the #188 binding-type change.
+    ///
+    /// Prefer the recorded width of an incoming arm register — what the arm
+    /// actually emitted — when every arm agrees on an integer word; otherwise
+    /// keep the return ABI. A `String` arm records `ptr` (kept), and a struct
+    /// arm records `i64` (the ABI already says `i64`), so only the Ptr shape
+    /// moves. The recorded width is the one fact that cannot disagree with the
+    /// edge it describes (Golden Rule 26).
+    fn match_merge_phi_llvm_ty(
+        &mut self,
+        out: &str,
+        result_ty: &Type,
+        incoming: &[(String, String, crate::ast::Type)],
+    ) -> String {
+        let abi = self.llvm_ret_abi_type(result_ty);
+        // Only the `ptr` ABI can disagree with an integer-word arm register.
+        if abi != "ptr" {
+            return abi;
+        }
+        self.harvest_emitted_widths(out);
+        let mut widths = incoming
+            .iter()
+            .filter_map(|(reg, _, _)| self.fun.value_width(reg));
+        let first = match widths.next() {
+            Some(w) if w.starts_with('i') => w.to_string(),
+            _ => return abi,
+        };
+        if widths.all(|w| *w == first) {
+            first
+        } else {
+            abi
         }
     }
 

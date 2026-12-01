@@ -298,6 +298,100 @@ fn struct_returned_by_value_marshals_to_ptr_at_a_call() {
     }
 }
 
+#[test]
+fn match_over_ptr_binding_phi_matches_the_value_representation() {
+    // 2026-12-01 (#188 follow-up, F1): `match` over a `Ptr<T>` with a plain
+    // binding. The merge phi must carry the Ptr VALUE representation (the
+    // i{int_bits} handle), not `llvm_ret_abi_type(Ptr) == "ptr"`: the arm edge
+    // is the i64 handle, so a `ptr` phi is invalid IR (`'%ac0' defined with
+    // type 'i64' but expected 'ptr'`). The #188 binding-type change exposed it.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+        out let res: Int = 0;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            let p: Ptr<Int> = Malloc#(8) as Ptr<Int>;
+            VolatileStore#(p, 11 as Int);
+            let q: Ptr<Int> = idPtr(p);
+            res = VolatileLoad#(q) as Int;
+            Free#(p as Ptr<Bit<8>>);
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    let idptr = ir
+        .split("define")
+        .find(|function| function.contains("@idPtr("))
+        .expect("idPtr definition must be emitted");
+    assert!(
+        !idptr.contains("phi ptr"),
+        "the Ptr match merge phi must be the i{{int_bits}} handle, not `ptr`:\n{idptr}"
+    );
+    for optimization in ["-O0", "-O3"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
+#[test]
+fn match_arm_binding_and_projection_escape_to_the_scrutinee_image() {
+    // 2026-12-01 (#190 follow-up, F2): a struct-returning `match` whose arm
+    // value is the BINDING (`q => q`) or a PROJECTION of it (`q => q.first`)
+    // must heap-place the scrutinee image. The arm-scope resolution used to
+    // bind `q` into a child scope but walk the arm body in the outer scope, so
+    // the escape never reached the scrutinee; the arm kept a frame `alloca`
+    // and the returned handle pointed into a dead frame (silent at -O3). The
+    // projection reaches the scrutinee through the field-load join.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        struct Outer { a: String; n: Int; };
+        struct Pair { first: Outer; second: Outer; };
+        defn pick_bind(c: Int) -> Outer {
+            let a: Outer = Outer { a: "zero", n: 0 };
+            term match a { q => q };
+        };
+        defn pick_proj(c: Int) -> Outer {
+            let p: Pair = Pair { first: Outer { a: "proj", n: 1 }, second: Outer { a: "x", n: 2 } };
+            term match p { q => q.first };
+        };
+        out let res: Int = 0;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            res = pick_bind(0).n + pick_proj(0).n;
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    // The scrutinee image must be HEAP-placed (no frame `alloca i8`): a frame
+    // image's handle dangles once the returning defn's frame dies. This is the
+    // deterministic signal the runtime crash only samples.
+    for symbol in ["@pick_bind(", "@pick_proj("] {
+        let function = ir
+            .split("define")
+            .find(|function| function.contains(symbol))
+            .unwrap_or_else(|| panic!("{symbol} must be emitted"));
+        assert!(
+            !function.contains("alloca i8"),
+            "{symbol} scrutinee image must be heap-placed, not a frame alloca:\n{function}"
+        );
+    }
+    for optimization in ["-O0", "-O3"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
 fn assert_unique_ssa_definitions(ir: &str) {
     let mut names = std::collections::HashSet::new();
     for line in ir.lines().map(str::trim) {

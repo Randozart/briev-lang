@@ -12,8 +12,8 @@ use super::CallableSpec;
 use crate::analysis::destination_ownership::{
     CallSiteFact, CallSiteId, CallableDestinationFacts, CallableKind, CallableSummary,
     DestinationClass, DestinationDiagnostic, DestinationDiagnosticCode, DestinationSeverity,
-    EscapeKind, ParamObligation, ResultDestination, SinkKind, ValueFact, ValueId, ValueOrigin,
-    is_primitive,
+    EmbeddedFieldIndex, EscapeKind, ParamObligation, ResultDestination, SinkKind, ValueFact,
+    ValueId, ValueOrigin, is_primitive,
 };
 use crate::ast::Type;
 use crate::hir::expr::{HirExpr, HirExprKind, HirLiteral, HirMatchArm};
@@ -161,6 +161,10 @@ pub(super) struct BodyAnalyzer<'a> {
     /// Mirrors the AST walker's field so both classify identically; see
     /// `add_sink`/`record_join`.
     pub(super) joins: HashMap<ValueId, Vec<ValueId>>,
+    /// 2026-12-01 (#190 follow-up, F2): the field-type oracle that decides
+    /// whether a projection aliases its receiver. Mirrors the AST walker's
+    /// field; see `EmbeddedFieldIndex`.
+    pub(super) field_index: &'a EmbeddedFieldIndex,
 }
 
 /// Callee names reachable from a body — the recursive-callable seed. Mirrors
@@ -457,6 +461,7 @@ pub(super) fn analyze_callable<'a>(
     summaries: &'a BTreeMap<String, CallableSummary>,
     exported_owner: bool,
     direct_recursive: bool,
+    field_index: &'a EmbeddedFieldIndex,
 ) -> CallableDestinationFacts {
     let mut analyzer = BodyAnalyzer {
         owner: spec.owner.clone(),
@@ -469,6 +474,7 @@ pub(super) fn analyze_callable<'a>(
         loop_depth: 0,
         expr_serial: 0,
         joins: HashMap::new(),
+        field_index,
     };
     let mut scope = Scope {
         values: HashMap::new(),
@@ -796,10 +802,25 @@ impl<'a> BodyAnalyzer<'a> {
                     DestinationClass::ScalarValue,
                 )
             }
-            HirExprKind::Field { receiver, .. } => {
+            HirExprKind::Field { receiver, name } => {
                 let id = self.child_expr(receiver, 0, cursor, scope);
                 self.use_value(&id);
-                self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed)
+                let result =
+                    self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed);
+                // 2026-12-01 (#190 follow-up, F2): a projection of an INLINE
+                // aggregate field points into the receiver's storage, so a sink
+                // on the projected value is a sink on the receiver. AST parity:
+                // `analysis::destination_ownership::BodyAnalyzer::expr_operator`.
+                let aliases = self
+                    .facts
+                    .get(&id)
+                    .and_then(|fact| fact.ty.clone())
+                    .as_ref()
+                    .is_some_and(|ty| self.field_index.projection_aliases_receiver(ty, name));
+                if aliases {
+                    self.record_join(&result, vec![id]);
+                }
+                result
             }
             HirExprKind::Reflect { receiver, .. } => {
                 let id = self.child_expr(receiver, 0, cursor, scope);
@@ -1239,9 +1260,13 @@ impl<'a> BodyAnalyzer<'a> {
         for (index, arm) in arms.iter().enumerate() {
             let mut child_scope = scope.clone();
             bind_pattern(&arm.pattern, &scrutinee_id, &mut child_scope);
-            // AST parity: the arm body is walked in the OUTER scope (the
-            // pattern bindings live only in child_scope).
-            let result = self.child_expr(&arm.body, index + 1, cursor, scope);
+            // 2026-12-01 (#190 follow-up, F2): walk the arm body in the scope
+            // that carries the pattern binding (see the AST walker's identical
+            // fix). Walking in the OUTER `scope` made the binding unresolvable,
+            // so the arm value was a fresh external value, the join recorded
+            // that, and the escape sink never reached the scrutinee — the
+            // returned arm literal kept its frame image (dead frame at -O3).
+            let result = self.child_expr(&arm.body, index + 1, cursor, &mut child_scope);
             results.push(result);
         }
         let all_scalar = results.iter().all(|result| {

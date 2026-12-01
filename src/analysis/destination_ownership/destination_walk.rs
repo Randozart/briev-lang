@@ -194,10 +194,29 @@ impl<'a> BodyAnalyzer<'a> {
                     DestinationClass::ScalarValue,
                 )
             }
-            Expr::Field(inner, _) => {
+            Expr::Field(inner, field_name) => {
                 let id = self.child_expr(inner, 0, cursor, scope);
                 self.use_value(&id);
-                self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed)
+                let result =
+                    self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed);
+                // 2026-12-01 (#190 follow-up, F2): a projection of an INLINE
+                // aggregate field points INTO the receiver's storage
+                // (`match p { q => q.first }` returns a pointer into the
+                // scrutinee), so a sink on the projected value is a sink on the
+                // receiver. A scalar or handle field (String/List/obj/Ptr) is a
+                // copy or a separate pointer — joining it would over-approximate
+                // and force a frame-eligible image to the heap (`term p.x`).
+                // AST/HIR parity: `hir::…::BodyAnalyzer::expr_operator`.
+                let aliases = self
+                    .facts
+                    .get(&id)
+                    .and_then(|fact| fact.ty.clone())
+                    .as_ref()
+                    .is_some_and(|ty| self.field_index.projection_aliases_receiver(ty, field_name));
+                if aliases {
+                    self.record_join(&result, vec![id]);
+                }
+                result
             }
             Expr::Reflect(inner, _, _) => {
                 let id = self.child_expr(inner, 0, cursor, scope);
@@ -618,7 +637,15 @@ impl<'a> BodyAnalyzer<'a> {
         for (index, arm) in arms.iter().enumerate() {
             let mut child_scope = scope.clone();
             bind_pattern(&arm.pattern, &scrutinee_id, &mut child_scope);
-            let result = self.child_expr(&arm.body, index + 1, cursor, scope);
+            // 2026-12-01 (#190 follow-up, F2): walk the arm body in the scope
+            // that carries the pattern binding. Binding into `child_scope` but
+            // walking in the OUTER `scope` made the binding unresolvable, so
+            // `q` in `term match a { q => q }` became a fresh
+            // `ValueOrigin::Unknown`/external value: the join recorded that
+            // value, the escape sink never reached the scrutinee, and the arm
+            // literal kept its frame image (dead-frame handle, silent at -O3).
+            // AST parity: `hir::destination_ownership::BodyAnalyzer::expr_match`.
+            let result = self.child_expr(&arm.body, index + 1, cursor, &mut child_scope);
             results.push(result);
         }
         let all_scalar = results.iter().all(|result| {

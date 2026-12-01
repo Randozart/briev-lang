@@ -2868,6 +2868,50 @@ defn pick(c: Int) -> P {
         );
     }
 
+    /// 2026-12-01 (#190 follow-up, F2): a struct returned through a `match`
+    /// whose arm value is the BINDING (`q => q`) or a PROJECTION of an INLINE
+    /// aggregate field (`q => q.first`, a plain-struct field) escapes the
+    /// scrutinee image, so it must be heap-placed. The arm-scope resolution
+    /// used to drop the binding, and the projection join did not exist, so the
+    /// returned handle pointed into a dead frame (silent at -O3).
+    #[test]
+    fn match_binding_and_projection_arms_are_not_stack_eligible() {
+        let (_, plan) = analyze_items(
+            r#"
+struct Inner { a: Int; b: Int; };
+struct Outer { first: Inner; second: Inner; };
+defn pick_bind(c: Int) -> Inner {
+    let a: Inner = Inner { a: 0; b: 0 };
+    term match a { q => q };
+};
+defn pick_proj(c: Int) -> Inner {
+    let p: Outer = Outer { first: Inner { a: 1; b: 1 }, second: Inner { a: 2; b: 2 } };
+    term match p { q => q.first };
+};
+"#,
+        );
+        for (owner, object) in [("defn:pick_bind", "Inner"), ("defn:pick_proj", "Outer")] {
+            let values: Vec<_> = plan
+                .object_values
+                .values()
+                .filter(|value| value.object == object)
+                .collect();
+            assert!(
+                values
+                    .iter()
+                    .any(|value| value.escapes.contains(&EscapeKind::Returned)),
+                "{owner}: the scrutinee image must carry the returned escape"
+            );
+            assert!(
+                !plan
+                    .stack_object_types_by_owner()
+                    .get(owner)
+                    .is_some_and(|types| types.contains(object)),
+                "{owner}: the scrutinee image must not be stack-eligible"
+            );
+        }
+    }
+
     #[test]
     fn tuple_element_aliases_tuple_lifetime() {
         let (_, plan) = analyze_items(

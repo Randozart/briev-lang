@@ -410,6 +410,41 @@ defn forward(c: Int) -> Int {
     );
 }
 
+/// 2026-12-01 (#190 follow-up, F2): the arm-scope resolution must bind the
+/// pattern name to the SCRUTINEE, so `term match a { q => q }` propagates the
+/// returned escape to `a`'s image. A projection arm (`q => q.first`) must
+/// propagate it through the field-load join (`q.first` points into `p`). Both
+/// walkers must classify identically (AST/HIR parity).
+#[test]
+fn match_binding_and_projection_escape_reach_the_scrutinee() {
+    let src = r#"
+struct Outer { a: String; n: Int; };
+struct Pair { first: Outer; second: Outer; };
+defn pick_bind(c: Int) -> Outer {
+    let a: Outer = Outer { a: "zero", n: 0 };
+    term match a { q => q };
+};
+defn pick_proj(c: Int) -> Outer {
+    let p: Pair = Pair { first: Outer { a: "proj", n: 1 }, second: Outer { a: "x", n: 2 } };
+    term match p { q => q.first };
+};
+"#;
+    let (_dump, plan) = assert_parity(src);
+    for owner in ["pick_bind", "pick_proj"] {
+        let facts = plan
+            .callables_by_owner
+            .get(owner)
+            .unwrap_or_else(|| panic!("{owner} facts"));
+        assert!(
+            facts.values.values().any(|fact| {
+                fact.origins.contains(&ValueOrigin::Constructor)
+                    && fact.escapes.contains(&EscapeKind::Returned)
+            }),
+            "{owner}: the scrutinee image must carry the returned escape"
+        );
+    }
+}
+
 #[test]
 fn spawn_and_await_match() {
     let src = r#"

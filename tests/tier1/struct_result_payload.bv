@@ -37,6 +37,7 @@ import "std/result.bv";
 import "std/collections.bv";
 
 struct Outer { a: String; n: Int; };
+struct Pair { first: Outer; second: Outer; };
 
 enum Shape { Dot, Ring(Int) };
 
@@ -55,6 +56,29 @@ defn pick(c: Int) [true][term.n >= 0] -> Outer {
     let b: Outer = Outer { a: "other", n: 11 };
     term match c { 0 => a, _ => b };
 };
+
+// 2026-12-01 (#190 follow-up, F2): the escaping arm value is the BINDING
+// itself. The arm-scope resolution used to bind `q` into a child scope but walk
+// the body in the outer scope, so `q` was a fresh external value, the join
+// recorded that, and `a`'s image stayed a frame `alloca` — a dead-frame handle
+// returned (silent at -O3).
+defn pick_bind(c: Int) [true][term.n >= 0] -> Outer {
+    let a: Outer = Outer { a: "bind", n: 20 };
+    term match a { q => q };
+};
+
+// 2026-12-01 (#190 follow-up, F2 projection): the escaping arm value is a
+// PROJECTION of the binding, so the sink must reach the scrutinee through the
+// field-load join (`q.first` points INTO `p`).
+defn pick_proj(c: Int) [true][term.n >= 0] -> Outer {
+    let p: Pair = Pair { first: Outer { a: "proj", n: 21 }, second: Outer { a: "x", n: 1 } };
+    term match p { q => q.first };
+};
+
+// 2026-12-01 (#188 follow-up, F1): a plain binding over a `Ptr<Int>`. The merge
+// phi carries the Ptr VALUE representation (the `i{int_bits}` handle), not the
+// `ptr` return ABI, so the arm edge and the phi agree.
+defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
 
 test a_returned_struct_result_unwraps {
     let r: Result<Outer, String> = mk_struct();
@@ -106,5 +130,24 @@ node main [beginprogram][true] {
     Print#("|");
     // a plain struct-returning `match` read back through the handle (#190).
     Print#(pick(1).a);
+    Print#("|");
+    // F1 (#188 follow-up): a plain binding over a `Ptr<Int>`, read back through
+    // the returned handle.
+    let slot: Ptr<Int> = Malloc#(8) as Ptr<Int>;
+    VolatileStore#(slot, 33 as Int);
+    let back: Ptr<Int> = idPtr(slot);
+    Print#(VolatileLoad#(back) as String);
+    Print#("|");
+    Free#(slot as Ptr<Bit<8>>);
+    // F2 (#190 follow-up): a struct-returning `match` whose arm value is the
+    // binding itself, and one whose arm value is a projection of the binding.
+    Print#(pick_bind(0).a);
+    Print#("|");
+    Print#(pick_bind(0).n as String);
+    Print#("|");
+    Print#(pick_proj(0).a);
+    Print#("|");
+    Print#(pick_proj(0).n as String);
+    Print#("|");
     endprogram Print#("");
 };

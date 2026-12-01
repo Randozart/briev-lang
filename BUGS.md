@@ -1,8 +1,10 @@
 ## 2026-12-01 — `match` merge-phi emission: struct payload ABI, result width, and arm escape (issues #188, #190, FIXED)
 
-Three defects in the `match` merge phi and the escape analysis around it, all
+Five defects in the `match` merge phi and the escape analysis around it, all
 fixed on `fix/188-struct-result`. The merge phi is the join block of a `match`
-expression (`emit_match` in `src/backend/llvm/emit_expr.rs`).
+expression (`emit_match` in `src/backend/llvm/emit_expr.rs`). Sections 1-3 are the
+first round (#188/#190); sections 4-5 are the adversarial-verification follow-ups
+(F1/F2).
 
 ### 1. The phi was typed by the parameter ABI, not the value representation (#188)
 
@@ -33,7 +35,7 @@ escaped because a String payload decodes to a real `ptr`; a scalar payload
 (`Result<Int, E>`) escaped because it decodes to `i64`.
 
 **Fix.** The phi uses the value representation (`llvm_ret_abi_type`). The two
-agree for every type except `struct`, so no other shape's emission moved.
+agree for every type except `struct` and `Ptr` — the latter is section 4.
 
 ### 2. The phi's emitted width was never recorded (#188 follow-up)
 
@@ -85,6 +87,62 @@ and HIR walkers change together so the parity dump stays exact. Filed upstream a
 #190, which the #188 phi fix exposed: pre-fix this shape was a loud build error,
 post-fix a silent runtime crash.
 
+### 4. A `Ptr<T>` binding arm left the phi `ptr` over an `i64` edge (F1, #188 follow-up)
+
+`match` over a `Ptr<T>` with a plain binding regressed from a program that built
+and ran to invalid IR:
+
+```briev
+defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+```
+```llvm
+%ac0 = ptrtoint ptr %arg0 to i64
+%t0  = phi ptr [ null, … ], [ %ac0, … ]   ; '%ac0' defined i64 but expected ptr
+```
+
+**Cause.** The merge phi's LLVM type is derived from `result_ty`. Section 1
+established that the phi must use the value representation, but
+`llvm_ret_abi_type(Ptr<T>)` is the RETURN ABI (`ptr`), while a `Ptr<T>` VALUE is
+the target-word handle (`i{int_bits}`; the Ptr-returning call site in
+`emit_user_call` ptrtoints it back). Before the binding-type change the plain
+binding was typed `Int`, so the phi fell back to `i64` and accidentally matched
+the edge; typing the binding `Ptr<T>` (the "Related" fix below) removed that
+masking. Wildcard/identifier `Ptr` arms already failed at baseline — this is the
+same pre-existing Ptr-phi ABI, exposed by the binding-type change on a shape that
+previously built and ran. Filed as a distinct upstream issue (#191) referencing
+#189.
+
+**Fix.** `emit_match` asks `match_merge_phi_llvm_ty`: when the return ABI is
+`ptr`, prefer the recorded width of the incoming arm registers (what the arm
+actually emitted) if they agree on an integer word; otherwise keep the ABI. A
+`String` arm records `ptr` (kept) and a struct arm records `i64` (the ABI already
+says `i64`), so only the Ptr shape moves. The recorded width is the one fact that
+cannot disagree with the edge it describes (Golden Rule 26).
+
+### 5. An arm-scope misresolution and a projection escape left the scrutinee a frame image (F2, #190 follow-up)
+
+Two shapes still returned a handle into a dead frame at `-O3`:
+
+```briev
+defn pick_bind(c: Int) -> Outer { let a: Outer = Outer {…}; term match a { q => q }; };
+defn pick_proj(c: Int) -> Outer { let p: Pair = Pair {…}; term match p { q => q.first }; };
+```
+
+**Cause.** `expr_match` in BOTH destination-ownership walkers bound the pattern
+into a `child_scope` but walked the arm body in the OUTER `scope`. `q` was
+therefore unresolvable and resolved to a fresh `ValueOrigin::Unknown`/external
+value; `record_join` recorded that value, so the escape sink never reached the
+scrutinee. The binding case (`q => q`) then kept `a`'s image as a frame `alloca`.
+The projection case (`q => q.first`) additionally needed the field-load value to
+alias its receiver: `q.first` points INTO `p`, but the projection was recorded as
+a fresh `ValueOrigin::FieldLoad` value with no link to `p`.
+
+**Fix.** Both walkers now walk the arm body in the scope that carries the pattern
+binding (`&mut child_scope`), and a field projection records a join to its
+receiver (`record_join(&field_load, vec![receiver])`) so a sink on the projected
+value reaches the receiver. AST and HIR change together so the parity dump stays
+exact.
+
 ### Related: a plain binding pattern was typed `Int` (#188 follow-up)
 
 Surfaced by the same investigation: `bind_pattern` / `bind_hir_pattern` recorded a
@@ -93,12 +151,18 @@ Surfaced by the same investigation: `bind_pattern` / `bind_hir_pattern` recorded
 binding now takes the scrutinee's declared type.
 
 **Evidence.** `tests/tier1/struct_result_payload.bv` (+ `.golden`, printing
-`x/7|x|3|4|y|7|other`) destructures a function-returned `Result<Outer, String>`
-via both `unwrap` and `match`, marshals a `match`-destructured struct into a
-`defn`, and runs a plain struct-returning `match` at the harness's `-O3 -flto`
-link; it also carries `List<Int>`, `enum`, scalar and inline-`Result` controls.
-The existing tier1 fixture `enum_object_projection_lifetime` moved from a frame
-`alloca` to heap placement — the same latent escape.
+`x/7|x|3|4|y|7|other|33|bind|20|proj|21|`) destructures a function-returned
+`Result<Outer, String>` via both `unwrap` and `match`, marshals a
+`match`-destructured struct into a `defn`, runs a plain struct-returning `match`
+with literal arms AND with a binding arm, runs a projection-of-a-binding arm
+(`q => q.first`), and marshals a `Ptr<Int>` through a binding arm — all at the
+harness's `-O3 -flto` link; it also carries `List<Int>`, `enum`, scalar and
+inline-`Result` controls. Backend `crash_regressions` tests compile-and-run the
+Ptr-binding and binding/projection shapes at `-O0` and `-O3`; frontend
+`destination_model`/`hir::destination_ownership` tests pin the join escape
+(AST/HIR parity) and the stack-placement veto (all four fail before the fix,
+pass after). The existing tier1 fixture `enum_object_projection_lifetime` moved
+from a frame `alloca` to heap placement — the same latent escape.
 
 ## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
 
