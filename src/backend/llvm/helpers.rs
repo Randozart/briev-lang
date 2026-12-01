@@ -1984,12 +1984,7 @@ impl LlvmBackend {
         if self.is_native_float(&a.ty) || self.is_native_float(&b.ty) {
             let fa = self.ensure_float_reg(out, indent, &a);
             let fb = self.ensure_float_reg(out, indent, &b);
-            writeln!(
-                out,
-                "{}{} = fcmp {} float {}, {}",
-                indent, c, cond, fa, fb
-            )
-            .ok();
+            writeln!(out, "{}{} = fcmp {} float {}, {}", indent, c, cond, fa, fb).ok();
         } else {
             let icmp_cond = self.fcmp_to_icmp(cond);
             let a_i64 = self.adapt_to_i64(out, indent, &a);

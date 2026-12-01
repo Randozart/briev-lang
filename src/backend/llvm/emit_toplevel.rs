@@ -5083,7 +5083,8 @@ impl LlvmBackend {
     // The executable entry owns @main. Briev defns keep source names for
     // type and ABI queries and use a separate symbol for emission.
     pub(super) fn definition_symbol<'a>(&self, name: &'a str) -> &'a str {
-        if name == "main" && !self.ctx.is_shared_lib && self.ctx.defn_needs_state.contains_key(name) {
+        if name == "main" && !self.ctx.is_shared_lib && self.ctx.defn_needs_state.contains_key(name)
+        {
             "__briev.script.main"
         } else {
             name
@@ -5357,7 +5358,8 @@ impl LlvmBackend {
                 // `ptr` operand — invalid IR (`%ac0` defined i64, expected ptr;
                 // BUGS.md). Downstream call sites read reg_llvm_ty to choose the
                 // ptr/i64 conversion, so this must match the emitted value.
-                self.fun.record_value_width(conv.clone(), BOXED_WORD.to_string());
+                self.fun
+                    .record_value_width(conv.clone(), BOXED_WORD.to_string());
                 // 2026-11-14 (#96): ABI pointer parameters use i64 handles
                 // even on wasm32; cast-width adaptation needs the emitted type.
                 self.fun
@@ -5936,7 +5938,10 @@ impl LlvmBackend {
         fn stmt_may_trap(stmt: &Statement) -> bool {
             // 2026-11-30: a process exit in a Briev defn also violates
             // willreturn. LTO could erase the synthesized entry invoking it.
-            if matches!(stmt, Statement::Trap | Statement::Halt | Statement::EndProgram(_)) {
+            if matches!(
+                stmt,
+                Statement::Trap | Statement::Halt | Statement::EndProgram(_)
+            ) {
                 return true;
             }
             let mut nested = false;
@@ -8365,8 +8370,10 @@ impl LlvmBackend {
                 // 2026-11-13 (aggregate-arg ABI): the handle is a real i64 SSA
                 // value — record it so outbound call marshalling converts it
                 // back to ptr instead of forwarding an i64 as a ptr operand.
-                self.fun.record_value_width(ac.clone(), BOXED_WORD.to_string());
-                self.fun.record_value_width(ac.clone(), BOXED_WORD.to_string());
+                self.fun
+                    .record_value_width(ac.clone(), BOXED_WORD.to_string());
+                self.fun
+                    .record_value_width(ac.clone(), BOXED_WORD.to_string());
                 conv = ac;
             } else if param_llvm_ty == "i64" {
                 conv = raw;

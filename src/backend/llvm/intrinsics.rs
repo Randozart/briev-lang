@@ -6,7 +6,9 @@
 
 use crate::ast::{Expr, Type};
 use crate::backend::llvm::emit_expr::{ArgsView, ExprView};
-use crate::backend::llvm::{AllocStrategy, BOXED_WORD, LlvmBackend, TypedRegister as BTypedRegister};
+use crate::backend::llvm::{
+    AllocStrategy, BOXED_WORD, LlvmBackend, TypedRegister as BTypedRegister,
+};
 use crate::config::AllocConfig;
 use crate::hir::owned_storage::StaticClass;
 use std::fmt::Write;

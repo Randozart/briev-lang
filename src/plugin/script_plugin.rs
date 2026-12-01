@@ -163,10 +163,7 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
     if script_stmts.is_empty() {
         return Ok(()); // nothing to wrap
     }
-    let mark_done = Statement::Assign(
-        Expr::Identifier("script_done".into()),
-        Expr::Bool(true),
-    );
+    let mark_done = Statement::Assign(Expr::Identifier("script_done".into()), Expr::Bool(true));
     if flat.is_some() {
         // Set the one-shot flag before the script, which can exit early.
         script_stmts.insert(0, mark_done);

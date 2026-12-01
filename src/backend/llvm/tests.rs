@@ -1399,10 +1399,7 @@ fn test_float_tuple_destructure_unboxes_f32_elements() {
         body.contains("trunc i64") && body.contains("to float"),
         "f32 tuple elements must be unboxed from their i64 slots: {body}"
     );
-    assert!(
-        body.contains("fadd float"),
-        "float add expected: {body}"
-    );
+    assert!(body.contains("fadd float"), "float add expected: {body}");
     assert_no_i64_in_float_positions(&ir);
 }
 
@@ -1418,10 +1415,7 @@ fn test_float_tuple_destructure_unboxes_f64_elements() {
         body.contains("bitcast i64") && body.contains("to double"),
         "f64 tuple elements must be unboxed from their i64 slots: {body}"
     );
-    assert!(
-        body.contains("fadd double"),
-        "double add expected: {body}"
-    );
+    assert!(body.contains("fadd double"), "double add expected: {body}");
     assert_no_i64_in_float_positions(&ir);
 }
 
@@ -15272,7 +15266,8 @@ let seen: Int = 0;
 node run [seen == 0][seen == 1] { seen = 1; term; };
 "#;
     let program = parse_bv_source(src);
-    let mut backend = LlvmBackend::new().with_type_universe(crate::type_universe::TypeUniverse::new());
+    let mut backend =
+        LlvmBackend::new().with_type_universe(crate::type_universe::TypeUniverse::new());
     let ir = backend.generate(&program, None);
     assert!(
         ir.contains("@FLAG = constant i8 0"),
@@ -15295,9 +15290,8 @@ node run [seen == 0][seen == 1] { seen = 1; term; };
 /// (invalid IR). Same shared rule as the const/global printers.
 #[test]
 fn test_countdown_bool_field_phi_seeds_integer() {
-    let mut src = String::from(
-        "let count: Int = 0;\nlet total: Int = 1000;\nlet done: Bool = false;\n",
-    );
+    let mut src =
+        String::from("let count: Int = 0;\nlet total: Int = 1000;\nlet done: Bool = false;\n");
     for i in 0..12 {
         src.push_str(&format!("let f{i}: Float = 1.0;\n"));
     }

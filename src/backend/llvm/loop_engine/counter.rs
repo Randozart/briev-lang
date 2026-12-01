@@ -3405,5 +3405,9 @@ fn statement_kind(st: &crate::ast::Statement) -> &'static str {
 
 fn emit_carry_copy(out: &mut String, dst: &str, llvm_ty: &str, val: &str) {
     // A backedge rename must preserve every bit, including negative zero.
-    writeln!(out, "  {dst} = select i1 true, {llvm_ty} {val}, {llvm_ty} {val}").ok();
+    writeln!(
+        out,
+        "  {dst} = select i1 true, {llvm_ty} {val}, {llvm_ty} {val}"
+    )
+    .ok();
 }
