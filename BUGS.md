@@ -271,7 +271,6 @@ Regression: `tests/directives/const_bool_global.bv` (EXPECT-STDOUT 6),
 `test_countdown_bool_field_phi_seeds_integer` (`src/backend/llvm/tests.rs`).
 
 **Status.** Fixed 2026-11-30.
->>>>>>> pr/184
 
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
