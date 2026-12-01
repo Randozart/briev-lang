@@ -61,25 +61,33 @@ defn prepend(c: String, s: String) [true][CharCount#(term) == CharCount#(c) + Ch
   term result;
 };
 
-// Trim operations
+// Trim operations. 2026-12-01 (followup to PR #185): these were no-op stubs
+// ("Fill order + shape"), which is why http_client.bv carried its own OWS
+// helper and sse.bv carried sse_owns. The real machinery below
+// (trim_str / trim_left_str / trim_right_str over trim_start_loop /
+// trim_end_loop, whitespace = is_ws_byte: SP/HTAB/LF/CR/VT/FF) is the single
+// implementation; the stubs now delegate to it. The directional stubs use the
+// same loops and slice, so no new code path is added (Rule 17).
 defn trim(s: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
-  term s;
+  term trim_str(s);
 };
 
 defn trim_left(s: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
-  term s;
+  term trim_left_str(s);
 };
 
 defn trim_right(s: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
-  term s;
+  term trim_right_str(s);
 };
 
 defn trim_start(s: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
-  term s;
+  let start: Int = trim_start_loop(s, 0, s::Length);
+  term s[start:s::Length];
 };
 
 defn trim_end(s: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
-  term s;
+  let end: Int = trim_end_loop(s, s::Length, 0);
+  term s[0:end];
 };
 
 // Basic search. 2026-11-10 (kiosk W1): the POST must NOT re-evaluate the
