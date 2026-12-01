@@ -1,4 +1,10 @@
-## 2026-12-01 — a function-returned `Result<S, E>` with a `struct` payload destructured to invalid IR (issue #188, FIXED)
+## 2026-12-01 — `match` merge-phi emission: struct payload ABI, result width, and arm escape (issues #188, #190, FIXED)
+
+Three defects in the `match` merge phi and the escape analysis around it, all
+fixed on `fix/188-struct-result`. The merge phi is the join block of a `match`
+expression (`emit_match` in `src/backend/llvm/emit_expr.rs`).
+
+### 1. The phi was typed by the parameter ABI, not the value representation (#188)
 
 A `defn` returning `Result<S, E>` where `S` is a `struct` value compiled to
 invalid LLVM whenever the caller destructured the result — via `unwrap(r)` or a
@@ -16,49 +22,83 @@ define i64 @unwrap$Outer$String(i64 %arg0) {
 `obj`, `List<T>` and `enum` payloads were fine, as was returning the `Result`
 without destructuring.
 
-**Cause.** `emit_match` derived the merge phi's LLVM type from
-`llvm_type(result_ty)`. For a `struct` that is `"ptr"` — the PARAMETER ABI —
-while a struct value produced (enum payload decode, call result, literal) and
-transferred (return, argument) is the boxed `i{int_bits}` word
-(`llvm_ret_abi_type`; see #177, which records that only structs carry this
-mismatch). Binding the `Ok(v)` payload to its declared type `Outer` therefore
-left the phi `ptr` over an `i64` incoming edge, and the enclosing `ret i64` on a
-`ptr` register. `unwrap$String$String` escaped because a String payload decodes
-to a real `ptr`; a scalar payload (`Result<Int, E>`) escaped because it decodes
-to `i64`.
+**Cause.** `emit_match` derived the phi's LLVM type from `llvm_type(result_ty)`.
+For a `struct` that is `"ptr"` — the PARAMETER ABI — while a struct value
+produced (enum payload decode, call result, literal) and transferred (return,
+argument) is the boxed `i{int_bits}` word (`llvm_ret_abi_type`; see #177, which
+records that only structs carry this mismatch). Binding the `Ok(v)` payload to
+its declared type `Outer` therefore left the phi `ptr` over an `i64` incoming
+edge, and the enclosing `ret i64` on a `ptr` register. `unwrap$String$String`
+escaped because a String payload decodes to a real `ptr`; a scalar payload
+(`Result<Int, E>`) escaped because it decodes to `i64`.
 
-**Fix.** The match phi now uses the value representation
-(`llvm_ret_abi_type`) rather than `llvm_type`. The two agree for every type
-except `struct`, so no other shape's emission moved.
+**Fix.** The phi uses the value representation (`llvm_ret_abi_type`). The two
+agree for every type except `struct`, so no other shape's emission moved.
 
-**Evidence.** `tests/tier1/struct_result_payload.bv` (+ `.golden`, printing
-`x/7|x|3|4|y`) destructures a function-returned `Result<Outer, String>` via
-both `unwrap` and `match`, with `List<Int>`, `enum` and inline-constructed
-`Result` controls.
+### 2. The phi's emitted width was never recorded (#188 follow-up)
 
-## 2026-12-01 — a plain binding pattern loses its scrutinee type, mismatching the merge phi (open)
-
-Surfaced while fixing #188; a **distinct** defect (binding-pattern type, not the
-merge-phi ABI). `match` on a non-`Int` scrutinee with a plain name binding emits
-invalid IR:
+A `match`-destructured struct then handed to a `defn` still emitted invalid IR:
 
 ```briev
-defn pick(s: String) -> String { term match s { q => q }; };
+let o: Outer = match r { Ok(v) => v, Err(_) => Outer { name: "?", n: 0 } };
+consume(o);   // defn consume(o: Outer) -> Int
 ```
 ```llvm
-%t2 = inttoptr i64 %ac0 to ptr          ; scrutinee read at its declared repr (ptr)
-%t0 = phi i64 [ 0, … ], [ %t2, … ]      ; binding typed Int → i64, incoming ptr
+%t9  = phi i64 [ … ]               ; the match result
+%t51 = call i64 @consume(ptr %t9)  ; '%t9' defined i64 but used as ptr
 ```
 
-**Cause.** `bind_pattern` / `bind_hir_pattern` record a `Pattern::Binding` name
-as `Type::int()` regardless of the scrutinee, while the scrutinee register is
-emitted at its declared representation. The match merge phi then takes `i64`
-from the (wrong) binding type over a `ptr` edge. The same file's enum-variant
-binding already resolves its declared payload type (2026-10-05 json.bv); the
-plain binding arm was never migrated.
+**Cause.** The merge phi is a match-result PRODUCER, but its emitted width never
+entered the width channel (`record_value_width`) — unlike the #177 call-result
+producer. The argument marshaler therefore fell back to `llvm_type(struct) ==
+"ptr"` and forwarded the `i64` handle as a `ptr` operand.
 
-**Status.** Open; out of scope for #188. Fix is to bind the scrutinee's type and
-re-check the merge phi against the value representation.
+**Fix.** `emit_match` records the phi's width in the width channel, so the
+marshaler `inttoptr`s it — exactly as `unwrap`-then-pass already did.
+
+### 3. A match-arm struct literal whose handle escapes stayed a frame image (#190)
+
+A plain struct-returning `match` built and then silently segfaulted at
+`-O2`/`-O3`:
+
+```briev
+defn pick(c: Int) -> Outer {
+    let a: Outer = Outer { name: "zero", n: 0 };
+    let b: Outer = Outer { name: "other", n: 1 };
+    term match c { 0 => a, _ => b };
+};
+```
+
+`pick` emitted `%t1 = alloca i8, i64 16` and returned its `ptrtoint`; the caller
+read a dead frame.
+
+**Cause.** The destination-ownership walker recorded a `match` result as a fresh
+`ValueOrigin::MatchResult` value that did not alias its arms, so an escape sink
+on the result (`term`, a call argument, a state store) never reached the arm
+values. The arms looked escape-free, the stack-placement proof kept the struct
+type frame-eligible, and `emit_struct_literal` lowered the arm literal to an
+`alloca`.
+
+**Fix.** The walker records the join (`record_join`) and `add_sink` propagates a
+sink on the join to every arm value (transitively through nested joins). The AST
+and HIR walkers change together so the parity dump stays exact. Filed upstream as
+#190, which the #188 phi fix exposed: pre-fix this shape was a loud build error,
+post-fix a silent runtime crash.
+
+### Related: a plain binding pattern was typed `Int` (#188 follow-up)
+
+Surfaced by the same investigation: `bind_pattern` / `bind_hir_pattern` recorded a
+`Pattern::Binding` name as `Type::int()` regardless of the scrutinee, so
+`match s { q => q }` (`s: String`) emitted `phi i64` over a `ptr` edge. The
+binding now takes the scrutinee's declared type.
+
+**Evidence.** `tests/tier1/struct_result_payload.bv` (+ `.golden`, printing
+`x/7|x|3|4|y|7|other`) destructures a function-returned `Result<Outer, String>`
+via both `unwrap` and `match`, marshals a `match`-destructured struct into a
+`defn`, and runs a plain struct-returning `match` at the harness's `-O3 -flto`
+link; it also carries `List<Int>`, `enum`, scalar and inline-`Result` controls.
+The existing tier1 fixture `enum_object_projection_lifetime` moved from a frame
+`alloca` to heap placement — the same latent escape.
 
 ## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
 

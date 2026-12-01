@@ -11253,6 +11253,19 @@ impl LlvmBackend {
         self.fun.terminated = saved_terminated;
         writeln!(out, "{}:", end_label).ok();
         writeln!(out, "{}", phi).ok();
+        // 2026-12-01 (#188): the merge phi is a match-result PRODUCER, so its
+        // emitted width must enter the width channel like every other producer
+        // (the #177 call-result producer at `emit_user_call`). Its LLVM type is
+        // the value representation (`llvm_ret_abi_type`), not the Briev type's
+        // `llvm_type`: for a `struct` the latter is `ptr` (the parameter ABI)
+        // while the arm edges and this phi carry the boxed `i{int_bits}` word.
+        // Without the record a downstream consumer that marshals the result
+        // into a struct parameter falls back to `llvm_type(struct) == "ptr"`
+        // and forwards the `i64` handle as a `ptr` operand (`'%tN' defined as
+        // 'i64' but this instruction uses it as 'ptr'`). Recording the phi's
+        // width lets the marshaler inttoptr it, exactly as `unwrap`-then-pass
+        // already does.
+        self.fun.record_value_width(v, llvm_ty.clone());
         // The merge block is now the insertion point — a nested caller must
         // cite THIS block as its phi predecessor, not our last arm.
         self.fun.cur_block = Some(end_label);
@@ -11523,17 +11536,28 @@ impl LlvmBackend {
     ) {
         match pat {
             crate::ast::Pattern::Binding(name) => {
+                // 2026-12-01 (#188 follow-up): bind the SCRUTINEE's declared
+                // type, not a hardcoded `Int`. The register is the scrutinee's
+                // value at its declared representation (`ptr` for a String),
+                // so an Int-typed binding made the merge phi `i64` over a
+                // `ptr` edge (`'%tN' defined with type 'ptr' but expected
+                // 'i64'`). The enum-variant arm below already resolves its
+                // payload type; the plain binding arm was never migrated.
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun.last_val_types.insert(name.clone(), Type::int());
+                self.fun
+                    .last_val_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun.let_binding_types.insert(name.clone(), Type::int());
+                self.fun
+                    .let_binding_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_original_types
-                    .insert(name.clone(), Type::int());
+                    .insert(name.clone(), scrut_ty.clone());
             }
             // 2026-08-22 (Phase 3b): a typed sum binding UNBOXES the payload
             // at the member's representation — the arm body sees a genuine
@@ -12136,17 +12160,23 @@ impl LlvmBackend {
         let (scrut, scrut_ty) = (scrut.reg, scrut.ty);
         match &pat.kind {
             K::Binding(name) => {
+                // 2026-12-01 (#188 follow-up): bind the scrutinee's declared
+                // type, matching `bind_pattern` (AST) — see that arm.
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun.last_val_types.insert(name.clone(), Type::int());
+                self.fun
+                    .last_val_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun.let_binding_types.insert(name.clone(), Type::int());
+                self.fun
+                    .let_binding_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_original_types
-                    .insert(name.clone(), Type::int());
+                    .insert(name.clone(), scrut_ty.clone());
             }
             K::TypedBinding(name, ty) => {
                 let payload = self.unwrap_union_payload(out, indent, scrut, ty);
@@ -12174,7 +12204,6 @@ impl LlvmBackend {
             }
             _ => {}
         }
-        let _ = scrut_ty;
     }
 
     /// Resolve the current register for a name bound by `let` (or a pending

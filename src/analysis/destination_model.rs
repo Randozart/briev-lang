@@ -2827,6 +2827,47 @@ defn caller(x: Int) -> Int {
         assert!(escaped.escapes.contains(&EscapeKind::UnknownCallLifetime));
     }
 
+    /// 2026-12-01 (#190): a struct returned through a `match` result
+    /// escapes, so its image must be heap-placed. The escape analysis used to
+    /// treat the match result as a value that did not alias its arms, so the
+    /// arm literals stayed escape-free and the stack-placement proof placed
+    /// them in the frame — the returned handle then dangled (silent at -O2).
+    #[test]
+    fn match_returned_object_is_not_stack_eligible() {
+        let (_, plan) = analyze_items(
+            r#"
+obj P { x: Int; y: Int; };
+defn pick(c: Int) -> P {
+    let a: P = P { x: 0; y: 0 };
+    let b: P = P { x: 1; y: 1 };
+    term match c { 0 => a, _ => b };
+};
+"#,
+        );
+        let values: Vec<_> = plan
+            .object_values
+            .values()
+            .filter(|value| value.object == "P")
+            .collect();
+        assert!(
+            values.iter().any(|value| value.requires_materialization),
+            "a match-returned object must require materialization"
+        );
+        assert!(
+            values
+                .iter()
+                .any(|value| value.escapes.contains(&EscapeKind::Returned)),
+            "the match arm values must carry the returned escape"
+        );
+        assert!(
+            !plan
+                .stack_object_types_by_owner()
+                .get("defn:pick")
+                .is_some_and(|types| types.contains("P")),
+            "a match-returned object must not be stack-eligible"
+        );
+    }
+
     #[test]
     fn tuple_element_aliases_tuple_lifetime() {
         let (_, plan) = analyze_items(

@@ -20,7 +20,7 @@ use crate::hir::expr::{HirExpr, HirExprKind, HirLiteral, HirMatchArm};
 use crate::hir::expr_walk as hir_visit;
 use crate::hir::pattern::{HirPattern, HirPatternKind};
 use crate::hir::stmt::{HirStmt, HirStmtKind, HirStmtMatchArm};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Coarse expression category. This keeps the source-order traversal
 /// deterministic while keeping each rule short enough to audit.
@@ -157,6 +157,10 @@ pub(super) struct BodyAnalyzer<'a> {
     /// Monotonic ordinal for root expressions. Without it, two root
     /// expressions in one statement share `expr/` and collapse into one value.
     pub(super) expr_serial: u64,
+    /// 2026-12-01 (#190): control-flow join → the arm values it merges.
+    /// Mirrors the AST walker's field so both classify identically; see
+    /// `add_sink`/`record_join`.
+    pub(super) joins: HashMap<ValueId, Vec<ValueId>>,
 }
 
 /// Callee names reachable from a body — the recursive-callable seed. Mirrors
@@ -464,6 +468,7 @@ pub(super) fn analyze_callable<'a>(
         diagnostics: BTreeSet::new(),
         loop_depth: 0,
         expr_serial: 0,
+        joins: HashMap::new(),
     };
     let mut scope = Scope {
         values: HashMap::new(),
@@ -551,6 +556,41 @@ impl<'a> BodyAnalyzer<'a> {
     }
 
     pub(super) fn add_sink(
+        &mut self,
+        id: &ValueId,
+        sink: SinkKind,
+        site: &str,
+        escape: EscapeKind,
+    ) {
+        // 2026-12-01 (#190): a `match` join result stands for every arm value
+        // it merges, so a sink on the join is a sink on each source —
+        // transitively through nested joins. AST parity:
+        // `analysis::destination_ownership::BodyAnalyzer::add_sink`.
+        let mut work: Vec<ValueId> = vec![id.clone()];
+        let mut seen: HashSet<ValueId> = HashSet::new();
+        while let Some(current) = work.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            self.record_sink(&current, sink, site, escape);
+            if let Some(sources) = self.joins.get(&current) {
+                work.extend(sources.iter().cloned());
+            }
+        }
+    }
+
+    /// 2026-12-01 (#190): declare that `result` is the join of `sources` (a
+    /// `match` result and its arm values). AST parity:
+    /// `analysis::destination_ownership::BodyAnalyzer::record_join`.
+    pub(super) fn record_join(&mut self, result: &ValueId, sources: Vec<ValueId>) {
+        if sources.is_empty() {
+            return;
+        }
+        self.joins.entry(result.clone()).or_default().extend(sources);
+    }
+
+    /// Record one sink directly on `id` (no join propagation).
+    fn record_sink(
         &mut self,
         id: &ValueId,
         sink: SinkKind,
@@ -1212,7 +1252,10 @@ impl<'a> BodyAnalyzer<'a> {
         } else {
             DestinationClass::Boxed
         };
-        self.temp_value(cursor, ValueOrigin::MatchResult, class)
+        let result = self.temp_value(cursor, ValueOrigin::MatchResult, class);
+        // 2026-12-01 (#190): the join result aliases every arm value.
+        self.record_join(&result, results);
+        result
     }
 
     fn expr_unknown(&mut self, cursor: &mut ExprCursor) -> ValueId {

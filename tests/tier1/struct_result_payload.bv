@@ -14,6 +14,19 @@
 // value representation; only structs differ from `llvm_type`, so no other
 // shape moved.
 //
+// 2026-12-01 (#188 follow-up): the merge phi is a match-result PRODUCER, so its
+// emitted width must enter the width channel (like the #177 call-result
+// producer). A `match`-destructured struct then handed to a `defn` (`consume`)
+// used to fall back to `llvm_type(struct) == "ptr"` and forward the `i64`
+// handle as a `ptr` operand — the invalid IR the `consume` case below pins.
+//
+// 2026-12-01 (#190): a plain (non-`Result`) struct-returning `match` whose
+// arm values escape through the returned result must be HEAP-placed. The
+// escape analysis treated a match result as a fresh value that did not alias
+// its arms, so an arm struct literal kept a frame `alloca` whose handle was
+// returned — the caller read a dead frame (silent at -O2/-O3). `pick` below
+// pins that path at the harness's `-O3 -flto` link.
+//
 // The sibling controls pin the shapes that must keep working: a struct payload
 // destructured inline (not via a returned `Result`), a `List<Int>` payload, an
 // `enum` payload, and a scalar (`Int`) payload.
@@ -31,6 +44,18 @@ defn mk_struct() -> Result<Outer, String> { term Ok(Outer { a: "x", n: 7 }); };
 defn mk_list() -> Result<List<Int>, String> { term Ok([1, 2, 3]); };
 defn mk_enum() -> Result<Shape, String> { term Ok(Ring(4)); };
 
+// The `consume` case: a struct value marshaled into a `defn`'s by-value struct
+// parameter (the width-record gap).
+defn consume(o: Outer) [true][term >= 0] -> Int { term o.n; };
+
+// The `pick` case (#190): a plain struct-returning `match` whose arm values
+// escape via `term`.
+defn pick(c: Int) [true][term.n >= 0] -> Outer {
+    let a: Outer = Outer { a: "zero", n: 10 };
+    let b: Outer = Outer { a: "other", n: 11 };
+    term match c { 0 => a, _ => b };
+};
+
 test a_returned_struct_result_unwraps {
     let r: Result<Outer, String> = mk_struct();
     expect unwrap(r).a == "x";
@@ -41,6 +66,19 @@ test a_returned_struct_result_matches {
     let r: Result<Outer, String> = mk_struct();
     let o: Outer = match r { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
     expect o.a == "x";
+};
+
+test a_match_destructured_struct_passes_to_a_defn {
+    let r: Result<Outer, String> = mk_struct();
+    let o: Outer = match r { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    expect consume(o) == 7;
+};
+
+test a_plain_struct_returning_match_escapes {
+    expect pick(0).a == "zero";
+    expect pick(1).a == "other";
+    expect pick(0).n == 10;
+    expect pick(1).n == 11;
 };
 
 node main [beginprogram][true] {
@@ -61,5 +99,12 @@ node main [beginprogram][true] {
     Print#("|");
     let inline: Result<Outer, String> = Ok(Outer { a: "y", n: 1 });
     Print#(unwrap(inline).a);
+    Print#("|");
+    // match-destructure, then marshal the struct into `consume`'s param.
+    let d1: Outer = match mk_struct() { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    Print#(consume(d1) as String);
+    Print#("|");
+    // a plain struct-returning `match` read back through the handle (#190).
+    Print#(pick(1).a);
     endprogram Print#("");
 };

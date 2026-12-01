@@ -369,6 +369,47 @@ defn gated(v: Int) -> Int {
     assert_eq!(match_result.class, DestinationClass::ScalarValue);
 }
 
+/// 2026-12-01 (#190): a `match` result that escapes (returned, or handed
+/// to a call) must propagate its escape to every arm value, so the arm's
+/// struct image is heap-placed. Both walkers must record the join identically.
+#[test]
+fn match_result_escape_reaches_arms() {
+    let src = r#"
+obj P { x: Int; y: Int; };
+defn pick(c: Int) -> P {
+    let a: P = P { x: 0; y: 0 };
+    let b: P = P { x: 1; y: 1 };
+    term match c { 0 => a, _ => b };
+};
+defn consume(p: P) -> Int { term p.x; };
+defn forward(c: Int) -> Int {
+    term consume(match c { 0 => P { x: 0; y: 0 }, _ => P { x: 1; y: 1 } });
+};
+"#;
+    let (_dump, plan) = assert_parity(src);
+    let pick = plan.callables_by_owner.get("pick").expect("pick facts");
+    let escaped = pick
+        .values
+        .values()
+        .filter(|fact| fact.escapes.contains(&EscapeKind::Returned))
+        .count();
+    assert!(
+        escaped >= 2,
+        "both match arms must carry the returned escape, got {escaped}"
+    );
+    let forward = plan
+        .callables_by_owner
+        .get("forward")
+        .expect("forward facts");
+    assert!(
+        forward
+            .values
+            .values()
+            .any(|fact| fact.escapes.contains(&EscapeKind::UnknownCallLifetime)),
+        "a struct passed through the match result to a call must escape"
+    );
+}
+
 #[test]
 fn spawn_and_await_match() {
     let src = r#"

@@ -629,7 +629,11 @@ impl<'a> BodyAnalyzer<'a> {
         } else {
             DestinationClass::Boxed
         };
-        self.temp_value(cursor, ValueOrigin::MatchResult, class)
+        let result = self.temp_value(cursor, ValueOrigin::MatchResult, class);
+        // 2026-12-01 (#190): the join result aliases every arm value, so a
+        // sink on it reaches them (see `record_join`/`add_sink`).
+        self.record_join(&result, results);
+        result
     }
 
     fn expr_unknown(&mut self, cursor: &mut ExprCursor) -> ValueId {

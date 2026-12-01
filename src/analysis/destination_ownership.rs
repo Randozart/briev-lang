@@ -609,6 +609,7 @@ fn analyze_callable(
         temp_counter: 0,
         loop_depth: 0,
         expr_serial: 0,
+        joins: HashMap::new(),
     };
     let mut scope = Scope {
         values: HashMap::new(),
@@ -852,6 +853,13 @@ pub(super) struct BodyAnalyzer<'a> {
     /// Monotonic ordinal for root expressions. Without it, two root
     /// expressions in one statement share `expr/` and collapse into one value.
     pub(super) expr_serial: u64,
+    /// 2026-12-01 (#190): control-flow join → the arm values it merges. A
+    /// `match` result aliases each arm value (the result handle IS one of
+    /// them), so a sink recorded on the join must reach every source. Without
+    /// it the arm values looked escape-free and a struct literal returned
+    /// through a `match` kept its frame image — the caller then read a dead
+    /// slot (silent at -O2).
+    pub(super) joins: HashMap<ValueId, Vec<ValueId>>,
 }
 
 impl<'a> BodyAnalyzer<'a> {
@@ -889,6 +897,43 @@ impl<'a> BodyAnalyzer<'a> {
     }
 
     pub(super) fn add_sink(
+        &mut self,
+        id: &ValueId,
+        sink: SinkKind,
+        site: &str,
+        escape: EscapeKind,
+    ) {
+        // 2026-12-01 (#190): a `match` join result stands for every arm value
+        // it merges, so a sink on the join is a sink on each source —
+        // transitively through nested joins. This is what makes an arm value
+        // that escapes only through the joined result (`term match c { 0 => a,
+        // _ => b }`) carry the escape, so its struct image is heap-placed
+        // instead of a frame alloca.
+        let mut work: Vec<ValueId> = vec![id.clone()];
+        let mut seen: HashSet<ValueId> = HashSet::new();
+        while let Some(current) = work.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            self.record_sink(&current, sink, site, escape);
+            if let Some(sources) = self.joins.get(&current) {
+                work.extend(sources.iter().cloned());
+            }
+        }
+    }
+
+    /// 2026-12-01 (#190): declare that `result` is the join of `sources` (a
+    /// `match` result and its arm values). Sinks recorded on `result`
+    /// propagate to every source in `add_sink`.
+    pub(super) fn record_join(&mut self, result: &ValueId, sources: Vec<ValueId>) {
+        if sources.is_empty() {
+            return;
+        }
+        self.joins.entry(result.clone()).or_default().extend(sources);
+    }
+
+    /// Record one sink directly on `id` (no join propagation).
+    fn record_sink(
         &mut self,
         id: &ValueId,
         sink: SinkKind,
