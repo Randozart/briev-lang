@@ -539,6 +539,28 @@ pub(crate) fn zero_literal_for_llvm_type(llvm_ty: &str) -> &'static str {
     }
 }
 
+/// Render a compile-time Boolean literal as a global/const/phi declaration
+/// constant.
+///
+/// 2026-11-30 (issue #176): Bool storage is an INTEGER slot — `i8` for a
+/// module-scope `const`/global and for a Bool `%State` field (protocol/bits
+/// metadata resolves Bool to i8). The LLVM keywords `true`/`false` are only
+/// valid in an `i1` position, so a Bool literal emitted verbatim into an i8/i64
+/// declaration is rejected ("constant expression type mismatch: got type 'i1'
+/// but expected 'i8'"). The integer spelling `1`/`0` is valid at every integer
+/// width, so this helper is width-agnostic and is the single rule every
+/// boolean constant initialiser must share (the plain-global printer adopted it
+/// on 2026-11-11; the `const` printer and the counted-loop phi seed now use it
+/// too). Do not special-case one declaration form: a Bool literal that reaches
+/// any declaration printer must lower through here.
+pub(crate) fn bool_literal_as_llvm_const(b: bool) -> &'static str {
+    if b {
+        "1"
+    } else {
+        "0"
+    }
+}
+
 /// Recursively evaluate a constant expression tree to a concrete f64.
 /// Used to fold `const m0: Float = 4.0 * pi * pi` into a literal before
 /// global emission, avoiding the `constant float 0` bug.
@@ -5488,7 +5510,7 @@ impl LlvmBackend {
                 Expr::Decimal(n) => {
                     format!("{}:{}", llvm_ty, int_literal_as_llvm_const(*n, &llvm_ty))
                 }
-                Expr::Bool(b) => format!("{}:{}", llvm_ty, if *b { "true" } else { "false" }),
+                Expr::Bool(b) => format!("{}:{}", llvm_ty, bool_literal_as_llvm_const(*b)),
                 Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => match inner.as_ref() {
                     Expr::Float(f) => format!("{}:{}", llvm_ty, float_to_llvm_str(-*f, &llvm_ty)),
                     Expr::Decimal(n) => {
@@ -5545,7 +5567,7 @@ impl LlvmBackend {
             let val_str = match expr {
                 Expr::Float(f) => float_to_llvm_str(*f, &llvm_ty),
                 Expr::Decimal(n) => int_literal_as_llvm_const(*n, &llvm_ty),
-                Expr::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
+                Expr::Bool(b) => bool_literal_as_llvm_const(*b).to_string(),
                 Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => match inner.as_ref() {
                     Expr::Float(f) => float_to_llvm_str(-*f, &llvm_ty),
                     Expr::Decimal(n) => int_literal_as_llvm_const(-*n, &llvm_ty),
@@ -5664,7 +5686,10 @@ impl LlvmBackend {
                 Some(Expr::Float(f)) => Some(float_to_llvm_str(*f, &llvm_ty)),
                 // 2026-11-11: Bool storage is i8, not i1 — `true`/`false`
                 // constants are invalid in an i8 global declaration.
-                Some(Expr::Bool(b)) => Some((if *b { "1" } else { "0" }).to_string()),
+                // 2026-11-30 (issue #176): routed through the shared
+                // `bool_literal_as_llvm_const` rule so every declaration form
+                // (const, plain global, phi seed) spells a Bool the same way.
+                Some(Expr::Bool(b)) => Some(bool_literal_as_llvm_const(*b).to_string()),
                 _ => None,
             };
             let val_str = literal.unwrap_or_else(|| zero.to_string());

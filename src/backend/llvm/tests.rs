@@ -15257,6 +15257,75 @@ fn test_arithmetic_const_expr_folds_into_global() {
     );
 }
 
+/// 2026-11-30 (issue #176): a top-level `const NAME: Bool = false;` emitted the
+/// `true`/`false` keyword into an i8 global, so LLVM rejected the module
+/// ("constant expression type mismatch: got type 'i1' but expected 'i8'"). Bool
+/// storage is an integer slot, so every boolean constant initialiser must lower
+/// to `1`/`0` — the same rule the plain-global `let` printer adopted on
+/// 2026-11-11. This pins both polarities and the absence of the keyword form.
+#[test]
+fn test_const_bool_global_emits_integer_constant() {
+    let src = r#"
+const FLAG: Bool = false;
+const ON: Bool = true;
+let seen: Int = 0;
+node run [seen == 0][seen == 1] { seen = 1; term; };
+"#;
+    let program = parse_bv_source(src);
+    let mut backend = LlvmBackend::new().with_type_universe(crate::type_universe::TypeUniverse::new());
+    let ir = backend.generate(&program, None);
+    assert!(
+        ir.contains("@FLAG = constant i8 0"),
+        "a `const Bool = false` must emit the integer 0 into its i8 global; got:\n{ir}"
+    );
+    assert!(
+        ir.contains("@ON = constant i8 1"),
+        "a `const Bool = true` must emit the integer 1 into its i8 global; got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("constant i8 true") && !ir.contains("constant i8 false"),
+        "a Bool const must never emit the `true`/`false` keyword into an i8 global; got:\n{ir}"
+    );
+}
+
+/// 2026-11-30 (issue #176) counted-loop phi seed: a Bool state field carried
+/// through the counted loop seeds its header phi from the literal initializer.
+/// The slot is i8, so the seed must be the integer 0/1 — the `true`/`false`
+/// keyword is only valid in i1 and produced `phi i8 [ false, %entry ]`
+/// (invalid IR). Same shared rule as the const/global printers.
+#[test]
+fn test_countdown_bool_field_phi_seeds_integer() {
+    let mut src = String::from(
+        "let count: Int = 0;\nlet total: Int = 1000;\nlet done: Bool = false;\n",
+    );
+    for i in 0..12 {
+        src.push_str(&format!("let f{i}: Float = 1.0;\n"));
+    }
+    src.push_str("node tick [count < total][count == total && done == true] {\n");
+    for i in 0..12 {
+        let b = (i + 1) % 12;
+        let c = (i + 2) % 12;
+        src.push_str(&format!(
+            "f{i} = f{i} * 0.5 + f{b} * 0.25 + f{c} * 0.125;\n"
+        ));
+    }
+    src.push_str("done = true;\ncount = count + 1;\n");
+    src.push_str("when count % 100 == 0 { print_float(f0); };\nterm;\n};\n");
+
+    let program = parse_bv_source(&src);
+    let mut backend =
+        LlvmBackend::new().with_type_universe(crate::type_universe::TypeUniverse::new());
+    let ir = backend.generate(&program, None);
+    assert!(
+        ir.contains("phi i8 [ 0, %entry ]"),
+        "a Bool field's counted-loop phi must seed with the integer 0; got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("phi i8 [ false") && !ir.contains("phi i8 [ true"),
+        "a Bool field's counted-loop phi must never seed with the true/false keyword; got:\n{ir}"
+    );
+}
+
 /// 2026-11-16 (thread-lane E3): a pinned program that needs the bump arena gets
 /// one slot triple per worker, and those slots survive the FieldMode promotion
 /// pass (the pass eliminates every field no txn body references, which is all of
