@@ -36,10 +36,6 @@ pub struct StageBlockPlugin {
     stage: StageKind,
     priority: u32,
     body: Vec<crate::ast::Statement>,
-    /// 2026-07-21: Raw pointer to PluginManager for Stage$.Insert$/List$/Remove$.
-    /// Set before evaluate_body is called. Safe because PluginManager outlives
-    /// the plugin evaluation and we only borrow mutably in the eval chain.
-    pm_ptr: std::cell::Cell<usize>,
 }
 
 impl StageBlockPlugin {
@@ -49,33 +45,18 @@ impl StageBlockPlugin {
             stage: block.stage,
             priority: block.priority,
             body: block.body,
-            pm_ptr: std::cell::Cell::new(0),
         }
-    }
-
-    /// Set the raw PluginManager pointer for Stage$ operations.
-    pub fn set_pm_ptr(&self, ptr: usize) {
-        self.pm_ptr.set(ptr);
-    }
-
-    /// Retrieve the PluginManager as &mut, if set.
-    fn get_pm(&self) -> Option<&mut PluginManager> {
-        let ptr = self.pm_ptr.get();
-        if ptr == 0 {
-            return None;
-        }
-        Some(unsafe { &mut *(ptr as *mut PluginManager) })
     }
 
     /// Evaluate the block's body statements using the new navigation engine.
     /// 2026-07-21: Replaced intrinsics::evaluate_statement with
     /// macros::eval::evaluate_stage_block for full navigation DSL support.
-    fn evaluate_body(
+    pub(super) fn evaluate_body(
         &self,
         program: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
+        mut pm: Option<&mut PluginManager>,
     ) -> Result<(), String> {
-        let mut pm = self.get_pm();
         macros::eval::evaluate_stage_block(&self.body, program, universe, self.stage, &mut pm)
     }
 }
@@ -94,7 +75,7 @@ impl Plugin for StageBlockPlugin {
         program: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
     ) -> Result<(), String> {
-        self.evaluate_body(program, universe)
+        self.evaluate_body(program, universe, None)
     }
 
     fn on_ir(&self, ir: &mut String) -> Result<(), String> {

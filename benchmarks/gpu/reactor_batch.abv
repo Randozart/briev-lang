@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+###
+gpu_schedule_buffer_reuse: 0;
+###
+const N: Int = 65536;
+
+let i: Int = 0;
+let j: Int = 0;
+let k: Int = 0;
+let input: Float[N];
+let scratch: Float[N];
+let intermediate: Float[N];
+let output: Float[N];
+
+async node first [i < N][i == N] {
+    scratch[i] = input[i] + 2.0;
+    i = i + 1;
+    term;
+};
+
+async node second [i == N && j < N][j == N] {
+    intermediate[j] = scratch[j] * scratch[j] + 3.0;
+    j = j + 1;
+    term;
+};
+
+async node third [i == N && j == N && k < N][k == N] {
+    output[k] = intermediate[k] - 5.0;
+    k = k + 1;
+    term;
+};

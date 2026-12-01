@@ -264,7 +264,7 @@ pub fn generate_bad_kernel(req: BadKernelReq<'_>) -> Result<BadKernel, String> {
         req.param, decls, req.param, text
     );
     let blob =
-        crate::backend::ptx::compile_cubin(&ptx, 0).unwrap_or_else(|| ptx.as_bytes().to_vec());
+        crate::backend::ptx::assemble_cubin(&ptx, 0)?.unwrap_or_else(|| ptx.as_bytes().to_vec());
     Ok(BadKernel {
         blob,
         block_threads,

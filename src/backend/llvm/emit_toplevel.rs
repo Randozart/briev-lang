@@ -5080,6 +5080,16 @@ impl LlvmBackend {
             .unwrap_or_else(|| "i64".to_string())
     }
 
+    // The executable entry owns @main. Briev defns keep source names for
+    // type and ABI queries and use a separate symbol for emission.
+    pub(super) fn definition_symbol<'a>(&self, name: &'a str) -> &'a str {
+        if name == "main" && !self.ctx.is_shared_lib && self.ctx.defn_needs_state.contains_key(name) {
+            "__briev.script.main"
+        } else {
+            name
+        }
+    }
+
     pub(super) fn emit_definition(&mut self, out: &mut String, spec: DefinitionEmitSpec<'_>) {
         // 2026-11-25 (stage C): every function body is a fresh epoch — plain
         // defns previously shared the caller's epoch, so a harvested fact from
@@ -5166,14 +5176,10 @@ impl LlvmBackend {
             .as_ref()
             .and_then(|ot| ot.all_types().into_iter().next())
             .or_else(|| d.outputs.first().cloned());
-        // 2026-08-05 (Phase 6): there is no `main` in Briev. The entry point is
-        // whichever node fires first (reactor-driven). User declarations named
-        // `main` are rejected by name-collision with the runtime `@main`, so no
-        // renaming is performed here.
         let ll_name = self
             .definition_symbol_override
             .take()
-            .unwrap_or_else(|| d.name.clone());
+            .unwrap_or_else(|| self.definition_symbol(&d.name).to_owned());
         if self.ctx.is_shared_lib {
             write!(out, "define dso_local {} @{}(", ll_ret_ty, ll_name).ok();
         } else {
@@ -5928,7 +5934,9 @@ impl LlvmBackend {
             }
         }
         fn stmt_may_trap(stmt: &Statement) -> bool {
-            if matches!(stmt, Statement::Trap | Statement::Halt) {
+            // 2026-11-30: a process exit in a Briev defn also violates
+            // willreturn. LTO could erase the synthesized entry invoking it.
+            if matches!(stmt, Statement::Trap | Statement::Halt | Statement::EndProgram(_)) {
                 return true;
             }
             let mut nested = false;

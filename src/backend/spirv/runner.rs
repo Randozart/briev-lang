@@ -133,6 +133,9 @@ pub struct RunnerKernel {
     /// `.spirv` field keeps serving the Vulkan/OpenCL lanes; `build_ptx_
     /// kernels` blobs are merged in by the compile pipeline (compile.rs).
     pub ptx: Vec<u8>,
+    /// Projected scalar loads proven by the CUDA emitter. An empty list
+    /// proves no loads. None retains the conservative touched-field set.
+    pub cuda_scalar_reads: Option<Vec<String>>,
     /// 2026-09-18 (P1 lane-coverage fix): each block IS one work item.
     /// The lane-mapped reduction needs all32 lanes of each warp alive for
     /// full d-coverage; the grid must be `count` blocks (not
@@ -369,7 +372,12 @@ pub fn gated_reuse_map(
 /// Emit a C `BrievField[]` table from a row subset. Empty tables get a
 /// dummy row (zero-size C arrays are invalid; the runtime never iterates it
 /// because the desc's n_fields is 0).
-fn emit_briev_field_table(out: &mut String, table_name: &str, rows: &[&RunnerField]) {
+fn emit_briev_field_table(
+    out: &mut String,
+    table_name: &str,
+    rows: &[&RunnerField],
+    array_write_flag: impl Fn(&RunnerField) -> u32,
+) {
     out.push_str(&format!("static BrievField {}[] = {{\n", table_name));
     if rows.is_empty() {
         out.push_str("    { 0, 0, 0, 0, 0, 0, 0 },\n");
@@ -382,12 +390,133 @@ fn emit_briev_field_table(out: &mut String, table_name: &str, rows: &[&RunnerFie
                 f.offset,
                 f.elem_bytes,
                 f.count,
-                if f.is_array { 1 } else { 0 },
+                if f.is_array { array_write_flag(f) } else { 0 },
                 f.proj_offset
             ));
         }
     }
     out.push_str("};\n");
+}
+
+fn emit_cuda_scalar_inputs(out: &mut String, kernels: &[RunnerKernel], fields: &[RunnerField]) {
+    let mut entries = String::new();
+    for (index, kernel) in kernels.iter().enumerate() {
+        let rows = kernel.cuda_scalar_reads.as_ref().and_then(|reads| {
+            if kernel.ptx.is_empty() {
+                return None;
+            }
+            let rows: Vec<_> = fields
+                .iter()
+                .filter(|field| !field.is_array && reads.contains(&field.name))
+                .collect();
+            (rows.len() == reads.len()).then_some(rows)
+        });
+        let Some(rows) = rows else {
+            entries.push_str("    { NULL, 0 },\n");
+            continue;
+        };
+        let name = format!("k{index}_cuda_scalars");
+        emit_briev_field_table(out, &name, &rows, |_| 0);
+        entries.push_str(&format!("    {{ {name}, {} }},\n", rows.len()));
+    }
+    out.push_str("static const struct { const BrievField *fields; uint32_t count; } cuda_scalar_inputs[] = {\n");
+    out.push_str(&entries);
+    out.push_str("};\n");
+}
+
+/// 2026-11-30: derive a recording candidate from flat CUDA dispatches in
+/// scheduler order. Runtime guards still run, and replay requires an exact
+/// command match. Removing this table leaves observed-batch replay intact.
+fn cuda_replay_candidate(
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+    consts: &HashMap<String, Expr>,
+) -> Option<Vec<(usize, i64)>> {
+    let schedule = schedule?;
+    if kernels.is_empty()
+        || schedule.order.len() != kernels.len()
+        || !schedule.fusions.is_empty()
+        || schedule.chain_fusion.is_some()
+    {
+        return None;
+    }
+    let integer_consts = consts
+        .iter()
+        .filter_map(|(name, expr)| match expr {
+            Expr::Decimal(value) => Some((name.clone(), *value)),
+            _ => None,
+        })
+        .collect();
+    schedule
+        .order
+        .iter()
+        .map(|name| {
+            let (index, kernel) = kernels.iter().enumerate().find(|(_, k)| k.name == *name)?;
+            if !supports_cuda_replay_candidate(kernel) {
+                return None;
+            }
+            let count = eval_count(&kernel.count_expr, &integer_consts)?;
+            (count > 0).then_some((index, count))
+        })
+        .collect()
+}
+
+fn supports_cuda_replay_candidate(kernel: &RunnerKernel) -> bool {
+    kernel.domain == KernelDomain::Shared
+        && kernel.name == kernel.owner
+        && !kernel.ptx.is_empty()
+        && kernel.cuda_scalar_reads.as_ref().is_some_and(Vec::is_empty)
+        && kernel.geometry == DispatchGeometry::Plain
+        && kernel.work_cols.is_none()
+        && !kernel.cooperative
+        && !kernel.tiled
+        && !kernel.tensor
+        && !kernel.ptx_tensor
+        && !kernel.fused_mma
+}
+
+fn emit_cuda_replay_candidate(out: &mut String, candidate: &[(usize, i64)]) {
+    out.push_str(
+        "static const struct { uint32_t kernel; uint64_t items; } cuda_replay_candidate[] = {\n",
+    );
+    for (index, count) in candidate {
+        out.push_str(&format!("    {{ {index}, {count}ULL }},\n"));
+    }
+    out.push_str("    { 0, 0 },\n};\n");
+}
+
+/// 2026-11-29: ordinary runner kernels can use the schedule's node write set
+/// for readback. Retain touched-array staging for raw images and transformed
+/// schedules until each emitted image carries its own effects. To undo this
+/// selection, emit the conservative write flag for every touched array.
+fn runner_write_set<'a>(
+    kernel: &RunnerKernel,
+    program: &[TopLevel],
+    schedule: Option<&'a crate::analysis::gpu_schedule::GpuSchedule>,
+) -> Option<&'a [String]> {
+    let schedule = schedule?;
+    let name = &kernel.name;
+    if name != &kernel.owner || program.iter().any(|item| {
+        matches!(item, TopLevel::BadFn(f) if &f.name == name && f.target.as_deref() == Some("ptx"))
+    }) {
+        return None;
+    }
+    if schedule
+        .fusions
+        .iter()
+        .any(|f| &f.producer == name || &f.consumer == name)
+        || schedule
+            .chain_fusion
+            .as_ref()
+            .is_some_and(|f| &f.producer == name || &f.middle == name || &f.consumer == name)
+    {
+        return None;
+    }
+    schedule
+        .writes
+        .iter()
+        .find(|(node, _)| node == name)
+        .map(|(_, fields)| fields.as_slice())
 }
 
 fn c_ident(name: &str) -> String {
@@ -501,15 +630,20 @@ fn emit_scalar_read(
                     fname
                 ));
             };
-            let t = if fd.type_is_float {
-                "double"
-            } else {
-                "long long"
+            if *k < 0 || *k as u64 >= fd.count {
+                return Err(format!("index {k} exceeds array '{fname}' with {} elements", fd.count));
+            }
+            let t = match (fd.type_is_float, fd.elem_bytes) {
+                (true, 4) => "float",
+                (true, 8) => "double",
+                (false, 8) => "int64_t",
+                (false, 4) => "int32_t",
+                (false, 2) => "int16_t",
+                (false, 1) => "int8_t",
+                _ => return Err(format!("unsupported host observation width for '{fname}'")),
             };
-            out.push_str(&format!(
-                "(*({}*)(state + {} + {} * {}))",
-                t, fd.offset, k, fd.elem_bytes
-            ));
+            let delta = *k as u64 * u64::from(fd.elem_bytes);
+            out.push_str(&format!("ABV_INDEX({t}, {}, {})", fd.offset + delta, fd.proj_offset + delta));
             Ok(())
         }
         other => Err(format!(
@@ -583,6 +717,169 @@ fn emit_host_stmt(
 /// Emit the full self-contained runner C source. `kernels` = one entry per
 /// eligible node; each SPIR-V binary is a separate module whose entry point
 /// is "main".
+// 2026-11-29 (ABV runner parity): keep array observations on the CLI
+// after switching to the same executable scheduler as the build artifact.
+fn emit_run_summary(out: &mut String, fields: &[RunnerField]) {
+    out.push_str("#ifdef BRIEV_RUN_SUMMARY\n");
+    for field in fields.iter().filter(|f| f.is_array && f.count > 0) {
+        let (ty, spec, cast) = match (field.elem_bytes, field.type_is_float) {
+            (2, _) => ("uint16_t", "0x%04x", "(unsigned)"),
+            (4, true) => ("float", "%.4f", "(double)"),
+            (8, true) => ("double", "%.4f", ""),
+            (1, _) => ("int8_t", "%lld", "(long long)"),
+            (4, _) => ("int32_t", "%lld", "(long long)"),
+            (8, _) => ("int64_t", "%lld", "(long long)"),
+            _ => continue,
+        };
+        let first = field.offset;
+        let last_index = field.count - 1;
+        let last = first + last_index * u64::from(field.elem_bytes);
+        let name = &field.name;
+        out.push_str(&format!(
+            "  {{ {ty} first, last; memcpy(&first, state + {first}, sizeof(first)); memcpy(&last, state + {last}, sizeof(last)); printf(\"[run]   {name}[0] = {spec} | {name}[{last_index}] = {spec}\\n\", {cast}first, {cast}last); }}\n"
+        ));
+    }
+    out.push_str("#endif\n");
+}
+
+/// The C binding table and native import share these checked representations.
+#[derive(Clone, Copy)]
+pub enum AbvElement {
+    I64,
+    F32,
+}
+
+impl AbvElement {
+    pub fn c_name(self) -> &'static str {
+        match self {
+            Self::I64 => "BRIEV_ABV_I64",
+            Self::F32 => "BRIEV_ABV_F32",
+        }
+    }
+}
+
+pub struct AbvPort {
+    pub name: String,
+    pub element: AbvElement,
+    pub count: u64,
+    pub input: bool,
+    pub output: bool,
+}
+
+pub struct RunnerArtifact {
+    pub source: String,
+    /// Present only when the whole schedule supports typed host calls.
+    pub ports: Option<Vec<AbvPort>>,
+}
+
+fn abv_array_type(
+    fields: &HashMap<String, crate::ast::Type>,
+    builder: &mut SpirvBuilder,
+    field: &RunnerField,
+) -> Option<AbvElement> {
+    use crate::casting::graph::SpirvShape;
+    let crate::ast::Type::Vector(element, dims) = fields.get(&field.name)? else {
+        return None;
+    };
+    if dims.len() != 1 || field.count == 0 {
+        return None;
+    }
+    match (builder.shape_of(element).ok()?, field.elem_bytes) {
+        (
+            SpirvShape::Int {
+                bits: 64,
+                signed: true,
+            },
+            8,
+        ) => Some(AbvElement::I64),
+        (SpirvShape::Float { bits: 32 }, 4) => Some(AbvElement::F32),
+        _ => None,
+    }
+}
+
+fn emit_abv_fields(
+    out: &mut String,
+    source: (&[TopLevel], &[RunnerField]),
+    seed: &[String],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+    builder: &mut SpirvBuilder,
+) -> Vec<AbvPort> {
+    let (program, fields) = source;
+    let types = collect_state_fields(program)
+        .into_iter()
+        .map(|field| (field.name, field.ty))
+        .collect();
+    let mut ports = Vec::new();
+    out.push_str("static const AbvField abv_fields[] = {\n");
+    for field in fields {
+        let Some(element) = abv_array_type(&types, builder, field) else {
+            continue;
+        };
+        // Eligibility below excludes kernels with unknown emitted writes.
+        let input = seed.contains(&field.name);
+        let output = schedule.is_some_and(|schedule| {
+            schedule
+                .writes
+                .iter()
+                .any(|(_, writes)| writes.contains(&field.name))
+        });
+        out.push_str(&format!(
+            "  {{ \"{}\", {}, {}, {}, {}, {}, {} }},\n",
+            field.name,
+            element.c_name(),
+            field.count,
+            field.offset,
+            field.count * u64::from(field.elem_bytes),
+            u32::from(input),
+            u32::from(output),
+        ));
+        if input || output {
+            ports.push(AbvPort {
+                name: field.name.clone(),
+                element,
+                count: field.count,
+                input,
+                output,
+            });
+        }
+    }
+    out.push_str("  {0},\n};\n");
+    ports
+}
+
+fn supports_abv_host(
+    program: &[TopLevel],
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+) -> bool {
+    !kernels.is_empty()
+        && kernels.iter().all(|kernel| {
+            kernel.domain == KernelDomain::Shared
+                && kernel.image_plans.is_empty()
+                && runner_write_set(kernel, program, schedule).is_some()
+        })
+}
+
+fn emit_abv_entry(out: &mut String, supported: bool) {
+    out.push_str("#else\n#define ABV_STATUS(status) ((status) != BRIEV_ABV_OK)\n#endif\n");
+    out.push_str(
+        "static int abv_fail(int status) {\n#ifdef BRIEV_ABV_PREPARED\n  if (abv_session) return status;\n#endif\n  (briev_accel_shutdown)(); return ABV_STATUS(status); }\n",
+    );
+    out.push_str("#ifndef ABV_INDEX\n#define ABV_INDEX(t,h,p) (*(t*)(state+(h)))\n#endif\n");
+    out.push_str("int main(void) {\n");
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    if !supported {
+        out.push_str("  return BRIEV_ABV_UNSUPPORTED;\n");
+    }
+    out.push_str("  AbvBinding resolved[sizeof(abv_fields) / sizeof(abv_fields[0])];\n");
+    out.push_str(
+        "  if (!abv_resolve(bindings, count, abv_fields, sizeof(resolved) / sizeof(resolved[0]) - 1, resolved)) return BRIEV_ABV_INVALID_BINDING;\n",
+    );
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n  if (abv_session) goto schedule_prepared;\n#endif\n  memset(state, 0, sizeof(state));\n#endif\n");
+    out.push_str("  seed_state();\n");
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n  abv_copy_inputs(resolved, count, state);\n#endif\n");
+}
+
 pub fn emit_runner(
     program: &[TopLevel],
     universe: &TypeUniverse,
@@ -590,6 +887,16 @@ pub fn emit_runner(
     kernels: &[RunnerKernel],
     schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
 ) -> Result<String, String> {
+    Ok(emit_runner_artifact(program, universe, int_bits, kernels, schedule)?.source)
+}
+
+pub fn emit_runner_artifact(
+    program: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+    kernels: &[RunnerKernel],
+    schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
+) -> Result<RunnerArtifact, String> {
     let reuse = gated_reuse_map(schedule);
     let layout = ssbo_layout(
         program,
@@ -697,7 +1004,12 @@ pub fn emit_runner(
     // The GLOBAL table — host layout, scalar reads, prints (all buffer
     // fields). Phase 3 enablement: the per-kernel tables below are what
     // each desc actually packs; this one is the union for diagnostics.
-    emit_briev_field_table(&mut out, "fields", &fields.iter().collect::<Vec<_>>());
+    emit_briev_field_table(
+        &mut out,
+        "fields",
+        &fields.iter().collect::<Vec<_>>(),
+        |_| 1,
+    );
     // Phase 3 enablement: the program SEED table — input arrays only (their
     // first-use txn reads them). The one-time resident seed uploads these;
     // kernel-written arrays are device-produced. Write-first reuse targets
@@ -707,14 +1019,19 @@ pub fn emit_runner(
         .iter()
         .filter(|f| seed_names.iter().any(|n| n == &f.name))
         .collect();
-    emit_briev_field_table(&mut out, "seed_fields", &seed_rows);
+    emit_briev_field_table(&mut out, "seed_fields", &seed_rows, |_| 1);
     // Per-kernel touched tables — no kernel packs a field it does not touch.
     for (i, k) in kernels.iter().enumerate() {
         let rows: Vec<&RunnerField> = fields
             .iter()
             .filter(|f| k.touched_fields.iter().any(|n| n == &f.name))
             .collect();
-        emit_briev_field_table(&mut out, &format!("k{}_fields", i), &rows);
+        let writes = runner_write_set(k, program, schedule);
+        emit_briev_field_table(&mut out, &format!("k{}_fields", i), &rows, |f| {
+            writes.map_or(crate::accel_rt::BRIEV_FIELD_WRITE_UNKNOWN, |fields| {
+                u32::from(fields.contains(&f.name))
+            })
+        });
     }
     // 2026-09-02 (plan 2026-09-02-image-and-dehashtag, revised): the image
     // tables — one shared table per kernel set (the kernel's SSBO excluded
@@ -830,16 +1147,33 @@ pub fn emit_runner(
     // Scheduler: one pass per iteration, declared node order, exit on
     // convergence. Kernel nodes dispatch resident-mode and fast-forward
     // their counter; host nodes run their scalar bodies.
-    out.push_str("int main(void) {\n");
-    out.push_str("  seed_state();\n");
-    out.push_str(
-        "  if (!briev_accel_init(descs, N_KERNELS)) { fprintf(stderr, \"briev: no GPU device available\\n\"); return 1; }\n",
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n");
+    emit_cuda_scalar_inputs(&mut out, kernels, &fields);
+    let candidate = cuda_replay_candidate(kernels, schedule, &consts).unwrap_or_default();
+    emit_cuda_replay_candidate(&mut out, &candidate);
+    out.push_str(include_str!("abv_prepared.inc"));
+    out.push_str("#endif\n");
+    out.push_str(include_str!("abv_host.inc"));
+    let ports = emit_abv_fields(
+        &mut out,
+        (program, &fields),
+        &seed_names,
+        schedule,
+        &mut SpirvBuilder::new().with_universe(universe, int_bits),
     );
+    let supported = supports_abv_host(program, kernels, schedule);
+    emit_abv_entry(&mut out, supported);
+    out.push_str(
+        "  if (!briev_accel_init(descs, N_KERNELS)) { fprintf(stderr, \"briev: no GPU device available\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }\n",
+    );
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\nschedule_prepared: ;\n#endif\n");
     out.push_str("  long guard = 0;\n");
     out.push_str("  for (;;) {\n");
     out.push_str(
-        "    if (++guard > 2000000000L) { fprintf(stderr, \"briev: run cap reached\\n\"); break; }\n",
+        "    if (++guard > 2000000000L) { fprintf(stderr, \"briev: run cap reached\\n\"); return abv_fail(BRIEV_ABV_RUN_LIMIT); }\n",
     );
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n    if (abv_fault) return BRIEV_ABV_DEVICE_ERROR;\n#endif\n");
     out.push_str("    int fired = 0;\n");
     let mut done_label_used = false;
     // 2026-09-14 (gpu_schedule Phase 1): iterate the node DAG's
@@ -960,9 +1294,13 @@ pub fn emit_runner(
     // projection back before dumping scalars. Without this, device-local
     // runs (device-local working set ON) printed the PRIME launch's stale
     // values and multi-row cooperative results never reached the host.
+    out.push_str("#ifdef BRIEV_ABV_LIBRARY\n");
+    out.push_str("#ifdef BRIEV_ABV_PREPARED\n  if (abv_session) return abv_fault ? BRIEV_ABV_DEVICE_ERROR : BRIEV_ABV_OK;\n#endif\n");
+    out.push_str("  abv_copy_outputs(resolved, count, state);\n  (briev_accel_shutdown)();\n  return BRIEV_ABV_OK;\n#else\n");
     for (i, k) in kernels.iter().enumerate() {
         out.push_str(&format!("  briev_accel_download({}, state);\n", i));
     }
+    emit_run_summary(&mut out, &fields);
     // Observability: dump scalar state.
     for f in &fields {
         if f.is_array {
@@ -982,8 +1320,11 @@ pub fn emit_runner(
             ));
         }
     }
-    out.push_str("  briev_accel_shutdown();\n  return 0;\n}\n");
-    Ok(out)
+    out.push_str("  briev_accel_shutdown();\n  return 0;\n#endif\n}\n");
+    Ok(RunnerArtifact {
+        source: out,
+        ports: supported.then_some(ports),
+    })
 }
 
 /// 2026-10-01 (KernelPlan Phase 2.4, plan
@@ -1122,6 +1463,7 @@ pub(crate) fn emit_node_kernel(
         // 2026-09-17 (M2.0): the SPIR-V producer carries no CUDA image;
         // compile.rs merges build_ptx_kernels blobs in by node name.
         ptx: Vec::new(),
+        cuda_scalar_reads: None,
         block_per_workitem: false,
         geometry: DispatchGeometry::Plain,
         owner: name.clone(),
@@ -1409,14 +1751,14 @@ fn dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> String {
     // exactly what the retired `dispatch_with_split` emitted.
     if let DispatchGeometry::Split { factor } = k.geometry {
         return format!(
-            "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci} * {factor})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci} * {factor})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     if k.fused_mma {
         // Phase 4b mma rung: one 16-row block per 32·nwarps lanes; the count
         // expr is the WORK count (M·N); ny = count / (16·on) blocks.
         return format!(
-            "      long long g_{ci} = n_{ci} / {};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, {}, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n",
+            "      long long g_{ci} = n_{ci} / {};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, {}, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n",
             k.fused_mma_blocks_div, k.block_threads
         );
     }
@@ -1448,7 +1790,7 @@ fn dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> String {
     if !k.ptx.is_empty() && k.tiled {
         let spirv = spirv_dispatch_geometry_stmt(k, kidx, ci);
         return format!(
-            "      if (briev_accel_cuda_lane()) {{\n        if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n      }} else {{\n{spirv}      }}\n"
+            "      if (briev_accel_cuda_lane()) {{\n        if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n      }} else {{\n{spirv}      }}\n"
         );
     }
     spirv_dispatch_geometry_stmt(k, kidx, ci)
@@ -1469,7 +1811,7 @@ fn ptx_tensor_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) ->
         // from the S3b single-warp warp-tile (also 64-thread blocks,
         // but shared_bytes=0) so the mw grid math applies.
         return format!(
-            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, n_{ci} / 64, 1)) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, n_{ci} / 64, 1)) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     // PTX tensor warp-tile (S3b): one 32×16 C tile per 32-lane block,
@@ -1477,7 +1819,7 @@ fn ptx_tensor_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) ->
     // fast-forward), blocks = count/(32*16). nx=32 → the driver's
     // launch_dev2d dispatches exactly ny blocks.
     format!(
-        "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, 32, n_{ci} / (32 * 16))) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+        "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({kidx}, state, 32, n_{ci} / (32 * 16))) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
     )
 }
 
@@ -1497,7 +1839,7 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
         // (16 * 16).
         let r = k.tensor_tile_rows;
         return format!(
-            "      long long w_{ci} = (n_{ci} / (16 * {r} * 64)) * 32;\n      if (w_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, w_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      long long w_{ci} = (n_{ci} / (16 * {r} * 64)) * 32;\n      if (w_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, w_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     if k.tiled {
@@ -1514,7 +1856,7 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
         // small-N sweep (BUGS.md, the small-N entry).
         let local_x = gemm::THREADS * gemm::THREADS;
         return format!(
-            "      long long g_{ci} = (n_{ci} / (64 * 64)) * {local_x};\n      if (g_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+            "      long long g_{ci} = (n_{ci} / (64 * 64)) * {local_x};\n      if (g_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, g_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
         );
     }
     if k.cooperative {
@@ -1525,13 +1867,13 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
         // 2026-09-01: was `(n + 31) / 32` rows, which launched 32x too few
         // workgroups under the local_x-divided geometry (128 of 4096 rows).
         return format!(
-            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, 32, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n",
+            "      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, 32, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n",
             kidx
         );
     }
     if let Some(cols) = k.work_cols {
         return format!(
-            "      long long rows_{ci} = (n_{ci} + {cols} - 1) / {cols};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, {cols}, rows_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n",
+            "      long long rows_{ci} = (n_{ci} + {cols} - 1) / {cols};\n      if (n_{ci} > 0 && !briev_accel_launch_resident_2d({}, state, {cols}, rows_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n",
             kidx
         );
     }
@@ -1542,7 +1884,7 @@ fn spirv_dispatch_geometry_stmt(k: &RunnerKernel, kidx: usize, ci: &str) -> Stri
     // block_per_workitem is set in the desc (Vulkan/SPIR-V ignores it —
     // serial semantics, each thread = one work item).
     format!(
-        "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return 1; }}\n"
+        "      if (n_{ci} > 0 && !briev_accel_launch_resident({kidx}, state, n_{ci})) {{ fprintf(stderr, \"briev: dispatch failed\\n\"); return abv_fail(BRIEV_ABV_DEVICE_ERROR); }}\n"
     )
 }
 
@@ -1748,6 +2090,7 @@ mod dispatch_tests {
             shared_bytes: 0,
             touched_fields: Vec::new(),
             ptx: Vec::new(),
+            cuda_scalar_reads: None,
             block_per_workitem: false,
             geometry: DispatchGeometry::Plain,
             owner: "k".into(),
@@ -1755,6 +2098,33 @@ mod dispatch_tests {
         };
         overrides(&mut k);
         k
+    }
+
+    #[test]
+    fn readback_uses_node_writes_for_ordinary_kernels() {
+        use crate::analysis::gpu_schedule::{Fusion, GpuSchedule};
+
+        let mut k = kernel(&mut |k| k.owner = k.name.clone());
+        let mut schedule = GpuSchedule {
+            writes: vec![(k.name.clone(), vec!["out".into()])],
+            ..GpuSchedule::default()
+        };
+        let writes = runner_write_set(&k, &[], Some(&schedule)).unwrap();
+        assert_eq!(writes, ["out"]);
+        assert!(runner_write_set(&k, &[], None).is_none());
+
+        schedule.fusions.push(Fusion {
+            producer: k.name.clone(),
+            consumer: "scale".into(),
+            scale: 2.0,
+            out_field: "scaled".into(),
+            in_field: "out".into(),
+        });
+        assert!(runner_write_set(&k, &[], Some(&schedule)).is_none());
+
+        schedule.fusions.clear();
+        k.owner = "split_producer".into();
+        assert!(runner_write_set(&k, &[], Some(&schedule)).is_none());
     }
 
     /// 2026-09-30 (GEMM 4096³ CUDA IMA fix): a dual-image tensor kernel

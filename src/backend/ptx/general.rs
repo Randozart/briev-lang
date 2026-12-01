@@ -2227,10 +2227,10 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    /// Identifier read in value position: a let-bound local reads its
-    /// register (f32 locals only — the index var is u32 and lives in index
-    /// positions, never value positions); otherwise a baked const or a
-    /// state scalar field.
+    /// Identifier read in value position: a bound Float local, the virtual
+    /// work-item index converted to binary32, a constant, or a state scalar.
+    /// 2026-11-30: the mixed integer/Float runner exposed that treating the
+    /// virtual index as a state scalar loaded the host counter for every lane.
     fn emit_ident_read(
         &mut self,
         name: &str,
@@ -2238,11 +2238,16 @@ impl<'a> Gen<'a> {
         decl: &mut String,
         body: &mut String,
     ) -> Result<(), String> {
-        if let Some(reg) = self.regs.get(name).cloned() {
-            if reg.starts_with("%f") {
+        match self.regs.get(name) {
+            Some(reg) if reg == self.gid => {
+                body.push_str(&format!("    cvt.rn.f32.u32 {out}, {reg};\n"));
+                return Ok(());
+            }
+            Some(reg) if reg.starts_with("%f") => {
                 body.push_str(&format!("    mov.f32 {}, {};\n", out, reg));
                 return Ok(());
             }
+            _ => {}
         }
         if let Some(Expr::Decimal(n)) = self.consts.get(name) {
             // ptxas rejects integer literals in .f32 position (as does the
@@ -3964,8 +3969,10 @@ mod tests {
                 .any(|l| l.trim().starts_with("mul.lo.u32") && l.trim_end().ends_with(", 4;")),
             "d0 = lane*4: {ptx}"
         );
-        // No scalar f32 load survives — every global read rides a quad.
-        assert!(!ptx.contains("ld.global.f32"), "scalar loads remain: {ptx}");
+        // The q/k/v reads still ride quads. Each strip reads its incoming
+        // accumulator once and publishes both the accumulator and result.
+        assert_eq!(ptx.matches("ld.global.f32").count(), 4, "{ptx}");
+        assert_eq!(ptx.matches("st.global.f32").count(), 8, "{ptx}");
         assert_ptx_well_formed(&ptx);
     }
 
@@ -4885,6 +4892,42 @@ struct DeferredRegionParts {
     l_name: String,
 }
 
+impl DeferredRegionParts {
+    /// 2026-11-30: relate the promoted update to the exact cell read by the
+    /// normalizer. The binders can differ even though they enumerate the
+    /// same dimension. This licenses a single write-back per reduced cell.
+    fn accumulator_cell(&self) -> Option<(&str, &Expr)> {
+        use crate::ast::BinaryOpKind::{Add, Div};
+        let [Statement::Assign(lhs, Expr::BinaryOp(Add, previous, term))] =
+            self.acc_stmts.as_slice()
+        else {
+            return None;
+        };
+        if lhs != previous.as_ref() {
+            return None;
+        }
+        let mut term = (**term).clone();
+        if rewrite_j_expr(
+            &mut term,
+            &[(String::new(), Expr::Identifier(self.acc_buf.clone()))],
+        ) {
+            return None;
+        }
+        let Statement::Assign(_, Expr::BinaryOp(Div, numerator, _)) = &self.norm_stmt else {
+            return None;
+        };
+        let Expr::Index(_, index) = numerator.as_ref() else {
+            return None;
+        };
+        let mut update = lhs.clone();
+        rewrite_j_expr(
+            &mut update,
+            &[(self.dc.clone(), Expr::Identifier(self.dc2.clone()))],
+        );
+        (update == **numerator).then_some((self.acc_buf.as_str(), index.as_ref()))
+    }
+}
+
 /// 2026-10-02 (float4): the d strip register inputs — the
 /// [`Gen::deferred_d_regs`] spec (PartialStore precedent; keeps the
 /// method at 3 params).
@@ -5342,10 +5385,20 @@ impl Gen<'_> {
             // ── deferred normalize: strips own d; l broadcast; global stores ──
             let saved_l2 = self.regs.insert(parts.l_name.clone(), l_tot.to_string());
             self.strip_acc = Some((parts.acc_buf.clone(), parts.dc.clone(), a_regs.to_vec()));
+            let cell = parts
+                .accumulator_cell()
+                .filter(|(buffer, _)| self.elem_bytes(buffer) == Ok(4));
+            let published = cell.map(|_| self.elect_accumulator_publisher(decl, body));
             for i in 0..strips {
                 self.active_strip = i;
                 self.regs.insert(parts.dc.clone(), d_regs[i].clone());
+                if let Some(cell) = cell {
+                    self.materialize_accumulator(cell, &a_regs[i], decl, body)?;
+                }
                 self.emit_stmt(&parts.norm_stmt, decl, body)?;
+            }
+            if let Some(label) = published {
+                body.push_str(&format!("{label}:\n    bar.sync 0;\n"));
             }
             self.strip_acc = None;
             match saved_l2 {
@@ -5358,6 +5411,43 @@ impl Gen<'_> {
             }
         }
         let _ = warps;
+        Ok(())
+    }
+
+    /// 2026-11-30: the merge assigns the same cell to each warp. One warp
+    /// must own the read-modify-write and normalization. Other warps
+    /// rejoin after publishing, before any following kernel statements.
+    fn elect_accumulator_publisher(&mut self, decl: &mut String, body: &mut String) -> String {
+        let tid = self.fresh_r();
+        let skip = self.fresh_p();
+        let label = format!("accumulator_published_{}", &skip[2..]);
+        decl.push_str(&format!("    .reg .u32 {tid};\n    .reg .pred {skip};\n"));
+        body.push_str(&format!(
+            "    mov.u32 {tid}, %tid.x;\n    setp.ge.u32 {skip}, {tid}, 32;\n    @{skip} bra {label};\n"
+        ));
+        label
+    }
+
+    /// 2026-11-30: publish the observable binary32 accumulator in the unsplit
+    /// tail. The register contains the reduction contribution so the prior
+    /// array element still participates in the source's additive update.
+    fn materialize_accumulator(
+        &mut self,
+        cell: (&str, &Expr),
+        value: &str,
+        decl: &mut String,
+        body: &mut String,
+    ) -> Result<(), String> {
+        let (buffer, index) = cell;
+        let offset = self
+            .field_off(buffer)
+            .ok_or_else(|| format!("array '{buffer}' has no projection for readback"))?;
+        let address = self.array_addr(buffer.into(), offset, 4, index, decl, body)?;
+        let prior = self.fresh_f();
+        decl.push_str(&format!("    .reg .f32 {prior};\n"));
+        body.push_str(&format!("    ld.global.f32 {prior}, [{address}];\n"));
+        body.push_str(&format!("    add.f32 {value}, {prior}, {value};\n"));
+        body.push_str(&format!("    st.global.f32 [{address}], {value};\n"));
         Ok(())
     }
 

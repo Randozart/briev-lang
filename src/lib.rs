@@ -71,6 +71,7 @@ pub mod meta_vocab;
 pub mod normalize_types;
 pub mod packages;
 pub mod parser;
+pub mod abv_import;
 pub mod pipeline;
 pub mod plugin;
 pub mod proof_engine;
@@ -100,6 +101,7 @@ pub mod watch;
 pub mod wrapper;
 
 pub mod doc;
+pub mod mermaid;
 
 pub mod optimizer;
 pub mod registry;

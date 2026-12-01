@@ -44,6 +44,7 @@ pub mod kernel_plan;
 pub mod layout_optimizer;
 pub mod licm;
 pub mod lifecycle;
+pub mod reactor_proof;
 pub mod loop_carried;
 pub mod loop_shape;
 pub mod modulo_partition;

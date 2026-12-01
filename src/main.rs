@@ -43,12 +43,14 @@ fn main() {
     let result = match args[1].as_str() {
         "build" => run_build(&args[2..]),
         "run" => {
-            // brievc run x.abv — compile + drive the GPU runtime in-process.
+            // The GPU build links and runs the generated host runner.
             let mut run_args: Vec<String> = vec!["--run".into()];
             run_args.extend(args[2..].iter().cloned());
             run_build(&run_args)
         }
         "check" => run_check(&args[2..]),
+        "mermaid" => run_reactor_view(&args[2..], false),
+        "reactor-proof" => run_reactor_view(&args[2..], true),
         "derive" => run_derive(&args[2..]),
         "accept" => run_accept(&args[2..]),
         "library" | "lib" => library::run_library_mode(&args[2..]),
@@ -173,7 +175,7 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         name
     );
     writeln!(out, 
-        "  {} build <file.bv> --backend <name> Select backend: llvm, circt, webstack, gpu",
+        "  {} build <file.bv> --backend <name> Select backend: llvm, circt, webstack, gpu, spirv, vulkan, ptx",
         name
     );
     writeln!(out, 
@@ -186,6 +188,16 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
     );
     writeln!(out, 
         "  {} build <file.bv> --emit-hir             Emit canonical HIR at Typed/Provenanced",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} reactor-proof <file.bv>         Report reactor flow evidence",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} mermaid <file.bv>               Print a Mermaid reactor graph",
         name
     );
     writeln!(out, 
@@ -307,6 +319,11 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
     );
     writeln!(out, 
         "  {} link <library.so/a/o>         Analyze a foreign library for frgn declarations",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} link <program_runner.c>       Build a generated GPU runner executable",
         name
     );
     writeln!(out, 
@@ -439,6 +456,35 @@ fn run_fmt(args: &[String]) -> Result<(), String> {
         std::fs::write(file, formatted).map_err(|e| format!("cannot write '{}': {}", file, e))?;
     }
     Ok(())
+}
+
+fn resolve_build_backend(
+    backend_override: Option<&str>,
+    file_path: &str,
+    config_dir: Option<&str>,
+) -> Result<(BackendKind, bool), String> {
+    let vulkan_only = backend_override == Some("vulkan");
+    if vulkan_only && get_extension(file_path) != ".abv" {
+        return Err("--backend vulkan requires an .abv reactor".into());
+    }
+    // Resolve backend: CLI override or extension lookup
+    let backend = match backend_override {
+        Some(_) if vulkan_only => BackendKind::Spirv,
+        Some(name) => TargetConfig::resolve(name)?,
+        None => {
+            let ext = get_extension(file_path);
+            let config = load_target_config(config_dir);
+            match config.lookup(&ext) {
+                // 2026-07-31: backend is Option now (target-tuning tables in the
+                // same file omit it); extension entries always set it, so a
+                // missing backend falls back to the LLVM default.
+                Some(entry) => TargetConfig::resolve(entry.backend.as_deref().unwrap_or("llvm"))?,
+                None => BackendKind::Llvm,
+            }
+        }
+    };
+
+    Ok((backend, vulkan_only))
 }
 
 /// Parse `build` subcommand arguments into a `BuildOptions`.
@@ -588,7 +634,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
             i += 1;
         } else if arg == "--backend" {
             let name = args.get(i + 1).ok_or(
-                "--backend requires a name argument (llvm, circt, webstack, gpu, spirv, vm)",
+                "--backend requires a name argument (llvm, circt, webstack, gpu, spirv, vulkan, ptx, vm)",
             )?;
             backend_override = Some(name.clone());
             i += 2;
@@ -811,21 +857,11 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
 
     let file_path = file_path.ok_or("missing file argument")?;
 
-    // Resolve backend: CLI override or extension lookup
-    let backend = match &backend_override {
-        Some(name) => TargetConfig::resolve(name)?,
-        None => {
-            let ext = get_extension(&file_path);
-            let config = load_target_config(config_dir.as_deref());
-            match config.lookup(&ext) {
-                // 2026-07-31: backend is Option now (target-tuning tables in the
-                // same file omit it); extension entries always set it, so a
-                // missing backend falls back to the LLVM default.
-                Some(entry) => TargetConfig::resolve(entry.backend.as_deref().unwrap_or("llvm"))?,
-                None => BackendKind::Llvm,
-            }
-        }
-    };
+    let (backend, vulkan_only) = resolve_build_backend(
+        backend_override.as_deref(),
+        &file_path,
+        config_dir.as_deref(),
+    )?;
 
     Ok(compile::BuildOptions {
         run: run_flag,
@@ -839,6 +875,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         emit_beast_stages: emit_beast,
         emit_hir,
         backend,
+        vulkan_only,
         no_stdlib,
         stdlib_path,
         disable_plugins,
@@ -1229,6 +1266,7 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         emit_beast_stages: vec![],
         emit_hir: false,
         backend: briev_compiler::target::BackendKind::Vm,
+        vulkan_only: false,
         // 2026-08-23 (Plan 1 HCALL slice): the tamer archive must not carry
         // the LLVM-oriented stdlib prelude — those helpers are outside the
         // VM's declared surface (they'd fail the capability gate mid-stream)
@@ -1931,6 +1969,30 @@ fn render_nav_html(pages: &[(String, String)]) -> String {
         "<nav class=\"briev-pages\">\n{}\n</nav>\n",
         links.join("\n")
     )
+}
+
+fn run_reactor_view(args: &[String], proof: bool) -> Result<(), String> {
+    use std::io::Write;
+
+    let command = if proof { "reactor-proof" } else { "mermaid" };
+    let [file] = args else {
+        return Err(format!("usage: brievc {command} <file.bv>"));
+    };
+    if !file.ends_with(".bv") || file.starts_with('-') {
+        return Err(format!("{command} needs a native .bv file. Use brievc {command} <file.bv>."));
+    }
+    let source = std::fs::read_to_string(file)
+        .map_err(|error| format!("cannot read '{file}': {error}"))?;
+    briev_compiler::pipeline::install_contract_gate_for_source(file);
+    let report = if proof {
+        briev_compiler::analysis::reactor_proof::from_source(file, &source)?
+    } else {
+        briev_compiler::mermaid::from_source(file, &source)?
+    };
+    std::io::stdout()
+        .lock()
+        .write_all(report.as_bytes())
+        .map_err(|error| format!("cannot write {command} output: {error}"))
 }
 
 fn run_check(args: &[String]) -> Result<(), String> {
@@ -2666,11 +2728,20 @@ fn run_bindings(args: &[String]) -> Result<(), String> {
     briev_compiler::glue::export::run_bindings_cli(file_path, language, &out_dir)
 }
 
-/// `briev link <library.so/a/o>`
-/// 2026-07-22: Analyze a foreign library and generate frgn declarations.
+/// Link a generated GPU runner or analyze a foreign library for declarations.
 fn run_link(args: &[String]) -> Result<(), String> {
-    let lib_path = args.first().ok_or("usage: briev link <library.so/a/o>")?;
-    let result = briev_compiler::glue::link::analyze_library(std::path::Path::new(lib_path))?;
+    let usage = "usage: brievc link <program_runner.c|library.so/a/o>";
+    let input = args.first().ok_or(usage)?;
+    let path = std::path::Path::new(input);
+    if input.ends_with("_runner.c") {
+        if args.len() != 1 {
+            return Err(usage.into());
+        }
+        let binary = compile::link_accel_runner(path)?;
+        println!("wrote {}", binary.display());
+        return Ok(());
+    }
+    let result = briev_compiler::glue::link::analyze_library(path)?;
     briev_compiler::glue::link::print_link_summary(&result);
     let bridge_bv = briev_compiler::glue::link::generate_bridge_bv(&result);
     println!("{}", bridge_bv);

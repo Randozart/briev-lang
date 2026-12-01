@@ -154,11 +154,12 @@ resolved against the value's representation rather than its declared members.
 - Tuples are heap-allocated (`(1, 2)` calls `@malloc`); SROA promotes small
   tuples in optimized builds.
 - `Byte` is defined in `lib/std/types.bv` — import it or use `Int`.
-- `defn main()` and bare top-level `let`/`const` bindings run via the
-  flat-scripting plugin (2026-08-01): a synthesized one-shot
-  `node __script_main [__script_done == false][__script_done]` executes them
-  exactly once. Reactive programs start via state-space triggers on `node`
-  declarations; CLI subcommands use `entry!`/`args!`.
+- The native script plugin synthesizes `script_main` before import
+  resolution. With flat executable statements, it moves the ordered body
+  into the node and preserves leading state declarations. With a
+  parameterless `defn main()`, the node calls the Briev function using
+  its ordinary ABI. LLVM emission gives that function a separate symbol
+  from the process entry point.
 
 ### 1.6 Import / narrowing
 

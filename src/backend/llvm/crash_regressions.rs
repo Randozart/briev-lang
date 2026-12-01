@@ -263,6 +263,41 @@ fn aggregate_value_arguments_marshal_handle_to_ptr() {
     }
 }
 
+#[test]
+fn struct_returned_by_value_marshals_to_ptr_at_a_call() {
+    // 2026-11-30 (#177): a by-value struct's return ABI packs the image as an
+    // i{int_bits} handle (`llvm_ret_abi_type`), while its parameter ABI is
+    // `ptr` (`llvm_type`). The call-result register's emitted width was never
+    // recorded, so the marshaler fell back to `llvm_type(struct) == ptr` and
+    // forwarded the i64 handle verbatim as a `ptr` operand — invalid IR
+    // (`%tN` defined i64, used as ptr). Both halves are required: a struct
+    // RETURNED from one defn AND accepted as a parameter by another. The
+    // stateless-call path (no `%state`) is the one that lacked the conversion.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        struct P { a: Int; n: Int; };
+        defn mk(s: Int) -> P { term P { a: s, n: 1 }; };
+        defn use_it(p: P) -> Int { term p.a; };
+        defn forward(s: Int) -> Int { let x: P = mk(s); term use_it(x); };
+        out let res: Int = 0;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            res = forward(7);
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
 fn assert_unique_ssa_definitions(ir: &str) {
     let mut names = std::collections::HashSet::new();
     for line in ir.lines().map(str::trim) {
@@ -379,5 +414,77 @@ fn an_inlined_member_local_written_under_a_guard_dominates_its_read() {
         crate::ir_verify::IrVerify::Invalid(msg) => {
             panic!("inlined member body's guarded reassignment must dominate its read: {msg}")
         }
+    }
+}
+
+#[test]
+fn multi_pointer_payload_fields_are_unboxed_before_use() {
+    // 2026-11-30 (issue #175): binding two or more pointer-typed payload fields
+    // of a multi-field enum variant must unbox every element to its declared
+    // representation. The multi-payload binding used to bind each element from a
+    // raw `load i64` under the declared `String` type, so the concatenation
+    // emitted `ptrtoint ptr <i64>` and LLVM rejected the module (the build
+    // failed). `clang_ir` is the gate: it refuses that module.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        enum Event {
+            Pair(String, String),
+            Triple(String, String, String),
+            Flagged(Bool, String),
+            Empty,
+        };
+        defn join3(a: String, b: String, c: String) -> String { term a + b + c; };
+        defn render(e: Event) -> String {
+            term match e {
+                Pair(a, b) => a + b,
+                Triple(a, b, c) => join3(a, b, c),
+                Flagged(flag, s) => s,
+                Empty => "",
+            };
+        };
+        let tick: Int = 0;
+        node run [tick < 1][tick == 1] {
+            render(Pair("a", "b"));
+            tick = 1;
+            endprogram;
+        };
+    "#;
+    let (items, universe) =
+        crate::library::parse_and_check("scratch/issue175_multi_payload.bv", source)
+            .expect("program must type-check");
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    // The bug's exact signature: a register defined by `load i64` is used as a
+    // `ptr` operand. No payload word may be consumed as a pointer without an
+    // intervening unbox. (`clang_ir` below is the whole-module gate.)
+    let body = ir
+        .split("define ptr @render(")
+        .nth(1)
+        .expect("render emitted")
+        .split("\n}")
+        .next()
+        .unwrap();
+    for line in body.lines() {
+        let line = line.trim();
+        let Some((name, rest)) = line.split_once(" = ") else {
+            continue;
+        };
+        if !rest.starts_with("load i64,") {
+            continue;
+        }
+        assert!(
+            !body.contains(&format!("ptrtoint ptr {name}")),
+            "payload word {name} is loaded i64 then used as a ptr (issue #175):\n{body}"
+        );
+    }
+    assert!(
+        body.contains("phi ptr"),
+        "the String-returning match must merge through a ptr phi:\n{body}"
+    );
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, false);
     }
 }

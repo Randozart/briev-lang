@@ -496,9 +496,32 @@ static IR_LOWERING: LazyLock<IrLoweringSettings> = LazyLock::new(load_ir_lowerin
 static IR_LOWERING_OVERRIDE: std::sync::atomic::AtomicPtr<IrLoweringSettings> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
+thread_local! {
+    static MODULE_IR_LOWERING: std::cell::Cell<Option<&'static IrLoweringSettings>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 2026-11-30: a separately compiled import inherits the active settings.
+/// Its module config stays scoped to that compilation, including error exits.
+pub fn with_module_ir_lowering<T>(compile: impl FnOnce() -> T) -> T {
+    struct Restore(Option<&'static IrLoweringSettings>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MODULE_IR_LOWERING.set(self.0);
+        }
+    }
+
+    let inherited = ir_lowering();
+    let _restore = Restore(MODULE_IR_LOWERING.replace(Some(inherited)));
+    compile()
+}
+
 /// The effective IR-lowering settings: the installed override generation,
 /// or the baked-in default.
 pub fn ir_lowering() -> &'static IrLoweringSettings {
+    if let Some(settings) = MODULE_IR_LOWERING.get() {
+        return settings;
+    }
     let ptr = IR_LOWERING_OVERRIDE.load(std::sync::atomic::Ordering::Acquire);
     if ptr.is_null() {
         &IR_LOWERING
@@ -848,7 +871,11 @@ pub fn apply_module_config_to(
 /// precedence); returns the applied overrides + the module's `irr` policy.
 pub fn apply_module_config(source: &str) -> Result<ModuleConfigApplied, String> {
     let applied = apply_module_config_to(ir_lowering(), source)?;
-    install_ir_lowering(applied.settings.clone());
+    if MODULE_IR_LOWERING.get().is_some() {
+        MODULE_IR_LOWERING.set(Some(Box::leak(Box::new(applied.settings))));
+    } else {
+        install_ir_lowering(applied.settings);
+    }
     Ok(applied)
 }
 

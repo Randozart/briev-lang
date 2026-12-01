@@ -24,6 +24,251 @@ Regression: `tests/directives/const_bool_global.bv` (EXPECT-STDOUT 6),
 `test_countdown_bool_field_phi_seeds_integer` (`src/backend/llvm/tests.rs`).
 
 **Status.** Fixed 2026-11-30.
+## 2026-11-30 — AST plugin dispatch could invalidate its own scheduler references
+
+The runner created a mutable manager reference from a shared raw pointer
+while holding references into the plugin registry. File-backed dynamic
+registration could reallocate that registry. Dispatch now owns callback
+handles, queues scheduling changes through a checked borrow, and commits
+them after a successful phase. File-backed registration also checks the
+existing disk-read capability. [Plugin hardening plan](docs/plans/2026-11-30-233021-plugin-scheduler-ownership.md)
+
+## 2026-11-30 — the library WASM plugin failed to generate a callable bridge
+
+The generator hit an unsupported compile-time match expression before
+emitting files. Its build script and loader also expected different
+filenames, and exports with more than six parameters lost their arguments.
+The integer bridge now forwards arbitrary fixed arity, links the selected
+symbols, and checks their arity before exposing them. The regression
+builds the artifacts and calls them from Node. The compile-time match
+gap and the malformed protocol generator remain tracked in the repair
+plan. [Repair plan](docs/plans/2026-11-30-222409-qualify-metropolitan-wasm-generator.md)
+
+## 2026-11-30 — multi-payload enum bindings loaded pointer fields as i64, then `ptrtoint`ed them (issue #175, FIXED)
+
+Binding two or more payload fields of a multi-field enum variant in `match`
+emitted invalid LLVM IR. For `enum E { A(String, String), B }` and
+`A(x, y) => x + y`, the payload tuple element was loaded as a raw word and bound
+under the element's declared type, so the concatenation `ptrtoint`ed that i64 as
+if it were a pointer:
+
+```llvm
+%t64 = load i64, ptr %t63     ; payload element 0 (a boxed String handle)
+%t67 = load i64, ptr %t66     ; payload element 1
+%t71 = ptrtoint ptr %t64 to i64   ; %t64 is i64 — invalid
+%t72 = ptrtoint ptr %t67 to i64
+```
+
+**Cause.** `bind_pattern`'s multi-payload arm (and the HIR twin
+`bind_hir_enum_multi`) loaded each element with `load i64` and recorded it
+directly in the binding maps typed as the declared member. The single-payload
+arm instead unboxes through `unwrap_union_payload` (String -> `inttoptr`, Float
+-> bitcast, Bool/Char -> trunc). The multi-payload arm bypassed that decode, so
+whenever it bound a register that a consumer used as a pointer (concat,
+`::Length`, print), the consumer re-boxed it and the module was rejected.
+
+**Scope.** Not limited to adjacent pointer fields: any multi-field variant that
+binds a pointer-typed element fails, including `A(String, Int, String)` and
+`A(Bool, String)`. (`A(String)` — the single-payload arm — was always fine, as
+was construction and wildcard destructuring.)
+
+**Fix.** Factor the single-payload decode into `decode_boxed_payload_word` and
+call it from both multi-payload arms; every projection now unboxes an element
+identically however many siblings share its variant.
+
+**Evidence.** The issue repro (`enum E { A(String, String), B }`) builds and
+prints `ab`; `tests/fixtures/enum_multi_payload_bind.bv` covers `(String,
+String)`, `(String, String, String)`, `(Bool, String)`, `(String, Int, String)`
+and a generic `Wrap<A, B>`; `crash_regressions::multi_pointer_payload_fields_are_unboxed_before_use`
+runs the emitted module through clang. Regression: `tests/enum_multi_payload_bind.rs`.
+
+## 2026-11-30 — a returned struct forwarded into a struct parameter emitted invalid IR (#177)
+
+A `struct` value returned by one `defn` and passed as an argument to another
+`defn` emitted invalid LLVM: the return ABI packs the object image as an
+`i{int_bits}` handle (`llvm_ret_abi_type`), while the parameter ABI is `ptr`
+(`llvm_type`). The call site fed the `i64` return straight into the `ptr`
+parameter:
+
+```llvm
+%t13 = call i64 @mk(i64 %t14)
+%t18 = call i64 @use_it(ptr %t13)   ; %t13 defined i64, used as ptr
+```
+
+**Cause.** The call-result register's emitted width was never recorded in the
+width channel, so the argument marshaler fell back to `llvm_type(struct) == ptr`
+and forwarded the `i64` handle verbatim as a `ptr` operand. The struct literal
+and the `ptr`-parameter prologue already record their emitted width (#94); the
+call-result producer did not. The stateless-defn call path (no `%state`) also
+lacked the aggregate `i64 → ptr` conversion that the stateful path has.
+
+**Fix.** Record the call result's emitted width as its return ABI type
+(`emit_expr.rs`, `finish_user_call`), and inttoptr an integer handle at a `ptr`
+parameter in the stateless call path. Both are general: they cover every struct
+shape and both the stateful and stateless call paths. Only structs carry the
+mismatch — `obj`, tuples, enums, unions and arrays have `llvm_ret_abi_type ==
+llvm_type`.
+
+**Second cause, same defect (wasm32).** `close_struct_image` emitted the literal
+handle at `i{int_bits}` (i32 on wasm32), but a struct's `%State` slot, its
+`ptr`-parameter prologue, and its return ABI are all the boxed word (i64). On
+wasm32 a struct-returning defn therefore emitted `ret i64 <i32 handle>` — the
+cross-target gate's `'%t6' defined with type 'i32' but expected 'i64'`. The
+handle width is now derived from the same source as the return ABI
+(`llvm_ret_abi_type`): a `struct` handle is the boxed word (i64), an `obj`
+handle stays `i{int_bits}`. x86-64 is byte-identical (both are i64 there).
+
+**Regression.** `tests/tier1/struct_return_arg_abi.bv` (+ `.golden`) and
+`backend::llvm::crash_regressions::struct_returned_by_value_marshals_to_ptr_at_a_call`.
+
+## 2026-11-30 — a LOCAL fixed-size array element store loads the array by value (open)
+
+While checking the #177 aggregate-ABI class, a separate defect surfaced: a
+LOCAL fixed-size array element store emits invalid IR. A top-level (state)
+array works; a local array does not:
+
+```briev
+defn mk() -> Int[4] { let a: Int[4]; a[0] = 7; term a; };
+```
+
+```llvm
+%t0 = alloca [4 x i64]
+%t3 = load [4 x i64], ptr %t0, align 8      ; the array loaded BY VALUE
+%t5 = getelementptr [4 x i64], ptr %t3, ... ; the loaded value used as a ptr
+```
+
+**Cause.** `emit_expr` on an array-typed local identifier returns a by-value
+`load [N x i64]` of the alloca instead of the alloca pointer, so the
+`Expr::Index` store path (`emit_stmt.rs`) GEPs the loaded value. This is NOT
+the #177 return/parameter ABI mismatch — the array return/parameter ABI is
+consistent (`llvm_ret_abi_type == llvm_type == [N x i64]`). It is a
+representation bug in local-array identifier reads.
+
+**Status.** Open; out of scope for #177 (different code path — identifier
+reads / index stores, not the call marshaler).
+
+## 2026-11-30 — cooperative SPIR-V reduction dropped incomplete vector tiles (fixed)
+
+A 32-element row dot emitted a vector loop with zero iterations. Each
+32-lane group needed 128 elements for a four-wide iteration. Rows with a
+partial vector tile now use the scalar cooperative path. The prepared
+native example checks both layers of a 32-wide reduction against exact
+results. [Regression fixture](examples/gpu/prepared/reduce.abv)
+
+## 2026-11-30 — derived CUDA image faults in the four-column stdlib matmul chain (open)
+
+On the RTX 3060, synchronizing the first prepared CUDA Graph for the
+4,096-element FP32 matmul chain returned CUDA error 700. The derived
+Vulkan images passed the elementwise reference. Authored PTX variants
+on the same CUDA executor also passed. The root cause of the derived
+image failure is unconfirmed. The local reproduction bundle includes
+the portable fixture, the executor and the failure log. See the
+[prepared reactor experiment](docs/plans/2026-11-30-110454-prepared-reactor-stdlib-residency.md).
+
+## 2026-11-30 — the CUDA async launch branch still waits for its stream (open)
+
+`cuda_launch_grid` calls `cuStreamSynchronize` before it checks the async
+flag. The async branch then ignores the wait result. The benchmark keeps
+that path as a current-runtime control and measures a separate stream
+reference with one completion wait after all three kernels and readback.
+See the [replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+
+## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
+
+Changing the [reactor batch fixture](benchmarks/gpu/reactor_batch.abv) to
+257 elements emits a 64-bit storage-buffer member at byte offset 2116.
+SPIR-V Tools rejects the module under standard Vulkan 1.3 layout rules.
+The 258-element control validates and computes every output correctly with
+a partial workgroup. The experiment launcher requires even counts until
+the compiler derives aligned offsets for the packed projection.
+
+## 2026-11-30 — native lowering skipped methods on objects without fields (fixed)
+
+The type checker accepted a method on an empty object. Native lowering
+registered object members only for types with fields, so the call failed
+during emission. The member registry now includes method-bearing objects
+with no fields. The [native accelerator import fixture](tests/fixtures/abv_native_import.bv)
+uses one as its module alias and exercises its method on both GPU lanes.
+
+Selective imports could also retain a module's top-level `let` while
+dropping its declared type. The dependency closure now retains that type,
+including the methods needed by a Briev wrapper around an accelerator.
+
+## 2026-11-30 — restarting the GPU runtime retained its prior seed state (fixed)
+
+The resident runtime kept its program-seeded flag after shutdown. That
+flag belongs to the device session and now resets with the kernel handles.
+Partial initialization also releases any kernels it has created. Device
+readback now propagates failures on the full-download path, with an
+already-mapped Vulkan buffer counted as a successful readback.
+The [native host regression](tests/abv_runner_parity.rs) verifies a second
+call with different inputs and recovery after an injected readback error
+on CUDA and Vulkan. See the [implementation plan](docs/plans/2026-11-30-082906-abv-typed-native-call.md).
+
+## 2026-11-29 — `brievc run` launched disabled GPU nodes (fixed)
+
+On an RTX 3060, a two-node `.abv` program with mutually exclusive mode
+guards wrote values into the disabled node’s output under `brievc run`.
+The generated C runner left its counter and buffer untouched. The CLI’s
+in-process loop walked kernel descriptors without evaluating the node
+guards. Both CLI entry points now use the generated reactor, with a
+[Vulkan regression](tests/abv_runner_parity.rs) checking both buffers and the
+emitted shader bytes. The same path now creates missing output directories.
+
+## 2026-11-29 — CUDA guarded integer runner reports incorrect arrays (fixed for signed 64-bit elementwise nodes)
+
+The same [guarded fixture](tests/fixtures/abv_guarded_dispatch.abv) gives
+`i = 32`, `j = 0` on CUDA, yet the endpoints in both integer arrays read
+`1065353216`. A probe inserted after download in the pre-change standalone
+runner reproduced those exact values. Its active and inactive array
+descriptors share projection offset 64. That explains why a shared-buffer
+readback can expose the active result through the inactive descriptor.
+The enabled array is wrong too. Its numeric lowering needs an independent
+check before this fixture can qualify CUDA. The Vulkan lane produced all four
+expected endpoints.
+
+The [written-field readback](benchmarks/results/2026-11-29-cuda-written-field-readback.md)
+now leaves the unfired CUDA node's array at zero. On the same fixture and
+GPU, the enabled array still reports `1065353216` at both endpoints. The
+open discrepancy is the enabled integer kernel's output.
+
+The first [GPU qualification increment](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+contains this discrepancy. The CUDA image was using floating-point loads,
+addition and stores for the integer array. The derived PTX builder now
+rejects unsupported array representations, and dual-image builds retain
+the portable path. Native integer lowering on CUDA remains open.
+
+The [typed PTX increment](docs/plans/2026-11-30-073346-typed-ptx-and-observable-accumulators.md)
+qualifies the guarded case without turning off the storage check. CUDA and
+Vulkan both match the 64-slot oracle with signed boundary and wrapping values.
+Other integer representations and operations still need qualification.
+
+## 2026-11-29 — fused attention scratch differs across GPU lanes (fixed for the qualified unsplit reduction)
+
+The FP32 fused-attention replay with the declared zero seed passed all
+2,560 result values against the CPU oracle on both CUDA and Vulkan.
+Vulkan changed 2,560 values in the 81,920-element `o1` scratch array.
+The CUDA replay observed zero changed values. An independent oracle for the
+unnormalized accumulator matched all 81,920 scratch elements on Vulkan and
+found 2,560 mismatches on CUDA. A local PTX experiment storing the promoted
+accumulator matched the scratch and result oracles on CUDA. The runner exposes
+state arrays in its summaries. The [GPU effects plan](docs/plans/2026-11-29-231052-gpu-correctness-effects-and-performance.md)
+tracks the logical write contract and the proof needed to omit scratch
+materialization. The probe logs are in `target/gpu-qualification/`.
+
+The unsplit CUDA tail now publishes the additive accumulator with one
+writer per cell. The device oracle passes all 81,920 scratch cells and all
+2,560 normalized outputs for both zero and nonzero incoming values. Split
+and unqualified accumulator shapes remain outside this repair.
+
+## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open)
+
+`benchmarks/bad_ptx_gate.sh` reports a CUDA max error of `9.89e-01` on
+both `0a603ae59` and the written-field readback candidate. The derived
+Vulkan lane passes. The fixture embeds offsets 16 and 4128 while the
+generated descriptor puts `a` at 0 and `res` at 4144. A temporary copy
+using the emitted offsets passes both lanes with zero error. The raw
+kernel keeps conservative write flags throughout.
 
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 
@@ -16651,3 +16896,31 @@ it cannot have changed codegen. Re-running the failed job on the unchanged commi
 went **green**. Treat a lone `Native (parity)` red on a non-code change as a
 harness flake and re-run before bisecting — the same class as the "wasm exit 1"
 red that turned out to be a harness exception.
+
+
+## 2026-11-30 — Native scripting control flow and authored main (resolved)
+
+The top-level parser rejected runtime `foreach` and `when`. The script
+plugin also emitted an authored `defn main()` call to the process entry's
+LLVM symbol. Briev functions with `endprogram` also advertised LLVM
+`willreturn`, which could collapse the process entry during LTO. File-scope executable statements now move into the one-shot
+body, and LLVM emission gives the Briev function its own symbol and treats process
+exits as observable non-returning effects. The CLI
+tests exercise ordered execution and the authored function's state ABI.
+
+## 2026-11-30 — Vulkan transfer buffer usage flags (resolved)
+
+The runtime's Vulkan buffer usage shim used the wrong bits for transfer
+source and destination. Permissive devices accepted copies, but the buffer
+descriptors did not declare those uses. The prepared command path uses the
+core Vulkan values `0x1` and `0x2` for copies and inline scalar updates.
+
+
+## 2026-11-30 — Explicit PTX builds bypassed BAD overrides (resolved)
+
+An explicit PTX build emitted the derived kernel even when the portable
+package used an authored BAD kernel for the same node. Both routes now
+apply the authored override and package its bytes as a CUDA image. An
+on-device check also caught obsolete projection offsets in
+`examples/gpu/bad_override.abv`. The fixture uses the current offsets and
+the device gate requires the selected driver and the full output oracle.

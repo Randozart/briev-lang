@@ -158,7 +158,7 @@ fn classify(log_body: &str) -> String {
 #[test]
 fn a_failure_with_both_markers_is_debt_not_refusal() {
     let log = concat!(
-        "warning: no path ends this program\n",
+        "warning: no explicit termination path found\n",
         "  why:  walked the live program (reactive txns, entry nodes); no endprogram\n",
         "error: the compiler produced invalid IR for '/tmp/x.ll'\n",
         "  why:  Briev's emitted-module check rejected the module: line 4504\n",
