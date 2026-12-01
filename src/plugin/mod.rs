@@ -145,6 +145,11 @@ pub struct PluginManager {
     /// have not yet been evaluated. Keyed by name, stores (expr, is_const).
     /// Evaluated in compile.rs after extraction, before stage block execution.
     pub pending_comptime: HashMap<String, (crate::ast::Expr, bool)>,
+    /// 2026-12-01 (stage-validation plan S2): `FileWrite$(…, persist=true)`
+    /// artifacts STAGED here instead of written immediately. The build only
+    /// flushes them to disk at success — a failed build leaves no partial
+    /// artifacts. Keys are the physical paths; last write wins.
+    pub staged_artifacts: std::collections::BTreeMap<String, String>,
 }
 
 /// A compile-time function, defined via $defn or $txn inside a $(Stage) block.
@@ -171,6 +176,7 @@ impl PluginManager {
             fn_registry: HashMap::new(),
             comptime_vars: HashMap::new(),
             pending_comptime: HashMap::new(),
+            staged_artifacts: std::collections::BTreeMap::new(),
         }
     }
 
@@ -358,6 +364,40 @@ impl PluginManager {
                 entry.plugin.on_ir(ir)?;
             }
         }
+        Ok(())
+    }
+
+    /// Flush staged `FileWrite$` artifacts to physical disk.
+    ///
+    /// 2026-12-01 (stage-validation plan S2): called once at build success.
+    /// Each path is written last-write-wins (BTreeMap iteration is sorted,
+    /// so the order is deterministic); parent directories are created on
+    /// demand. An empty staged set is a no-op, so the call is idempotent.
+    pub fn publish_staged_artifacts(&mut self) -> Result<(), String> {
+        for (path, content) in self.staged_artifacts.iter() {
+            Self::publish_one_artifact(path, content)?;
+        }
+        Ok(())
+    }
+
+    /// Write one staged artifact to disk, creating parent directories on
+    /// demand. 2026-12-01 (stage-validation plan S2): the per-file step of
+    /// `publish_staged_artifacts`, kept flat so the loop stays a straight pass.
+    fn publish_one_artifact(path: &str, content: &str) -> Result<(), String> {
+        if let Some(parent) = std::path::Path::new(path).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!(
+                        "artifact publication: cannot create dir '{}': {}",
+                        parent.display(),
+                        e
+                    )
+                })?;
+            }
+        }
+        std::fs::write(path, content)
+            .map_err(|e| format!("artifact publication: cannot write '{}': {}", path, e))?;
+        println!("published {}", path);
         Ok(())
     }
 

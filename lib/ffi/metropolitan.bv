@@ -15,7 +15,18 @@ import "lib/ffi/gen_rust";
 import "lib/ffi/gen_wasm";
 import "lib/ffi/gen_python";
 import "lib/ffi/gen_node";
-import "lib/ffi/gen_protocol";
+
+// 2026-12-01 (stage-validation plan S4): gen_protocol.bv was removed — it
+// had no live consumers (only the 2026-07-24 metropolitan benchmark Makefile
+// still names it, and that recipe reads its output from the tracked
+// benchmarks/metropolitan/out/proto_shim.c), and restoring it would have
+// revived two defects: a hardcoded `export_add.so` dlopen path (lines 41-42)
+// and a 2-argument sscanf that dropped every argument past the second (the
+// 2026-07-24 2.7 ms protocol number was measured against a 2-arg `add` only).
+// The file's header was lost to a stray hunk in 5f2107bc5; its `when` form
+// predated the 07a27a7db `when`→`match` conversion. If a subprocess-protocol
+// bridge is ever needed again, write it fresh on the current syntax with a
+// real parameter count, not as a restoration.
 
 $(Normalized @ highest) {
     let exports = Tag$("export");
