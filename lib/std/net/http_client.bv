@@ -49,7 +49,7 @@ import "std/net/bytes.bv";
 import "std/net/http.bv";
 import "std/net/evented.bv";
 import "std/result.bv";
-import { starts_with, trim } from "std/string.bv";
+import { starts_with } from "std/string.bv";
 
 // ── Response ─────────────────────────────────────────────────────────────
 
@@ -195,14 +195,69 @@ defn response_header_block(head: String, sep: Int)
 };
 
 // response_transfer_encoding - the value of the Transfer-Encoding response
-// header (case-insensitive name lookup, whitespace-trimmed), or "" when the
-// header is absent.
+// header (case-insensitive name lookup, leading/trailing OWS stripped), or ""
+// when the header is absent. RFC 7230 permits optional whitespace (SP / HTAB)
+// around a field value, so "Transfer-Encoding:   chunked  " carries the same
+// coding as "chunked". std/string.bv's `trim` is a no-op stub (a separate
+// stdlib gap), so the strip is done by a local byte-accurate helper rather than
+// delegated to it.
 defn response_transfer_encoding(headers: String)
     [true]
     [CharCount#(term) >= 0]
     -> String
 {
-    term trim(http_header_scan(headers, "Transfer-Encoding", 0));
+    term response_ows_trim(http_header_scan(headers, "Transfer-Encoding", 0));
+};
+
+// response_ows_trim - strip leading and trailing HTTP optional whitespace (OWS:
+// SP 0x20 / HTAB 0x09, RFC 7230 §3.2.3) from a header value, returning a slice
+// of the original String (no allocation when nothing is trimmed). Only the
+// value's own bytes are touched; the scanner has already removed the single
+// conventional space after the colon, but a field may carry further OWS.
+defn response_ows_trim(value: String)
+    [true]
+    [CharCount#(term) <= CharCount#(value)]
+    -> String
+{
+    let count: Int = value::Length;
+    let start: Int = ows_trim_start(value, 0, count);
+    let end: Int = ows_trim_end(value, count, start);
+    term value[start:end];
+};
+
+// ows_trim_start - the index of the first non-OWS byte in value[from, count),
+// or `count` when the value is all OWS. Byte scan (byte_at), so the helper is
+// independent of the String's char encoding.
+defn ows_trim_start(value: String, from: Int, count: Int)
+    [from >= 0 && from <= count && count <= value::Length]
+    [term >= from && term <= count]
+    -> Int
+{
+    when from >= count {
+        term from;
+    };
+    let c: Int = byte_at(value, from);
+    when c == 32 || c == 9 {
+        term ows_trim_start(value, from + 1, count);
+    };
+    term from;
+};
+
+// ows_trim_end - the index one past the last non-OWS byte in value[lo, end),
+// or `lo` when value[lo, end) is all OWS.
+defn ows_trim_end(value: String, end: Int, lo: Int)
+    [end >= lo && lo >= 0 && end <= value::Length]
+    [term >= lo && term <= end]
+    -> Int
+{
+    when end <= lo {
+        term end;
+    };
+    let c: Int = byte_at(value, end - 1);
+    when c == 32 || c == 9 {
+        term ows_trim_end(value, end - 1, lo);
+    };
+    term end;
 };
 
 // response_has_transfer_encoding - does the header block carry a
@@ -244,6 +299,12 @@ defn response_is_chunked(headers: String)
 // via recv_into on NEED_MORE) and the complete-buffer parser
 // (`http_parse_response`, a ByteBuf view over the response String), so both
 // surfaces frame identically (DRY; no second implementation to drift).
+//
+// The accumulator is a bounded ByteBuf, not a GrowBuf: a growing buffer's
+// append method on a `defn` parameter emits invalid IR (upstream issue #186),
+// so an accumulator threaded through recursion must be the fixed-capacity
+// ByteBuf with an explicit room check (body.len + count > body.cap), which the
+// HTTP_CLIENT_MAX_RESPONSE cap already bounds.
 
 const CHUNK_NEED_MORE: Int = 0;
 const CHUNK_DONE: Int = 1;
