@@ -1285,6 +1285,13 @@ pub struct FunctionContext {
     /// emit_definition), so in-loop struct literals hoist to the preheader.
     pub defer_struct_allocas: bool,
 
+    /// 2026-12-01 (#190): a struct literal in a match arm that RETURNS the
+    /// struct must be heap-allocated, not stack-allocated. The stack frame
+    /// image dies when the function returns, so a `ptrtoint` handle to it
+    /// would be a dangling pointer. This flag forces heap placement while
+    /// set (emitted by `emit_match` before each arm body).
+    pub match_arm_return_struct: bool,
+
     /// 2026-07-31 (A5): active obj-member `self` binding — (struct type name,
     /// self pointer register). While set, a bare identifier naming a slot of
     /// the struct resolves to `getelementptr self + offset` + load (read) or
@@ -1920,6 +1927,7 @@ impl FunctionContext {
             struct_literal_allocas: HashMap::new(),
             pending_struct_allocas: Vec::new(),
             defer_struct_allocas: false,
+            match_arm_return_struct: false,
             self_binding: None,
             current_dyn_collection: None,
             dyn_boxed_bindings: std::collections::HashMap::new(),

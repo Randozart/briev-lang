@@ -17018,3 +17018,26 @@ type (not `None`) for `Result<Outer, String>`.
 `tests/tier1/result_struct_match.bv` (inline match), enum corpus,
 conformance sweep, full gate (4719/4719), determinism (ALL DETERMINISTIC),
 cross-target (PASS).
+
+## 2026-12-01 — Struct-returning match frame-image escape (issue #190, FIXED)
+
+A `defn` that returns a plain struct through a `match` expression materialized
+the struct literal as a **stack frame image** (`alloca i8, i64 N`). The match
+arm returned the `ptrtoint` handle to the dead frame; the caller then read a
+dangling pointer, causing a silent segfault at `-O2`/`-O3`.
+
+**Cause.** When a struct local is created in the function prologue, it is
+materialized as a stack frame image by default. When the match arm returns that
+local, it returns the `ptrtoint` handle to the frame. The frame dies when the
+function returns, so the handle is dangling.
+
+**Fix.** When a match arm returns a struct, the struct is copied to a
+heap-allocated object, and the copy's handle is returned. The original frame
+image handle is not used. The copy is only made when the match is at the TOP
+LEVEL of a defn that returns the struct directly — if the match is on an ENUM
+(e.g. `unwrap` on a `Result<T, E>` where `T` is a struct), the enum's tag
+points to the original frame image, so copying would break the enum.
+
+**Scope.** General, not struct-specific: any struct returned through a match
+at the top level of a defn.
+

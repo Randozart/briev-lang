@@ -4690,6 +4690,12 @@ impl LlvmBackend {
         if object_out {
             return ImagePlacement::ObjectOut;
         }
+        // 2026-12-01 (#190): a struct returned through a match arm must be
+        // heap-allocated — the stack frame image dies when the function
+        // returns, so a `ptrtoint` handle to it would be dangling.
+        if self.fun.match_arm_return_struct {
+            return ImagePlacement::Heap;
+        }
         if self.fun.defer_struct_allocas && const_fields {
             return ImagePlacement::Deferred;
         }
@@ -11068,6 +11074,25 @@ impl LlvmBackend {
         // its value into `synth_ty` ahead of the branch so the phi merges
         // uniform i64 tagged handles.
         let mut phi_incoming: Vec<(String, String, crate::ast::Type)> = Vec::with_capacity(n);
+        // 2026-12-01 (#190): a struct-typed match result must be heap-
+        // allocated in every arm — the stack frame image dies when the
+        // function returns, so a `ptrtoint` handle to it would be dangling.
+        // Set the flag before the arm loop; `struct_image_placement` reads it.
+        let saved_flag = self.fun.match_arm_return_struct;
+        // 2026-12-01 (#190): a STRUCT-typed match result must be heap-
+        // allocated in every arm — the stack frame image dies when the
+        // function returns, so a `ptrtoint` handle to it would be
+        // dangling. Enums are NOT structs (they are tagged unions), so they
+        // are excluded.
+        self.fun.match_arm_return_struct = match match_result_hint.as_ref() {
+            Some(Type::Custom(name)) => {
+                !self.is_enum_type_name(name) && self.ctx.struct_types.contains_key(name)
+            }
+            Some(Type::Applied(name, _)) => {
+                !self.is_enum_type_name(name) && self.ctx.struct_types.contains_key(name)
+            }
+            _ => false,
+        };
         for i in 0..n {
             writeln!(out, "{}:", arm_labels[i]).ok();
             self.fun.cur_block = Some(arm_labels[i].clone());
@@ -11139,6 +11164,60 @@ impl LlvmBackend {
                 .unwrap_or_else(|| arm_labels[i].clone());
             let mut reg = body_reg.name.clone();
             let mut ty = body_reg.ty.clone();
+            // 2026-12-01 (#190): a struct-typed match result must be heap-
+            // allocated in every arm — the stack frame image dies when the
+            // function returns, so a `ptrtoint` handle to it would be
+            // dangling. Copy the struct to a heap-allocated object and return
+            // the copy's handle.
+            // 2026-12-01 (#190): only copy the struct when the match is at
+            // the TOP LEVEL of a defn that returns the struct directly. If
+            // the match is on an ENUM (e.g. `unwrap` on a
+            // `Result<T, E>` where `T` is a struct), the enum's tag points
+            // to the original frame image, so copying the struct would break
+            // the enum. Check the scrutinee type — if it's an enum, skip the
+            // copy.
+            let scrut_is_enum = match &scrut.ty {
+                Type::Custom(name) => self.is_enum_type_name(name),
+                Type::Applied(name, _) => self.is_enum_type_name(name),
+                _ => false,
+            };
+            if self.fun.match_arm_return_struct
+                && !scrut_is_enum
+                && matches!(body_reg.ty, Type::Custom(_) | Type::Applied(_, _))
+            {
+                let type_name = match &ty {
+                    Type::Custom(name) => name.clone(),
+                    Type::Applied(name, _) => name.clone(),
+                    _ => unreachable!("struct type without name"),
+                };
+                let size = self.struct_type_size(&type_name);
+                let ptr_reg = self.fun.gen_reg();
+                let copy_reg = self.fun.gen_reg();
+                // The body register is an i64 handle (ptrtoint of the frame image).
+                // Convert it back to a ptr, then copy to a heap-allocated object.
+                writeln!(
+                    out,
+                    "{}  {} = inttoptr i64 {} to ptr",
+                    indent, ptr_reg, body_reg.name
+                )
+                .ok();
+                writeln!(
+                    out,
+                    "{}  {} = call ptr @malloc(i64 {})",
+                    indent, copy_reg, size
+                )
+                .ok();
+                self.emit_memcpy(out, indent, &copy_reg, &ptr_reg, &size.to_string());
+                let result_reg = self.fun.gen_reg();
+                writeln!(
+                    out,
+                    "{}  {} = ptrtoint ptr {} to i64",
+                    indent, result_reg, copy_reg
+                )
+                .ok();
+                reg = result_reg;
+                ty = ty; // keep the struct type
+            }
             if heterogeneous && ty != synth_ty {
                 let wrapped = self.wrap_union_value(out, indent, &body_reg, &synth_ty);
                 reg = wrapped.name;

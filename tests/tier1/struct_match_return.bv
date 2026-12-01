@@ -1,0 +1,23 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_match_return — a defn that returns a plain struct through a match
+// expression (issue #190).
+//
+// Before the fix: the match arm's struct literal is materialized as a stack
+// frame image (`alloca i8, i64 N`), whose `ptrtoint` handle is returned.
+// The caller then reads a dead frame, causing a silent segfault at -O2/-O3.
+//
+// After the fix: the struct is materialized in a heap-allocated object, so
+// the returned handle remains valid after the function returns.
+// spec: 8.2
+
+struct Outer { name: String; n: Int; };
+
+defn pick(c: Int) [true][term.n >= 0] -> Outer {
+    let a: Outer = Outer { name: "zero", n: 0 };
+    let b: Outer = Outer { name: "other", n: 1 };
+    term match c { 0 => a, _ => b };
+};
+
+node main [beginprogram][true] { println!(pick(1).name); endprogram 0; };
