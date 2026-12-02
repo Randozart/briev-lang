@@ -1,0 +1,30 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// inline_struct_field_arg — an inline struct field projection passed to a
+// by-value struct parameter inside a defn (issue #195).
+//
+// Before the fix: `use(h.s)` emitted the field projection as an `i64`
+// handle and passed it where the callee declares `ptr` (invalid IR:
+// `%t20` defined as `i64` used as `ptr`).
+//
+// After the fix: the projection's handle is recorded at the boxed-word
+// width, so the call site's record-first lookup sees it and marshals it
+// as an integer handle.
+// spec: 8.2
+
+struct S { p: Int; q: Int; };
+
+struct H { s: S; n: Int; };
+
+defn use(v: S) -> Int { term v.p; };
+
+defn f() [true][term >= 0] -> Int {
+    let h: H = H { s: S { p: 5, q: 6 }, n: 1 };
+    term use(h.s);
+};
+
+node main [beginprogram][true] {
+    println!(f() as String);
+    endprogram 0;
+};

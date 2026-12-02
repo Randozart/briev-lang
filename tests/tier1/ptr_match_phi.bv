@@ -1,0 +1,21 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// ptr_match_phi — a match over a Ptr<T> scrutinee (issue #191).
+//
+// The merge phi over the pointer handle must be typed at the handle width
+// (`i64` on a 64-bit target), with `inttoptr` emitted only at the return
+// boundary. A `phi ptr` over an `i64` handle is invalid IR.
+//
+// The behaviour is already correct on main; this fixture pins it.
+// spec: 8.2
+
+defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+
+node main [beginprogram][true] {
+    let q: Ptr<Int> = Malloc#(8) as Ptr<Int>;
+    q[0] = 42;
+    let r: Ptr<Int> = idPtr(q);
+    println!(r[0] as String);
+    endprogram 0;
+};

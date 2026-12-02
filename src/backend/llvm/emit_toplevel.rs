@@ -453,8 +453,11 @@ impl LlvmBackend {
         ty: Option<&Type>,
     ) {
         let slot = self.fun.gen_reg();
+        // 2026-12-01 (issue #194): a slot holds the VALUE's SSA form, so an
+        // inline aggregate's slot is the boxed-word HANDLE, not `llvm_type`'s
+        // `ptr` spelling (which is the FFI ABI, not the stored form).
         let slot_ty = ty
-            .map(|t| self.llvm_type(t))
+            .map(|t| self.value_slot_llvm_type(t))
             .unwrap_or_else(|| "i64".to_string());
         writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
         self.fun.let_bindings.insert(name.to_string(), slot.clone());
@@ -482,7 +485,13 @@ impl LlvmBackend {
     /// types this site sees; on a parse miss we keep the old store (no
     /// speculative memset of a wrong length). Undo: point both call sites
     /// back at the `store … zeroinitializer` write.
-    fn emit_aggregate_zero_init(&mut self, out: &mut String, indent: &str, ty: &str, gep: &str) {
+    pub(super) fn emit_aggregate_zero_init(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        ty: &str,
+        gep: &str,
+    ) {
         let threshold = crate::config_tuning::ir_lowering().aggregate_zero_init_memset_bytes;
         match llvm_aggregate_byte_size(ty) {
             Some(bytes) if bytes as usize >= threshold => {

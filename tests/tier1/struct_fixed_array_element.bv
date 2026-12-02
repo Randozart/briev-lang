@@ -1,0 +1,29 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_fixed_array_element — reading a fixed-array struct element
+// (issue #194).
+//
+// Before the fix: reading `o.a[0]` loaded the element's address as `ptr`
+// and emitted `inttoptr ptr %t8 to ptr` — an invalid cast opcode.
+//
+// After the fix: the element address is produced directly and the
+// aggregate value is a recorded boxed-word handle, with no redundant
+// `ptr`→`ptr` cast.
+// spec: 8.2
+
+struct S { p: Int; };
+
+struct Arr { a: S[2]; };
+
+defn pick() [true][term.p >= 0] -> S {
+    let o: Arr;
+    o.a[0] = S { p: 5 };
+    o.a[1] = S { p: 7 };
+    term o.a[0];
+};
+
+node main [beginprogram][true] {
+    println!(pick().p as String);
+    endprogram 0;
+};

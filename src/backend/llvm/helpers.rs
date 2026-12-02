@@ -3763,8 +3763,23 @@ impl LlvmBackend {
             // nothing to convert: `inttoptr i64 %t0` over `%t0 = inttoptr ... to ptr`
             // was the arena_smoke/spsc_smoke invalid IR. The identity has to be
             // emitted rather than skipped because the caller consumes `dst`.
+            //
+            // 2026-12-01 (issue #194): `inttoptr` requires an INTEGER source, so
+            // forwarding a pointer to it is not a conversion at all — LLVM rejects
+            // the module with "invalid cast opcode for cast from 'ptr' to 'ptr'".
+            // A zero-offset GEP is the real pointer identity (a pointer bitcast of
+            // identical types assembles, but it would still be the wrong OPCODE for
+            // the caller's intent here: this arm means "already a pointer").
             Some(w) if w == "ptr" => {
-                writeln!(out, "{indent}{dst} = bitcast ptr {operand} to ptr").ok();
+                // The index width is whatever the caller's word is: a GEP index
+                // may be any integer type, so following the target word keeps
+                // this free of a hardcoded 64.
+                let index = format!("i{}", self.ctx.int_bits);
+                writeln!(
+                    out,
+                    "{indent}{dst} = getelementptr i8, ptr {operand}, {index} 0"
+                )
+                .ok();
                 self.fun.record_value_width(dst.to_string(), "ptr");
                 return;
             }

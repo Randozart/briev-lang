@@ -1,0 +1,40 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_bare_let_storage — a bare `let x: T;` of an inline `struct` type
+// (issue #194's root cause).
+//
+// Before the fix: a bare struct let emitted `alloca<llvm_type(T)>`, which for
+// a StaticStruct is `alloca ptr` — a pointer-shaped slot nothing initialised.
+// Reading the binding produced `load ptr` (a width the harvest records as
+// "ptr"), so the first field projection emitted `inttoptr ptr %x to ptr`,
+// rejected by LLVM as an invalid cast. A reassigned struct binding stored the
+// boxed-word handle with `store ptr` into an `alloca i64` — equally invalid.
+//
+// After the fix: the bare declaration allocates the struct image, zeroes it,
+// and binds the boxed-word handle; a reassigned binding's entry slot holds that
+// handle at the same width.
+// spec: 8.2
+
+struct P { x: Int; y: Int; };
+
+struct Q { v: Int; };
+
+defn sum_fields() [true][term >= 0] -> Int {
+    let o: P;
+    o.x = 5;
+    o.y = 6;
+    term o.x + o.y;
+};
+
+defn reassigned() [true][term >= 0] -> Int {
+    let q: Q;
+    q = Q { v: 7 };
+    term q.v;
+};
+
+node main [beginprogram][true] {
+    println!(sum_fields() as String);
+    println!(reassigned() as String);
+    endprogram 0;
+};

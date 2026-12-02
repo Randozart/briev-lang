@@ -1,3 +1,78 @@
+## 2026-12-01 — inline-aggregate handles at the target word, not the boxed word (issues #191–#195, FIXED)
+
+An inline-aggregate value (a `struct` literal, an inline tuple element, a
+struct-typed match arm) is carried as one SSA representation: the **boxed-word**
+integer handle (`i64` on every target — `BOXED_WORD`, never the target word).
+Producers record that width; consumers ask the record before falling back to
+`llvm_type`. The whole defect family was consumers that read the handle's width
+from the Briev TYPE instead of from what was EMITTED — and the disagreement was
+invisible on x86-64 because there `BOXED_WORD == int_bits == i64`, so only
+wasm32 (target word i32) exposed it.
+
+Five issues, one invariant:
+
+- **#191 `ptr_match_phi`** — a match over a `Ptr<T>` scrutinee. The pattern
+  binding arrives typed as `Int` (the handle), so the merge phi was typed
+  `i32` on wasm32 over an i64 `%ac0` handle (`phi i32 [ …, [ %ac0, … ] ]`).
+- **#192/#193/#195** — a struct value threaded as a call argument / a tuple
+  element / an inline struct field. The producer (`inline_field_handle`) emitted
+  the `ptrtoint … to i64` boxed handle but **never recorded it**, so the
+  consumer's `llvm_type(struct)` fallback answered `ptr` and the i64 register was
+  forwarded as a `ptr` operand (`expected 'i64', found 'ptr'`).
+- **#194 `struct_fixed_array_element`** — a fixed-array-of-structs element. The
+  storage slot held `llvm_type(struct) == ptr`, not the boxed handle, so a field
+  read did `load ptr … ` then `inttoptr ptr … to ptr` (an invalid cast opcode)
+  and a copy-in did `inttoptr i32 <i64 boxed handle>` on wasm32.
+
+**Cause.** Two emitters answered "what is this handle's width" from the type
+instead of the record:
+
+1. `emit_non_scalar_store` took the source image address via
+   `pointer_from_handle`, which **deliberately** hardcodes
+   `inttoptr i{int_bits}` (the target word) and ignores the record — correct for
+   a raw `Ptr<T>` handle, wrong for a boxed-word aggregate handle.
+2. `emit_term_value_tail` computed `val_ty` from `llvm_type(reg.ty)`; when the
+   type said `ptr` (matching `fn_ret_ty`) no conversion was emitted, leaving an
+   i64 register in a `ret ptr`.
+
+And the match-merge phi took its type from the arm's declared type (Rule 26 —
+the emission fact travels with the value, not the name).
+
+**Fix.** Make the record decide, in the three sites:
+
+- `emit_non_scalar_store` takes the source image address via `inttoptr_word`
+  (record-first: an `i64` record emits `inttoptr i64`, an unrecorded handle
+  keeps today's `i{int_bits}`), in both the inline-bytes and the aggregate
+  load-store arms.
+- `emit_term_value_tail` re-pointers a value whose record is `i64` at a `ptr`
+  return boundary via `inttoptr_word` — the type answer and the record disagree
+  only on a target whose word is narrower than the boxed word, so the record is
+  the safe tie-breaker.
+- the match-merge phi uses `agreed_incoming_width`: when every incoming arm
+  register AGREES on its recorded width, that record types the phi (a `Ptr<T>`
+  arm that lost its type still carries its i64 record). A disagreement keeps the
+  type-derived answer so the verifier names the real defect. The merge result is
+  recorded as a producer too, so the next consumer asks it.
+
+The `#190` match-arm struct-copy path (introduced earlier this wave) and
+`inttoptr_word`'s pointer-identity GEP were routed through the same helpers
+(`inttoptr_word`, `emit_struct_image_alloc`, `llvm_ret_abi_type`, `BOXED_WORD`)
+and through `i{int_bits}` instead of a hardcoded `i64`, so the width-literal
+ratchet stays green.
+
+**Scope.** General, not fixture-specific: every site that answers a boxed-word
+aggregate's width from its type. `#196` (a generic `Box<T>` with `T` a struct
+whose field offsets disagree with the stored layout) is a separate layout-
+consistency defect — it fails LOUDLY today (`field access '.n' on non-struct
+type 'Int' reached codegen`), not silently, and is tracked on its own.
+
+**Evidence.** `tests/tier1/{ptr_match_phi, struct_field_projection_arg,
+struct_tuple_projection, struct_fixed_array_element, inline_struct_field_arg,
+struct_bare_let_storage}.bv` (+ `.golden`) pin each arm. `cross_target_ir.sh` is
+0-failure on both aarch64 and wasm32-unknown-wasi (the wasm32 suite went from
+4 failing → 0 after the record-first wiring). The width-literal ratchet
+(`tests/width_literal_ratchet.rs`) is green — no new target-width literals.
+
 ## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
 
 Calling an `obj` method in **free-function form** (`put_u8(buf, val)`) inside a
