@@ -187,6 +187,47 @@ node main [n == 0][n == 1] {
     );
 }
 
+/// create_dir — the mkdir(2) primitive added 2026-12-02 for codebender #26.
+/// Ok(0) creates the directory; a second call returns Err(-EEXIST = -17); a
+/// path whose parent is missing returns Err(-ENOENT = -2). The Rust side
+/// asserts the directory is real afterwards.
+#[test]
+fn fs_create_dir() {
+    let src = r#"
+import "std/cli.bv";
+import "std/os/fs.bv";
+
+let n: Int = 0;
+node main [n == 0][n == 1] {
+    let dir: String = arg(1);
+
+    let r1: Result<Int, Int> = create_dir(dir);
+    when is_ok(r1) { println!(unwrap(r1)); };
+    when is_err(r1) { println!(unwrap_err(r1)); };
+
+    let r2: Result<Int, Int> = create_dir(dir);
+    when is_ok(r2) { println!(unwrap(r2)); };
+    when is_err(r2) { println!(unwrap_err(r2)); };
+
+    let r3: Result<Int, Int> = create_dir(dir + "/nope/deep");
+    when is_ok(r3) { println!(unwrap(r3)); };
+    when is_err(r3) { println!(unwrap_err(r3)); };
+
+    n = 1;
+    term;
+};
+"#;
+    let scratch = Path::new(PROJECT_ROOT).join("target/briev_fs_smoke/scratch_mkdir");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let (out, code) = build_link_run("mkdir", src, &scratch.to_string_lossy());
+    assert_eq!(code, 0, "create_dir program exit code");
+    assert_eq!(
+        out, "0\n-17\n-2\n",
+        "create_dir: Ok(0); EEXIST on repeat; ENOENT when the parent is missing"
+    );
+    assert!(scratch.is_dir(), "create_dir left a real directory behind");
+}
+
 /// The variadic `syscall(nr, ...args)` retirement (2026-10-14): the
 /// ZERO-rest instantiation (SYS_GETPID = 39) runs E2E — POSIX guarantees a
 /// pid > 0, so the assertion is real, not a smoke.
@@ -195,7 +236,6 @@ fn fs_syscall_variadic_getpid() {
     let src = r#"
 import "std/posix/syscall.bv";
 
-let n: Int = 0;
 node main [n == 0][n == 1] {
     let pid: Int = syscall(39);
     when pid > 0 {
