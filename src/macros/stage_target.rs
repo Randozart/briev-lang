@@ -12,11 +12,6 @@ pub fn list_plugins(pm: &PluginManager) -> Vec<String> {
     pm.list_names()
 }
 
-/// Remove a plugin by name (Stage$.Remove$).
-pub fn remove_plugin(pm: &mut PluginManager, name: &str) {
-    pm.disable_plugin(name);
-}
-
 /// Register new plugins from a $(Stage) block file (Stage$.Insert$(path)).
 /// Parses the file, extracts all $(Stage) blocks, and registers each as a
 /// StageBlockPlugin. Forward-only: only stages > current_stage are accepted.
@@ -84,7 +79,7 @@ pub fn insert_inline_block(
         ));
     }
     let priority = block.priority;
-    let plugin_name = format!("inline-{:?}-{}", block.stage, pm.len());
+    let plugin_name = format!("inline-{:?}-{}", block.stage, pm.list_names().len());
     let plugin = StageBlockPlugin::new(plugin_name, block);
     pm.register_during_stage(Box::new(plugin), priority, current_stage)
 }

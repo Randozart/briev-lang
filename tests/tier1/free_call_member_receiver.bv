@@ -1,0 +1,43 @@
+// Issue #186 — the FREE-FUNCTION form of an obj method must resolve its
+// receiver to the actual value, exactly as the method form does.
+//
+// `app_free` below calls `put_u8(buf, val)` (no dot) on a GrowBuf defn
+// parameter. The backend inlines GrowBuf.put_u8 for that call; before the fix
+// the inlined body still referenced `%state` while `app_free` itself had no
+// such parameter (it was judged stateless), so the module was rejected with
+// "use of undefined value '%state'". `app_method` is the method-form control
+// that already worked. Both must append identically, across a mid-write
+// reallocation (cap 1, two appends), and print "2656626566".
+import "std/net/bytes.bv";
+
+// Free-function form: `put_u8(buf, val)` → GrowBuf.put_u8.
+defn app_free(buf: GrowBuf, val: Int) -> GrowBuf { term put_u8(buf, val); };
+
+// Method form: `buf.put_u8(val)` — the path that always resolved the receiver.
+defn app_method(buf: GrowBuf, val: Int) -> GrowBuf { term buf.put_u8(val); };
+
+node entry [beginprogram][true] {
+    // Growing sink, tiny cap: the second append forces grow_to_fit to realloc.
+    let f0: GrowBuf = grow_new(1);
+    let f1: GrowBuf = app_free(f0, 65);
+    let f2: GrowBuf = app_free(f1, 66);
+    when f2.len >= 2 {
+        Print#(f2.len);
+        Print#(grow_get_u8(f2, 0));
+        Print#(grow_get_u8(f2, 1));
+    };
+
+    // Same two appends through the method form.
+    let m0: GrowBuf = grow_new(1);
+    let m1: GrowBuf = app_method(m0, 65);
+    let m2: GrowBuf = app_method(m1, 66);
+    when m2.len >= 2 {
+        Print#(m2.len);
+        Print#(grow_get_u8(m2, 0));
+        Print#(grow_get_u8(m2, 1));
+    };
+
+    grow_free(f2);
+    grow_free(m2);
+    endprogram;
+};

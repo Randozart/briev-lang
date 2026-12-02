@@ -49,7 +49,7 @@ import "std/net/bytes.bv";
 import "std/net/http.bv";
 import "std/net/evented.bv";
 import "std/result.bv";
-import { starts_with } from "std/string.bv";
+import { starts_with, trim } from "std/string.bv";
 
 // ── Response ─────────────────────────────────────────────────────────────
 
@@ -198,66 +198,19 @@ defn response_header_block(head: String, sep: Int)
 // header (case-insensitive name lookup, leading/trailing OWS stripped), or ""
 // when the header is absent. RFC 7230 permits optional whitespace (SP / HTAB)
 // around a field value, so "Transfer-Encoding:   chunked  " carries the same
-// coding as "chunked". std/string.bv's `trim` is a no-op stub (a separate
-// stdlib gap), so the strip is done by a local byte-accurate helper rather than
-// delegated to it.
+// coding as "chunked". 2026-12-01 (followup): the stdlib trim is now real
+// (delegates to the trim_str machinery, is_ws_byte: SP/HTAB/LF/CR/VT/FF), so
+// the local OWS helper this module carried while the stub was a no-op is gone;
+// the value is trimmed with the shared helper. trim is a superset of OWS
+// (it also strips LF/CR/VT/FF), which is strictly correct: a legal header
+// value never contains those bytes, so the extra coverage cannot change a
+// well-formed response.
 defn response_transfer_encoding(headers: String)
     [true]
     [CharCount#(term) >= 0]
     -> String
 {
-    term response_ows_trim(http_header_scan(headers, "Transfer-Encoding", 0));
-};
-
-// response_ows_trim - strip leading and trailing HTTP optional whitespace (OWS:
-// SP 0x20 / HTAB 0x09, RFC 7230 §3.2.3) from a header value, returning a slice
-// of the original String (no allocation when nothing is trimmed). Only the
-// value's own bytes are touched; the scanner has already removed the single
-// conventional space after the colon, but a field may carry further OWS.
-defn response_ows_trim(value: String)
-    [true]
-    [CharCount#(term) <= CharCount#(value)]
-    -> String
-{
-    let count: Int = value::Length;
-    let start: Int = ows_trim_start(value, 0, count);
-    let end: Int = ows_trim_end(value, count, start);
-    term value[start:end];
-};
-
-// ows_trim_start - the index of the first non-OWS byte in value[from, count),
-// or `count` when the value is all OWS. Byte scan (byte_at), so the helper is
-// independent of the String's char encoding.
-defn ows_trim_start(value: String, from: Int, count: Int)
-    [from >= 0 && from <= count && count <= value::Length]
-    [term >= from && term <= count]
-    -> Int
-{
-    when from >= count {
-        term from;
-    };
-    let c: Int = byte_at(value, from);
-    when c == 32 || c == 9 {
-        term ows_trim_start(value, from + 1, count);
-    };
-    term from;
-};
-
-// ows_trim_end - the index one past the last non-OWS byte in value[lo, end),
-// or `lo` when value[lo, end) is all OWS.
-defn ows_trim_end(value: String, end: Int, lo: Int)
-    [end >= lo && lo >= 0 && end <= value::Length]
-    [term >= lo && term <= end]
-    -> Int
-{
-    when end <= lo {
-        term end;
-    };
-    let c: Int = byte_at(value, end - 1);
-    when c == 32 || c == 9 {
-        term ows_trim_end(value, end - 1, lo);
-    };
-    term end;
+    term trim(http_header_scan(headers, "Transfer-Encoding", 0));
 };
 
 // response_has_transfer_encoding - does the header block carry a

@@ -145,6 +145,26 @@ language's `native.*` templates, and compiles+links it via the language's
 
 ---
 
+### 3.4 Node.js bridge for integer WebAssembly exports
+
+Import `ffi/gen_wasm` from the Briev libraries, or import the generator
+by an explicit relative path. Build LLVM IR for the wasm32 target and let
+the generated script link the selected exports.
+
+```sh
+brievc build my_module.bv --llvm --triple wasm32-unknown-wasi --allow-write
+bash ffi-out/wasm/build.sh path/to/my_module.ll
+```
+
+In Node, import `init` and the exported functions from
+`ffi-out/wasm/bridge.mjs`, then call and await `init()`. The loader finds
+`briev_bridge.wasm` beside itself and validates all function arities before
+publishing them. Call with JavaScript Numbers for `i32` and BigInts for
+`i64`. The bridge supports fixed signatures with integer parameters and a
+single integer result. Exported functions must link without host imports
+and have the same arity as their source declaration, including no extra
+state argument. The browser CI job executes the generated bridge.
+
 ## 4. How to import
 
 ### 4.1 `frgn` — call a foreign function from Briev

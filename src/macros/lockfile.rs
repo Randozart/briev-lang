@@ -85,27 +85,30 @@ fn sha256_hex(data: &[u8]) -> String {
 /// Scan a plugin source for non-pure `$` intrinsic calls and return the
 /// set of capabilities it requires.
 pub fn scan_capabilities(source: &str) -> Vec<String> {
-    let mut caps = BTreeSet::new();
-    for line in source.lines() {
-        if line.contains("FileRead$") || line.contains("ConfigGet$") {
-            caps.insert("disk-read".to_string());
-        }
-        if line.contains("FileWrite$") {
-            caps.insert("disk-write".to_string());
-        }
-        if line.contains("ShellCmd$") {
-            caps.insert("shell".to_string());
-        }
-        if line.contains("SysQuery$") {
-            caps.insert("sys-query".to_string());
-        }
-        if line.contains("HttpFetch$") {
-            caps.insert("network".to_string());
-        }
-    }
-    let mut result: Vec<String> = caps.into_iter().collect();
-    result.sort();
-    result
+    let mut caps: BTreeSet<_> = [
+        ("FileRead$", "disk-read"),
+        ("ConfigGet$", "disk-read"),
+        ("FileWrite$", "disk-write"),
+        ("ShellCmd$", "shell"),
+        ("SysQuery$", "sys-query"),
+        ("HttpFetch$", "network"),
+    ]
+    .into_iter()
+    .filter(|(intrinsic, _)| source.contains(*intrinsic))
+    .map(|(_, capability)| capability)
+    .collect();
+    caps.extend(uses_stage_file_insert(source).then_some("disk-read"));
+    caps.into_iter().map(str::to_owned).collect()
+}
+
+fn uses_stage_file_insert(source: &str) -> bool {
+    use crate::lexer::Token;
+    crate::lexer::tokenize(source).is_ok_and(|tokens| {
+        tokens.windows(3).any(|tokens| {
+            matches!(tokens, [(Token::Identifier(receiver), _), (Token::Dot, _), (Token::Identifier(method), _)]
+                if receiver == "Stage$" && method == "Insert$")
+        })
+    })
 }
 
 /// Discover all system plugin files in the plugins/ directory tree.
@@ -327,6 +330,13 @@ mod tests {
         let source = "let content = FileRead$(\"data.txt\");";
         let caps = scan_capabilities(source);
         assert_eq!(caps, vec!["disk-read"]);
+    }
+
+    #[test]
+    fn test_scan_capabilities_stage_file_read() {
+        let caps = scan_capabilities("Stage$ .\n Insert$(\"later.bv\");");
+        assert_eq!(caps, ["disk-read"]);
+        assert!(scan_capabilities(r#"Insert$(Before$(), Import$("std/io"));"#).is_empty());
     }
 
     #[test]

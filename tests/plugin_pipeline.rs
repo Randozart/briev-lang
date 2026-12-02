@@ -10,14 +10,19 @@ use std::process::Command;
 
 fn compile(src: &str) -> (bool, String, String) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("plugin_e2e.bv");
+    compile_in(dir.path(), src, &[])
+}
+
+fn compile_in(dir: &Path, src: &str, flags: &[&str]) -> (bool, String, String) {
+    let path = dir.join("plugin_e2e.bv");
     std::fs::write(&path, src).unwrap();
-    let out = dir.path().join("out");
+    let out = dir.join("out");
     let result = Command::new(env!("CARGO_BIN_EXE_brievc"))
         .args(["build"])
         .arg(&path)
         .args(["--llvm", "--out"])
         .arg(&out)
+        .args(flags)
         .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -26,6 +31,34 @@ fn compile(src: &str) -> (bool, String, String) {
     let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
     let ll = std::fs::read_to_string(out.join("plugin_e2e.ll")).unwrap_or_default();
     (result.status.success(), format!("{stdout}\n{stderr}"), ll)
+}
+
+#[test]
+fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join("later.bv");
+    std::fs::write(
+        &plugin,
+        r#"$(Normalized) { EmitInfo$("scheduled-plugin-ran"); };"#,
+    )
+    .unwrap();
+    let path = serde_json::to_string(plugin.to_str().unwrap()).unwrap();
+    let src = format!(
+        r#"
+        $(Parsed) {{ Stage$.Insert$({path}); }};
+        export defn identity(n: Int) -> Int {{ term n; }};
+    "#
+    );
+    let (ok, log, _) = compile_in(dir.path(), &src, &[]);
+    assert!(
+        !ok && log.contains("DiskRead") && !log.contains("scheduled-plugin-ran"),
+        "{log}"
+    );
+    let (ok, log, ll) = compile_in(dir.path(), &src, &["--allow-read"]);
+    assert!(
+        ok && log.contains("scheduled-plugin-ran") && ll.contains("@identity("),
+        "{log}"
+    );
 }
 
 const SOURCE: &str = r#"

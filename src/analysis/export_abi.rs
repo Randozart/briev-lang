@@ -796,12 +796,24 @@ fn expr_needs_state(
                 // for the callee.
                 *needs.get(name.as_str()).unwrap_or(&true)
             } else {
-                // frgn / other external calls do not need state at the boundary
-                // — BUT their arguments may read/write state fields. The
+                // 2026-12-01 (#186): a FREE-FUNCTION/UFCS call to an obj member
+                // (`put_u8(buf, val)` → `GrowBuf.put_u8`) is the same call the
+                // MethodCall arm handles, spelled without a dot — the backend's
+                // `try_emit_free_call_as_member` inlines that member's body when
+                // `name` is not a top-level defn (a real defn wins, handled by
+                // the arm above). If the member is stateful on ANY indexed type,
+                // the inlined body references `%state`, so the caller must take
+                // it — otherwise `app1` was marked stateless and the free-form
+                // append emitted `grow_to_fit(ptr %state, …)` with no `%state`.
+                // Same union over types the MethodCall arm uses; over-approximate
+                // (an unused `%state` param) is the pass's sound standing stance.
+                //
+                // Otherwise a frgn / external call does not need state at the
+                // boundary — BUT its arguments may read/write state fields. The
                 // marshalling rewrites `term saved;` → `term str_to_c(saved);`
                 // (the CStr<->String meld), so a bare state-field read becomes
-                // a frgn call ARG. Check the args too.
-                false
+                // a frgn call ARG. The `args` walk below still covers that.
+                method_is_stateful_on_any_type(name, regular, needs)
             };
             name_needs || args.iter().any(|a| rec(a))
         }
@@ -1475,6 +1487,98 @@ mod tests {
             map.get("app"),
             Some(&false),
             "app dot-calls only the stateless Fixed.put and must stay stateless"
+        );
+    }
+
+    #[test]
+    fn free_call_to_stateful_member_forces_caller_state() {
+        // 2026-12-01 (#186): a FREE-FUNCTION/UFCS call to a stateful obj member
+        // (`put(sink, val)` → `Growing.put`, no dot) inlines the member body
+        // exactly like the dot form, so the caller must take `%state` whenever
+        // the dot form would. Before the fix the `Expr::Call` arm consulted
+        // only top-level defns, so `app1` was marked stateless while its
+        // inlined member body referenced `%state` — the compiler emitted
+        // invalid IR ("use of undefined value '%state'", the GrowBuf `put_u8`
+        // repro in issue #186).
+        let src = r#"
+            defn grow_it(addr: Int) -> Int { let fresh: Int = Malloc#(16) as Int; term fresh; };
+            obj Growing {
+                ptr: Int;
+                defn put(sink: Growing, val: Int) -> Growing {
+                    let moved: Int = grow_it(sink.ptr);
+                    Store#(moved, val, 1);
+                    term Growing { ptr: moved };
+                };
+            };
+            defn app1(sink: Growing, val: Int) -> Growing {
+                term put(sink, val);
+            };
+        "#;
+        let items = parse(src);
+        let map = compute_defn_needs_state(&items, &HashSet::new());
+        assert_eq!(
+            map.get("app1"),
+            Some(&true),
+            "app1 free-calls Growing.put (reaches Malloc#) and must take %state"
+        );
+    }
+
+    #[test]
+    fn free_call_to_stateless_member_keeps_caller_stateless() {
+        // Precision counterpart of the #186 fix: a free defn that free-calls
+        // ONLY a stateless member (Store# over its own param, no Malloc#) stays
+        // stateless. Pins that the fix does not blanket-flip every free call to
+        // state-taking — only names stateful on some indexed type.
+        let src = r#"
+            obj Fixed {
+                ptr: Int;
+                defn put(sink: Fixed, val: Int) -> Fixed {
+                    Store#(sink.ptr, val, 1);
+                    term Fixed { ptr: sink.ptr };
+                };
+            };
+            defn app(sink: Fixed, val: Int) -> Fixed {
+                term put(sink, val);
+            };
+        "#;
+        let items = parse(src);
+        let map = compute_defn_needs_state(&items, &HashSet::new());
+        assert_eq!(
+            map.get("app"),
+            Some(&false),
+            "app free-calls only the stateless Fixed.put and must stay stateless"
+        );
+    }
+
+    #[test]
+    fn free_call_prefers_top_level_defn_over_stateful_member() {
+        // Precedence guard for the #186 fix: the backend's
+        // `try_emit_free_call_as_member` bails when `name` is a real top-level
+        // defn (a top-level defn shadows a same-named member for a bare call).
+        // The needs-state walk must agree — a bare `put(sink, val)` resolves to
+        // the STATELESS top-level `put`, never the stateful member on some
+        // type, or the caller would be flagged state-taking against the
+        // backend's choice.
+        let src = r#"
+            defn grow_it(addr: Int) -> Int { let fresh: Int = Malloc#(16) as Int; term fresh; };
+            obj Growing {
+                ptr: Int;
+                defn put(sink: Growing, val: Int) -> Growing {
+                    let moved: Int = grow_it(sink.ptr);
+                    Store#(moved, val, 1);
+                    term Growing { ptr: moved };
+                };
+            };
+            defn put(left: Int, right: Int) -> Int { term left + right; };
+            defn app(x: Int, val: Int) -> Int { term put(x, val); };
+        "#;
+        let items = parse(src);
+        let map = compute_defn_needs_state(&items, &HashSet::new());
+        assert_eq!(
+            map.get("app"),
+            Some(&false),
+            "a real top-level put shadows the same-named stateful member for a \
+             free call, so app must stay stateless"
         );
     }
 

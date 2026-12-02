@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// spec: 17.1
+// 2026-12-01 followup (PR #185 gap): the trim stubs (trim / trim_left /
+// trim_right / trim_start / trim_end) were no-op `term s;` and forced
+// http_client.bv and sse.bv to carry private OWS/copy helpers. They now
+// delegate to the trim_str machinery (is_ws_byte: SP/HTAB/LF/CR/VT/FF).
+//
+// This fixture pins:
+//   - both sides: "  hé  " -> "hé" (byte-accurate, multi-byte safe);
+//   - directional: trim_start leaves the tail, trim_end leaves the prefix;
+//   - all-whitespace -> "";
+//   - empty -> empty;
+//   - no ws -> unchanged.
+// Golden (six lines):
+//   hé
+//   hello
+//   llo
+//
+//   ""
+//   (none)
+import "std/string.bv";
+
+node entry [beginprogram][true] {
+    Print#(trim("  hé  ")); Print#("\n");
+    Print#(trim_start("   hello")); Print#("\n");
+    Print#(trim_end("llo   ")); Print#("\n");
+    Print#(trim("   \t  ")); Print#("\n");
+    Print#(trim("")); Print#("\n");
+    Print#(trim("abc")); Print#("\n");
+    term;
+};

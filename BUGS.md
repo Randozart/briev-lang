@@ -1,50 +1,233 @@
-## 2026-11-30 — `fresh_string` copied UTF-8 characters, not bytes (issue #179, FIXED)
+## 2026-12-01 — `match` merge-phi emission: struct payload ABI, result width, and arm escape (issues #188, #190, FIXED)
 
-`fresh_string` — the prelude's OWNED String copy, defined identically in the
-native `lib/std/cast_lanes.bv` and browser `lib/std/cast_portable.bv` twins —
-computed `n = CharCount#(text)` (the UTF-8 codepoint count) and then used `n`
-as the BYTE length: `Store#(buf, n, 8)` wrote the `[len]` header and
-`Copy#(buf + 8, src + 8, n + 1)` copied `n + 1` bytes. For any non-ASCII text
-chars < bytes, so the copy was truncated and its header short. The same file's
-`briev_str_substr` already read the stored byte length (`Load#(addr, 8)`), and
-`::Length` is the stored header everywhere else (SPEC §17.1).
+Five defects in the `match` merge phi and the escape analysis around it, all
+fixed on `fix/188-struct-result`. The merge phi is the join block of a `match`
+expression (`emit_match` in `src/backend/llvm/emit_expr.rs`). Sections 1-3 are the
+first round (#188/#190); sections 4-5 are the adversarial-verification follow-ups
+(F1/F2).
 
-**Repro** (`"h\xc3\xa9llo"` = 8 bytes, 6 chars): the copy read
-`copy len=6 chars=4`, and `cpy=[hM-CM-^CM-BM-)l]` — two bytes short.
+### 1. The phi was typed by the parameter ABI, not the value representation (#188)
 
-**Fix.** Both twins use `let n: Int = text::Length;`, and the postcondition now
-pins both counts (`CharCount#(term) == CharCount#(text) && term::Length ==
-text::Length`). Same rule in `lib/std/db/pg.bv` (`GrowBuf` caps sized from the
-SQL byte length). Regression: `tests/tier1/fresh_string_bytes.bv` (+
-`.golden`) asserts bytes/chars, content equality, per-byte values, and the
-copied NUL. Remaining byte/char confusion in slice *bounds* (not this copy
-rule) is a separate follow-up.
-## 2026-11-30 — `const NAME: Bool = …` emitted the `true`/`false` keyword into an i8 global
+A `defn` returning `Result<S, E>` where `S` is a `struct` value compiled to
+invalid LLVM whenever the caller destructured the result — via `unwrap(r)` or a
+direct `match r { Ok(v) => … }`:
 
-**Symptom.** A top-level `const FLAG: Bool = false;` emitted
-`@FLAG = constant i8 false`; LLVM rejected the module ("constant expression
-type mismatch: got type 'i1' but expected 'i8'"). The analogous plain-global
-`let done: Bool = false;` path was already fixed on 2026-11-11; `const` did not
-get the same `1`/`0` treatment.
+```llvm
+define i64 @unwrap$Outer$String(i64 %arg0) {
+  …
+.match_end_2:
+  %t0 = phi ptr [ null, %.match_next_2_1 ], [ %t19, %.match_arm_2_0 ]  ; %t19 defined i64
+  ret i64 %t0
+}
+```
 
-**Cause.** The `TopLevel::Constant` declaration printer mapped `Expr::Bool(b)`
-to the `true`/`false` keyword regardless of the LLVM storage type. Bool storage
-is an integer slot (`i8` for a module-scope const/global and for a Bool `%State`
-field), and the keyword form is only valid in an `i1` position. The plain-global
-printer had its own inline `1`/`0` fix, so the two declaration forms had
-diverged.
+`obj`, `List<T>` and `enum` payloads were fine, as was returning the `Result`
+without destructuring.
 
-**Fix.** One shared rule, `bool_literal_as_llvm_const` (`src/backend/llvm/mod.rs`),
-renders a Bool literal as the width-agnostic integer `1`/`0`. The `const`
-printer (value + dedup key), the plain-global printer, and the counted-loop phi
-seed (`loop_engine/counter.rs`) all route through it, so no boolean constant
-initialiser can spell the keyword again.
+**Cause.** `emit_match` derived the phi's LLVM type from `llvm_type(result_ty)`.
+For a `struct` that is `"ptr"` — the PARAMETER ABI — while a struct value
+produced (enum payload decode, call result, literal) and transferred (return,
+argument) is the boxed `i{int_bits}` word (`llvm_ret_abi_type`; see #177, which
+records that only structs carry this mismatch). Binding the `Ok(v)` payload to
+its declared type `Outer` therefore left the phi `ptr` over an `i64` incoming
+edge, and the enclosing `ret i64` on a `ptr` register. `unwrap$String$String`
+escaped because a String payload decodes to a real `ptr`; a scalar payload
+(`Result<Int, E>`) escaped because it decodes to `i64`.
 
-Regression: `tests/directives/const_bool_global.bv` (EXPECT-STDOUT 6),
-`test_const_bool_global_emits_integer_constant` and
-`test_countdown_bool_field_phi_seeds_integer` (`src/backend/llvm/tests.rs`).
+**Fix.** The phi uses the value representation (`llvm_ret_abi_type`). The two
+agree for every type except `struct` and `Ptr` — the latter is section 4.
 
-**Status.** Fixed 2026-11-30.
+### 2. The phi's emitted width was never recorded (#188 follow-up)
+
+A `match`-destructured struct then handed to a `defn` still emitted invalid IR:
+
+```briev
+let o: Outer = match r { Ok(v) => v, Err(_) => Outer { name: "?", n: 0 } };
+consume(o);   // defn consume(o: Outer) -> Int
+```
+```llvm
+%t9  = phi i64 [ … ]               ; the match result
+%t51 = call i64 @consume(ptr %t9)  ; '%t9' defined i64 but used as ptr
+```
+
+**Cause.** The merge phi is a match-result PRODUCER, but its emitted width never
+entered the width channel (`record_value_width`) — unlike the #177 call-result
+producer. The argument marshaler therefore fell back to `llvm_type(struct) ==
+"ptr"` and forwarded the `i64` handle as a `ptr` operand.
+
+**Fix.** `emit_match` records the phi's width in the width channel, so the
+marshaler `inttoptr`s it — exactly as `unwrap`-then-pass already did.
+
+### 3. A match-arm struct literal whose handle escapes stayed a frame image (#190)
+
+A plain struct-returning `match` built and then silently segfaulted at
+`-O2`/`-O3`:
+
+```briev
+defn pick(c: Int) -> Outer {
+    let a: Outer = Outer { name: "zero", n: 0 };
+    let b: Outer = Outer { name: "other", n: 1 };
+    term match c { 0 => a, _ => b };
+};
+```
+
+`pick` emitted `%t1 = alloca i8, i64 16` and returned its `ptrtoint`; the caller
+read a dead frame.
+
+**Cause.** The destination-ownership walker recorded a `match` result as a fresh
+`ValueOrigin::MatchResult` value that did not alias its arms, so an escape sink
+on the result (`term`, a call argument, a state store) never reached the arm
+values. The arms looked escape-free, the stack-placement proof kept the struct
+type frame-eligible, and `emit_struct_literal` lowered the arm literal to an
+`alloca`.
+
+**Fix.** The walker records the join (`record_join`) and `add_sink` propagates a
+sink on the join to every arm value (transitively through nested joins). The AST
+and HIR walkers change together so the parity dump stays exact. Filed upstream as
+#190, which the #188 phi fix exposed: pre-fix this shape was a loud build error,
+post-fix a silent runtime crash.
+
+### 4. A `Ptr<T>` binding arm left the phi `ptr` over an `i64` edge (F1, #188 follow-up)
+
+`match` over a `Ptr<T>` with a plain binding regressed from a program that built
+and ran to invalid IR:
+
+```briev
+defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+```
+```llvm
+%ac0 = ptrtoint ptr %arg0 to i64
+%t0  = phi ptr [ null, … ], [ %ac0, … ]   ; '%ac0' defined i64 but expected ptr
+```
+
+**Cause.** The merge phi's LLVM type is derived from `result_ty`. Section 1
+established that the phi must use the value representation, but
+`llvm_ret_abi_type(Ptr<T>)` is the RETURN ABI (`ptr`), while a `Ptr<T>` VALUE is
+the target-word handle (`i{int_bits}`; the Ptr-returning call site in
+`emit_user_call` ptrtoints it back). Before the binding-type change the plain
+binding was typed `Int`, so the phi fell back to `i64` and accidentally matched
+the edge; typing the binding `Ptr<T>` (the "Related" fix below) removed that
+masking. Wildcard/identifier `Ptr` arms already failed at baseline — this is the
+same pre-existing Ptr-phi ABI, exposed by the binding-type change on a shape that
+previously built and ran. Filed as a distinct upstream issue (#191) referencing
+#189.
+
+**Fix.** `emit_match` asks `match_merge_phi_llvm_ty`: when the return ABI is
+`ptr`, prefer the recorded width of the incoming arm registers (what the arm
+actually emitted) if they agree on an integer word; otherwise keep the ABI. A
+`String` arm records `ptr` (kept) and a struct arm records `i64` (the ABI already
+says `i64`), so only the Ptr shape moves. The recorded width is the one fact that
+cannot disagree with the edge it describes (Golden Rule 26).
+
+### 5. An arm-scope misresolution and a projection escape left the scrutinee a frame image (F2, #190 follow-up)
+
+Two shapes still returned a handle into a dead frame at `-O3`:
+
+```briev
+defn pick_bind(c: Int) -> Outer { let a: Outer = Outer {…}; term match a { q => q }; };
+defn pick_proj(c: Int) -> Outer { let p: Pair = Pair {…}; term match p { q => q.first }; };
+```
+
+**Cause.** `expr_match` in BOTH destination-ownership walkers bound the pattern
+into a `child_scope` but walked the arm body in the OUTER `scope`. `q` was
+therefore unresolvable and resolved to a fresh `ValueOrigin::Unknown`/external
+value; `record_join` recorded that value, so the escape sink never reached the
+scrutinee. The binding case (`q => q`) then kept `a`'s image as a frame `alloca`.
+The projection case (`q => q.first`) additionally needed the field-load value to
+alias its receiver: `q.first` points INTO `p`, but the projection was recorded as
+a fresh `ValueOrigin::FieldLoad` value with no link to `p`.
+
+**Fix.** Both walkers now walk the arm body in the scope that carries the pattern
+binding (`&mut child_scope`), and a field projection records a join to its
+receiver (`record_join(&field_load, vec![receiver])`) so a sink on the projected
+value reaches the receiver. AST and HIR change together so the parity dump stays
+exact.
+
+### Related: a plain binding pattern was typed `Int` (#188 follow-up)
+
+Surfaced by the same investigation: `bind_pattern` / `bind_hir_pattern` recorded a
+`Pattern::Binding` name as `Type::int()` regardless of the scrutinee, so
+`match s { q => q }` (`s: String`) emitted `phi i64` over a `ptr` edge. The
+binding now takes the scrutinee's declared type.
+
+**Evidence.** `tests/tier1/struct_result_payload.bv` (+ `.golden`, printing
+`x/7|x|3|4|y|7|other|33|bind|20|proj|21|`) destructures a function-returned
+`Result<Outer, String>` via both `unwrap` and `match`, marshals a
+`match`-destructured struct into a `defn`, runs a plain struct-returning `match`
+with literal arms AND with a binding arm, runs a projection-of-a-binding arm
+(`q => q.first`), and marshals a `Ptr<Int>` through a binding arm — all at the
+harness's `-O3 -flto` link; it also carries `List<Int>`, `enum`, scalar and
+inline-`Result` controls. Backend `crash_regressions` tests compile-and-run the
+Ptr-binding and binding/projection shapes at `-O0` and `-O3`; frontend
+`destination_model`/`hir::destination_ownership` tests pin the join escape
+(AST/HIR parity) and the stack-placement veto (all four fail before the fix,
+pass after). The existing tier1 fixture `enum_object_projection_lifetime` moved
+from a frame `alloca` to heap placement — the same latent escape.
+
+## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
+
+Calling an `obj` method in **free-function form** (`put_u8(buf, val)`) inside a
+`defn` emitted invalid LLVM IR:
+
+```llvm
+define i64 @app1(i64 %arg0, i64 %arg1) {           ; no %state parameter
+  %t5 = call i64 @grow_to_fit(ptr %state, ...)      ; %state is undefined here
+```
+
+The method form (`buf.put_u8(val)`) was fine; the dot form is what differed.
+
+**Cause.** The free-function/UFCS call is inlined by
+`emit_expr::try_emit_free_call_as_member` exactly like the dot form, so a
+stateful member body references `%state`. Whether the *caller* is emitted with a
+`%state` parameter is decided by the `needs_state` least fixpoint
+(`analysis::export_abi`). Its `Expr::Call` arm consulted only top-level defn
+names (`regular.contains_key(name)`); an obj member is indexed under a
+type-qualified key (`GrowBuf::put_u8`), so a bare `put_u8(buf, val)` looked like
+an external/frgn call and returned stateless. The `Expr::MethodCall` arm already
+ORed in `method_is_stateful_on_any_type`, which is why the dot form worked. The
+HIR mirror (`hir::needs_state::call_needs_state`) had the identical gap.
+
+**Fix.** Both `needs_state` walkers now consult the member union for a bare
+`name` that is not a top-level defn — a top-level defn still wins the bare name
+(matching `try_emit_free_call_as_member`'s early return), so the precedence is
+preserved. Same sound over-approximation (an unused threaded `%state` param) the
+dot-call arm already uses.
+
+**Scope.** General, not GrowBuf-specific: any `obj` member called in
+free-function form whose body reaches state (a state field, txn, or a
+state-carrying intrinsic such as `Malloc#`) previously marked its caller
+stateless.
+
+**Evidence.** The issue repro now emits `define i64 @app1(ptr %state, i64 %arg0,
+i64 %arg1)`; a semantic check reads back a correct append across a realloc.
+`tests/tier1/free_call_member_receiver.bv` (+ `.golden`, printing `2656626566`)
+pins the free form against the method form end-to-end. Unit tests
+`free_call_to_stateful_member_forces_caller_state`,
+`free_call_to_stateless_member_keeps_caller_stateless`, and
+`free_call_prefers_top_level_defn_over_stateful_member` in
+`analysis::export_abi::tests`; the HIR/AST parity gate
+(`tests/hir_needs_state_parity.rs`) gained the free-call case.
+
+## 2026-11-30 — AST plugin dispatch could invalidate its own scheduler references
+
+The runner created a mutable manager reference from a shared raw pointer
+while holding references into the plugin registry. File-backed dynamic
+registration could reallocate that registry. Dispatch now owns callback
+handles, queues scheduling changes through a checked borrow, and commits
+them after a successful phase. File-backed registration also checks the
+existing disk-read capability. [Plugin hardening plan](docs/plans/2026-11-30-233021-plugin-scheduler-ownership.md)
+
+## 2026-11-30 — the library WASM plugin failed to generate a callable bridge
+
+The generator hit an unsupported compile-time match expression before
+emitting files. Its build script and loader also expected different
+filenames, and exports with more than six parameters lost their arguments.
+The integer bridge now forwards arbitrary fixed arity, links the selected
+symbols, and checks their arity before exposing them. The regression
+builds the artifacts and calls them from Node. The compile-time match
+gap and the malformed protocol generator remain tracked in the repair
+plan. [Repair plan](docs/plans/2026-11-30-222409-qualify-metropolitan-wasm-generator.md)
+
 ## 2026-11-30 — multi-payload enum bindings loaded pointer fields as i64, then `ptrtoint`ed them (issue #175, FIXED)
 
 Binding two or more payload fields of a multi-field enum variant in `match`
@@ -270,6 +453,58 @@ Vulkan lane passes. The fixture embeds offsets 16 and 4128 while the
 generated descriptor puts `a` at 0 and `res` at 4144. A temporary copy
 using the emitted offsets passes both lanes with zero error. The raw
 kernel keeps conservative write flags throughout.
+
+
+## 2026-11-30 — `const NAME: Bool = …` emitted the `true`/`false` keyword into an i8 global
+
+**Symptom.** A top-level `const FLAG: Bool = false;` emitted
+`@FLAG = constant i8 false`; LLVM rejected the module ("constant expression
+type mismatch: got type 'i1' but expected 'i8'"). The analogous plain-global
+`let done: Bool = false;` path was already fixed on 2026-11-11; `const` did not
+get the same `1`/`0` treatment.
+
+**Cause.** The `TopLevel::Constant` declaration printer mapped `Expr::Bool(b)`
+to the `true`/`false` keyword regardless of the LLVM storage type. Bool storage
+is an integer slot (`i8` for a module-scope const/global and for a Bool `%State`
+field), and the keyword form is only valid in an `i1` position. The plain-global
+printer had its own inline `1`/`0` fix, so the two declaration forms had
+diverged.
+
+**Fix.** One shared rule, `bool_literal_as_llvm_const` (`src/backend/llvm/mod.rs`),
+renders a Bool literal as the width-agnostic integer `1`/`0`. The `const`
+printer (value + dedup key), the plain-global printer, and the counted-loop phi
+seed (`loop_engine/counter.rs`) all route through it, so no boolean constant
+initialiser can spell the keyword again.
+
+Regression: `tests/directives/const_bool_global.bv` (EXPECT-STDOUT 6),
+`test_const_bool_global_emits_integer_constant` and
+`test_countdown_bool_field_phi_seeds_integer` (`src/backend/llvm/tests.rs`).
+
+**Status.** Fixed 2026-11-30.
+
+
+
+## 2026-11-30 — `fresh_string` copied UTF-8 characters, not bytes (issue #179, FIXED)
+
+`fresh_string` — the prelude's OWNED String copy, defined identically in the
+native `lib/std/cast_lanes.bv` and browser `lib/std/cast_portable.bv` twins —
+computed `n = CharCount#(text)` (the UTF-8 codepoint count) and then used `n`
+as the BYTE length: `Store#(buf, n, 8)` wrote the `[len]` header and
+`Copy#(buf + 8, src + 8, n + 1)` copied `n + 1` bytes. For any non-ASCII text
+chars < bytes, so the copy was truncated and its header short. The same file's
+`briev_str_substr` already read the stored byte length (`Load#(addr, 8)`), and
+`::Length` is the stored header everywhere else (SPEC §17.1).
+
+**Repro** (`"h\xc3\xa9llo"` = 8 bytes, 6 chars): the copy read
+`copy len=6 chars=4`, and `cpy=[hM-CM-^CM-BM-)l]` — two bytes short.
+
+**Fix.** Both twins use `let n: Int = text::Length;`, and the postcondition now
+pins both counts (`CharCount#(term) == CharCount#(text) && term::Length ==
+text::Length`). Same rule in `lib/std/db/pg.bv` (`GrowBuf` caps sized from the
+SQL byte length). Regression: `tests/tier1/fresh_string_bytes.bv` (+
+`.golden`) asserts bytes/chars, content equality, per-byte values, and the
+copied NUL. Remaining byte/char confusion in slice *bounds* (not this copy
+rule) is a separate follow-up.
 
 ## 2026-11-29 — native float sweeps diverged from precise source-order results
 

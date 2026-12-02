@@ -103,26 +103,14 @@ defn sse_new()
 // depend on Unicode character counts to find a terminator (a multi-byte
 // character must never be treated as a line end).
 
-// sse_owns - an OWNED copy of `s`. A String slice is a zero-copy VIEW of its
-// source (docs/architecture/slicing.md); a parser field that outlives the fed
-// buffer must own its bytes or it dangles once the buffer is released. This
-// copies `s::Length` BYTES (the stored byte header, not the character count),
-// so multi-byte UTF-8 data survives - the SSE payload is UTF-8 and `data:`
-// values may hold any character. (The prelude's fresh_string copies
-// CharCount# bytes and truncates non-ASCII; this module needs the byte count.)
-defn sse_owns(s: String)
-    [true]
-    [term::Length == s::Length]
-    -> String
-{
-    let n: Int = s::Length;
-    let buf: Int = Alloc#(8 + n + 1) as Int;
-    Store#(buf, n, 8);
-    Copy#(buf + 8, ((s as Data) as Int) + 8, n + 1);
-    let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
-    term owned;
-};
+// OWNED COPY: a String slice is a zero-copy VIEW of its source
+// (docs/architecture/slicing.md); a parser field that outlives the fed buffer
+// must own its bytes or it dangles once the buffer is released. The prelude's
+// fresh_string does exactly this - it copies `s::Length` BYTES (the stored byte
+// header, not the character count; issue #179, fixed 2026-11-30) - so every
+// ownership site in this module calls it. (2026-12-01: the local sse_owns
+// copy this module carried while the prelude truncated multi-byte text is
+// gone; the prelude is the single implementation.)
 
 // sse_index_of_from - the byte index of the first `b` in `s` at or after `i`,
 // or -1. Tail recursion over the byte index.
@@ -244,12 +232,12 @@ defn sse_dispatch(p: SseParser, events: List<SseEvent>)
     };
     // The event outlives this call, so every string it carries is an OWNED
     // copy, not a view into the parser's buffers (which the resets below
-    // release) - see sse_owns.
+    // release) - the prelude's fresh_string (byte-accurate since issue #179).
     events <- SseEvent {
         kind: kind,
-        data: sse_owns(payload),
-        event: sse_owns(etype),
-        id: sse_owns(p.id),
+        data: fresh_string(payload),
+        event: fresh_string(etype),
+        id: fresh_string(p.id),
         retry: p.retry,
     };
     p.set_data("");
@@ -289,11 +277,11 @@ defn sse_process_line(p: SseParser, ln: String, events: List<SseEvent>)
     };
     when field == "event" {
         // Own the value: `value` is a view into the fed buffer.
-        p.set_event(sse_owns(value));
+        p.set_event(fresh_string(value));
     };
     when field == "id" {
         when !sse_has_nul(value) {
-            p.set_id(sse_owns(value));
+            p.set_id(fresh_string(value));
         };
     };
     when field == "retry" {
@@ -317,7 +305,7 @@ defn sse_scan(p: SseParser, buf: String, i: Int, start: Int, events: List<SseEve
     -> List<SseEvent>
 {
     when i >= buf::Length {
-        p.set_line(sse_owns(buf[start:buf::Length]));
+        p.set_line(fresh_string(buf[start:buf::Length]));
         term events;
     };
     let b: Int = byte_at(buf, i);
@@ -325,7 +313,7 @@ defn sse_scan(p: SseParser, buf: String, i: Int, start: Int, events: List<SseEve
         when i + 1 >= buf::Length {
             // CR is the last byte: hold it until we can see whether LF follows.
             // The tail must be owned: `buf` does not outlive this call.
-            p.set_line(sse_owns(buf[start:buf::Length]));
+            p.set_line(fresh_string(buf[start:buf::Length]));
             term events;
         };
         events = sse_process_line(p, buf[start:i], events);
@@ -369,7 +357,7 @@ defn sse_finish(p: SseParser)
     let events: List<SseEvent> = [];
     // Own the buffered tail before clearing the field: assignment to `line`
     // releases the old buffer, and the tail must not be a view of it.
-    let tail: String = sse_owns(p.line);
+    let tail: String = fresh_string(p.line);
     p.set_line("");
     when tail::Length > 0 {
         let last: Int = tail::Length - 1;

@@ -1,0 +1,202 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_result_payload — a `Result<S, E>` whose success payload is a `struct`
+// VALUE, returned from a `defn` and then destructured (via `unwrap` or a direct
+// `match`). issue #188.
+//
+// 2026-12-01 (#188): the monomorphized `unwrap$S$E` merge phi took its LLVM
+// type from `llvm_type(S) == "ptr"` (the struct PARAMETER ABI), while the enum
+// payload decode produced the boxed `i{int_bits}` word and the enclosing
+// function's return ABI is `i64` (`llvm_ret_abi_type`). The join block then
+// declared `ptr` over an `i64` incoming edge — invalid IR, rejected by LLVM
+// (`'%tN' defined with type 'i64' but expected 'ptr'`). The phi now uses the
+// value representation; only structs differ from `llvm_type`, so no other
+// shape moved.
+//
+// 2026-12-01 (#188 follow-up): the merge phi is a match-result PRODUCER, so its
+// emitted width must enter the width channel (like the #177 call-result
+// producer). A `match`-destructured struct then handed to a `defn` (`consume`)
+// used to fall back to `llvm_type(struct) == "ptr"` and forward the `i64`
+// handle as a `ptr` operand — the invalid IR the `consume` case below pins.
+//
+// 2026-12-01 (#190): a plain (non-`Result`) struct-returning `match` whose
+// arm values escape through the returned result must be HEAP-placed. The
+// escape analysis treated a match result as a fresh value that did not alias
+// its arms, so an arm struct literal kept a frame `alloca` whose handle was
+// returned — the caller read a dead frame (silent at -O2/-O3). `pick` below
+// pins that path at the harness's `-O3 -flto` link.
+//
+// The sibling controls pin the shapes that must keep working: a struct payload
+// destructured inline (not via a returned `Result`), a `List<Int>` payload, an
+// `enum` payload, and a scalar (`Int`) payload.
+//
+// spec: 8.4
+import "std/io.bv";
+import "std/result.bv";
+import "std/collections.bv";
+
+struct Outer { a: String; n: Int; };
+struct Pair { first: Outer; second: Outer; };
+
+// 2026-12-02 (#190 follow-up, F3): nested inline images for the chained-
+// projection regressions (`q.m.i` and a three-level `b.m.i.j`).
+struct ChainInner { x: Int; y: Int; };
+struct ChainMid { i: ChainInner; z: Int; };
+struct ChainOuter { m: ChainMid; w: Int; };
+struct Layer4 { x: Int; y: Int; };
+struct Layer3 { j: Layer4; q: Int; };
+struct Layer2 { i: Layer3; z: Int; };
+struct Layer1 { m: Layer2; w: Int; };
+
+enum Shape { Dot, Ring(Int) };
+
+defn mk_struct() -> Result<Outer, String> { term Ok(Outer { a: "x", n: 7 }); };
+defn mk_list() -> Result<List<Int>, String> { term Ok([1, 2, 3]); };
+defn mk_enum() -> Result<Shape, String> { term Ok(Ring(4)); };
+
+// The `consume` case: a struct value marshaled into a `defn`'s by-value struct
+// parameter (the width-record gap).
+defn consume(o: Outer) [true][term >= 0] -> Int { term o.n; };
+
+// The `pick` case (#190): a plain struct-returning `match` whose arm values
+// escape via `term`.
+defn pick(c: Int) [true][term.n >= 0] -> Outer {
+    let a: Outer = Outer { a: "zero", n: 10 };
+    let b: Outer = Outer { a: "other", n: 11 };
+    term match c { 0 => a, _ => b };
+};
+
+// 2026-12-01 (#190 follow-up, F2): the escaping arm value is the BINDING
+// itself. The arm-scope resolution used to bind `q` into a child scope but walk
+// the body in the outer scope, so `q` was a fresh external value, the join
+// recorded that, and `a`'s image stayed a frame `alloca` — a dead-frame handle
+// returned (silent at -O3).
+defn pick_bind(c: Int) [true][term.n >= 0] -> Outer {
+    let a: Outer = Outer { a: "bind", n: 20 };
+    term match a { q => q };
+};
+
+// 2026-12-01 (#190 follow-up, F2 projection): the escaping arm value is a
+// PROJECTION of the binding, so the sink must reach the scrutinee through the
+// field-load join (`q.first` points INTO `p`).
+defn pick_proj(c: Int) [true][term.n >= 0] -> Outer {
+    let p: Pair = Pair { first: Outer { a: "proj", n: 21 }, second: Outer { a: "x", n: 1 } };
+    term match p { q => q.first };
+};
+
+// 2026-12-01 (#188 follow-up, F1): a plain binding over a `Ptr<Int>`. The merge
+// phi carries the Ptr VALUE representation (the `i{int_bits}` handle), not the
+// `ptr` return ABI, so the arm edge and the phi agree.
+defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+
+// 2026-12-02 (#190 follow-up, F3): a CHAINED projection. The projection-alias
+// join added in round 2 covered one level; a two-level `q.m.i` left `q.m`
+// typeless, so the second level recorded no alias and the `ChainOuter` literal
+// stayed a frame `alloca` whose handle was returned — garbage at -O3.
+defn pick_chain(c: Int) [true][term.x >= 0] -> ChainInner {
+    let o: ChainOuter = ChainOuter { m: ChainMid { i: ChainInner { x: 5, y: 6 }, z: 7 }, w: 8 };
+    term match o { q => q.m.i };
+};
+
+// The same relation one level deeper (three projections), so a fix that only
+// special-cases two levels is rejected.
+defn pick_chain3(c: Int) [true][term.x >= 0] -> Layer4 {
+    let o: Layer1 = Layer1 { m: Layer2 { i: Layer3 { j: Layer4 { x: 5, y: 6 }, q: 9 }, z: 7 }, w: 8 };
+    term match o { b => b.m.i.j };
+};
+
+// The chain split across a `let`-bound intermediate: the binding names the same
+// storage as the match result, so the escape must reach the `ChainOuter` image
+// through the binding join.
+defn pick_let(c: Int) [true][term.x >= 0] -> ChainInner {
+    let o: ChainOuter = ChainOuter { m: ChainMid { i: ChainInner { x: 5, y: 6 }, z: 7 }, w: 8 };
+    let mid: ChainMid = match o { q => q.m };
+    term match mid { r => r.i };
+};
+
+test a_returned_struct_result_unwraps {
+    let r: Result<Outer, String> = mk_struct();
+    expect unwrap(r).a == "x";
+    expect unwrap(r).n == 7;
+};
+
+test a_returned_struct_result_matches {
+    let r: Result<Outer, String> = mk_struct();
+    let o: Outer = match r { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    expect o.a == "x";
+};
+
+test a_match_destructured_struct_passes_to_a_defn {
+    let r: Result<Outer, String> = mk_struct();
+    let o: Outer = match r { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    expect consume(o) == 7;
+};
+
+test a_plain_struct_returning_match_escapes {
+    expect pick(0).a == "zero";
+    expect pick(1).a == "other";
+    expect pick(0).n == 10;
+    expect pick(1).n == 11;
+};
+
+node main [beginprogram][true] {
+    let s: Result<Outer, String> = mk_struct();
+    let o: Outer = unwrap(s);
+    Print#(o.a);
+    Print#("/");
+    Print#(o.n as String);
+    Print#("|");
+    let o2: Outer = match mk_struct() { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    Print#(o2.a);
+    Print#("|");
+    Print#(unwrap(mk_list()).Count#() as String);
+    Print#("|");
+    let e: Shape = unwrap(mk_enum());
+    let ev: Int = match e { Ring(x) => x, Dot => 0 };
+    Print#(ev as String);
+    Print#("|");
+    let inline: Result<Outer, String> = Ok(Outer { a: "y", n: 1 });
+    Print#(unwrap(inline).a);
+    Print#("|");
+    // match-destructure, then marshal the struct into `consume`'s param.
+    let d1: Outer = match mk_struct() { Ok(v) => v, Err(_) => Outer { a: "?", n: 0 } };
+    Print#(consume(d1) as String);
+    Print#("|");
+    // a plain struct-returning `match` read back through the handle (#190).
+    Print#(pick(1).a);
+    Print#("|");
+    // F1 (#188 follow-up): a plain binding over a `Ptr<Int>`, read back through
+    // the returned handle.
+    let slot: Ptr<Int> = Malloc#(8) as Ptr<Int>;
+    VolatileStore#(slot, 33 as Int);
+    let back: Ptr<Int> = idPtr(slot);
+    Print#(VolatileLoad#(back) as String);
+    Print#("|");
+    Free#(slot as Ptr<Bit<8>>);
+    // F2 (#190 follow-up): a struct-returning `match` whose arm value is the
+    // binding itself, and one whose arm value is a projection of the binding.
+    Print#(pick_bind(0).a);
+    Print#("|");
+    Print#(pick_bind(0).n as String);
+    Print#("|");
+    Print#(pick_proj(0).a);
+    Print#("|");
+    Print#(pick_proj(0).n as String);
+    Print#("|");
+    // F3 (#190 follow-up): a chained projection (`q.m.i`), the same one level
+    // deeper (`b.m.i.j`), and a chain split across a `let`-bound intermediate.
+    Print#(pick_chain(0).x as String);
+    Print#("/");
+    Print#(pick_chain(0).y as String);
+    Print#("|");
+    Print#(pick_chain3(0).x as String);
+    Print#("/");
+    Print#(pick_chain3(0).y as String);
+    Print#("|");
+    Print#(pick_let(0).x as String);
+    Print#("/");
+    Print#(pick_let(0).y as String);
+    Print#("|");
+    endprogram Print#("");
+};

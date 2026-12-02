@@ -272,9 +272,17 @@ fn validate_abv_host(host: &BuildOptions) -> Result<(), String> {
             .and_then(|entry| entry.target_triple.clone())
     });
     let native = cfg!(all(target_os = "linux", target_arch = "x86_64"))
-        && triple.as_deref().is_none_or(|t| t.starts_with("x86_64-") && t.contains("linux"));
+        && triple
+            .as_deref()
+            .is_none_or(|t| t.starts_with("x86_64-") && t.contains("linux"));
     let executable = matches!(
-        (host.backend, host.int_bits, host.raw_bin, host.shared, host.library_mode),
+        (
+            host.backend,
+            host.int_bits,
+            host.raw_bin,
+            host.shared,
+            host.library_mode
+        ),
         (BackendKind::Llvm, 64, false, false, false)
     );
     let source = Path::new(&host.file_path);
@@ -291,7 +299,9 @@ fn validate_abv_host(host: &BuildOptions) -> Result<(), String> {
 fn abv_compiler(host: BuildOptions, check: bool) -> Box<CompileAbv> {
     Box::new(move |path| {
         validate_abv_host(&host)?;
-        let file_path = path.to_str().ok_or("accelerated module path is not UTF-8")?;
+        let file_path = path
+            .to_str()
+            .ok_or("accelerated module path is not UTF-8")?;
         let source = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read accelerated module '{}': {e}", path.display()))?;
         let opts = BuildOptions {
@@ -328,8 +338,10 @@ fn validate_bad_gpu_target(
     backend: BackendKind,
 ) -> Result<(), String> {
     if !matches!(backend, BackendKind::Spirv | BackendKind::Ptx)
-        && items.iter().any(|item| matches!(item,
-            briev_compiler::ast::TopLevel::BadFn(unit) if unit.target.is_some()))
+        && items.iter().any(|item| {
+            matches!(item,
+            briev_compiler::ast::TopLevel::BadFn(unit) if unit.target.is_some())
+        })
     {
         return Err("bad<ptx> units require an accelerator reactor; declare the matching node in an .abv module".into());
     }
@@ -1899,6 +1911,13 @@ fn compile_program(
         pm.run_bin(bin_path)?;
     }
 
+    // ── Artifact publication (S2, 2026-12-01 stage-validation plan) ──
+    // The build succeeded — every `FileWrite$(…, persist=true)` artifact
+    // staged during the AST stages is flushed to disk now. A build that
+    // failed at any earlier point returns before this point, so no partial
+    // artifacts are ever left on disk.
+    pm.publish_staged_artifacts()?;
+
     // ── VFS dump / flush ────────────────────────────────────────────
     // 2026-07-23: If --dump-vfs was specified, print virtual filesystem contents.
     if opts.dump_vfs && !pm.vfs.is_empty() {
@@ -2011,7 +2030,8 @@ fn apply_bad_ptx_overrides(
                 param: &bf.params[0].0,
                 base_dir: base_dir.clone(),
             },
-        ).map_err(|error| format!("bad<ptx> unit '{}': {error}", bf.name))?;
+        )
+        .map_err(|error| format!("bad<ptx> unit '{}': {error}", bf.name))?;
         dump_bad_ptx_unit(&bf.name, &unit.ptx_text);
         announce_bad_ptx_unit(&bf.name, &unit);
         apply_unit_geometry(k, &unit);
@@ -2125,9 +2145,7 @@ fn attach_cuda_images(
             append_ptx_companions(kernels, ptx_kernels);
         }
         Err(e) => {
-            println!(
-                "note: PTX images unavailable for this program ({e}); CUDA lane skipped"
-            );
+            println!("note: PTX images unavailable for this program ({e}); CUDA lane skipped");
         }
     }
     // 2026-10-01 (bad-ptx-family plan M4): `bad<ptx> fn` kernel
@@ -2149,18 +2167,22 @@ fn discard_incomplete_cuda_lane(
     kernels: &mut Vec<briev_compiler::backend::spirv::runner::RunnerKernel>,
 ) {
     use briev_compiler::backend::spirv::runner::KernelDomain;
-    let cuda_owners: std::collections::HashSet<_> = kernels.iter()
+    let cuda_owners: std::collections::HashSet<_> = kernels
+        .iter()
         .filter(|k| !k.ptx.is_empty())
         .map(|k| k.owner.as_str())
         .collect();
     if cuda_owners.is_empty() {
         return;
     }
-    let missing = kernels.iter().find(|k| {
-        k.domain != KernelDomain::CudaOnly && !cuda_owners.contains(k.owner.as_str())
-    });
+    let missing = kernels
+        .iter()
+        .find(|k| k.domain != KernelDomain::CudaOnly && !cuda_owners.contains(k.owner.as_str()));
     let Some(missing) = missing else { return };
-    eprintln!("note: CUDA package omitted because node '{}' has no CUDA image; use the Vulkan image or provide a CUDA lowering for that node", missing.owner);
+    eprintln!(
+        "note: CUDA package omitted because node '{}' has no CUDA image; use the Vulkan image or provide a CUDA lowering for that node",
+        missing.owner
+    );
     kernels.retain(|k| k.domain != KernelDomain::CudaOnly);
     for k in kernels {
         k.ptx.clear();
@@ -2216,8 +2238,7 @@ fn emit_ptx_package(
             .to_string();
         for k in &kernels {
             let p = format!("{}_{}.ptx", stem, k.name);
-            std::fs::write(&p, &k.ptx)
-                .map_err(|e| format!("cannot write '{}': {}", p, e))?;
+            std::fs::write(&p, &k.ptx).map_err(|e| format!("cannot write '{}': {}", p, e))?;
             println!("wrote {}", p);
         }
     }
@@ -2343,7 +2364,10 @@ struct AbvCodegen<'a> {
 }
 
 impl AbvCodegen<'_> {
-    fn preserve_observable_ports(&self, schedule: &mut briev_compiler::analysis::gpu_schedule::GpuSchedule) {
+    fn preserve_observable_ports(
+        &self,
+        schedule: &mut briev_compiler::analysis::gpu_schedule::GpuSchedule,
+    ) {
         // An import can be read after its last GPU consumer completes.
         if self.capture.is_some() {
             schedule.reuse_opportunities.clear();
@@ -3057,9 +3081,7 @@ fn codegen(
                     .map_err(|e| format!("cannot write '{}': {}", out_path.display(), e))?;
                 println!("wrote {}", out_path.display());
             } else {
-                let stem = out_path.with_extension("")
-                    .to_string_lossy()
-                    .to_string();
+                let stem = out_path.with_extension("").to_string_lossy().to_string();
                 for k in &kernels {
                     let p = format!("{}_{}.spv", stem, k.name);
                     std::fs::write(&p, &k.spirv)
@@ -3073,7 +3095,10 @@ fn codegen(
             let runner_stem = out_path.with_extension("");
             let runner_path = runner_stem.with_file_name(format!(
                 "{}_runner.c",
-                runner_stem.file_name().ok_or("missing runner name")?.to_string_lossy()
+                runner_stem
+                    .file_name()
+                    .ok_or("missing runner name")?
+                    .to_string_lossy()
             ));
             std::fs::write(&runner_path, runner.source)
                 .map_err(|e| format!("cannot write '{}': {e}", runner_path.display()))?;
@@ -3300,7 +3325,9 @@ fn compile_abv_object(out: &Path, runner: &RunnerArtifact) -> Result<PathBuf, St
     std::fs::write(&source, briev_compiler::abv_import::bridge_source(runner)?)
         .map_err(|e| format!("cannot write '{}': {e}", source.display()))?;
     let header = accel_runtime_path("briev_accel_rt.h");
-    let include = header.parent().ok_or("GPU runtime header needs a directory")?;
+    let include = header
+        .parent()
+        .ok_or("GPU runtime header needs a directory")?;
     let status = Command::new("clang")
         .args(["-O2", "-fPIC", "-pthread", "-I"])
         .arg(include)
@@ -3311,18 +3338,28 @@ fn compile_abv_object(out: &Path, runner: &RunnerArtifact) -> Result<PathBuf, St
         .status()
         .map_err(|e| format!("cannot compile accelerated import with clang: {e}"))?;
     if !status.success() {
-        return Err(format!("clang failed to compile accelerated import '{}'", source.display()));
+        return Err(format!(
+            "clang failed to compile accelerated import '{}'",
+            source.display()
+        ));
     }
     Ok(object)
 }
 
 fn stage_accel_runner_runtime(runner: &Path) -> Result<(), String> {
     let directory = runner_directory(runner);
-    for name in ["briev_accel_rt.h", "libbriev_accel_rt.a", "libbriev_gpu_rt.a"] {
+    for name in [
+        "briev_accel_rt.h",
+        "libbriev_accel_rt.a",
+        "libbriev_gpu_rt.a",
+    ] {
         let source = accel_runtime_path(name);
         let dest = directory.join(name);
-        if std::fs::canonicalize(&source).ok().zip(std::fs::canonicalize(&dest).ok())
-            .is_some_and(|(src, dst)| src == dst) {
+        if std::fs::canonicalize(&source)
+            .ok()
+            .zip(std::fs::canonicalize(&dest).ok())
+            .is_some_and(|(src, dst)| src == dst)
+        {
             continue;
         }
         std::fs::copy(&source, &dest)
@@ -3349,13 +3386,18 @@ pub(crate) fn link_accel_runner(runner: &Path) -> Result<PathBuf, String> {
     if !linked.success() {
         return Err(format!("GPU runner link failed ({linked})"));
     }
-    std::fs::canonicalize(&binary)
-        .map_err(|e| format!("cannot locate GPU runner executable '{}': {e}", binary.display()))
+    std::fs::canonicalize(&binary).map_err(|e| {
+        format!(
+            "cannot locate GPU runner executable '{}': {e}",
+            binary.display()
+        )
+    })
 }
 
 fn run_accel_runner(runner: &Path) -> Result<(), String> {
     let binary = link_accel_runner(runner)?;
-    let status = Command::new(&binary).status()
+    let status = Command::new(&binary)
+        .status()
         .map_err(|e| format!("cannot start GPU runner '{}': {e}", binary.display()))?;
     if !status.success() {
         return Err(format!("GPU runner failed ({status})"));
@@ -3371,8 +3413,13 @@ fn determine_out_path(file_path: &str, out_dir: Option<&str>) -> Result<String, 
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("cannot determine output path from '{}'", file_path))?;
 
-    let parent = out_dir.map(Path::new).unwrap_or_else(|| runner_directory(p));
-    Ok(parent.join(format!("{base}.ll")).to_string_lossy().into_owned())
+    let parent = out_dir
+        .map(Path::new)
+        .unwrap_or_else(|| runner_directory(p));
+    Ok(parent
+        .join(format!("{base}.ll"))
+        .to_string_lossy()
+        .into_owned())
 }
 
 /// 2026-09-22: whether any top-level item is an authored machine entry —

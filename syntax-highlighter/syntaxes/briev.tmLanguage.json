@@ -269,7 +269,8 @@
           "match": "(</)([A-Z][a-zA-Z0-9_]*)(>)"
         },
         {
-          "begin": "(<)([a-z][a-z0-9]*)",
+          "comment": "2026-12-01: Keep attribute rules inside the opening tag so nested tags and text retain their markup scopes. The HTML grammar still owns script and style bodies.",
+          "begin": "(<)((?!(?:script|style)(?=[\\s/>]))[a-z][a-z0-9-]*)(?=[\\s/>])",
           "beginCaptures": {
             "1": {
               "name": "punctuation.definition.tag.briev"
@@ -278,18 +279,9 @@
               "name": "entity.name.tag.briev"
             }
           },
-          "end": "(</)(\\2)(>)|(/>)",
+          "end": "/?>",
           "endCaptures": {
-            "1": {
-              "name": "punctuation.definition.tag.briev"
-            },
-            "2": {
-              "name": "entity.name.tag.briev"
-            },
-            "3": {
-              "name": "punctuation.definition.tag.briev"
-            },
-            "4": {
+            "0": {
               "name": "punctuation.definition.tag.briev"
             }
           },
@@ -298,10 +290,7 @@
               "include": "#briev-bindings"
             },
             {
-              "include": "text.html.basic"
-            },
-            {
-              "include": "#html-components"
+              "include": "text.html.basic#attribute"
             }
           ]
         }
@@ -504,12 +493,16 @@
       ]
     },
     "render-block": {
-      "begin": "\\b(render|RENDER)\\b\\s*(\\{)",
+      "comment": "2026-12-01: Match the named attachment from SPEC §21.2 so the body of render Counter is tokenized as markup. Revisit this rule if render attachment syntax changes.",
+      "begin": "\\b(render|RENDER)\\s+([A-Za-z_#$][A-Za-z0-9_#$]*)\\s*(\\{)",
       "beginCaptures": {
         "1": {
           "name": "keyword.control.render.briev"
         },
         "2": {
+          "name": "entity.name.type.custom.briev"
+        },
+        "3": {
           "name": "punctuation.bracket.curly.briev"
         }
       },

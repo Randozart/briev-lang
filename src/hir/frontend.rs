@@ -14,7 +14,7 @@ use crate::type_universe::TypeUniverse;
 /// plugins run later; H1d covers Parsed/Resolved syntax expansion only.
 pub fn lower_program_after_frontend(
     items: &mut Vec<TopLevel>,
-    pm: &PluginManager,
+    pm: &mut PluginManager,
     universe: &mut TypeUniverse,
 ) -> Result<HirProgram, String> {
     pm.run_ast(StageKind::Parsed, items, universe)?;

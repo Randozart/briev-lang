@@ -11177,11 +11177,26 @@ impl LlvmBackend {
         }
         // 2026-10-05 (json.bv): a match with any void arm yields no value —
         // force the void path (no phi, no boxing).
+        //
+        // 2026-12-01 (#188): the phi merges arm VALUES, so its LLVM type must
+        // be the value representation, not `llvm_type`. For a `struct` the two
+        // disagree: `llvm_type(struct) == "ptr"` is the PARAMETER ABI (a boxed
+        // image pointer), while a struct value produced (payload decode, call
+        // result, literal) and transferred (return, argument) is the boxed
+        // `i{int_bits}` word — `llvm_ret_abi_type` (see BUGS.md #177, which
+        // records that only structs carry this mismatch). Binding an enum
+        // `Ok(v)` payload to its declared struct type therefore left the phi
+        // `ptr` over an `i64` incoming edge (`'%tN' defined with type 'i64' but
+        // expected 'ptr'`) whenever a function-returned `Result<S, E>` was
+        // destructured. Using the value representation keeps the phi, the arm
+        // edges, and the enclosing `ret` on one type; for every non-struct
+        // result `llvm_ret_abi_type == llvm_type`, so the emission is
+        // unchanged.
         let llvm_ty = if has_void {
             result_ty = Type::void();
             "void".to_string()
         } else {
-            self.llvm_type(&result_ty)
+            self.match_merge_phi_llvm_ty(out, &result_ty, &phi_incoming)
         };
         // 2026-09-24 (BUGS.md void-match phi): a statement-position match
         // whose arms are all valueless (`match x { 0 => {hp[i]=3;}; _ => {};};`)
@@ -11238,12 +11253,69 @@ impl LlvmBackend {
         self.fun.terminated = saved_terminated;
         writeln!(out, "{}:", end_label).ok();
         writeln!(out, "{}", phi).ok();
+        // 2026-12-01 (#188): the merge phi is a match-result PRODUCER, so its
+        // emitted width must enter the width channel like every other producer
+        // (the #177 call-result producer at `emit_user_call`). Its LLVM type is
+        // the value representation (`llvm_ret_abi_type`), not the Briev type's
+        // `llvm_type`: for a `struct` the latter is `ptr` (the parameter ABI)
+        // while the arm edges and this phi carry the boxed `i{int_bits}` word.
+        // Without the record a downstream consumer that marshals the result
+        // into a struct parameter falls back to `llvm_type(struct) == "ptr"`
+        // and forwards the `i64` handle as a `ptr` operand (`'%tN' defined as
+        // 'i64' but this instruction uses it as 'ptr'`). Recording the phi's
+        // width lets the marshaler inttoptr it, exactly as `unwrap`-then-pass
+        // already does.
+        self.fun.record_value_width(v, llvm_ty.clone());
         // The merge block is now the insertion point — a nested caller must
         // cite THIS block as its phi predecessor, not our last arm.
         self.fun.cur_block = Some(end_label);
         TypedRegister {
             name: v.to_string(),
             ty: result_ty,
+        }
+    }
+
+    /// 2026-12-01 (#188 follow-up, F1): the LLVM type the `match` merge phi
+    /// must carry.
+    ///
+    /// The phi merges arm VALUES, so its type is the arm registers' emitted
+    /// representation. `llvm_ret_abi_type(result_ty)` is the RETURN ABI: for a
+    /// `Ptr<T>` it spells `ptr`, while a `Ptr<T>` VALUE is the target-word
+    /// handle (`i{int_bits}`; the Ptr-returning call site in `emit_user_call`
+    /// ptrtoints it back). A plain binding arm (`match p { q => q }`) therefore
+    /// left the phi `ptr` over an `i64` incoming edge — invalid IR
+    /// (`'%ac0' defined with type 'i64' but expected 'ptr'`), a program that
+    /// built and ran before the #188 binding-type change.
+    ///
+    /// Prefer the recorded width of an incoming arm register — what the arm
+    /// actually emitted — when every arm agrees on an integer word; otherwise
+    /// keep the return ABI. A `String` arm records `ptr` (kept), and a struct
+    /// arm records `i64` (the ABI already says `i64`), so only the Ptr shape
+    /// moves. The recorded width is the one fact that cannot disagree with the
+    /// edge it describes (Golden Rule 26).
+    fn match_merge_phi_llvm_ty(
+        &mut self,
+        out: &str,
+        result_ty: &Type,
+        incoming: &[(String, String, crate::ast::Type)],
+    ) -> String {
+        let abi = self.llvm_ret_abi_type(result_ty);
+        // Only the `ptr` ABI can disagree with an integer-word arm register.
+        if abi != "ptr" {
+            return abi;
+        }
+        self.harvest_emitted_widths(out);
+        let mut widths = incoming
+            .iter()
+            .filter_map(|(reg, _, _)| self.fun.value_width(reg));
+        let first = match widths.next() {
+            Some(w) if w.starts_with('i') => w.to_string(),
+            _ => return abi,
+        };
+        if widths.all(|w| *w == first) {
+            first
+        } else {
+            abi
         }
     }
 
@@ -11508,17 +11580,28 @@ impl LlvmBackend {
     ) {
         match pat {
             crate::ast::Pattern::Binding(name) => {
+                // 2026-12-01 (#188 follow-up): bind the SCRUTINEE's declared
+                // type, not a hardcoded `Int`. The register is the scrutinee's
+                // value at its declared representation (`ptr` for a String),
+                // so an Int-typed binding made the merge phi `i64` over a
+                // `ptr` edge (`'%tN' defined with type 'ptr' but expected
+                // 'i64'`). The enum-variant arm below already resolves its
+                // payload type; the plain binding arm was never migrated.
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun.last_val_types.insert(name.clone(), Type::int());
+                self.fun
+                    .last_val_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun.let_binding_types.insert(name.clone(), Type::int());
+                self.fun
+                    .let_binding_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_original_types
-                    .insert(name.clone(), Type::int());
+                    .insert(name.clone(), scrut_ty.clone());
             }
             // 2026-08-22 (Phase 3b): a typed sum binding UNBOXES the payload
             // at the member's representation — the arm body sees a genuine
@@ -12121,17 +12204,23 @@ impl LlvmBackend {
         let (scrut, scrut_ty) = (scrut.reg, scrut.ty);
         match &pat.kind {
             K::Binding(name) => {
+                // 2026-12-01 (#188 follow-up): bind the scrutinee's declared
+                // type, matching `bind_pattern` (AST) — see that arm.
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun.last_val_types.insert(name.clone(), Type::int());
+                self.fun
+                    .last_val_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun.let_binding_types.insert(name.clone(), Type::int());
+                self.fun
+                    .let_binding_types
+                    .insert(name.clone(), scrut_ty.clone());
                 self.fun
                     .let_original_types
-                    .insert(name.clone(), Type::int());
+                    .insert(name.clone(), scrut_ty.clone());
             }
             K::TypedBinding(name, ty) => {
                 let payload = self.unwrap_union_payload(out, indent, scrut, ty);
@@ -12159,7 +12248,6 @@ impl LlvmBackend {
             }
             _ => {}
         }
-        let _ = scrut_ty;
     }
 
     /// Resolve the current register for a name bound by `let` (or a pending

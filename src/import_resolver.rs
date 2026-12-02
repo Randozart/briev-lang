@@ -1296,7 +1296,7 @@ impl ImportResolver {
             return Ok(());
         }
         if let Some(ref factory) = self.plugin_factory {
-            let pm = factory(module_path)?;
+            let mut pm = factory(module_path)?;
             pm.run_ast(
                 StageKind::Parsed,
                 program,

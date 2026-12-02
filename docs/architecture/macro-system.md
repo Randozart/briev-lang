@@ -105,14 +105,12 @@ Build new AST nodes:
 `axiom CastTo`/`CastFrom` bindings, `frgn`, `struct`. Combined with `Insert$`
 this is how data-driven glue is generated rather than hand-written.
 
-**Stage rule (2026-11-16).** A generated *declaration* must be inserted at
-`Parsed` or `Resolved`: `check_types` runs once (`src/compile.rs:501`) and
-`rewrite_boundary_marshalling` runs at `:608`, both before the `Typed` stage, so
-anything declared later is neither typechecked nor visible to the boundary
-rewriter. Inserting a `type`/`proto`/`frgn` at `Typed` or later is being turned
-into a compile error (plan `2026-11-16-ffi-contract-and-metaprogramming.md` §S5).
-Body-bearing `defn`s are the exception: they may be generated at `Typed` and must
-pass the `verify_bodies` gate that runs at `:838`.
+**Stage rule (2026-11-16).** Insert generated type, protocol and foreign
+declarations at `Parsed` or `Resolved`. Typechecking and boundary
+marshalling run before `Typed`, and the stage guard rejects those
+declarations after `Resolved`. Later hooks can still generate function
+bodies. Those edits need a stronger contract for invalidating and
+revalidating compiler facts.
 
 ### Compile-Time Data
 
@@ -160,12 +158,16 @@ pass the `verify_bodies` gate that runs at `:838`.
 | `params.count` | `defn`, `txn` | `"2"` |
 | `params.0.name` | `defn`, `txn` | `"a"` |
 | `params.0.type` | `defn`, `txn` | `"Int"` |
+| `signature.integer` | `defn` | `true` for fixed integer parameters and one integer result |
 | `output_type` | `defn` | `"Int"` |
 | `outputs.count` | `defn` | `"0"` |
 | `path` | `import` | `"std/io.bv"` |
 
 `TypeInfo$` delegates through `TopLevel::Export` — calling it on an export node
 automatically queries the inner definition.
+The integer-signature query uses protocol families and declared widths.
+It describes the source signature. A bridge must account for additional
+ABI arguments such as an implicit state pointer.
 
 ---
 
@@ -177,7 +179,7 @@ Every I/O-bearing `$` intrinsic is gated by a `Capability` check:
 
 | Capability | Intrinsics | CLI flag |
 |-----------|------------|----------|
-| `DiskRead` | `FileRead$` | `--allow-read` |
+| `DiskRead` | `FileRead$`, file-backed `Stage$.Insert$` | `--allow-read` |
 | `DiskWrite` | `FileWrite$` | `--allow-write` |
 | `Shell` | `ShellCmd$` | `--allow-run` |
 | `SysQuery` | `SysQuery$` | `--allow-sys-query` |
@@ -192,7 +194,9 @@ intrinsic call consumes one unit.
 ### Virtual Filesystem (VFS)
 
 `FileWrite$` writes to an in-memory VFS by default. Pass `true` as the third
-argument to persist to physical disk. `FileRead$` checks VFS first, then disk.
+argument to persist immediately to physical disk. A later compilation
+failure can leave that persistent file behind. `FileRead$` checks VFS
+first, then disk.
 `--dump-vfs` prints VFS contents after compilation.
 
 ### Macro Lockfile
@@ -205,12 +209,26 @@ argument to persist to physical disk. `FileRead$` checks VFS first, then disk.
 `validate_nodes_for_stage` rejects structural declarations (protocol variants,
 type definitions, foreign bindings) synthesized after `Resolved`. These nodes
 fix the type surface; inserting one after `Resolved` would change what type
-checking and codegen see. Body-bearing `defn`s are deliberately excluded —
-they face `verify_bodies`, not the stage guard. `Insert$` calls this for
+checking and codegen see. Body-bearing `defn`s fall outside this check.
+Body verification is controlled by the build profile or `--verify-bodies`.
+`Insert$` calls the stage guard for
 every synthesis; the generated C protocols (inserted at `Resolved` by
 `brievc render`) are unaffected. Tests: `macros::actions::stage_guard_tests`.
 
 ---
+
+## Scheduling later phases
+
+`Stage$.Insert$(path)` reads a file containing stage blocks and requests
+registration for later phases. `Stage$.Remove$(name)` requests a disable.
+`Stage$.List$()` includes the registered and pending names. Callbacks for
+the current phase run from the schedule selected at phase entry. Requested
+changes take effect on successful phase completion. A failed phase
+discards its scheduling requests. An explicit CLI enable or disable
+filter still applies to newly registered names.
+
+The [plugin hardening plan](../plans/2026-11-30-233021-plugin-scheduler-ownership.md)
+records the remaining work on checked phase edits and artifact publication.
 
 ## Tainted Node Filtering
 
