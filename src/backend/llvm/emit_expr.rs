@@ -8953,6 +8953,78 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-12-02 (#202 re-disposition): a defn name passed as an argument to
+    /// a function-typed parameter is lowered to the SAME env-block
+    /// representation a lambda produces — a heap block `[fn_ptr]` whose slot 0
+    /// holds the defn's symbol. The i64 handle flows to the callee, which
+    /// calls it via `emit_closure_indirect_call` (the zero-capture env layout
+    /// is exactly what the indirect-call machinery expects).
+    /// 2026-12-02 (#202 re-disposition): a defn name passed as an argument to
+    /// a function-typed parameter is lowered to the closure env-block
+    /// representation — a heap block `[fn_ptr]` whose slot 0 holds a
+    /// per-defn BRIDGE symbol, not the defn itself. The closure ABI is fully
+    /// boxed i64 (`define i64 @briev_fnbridge_N(ptr %env, i64 %p..)`) while
+    /// the defn's ABI is native widths, so the bridge (emitted by
+    /// `emit_pending_defn_bridges` at module end) unboxes the args, calls
+    /// the defn, and boxes the result. The i64 handle flows to the callee,
+    /// which calls it via `emit_closure_indirect_call`.
+    ///
+    /// Scope: stateless, non-sret defns — a stateful defn's hidden `%state`
+    /// prefix has no channel in the closure ABI (lambdas share the limit).
+    pub(super) fn emit_defn_as_closure_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        defn_name: &str,
+    ) -> TypedRegister {
+        let symbol = format!("briev_fnbridge_{}", self.ctx.pending_defn_bridges.len());
+        let param_tys = self
+            .ctx
+            .defn_params
+            .get(defn_name)
+            .cloned()
+            .unwrap_or_default();
+        let ret_ty = self
+            .ctx
+            .defn_return_types
+            .get(defn_name)
+            .and_then(|t| t.first())
+            .cloned()
+            .unwrap_or_else(Type::int);
+        if self.ctx.defn_takes_state(defn_name) || self.ctx.defn_sret.contains(defn_name) {
+            eprintln!(
+                "warning: defn `{defn_name}` is stateful — a function value carries no state \
+                 channel (the closure ABI has no hidden %state). The bridge cannot forward \
+                 state; wrap the logic in a stateless defn or pass a closure instead."
+            );
+        }
+        self.ctx
+            .pending_defn_bridges
+            .push(crate::backend::llvm::context::PendingDefnBridge {
+                symbol: symbol.clone(),
+                defn: defn_name.to_string(),
+                param_tys,
+                ret_ty,
+            });
+        let alloc = self.fun.gen_reg();
+        writeln!(out, "{}{}_p = call ptr @malloc(i64 8)", indent, alloc).ok();
+        writeln!(out, "{}{} = ptrtoint ptr {}_p to i64", indent, alloc, alloc).ok();
+        let env_p = self.fun.gen_reg();
+        self.inttoptr_word(out, indent, &env_p, &alloc);
+        let fn_reg = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{}{} = ptrtoint ptr @{} to i64",
+            indent, fn_reg, symbol
+        )
+        .ok();
+        writeln!(out, "{}store i64 {}, ptr {}", indent, fn_reg, env_p).ok();
+        TypedRegister {
+            name: alloc,
+            ty: Type::int(),
+        }
+    }
+
     pub(super) fn emit_task_spawn(
         &mut self,
         out: &mut String,
@@ -9892,6 +9964,26 @@ impl LlvmBackend {
                             {
                                 return Some(reg);
                             }
+                        }
+                    }
+                    // 2026-12-02 (#202 re-disposition): a DEFN NAME passed as
+                    // an argument at a function-typed parameter position
+                    // (`apply1(inc, 5)`) is lowered to the env-block
+                    // representation a lambda produces — a heap `[fn_ptr]`
+                    // block whose slot 0 holds the defn's symbol. The callee
+                    // receives an i64 handle and calls it through the same
+                    // indirect-closure machinery (`emit_closure_indirect_call`);
+                    // a zero-capture defn closure and a lambda share the
+                    // layout. A LOCAL of the same name (a let-bound closure
+                    // value) is NOT taken here — its register already holds
+                    // the env address and the normal marshaling applies.
+                    if let crate::ast::Expr::Identifier(arg_name) = a {
+                        let param_ty = fn_params.as_ref().and_then(|p| p.get(i));
+                        if matches!(param_ty, Some(Type::Function(_, _)))
+                            && self.get_local(arg_name).is_none()
+                            && self.ctx.defn_params.contains_key(arg_name)
+                        {
+                            return Some(self.emit_defn_as_closure_value(out, indent, arg_name));
                         }
                     }
                     // 2026-10-23 (nested enum layout): an enum-typed

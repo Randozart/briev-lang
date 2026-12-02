@@ -1,0 +1,40 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// fn_param_shapes — issue #202 re-disposition: first-class function values
+// beyond the one-arg Int→Int shape — a multi-arg defn returning Bool
+// (the closure-ABI zext/trunc path) passed to a higher-order defn, plus a
+// defn whose parameter order differs from the caller's argument order.
+//
+// The stdlib `iter_map(list, f)` shape is NOT exercised here: `@iter_map`
+// is emitted as a call with no definition (pre-existing generic-defn
+// emission defect — same failure with a LAMBDA argument; BUGS.md
+// 2026-12-02 iter_map-undefined-call).
+// spec: 9.2
+
+defn cmp(a: Int, b: Int) -> Bool {
+    term a == b;
+};
+
+defn cmp3(x: Int, y: Int, z: Int) -> Int {
+    term x + y + z;
+};
+
+defn apply2(f: (Int, Int) -> Bool, a: Int, b: Int) -> Bool {
+    term f(a, b);
+};
+
+defn apply3(f: (Int, Int, Int) -> Int, a: Int, b: Int, c: Int) -> Int {
+    term f(a, b, c);
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    let eq: Bool = apply2(cmp, 7, 7);
+    let ne: Bool = apply2(cmp, 7, 8);
+    let s: Int = apply3(cmp3, 1, 2, 3);
+    println!("eq=" + (eq as String) + " ne=" + (ne as String) + " s=" + (s as String));
+    done = true;
+    term;
+};

@@ -57,9 +57,9 @@
 "collection_assignment.rs" = 10
 "context.rs" = 9
 "dispatch.rs" = 16
-"emit_expr.rs" = 433
+"emit_expr.rs" = 437
 "emit_hir_stmt.rs" = 5
-"emit_stmt.rs" = 80
+"emit_stmt.rs" = 82
 "emit_toplevel.rs" = 276
 "helpers.rs" = 130
 "intrinsics.rs" = 172
@@ -67,7 +67,7 @@
 "loop_engine/counter.rs" = 84
 "loop_engine/mod.rs" = 22
 "loop_engine/ssa.rs" = 37
-"mod.rs" = 170
+"mod.rs" = 186
 "normalizer.rs" = 1
 "reclamation.rs" = 19
 "strategy.rs" = 4

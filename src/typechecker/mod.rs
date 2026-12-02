@@ -2357,6 +2357,12 @@ fn infer_call(name: &str, args: &[Expr], ctx: &mut TypecheckContext) -> Result<T
         // unbound type params from the parameter, or it compares as a free
         // `Result<J, E>` against `Result<J, String>` (issue #133 follow-up).
         let arg_ty = infer_argument(arg, param_types.get(i), ctx)?;
+        // 2026-12-02 (#202 re-disposition): a function-typed argument (a defn
+        // name like `inc` at a fn-typed param) is ADMISSION-legal — the
+        // backend lowers the defn to the closure env-block representation
+        // (`emit_defn_as_closure_value` in emit_expr.rs) and the callee calls
+        // it through `emit_closure_indirect_call`. The earlier rejection was
+        // a stopgap for the missing lowering.
         if let Some(param_ty) = param_types.get(i) {
             // 2026-08-09 (Phase 12, SPEC §18.2): the meld admission is removed —
             // only an explicit coercion path admits the pair.
@@ -14727,5 +14733,19 @@ mod member_free_call_tests {
             text.contains("not defined in this program"),
             "expected the undefined-name diagnostic, got: {text}"
         );
+    }
+
+    // 2026-12-02 (#202 re-disposition): a function-typed argument (a defn
+    // name at a fn-typed param) is ADMITTED — the backend lowers it to the
+    // closure env-block representation (emit_defn_as_closure_value) and the
+    // callee calls it via emit_closure_indirect_call.
+    #[test]
+    fn fn_typed_argument_is_accepted() {
+        let src = r#"
+defn inc(x: Int) -> Int { term x + 1; };
+defn apply1(f: Int -> Int, x: Int) -> Int { term f(x); };
+let r: Int = apply1(inc, 5);
+"#;
+        check(src).expect("a defn name at a function-typed param must be admitted");
     }
 }

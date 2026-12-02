@@ -3,6 +3,10 @@
 // 2026-08-23: migrated off removed .#Ptr projection onto native
 // fn-as-value typing — identifiers naming functions type as their
 // own signatures and flow into callable-typed parameters.
+// 2026-12-02 (#202 re-disposition): a defn name at a fn-typed param
+// is lowered to the closure env-block representation
+// (emit_defn_as_closure_value) and the callee calls it through
+// emit_closure_indirect_call — first-class function values work.
 // ─────────────────────────────────────────────────────────────
 
 defn cmp_int(a: Int, b: Int) -> Bool { term a == b; };

@@ -1,3 +1,85 @@
+## 2026-12-02 — issues #198/#202/#204/#205 wave-2 dispositions (issues-196-205 branch)
+
+Four dispositions from the #196–#205 wave, one per issue:
+
+**#198 `State` name collision (FIXED).** A user `struct State` collided with
+the generated program-state type: `declare_struct_types` emitted the user
+declaration via TWO paths (the TypeUniverse loop and the `ctx.struct_types`
+sorted loop), both re-defining `%State` after `declare_state_type` had
+already declared it. Fix: skip `name == "State"` at BOTH emission paths — the
+program-state type wins the name; renaming `%State` across ~60 GEP sites was
+rejected as the maintenance trap it is. Pinned by
+`tests/tier1/state_name_collision.bv`.
+
+**#202 first-class function values (RE-DISPOSITIONED — feature, not
+diagnostic).** The wave-1 disposition rejected a defn name at a function-typed
+param with a typechecker diagnostic because the backend couldn't lower it.
+The owner re-evaluated: Briev ALREADY has first-class closures
+(`Expr::Lambda` → heap env block `[fn_ptr, caps…]`, `briev_closure_N`
+functions, indirect calls via `emit_closure_indirect_call`). What was missing
+was the DEFN-NAME case: `apply1(inc, 5)` treated the storageless defn as a
+value and materialised a zero. Design landed: `emit_defn_as_closure_value`
+(emit_expr.rs) allocates the env block and queues a `PendingDefnBridge`;
+`emit_one_defn_bridge` (mod.rs, module end) emits
+`define i64 @briev_fnbridge_N(ptr %env, i64 %p0..)` that UNBOXES the
+closure-ABI i64 args to the defn's native widths, calls the defn, and BOXES
+the result — the bridge is mandatory: pointing env slot 0 at the raw defn
+mismatched the ABIs (closure ABI = fully boxed i64 + hidden env; defn ABI =
+native widths), and the indirect call read the env pointer as the first
+argument (garbage return). Scope: stateless, non-sret defns (a stateful
+hidden `%state` has no channel in the closure ABI; lambdas share the limit).
+Interpreter divergence recorded: the reference treats defn names as NOT
+values (`Expr::Identifier` → bindings lookup → UndefinedVariable), so
+defn-as-value is backend-only until the interpreter gains an Fn value. Pinned
+by `tests/tier1/fn_param_defn_call.bv` (`r=6 r2=6` — defn + lambda in one
+program), `tests/tier1/fn_param_shapes.bv` (multi-arg + Bool-return
+bridges), and the typechecker test `fn_typed_argument_is_accepted`.
+
+**#204 boxed-scalar return width boundary (FIXED).** A boxed Bool/Char param
+(`zext i8→i64` at entry) returned from an i8/i32-returning defn emitted
+`ret i8 %ac0` over an i64 register — invalid IR. Fix: in
+`emit_term_value_tail` (emit_stmt.rs), when `val_ty != fn_ret_ty` and the
+register is in `boxed_scalar_regs` and `fn_ret_ty != "i64"`, emit a `trunc` to
+the declared return width at the return edge. Pinned by
+`tests/tier1/bool_param_return.bv`.
+
+**#205 struct reassignment return (ALREADY COVERED).** Reassigning a
+struct-typed local from a defn return was broken by the #191–#195 value-slot
+rep family; the invariant landed in that wave already handles the shape —
+`/tmp/w9/i205.bv` builds and prints `ok=true`. Pinned by
+`tests/tier1/struct_reassign.bv` + the pre-existing `struct_reassign_return.bv`.
+
+---
+
+## 2026-12-02 — iter_map-undefined-call: `@iter_map` emitted as a call with no definition (OPEN, pre-existing)
+
+A program that calls the stdlib's generic `defn iter_map<T, U>(list: List<T>,
+f: T -> U)` (import "std/iterator.bv") compiles to a module that CALLS
+`@iter_map(ptr %state, i64, ptr)` but contains no `define`/`declare @iter_map`
+— only the loop defn `@iter_map_loop` is defined. The emitted-module check
+rejects it: "the module calls '@iter_map' with no definition or declaration".
+
+**Control**: the failure is INDEPENDENT of the function-typed argument — a
+plain LAMBDA argument (`iter_map([1,2,3], x -> x * 3)`) produces the same
+invalid IR. No fixture ever compiled `iter_map` usage end-to-end (the stdlib
+file has no tier1 consumer), so the defect shipped unnoticed.
+
+**Suspect**: generic-defn monomorphization — the call site emits the BARE
+generic symbol while the emitter only ever defines the loop defn (or the
+specialization machinery mangles the definition but not this call site; the
+call also carries a hidden `ptr %state` prefix, suggesting it was emitted
+through the stateful-defn path while `iter_map`'s own emission chose another
+shape). Untouched by the #202 re-disposition wave, which is why
+`tests/tier1/fn_param_shapes.bv` pins the defn-as-value feature through USER
+higher-order defns instead of stdlib `iter_map`.
+
+**Repro**:
+```bash
+brievc build /tmp/w9/iter_map_lambda.bv --llvm   # invalid module, same text
+```
+
+---
+
 ## 2026-12-01 — inline-aggregate handles at the target word, not the boxed word (issues #191–#195, FIXED)
 
 An inline-aggregate value (a `struct` literal, an inline tuple element, a

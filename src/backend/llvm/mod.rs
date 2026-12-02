@@ -7635,6 +7635,8 @@ impl LlvmBackend {
         // 2026-08-06 (fix): escaping closures — emit the collected closure
         // functions at the end of the module.
         self.emit_pending_closures(&mut out);
+        // 2026-12-02 (#202 re-disposition): defn-name → fn-value bridges.
+        self.emit_pending_defn_bridges(&mut out);
         // 2026-10-22: late closures and web materializers can allocate nodes
         // too. Flush once after every function family has emitted its body.
         if !self.ctx.pending_metadata.is_empty() {
@@ -8370,7 +8372,111 @@ impl LlvmBackend {
         writeln!(out).ok();
     }
 
-    /// Emit the folded single-bounded-counter `main()` for a node, selecting the
+    /// 2026-12-02 (#202 re-disposition): emit the collected defn-bridge
+    /// functions after the closure family (same module-end position).
+    fn emit_pending_defn_bridges(&mut self, out: &mut String) {
+        let bridges = std::mem::take(&mut self.ctx.pending_defn_bridges);
+        if bridges.is_empty() {
+            return;
+        }
+        let saved_fun = self.fun.clone();
+        for b in &bridges {
+            self.emit_one_defn_bridge(out, b);
+        }
+        self.fun = saved_fun;
+    }
+
+    /// Emit one defn bridge `define i64 @briev_fnbridge_N(ptr %env, i64
+    /// %p0..)` — the closure-ABI shim that makes a stateless defn usable as
+    /// a first-class function value: unbox the boxed-i64 args to the defn's
+    /// native widths, call it, box the result back to i64.
+    fn emit_one_defn_bridge(
+        &mut self,
+        out: &mut String,
+        b: &crate::backend::llvm::context::PendingDefnBridge,
+    ) {
+        self.fun = crate::backend::llvm::context::FunctionContext::new();
+        let n = b.param_tys.len();
+        let param_list: Vec<String> = (0..n).map(|i| format!("i64 %p{}", i)).collect();
+        let params = if n == 0 {
+            String::new()
+        } else {
+            format!(", {}", param_list.join(", "))
+        };
+        writeln!(out, "define i64 @{}(ptr %env{}) {{", b.symbol, params).ok();
+        let mut call_args: Vec<String> = Vec::with_capacity(n);
+        for (i, ty) in b.param_tys.iter().enumerate() {
+            let native = self.llvm_type(ty);
+            let src = format!("%p{}", i);
+            if native == "i64" {
+                call_args.push(format!("i64 {}", src));
+                continue;
+            }
+            let conv = self.fun.gen_reg();
+            if native == "i8" || native == "i32" {
+                writeln!(out, "  {} = trunc i64 {} to {}", conv, src, native).ok();
+            } else if native == "double" || native == "float" {
+                writeln!(out, "  {} = bitcast i64 {} to {}", conv, src, native).ok();
+            } else if native == "ptr" {
+                self.inttoptr_word(out, "  ", &conv, &src);
+            } else {
+                call_args.push(format!("i64 {}", src));
+                continue;
+            }
+            call_args.push(format!("{} {}", native, conv));
+        }
+        let ret_native = self.llvm_type(&b.ret_ty);
+        let result = self.fun.gen_reg();
+        let call_str = call_args.join(", ");
+        match ret_native.as_str() {
+            "void" => {
+                writeln!(out, "  call @{}({})", b.defn, call_str).ok();
+                writeln!(out, "  ret i64 0").ok();
+            }
+            "i64" => {
+                writeln!(out, "  {} = call i64 @{}({})", result, b.defn, call_str).ok();
+                writeln!(out, "  ret i64 {}", result).ok();
+            }
+            "i8" | "i32" => {
+                writeln!(
+                    out,
+                    "  {} = call {} @{}({})",
+                    result, ret_native, b.defn, call_str
+                )
+                .ok();
+                let boxed = self.fun.gen_reg();
+                writeln!(out, "  {} = zext {} {} to i64", boxed, ret_native, result).ok();
+                writeln!(out, "  ret i64 {}", boxed).ok();
+            }
+            "double" | "float" => {
+                writeln!(
+                    out,
+                    "  {} = call {} @{}({})",
+                    result, ret_native, b.defn, call_str
+                )
+                .ok();
+                let boxed = self.fun.gen_reg();
+                writeln!(
+                    out,
+                    "  {} = bitcast {} {} to i64",
+                    boxed, ret_native, result
+                )
+                .ok();
+                writeln!(out, "  ret i64 {}", boxed).ok();
+            }
+            _ => {
+                writeln!(
+                    out,
+                    "  {} = call {} @{}({})",
+                    result, ret_native, b.defn, call_str
+                )
+                .ok();
+                writeln!(out, "  ret i64 {}", result).ok();
+            }
+        }
+        writeln!(out, "}}").ok();
+        writeln!(out).ok();
+    }
     /// emission strategy from its frontend-computed `LoopShape`.
     ///
     /// Returns `true` when a folded `main()` was emitted; `false` when the shape

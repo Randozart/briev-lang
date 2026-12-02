@@ -82,6 +82,10 @@ pub struct CompilerContext {
     /// 2026-08-06 (fix): closures collected during emission, emitted as
     /// top-level functions at the end of the module.
     pub pending_closures: Vec<PendingClosure>,
+    /// 2026-12-02 (#202 re-disposition): defn-name → fn-typed-param bridges —
+    /// per-defn shim functions that adapt the boxed-i64 closure ABI to the
+    /// defn's native ABI, queued during emission, emitted at module end.
+    pub pending_defn_bridges: Vec<PendingDefnBridge>,
     /// 2026-08-04 (out-observability plan): names whose calls are liveness
     /// roots (`out defn`/`out node`/`out txn`) or whose reads/writes are live
     /// (`out`/`vol` lets). Frontend-computed into AnalysisResults; copied here
@@ -690,6 +694,7 @@ impl CompilerContext {
             field_to_meta_idx: HashMap::new(),
             global_free_after: HashMap::new(),
             pending_closures: Vec::new(),
+            pending_defn_bridges: Vec::new(),
             observable_names: std::collections::HashSet::new(),
             coll_safe_txns: std::collections::HashSet::new(),
             coll_pregrow: std::collections::HashMap::new(),
@@ -872,6 +877,21 @@ pub struct PendingClosure {
     /// 2026-11-09 (H5 seam refactor): closure bodies are HIR.
     pub body: crate::hir::expr::HirExpr,
     pub free_vars: Vec<String>,
+}
+
+/// 2026-12-02 (#202 re-disposition): a defn name passed as a function value.
+/// The closure ABI is fully boxed i64 (`define i64 @briev_closure_N(ptr %env,
+/// i64 %p..)`) while a defn's ABI is native widths (+ hidden state/sret for
+/// stateful shapes), so env slot 0 must point at a BRIDGE that unboxes the
+/// args, calls the defn, and boxes the result — never at the defn itself.
+#[derive(Debug, Clone)]
+pub struct PendingDefnBridge {
+    pub symbol: String,
+    pub defn: String,
+    /// The defn's declared parameter types (boxed i64 in, native out).
+    pub param_tys: Vec<crate::ast::Type>,
+    /// The defn's declared return type (native in, boxed i64 out).
+    pub ret_ty: crate::ast::Type,
 }
 
 /// 2026-08-06 (fix): the free variables a closure captures — every identifier

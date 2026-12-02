@@ -1,0 +1,27 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// fn_param_defn_call — issue #202 re-disposition: a defn name passed at a
+// function-typed parameter position lowers to the closure env-block
+// representation (emit_defn_as_closure_value) and the callee invokes it
+// through emit_closure_indirect_call. A lambda argument takes the existing
+// emit_lambda_value path — both must work in the same program.
+// spec: 9.2
+
+defn inc(x: Int) -> Int {
+    term x + 1;
+};
+
+defn apply1(f: Int -> Int, x: Int) -> Int {
+    term f(x);
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    let r: Int = apply1(inc, 5);
+    let r2: Int = apply1(x -> x + 1, 5);
+    println!("r=" + (r as String) + " r2=" + (r2 as String));
+    done = true;
+    term;
+};

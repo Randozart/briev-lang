@@ -1,6 +1,10 @@
 // sig_as_type — higher-order functions with callable types (SPEC §9.2).
 // 2026-08-23: migrated off the removed `sig` declaration system onto
 // callable-type annotations — `fn_type = (Args) -> Ret`.
+// 2026-12-02 (#202 re-disposition): a defn name at a fn-typed param
+// is lowered to the closure env-block representation
+// (emit_defn_as_closure_value) and the callee calls it through
+// emit_closure_indirect_call — first-class function values work.
 
 defn my_printer(msg: String) [term == true] -> Bool {
   term true;
