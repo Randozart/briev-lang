@@ -1157,6 +1157,35 @@ fn check_operand_line(
     if let Some(rest) = instr.strip_prefix("inttoptr ") {
         let (declared, tail) = take_type(rest)?;
         let reg = register_operand(tail.trim_start())?;
+        // 2026-12-01 (issue #194, Golden Rule 26): `inttoptr` takes an INTEGER
+        // source. Since the width channel made the source width explicit, the
+        // source can be spelled `ptr` — and then the opcode means nothing.
+        // LLVM's own message ("invalid cast opcode for cast from 'ptr' to
+        // 'ptr'") names neither the register nor the emitter; this does.
+        if !is_integer_llvm_type(&declared) {
+            return Some(wrong_cast_source(
+                line_no,
+                trimmed,
+                "inttoptr",
+                &declared,
+                "an integer",
+            ));
+        }
+        return type_mismatch(line_no, trimmed, reg, &declared, defined);
+    }
+    if let Some(rest) = instr.strip_prefix("ptrtoint ") {
+        let (declared, tail) = take_type(rest)?;
+        let reg = register_operand(tail.trim_start())?;
+        // Symmetric arm: `ptrtoint` takes a POINTER source.
+        if declared != "ptr" {
+            return Some(wrong_cast_source(
+                line_no,
+                trimmed,
+                "ptrtoint",
+                &declared,
+                "a pointer",
+            ));
+        }
         return type_mismatch(line_no, trimmed, reg, &declared, defined);
     }
     // `load <ty>, ptr %p` and `getelementptr <ty>, ptr %p, …` both take a POINTER
@@ -1317,6 +1346,36 @@ fn type_mismatch(
     ))
 }
 
+/// Is `ty` an LLVM integer spelling (`i1`, `i8`, … `i128`)?
+fn is_integer_llvm_type(ty: &str) -> bool {
+    ty.strip_prefix('i')
+        .is_some_and(|bits| !bits.is_empty() && bits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// A cast whose SOURCE category the opcode cannot accept, rendered for the author.
+///
+/// 2026-12-01 (issue #194, Golden Rule 26): the width channel made a conversion's
+/// source width explicit, so the source can now be spelled `ptr` — and
+/// `inttoptr`/`ptrtoint` have no meaning for the wrong category. LLVM rejects the
+/// module but names neither the register nor the site, and its message ("invalid
+/// cast opcode for cast from 'ptr' to 'ptr'") reads like a target problem rather
+/// than an emitter one. Naming both is the whole point of this check.
+fn wrong_cast_source(
+    line_no: usize,
+    line: &str,
+    opcode: &str,
+    found: &str,
+    wanted: &str,
+) -> String {
+    format!(
+        "line {line_no}: `{opcode}` needs {wanted} source but this instruction casts from \
+         `{found}`\n  the instruction is in: {line}\n  why:  LLVM classifies casts by the \
+         source's category, so a pointer cannot be reinterpreted as a pointer handle and an \
+         integer cannot be reinterpreted as a pointer — the module is rejected before it is \
+         emitted\n  note: this is a compiler defect, not a mistake in your program"
+    )
+}
+
 #[cfg(test)]
 mod mistyped_operand_tests {
     use super::mistyped_operands;
@@ -1433,6 +1492,42 @@ mod mistyped_operand_tests {
             msg.contains("i64"),
             "message must name the declared type: {msg}"
         );
+    }
+
+    /// Issue #194: the width channel made an `inttoptr` source width explicit,
+    /// so a producer that already held a pointer could spell it `ptr`. The
+    /// operand's record and the declared width then AGREED, so the type check
+    /// above this one waved the instruction through and only LLVM noticed.
+    #[test]
+    fn detects_a_pointer_source_inttoptr() {
+        let ir = "define i64 @f() {\nentry:\n  %t8 = load ptr, ptr %slot, align 8\n  %t9 = inttoptr ptr %t8 to ptr\n  %t10 = ptrtoint ptr %t9 to i64\n  ret i64 %t10\n}\n";
+        let msg = mistyped_operands(ir).expect("the cast must be rejected");
+        assert!(
+            msg.contains("inttoptr"),
+            "message must name the opcode: {msg}"
+        );
+        assert!(
+            msg.contains("`ptr`"),
+            "message must name the source type: {msg}"
+        );
+    }
+
+    /// The symmetric shape: `ptrtoint` over an integer source.
+    #[test]
+    fn detects_an_integer_source_ptrtoint() {
+        let ir = "define i64 @f() {\nentry:\n  %t8 = add i64 0, 1\n  %t9 = ptrtoint i64 %t8 to i64\n  ret i64 %t9\n}\n";
+        let msg = mistyped_operands(ir).expect("the cast must be rejected");
+        assert!(
+            msg.contains("ptrtoint"),
+            "message must name the opcode: {msg}"
+        );
+    }
+
+    /// Both casts are accepted on the sources their opcodes define.
+    #[test]
+    fn a_well_formed_cast_pair_is_accepted() {
+        let ir = "define i64 @f() {\nentry:\n  %h = ptrtoint ptr %img to i64\n  %p = inttoptr i64 %h to ptr\n  %r = ptrtoint ptr %p to i64\n  ret i64 %r\n}\n";
+        assert_eq!(super::mistyped_operands(ir), None);
     }
 
     /// A call argument that agrees with its definition is accepted — including
@@ -1575,23 +1670,17 @@ mod harvest_tests {
     fn a_partial_line_is_deferred_until_complete() {
         let mut st = HarvestState::new();
         let mut got: Vec<(String, String)> = Vec::new();
-        st.harvest_new(
-            "define i32 @a() {\n  %t0 = add i32 1,",
-            |r, t| {
-                if let Some(r) = r {
-                    got.push((r.to_string(), t.to_string()))
-                }
-            },
-        );
+        st.harvest_new("define i32 @a() {\n  %t0 = add i32 1,", |r, t| {
+            if let Some(r) = r {
+                got.push((r.to_string(), t.to_string()))
+            }
+        });
         assert!(got.is_empty(), "no complete line, nothing harvested");
-        st.harvest_new(
-            "define i32 @a() {\n  %t0 = add i32 1, 2\n",
-            |r, t| {
-                if let Some(r) = r {
-                    got.push((r.to_string(), t.to_string()))
-                }
-            },
-        );
+        st.harvest_new("define i32 @a() {\n  %t0 = add i32 1, 2\n", |r, t| {
+            if let Some(r) = r {
+                got.push((r.to_string(), t.to_string()))
+            }
+        });
         assert_eq!(got.len(), 1, "the completed line is parsed exactly once");
     }
 }

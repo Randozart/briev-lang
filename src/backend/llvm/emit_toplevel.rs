@@ -453,8 +453,11 @@ impl LlvmBackend {
         ty: Option<&Type>,
     ) {
         let slot = self.fun.gen_reg();
+        // 2026-12-01 (issue #194): a slot holds the VALUE's SSA form, so an
+        // inline aggregate's slot is the boxed-word HANDLE, not `llvm_type`'s
+        // `ptr` spelling (which is the FFI ABI, not the stored form).
         let slot_ty = ty
-            .map(|t| self.llvm_type(t))
+            .map(|t| self.value_slot_llvm_type(t))
             .unwrap_or_else(|| "i64".to_string());
         writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
         self.fun.let_bindings.insert(name.to_string(), slot.clone());

@@ -3575,7 +3575,11 @@ pub(crate) fn emit_assign_statement(
                     .cloned()
                     .unwrap_or_else(|| val.ty.clone());
                 let coerced = backend.coerce_register_value(out, indent, &val, &bind_ty);
-                let store_ty = backend.llvm_type(&coerced.ty);
+                // 2026-12-01 (issue #194): the slot holds the value's SSA form,
+                // so its width comes from the SLOT rule — an inline aggregate's
+                // slot holds the boxed-word handle, not `llvm_type`'s `ptr`
+                // spelling (`store ptr <i64 handle>` was invalid IR).
+                let store_ty = backend.value_slot_llvm_type(&coerced.ty);
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
@@ -4495,6 +4499,31 @@ pub(crate) fn emit_let_statement(
                 ty: reg.ty,
             })
             .unwrap_or_else(|| {
+                // 2026-12-01 (issue #194): an inline aggregate declares
+                // STORAGE, not a slot. `alloca<llvm_type(T)>` was `alloca ptr`
+                // for a `struct` — an uninitialised pointer-shaped slot that
+                // reads produced `load ptr` from, which the next projection
+                // turned into `inttoptr ptr %x to ptr` (invalid LLVM). The
+                // image allocation + boxed handle IS the value.
+                if let Some(type_name) = ty.and_then(|t| {
+                    backend
+                        .inline_struct_bytes(t)
+                        .is_some()
+                        .then(|| match t {
+                            crate::ast::Type::Custom(n) | crate::ast::Type::Applied(n, _) => {
+                                n.clone()
+                            }
+                            _ => String::new(),
+                        })
+                        .filter(|n| !n.is_empty())
+                }) {
+                    // The binding is the constructed HANDLE, not a naked alloca
+                    // slot — the same distinction the flag already draws for a
+                    // bare-let collection construction (marking the handle as an
+                    // alloca made reads `load …, ptr <handle>`).
+                    via_scaffolded_construction = true;
+                    return backend.emit_bare_aggregate_local(out, indent, &type_name);
+                }
                 let v = backend.fun.gen_reg();
                 let llvm_ty = ty.map(|t| backend.llvm_type(t)).unwrap_or("i64".into());
                 writeln!(out, "{}{} = alloca {}", indent, v, llvm_ty).ok();
@@ -4559,7 +4588,11 @@ pub(crate) fn emit_let_statement(
             // already the binding.
             let is_self_slot = expr.is_none() && slot == val.name;
             if !is_self_slot {
-                let store_ty = backend.llvm_type(&val.ty);
+                // 2026-12-01 (issue #194): the slot holds the value's SSA form —
+                // a boxed-word handle for an inline aggregate — so the store type
+                // is the SLOT's, not `llvm_type`'s `ptr` FFI spelling (which
+                // emitted `store ptr <i64 handle>`).
+                let store_ty = backend.value_slot_llvm_type(&val.ty);
                 let store_val = backend.ensure_typed_value(
                     out,
                     indent,

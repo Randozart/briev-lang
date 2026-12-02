@@ -1470,7 +1470,12 @@ impl LlvmBackend {
             .cloned();
         if let Some(slot) = slot_opt {
             let briev_ty = self.get_local_type(name);
-            let llvm_ty = self.llvm_type(&briev_ty);
+            // 2026-12-01 (issue #194): the slot holds the value's SSA form — a
+            // boxed-word handle for an inline aggregate — so read it at that
+            // width and RECORD it. Reading `llvm_type`'s `ptr` spelling made the
+            // harvest record "ptr" and the next projection emit
+            // `inttoptr ptr %x to ptr`.
+            let llvm_ty = self.value_slot_llvm_type(&briev_ty);
             let loaded = self.fun.gen_reg();
             writeln!(
                 out,
@@ -1478,6 +1483,7 @@ impl LlvmBackend {
                 indent, loaded, llvm_ty, slot
             )
             .ok();
+            self.fun.record_value_width(&loaded, &llvm_ty);
             return TypedRegister {
                 name: loaded,
                 ty: briev_ty,
@@ -4680,6 +4686,37 @@ impl LlvmBackend {
         }
     }
 
+    /// A bare `let x: T;` whose T is an inline aggregate (`struct`) declares
+    /// STORAGE, so it allocates the image and binds the value handle — the same
+    /// representation every other producer emits.
+    ///
+    /// 2026-12-01 (issue #194): the bare-let arm used to emit
+    /// `alloca<llvm_type(T)>`, which for a StaticStruct is `alloca ptr` — a
+    /// pointer-shaped slot that nothing ever initialised. Reading the binding
+    /// then produced `load ptr` (a width the harvest records as "ptr"), and the
+    /// next field projection emitted `inttoptr ptr %x to ptr` — invalid LLVM.
+    /// A struct VALUE is a boxed-word HANDLE (Golden Rule 26), so the binding is
+    /// a handle register, not a slot: reads return it directly and every
+    /// consumer sees the recorded width instead of a type-derived guess.
+    ///
+    /// The image is zeroed because a bare declaration promises a valid value on
+    /// every path, including one that reads before it stores.
+    pub(crate) fn emit_bare_aggregate_local(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        type_name: &str,
+    ) -> TypedRegister {
+        let total_size = self.struct_type_size(type_name);
+        let image = self.open_struct_image(out, indent, type_name, false);
+        writeln!(
+            out,
+            "{indent}call void @llvm.memset.p0.i64(ptr {image}, i8 0, i64 {total_size}, i1 false)"
+        )
+        .ok();
+        self.close_struct_image(out, indent, type_name, &image)
+    }
+
     /// Classify where a struct image lives (the caller supplied the image).
     fn struct_image_placement(
         &self,
@@ -5297,15 +5334,25 @@ impl LlvmBackend {
                     .unwrap_or_else(|| "".to_string()),
                 };
                 let offset = self.lookup_field_offset(&obj_type, field);
-                let base = self.fun.gen_reg();
-                // 2026-08-11 (wasm32): obj handles are i{int_bits}.
-                let hw = self.value_width_or_target_width(out, &obj_reg.name);
-                writeln!(
-                    out,
-                    "{}{} = inttoptr {} {} to ptr",
-                    indent, base, hw, obj_reg.name
-                )
-                .ok();
+                // 2026-12-01 (issue #194): a receiver already spelled `ptr` is
+                // the address — converting it emitted `inttoptr ptr %x to ptr`,
+                // which LLVM rejects (an `inttoptr` needs an integer source).
+                // The recorded width decides, so an integer handle still gets
+                // its conversion.
+                let handled = self.value_width_or_target_width(out, &obj_reg.name);
+                let base = if handled == "ptr" {
+                    obj_reg.name.clone()
+                } else {
+                    let base = self.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = inttoptr {} {} to ptr",
+                        indent, base, handled, obj_reg.name
+                    )
+                    .ok();
+                    self.fun.record_value_width(&base, "ptr");
+                    base
+                };
                 let gep = self.fun.gen_reg();
                 writeln!(
                     out,
@@ -7776,6 +7823,21 @@ impl LlvmBackend {
             return u64::from(self.ctx.int_bits).div_ceil(8);
         }
         types::type_size(ty, self.ctx.type_universe.as_ref())
+    }
+
+    /// The LLVM type of a STORAGE SLOT holding one value of `ty`.
+    ///
+    /// 2026-12-01 (issue #194): a slot is not the same question as a register.
+    /// `llvm_type` answers the FFI/ABI spelling — `ptr` for a StaticStruct — but
+    /// an inline aggregate's VALUE is a boxed-word handle (Golden Rule 26), so a
+    /// slot declared from `llvm_type` was a pointer-shaped slot holding an
+    /// integer handle, and reading it back produced a `ptr` that every consumer
+    /// then tried to `inttoptr`.
+    pub(crate) fn value_slot_llvm_type(&self, ty: &Type) -> String {
+        if self.inline_struct_bytes(ty).is_some() {
+            return crate::backend::llvm::context::BOXED_WORD.to_string();
+        }
+        self.llvm_type(ty)
     }
 
     /// Compute total byte size of a struct type from its fields.
