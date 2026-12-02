@@ -1984,6 +1984,21 @@ pub(crate) fn emit_term_value_tail(
                 let c = backend.fun.gen_reg();
                 backend.inttoptr_word(out, indent, &c, &reg.name);
                 c
+            } else if backend.fun.boxed_scalar_regs.contains(&reg.name)
+                && backend.fun.fn_ret_ty != "i64"
+            {
+                // 2026-12-02 (#204): a boxed Bool/Char param is i64 in SSA
+                // (zext i8→i64 at the prologue). Returning it from an
+                // i8-returning defn emitted `ret i8 %ac0` on an i64 register —
+                // invalid IR. Truncate to the declared return type.
+                let c = backend.fun.gen_reg();
+                writeln!(
+                    out,
+                    "{}{} = trunc i64 {} to {}",
+                    indent, c, reg.name, backend.fun.fn_ret_ty
+                )
+                .ok();
+                c
             } else {
                 reg.name
             }

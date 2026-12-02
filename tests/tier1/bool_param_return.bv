@@ -1,0 +1,19 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// bool_param_return — issue #204: a defn that takes a Bool param and returns
+// it must emit valid IR (trunc i64→i8 at the return boundary).
+// spec: 8.2
+
+defn f(v: Bool) -> Bool {
+    term v;
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    let v: Bool = f(true);
+    println!("v=" + (v as String));
+    done = true;
+    term;
+};

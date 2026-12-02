@@ -1,0 +1,17 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// state_name_collision — issue #198: a user struct named `State` must not
+// collide with the compiler-generated program-state type `%State`.
+// spec: 8.2
+
+struct State {
+    n: Int;
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    done = true;
+    term;
+};

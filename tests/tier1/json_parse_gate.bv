@@ -16,9 +16,10 @@ node run [tick < 1][tick == 1] {
         is_ok(json_parse("\"a\\\"b\\n\\u0041\\uD83C\\uDF0D\"")) &&
         is_err(json_parse("\"\\uD800\"")) && is_err(json_parse("\"\\q\"")) &&
         is_err(json_parse("\"unterminated")) && is_err(json_parse("\"raw\nline\""));
+    // 2026-12-02 (#197): i64 overflow falls back to Float64, not an error.
     let numbers: Bool = is_ok(json_parse("-9223372036854775808")) &&
         is_ok(json_parse("9223372036854775807")) && is_ok(json_parse("0.125e+2")) &&
-        is_err(json_parse("9223372036854775808")) && is_err(json_parse("-9223372036854775809")) &&
+        is_ok(json_parse("9223372036854775808")) && is_ok(json_parse("-9223372036854775809")) &&
         is_err(json_parse("1e9999")) && is_err(json_parse("01")) &&
         is_err(json_parse("1.")) && is_err(json_parse("1e"));
     let progress: Bool = is_err(json_parse("")) && is_err(json_parse("[")) &&

@@ -1,0 +1,28 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_reassign — issue #205: reassigning a struct-typed local from a
+// defn return must emit valid IR.
+//
+// The value-slot rep invariant (issues #191-#195) ensures the slot holds
+// the boxed handle, and the field read uses the same rep.
+// spec: 8.2
+
+struct T {
+    ok: Bool;
+    text: String;
+};
+
+defn mk(v: Bool) [true][term.ok == v] -> T {
+    term T { ok: v, text: "x" };
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    let e: T = mk(false);
+    e = mk(true);
+    println!("ok=" + (e.ok as String));
+    done = true;
+    term;
+};

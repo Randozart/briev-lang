@@ -1165,6 +1165,13 @@ impl LlvmBackend {
             }
             universe_fields.sort_by_key(|(k, _, _, _)| k.clone());
             for (name, field_tys, packed, whole_byte) in &universe_fields {
+                // 2026-12-02 (#198): a user struct named `State` collides
+                // with the program-state type `%State` (emitted in
+                // `declare_state_type`). Skip it here — the program-state
+                // type wins.
+                if name == "State" {
+                    continue;
+                }
                 // 2026-08-13 (Phase 6): a union is a byte array of its largest
                 // aligned field storage; fields overlay at offset 0.
                 if self.ctx.unions.contains(name) {
@@ -1197,6 +1204,14 @@ impl LlvmBackend {
         for (name, fields) in &sorted {
             // 2026-07-31: skip if the universe already declared this type.
             if emitted.contains(name.as_str()) {
+                continue;
+            }
+            // 2026-12-02 (#198): a user struct named `State` collides with
+            // the compiler-generated program-state type `%State` (emitted in
+            // `declare_state_type`). The program-state type wins — the user
+            // struct's declaration is skipped (its layout is still computed
+            // for field access, but no `%State` type is emitted for it).
+            if name == "State" {
                 continue;
             }
             // 2026-08-28 (Phase 3): mono keys ("Stack<Int, 8>") are not valid
