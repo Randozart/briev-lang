@@ -1,3 +1,72 @@
+## 2026-12-02 — value representation vs. ABI at returns, stores, and scalar match merges (issues #204, #205, FIXED)
+
+Two codegen defects that emitted invalid LLVM from `brievc check`-clean programs,
+sharing one root: the emitter inferred a value's LLVM width/kind from the Briev
+**type** (`llvm_type`) instead of from what it actually **emitted**. Fixed on
+`fix/204-bool-param-return`.
+
+### 1. A returned `Bool` parameter kept the promoted i64 word at the i8 return ABI (#204)
+
+A `defn` returning a `Bool` parameter — directly (`term def;`), as a guard
+fallback (`when c { term true; }; term def;`), or as a `match` fallback arm
+(`A(b) => b, B => def`) — emitted:
+
+```llvm
+%ac0 = zext i8 %arg0 to i64   ; the boxed value model's word
+ret i8 %ac0                   ; the declared i8 return ABI
+```
+
+The return path compared `llvm_type(reg.ty)` (the Briev type's lowering, `i8`)
+with `fn_ret_ty` (`i8`), saw them equal, and forwarded the **word** register.
+The source width must come from the **emission**, not the type. The same
+`match` shape additionally merged a boxed binding arm (reported `Int`) with an
+unboxed payload arm (reported `Bool`) into a tagged union, whose payload store
+mixed the `i8` arm with the union's `i64` slot and whose phi then carried the
+union handle, so a declared `Bool` consumer read a pointer's low byte. This is
+the `json_get_value` shape (`match { BoolVal(b) => b, _ => def }`) that blocked
+Codebender #32's `edit` dispatch.
+
+**Fix.** `land_return_value` (helpers.rs) lands an emitted register at
+`fn_ret_ty` using its **emitted** width (`emitted_operand_width`, which harvests
+the just-written definition), covering float width, word↔`ptr`, `Ptr`, and
+integer-width differences; both `term`-value return sites route through it. In
+`emit_match`, a match whose arms are all integer-category merges at the **first
+arm's representation** (`scalar_merge`), instead of boxing scalar arms into a
+tagged union; every later arm lands on that representation and the phi/result
+type come from the same probe fact.
+
+### 2. A struct local initialized from a defn return stored the handle into the ptr slot (#205)
+
+A struct VALUE is the boxed word handle (`llvm_ret_abi_type` → `i64`) while a
+struct local's slot holds the image ADDRESS (`llvm_type` → `ptr`) — the
+convention a reassignable struct **parameter** is seeded with and the slot read
+uses. A local initialized from a **defn return** and then reassigned stored the
+`i64` handle into the `ptr` slot (`store ptr %t14` with `%t14` defined `i64`):
+
+```llvm
+%t14 = add i64 %t15, %t18
+%t15 = inttoptr i64 %ac0 to ptr
+%t18 = icmp ne i8 %t11, 0
+```
+
+A literal initializer binds the image address directly, which is why the shape
+looked like a reassignment bug; the trigger is the defn-return initializer.
+
+**Fix.** `adapt_emitted_to_slot` (helpers.rs) converts an emitted value to its
+slot's LLVM type, including the handle↔pointer cases; the `let` seed, the
+`let` store, and the assignment store route through it, and `emit_identifier_load`
+records the emitted width of a struct-local load so a consumer converts from the
+emission, never the type (Golden Rule 26).
+
+### Regression
+
+`tests/tier1/bool_param_return.bv` (+ `.golden`) and
+`tests/tier1/struct_local_reassign_defn.bv` (+ `.golden`) pin both shapes end to
+end; `crash_regressions::a_returned_bool_parameter_narrows_to_the_declared_return_width`
+and `crash_regressions::a_reassigned_struct_local_stores_the_image_address` pin
+the emitted IR (no `ret i8 %ac…` over an i64 word; no `i64` call result stored
+into a `ptr` slot) and re-verify at `-O0`/`-O2`. `gate.sh quick` green.
+
 ## 2026-12-01 — `match` merge-phi emission: struct payload ABI, result width, and arm escape (issues #188, #190, FIXED)
 
 Five defects in the `match` merge phi and the escape analysis around it, all

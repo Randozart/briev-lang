@@ -1828,34 +1828,10 @@ pub(crate) fn emit_term_value_tail(
     if backend.fun.callable_txn_result.is_some() {
         // 2026-07-18: In a callable txn, term stores to %result and
         // branches to post (convergence loop). The 'ret' is at done:.
-        let val_ty = backend.llvm_type(&reg.ty);
-        let store_name = if val_ty != backend.fun.fn_ret_ty {
-            if let Some(op) = super::fp_cast_op(&val_ty, &backend.fun.fn_ret_ty) {
-                // 2026-11-22 (#153): a Float-category value at a different
-                // float width than the declared result — the typechecker
-                // admits the family, the width lane must land it.
-                let c = backend.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = {} {} {} to {}",
-                    indent, c, op, val_ty, reg.name, backend.fun.fn_ret_ty
-                )
-                .ok();
-                c
-            } else if val_ty == "i64" && backend.fun.fn_ret_ty == "ptr" {
-                let c = backend.fun.gen_reg();
-                backend.inttoptr_word(out, indent, &c, &reg.name);
-                c
-            } else if val_ty == "ptr" && backend.fun.fn_ret_ty == "i64" {
-                let c = backend.fun.gen_reg();
-                writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, c, reg.name).ok();
-                c
-            } else {
-                reg.name
-            }
-        } else {
-            reg.name
-        };
+        // The value lands at the declared result width through the shared
+        // return-value lane (issue #204: a boxed `Bool` parameter is the
+        // promoted i64 word while the result slot is i8).
+        let store_name = backend.land_return_value(out, indent, &reg);
         if let Some(ref result_slot) = backend.fun.callable_txn_result {
             writeln!(
                 out,
@@ -1937,49 +1913,11 @@ pub(crate) fn emit_term_value_tail(
         // PERF(ws_frame): known 2.48x baseline regression; the
         // by-value/ownership-proved enum ABI is the durable fix.
         let reg = backend.retain_enum_return(out, indent, &reg);
-        // 2026-07-26: Use actual expression LLVM type, not hardcoded "i64".
-        // Frgn calls may return ptr (for String/Data in C ABI).
-        let val_ty = backend.llvm_type(&reg.ty);
-        let final_name = if val_ty != backend.fun.fn_ret_ty {
-            // 2026-07-20: Insert type conversion when the expression type doesn't
-            // match the function's declared return type (e.g., SysCall# returns i64
-            // but function returns ptr → need inttoptr).
-            if let Some(op) = super::fp_cast_op(&val_ty, &backend.fun.fn_ret_ty) {
-                // 2026-11-22 (#153): see the callable-txn site above — a
-                // Float-category return keeps its declared width.
-                let c = backend.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = {} {} {} to {}",
-                    indent, c, op, val_ty, reg.name, backend.fun.fn_ret_ty
-                )
-                .ok();
-                c
-            } else if val_ty == "i64" && backend.fun.fn_ret_ty == "ptr" {
-                let c = backend.fun.gen_reg();
-                backend.inttoptr_word(out, indent, &c, &reg.name);
-                c
-            } else if val_ty == "ptr"
-                && backend.fun.fn_ret_ty == "ptr"
-                && matches!(reg.ty, Type::Ptr(_))
-            {
-                // 2026-07-30: Ptr values stored as i64 internally — register
-                // is i64 but llvm_type(Ptr) returns "ptr". Need inttoptr.
-                let c = backend.fun.gen_reg();
-                backend.inttoptr_word(out, indent, &c, &reg.name);
-                c
-            } else {
-                reg.name
-            }
-        } else if val_ty == "ptr" && matches!(reg.ty, Type::Ptr(_)) {
-            // 2026-07-30: Ptr values stored as i64 internally — register
-            // is i64 but llvm_type(Ptr) returns "ptr". Need inttoptr.
-            let c = backend.fun.gen_reg();
-            backend.inttoptr_word(out, indent, &c, &reg.name);
-            c
-        } else {
-            reg.name
-        };
+        // 2026-07-26: Use the ACTUAL emitted width, not `llvm_type(reg.ty)`
+        // and not a hardcoded "i64". Frgn calls may return ptr (for
+        // String/Data in C ABI); a boxed `Bool` parameter is the promoted i64
+        // word while `llvm_type(Bool)` is the i8 return ABI (issue #204).
+        let final_name = backend.land_return_value(out, indent, &reg);
         writeln!(
             out,
             "{}ret {} {}",
@@ -3576,10 +3514,15 @@ pub(crate) fn emit_assign_statement(
                     .unwrap_or_else(|| val.ty.clone());
                 let coerced = backend.coerce_register_value(out, indent, &val, &bind_ty);
                 let store_ty = backend.llvm_type(&coerced.ty);
+                // The slot holds the value representation: a struct value is
+                // the boxed word handle, the slot is the `ptr` image address
+                // (issue #205).
+                let store_val =
+                    backend.adapt_emitted_to_slot(out, indent, &coerced, &store_ty);
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
-                    indent, store_ty, coerced.name, slot
+                    indent, store_ty, store_val, slot
                 )
                 .ok();
             // 2026-07-14: Handle MMIO and regular state field assignments
@@ -4560,14 +4503,11 @@ pub(crate) fn emit_let_statement(
             let is_self_slot = expr.is_none() && slot == val.name;
             if !is_self_slot {
                 let store_ty = backend.llvm_type(&val.ty);
-                let store_val = backend.ensure_typed_value(
-                    out,
-                    indent,
-                    &store_ty,
-                    &val.name,
-                    Some(val.ty.clone()),
-                    backend.ctx.type_universe.clone().as_ref(),
-                );
+                // The slot holds the value representation: a struct value is
+                // the boxed word handle, the slot is the `ptr` image address
+                // (issue #205).
+                let store_val =
+                    backend.adapt_emitted_to_slot(out, indent, &val, &store_ty);
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
