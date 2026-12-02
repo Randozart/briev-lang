@@ -4,6 +4,7 @@
 //! Tuple values retain semantic element types independently of handle width.
 use super::{LlvmBackend, TypedRegister};
 use crate::ast::Type;
+use crate::backend::llvm::BOXED_WORD;
 use std::fmt::Write;
 
 impl LlvmBackend {
@@ -55,6 +56,13 @@ impl LlvmBackend {
     /// 2026-11-05: raw Ptr values use integer handles internally, unlike
     /// String/Data pointer registers. Preserve that ABI when unpacking slots;
     /// retire this distinction with a unified value-register representation.
+    ///
+    /// 2026-12-01 (issue #193): an inline-aggregate element (a struct) is a
+    /// BOXED_WORD integer handle, not a `ptr`. `adapt_from_i64` asked
+    /// `llvm_type(struct)` = "ptr" and emitted a spurious `inttoptr i64 %word
+    /// to ptr`; the defn then returned the register as `i64` (the struct
+    /// return ABI) — invalid IR. The slot word IS the handle; keep it
+    /// unchanged and record it, with no conversion.
     fn decode_tuple_word(
         &mut self,
         out: &mut String,
@@ -62,6 +70,10 @@ impl LlvmBackend {
         word: &str,
         ty: &Type,
     ) -> String {
+        if self.inline_struct_bytes(ty).is_some() {
+            self.fun.record_value_width(word, BOXED_WORD);
+            return word.to_string();
+        }
         if !matches!(ty, Type::Ptr(_) | Type::PtrConst(_)) {
             return self.adapt_from_i64(out, indent, word, ty);
         }

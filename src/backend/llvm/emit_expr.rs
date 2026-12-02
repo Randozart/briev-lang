@@ -5632,12 +5632,20 @@ impl LlvmBackend {
             return None;
         }
         let handle = self.fun.gen_reg();
+        // 2026-12-01 (issues #192/#195): the inline-aggregate handle is a
+        // BOXED_WORD integer on every target — the width `llvm_ret_abi_type`
+        // already names for the struct return ABI. Emit it at that width and
+        // RECORD it: the call site's record-first lookup then sees the handle
+        // and marshals it as an integer handle, instead of falling back to
+        // `llvm_type(struct)` = "ptr" and passing the i64 where a `ptr` was
+        // expected. Recording is what stops the next consumer from re-deriving
+        // the width from the type (Golden Rule 26).
         writeln!(
             out,
-            "{indent}{handle} = ptrtoint ptr {address} to i{}",
-            self.ctx.int_bits
+            "{indent}{handle} = ptrtoint ptr {address} to {BOXED_WORD}"
         )
         .ok();
+        self.fun.record_value_width(&handle, BOXED_WORD);
         Some(TypedRegister {
             name: handle,
             ty: ty.clone(),

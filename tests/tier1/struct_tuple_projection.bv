@@ -1,0 +1,26 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_tuple_projection — a struct-typed tuple element projection
+// (issue #193).
+//
+// Before the fix: `t.0` decoded the tuple slot word and asked
+// `llvm_type(struct)` = `ptr`, emitting a spurious `inttoptr i64 %word to
+// ptr`; the defn then returned the register as `i64` (the struct return
+// ABI) — invalid IR (`%t16` defined `ptr`, expected `i64`).
+//
+// After the fix: the tuple word IS the struct handle; it is kept unchanged
+// and recorded at the boxed-word width, with no conversion.
+// spec: 8.2
+
+struct S { p: Int; };
+
+defn pick() [true][term.p >= 0] -> S {
+    let t: (S, Int) = (S { p: 5 }, 7);
+    term t.0;
+};
+
+node main [beginprogram][true] {
+    println!(pick().p as String);
+    endprogram 0;
+};

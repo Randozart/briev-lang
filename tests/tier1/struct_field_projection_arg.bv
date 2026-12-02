@@ -1,0 +1,29 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_field_projection_arg — a struct-typed inline field projection
+// passed to a by-value struct parameter (issue #192).
+//
+// Before the fix: the field projection emitted an `i64` handle but never
+// recorded it, so the call site fell back to `llvm_type(struct)` = `ptr`
+// and passed the integer handle where the callee declared `ptr`
+// (invalid IR: `%t5` defined as `i64` used as `ptr`).
+//
+// After the fix: the projection's handle is recorded at the boxed-word
+// width, so the call site's record-first lookup sees it and marshals it
+// as an integer handle.
+// spec: 8.2
+
+struct Inner { x: Int; y: Int; };
+
+struct Outer { m: Inner; w: Int; };
+
+defn consume(i: Inner) -> Int { term i.x; };
+
+defn proj(o: Outer) -> Int { term consume(o.m); };
+
+node main [beginprogram][true] {
+    let o: Outer = Outer { m: Inner { x: 5, y: 6 }, w: 8 };
+    println!(proj(o) as String);
+    endprogram 0;
+};
