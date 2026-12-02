@@ -3771,9 +3771,13 @@ impl LlvmBackend {
             // identical types assembles, but it would still be the wrong OPCODE for
             // the caller's intent here: this arm means "already a pointer").
             Some(w) if w == "ptr" => {
+                // The index width is whatever the caller's word is: a GEP index
+                // may be any integer type, so following the target word keeps
+                // this free of a hardcoded 64.
+                let index = format!("i{}", self.ctx.int_bits);
                 writeln!(
                     out,
-                    "{indent}{dst} = getelementptr i8, ptr {operand}, i64 0"
+                    "{indent}{dst} = getelementptr i8, ptr {operand}, {index} 0"
                 )
                 .ok();
                 self.fun.record_value_width(dst.to_string(), "ptr");

@@ -7,6 +7,7 @@
 
 use crate::ast::top::StmtMatchArm;
 use crate::ast::{Expr, Statement, Type};
+use crate::backend::llvm::BOXED_WORD;
 use crate::backend::llvm::{
     LlvmBackend, TypedRegister,
     emit_expr::{ArgsView, ExprView, member_briev_name},
@@ -1955,7 +1956,22 @@ pub(crate) fn emit_term_value_tail(
                 )
                 .ok();
                 c
-            } else if val_ty == "i64" && backend.fun.fn_ret_ty == "ptr" {
+            } else if backend.fun.fn_ret_ty == "ptr"
+                && (val_ty == "i64"
+                    || backend
+                        .fun
+                        .value_llvm_ty
+                        .get_current(&reg.name)
+                        .cloned()
+                        .as_deref()
+                        == Some(BOXED_WORD))
+            {
+                // 2026-12-01 (issues #191/#194, Golden Rule 26): a value whose
+                // emitted spelling is the i64 boxed-word handle must be re-pointered
+                // at the return boundary when the function's ABI type is `ptr`.
+                // On x86-64 the record and type already agree; on wasm32 the
+                // type-derived val_ty is i32 but the record carries the i64 #96
+                // handle, so the record decides.
                 let c = backend.fun.gen_reg();
                 backend.inttoptr_word(out, indent, &c, &reg.name);
                 c

@@ -485,7 +485,13 @@ impl LlvmBackend {
     /// types this site sees; on a parse miss we keep the old store (no
     /// speculative memset of a wrong length). Undo: point both call sites
     /// back at the `store … zeroinitializer` write.
-    fn emit_aggregate_zero_init(&mut self, out: &mut String, indent: &str, ty: &str, gep: &str) {
+    pub(super) fn emit_aggregate_zero_init(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        ty: &str,
+        gep: &str,
+    ) {
         let threshold = crate::config_tuning::ir_lowering().aggregate_zero_init_memset_bytes;
         match llvm_aggregate_byte_size(ty) {
             Some(bytes) if bytes as usize >= threshold => {

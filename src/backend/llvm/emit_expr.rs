@@ -4709,11 +4709,11 @@ impl LlvmBackend {
     ) -> TypedRegister {
         let total_size = self.struct_type_size(type_name);
         let image = self.open_struct_image(out, indent, type_name, false);
-        writeln!(
-            out,
-            "{indent}call void @llvm.memset.p0.i64(ptr {image}, i8 0, i64 {total_size}, i1 false)"
-        )
-        .ok();
+        // Reuse the aggregate zero-init path (memset above its threshold, a
+        // plain `zeroinitializer` store below it) instead of a second emitter:
+        // one owner for "how is an image cleared", and the image is an
+        // addressable byte array.
+        self.emit_aggregate_zero_init(out, indent, &format!("[{} x i8]", total_size), &image);
         self.close_struct_image(out, indent, type_name, &image)
     }
 
@@ -5038,7 +5038,12 @@ impl LlvmBackend {
     ) -> bool {
         let (destination, ty, layout) = target;
         if let Some(bytes) = self.inline_struct_bytes(ty) {
-            let source = self.pointer_from_handle(out, indent, &value.name);
+            // 2026-12-01 (issue #194, Golden Rule 26): the source image's address
+            // comes from the handle's RECORD. `pointer_from_handle` deliberately
+            // ignores it and narrows to the target word, so a boxed-word handle
+            // (i64 everywhere) became `inttoptr i32 <i64>` on wasm32.
+            let source = self.fun.gen_reg();
+            self.inttoptr_word(out, indent, &source, &value.name);
             let image = self.fun.gen_reg();
             writeln!(
                 out,
@@ -5066,7 +5071,8 @@ impl LlvmBackend {
         if !layout.starts_with('{') && !layout.starts_with("<{") {
             return false;
         }
-        let source = self.pointer_from_handle(out, indent, &value.name);
+        let source = self.fun.gen_reg();
+        self.inttoptr_word(out, indent, &source, &value.name);
         let image = self.fun.gen_reg();
         writeln!(out, "{indent}{image} = load {layout}, ptr {source}").ok();
         writeln!(out, "{indent}store {layout} {image}, ptr {destination}").ok();
@@ -11263,28 +11269,21 @@ impl LlvmBackend {
                 let size = self.struct_type_size(&type_name);
                 let ptr_reg = self.fun.gen_reg();
                 let copy_reg = self.fun.gen_reg();
-                // The body register is an i64 handle (ptrtoint of the frame image).
-                // Convert it back to a ptr, then copy to a heap-allocated object.
-                writeln!(
-                    out,
-                    "{}  {} = inttoptr i64 {} to ptr",
-                    indent, ptr_reg, body_reg.name
-                )
-                .ok();
-                writeln!(
-                    out,
-                    "{}  {} = call ptr @malloc(i64 {})",
-                    indent, copy_reg, size
-                )
-                .ok();
+                // The body register is the boxed-word handle (ptrtoint of the
+                // frame image). Convert it back through the width it was EMITTED
+                // at, copy into a fresh image, and hand out that image's handle.
+                self.inttoptr_word(out, indent, &ptr_reg, &body_reg.name);
+                self.emit_struct_image_alloc(out, indent, &copy_reg, (size, false, false, false));
                 self.emit_memcpy(out, indent, &copy_reg, &ptr_reg, &size.to_string());
                 let result_reg = self.fun.gen_reg();
+                let hw = self.llvm_ret_abi_type(&ty);
                 writeln!(
                     out,
-                    "{}  {} = ptrtoint ptr {} to i64",
-                    indent, result_reg, copy_reg
+                    "{}  {} = ptrtoint ptr {} to {}",
+                    indent, result_reg, copy_reg, hw
                 )
                 .ok();
+                self.fun.record_value_width(&result_reg, &hw);
                 reg = result_reg;
                 ty = ty; // keep the struct type
             }
@@ -11329,7 +11328,7 @@ impl LlvmBackend {
         }
         // 2026-10-05 (json.bv): a match with any void arm yields no value —
         // force the void path (no phi, no boxing).
-        let llvm_ty = if has_void {
+        let mut llvm_ty = if has_void {
             result_ty = Type::void();
             "void".to_string()
         } else {
@@ -11340,6 +11339,19 @@ impl LlvmBackend {
             // Use `llvm_ret_abi_type`, which returns `"i64"` for structs.
             self.llvm_ret_abi_type(&result_ty)
         };
+        // 2026-12-01 (issues #191/#194, Golden Rule 26): the merge phi's width
+        // is a fact about what the arms EMITTED, not about the arm's declared
+        // type. A `Ptr<Int>` arm binding lost its pointer type on the way in
+        // (the pattern binds the handle as `Int`), so the type-derived answer
+        // said `i32` on wasm32 while the register was the i64 #96 handle — a
+        // `phi i32 [ … %ac0 ]` over an i64 operand, which only x86-64 hides
+        // because there the two widths coincide. When every incoming register
+        // AGREES on its record, that record decides.
+        if llvm_ty != "void"
+            && let Some(agreed) = self.agreed_incoming_width(out, &phi_incoming)
+        {
+            llvm_ty = agreed;
+        }
         // 2026-09-24 (BUGS.md void-match phi): a statement-position match
         // whose arms are all valueless (`match x { 0 => {hp[i]=3;}; _ => {};};`)
         // probes as Void — emitting `phi void` is invalid LLVM ("void type
@@ -11395,6 +11407,11 @@ impl LlvmBackend {
         self.fun.terminated = saved_terminated;
         writeln!(out, "{}:", end_label).ok();
         writeln!(out, "{}", phi).ok();
+        // 2026-12-01 (issues #191/#194): the merge result is a producer too —
+        // record what was just emitted so the next consumer (a `term`, a call
+        // argument, a field store) answers its width question from the emission
+        // rather than from `llvm_type(result_ty)`.
+        self.fun.record_value_width(v, llvm_ty.clone());
         // The merge block is now the insertion point — a nested caller must
         // cite THIS block as its phi predecessor, not our last arm.
         self.fun.cur_block = Some(end_label);
@@ -11402,6 +11419,39 @@ impl LlvmBackend {
             name: v.to_string(),
             ty: result_ty,
         }
+    }
+
+    /// The width every arm register AGREED on in the emitted text, if any.
+    ///
+    /// 2026-12-01 (issues #191/#194, Golden Rule 26): a merge phi is a claim about
+    /// the incoming VALUES, so its type must come from what was emitted for them —
+    /// never from the arm's declared Briev type, which can lose information (a
+    /// `Ptr<Int>` pattern binding arrives as `Int`). A disagreement means the arms
+    /// were not really uniform; the caller keeps its type-derived answer and the
+    /// verifier names the real defect.
+    fn agreed_incoming_width(
+        &mut self,
+        out: &str,
+        incoming: &[(String, String, crate::ast::Type)],
+    ) -> Option<String> {
+        self.harvest_emitted_widths(out);
+        let mut agreed: Option<String> = None;
+        for (reg, _, _) in incoming {
+            let Some(width) = self.fun.value_llvm_ty.get_current(reg).cloned() else {
+                continue;
+            };
+            // A float image is a value width, not the phi's integer box; leave
+            // those merges to the type-derived answer.
+            if width != "ptr" && !width.starts_with('i') {
+                return None;
+            }
+            match &agreed {
+                Some(seen) if *seen != width => return None,
+                Some(_) => {}
+                None => agreed = Some(width),
+            }
+        }
+        agreed
     }
 
     /// Emit the i1 condition a pattern matches the scrutinee register.
