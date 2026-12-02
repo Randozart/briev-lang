@@ -14,7 +14,7 @@ use crate::analysis::destination_ownership::{
     self as ast, DestinationClass, DestinationDiagnosticCode, EscapeKind, SinkKind, ValueOrigin,
     analyze as ast_analyze,
 };
-use crate::ast::TopLevel;
+use crate::ast::{TopLevel, Type};
 use std::collections::BTreeMap;
 
 fn parse(src: &str) -> Vec<TopLevel> {
@@ -441,6 +441,49 @@ defn pick_proj(c: Int) -> Outer {
                     && fact.escapes.contains(&EscapeKind::Returned)
             }),
             "{owner}: the scrutinee image must carry the returned escape"
+        );
+    }
+}
+
+/// 2026-12-02 (#190 follow-up, F3): the projection-alias relation must be
+/// TRANSITIVE through nested INLINE fields. `q.m.i` must carry the returned
+/// escape all the way to `Outer`'s image (a single-level join stopped at
+/// `q.m`), and a `let`-bound intermediate must reach it too, because a binding
+/// names its initializer's storage (`let mid = match o { q => q.m };
+/// term match mid { r => r.i }`). Without the type carried onto each inline
+/// projection result, level 2+ never saw its receiver's type, recorded no
+/// join, and the `Outer` literal stayed a frame `alloca` whose handle was
+/// returned (silent garbage at -O3). Both walkers must classify identically.
+#[test]
+fn chained_projection_escape_reaches_the_root_scrutinee() {
+    let src = r#"
+struct Inner { x: Int; y: Int; };
+struct Mid { i: Inner; z: Int; };
+struct Outer { m: Mid; w: Int; };
+defn pick_chain(c: Int) -> Inner {
+    let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
+    term match o { q => q.m.i };
+};
+defn pick_let(c: Int) -> Inner {
+    let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
+    let mid: Mid = match o { q => q.m };
+    term match mid { r => r.i };
+};
+"#;
+    let (_dump, plan) = assert_parity(src);
+    for owner in ["pick_chain", "pick_let"] {
+        let facts = plan
+            .callables_by_owner
+            .get(owner)
+            .unwrap_or_else(|| panic!("{owner} facts"));
+        let outer_escaped = facts.values.values().any(|fact| {
+            fact.origins.contains(&ValueOrigin::Constructor)
+                && fact.ty == Some(Type::Custom("Outer".into()))
+                && fact.escapes.contains(&EscapeKind::Returned)
+        });
+        assert!(
+            outer_escaped,
+            "{owner}: the `Outer` image must carry the returned escape through the chain"
         );
     }
 }

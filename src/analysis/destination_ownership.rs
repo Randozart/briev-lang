@@ -877,15 +877,30 @@ impl EmbeddedFieldIndex {
         }
     }
 
-    /// Whether `receiver_ty.field` points into the receiver's storage.
-    pub(crate) fn projection_aliases_receiver(&self, receiver_ty: &Type, field: &str) -> bool {
+    /// The declared type of `receiver_ty.field`, or `None` when the field is
+    /// not known (an unknown receiver type, or a field of a type the index
+    /// never saw).
+    ///
+    /// 2026-12-02 (#190 follow-up, F3): a projection result must carry its
+    /// field's type. The alias relation has to be TRANSITIVE — `q.m.i` can
+    /// only decide that `i` points INTO `q.m` (and therefore into `q`) once
+    /// `q.m`'s type is known. Without it the intermediate projection result
+    /// was typeless, `projection_aliases_receiver` returned false at every
+    /// level past the first, and the escape sink never reached the scrutinee
+    /// literal — which stayed a frame `alloca` whose handle was returned
+    /// (silent garbage at -O3).
+    pub(crate) fn field_type(&self, receiver_ty: &Type, field: &str) -> Option<Type> {
         let owner = match receiver_ty {
             Type::Custom(name) | Type::Applied(name, _) => name,
-            _ => return false,
+            _ => return None,
         };
-        self.fields
-            .get(&format!("{owner}.{field}"))
-            .is_some_and(|ty| self.field_is_inline(ty))
+        self.fields.get(&format!("{owner}.{field}")).cloned()
+    }
+
+    /// Whether `receiver_ty.field` points into the receiver's storage.
+    pub(crate) fn projection_aliases_receiver(&self, receiver_ty: &Type, field: &str) -> bool {
+        self.field_type(receiver_ty, field)
+            .is_some_and(|ty| self.field_is_inline(&ty))
     }
 }
 

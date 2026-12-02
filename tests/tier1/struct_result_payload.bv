@@ -39,6 +39,16 @@ import "std/collections.bv";
 struct Outer { a: String; n: Int; };
 struct Pair { first: Outer; second: Outer; };
 
+// 2026-12-02 (#190 follow-up, F3): nested inline images for the chained-
+// projection regressions (`q.m.i` and a three-level `b.m.i.j`).
+struct ChainInner { x: Int; y: Int; };
+struct ChainMid { i: ChainInner; z: Int; };
+struct ChainOuter { m: ChainMid; w: Int; };
+struct Layer4 { x: Int; y: Int; };
+struct Layer3 { j: Layer4; q: Int; };
+struct Layer2 { i: Layer3; z: Int; };
+struct Layer1 { m: Layer2; w: Int; };
+
 enum Shape { Dot, Ring(Int) };
 
 defn mk_struct() -> Result<Outer, String> { term Ok(Outer { a: "x", n: 7 }); };
@@ -79,6 +89,31 @@ defn pick_proj(c: Int) [true][term.n >= 0] -> Outer {
 // phi carries the Ptr VALUE representation (the `i{int_bits}` handle), not the
 // `ptr` return ABI, so the arm edge and the phi agree.
 defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+
+// 2026-12-02 (#190 follow-up, F3): a CHAINED projection. The projection-alias
+// join added in round 2 covered one level; a two-level `q.m.i` left `q.m`
+// typeless, so the second level recorded no alias and the `ChainOuter` literal
+// stayed a frame `alloca` whose handle was returned — garbage at -O3.
+defn pick_chain(c: Int) [true][term.x >= 0] -> ChainInner {
+    let o: ChainOuter = ChainOuter { m: ChainMid { i: ChainInner { x: 5, y: 6 }, z: 7 }, w: 8 };
+    term match o { q => q.m.i };
+};
+
+// The same relation one level deeper (three projections), so a fix that only
+// special-cases two levels is rejected.
+defn pick_chain3(c: Int) [true][term.x >= 0] -> Layer4 {
+    let o: Layer1 = Layer1 { m: Layer2 { i: Layer3 { j: Layer4 { x: 5, y: 6 }, q: 9 }, z: 7 }, w: 8 };
+    term match o { b => b.m.i.j };
+};
+
+// The chain split across a `let`-bound intermediate: the binding names the same
+// storage as the match result, so the escape must reach the `ChainOuter` image
+// through the binding join.
+defn pick_let(c: Int) [true][term.x >= 0] -> ChainInner {
+    let o: ChainOuter = ChainOuter { m: ChainMid { i: ChainInner { x: 5, y: 6 }, z: 7 }, w: 8 };
+    let mid: ChainMid = match o { q => q.m };
+    term match mid { r => r.i };
+};
 
 test a_returned_struct_result_unwraps {
     let r: Result<Outer, String> = mk_struct();
@@ -148,6 +183,20 @@ node main [beginprogram][true] {
     Print#(pick_proj(0).a);
     Print#("|");
     Print#(pick_proj(0).n as String);
+    Print#("|");
+    // F3 (#190 follow-up): a chained projection (`q.m.i`), the same one level
+    // deeper (`b.m.i.j`), and a chain split across a `let`-bound intermediate.
+    Print#(pick_chain(0).x as String);
+    Print#("/");
+    Print#(pick_chain(0).y as String);
+    Print#("|");
+    Print#(pick_chain3(0).x as String);
+    Print#("/");
+    Print#(pick_chain3(0).y as String);
+    Print#("|");
+    Print#(pick_let(0).x as String);
+    Print#("/");
+    Print#(pick_let(0).y as String);
     Print#("|");
     endprogram Print#("");
 };

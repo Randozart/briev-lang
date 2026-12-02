@@ -392,6 +392,63 @@ fn match_arm_binding_and_projection_escape_to_the_scrutinee_image() {
     }
 }
 
+#[test]
+fn chained_projection_escape_reaches_the_root_scrutinee() {
+    // 2026-12-02 (#190 follow-up, F3): the projection-alias relation must be
+    // TRANSITIVE through nested inline fields. `q.m.i` must reach the root
+    // `Outer` image, and a `let`-bound intermediate must too. The round-2
+    // single-level join left `q.m` typeless, so level 2 recorded no alias, the
+    // `Outer` literal kept a frame `alloca`, and the returned handle pointed
+    // into a dead frame — the caller printed garbage / read a stale slot
+    // (silent at -O3; correct at -O0 by stack luck). Asserts the IR shape AND
+    // the runtime value at both optimization levels.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        struct Inner { x: Int; y: Int; };
+        struct Mid { i: Inner; z: Int; };
+        struct Outer { m: Mid; w: Int; };
+        defn pick_chain(c: Int) -> Inner {
+            let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
+            term match o { q => q.m.i };
+        };
+        defn pick_let(c: Int) -> Inner {
+            let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
+            let mid: Mid = match o { q => q.m };
+            term match mid { r => r.i };
+        };
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            let a: Inner = pick_chain(0);
+            let b: Inner = pick_let(0);
+            when a.x != 5 || a.y != 6 || b.x != 5 || b.y != 6 { endprogram 1; };
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    // The root image must be HEAP-placed: a frame `alloca`'s handle dangles
+    // once the returning defn's frame dies. This is the deterministic signal
+    // the runtime wrong-value only samples.
+    for symbol in ["@pick_chain(", "@pick_let("] {
+        let function = ir
+            .split("define")
+            .find(|function| function.contains(symbol))
+            .unwrap_or_else(|| panic!("{symbol} must be emitted"));
+        assert!(
+            !function.contains("alloca i8"),
+            "{symbol} root image must be heap-placed, not a frame alloca:\n{function}"
+        );
+    }
+    for optimization in ["-O0", "-O3"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
 fn assert_unique_ssa_definitions(ir: &str) {
     let mut names = std::collections::HashSet::new();
     for line in ir.lines().map(str::trim) {

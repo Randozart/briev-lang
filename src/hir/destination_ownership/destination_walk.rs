@@ -805,22 +805,7 @@ impl<'a> BodyAnalyzer<'a> {
             HirExprKind::Field { receiver, name } => {
                 let id = self.child_expr(receiver, 0, cursor, scope);
                 self.use_value(&id);
-                let result =
-                    self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed);
-                // 2026-12-01 (#190 follow-up, F2): a projection of an INLINE
-                // aggregate field points into the receiver's storage, so a sink
-                // on the projected value is a sink on the receiver. AST parity:
-                // `analysis::destination_ownership::BodyAnalyzer::expr_operator`.
-                let aliases = self
-                    .facts
-                    .get(&id)
-                    .and_then(|fact| fact.ty.clone())
-                    .as_ref()
-                    .is_some_and(|ty| self.field_index.projection_aliases_receiver(ty, name));
-                if aliases {
-                    self.record_join(&result, vec![id]);
-                }
-                result
+                self.project_field(id, name, cursor)
             }
             HirExprKind::Reflect { receiver, .. } => {
                 let id = self.child_expr(receiver, 0, cursor, scope);
@@ -866,6 +851,36 @@ impl<'a> BodyAnalyzer<'a> {
             // result is an Unknown temp.
             _ => self.expr_unknown(cursor),
         }
+    }
+
+    /// 2026-12-01 (#190 follow-up, F2/F3): a projection of an INLINE aggregate
+    /// field points into the receiver's storage, so a sink on the projected
+    /// value is a sink on the receiver. The relation is TRANSITIVE: an inline
+    /// result is typed with the field's own type so a further projection can
+    /// decide that IT aliases this result, and the join chain then carries a
+    /// sink to the root receiver (`q.m.i` reaches `q`, not just `q.m`). AST
+    /// parity: `analysis::destination_ownership::BodyAnalyzer::project_field`.
+    fn project_field(
+        &mut self,
+        receiver: ValueId,
+        field: &str,
+        cursor: &mut ExprCursor,
+    ) -> ValueId {
+        let result = self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed);
+        let receiver_ty = self.facts.get(&receiver).and_then(|fact| fact.ty.clone());
+        let aliases = receiver_ty
+            .as_ref()
+            .is_some_and(|ty| self.field_index.projection_aliases_receiver(ty, field));
+        if aliases {
+            if let Some(field_ty) = receiver_ty
+                .as_ref()
+                .and_then(|ty| self.field_index.field_type(ty, field))
+            {
+                self.set_fact_type(&result, field_ty);
+            }
+            self.record_join(&result, vec![receiver]);
+        }
+        result
     }
 
     fn expr_call_like(
@@ -1368,6 +1383,16 @@ impl<'a> BodyAnalyzer<'a> {
             self.fact(binding.clone(), origin, class, Some(name.clone()));
             if let Some(ty) = &ty {
                 self.set_fact_type(&binding, ty.clone());
+            }
+            // 2026-12-02 (#190 follow-up, F3): mirror the AST walk — a binding
+            // names the same storage as its initializer, so a sink on the
+            // binding must reach the initializer's join chain (the `let`-split
+            // chain). Only a MERGED initializer (match result / inline
+            // projection) needs the join; a plain initializer is already
+            // covered by the type-keyed veto. AST parity:
+            // `analysis::destination_ownership::BodyAnalyzer::stmt_binding`.
+            if self.joins.contains_key(&produced) {
+                self.record_join(&binding, vec![produced.clone()]);
             }
             self.use_value(&produced);
             scope.define(name, binding.clone());
