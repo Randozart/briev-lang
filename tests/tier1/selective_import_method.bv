@@ -1,0 +1,33 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// selective_import_method — issue #203: a selective import must keep
+// method-call refs in the transitive closure.
+//
+// Before the fix: `import { bump } from "./one.bv"` dropped `add` because
+// `b.add(1)` is a MethodCall, not a Call. The re-typecheck saw
+// "type 'B' has no member 'add'".
+// After the fix: the method name joins the closure.
+// spec: 7.2
+
+obj B {
+    n: Int;
+};
+
+defn add(b: B, k: Int) [true][term.n == b.n + k] -> B {
+    term B { n: b.n + k };
+};
+
+defn bump(b: B) [true][term.n == b.n + 1] -> B {
+    term b.add(1);
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    let b: B = B { n: 1 };
+    let c: B = bump(b);
+    println!("v=" + (c.n as String));
+    done = true;
+    term;
+};

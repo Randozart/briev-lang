@@ -1,0 +1,22 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// prove_additive — issue #200: --verify-bodies must discharge additive
+// bounds. `a + b >= a` from `a >= 0 && b >= 0`.
+//
+// Before the fix: the word model had no additive/multiplicative rules;
+// the goal was reported unproven.
+// After the fix: additive_mul_verdict discharges `a + b >= a` from `b >= 0`.
+// spec: 15.4
+
+defn add_ge(a: Int, b: Int) [a >= 0 && b >= 0][term >= a] -> Int {
+    term a + b;
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    println!(add_ge(2, 3));
+    done = true;
+    term;
+};

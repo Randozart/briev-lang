@@ -387,7 +387,15 @@ defn json_signed_integer(text: String, pos: Int, end: Int, negative: Int, value:
     let cutoff: Int = minimum / 10;
     let last: Int = 0 - (minimum % 10);
     when negative == 0 { last = last - 1; };
-    when value < cutoff || (value == cutoff && digit > last) { term err_frame(e_invnum()); };
+    // 2026-12-02 (#197): an integer that overflows i64 is still valid JSON —
+    // fall back to the FloatVal path instead of rejecting. The precision loss
+    // is inherent (Float64 has 53-bit mantissa); never reject valid JSON.
+    when value < cutoff || (value == cutoff && digit > last) {
+        let literal: String = text[0:end];
+        let fval: Float64 = literal as Float64;
+        when !json_finite(fval) { term err_frame(e_invnum()); };
+        term Ok(ParseFrame { value: FloatVal(fval), pos: end });
+    };
     term json_signed_integer(text,pos+1,end,negative,value*10-digit);
 };
 

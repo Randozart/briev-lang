@@ -1,0 +1,5 @@
+i64max ok=true
+i64max_plus1 ok=true
+30digit ok=true
+neg30digit ok=true
+float_ok ok=true

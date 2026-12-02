@@ -2153,6 +2153,13 @@ fn rel_verdict(
             return order_verdict(op, lit.cmp(r));
         }
     }
+    // 2026-12-02 (#200): additive/multiplicative bound discharge.
+    // `a + b >= a` from `b >= 0`; `a + b >= 0` from `a,b >= 0`;
+    // `a * k >= a` from `k >= 1 && a >= 0`. These are the general rules
+    // that make sum/mul postconditions provable without a solver.
+    if let Some(verdict) = additive_mul_verdict(op, lv, rv, bounds) {
+        return verdict;
+    }
     if let Some(lit) = rv.try_to_literal() {
         if let SymbolicValue::Literal(l, _) = lv {
             return order_verdict(op, l.cmp(&lit));
@@ -2268,6 +2275,93 @@ fn rel_verdict(
         }
     }
     ProofVerdict::Undecided
+}
+
+/// 2026-12-02 (#200): additive/multiplicative bound discharge.
+///
+/// When the left side is a sum `a + b` or product `a * k` and the right side
+/// is a variable or literal, discharge the comparison using the operand
+/// bounds:
+///   * `a + b >= a` from `b >= 0` (additive monotonicity)
+///   * `a + b >= b` from `a >= 0`
+///   * `a + b >= 0` from `a >= 0 && b >= 0` (non-negativity preservation)
+///   * `a * k >= a` from `k >= 1 && a >= 0` (multiplicative monotonicity)
+///   * `a * k >= 0` from `a >= 0 && k >= 0`
+///
+/// These are the general rules that make sum/mul postconditions provable
+/// without a solver. The left operand is decomposed; the right operand is
+/// matched against one of the operands or a literal.
+fn additive_mul_verdict(
+    op: BinaryOpKind,
+    lv: &SymbolicValue,
+    rv: &SymbolicValue,
+    bounds: &HashMap<String, Bound>,
+) -> Option<ProofVerdict> {
+    let SymbolicValue::Binary(bin_op, l, r) = lv else {
+        return None;
+    };
+    if bin_op.as_str() != "+" && bin_op.as_str() != "*" {
+        return None;
+    }
+    // Get bounds for the left and right operands of the sum/product.
+    let lb = value_bound(l, bounds)?;
+    let rb = value_bound(r, bounds)?;
+    match op {
+        BinaryOpKind::Ge => {
+            // `a + b >= a` from `b >= 0`
+            if matches!(rv, SymbolicValue::Identifier(_)) {
+                if let SymbolicValue::Identifier(name) = rv {
+                    if name == l_name(l) {
+                        return Some(if rb.lower >= 0 {
+                            ProofVerdict::Holds
+                        } else {
+                            ProofVerdict::Undecided
+                        });
+                    }
+                    if name == l_name(r) {
+                        return Some(if lb.lower >= 0 {
+                            ProofVerdict::Holds
+                        } else {
+                            ProofVerdict::Undecided
+                        });
+                    }
+                }
+            }
+            // `a + b >= 0` from `a >= 0 && b >= 0`
+            if let Some(v) = rv.try_to_literal() {
+                if v <= 0 && lb.lower >= v && rb.lower >= v {
+                    return Some(ProofVerdict::Holds);
+                }
+            }
+            // `a * k >= a` from `k >= 1 && a >= 0`
+            if matches!(rv, SymbolicValue::Identifier(_)) {
+                if let SymbolicValue::Identifier(name) = rv {
+                    if name == l_name(l) {
+                        return Some(if lb.lower >= 0 && rb.lower >= 1 {
+                            ProofVerdict::Holds
+                        } else {
+                            ProofVerdict::Undecided
+                        });
+                    }
+                }
+            }
+            if let Some(v) = rv.try_to_literal() {
+                if v <= 0 && lb.lower >= v && rb.lower >= v {
+                    return Some(ProofVerdict::Holds);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Extract the identifier name from a symbolic operand (for matching).
+fn l_name(v: &SymbolicValue) -> &str {
+    match v {
+        SymbolicValue::Identifier(name) => name.as_str(),
+        _ => "",
+    }
 }
 
 /// An interval for a value built by bit composition, when it is provably

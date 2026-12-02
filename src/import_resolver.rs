@@ -117,7 +117,6 @@ pub struct ImportResolver {
     pub plugin_factory: Option<Box<dyn Fn(&str) -> Result<crate::plugin::PluginManager, String>>>,
     pub compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
     pub accelerated_module: Option<(PathBuf, crate::backend::spirv::runner::RunnerArtifact)>,
-
 }
 
 /// 2026-10-20 (PR #26 reconciliation — trait defaults cross-module):
@@ -366,8 +365,14 @@ fn referenced_function_names(item: &TopLevel) -> Vec<String> {
     // cannot rot silently — its matches are exhaustive over the AST.
     let mut out = Vec::new();
     crate::ast::visit::walk_toplevel(item, &mut |e| {
-        if let Expr::Call(name, _, _) = e {
-            out.push(name.clone());
+        // 2026-12-02 (#203): a method call `b.add(1)` is an Expr::MethodCall,
+        // not an Expr::Call — the member name (`add`) must join the transitive
+        // import closure or a selective import drops the defn and the re-
+        // typecheck sees `type 'B' has no member 'add'`.
+        match e {
+            Expr::Call(name, _, _) => out.push(name.clone()),
+            Expr::MethodCall(_, name, _, _) => out.push(name.clone()),
+            _ => {}
         }
     });
     out
@@ -1241,28 +1246,41 @@ impl ImportResolver {
         import: &Import,
         path: &Path,
     ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
-        let Some(alias) = import.alias.as_deref().filter(|_| import.symbols.is_empty()) else {
+        let Some(alias) = import
+            .alias
+            .as_deref()
+            .filter(|_| import.symbols.is_empty())
+        else {
             return Err(format!(
                 "accelerated import '{}' requires a module alias; write `import gpu: \"{}\";`",
-                import.path(), import.path()
+                import.path(),
+                import.path()
             ));
         };
-        let canonical = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some((prior, _)) = &self.accelerated_module {
             if *prior != canonical {
                 return Err(format!(
                     "cannot import both '{}' and '{}'; a native program can link one accelerated module",
-                    prior.display(), path.display()
+                    prior.display(),
+                    path.display()
                 ));
             }
         } else {
-            let compile = self.compile_abv.as_ref().ok_or_else(|| format!(
-                "accelerated import '{}' requires a native Briev compiler entry point",
-                import.path()
-            ))?;
+            let compile = self.compile_abv.as_ref().ok_or_else(|| {
+                format!(
+                    "accelerated import '{}' requires a native Briev compiler entry point",
+                    import.path()
+                )
+            })?;
             self.accelerated_module = Some((canonical.clone(), compile(&canonical)?));
         }
-        let (_, runner) = self.accelerated_module.as_ref().ok_or("missing accelerated module")?;
+        let (_, runner) = self
+            .accelerated_module
+            .as_ref()
+            .ok_or("missing accelerated module")?;
         let items = crate::abv_import::project(path, alias, runner)?;
         let origin = self.push_module(import.path(), path);
         let origins = vec![Some(origin); items.len()];

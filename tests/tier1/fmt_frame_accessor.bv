@@ -1,0 +1,21 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// fmt_frame_accessor — issue #201: brievc fmt must emit `::` not the
+// retired `^^`. The formatter's Display for Expr::Reflect must round-trip.
+//
+// Before the fix: fmt emitted `s^^Length` which the parser rejects.
+// After the fix: fmt emits `s::Length` and `--check` exits 0.
+// spec: 15.6
+
+defn slen(s: String) [true][term >= 0] -> Int {
+    term s::Length;
+};
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    println!("len=" + (slen("hello") as String));
+    done = true;
+    term;
+};

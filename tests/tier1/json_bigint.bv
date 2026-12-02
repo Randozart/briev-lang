@@ -1,0 +1,27 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// json_bigint — issue #197: json_parse must accept integers outside i64.
+//
+// Before the fix: out-of-i64 integers were rejected with "invalid_number".
+// After the fix: they fall back to FloatVal (precision loss is inherent).
+// spec: 8.6
+
+import "std/json.bv";
+import "std/result.bv";
+
+defn show(label: String, s: String) [true][label::Length >= 0] -> Void {
+    let r: Result<JsonValue, String> = json_parse(s);
+    when is_ok(r)  { println!(label + " ok=true"); };
+    when is_err(r) { println!(label + " ok=false msg=[" + unwrap_err(r) + "]"); };
+    term;
+};
+
+node main [beginprogram][true] {
+    show("i64max",      "{\"n\":9223372036854775807}");
+    show("i64max_plus1", "{\"n\":9223372036854775808}");
+    show("30digit",     "{\"n\":123456789012345678901234567890}");
+    show("neg30digit",  "{\"n\":-123456789012345678901234567890}");
+    show("float_ok",    "{\"n\":1.5}");
+    endprogram 0;
+};
