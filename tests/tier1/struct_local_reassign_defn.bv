@@ -1,0 +1,53 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// struct_local_reassign_defn — a struct-typed local INITIALIZED FROM A DEFN
+// RETURN and then reassigned.
+//
+// 2026-12-02 (issue #205): a struct VALUE is the boxed word handle
+// (`llvm_ret_abi_type` → `i64`) while a struct local's slot holds the image
+// ADDRESS (`llvm_type` → `ptr`) — the convention a reassignable struct
+// PARAMETER is seeded with and the slot read uses. The let and assignment
+// stores wrote the `i64` handle into the `ptr` slot (`store ptr %t14` with
+// `%t14` defined `i64`), so the module was rejected. The store now adapts the
+// value to the slot's own type.
+//
+// The initializer must be a DEFN RETURN (not a literal): a literal binds the
+// image address directly, which is why the shape looked like a reassignment
+// bug. Issue #158 is the same slot, reached with a parameter initializer.
+//
+// spec: 8.4
+import "std/io.bv";
+
+struct T { ok: Bool; text: String; };
+
+defn mk(v: Bool) [true][term.ok == v] -> T {
+    term T { ok: v, text: "x" };
+};
+
+test a_reassigned_struct_local_keeps_its_value {
+    let e: T = mk(false);
+    e = mk(true);
+    expect e.ok == true;
+    expect e.text == "x";
+};
+
+test a_struct_local_reassigns_back {
+    let e: T = mk(true);
+    e = mk(false);
+    expect e.ok == false;
+};
+
+node main [beginprogram][true] {
+    let e: T = mk(false);
+    Print#(e.ok as String);
+    e = mk(true);
+    Print#("/");
+    Print#(e.ok as String);
+    Print#("|");
+    e = mk(false);
+    Print#(e.ok as String);
+    Print#("|");
+    Print#(e.text);
+    endprogram Print#("");
+};
