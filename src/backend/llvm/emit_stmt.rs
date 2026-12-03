@@ -606,7 +606,6 @@ pub fn emit_statement(
             // Retire this guard with unified inline return lowering.
             if val.is_some() && backend.fun.inline_member_exit.is_none() {
                 emit_web_flush_batch(backend, out, indent);
-                backend.flush_defer_cleanup(out, indent);
             }
             if let Some(val) = val {
                 let saved = begin_term_return_context(backend);
@@ -625,6 +624,16 @@ pub fn emit_statement(
                 };
                 let mut reg =
                     returned_collection.unwrap_or_else(|| backend.emit_expr(out, val, indent));
+                // 2026-12-03 (#214): flush defers AFTER the boundary
+                // expression's side effects (interpreter: eval value, then
+                // run_body_once drains the defer stack). A pending defer keeps
+                // the caller's frame alive across the boundary call, so cleanup
+                // runs after the callee returns. A lowered self-tail loop has
+                // already branched to its header — no frame exit here, and such
+                // defns are excluded from loop lowering when they carry a defer.
+                if backend.fun.inline_member_exit.is_none() && !backend.fun.tail_loop_backedge {
+                    backend.flush_defer_cleanup(out, indent);
+                }
                 // 2026-10-23 (tail-loop lowering): a lowered recursive tail
                 // has already emitted the loop backedge; it must not receive
                 // a second `ret` terminator.

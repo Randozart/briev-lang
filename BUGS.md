@@ -1,3 +1,127 @@
+## 2026-12-03 — `defer` flushed before a tail-call boundary expression (issue #214, FIXED)
+
+A `defer` in a block that exits via a **tail call** (`term f()`) ran its cleanup
+**before** the callee — the opposite of the interpreter's order. The non-tail
+binding shape (`let r = f(); term r;`) was already correct, so the defect was
+masked until a real program used the direct-call form.
+
+### Reproduction
+
+```briev
+import "std/io.bv";
+defn inner() [true][term >= 0] -> Int { print_str("inner "); term 0; };
+defn outer_tail() [true][term >= 0] -> Int {
+    print_str("enterA "); defer { print_str("deferA "); }; term inner();
+};
+defn outer_bind() [true][term >= 0] -> Int {
+    print_str("enterB "); defer { print_str("deferB "); }; let r: Int = inner(); term r;
+};
+```
+
+Before: `outer_tail → enterA deferA inner` (wrong), `outer_bind → enterB inner
+deferB` (right). The emitted IR for `outer_tail` was
+`call print("enterA"); call print("deferA"); call @inner(); ret` — cleanup ahead
+of the boundary call.
+
+### Root cause
+
+`src/backend/llvm/emit_hir_stmt.rs::emit_term_value` (and the AST opt-out
+counterpart in `src/backend/llvm/emit_stmt.rs`, `Statement::Term`) called
+`flush_defer_cleanup` **before** emitting the boundary value expression:
+
+```rust
+if val.is_some() && backend.fun.inline_member_exit.is_none() {
+    emit_web_flush_batch(...);
+    backend.flush_defer_cleanup(...);   // ← ran before `term <expr>`'s value
+}
+```
+
+When the value is itself a call (`term inner()`), flushing first reordered the
+callee's side effects after the cleanup and let the boundary call retain
+tail-call semantics. The interpreter is the reference and does the opposite:
+`eval.rs` `Term(Some(v))` evaluates `v`, then `run_body_once` drains the defer
+stack (`interpreter/mod.rs:521`). The `let r = f(); term r;` shape was already
+correct only because the call had already happened in the `let` — the boundary
+value was a bare identifier.
+
+### Fix
+
+Evaluate the boundary expression first, then flush defers, then emit the
+return (`emit_term_value`). A pending defer therefore keeps the caller's frame
+alive across the call — no tail-call optimization — so cleanup runs after the
+callee returns. The flush is skipped for a lowered self-tail loop
+(`tail_loop_backedge`): that path has already branched to its header with no
+frame exit here, and defn-with-`defer` is excluded from loop lowering
+(`has_cleanup_or_boundary`, `src/hir/tail_recursion.rs`). The flush predicate is
+centralized in `term_exit_runs_defer_cleanup`; the value emission is extracted
+to `emit_term_value_expr` (Praetor complexity budget).
+
+### Regression pin
+
+`tests/tier1/defer_tail_call.bv` (+ `.golden`, pins
+`enterA inner [deferA]|enterB inner [deferB]`) and
+`tests/defer_tail_call.rs` (E2E build+link+run, plus an IR-order assertion that
+the defer print follows the `@inner()` call in `@outer_tail`).
+
+## 2026-12-03 — unused `Result` binding in a nested defn released as a collection (issue #211, FIXED)
+
+An **unused `let` binding of a `Result`** returned by a `defn` that frees a
+handle, **inside a nested `defn`**, miscompiled into a `coll_destroy` of the
+Result handle — which is the caller's stack `%esrt` image. `coll_destroy` reads
+the handle as a coll `[data, cap, len]` block and `Free#`s it; freeing the stack
+address is a SIGSEGV at `-O3` and `double free or corruption` at `-O0`.
+
+### Reproduction (pty-free)
+
+```briev
+defn free_handle(p: Int) [p != 0][is_ok(term) || is_err(term)] -> Result<Int, Int> {
+    Free#(p as Ptr<Bit<8>>);
+    term Ok(0);
+};
+defn consume(p: Int) [p != 0][term >= 0] -> Int {
+    let r: Result<Int, Int> = free_handle(p);   // UNUSED
+    term 0;
+};
+```
+
+The binding must be UNUSED and inside a plain `defn`. Calling `free_handle`
+from a `node` (or consuming `r` through `unwrap`) did not crash, which is why
+the bisection looked shape-sensitive. The real-world shape is codebender's
+`std/os/tty.bv::raw_restore` (frees the termios snapshot and returns
+`Result<Int, Int>`) called from `term.bv::restore_raw` (ticket #51).
+
+### Root cause
+
+`src/hir/owned_storage.rs`, `rewrite_list`, the `let` arm. Commit `771aa63b4`
+(Ok-side freshness) introduced
+`carries = own_flag || is_result_type(ty) || is_result_type(e.ty)` so a Result
+local propagates freshness to the `unwrap` boundary, and changed
+`fresh = own_flag && …` to `fresh = carries && …`. It then gated the `Assign`
+arm's ownership insert on `own_flag` (`if fresh && own_flag`) but left the `let`
+arm as `if fresh { owned.insert(name, kind) }`. A fresh Result local was
+therefore recorded as owned storage, and `kind_of` (which defaults every
+non-String to `Lst`) classified it as a collection. Scope end emitted
+`ReleaseOwned { storage: List }` → `coll_destroy(result_handle)`.
+
+The used variant was masked: `unwrap(r)` is a param-return (escape) callee, so
+`uses()` removed `r` from `owned` before scope end. A bare statement
+(`raw_restore(0, saved);`) never binds a name, so it was never in `owned`
+either.
+
+### Fix
+
+Gate the `let` arm's ownership insert on `own_flag`, mirroring the `Assign` arm,
+and gate the multi-candidate selector branch on `own_flag` too — a Result handle
+is never owned storage. Freshness still flows through `fresh_vars` for `unwrap`.
+
+### Regression pin
+
+`tests/tier1/unused_result_free.bv` (+ `.golden`),
+`tests/unused_result_free_regression.rs`, and the unit tests
+`fresh_result_local_is_not_collection_owned` /
+`fresh_result_multi_selector_is_not_collection_owned` in
+`src/hir/owned_storage.rs`.
+
 ## 2026-12-02 — value representation vs. ABI at returns, stores, and scalar match merges (issues #204, #205, FIXED)
 
 Two codegen defects that emitted invalid LLVM from `brievc check`-clean programs,
