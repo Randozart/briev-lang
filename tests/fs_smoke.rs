@@ -236,7 +236,6 @@ fn fs_syscall_variadic_getpid() {
     let src = r#"
 import "std/posix/syscall.bv";
 
-let n: Int = 0;
 node main [n == 0][n == 1] {
     let pid: Int = syscall(39);
     when pid > 0 {

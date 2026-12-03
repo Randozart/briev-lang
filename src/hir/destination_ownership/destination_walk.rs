@@ -12,15 +12,15 @@ use super::CallableSpec;
 use crate::analysis::destination_ownership::{
     CallSiteFact, CallSiteId, CallableDestinationFacts, CallableKind, CallableSummary,
     DestinationClass, DestinationDiagnostic, DestinationDiagnosticCode, DestinationSeverity,
-    EscapeKind, ParamObligation, ResultDestination, SinkKind, ValueFact, ValueId, ValueOrigin,
-    is_primitive,
+    EmbeddedFieldIndex, EscapeKind, ParamObligation, ResultDestination, SinkKind, ValueFact,
+    ValueId, ValueOrigin, is_primitive,
 };
 use crate::ast::Type;
 use crate::hir::expr::{HirExpr, HirExprKind, HirLiteral, HirMatchArm};
 use crate::hir::expr_walk as hir_visit;
 use crate::hir::pattern::{HirPattern, HirPatternKind};
 use crate::hir::stmt::{HirStmt, HirStmtKind, HirStmtMatchArm};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Coarse expression category. This keeps the source-order traversal
 /// deterministic while keeping each rule short enough to audit.
@@ -157,6 +157,14 @@ pub(super) struct BodyAnalyzer<'a> {
     /// Monotonic ordinal for root expressions. Without it, two root
     /// expressions in one statement share `expr/` and collapse into one value.
     pub(super) expr_serial: u64,
+    /// 2026-12-01 (#190): control-flow join → the arm values it merges.
+    /// Mirrors the AST walker's field so both classify identically; see
+    /// `add_sink`/`record_join`.
+    pub(super) joins: HashMap<ValueId, Vec<ValueId>>,
+    /// 2026-12-01 (#190 follow-up, F2): the field-type oracle that decides
+    /// whether a projection aliases its receiver. Mirrors the AST walker's
+    /// field; see `EmbeddedFieldIndex`.
+    pub(super) field_index: &'a EmbeddedFieldIndex,
 }
 
 /// Callee names reachable from a body — the recursive-callable seed. Mirrors
@@ -453,6 +461,7 @@ pub(super) fn analyze_callable<'a>(
     summaries: &'a BTreeMap<String, CallableSummary>,
     exported_owner: bool,
     direct_recursive: bool,
+    field_index: &'a EmbeddedFieldIndex,
 ) -> CallableDestinationFacts {
     let mut analyzer = BodyAnalyzer {
         owner: spec.owner.clone(),
@@ -464,6 +473,8 @@ pub(super) fn analyze_callable<'a>(
         diagnostics: BTreeSet::new(),
         loop_depth: 0,
         expr_serial: 0,
+        joins: HashMap::new(),
+        field_index,
     };
     let mut scope = Scope {
         values: HashMap::new(),
@@ -551,6 +562,41 @@ impl<'a> BodyAnalyzer<'a> {
     }
 
     pub(super) fn add_sink(
+        &mut self,
+        id: &ValueId,
+        sink: SinkKind,
+        site: &str,
+        escape: EscapeKind,
+    ) {
+        // 2026-12-01 (#190): a `match` join result stands for every arm value
+        // it merges, so a sink on the join is a sink on each source —
+        // transitively through nested joins. AST parity:
+        // `analysis::destination_ownership::BodyAnalyzer::add_sink`.
+        let mut work: Vec<ValueId> = vec![id.clone()];
+        let mut seen: HashSet<ValueId> = HashSet::new();
+        while let Some(current) = work.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            self.record_sink(&current, sink, site, escape);
+            if let Some(sources) = self.joins.get(&current) {
+                work.extend(sources.iter().cloned());
+            }
+        }
+    }
+
+    /// 2026-12-01 (#190): declare that `result` is the join of `sources` (a
+    /// `match` result and its arm values). AST parity:
+    /// `analysis::destination_ownership::BodyAnalyzer::record_join`.
+    pub(super) fn record_join(&mut self, result: &ValueId, sources: Vec<ValueId>) {
+        if sources.is_empty() {
+            return;
+        }
+        self.joins.entry(result.clone()).or_default().extend(sources);
+    }
+
+    /// Record one sink directly on `id` (no join propagation).
+    fn record_sink(
         &mut self,
         id: &ValueId,
         sink: SinkKind,
@@ -756,10 +802,10 @@ impl<'a> BodyAnalyzer<'a> {
                     DestinationClass::ScalarValue,
                 )
             }
-            HirExprKind::Field { receiver, .. } => {
+            HirExprKind::Field { receiver, name } => {
                 let id = self.child_expr(receiver, 0, cursor, scope);
                 self.use_value(&id);
-                self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed)
+                self.project_field(id, name, cursor)
             }
             HirExprKind::Reflect { receiver, .. } => {
                 let id = self.child_expr(receiver, 0, cursor, scope);
@@ -805,6 +851,36 @@ impl<'a> BodyAnalyzer<'a> {
             // result is an Unknown temp.
             _ => self.expr_unknown(cursor),
         }
+    }
+
+    /// 2026-12-01 (#190 follow-up, F2/F3): a projection of an INLINE aggregate
+    /// field points into the receiver's storage, so a sink on the projected
+    /// value is a sink on the receiver. The relation is TRANSITIVE: an inline
+    /// result is typed with the field's own type so a further projection can
+    /// decide that IT aliases this result, and the join chain then carries a
+    /// sink to the root receiver (`q.m.i` reaches `q`, not just `q.m`). AST
+    /// parity: `analysis::destination_ownership::BodyAnalyzer::project_field`.
+    fn project_field(
+        &mut self,
+        receiver: ValueId,
+        field: &str,
+        cursor: &mut ExprCursor,
+    ) -> ValueId {
+        let result = self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed);
+        let receiver_ty = self.facts.get(&receiver).and_then(|fact| fact.ty.clone());
+        let aliases = receiver_ty
+            .as_ref()
+            .is_some_and(|ty| self.field_index.projection_aliases_receiver(ty, field));
+        if aliases {
+            if let Some(field_ty) = receiver_ty
+                .as_ref()
+                .and_then(|ty| self.field_index.field_type(ty, field))
+            {
+                self.set_fact_type(&result, field_ty);
+            }
+            self.record_join(&result, vec![receiver]);
+        }
+        result
     }
 
     fn expr_call_like(
@@ -1199,9 +1275,13 @@ impl<'a> BodyAnalyzer<'a> {
         for (index, arm) in arms.iter().enumerate() {
             let mut child_scope = scope.clone();
             bind_pattern(&arm.pattern, &scrutinee_id, &mut child_scope);
-            // AST parity: the arm body is walked in the OUTER scope (the
-            // pattern bindings live only in child_scope).
-            let result = self.child_expr(&arm.body, index + 1, cursor, scope);
+            // 2026-12-01 (#190 follow-up, F2): walk the arm body in the scope
+            // that carries the pattern binding (see the AST walker's identical
+            // fix). Walking in the OUTER `scope` made the binding unresolvable,
+            // so the arm value was a fresh external value, the join recorded
+            // that, and the escape sink never reached the scrutinee — the
+            // returned arm literal kept its frame image (dead frame at -O3).
+            let result = self.child_expr(&arm.body, index + 1, cursor, &mut child_scope);
             results.push(result);
         }
         let all_scalar = results.iter().all(|result| {
@@ -1212,7 +1292,10 @@ impl<'a> BodyAnalyzer<'a> {
         } else {
             DestinationClass::Boxed
         };
-        self.temp_value(cursor, ValueOrigin::MatchResult, class)
+        let result = self.temp_value(cursor, ValueOrigin::MatchResult, class);
+        // 2026-12-01 (#190): the join result aliases every arm value.
+        self.record_join(&result, results);
+        result
     }
 
     fn expr_unknown(&mut self, cursor: &mut ExprCursor) -> ValueId {
@@ -1300,6 +1383,16 @@ impl<'a> BodyAnalyzer<'a> {
             self.fact(binding.clone(), origin, class, Some(name.clone()));
             if let Some(ty) = &ty {
                 self.set_fact_type(&binding, ty.clone());
+            }
+            // 2026-12-02 (#190 follow-up, F3): mirror the AST walk — a binding
+            // names the same storage as its initializer, so a sink on the
+            // binding must reach the initializer's join chain (the `let`-split
+            // chain). Only a MERGED initializer (match result / inline
+            // projection) needs the join; a plain initializer is already
+            // covered by the type-keyed veto. AST parity:
+            // `analysis::destination_ownership::BodyAnalyzer::stmt_binding`.
+            if self.joins.contains_key(&produced) {
+                self.record_join(&binding, vec![produced.clone()]);
             }
             self.use_value(&produced);
             scope.define(name, binding.clone());

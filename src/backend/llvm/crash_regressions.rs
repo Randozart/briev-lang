@@ -298,6 +298,157 @@ fn struct_returned_by_value_marshals_to_ptr_at_a_call() {
     }
 }
 
+#[test]
+fn match_over_ptr_binding_phi_matches_the_value_representation() {
+    // 2026-12-01 (#188 follow-up, F1): `match` over a `Ptr<T>` with a plain
+    // binding. The merge phi must carry the Ptr VALUE representation (the
+    // i{int_bits} handle), not `llvm_ret_abi_type(Ptr) == "ptr"`: the arm edge
+    // is the i64 handle, so a `ptr` phi is invalid IR (`'%ac0' defined with
+    // type 'i64' but expected 'ptr'`). The #188 binding-type change exposed it.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
+        out let res: Int = 0;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            let p: Ptr<Int> = Malloc#(8) as Ptr<Int>;
+            VolatileStore#(p, 11 as Int);
+            let q: Ptr<Int> = idPtr(p);
+            res = VolatileLoad#(q) as Int;
+            Free#(p as Ptr<Bit<8>>);
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    let idptr = ir
+        .split("define")
+        .find(|function| function.contains("@idPtr("))
+        .expect("idPtr definition must be emitted");
+    assert!(
+        !idptr.contains("phi ptr"),
+        "the Ptr match merge phi must be the i{{int_bits}} handle, not `ptr`:\n{idptr}"
+    );
+    for optimization in ["-O0", "-O3"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
+#[test]
+fn match_arm_binding_and_projection_escape_to_the_scrutinee_image() {
+    // 2026-12-01 (#190 follow-up, F2): a struct-returning `match` whose arm
+    // value is the BINDING (`q => q`) or a PROJECTION of it (`q => q.first`)
+    // must heap-place the scrutinee image. The arm-scope resolution used to
+    // bind `q` into a child scope but walk the arm body in the outer scope, so
+    // the escape never reached the scrutinee; the arm kept a frame `alloca`
+    // and the returned handle pointed into a dead frame (silent at -O3). The
+    // projection reaches the scrutinee through the field-load join.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        struct Outer { a: String; n: Int; };
+        struct Pair { first: Outer; second: Outer; };
+        defn pick_bind(c: Int) -> Outer {
+            let a: Outer = Outer { a: "zero", n: 0 };
+            term match a { q => q };
+        };
+        defn pick_proj(c: Int) -> Outer {
+            let p: Pair = Pair { first: Outer { a: "proj", n: 1 }, second: Outer { a: "x", n: 2 } };
+            term match p { q => q.first };
+        };
+        out let res: Int = 0;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            res = pick_bind(0).n + pick_proj(0).n;
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    // The scrutinee image must be HEAP-placed (no frame `alloca i8`): a frame
+    // image's handle dangles once the returning defn's frame dies. This is the
+    // deterministic signal the runtime crash only samples.
+    for symbol in ["@pick_bind(", "@pick_proj("] {
+        let function = ir
+            .split("define")
+            .find(|function| function.contains(symbol))
+            .unwrap_or_else(|| panic!("{symbol} must be emitted"));
+        assert!(
+            !function.contains("alloca i8"),
+            "{symbol} scrutinee image must be heap-placed, not a frame alloca:\n{function}"
+        );
+    }
+    for optimization in ["-O0", "-O3"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
+#[test]
+fn chained_projection_escape_reaches_the_root_scrutinee() {
+    // 2026-12-02 (#190 follow-up, F3): the projection-alias relation must be
+    // TRANSITIVE through nested inline fields. `q.m.i` must reach the root
+    // `Outer` image, and a `let`-bound intermediate must too. The round-2
+    // single-level join left `q.m` typeless, so level 2 recorded no alias, the
+    // `Outer` literal kept a frame `alloca`, and the returned handle pointed
+    // into a dead frame — the caller printed garbage / read a stale slot
+    // (silent at -O3; correct at -O0 by stack luck). Asserts the IR shape AND
+    // the runtime value at both optimization levels.
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        return;
+    }
+    let source = r#"
+        struct Inner { x: Int; y: Int; };
+        struct Mid { i: Inner; z: Int; };
+        struct Outer { m: Mid; w: Int; };
+        defn pick_chain(c: Int) -> Inner {
+            let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
+            term match o { q => q.m.i };
+        };
+        defn pick_let(c: Int) -> Inner {
+            let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
+            let mid: Mid = match o { q => q.m };
+            term match mid { r => r.i };
+        };
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            let a: Inner = pick_chain(0);
+            let b: Inner = pick_let(0);
+            when a.x != 5 || a.y != 6 || b.x != 5 || b.y != 6 { endprogram 1; };
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    // The root image must be HEAP-placed: a frame `alloca`'s handle dangles
+    // once the returning defn's frame dies. This is the deterministic signal
+    // the runtime wrong-value only samples.
+    for symbol in ["@pick_chain(", "@pick_let("] {
+        let function = ir
+            .split("define")
+            .find(|function| function.contains(symbol))
+            .unwrap_or_else(|| panic!("{symbol} must be emitted"));
+        assert!(
+            !function.contains("alloca i8"),
+            "{symbol} root image must be heap-placed, not a frame alloca:\n{function}"
+        );
+    }
+    for optimization in ["-O0", "-O3"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
 fn assert_unique_ssa_definitions(ir: &str) {
     let mut names = std::collections::HashSet::new();
     for line in ir.lines().map(str::trim) {
@@ -486,5 +637,133 @@ fn multi_pointer_payload_fields_are_unboxed_before_use() {
     );
     for optimization in ["-O0", "-O2"] {
         super::logical_tests::clang_ir(&ir, optimization, false);
+    }
+}
+
+#[test]
+fn a_returned_bool_parameter_narrows_to_the_declared_return_width() {
+    // 2026-12-02 (issue #204): a boxed `Bool` parameter is the PROMOTED i64
+    // word in the value model (`%ac0 = zext i8 %arg0 to i64`) while the declared
+    // return ABI is `i8` (`llvm_type(Bool)`). The return path compared the
+    // Briev type's lowering with the ABI, saw `i8 == i8`, and forwarded the
+    // word register into `ret i8 %ac0` — invalid IR. The source width must come
+    // from the EMISSION (the width channel), never from the type alone.
+    //
+    // The three shapes reach that one site: a direct `term def;`, a guard arm
+    // (`when cond { term true; }; term def;`) and a `match` fallback arm
+    // (`Flag(b) => b, Empty => def`) — the `json_get_value` shape. The match
+    // shape additionally merged a boxed binding arm (reported `Int`) with an
+    // unboxed payload arm (reported `Bool`) into a tagged union, whose payload
+    // store mixed the `i8` arm with the union's `i64` slot and whose phi then
+    // carried the union HANDLE. Scalar arms now merge at the first arm's
+    // representation.
+    let source = r#"
+        enum Mode { Flag(Bool), Empty };
+        defn echo_bool(def: Bool) -> Bool { term def; };
+        defn guarded_bool(cond: Bool, def: Bool) -> Bool {
+            when cond { term true; };
+            term def;
+        };
+        defn match_bool(m: Mode, def: Bool) -> Bool {
+            term match m { Flag(b) => b, Empty => def };
+        };
+        out let res: Bool = false;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            res = echo_bool(true) && guarded_bool(false, true) && match_bool(Empty(), true);
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    for function in ["echo_bool", "guarded_bool", "match_bool"] {
+        let body = ir
+            .split(&format!("define i8 @{function}("))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{function} must be emitted with the i8 ABI:\n{ir}"))
+            .split("\n}")
+            .next()
+            .unwrap();
+        // The defect's exact signature: the i64 word register returned at i8.
+        assert!(
+            !body.contains("ret i8 %ac"),
+            "{function} returned the promoted i64 word at the i8 ABI (issue #204):\n{body}"
+        );
+        // A scalar arm must NOT be boxed into a tagged union: the phi would
+        // then carry the union handle and the declared Bool consumer would read
+        // a pointer's low byte.
+        assert!(
+            !body.contains("phi i64"),
+            "{function} boxed scalar arms into a union (issue #204):\n{body}"
+        );
+    }
+    match crate::ir_verify::verify_llvm_ir(&ir, "scratch/issue204.bv", "issue204.ll") {
+        crate::ir_verify::IrVerify::Ok { .. } => {}
+        crate::ir_verify::IrVerify::Invalid(msg) => panic!("issue #204 invalid IR: {msg}"),
+    }
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, false);
+    }
+}
+
+#[test]
+fn a_reassigned_struct_local_stores_the_image_address() {
+    // 2026-12-02 (issue #205): a struct VALUE is the boxed word handle
+    // (`llvm_ret_abi_type` → `i64`) while a struct local's slot holds the image
+    // ADDRESS (`llvm_type` → `ptr`) — the convention a reassignable struct
+    // PARAMETER is seeded with and the slot read uses. A local initialized from
+    // a DEFN RETURN and then reassigned stored the `i64` handle into the `ptr`
+    // slot (`store ptr %t14` with `%t14` defined `i64`), which LLVM rejects.
+    let source = r#"
+        struct T { ok: Bool; text: String; };
+        defn mk(v: Bool) -> T { term T { ok: v, text: "x" }; };
+        out let res: Bool = false;
+        out let t: Int = 0;
+        node main [t == 0][t == 1] {
+            let e: T = mk(false);
+            e = mk(true);
+            res = e.ok;
+            t = 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    let body = ir
+        .split("define i32 @main(")
+        .nth(1)
+        .expect("reactor main emitted")
+        .split("\n}")
+        .next()
+        .unwrap();
+    // The defect's exact signature: a `ptr` store whose operand is a bare call
+    // result (`%t14 = call i64 @mk(...)` then `store ptr %t14`). Every store
+    // into the slot must convert the handle to the image address first.
+    for line in body.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("store ptr ") else {
+            continue;
+        };
+        let operand = rest.split(',').next().unwrap_or("").trim();
+        assert!(
+            !body.contains(&format!("{operand} = call i64")),
+            "the i64 handle {operand} was stored into a ptr slot (issue #205):\n{body}"
+        );
+    }
+    assert!(
+        body.contains("inttoptr i64"),
+        "the struct handle must be converted to the slot's ptr type:\n{body}"
+    );
+    match crate::ir_verify::verify_llvm_ir(&ir, "scratch/issue205.bv", "issue205.ll") {
+        crate::ir_verify::IrVerify::Ok { .. } => {}
+        crate::ir_verify::IrVerify::Invalid(msg) => panic!("issue #205 invalid IR: {msg}"),
+    }
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
     }
 }

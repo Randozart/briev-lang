@@ -607,7 +607,6 @@ pub fn emit_statement(
             // Retire this guard with unified inline return lowering.
             if val.is_some() && backend.fun.inline_member_exit.is_none() {
                 emit_web_flush_batch(backend, out, indent);
-                backend.flush_defer_cleanup(out, indent);
             }
             if let Some(val) = val {
                 let saved = begin_term_return_context(backend);
@@ -626,6 +625,16 @@ pub fn emit_statement(
                 };
                 let mut reg =
                     returned_collection.unwrap_or_else(|| backend.emit_expr(out, val, indent));
+                // 2026-12-03 (#214): flush defers AFTER the boundary
+                // expression's side effects (interpreter: eval value, then
+                // run_body_once drains the defer stack). A pending defer keeps
+                // the caller's frame alive across the boundary call, so cleanup
+                // runs after the callee returns. A lowered self-tail loop has
+                // already branched to its header — no frame exit here, and such
+                // defns are excluded from loop lowering when they carry a defer.
+                if backend.fun.inline_member_exit.is_none() && !backend.fun.tail_loop_backedge {
+                    backend.flush_defer_cleanup(out, indent);
+                }
                 // 2026-10-23 (tail-loop lowering): a lowered recursive tail
                 // has already emitted the loop backedge; it must not receive
                 // a second `ret` terminator.
@@ -1829,34 +1838,10 @@ pub(crate) fn emit_term_value_tail(
     if backend.fun.callable_txn_result.is_some() {
         // 2026-07-18: In a callable txn, term stores to %result and
         // branches to post (convergence loop). The 'ret' is at done:.
-        let val_ty = backend.llvm_type(&reg.ty);
-        let store_name = if val_ty != backend.fun.fn_ret_ty {
-            if let Some(op) = super::fp_cast_op(&val_ty, &backend.fun.fn_ret_ty) {
-                // 2026-11-22 (#153): a Float-category value at a different
-                // float width than the declared result — the typechecker
-                // admits the family, the width lane must land it.
-                let c = backend.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = {} {} {} to {}",
-                    indent, c, op, val_ty, reg.name, backend.fun.fn_ret_ty
-                )
-                .ok();
-                c
-            } else if val_ty == "i64" && backend.fun.fn_ret_ty == "ptr" {
-                let c = backend.fun.gen_reg();
-                backend.inttoptr_word(out, indent, &c, &reg.name);
-                c
-            } else if val_ty == "ptr" && backend.fun.fn_ret_ty == "i64" {
-                let c = backend.fun.gen_reg();
-                writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, c, reg.name).ok();
-                c
-            } else {
-                reg.name
-            }
-        } else {
-            reg.name
-        };
+        // The value lands at the declared result width through the shared
+        // return-value lane (issue #204: a boxed `Bool` parameter is the
+        // promoted i64 word while the result slot is i8).
+        let store_name = backend.land_return_value(out, indent, &reg);
         if let Some(ref result_slot) = backend.fun.callable_txn_result {
             writeln!(
                 out,
@@ -3614,7 +3599,7 @@ pub(crate) fn emit_assign_statement(
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
-                    indent, store_ty, coerced.name, slot
+                    indent, store_ty, store_val, slot
                 )
                 .ok();
             // 2026-07-14: Handle MMIO and regular state field assignments

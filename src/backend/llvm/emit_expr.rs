@@ -570,7 +570,20 @@ impl LlvmBackend {
         let slot_ty = self.llvm_type(&ty);
         let slot = self.fun.gen_reg();
         writeln!(out, "{indent}{slot} = alloca {slot_ty}, align 8").ok();
-        writeln!(out, "{indent}store {slot_ty} {reg}, ptr {slot}").ok();
+        // The slot holds the value REPRESENTATION, which is not always the
+        // Briev type's lowering: a struct value is the boxed word handle while
+        // `llvm_type(struct)` is the `ptr` parameter ABI the slot and the
+        // read path use (issue #205).
+        let seed = self.adapt_emitted_to_slot(
+            out,
+            indent,
+            &TypedRegister {
+                name: reg.clone(),
+                ty: ty.clone(),
+            },
+            &slot_ty,
+        );
+        writeln!(out, "{indent}store {slot_ty} {seed}, ptr {slot}").ok();
         self.fun.let_bindings.insert(name.to_owned(), slot.clone());
         self.fun.let_binding_allocas.insert(slot.clone());
         slot
@@ -11264,7 +11277,30 @@ impl LlvmBackend {
         // was `wrap_union_value`d on an undefined register (`use of undefined
         // value '%t295'`). The result is void; no boxing, no phi.
         let has_void = probe_types.iter().any(|t| matches!(t, Type::Void));
-        let heterogeneous = !has_void && synth_members.len() > 1;
+        // 2026-12-02 (issue #204): a mismatch between two INTEGER-category arms
+        // is REPRESENTATIONAL, not structural. A boxed scalar binding reports
+        // `Int` (the word it lives in) while the same value UNBOXED — an enum
+        // payload decode, a literal — reports its declared narrow type
+        // (`Bool` → `i8`). Boxing such a pair into a tagged union is wrong
+        // twice over: the payload store mixes the `i8` value with the union's
+        // `i64` slot (invalid IR), and the phi then carries the union HANDLE,
+        // so the declared `Bool` consumer reads a pointer's low byte instead of
+        // the value. `json_get_value`'s `match { BoolVal(b) => b, _ => def }` is
+        // this shape. The arms merge at the FIRST arm's representation — the
+        // phi type the homogeneous path already picks — and every later arm
+        // lands on it.
+        let scalar_merge = !has_void
+            && synth_members.len() > 1
+            && synth_members.iter().all(|t| self.llvm_type(t).starts_with('i'));
+        let scalar_merge_ll = if scalar_merge {
+            probe_types
+                .first()
+                .map(|t| self.llvm_ret_abi_type(t))
+                .filter(|w| w.starts_with('i'))
+        } else {
+            None
+        };
+        let heterogeneous = !has_void && synth_members.len() > 1 && scalar_merge_ll.is_none();
         let synth_ty = Type::Union(synth_members);
 
         // Phase 2: the arm blocks. Each tail flushes INLINE — every block
@@ -11448,11 +11484,23 @@ impl LlvmBackend {
         if heterogeneous {
             result_ty = synth_ty;
         }
+        // 2026-12-02 (issue #204): a scalar-merged match's result type and phi
+        // type are decided by the FIRST arm, and every arm was landed on that
+        // representation above — take both from the same probe fact so the phi
+        // can never disagree with its edges.
+        if scalar_merge_ll.is_some() {
+            result_ty = probe_types
+                .first()
+                .cloned()
+                .unwrap_or_else(crate::ast::Type::int);
+        }
         // 2026-10-05 (json.bv): a match with any void arm yields no value —
         // force the void path (no phi, no boxing).
         let mut llvm_ty = if has_void {
             result_ty = Type::void();
             "void".to_string()
+        } else if let Some(merge_ll) = scalar_merge_ll.clone() {
+            merge_ll
         } else {
             // 2026-12-01 (issue #188): a struct-typed match result is
             // returned as an i64 box (the heap-allocated handle), NOT as a
@@ -12505,7 +12553,6 @@ impl LlvmBackend {
             }
             _ => {}
         }
-        let _ = scrut_ty;
     }
 
     /// Resolve the current register for a name bound by `let` (or a pending
