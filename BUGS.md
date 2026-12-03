@@ -1,3 +1,49 @@
+## 2026-12-03 — #202 closure-bridge ABI is wasm32-invalid (OPEN, pre-existing, surfaced by the #196 wave)
+
+`tests/tier1/fn_param_defn_call.bv` and `tests/tier1/fn_param_shapes.bv` (added
+by #202, `4f3617b9e`) emit IR that LLVM rejects for the **shipped** wasm32
+triple. The #202 wave validated these only on the default cross-target triple
+(aarch64) — it never ran `cross_target_ir.sh wasm32-unknown-wasi` — so the
+regression shipped with the wasm32 baseline still declaring 0.
+
+**Symptom** (wasm32-unknown-wasi):
+```
+error: the compiler produced invalid IR ...
+  why:  LLVM rejected the module: '%t6' defined with type 'i64' but expected 'i32'
+            %t6 = call i64 %t3(ptr %t1, i64 %t5)
+            ret i32 %t6
+```
+
+**Root cause**: the #202 closure/bridge ABI is hardwired to `i64` boxed words.
+`emit_one_defn_bridge` (mod.rs) emits `define i64 @briev_fnbridge_N(ptr %env,
+i64 %p0..)` and the closure indirect-call path (`emit_closure_indirect_call` /
+`emit_defn_as_closure_value`, emit_expr.rs) converts the hidden env pointer and
+fn-pointer with `ptrtoint … to i64` / `inttoptr i64 … to ptr` and boxes every
+argument/result to `i64`. On x86_64/aarch64 the target word is `i64`, so the
+ABI is correct. On wasm32 the target word is `i32`: a user `defn` returns
+`i32` (`define i32 @apply1 …`), so `ret i32` over an `i64` call result is
+invalid, and `inttoptr i64 … to ptr` over a 32-bit pointer is a width mismatch.
+This is the same width-channel class as the 2026-11-28 wasm32 debt: a
+hardcoded `i64` where the code must ask `ctx.int_bits` / the target word.
+
+**Scope / why the baseline moves**: fixing it means making the WHOLE closure
+ABI (env block, fn-pointer slot, argument/result boxing, the bridge `define`
+signature, `emit_one_closure` bodies) width-aware in one coherent pass — a
+#202 follow-up, not the #196 struct-layout work that surfaced it. Until then
+the two #202 fixtures are wasm32 debt. `config/cross-target-baseline.toml` moves
+`wasm32-unknown-wasi` 0 → 2 (recorded here, per the file's rule: "a regression
+is a regression: fix the emission, or record the bug in BUGS.md and say why the
+baseline must move"). aarch64 stays 0 (the word is `i64` there, so the ABI is
+valid and the fixtures pass).
+
+**Repro**:
+```bash
+target/release/brievc build tests/tier1/fn_param_defn_call.bv --llvm \
+    --triple wasm32-unknown-wasi --out /tmp/wpdc   # invalid module, i64-vs-i32
+```
+
+---
+
 ## 2026-12-02 — issues #198/#202/#204/#205 wave-2 dispositions (issues-196-205 branch)
 
 Four dispositions from the #196–#205 wave, one per issue:

@@ -4172,11 +4172,25 @@ fn emit_let_value_at(
     value: &LetValue<'_>,
     declared: Option<&Type>,
 ) -> TypedRegister {
+    // 2026-12-02 (issue #196): a generic struct literal built under an applied
+    // declaration (`let b: Box<S> = Box { .. }`) threads the applied type into
+    // `expected_struct_type` so the image allocator uses the SUBSTITUTED (mono)
+    // layout. Consumed (and cleared) by `resolve_struct_mono`; restored here so
+    // the context never leaks past this value's emission.
+    let mut mono_saved = backend.fun.expected_struct_type.take();
+    if let (Some(declared_ty), Expr::StructLiteral { type_name, .. }) = (declared, e) {
+        if let Type::Applied(base, args) = declared_ty {
+            if base == type_name && !args.is_empty() {
+                backend.fun.expected_struct_type = Some(declared_ty.clone());
+            }
+        }
+    }
     backend.prime_float_literal_width(declared, e);
     let reg = emit_let_value(backend, out, indent, e, value);
     // Defensive: only a literal leaf consumes the prime, so clear whatever
     // survived (a declined HIR operand path can skip the leaf entirely).
     backend.fun.pending_float_width = None;
+    backend.fun.expected_struct_type = mono_saved;
     reg
 }
 

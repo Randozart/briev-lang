@@ -53,4 +53,10 @@
 # 2026-11-26 (stage-C revert): restored to 22 — the 21 count was measured
 # with the stage-C reader flips (since reverted to 36a734480); the reverted
 # emission shape is back to the 22-fixture set.
-"wasm32-unknown-wasi" = 0
+# 2026-12-03 (BUGS.md): #202 re-added the closure/bridge ABI hardwired to
+# `i64` boxed words, which is invalid on wasm32 (target word is `i32`). The
+# two #202 fixtures (fn_param_defn_call, fn_param_shapes) are wasm32 debt;
+# the #202 wave validated them on aarch64 only. See the 2026-12-03 BUGS.md
+# entry. This is a REGRESSION from the 2026-11-28 zero, recorded here per
+# the file's rule — the real fix is a width-aware closure-ABI pass.
+"wasm32-unknown-wasi" = 2

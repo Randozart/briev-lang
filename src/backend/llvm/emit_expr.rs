@@ -4554,20 +4554,24 @@ impl LlvmBackend {
         fields: &[(String, Expr)],
         indent: &str,
     ) -> TypedRegister {
+        // 2026-12-02 (issue #196): a generic struct literal uses the
+        // SUBSTITUTED (mono) layout when built in a typed context, so field
+        // stores agree with later projections (both resolve the same key).
+        let type_name = self.resolve_struct_mono(type_name);
         let const_fields = fields.iter().all(|(_, expr)| is_compile_time_const(expr));
-        let alloca_reg = self.open_struct_image(out, indent, type_name, const_fields);
+        let alloca_reg = self.open_struct_image(out, indent, &type_name, const_fields);
 
         self.emit_struct_literal_fields(
             out,
             indent,
             StructImage {
-                type_name,
+                type_name: &type_name,
                 fields,
                 base_ptr: &alloca_reg,
             },
         );
 
-        self.close_struct_image(out, indent, type_name, &alloca_reg)
+        self.close_struct_image(out, indent, &type_name, &alloca_reg)
     }
 
     /// 2026-11-13 (H5 phase C): HIR-native struct literal. The allocation /
@@ -4581,23 +4585,24 @@ impl LlvmBackend {
         fields: &[(String, crate::hir::expr::HirExpr)],
         indent: &str,
     ) -> TypedRegister {
+        let type_name = self.resolve_struct_mono(type_name);
         let const_fields = fields
             .iter()
             .all(|(_, expr)| is_hir_compile_time_const(expr));
-        let alloca_reg = self.open_struct_image(out, indent, type_name, const_fields);
+        let alloca_reg = self.open_struct_image(out, indent, &type_name, const_fields);
         for (field_name, field_expr) in fields {
             self.emit_hir_struct_field_store(
                 out,
                 indent,
                 StructSlot {
-                    type_name,
+                    type_name: &type_name,
                     name: field_name,
                     base_ptr: &alloca_reg,
                 },
                 field_expr,
             );
         }
-        self.close_struct_image(out, indent, type_name, &alloca_reg)
+        self.close_struct_image(out, indent, &type_name, &alloca_reg)
     }
 
     /// Allocate (or defer) the struct image and return its pointer register.
@@ -4619,6 +4624,31 @@ impl LlvmBackend {
     /// its allocation made every list/collection entry alias the last
     /// iteration's object (`List<Item>` parsed from JSON read the final
     /// title for every element). Dynamic literals allocate per evaluation.
+    /// 2026-12-02 (issue #196): resolve the layout key for a struct literal
+    /// image. When the literal's base is a GENERIC struct being constructed in a
+    /// typed context — the applied declared type threaded through
+    /// `expected_struct_type` from the let site — use the SUBSTITUTED (mono)
+    /// layout so the field stores agree with the layout later field projections
+    /// resolve (both land on the same key). The mono key is materialised via
+    /// `ensure_mono` before any size/offset query so the substituted fields are
+    /// registered. A non-generic base, or no pending expected applied type,
+    /// returns the base name unchanged. Undo: drop `resolve_struct_mono` and
+    /// `expected_struct_type` and use the base name directly.
+    fn resolve_struct_mono(&mut self, base: &str) -> String {
+        let Some(expected) = self.fun.expected_struct_type.clone() else {
+            return base.to_string();
+        };
+        let crate::ast::Type::Applied(applied, args) = &expected else {
+            return base.to_string();
+        };
+        if applied != base || args.is_empty() {
+            return base.to_string();
+        }
+        let key = self.ensure_mono(applied, args);
+        self.fun.expected_struct_type = None;
+        key
+    }
+
     fn open_struct_image(
         &mut self,
         out: &mut String,
@@ -11794,6 +11824,25 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-12-02 (issue #196): the type a whole-value match binding
+    /// (`Pattern::Binding` / `HirPattern` `K::Binding`) should carry. A binding
+    /// that captures an INLINE STRUCT scrutinee (concrete `BoxN` or generic
+    /// `Box<S>`) inherits the SCRUTINEE's type so a field projection (`z.n`)
+    /// resolves the struct layout instead of panicking on a non-struct Int
+    /// handle. Enums, pooled objects and non-struct scrutinees keep the
+    /// integer-handle type. A generic struct materializes its mono key first
+    /// so the substituted layout is registered before the check. Undo: bind
+    /// every whole-value match binding as `Type::int()` (the pre-#196 shape).
+    fn match_binding_type(&mut self, scrut_ty: &Type) -> Type {
+        if self.resolve_obj_key(scrut_ty).is_none() {
+            return Type::int();
+        }
+        if self.inline_struct_bytes(scrut_ty).is_some() {
+            return scrut_ty.clone();
+        }
+        Type::int()
+    }
+
     /// Bind a pattern's Binding names to the scrutinee register (or sub-values)
     /// so the arm body resolves them. Variant tag tests are emitted separately;
     /// discarded subpatterns require no payload materialization.
@@ -11807,17 +11856,16 @@ impl LlvmBackend {
     ) {
         match pat {
             crate::ast::Pattern::Binding(name) => {
+                let bty = self.match_binding_type(scrut_ty);
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun.last_val_types.insert(name.clone(), Type::int());
+                self.fun.last_val_types.insert(name.clone(), bty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun.let_binding_types.insert(name.clone(), Type::int());
-                self.fun
-                    .let_original_types
-                    .insert(name.clone(), Type::int());
+                self.fun.let_binding_types.insert(name.clone(), bty.clone());
+                self.fun.let_original_types.insert(name.clone(), bty);
             }
             // 2026-08-22 (Phase 3b): a typed sum binding UNBOXES the payload
             // at the member's representation — the arm body sees a genuine
@@ -12420,17 +12468,16 @@ impl LlvmBackend {
         let (scrut, scrut_ty) = (scrut.reg, scrut.ty);
         match &pat.kind {
             K::Binding(name) => {
+                let bty = self.match_binding_type(scrut_ty);
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun.last_val_types.insert(name.clone(), Type::int());
+                self.fun.last_val_types.insert(name.clone(), bty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun.let_binding_types.insert(name.clone(), Type::int());
-                self.fun
-                    .let_original_types
-                    .insert(name.clone(), Type::int());
+                self.fun.let_binding_types.insert(name.clone(), bty.clone());
+                self.fun.let_original_types.insert(name.clone(), bty);
             }
             K::TypedBinding(name, ty) => {
                 let payload = self.unwrap_union_payload(out, indent, scrut, ty);

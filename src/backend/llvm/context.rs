@@ -1437,6 +1437,14 @@ pub struct FunctionContext {
     /// 2026-10-21 (B0 nested enum layout): concrete enum instance expected at
     /// the current expression site (empty = unknown/boxed fallback).
     pub expected_enum_type: Option<crate::ast::Type>,
+    /// 2026-12-02 (issue #196): the APPLIED expected type of a generic struct
+    /// being constructed at the current site (`let b: Box<S> = Box { .. }`).
+    /// When set and it names this literal's base, the struct image uses the
+    /// substituted (mono) layout instead of the base generic's — so a field of
+    /// the concrete param type stores the same way the projection resolves it.
+    /// Threading: set at the let site, consumed (and cleared) by the image
+    /// allocator. Undo: drop the field + the resolve_struct_mono consumer.
+    pub expected_struct_type: Option<crate::ast::Type>,
     /// 2026-10-29 (enum value model groundwork): representation of registers
     /// known to carry a concrete enum value rather than a legacy handle.
     /// Groundwork only; codegen does not consume this yet.
@@ -1917,6 +1925,7 @@ impl FunctionContext {
             enum_out_busy: false,
             object_return_context: false,
             expected_enum_type: None,
+            expected_struct_type: None,
             item_return_type: None,
             sret_call_slots: HashMap::new(),
             sret_call_slot: None,
@@ -2079,6 +2088,7 @@ impl FunctionContext {
         self.enum_return_context = false;
         self.enum_out_busy = false;
         self.expected_enum_type = None;
+        self.expected_struct_type = None;
         self.item_return_type = None;
         self.sret_call_slot = None;
         self.hoisted_sret_params.clear();

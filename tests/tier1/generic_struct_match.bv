@@ -1,0 +1,40 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// generic_struct_match — issue #196: a generic struct with a by-value struct
+// type parameter (Box<S>) must use ONE consistent layout, and a whole-value
+// match binding on a struct scrutinee must let a field projection resolve.
+//
+// Two defects, both pinned here:
+//  1. A whole-value match binding (`z => z.n`) on a struct scrutinee inherited
+//     the integer-handle type, so the projection `.n` reached codegen as a
+//     non-struct Int and panicked ("field access '.n' on non-struct type
+//     'Int' reached codegen"). The binding now carries the scrutinee's type.
+//  2. The generic CONSTRUCTOR used the BASE layout (`Box` — param `T` a word)
+//     while the projection resolved the SUBSTITUTED layout (`Box<S>` — `S`
+//     inline), so `.n` was written at one offset and read at another (an OOB
+//     read that returned the right value only by stack luck). A generic
+//     literal built in a typed `let` now materialises the mono key.
+//
+// The concrete `BoxN` twin pins the inline storage the generic form must match.
+// Expected: gen=7 plain=7.
+// spec: 8.2
+
+struct S { p: Int; q: Int; };
+struct Box<T> { v: T; n: Int; };
+struct BoxN { v: S; n: Int; };
+
+defn gen() -> Int {
+    let b: Box<S> = Box { v: S { p: 5, q: 6 }, n: 7 };
+    term match b { z => z.n };
+};
+
+defn plain() -> Int {
+    let b: BoxN = BoxN { v: S { p: 5, q: 6 }, n: 7 };
+    term match b { z => z.n };
+};
+
+node main [beginprogram][true] {
+    println!("gen=" + (gen() as String) + " plain=" + (plain() as String));
+    endprogram 0;
+};
