@@ -1,0 +1,38 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// #214: a `defer` in a block that exits via a tail call (`term f()`) must run
+// at block exit — AFTER the boundary expression's side effects. The
+// interpreter is the reference (eval.rs `Term(Some(v))` evaluates `v`, then
+// `run_body_once` drains the defer stack at mod.rs:521). Flushing the defer
+// ahead of the call reordered cleanup before the callee and let the call keep
+// tail-call semantics.
+// spec: 11.5
+import "std/io.bv";
+
+defn inner() [true][term >= 0] -> Int {
+    print_str("inner ");
+    term 0;
+};
+
+// The tail-call shape: the boundary expression IS the call.
+defn outer_tail() [true][term >= 0] -> Int {
+    print_str("enterA ");
+    defer { print_str("[deferA]"); };
+    term inner();
+};
+
+// The non-tail shape (already correct): the boundary expression is a binding.
+defn outer_bind() [true][term >= 0] -> Int {
+    print_str("enterB ");
+    defer { print_str("[deferB]"); };
+    let r: Int = inner();
+    term r;
+};
+
+node entry [beginprogram][true] {
+    let a: Int = outer_tail();
+    print_str("|");
+    let b: Int = outer_bind();
+    endprogram 0;
+};
