@@ -5650,12 +5650,6 @@ impl LlvmBackend {
             self.ctx.int_bits
         )
         .ok();
-        // 2026-12-03 (PR #206 regression): record the EMITTED width (i64 handle)
-        // so the call-site marshaling sees the i64 and converts it to a ptr
-        // parameter. Without this, the call site sees the struct type (not i64)
-        // and does not inttoptr the handle (invalid IR: `call i64 @use(ptr %t20)`
-        // where `%t20` is i64).
-        self.fun.record_value_width(&handle, BOXED_WORD);
         Some(TypedRegister {
             name: handle,
             ty: ty.clone(),
