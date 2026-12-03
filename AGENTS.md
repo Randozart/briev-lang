@@ -416,6 +416,19 @@ contracts.
   timing-only verification missed a 3-day fill corruption (dd5f5e26, 2026-09-08;
   BUGS.md). Emitted-SPIR-V bitwise ops are additionally pinned by
   `coopmat_fill_bitwise_rhs_are_mask_consts`.
+- **Branch hygiene (2026-12-03)**: branches are temporary work surfaces, not
+  permanent artifacts. After a branch is merged into main, delete it locally and
+  on the remote (`git branch -d <name>` + `git push origin --delete <name>`).
+  Experiment branches that are rejected (superseded by general machinery, or
+  explicitly abandoned) must be documented in a plan file under
+  `.opencode/plans/` — record what the experiment did and why it was rejected,
+  so the knowledge is not lost when the branch is deleted. Stale unmerged
+  branches (docs-only commits, merge-only commits, superseded feature branches)
+  should be deleted after verifying their commits are either already in main or
+  explicitly not needed. Fork remotes (`fork/`, `otto/`, `otto2/`) belong to
+  contributors — do not delete them. The first cleanup (2026-12-03) deleted 36
+  local branches + 23 remote branches; see
+  `.opencode/plans/2026-12-03-branch-cleanup.md` for the full record.
 - **System-level changes**: trace the full data flow; verify claims in source
   (file:line), not memory; check `git diff --stat` between eras; map ALL
   benchmarks not just the regressed one; identify every gate on the path and the
