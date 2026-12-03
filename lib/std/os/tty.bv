@@ -1,10 +1,298 @@
-// STUB — deliberately unimplemented (32 junk lines
-// removed 2026-10-15, core-usable purge Phase 4). This module is a reserved
-// name in the os family: nothing here compiles into any program (liveness
-// drops empty modules), and importing it yields exactly nothing. Honest
-// header per the core-usable purge decision — the 16 other os stubs got the
-// same one. Fill order + shape: termios — needs ioctl(2) lanes; the cli arg/stdin work is the consumer
+// tty — terminal control via ioctl(2), PURE BRIEV over the variadic syscall.
+// Tier 3: Utilities.
 //
-// Undo: replace this file with real lanes over the posix/syscall.bv idiom
-// (see fs.bv / dir.bv / rand.bv / temp.bv for the house pattern: pure .bv,
-// no frgn, contracts on every callable).
+// 2026-12-03 (codebender issue #51): fills the tty gap. This module was a
+// deliberately-unimplemented stub ("needs ioctl(2) lanes"); it is now the
+// real terminal-control layer. No `frgn`, no C helper — every operation is
+// an ioctl(2) or read(2) over `std/posix/syscall.bv`, in the house pattern
+// (see fs.bv / dir.bv / rand.bv / temp.bv).
+//
+// COVERED (Linux x86_64 termios ABI, <termios.h> + <sys/ioctl.h>):
+//   * isatty(fd)                 — TCGETS probe.
+//   * raw_enter(fd) / raw_restore(fd, saved) — cfmakeraw-style flags over
+//     a SAVED termios image the caller must hand back to raw_restore.
+//   * winsize(fd) + decoders     — TIOCGWINSZ rows/cols.
+//   * read_byte(fd)              — one blocking byte (key handling).
+//   * the pure flag algebra (raw_iflag / raw_oflag / raw_cflag / raw_lflag)
+//     and the winsize-image decoders (ws_rows / ws_cols), exposed so the
+//     arithmetic is testable without a pty.
+//
+// NOT COVERED (honest scope):
+//   * non-Linux / non-x86_64 ABIs. The ioctl numbers and the termios field
+//     offsets below are the Linux x86_64 layout (verified against the host
+//     headers by tests/stdlib_header_conformance.rs). A portable target
+//     table awaits a target-const mechanism; this is the same limitation the
+//     raw-syscall layer (std/posix/syscall.bv) carries.
+//   * terminal capabilities / terminfo — this is not a curses layer.
+//   * signals, pty allocation (openpty/posix_openpt), non-blocking input,
+//     flow control, and window-change notification.
+//   * serial-line speed/baud configuration (c_ispeed/c_ospeed are preserved
+//     but never set).
+//
+// OWNERSHIP. raw_enter allocates a 60-byte termios snapshot and returns its
+// address as an opaque handle; raw_restore consumes it (restores + frees).
+// A caller that never restores leaks that one block — the handle exists so
+// that "restore on every exit path" is a single, unmissable call, and so a
+// caller cannot accidentally restore a stale stack buffer.
+//
+// Usage:
+//   import { isatty, raw_enter, raw_restore, winsize, size_rows, size_cols,
+//            read_byte } from "std/os/tty.bv";
+//   when isatty(0) {
+//       let saved: Int = raw_enter(0);
+//       // ... read_byte(0) ...
+//       let r: Result<Int, Int> = raw_restore(0, saved);
+//   };
+//
+// Undo: delete this module and its test; it carries no compiler coupling.
+
+import { syscall, SYS_IOCTL, SYS_READ } from "std/posix/syscall.bv";
+import { Ok, Err, is_ok, is_err } from "std/result.bv";
+
+// ── ioctl request numbers (Linux x86_64, <termios.h> + <sys/ioctl.h>) ────
+// Values are decimal because a const initializer must be a literal (the
+// fs.bv lesson: a BinaryOp folds to 0). Pinned against the host headers by
+// tests/stdlib_header_conformance.rs.
+// _IOR('t', 1, struct termios)
+const TCGETS:     Int = 21505;
+// _IOW('t', 2, struct termios)
+const TCSETS:     Int = 21506;
+// _IOW('t', 3, struct termios) — drain output first
+const TCSETSW:    Int = 21507;
+// _IOW('t', 4, struct termios) — flush input first
+const TCSETSF:    Int = 21508;
+// _IOR('T', 0x13, struct winsize)
+const TIOCGWINSZ: Int = 21523;
+
+// ── termios flag bits (Linux, <termios.h>) ───────────────────────────────
+// c_iflag
+const IGNBRK: Int = 1;
+const BRKINT: Int = 2;
+const PARMRK: Int = 8;
+const ISTRIP: Int = 32;
+const INLCR:  Int = 64;
+const IGNCR:  Int = 128;
+const ICRNL:  Int = 256;
+const IXON:   Int = 1024;
+// c_oflag
+const OPOST:  Int = 1;
+// c_cflag
+const CSIZE:  Int = 48;
+const CS8:    Int = 48;
+const PARENB: Int = 256;
+// c_lflag
+const ISIG:   Int = 1;
+const ICANON: Int = 2;
+const ECHO:   Int = 8;
+const ECHONL: Int = 64;
+const IEXTEN: Int = 32768;
+// c_cc indices
+const VTIME:  Int = 5;
+const VMIN:   Int = 6;
+
+// ── 32-bit "keep" masks for the raw-mode flag algebra ────────────────────
+// cfmakeraw clears, per field:
+//   iflag: IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON
+//   oflag: OPOST
+//   lflag: ECHO|ECHONL|ICANON|ISIG|IEXTEN
+//   cflag: CSIZE|PARENB, then sets CS8
+// Rather than negate (a negative mask keeps bit 63 set, so `f & mask` could
+// go negative for a negative f), each KEEP is the 32-bit complement as a
+// POSITIVE literal: `f & KEEP` is then non-negative for ANY Int input, which
+// is the honest postcondition. Complements of the ORs above:
+//   iflag OR 1515, oflag OR 1, lflag OR 32843, cflag OR (48|256)=304.
+// 0xFFFFFA14
+const IFLAG_KEEP: Int = 4294965780;
+// 0xFFFFFFFE
+const OFLAG_KEEP: Int = 4294967294;
+// 0xFFFFFECF
+const CFLAG_KEEP: Int = 4294966991;
+// 0xFFFF7FB4
+const LFLAG_KEEP: Int = 4294934452;
+
+// ── layout constants (Linux x86_64) ──────────────────────────────────────
+// struct termios { u32 c_iflag, c_oflag, c_cflag, c_lflag; u8 c_line;
+//                  u8 c_cc[NCCS=32]; u32 c_ispeed, c_ospeed; } = 60 bytes,
+// c_cc at offset 17. struct winsize { u16 ws_row, ws_col, ws_xpixel,
+// ws_ypixel; } = 8 bytes.
+const TERMIOS_SIZE: Int = 60;
+const TERMIOS_CC:   Int = 17;
+const WINSIZE_SIZE: Int = 8;
+
+// read_byte's end-of-file sentinel (a byte is always 0..255, so -1 is free).
+// A literal, not `0 - 1`: a const initializer must be a literal (a BinaryOp
+// folds to 0), so the expression form would silently make EOF a NUL byte.
+const TTY_EOF: Int = -1;
+
+// ── raw ioctl + read lanes ───────────────────────────────────────────────
+
+// tty_ioctl — the one ioctl(2) lane. `arg` is a pointer (termios/winsize)
+// or 0 for a no-argument request.
+defn tty_ioctl(fd: Int, req: Int, arg: Int)
+    [true][term >= -4096] -> Int {
+    term syscall(SYS_IOCTL, fd, req, arg);
+};
+
+// tty_read — read(2) into `buf`. Returns the byte count, 0 at EOF, or the
+// negative errno.
+defn tty_read(fd: Int, buf: Int, count: Int)
+    [count >= 0][term >= -4096] -> Int {
+    term syscall(SYS_READ, fd, buf, count);
+};
+
+// ── pure flag algebra (testable without a terminal) ──────────────────────
+
+// raw_iflag — c_iflag with the input-processing bits cfmakeraw clears.
+export defn raw_iflag(f: Int) [true][term >= 0] -> Int {
+    term f & IFLAG_KEEP;
+};
+
+// raw_oflag — c_oflag with OPOST cleared (no output post-processing).
+export defn raw_oflag(f: Int) [true][term >= 0] -> Int {
+    term f & OFLAG_KEEP;
+};
+
+// raw_lflag — c_lflag with ECHO/ECHONL/ICANON/ISIG/IEXTEN cleared.
+export defn raw_lflag(f: Int) [true][term >= 0] -> Int {
+    term f & LFLAG_KEEP;
+};
+
+// raw_cflag — c_cflag with CSIZE/PARENB cleared and CS8 set.
+export defn raw_cflag(f: Int) [true][term >= 0] -> Int {
+    term (f & CFLAG_KEEP) | CS8;
+};
+
+// ── isatty ───────────────────────────────────────────────────────────────
+
+// isatty — true when fd refers to a terminal: ioctl(fd, TCGETS, &termios)
+// succeeds. A closed fd, a pipe, a regular file, and a socket are all
+// non-terminals.
+export defn isatty(fd: Int) [true][term == true || term == false] -> Bool {
+    let buf: Int = Alloc#(TERMIOS_SIZE) as Int;
+    let rc: Int = tty_ioctl(fd, TCGETS, buf);
+    Free#(buf as Ptr<Bit<8>>);
+    term rc == 0;
+};
+
+// ── raw mode: enter / restore ────────────────────────────────────────────
+
+// tty_snapshot — copy fd's termios into a fresh 60-byte block and return
+// its address (an opaque handle), or the negative errno when fd is not a
+// terminal. The block is the caller's to free (raw_restore does).
+defn tty_snapshot(fd: Int) [true][term != 0] -> Int {
+    let buf: Int = Alloc#(TERMIOS_SIZE) as Int;
+    let rc: Int = tty_ioctl(fd, TCGETS, buf);
+    when rc < 0 {
+        Free#(buf as Ptr<Bit<8>>);
+        term rc;
+    };
+    term buf;
+};
+
+// tty_set_raw — write a raw-mode termios to fd, leaving `saved` untouched.
+// A second block is built from the snapshot so the saved image stays pristine
+// for the later restore. Returns the TCSETS(2) result.
+defn tty_set_raw(fd: Int, saved: Int) [saved != 0][term >= -4096] -> Int {
+    let raw: Int = Alloc#(TERMIOS_SIZE) as Int;
+    Copy#(raw, saved, TERMIOS_SIZE);
+    Store#(raw, raw_iflag(Load#(raw, 4)), 4);
+    Store#(raw + 4, raw_oflag(Load#(raw + 4, 4)), 4);
+    Store#(raw + 8, raw_cflag(Load#(raw + 8, 4)), 4);
+    Store#(raw + 12, raw_lflag(Load#(raw + 12, 4)), 4);
+    // VMIN=1, VTIME=0: a blocking read returns as soon as one byte arrives.
+    Store#(raw + TERMIOS_CC + VMIN, 1, 1);
+    Store#(raw + TERMIOS_CC + VTIME, 0, 1);
+    let rc: Int = tty_ioctl(fd, TCSETS, raw);
+    Free#(raw as Ptr<Bit<8>>);
+    term rc;
+};
+
+// raw_enter — snapshot fd's settings, switch fd to raw mode, and return the
+// snapshot handle. On error nothing is changed and the negative errno is
+// returned. The handle MUST be passed to raw_restore on every exit path.
+export defn raw_enter(fd: Int) [true][term != 0] -> Int {
+    let saved: Int = tty_snapshot(fd);
+    when saved < 0 {
+        term saved;
+    };
+    let rc: Int = tty_set_raw(fd, saved);
+    when rc < 0 {
+        Free#(saved as Ptr<Bit<8>>);
+        term rc;
+    };
+    term saved;
+};
+
+// raw_restore — restore the settings captured by raw_enter and release the
+// snapshot. TCSETSW drains pending output first. Ok(0) on success; the
+// negative errno as Err otherwise (the handle is freed either way).
+export defn raw_restore(fd: Int, saved: Int)
+    [saved != 0][is_ok(term) || is_err(term)] -> Result<Int, Int> {
+    let rc: Int = tty_ioctl(fd, TCSETSW, saved);
+    Free#(saved as Ptr<Bit<8>>);
+    when rc < 0 {
+        term Err(rc);
+    };
+    term Ok(0);
+};
+
+// ── terminal size ────────────────────────────────────────────────────────
+
+// ws_rows — decode ws_row (u16 at offset 0) from a winsize image at p.
+// Pre is unconstrained: the caller owns the buffer, and a u16 load is always
+// non-negative for any readable address (mirroring the Load#-through-pointer
+// idiom in dir.bv).
+export defn ws_rows(p: Int) [true][term >= 0] -> Int {
+    term Load#(p, 2);
+};
+
+// ws_cols — decode ws_col (u16 at offset 2) from a winsize image at p.
+export defn ws_cols(p: Int) [true][term >= 0] -> Int {
+    term Load#(p + 2, 2);
+};
+
+// winsize — read fd's window size via TIOCGWINSZ, packed as
+// rows * 65536 + cols (both fields are u16). Returns the negative errno when
+// fd is not a terminal. Decode with size_rows / size_cols.
+export defn winsize(fd: Int) [true][term >= -4096] -> Int {
+    let buf: Int = Alloc#(WINSIZE_SIZE) as Int;
+    let rc: Int = tty_ioctl(fd, TIOCGWINSZ, buf);
+    when rc < 0 {
+        Free#(buf as Ptr<Bit<8>>);
+        term rc;
+    };
+    let rows: Int = Load#(buf, 2);
+    let cols: Int = Load#(buf + 2, 2);
+    Free#(buf as Ptr<Bit<8>>);
+    term rows * 65536 + cols;
+};
+
+// size_rows — the row field of a packed winsize.
+export defn size_rows(packed: Int) [packed >= 0][term >= 0] -> Int {
+    term packed / 65536;
+};
+
+// size_cols — the column field of a packed winsize.
+export defn size_cols(packed: Int) [packed >= 0][term >= 0] -> Int {
+    term packed % 65536;
+};
+
+// ── single-byte blocking read ────────────────────────────────────────────
+
+// read_byte — read exactly ONE byte from fd, blocking. Returns the byte
+// (0..255), TTY_EOF (-1) at end of input, or the raw negative errno on error
+// (in practice <= -2; the -1 slot is reserved for EOF).
+export defn read_byte(fd: Int) [true][term >= -4096] -> Int {
+    let buf: Int = Alloc#(1) as Int;
+    let n: Int = tty_read(fd, buf, 1);
+    when n <= 0 {
+        Free#(buf as Ptr<Bit<8>>);
+        when n == 0 {
+            term TTY_EOF;
+        };
+        term n;
+    };
+    let b: Int = Load#(buf, 1);
+    Free#(buf as Ptr<Bit<8>>);
+    term b;
+};
