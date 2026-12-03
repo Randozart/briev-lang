@@ -748,28 +748,25 @@ fn emit_term_value(
     }
     if val.is_some() && backend.fun.inline_member_exit.is_none() {
         super::emit_stmt::emit_web_flush_batch(backend, out, indent);
-        backend.flush_defer_cleanup(out, indent);
     }
     if let Some(v) = val {
         let saved = super::emit_stmt::begin_term_return_context(backend);
         let ast_v = ast_v.expect("guarded above");
-        let returned_collection = if matches!(v.kind, HirExprKind::List(_)) {
-            backend.fun.item_return_type.clone().and_then(|ty| {
-                backend
-                    .construct_local_collection(out, indent, &ty, ast_v)
-                    .map(|(value, _)| value)
-            })
-        } else {
-            None
-        };
-        let reg = returned_collection.unwrap_or_else(|| {
-            match backend.emit_hir_operand(out, v, indent) {
-                Some(r) => r,
-                // The source AST covers every leaf the HIR operand path
-                // declines; no reconstruction, no double emission.
-                None => backend.emit_expr(out, ast_v, indent),
-            }
-        });
+        let reg = emit_term_value_expr(backend, out, v, ast_v, indent);
+        // 2026-12-03 (#214): a `defer` pending at the `term <expr>` boundary
+        // runs AFTER the boundary expression's side effects. The interpreter is
+        // the reference: eval.rs `Term(Some(v))` evaluates `v`, then
+        // `run_body_once` drains the defer stack (mod.rs:521). Flushing before
+        // the value emitted cleanup ahead of a callee's effects and let the
+        // boundary call keep tail-call semantics — `defer { restore_raw(); };
+        // term tui_key_loop(...)` restored raw mode before the loop ran. A
+        // lowered self-tail loop (`tail_loop_backedge`) has already branched to
+        // its header, so there is no frame exit here to clean up; such defns
+        // are excluded from loop lowering when they carry a defer
+        // (`has_cleanup_or_boundary`, tail_recursion.rs).
+        if term_exit_runs_defer_cleanup(backend) {
+            backend.flush_defer_cleanup(out, indent);
+        }
         super::emit_stmt::emit_term_value_tail(backend, out, indent, reg, saved);
     } else {
         super::emit_stmt::emit_bare_term_gate(backend, out, indent);
@@ -778,6 +775,38 @@ fn emit_term_value(
         name: backend.fun.gen_reg(),
         ty: crate::ast::Type::void(),
     })
+}
+
+/// True when a `term` exit must run the scope's deferred cleanup. An inline
+/// member preserves its caller's cleanup; a lowered self-tail loop
+/// (`tail_loop_backedge`) has already branched to its header, so the current
+/// block never reaches an exit here (see #214).
+fn term_exit_runs_defer_cleanup(backend: &LlvmBackend) -> bool {
+    backend.fun.inline_member_exit.is_none() && !backend.fun.tail_loop_backedge
+}
+
+/// Emit the boundary value expression for a `term <expr>`, preferring the
+/// native HIR operand path and falling back to the SOURCE AST leaf the operand
+/// path declines (no reconstruction). A list literal in return position is
+/// constructed from the declared return type (no inferred witness at codegen).
+fn emit_term_value_expr(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &crate::hir::expr::HirExpr,
+    ast_v: &crate::ast::Expr,
+    indent: &str,
+) -> TypedRegister {
+    if matches!(v.kind, HirExprKind::List(_)) {
+        if let Some(ty) = backend.fun.item_return_type.clone() {
+            if let Some((value, _)) = backend.construct_local_collection(out, indent, &ty, ast_v) {
+                return value;
+            }
+        }
+    }
+    match backend.emit_hir_operand(out, v, indent) {
+        Some(r) => r,
+        None => backend.emit_expr(out, ast_v, indent),
+    }
 }
 
 /// H4 slice D dispatch group: statement Match (phi chain).
