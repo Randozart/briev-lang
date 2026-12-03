@@ -32,3 +32,9 @@
 - Build: clean (55 pre-existing warnings)
 - Quick gate: PASS
 - Pushed: `a80c56851..dc7153080` to origin/main
+
+**Doctrine:**
+- `git merge-tree` is a merge-check, not a conflict-predictor
+- `-X ours` is the safe consolidation strategy for experimental branches
+- Local-only branches must be pushed to remote before deletion, or verified as already in main
+- See `.opencode/plans/2026-12-03-git-workflow-doctrine.md` for the full doctrine
