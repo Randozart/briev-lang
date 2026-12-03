@@ -1,3 +1,62 @@
+## 2026-12-03 — unused `Result` binding in a nested defn released as a collection (issue #211, FIXED)
+
+An **unused `let` binding of a `Result`** returned by a `defn` that frees a
+handle, **inside a nested `defn`**, miscompiled into a `coll_destroy` of the
+Result handle — which is the caller's stack `%esrt` image. `coll_destroy` reads
+the handle as a coll `[data, cap, len]` block and `Free#`s it; freeing the stack
+address is a SIGSEGV at `-O3` and `double free or corruption` at `-O0`.
+
+### Reproduction (pty-free)
+
+```briev
+defn free_handle(p: Int) [p != 0][is_ok(term) || is_err(term)] -> Result<Int, Int> {
+    Free#(p as Ptr<Bit<8>>);
+    term Ok(0);
+};
+defn consume(p: Int) [p != 0][term >= 0] -> Int {
+    let r: Result<Int, Int> = free_handle(p);   // UNUSED
+    term 0;
+};
+```
+
+The binding must be UNUSED and inside a plain `defn`. Calling `free_handle`
+from a `node` (or consuming `r` through `unwrap`) did not crash, which is why
+the bisection looked shape-sensitive. The real-world shape is codebender's
+`std/os/tty.bv::raw_restore` (frees the termios snapshot and returns
+`Result<Int, Int>`) called from `term.bv::restore_raw` (ticket #51).
+
+### Root cause
+
+`src/hir/owned_storage.rs`, `rewrite_list`, the `let` arm. Commit `771aa63b4`
+(Ok-side freshness) introduced
+`carries = own_flag || is_result_type(ty) || is_result_type(e.ty)` so a Result
+local propagates freshness to the `unwrap` boundary, and changed
+`fresh = own_flag && …` to `fresh = carries && …`. It then gated the `Assign`
+arm's ownership insert on `own_flag` (`if fresh && own_flag`) but left the `let`
+arm as `if fresh { owned.insert(name, kind) }`. A fresh Result local was
+therefore recorded as owned storage, and `kind_of` (which defaults every
+non-String to `Lst`) classified it as a collection. Scope end emitted
+`ReleaseOwned { storage: List }` → `coll_destroy(result_handle)`.
+
+The used variant was masked: `unwrap(r)` is a param-return (escape) callee, so
+`uses()` removed `r` from `owned` before scope end. A bare statement
+(`raw_restore(0, saved);`) never binds a name, so it was never in `owned`
+either.
+
+### Fix
+
+Gate the `let` arm's ownership insert on `own_flag`, mirroring the `Assign` arm,
+and gate the multi-candidate selector branch on `own_flag` too — a Result handle
+is never owned storage. Freshness still flows through `fresh_vars` for `unwrap`.
+
+### Regression pin
+
+`tests/tier1/unused_result_free.bv` (+ `.golden`),
+`tests/unused_result_free_regression.rs`, and the unit tests
+`fresh_result_local_is_not_collection_owned` /
+`fresh_result_multi_selector_is_not_collection_owned` in
+`src/hir/owned_storage.rs`.
+
 ## 2026-12-02 — value representation vs. ABI at returns, stores, and scalar match merges (issues #204, #205, FIXED)
 
 Two codegen defects that emitted invalid LLVM from `brievc check`-clean programs,
