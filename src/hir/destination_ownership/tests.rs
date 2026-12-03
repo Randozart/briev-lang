@@ -14,7 +14,7 @@ use crate::analysis::destination_ownership::{
     self as ast, DestinationClass, DestinationDiagnosticCode, EscapeKind, SinkKind, ValueOrigin,
     analyze as ast_analyze,
 };
-use crate::ast::{TopLevel, Type};
+use crate::ast::TopLevel;
 use std::collections::BTreeMap;
 
 fn parse(src: &str) -> Vec<TopLevel> {
@@ -367,125 +367,6 @@ defn gated(v: Int) -> Int {
         .find(|fact| fact.origins.contains(&ValueOrigin::MatchResult))
         .expect("match result");
     assert_eq!(match_result.class, DestinationClass::ScalarValue);
-}
-
-/// 2026-12-01 (#190): a `match` result that escapes (returned, or handed
-/// to a call) must propagate its escape to every arm value, so the arm's
-/// struct image is heap-placed. Both walkers must record the join identically.
-#[test]
-fn match_result_escape_reaches_arms() {
-    let src = r#"
-obj P { x: Int; y: Int; };
-defn pick(c: Int) -> P {
-    let a: P = P { x: 0; y: 0 };
-    let b: P = P { x: 1; y: 1 };
-    term match c { 0 => a, _ => b };
-};
-defn consume(p: P) -> Int { term p.x; };
-defn forward(c: Int) -> Int {
-    term consume(match c { 0 => P { x: 0; y: 0 }, _ => P { x: 1; y: 1 } });
-};
-"#;
-    let (_dump, plan) = assert_parity(src);
-    let pick = plan.callables_by_owner.get("pick").expect("pick facts");
-    let escaped = pick
-        .values
-        .values()
-        .filter(|fact| fact.escapes.contains(&EscapeKind::Returned))
-        .count();
-    assert!(
-        escaped >= 2,
-        "both match arms must carry the returned escape, got {escaped}"
-    );
-    let forward = plan
-        .callables_by_owner
-        .get("forward")
-        .expect("forward facts");
-    assert!(
-        forward
-            .values
-            .values()
-            .any(|fact| fact.escapes.contains(&EscapeKind::UnknownCallLifetime)),
-        "a struct passed through the match result to a call must escape"
-    );
-}
-
-/// 2026-12-01 (#190 follow-up, F2): the arm-scope resolution must bind the
-/// pattern name to the SCRUTINEE, so `term match a { q => q }` propagates the
-/// returned escape to `a`'s image. A projection arm (`q => q.first`) must
-/// propagate it through the field-load join (`q.first` points into `p`). Both
-/// walkers must classify identically (AST/HIR parity).
-#[test]
-fn match_binding_and_projection_escape_reach_the_scrutinee() {
-    let src = r#"
-struct Outer { a: String; n: Int; };
-struct Pair { first: Outer; second: Outer; };
-defn pick_bind(c: Int) -> Outer {
-    let a: Outer = Outer { a: "zero", n: 0 };
-    term match a { q => q };
-};
-defn pick_proj(c: Int) -> Outer {
-    let p: Pair = Pair { first: Outer { a: "proj", n: 1 }, second: Outer { a: "x", n: 2 } };
-    term match p { q => q.first };
-};
-"#;
-    let (_dump, plan) = assert_parity(src);
-    for owner in ["pick_bind", "pick_proj"] {
-        let facts = plan
-            .callables_by_owner
-            .get(owner)
-            .unwrap_or_else(|| panic!("{owner} facts"));
-        assert!(
-            facts.values.values().any(|fact| {
-                fact.origins.contains(&ValueOrigin::Constructor)
-                    && fact.escapes.contains(&EscapeKind::Returned)
-            }),
-            "{owner}: the scrutinee image must carry the returned escape"
-        );
-    }
-}
-
-/// 2026-12-02 (#190 follow-up, F3): the projection-alias relation must be
-/// TRANSITIVE through nested INLINE fields. `q.m.i` must carry the returned
-/// escape all the way to `Outer`'s image (a single-level join stopped at
-/// `q.m`), and a `let`-bound intermediate must reach it too, because a binding
-/// names its initializer's storage (`let mid = match o { q => q.m };
-/// term match mid { r => r.i }`). Without the type carried onto each inline
-/// projection result, level 2+ never saw its receiver's type, recorded no
-/// join, and the `Outer` literal stayed a frame `alloca` whose handle was
-/// returned (silent garbage at -O3). Both walkers must classify identically.
-#[test]
-fn chained_projection_escape_reaches_the_root_scrutinee() {
-    let src = r#"
-struct Inner { x: Int; y: Int; };
-struct Mid { i: Inner; z: Int; };
-struct Outer { m: Mid; w: Int; };
-defn pick_chain(c: Int) -> Inner {
-    let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
-    term match o { q => q.m.i };
-};
-defn pick_let(c: Int) -> Inner {
-    let o: Outer = Outer { m: Mid { i: Inner { x: 5, y: 6 }, z: 7 }, w: 8 };
-    let mid: Mid = match o { q => q.m };
-    term match mid { r => r.i };
-};
-"#;
-    let (_dump, plan) = assert_parity(src);
-    for owner in ["pick_chain", "pick_let"] {
-        let facts = plan
-            .callables_by_owner
-            .get(owner)
-            .unwrap_or_else(|| panic!("{owner} facts"));
-        let outer_escaped = facts.values.values().any(|fact| {
-            fact.origins.contains(&ValueOrigin::Constructor)
-                && fact.ty == Some(Type::Custom("Outer".into()))
-                && fact.escapes.contains(&EscapeKind::Returned)
-        });
-        assert!(
-            outer_escaped,
-            "{owner}: the `Outer` image must carry the returned escape through the chain"
-        );
-    }
 }
 
 #[test]

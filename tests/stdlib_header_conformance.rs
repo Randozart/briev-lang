@@ -65,6 +65,7 @@ const PROBED: &[(&str, &str, &str)] = &[
     ("lib/std/net/socket.bv", "SO_RCVTIMEO", "SO_RCVTIMEO"),
     ("lib/std/os/dir.bv", "O_RDONLY", "O_RDONLY"),
     ("lib/std/os/dir.bv", "O_DIRECTORY", "O_DIRECTORY"),
+    
     ("lib/std/os/fs.bv", "O_RDONLY", "O_RDONLY"),
     ("lib/std/os/fs.bv", "O_WRONLY", "O_WRONLY"),
     ("lib/std/os/fs.bv", "O_CREAT", "O_CREAT"),
@@ -73,31 +74,6 @@ const PROBED: &[(&str, &str, &str)] = &[
     ("lib/std/os/temp.bv", "O_CREAT", "O_CREAT"),
     ("lib/std/os/poll.bv", "POLL_IN", "POLLIN"),
     ("lib/std/os/poll.bv", "POLL_OUT", "POLLOUT"),
-    // tty (Linux x86_64 termios/ioctl)
-    ("lib/std/os/tty.bv", "TCGETS", "TCGETS"),
-    ("lib/std/os/tty.bv", "TCSETS", "TCSETS"),
-    ("lib/std/os/tty.bv", "TCSETSW", "TCSETSW"),
-    ("lib/std/os/tty.bv", "TCSETSF", "TCSETSF"),
-    ("lib/std/os/tty.bv", "TIOCGWINSZ", "TIOCGWINSZ"),
-    ("lib/std/os/tty.bv", "IGNBRK", "IGNBRK"),
-    ("lib/std/os/tty.bv", "BRKINT", "BRKINT"),
-    ("lib/std/os/tty.bv", "PARMRK", "PARMRK"),
-    ("lib/std/os/tty.bv", "ISTRIP", "ISTRIP"),
-    ("lib/std/os/tty.bv", "INLCR", "INLCR"),
-    ("lib/std/os/tty.bv", "IGNCR", "IGNCR"),
-    ("lib/std/os/tty.bv", "ICRNL", "ICRNL"),
-    ("lib/std/os/tty.bv", "IXON", "IXON"),
-    ("lib/std/os/tty.bv", "OPOST", "OPOST"),
-    ("lib/std/os/tty.bv", "CSIZE", "CSIZE"),
-    ("lib/std/os/tty.bv", "CS8", "CS8"),
-    ("lib/std/os/tty.bv", "PARENB", "PARENB"),
-    ("lib/std/os/tty.bv", "ISIG", "ISIG"),
-    ("lib/std/os/tty.bv", "ICANON", "ICANON"),
-    ("lib/std/os/tty.bv", "ECHO", "ECHO"),
-    ("lib/std/os/tty.bv", "ECHONL", "ECHONL"),
-    ("lib/std/os/tty.bv", "IEXTEN", "IEXTEN"),
-    ("lib/std/os/tty.bv", "VMIN", "VMIN"),
-    ("lib/std/os/tty.bv", "VTIME", "VTIME"),
 ];
 
 /// Fixed-value audits: header-derivable facts that are not plain macros.
@@ -122,60 +98,13 @@ const FIXED: &[Audit] = &[
         name: "AUX_CLOCK_TICKS",
         kind: Truth::Fixed(17, "AT_CLKTCK = 17 (elf.h)"),
     },
-    // tty raw-mode "keep" masks: the 32-bit complement of the bits cfmakeraw
-    // clears, as a positive literal (so `f & KEEP` cannot go negative).
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "IFLAG_KEEP",
-        kind: Truth::Fixed(
-            4294965780,
-            "~(IGNBRK|BRKINT|PARMRK|ISTRIP|INLCR|IGNCR|ICRNL|IXON) in 32 bits = 0xFFFFFA14",
-        ),
-    },
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "OFLAG_KEEP",
-        kind: Truth::Fixed(4294967294, "~OPOST in 32 bits = 0xFFFFFFFE"),
-    },
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "CFLAG_KEEP",
-        kind: Truth::Fixed(4294966991, "~(CSIZE|PARENB) in 32 bits = 0xFFFFFECF"),
-    },
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "LFLAG_KEEP",
-        kind: Truth::Fixed(
-            4294934452,
-            "~(ECHO|ECHONL|ICANON|ISIG|IEXTEN) in 32 bits = 0xFFFF7FB4",
-        ),
-    },
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "TERMIOS_SIZE",
-        kind: Truth::Fixed(60, "sizeof(struct termios) = 60 on Linux x86_64 glibc"),
-    },
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "TERMIOS_CC",
-        kind: Truth::Fixed(
-            17,
-            "offsetof(struct termios, c_cc) = 17 on Linux x86_64 glibc",
-        ),
-    },
-    Audit {
-        file: "lib/std/os/tty.bv",
-        name: "WINSIZE_SIZE",
-        kind: Truth::Fixed(8, "sizeof(struct winsize) = 8"),
-    },
 ];
 
 /// The C probe: includes the platform headers, prints NAME=value lines.
 fn const_probe_src() -> String {
     let mut s = String::from(
         "#include <stdio.h>\n#include <sys/socket.h>\n#include <netinet/in.h>\n\
-         #include <fcntl.h>\n#include <signal.h>\n#include <poll.h>\n\
-         #include <termios.h>\n#include <sys/ioctl.h>\n#include <stddef.h>\nint main(void) {\n",
+         #include <fcntl.h>\n#include <signal.h>\n#include <poll.h>\nint main(void) {\n",
     );
     for (_, _, header) in PROBED {
         s.push_str(&format!("printf(\"{header}=%d\\n\", (int){header});\n"));

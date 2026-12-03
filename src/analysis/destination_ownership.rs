@@ -387,8 +387,7 @@ pub fn analyze(items: &[TopLevel]) -> DestinationOwnershipPlan {
 
     let recursive = recursive_callables(&specs);
     let summaries = summarize_callables(&specs, &recursive);
-    let field_index = embedded_field_index(items);
-    let facts = analyze_callables(&specs, &summaries, &recursive, &field_index);
+    let facts = analyze_callables(&specs, &summaries, &recursive);
 
     let mut plan = DestinationOwnershipPlan {
         callables: summaries,
@@ -571,7 +570,6 @@ fn analyze_callables(
     specs: &BTreeMap<String, CallableSpec>,
     summaries: &BTreeMap<String, CallableSummary>,
     recursive: &BTreeSet<String>,
-    field_index: &EmbeddedFieldIndex,
 ) -> Vec<CallableDestinationFacts> {
     let mut exported_names = BTreeSet::new();
     for spec in specs.values() {
@@ -588,7 +586,6 @@ fn analyze_callables(
                 summaries,
                 exported_names.contains(&spec.owner),
                 recursive.contains(&spec.name),
-                field_index,
             )
         })
         .collect()
@@ -600,7 +597,6 @@ fn analyze_callable(
     summaries: &BTreeMap<String, CallableSummary>,
     exported_owner: bool,
     direct_recursive: bool,
-    field_index: &EmbeddedFieldIndex,
 ) -> CallableDestinationFacts {
     let mut analyzer = BodyAnalyzer {
         owner: spec.owner.clone(),
@@ -613,8 +609,6 @@ fn analyze_callable(
         temp_counter: 0,
         loop_depth: 0,
         expr_serial: 0,
-        joins: HashMap::new(),
-        field_index,
     };
     let mut scope = Scope {
         values: HashMap::new(),
@@ -833,97 +827,6 @@ pub(super) struct Scope {
     pub(super) values: HashMap<String, ValueId>,
 }
 
-/// 2026-12-01 (#190 follow-up, F2): the field-type oracle a walker needs to
-/// decide whether a projection aliases its receiver's storage.
-///
-/// A field whose storage is INLINE in the receiver — a plain (`static`) struct,
-/// a tuple, or a fixed array — makes a projection point INTO the receiver, so a
-/// sink on the projection must reach the receiver. A handle field (`String`,
-/// `List`, `obj`, `Ptr`) is a pointer to separate storage: escaping it does not
-/// escape the receiver, and joining would over-approximate (`term p.x` on a
-/// scalar field must keep `p` frame-eligible). Only the plain-struct kind is
-/// inline; an `obj` field is stored as a handle (`%Holder = type { i64 }`).
-#[derive(Default, Clone)]
-pub(crate) struct EmbeddedFieldIndex {
-    /// `"Type.field"` → the field's declared type.
-    fields: BTreeMap<String, Type>,
-    /// Names of plain (`static`) struct types, whose fields are inline.
-    inline_types: BTreeSet<String>,
-}
-
-impl EmbeddedFieldIndex {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn add_static_struct(&mut self, name: &str, fields: &[(String, Type)]) {
-        self.inline_types.insert(name.to_string());
-        for (field, ty) in fields {
-            self.fields.insert(format!("{name}.{field}"), ty.clone());
-        }
-    }
-
-    pub(crate) fn add_obj(&mut self, name: &str, fields: &[(String, Type)]) {
-        for (field, ty) in fields {
-            self.fields.insert(format!("{name}.{field}"), ty.clone());
-        }
-    }
-    /// Whether a value of `ty` stored as a field is INLINE in its receiver.
-    fn field_is_inline(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Tuple(_) | Type::Vector(_, _) => true,
-            Type::Custom(name) | Type::Applied(name, _) => self.inline_types.contains(name),
-            _ => false,
-        }
-    }
-
-    /// The declared type of `receiver_ty.field`, or `None` when the field is
-    /// not known (an unknown receiver type, or a field of a type the index
-    /// never saw).
-    ///
-    /// 2026-12-02 (#190 follow-up, F3): a projection result must carry its
-    /// field's type. The alias relation has to be TRANSITIVE — `q.m.i` can
-    /// only decide that `i` points INTO `q.m` (and therefore into `q`) once
-    /// `q.m`'s type is known. Without it the intermediate projection result
-    /// was typeless, `projection_aliases_receiver` returned false at every
-    /// level past the first, and the escape sink never reached the scrutinee
-    /// literal — which stayed a frame `alloca` whose handle was returned
-    /// (silent garbage at -O3).
-    pub(crate) fn field_type(&self, receiver_ty: &Type, field: &str) -> Option<Type> {
-        let owner = match receiver_ty {
-            Type::Custom(name) | Type::Applied(name, _) => name,
-            _ => return None,
-        };
-        self.fields.get(&format!("{owner}.{field}")).cloned()
-    }
-
-    /// Whether `receiver_ty.field` points into the receiver's storage.
-    pub(crate) fn projection_aliases_receiver(&self, receiver_ty: &Type, field: &str) -> bool {
-        self.field_type(receiver_ty, field)
-            .is_some_and(|ty| self.field_is_inline(&ty))
-    }
-}
-
-/// Build the [`EmbeddedFieldIndex`] from the AST's top-level type declarations.
-pub(crate) fn embedded_field_index(items: &[TopLevel]) -> EmbeddedFieldIndex {
-    let mut index = EmbeddedFieldIndex::new();
-    for item in items {
-        match item {
-            TopLevel::StaticStruct(def) => index.add_static_struct(&def.name, &def.fields),
-            TopLevel::Obj(def) => {
-                let fields: Vec<(String, Type)> = def
-                    .fields
-                    .iter()
-                    .map(|field| (field.name.clone(), field.ty.clone()))
-                    .collect();
-                index.add_obj(&def.name, &fields);
-            }
-            _ => {}
-        }
-    }
-    index
-}
-
 impl Scope {
     pub(super) fn lookup(&self, name: &str) -> Option<ValueId> {
         self.values.get(name).cloned()
@@ -949,16 +852,6 @@ pub(super) struct BodyAnalyzer<'a> {
     /// Monotonic ordinal for root expressions. Without it, two root
     /// expressions in one statement share `expr/` and collapse into one value.
     pub(super) expr_serial: u64,
-    /// 2026-12-01 (#190): control-flow join → the arm values it merges. A
-    /// `match` result aliases each arm value (the result handle IS one of
-    /// them), so a sink recorded on the join must reach every source. Without
-    /// it the arm values looked escape-free and a struct literal returned
-    /// through a `match` kept its frame image — the caller then read a dead
-    /// slot (silent at -O2).
-    pub(super) joins: HashMap<ValueId, Vec<ValueId>>,
-    /// 2026-12-01 (#190 follow-up, F2): the field-type oracle that decides
-    /// whether a projection aliases its receiver (see `EmbeddedFieldIndex`).
-    pub(super) field_index: &'a EmbeddedFieldIndex,
 }
 
 impl<'a> BodyAnalyzer<'a> {
@@ -996,43 +889,6 @@ impl<'a> BodyAnalyzer<'a> {
     }
 
     pub(super) fn add_sink(
-        &mut self,
-        id: &ValueId,
-        sink: SinkKind,
-        site: &str,
-        escape: EscapeKind,
-    ) {
-        // 2026-12-01 (#190): a `match` join result stands for every arm value
-        // it merges, so a sink on the join is a sink on each source —
-        // transitively through nested joins. This is what makes an arm value
-        // that escapes only through the joined result (`term match c { 0 => a,
-        // _ => b }`) carry the escape, so its struct image is heap-placed
-        // instead of a frame alloca.
-        let mut work: Vec<ValueId> = vec![id.clone()];
-        let mut seen: HashSet<ValueId> = HashSet::new();
-        while let Some(current) = work.pop() {
-            if !seen.insert(current.clone()) {
-                continue;
-            }
-            self.record_sink(&current, sink, site, escape);
-            if let Some(sources) = self.joins.get(&current) {
-                work.extend(sources.iter().cloned());
-            }
-        }
-    }
-
-    /// 2026-12-01 (#190): declare that `result` is the join of `sources` (a
-    /// `match` result and its arm values). Sinks recorded on `result`
-    /// propagate to every source in `add_sink`.
-    pub(super) fn record_join(&mut self, result: &ValueId, sources: Vec<ValueId>) {
-        if sources.is_empty() {
-            return;
-        }
-        self.joins.entry(result.clone()).or_default().extend(sources);
-    }
-
-    /// Record one sink directly on `id` (no join propagation).
-    fn record_sink(
         &mut self,
         id: &ValueId,
         sink: SinkKind,

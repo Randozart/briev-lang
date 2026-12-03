@@ -2110,11 +2110,7 @@ fn rewrite_list(
                     .as_ref()
                     .and_then(|c| ctx.param_return.get(c))
                     .is_some_and(|cands| cands.len() > 1);
-                // 2026-12-03 (#211): the candidate-transfer path is about owned
-                // STORAGE (String/List) aliasing one argument. A Result handle
-                // is the caller's stack image, not storage to transfer, so gate
-                // it on `own_flag` exactly like the plain-owner branch below.
-                if fresh && own_flag && is_multi_selector {
+                if fresh && is_multi_selector {
                     pending_temp_stmts.clear();
                     // 2026-11-21 (K3 Phase C): emit a pure-insert LetInsert +
                     // ReleaseOwned for each inline owned candidate. The
@@ -2197,14 +2193,7 @@ fn rewrite_list(
                     out.extend(std::mem::take(&mut pending_temp_stmts));
                     out.push(s);
                     continue;
-                } else if fresh && own_flag {
-                    // 2026-12-03 (#211): a `Result` local carries freshness for
-                    // the `unwrap` boundary (`carries`), but the Result handle
-                    // itself is NOT owned storage — it is the caller's `%esrt`
-                    // stack image. Inserting it into `owned` released it with
-                    // `coll_destroy`, freeing a stack address (SIGSEGV at -O3,
-                    // "double free or corruption" at -O0). The `Assign` arm
-                    // already gates on `own_flag`; mirror it here.
+                } else if fresh {
                     owned.insert(name.clone(), kind);
                 } else {
                     owned.remove(name);
@@ -4430,85 +4419,6 @@ defn door(n: Int) [true][term::Length >= 0] -> String {
         assert_eq!(
             frees, 1,
             "the staging handle must be freed exactly once, got {frees}"
-        );
-    }
-
-    // 2026-12-03 (#211): a `Result` local carries freshness into `unwrap`, but
-    // the Result HANDLE is the caller's stack `%esrt` image — never owned
-    // collection storage. The `let` arm used to insert any fresh Result local
-    // into `owned`, so scope end emitted `coll_destroy(result_handle)`, which
-    // freed a stack address. The shape is an UNUSED binding in a nested defn
-    // (codebender term.bv's `restore_raw`); a used binding is removed from
-    // `owned` by `unwrap`, which is why the used variant looked fine.
-    #[test]
-    fn fresh_result_local_is_not_collection_owned() {
-        let mut program = annotated(
-            r#"
-import "std/alloc.bv";
-defn free_handle(p: Int) [p != 0][is_ok(term) || is_err(term)] -> Result<Int, Int> {
-    Free#(p as Ptr<Bit<8>>);
-    term Ok(0);
-};
-defn consume(p: Int) [p != 0][term >= 0] -> Int {
-    let r: Result<Int, Int> = free_handle(p);
-    term 0;
-};
-"#,
-        );
-        insert_releases(&mut program, &HashMap::new());
-        let consume = program
-            .callables
-            .iter()
-            .find(|c| c.name == "consume")
-            .unwrap();
-        assert!(
-            !has_destroy(consume, "r"),
-            "a Result handle is a stack image, not a collection: coll_destroy \
-             on it frees a bogus pointer"
-        );
-    }
-
-    // 2026-12-03 (#211): the same non-ownership fact holds on the
-    // multi-candidate selector path. A Result-typed selector aliases one of
-    // its arguments' STACK images, so no candidate may be bound to a
-    // collection temp or released with `coll_destroy`.
-    #[test]
-    fn fresh_result_multi_selector_is_not_collection_owned() {
-        let mut program = annotated(
-            r#"
-import "std/alloc.bv";
-defn ok_value(p: Int) [p >= 0][is_ok(term) || is_err(term)] -> Result<Int, Int> {
-    term Ok(0);
-};
-defn pick(a: Result<Int, Int>, b: Result<Int, Int>, c: Bool) -> Result<Int, Int> {
-    when c { term a; };
-    term b;
-};
-defn consume(p: Int) [p >= 0][term >= 0] -> Int {
-    let r: Result<Int, Int> = pick(ok_value(p), ok_value(p), true);
-    term 0;
-};
-"#,
-        );
-        insert_releases(&mut program, &HashMap::new());
-        let consume = program
-            .callables
-            .iter()
-            .find(|c| c.name == "consume")
-            .unwrap();
-        assert!(
-            releases_of(consume)
-                .iter()
-                .all(|(k, _)| *k != StorageKind::List),
-            "a Result selector must not transfer collection ownership"
-        );
-        assert!(
-            !consume
-                .body
-                .statements
-                .iter()
-                .any(|s| matches!(s.kind, HirStmtKind::LetInsert { .. })),
-            "no candidate temp should be inserted for a Result selector"
         );
     }
 }

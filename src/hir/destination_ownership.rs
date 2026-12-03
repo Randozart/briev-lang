@@ -40,11 +40,11 @@
 pub(crate) use crate::analysis::destination_ownership::{
     CallSiteFact, CallSiteId, CallableDestinationFacts, CallableKind, CallableSummary,
     DestinationClass, DestinationDiagnostic, DestinationDiagnosticCode, DestinationSeverity,
-    EmbeddedFieldIndex, EscapeKind, ParamObligation, ResultDestination, SinkKind, ValueFact,
-    ValueId, ValueOrigin, is_primitive,
+    EscapeKind, ParamObligation, ResultDestination, SinkKind, ValueFact, ValueId, ValueOrigin,
+    is_primitive,
 };
 
-use super::program::{HirCallable, HirCallableKind, HirProgram, HirTypeDefKind};
+use super::program::{HirCallable, HirCallableKind, HirProgram};
 use crate::ast::Type;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -86,8 +86,7 @@ pub fn analyze(program: &HirProgram) -> HirDestinationOwnershipPlan {
     let (specs, export_names) = index_callables(program);
     let recursive = recursive_callables(&specs);
     let summaries = summarize_callables(&specs, &recursive);
-    let field_index = embedded_field_index(program);
-    let facts = analyze_callables(&specs, &summaries, &recursive, &field_index);
+    let facts = analyze_callables(&specs, &summaries, &recursive);
 
     let mut plan = HirDestinationOwnershipPlan {
         callables: summaries,
@@ -261,7 +260,6 @@ fn analyze_callables(
     specs: &BTreeMap<String, CallableSpec<'_>>,
     summaries: &BTreeMap<String, CallableSummary>,
     recursive: &BTreeSet<String>,
-    field_index: &EmbeddedFieldIndex,
 ) -> Vec<CallableDestinationFacts> {
     let exported_owners: BTreeSet<String> = specs
         .values()
@@ -277,37 +275,9 @@ fn analyze_callables(
                 summaries,
                 exported_owners.contains(&spec.owner),
                 recursive.contains(&spec.name),
-                field_index,
             )
         })
         .collect()
-}
-
-/// 2026-12-01 (#190 follow-up, F2): build the projection-alias oracle from the
-/// lowered type declarations. A plain `struct` field is inline; an `obj` field
-/// is a handle (see `EmbeddedFieldIndex`).
-fn embedded_field_index(program: &HirProgram) -> EmbeddedFieldIndex {
-    let mut index = EmbeddedFieldIndex::new();
-    for def in &program.type_defs {
-        match &def.kind {
-            HirTypeDefKind::Struct { fields } => {
-                let fields: Vec<(String, Type)> = fields
-                    .iter()
-                    .map(|field| (field.name.clone(), field.ty.clone()))
-                    .collect();
-                index.add_static_struct(&def.name, &fields);
-            }
-            HirTypeDefKind::Object { fields } => {
-                let fields: Vec<(String, Type)> = fields
-                    .iter()
-                    .map(|field| (field.name.clone(), field.ty.clone()))
-                    .collect();
-                index.add_obj(&def.name, &fields);
-            }
-            HirTypeDefKind::Enum { .. } => {}
-        }
-    }
-    index
 }
 
 /// Owner key → call name (the AST analyzer's `specs_by_owner`).

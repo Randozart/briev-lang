@@ -194,10 +194,10 @@ impl<'a> BodyAnalyzer<'a> {
                     DestinationClass::ScalarValue,
                 )
             }
-            Expr::Field(inner, field_name) => {
+            Expr::Field(inner, _) => {
                 let id = self.child_expr(inner, 0, cursor, scope);
                 self.use_value(&id);
-                self.project_field(id, field_name, cursor)
+                self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed)
             }
             Expr::Reflect(inner, _, _) => {
                 let id = self.child_expr(inner, 0, cursor, scope);
@@ -247,40 +247,6 @@ impl<'a> BodyAnalyzer<'a> {
             }
             _ => self.expr_unknown(cursor),
         }
-    }
-
-    /// 2026-12-01 (#190 follow-up, F2/F3): a projection of an INLINE aggregate
-    /// field points INTO the receiver's storage (`match p { q => q.first }`
-    /// returns a pointer into the scrutinee), so a sink on the projected value
-    /// is a sink on the receiver. The relation is TRANSITIVE: an inline result
-    /// is typed with the field's own type so a further projection can decide
-    /// that IT aliases this result, and the join chain then carries a sink to
-    /// the root receiver (`q.m.i` reaches `q`, not just `q.m`). A scalar or
-    /// handle field (String/List/obj/Ptr) is a copy or a separate pointer —
-    /// joining it would over-approximate and force a frame-eligible image to
-    /// the heap (`term p.x`). AST/HIR parity: the sibling walker's
-    /// `project_field`.
-    fn project_field(
-        &mut self,
-        receiver: ValueId,
-        field: &str,
-        cursor: &mut ExprCursor,
-    ) -> ValueId {
-        let result = self.temp_value(cursor, ValueOrigin::FieldLoad, DestinationClass::Boxed);
-        let receiver_ty = self.facts.get(&receiver).and_then(|fact| fact.ty.clone());
-        let aliases = receiver_ty
-            .as_ref()
-            .is_some_and(|ty| self.field_index.projection_aliases_receiver(ty, field));
-        if aliases {
-            if let Some(field_ty) = receiver_ty
-                .as_ref()
-                .and_then(|ty| self.field_index.field_type(ty, field))
-            {
-                self.set_fact_type(&result, field_ty);
-            }
-            self.record_join(&result, vec![receiver]);
-        }
-        result
     }
 
     fn expr_call_like(
@@ -652,15 +618,7 @@ impl<'a> BodyAnalyzer<'a> {
         for (index, arm) in arms.iter().enumerate() {
             let mut child_scope = scope.clone();
             bind_pattern(&arm.pattern, &scrutinee_id, &mut child_scope);
-            // 2026-12-01 (#190 follow-up, F2): walk the arm body in the scope
-            // that carries the pattern binding. Binding into `child_scope` but
-            // walking in the OUTER `scope` made the binding unresolvable, so
-            // `q` in `term match a { q => q }` became a fresh
-            // `ValueOrigin::Unknown`/external value: the join recorded that
-            // value, the escape sink never reached the scrutinee, and the arm
-            // literal kept its frame image (dead-frame handle, silent at -O3).
-            // AST parity: `hir::destination_ownership::BodyAnalyzer::expr_match`.
-            let result = self.child_expr(&arm.body, index + 1, cursor, &mut child_scope);
+            let result = self.child_expr(&arm.body, index + 1, cursor, scope);
             results.push(result);
         }
         let all_scalar = results.iter().all(|result| {
@@ -671,11 +629,7 @@ impl<'a> BodyAnalyzer<'a> {
         } else {
             DestinationClass::Boxed
         };
-        let result = self.temp_value(cursor, ValueOrigin::MatchResult, class);
-        // 2026-12-01 (#190): the join result aliases every arm value, so a
-        // sink on it reaches them (see `record_join`/`add_sink`).
-        self.record_join(&result, results);
-        result
+        self.temp_value(cursor, ValueOrigin::MatchResult, class)
     }
 
     fn expr_unknown(&mut self, cursor: &mut ExprCursor) -> ValueId {
@@ -767,22 +721,6 @@ impl<'a> BodyAnalyzer<'a> {
             self.fact(binding.clone(), origin, class, Some(name.clone()));
             if let Some(ty) = &ty {
                 self.set_fact_type(&binding, ty.clone());
-            }
-            // 2026-12-02 (#190 follow-up, F3): a binding names the SAME
-            // storage as its initializer — no copy for a struct image — so a
-            // sink on the binding must reach the initializer's join chain (the
-            // image it projects into). Without it the `let`-split chain
-            // (`let mid = match o { q => q.m }; term match mid { r => r.i }`)
-            // stopped the escape at the binding and the `Outer` literal stayed
-            // a frame `alloca`. The join is added only when the initializer IS
-            // a merged value (a `match` result or an inline projection): for a
-            // plain initializer the type-keyed veto already covers the
-            // binding's own type, and joining would send an unrelated sink
-            // (e.g. a method-call receiver) to a bare parameter
-            // (`let grown = buf`). AST/HIR parity:
-            // `hir::…::BodyAnalyzer::stmt_binding`.
-            if self.joins.contains_key(&produced) {
-                self.record_join(&binding, vec![produced.clone()]);
             }
             self.use_value(&produced);
             scope.define(name, binding.clone());
