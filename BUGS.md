@@ -1,237 +1,205 @@
-## 2026-12-02 — value representation vs. ABI at returns, stores, and scalar match merges (issues #204, #205, FIXED)
+## 2026-12-03 — #202 closure-bridge ABI is wasm32-invalid (OPEN, pre-existing, surfaced by the #196 wave)
 
-Two codegen defects that emitted invalid LLVM from `brievc check`-clean programs,
-sharing one root: the emitter inferred a value's LLVM width/kind from the Briev
-**type** (`llvm_type`) instead of from what it actually **emitted**. Fixed on
-`fix/204-bool-param-return`.
+`tests/tier1/fn_param_defn_call.bv` and `tests/tier1/fn_param_shapes.bv` (added
+by #202, `4f3617b9e`) emit IR that LLVM rejects for the **shipped** wasm32
+triple. The #202 wave validated these only on the default cross-target triple
+(aarch64) — it never ran `cross_target_ir.sh wasm32-unknown-wasi` — so the
+regression shipped with the wasm32 baseline still declaring 0.
 
-### 1. A returned `Bool` parameter kept the promoted i64 word at the i8 return ABI (#204)
-
-A `defn` returning a `Bool` parameter — directly (`term def;`), as a guard
-fallback (`when c { term true; }; term def;`), or as a `match` fallback arm
-(`A(b) => b, B => def`) — emitted:
-
-```llvm
-%ac0 = zext i8 %arg0 to i64   ; the boxed value model's word
-ret i8 %ac0                   ; the declared i8 return ABI
+**Symptom** (wasm32-unknown-wasi):
+```
+error: the compiler produced invalid IR ...
+  why:  LLVM rejected the module: '%t6' defined with type 'i64' but expected 'i32'
+            %t6 = call i64 %t3(ptr %t1, i64 %t5)
+            ret i32 %t6
 ```
 
-The return path compared `llvm_type(reg.ty)` (the Briev type's lowering, `i8`)
-with `fn_ret_ty` (`i8`), saw them equal, and forwarded the **word** register.
-The source width must come from the **emission**, not the type. The same
-`match` shape additionally merged a boxed binding arm (reported `Int`) with an
-unboxed payload arm (reported `Bool`) into a tagged union, whose payload store
-mixed the `i8` arm with the union's `i64` slot and whose phi then carried the
-union handle, so a declared `Bool` consumer read a pointer's low byte. This is
-the `json_get_value` shape (`match { BoolVal(b) => b, _ => def }`) that blocked
-Codebender #32's `edit` dispatch.
+**Root cause**: the #202 closure/bridge ABI is hardwired to `i64` boxed words.
+`emit_one_defn_bridge` (mod.rs) emits `define i64 @briev_fnbridge_N(ptr %env,
+i64 %p0..)` and the closure indirect-call path (`emit_closure_indirect_call` /
+`emit_defn_as_closure_value`, emit_expr.rs) converts the hidden env pointer and
+fn-pointer with `ptrtoint … to i64` / `inttoptr i64 … to ptr` and boxes every
+argument/result to `i64`. On x86_64/aarch64 the target word is `i64`, so the
+ABI is correct. On wasm32 the target word is `i32`: a user `defn` returns
+`i32` (`define i32 @apply1 …`), so `ret i32` over an `i64` call result is
+invalid, and `inttoptr i64 … to ptr` over a 32-bit pointer is a width mismatch.
+This is the same width-channel class as the 2026-11-28 wasm32 debt: a
+hardcoded `i64` where the code must ask `ctx.int_bits` / the target word.
 
-**Fix.** `land_return_value` (helpers.rs) lands an emitted register at
-`fn_ret_ty` using its **emitted** width (`emitted_operand_width`, which harvests
-the just-written definition), covering float width, word↔`ptr`, `Ptr`, and
-integer-width differences; both `term`-value return sites route through it. In
-`emit_match`, a match whose arms are all integer-category merges at the **first
-arm's representation** (`scalar_merge`), instead of boxing scalar arms into a
-tagged union; every later arm lands on that representation and the phi/result
-type come from the same probe fact.
+**Scope / why the baseline moves**: fixing it means making the WHOLE closure
+ABI (env block, fn-pointer slot, argument/result boxing, the bridge `define`
+signature, `emit_one_closure` bodies) width-aware in one coherent pass — a
+#202 follow-up, not the #196 struct-layout work that surfaced it. Until then
+the two #202 fixtures are wasm32 debt. `config/cross-target-baseline.toml` moves
+`wasm32-unknown-wasi` 0 → 2 (recorded here, per the file's rule: "a regression
+is a regression: fix the emission, or record the bug in BUGS.md and say why the
+baseline must move"). aarch64 stays 0 (the word is `i64` there, so the ABI is
+valid and the fixtures pass).
 
-### 2. A struct local initialized from a defn return stored the handle into the ptr slot (#205)
-
-A struct VALUE is the boxed word handle (`llvm_ret_abi_type` → `i64`) while a
-struct local's slot holds the image ADDRESS (`llvm_type` → `ptr`) — the
-convention a reassignable struct **parameter** is seeded with and the slot read
-uses. A local initialized from a **defn return** and then reassigned stored the
-`i64` handle into the `ptr` slot (`store ptr %t14` with `%t14` defined `i64`):
-
-```llvm
-%t14 = add i64 %t15, %t18
-%t15 = inttoptr i64 %ac0 to ptr
-%t18 = icmp ne i8 %t11, 0
+**Repro**:
+```bash
+target/release/brievc build tests/tier1/fn_param_defn_call.bv --llvm \
+    --triple wasm32-unknown-wasi --out /tmp/wpdc   # invalid module, i64-vs-i32
 ```
 
-A literal initializer binds the image address directly, which is why the shape
-looked like a reassignment bug; the trigger is the defn-return initializer.
+---
 
-**Fix.** `adapt_emitted_to_slot` (helpers.rs) converts an emitted value to its
-slot's LLVM type, including the handle↔pointer cases; the `let` seed, the
-`let` store, and the assignment store route through it, and `emit_identifier_load`
-records the emitted width of a struct-local load so a consumer converts from the
-emission, never the type (Golden Rule 26).
+## 2026-12-02 — issues #198/#202/#204/#205 wave-2 dispositions (issues-196-205 branch)
 
-### Regression
+Four dispositions from the #196–#205 wave, one per issue:
 
-`tests/tier1/bool_param_return.bv` (+ `.golden`) and
-`tests/tier1/struct_local_reassign_defn.bv` (+ `.golden`) pin both shapes end to
-end; `crash_regressions::a_returned_bool_parameter_narrows_to_the_declared_return_width`
-and `crash_regressions::a_reassigned_struct_local_stores_the_image_address` pin
-the emitted IR (no `ret i8 %ac…` over an i64 word; no `i64` call result stored
-into a `ptr` slot) and re-verify at `-O0`/`-O2`. `gate.sh quick` green.
+**#198 `State` name collision (FIXED).** A user `struct State` collided with
+the generated program-state type: `declare_struct_types` emitted the user
+declaration via TWO paths (the TypeUniverse loop and the `ctx.struct_types`
+sorted loop), both re-defining `%State` after `declare_state_type` had
+already declared it. Fix: skip `name == "State"` at BOTH emission paths — the
+program-state type wins the name; renaming `%State` across ~60 GEP sites was
+rejected as the maintenance trap it is. Pinned by
+`tests/tier1/state_name_collision.bv`.
 
-## 2026-12-01 — `match` merge-phi emission: struct payload ABI, result width, and arm escape (issues #188, #190, FIXED)
+**#202 first-class function values (RE-DISPOSITIONED — feature, not
+diagnostic).** The wave-1 disposition rejected a defn name at a function-typed
+param with a typechecker diagnostic because the backend couldn't lower it.
+The owner re-evaluated: Briev ALREADY has first-class closures
+(`Expr::Lambda` → heap env block `[fn_ptr, caps…]`, `briev_closure_N`
+functions, indirect calls via `emit_closure_indirect_call`). What was missing
+was the DEFN-NAME case: `apply1(inc, 5)` treated the storageless defn as a
+value and materialised a zero. Design landed: `emit_defn_as_closure_value`
+(emit_expr.rs) allocates the env block and queues a `PendingDefnBridge`;
+`emit_one_defn_bridge` (mod.rs, module end) emits
+`define i64 @briev_fnbridge_N(ptr %env, i64 %p0..)` that UNBOXES the
+closure-ABI i64 args to the defn's native widths, calls the defn, and BOXES
+the result — the bridge is mandatory: pointing env slot 0 at the raw defn
+mismatched the ABIs (closure ABI = fully boxed i64 + hidden env; defn ABI =
+native widths), and the indirect call read the env pointer as the first
+argument (garbage return). Scope: stateless, non-sret defns (a stateful
+hidden `%state` has no channel in the closure ABI; lambdas share the limit).
+Interpreter divergence recorded: the reference treats defn names as NOT
+values (`Expr::Identifier` → bindings lookup → UndefinedVariable), so
+defn-as-value is backend-only until the interpreter gains an Fn value. Pinned
+by `tests/tier1/fn_param_defn_call.bv` (`r=6 r2=6` — defn + lambda in one
+program), `tests/tier1/fn_param_shapes.bv` (multi-arg + Bool-return
+bridges), and the typechecker test `fn_typed_argument_is_accepted`.
 
-Five defects in the `match` merge phi and the escape analysis around it, all
-fixed on `fix/188-struct-result`. The merge phi is the join block of a `match`
-expression (`emit_match` in `src/backend/llvm/emit_expr.rs`). Sections 1-3 are the
-first round (#188/#190); sections 4-5 are the adversarial-verification follow-ups
-(F1/F2).
+**#204 boxed-scalar return width boundary (FIXED).** A boxed Bool/Char param
+(`zext i8→i64` at entry) returned from an i8/i32-returning defn emitted
+`ret i8 %ac0` over an i64 register — invalid IR. Fix: in
+`emit_term_value_tail` (emit_stmt.rs), when `val_ty != fn_ret_ty` and the
+register is in `boxed_scalar_regs` and `fn_ret_ty != "i64"`, emit a `trunc` to
+the declared return width at the return edge. Pinned by
+`tests/tier1/bool_param_return.bv`.
 
-### 1. The phi was typed by the parameter ABI, not the value representation (#188)
+**#205 struct reassignment return (ALREADY COVERED).** Reassigning a
+struct-typed local from a defn return was broken by the #191–#195 value-slot
+rep family; the invariant landed in that wave already handles the shape —
+`/tmp/w9/i205.bv` builds and prints `ok=true`. Pinned by
+`tests/tier1/struct_reassign.bv` + the pre-existing `struct_reassign_return.bv`.
 
-A `defn` returning `Result<S, E>` where `S` is a `struct` value compiled to
-invalid LLVM whenever the caller destructured the result — via `unwrap(r)` or a
-direct `match r { Ok(v) => … }`:
+---
 
-```llvm
-define i64 @unwrap$Outer$String(i64 %arg0) {
-  …
-.match_end_2:
-  %t0 = phi ptr [ null, %.match_next_2_1 ], [ %t19, %.match_arm_2_0 ]  ; %t19 defined i64
-  ret i64 %t0
-}
+## 2026-12-02 — iter_map-undefined-call: `@iter_map` emitted as a call with no definition (OPEN, pre-existing)
+
+A program that calls the stdlib's generic `defn iter_map<T, U>(list: List<T>,
+f: T -> U)` (import "std/iterator.bv") compiles to a module that CALLS
+`@iter_map(ptr %state, i64, ptr)` but contains no `define`/`declare @iter_map`
+— only the loop defn `@iter_map_loop` is defined. The emitted-module check
+rejects it: "the module calls '@iter_map' with no definition or declaration".
+
+**Control**: the failure is INDEPENDENT of the function-typed argument — a
+plain LAMBDA argument (`iter_map([1,2,3], x -> x * 3)`) produces the same
+invalid IR. No fixture ever compiled `iter_map` usage end-to-end (the stdlib
+file has no tier1 consumer), so the defect shipped unnoticed.
+
+**Suspect**: generic-defn monomorphization — the call site emits the BARE
+generic symbol while the emitter only ever defines the loop defn (or the
+specialization machinery mangles the definition but not this call site; the
+call also carries a hidden `ptr %state` prefix, suggesting it was emitted
+through the stateful-defn path while `iter_map`'s own emission chose another
+shape). Untouched by the #202 re-disposition wave, which is why
+`tests/tier1/fn_param_shapes.bv` pins the defn-as-value feature through USER
+higher-order defns instead of stdlib `iter_map`.
+
+**Repro**:
+```bash
+brievc build /tmp/w9/iter_map_lambda.bv --llvm   # invalid module, same text
 ```
 
-`obj`, `List<T>` and `enum` payloads were fine, as was returning the `Result`
-without destructuring.
+---
 
-**Cause.** `emit_match` derived the phi's LLVM type from `llvm_type(result_ty)`.
-For a `struct` that is `"ptr"` — the PARAMETER ABI — while a struct value
-produced (enum payload decode, call result, literal) and transferred (return,
-argument) is the boxed `i{int_bits}` word (`llvm_ret_abi_type`; see #177, which
-records that only structs carry this mismatch). Binding the `Ok(v)` payload to
-its declared type `Outer` therefore left the phi `ptr` over an `i64` incoming
-edge, and the enclosing `ret i64` on a `ptr` register. `unwrap$String$String`
-escaped because a String payload decodes to a real `ptr`; a scalar payload
-(`Result<Int, E>`) escaped because it decodes to `i64`.
+## 2026-12-01 — inline-aggregate handles at the target word, not the boxed word (issues #191–#195, FIXED)
 
-**Fix.** The phi uses the value representation (`llvm_ret_abi_type`). The two
-agree for every type except `struct` and `Ptr` — the latter is section 4.
+An inline-aggregate value (a `struct` literal, an inline tuple element, a
+struct-typed match arm) is carried as one SSA representation: the **boxed-word**
+integer handle (`i64` on every target — `BOXED_WORD`, never the target word).
+Producers record that width; consumers ask the record before falling back to
+`llvm_type`. The whole defect family was consumers that read the handle's width
+from the Briev TYPE instead of from what was EMITTED — and the disagreement was
+invisible on x86-64 because there `BOXED_WORD == int_bits == i64`, so only
+wasm32 (target word i32) exposed it.
 
-### 2. The phi's emitted width was never recorded (#188 follow-up)
+Five issues, one invariant:
 
-A `match`-destructured struct then handed to a `defn` still emitted invalid IR:
+- **#191 `ptr_match_phi`** — a match over a `Ptr<T>` scrutinee. The pattern
+  binding arrives typed as `Int` (the handle), so the merge phi was typed
+  `i32` on wasm32 over an i64 `%ac0` handle (`phi i32 [ …, [ %ac0, … ] ]`).
+- **#192/#193/#195** — a struct value threaded as a call argument / a tuple
+  element / an inline struct field. The producer (`inline_field_handle`) emitted
+  the `ptrtoint … to i64` boxed handle but **never recorded it**, so the
+  consumer's `llvm_type(struct)` fallback answered `ptr` and the i64 register was
+  forwarded as a `ptr` operand (`expected 'i64', found 'ptr'`).
+- **#194 `struct_fixed_array_element`** — a fixed-array-of-structs element. The
+  storage slot held `llvm_type(struct) == ptr`, not the boxed handle, so a field
+  read did `load ptr … ` then `inttoptr ptr … to ptr` (an invalid cast opcode)
+  and a copy-in did `inttoptr i32 <i64 boxed handle>` on wasm32.
 
-```briev
-let o: Outer = match r { Ok(v) => v, Err(_) => Outer { name: "?", n: 0 } };
-consume(o);   // defn consume(o: Outer) -> Int
-```
-```llvm
-%t9  = phi i64 [ … ]               ; the match result
-%t51 = call i64 @consume(ptr %t9)  ; '%t9' defined i64 but used as ptr
-```
+**Cause.** Two emitters answered "what is this handle's width" from the type
+instead of the record:
 
-**Cause.** The merge phi is a match-result PRODUCER, but its emitted width never
-entered the width channel (`record_value_width`) — unlike the #177 call-result
-producer. The argument marshaler therefore fell back to `llvm_type(struct) ==
-"ptr"` and forwarded the `i64` handle as a `ptr` operand.
+1. `emit_non_scalar_store` took the source image address via
+   `pointer_from_handle`, which **deliberately** hardcodes
+   `inttoptr i{int_bits}` (the target word) and ignores the record — correct for
+   a raw `Ptr<T>` handle, wrong for a boxed-word aggregate handle.
+2. `emit_term_value_tail` computed `val_ty` from `llvm_type(reg.ty)`; when the
+   type said `ptr` (matching `fn_ret_ty`) no conversion was emitted, leaving an
+   i64 register in a `ret ptr`.
 
-**Fix.** `emit_match` records the phi's width in the width channel, so the
-marshaler `inttoptr`s it — exactly as `unwrap`-then-pass already did.
+And the match-merge phi took its type from the arm's declared type (Rule 26 —
+the emission fact travels with the value, not the name).
 
-### 3. A match-arm struct literal whose handle escapes stayed a frame image (#190)
+**Fix.** Make the record decide, in the three sites:
 
-A plain struct-returning `match` built and then silently segfaulted at
-`-O2`/`-O3`:
+- `emit_non_scalar_store` takes the source image address via `inttoptr_word`
+  (record-first: an `i64` record emits `inttoptr i64`, an unrecorded handle
+  keeps today's `i{int_bits}`), in both the inline-bytes and the aggregate
+  load-store arms.
+- `emit_term_value_tail` re-pointers a value whose record is `i64` at a `ptr`
+  return boundary via `inttoptr_word` — the type answer and the record disagree
+  only on a target whose word is narrower than the boxed word, so the record is
+  the safe tie-breaker.
+- the match-merge phi uses `agreed_incoming_width`: when every incoming arm
+  register AGREES on its recorded width, that record types the phi (a `Ptr<T>`
+  arm that lost its type still carries its i64 record). A disagreement keeps the
+  type-derived answer so the verifier names the real defect. The merge result is
+  recorded as a producer too, so the next consumer asks it.
 
-```briev
-defn pick(c: Int) -> Outer {
-    let a: Outer = Outer { name: "zero", n: 0 };
-    let b: Outer = Outer { name: "other", n: 1 };
-    term match c { 0 => a, _ => b };
-};
-```
+The `#190` match-arm struct-copy path (introduced earlier this wave) and
+`inttoptr_word`'s pointer-identity GEP were routed through the same helpers
+(`inttoptr_word`, `emit_struct_image_alloc`, `llvm_ret_abi_type`, `BOXED_WORD`)
+and through `i{int_bits}` instead of a hardcoded `i64`, so the width-literal
+ratchet stays green.
 
-`pick` emitted `%t1 = alloca i8, i64 16` and returned its `ptrtoint`; the caller
-read a dead frame.
+**Scope.** General, not fixture-specific: every site that answers a boxed-word
+aggregate's width from its type. `#196` (a generic `Box<T>` with `T` a struct
+whose field offsets disagree with the stored layout) is a separate layout-
+consistency defect — it fails LOUDLY today (`field access '.n' on non-struct
+type 'Int' reached codegen`), not silently, and is tracked on its own.
 
-**Cause.** The destination-ownership walker recorded a `match` result as a fresh
-`ValueOrigin::MatchResult` value that did not alias its arms, so an escape sink
-on the result (`term`, a call argument, a state store) never reached the arm
-values. The arms looked escape-free, the stack-placement proof kept the struct
-type frame-eligible, and `emit_struct_literal` lowered the arm literal to an
-`alloca`.
-
-**Fix.** The walker records the join (`record_join`) and `add_sink` propagates a
-sink on the join to every arm value (transitively through nested joins). The AST
-and HIR walkers change together so the parity dump stays exact. Filed upstream as
-#190, which the #188 phi fix exposed: pre-fix this shape was a loud build error,
-post-fix a silent runtime crash.
-
-### 4. A `Ptr<T>` binding arm left the phi `ptr` over an `i64` edge (F1, #188 follow-up)
-
-`match` over a `Ptr<T>` with a plain binding regressed from a program that built
-and ran to invalid IR:
-
-```briev
-defn idPtr(p: Ptr<Int>) -> Ptr<Int> { term match p { q => q }; };
-```
-```llvm
-%ac0 = ptrtoint ptr %arg0 to i64
-%t0  = phi ptr [ null, … ], [ %ac0, … ]   ; '%ac0' defined i64 but expected ptr
-```
-
-**Cause.** The merge phi's LLVM type is derived from `result_ty`. Section 1
-established that the phi must use the value representation, but
-`llvm_ret_abi_type(Ptr<T>)` is the RETURN ABI (`ptr`), while a `Ptr<T>` VALUE is
-the target-word handle (`i{int_bits}`; the Ptr-returning call site in
-`emit_user_call` ptrtoints it back). Before the binding-type change the plain
-binding was typed `Int`, so the phi fell back to `i64` and accidentally matched
-the edge; typing the binding `Ptr<T>` (the "Related" fix below) removed that
-masking. Wildcard/identifier `Ptr` arms already failed at baseline — this is the
-same pre-existing Ptr-phi ABI, exposed by the binding-type change on a shape that
-previously built and ran. Filed as a distinct upstream issue (#191) referencing
-#189.
-
-**Fix.** `emit_match` asks `match_merge_phi_llvm_ty`: when the return ABI is
-`ptr`, prefer the recorded width of the incoming arm registers (what the arm
-actually emitted) if they agree on an integer word; otherwise keep the ABI. A
-`String` arm records `ptr` (kept) and a struct arm records `i64` (the ABI already
-says `i64`), so only the Ptr shape moves. The recorded width is the one fact that
-cannot disagree with the edge it describes (Golden Rule 26).
-
-### 5. An arm-scope misresolution and a projection escape left the scrutinee a frame image (F2, #190 follow-up)
-
-Two shapes still returned a handle into a dead frame at `-O3`:
-
-```briev
-defn pick_bind(c: Int) -> Outer { let a: Outer = Outer {…}; term match a { q => q }; };
-defn pick_proj(c: Int) -> Outer { let p: Pair = Pair {…}; term match p { q => q.first }; };
-```
-
-**Cause.** `expr_match` in BOTH destination-ownership walkers bound the pattern
-into a `child_scope` but walked the arm body in the OUTER `scope`. `q` was
-therefore unresolvable and resolved to a fresh `ValueOrigin::Unknown`/external
-value; `record_join` recorded that value, so the escape sink never reached the
-scrutinee. The binding case (`q => q`) then kept `a`'s image as a frame `alloca`.
-The projection case (`q => q.first`) additionally needed the field-load value to
-alias its receiver: `q.first` points INTO `p`, but the projection was recorded as
-a fresh `ValueOrigin::FieldLoad` value with no link to `p`.
-
-**Fix.** Both walkers now walk the arm body in the scope that carries the pattern
-binding (`&mut child_scope`), and a field projection records a join to its
-receiver (`record_join(&field_load, vec![receiver])`) so a sink on the projected
-value reaches the receiver. AST and HIR change together so the parity dump stays
-exact.
-
-### Related: a plain binding pattern was typed `Int` (#188 follow-up)
-
-Surfaced by the same investigation: `bind_pattern` / `bind_hir_pattern` recorded a
-`Pattern::Binding` name as `Type::int()` regardless of the scrutinee, so
-`match s { q => q }` (`s: String`) emitted `phi i64` over a `ptr` edge. The
-binding now takes the scrutinee's declared type.
-
-**Evidence.** `tests/tier1/struct_result_payload.bv` (+ `.golden`, printing
-`x/7|x|3|4|y|7|other|33|bind|20|proj|21|`) destructures a function-returned
-`Result<Outer, String>` via both `unwrap` and `match`, marshals a
-`match`-destructured struct into a `defn`, runs a plain struct-returning `match`
-with literal arms AND with a binding arm, runs a projection-of-a-binding arm
-(`q => q.first`), and marshals a `Ptr<Int>` through a binding arm — all at the
-harness's `-O3 -flto` link; it also carries `List<Int>`, `enum`, scalar and
-inline-`Result` controls. Backend `crash_regressions` tests compile-and-run the
-Ptr-binding and binding/projection shapes at `-O0` and `-O3`; frontend
-`destination_model`/`hir::destination_ownership` tests pin the join escape
-(AST/HIR parity) and the stack-placement veto (all four fail before the fix,
-pass after). The existing tier1 fixture `enum_object_projection_lifetime` moved
-from a frame `alloca` to heap placement — the same latent escape.
+**Evidence.** `tests/tier1/{ptr_match_phi, struct_field_projection_arg,
+struct_tuple_projection, struct_fixed_array_element, inline_struct_field_arg,
+struct_bare_let_storage}.bv` (+ `.golden`) pin each arm. `cross_target_ir.sh` is
+0-failure on both aarch64 and wasm32-unknown-wasi (the wasm32 suite went from
+4 failing → 0 after the record-first wiring). The width-literal ratchet
+(`tests/width_literal_ratchet.rs`) is green — no new target-width literals.
 
 ## 2026-12-01 — free-function form of an `obj` method left its caller stateless, emitting undefined `%state` (issue #186, FIXED)
 
@@ -17229,3 +17197,50 @@ apply the authored override and package its bytes as a CUDA image. An
 on-device check also caught obsolete projection offsets in
 `examples/gpu/bad_override.abv`. The fixture uses the current offsets and
 the device gate requires the selected driver and the full output oracle.
+
+## 2026-12-01 — Struct-typed Result payload destructure (issue #188, resolved)
+
+A function returning `Result<S, E>` where `S` is a value `struct` produced
+invalid IR when the caller destructured the result (`unwrap` or inline
+`match`). The monomorphized `unwrap$Outer$String` was emitted with
+`define i64`, and its merge block's phi expected `ptr` where the Ok arm
+loaded `i64`.
+
+**Root cause:** the match merge phi's declared type was computed from
+`llvm_type(result_ty)`, which returns `"ptr"` for a struct. But the match
+result is returned as an i64 box (the heap-allocated handle), so the phi
+should be `i64`. The two disagree → LLVM rejects the module.
+
+**Fix:** use `llvm_ret_abi_type` for the merge phi, which returns `"i64"`
+for structs, matching the `define i64` and the phi incoming values. Also
+extend `EnumLoweringPlan::build` to collect concrete APPLIED instances
+produced by monomorphization, so `enum_payload_type` answers the concrete
+type (not `None`) for `Result<Outer, String>`.
+
+**Tests:** `tests/fixtures/result_struct_unwrap.bv` (unwrap),
+`tests/tier1/result_struct_match.bv` (inline match), enum corpus,
+conformance sweep, full gate (4719/4719), determinism (ALL DETERMINISTIC),
+cross-target (PASS).
+
+## 2026-12-01 — Struct-returning match frame-image escape (issue #190, FIXED)
+
+A `defn` that returns a plain struct through a `match` expression materialized
+the struct literal as a **stack frame image** (`alloca i8, i64 N`). The match
+arm returned the `ptrtoint` handle to the dead frame; the caller then read a
+dangling pointer, causing a silent segfault at `-O2`/`-O3`.
+
+**Cause.** When a struct local is created in the function prologue, it is
+materialized as a stack frame image by default. When the match arm returns that
+local, it returns the `ptrtoint` handle to the frame. The frame dies when the
+function returns, so the handle is dangling.
+
+**Fix.** When a match arm returns a struct, the struct is copied to a
+heap-allocated object, and the copy's handle is returned. The original frame
+image handle is not used. The copy is only made when the match is at the TOP
+LEVEL of a defn that returns the struct directly — if the match is on an ENUM
+(e.g. `unwrap` on a `Result<T, E>` where `T` is a struct), the enum's tag
+points to the original frame image, so copying would break the enum.
+
+**Scope.** General, not struct-specific: any struct returned through a match
+at the top level of a defn.
+
