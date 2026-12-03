@@ -3614,7 +3614,7 @@ pub(crate) fn emit_assign_statement(
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
-                    indent, store_ty, store_val, slot
+                    indent, store_ty, coerced.name, slot
                 )
                 .ok();
             // 2026-07-14: Handle MMIO and regular state field assignments
