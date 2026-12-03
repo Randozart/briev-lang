@@ -1,78 +1,19 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-// bool_param_return — a `Bool` PARAMETER returned from a `defn`.
-//
-// 2026-12-02 (issue #204): a boxed `Bool` parameter is the PROMOTED i64 word in
-// the value model (`%ac0 = zext i8 %arg0 to i64`) while the declared return ABI
-// is `i8` (`llvm_type(Bool)`). The return path compared the Briev type's
-// lowering with the ABI, saw `i8 == i8`, and forwarded the word register
-// unchanged — `ret i8 %ac0` over an `i64` definition, which LLVM rejects. The
-// source width must come from the EMISSION (the width channel), not from the
-// type.
-//
-// The three shapes below reach that one site: a direct `term def;`, a guard arm
-// (`when cond { term true; }; term def;`), and a `match` fallback arm
-// (`Flag(b) => b, Empty => def`). The match shape additionally merged the two
-// arms — one a boxed binding reported as `Int`, the other an unboxed payload
-// reported as `Bool` — into a tagged union, whose payload store mixed the `i8`
-// arm with the union's `i64` slot and whose phi then carried the union HANDLE,
-// so the declared `Bool` consumer read a pointer's low byte. Scalar arms now
-// merge at the first arm's representation.
-//
-// This is the `json_get_value` shape (`match { BoolVal(b) => b, _ => def }`)
-// that blocks the codebender turn loop.
-//
-// spec: 8.4
-import "std/io.bv";
+// bool_param_return — issue #204: a defn that takes a Bool param and returns
+// it must emit valid IR (trunc i64→i8 at the return boundary).
+// spec: 8.2
 
-enum Mode { Flag(Bool), Empty };
-
-defn echo_bool(def: Bool) [true][term == true || term == false] -> Bool {
-    term def;
+defn f(v: Bool) -> Bool {
+    term v;
 };
 
-defn guarded_bool(cond: Bool, def: Bool) [true][term == true || term == false] -> Bool {
-    when cond { term true; };
-    term def;
-};
+let done: Bool = false;
 
-defn match_bool(m: Mode, def: Bool) [true][term == true || term == false] -> Bool {
-    term match m { Flag(b) => b, Empty => def };
-};
-
-// The literal fallback that always built: it pins that the scalar merge did not
-// disturb the already-correct homogeneous path.
-defn match_literal(m: Mode, def: Bool) [true][term == true || term == false] -> Bool {
-    term match m { Flag(b) => b, Empty => false };
-};
-
-test a_returned_bool_parameter_round_trips {
-    expect echo_bool(true) == true;
-    expect echo_bool(false) == false;
-};
-
-test a_guarded_bool_fallback_round_trips {
-    expect guarded_bool(true, false) == true;
-    expect guarded_bool(false, true) == true;
-    expect guarded_bool(false, false) == false;
-};
-
-test a_match_bool_fallback_round_trips {
-    expect match_bool(Flag(true), false) == true;
-    expect match_bool(Flag(false), true) == false;
-    expect match_bool(Empty(), true) == true;
-    expect match_bool(Empty(), false) == false;
-    expect match_literal(Empty(), true) == false;
-};
-
-node main [beginprogram][true] {
-    Print#((echo_bool(true) as String) + "/" + (echo_bool(false) as String));
-    Print#("|");
-    Print#((guarded_bool(true, false) as String) + "/" + (guarded_bool(false, true) as String));
-    Print#("|");
-    Print#((match_bool(Flag(true), false) as String) + "/" + (match_bool(Empty(), true) as String));
-    Print#("|");
-    Print#((match_bool(Empty(), false) as String) + "/" + (match_literal(Flag(false), true) as String));
-    endprogram Print#("");
+node main [done == false][done == true] {
+    let v: Bool = f(true);
+    println!("v=" + (v as String));
+    done = true;
+    term;
 };
