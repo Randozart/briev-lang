@@ -1984,7 +1984,12 @@ impl LlvmBackend {
         if self.is_native_float(&a.ty) || self.is_native_float(&b.ty) {
             let fa = self.ensure_float_reg(out, indent, &a);
             let fb = self.ensure_float_reg(out, indent, &b);
-            writeln!(out, "{}{} = fcmp {} float {}, {}", indent, c, cond, fa, fb).ok();
+            writeln!(
+                out,
+                "{}{} = fcmp {} float {}, {}",
+                indent, c, cond, fa, fb
+            )
+            .ok();
         } else {
             let icmp_cond = self.fcmp_to_icmp(cond);
             let a_i64 = self.adapt_to_i64(out, indent, &a);
@@ -3763,23 +3768,8 @@ impl LlvmBackend {
             // nothing to convert: `inttoptr i64 %t0` over `%t0 = inttoptr ... to ptr`
             // was the arena_smoke/spsc_smoke invalid IR. The identity has to be
             // emitted rather than skipped because the caller consumes `dst`.
-            //
-            // 2026-12-01 (issue #194): `inttoptr` requires an INTEGER source, so
-            // forwarding a pointer to it is not a conversion at all — LLVM rejects
-            // the module with "invalid cast opcode for cast from 'ptr' to 'ptr'".
-            // A zero-offset GEP is the real pointer identity (a pointer bitcast of
-            // identical types assembles, but it would still be the wrong OPCODE for
-            // the caller's intent here: this arm means "already a pointer").
             Some(w) if w == "ptr" => {
-                // The index width is whatever the caller's word is: a GEP index
-                // may be any integer type, so following the target word keeps
-                // this free of a hardcoded 64.
-                let index = format!("i{}", self.ctx.int_bits);
-                writeln!(
-                    out,
-                    "{indent}{dst} = getelementptr i8, ptr {operand}, {index} 0"
-                )
-                .ok();
+                writeln!(out, "{indent}{dst} = bitcast ptr {operand} to ptr").ok();
                 self.fun.record_value_width(dst.to_string(), "ptr");
                 return;
             }
@@ -3914,6 +3904,139 @@ impl LlvmBackend {
             return recorded.to_string();
         }
         self.llvm_type(&reg.ty)
+    }
+
+    /// The LLVM width a register was EMITTED as, with the emitted text
+    /// harvested first: the record when the body has one, else the Briev
+    /// type's lowering.
+    ///
+    /// `operand_width` asks the same question but never harvests, so it can
+    /// miss a definition the caller has just written into `out`. This is the
+    /// honest form for a call site that holds its own output buffer (Golden
+    /// Rule 26: the emission is the fact; the type is a guess).
+    pub(crate) fn emitted_operand_width(&mut self, out: &str, reg: &TypedRegister) -> String {
+        self.harvest_emitted_widths(out);
+        self.fun
+            .value_llvm_ty
+            .get(&reg.name)
+            .cloned()
+            .unwrap_or_else(|| self.llvm_type(&reg.ty))
+    }
+
+    /// Land an emitted value register at the function's declared return width
+    /// (`fun.fn_ret_ty`) and return the register that carries it.
+    ///
+    /// The SOURCE width is the register's EMITTED width, never
+    /// `llvm_type(reg.ty)` alone. The two disagree exactly where a value is
+    /// promoted to the machine word while its Briev type lowers narrow: a
+    /// boxed `Bool` parameter is `%ac0 = zext i8 %arg0 to i64` while
+    /// `llvm_type(Bool)` is `i8` — the declared return ABI — so the type-only
+    /// comparison saw `i8 == i8` and emitted `ret i8 %ac0`, invalid IR
+    /// (issue #204). The same shape reaches this helper through a guard arm
+    /// (`when c { term true; }; term def;`) and a `match` fallback arm
+    /// (`A(b) => b, B => def`), which both hand back the parameter register.
+    ///
+    /// Conversions, in order: a float width difference (fpext/fptrunc), the
+    /// integer word to a `ptr` ABI (inttoptr), a `Ptr` value to its `ptr` ABI,
+    /// then any remaining integer width difference (zext/trunc).
+    pub(super) fn land_return_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        reg: &TypedRegister,
+    ) -> String {
+        let val_ty = self.emitted_operand_width(out, reg);
+        let ret_ty = self.fun.fn_ret_ty.clone();
+        if val_ty == ret_ty {
+            // A `Ptr` value stored as the target word needs the inttoptr even
+            // when `llvm_type(Ptr) == "ptr"` already matches the ABI.
+            if val_ty == "ptr" && matches!(reg.ty, Type::Ptr(_)) {
+                let c = self.fun.gen_reg();
+                self.inttoptr_word(out, indent, &c, &reg.name);
+                return c;
+            }
+            return reg.name.clone();
+        }
+        if let Some(op) = super::fp_cast_op(&val_ty, &ret_ty) {
+            // 2026-11-22 (#153): a Float-category value at a different float
+            // width than the declared result — the typechecker admits the
+            // family, the width lane must land it.
+            let c = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{} = {} {} {} to {}",
+                indent, c, op, val_ty, reg.name, ret_ty
+            )
+            .ok();
+            return c;
+        }
+        if val_ty == "i64" && ret_ty == "ptr" {
+            let c = self.fun.gen_reg();
+            self.inttoptr_word(out, indent, &c, &reg.name);
+            return c;
+        }
+        if val_ty == "ptr" && ret_ty.starts_with('i') {
+            // A genuine pointer (a String/Data value, an aggregate image)
+            // landing in an integer ABI slot — the reverse of the inttoptr
+            // above (the callable-txn lane's original `ptr` → `i64` arm).
+            let c = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{} = ptrtoint ptr {} to {}",
+                indent, c, reg.name, ret_ty
+            )
+            .ok();
+            self.fun.record_value_width(c.clone(), ret_ty.clone());
+            return c;
+        }
+        if let Some(c) = self.convert_int_width(out, indent, &reg.name, &val_ty, &ret_ty) {
+            return c;
+        }
+        reg.name.clone()
+    }
+
+    /// Convert a value register to the LLVM type of the local slot it is
+    /// stored into, including the handle↔pointer cases
+    /// `adapt_emitted_to_width` leaves alone.
+    ///
+    /// A struct VALUE is the boxed word handle (`i64`, `llvm_ret_abi_type`)
+    /// while a struct local's slot holds the image ADDRESS (`ptr`,
+    /// `llvm_type`) — the convention `bind_mutable_parameter` seeds a
+    /// reassignable struct parameter with and `emit_identifier_load` reads
+    /// back at. Storing the handle into the `ptr` slot emitted `store ptr
+    /// %t14` with `%t14` defined `i64` (issue #205).
+    pub(crate) fn adapt_emitted_to_slot(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        val: &TypedRegister,
+        slot_ty: &str,
+    ) -> String {
+        let from = self.emitted_operand_width(out, val);
+        if from == slot_ty {
+            return val.name.clone();
+        }
+        if slot_ty == "ptr" {
+            // `inttoptr_word` emits the identity bitcast for an operand it
+            // already knows is a pointer and the recorded-width inttoptr
+            // otherwise, so an integer handle becomes one at its own width.
+            let c = self.fun.gen_reg();
+            self.inttoptr_word(out, indent, &c, &val.name);
+            return c;
+        }
+        if from == "ptr" {
+            let c = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{} = ptrtoint ptr {} to {}",
+                indent, c, val.name, slot_ty
+            )
+            .ok();
+            self.fun.record_value_width(c.clone(), slot_ty.to_string());
+            return c;
+        }
+        self.convert_int_width(out, indent, &val.name, &from, slot_ty)
+            .unwrap_or_else(|| val.name.clone())
     }
 
     /// 2026-11-28 (wasm32 width-channel completion, RC1): adapt `val` to `to`
