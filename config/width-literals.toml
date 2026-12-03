@@ -57,9 +57,9 @@
 "collection_assignment.rs" = 10
 "context.rs" = 9
 "dispatch.rs" = 16
-"emit_expr.rs" = 437
+"emit_expr.rs" = 433
 "emit_hir_stmt.rs" = 5
-"emit_stmt.rs" = 82
+"emit_stmt.rs" = 76
 "emit_toplevel.rs" = 276
 "helpers.rs" = 130
 "intrinsics.rs" = 172
