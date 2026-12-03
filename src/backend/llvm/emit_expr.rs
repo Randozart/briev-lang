@@ -570,20 +570,7 @@ impl LlvmBackend {
         let slot_ty = self.llvm_type(&ty);
         let slot = self.fun.gen_reg();
         writeln!(out, "{indent}{slot} = alloca {slot_ty}, align 8").ok();
-        // The slot holds the value REPRESENTATION, which is not always the
-        // Briev type's lowering: a struct value is the boxed word handle while
-        // `llvm_type(struct)` is the `ptr` parameter ABI the slot and the
-        // read path use (issue #205).
-        let seed = self.adapt_emitted_to_slot(
-            out,
-            indent,
-            &TypedRegister {
-                name: reg.clone(),
-                ty: ty.clone(),
-            },
-            &slot_ty,
-        );
-        writeln!(out, "{indent}store {slot_ty} {seed}, ptr {slot}").ok();
+        writeln!(out, "{indent}store {slot_ty} {reg}, ptr {slot}").ok();
         self.fun.let_bindings.insert(name.to_owned(), slot.clone());
         self.fun.let_binding_allocas.insert(slot.clone());
         slot
@@ -1483,7 +1470,12 @@ impl LlvmBackend {
             .cloned();
         if let Some(slot) = slot_opt {
             let briev_ty = self.get_local_type(name);
-            let llvm_ty = self.llvm_type(&briev_ty);
+            // 2026-12-01 (issue #194): the slot holds the value's SSA form — a
+            // boxed-word handle for an inline aggregate — so read it at that
+            // width and RECORD it. Reading `llvm_type`'s `ptr` spelling made the
+            // harvest record "ptr" and the next projection emit
+            // `inttoptr ptr %x to ptr`.
+            let llvm_ty = self.value_slot_llvm_type(&briev_ty);
             let loaded = self.fun.gen_reg();
             writeln!(
                 out,
@@ -1491,11 +1483,7 @@ impl LlvmBackend {
                 indent, loaded, llvm_ty, slot
             )
             .ok();
-            // The load is a value PRODUCER: record what it emitted, so a
-            // consumer of a struct local (a `ptr` image address here, not the
-            // `llvm_type`-derived guess) converts from the emission, never
-            // from a type (Golden Rule 26; issue #205).
-            self.fun.record_value_width(&loaded, llvm_ty.clone());
+            self.fun.record_value_width(&loaded, &llvm_ty);
             return TypedRegister {
                 name: loaded,
                 ty: briev_ty,
@@ -4566,20 +4554,24 @@ impl LlvmBackend {
         fields: &[(String, Expr)],
         indent: &str,
     ) -> TypedRegister {
+        // 2026-12-02 (issue #196): a generic struct literal uses the
+        // SUBSTITUTED (mono) layout when built in a typed context, so field
+        // stores agree with later projections (both resolve the same key).
+        let type_name = self.resolve_struct_mono(type_name);
         let const_fields = fields.iter().all(|(_, expr)| is_compile_time_const(expr));
-        let alloca_reg = self.open_struct_image(out, indent, type_name, const_fields);
+        let alloca_reg = self.open_struct_image(out, indent, &type_name, const_fields);
 
         self.emit_struct_literal_fields(
             out,
             indent,
             StructImage {
-                type_name,
+                type_name: &type_name,
                 fields,
                 base_ptr: &alloca_reg,
             },
         );
 
-        self.close_struct_image(out, indent, type_name, &alloca_reg)
+        self.close_struct_image(out, indent, &type_name, &alloca_reg)
     }
 
     /// 2026-11-13 (H5 phase C): HIR-native struct literal. The allocation /
@@ -4593,23 +4585,24 @@ impl LlvmBackend {
         fields: &[(String, crate::hir::expr::HirExpr)],
         indent: &str,
     ) -> TypedRegister {
+        let type_name = self.resolve_struct_mono(type_name);
         let const_fields = fields
             .iter()
             .all(|(_, expr)| is_hir_compile_time_const(expr));
-        let alloca_reg = self.open_struct_image(out, indent, type_name, const_fields);
+        let alloca_reg = self.open_struct_image(out, indent, &type_name, const_fields);
         for (field_name, field_expr) in fields {
             self.emit_hir_struct_field_store(
                 out,
                 indent,
                 StructSlot {
-                    type_name,
+                    type_name: &type_name,
                     name: field_name,
                     base_ptr: &alloca_reg,
                 },
                 field_expr,
             );
         }
-        self.close_struct_image(out, indent, type_name, &alloca_reg)
+        self.close_struct_image(out, indent, &type_name, &alloca_reg)
     }
 
     /// Allocate (or defer) the struct image and return its pointer register.
@@ -4631,6 +4624,31 @@ impl LlvmBackend {
     /// its allocation made every list/collection entry alias the last
     /// iteration's object (`List<Item>` parsed from JSON read the final
     /// title for every element). Dynamic literals allocate per evaluation.
+    /// 2026-12-02 (issue #196): resolve the layout key for a struct literal
+    /// image. When the literal's base is a GENERIC struct being constructed in a
+    /// typed context — the applied declared type threaded through
+    /// `expected_struct_type` from the let site — use the SUBSTITUTED (mono)
+    /// layout so the field stores agree with the layout later field projections
+    /// resolve (both land on the same key). The mono key is materialised via
+    /// `ensure_mono` before any size/offset query so the substituted fields are
+    /// registered. A non-generic base, or no pending expected applied type,
+    /// returns the base name unchanged. Undo: drop `resolve_struct_mono` and
+    /// `expected_struct_type` and use the base name directly.
+    fn resolve_struct_mono(&mut self, base: &str) -> String {
+        let Some(expected) = self.fun.expected_struct_type.clone() else {
+            return base.to_string();
+        };
+        let crate::ast::Type::Applied(applied, args) = &expected else {
+            return base.to_string();
+        };
+        if applied != base || args.is_empty() {
+            return base.to_string();
+        }
+        let key = self.ensure_mono(applied, args);
+        self.fun.expected_struct_type = None;
+        key
+    }
+
     fn open_struct_image(
         &mut self,
         out: &mut String,
@@ -4698,6 +4716,37 @@ impl LlvmBackend {
         }
     }
 
+    /// A bare `let x: T;` whose T is an inline aggregate (`struct`) declares
+    /// STORAGE, so it allocates the image and binds the value handle — the same
+    /// representation every other producer emits.
+    ///
+    /// 2026-12-01 (issue #194): the bare-let arm used to emit
+    /// `alloca<llvm_type(T)>`, which for a StaticStruct is `alloca ptr` — a
+    /// pointer-shaped slot that nothing ever initialised. Reading the binding
+    /// then produced `load ptr` (a width the harvest records as "ptr"), and the
+    /// next field projection emitted `inttoptr ptr %x to ptr` — invalid LLVM.
+    /// A struct VALUE is a boxed-word HANDLE (Golden Rule 26), so the binding is
+    /// a handle register, not a slot: reads return it directly and every
+    /// consumer sees the recorded width instead of a type-derived guess.
+    ///
+    /// The image is zeroed because a bare declaration promises a valid value on
+    /// every path, including one that reads before it stores.
+    pub(crate) fn emit_bare_aggregate_local(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        type_name: &str,
+    ) -> TypedRegister {
+        let total_size = self.struct_type_size(type_name);
+        let image = self.open_struct_image(out, indent, type_name, false);
+        // Reuse the aggregate zero-init path (memset above its threshold, a
+        // plain `zeroinitializer` store below it) instead of a second emitter:
+        // one owner for "how is an image cleared", and the image is an
+        // addressable byte array.
+        self.emit_aggregate_zero_init(out, indent, &format!("[{} x i8]", total_size), &image);
+        self.close_struct_image(out, indent, type_name, &image)
+    }
+
     /// Classify where a struct image lives (the caller supplied the image).
     fn struct_image_placement(
         &self,
@@ -4707,6 +4756,12 @@ impl LlvmBackend {
     ) -> ImagePlacement {
         if object_out {
             return ImagePlacement::ObjectOut;
+        }
+        // 2026-12-01 (#190): a struct returned through a match arm must be
+        // heap-allocated — the stack frame image dies when the function
+        // returns, so a `ptrtoint` handle to it would be dangling.
+        if self.fun.match_arm_return_struct {
+            return ImagePlacement::Heap;
         }
         if self.fun.defer_struct_allocas && const_fields {
             return ImagePlacement::Deferred;
@@ -5013,7 +5068,12 @@ impl LlvmBackend {
     ) -> bool {
         let (destination, ty, layout) = target;
         if let Some(bytes) = self.inline_struct_bytes(ty) {
-            let source = self.pointer_from_handle(out, indent, &value.name);
+            // 2026-12-01 (issue #194, Golden Rule 26): the source image's address
+            // comes from the handle's RECORD. `pointer_from_handle` deliberately
+            // ignores it and narrows to the target word, so a boxed-word handle
+            // (i64 everywhere) became `inttoptr i32 <i64>` on wasm32.
+            let source = self.fun.gen_reg();
+            self.inttoptr_word(out, indent, &source, &value.name);
             let image = self.fun.gen_reg();
             writeln!(
                 out,
@@ -5041,7 +5101,8 @@ impl LlvmBackend {
         if !layout.starts_with('{') && !layout.starts_with("<{") {
             return false;
         }
-        let source = self.pointer_from_handle(out, indent, &value.name);
+        let source = self.fun.gen_reg();
+        self.inttoptr_word(out, indent, &source, &value.name);
         let image = self.fun.gen_reg();
         writeln!(out, "{indent}{image} = load {layout}, ptr {source}").ok();
         writeln!(out, "{indent}store {layout} {image}, ptr {destination}").ok();
@@ -5309,15 +5370,25 @@ impl LlvmBackend {
                     .unwrap_or_else(|| "".to_string()),
                 };
                 let offset = self.lookup_field_offset(&obj_type, field);
-                let base = self.fun.gen_reg();
-                // 2026-08-11 (wasm32): obj handles are i{int_bits}.
-                let hw = self.value_width_or_target_width(out, &obj_reg.name);
-                writeln!(
-                    out,
-                    "{}{} = inttoptr {} {} to ptr",
-                    indent, base, hw, obj_reg.name
-                )
-                .ok();
+                // 2026-12-01 (issue #194): a receiver already spelled `ptr` is
+                // the address — converting it emitted `inttoptr ptr %x to ptr`,
+                // which LLVM rejects (an `inttoptr` needs an integer source).
+                // The recorded width decides, so an integer handle still gets
+                // its conversion.
+                let handled = self.value_width_or_target_width(out, &obj_reg.name);
+                let base = if handled == "ptr" {
+                    obj_reg.name.clone()
+                } else {
+                    let base = self.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = inttoptr {} {} to ptr",
+                        indent, base, handled, obj_reg.name
+                    )
+                    .ok();
+                    self.fun.record_value_width(&base, "ptr");
+                    base
+                };
                 let gep = self.fun.gen_reg();
                 writeln!(
                     out,
@@ -5644,12 +5715,20 @@ impl LlvmBackend {
             return None;
         }
         let handle = self.fun.gen_reg();
+        // 2026-12-01 (issues #192/#195): the inline-aggregate handle is a
+        // BOXED_WORD integer on every target — the width `llvm_ret_abi_type`
+        // already names for the struct return ABI. Emit it at that width and
+        // RECORD it: the call site's record-first lookup then sees the handle
+        // and marshals it as an integer handle, instead of falling back to
+        // `llvm_type(struct)` = "ptr" and passing the i64 where a `ptr` was
+        // expected. Recording is what stops the next consumer from re-deriving
+        // the width from the type (Golden Rule 26).
         writeln!(
             out,
-            "{indent}{handle} = ptrtoint ptr {address} to i{}",
-            self.ctx.int_bits
+            "{indent}{handle} = ptrtoint ptr {address} to {BOXED_WORD}"
         )
         .ok();
+        self.fun.record_value_width(&handle, BOXED_WORD);
         Some(TypedRegister {
             name: handle,
             ty: ty.clone(),
@@ -8904,6 +8983,78 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-12-02 (#202 re-disposition): a defn name passed as an argument to
+    /// a function-typed parameter is lowered to the SAME env-block
+    /// representation a lambda produces — a heap block `[fn_ptr]` whose slot 0
+    /// holds the defn's symbol. The i64 handle flows to the callee, which
+    /// calls it via `emit_closure_indirect_call` (the zero-capture env layout
+    /// is exactly what the indirect-call machinery expects).
+    /// 2026-12-02 (#202 re-disposition): a defn name passed as an argument to
+    /// a function-typed parameter is lowered to the closure env-block
+    /// representation — a heap block `[fn_ptr]` whose slot 0 holds a
+    /// per-defn BRIDGE symbol, not the defn itself. The closure ABI is fully
+    /// boxed i64 (`define i64 @briev_fnbridge_N(ptr %env, i64 %p..)`) while
+    /// the defn's ABI is native widths, so the bridge (emitted by
+    /// `emit_pending_defn_bridges` at module end) unboxes the args, calls
+    /// the defn, and boxes the result. The i64 handle flows to the callee,
+    /// which calls it via `emit_closure_indirect_call`.
+    ///
+    /// Scope: stateless, non-sret defns — a stateful defn's hidden `%state`
+    /// prefix has no channel in the closure ABI (lambdas share the limit).
+    pub(super) fn emit_defn_as_closure_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        defn_name: &str,
+    ) -> TypedRegister {
+        let symbol = format!("briev_fnbridge_{}", self.ctx.pending_defn_bridges.len());
+        let param_tys = self
+            .ctx
+            .defn_params
+            .get(defn_name)
+            .cloned()
+            .unwrap_or_default();
+        let ret_ty = self
+            .ctx
+            .defn_return_types
+            .get(defn_name)
+            .and_then(|t| t.first())
+            .cloned()
+            .unwrap_or_else(Type::int);
+        if self.ctx.defn_takes_state(defn_name) || self.ctx.defn_sret.contains(defn_name) {
+            eprintln!(
+                "warning: defn `{defn_name}` is stateful — a function value carries no state \
+                 channel (the closure ABI has no hidden %state). The bridge cannot forward \
+                 state; wrap the logic in a stateless defn or pass a closure instead."
+            );
+        }
+        self.ctx
+            .pending_defn_bridges
+            .push(crate::backend::llvm::context::PendingDefnBridge {
+                symbol: symbol.clone(),
+                defn: defn_name.to_string(),
+                param_tys,
+                ret_ty,
+            });
+        let alloc = self.fun.gen_reg();
+        writeln!(out, "{}{}_p = call ptr @malloc(i64 8)", indent, alloc).ok();
+        writeln!(out, "{}{} = ptrtoint ptr {}_p to i64", indent, alloc, alloc).ok();
+        let env_p = self.fun.gen_reg();
+        self.inttoptr_word(out, indent, &env_p, &alloc);
+        let fn_reg = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{}{} = ptrtoint ptr @{} to i64",
+            indent, fn_reg, symbol
+        )
+        .ok();
+        writeln!(out, "{}store i64 {}, ptr {}", indent, fn_reg, env_p).ok();
+        TypedRegister {
+            name: alloc,
+            ty: Type::int(),
+        }
+    }
+
     pub(super) fn emit_task_spawn(
         &mut self,
         out: &mut String,
@@ -9843,6 +9994,26 @@ impl LlvmBackend {
                             {
                                 return Some(reg);
                             }
+                        }
+                    }
+                    // 2026-12-02 (#202 re-disposition): a DEFN NAME passed as
+                    // an argument at a function-typed parameter position
+                    // (`apply1(inc, 5)`) is lowered to the env-block
+                    // representation a lambda produces — a heap `[fn_ptr]`
+                    // block whose slot 0 holds the defn's symbol. The callee
+                    // receives an i64 handle and calls it through the same
+                    // indirect-closure machinery (`emit_closure_indirect_call`);
+                    // a zero-capture defn closure and a lambda share the
+                    // layout. A LOCAL of the same name (a let-bound closure
+                    // value) is NOT taken here — its register already holds
+                    // the env address and the normal marshaling applies.
+                    if let crate::ast::Expr::Identifier(arg_name) = a {
+                        let param_ty = fn_params.as_ref().and_then(|p| p.get(i));
+                        if matches!(param_ty, Some(Type::Function(_, _)))
+                            && self.get_local(arg_name).is_none()
+                            && self.ctx.defn_params.contains_key(arg_name)
+                        {
+                            return Some(self.emit_defn_as_closure_value(out, indent, arg_name));
                         }
                     }
                     // 2026-10-23 (nested enum layout): an enum-typed
@@ -11093,32 +11264,7 @@ impl LlvmBackend {
         // was `wrap_union_value`d on an undefined register (`use of undefined
         // value '%t295'`). The result is void; no boxing, no phi.
         let has_void = probe_types.iter().any(|t| matches!(t, Type::Void));
-        // 2026-12-02 (issue #204): a mismatch between two INTEGER-category arms
-        // is REPRESENTATIONAL, not structural. A boxed scalar binding reports
-        // `Int` (the word it lives in) while the same value UNBOXED — an enum
-        // payload decode, a literal — reports its declared narrow type
-        // (`Bool` → `i8`). Boxing such a pair into a tagged union is wrong
-        // twice over: the payload store mixes the `i8` value with the union's
-        // `i64` slot (invalid IR), and the phi then carries the union HANDLE,
-        // so the declared `Bool` consumer reads a pointer's low byte instead of
-        // the value. `json_get_value`'s `match { BoolVal(b) => b, _ => def }` is
-        // this shape. The arms merge at the FIRST arm's representation — the
-        // phi type the homogeneous path already picks — and every later arm
-        // lands on it.
-        let scalar_merge = !has_void
-            && synth_members.len() > 1
-            && synth_members
-                .iter()
-                .all(|t| self.llvm_type(t).starts_with('i'));
-        let scalar_merge_ll = if scalar_merge {
-            probe_types
-                .first()
-                .map(|t| self.llvm_ret_abi_type(t))
-                .filter(|w| w.starts_with('i'))
-        } else {
-            None
-        };
-        let heterogeneous = !has_void && synth_members.len() > 1 && scalar_merge_ll.is_none();
+        let heterogeneous = !has_void && synth_members.len() > 1;
         let synth_ty = Type::Union(synth_members);
 
         // Phase 2: the arm blocks. Each tail flushes INLINE — every block
@@ -11126,6 +11272,25 @@ impl LlvmBackend {
         // its value into `synth_ty` ahead of the branch so the phi merges
         // uniform i64 tagged handles.
         let mut phi_incoming: Vec<(String, String, crate::ast::Type)> = Vec::with_capacity(n);
+        // 2026-12-01 (#190): a struct-typed match result must be heap-
+        // allocated in every arm — the stack frame image dies when the
+        // function returns, so a `ptrtoint` handle to it would be dangling.
+        // Set the flag before the arm loop; `struct_image_placement` reads it.
+        let saved_flag = self.fun.match_arm_return_struct;
+        // 2026-12-01 (#190): a STRUCT-typed match result must be heap-
+        // allocated in every arm — the stack frame image dies when the
+        // function returns, so a `ptrtoint` handle to it would be
+        // dangling. Enums are NOT structs (they are tagged unions), so they
+        // are excluded.
+        self.fun.match_arm_return_struct = match match_result_hint.as_ref() {
+            Some(Type::Custom(name)) => {
+                !self.is_enum_type_name(name) && self.ctx.struct_types.contains_key(name)
+            }
+            Some(Type::Applied(name, _)) => {
+                !self.is_enum_type_name(name) && self.ctx.struct_types.contains_key(name)
+            }
+            _ => false,
+        };
         for i in 0..n {
             writeln!(out, "{}:", arm_labels[i]).ok();
             self.fun.cur_block = Some(arm_labels[i].clone());
@@ -11197,12 +11362,54 @@ impl LlvmBackend {
                 .unwrap_or_else(|| arm_labels[i].clone());
             let mut reg = body_reg.name.clone();
             let mut ty = body_reg.ty.clone();
-            if let Some(merge_ll) = scalar_merge_ll.as_deref() {
-                // A scalar arm lands at the merge representation: a boxed
-                // scalar binding is the word while the first arm's type may be
-                // narrow (`Bool` → `i8`), or vice versa (issue #204).
-                reg = self.adapt_emitted_to_width(out, indent, &reg, merge_ll);
-            } else if heterogeneous && ty != synth_ty {
+            // 2026-12-01 (#190): a struct-typed match result must be heap-
+            // allocated in every arm — the stack frame image dies when the
+            // function returns, so a `ptrtoint` handle to it would be
+            // dangling. Copy the struct to a heap-allocated object and return
+            // the copy's handle.
+            // 2026-12-01 (#190): only copy the struct when the match is at
+            // the TOP LEVEL of a defn that returns the struct directly. If
+            // the match is on an ENUM (e.g. `unwrap` on a
+            // `Result<T, E>` where `T` is a struct), the enum's tag points
+            // to the original frame image, so copying the struct would break
+            // the enum. Check the scrutinee type — if it's an enum, skip the
+            // copy.
+            let scrut_is_enum = match &scrut.ty {
+                Type::Custom(name) => self.is_enum_type_name(name),
+                Type::Applied(name, _) => self.is_enum_type_name(name),
+                _ => false,
+            };
+            if self.fun.match_arm_return_struct
+                && !scrut_is_enum
+                && matches!(body_reg.ty, Type::Custom(_) | Type::Applied(_, _))
+            {
+                let type_name = match &ty {
+                    Type::Custom(name) => name.clone(),
+                    Type::Applied(name, _) => name.clone(),
+                    _ => unreachable!("struct type without name"),
+                };
+                let size = self.struct_type_size(&type_name);
+                let ptr_reg = self.fun.gen_reg();
+                let copy_reg = self.fun.gen_reg();
+                // The body register is the boxed-word handle (ptrtoint of the
+                // frame image). Convert it back through the width it was EMITTED
+                // at, copy into a fresh image, and hand out that image's handle.
+                self.inttoptr_word(out, indent, &ptr_reg, &body_reg.name);
+                self.emit_struct_image_alloc(out, indent, &copy_reg, (size, false, false, false));
+                self.emit_memcpy(out, indent, &copy_reg, &ptr_reg, &size.to_string());
+                let result_reg = self.fun.gen_reg();
+                let hw = self.llvm_ret_abi_type(&ty);
+                writeln!(
+                    out,
+                    "{}  {} = ptrtoint ptr {} to {}",
+                    indent, result_reg, copy_reg, hw
+                )
+                .ok();
+                self.fun.record_value_width(&result_reg, &hw);
+                reg = result_reg;
+                ty = ty; // keep the struct type
+            }
+            if heterogeneous && ty != synth_ty {
                 let wrapped = self.wrap_union_value(out, indent, &body_reg, &synth_ty);
                 reg = wrapped.name;
                 ty = wrapped.ty;
@@ -11241,41 +11448,32 @@ impl LlvmBackend {
         if heterogeneous {
             result_ty = synth_ty;
         }
-        // 2026-12-02 (issue #204): a scalar-merged match's result type and phi
-        // type are decided by the FIRST arm, and every arm was landed on that
-        // representation above — take both from the same probe fact so the phi
-        // can never disagree with its edges.
-        if scalar_merge_ll.is_some() {
-            result_ty = probe_types
-                .first()
-                .cloned()
-                .unwrap_or_else(crate::ast::Type::int);
-        }
         // 2026-10-05 (json.bv): a match with any void arm yields no value —
         // force the void path (no phi, no boxing).
-        //
-        // 2026-12-01 (#188): the phi merges arm VALUES, so its LLVM type must
-        // be the value representation, not `llvm_type`. For a `struct` the two
-        // disagree: `llvm_type(struct) == "ptr"` is the PARAMETER ABI (a boxed
-        // image pointer), while a struct value produced (payload decode, call
-        // result, literal) and transferred (return, argument) is the boxed
-        // `i{int_bits}` word — `llvm_ret_abi_type` (see BUGS.md #177, which
-        // records that only structs carry this mismatch). Binding an enum
-        // `Ok(v)` payload to its declared struct type therefore left the phi
-        // `ptr` over an `i64` incoming edge (`'%tN' defined with type 'i64' but
-        // expected 'ptr'`) whenever a function-returned `Result<S, E>` was
-        // destructured. Using the value representation keeps the phi, the arm
-        // edges, and the enclosing `ret` on one type; for every non-struct
-        // result `llvm_ret_abi_type == llvm_type`, so the emission is
-        // unchanged.
-        let llvm_ty = if has_void {
+        let mut llvm_ty = if has_void {
             result_ty = Type::void();
             "void".to_string()
-        } else if let Some(merge_ll) = scalar_merge_ll.clone() {
-            merge_ll
         } else {
-            self.match_merge_phi_llvm_ty(out, &result_ty, &phi_incoming)
+            // 2026-12-01 (issue #188): a struct-typed match result is
+            // returned as an i64 box (the heap-allocated handle), NOT as a
+            // raw `ptr`. `llvm_type` returns `"ptr"` for a struct, which
+            // contradicts the `define i64` and the i64 phi incoming values.
+            // Use `llvm_ret_abi_type`, which returns `"i64"` for structs.
+            self.llvm_ret_abi_type(&result_ty)
         };
+        // 2026-12-01 (issues #191/#194, Golden Rule 26): the merge phi's width
+        // is a fact about what the arms EMITTED, not about the arm's declared
+        // type. A `Ptr<Int>` arm binding lost its pointer type on the way in
+        // (the pattern binds the handle as `Int`), so the type-derived answer
+        // said `i32` on wasm32 while the register was the i64 #96 handle — a
+        // `phi i32 [ … %ac0 ]` over an i64 operand, which only x86-64 hides
+        // because there the two widths coincide. When every incoming register
+        // AGREES on its record, that record decides.
+        if llvm_ty != "void"
+            && let Some(agreed) = self.agreed_incoming_width(out, &phi_incoming)
+        {
+            llvm_ty = agreed;
+        }
         // 2026-09-24 (BUGS.md void-match phi): a statement-position match
         // whose arms are all valueless (`match x { 0 => {hp[i]=3;}; _ => {};};`)
         // probes as Void — emitting `phi void` is invalid LLVM ("void type
@@ -11331,18 +11529,10 @@ impl LlvmBackend {
         self.fun.terminated = saved_terminated;
         writeln!(out, "{}:", end_label).ok();
         writeln!(out, "{}", phi).ok();
-        // 2026-12-01 (#188): the merge phi is a match-result PRODUCER, so its
-        // emitted width must enter the width channel like every other producer
-        // (the #177 call-result producer at `emit_user_call`). Its LLVM type is
-        // the value representation (`llvm_ret_abi_type`), not the Briev type's
-        // `llvm_type`: for a `struct` the latter is `ptr` (the parameter ABI)
-        // while the arm edges and this phi carry the boxed `i{int_bits}` word.
-        // Without the record a downstream consumer that marshals the result
-        // into a struct parameter falls back to `llvm_type(struct) == "ptr"`
-        // and forwards the `i64` handle as a `ptr` operand (`'%tN' defined as
-        // 'i64' but this instruction uses it as 'ptr'`). Recording the phi's
-        // width lets the marshaler inttoptr it, exactly as `unwrap`-then-pass
-        // already does.
+        // 2026-12-01 (issues #191/#194): the merge result is a producer too —
+        // record what was just emitted so the next consumer (a `term`, a call
+        // argument, a field store) answers its width question from the emission
+        // rather than from `llvm_type(result_ty)`.
         self.fun.record_value_width(v, llvm_ty.clone());
         // The merge block is now the insertion point — a nested caller must
         // cite THIS block as its phi predecessor, not our last arm.
@@ -11353,48 +11543,37 @@ impl LlvmBackend {
         }
     }
 
-    /// 2026-12-01 (#188 follow-up, F1): the LLVM type the `match` merge phi
-    /// must carry.
+    /// The width every arm register AGREED on in the emitted text, if any.
     ///
-    /// The phi merges arm VALUES, so its type is the arm registers' emitted
-    /// representation. `llvm_ret_abi_type(result_ty)` is the RETURN ABI: for a
-    /// `Ptr<T>` it spells `ptr`, while a `Ptr<T>` VALUE is the target-word
-    /// handle (`i{int_bits}`; the Ptr-returning call site in `emit_user_call`
-    /// ptrtoints it back). A plain binding arm (`match p { q => q }`) therefore
-    /// left the phi `ptr` over an `i64` incoming edge — invalid IR
-    /// (`'%ac0' defined with type 'i64' but expected 'ptr'`), a program that
-    /// built and ran before the #188 binding-type change.
-    ///
-    /// Prefer the recorded width of an incoming arm register — what the arm
-    /// actually emitted — when every arm agrees on an integer word; otherwise
-    /// keep the return ABI. A `String` arm records `ptr` (kept), and a struct
-    /// arm records `i64` (the ABI already says `i64`), so only the Ptr shape
-    /// moves. The recorded width is the one fact that cannot disagree with the
-    /// edge it describes (Golden Rule 26).
-    fn match_merge_phi_llvm_ty(
+    /// 2026-12-01 (issues #191/#194, Golden Rule 26): a merge phi is a claim about
+    /// the incoming VALUES, so its type must come from what was emitted for them —
+    /// never from the arm's declared Briev type, which can lose information (a
+    /// `Ptr<Int>` pattern binding arrives as `Int`). A disagreement means the arms
+    /// were not really uniform; the caller keeps its type-derived answer and the
+    /// verifier names the real defect.
+    fn agreed_incoming_width(
         &mut self,
         out: &str,
-        result_ty: &Type,
         incoming: &[(String, String, crate::ast::Type)],
-    ) -> String {
-        let abi = self.llvm_ret_abi_type(result_ty);
-        // Only the `ptr` ABI can disagree with an integer-word arm register.
-        if abi != "ptr" {
-            return abi;
-        }
+    ) -> Option<String> {
         self.harvest_emitted_widths(out);
-        let mut widths = incoming
-            .iter()
-            .filter_map(|(reg, _, _)| self.fun.value_width(reg));
-        let first = match widths.next() {
-            Some(w) if w.starts_with('i') => w.to_string(),
-            _ => return abi,
-        };
-        if widths.all(|w| *w == first) {
-            first
-        } else {
-            abi
+        let mut agreed: Option<String> = None;
+        for (reg, _, _) in incoming {
+            let Some(width) = self.fun.value_llvm_ty.get_current(reg).cloned() else {
+                continue;
+            };
+            // A float image is a value width, not the phi's integer box; leave
+            // those merges to the type-derived answer.
+            if width != "ptr" && !width.starts_with('i') {
+                return None;
+            }
+            match &agreed {
+                Some(seen) if *seen != width => return None,
+                Some(_) => {}
+                None => agreed = Some(width),
+            }
         }
+        agreed
     }
 
     /// Emit the i1 condition a pattern matches the scrutinee register.
@@ -11645,6 +11824,25 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-12-02 (issue #196): the type a whole-value match binding
+    /// (`Pattern::Binding` / `HirPattern` `K::Binding`) should carry. A binding
+    /// that captures an INLINE STRUCT scrutinee (concrete `BoxN` or generic
+    /// `Box<S>`) inherits the SCRUTINEE's type so a field projection (`z.n`)
+    /// resolves the struct layout instead of panicking on a non-struct Int
+    /// handle. Enums, pooled objects and non-struct scrutinees keep the
+    /// integer-handle type. A generic struct materializes its mono key first
+    /// so the substituted layout is registered before the check. Undo: bind
+    /// every whole-value match binding as `Type::int()` (the pre-#196 shape).
+    fn match_binding_type(&mut self, scrut_ty: &Type) -> Type {
+        if self.resolve_obj_key(scrut_ty).is_none() {
+            return Type::int();
+        }
+        if self.inline_struct_bytes(scrut_ty).is_some() {
+            return scrut_ty.clone();
+        }
+        Type::int()
+    }
+
     /// Bind a pattern's Binding names to the scrutinee register (or sub-values)
     /// so the arm body resolves them. Variant tag tests are emitted separately;
     /// discarded subpatterns require no payload materialization.
@@ -11658,28 +11856,16 @@ impl LlvmBackend {
     ) {
         match pat {
             crate::ast::Pattern::Binding(name) => {
-                // 2026-12-01 (#188 follow-up): bind the SCRUTINEE's declared
-                // type, not a hardcoded `Int`. The register is the scrutinee's
-                // value at its declared representation (`ptr` for a String),
-                // so an Int-typed binding made the merge phi `i64` over a
-                // `ptr` edge (`'%tN' defined with type 'ptr' but expected
-                // 'i64'`). The enum-variant arm below already resolves its
-                // payload type; the plain binding arm was never migrated.
+                let bty = self.match_binding_type(scrut_ty);
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun
-                    .last_val_types
-                    .insert(name.clone(), scrut_ty.clone());
+                self.fun.last_val_types.insert(name.clone(), bty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun
-                    .let_binding_types
-                    .insert(name.clone(), scrut_ty.clone());
-                self.fun
-                    .let_original_types
-                    .insert(name.clone(), scrut_ty.clone());
+                self.fun.let_binding_types.insert(name.clone(), bty.clone());
+                self.fun.let_original_types.insert(name.clone(), bty);
             }
             // 2026-08-22 (Phase 3b): a typed sum binding UNBOXES the payload
             // at the member's representation — the arm body sees a genuine
@@ -12282,23 +12468,16 @@ impl LlvmBackend {
         let (scrut, scrut_ty) = (scrut.reg, scrut.ty);
         match &pat.kind {
             K::Binding(name) => {
-                // 2026-12-01 (#188 follow-up): bind the scrutinee's declared
-                // type, matching `bind_pattern` (AST) — see that arm.
+                let bty = self.match_binding_type(scrut_ty);
                 self.fun
                     .last_val_temps
                     .insert(name.clone(), scrut.to_string());
-                self.fun
-                    .last_val_types
-                    .insert(name.clone(), scrut_ty.clone());
+                self.fun.last_val_types.insert(name.clone(), bty.clone());
                 self.fun
                     .let_bindings
                     .insert(name.clone(), scrut.to_string());
-                self.fun
-                    .let_binding_types
-                    .insert(name.clone(), scrut_ty.clone());
-                self.fun
-                    .let_original_types
-                    .insert(name.clone(), scrut_ty.clone());
+                self.fun.let_binding_types.insert(name.clone(), bty.clone());
+                self.fun.let_original_types.insert(name.clone(), bty);
             }
             K::TypedBinding(name, ty) => {
                 let payload = self.unwrap_union_payload(out, indent, scrut, ty);
@@ -12326,6 +12505,7 @@ impl LlvmBackend {
             }
             _ => {}
         }
+        let _ = scrut_ty;
     }
 
     /// Resolve the current register for a name bound by `let` (or a pending
