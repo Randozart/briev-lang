@@ -183,43 +183,77 @@ defn json_encode_depth(value: JsonValue, depth: Int) -> Result<String,String> {
     }
 };
 
-defn json_encode_text(text: String, pos: Int, encoded: String) -> Result<String,String> {
-    when pos >= text::Length { term Ok(encoded+"\""); };
-    let byte: Int = char_at(text,pos) as Int;
-    when byte == 34 || byte == 92 {
-        term json_encode_text(text,pos+1,encoded+"\\"+text[pos:pos+1]);
+// 2026-12-04 (issue #216, codebender): json_encode_text was a per-character
+// recursion that built its result with `encoded + …`, so an n-byte string
+// allocated O(n²) bytes (96 KB → ~8.5 GB RSS, then SIGSEGV in _int_malloc).
+// It now appends into a StringBuilder (O(n) time and memory) and the scan is
+// a flat `foreach` over the bytes — a cursor skips the continuation bytes of a
+// multi-byte codepoint, so a 96 KB string is one stack frame, not 96 000.
+defn json_encode_text(text: String, pos: Int, prefix: String) -> Result<String,String> {
+    let b: StringBuilder = append_str(new_builder(), prefix);
+    term json_encode_segment(text, pos, b);
+};
+
+// json_encode_segment — the flat byte loop. `cursor` advances by the UTF-8
+// width of the codepoint at each position; the `i == cursor` guard processes
+// only the lead byte, so continuation bytes are copied as part of the whole
+// sequence. Malformed UTF-8 is rejected exactly as before.
+defn json_encode_segment(text: String, pos: Int, builder: StringBuilder) -> Result<String,String> {
+    let n: Int = text::Length;
+    let cursor: Int = pos;
+    let b: StringBuilder = builder;
+    foreach i in 0..n {
+        when i == cursor {
+            let byte: Int = char_at(text, i) as Int;
+            when byte == 34 || byte == 92 {
+                b = append_str(b, "\\");
+                b = append_char(b, char_at(text, i));
+                cursor = i + 1;
+            };
+            when byte < 32 {
+                let hex: String = "0123456789abcdef";
+                b = append_str(b, "\\u00");
+                b = append_str(b, hex[byte/16:byte/16+1]);
+                b = append_str(b, hex[byte%16:byte%16+1]);
+                cursor = i + 1;
+            };
+            when byte >= 32 && byte != 34 && byte != 92 {
+                let width: Int = json_utf8_width(text, i);
+                when width < 1 { term Err("invalid_utf8"); };
+                b = append_str(b, text[i:i+width]);
+                cursor = i + width;
+            };
+        };
     };
-    when byte < 32 {
-        let hex: String = "0123456789abcdef";
-        term json_encode_text(text,pos+1,encoded+"\\u00"+hex[byte/16:byte/16+1]+hex[byte%16:byte%16+1]);
-    };
-    let width: Int = json_utf8_width(text,pos);
-    when width < 1 { term Err("invalid_utf8"); };
-    term json_encode_text(text,pos+width,encoded+text[pos:pos+width]);
+    term Ok(json_builder_string(append_char(b, '"')));
 };
 
 defn json_encode_array(values: List<JsonValue>, depth: Int) -> Result<String,String> {
-    let encoded: String = "[";
-    foreach idx in 0..values::Length {
-        let entry: Result<String,String> = json_encode_depth(values[idx],depth);
+    let n: Int = values::Length;
+    let b: StringBuilder = append_char(new_builder(), '[');
+    foreach idx in 0..n {
+        let entry: Result<String,String> = json_encode_depth(values[idx], depth);
         when is_err(entry) { term entry; };
-        when idx > 0 { encoded = encoded+","; };
-        encoded = encoded+unwrap(entry);
+        when idx > 0 { b = append_char(b, ','); };
+        b = append_str(b, unwrap(entry));
     };
-    term Ok(encoded+"]");
+    term Ok(json_builder_string(append_char(b, ']')));
 };
 
 defn json_encode_object(pairs: List<(String,JsonValue)>, depth: Int) -> Result<String,String> {
-    let encoded: String = "{";
-    foreach idx in 0..pairs::Length {
-        let key: Result<String,String> = json_encode_text(pairs[idx].0,0,"\"");
+    let n: Int = pairs::Length;
+    let b: StringBuilder = append_char(new_builder(), '{');
+    foreach idx in 0..n {
+        let key: Result<String,String> = json_encode_text(pairs[idx].0, 0, "\"");
         when is_err(key) { term key; };
-        let entry: Result<String,String> = json_encode_depth(pairs[idx].1,depth);
+        let entry: Result<String,String> = json_encode_depth(pairs[idx].1, depth);
         when is_err(entry) { term entry; };
-        when idx > 0 { encoded = encoded+","; };
-        encoded = encoded+unwrap(key)+":"+unwrap(entry);
+        when idx > 0 { b = append_char(b, ','); };
+        b = append_str(b, unwrap(key));
+        b = append_char(b, ':');
+        b = append_str(b, unwrap(entry));
     };
-    term Ok(encoded+"}");
+    term Ok(json_builder_string(append_char(b, '}')));
 };
 
 // ===== Strict, bounded recursive descent =====

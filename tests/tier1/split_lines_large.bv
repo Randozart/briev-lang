@@ -1,0 +1,25 @@
+// spec: 16.3
+// Flat split_lines over a large input (issue #216). split_lines_loop recursed
+// once per byte and overflowed the stack on a ~200 KB file; the foreach scan
+// must keep stack use constant and split 20 000 lines correctly.
+import "std/os/fs.bv";
+import "std/string_builder.bv";
+
+let tick: Int = 0;
+node run [tick < 1][tick == 1] {
+    let sb = new_builder();
+    foreach k in 0..20000 {
+        sb = append_str(sb, "line-\n");
+    };
+    let data: String = to_string(sb);
+    let lines: List<String> = split_lines(data);
+    let count: Int = lines.Count#();
+    // count_lines must also keep flat stack use over the same 120 KB input.
+    let count2: Int = count_lines(data, 0, 0);
+    println!("split_lines_large count={} count_lines={} first={}", count, count2, lines[0]);
+    when count != 20000 || count2 != 20000 {
+        endprogram 1;
+    };
+    tick = 1;
+    endprogram;
+};

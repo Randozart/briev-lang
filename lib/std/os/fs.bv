@@ -255,23 +255,23 @@ defn count_lines(data: String, i: Int, lines: Int)
     term count_lines(data, i + 1, lines);
 };
 
+// split_lines — the file split on '\n' (a trailing newline yields no empty
+// tail piece; a missing final newline still yields the last line). 2026-12-04
+// (issue #216): was a txn that recursed once per byte and overflowed the
+// stack on a ~200 KB file. The flat foreach scan keeps stack use constant:
+// `last` marks the start of the current line and each '\n' pushes the slice.
 defn split_lines(data: String) [true] -> List<String> {
+    let n: Int = data::Length;
     let acc: List<String> = [];
-    term split_lines_loop(data, acc, 0, 0);
-};
-
-txn split_lines_loop(data: String, acc: List<String>, last: Int, i: Int)
-    [i >= 0 && last >= 0][i >= last] -> List<String> {
-    when i >= data::Length {
-        when last < i {
+    let last: Int = 0;
+    foreach i in 0..n {
+        when byte_at(data, i) == 10 {
             acc <- data[last:i];
+            last = i + 1;
         };
-        term acc;
     };
-    when byte_at(data, i) == 10 {
-        acc <- data[last:i];
-        last = i + 1;
+    when last < n {
+        acc <- data[last:n];
     };
-    i += 1;
-    term split_lines_loop(data, acc, last, i);
+    term acc;
 };
