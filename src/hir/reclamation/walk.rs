@@ -1367,21 +1367,31 @@ impl Builder<'_> {
         result
     }
 
-    fn intrinsic_helper_effects(&mut self, intrinsic: &str, args: &[Node], result: Node) {
+    /// 2026-11-11: include backend-inserted helper effects from the shared
+    /// intrinsic-helper registry. The registry carries no positional ABI
+    /// mapping, so each helper body enters the intrinsic's call closure (its
+    /// allocations and escapes are modeled) and its result feeds the intrinsic
+    /// result.
+    ///
+    /// 2026-12-04 (#218): do NOT feed a union of the intrinsic's arguments into
+    /// every helper parameter. The union crossed type-incompatible helpers — a
+    /// printed String was routed into the print family's byte-level
+    /// `stdout_byte(b: Int)`, whose body stores its parameter into the global
+    /// stdout buffer. That made the printed value look globally reachable and
+    /// forced every build-and-print callable to an escape barrier. Registry
+    /// helpers are sinks/scanners that own their fresh results (e.g.
+    /// `briev_str_substr` allocates and copies), so entering their bodies with
+    /// opaque inputs models their real effects without inventing cross-type
+    /// aliases. A helper whose body is unavailable still rejects closed-call
+    /// ownership via `unmodeled_helpers`.
+    fn intrinsic_helper_effects(&mut self, intrinsic: &str, result: Node) {
         let helpers = crate::analysis::defn_liveness::intrinsic_helpers(intrinsic);
-        if helpers.is_empty() {
-            return;
-        }
-        let arguments = self.graph.unknown_value();
-        for arg in args {
-            self.graph.copy(*arg, arguments);
-        }
         for helper in helpers {
-            self.record_helper_effect(helper, arguments, result);
+            self.record_helper_effect(helper, result);
         }
     }
 
-    fn record_helper_effect(&mut self, helper: &str, arguments: Node, result: Node) {
+    fn record_helper_effect(&mut self, helper: &str, result: Node) {
         let Some(callable) = self.graph.callables.get(helper).cloned() else {
             self.graph.unmodeled_helpers.insert(self.owner.into());
             return;
@@ -1392,9 +1402,6 @@ impl Builder<'_> {
             .unwrap()
             .calls
             .insert(helper.into());
-        for param in callable.params {
-            self.graph.copy(arguments, param);
-        }
         self.graph.copy(callable.result, result);
         build_owner(self.graph, helper);
     }
@@ -1520,7 +1527,7 @@ impl Builder<'_> {
 
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {
         let result = self.graph.unknown_value();
-        self.intrinsic_helper_effects(name, args, result);
+        self.intrinsic_helper_effects(name, result);
         match name {
             "Alloc#" | "Malloc#" => {
                 if args.len() != 1 {
@@ -1559,11 +1566,9 @@ impl Builder<'_> {
                 }
             }
             "Print#" => {
-                for arg in args {
-                    self.graph
-                        .constraints
-                        .push(Constraint::EscapeContents(*arg));
-                }
+                // 2026-12-04 (#218): parity with the AST walk — Print# is a
+                // write-only sink (write(2) copies the bytes, retains nothing),
+                // so its contents do not escape. Liveness stays separate.
             }
             "Environ#" => {
                 self.graph.points[result].insert(result);

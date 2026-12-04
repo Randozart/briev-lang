@@ -1288,11 +1288,16 @@ storage provenance, the container's owner became an escape barrier, and the
 frame was suspended without reclaiming the storage (the load-harness collector's
 per-sample leak). `container_storage` is the sole exclusion set; add any future
 storage-only relation to it rather than to `memory`. Intrinsic helper effects enter the graph through the
-shared `intrinsic_helpers` registry: a union of the intrinsic's arguments
-conservatively feeds every helper parameter and the helper result feeds the
-intrinsic result. A helper whose body is unavailable rejects closed ownership.
-This also models persistent output-buffer publication, so a region that prints
-is not closed.
+shared `intrinsic_helpers` registry: every helper body joins the intrinsic's
+call closure (so its allocations and escapes are modeled) and the helper result
+feeds the intrinsic result. A helper whose body is unavailable rejects closed
+ownership. Intrinsic arguments are **not** fed into helper parameters: the
+registry has no positional ABI mapping, and a union across helpers crossed
+type-incompatible sinks — a printed String reached the byte-level
+`stdout_byte`, whose body stores its parameter into the global stdout buffer,
+falsely escaping the value (#218). Entering each helper with opaque inputs
+keeps the persistent-output-buffer publication (so a region that prints is not
+closed) without inventing cross-type aliases.
 
 The LLVM consumer pushes a separate private closed-owner record beside the
 ordinary three-pointer frame. Allocation adoption selects the nearest closed

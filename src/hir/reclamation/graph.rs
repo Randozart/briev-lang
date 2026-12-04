@@ -268,20 +268,22 @@ impl Graph {
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
+        // 2026-12-04 (#218): mirror of `analysis::reclamation::Graph::syscall`.
+        // A proven synchronously-borrowing syscall copies/reads its buffers and
+        // retains nothing, so the arguments do not escape. Unknown numbers stay
+        // capturing.
         let numbers = &self.constants[number];
         let borrowed = !self.inexact_constants.contains(&number)
             && !numbers.is_empty()
             && numbers
                 .iter()
                 .all(|number| self.syscall_borrows(*number, args));
+        if borrowed {
+            return false;
+        }
         let mut refs = NodeSet::new();
         for arg in args {
-            let values = if borrowed {
-                self.contents(*arg)
-            } else {
-                self.points[*arg].clone()
-            };
-            refs.union_with(&values);
+            refs.union_with(&self.points[*arg]);
         }
         extend(&mut self.escaped, refs.iter())
     }

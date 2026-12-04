@@ -98,7 +98,10 @@ fn single_bindings_do_not_alias_their_collection_elements() {
             let pointer: Ptr = Malloc#(8);
             Store#(pointer,42,8);
             values <- pointer;
-            term SysCall#(1,1,values[0],8);
+            // 2026-12-04 (#218): a borrowing write no longer escapes, so read
+            // the element's contents and pass them to a capturing sink; this
+            // still fails if a single binding aliases its collection elements.
+            term SysCall#(999999,1,Load#(values[0],8),8);
         };
         let done: Bool = false;
         node main [!done][done] { inspect(); done = true; endprogram; };

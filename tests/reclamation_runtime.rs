@@ -76,6 +76,33 @@ fn collection_element_reads_do_not_escape_their_container() {
     assert_memcheck_if_available(&binary);
 }
 
+/// 2026-12-04 (#218): a callable that builds a String and prints it must lower
+/// as a reclaimable region. Print# is a write-only sink and write(2) borrows
+/// synchronously, so neither retains the payload. While either was recorded as
+/// an escape, `step` became a barrier and every iteration's allocation went
+/// through untracked malloc, so resident memory grew linearly with the print
+/// count.
+#[test]
+fn printed_allocations_are_reclaimed() {
+    let (_directory, binary) = build_native_fixture("reclamation_printed_allocation");
+    let result = Command::new("timeout")
+        .arg("60")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "printed allocations grew without bound: {:?}: {}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        result.stdout.ends_with(b"printed_regions_ok\n"),
+        "missing completion marker; output tail: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}
+
 fn assert_memcheck_if_available(binary: &std::path::Path) {
     if Command::new("valgrind").arg("--version").output().is_err() {
         return;
