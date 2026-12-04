@@ -162,6 +162,18 @@ defn clear(builder: StringBuilder) [true][term.used == 0 && term.chars == 0] -> 
     term StringBuilder { ptr: builder.ptr, used: 0, cap: builder.cap, chars: 0 };
 };
 
+// builder_free - release the builder's Malloc#'d byte buffer.
+//
+// 2026-12-04 (#216): the buffer comes from Malloc# (not Alloc#), so it is NOT
+// reclaimed with the arena — a builder discarded without this call leaks its
+// final block. Call it exactly once, after the last append/to_string and only
+// when the builder will not be reused; `to_string` copies, so the String it
+// returned stays valid. `ptr` is not zeroed, so a second call would double-free.
+defn builder_free(builder: StringBuilder) [true] -> Void {
+    Free#(builder.ptr as Ptr);
+    term;
+};
+
 // ===== METADATA =====
 
 // len - the number of UTF-8 codepoints buffered (the historic semantics;

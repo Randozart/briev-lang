@@ -1,3 +1,55 @@
+## 2026-12-04 — StringBuilder leaks its Malloc#'d buffer after `to_string` (issue #216 follow-up, OPEN)
+
+`std/string_builder.bv` now owns a real `Malloc#`-allocated byte buffer and
+grows it geometrically (issue #216), which removes the O(n²) `buffer + s`
+accumulation. `builder_ensure` correctly `Free#`s the OLD block on growth, and
+`to_string` copies the live bytes out — but nothing releases the FINAL block.
+`to_string` is documented as leaving the builder usable, so it cannot free it.
+
+Consequence: every completed builder leaks `cap` bytes (up to ~2×n). All current
+call sites convert in terminal position (`term to_string(sb)`, or a `let s =
+to_string(sb)` after which the builder is dead), so the leak is one buffer per
+conversion — e.g. a 200 KB `json_encode_text` retains ~256 KB for the process
+lifetime. In a long-running server that is an unbounded leak.
+
+The pre-#216 builder accumulated with `String + String` (arena storage), so it
+did NOT leak; this is the one regression the O(n) rewrite introduced.
+
+### Fix sketch (next lap)
+
+1. Add the paired converting form next to `to_string`:
+
+```briev
+// into_string - to_string + builder_free: for a builder that is NOT reused.
+defn into_string(builder: StringBuilder)
+    [true][CharCount#(term) == builder.chars && term::Length == builder.used]
+    -> String
+{
+    let s: String = to_string(builder);
+    builder_free(builder);
+    term s;
+};
+```
+
+2. Migrate every TERMINAL site from `to_string`/`builder_to_string`/
+   `json_builder_string` to `into_string` (audit first — a site that appends
+   after conversion must keep `to_string`):
+   - `lib/std/json.bv` 228, 240, 256, 313
+   - `lib/std/string.bv` 491, 515, 554, 564, 574
+   - `lib/std/char.bv` 20
+   - `lib/compiler/token.bv` 318, `lib/compiler/lexer.bv` 280,
+     `lib/compiler/typechecker.bv` 818
+   - `tests/tier1/json_encode_large.bv`, `split_lines_large.bv`,
+     `test_stringbuilder.bv`
+
+3. Verify with `tests/json_split_large.rs` (it already asserts a bounded RSS
+   ceiling; tighten the ceiling to catch a per-call leak) plus the tier1 corpus.
+
+Done in this commit: `builder_free` is added and `std/io/logging.bv`'s
+`log_line` — whose comment already CLAIMED "the builder is Malloc-backed and
+freed before return" while freeing only the copied String — now actually calls
+it.
+
 ## 2026-12-04 — bare struct `let` / struct-returning match read uninitialised handles (issue #194, FIXED)
 
 Two fixtures from the #194/#190 wave (`struct_bare_let_storage`,

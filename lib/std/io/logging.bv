@@ -46,8 +46,9 @@ defn log_set_level(level: Int) [level >= 0 && level <= 3] -> Void {
     term;
 };
 
-// log_line - emit `<tag> <msg>\n` to stderr in ONE write. The builder is
-// Malloc-backed and freed before return; nothing outlives the call.
+// log_line - emit `<tag> <msg>\n` to stderr in ONE write. Both the builder's
+// Malloc-backed buffer and the copied String are freed before return; nothing
+// outlives the call.
 defn log_line(tag: String, msg: String) -> Void {
     let sb: StringBuilder = new_builder();
     sb = append_str(sb, tag);
@@ -55,6 +56,9 @@ defn log_line(tag: String, msg: String) -> Void {
     sb = append_str(sb, msg);
     sb = append_str(sb, "\n");
     let line: String = to_string(sb);
+    // 2026-12-04 (#216): the buffer is Malloc#'d, so it is NOT reclaimed with
+    // the arena — release it explicitly or every log line leaks `cap` bytes.
+    builder_free(sb);
     let _r: Int = eprint_str(line);
     Free#(line as Ptr<Bit<8>>);
     term;
