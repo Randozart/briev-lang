@@ -76,6 +76,34 @@ fn collection_element_reads_do_not_escape_their_container() {
     assert_memcheck_if_available(&binary);
 }
 
+/// 2026-12-04: printing is a synchronous write sink — the callee borrows its
+/// argument and never retains it. Modelling the printed argument as escaping
+/// made every printing function an escape barrier, so its frame was suspended
+/// on entry and each call leaked the string it had just built (#218). The
+/// fixture samples its own RSS across 50k build-and-print iterations and fails
+/// when the region's frame is not reclaimed.
+#[test]
+fn printing_a_locally_built_string_stays_a_reclaimable_region() {
+    let (_directory, binary) = build_native_fixture("reclamation_print_loop");
+    let result = Command::new("timeout")
+        .arg("120")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success(),
+        "print-loop RSS probe failed ({:?}):\n{}",
+        result.status,
+        stdout
+    );
+    assert!(
+        stdout.ends_with("print_regions_ok\n"),
+        "unexpected tail: {:?}",
+        &stdout[stdout.len().saturating_sub(64)..]
+    );
+}
+
 fn assert_memcheck_if_available(binary: &std::path::Path) {
     if Command::new("valgrind").arg("--version").output().is_err() {
         return;

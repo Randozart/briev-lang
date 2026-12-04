@@ -1,3 +1,59 @@
+## 2026-12-04 — a build-and-print loop leaked unboundedly: printing modelled as escape (issue #218, FIXED)
+
+A defn that built a `String` and printed it leaked one allocation per call. At
+30 M iterations the repro's RSS climbed monotonically instead of settling; the
+emitted body used `__briev_region_suspend` rather than
+`__briev_region_enter`/`__briev_region_leave`.
+
+### Root cause
+
+`Print#` is an intrinsic, so reclamation modelled it through
+`intrinsic_helper_effects`, which copied the intrinsic's arguments into a
+synthetic node and `copy(arguments, param)` for **every** helper in
+`intrinsic_helpers("Print#")` — `print_str`, `stdout_byte`, `int_to_str`,
+`str_to_int`, `briev_str_substr`, `rt_free`, the rest. `copy` is an alias edge,
+so the printed string became reachable from `int_to_str`'s incoming parameter
+(external storage, seeded inexact). The allocation's owner entered
+`escape_barriers`, `classify()` reported "result image or payload can be
+caller-owned", and the whole defn was emitted as a barrier.
+
+The family row serves **liveness rooting** — it must stay reachable — which
+needs call edges only. Argument escape is a different fact, and it is false
+here: `Print#` writes through `write(2)`, which borrows the buffer for the call
+and retains nothing.
+
+A second false positive sat in `Graph::syscall`: the synchronously-borrowing
+branch escaped the argument's *contents*, contradicting
+`config/memory-effects.toml` (`synchronous_borrowing`), whose whole purpose is
+to say the interface copies during the call.
+
+### Fix
+
+Both walkers (`src/analysis/reclamation/walk.rs`, `src/hir/reclamation/walk.rs`)
+changed identically, so `plan_parity` holds:
+
+1. `helper_argument_node(intrinsic, args)` returns `None` for `Print#`.
+   `record_helper_effect` keeps the call edge unconditionally and copies into
+the helper parameters only when the node exists.
+2. `Print#`'s `Constraint::EscapeContents` push is deleted. `EscapeContents`
+is not inert — `solve()` folds it into `escaped` — so it was a second
+independent escape source for the printed argument.
+3. `Graph::syscall` returns without escaping when every constant number is
+synchronously borrowing; unknown/unproved numbers stay capturing.
+
+### Evidence
+
+`tests/fixtures/load/reclamation_print_loop.bv` samples `/proc/self/statm`
+across 50 000 build-and-print iterations and exits 3 past a 128-page growth
+bound. Before the fix `@emit_row` emitted `__briev_region_suspend` and the
+fixture exited 3; after, it emits `__briev_region_enter`/`_leave` and exits 0.
+The 30 M-iteration repro holds RSS at 1780 kB across t = 1…5 s. Regression:
+`tests/reclamation_runtime.rs::printing_a_locally_built_string_stays_a_reclaimable_region`.
+
+`stdout_byte`'s lazy `Alloc#(STDOUT_CAP)` in `lib/std/cast_lanes.bv` still
+classifies as a barrier, but it is a one-time allocation and does not leak;
+that static-global cleanup is separate work.
+
 ## 2026-12-04 — `Alloc#(n<=8)` in a node body lowered to a null pointer (issue #208, FIXED)
 
 The issue's repro — `let b: Int = Alloc#(1) as Int; Store#(b, 7, 1); …`

@@ -1,0 +1,62 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// Printing is a synchronous write sink: the callee borrows its argument for the
+// duration of the call and never retains it. Modelling the printed argument as
+// escaping made every printing function an escape barrier, so its frame was
+// suspended on entry and each call leaked the string it had just built.
+//
+// 2026-12-04: regression for #218. A defn that builds a string locally and
+// prints it must stay a reclaimable region; RSS sampling below proves the loop
+// does not grow.
+//
+// Linux statm field two is current resident memory in pages.
+import { to_c_string } from "std/string_c.bv";
+import "std/io.bv";
+
+defn rss_pages() -> Int {
+    let path: Int = to_c_string("/proc/self/statm");
+    let fd: Int = SysCall#(2, path, 0, 0);
+    when fd < 0 { endprogram 2; };
+    let buf: Int = Alloc#(4096) as Int;
+    let count: Int = SysCall#(0, fd, buf, 4096);
+    let closed: Int = SysCall#(3, fd);
+    when count <= 0 || closed != 0 { endprogram 2; };
+    let field: Int = 0;
+    let pages: Int = 0;
+    foreach index in 0..count {
+        let byte: Int = Load#(buf + index, 1);
+        when byte == 32 { field += 1; };
+        when field == 1 && byte != 32 {
+            when byte < 48 || byte > 57 { endprogram 2; };
+            pages = pages * 10 + byte - 48;
+        };
+    };
+    when pages <= 0 { endprogram 2; };
+    term pages;
+};
+
+// Builds a row, prints it, and discards it — the shape that used to leak.
+defn emit_row(index: Int) -> Void {
+    let text: String = "row-" + (index as String) + " ................";
+    print!("{}\n",text);
+    term;
+};
+
+defn emit_rows(count: Int) -> Void {
+    foreach index in 0..count { emit_row(index); };
+    term;
+};
+
+let done: Bool = false;
+node main [!done][done] {
+    let warmup: Int = rss_pages();
+    emit_rows(16);
+    let before: Int = rss_pages();
+    emit_rows(50000);
+    let after: Int = rss_pages();
+    when warmup <= 0 || before <= 0 || after > before + 128 { endprogram 3; };
+    println!("print_regions_ok");
+    done = true;
+    endprogram;
+};

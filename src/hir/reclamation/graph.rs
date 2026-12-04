@@ -151,7 +151,8 @@ impl Graph {
     }
 
     pub(super) fn solve(&mut self) {
-        self.publication.resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
+        self.publication
+            .resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
         while self.propagate_once() {}
         for constraint in self.constraints.clone() {
             match constraint {
@@ -268,20 +269,26 @@ impl Graph {
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
+        // 2026-12-04 (#218): a synchronously-borrowing interface copies its
+        // buffers during the call and retains nothing, so it licenses
+        // reclamation of the arguments' owned contents. The old body marked
+        // the argument as escaping even in the borrowed case (contents when
+        // borrowed, points otherwise — both escape), which made every tracked
+        // buffer handed to a write/read barrier its owner: a build-and-print
+        // loop leaked unboundedly. Unknown and unproved numbers stay
+        // capturing, as before.
         let numbers = &self.constants[number];
-        let borrowed = !self.inexact_constants.contains(&number)
+        if !self.inexact_constants.contains(&number)
             && !numbers.is_empty()
             && numbers
                 .iter()
-                .all(|number| self.syscall_borrows(*number, args));
+                .all(|number| self.syscall_borrows(*number, args))
+        {
+            return false;
+        }
         let mut refs = NodeSet::new();
         for arg in args {
-            let values = if borrowed {
-                self.contents(*arg)
-            } else {
-                self.points[*arg].clone()
-            };
-            refs.union_with(&values);
+            refs.union_with(&self.points[*arg].clone());
         }
         extend(&mut self.escaped, refs.iter())
     }

@@ -1267,17 +1267,22 @@ impl Builder<'_> {
         if !self.graph.bodies.contains_key(target) {
             return;
         }
-        let args = arguments.iter().map(|arg| {
-            let parameter = projection_root_and_path(arg).and_then(|(root, _)| match root {
-                Expr::Identifier(name) => self.parameter_index(name),
-                _ => None,
-            });
-            let local = match arg {
-                Expr::Identifier(name) if !self.param_names.contains(name) => self.bindings.get(name).copied(),
-                _ => None,
-            };
-            Argument { parameter, local }
-        }).collect();
+        let args = arguments
+            .iter()
+            .map(|arg| {
+                let parameter = projection_root_and_path(arg).and_then(|(root, _)| match root {
+                    Expr::Identifier(name) => self.parameter_index(name),
+                    _ => None,
+                });
+                let local = match arg {
+                    Expr::Identifier(name) if !self.param_names.contains(name) => {
+                        self.bindings.get(name).copied()
+                    }
+                    _ => None,
+                };
+                Argument { parameter, local }
+            })
+            .collect();
         self.graph.publication.call(self.owner, target, args);
     }
 
@@ -1293,7 +1298,12 @@ impl Builder<'_> {
     }
 
     fn parameter_index(&self, name: &str) -> Option<usize> {
-        self.graph.bodies.get(self.owner)?.0.iter().position(|(param, _)| param == name)
+        self.graph
+            .bodies
+            .get(self.owner)?
+            .0
+            .iter()
+            .position(|(param, _)| param == name)
     }
 
     fn free_member_target(&self, name: &str, arguments: &[Expr]) -> Option<String> {
@@ -1425,11 +1435,12 @@ impl Builder<'_> {
                 }
             }
             "Print#" => {
-                for arg in args {
-                    self.graph
-                        .constraints
-                        .push(Constraint::EscapeContents(*arg));
-                }
+                // 2026-12-04 (#218): Print# is a write-only sink — the bytes
+                // go through write(2) and the pointer is not retained. The
+                // old EscapeContents marked the argument as escaping, which
+                // barriered the allocation owner and made build-and-print
+                // loops leak unboundedly. Observable side effect (DCE guard)
+                // comes from the signature table, not from escape.
             }
             "Environ#" => {
                 self.graph.points[result].insert(result);
@@ -1476,16 +1487,41 @@ impl Builder<'_> {
         if helpers.is_empty() {
             return;
         }
-        let arguments = self.graph.unknown_value();
-        for arg in args {
-            self.graph.copy(*arg, arguments);
-        }
+        let arguments = self.helper_argument_node(intrinsic, args);
         for helper in helpers {
             self.record_helper_effect(helper, arguments, result);
         }
     }
 
-    fn record_helper_effect(&mut self, helper: &str, arguments: Node, result: Option<Node>) {
+    /// The node standing for the intrinsic's arguments inside its helper
+    /// family, or `None` when the family must not model argument escape.
+    ///
+    /// 2026-12-04 (#218): `Print#` is a synchronous write sink — `write(2)`
+    /// borrows the buffer for the duration of the call and retains nothing.
+    /// Its helper family (`int_to_str`, `str_to_int`, `briev_str_substr`, the
+    /// `stdout_*` lane) roots liveness but does not store the argument, so
+    /// copying the printed node into their parameters made every owner of a
+    /// printed string an escape barrier. Liveness edges are recorded
+    /// separately by `record_helper_effect`; only the argument copy is
+    /// withheld. Undo: drop the `Print#` arm so every intrinsic shares one
+    /// argument node again.
+    fn helper_argument_node(&mut self, intrinsic: &str, args: &[Node]) -> Option<Node> {
+        if intrinsic == "Print#" {
+            return None;
+        }
+        let arguments = self.graph.unknown_value();
+        for arg in args {
+            self.graph.copy(*arg, arguments);
+        }
+        Some(arguments)
+    }
+
+    fn record_helper_effect(
+        &mut self,
+        helper: &str,
+        arguments: Option<Node>,
+        result: Option<Node>,
+    ) {
         let Some(callable) = self.graph.callables.get(helper).cloned() else {
             self.graph.unmodeled_helpers.insert(self.owner.into());
             return;
@@ -1496,8 +1532,10 @@ impl Builder<'_> {
             .unwrap()
             .calls
             .insert(helper.into());
-        for param in callable.params {
-            self.graph.copy(arguments, param);
+        if let Some(arguments) = arguments {
+            for param in callable.params {
+                self.graph.copy(arguments, param);
+            }
         }
         if let Some(result) = result {
             self.graph.copy(callable.result, result);
