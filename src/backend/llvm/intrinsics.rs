@@ -1172,19 +1172,24 @@ fn emit_alloc(
                             ty: Type::int(),
                         }
                     }
-                    // 2026-07-18: Inline — allocation fits in parent struct field.
-                    // The Alloc# is a no-op; the address is computed from the
-                    // containing struct's field offset at access time.
+                    // 2026-12-04 (#208): Inline is NOT a supported lowering.
+                    // The 2026-07-18 design assumed a pass that rewrites every
+                    // access into a parent struct's field offset; no such pass
+                    // was ever written, so the old body emitted the constant 0
+                    // as the base pointer and the first Store#/Load# went to
+                    // address 0 (segfault at -O0, glibc abort at -O3).
+                    // Analysis no longer selects it. If a named strategy ever
+                    // does, allocate for real and say so: a leak beats a
+                    // silent miscompile at address zero.
                     AllocStrategy::Inline => {
-                        backend
-                            .fun
-                            .alloc_strategies
-                            .insert(v.to_string(), AllocStrategy::Inline);
-                        writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
-                        BTypedRegister {
-                            name: v.to_string(),
-                            ty: Type::int(),
-                        }
+                        backend.warnings.push(format!(
+                            "Alloc# site {} selected the Inline strategy, which has \
+                             no lowering (inline storage in a parent struct was \
+                             never implemented). Falling back to a heap \
+                             allocation; no source change is required.",
+                            v
+                        ));
+                        return emit_malloc_inline(backend, out, v, &size, indent);
                     }
                     // 2026-07-18: RingBuffer — circular buffer with wrap-around.
                     AllocStrategy::RingBuffer => {

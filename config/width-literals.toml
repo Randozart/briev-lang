@@ -50,6 +50,9 @@
 # `context::BOXED_WORD` — and the two files that carried the new literals drop:
 # emit_expr 439 -> 435, emit_toplevel 279 -> 276. helpers/intrinsics/mod were
 # brought back to their existing budgets the same way.
+#
+# 2026-12-04 (#208): the `Inline` allocation arm stopped writing the null base
+# pointer `add i64 0, 0`, so intrinsics drops 172 -> 171.
 
 [files]
 "builder.rs" = 14
@@ -62,7 +65,7 @@
 "emit_stmt.rs" = 76
 "emit_toplevel.rs" = 276
 "helpers.rs" = 131
-"intrinsics.rs" = 172
+"intrinsics.rs" = 171
 "kernel.rs" = 15
 "loop_engine/counter.rs" = 84
 "loop_engine/mod.rs" = 22

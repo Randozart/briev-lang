@@ -225,8 +225,9 @@ import { isatty, raw_iflag, raw_oflag, raw_cflag, raw_lflag, winsize,
 import "std/io.bv";
 
 // decode_ws — a 40x120 winsize image decoded through ws_rows/ws_cols. Kept in
-// a defn so Alloc# takes the Malloc path (upstream #208: an Alloc# <= 8 bytes
-// in a node body lowers to a null pointer).
+// a defn because that is where the decode belongs; the shape also used to
+// sidestep upstream #208 (an Alloc# <= 8 bytes in a node body lowered to a
+// null pointer), which is fixed as of 2026-12-04.
 defn decode_ws() [true][term::Length >= 0] -> String {
     let img: Int = Alloc#(8) as Int;
     Store#(img, 40, 2);

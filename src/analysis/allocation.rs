@@ -1046,10 +1046,17 @@ impl<'a> DagBuilder<'a> {
 
 /// 2026-07-18: Analyze all Alloc# call sites and determine optimal strategies.
 /// Strategy selection (post-escape-analysis):
-///   No escape, in txn → Arena
+///   No escape, in txn/node → Arena
 ///   No escape, bounded scope → Alloca
-///   No escape, fixed-size ≤8 → Inline
 ///   Escape detected → Malloc
+///
+/// 2026-12-04 (#208): the former "No escape, fixed-size ≤8 → Inline" promotion
+/// is removed. It emitted the constant `0` on the assumption that a folding
+/// pass would rewrite accesses into a parent struct's field offset — no such
+/// pass exists, so store/load through the handle segfaulted. A non-escaping
+/// ≤8-byte alloc now takes the same Arena/Alloca path as every other size;
+/// the Inline variant remains for config/Custom strategies, unreachable from
+/// this pass.
 pub fn analyze_alloc_strategies(items: &mut [TopLevel]) -> HashMap<usize, AllocStrategy> {
     let summaries = summarize_escapes(items);
     let arena_defns = arena_reachable_defns(items);
@@ -1059,25 +1066,6 @@ pub fn analyze_alloc_strategies(items: &mut [TopLevel]) -> HashMap<usize, AllocS
     builder.arena_context_set = arena_defns;
     builder.analyze(items);
 
-    // Extract alloc_sizes before dropping builder (ends mutable borrow on result)
-    let alloc_sizes = std::mem::take(&mut builder.graph.alloc_sizes);
-    drop(builder);
-
-    for id in result.keys().copied().collect::<Vec<_>>() {
-        let strategy = result.get(&id).cloned().unwrap_or(AllocStrategy::Malloc);
-        if strategy == AllocStrategy::Malloc {
-            continue;
-        }
-        let Some(size_expr) = alloc_sizes.get(&id) else {
-            continue;
-        };
-        let (Expr::Decimal(size_val) | Expr::TaggedLiteral(size_val, _)) = size_expr else {
-            continue;
-        };
-        if *size_val <= 8 {
-            result.insert(id, AllocStrategy::Inline);
-        }
-    }
     result
 }
 
@@ -1266,6 +1254,18 @@ mod tests {
     #[test]
     fn test_empty_items_no_strategies() {
         assert!(analyze_alloc_strategies(&mut []).is_empty());
+    }
+
+    /// 2026-12-04 (#208): a non-escaping Alloc# with a literal size ≤8 in a
+    /// node body must take the Arena path, not Inline — the removed ≤8→Inline
+    /// promotion emitted the constant 0 (null pointer) and segfaulted on the
+    /// first Store#/Load#.
+    #[test]
+    fn small_alloc_in_node_is_arena_not_inline() {
+        let src = r#"
+node entry [beginprogram][true] { let p: Int = Alloc#(1) as Int; Store#(p, 7, 1); Print#(Load#(p, 1)); endprogram; };
+"#;
+        assert_eq!(strategies(src), vec![AllocStrategy::Arena]);
     }
 
     #[test]

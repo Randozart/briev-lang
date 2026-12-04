@@ -1,0 +1,33 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// alloc_small_node — a literal <=8-byte Alloc# in a node body (issue #208).
+//
+// Before the fix: analyze_alloc_strategies promoted any non-escaping Alloc#
+// with a literal size <=8 to AllocStrategy::Inline, and the Inline emitter
+// wrote the constant 0 in place of a base pointer. Store#/Load# then went
+// through inttoptr(0) — a segfault at -O0 and a glibc "corrupted top size"
+// abort at -O3. The promotion assumed a folding pass would rewrite the accesses
+// into a parent struct's field offset; no such pass existed.
+//
+// After the fix: a non-escaping small allocation takes the same Arena path as
+// every other size, so the handle is a real address. Pins both boundary sizes
+// (1 byte and 8 bytes) on the same node body.
+// spec: 14.3
+
+let done: Bool = false;
+
+node main [done == false][done == true] {
+    let one: Int = Alloc#(1) as Int;
+    Store#(one, 7, 1);
+    let one_v: Int = Load#(one, 1);
+    println!(one_v as String);
+
+    let eight: Int = Alloc#(8) as Int;
+    Store#(eight, 42, 8);
+    let eight_v: Int = Load#(eight, 8);
+    println!(eight_v as String);
+
+    done = true;
+    term;
+};

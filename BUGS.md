@@ -1,3 +1,56 @@
+## 2026-12-04 — `Alloc#(n<=8)` in a node body lowered to a null pointer (issue #208, FIXED)
+
+The issue's repro — `let b: Int = Alloc#(1) as Int; Store#(b, 7, 1); …`
+transitively inside a node body — emitted
+
+```llvm
+%t24 = add i64 0, 0          ; the "allocation"
+%t29 = inttoptr i64 %t24 to ptr
+store i8 %t30, ptr %t29      ; write to address 0
+```
+
+so the first `Store#` segfaulted at `-O0` and corrupted the heap at `-O3`
+(`malloc(): corrupted top size`).
+
+### Root cause
+
+`analyze_alloc_strategies` carried a post-pass (added 2026-07-18, commits
+`b86a5a209`/`690304bb7`) that promoted **any** non-escaping `Alloc#` whose
+literal size expression was `<= 8` to `AllocStrategy::Inline`:
+
+```rust
+if *size_val <= 8 { result.insert(id, AllocStrategy::Inline); }
+```
+
+`Inline` was designed as "the allocation lives inline in the parent struct's
+field, and the address is the field offset". The emitter therefore wrote the
+constant `0` in place of a base pointer, on the assumption that a *later* pass
+would rewrite every access into that parent field offset. No such pass was ever
+written — `git grep` found exactly three `AllocStrategy::Inline` sites (the
+promotion, the emitter, and two `Free#`-is-a-no-op match arms), none of which
+folded an access. The strategy was therefore unsound from the day it landed;
+it stayed invisible because a literal `<=8` `Alloc#` in a node body is rare
+(helpers/defns take the Malloc path, which is why `tests/tty_smoke.rs` had
+worked around #208 by moving the decode into a `defn`).
+
+### Fix
+
+1. `src/analysis/allocation.rs` — the promotion is deleted. A non-escaping
+   small allocation now takes the same Arena/Alloca path as every other size,
+   so the handle is a real address. The `Inline` variant stays (config/Custom
+   strategies may name it) but analysis no longer selects it.
+2. `src/backend/llvm/intrinsics.rs` — the `Inline` emitter no longer writes a
+   null base pointer. If any future path selects it, it emits a real heap
+   allocation and a warning saying `Inline` has no lowering. A leak beats a
+   silent write to address zero.
+
+### Regression fixtures
+
+- `tests/tier1/alloc_small_node.bv` (+`.golden` = `7\n42\n`) pins the boundary
+  sizes 1 and 8 in a node body.
+- `small_alloc_in_node_is_arena_not_inline` (unit, `src/analysis/allocation.rs`)
+  pins the selection itself: a node-body `Alloc#(1)` must resolve to `Arena`.
+
 ## 2026-12-04 — StringBuilder leaks its Malloc#'d buffer after `to_string` (issue #216 follow-up, OPEN)
 
 `std/string_builder.bv` now owns a real `Malloc#`-allocated byte buffer and

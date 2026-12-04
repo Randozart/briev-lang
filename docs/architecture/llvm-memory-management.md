@@ -143,7 +143,7 @@ Layer 3: Default heuristics (no analysis, no override)
 
 | Strategy | Storage | Free# behavior | Best for |
 |----------|---------|----------------|----------|
-| `Inline` | Parent struct field | No-op | Fixed-size ≤8B, no escape (SSO/SVO) |
+| `Inline` | **not implemented** — no lowering exists | No-op | declared only; analysis never selects it (#208) |
 | `Alloca` | Stack frame | No-op | Fixed-size, bounded scope |
 | `Arena` | Arena (bump) | No-op | Many allocs with same lifetime |
 | `RingBuffer` | Circular buffer | No-op (overwrite) | Streaming, producer-consumer |
@@ -162,7 +162,7 @@ Edges: via possible value aliases (producer → consumer)
 
 Forward trace: from each Alloc node through all consumer edges.
   If any reachable node is Return / StateWrite / Call → ESCAPED → Malloc
-  If no escape path → default scope strategy (Arena / Alloca / Inline)
+  If no escape path → default scope strategy (Arena / Alloca)
 ```
 
 As of 2026-11-11, local bindings, assignments, returns, and escaping call
@@ -175,10 +175,17 @@ remaining conservative. This keeps `let n = Load#(p); term n` consistent with
 
 Three pillars:
 1. **Draw predictable paths** — DAG builder traces every dataflow edge
-2. **Fold predictable paths** — non-escaping allocs become Inline/Alloca/Arena
+2. **Fold predictable paths** — non-escaping allocs become Alloca / Arena
 3. **Verify DAGs** — provenance tracking (`is_local_provenance`) confirms escapes
 
-Post-processing applies Inline rule: ≤8B constant-size + no escape → Inline.
+2026-07-18 stated a fourth rule — "≤8B constant-size + no escape → Inline"
+— and 2026-12-04 deleted it (issue #208). `Inline` promised that the
+allocation would live in a parent struct field with accesses rewritten to that
+field's offset; no such rewriting pass ever existed, so the emitter wrote the
+constant `0` as the base pointer and the first `Store#`/`Load#` went to
+address zero. A non-escaping allocation of any size now takes the same
+Arena/Alloca path. The variant remains for `Config`/`Custom` strategy names,
+and its emitter falls back to a real heap allocation with a warning.
 
 ### 0.2 Runtime Fallback
 
