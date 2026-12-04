@@ -1,3 +1,53 @@
+## 2026-12-04 — bare struct `let` / struct-returning match read uninitialised handles (issue #194, FIXED)
+
+Two fixtures from the #194/#190 wave (`struct_bare_let_storage`,
+`struct_fixed_array_element`, `struct_match_return`) regressed into invalid IR
+or a silent segfault. Earlier notes blamed the tier1 corpus harness; the harness
+was innocent — a stale `target/release/brievc` had hidden a real codegen defect.
+
+### Root cause
+
+A struct VALUE is stored as the boxed-word handle (an integer), but its STORAGE
+slot was declared from `llvm_type`, which answers the FFI/ABI spelling (`ptr`
+for a plain `struct`). Reading the slot back produced a `ptr` that every field
+projection then `inttoptr`'d, and LLVM rejected the cast. Three separate sites:
+
+1. The bare-let binding fallback (`emit_stmt.rs`, the `unwrap_or_else` alloca)
+   allocated the slot from `llvm_type`, and no struct image was ever created, so
+   the slot held an uninitialised handle — the first `o.x = …` wrote through a
+   garbage pointer (SIGSEGV).
+2. `collect_reassigned_lets` only recognised a plain `x = …` as a reassignment,
+   so a local mutated solely through projections (`o.x = …`, `o.a[0] = …`) was
+   never pre-declared and its bare `let o: T;` took the direct-binding path.
+3. The #190 struct-returning-match fix read a `match_arm_return_struct` flag
+   that was declared but never SET (lost in a later refactor), so a struct
+   returned through a match arm still held a handle to a dead stack frame.
+
+### Fix
+
+- `struct_bare_let_storage` / `_fixed_array_element`: the bare-let path now
+  heap-allocates the struct image (`__briev_region_malloc`) and stores the
+  cast-to-`int_bits` handle into the slot; the slot type comes from
+  `value_slot_llvm_type` (the boxed-word storage form), and the reassigned-local
+  loader reads it back at that width.
+- `collect_reassigned_lets` keeps its plain-identifier rule; a new
+  `field_mutated_inline_struct_lets` / `collect_projection_bases` pass adds
+  locals mutated only through projections, gated to INLINE STRUCT types so
+  collection/obj slots keep their aggregate ABI (this gate is what keeps
+  `collection_field_index_writes_reach_storage` valid).
+- `struct_match_return`: `emit_match` now sets `match_arm_return_struct` for a
+  struct-typed result and restores it after the arms; `struct_image_placement`
+  forces those arm literals to the heap. `emit_definition` also sets it for a
+  struct-returning defn so literals BEFORE the match are heap-placed too.
+
+### Verification
+
+- `cargo test --test daily_use_smoke tier1_corpus` — PASS (53 fixtures)
+- `cargo test --test width_literal_ratchet` — 3/3 (handles use `ctx.int_bits`)
+- `cargo test --lib collection_field_index_writes_reach_storage` — PASS
+- `bash scripts/gate.sh quick` — PASS
+- `cargo test --lib conformance_sweep_every_active_source_parses_and_checks` — PASS
+
 ## 2026-12-03 — unused `Result` binding in a nested defn released as a collection (issue #211, FIXED)
 
 An **unused `let` binding of a `Result`** returned by a `defn` that frees a

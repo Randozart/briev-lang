@@ -3526,8 +3526,7 @@ pub(crate) fn emit_assign_statement(
                 // The slot holds the value representation: a struct value is
                 // the boxed word handle, the slot is the `ptr` image address
                 // (issue #205).
-                let store_val =
-                    backend.adapt_emitted_to_slot(out, indent, &coerced, &store_ty);
+                let store_val = backend.adapt_emitted_to_slot(out, indent, &coerced, &store_ty);
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
@@ -4145,6 +4144,34 @@ pub(crate) fn emit_let_statement(
             .unwrap_or(false);
     if expr.is_none() && !bare_coll && backend.fun.reassigned_lets.contains_key(name) {
         if let Some(slot) = backend.fun.let_bindings.get(name).cloned() {
+            // 2026-12-04 (issue #194 regression): a bare struct let must
+            // allocate the struct image and store the handle in the slot.
+            // Without this, the slot holds garbage and the first field
+            // projection crashes (inttoptr of an uninitialized i64).
+            if let Some(t) = ty {
+                if let Some(bytes) = backend.inline_struct_bytes(t) {
+                    // 2026-12-04 (issue #194 regression): the struct image must
+                    // live on the HEAP (not the stack) — the handle may escape
+                    // the function (e.g. `term o.a[0]` returns the address).
+                    // A stack alloca dangles once the function returns.
+                    let image = backend.fun.gen_reg();
+                    let hw = format!("i{}", backend.ctx.int_bits);
+                    writeln!(
+                        out,
+                        "{}{} = call ptr @malloc({} {})",
+                        indent, image, hw, bytes
+                    )
+                    .ok();
+                    let handle = backend.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = ptrtoint ptr {} to {}",
+                        indent, handle, image, hw
+                    )
+                    .ok();
+                    writeln!(out, "{}store {} {}, ptr {}", indent, hw, handle, slot).ok();
+                }
+            }
             return TypedRegister {
                 name: slot,
                 ty: ty.cloned().unwrap_or(Type::int()),
@@ -4448,7 +4475,13 @@ pub(crate) fn emit_let_statement(
             })
             .unwrap_or_else(|| {
                 let v = backend.fun.gen_reg();
-                let llvm_ty = ty.map(|t| backend.llvm_type(t)).unwrap_or("i64".into());
+                // 2026-12-04 (issue #194 regression): a struct slot holds the
+                // boxed-word handle (i64), not the FFI pointer (ptr). Use
+                // value_slot_llvm_type so the slot and the read path agree on
+                // the storage form.
+                let llvm_ty = ty
+                    .map(|t| backend.value_slot_llvm_type(t))
+                    .unwrap_or("i64".into());
                 writeln!(out, "{}{} = alloca {}", indent, v, llvm_ty).ok();
                 TypedRegister {
                     name: v,
@@ -4515,8 +4548,7 @@ pub(crate) fn emit_let_statement(
                 // The slot holds the value representation: a struct value is
                 // the boxed word handle, the slot is the `ptr` image address
                 // (issue #205).
-                let store_val =
-                    backend.adapt_emitted_to_slot(out, indent, &val, &store_ty);
+                let store_val = backend.adapt_emitted_to_slot(out, indent, &val, &store_ty);
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",

@@ -338,6 +338,43 @@ impl LlvmBackend {
         out
     }
 
+    /// 2026-12-04 (issue #194 regression): locals of an INLINE struct type
+    /// (a plain `struct`, not a collection, obj, or enum) that are mutated
+    /// only through projections (`o.x = …`, `o.a[0] = …`). Such a base must
+    /// be pre-declared like a reassigned let so its bare `let o: T;` binds an
+    /// entry slot; otherwise the first projection reads an uninitialised
+    /// handle. Collections/objs are deliberately excluded — their slots carry
+    /// the aggregate/ABI form, not the boxed-word handle.
+    fn field_mutated_inline_struct_lets(&self, body: &[Statement]) -> Vec<(String, Option<Type>)> {
+        let mut declared: std::collections::HashMap<String, Option<Type>> =
+            std::collections::HashMap::new();
+        collect_declared_let_types(body, &mut declared);
+        let mut bases: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        collect_projection_bases(body, &mut bases);
+        bases
+            .into_iter()
+            .filter_map(|name| {
+                let ty = declared.get(&name).cloned().flatten()?;
+                self.is_inline_struct_value_type(&ty)
+                    .then_some((name, Some(ty)))
+            })
+            .collect()
+    }
+
+    /// True when `ty` is a plain inline `struct` value (boxed-word handle
+    /// storage) — not a collection, obj, or enum, whose slots keep their own
+    /// ABI form.
+    fn is_inline_struct_value_type(&self, ty: &Type) -> bool {
+        let base = match ty {
+            Type::Custom(n) | Type::Applied(n, _) => n,
+            _ => return false,
+        };
+        self.ctx.struct_types.contains_key(base)
+            && !self.ctx.coll_storage.contains_key(base)
+            && !self.ctx.obj_types.contains(base)
+            && !self.is_enum_type_name(base)
+    }
+
     /// Pre-declare entry-block allocas for every let in `body` that is
     /// reassigned inside a nested block, and bind them in `let_bindings` so
     /// the let handler (emit_stmt.rs) stores into the entry slot instead of
@@ -390,6 +427,15 @@ impl LlvmBackend {
 
     fn predeclare_reassigned_lets(&mut self, out: &mut String, body: &[Statement]) {
         self.fun.reassigned_lets = Self::collect_reassigned_lets(body);
+        // 2026-12-04 (issue #194 regression): a bare `let o: Struct;` mutated
+        // only through projections (`o.x = …`, `o.a[0] = …`) is not a
+        // top-level `Ident` assignment, so the collector above misses it and
+        // no entry slot is pre-declared — the bare-let read then loads an
+        // uninitialised handle. Add those inline-struct bases here (collections
+        // and objs are excluded: their slots use the aggregate/ABI form).
+        for (name, ty) in self.field_mutated_inline_struct_lets(body) {
+            self.fun.reassigned_lets.entry(name).or_insert(ty);
+        }
         // Sorted by name: reassigned_lets is a HashMap, and unsorted
         // iteration assigns the entry-alloca register numbers in per-process
         // random order (house rule §4 — the .ll drift BUGS.md 9303 fixed for
@@ -432,8 +478,14 @@ impl LlvmBackend {
         indent: &str,
     ) {
         let found = Self::collect_reassigned_lets(body);
+        // 2026-12-04 (issue #194 regression): also cover locals mutated only
+        // through projections of an inline struct (see the top-level path).
+        let mut merged = found;
+        for (name, ty) in self.field_mutated_inline_struct_lets(body) {
+            merged.entry(name).or_insert(ty);
+        }
         // Sorted by name: same determinism rule as the entry-block path.
-        let mut names: Vec<(String, Option<Type>)> = found.into_iter().collect();
+        let mut names: Vec<(String, Option<Type>)> = merged.into_iter().collect();
         names.sort_by(|a, b| a.0.cmp(&b.0));
         for (name, ty) in &names {
             if self.fun.let_bindings.contains_key(name) {
@@ -5484,6 +5536,24 @@ impl LlvmBackend {
                 ..Default::default()
             },
         );
+        // 2026-12-01 (#190): if the defn returns a struct, force all struct
+        // literals in the body to be heap-allocated — the handles may escape
+        // the function (e.g. through a match arm), and a stack frame image
+        // dangles once the function returns. Always ASSIGN (never just set on
+        // true) so a previous struct-returning defn cannot leak the flag into
+        // this body.
+        self.fun.match_arm_return_struct = d
+            .output_type
+            .as_ref()
+            .and_then(|ot| ot.all_types().into_iter().next())
+            .map(|ty| match ty {
+                crate::ast::Type::Custom(name) => {
+                    !self.is_enum_type_name(name.as_str())
+                        && self.ctx.struct_types.contains_key(name.as_str())
+                }
+                _ => false,
+            })
+            .unwrap_or(false);
         if !hoisted_sret.is_empty() {
             for (i, callee) in hoisted_sret.iter().enumerate() {
                 self.fun
@@ -11021,4 +11091,74 @@ mod tests {
 /// naming the backend type (private to this module).
 pub(crate) fn definition_touches_raw_memory_fn(stmts: &[Statement]) -> bool {
     LlvmBackend::definition_touches_raw_memory(stmts)
+}
+
+/// 2026-12-04 (issue #194 regression): collect every `let name: T` declared
+/// in `body` (recursing into every body-carrying statement form) into a
+/// name → declared-type map. Used to gate which projected assignments need a
+/// pre-declared entry slot.
+fn collect_declared_let_types(
+    body: &[Statement],
+    out: &mut std::collections::HashMap<String, Option<Type>>,
+) {
+    for s in body {
+        match s {
+            Statement::Let { name, ty, .. } => {
+                out.insert(name.clone(), ty.clone());
+            }
+            Statement::Guarded(_, inner)
+            | Statement::Block(inner)
+            | Statement::SyncBlock(inner)
+            | Statement::Defer(inner)
+            | Statement::Mutex(inner) => collect_declared_let_types(inner, out),
+            Statement::Foreach { body: inner, .. } => collect_declared_let_types(inner, out),
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    collect_declared_let_types(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 2026-12-04 (issue #194 regression): collect the base identifiers of every
+/// PROJECTION assignment (`o.x = …`, `o.a[0] = …`). A non-projection
+/// `x = …` is handled by the plain reassigned-let collector.
+fn collect_projection_bases(body: &[Statement], out: &mut std::collections::BTreeSet<String>) {
+    fn base_of(expr: &Expr) -> Option<&String> {
+        match expr {
+            Expr::Identifier(name) => Some(name),
+            Expr::Field(inner, _) | Expr::Index(inner, _) => base_of(inner.as_ref()),
+            _ => None,
+        }
+    }
+    for s in body {
+        match s {
+            Statement::Assign(lhs, _) if !matches!(lhs, Expr::Identifier(_)) => {
+                if let Some(base) = base_of(lhs) {
+                    out.insert(base.clone());
+                }
+            }
+            Statement::ArrowAssign {
+                target: Some(lhs), ..
+            } if !matches!(lhs.as_ref(), Expr::Identifier(_)) => {
+                if let Some(base) = base_of(lhs) {
+                    out.insert(base.clone());
+                }
+            }
+            Statement::Guarded(_, inner)
+            | Statement::Block(inner)
+            | Statement::SyncBlock(inner)
+            | Statement::Defer(inner)
+            | Statement::Mutex(inner) => collect_projection_bases(inner, out),
+            Statement::Foreach { body: inner, .. } => collect_projection_bases(inner, out),
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    collect_projection_bases(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }

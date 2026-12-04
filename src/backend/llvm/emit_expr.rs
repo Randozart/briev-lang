@@ -1483,7 +1483,10 @@ impl LlvmBackend {
             .cloned();
         if let Some(slot) = slot_opt {
             let briev_ty = self.get_local_type(name);
-            let llvm_ty = self.llvm_type(&briev_ty);
+            // 2026-12-04 (issue #194 regression): a struct slot holds the
+            // boxed-word handle, not the FFI pointer. value_slot_llvm_type
+            // answers the storage form so the load matches the alloca.
+            let llvm_ty = self.value_slot_llvm_type(&briev_ty);
             let loaded = self.fun.gen_reg();
             writeln!(
                 out,
@@ -4707,6 +4710,12 @@ impl LlvmBackend {
     ) -> ImagePlacement {
         if object_out {
             return ImagePlacement::ObjectOut;
+        }
+        // 2026-12-01 (#190): a struct returned through a match arm must be
+        // heap-allocated — the stack frame image dies when the function
+        // returns, so a `ptrtoint` handle to it would be dangling.
+        if self.fun.match_arm_return_struct {
+            return ImagePlacement::Heap;
         }
         if self.fun.defer_struct_allocas && const_fields {
             return ImagePlacement::Deferred;
@@ -11151,6 +11160,17 @@ impl LlvmBackend {
         // restored. Pattern BINDING lives outside emit_expr, so name maps
         // are untouched by the probe.
         let match_result_hint = self.fun.item_return_type.clone();
+        // 2026-12-01 (#190): a struct-typed match result must be heap-
+        // allocated in every arm — the stack frame image dies when the
+        // function returns, so a `ptrtoint` handle to it would be dangling.
+        // Enums are tagged unions (not structs), so they are excluded.
+        let saved_match_arm_return_struct = self.fun.match_arm_return_struct;
+        self.fun.match_arm_return_struct = match match_result_hint.as_ref() {
+            Some(Type::Custom(name)) => {
+                !self.is_enum_type_name(name) && self.ctx.struct_types.contains_key(name)
+            }
+            _ => false,
+        };
         let expected_enum_result = match_result_hint.as_ref().filter(|ty| match ty {
             Type::Custom(name) | Type::Applied(name, _) => self.is_enum_type_name(name),
             _ => false,
@@ -11304,6 +11324,9 @@ impl LlvmBackend {
             phi_incoming.push((reg, pred, ty));
             writeln!(out, "  br label %{}", end_label).ok();
         }
+        // 2026-12-01 (#190): restore the saved flag — the heap-placement
+        // mandate applies only within the match arm bodies.
+        self.fun.match_arm_return_struct = saved_match_arm_return_struct;
         // 2026-10-05 (json.bv): every arm terminated (each ran a `term`
         // convergence checkpoint). The match never falls through — the end
         // block's only structural predecessor is the no-match default, which

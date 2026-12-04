@@ -32,6 +32,12 @@ PR #206's changes to call-site marshaling broke the #192/#193/#195 wave's fix fo
 
 ## Known Issue: `struct_bare_let_storage` Corpus Harness
 
+> **Superseded 2026-12-04:** this was NOT a harness bug. A stale
+> `target/release/brievc` hid a real codegen defect (bare struct-let slot held
+> an uninitialised handle). Fixed; see `BUGS.md` 2026-12-04 and the
+> `value_slot_llvm_type` / bare-let image allocation changes. The original note
+> is kept as the historical record.
+
 The `struct_bare_let_storage` fixture passes when built and run manually, but fails when run through the tier1 corpus harness (invalid IR). This is a pre-existing issue with the corpus harness (it produces a different `.ll` than the manual build), not a bug in the compiler.
 
 ## Verification
