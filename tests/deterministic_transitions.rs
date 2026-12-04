@@ -325,6 +325,19 @@ fn checked(command: &mut Command) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|e| e.to_string())
 }
 
+/// Liveness budget, in seconds, for one heavy external command (a `brievc
+/// build` or a `clang` link) in the case matrix.
+///
+/// The assertion is "the compiler terminates", not "in under a minute". The
+/// full gate runs four test binaries at once alongside two multi-minute corpus
+/// sweeps that spawn hundreds of `clang` links, so a healthy ~4 s build can be
+/// starved past a 60 s bound — 2026-12-04 `scripted_integer_transitions` failed
+/// the full gate at 60 s and then passed standalone with the whole case matrix
+/// in 17.8 s. `BRIEV_TEST_TIMEOUT_S` raises it further for slower hosts.
+fn tool_budget_s() -> String {
+    std::env::var("BRIEV_TEST_TIMEOUT_S").unwrap_or_else(|_| "180".to_string())
+}
+
 fn native_trace(binary: &Path, case: &Case) -> Result<Vec<i64>, String> {
     let mut state = case.initial;
     let mut trace = Vec::new();
@@ -366,7 +379,7 @@ fn compare(case: &Case, directory: &Path) -> Result<(), String> {
     }
     checked(
         Command::new("timeout")
-            .arg("60")
+            .arg(tool_budget_s())
             .arg(env!("CARGO_BIN_EXE_brievc"))
             .current_dir(root)
             .env("BRIEV_HOME", root)
@@ -381,7 +394,7 @@ fn compare(case: &Case, directory: &Path) -> Result<(), String> {
     for level in ["-O0", "-O3"] {
         let binary = directory.join(format!("transition{level}"));
         let mut cmd = Command::new("timeout");
-        cmd.arg("60").arg("clang").arg(level);
+        cmd.arg(tool_budget_s()).arg("clang").arg(level);
         if owned_start {
             // Owned-_start programs carry their own entry; the CRT would duplicate it.
             cmd.arg("-nostartfiles");
