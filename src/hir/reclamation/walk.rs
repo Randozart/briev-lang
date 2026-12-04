@@ -945,19 +945,7 @@ impl Builder<'_> {
         let left = self.expression(lhs);
         let right = self.expression(rhs);
         let result = self.binary_value(operator, left, right);
-        let lhs_ty = self.expression_type(lhs);
-        let rhs_ty = self.expression_type(rhs);
-        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
-            self.unsupported();
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!("reclamation HIR unsupported {}", self.owner);
-            }
-            self.capture(&[left, right]);
-        } else if lhs_ty.is_none() || rhs_ty.is_none() {
-            // 2026-12-04: parity with the AST walk — an unresolved operand type
-            // is a resolution gap, not a user-operator effect.
-            self.capture(&[left, right]);
-        }
+        self.note_operand_effects(lhs, rhs, left, right);
         if matches!(
             operator,
             BinaryOpKind::Eq
@@ -979,6 +967,27 @@ impl Builder<'_> {
             self.graph.copy(allocation, result);
         }
         result
+    }
+
+    /// 2026-12-04: parity with the AST walk — see `note_operand_effects` there.
+    fn note_operand_effects(
+        &mut self,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+        left: Node,
+        right: Node,
+    ) {
+        let lhs_ty = self.expression_type(lhs);
+        let rhs_ty = self.expression_type(rhs);
+        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
+            self.unsupported();
+            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                eprintln!("reclamation HIR unsupported {}", self.owner);
+            }
+            self.capture(&[left, right]);
+        } else if lhs_ty.is_none() || rhs_ty.is_none() {
+            self.capture(&[left, right]);
+        }
     }
 
     fn binary_value(&mut self, operator: BinaryOpKind, left: Node, right: Node) -> Node {

@@ -882,21 +882,7 @@ impl Builder<'_> {
         let left = self.expression(lhs);
         let right = self.expression(rhs);
         let result = self.binary_value(operator, left, right);
-        let lhs_ty = self.expression_type(lhs);
-        let rhs_ty = self.expression_type(rhs);
-        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
-            self.unsupported();
-            self.capture(&[left, right]);
-        } else if lhs_ty.is_none() || rhs_ty.is_none() {
-            // 2026-12-04: an unresolved operand type is a type-resolution gap
-            // (a `struct`-field read resolves to no type here), not evidence of
-            // a user-operator effect. Capture conservatively — the operator may
-            // observe either operand — without unclassifying the whole callable.
-            // `unsupported` propagates to every caller, so one unresolved
-            // `struct`-field comparison turned whole builder closures into
-            // escape barriers and stranded their transient storage.
-            self.capture(&[left, right]);
-        }
+        self.note_operand_effects(lhs, rhs, left, right);
         if matches!(
             operator,
             BinaryOpKind::Eq
@@ -918,6 +904,24 @@ impl Builder<'_> {
             self.graph.copy(allocation, result);
         }
         result
+    }
+
+    /// 2026-12-04: record a binary operand's possible effects. A resolved type
+    /// with user operators may run an unmodelled operation body, so it stays a
+    /// conservative barrier. An unresolved type is a *resolution gap* (a
+    /// `struct`-field read resolves to no type in the reclamation universe),
+    /// not evidence of a user-operator effect: capture the operands so their
+    /// storage is observed, but do not unclassify the whole callable — the
+    /// `unsupported` set propagates to every caller's call closure.
+    fn note_operand_effects(&mut self, lhs: &Expr, rhs: &Expr, left: Node, right: Node) {
+        let lhs_ty = self.expression_type(lhs);
+        let rhs_ty = self.expression_type(rhs);
+        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
+            self.unsupported();
+            self.capture(&[left, right]);
+        } else if lhs_ty.is_none() || rhs_ty.is_none() {
+            self.capture(&[left, right]);
+        }
     }
 
     fn binary_value(&mut self, operator: BinaryOpKind, left: Node, right: Node) -> Node {
