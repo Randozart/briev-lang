@@ -321,22 +321,23 @@ impl Graph {
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
-        // The platform table describes synchronous borrowing interfaces. An
-        // unknown number remains capturing; this is never a helper-name rule.
+        // The platform table describes synchronous borrowing interfaces. A
+        // borrowing syscall copies or reads its user buffers during the call
+        // and retains nothing (write/read/getrandom/...), so the arguments do
+        // NOT escape — the caller's region may reclaim them. An unknown number
+        // remains capturing; this is never a helper-name rule.
         let numbers = &self.constants[number];
         let borrowed = !self.inexact_constants.contains(&number)
             && !numbers.is_empty()
             && numbers
                 .iter()
                 .all(|number| self.syscall_borrows(*number, args));
+        if borrowed {
+            return false;
+        }
         let mut refs = NodeSet::new();
         for arg in args {
-            let values = if borrowed {
-                self.contents(*arg)
-            } else {
-                self.points[*arg].clone()
-            };
-            refs.union_with(&values);
+            refs.union_with(&self.points[*arg]);
         }
         extend(&mut self.escaped, refs.iter())
     }
@@ -1027,6 +1028,45 @@ mod tests {
         assert!(
             plan.barriers.contains("assign"),
             "an allocation surviving in incoming storage must suspend the caller region: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn a_printed_allocation_is_a_reclaimable_region() {
+        // 2026-12-04 (#218): Print# is a write-only sink — the print helper
+        // copies the argument's bytes through write(2) and returns without
+        // retaining the pointer. Escaping the argument's contents forced every
+        // build-and-print callable to a barrier (untracked malloc, never
+        // freed). The allocation is only read here, so the callable is a
+        // region; an unclassified sink still captures and barriers.
+        let plan = derive(
+            r#"
+            defn printed() -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                Print#(buffer);
+                term Load#(inner,8);
+            };
+            defn retained() -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                term SysCall#(999999,buffer,32);
+            };
+        "#,
+        );
+        assert!(
+            plan.regions.contains("printed"),
+            "a value only read by Print# must be reclaimable: {plan:?}"
+        );
+        assert!(
+            !plan.barriers.contains("printed"),
+            "Print# must not escape the contents it reads: {plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("retained"),
+            "an unknown sink must still capture its buffer: {plan:?}"
         );
     }
 

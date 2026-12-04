@@ -171,6 +171,51 @@ mod tests {
         assert!(plan.barriers.contains("unclassified"), "{plan:?}");
     }
 
+    #[test]
+    fn a_borrowing_syscall_does_not_escape_its_buffer_contents() {
+        // 2026-12-04 (#218): syscall 1 (write) is listed in
+        // config/memory-effects.toml as synchronous_borrowing — it copies the
+        // buffer during the call and retains nothing. Escaping the buffer's
+        // contents made tracked storage unreclaimable (the region's contents
+        // are non-empty, so it barriered even though nothing was retained). An
+        // unclassified number remains capturing.
+        let source = r#"
+            defn borrowed() -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                term SysCall#(1,buffer,32);
+            };
+            defn capturing() -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                term SysCall#(999999,buffer,32);
+            };
+        "#;
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
+        let live = ["borrowed", "capturing"]
+            .map(String::from)
+            .into_iter()
+            .collect();
+        let plan = super::super::analyze(&items, &live, None);
+        assert!(
+            plan.regions.contains("borrowed"),
+            "a synchronously borrowing syscall retains nothing: {plan:?}"
+        );
+        assert!(
+            !plan.barriers.contains("borrowed"),
+            "write(2) must not escape its buffer contents: {plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("capturing"),
+            "an unknown syscall must still capture its buffer: {plan:?}"
+        );
+    }
+
     fn constant(graph: &mut Graph, value: i64) -> Node {
         let node = graph.node();
         graph.constants[node].insert(value);
