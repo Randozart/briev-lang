@@ -401,6 +401,35 @@ mod tests {
     }
 
     #[test]
+    fn plan_matches_ast_for_printed_and_borrowing_sinks() {
+        // 2026-12-04 (#218): Print# is write-only and the write syscall borrows
+        // synchronously; neither retains its argument. Both paths must agree
+        // that a build-and-print callable is a region and that an unknown sink
+        // is a barrier (never drift apart).
+        plan_parity(
+            "defn printed() -> Int {\n\
+                 let inner: Ptr = Malloc#(8);\n\
+                 let buffer: Ptr = Malloc#(32);\n\
+                 Store#(buffer,inner,8);\n\
+                 Print#(buffer);\n\
+                 term Load#(inner,8);\n\
+             };\n\
+             defn borrowed() -> Int {\n\
+                 let inner: Ptr = Malloc#(8);\n\
+                 let buffer: Ptr = Malloc#(32);\n\
+                 Store#(buffer,inner,8);\n\
+                 term SysCall#(1,buffer,32);\n\
+             };\n\
+             defn retained() -> Int {\n\
+                 let inner: Ptr = Malloc#(8);\n\
+                 let buffer: Ptr = Malloc#(32);\n\
+                 Store#(buffer,inner,8);\n\
+                 term SysCall#(999999,buffer,32);\n\
+             };",
+        );
+    }
+
+    #[test]
     fn plan_matches_ast_for_publish_methods_and_generics() {
         plan_parity(
             "obj T { key: String; flag: Int; };\n\
