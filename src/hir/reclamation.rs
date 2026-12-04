@@ -145,6 +145,11 @@ pub fn analyze(
         accumulator.absorb(&owner, &graph, &plan, &mut result);
     }
     accumulator.reclassify_safe_publishers(&mut result);
+    // 2026-12-04 (escape-partitioned ownership): mirror of the AST union — a
+    // callable proven a transfer region in its own root is never a barrier.
+    result
+        .barriers
+        .retain(|name| !accumulator.own_transfer.contains(name));
     result
         .regions
         .retain(|owner| !result.barriers.contains(owner));
@@ -177,6 +182,9 @@ struct Accumulator {
     escape_barriers: std::collections::BTreeSet<String>,
     publish_sites: std::collections::BTreeMap<String, Vec<bool>>,
     closed_regions: std::collections::BTreeSet<String>,
+    /// 2026-12-04: callables proven transfer regions in their OWN root (mirror
+    /// of the AST accumulator field).
+    own_transfer: std::collections::BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -207,6 +215,9 @@ impl Accumulator {
         result
             .transfer_returns
             .extend(plan.transfer_returns.iter().cloned());
+        if plan.transfer_returns.contains(owner) {
+            self.own_transfer.insert(owner.to_string());
+        }
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
         }
@@ -402,6 +413,21 @@ mod tests {
                  let p: Ptr = Malloc#(8);\n\
                  Store#(p,1,8);\n\
                  term Load#(p,8) == 1;\n\
+             };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_enum_constructors_and_struct_field_reads() {
+        // 2026-12-04: `::`-qualified variant constructors and unresolved
+        // `struct`-field operands must classify identically in both walks.
+        plan_parity(
+            "enum Role { System, User };\n\
+             struct Row { ok: Bool; xs: List<String>; };\n\
+             defn pick(row: Row) -> Int {\n\
+                 let role: Role = Role.User;\n\
+                 when row.ok == false { term 0; };\n\
+                 term row.xs[0]::Length;\n\
              };",
         );
     }

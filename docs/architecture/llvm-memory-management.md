@@ -1409,3 +1409,38 @@ value it hands back. `ReclamationPlan.transfer_returns` carries the set; it is
 always a subset of `regions`. Barriers (functions that publish into the
 transcript or a global) are not transfer regions — their transients remain
 untracked until escape-partitioned region ownership exists.
+
+## Escape-partitioned ownership (2026-12-04, #221)
+
+A callable that is a transfer region in its **own** root is no longer demoted to
+a barrier by another root's escape proof. The own-root proof is a property of
+the callable's body: no allocation it owns reaches its own globals or incoming
+storage, and its result is a fresh pointer the transfer re-homes. When a caller
+stores the returned value in `%State`, the *caller's* root sees the allocation
+reach a global and marks an escape barrier; that escape is the caller's and is
+handled by `__briev_region_transfer` at the return, so it must not suspend the
+producer and strand its transient backing. `Accumulator.own_transfer` records
+the own-root transfer regions; `analyze` retains them out of `barriers` after
+the union. Undo by dropping `own_transfer`; the union's conservative
+classification returns.
+
+Two classification gaps were closed so the proof reaches the builders:
+
+- **Enum variant constructors.** `constructor_key` stripped a `.` qualifier, but
+  a variant is spelled `Role::Assistant`; every callable that built an enum
+  value was `unsupported`, and `unsupported` propagates up every caller's call
+  closure. Both walks now strip `::` as well, modelling a variant construction
+  as a fresh aggregate of the current callable.
+- **Unresolved type reads.** `binary`, `unary`, `indexed_base` and `cast`
+  marked a callable `unsupported` whenever `expression_type` returned `None`.
+  `struct`-field reads resolve to no type in the reclamation universe, so every
+  `struct`-field comparison, `List` index or cast unclassified its whole
+  callable. A resolution gap is not evidence of a user-operator effect: the
+  operands are captured conservatively (their storage may be observed) without
+  unclassifying the callable. Only a resolved type with user operators still
+  unclassifies.
+
+A recursive helper that returns a fresh `String` still cannot be a transfer
+region (a return epilogue would block tail-call elimination) and remains a
+barrier under another root's escape proof; its intermediate concatenation
+storage is bounded by the transcript size in practice.

@@ -1,3 +1,79 @@
+## 2026-12-04 — enum constructors and unresolved type reads unclassified their callers; a transfer region was demoted by its caller's escape (issue #221, FIXED)
+
+The #221/#222 reclamation work made the builder *producers* regions, but the
+codebender TUI still grew ~0.84 MB/turn. Three gaps remained, all in the
+reclamation classification, not the runtime.
+
+### Root causes
+
+1. **Enum variant constructors were unclassified.** `Graph::constructor_key`
+   stripped a `.` qualifier, but a variant is spelled with `::`
+   (`Role::Assistant`). `constructor_key` returned `None`, so the call fell
+   through to `intrinsic_or_unknown` and marked the *callable* `unsupported`.
+   `unsupported` propagates to every caller's call closure, so any function
+   that built an enum value (most of the TUI) became a barrier.
+2. **An unresolved operand/base type was treated as a user-operator effect.**
+   `binary`, `unary` and `indexed_base` marked the callable `unsupported`
+   whenever `expression_type` returned `None`, and `cast` did the same for an
+   unknown cast source. `struct`-field reads resolve to no type in the
+   reclamation universe (`r.ok`, `r.error`, `r.matches`, `r.hits[i].line`), so
+   every `struct`-field comparison, negation, `List` index or cast
+   unclassified its whole callable. That poisoned the tool renderers
+   (`render_glob`, `render_grep`, `render_read`, `render_write`,
+   `render_outcome`, `render_bash_outcome`) and — through `capture()` of the
+   unclassified operands into the `$external` global — the `StringBuilder`
+   helpers (`with_capacity`, `builder_ensure`, `append_str`). Those helpers
+   then became escape barriers, so every builder backing leaked.
+3. **A transfer region was demoted by another root's escape proof.** A
+   `String`/`Ptr`-returning producer is a transfer region in its own root: it
+   owns and frees its internals and hands the result to the caller via
+   `__briev_region_transfer`. When a caller stores that result in `%State`, the
+   *caller's* root sees the allocation reach a global and marks the producer an
+   escape barrier. The union across roots let that demote the producer, so it
+   suspended and stranded its transient backing.
+
+### Fix
+
+- `constructor_key` (AST and HIR) recognizes both `::` and `.` qualifiers, so a
+  variant constructor is modelled as a fresh aggregate of the current callable.
+- `indexed_base`, `binary`, `unary` and `cast` (AST and HIR) treat an
+  unresolved type as a resolution gap: capture the operands conservatively (so
+  their storage is observed) but do **not** mark the callable `unsupported`.
+  Only a resolved type with user operators still unclassifies.
+- Escape-partitioned ownership: `Accumulator.own_transfer` records the
+  callables that are transfer regions in their **own** root, and `analyze`
+  retains them out of `barriers` after the union. The own-root proof is a
+  property of the callable's body; a caller's escape is re-homed by the transfer
+  at the return and must not demote the producer.
+
+### Evidence (codebender TUI, frozen HEAD+arena harness, `mem_tui.py` 20 turns)
+
+| compiler | idle | after 20 turns |
+|---|---:|---:|
+| baseline | 2364 KB | 19028 KB |
+| this branch | 2388 KB | 5316 KB |
+
+40 turns: 5808 KB (sublinear — the arena tracks the growing transcript, it is
+reused, not leaked). `scripts/test.sh tests/tier1/tui.bv` (golden) passes.
+
+### Regression pins
+
+- `analysis::reclamation::tests::enum_variant_constructor_is_classified`
+- `analysis::reclamation::tests::unresolved_struct_field_operand_does_not_unclassify_its_callable`
+- `analysis::reclamation::tests::a_transfer_region_is_not_demoted_by_a_caller_escape`
+- `hir::reclamation::tests::plan_matches_ast_for_enum_constructors_and_struct_field_reads`
+
+### Residual (still open)
+
+A recursive helper that returns a fresh `String` (`messages_to_openai_json_at`,
+`render_glob_loop`, `tui_slice_str_from`) is still a barrier: it cannot be a
+transfer region (a return epilogue would block tail-call elimination), so
+another root's escape proof still marks it. Its intermediate concatenation
+storage adopts only if it is INHERIT, which the all-or-nothing union does not
+grant. Bounded by the transcript size in practice (40-turn RSS is sublinear).
+
+---
+
 ## 2026-12-04 — the reclamation walk ignored the optional `Alloc#` source; a fresh value read only for a scalar projection had no release point (issue #221/#220, FIXED)
 
 The #221 arena fix landed the hosted `mmap` arena, but the codebender TUI still

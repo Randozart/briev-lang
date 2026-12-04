@@ -99,7 +99,12 @@ impl Default for Graph {
 
 impl Graph {
     pub(super) fn constructor_key(&self, name: &str) -> Option<String> {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
+        // 2026-12-04: parity with the AST walk — a variant constructor is
+        // qualified with `::` (`Role::Assistant`), not `.`. See the AST note.
+        let leaf = name
+            .rsplit([':', '.'])
+            .next()
+            .unwrap_or(name);
         self.constructors.contains(leaf).then(|| leaf.into())
     }
 

@@ -170,7 +170,16 @@ impl Default for Graph {
 
 impl Graph {
     fn constructor_key(&self, name: &str) -> Option<String> {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
+        // 2026-12-04: an enum variant constructor is spelled with a `::`
+        // qualifier (`Role::Assistant`), not a `.` field access. Stripping only
+        // on `.` left every variant constructor unclassified, so any callable
+        // that built an enum value became `unsupported` and propagated to a
+        // barrier. Recognize both separators so the leaf matches the
+        // registered variant name.
+        let leaf = name
+            .rsplit([':', '.'])
+            .next()
+            .unwrap_or(name);
         self.constructors.contains(leaf).then(|| leaf.into())
     }
 
@@ -767,6 +776,19 @@ pub fn analyze(
         accumulator.absorb(&owner, &graph, &plan, &mut result);
     }
     accumulator.reclassify_safe_publishers(&mut result);
+    // 2026-12-04 (escape-partitioned ownership): a callable proven a transfer
+    // region in its OWN root is never a barrier. Its escape proof is a property
+    // of its body — no allocation it owns reaches its own globals/incoming
+    // storage, and its result is a fresh pointer the transfer re-homes. Another
+    // root may mark it an escape barrier because *its caller* publishes the
+    // returned value; that escape is the caller's, handled by the transfer at
+    // the return, so it must not demote the producer to a suspend barrier (which
+    // would strand the producer's transient allocations). Undo by dropping
+    // `own_transfer`; transfer regions fall back to the union's conservative
+    // barrier classification.
+    result
+        .barriers
+        .retain(|name| !accumulator.own_transfer.contains(name));
     result
         .regions
         .retain(|owner| !result.barriers.contains(owner));
@@ -805,6 +827,10 @@ struct Accumulator {
     escape_barriers: BTreeSet<String>,
     publish_sites: BTreeMap<String, Vec<bool>>,
     closed_regions: BTreeSet<String>,
+    /// 2026-12-04: callables proven transfer regions in their OWN root. These
+    /// are never demoted to barriers by another root's escape proof (the
+    /// escape is the caller's, re-homed by the transfer at the return).
+    own_transfer: BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -830,6 +856,9 @@ impl Accumulator {
         result
             .transfer_returns
             .extend(plan.transfer_returns.iter().cloned());
+        if plan.transfer_returns.contains(owner) {
+            self.own_transfer.insert(owner.to_string());
+        }
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
         }
@@ -1039,6 +1068,64 @@ mod tests {
         );
         assert!(plan.entry_region, "{plan:?}");
         assert!(!plan.regions.contains("arbitrary_entry"));
+    }
+
+    #[test]
+    fn enum_variant_constructor_is_classified() {
+        // 2026-12-04: a `::`-qualified variant constructor (`Role::Assistant`)
+        // is a fresh aggregate of the current callable, not an unclassified
+        // call. Before this, any callable that built an enum value was
+        // `unsupported`, and that propagated to every caller's closure.
+        let plan = derive(
+            r#"
+            enum Role { System, User, Assistant, Tool };
+            defn pick(n: Int) -> Int {
+                let role: Role = Role.Assistant;
+                term match role {
+                    Role.System => 0, Role.User => 1, Role.Assistant => 2, Role.Tool => 3
+                };
+            };
+        "#,
+        );
+        assert!(!plan.barriers.contains("pick"), "{plan:?}");
+        assert!(!plan.reasons.contains_key("pick"), "{plan:?}");
+    }
+
+    #[test]
+    fn unresolved_struct_field_operand_does_not_unclassify_its_callable() {
+        // 2026-12-04: `struct`-field reads resolve to no type in the reclamation
+        // universe. Treating that resolution gap as a user-operator effect
+        // marked the whole callable `unsupported`; it must instead be a
+        // conservative capture that leaves the callable classifiable.
+        let plan = derive(
+            r#"
+            struct Row { ok: Bool; text: String; xs: List<String>; };
+            defn read(row: Row) -> String {
+                when row.ok == false { term row.text; };
+                term row.xs[0];
+            };
+        "#,
+        );
+        assert!(!plan.barriers.contains("read"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_transfer_region_is_not_demoted_by_a_caller_escape() {
+        // 2026-12-04 (escape-partitioned ownership): `make` is a transfer region
+        // in its own root — it owns and frees its internals and hands its fresh
+        // result to the caller. A caller that stores that result in a global
+        // makes the allocation globally reachable, but that escape is the
+        // caller's, re-homed by the transfer at the return; it must not demote
+        // the producer to a suspend barrier (which would strand its internals).
+        let plan = derive(
+            r#"
+            let published: Int = 0;
+            defn make(n: Int) -> Ptr { term Malloc#(n); };
+            defn publish(n: Int) -> Void { published = make(n) as Int; term; };
+        "#,
+        );
+        assert!(plan.transfer_returns.contains("make"), "{plan:?}");
+        assert!(!plan.barriers.contains("make"), "{plan:?}");
     }
 
     fn derive(source: &str) -> ReclamationPlan {
