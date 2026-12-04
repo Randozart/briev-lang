@@ -15615,6 +15615,9 @@ fn frame_accessor_reads_keep_the_stored_and_folded_shapes() {
 /// triple could not see it. Asserted as a rule (counts + the number-in-register
 /// constraint) rather than as a literal string, so the invariant survives a
 /// re-spelling of the instruction.
+///
+/// 2026-12-04 (#221): the arena now reaches this through `emit_mmap_syscall`
+/// (the generic six-argument helper); pin the same invariant there.
 #[test]
 fn inline_asm_syscalls_have_one_operand_per_input_constraint() {
     for (triple, number_reg) in [
@@ -15624,8 +15627,8 @@ fn inline_asm_syscalls_have_one_operand_per_input_constraint() {
         let mut backend = LlvmBackend::new().with_target_triple(triple);
         let mut out = String::new();
         assert!(
-            backend.emit_brk_syscall(&mut out, "%brk", "%arg", "  "),
-            "{triple}: the Linux brk lowering must exist"
+            backend.emit_mmap_syscall(&mut out, "%map", "%len", "  "),
+            "{triple}: the Linux mmap lowering must exist"
         );
         let rest = out.split("asm sideeffect \"").nth(1).expect("asm prefix");
         let quoted: Vec<&str> = rest.split('"').collect();

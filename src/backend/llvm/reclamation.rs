@@ -22,6 +22,7 @@ pub(super) fn lower(module: String, plan: &ReclamationPlan) -> String {
         output: String::with_capacity(module.len()),
         mode: None,
         entry: false,
+        transfer: false,
     };
     let mut lines = module.lines();
     while let Some(line) = lines.next() {
@@ -78,12 +79,16 @@ struct ModuleLowering<'a> {
     output: String,
     mode: Option<Mode>,
     entry: bool,
+    /// 2026-12-04 (#221): the current function is a transfer region — its
+    /// `ptr` result is unlinked from the frame so the caller receives it.
+    transfer: bool,
 }
 
 impl ModuleLowering<'_> {
     fn line(&mut self, line: &str) {
         if line == "}" {
             self.mode = None;
+            self.transfer = false;
         }
         self.boundaries(line);
         let line = if self.mode.is_some() {
@@ -98,12 +103,14 @@ impl ModuleLowering<'_> {
         if line.split_whitespace().any(|token| token == "naked") {
             self.mode = None;
             self.entry = false;
+            self.transfer = false;
             writeln!(self.output, "{line}").ok();
             return;
         }
         let name = function_name(line);
         self.mode = name.map(|name| mode_for(self.plan, name));
         self.entry = self.mode.is_some_and(|mode| mode != Mode::Inherit);
+        self.transfer = name.is_some_and(|name| self.plan.transfer_returns.contains(name));
         let changes_effects =
             self.entry || name.is_some_and(|name| self.plan.mutating.contains(name));
         let scoped = matches!(self.mode, Some(Mode::Region | Mode::ClosedRegion));
@@ -141,6 +148,19 @@ impl ModuleLowering<'_> {
         if !line.trim_start().starts_with("ret ") {
             return;
         }
+        // 2026-12-04 (#221): a transfer region hands its fresh `ptr` result to
+        // the caller. Re-home the value's record into the parent frame before
+        // the leave, so the caller's region owns it (or it is dropped when the
+        // caller has no region) — the producer's teardown must not free it.
+        if self.transfer {
+            if let Some(register) = returned_pointer(line) {
+                writeln!(
+                    self.output,
+                    "  call void @__briev_region_transfer(ptr {register})"
+                )
+                .ok();
+            }
+        }
         if let Some(mode) = self.mode {
             emit_exit(&mut self.output, mode);
         }
@@ -169,6 +189,17 @@ fn function_name(line: &str) -> Option<&str> {
         .1
         .split_once('(')
         .map(|(name, _)| name)
+}
+
+/// 2026-12-04 (#221): the register a `ret ptr %value` hands back, if any.
+/// Aggregate and i64 returns are not transferable by value.
+fn returned_pointer(line: &str) -> Option<&str> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "ret" || parts.next()? != "ptr" {
+        return None;
+    }
+    let register = parts.next()?;
+    register.starts_with('%').then_some(register)
 }
 
 fn is_instruction(line: &str) -> bool {

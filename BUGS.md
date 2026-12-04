@@ -1,3 +1,146 @@
+## 2026-12-04 — the reclamation walk ignored the optional `Alloc#` source; a fresh value read only for a scalar projection had no release point (issue #221/#220, FIXED)
+
+The #221 arena fix landed the hosted `mmap` arena, but the codebender TUI still
+grew ~1.2 MB/turn on its tty path. Two reclamation gaps remained.
+
+### Root causes
+
+1. **The optional second `Alloc#` argument was unmodelled.** The reclamation
+   walk (`analysis::reclamation::walk::intrinsic_or_unknown`, mirrored in
+   `hir::reclamation::walk`) treated `Alloc#` as a 1-argument intrinsic and
+   called `unsupported()` for any other arity. The stdlib's explicit-source
+   form `Alloc#(need, Malloc)` (`std/coll_arena.bv::coll_alloc`,
+   `std/cast_lanes.bv::coll_resize`) therefore marked the *callable*
+   `unsupported`, and `unsupported` propagates up every caller's call closure:
+   `coll_alloc`, `coll_resize`, `coll_arena_begin` and the whole TUI render
+   path were never classified. `tui_draw` lowered as INHERIT under the
+   `tui_*` barriers, where `%briev_region_current` is null and every
+   `__briev_region_malloc`/`__briev_region_adopt` degrades to untracked
+   `malloc` — the frame String (and every substring beneath it) leaked each
+   frame. This is the same explicit-source precedence #221 fixed in
+   `analyze_arena_need`.
+2. **A fresh value whose only use is a scalar projection had no release
+   point.** `acc + build(k)::Length` reads the fresh String's header and drops
+   it, but the value is an inline temporary (no local for the scope sweep) and
+   the enclosing entry region lives for the whole program, so a loop
+   accumulated one String per iteration. A `term`/tail return has no
+   fall-through at all.
+
+### Fix
+
+- Both reclamation walks accept 1 OR 2 arguments for `Alloc#`/`Malloc#`; only
+  a missing or 3+-argument form is unmodeled. With this, `tui_draw` classifies
+  as a **region** and frees its frame String and substrings at every frame
+  exit.
+- `hir::owned_storage::hoist_scalar_reflect_owner` binds a proven-fresh call
+  used only as the receiver of a scalar projection (`::Length`, `::Size`,
+  `::Count`, `::Bytes`, `::Bits`, `::Capacity`, `::Alignment`), reads the
+  projection into a second local, and releases the receiver before the
+  enclosing statement — including `Term`/`Tail`. A borrow-returning call is
+  never bound (no use-after-free).
+- A function whose result is a fresh owned pointer (`String`/`Ptr`) becomes a
+  **transfer region**: it owns and frees its internal allocations at exit, and
+  `__briev_region_transfer` re-homes the returned value's record into the
+  caller's frame so the caller's region owns it. `ReclamationPlan.transfer_returns`
+  is derived from the graph (a closure-owned allocation reaches a `ptr` return
+  and is not a `container_storage` backing), never a name/type match.
+
+### Regression pins
+
+- `analysis::reclamation::tests::a_two_argument_alloc_source_does_not_unclassify_its_callers`
+- `hir::reclamation::tests::plan_matches_ast_for_two_argument_alloc_source`
+- `hir::owned_storage::tests::scalar_projection_releases_a_fresh_receiver_in_a_tail_call`
+- `hir::owned_storage::tests::scalar_projection_does_not_release_a_borrowed_receiver`
+- `src/backend/llvm/crash_regressions.rs::a_fresh_pointer_producer_transfers_its_result_and_frees_its_internals`
+
+### Residual (still open)
+
+A function that is an escape **barrier** (it publishes into the transcript or a
+global) still leaves its transient allocations untracked, because its region is
+suspended. The TUI's per-turn system/tool JSON builders are such barriers, so
+their `StringBuilder` struct images still leak ~0.8 MB/turn. Reclaiming them
+needs escape-partitioned region ownership (own the transients, keep the
+published storage alive), which the current all-or-nothing closed-region proof
+does not express.
+
+---
+
+## 2026-12-04 — hosted arena corrupts the libc heap + mis-injects arena fields (issue #221, FIXED)
+
+Two defects, one symptom. A hosted Linux program that set `needs_arena`
+(anything using the stdlib's plain `Alloc#` lanes) either aborted with
+`malloc(): invalid size (unsorted)` or, for `%State` layouts ending in exact
+`i8` fields, was rejected by the compiler as invalid IR.
+
+### Root causes
+
+1. **The hosted arena moved the program break.** `emit_arena_init` backed the
+   arena with an inline `brk(2)` syscall (`brk(0)`, `brk(base+size)`), and
+   `emit_arena_grow_hosted` extended it with a further `brk`. libc `malloc`
+   manages its heap through the same break, so the two allocators corrupted
+   each other's metadata.
+2. **Synthetic `%State` fields were injected at `field_index_map.len()`.**
+   `field_index_map` is name-keyed, so a diamond import — which splices the
+   same top-level `let` twice (top-level lets carry no dedup key, see
+   `dedup_items_with_origins`) — makes it shorter than the parallel
+   `field_types`/`field_briev_types` vectors. The injected fields (i64 arena
+   triples) then reused a live field's index AND its recorded width: with a
+   tail `i8` field the arena base landed on that slot and `store i8 <base>`
+   was invalid IR.
+3. **`analyze_arena_need` ignored the explicit source argument.**
+   `Alloc#(size, Malloc)` (used by `std/coll_arena.bv`) was walked with the
+   scope default, so a transaction-node `Alloc#` marked `needs_arena` even
+   when it explicitly asked for libc allocation.
+
+### Fix
+
+- The hosted arena is now an independent anonymous `mmap` mapping
+  (`SYS_mmap`), grown with `mremap(MAYMOVE)` and released with `munmap` — it
+  never touches the program break. Freestanding (`@embedded_heap`) and
+  non-Linux (`@malloc`/`@realloc`) paths are unchanged.
+- Synthetic fields are injected via `inject_synthetic_field`, which takes the
+  index from `field_types.len()` (the field sequence) and records the type in
+  lockstep with `push_field_type`. The map is a lookup, never the slot source.
+- `alloc_strategy_for` resolves an `Alloc#`'s explicit source (`Arena` /
+  `Malloc` / `Alloca` / custom) before the scope default; only `Arena` may set
+  `needs_arena`.
+
+### Regression pins
+
+- `src/backend/llvm/crash_regressions.rs::arena_injection_uses_the_field_list_not_the_name_map`
+  — duplicate top-level lets + tail `i8` + arena compiles to valid IR.
+- `...::hosted_arena_is_mmap_backed_not_brk` — the emitted IR contains the
+  `mmap` syscall and no `brk`.
+- `src/analysis/allocation.rs` `explicit_malloc_source_does_not_enable_arena`
+  / `explicit_arena_source_enables_arena`.
+- `tests/daily_use_smoke.rs::arena_folded_loop_uses_arena` runs the hosted
+  arena program clean and asserts no `brk`.
+
+### Separate defect discovered while reproducing (OPEN — not fixed here)
+
+An exact-width `i8` state field that is **written in a counter/folded loop**
+still emits invalid IR in the loop latch, with or without the arena:
+
+```briev
+type Small: Int { spec Bits: 8; };
+let x: Int = 0;
+let flag: Small = 0;
+node churn [x < 3][x == 3] {
+    flag = 1;
+    x = x + 1;
+    when x == 3 { println!(x); };
+    term;
+};
+```
+
+`error: the compiler produced invalid IR … '%t18' defined with type 'i64' but
+expected 'i8'`, at `.vd0_latch: %bl11 = select i1 true, i8 %t18, i8 %t18` where
+`%t18 = add i64 0, 1`. The value-carrying latch (`counter.rs`, the `select i1
+true, <ty> <val>, <ty> <val>` at `emit_countable_latch`) types the incoming word
+from the destination slot's width but leaves the initialising constant at i64.
+This is arena-independent (reproduced with no `Alloc#` at all) and is tracked
+separately from #221.
+
 ## 2026-12-03 — `defer` flushed before a tail-call boundary expression (issue #214, FIXED)
 
 A `defer` in a block that exits via a **tail call** (`term f()`) ran its cleanup

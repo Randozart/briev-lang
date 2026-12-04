@@ -326,7 +326,14 @@ mod tests {
             .collect();
         let plan = super::super::analyze(&items, &live, None);
         assert!(plan.regions.contains("inspect"), "{plan:?}");
-        assert!(!plan.regions.contains("escaping"), "{plan:?}");
+        // 2026-12-04 (#221): `escaping` returns `packet.storage`, a fresh
+        // allocation it owns. It is now a transfer region — it owns and frees
+        // its internals and hands the result to the caller — rather than being
+        // refused for having a returned allocation.
+        assert!(
+            plan.transfer_returns.contains("escaping"),
+            "the returned allocation is transferred to the caller: {plan:?}"
+        );
         assert!(plan.barriers.contains("shadowed"), "{plan:?}");
     }
 }

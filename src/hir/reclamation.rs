@@ -162,6 +162,9 @@ pub fn analyze(
     result
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
+    result
+        .transfer_returns
+        .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     result
 }
@@ -201,6 +204,9 @@ impl Accumulator {
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
+        result
+            .transfer_returns
+            .extend(plan.transfer_returns.iter().cloned());
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
         }
@@ -426,6 +432,21 @@ mod tests {
                  Store#(buffer,inner,8);\n\
                  term SysCall#(999999,buffer,32);\n\
              };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_two_argument_alloc_source() {
+        // 2026-12-04 (#221): the optional source argument on `Alloc#` must
+        // produce the same plan in both walks (and must not unclassify the
+        // caller's closure).
+        plan_parity(
+            "defn bump(n: Int) -> Int {\n\
+                 let p: Int = Alloc#(n, Malloc) as Int;\n\
+                 Store#(p,7,8);\n\
+                 term Load#(p,8);\n\
+             };\n\
+             defn use() -> Int { term bump(32); };",
         );
     }
 

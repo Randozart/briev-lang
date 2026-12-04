@@ -409,6 +409,57 @@ impl Graph {
             .contains(&local)
     }
 
+    /// 2026-12-04 (#221/#220): mirror of the AST `returns_pointer` — a result
+    /// that lowers to a single pointer can be unlinked by value at the frame
+    /// boundary.
+    fn returns_pointer(&self, name: &str) -> bool {
+        self.return_types
+            .get(name)
+            .map(|ty| self.casts.resolve_llvm_type(&self.universe, ty, 64) == "ptr")
+            .unwrap_or(false)
+    }
+
+    /// Mirror of the AST `transfer_candidate`.
+    fn transfer_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.returns_pointer(name) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        if !self.reachable(incoming).is_disjoint(&allocations) {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
+        !overlap.is_empty()
+            && overlap
+                .iter()
+                .all(|root| !self.container_storage.contains(root))
+    }
+
     fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
         if plan.barriers.contains(name) {
             return;
@@ -425,6 +476,12 @@ impl Graph {
             return;
         }
         if self.handle_returns.contains(name) {
+            // 2026-12-04 (#221/#220): mirror of the AST transfer branch.
+            if self.transfer_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.transfer_returns.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "result image or payload can be caller-owned".into(),

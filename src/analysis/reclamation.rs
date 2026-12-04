@@ -46,6 +46,13 @@ pub struct ReclamationPlan {
     /// 2026-11-09: per publisher, whether each call site's receiver argument is
     /// a non-escaping local of the caller (safe to inherit).
     pub publish_sites: BTreeMap<String, Vec<bool>>,
+    /// 2026-12-04 (#221/#220): regions whose result is a fresh owned pointer
+    /// (a String producer). The region owns and frees its internal
+    /// allocations; the backend unlinks the returned pointer from the frame
+    /// before leaving, transferring it to the caller (which adopts or releases
+    /// it). A subset of `regions`. Undo by dropping this field and the
+    /// classification branch; the transfer regions fall back to INHERIT.
+    pub transfer_returns: BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -424,6 +431,63 @@ impl Graph {
             .contains(&local)
     }
 
+    /// 2026-12-04 (#221/#220): true when `name`'s result lowers to a single
+    /// pointer (`String`/`Ptr`), so the returned allocation can be unlinked by
+    /// value at the frame boundary. A handle return (`List`, i64) cannot.
+    fn returns_pointer(&self, name: &str) -> bool {
+        self.return_types
+            .get(name)
+            .map(|ty| self.casts.resolve_llvm_type(&self.universe, ty, 64) == "ptr")
+            .unwrap_or(false)
+    }
+
+    /// 2026-12-04 (#221/#220): a fresh owned pointer result may be transferred
+    /// to the caller instead of refusing the region. The region frees its
+    /// internal allocations; the backend unlinks the returned pointer from the
+    /// frame and hands it back. All the ordinary region obligations still hold
+    /// (the allocation must not survive in incoming storage, globals, or an
+    /// external escape root), and only a direct allocation (never a
+    /// `container_storage` backing reached through a handle) may be unlinked.
+    fn transfer_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.returns_pointer(name) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        if !self.reachable(incoming).is_disjoint(&allocations) {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
+        !overlap.is_empty()
+            && overlap
+                .iter()
+                .all(|root| !self.container_storage.contains(root))
+    }
+
     fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
         if plan.barriers.contains(name) {
             return;
@@ -444,6 +508,15 @@ impl Graph {
             return;
         }
         if self.handle_returns.contains(name) {
+            // 2026-12-04 (#221/#220): a fresh owned pointer result is
+            // transferable — the region owns its internals and the backend
+            // hands the result to the caller. Only a proven producer qualifies;
+            // everything else keeps the conservative refusal.
+            if self.transfer_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.transfer_returns.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "result image or payload can be caller-owned".into(),
@@ -716,6 +789,9 @@ pub fn analyze(
     result
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
+    result
+        .transfer_returns
+        .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     result
 }
@@ -751,6 +827,9 @@ impl Accumulator {
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
+        result
+            .transfer_returns
+            .extend(plan.transfer_returns.iter().cloned());
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
         }
@@ -997,9 +1076,12 @@ mod tests {
         "#,
         );
         assert!(plan.regions.contains("inspect"), "{plan:?}");
+        // 2026-12-04 (#221): the tuple's Ptr payload reaches the `ptr` return,
+        // so `escape` is a transfer region — it hands the payload to the caller
+        // instead of being refused.
         assert!(
-            !plan.regions.contains("escape"),
-            "returned tuple payload must survive: {plan:?}"
+            plan.transfer_returns.contains("escape"),
+            "the returned payload is transferred to the caller: {plan:?}"
         );
     }
 
@@ -1028,6 +1110,35 @@ mod tests {
         assert!(
             plan.barriers.contains("assign"),
             "an allocation surviving in incoming storage must suspend the caller region: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn a_two_argument_alloc_source_does_not_unclassify_its_callers() {
+        // 2026-12-04 (#221): the stdlib's `Alloc#(need, Malloc)` (the optional
+        // source argument) was modelled as `Alloc#` with the wrong arity, so
+        // the walk marked the *callable* unsupported. That propagates through
+        // every caller's closure, which is why `coll_alloc` (the 2-arg form)
+        // made `coll_resize`, `coll_arena_begin`, and the whole TUI render
+        // path unclassifiable (and `tui_draw` never a region). The source word
+        // is inert for reclamation: both arities allocate fresh storage.
+        let plan = derive(
+            r#"
+            defn bump(n: Int) -> Int {
+                let p: Int = Alloc#(n, Malloc) as Int;
+                Store#(p,7,8);
+                term Load#(p,8);
+            };
+            defn use() -> Int { term bump(32); };
+        "#,
+        );
+        assert!(
+            plan.regions.contains("bump"),
+            "the 2-arg source must not unclassify the allocating callable: {plan:?}"
+        );
+        assert!(
+            plan.regions.contains("use"),
+            "the unclassifiability must not propagate to callers: {plan:?}"
         );
     }
 
@@ -1206,7 +1317,10 @@ mod tests {
             };
         "#,
         );
-        assert!(!plan.regions.contains("create"));
+        assert!(
+            plan.transfer_returns.contains("create"),
+            "create hands its Malloc to the caller: {plan:?}"
+        );
         assert!(plan.regions.contains("inspect"), "{plan:?}");
     }
 

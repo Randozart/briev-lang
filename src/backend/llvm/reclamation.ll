@@ -151,8 +151,62 @@ release:
   ret void
 }
 
-define internal ptr @__briev_region_realloc(ptr %data, i64 %size) {
+; 2026-12-04 (#221): a transfer region returns a fresh owned pointer. Before
+; leaving, it re-homes that pointer's record into its parent's frame, so the
+; caller's region owns (and frees) it — the value survives the producer's
+; teardown. With no parent (the caller has no region) the record is dropped and
+; the value is returned untracked. A no-op when the value was never adopted.
+define internal void @__briev_region_transfer(ptr %data) {
 entry:
+  %current = load ptr, ptr @__briev_region_current
+  %no_current = icmp eq ptr %current, null
+  br i1 %no_current, label %done, label %scan
+scan:
+  %initial = load ptr, ptr @__briev_region_active
+  br label %frames
+frames:
+  %frame = phi ptr [ %initial, %scan ], [ %parent, %nextframe ]
+  %no_frame = icmp eq ptr %frame, null
+  br i1 %no_frame, label %done, label %head
+head:
+  %head_slot = getelementptr { ptr, ptr }, ptr %frame, i32 0, i32 1
+  br label %records
+records:
+  %slot = phi ptr [ %head_slot, %head ], [ %record, %advance ]
+  %record = load ptr, ptr %slot
+  %no_record = icmp eq ptr %record, null
+  br i1 %no_record, label %nextframe, label %compare
+compare:
+  %value_slot = getelementptr { ptr, ptr }, ptr %record, i32 0, i32 1
+  %value = load ptr, ptr %value_slot
+  %found = icmp eq ptr %value, %data
+  br i1 %found, label %move, label %advance
+advance:
+  br label %records
+move:
+  %next = load ptr, ptr %record
+  store ptr %next, ptr %slot
+  %target = load ptr, ptr %current
+  %no_target = icmp eq ptr %target, null
+  br i1 %no_target, label %drop, label %link
+drop:
+  call void @free(ptr %record)
+  br label %done
+link:
+  %target_head = getelementptr { ptr, ptr }, ptr %target, i32 0, i32 1
+  %previous = load ptr, ptr %target_head
+  store ptr %previous, ptr %record
+  store ptr %record, ptr %target_head
+  br label %done
+nextframe:
+  %parent_slot = getelementptr { ptr, ptr, ptr }, ptr %frame, i32 0, i32 2
+  %parent = load ptr, ptr %parent_slot
+  br label %frames
+done:
+  ret void
+}
+
+define internal ptr @__briev_region_realloc(ptr %data, i64 %size) {entry:
   ; 2026-11-11: release zero-sized resizes through the tracked free path so the
   ; result never depends on libc's implementation-defined realloc(p, 0).
   %zero_size = icmp eq i64 %size, 0

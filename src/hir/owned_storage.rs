@@ -2789,6 +2789,111 @@ fn hoist_value_type(e: &HirExpr) -> Option<Type> {
     e.ty.clone()
 }
 
+/// 2026-12-04 (#221): scalar reflection reads whose result is a number. The
+/// receiver's storage is dead once the number is read, so an owned temporary
+/// used only as such a receiver can be bound and released immediately. The
+/// pointer-valued reflectors (`::Ptr`, `::Data`, `::Address`) hand the storage
+/// back and are excluded.
+fn is_scalar_reflect(name: &str) -> bool {
+    matches!(
+        name,
+        "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment"
+    )
+}
+
+/// 2026-12-04 (#221): bind a fresh owned CALL result that is used only as the
+/// receiver of a scalar projection (`build(k)::Length`, `xs::Count`) to a
+/// synthetic local, read the projection into a second local, and release the
+/// receiver — all BEFORE the enclosing statement.
+///
+/// Without this, a per-iteration fresh value had no scope shorter than the
+/// enclosing function's region: the entry region lives for the whole program,
+/// so `/tmp/opencode/sb`'s builders and the TUI frame loop accumulated until
+/// exit (linear RSS). A scalar projection reads the value and retains nothing,
+/// so releasing it right after the read is sound. Only a proven-fresh call is
+/// bound; anything else keeps leaking exactly as before, never miscompiled.
+///
+/// The release lands in `pre` (not `post`) so it also works for a `term`/tail
+/// return, where there is no fall-through to append to.
+fn hoist_scalar_reflect_owner(e: &mut HirExpr, pre: &mut Vec<HirStmt>, ctx: &mut Pass<'_>) {
+    let (value_ty, recv_ty, callee) = {
+        let HirExprKind::Reflect { receiver, .. } = &e.kind else {
+            return;
+        };
+        let HirExprKind::Call { callee, .. } = &receiver.kind else {
+            return;
+        };
+        // A multi-candidate selector owns its candidate through the Phase C
+        // branch; binding one here would double-release.
+        if ctx
+            .param_return
+            .get(callee.as_str())
+            .is_some_and(|c| c.len() > 1)
+        {
+            return;
+        }
+        if !(ctx.fresh.contains(callee) || ctx.ok_fresh.contains(callee)) {
+            return;
+        }
+        let Some(value_ty) = hoist_value_type(receiver) else {
+            return;
+        };
+        (value_ty, receiver.ty.clone(), callee.clone())
+    };
+    let scalar_ty = e.ty.clone();
+    let tname = fresh_temp_name(&callee, ctx);
+    let recv_orig = {
+        let HirExprKind::Reflect { receiver, .. } = &mut e.kind else {
+            return;
+        };
+        std::mem::replace(
+            &mut **receiver,
+            HirExpr {
+                id: NodeId(ctx.next),
+                span: None,
+                ty: recv_ty,
+                kind: HirExprKind::Identifier(tname.clone()),
+            },
+        )
+    };
+    ctx.next += 1;
+    pre.push(HirStmt {
+        id: NodeId(ctx.next),
+        span: None,
+        kind: HirStmtKind::LetInsert {
+            name: tname.clone(),
+            ty: Some(value_ty.clone()),
+            expr: Box::new(recv_orig),
+        },
+    });
+    ctx.next += 1;
+    // The projection itself becomes a named scalar so the receiver can be
+    // released before the statement that consumes the number.
+    let len_name = fresh_temp_name(&format!("{callee}_prop"), ctx);
+    let len_ty = scalar_ty.clone();
+    let reflect_node = std::mem::replace(
+        e,
+        HirExpr {
+            id: NodeId(ctx.next),
+            span: None,
+            ty: scalar_ty,
+            kind: HirExprKind::Identifier(len_name.clone()),
+        },
+    );
+    ctx.next += 1;
+    pre.push(HirStmt {
+        id: NodeId(ctx.next),
+        span: None,
+        kind: HirStmtKind::LetInsert {
+            name: len_name,
+            ty: len_ty,
+            expr: Box::new(reflect_node),
+        },
+    });
+    ctx.next += 1;
+    pre.push(release(&tname, kind_of(&value_ty), ctx));
+}
+
 /// 2026-11-21 (K3 residual leak): hoist owned ARGUMENT temporaries.
 ///
 /// An owned value produced inline and handed to a BORROWING parameter has no
@@ -2823,6 +2928,14 @@ fn hoist_owned_arg_temps(
             }
             HirStmtKind::Assign(_, rhs) => {
                 hoist_in_expr(rhs, &mut pre, &mut post, fresh_vars, ctx, fn_freed);
+            }
+            // 2026-12-04 (#221): a tail return has no fall-through. The
+            // scalar-projection release lands in `pre` (before the return);
+            // anything hoisted into `post` would be unreachable, so drop it
+            // (a conservative leak, never a miscompile).
+            HirStmtKind::Term(Some(expr)) | HirStmtKind::Tail(expr) => {
+                hoist_in_expr(expr, &mut pre, &mut post, fresh_vars, ctx, fn_freed);
+                post.clear();
             }
             _ => {}
         }
@@ -2870,6 +2983,15 @@ fn hoist_in_expr(
     fn_freed: &HashSet<String>,
 ) {
     hoist_in_children(e, pre, post, fresh_vars, ctx, fn_freed);
+    // 2026-12-04 (#221): a fresh value read only for a scalar projection is
+    // released before the enclosing statement (see
+    // `hoist_scalar_reflect_owner`). Applied before the call-argument arm so
+    // the projection's receiver is named even when the whole reflect is tiny.
+    let scalar_reflect =
+        matches!(&e.kind, HirExprKind::Reflect { name, .. } if is_scalar_reflect(name));
+    if scalar_reflect {
+        hoist_scalar_reflect_owner(e, pre, ctx);
+    }
     let HirExprKind::Call { callee, args, .. } = &mut e.kind else {
         return;
     };
@@ -3685,6 +3807,64 @@ defn use() -> Int { let s: String = make(); let n: Int = CharCount#(s); term n; 
         insert_releases(&mut program, &HashMap::new());
         let use_fn = program.callables.iter().find(|c| c.name == "use").unwrap();
         assert!(has_free(use_fn, "s"), "dead owned String must be released");
+    }
+
+    /// 2026-12-04 (#221): a fresh value used ONLY as a scalar projection
+    /// receiver (`make()::Length`) is read and dropped in one statement — a
+    /// tail return has no later release point and no region shorter than the
+    /// enclosing function. The pass must bind the receiver and release it
+    /// before the statement, or every iteration of a builder loop accumulates
+    /// until the entry region exits (`/tmp/opencode/sb` builders, the TUI frame
+    /// loop).
+    #[test]
+    fn scalar_projection_releases_a_fresh_receiver_in_a_tail_call() {
+        let mut program = annotated(
+            r#"
+defn make() -> String { term "a" + "b"; };
+defn spin(i: Int, n: Int, acc: Int) -> Int {
+    when i >= n { term acc; };
+    term spin(i + 1, n, acc + make()::Length);
+};
+"#,
+        );
+        insert_releases(&mut program, &HashMap::new());
+        let spin_fn = program.callables.iter().find(|c| c.name == "spin").unwrap();
+        let temps: Vec<String> = releases_of(spin_fn)
+            .into_iter()
+            .filter(|(k, _)| *k == StorageKind::Str)
+            .map(|(_, n)| n)
+            .collect();
+        assert!(
+            temps.iter().any(|n| n.starts_with("__seltmake")),
+            "a fresh `make()::Length` receiver must be released, got {temps:?}"
+        );
+    }
+
+    /// The companion guard: a call that only hands back borrowed storage is NOT
+    /// bound-and-released — releasing a value the caller still owns would be a
+    /// use-after-free.
+    #[test]
+    fn scalar_projection_does_not_release_a_borrowed_receiver() {
+        let mut program = annotated(
+            r#"
+defn ident(s: String) -> String { term s; };
+defn spin(i: Int, n: Int, acc: Int, s: String) -> Int {
+    when i >= n { term acc; };
+    term spin(i + 1, n, acc + ident(s)::Length, s);
+};
+"#,
+        );
+        insert_releases(&mut program, &HashMap::new());
+        let spin_fn = program.callables.iter().find(|c| c.name == "spin").unwrap();
+        let temps: Vec<String> = releases_of(spin_fn)
+            .into_iter()
+            .filter(|(k, _)| *k == StorageKind::Str)
+            .map(|(_, n)| n)
+            .collect();
+        assert!(
+            !temps.iter().any(|n| n.starts_with("__seltident")),
+            "a borrowed receiver must not be released, got {temps:?}"
+        );
     }
 
     #[test]

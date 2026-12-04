@@ -1374,3 +1374,38 @@ changing. A scalar argument forwarded alongside a local receiver therefore
 leaves the caller's allocation region active. A receiver passed through an
 incoming projection retains the publication barrier. The separate escape
 analysis still determines whether a local actually survives its caller.
+
+## Optional `Alloc#` source and scalar-projection release (2026-12-04, #221/#220)
+
+The reclamation walk modelled `Alloc#`/`Malloc#` as a one-argument intrinsic
+and marked any other arity `unsupported`. The stdlib's explicit-source form
+`Alloc#(need, Malloc)` (`coll_alloc`, `coll_resize`) therefore unclassified
+its enclosing callable, and `unsupported` propagates up every caller's call
+closure — `coll_resize`, `coll_arena_begin` and the whole TUI render path were
+never classified, so `tui_draw` lowered as INHERIT under the `tui_*` barriers
+(no active region; `region_malloc`/`adopt` degrade to untracked `malloc`).
+Both walks now accept one or two arguments; only a missing or three-plus form
+is unmodeled — the same precedence `analyze_arena_need` gained in #221.
+
+Separately, a proven-fresh call used only as the receiver of a scalar
+projection (`build(k)::Length`, `xs::Count`) is read and dropped in one
+statement with no local for the scope sweep. `hoist_scalar_reflect_owner`
+binds the receiver, reads the projection into a second local, and releases the
+receiver before the enclosing statement (including `term`/tail). Freshness is
+the per-callable `fresh`/`ok_fresh` fact; scalar-ness is the reflector-name
+family the walk already treats as non-aliasing. A borrow-returning call is
+never bound. Reclaiming the builder struct images allocated under the
+transcript-publishing barriers is a separate, open transfer problem.
+
+A function whose result is a fresh owned pointer (`String`/`Ptr`) is a
+**transfer region** when the reclamation graph proves a closure-owned
+allocation reaches the return and is not a `container_storage` backing. The
+region frees its internal allocations at exit and calls
+`__briev_region_transfer` on the returned pointer before leaving: the value's
+record is re-homed into the parent frame, so the caller's region owns it (or
+the value is returned untracked when the caller has no region). This lets a
+`String` producer reclaim its builder/buffer internals without freeing the
+value it hands back. `ReclamationPlan.transfer_returns` carries the set; it is
+always a subset of `regions`. Barriers (functions that publish into the
+transcript or a global) are not transfer regions — their transients remain
+untracked until escape-partitioned region ownership exists.

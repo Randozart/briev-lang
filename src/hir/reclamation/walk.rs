@@ -1530,7 +1530,11 @@ impl Builder<'_> {
         self.intrinsic_helper_effects(name, result);
         match name {
             "Alloc#" | "Malloc#" => {
-                if args.len() != 1 {
+                // 2026-12-04 (#221): parity with the AST walk — the optional
+                // second argument names the allocation source and does not
+                // change the block's reclamation identity. Only a missing or
+                // 3+-argument form is unmodeled.
+                if args.is_empty() || args.len() > 2 {
                     self.unsupported();
                     if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
                         eprintln!("reclamation HIR unsupported {}", self.owner);
