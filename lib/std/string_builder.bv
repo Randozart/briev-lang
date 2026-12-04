@@ -1,73 +1,223 @@
 // StringBuilder - Efficient string building
-// Avoids O(n²) concatenation by using internal buffer
+// Avoids O(n²) concatenation by using an internal mutable byte buffer.
+
+// ===== DESIGN (2026-12-04, issue #216) =====
+// The previous builder was `StringBuilder { buffer: String }` and every
+// append did `buffer + s` — each step allocates a fresh, larger String and
+// copies the whole accumulation. That is O(n²) time AND memory: encoding a
+// 96 KB string through json_encode_text peaked at ~8.5 GB RSS and then
+// SIGSEGV'd in _int_malloc.
+//
+// The builder now owns a real mutable byte buffer with geometric growth and
+// copies the bytes ONCE, in `to_string`. Building n bytes is O(n) time and
+// O(n) memory; append is amortized O(1).
+//
+// STORAGE SHAPE (why `buffer` survives as a field). The buffer is a String
+// whose *allocation* is `cap` bytes while its *length header* is the live
+// `used` count. `make_capacity` manufactures that over-allocated String
+// (the Data→String door allocates len+9, so staging a [len=cap][zeros]
+// block and re-labelling the header to 0 leaves `cap` spare bytes at +8);
+// an append writes into the spare bytes with Copy# and bumps the header.
+// Keeping the accumulator as a String means every `sb.buffer` reader (the
+// codebender harness, std/string, std/char, compiler/token) keeps working
+// unchanged, at O(1) amortized append instead of O(n) per append.
+//
+// A grow allocates a larger `make_capacity` block, copies the live `used`
+// bytes, and releases the old block. The old block is the String returned by
+// the Data→String door (malloc'd), so Free# is the matching release.
+//
+// Public surface: new_builder / with_capacity / append_char / append_str /
+// append_int / append_bool / append_float / to_string / clear / len /
+// is_empty / capacity — plus the `buffer` field the harness reads directly.
 
 // ===== STRUCT DEFINITION =====
 
 obj StringBuilder {
-    buffer: String
+    buffer: String;  // accumulator: [len=used][used bytes][spare up to cap]
+    used: Int;       // logical byte length (== buffer::Length)
+    cap: Int;        // bytes allocated
+    chars: Int;      // UTF-8 codepoint count (the historic `len` semantics)
+};
+
+// ===== BUFFER ALLOCATION =====
+
+// make_capacity - a String with `cap` bytes of usable storage and length 0.
+// The Data→String door allocates len+9 and copies len bytes, so staging a
+// [len=cap][cap zeros] block produces a `cap`-byte allocation; re-labelling
+// the header to 0 exposes the spare bytes to appends. A hint below one byte
+// is clamped so the staging allocation is never degenerate.
+defn make_capacity(cap: Int) [true][term::Length == 0] -> String {
+    let c: Int = cap;
+    when c < 1 {
+        c = 1;
+    };
+    let raw: Int = Malloc#(8 + c + 1) as Int;
+    Fill#(raw, 0, 8 + c + 1);
+    Store#(raw, c, 8);
+    let s: String = (raw as Data) as String;
+    Free#(raw as Ptr<Bit<8>>);
+    Store#((s as Data) as Int, 0, 8);
+    term s;
 };
 
 // ===== CONSTRUCTION =====
 
-defn new_builder() -> StringBuilder {
-    term StringBuilder { buffer: "" };
+// new_builder - an empty builder with a small initial capacity.
+defn new_builder() [true][term.used == 0 && term.chars == 0 && term.cap >= 1] -> StringBuilder {
+    term with_capacity(16);
 };
 
-defn with_capacity(capacity: Int) -> StringBuilder {
-    term StringBuilder { buffer: "" };
+// with_capacity - an empty builder with room for `capacity` bytes. A
+// non-positive hint becomes one byte so the staging allocation is valid.
+defn with_capacity(capacity: Int) [true][term.used == 0 && term.chars == 0 && term.cap >= 1] -> StringBuilder {
+    let cap: Int = capacity;
+    when cap < 1 {
+        cap = 1;
+    };
+    term StringBuilder { buffer: make_capacity(cap), used: 0, cap: cap, chars: 0 };
+};
+
+// ===== GROWTH =====
+
+// builder_ensure - return a builder with room for `needed` more bytes. If the
+// current capacity already fits, the builder is returned unchanged (no
+// allocation). On growth a new buffer of max(2*cap, used+needed) is created,
+// the live `used` bytes are copied, and the old block is freed.
+defn builder_ensure(builder: StringBuilder, needed: Int)
+    [needed >= 0]
+    [term.used == builder.used && term.chars == builder.chars
+        && term.cap >= builder.used + needed]
+    -> StringBuilder
+{
+    when builder.used + needed <= builder.cap {
+        term builder;
+    };
+    let enough: Int = builder.used + needed;
+    let new_cap: Int = builder.cap * 2;
+    when enough > new_cap {
+        new_cap = enough;
+    };
+    let new_buf: String = make_capacity(new_cap);
+    Copy#((new_buf as Data) as Int + 8, (builder.buffer as Data) as Int + 8, builder.used);
+    Store#((new_buf as Data) as Int, builder.used, 8);
+    Free#((builder.buffer as Data) as Ptr<Bit<8>>);
+    term StringBuilder { buffer: new_buf, used: builder.used, cap: new_cap, chars: builder.chars };
 };
 
 // ===== APPEND OPERATIONS =====
 
-defn append_char(builder: StringBuilder, c: Char) -> StringBuilder {
-    term StringBuilder { buffer: builder.buffer + c as String };
-};
-
-defn append_str(builder: StringBuilder, s: String) -> StringBuilder {
-    term StringBuilder { buffer: builder.buffer + s };
-};
-
-defn append_int(builder: StringBuilder, n: Int) -> StringBuilder {
-    term StringBuilder { buffer: builder.buffer + n as String };
-};
-
-defn append_bool(builder: StringBuilder, b: Bool) -> StringBuilder {
-    when b {
-        term StringBuilder { buffer: builder.buffer + "true" };
+// append_str - append the raw bytes of `s` (s::Length bytes, no NUL) into the
+// spare capacity, growing first if needed. The postcondition pins the new byte
+// and codepoint counts so callers can prove their own accumulation contracts.
+defn append_str(builder: StringBuilder, s: String)
+    [true]
+    [term.used == builder.used + s::Length
+        && term.chars == builder.chars + CharCount#(s)
+        && term.cap >= term.used]
+    -> StringBuilder
+{
+    let n: Int = s::Length;
+    let grown: StringBuilder = builder_ensure(builder, n);
+    let base: Int = (grown.buffer as Data) as Int;
+    Copy#(base + 8 + grown.used, ((s as Data) as Int) + 8, n);
+    Store#(base, grown.used + n, 8);
+    term StringBuilder {
+        buffer: grown.buffer,
+        used: grown.used + n,
+        cap: grown.cap,
+        chars: grown.chars + CharCount#(s),
     };
-    term StringBuilder { buffer: builder.buffer + "false" };
 };
 
-defn append_float(builder: StringBuilder, f: Float) -> StringBuilder {
-    term StringBuilder { buffer: builder.buffer + f as String };
+// append_char - append one UTF-8 codepoint (1..4 bytes).
+defn append_char(builder: StringBuilder, c: Char)
+    [true]
+    [term.used >= builder.used && term.chars == builder.chars + 1]
+    -> StringBuilder
+{
+    term append_str(builder, c as String);
+};
+
+// append_int - append n's decimal representation.
+defn append_int(builder: StringBuilder, n: Int)
+    [true]
+    [term.used >= builder.used]
+    -> StringBuilder
+{
+    term append_str(builder, n as String);
+};
+
+// append_bool - append "true" or "false".
+defn append_bool(builder: StringBuilder, b: Bool)
+    [true]
+    [term.used >= builder.used]
+    -> StringBuilder
+{
+    when b {
+        term append_str(builder, "true");
+    };
+    term append_str(builder, "false");
+};
+
+// append_float - append f's default decimal representation.
+defn append_float(builder: StringBuilder, f: Float)
+    [true]
+    [term.used >= builder.used]
+    -> StringBuilder
+{
+    term append_str(builder, f as String);
 };
 
 // ===== CONVERSION =====
 
-defn to_string(builder: StringBuilder) -> String {
-    term builder.buffer;
+// to_string - copy the buffered bytes ONCE into a fresh owned String. The
+// builder is left usable; the returned String shares nothing with it.
+// Builds a [len][bytes] block, lets the Data→String door copy it, frees the
+// intermediate (the int_to_str/fresh_string pattern).
+defn to_string(builder: StringBuilder)
+    [true]
+    [CharCount#(term) == builder.chars && term::Length == builder.used]
+    -> String
+{
+    let n: Int = builder.used;
+    let buf: Int = Alloc#(8 + n + 1) as Int;
+    Store#(buf, n, 8);
+    Copy#(buf + 8, ((builder.buffer as Data) as Int) + 8, n);
+    Store#(buf + 8 + n, 0, 1);
+    let owned: String = (buf as Data) as String;
+    Free#(buf as Ptr<Bit<8>>);
+    term owned;
 };
 
-defn clear(builder: StringBuilder) -> StringBuilder {
-    term StringBuilder { buffer: "" };
+// clear - reset the builder to empty, keeping its capacity for reuse.
+defn clear(builder: StringBuilder) [true][term.used == 0 && term.chars == 0] -> StringBuilder {
+    Store#((builder.buffer as Data) as Int, 0, 8);
+    term StringBuilder { buffer: builder.buffer, used: 0, cap: builder.cap, chars: 0 };
 };
 
 // ===== METADATA =====
 
+// len - the number of UTF-8 codepoints buffered (the historic semantics;
+// `capacity` reports bytes). Tracked on append, so this is O(1).
 defn len(builder: StringBuilder)
-    [true][term >= 0]
+    [true][term >= 0 && term == builder.chars]
     -> Int
 {
-    term CharCount#(builder.buffer);
+    term builder.chars;
 };
 
-defn is_empty(builder: StringBuilder) -> Bool {
-    term CharCount#(builder.buffer) == 0;
+// is_empty - no codepoints buffered.
+defn is_empty(builder: StringBuilder)
+    [true][term == (builder.chars == 0)]
+    -> Bool
+{
+    term builder.chars == 0;
 };
 
+// capacity - the allocated byte capacity.
 defn capacity(builder: StringBuilder)
-    [true][term >= builder.buffer::Length]
+    [true][term == builder.cap]
     -> Int
 {
-    term builder.buffer::Length;
+    term builder.cap;
 };
