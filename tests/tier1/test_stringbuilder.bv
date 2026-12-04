@@ -3,6 +3,9 @@
 // Migrated 2026-10-12 from the pre-`when` `[cond] { ... }` block form
 // (the old guards had not parsed on the current surface since the
 // when-keyword migration; this fixture had never been compiled).
+// 2026-12-04 (issue #216): the builder is now a Malloc#'d byte buffer with
+// geometric growth, so this gate also pins the realloc+copy path, the O(1)
+// metadata, and clear (the old all-String builder could only append).
 import "std/string_builder.bv";
 
 let done: Int = 0;
@@ -15,9 +18,33 @@ node main [done == 0][done == 1] {
     sb = sb.append_char('l');
     sb = sb.append_char('o');
     sb = sb.append_str("!");
-    when to_string(sb) == "Hello!" {
-        println!("stringbuilder-ok");
+    when to_string(sb) != "Hello!" {
+        endprogram 1;
     };
+
+    // Growth: append far past the initial capacity; the accumulated prefix
+    // must survive every realloc. 5000 * "ab" = 10000 bytes, 10000 chars.
+    let grow = new_builder();
+    foreach i in 0..5000 {
+        grow = grow.append_str("ab");
+    };
+    let gs: String = to_string(grow);
+    when gs::Length != 10000 || gs[0:2] != "ab" || gs[9998:10000] != "ab" {
+        endprogram 1;
+    };
+
+    // Metadata: UTF-8 char count, byte capacity, emptiness.
+    when len(grow) != 10000 || capacity(grow) < 10000 || is_empty(grow) {
+        endprogram 1;
+    };
+
+    // clear resets the logical size but keeps the buffer usable.
+    let cleared = clear(grow);
+    when !is_empty(cleared) || len(cleared) != 0 {
+        endprogram 1;
+    };
+
+    println!("stringbuilder-ok");
     done = 1;
     term;
 };

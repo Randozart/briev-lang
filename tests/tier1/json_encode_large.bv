@@ -1,0 +1,38 @@
+// spec: 16.3
+// O(n) large-string JSON encode (issue #216). json_encode_text used to build
+// its result with `encoded + …`, so a 200 KB input allocated ~40 GB before
+// dying in malloc. The builder path must encode 200 000 bytes in O(n) and
+// round-trip through json_parse.
+import "std/json.bv";
+import "std/string_builder.bv";
+
+let tick: Int = 0;
+node run [tick < 1][tick == 1] {
+    let sb = new_builder();
+    foreach k in 0..20000 {
+        sb = append_str(sb, "0123456789");
+    };
+    let big: String = to_string(sb);
+    let input_len: Int = big::Length;
+
+    let encoded: Result<String,String> = json_stringify(StrVal(big));
+    let encoded_len: Int = 0;
+    let roundtrip: Bool = false;
+    when is_ok(encoded) {
+        let enc: String = unwrap(encoded);
+        encoded_len = enc::Length;
+        let parsed: Result<JsonValue,String> = json_parse(enc);
+        when is_ok(parsed) {
+            let decoded: Result<String,String> = resolve_str_val(unwrap(parsed));
+            when is_ok(decoded) {
+                roundtrip = unwrap(decoded) == big;
+            };
+        };
+    };
+    println!("json_encode_large input_len={} encoded_len={} roundtrip={}", input_len, encoded_len, roundtrip);
+    when !(input_len == 200000 && encoded_len == 200002 && roundtrip) {
+        endprogram 1;
+    };
+    tick = 1;
+    endprogram;
+};
