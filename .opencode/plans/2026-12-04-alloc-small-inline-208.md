@@ -80,6 +80,22 @@ warning. A leak beats a silent write to address zero.
 - `cargo test --lib analysis::allocation`: 13 passed (incl. the new test).
 - `bash scripts/gate.sh quick`: pass.
 - `tier1_corpus_compiles_links_and_runs`: pass (the new fixture is swept).
+- `scripts/cross_target_ir.sh aarch64-unknown-linux-gnu`: 166 programs, 0
+  failed (the new fixture is the 166th).
+- `cargo test --test width_literal_ratchet`: 3 passed after lowering the
+  intrinsics budget (the null-pointer literal is gone).
+
+## Follow-up found by the gate (second commit)
+
+The first full gate reported `4736 passed, 1 failed`: the failure was
+`deterministic_transitions::scripted_integer_transitions` timing out on a
+`brievc build` at its hardcoded 60 s bound (exit 124), while the same case
+matrix passed standalone in 17.8 s. That test asserts liveness, so the bound
+was a latency claim the suite's own parallelism could break: four test binaries
+at once beside two multi-minute corpus sweeps spawning hundreds of `clang`
+links. The two heavy commands now take a 180 s budget (overridable with
+`BRIEV_TEST_TIMEOUT_S`); the 10 s bound on running the generated program stays,
+because that one is a genuine anti-hang guard.
 
 ## Rollback
 
