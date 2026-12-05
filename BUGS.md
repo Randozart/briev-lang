@@ -107,7 +107,7 @@ worked around #208 by moving the decode into a `defn`).
 - `small_alloc_in_node_is_arena_not_inline` (unit, `src/analysis/allocation.rs`)
   pins the selection itself: a node-body `Alloc#(1)` must resolve to `Arena`.
 
-## 2026-12-04 — StringBuilder leaks its Malloc#'d buffer after `to_string` (issue #216 follow-up, OPEN)
+## 2026-12-04 — StringBuilder leaks its Malloc#'d buffer after `to_string` (issue #216 follow-up, FIXED 2026-12-04)
 
 `std/string_builder.bv` now owns a real `Malloc#`-allocated byte buffer and
 grows it geometrically (issue #216), which removes the O(n²) `buffer + s`
@@ -121,40 +121,31 @@ to_string(sb)` after which the builder is dead), so the leak is one buffer per
 conversion — e.g. a 200 KB `json_encode_text` retains ~256 KB for the process
 lifetime. In a long-running server that is an unbounded leak.
 
+**2026-12-04 correction (severity):** under the native reclamation model
+`Malloc#` blocks are region-tracked — `Malloc#` lowers to
+`__briev_region_malloc` (verified in the emitted IR of the
+`reclamation_string_builder` load fixture), so a discarded builder's final
+block is reclaimed when the owning defn's region leaves. The process-lifetime
+shape applies to escape-barrier (suspended) callables, where a region
+allocation is untracked and the explicit `Free#` is the only release point.
+The migration below is correct in all cases and strictly better; it is not an
+RSS fix for the native non-barrier shape (the load fixture pins that shape).
+
 The pre-#216 builder accumulated with `String + String` (arena storage), so it
 did NOT leak; this is the one regression the O(n) rewrite introduced.
 
-### Fix sketch (next lap)
+### Fix (landed 2026-12-04)
 
-1. Add the paired converting form next to `to_string`:
+1. `into_string` (to_string + builder_free) added to `std/string_builder.bv`.
+2. All terminal conversion sites migrated: `lib/std/json.bv` (4),
+   `lib/std/string.bv` (5), `lib/std/char.bv`, `lib/compiler/token.bv`,
+   `lib/compiler/lexer.bv`, `lib/compiler/typechecker.bv`,
+   `tests/tier1/json_encode_large.bv`, `split_lines_large.bv` — the reused
+   builder in `test_stringbuilder.bv` keeps `to_string` (commented).
+3. Ratchet: `tests/fixtures/load/reclamation_string_builder.bv` (RSS-flat
+   build-and-convert loop) + `string_builder_conversions_stay_a_reclaimable_region`.
 
-```briev
-// into_string - to_string + builder_free: for a builder that is NOT reused.
-defn into_string(builder: StringBuilder)
-    [true][CharCount#(term) == builder.chars && term::Length == builder.used]
-    -> String
-{
-    let s: String = to_string(builder);
-    builder_free(builder);
-    term s;
-};
-```
-
-2. Migrate every TERMINAL site from `to_string`/`builder_to_string`/
-   `json_builder_string` to `into_string` (audit first — a site that appends
-   after conversion must keep `to_string`):
-   - `lib/std/json.bv` 228, 240, 256, 313
-   - `lib/std/string.bv` 491, 515, 554, 564, 574
-   - `lib/std/char.bv` 20
-   - `lib/compiler/token.bv` 318, `lib/compiler/lexer.bv` 280,
-     `lib/compiler/typechecker.bv` 818
-   - `tests/tier1/json_encode_large.bv`, `split_lines_large.bv`,
-     `test_stringbuilder.bv`
-
-3. Verify with `tests/json_split_large.rs` (it already asserts a bounded RSS
-   ceiling; tighten the ceiling to catch a per-call leak) plus the tier1 corpus.
-
-Done in this commit: `builder_free` is added and `std/io/logging.bv`'s
+Done earlier (same date): `builder_free` is added and `std/io/logging.bv`'s
 `log_line` — whose comment already CLAIMED "the builder is Malloc-backed and
 freed before return" while freeing only the copied String — now actually calls
 it.

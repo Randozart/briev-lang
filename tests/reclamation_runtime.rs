@@ -102,6 +102,34 @@ fn two_arg_alloc_is_not_an_escape_barrier() {
     );
 }
 
+/// 2026-12-04: `into_string` is the consuming builder form (to_string +
+/// builder_free). Under the native region model the builder's Malloc block
+/// is reclaimed with the owning region even without the call; the explicit
+/// release matters for escape-barrier callables, where it is the only
+/// release point. This loop pins that the build-and-convert shape stays
+/// RSS-flat and that Malloc# blocks remain region-tracked.
+#[test]
+fn string_builder_conversions_stay_a_reclaimable_region() {
+    let (_directory, binary) = build_native_fixture("reclamation_string_builder");
+    let result = Command::new("timeout")
+        .arg("120")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success(),
+        "string-builder RSS probe failed ({:?}):\n{}",
+        result.status,
+        stdout
+    );
+    assert!(
+        stdout.ends_with("string_builder_regions_ok\n"),
+        "unexpected tail: {:?}",
+        &stdout[stdout.len().saturating_sub(64)..]
+    );
+}
+
 /// 2026-12-04: `coll_resize` abandoned the old backing on every growth —
 /// the new block was allocated and the old one never released. The owns
 /// check mirrors `coll_destroy`: Malloc-owned backings are freed, arena-

@@ -174,6 +174,24 @@ defn builder_free(builder: StringBuilder) [true] -> Void {
     term;
 };
 
+// into_string - to_string + builder_free: for a builder that is NOT reused.
+//
+// 2026-12-04 (#216 follow-up): every terminal conversion site converts and
+// then lets the builder die — but nothing released the final Malloc block,
+// so each completed builder retained up to ~2×n bytes for the process
+// lifetime. into_string is the consuming form: same contract as to_string,
+// plus the buffer release. A builder that is appended to after the call
+// must keep to_string (builder_free makes a later append a use-after-free).
+defn into_string(builder: StringBuilder)
+    [true]
+    [CharCount#(term) == builder.chars && term::Length == builder.used]
+    -> String
+{
+    let s: String = to_string(builder);
+    builder_free(builder);
+    term s;
+};
+
 // ===== METADATA =====
 
 // len - the number of UTF-8 codepoints buffered (the historic semantics;

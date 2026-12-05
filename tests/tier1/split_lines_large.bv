@@ -11,7 +11,7 @@ node run [tick < 1][tick == 1] {
     foreach k in 0..20000 {
         sb = append_str(sb, "line-\n");
     };
-    let data: String = to_string(sb);
+    let data: String = into_string(sb);
     let lines: List<String> = split_lines(data);
     let count: Int = lines.Count#();
     // count_lines must also keep flat stack use over the same 120 KB input.

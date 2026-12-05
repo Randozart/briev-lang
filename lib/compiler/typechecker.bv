@@ -815,7 +815,7 @@ defn type_to_string(ty: Type) -> String {
             };
             let sb = append_char(sb, '>');
         };
-        term to_string(sb);
+        term into_string(sb);
     };
     term "Unknown";
 }

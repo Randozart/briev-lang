@@ -1,7 +1,7 @@
 // Token - Lexer token type definition
 // Tier 3: Lexer Components
 
-import { StringBuilder, new_builder, append_str, append_int, append_char, builder_to_string: to_string } from "std/string_builder.bv";
+import { StringBuilder, new_builder, append_str, append_int, append_char, into_string } from "std/string_builder.bv";
 import "std/char";
 
 // ===== TOKEN ENUM =====
@@ -315,7 +315,7 @@ defn token_to_string(tok: Token) -> String {
         },
     };
 
-    term builder_to_string(sb);
+    term into_string(sb);
 };
 
 // Check if token is a literal

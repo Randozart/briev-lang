@@ -3,7 +3,7 @@
 
 import "std/char";
 import { char_at, len, to_int, to_float } from "std/string";
-import { StringBuilder, new_builder, append_char, to_string } from "std/string_builder.bv";
+import { StringBuilder, new_builder, append_char, into_string } from "std/string_builder.bv";
 
 // ===== LEXER STATE =====
 
@@ -277,7 +277,7 @@ defn read_string(state: LexerState) -> (Token, LexerState) {
         state = advance(state);
     };
     
-    term (TokenString(to_string(sb)), state);
+    term (TokenString(into_string(sb)), state);
 }
 
 // Read char literal
