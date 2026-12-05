@@ -55,7 +55,7 @@ defn log_line(tag: String, msg: String) -> Void {
     sb = append_str(sb, " ");
     sb = append_str(sb, msg);
     sb = append_str(sb, "\n");
-    let line: String = to_string(sb);
+    let line: String = builder_to_string(sb);
     // 2026-12-04 (#216): the buffer is Malloc#'d, so it is NOT reclaimed with
     // the arena — release it explicitly or every log line leaks `cap` bytes.
     builder_free(sb);

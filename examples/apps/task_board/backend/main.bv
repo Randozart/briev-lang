@@ -59,7 +59,7 @@ defn json_escape(s: String) -> String {
             sb = append_char(sb, c);
         };
     };
-    term sb.to_string();
+    term sb.builder_to_string();
 };
 
 defn task_json(task: Task) -> String {
@@ -81,7 +81,7 @@ defn tasks_json(store: TaskStore) -> String {
         sb = append_str(sb, task_json(store.tasks[i]));
     };
     sb = append_str(sb, "]");
-    term sb.to_string();
+    term sb.builder_to_string();
 };
 
 defn store_add(store: TaskStore, title: String) -> Task {

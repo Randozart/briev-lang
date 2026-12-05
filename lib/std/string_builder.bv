@@ -19,9 +19,14 @@
 // the Data→String door copy it, free the intermediate.
 //
 // Public surface: new_builder / with_capacity / append_char / append_str /
-// append_int / append_bool / append_float / to_string / clear / len /
-// is_empty / capacity. The object no longer exposes a `buffer` field: every
-// former `sb.buffer` reader now calls `to_string(sb)`.
+// append_int / append_bool / append_float / builder_to_string /
+// into_string / clear / len / is_empty / capacity. The object no longer
+// exposes a `buffer` field: every former `sb.buffer` reader now calls
+// `builder_to_string(sb)`. The builder's conversion is `builder_to_string`
+// (not `to_string`) because `string.bv` defines `to_string(Int)` and a
+// shared-namespace import would collide. `into_string` (consuming:
+// builder_to_string + builder_free) is the terminal form for a builder
+// that is NOT reused.
 
 // ===== STRUCT DEFINITION =====
 
@@ -142,7 +147,7 @@ defn append_float(builder: StringBuilder, f: Float)
 
 // to_string - copy the buffered bytes ONCE into a fresh owned String. The
 // builder is left usable; the returned String shares nothing with it.
-defn to_string(builder: StringBuilder)
+defn builder_to_string(builder: StringBuilder)
     [true]
     [CharCount#(term) == builder.chars && term::Length == builder.used]
     -> String
@@ -187,7 +192,7 @@ defn into_string(builder: StringBuilder)
     [CharCount#(term) == builder.chars && term::Length == builder.used]
     -> String
 {
-    let s: String = to_string(builder);
+    let s: String = builder_to_string(builder);
     builder_free(builder);
     term s;
 };
