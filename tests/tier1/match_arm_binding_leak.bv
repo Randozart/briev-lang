@@ -1,0 +1,42 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// match_arm_binding_leak — a match-arm binding and a later `let` sharing a
+// name must NOT store through the stale match-arm binding.
+//
+// 2026-12-05 (issue #224): `emit_match`'s real arm emission calls
+// `bind_pattern`, which overwrites `let_bindings` for the pattern name.
+// Without save/restore, a later `let values: List<Int> = []` (which is a
+// reassigned let because of `values <- extra`) resolves its slot from the
+// stale match-arm binding (an i64 register) instead of the entry-block
+// alloca, producing `store i64 <i64>, ptr <i64>` — invalid IR.
+//
+// The fix saves/restores `let_bindings`/`let_binding_types`/
+// `let_original_types` around the Phase 2 arm loop, mirroring the probe
+// phase.
+//
+// spec: 9
+import "std/io.bv";
+
+enum Box { Arr(List<Int>), Scalar(Int) }
+
+defn probe2(stack: List<Box>, extra: Int) -> Int {
+    when stack.Count#() > 0 {
+        let item: Box = stack[0];
+        match item {
+            Arr(values) => { term values.Count#(); },
+            Scalar(k) => { term k; },
+        };
+    };
+    let values: List<Int> = [];
+    values <- extra;
+    term values.Count#();
+};
+
+node main [beginprogram][true] {
+    let b: Box = Scalar(7);
+    let stack: List<Box> = [b];
+    let r: Int = probe2(stack, 3);
+    println!("r=" + (r as String));
+    endprogram 0;
+};

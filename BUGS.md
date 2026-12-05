@@ -3909,15 +3909,17 @@ enclosing region (`@__briev_region_current = null`). Its
 plain untracked heap; nothing frees it, and the handle only records the new
 pointer, so the previous tracked backing is freed while the new one leaks.
 
-**Candidate directions (not implemented).** Either the caller adopts an owned
-barrier return (the `briev.owned_return`/`__briev_region_adopt` mechanism already
-used for the encoding provider), or growth is lowered without a suspending
-barrier. Both need the closed-region/owned-return design in
-`docs/plans/2026-11-03-lifetime-and-reclamation.md`; do not special-case
-`coll_resize` by name.
+**Fix (2026-12-04, #220 wave).** The #220 reclamation wave closed this in two
+parts:
+1. **R3** — the reclamation walk now accepts the 2-argument `Alloc#` form
+   (`Alloc#(need, Malloc)`), so `coll_alloc` (which calls `Alloc#(need, Malloc)`) 
+   classifies as a **transfer region** instead of `unsupported`. The new backing
+   from `coll_resize`'s `coll_alloc` call is now tracked.
+2. **R4a** — `coll_resize` frees the old backing (`Free#(old_data)`) after the
+   `Copy#`, guarded by `coll_arena_owns` (`std/cast_lanes.bv:1291-1294`). The
+   abandoned backing is no longer leaked.
 
-**Status.** OPEN 2026-11-12. Not fixed here; the provenance fix deliberately keeps
-its regression fixture within the initial capacity so the two are not conflated.
+**Status.** FIXED 2026-12-04 (#220 wave, R3 + R4a).
 
 ## 2026-11-11 — `.bv` wasm32 emission rejects the stdlib prelude (i64 vs i32)
 

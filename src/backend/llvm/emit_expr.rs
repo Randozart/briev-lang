@@ -11239,6 +11239,14 @@ impl LlvmBackend {
         // must terminate before the next label. A heterogeneous arm boxes
         // its value into `synth_ty` ahead of the branch so the phi merges
         // uniform i64 tagged handles.
+        // 2026-12-05 (#224): the real arm emission calls `bind_pattern`, which
+        // overwrites `let_bindings`/`let_binding_types`/`let_original_types` for
+        // the pattern name. Without save/restore, a later `let` sharing the name
+        // resolves its slot from the stale match-arm binding (an i64 register)
+        // instead of the entry-block alloca, producing invalid IR.
+        let saved_bindings = self.fun.let_bindings.clone();
+        let saved_bind_types = self.fun.let_binding_types.clone();
+        let saved_orig_types = self.fun.let_original_types.clone();
         let mut phi_incoming: Vec<(String, String, crate::ast::Type)> = Vec::with_capacity(n);
         for i in 0..n {
             writeln!(out, "{}:", arm_labels[i]).ok();
@@ -11324,6 +11332,11 @@ impl LlvmBackend {
             phi_incoming.push((reg, pred, ty));
             writeln!(out, "  br label %{}", end_label).ok();
         }
+        // 2026-12-05 (#224): restore the name maps — the match arm's pattern
+        // bindings must not leak into the function's scope.
+        self.fun.let_bindings = saved_bindings;
+        self.fun.let_binding_types = saved_bind_types;
+        self.fun.let_original_types = saved_orig_types;
         // 2026-12-01 (#190): restore the saved flag — the heap-placement
         // mandate applies only within the match arm bodies.
         self.fun.match_arm_return_struct = saved_match_arm_return_struct;
