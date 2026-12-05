@@ -1,7 +1,7 @@
 // Char - Unicode codepoint operations
 // Tier 2: String & Text Processing
 
-import { StringBuilder, new_builder, append_char, builder_to_string: to_string } from "std/string_builder.bv";
+import { StringBuilder, new_builder, append_char, builder_to_string } from "std/string_builder.bv";
 
 // ===== NATIVE DEFINITIONS =====
 

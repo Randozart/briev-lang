@@ -26,7 +26,7 @@ import "std/iterator.bv";
 // 2026-10-21: the builder conversion shares a spelling with integer string
 // conversion. Give this dependency an explicit local name so JSON composes
 // with database/string users; keep the alias if builder internals change.
-import { StringBuilder, new_builder, append_char, append_str, json_builder_string: to_string } from "std/string_builder";
+import { StringBuilder, new_builder, append_char, append_str, json_builder_string: builder_to_string } from "std/string_builder";
 import "std/result";
 import { UTF16_HIGH_MIN, UTF16_HIGH_MAX, UTF16_LOW_MIN, UTF16_LOW_MAX, UTF16_SPAN, UTF16_OFFSET } from "std/constants.bv";
 

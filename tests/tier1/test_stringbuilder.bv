@@ -18,7 +18,7 @@ node main [done == 0][done == 1] {
     sb = sb.append_char('l');
     sb = sb.append_char('o');
     sb = sb.append_str("!");
-    when to_string(sb) != "Hello!" {
+    when builder_to_string(sb) != "Hello!" {
         endprogram 1;
     };
 
@@ -28,7 +28,7 @@ node main [done == 0][done == 1] {
     foreach i in 0..5000 {
         grow = grow.append_str("ab");
     };
-    let gs: String = to_string(grow);
+    let gs: String = builder_to_string(grow);
     when gs::Length != 10000 || gs[0:2] != "ab" || gs[9998:10000] != "ab" {
         endprogram 1;
     };

@@ -13,7 +13,7 @@
 // Escaping
 // Encoding
 import "std/collections.bv";
-import { StringBuilder, new_builder, append_char, append_str, builder_to_string: to_string } from "std/string_builder.bv";
+import { StringBuilder, new_builder, append_char, append_str, builder_to_string } from "std/string_builder.bv";
 import { int_to_char } from "std/char.bv";
 // 2026-10-25: the target prelude supplies byte_at (cast_lanes on native,
 // cast_portable on web). Importing cast_lanes here duplicates it in browser

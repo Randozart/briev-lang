@@ -12,7 +12,7 @@ node run [tick < 1][tick == 1] {
     foreach k in 0..20000 {
         sb = append_str(sb, "0123456789");
     };
-    let big: String = to_string(sb);
+    let big: String = builder_to_string(sb);
     let input_len: Int = big::Length;
 
     let encoded: Result<String,String> = json_stringify(StrVal(big));

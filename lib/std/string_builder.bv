@@ -142,7 +142,7 @@ defn append_float(builder: StringBuilder, f: Float)
 
 // to_string - copy the buffered bytes ONCE into a fresh owned String. The
 // builder is left usable; the returned String shares nothing with it.
-defn to_string(builder: StringBuilder)
+defn builder_to_string(builder: StringBuilder)
     [true]
     [CharCount#(term) == builder.chars && term::Length == builder.used]
     -> String
@@ -178,7 +178,7 @@ defn into_string(builder: StringBuilder)
     [CharCount#(term) == builder.chars && term::Length == builder.used]
     -> String
 {
-    let s: String = to_string(builder);
+    let s: String = builder_to_string(builder);
     builder_free(builder);
     term s;
 };
