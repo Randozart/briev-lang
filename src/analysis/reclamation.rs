@@ -12,8 +12,8 @@ use crate::ast::{Expr, Statement, TopLevel};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod closed;
-pub(crate) mod publication;
 mod node_set;
+pub(crate) mod publication;
 mod socket_effects;
 mod storage;
 mod walk;
@@ -373,10 +373,22 @@ impl Graph {
         for root in &escaped {
             if let Some(owner) = self.allocation_owner.get(root) {
                 plan.escape_barriers.insert(owner.clone());
+                // 2026-12-05 (#220 R1): a barrier without a recorded reason
+                // is an unexplained suspend. Seed the reason at barrier
+                // time; assert_plan_soundness catches anything that slips
+                // through a future edit.
+                plan.reasons
+                    .entry(owner.clone())
+                    .or_insert("region-owned allocation escapes the region".into());
             }
         }
         plan.escape_barriers
             .extend(self.unsupported.iter().cloned());
+        for name in self.unsupported.iter() {
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("intrinsic effects are not modelled".into());
+        }
         let publishers: BTreeSet<String> = self.incoming_store_owners.iter().cloned().collect();
         plan.publish_only = publishers
             .difference(&plan.escape_barriers)
@@ -386,6 +398,11 @@ impl Graph {
         // here. analyze() may drop a publisher proven safe at every call site.
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
+        for name in publishers.iter() {
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("publishes storage into a receiver parameter".into());
+        }
         for (name, callable) in &self.callables {
             self.classify(name, callable, &mut plan);
         }
@@ -724,7 +741,29 @@ pub fn analyze(
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
+    assert_plan_soundness(&result);
     result
+}
+
+/// 2026-12-05 (#220 R1): D31 is a REPORTING contract — a barrier is legal
+/// only when the plan explains it. `plan.barriers` is seeded by the
+/// escape/unsupported/publish sets and then extended by `classify`; any
+/// barrier without a `reasons` entry is an unexplained suspend: the
+/// compiler asserts a reclamation it cannot justify, which is strictly
+/// worse than a reported fallback. The escape and unsupported reasons are
+/// seeded at barrier time in `plan()`; `classify` records its own.
+/// Undo: delete this assertion and the `plan.reasons` seeding in
+/// `plan()`/`classify`.
+pub fn assert_plan_soundness(result: &ReclamationPlan) {
+    let missing: Vec<&String> = result
+        .barriers
+        .iter()
+        .filter(|name| !result.reasons.contains_key(*name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "reclamation barrier without a recorded reason: {missing:?}"
+    );
 }
 
 /// Per-owner accumulation of the plan inputs `analyze` unions across roots.
@@ -775,8 +814,13 @@ impl Accumulator {
         result
             .default_encoding_targets
             .extend(graph.default_encoding_targets.iter().cloned());
-        if let Some(reason) = plan.reasons.get(owner) {
-            result.reasons.insert(owner.to_string(), reason.clone());
+        // 2026-12-05 (#220 R1): a root's plan records reasons for barriers it
+        // seeded (escape owners, unsupported, publishers) and classified,
+        // which may include other callables. Merge the whole map so the
+        // accumulated plan stays consistent with `result.barriers`; first
+        // reason in sorted-owner order wins.
+        for (name, reason) in &plan.reasons {
+            result.reasons.entry(name.clone()).or_insert(reason.clone());
         }
     }
 
@@ -886,6 +930,29 @@ mod kani_full_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-05 (#220 R1): a barrier without a recorded reason is an
+    /// unexplained suspend — the D31 reporting contract demands an entry in
+    /// `reasons` for every barrier. The post-pass is the counter-check:
+    /// it fails on a plan a future edit could produce.
+    #[test]
+    fn barrier_without_reason_is_a_soundness_failure() {
+        let mut plan = ReclamationPlan::default();
+        plan.barriers.insert("mystery".into());
+        assert!(plan.reasons.is_empty());
+        assert!(std::panic::catch_unwind(|| assert_plan_soundness(&plan)).is_err());
+    }
+
+    #[test]
+    fn seeded_reasons_pass_soundness() {
+        let mut plan = ReclamationPlan::default();
+        plan.barriers.insert("escapes".into());
+        plan.reasons.insert(
+            "escapes".into(),
+            "region-owned allocation escapes the region".into(),
+        );
+        assert_plan_soundness(&plan);
+    }
 
     #[test]
     fn nested_incoming_publication_is_not_a_closed_region() {

@@ -317,10 +317,20 @@ impl Graph {
         for root in &escaped {
             if let Some(owner) = self.allocation_owner.get(root) {
                 plan.escape_barriers.insert(owner.clone());
+                // 2026-12-05 (#220 R1): mirror the AST seeding — a barrier
+                // without a recorded reason is an unexplained suspend.
+                plan.reasons
+                    .entry(owner.clone())
+                    .or_insert("region-owned allocation escapes the region".into());
             }
         }
         plan.escape_barriers
             .extend(self.unsupported.iter().cloned());
+        for name in self.unsupported.iter() {
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("intrinsic effects are not modelled".into());
+        }
         let publishers: BTreeSet<String> = self.incoming_store_owners.iter().cloned().collect();
         plan.publish_only = publishers
             .difference(&plan.escape_barriers)
@@ -328,6 +338,11 @@ impl Graph {
             .collect();
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
+        for name in publishers.iter() {
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("publishes storage into a receiver parameter".into());
+        }
         for (name, callable) in &self.callables {
             self.classify(name, callable, &mut plan);
         }
