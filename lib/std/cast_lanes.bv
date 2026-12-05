@@ -1275,6 +1275,12 @@ out defn coll_resize(handle: Int, new_cap: Int)
     let old_cap: Int = Load#(handle + 8, 8);
     let len: Int = Load#(handle + 16, 8);
     when new_cap == 0 {
+        // 2026-12-04 (#220): shrinking to zero abandons the old backing —
+        // release it here unless it is arena-owned (retired until the arena
+        // resets; the owns check mirrors coll_destroy).
+        when old_data != 0 && coll_arena_owns(old_data) == 0 {
+            Free#(old_data as Ptr<Bit<8>>);
+        };
         Store#(handle, 0, 8);
         Store#(handle + 8, 0, 8);
         term 0;
@@ -1283,6 +1289,12 @@ out defn coll_resize(handle: Int, new_cap: Int)
     let copy_n: Int = coll_min(old_cap, new_cap);
     when copy_n > 0 {
         Copy#(nd, old_data, 8 * copy_n);
+    };
+    // 2026-12-04 (#220): after the copy, the old backing is abandoned on
+    // every growth. Free the Malloc-owned block; arena-owned blocks are
+    // retired until the arena resets (the owns check mirrors coll_destroy).
+    when old_data != 0 && coll_arena_owns(old_data) == 0 {
+        Free#(old_data as Ptr<Bit<8>>);
     };
     Store#(handle, nd, 8);
     Store#(handle + 8, new_cap, 8);

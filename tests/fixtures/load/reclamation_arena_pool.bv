@@ -1,0 +1,61 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// 2026-12-04: regression for #220. The 2-arg `Alloc#(need, Malloc)` form is a
+// pool selector, not a lifetime question. Before the fix the walker's
+// `unsupported()` call made every callable using the 2-arg form an escape
+// barrier, so the region was suspended on entry and each call leaked the
+// allocation it had just made.
+//
+// This fixture calls `coll_arena_begin` (which uses `Alloc#(want, Malloc)`)
+// in a loop and samples RSS to prove the loop does not grow.
+import "std/io.bv";
+import "std/string_c.bv";
+import "std/coll_arena.bv";
+
+defn rss_pages() -> Int {
+    let path: Int = to_c_string("/proc/self/statm");
+    let fd: Int = SysCall#(2, path, 0, 0);
+    when fd < 0 { endprogram 2; };
+    let buf: Int = Alloc#(4096) as Int;
+    let count: Int = SysCall#(0, fd, buf, 4096);
+    let closed: Int = SysCall#(3, fd);
+    when count <= 0 || closed != 0 { endprogram 2; };
+    let field: Int = 0;
+    let pages: Int = 0;
+    foreach index in 0..count {
+        let byte: Int = Load#(buf + index, 1);
+        when byte == 32 { field += 1; };
+        when field == 1 && byte != 32 {
+            when byte < 48 || byte > 57 { endprogram 2; };
+            pages = pages * 10 + byte - 48;
+        };
+    };
+    when pages <= 0 { endprogram 2; };
+    term pages;
+};
+
+// Calls coll_arena_begin (2-arg Alloc#) and resets — the shape that used to leak.
+defn arena_cycle(size: Int) -> Void {
+    coll_arena_begin(size);
+    coll_arena_reset();
+    term;
+};
+
+defn arena_cycles(count: Int) -> Void {
+    foreach index in 0..count { arena_cycle(2048); };
+    term;
+};
+
+let done: Bool = false;
+node main [!done][done] {
+    let warmup: Int = rss_pages();
+    arena_cycles(16);
+    let before: Int = rss_pages();
+    arena_cycles(20000);
+    let after: Int = rss_pages();
+    when warmup <= 0 || before <= 0 || after > before + 128 { endprogram 3; };
+    println!("arena_regions_ok");
+    done = true;
+    endprogram;
+};

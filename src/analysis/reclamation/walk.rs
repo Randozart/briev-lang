@@ -1402,9 +1402,10 @@ impl Builder<'_> {
         self.intrinsic_helper_effects(name, args, Some(result));
         match name {
             "Alloc#" | "Malloc#" => {
-                if args.len() != 1 {
-                    self.unsupported();
-                }
+                // 2026-12-04 (#220): the optional second argument (`Malloc`,
+                // `Arena`, …) selects a pool, not a lifetime. The lifetime
+                // question is identical to the 1-arg form, so the pool argument
+                // must not make the owner an escape barrier.
                 return self.graph.allocation(self.owner);
             }
             "Free#" => {}

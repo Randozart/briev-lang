@@ -76,6 +76,58 @@ fn collection_element_reads_do_not_escape_their_container() {
     assert_memcheck_if_available(&binary);
 }
 
+/// 2026-12-04: the 2-arg `Alloc#(need, Malloc)` form is a pool selector, not
+/// a lifetime question. Before the fix the walker's `unsupported()` call made
+/// every callable using the 2-arg form an escape barrier, so the region was
+/// suspended on entry and each call leaked the allocation it had just made.
+#[test]
+fn two_arg_alloc_is_not_an_escape_barrier() {
+    let (_directory, binary) = build_native_fixture("reclamation_arena_pool");
+    let result = Command::new("timeout")
+        .arg("120")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success(),
+        "arena-pool RSS probe failed ({:?}):\n{}",
+        result.status,
+        stdout
+    );
+    assert!(
+        stdout.ends_with("arena_regions_ok\n"),
+        "unexpected tail: {:?}",
+        &stdout[stdout.len().saturating_sub(64)..]
+    );
+}
+
+/// 2026-12-04: `coll_resize` abandoned the old backing on every growth —
+/// the new block was allocated and the old one never released. The owns
+/// check mirrors `coll_destroy`: Malloc-owned backings are freed, arena-
+/// owned blocks are retired until the arena resets.
+#[test]
+fn coll_resize_releases_the_abandoned_backing() {
+    let (_directory, binary) = build_native_fixture("reclamation_coll_resize");
+    let result = Command::new("timeout")
+        .arg("120")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success(),
+        "coll-resize RSS probe failed ({:?}):\n{}",
+        result.status,
+        stdout
+    );
+    assert!(
+        stdout.ends_with("resize_regions_ok\n"),
+        "unexpected tail: {:?}",
+        &stdout[stdout.len().saturating_sub(64)..]
+    );
+}
+
 /// 2026-12-04: printing is a synchronous write sink — the callee borrows its
 /// argument and never retains it. Modelling the printed argument as escaping
 /// made every printing function an escape barrier, so its frame was suspended
