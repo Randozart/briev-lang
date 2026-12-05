@@ -141,8 +141,10 @@ impl ModuleLowering<'_> {
         };
         writeln!(self.output, "{line}").ok();
         // The enter runs at every visit to the header; the frame allocas are
-        // emitted at the first entry instruction (`emit_entry`).
-        if self.mode.is_some() && is_tail_header_label(&line) {
+        // emitted at the first entry instruction (`emit_entry`). Only an
+        // actual iteration mode enters: a loop-lowered function that is NOT an
+        // iteration region (owned-carrying, carrier, wasm) has no frame.
+        if is_iteration_mode(self.mode) && is_tail_header_label(&line) {
             self.header = Some(line.trim_end().trim_end_matches(':').to_string());
             if self.iteration_closed {
                 writeln!(self.output, "  call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)").ok();
@@ -242,6 +244,13 @@ impl ModuleLowering<'_> {
 /// per-iteration enter after it.
 fn is_tail_header_label(line: &str) -> bool {
     line.ends_with(':') && line.trim().starts_with(".tail_header_")
+}
+
+/// 2026-12-05 (#223): only the iteration modes own a per-iteration frame. A
+/// loop-lowered function that is not an iteration region (owned-carrying,
+/// carrier, wasm) must not enter or leave one.
+fn is_iteration_mode(mode: Option<Mode>) -> bool {
+    matches!(mode, Some(Mode::Iteration | Mode::ClosedIteration))
 }
 
 fn effective_mode(
@@ -735,6 +744,25 @@ attributes #0 = { norecurse }
             !unlowered_body.contains("%briev.region.frame"),
             "{unlowered}"
         );
+    }
+
+    #[test]
+    fn a_non_iteration_loop_lowering_gets_no_frame() {
+        // 2026-12-05 (#223): owned-carrying / carrier loop lowerings keep
+        // their own per-backedge destruction and are NOT iteration regions.
+        // The textual pass must not enter a frame for them (no alloca exists,
+        // and the enter would be undefined).
+        let module = "declare ptr @malloc(i64)\ndefine i64 @iter(i64 %i) {\nentry:\n  %tpsl0 = alloca i64, align 8\n  br label %.tail_header_0\n.tail_header_0:\n  %v = load i64, ptr %tpsl0\n  br label %base\nbase:\n  ret i64 %v\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("iter".into());
+        let lowered = lower(module.into(), &plan, &BTreeSet::new());
+        let body = lowered
+            .split("define i64 @iter")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("iter body");
+        assert!(!body.contains("__briev_region_enter"), "{body}");
+        assert!(!body.contains("__briev_region_leave"), "{body}");
     }
 
     #[test]
