@@ -9960,20 +9960,6 @@ impl LlvmBackend {
                 writeln!(out, "{}store i64 {}, ptr {}", indent, value, slot).ok();
             }
         }
-        // 2026-12-05 (#223): an iteration region reclaims its frame at the
-        // backedge; the next header visit re-enters it. Nothing adopted by
-        // this iteration can be reachable from the backedge arguments or the
-        // eventual result (the iteration-region proof), so freeing here is
-        // safe. The owned-slot release above ran FIRST: it destroys the
-        // parameter's previous value through the tracked free, which the
-        // frame leave would otherwise have already freed.
-        if self.ctx.iteration_regions.contains(name) {
-            writeln!(
-                out,
-                "{indent}call void @__briev_region_leave(ptr %briev.region.frame)"
-            )
-            .ok();
-        }
         writeln!(out, "{}br label %{}", indent, header).ok();
         self.fun.cur_block = Some(header);
         self.fun.terminated = true;

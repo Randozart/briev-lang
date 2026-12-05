@@ -5502,12 +5502,6 @@ impl LlvmBackend {
         let tail_loop_enabled = self.tail_loop_enabled(d);
         if tail_loop_enabled {
             let header = format!(".tail_header_{}", self.fun.txn_counter);
-            // 2026-12-05 (#223): an iteration region scopes its frame to one
-            // loop iteration. The frame allocas live in the entry block (so
-            // they are reused, never growing the stack); the enter runs at
-            // every visit to the header below.
-            let iteration = self.ctx.iteration_regions.contains(&d.name);
-            let closed_iteration = self.ctx.closed_iteration_regions.contains(&d.name);
             // A loop-carried nested enum cannot point into a reusable sret
             // temporary. Seed the proven carrier image from the incoming
             // state, then make the parameter binding refer to that carrier.
@@ -5617,26 +5611,8 @@ impl LlvmBackend {
             // (it dominates the header) and keep body allocations inline.
             self.flush_pending_struct_allocas(out);
             self.fun.defer_struct_allocas = false;
-            // 2026-12-05 (#223): the iteration frame (see `iteration` above).
-            if iteration {
-                writeln!(
-                    out,
-                    "  %briev.region.frame = alloca {{ ptr, ptr, ptr }}, align 8"
-                )
-                .ok();
-                if closed_iteration {
-                    writeln!(out, "  %briev.region.closed = alloca {{ ptr, ptr }}, align 8").ok();
-                }
-            }
             writeln!(out, "  br label %{}", header).ok();
             writeln!(out, "{}:", header).ok();
-            if iteration {
-                if closed_iteration {
-                    writeln!(out, "  call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)").ok();
-                } else {
-                    writeln!(out, "  call void @__briev_region_enter(ptr %briev.region.frame)").ok();
-                }
-            }
             self.fun.cur_block = Some(header.clone());
             self.fun.tail_loop_header = Some(header.clone());
             self.fun.tail_loop_fn = Some(d.name.clone());
