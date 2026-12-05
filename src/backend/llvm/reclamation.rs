@@ -123,7 +123,7 @@ impl ModuleLowering<'_> {
             return;
         }
         let name = function_name(line);
-        self.mode = name.map(|name| mode_for(self.plan, name, self.iteration_lowered));
+        self.mode = name.map(|name| effective_mode(self.plan, name, self.iteration_lowered));
         self.entry = self.mode.is_some_and(|mode| mode != Mode::Inherit);
         self.transfer = name.is_some_and(|name| self.plan.transfer_returns.contains(name));
         let changes_effects =
@@ -196,6 +196,22 @@ impl ModuleLowering<'_> {
     }
 }
 
+fn effective_mode(
+    plan: &ReclamationPlan,
+    name: &str,
+    iteration_lowered: &BTreeSet<String>,
+) -> Mode {
+    // 2026-12-05 (#223): a recursive callable granted an iteration region is
+    // only safe when the loop lowering actually ran. Otherwise the frontend
+    // classification is demoted to its pre-#223 verdict: an activation-scoped
+    // frame on a recursive callable would block tail-call elimination and
+    // turn the loop into stack growth.
+    if plan.iteration_regions.contains(name) && !iteration_lowered.contains(name) {
+        return refused_mode(plan, name);
+    }
+    mode_for(plan, name, iteration_lowered)
+}
+
 fn mode_for(plan: &ReclamationPlan, name: &str, iteration_lowered: &BTreeSet<String>) -> Mode {
     // 2026-12-05 (#223): an iteration region is scoped to the loop only when
     // this compilation lowered that loop. Outside the set the ordinary region
@@ -216,6 +232,16 @@ fn mode_for(plan: &ReclamationPlan, name: &str, iteration_lowered: &BTreeSet<Str
     if plan.regions.contains(name) {
         return Mode::Region;
     }
+    if plan.barriers.contains(name) || !plan.known.contains(name) {
+        return Mode::Barrier;
+    }
+    Mode::Inherit
+}
+
+/// 2026-12-05 (#223): an iteration candidate whose loop was not lowered keeps
+/// its pre-#223 verdict (barrier or inherit) — never an activation-scoped
+/// frame, which would block tail-call elimination on the recursion.
+fn refused_mode(plan: &ReclamationPlan, name: &str) -> Mode {
     if plan.barriers.contains(name) || !plan.known.contains(name) {
         return Mode::Barrier;
     }
@@ -626,6 +652,42 @@ attributes #0 = { norecurse }
         plan.regions.insert("owned".into());
         assert_eq!(lower(module.into(), &plan, &BTreeSet::new()), module);
     }
+    #[test]
+    fn an_unlowered_iteration_region_keeps_the_recursive_refusal() {
+        // 2026-12-05 (#223): the iteration frame is only safe when the loop
+        // lowering ran. A frontend iteration region the backend did not lower
+        // must fall back to INHERIT (no activation-scoped frame: an alloca on
+        // a recursive callable blocks LLVM TCE).
+        let module = "declare ptr @malloc(i64)\ndefine i64 @iter(i64 %i) {\nentry:\n  %value = call ptr @malloc(i64 8)\n  %r = call i64 @iter(i64 %i)\n  ret i64 %r\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("iter".into());
+        plan.regions.insert("iter".into());
+        plan.closed_regions.insert("iter".into());
+        plan.iteration_regions.insert("iter".into());
+        let unlowered = lower(module.into(), &plan, &BTreeSet::new());
+        let unlowered_body = unlowered
+            .split("define i64 @iter")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("iter body");
+        assert!(!unlowered_body.contains("__briev_region_enter"), "{unlowered}");
+        assert!(!unlowered_body.contains("__briev_region_leave"), "{unlowered}");
+        let lowered_set: BTreeSet<String> = ["iter".to_string()].into_iter().collect();
+        let lowered = lower(module.into(), &plan, &lowered_set);
+        let lowered_body = lowered
+            .split("define i64 @iter")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("iter body");
+        // The loop lowering owns the frame allocas and the header enter; this
+        // pass contributes the leave at the non-backedge return only.
+        assert!(!lowered_body.contains("__briev_region_enter"), "{lowered}");
+        assert!(
+            lowered_body.contains("call void @__briev_region_leave(ptr %briev.region.frame)"),
+            "{lowered}"
+        );
+    }
+
     #[test]
     fn rewriting_allocator_calls_preserves_constants_and_inline_assembly() {
         assert_eq!(
