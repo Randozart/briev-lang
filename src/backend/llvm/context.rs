@@ -151,6 +151,15 @@ pub struct CompilerContext {
     /// the owned-storage pass. Also widens `tail_loop_enabled` to owned-carrying
     /// defns that the carrier-only gate used to exclude.
     pub owned_tail_params: crate::hir::owned_storage::OwnedTailLoopPlan,
+    /// 2026-12-05 (#223): the subset of the reclamation plan's
+    /// `iteration_regions` that this compilation actually loop-lowered. Those
+    /// defns enter/leave the region frame at the loop head/backedge; every
+    /// other iteration candidate falls back to the ordinary region handling.
+    pub iteration_regions: std::collections::BTreeSet<String>,
+    /// 2026-12-05 (#223): iteration regions whose closure contains a
+    /// barrier/grower (a closed region) — the loop lowering uses
+    /// `__briev_region_enter_closed` for them.
+    pub closed_iteration_regions: std::collections::BTreeSet<String>,
     /// 2026-10-21 (nested carrier slots): loop-carried inline nested enum
     /// ownership plan for direct self-tail-recursive defns.
     /// 2026-10-30 (D3b): semantic enum facts joined with physical layout.
@@ -706,6 +715,8 @@ impl CompilerContext {
             tail_recursive: std::collections::HashSet::new(),
             tail_loop: crate::analysis::tail_recursion::TailLoopPlan::default(),
             owned_tail_params: crate::hir::owned_storage::OwnedTailLoopPlan::new(),
+            iteration_regions: std::collections::BTreeSet::new(),
+            closed_iteration_regions: std::collections::BTreeSet::new(),
             enum_lowering: crate::backend::llvm::enum_lowering::EnumLoweringPlan::default(),
             generalized_destination_ownership:
                 crate::analysis::destination_model::GeneralizedDestinationOwnershipPlan::default(),

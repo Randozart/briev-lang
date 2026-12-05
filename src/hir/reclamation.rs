@@ -129,6 +129,15 @@ pub fn analyze(
             index.casts.register_protocol_def(protocol);
         }
     }
+    // 2026-12-05 (#223): mirror of the AST iteration-region prerequisite.
+    index.self_tail = crate::hir::tail_recursion::build_tail_recursion_plan(program)
+        .defns
+        .into_iter()
+        .filter(|(_, class)| {
+            *class == crate::analysis::tail_recursion::TailRecursionClass::TailRecursive
+        })
+        .map(|(name, _)| name)
+        .collect();
     walk::register(&mut index, program);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
@@ -145,12 +154,22 @@ pub fn analyze(
         accumulator.absorb(&owner, &graph, &plan, &mut result);
     }
     accumulator.reclassify_safe_publishers(&mut result);
+    // 2026-12-04 (escape-partitioned ownership): mirror of the AST union — a
+    // callable proven a transfer region in its own root is never a barrier.
+    result
+        .barriers
+        .retain(|name| !accumulator.own_transfer.contains(name));
     result
         .regions
         .retain(|owner| !result.barriers.contains(owner));
     result.closed_regions = std::mem::take(&mut accumulator.closed_regions);
     result
         .closed_regions
+        .retain(|owner| result.regions.contains(owner));
+    // 2026-12-05 (#223): mirror of the AST iteration fact union.
+    result.iteration_regions = std::mem::take(&mut accumulator.iteration_regions);
+    result
+        .iteration_regions
         .retain(|owner| result.regions.contains(owner));
     if index.entry_nodes.len() == 1 && closed_initializers(program) {
         let owner = index.entry_nodes.iter().next().unwrap();
@@ -161,6 +180,12 @@ pub fn analyze(
         .retain(|owner| !index.entry_nodes.contains(owner));
     result
         .closed_regions
+        .retain(|owner| result.regions.contains(owner));
+    result
+        .transfer_returns
+        .retain(|owner| result.regions.contains(owner));
+    result
+        .iteration_regions
         .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     result
@@ -174,6 +199,11 @@ struct Accumulator {
     escape_barriers: std::collections::BTreeSet<String>,
     publish_sites: std::collections::BTreeMap<String, Vec<bool>>,
     closed_regions: std::collections::BTreeSet<String>,
+    /// 2026-12-04: callables proven transfer regions in their OWN root (mirror
+    /// of the AST accumulator field).
+    own_transfer: std::collections::BTreeSet<String>,
+    /// 2026-12-05: callables proven iteration regions in their OWN root.
+    iteration_regions: std::collections::BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -201,8 +231,17 @@ impl Accumulator {
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
+        result
+            .transfer_returns
+            .extend(plan.transfer_returns.iter().cloned());
+        if plan.transfer_returns.contains(owner) {
+            self.own_transfer.insert(owner.to_string());
+        }
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
+        }
+        if plan.iteration_regions.contains(owner) {
+            self.iteration_regions.insert(owner.to_string());
         }
         result.barriers.extend(plan.barriers.iter().cloned());
         self.publish_only.extend(plan.publish_only.iter().cloned());
@@ -377,6 +416,24 @@ mod tests {
     }
 
     #[test]
+    fn plan_matches_ast_for_iteration_regions() {
+        // 2026-12-05 (#223): a direct self-tail recursion that drops a fresh
+        // value is an iteration region (the tail-loop lowering is the
+        // iteration-boundary consumer). Both walks must classify it alike.
+        plan_parity(
+            "defn drop_at(i: Int, n: Int, sink: Int)\n\
+                 [i >= 0 && n >= 0][term >= i]\n\
+                 -> Int\n\
+             {\n\
+                 when i >= n { term i; };\n\
+                 let p: Ptr = Malloc#(32);\n\
+                 Store#(p, 7, 8);\n\
+                 term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));\n\
+             };",
+        );
+    }
+
+    #[test]
     fn plan_matches_ast_for_scalars_and_allocations() {
         plan_parity(
             "defn scalar() -> Int { let x: Int = 1; term x; };\n\
@@ -396,6 +453,21 @@ mod tests {
                  let p: Ptr = Malloc#(8);\n\
                  Store#(p,1,8);\n\
                  term Load#(p,8) == 1;\n\
+             };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_enum_constructors_and_struct_field_reads() {
+        // 2026-12-04: `::`-qualified variant constructors and unresolved
+        // `struct`-field operands must classify identically in both walks.
+        plan_parity(
+            "enum Role { System, User };\n\
+             struct Row { ok: Bool; xs: List<String>; };\n\
+             defn pick(row: Row) -> Int {\n\
+                 let role: Role = Role.User;\n\
+                 when row.ok == false { term 0; };\n\
+                 term row.xs[0]::Length;\n\
              };",
         );
     }
@@ -426,6 +498,21 @@ mod tests {
                  Store#(buffer,inner,8);\n\
                  term SysCall#(999999,buffer,32);\n\
              };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_two_argument_alloc_source() {
+        // 2026-12-04 (#221): the optional source argument on `Alloc#` must
+        // produce the same plan in both walks (and must not unclassify the
+        // caller's closure).
+        plan_parity(
+            "defn bump(n: Int) -> Int {\n\
+                 let p: Int = Alloc#(n, Malloc) as Int;\n\
+                 Store#(p,7,8);\n\
+                 term Load#(p,8);\n\
+             };\n\
+             defn use() -> Int { term bump(32); };",
         );
     }
 

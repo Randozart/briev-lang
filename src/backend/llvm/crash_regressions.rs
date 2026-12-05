@@ -767,3 +767,185 @@ fn a_reassigned_struct_local_stores_the_image_address() {
         super::logical_tests::clang_ir(&ir, optimization, true);
     }
 }
+
+#[test]
+fn a_fresh_pointer_producer_transfers_its_result_and_frees_its_internals() {
+    // 2026-12-04 (#221/#220): a `Ptr` producer (`make`) owns its allocation but
+    // hands the result to the caller. The region frees its internals at exit
+    // and re-homes the returned pointer's record into the caller's frame, so
+    // the caller owns (and frees) valid storage. Without this an allocation
+    // that reached a `ptr` return refused the whole region, and the producer's
+    // internals accumulated in the caller's (long-lived) region — a loop of
+    // `build(k)::Length` grew linearly.
+    let source = r#"
+        defn make(n: Int) -> Ptr { term Malloc#(n); };
+        defn use() -> Int { term make(32) as Int; };
+        node entry [beginprogram][true] { let v: Int = use(); endprogram 0; };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    let body = function_body_text(&ir, "@make(");
+    assert!(
+        body.contains("__briev_region_enter"),
+        "a fresh String producer must own its internals in a region:\n{body}"
+    );
+    assert!(
+        body.contains("__briev_region_transfer"),
+        "the returned pointer must be re-homed before the region leaves:\n{body}"
+    );
+    match crate::ir_verify::verify_llvm_ir(&ir, "scratch/transfer.bv", "transfer.ll") {
+        crate::ir_verify::IrVerify::Ok { .. } => {}
+        crate::ir_verify::IrVerify::Invalid(msg) => panic!("transfer IR invalid: {msg}"),
+    }
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, false);
+    }
+}
+
+#[test]
+fn a_self_tail_loop_region_frees_at_the_backedge() {
+    // 2026-12-05 (#223): a direct self-tail-recursive defn that drops a fresh
+    // allocation every iteration is an iteration region: the tail-loop
+    // lowering enters the frame at the loop header and leaves at the
+    // backedge, so the dropped value is reclaimed per iteration instead of
+    // accumulating until process exit. The entry block must NOT enter (that
+    // would leave the prologue frame active); the header does.
+    let source = r#"
+        defn drop_at(i: Int, n: Int, sink: Int)
+            [i >= 0 && n >= 0][term >= i]
+            -> Int
+        {
+            when i >= n { term i; };
+            let p: Ptr = Malloc#(32);
+            Store#(p, 7, 8);
+            term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));
+        };
+        node entry [beginprogram][true] {
+            let v: Int = drop_at(0, 100000, 0);
+            endprogram 0;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    let body = function_body_text(&ir, "@drop_at(");
+    let header = body
+        .find(".tail_header")
+        .unwrap_or_else(|| panic!("drop_at must be loop-lowered:\n{body}"));
+    assert!(
+        body.contains("__briev_region_enter"),
+        "the loop header must enter the iteration frame:\n{body}"
+    );
+    assert!(
+        body[header..].contains("__briev_region_enter"),
+        "the enter must follow the header label:\n{body}"
+    );
+    assert!(
+        !body[..header].contains("__briev_region_enter"),
+        "the entry block must not enter an iteration frame:\n{body}"
+    );
+    assert!(
+        body.contains("__briev_region_leave"),
+        "the backedge and returns must leave the iteration frame:\n{body}"
+    );
+    match crate::ir_verify::verify_llvm_ir(&ir, "scratch/iteration.bv", "iteration.ll") {
+        crate::ir_verify::IrVerify::Ok { .. } => {}
+        crate::ir_verify::IrVerify::Invalid(msg) => panic!("iteration IR invalid: {msg}"),
+    }
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
+fn function_body_text(ir: &str, sig: &str) -> String {
+    let start = ir
+        .find(sig)
+        .and_then(|p| ir[..p].rfind("define "))
+        .unwrap_or(0);
+    let rest = &ir[start..];
+    let end = rest.find("\n}").map(|e| e + 2).unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+
+#[test]
+fn arena_injection_uses_the_field_list_not_the_name_map() {
+    // 2026-12-04 (issue #221): a diamond import splices the same top-level
+    // `let` twice — top-level lets carry no dedup key — so `field_index_map`
+    // holds fewer entries than the parallel `field_types`/`field_briev_types`
+    // vectors. The arena triples were injected at `field_index_map.len()`,
+    // which reused a live field's index AND its width: with a tail `i8` field
+    // in `%State` the i64 arena base landed on that slot and `store i8 <base>`
+    // was invalid IR. The injection index must come from the field list.
+    let source = r#"
+        type Small: Int { spec Bits: 8; };
+        let a: Int = 0;
+        let a: Int = 0;
+        let b: Int = 0;
+        let b: Int = 0;
+        let flag: Small = 0;
+        node churn [a < 3 && flag == 0 && b == 0][a == 3] {
+            let p: Int = Alloc#(64) as Int;
+            Store#(p, a, 8);
+            a = a + 1;
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let needs_arena: std::collections::HashSet<String> =
+        ["churn".to_string()].into_iter().collect();
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .with_needs_arena(needs_arena)
+        .generate(&items, None);
+    assert!(
+        ir.contains("aacheck_"),
+        "the arena triple must be injected and used:\n{ir}"
+    );
+    match crate::ir_verify::verify_llvm_ir(&ir, "scratch/issue221.bv", "issue221.ll") {
+        crate::ir_verify::IrVerify::Ok { .. } => {}
+        crate::ir_verify::IrVerify::Invalid(msg) => panic!("issue #221 invalid IR: {msg}"),
+    }
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, false);
+    }
+}
+
+#[test]
+fn hosted_arena_is_mmap_backed_not_brk() {
+    // 2026-12-04 (issue #221): the hosted arena must be an independent mmap
+    // mapping. A brk-backed arena moves the program break libc `malloc`
+    // manages, so the two corrupt each other ("malloc(): invalid size").
+    let source = r#"
+        let i: Int = 0;
+        let sum: Int = 0;
+        node churn [i < 3][i == 3] {
+            let p: Int = Alloc#(64) as Int;
+            Store#(p, i, 8);
+            sum = sum + Load#(p, 8);
+            i = i + 1;
+            Print#(sum);
+            term;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let needs_arena: std::collections::HashSet<String> =
+        ["churn".to_string()].into_iter().collect();
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .with_needs_arena(needs_arena)
+        .generate(&items, None);
+    // x86_64: mmap is syscall 9, brk is 12, munmap is 11. The arena must use
+    // mmap/munmap and never brk.
+    assert!(
+        ir.contains("i64 9, i64 0, i64"),
+        "the arena init must be an mmap syscall (SYS_mmap = 9):\n{ir}"
+    );
+    assert!(
+        !ir.contains("(i64 12, i64"),
+        "the hosted arena must not emit a brk syscall (SYS_brk = 12):\n{ir}"
+    );
+}
+

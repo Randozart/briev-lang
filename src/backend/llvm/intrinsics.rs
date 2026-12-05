@@ -2544,7 +2544,7 @@ fn emit_len(
 /// 2026-07-15: Single mapping table for all OS operations.
 /// 2026-09-13 (rv64 capability kernel): target-aware — riscv64 numbers
 /// differ from x86_64 for the same abstract op.
-fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
+pub(crate) fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
     // 2026-11-20 (wave-5 W5-1): aarch64 Linux uses the SAME asm-generic
     // syscall numbers as riscv64 (both derive from include/uapi/asm-generic/
     // unistd.h). Before this branch aarch64 fell through to the x86_64
@@ -2564,6 +2564,7 @@ fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
             "LSeek" => 62,
             "Mmap" => 222,
             "Munmap" => 215,
+            "Mremap" => 216,
             "Brk" => 214,
             "RtSigAction" => 134,
             "RtSigProcmask" => 135,
@@ -2640,6 +2641,7 @@ fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
             "LSeek" => 8,
             "Mmap" => 9,
             "Munmap" => 11,
+            "Mremap" => 25,
             "Brk" => 12,
             "RtSigAction" => 13,
             "RtSigProcmask" => 14,

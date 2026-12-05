@@ -8,7 +8,11 @@ use crate::analysis::reclamation::ReclamationPlan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-pub(super) fn lower(module: String, plan: &ReclamationPlan) -> String {
+pub(super) fn lower(
+    module: String,
+    plan: &ReclamationPlan,
+    iteration_lowered: &BTreeSet<String>,
+) -> String {
     if (!plan.entry_region && plan.regions.is_empty())
         || module.contains("musttail ")
         || !has_heap_calls(&module)
@@ -19,9 +23,13 @@ pub(super) fn lower(module: String, plan: &ReclamationPlan) -> String {
     let mut lowering = ModuleLowering {
         plan,
         groups: &groups,
+        iteration_lowered,
         output: String::with_capacity(module.len()),
         mode: None,
         entry: false,
+        transfer: false,
+        header: None,
+        iteration_closed: false,
     };
     let mut lines = module.lines();
     while let Some(line) = lines.next() {
@@ -68,6 +76,12 @@ fn definition_header<'a>(
 enum Mode {
     Region,
     ClosedRegion,
+    /// 2026-12-05 (#223): a region scoped to the loop iterations of a
+    /// loop-lowered direct self-tail recursion. The loop lowering emits the
+    /// frame allocas and the per-iteration enter; this pass emits only the
+    /// leave at every non-backedge return.
+    Iteration,
+    ClosedIteration,
     Barrier,
     Inherit,
 }
@@ -75,38 +89,97 @@ enum Mode {
 struct ModuleLowering<'a> {
     plan: &'a ReclamationPlan,
     groups: &'a EffectGroups,
+    /// 2026-12-05 (#223): functions this compilation actually loop-lowered.
+    /// An iteration region outside this set is handled as an ordinary region
+    /// (never an unscoped frame).
+    iteration_lowered: &'a BTreeSet<String>,
     output: String,
     mode: Option<Mode>,
     entry: bool,
+    /// 2026-12-04 (#221): the current function is a transfer region — its
+    /// `ptr` result is unlinked from the frame so the caller receives it.
+    transfer: bool,
+    /// 2026-12-05 (#223): the current iteration region's tail-loop header
+    /// label, once its definition has been seen. A branch to it AFTER the
+    /// label is a loop backedge; the frame is reclaimed before the branch.
+    header: Option<String>,
+    /// 2026-12-05 (#223): the current iteration region is closed (its closure
+    /// contains a barrier/grower), so its enter is `enter_closed`.
+    iteration_closed: bool,
 }
 
 impl ModuleLowering<'_> {
     fn line(&mut self, line: &str) {
         if line == "}" {
             self.mode = None;
+            self.transfer = false;
+            self.header = None;
+            self.iteration_closed = false;
         }
         self.boundaries(line);
+        // 2026-12-05 (#223): a branch to the loop header AFTER the header
+        // label is the loop backedge. Free the iteration frame here; the next
+        // header visit re-enters it. Nothing adopted by this iteration can be
+        // reachable from the backedge arguments or the eventual result (the
+        // region proof), so the leave is safe. Emitting from this pass keeps
+        // the enter/leave pair with the same gate that appends the runtime.
+        let backedge = self
+            .header
+            .as_ref()
+            .is_some_and(|header| line.trim() == format!("br label %{header}"));
+        if backedge {
+            writeln!(
+                self.output,
+                "  call void @__briev_region_leave(ptr %briev.region.frame)"
+            )
+            .ok();
+        }
         let line = if self.mode.is_some() {
             rewrite_allocator_call(line)
         } else {
             line.to_string()
         };
         writeln!(self.output, "{line}").ok();
+        // The enter runs at every visit to the header; the frame allocas are
+        // emitted at the first entry instruction (`emit_entry`). Only an
+        // actual iteration mode enters: a loop-lowered function that is NOT an
+        // iteration region (owned-carrying, carrier, wasm) has no frame.
+        if is_iteration_mode(self.mode) && is_tail_header_label(&line) {
+            self.header = Some(line.trim_end().trim_end_matches(':').to_string());
+            if self.iteration_closed {
+                writeln!(self.output, "  call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)").ok();
+            } else {
+                writeln!(self.output, "  call void @__briev_region_enter(ptr %briev.region.frame)").ok();
+            }
+        }
     }
 
     fn definition(&mut self, line: &str) {
         if line.split_whitespace().any(|token| token == "naked") {
             self.mode = None;
             self.entry = false;
+            self.transfer = false;
             writeln!(self.output, "{line}").ok();
             return;
         }
         let name = function_name(line);
-        self.mode = name.map(|name| mode_for(self.plan, name));
+        self.mode = name.map(|name| effective_mode(self.plan, name, self.iteration_lowered));
         self.entry = self.mode.is_some_and(|mode| mode != Mode::Inherit);
+        self.transfer = name.is_some_and(|name| self.plan.transfer_returns.contains(name));
+        self.header = None;
+        self.iteration_closed =
+            name.is_some_and(|name| self.plan.closed_regions.contains(name));
         let changes_effects =
             self.entry || name.is_some_and(|name| self.plan.mutating.contains(name));
-        let scoped = matches!(self.mode, Some(Mode::Region | Mode::ClosedRegion));
+        let scoped = matches!(
+            self.mode,
+            Some(
+                Mode::Region
+                    | Mode::ClosedRegion
+                    | Mode::Iteration
+                    | Mode::ClosedIteration
+            )
+        );
         let line = if scoped {
             strip_inline_attributes(line)
         } else {
@@ -131,15 +204,34 @@ impl ModuleLowering<'_> {
     }
 
     fn boundaries(&mut self, line: &str) {
-        if self.mode.is_some() && line.trim() == "; briev.program_end" {
+        // An iteration region's loop can only be a defn (the tail-loop plan
+        // refuses `endprogram` boundaries), so the finish marker never appears
+        // in one; keep the guard anyway to avoid a double frame pop.
+        let finishing = self
+            .mode
+            .is_some_and(|mode| !matches!(mode, Mode::Iteration | Mode::ClosedIteration));
+        if finishing && line.trim() == "; briev.program_end" {
             writeln!(self.output, "  call void @__briev_region_finish()").ok();
         }
         if self.entry && is_instruction(line) {
-            emit_entry(&mut self.output, self.mode.unwrap());
+            emit_entry(&mut self.output, self.mode.unwrap(), self.iteration_closed);
             self.entry = false;
         }
         if !line.trim_start().starts_with("ret ") {
             return;
+        }
+        // 2026-12-04 (#221): a transfer region hands its fresh `ptr` result to
+        // the caller. Re-home the value's record into the parent frame before
+        // the leave, so the caller's region owns it (or it is dropped when the
+        // caller has no region) — the producer's teardown must not free it.
+        if self.transfer {
+            if let Some(register) = returned_pointer(line) {
+                writeln!(
+                    self.output,
+                    "  call void @__briev_region_transfer(ptr {register})"
+                )
+                .ok();
+            }
         }
         if let Some(mode) = self.mode {
             emit_exit(&mut self.output, mode);
@@ -147,17 +239,66 @@ impl ModuleLowering<'_> {
     }
 }
 
-fn mode_for(plan: &ReclamationPlan, name: &str) -> Mode {
-    // `main` is the compiler-owned process driver, not a source node name.
+/// 2026-12-05 (#223): a label line for the tail-loop lowering's header
+/// (`.tail_header_<n>:` at column 0). The reclamation pass places the
+/// per-iteration enter after it.
+fn is_tail_header_label(line: &str) -> bool {
+    line.ends_with(':') && line.trim().starts_with(".tail_header_")
+}
+
+/// 2026-12-05 (#223): only the iteration modes own a per-iteration frame. A
+/// loop-lowered function that is not an iteration region (owned-carrying,
+/// carrier, wasm) must not enter or leave one.
+fn is_iteration_mode(mode: Option<Mode>) -> bool {
+    matches!(mode, Some(Mode::Iteration | Mode::ClosedIteration))
+}
+
+fn effective_mode(
+    plan: &ReclamationPlan,
+    name: &str,
+    iteration_lowered: &BTreeSet<String>,
+) -> Mode {
+    // 2026-12-05 (#223): a recursive callable granted an iteration region is
+    // only safe when the loop lowering actually ran. Otherwise the frontend
+    // classification is demoted to its pre-#223 verdict: an activation-scoped
+    // frame on a recursive callable would block tail-call elimination and
+    // turn the loop into stack growth.
+    if plan.iteration_regions.contains(name) && !iteration_lowered.contains(name) {
+        return refused_mode(plan, name);
+    }
+    mode_for(plan, name, iteration_lowered)
+}
+
+fn mode_for(plan: &ReclamationPlan, name: &str, iteration_lowered: &BTreeSet<String>) -> Mode {
+    // 2026-12-05 (#223): an iteration region is scoped to the loop only when
+    // this compilation lowered that loop. Outside the set the ordinary region
+    // handling applies (closure reasons still hold; no recursive frame).
+    let iteration = plan.iteration_regions.contains(name) && iteration_lowered.contains(name);
+    if iteration && plan.closed_regions.contains(name) {
+        return Mode::ClosedIteration;
+    }
     if plan.closed_regions.contains(name) {
         return Mode::ClosedRegion;
     }
     if name == "main" && plan.entry_region {
         return Mode::Region;
     }
+    if iteration && plan.regions.contains(name) {
+        return Mode::Iteration;
+    }
     if plan.regions.contains(name) {
         return Mode::Region;
     }
+    if plan.barriers.contains(name) || !plan.known.contains(name) {
+        return Mode::Barrier;
+    }
+    Mode::Inherit
+}
+
+/// 2026-12-05 (#223): an iteration candidate whose loop was not lowered keeps
+/// its pre-#223 verdict (barrier or inherit) — never an activation-scoped
+/// frame, which would block tail-call elimination on the recursion.
+fn refused_mode(plan: &ReclamationPlan, name: &str) -> Mode {
     if plan.barriers.contains(name) || !plan.known.contains(name) {
         return Mode::Barrier;
     }
@@ -169,6 +310,17 @@ fn function_name(line: &str) -> Option<&str> {
         .1
         .split_once('(')
         .map(|(name, _)| name)
+}
+
+/// 2026-12-04 (#221): the register a `ret ptr %value` hands back, if any.
+/// Aggregate and i64 returns are not transferable by value.
+fn returned_pointer(line: &str) -> Option<&str> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "ret" || parts.next()? != "ptr" {
+        return None;
+    }
+    let register = parts.next()?;
+    register.starts_with('%').then_some(register)
 }
 
 fn is_instruction(line: &str) -> bool {
@@ -369,7 +521,7 @@ fn rewrite_allocator_call(line: &str) -> String {
         .into_owned()
 }
 
-fn emit_entry(output: &mut String, mode: Mode) {
+fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
     match mode {
         Mode::Region => {
             writeln!(
@@ -396,6 +548,20 @@ fn emit_entry(output: &mut String, mode: Mode) {
             .ok();
             writeln!(output, "  call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)").ok();
         }
+        // 2026-12-05 (#223): an iteration region's frame allocas live in the
+        // loop's entry block (reused, never growing the stack); the enter is
+        // emitted at each visit to the loop header (`line`), so it always
+        // travels with the runtime append decision.
+        Mode::Iteration | Mode::ClosedIteration => {
+            writeln!(
+                output,
+                "  %briev.region.frame = alloca {{ ptr, ptr, ptr }}, align 8"
+            )
+            .ok();
+            if closed_iteration {
+                writeln!(output, "  %briev.region.closed = alloca {{ ptr, ptr }}, align 8").ok();
+            }
+        }
         Mode::Barrier => {
             writeln!(
                 output,
@@ -409,7 +575,7 @@ fn emit_entry(output: &mut String, mode: Mode) {
 
 fn emit_exit(output: &mut String, mode: Mode) {
     match mode {
-        Mode::Region | Mode::ClosedRegion => {
+        Mode::Region | Mode::ClosedRegion | Mode::Iteration | Mode::ClosedIteration => {
             writeln!(
                 output,
                 "  call void @__briev_region_leave(ptr %briev.region.frame)"
@@ -498,7 +664,7 @@ mod tests {
         plan.regions.insert("outer".into());
         plan.closed_regions.insert("outer".into());
         plan.barriers.insert("publish".into());
-        let ir = lower(module.into(), &plan);
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
         assert!(ir.contains("call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)"));
         assert!(ir.contains("%briev.region.saved = call ptr @__briev_region_suspend()"));
         assert!(ir.contains("call void @__briev_region_restore(ptr %briev.region.saved)"));
@@ -510,7 +676,7 @@ mod tests {
         let module = "declare ptr @malloc(i64)\ndefine { i64, i64 } @owned(\ni64 %arg) {\nentry:\n  %value = call ptr @malloc(i64 %arg)\n  ret { i64, i64 } zeroinitializer\n}\n";
         let mut plan = ReclamationPlan::default();
         plan.regions.insert("owned".into());
-        let ir = lower(module.into(), &plan);
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
         assert!(ir.contains("define { i64, i64 } @owned(\ni64 %arg) noinline {\nentry:\n  %briev.region.frame = alloca"));
     }
 
@@ -527,7 +693,7 @@ attributes #0 = { norecurse }
         let mut plan = ReclamationPlan::default();
         plan.known.insert("owned".into());
         plan.regions.insert("owned".into());
-        let lowered = lower(module.into(), &plan);
+        let lowered = lower(module.into(), &plan, &BTreeSet::new());
         assert!(lowered.contains("define void @owned() #5"));
         assert!(lowered.contains("attributes #1 = { }"));
         assert!(lowered.contains("attributes #5 = { noinline }"));
@@ -539,7 +705,7 @@ attributes #0 = { norecurse }
         let mut plan = ReclamationPlan::default();
         plan.known.extend(["pure".into(), "owned".into()]);
         plan.regions.insert("owned".into());
-        let lowered = lower(module.into(), &plan);
+        let lowered = lower(module.into(), &plan, &BTreeSet::new());
         assert!(lowered.contains("define i64 @pure() #0"));
         assert!(lowered.contains("attributes #0 = { alwaysinline nounwind memory(none)"));
         assert!(lowered.contains("define void @owned() #2"));
@@ -552,8 +718,100 @@ attributes #0 = { norecurse }
         let module = "@message = constant [17 x i8] c\"call ptr @malloc(\"\n";
         let mut plan = ReclamationPlan::default();
         plan.regions.insert("owned".into());
-        assert_eq!(lower(module.into(), &plan), module);
+        assert_eq!(lower(module.into(), &plan, &BTreeSet::new()), module);
     }
+    #[test]
+    fn an_unlowered_iteration_region_keeps_the_recursive_refusal() {
+        // 2026-12-05 (#223): the iteration frame is only safe when the loop
+        // lowering ran. A frontend iteration region the backend did not lower
+        // must fall back to INHERIT (no activation-scoped frame: an alloca on
+        // a recursive callable blocks LLVM TCE).
+        let module = "declare ptr @malloc(i64)\ndefine i64 @iter(i64 %i) {\nentry:\n  %value = call ptr @malloc(i64 8)\n  %r = call i64 @iter(i64 %i)\n  ret i64 %r\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("iter".into());
+        plan.regions.insert("iter".into());
+        plan.closed_regions.insert("iter".into());
+        plan.iteration_regions.insert("iter".into());
+        let unlowered = lower(module.into(), &plan, &BTreeSet::new());
+        let unlowered_body = unlowered
+            .split("define i64 @iter")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("iter body");
+        assert!(!unlowered_body.contains("__briev_region_enter"), "{unlowered}");
+        assert!(!unlowered_body.contains("__briev_region_leave"), "{unlowered}");
+        assert!(
+            !unlowered_body.contains("%briev.region.frame"),
+            "{unlowered}"
+        );
+    }
+
+    #[test]
+    fn a_non_iteration_loop_lowering_gets_no_frame() {
+        // 2026-12-05 (#223): owned-carrying / carrier loop lowerings keep
+        // their own per-backedge destruction and are NOT iteration regions.
+        // The textual pass must not enter a frame for them (no alloca exists,
+        // and the enter would be undefined).
+        let module = "declare ptr @malloc(i64)\ndefine i64 @iter(i64 %i) {\nentry:\n  %tpsl0 = alloca i64, align 8\n  br label %.tail_header_0\n.tail_header_0:\n  %v = load i64, ptr %tpsl0\n  br label %base\nbase:\n  ret i64 %v\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("iter".into());
+        let lowered = lower(module.into(), &plan, &BTreeSet::new());
+        let body = lowered
+            .split("define i64 @iter")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("iter body");
+        assert!(!body.contains("__briev_region_enter"), "{body}");
+        assert!(!body.contains("__briev_region_leave"), "{body}");
+    }
+
+    #[test]
+    fn a_loop_lowered_iteration_region_enters_at_the_header_and_leaves_at_the_backedge() {
+        // 2026-12-05 (#223): the frame allocas sit in the loop's entry block,
+        // the enter runs after the tail-loop header label, and the backedge
+        // and base-case return both leave. Emission lives in this pass so a
+        // skipped pass (library mode / custom encoding / bad bootstrap) never
+        // leaves region calls undefined.
+        let module = "declare ptr @malloc(i64)\ndefine i64 @iter(i64 %i) {\nentry:\n  %tpsl0 = alloca i64, align 8\n  br label %.tail_header_0\n.tail_header_0:\n  %v = load i64, ptr %tpsl0\n  %c = icmp sge i64 %v, %i\n  br i1 %c, label %base, label %body\nbase:\n  ret i64 %v\nbody:\n  %value = call ptr @malloc(i64 8)\n  store i64 %i, ptr %tpsl0\n  br label %.tail_header_0\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("iter".into());
+        plan.regions.insert("iter".into());
+        plan.closed_regions.insert("iter".into());
+        plan.iteration_regions.insert("iter".into());
+        let lowered_set: BTreeSet<String> = ["iter".to_string()].into_iter().collect();
+        let lowered = lower(module.into(), &plan, &lowered_set);
+        let body = lowered
+            .split("define i64 @iter")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}").next())
+            .expect("iter body");
+        let header = body.find(".tail_header_0:").expect("header label");
+        assert!(!body[..header].contains("__briev_region_enter"), "{body}");
+        assert!(
+            !body[..header].contains("__briev_region_leave"),
+            "the prologue branch must not leave:\n{body}"
+        );
+        assert!(
+            body[..header].contains("%briev.region.frame = alloca"),
+            "the frame allocas belong to the loop entry block:\n{body}"
+        );
+        assert!(
+            body[header..]
+                .contains("call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)"),
+            "the closed enter runs at the header:\n{body}"
+        );
+        assert!(
+            body.contains(
+                "call void @__briev_region_leave(ptr %briev.region.frame)\n  br label %.tail_header_0"
+            ),
+            "the backedge leaves before branching:\n{body}"
+        );
+        assert!(
+            body.contains("call void @__briev_region_leave(ptr %briev.region.frame)\n  ret i64 %v"),
+            "the base-case return leaves:\n{body}"
+        );
+    }
+
     #[test]
     fn rewriting_allocator_calls_preserves_constants_and_inline_assembly() {
         assert_eq!(

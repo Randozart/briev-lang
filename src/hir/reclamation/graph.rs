@@ -57,6 +57,9 @@ pub(super) struct Graph {
     pub(super) growers: BTreeSet<String>,
     pub(super) publication: crate::analysis::reclamation::publication::Publication,
     pub(super) publish_call_args: BTreeMap<String, Vec<(String, Option<Node>)>>,
+    /// 2026-12-05 (#223): mirror of the AST graph field — top-level defns
+    /// whose direct self-calls are all in tail position.
+    pub(super) self_tail: BTreeSet<String>,
 }
 
 impl Default for Graph {
@@ -93,13 +96,19 @@ impl Default for Graph {
             growers: BTreeSet::new(),
             publication: Default::default(),
             publish_call_args: BTreeMap::new(),
+            self_tail: BTreeSet::new(),
         }
     }
 }
 
 impl Graph {
     pub(super) fn constructor_key(&self, name: &str) -> Option<String> {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
+        // 2026-12-04: parity with the AST walk — a variant constructor is
+        // qualified with `::` (`Role::Assistant`), not `.`. See the AST note.
+        let leaf = name
+            .rsplit([':', '.'])
+            .next()
+            .unwrap_or(name);
         self.constructors.contains(leaf).then(|| leaf.into())
     }
 
@@ -409,6 +418,100 @@ impl Graph {
             .contains(&local)
     }
 
+    /// 2026-12-04 (#221/#220): mirror of the AST `returns_pointer` — a result
+    /// that lowers to a single pointer can be unlinked by value at the frame
+    /// boundary.
+    fn returns_pointer(&self, name: &str) -> bool {
+        self.return_types
+            .get(name)
+            .map(|ty| self.casts.resolve_llvm_type(&self.universe, ty, 64) == "ptr")
+            .unwrap_or(false)
+    }
+
+    /// Mirror of the AST `transfer_candidate`.
+    fn transfer_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.returns_pointer(name) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        if !self.reachable(incoming).is_disjoint(&allocations) {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
+        !overlap.is_empty()
+            && overlap
+                .iter()
+                .all(|root| !self.container_storage.contains(root))
+    }
+
+    /// Mirror of the AST `iteration_candidate` (#223): pure direct
+    /// self-tail recursion plus the ordinary region obligations.
+    fn iteration_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.self_tail.contains(name) {
+            return false;
+        }
+        if callable.calls.iter().any(|callee| {
+            callee != name && self.call_closure(callee, &BTreeSet::new()).contains(name)
+        }) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        if !returned.is_disjoint(&allocations) {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        self.reachable(incoming).is_disjoint(&allocations)
+    }
+
     fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
         if plan.barriers.contains(name) {
             return;
@@ -418,6 +521,12 @@ impl Graph {
             .iter()
             .any(|callee| self.call_closure(callee, &BTreeSet::new()).contains(name))
         {
+            // 2026-12-05 (#223): mirror of the AST iteration-region branch.
+            if self.iteration_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.iteration_regions.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "recursive region needs an iteration-boundary consumer".into(),
@@ -425,6 +534,12 @@ impl Graph {
             return;
         }
         if self.handle_returns.contains(name) {
+            // 2026-12-04 (#221/#220): mirror of the AST transfer branch.
+            if self.transfer_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.transfer_returns.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "result image or payload can be caller-owned".into(),

@@ -826,12 +826,23 @@ impl Builder<'_> {
     // effects. Keep the barrier until those operation bodies join the graph.
     fn indexed_base(&mut self, expression: &Expr) -> Node {
         let value = self.expression(expression);
-        if self
-            .expression_type(expression)
-            .is_none_or(|ty| self.has_user_operators(&ty))
-        {
-            self.unsupported();
-            self.capture(&[value]);
+        match self.expression_type(expression) {
+            Some(ty) if self.has_user_operators(&ty) => {
+                self.unsupported();
+                self.capture(&[value]);
+            }
+            None => {
+                // 2026-12-04: an unresolved base type is a type-resolution gap
+                // (a `struct`-field `List` read resolves to no type here), not
+                // evidence of a user-operator effect. Capture the base
+                // conservatively — the index may observe its storage — without
+                // unclassifying the whole callable. `unsupported` propagates to
+                // every caller, so one unresolved `List` field read turned whole
+                // builder closures into escape barriers and stranded their
+                // transient storage.
+                self.capture(&[value]);
+            }
+            Some(_) => {}
         }
         value
     }
@@ -871,17 +882,7 @@ impl Builder<'_> {
         let left = self.expression(lhs);
         let right = self.expression(rhs);
         let result = self.binary_value(operator, left, right);
-        if self.expression_type(lhs).is_none() || self.expression_type(rhs).is_none() {
-            self.unsupported();
-            self.capture(&[left, right]);
-        }
-        if self
-            .expression_type(lhs)
-            .is_some_and(|ty| self.has_user_operators(&ty))
-        {
-            self.unsupported();
-            self.capture(&[left, right]);
-        }
+        self.note_operand_effects(lhs, rhs, left, right);
         if matches!(
             operator,
             BinaryOpKind::Eq
@@ -903,6 +904,24 @@ impl Builder<'_> {
             self.graph.copy(allocation, result);
         }
         result
+    }
+
+    /// 2026-12-04: record a binary operand's possible effects. A resolved type
+    /// with user operators may run an unmodelled operation body, so it stays a
+    /// conservative barrier. An unresolved type is a *resolution gap* (a
+    /// `struct`-field read resolves to no type in the reclamation universe),
+    /// not evidence of a user-operator effect: capture the operands so their
+    /// storage is observed, but do not unclassify the whole callable — the
+    /// `unsupported` set propagates to every caller's call closure.
+    fn note_operand_effects(&mut self, lhs: &Expr, rhs: &Expr, left: Node, right: Node) {
+        let lhs_ty = self.expression_type(lhs);
+        let rhs_ty = self.expression_type(rhs);
+        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
+            self.unsupported();
+            self.capture(&[left, right]);
+        } else if lhs_ty.is_none() || rhs_ty.is_none() {
+            self.capture(&[left, right]);
+        }
     }
 
     fn binary_value(&mut self, operator: BinaryOpKind, left: Node, right: Node) -> Node {
@@ -937,11 +956,13 @@ impl Builder<'_> {
 
     fn unary(&mut self, operator: UnaryOpKind, expression: &Expr) -> Node {
         let value = self.expression(expression);
-        if self
-            .expression_type(expression)
-            .is_none_or(|ty| self.has_user_operators(&ty))
-        {
+        let ty = self.expression_type(expression);
+        if ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
             self.unsupported();
+            self.capture(&[value]);
+        } else if ty.is_none() {
+            // 2026-12-04: resolution gap, not a user-operator effect (see
+            // `binary`); capture without unclassifying the callable.
             self.capture(&[value]);
         }
         if operator == UnaryOpKind::Not {
@@ -1142,13 +1163,14 @@ impl Builder<'_> {
         let mut value = self.graph.unknown_value();
         self.graph.copy(original, value);
         let Some(source) = self.expression_type(expression) else {
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!(
-                    "reclamation unknown cast source in {}: {expression:?}",
-                    self.owner
-                );
-            }
-            self.unsupported();
+            // 2026-12-04: an unresolved cast source is a type-resolution gap
+            // (a `struct`-field read resolves to no type here), not evidence of
+            // an unclassified cast effect. Capture the source conservatively —
+            // the cast may observe its storage — without unclassifying the
+            // whole callable. `unsupported` propagates to every caller, so one
+            // unresolved `struct`-field cast turned whole tool renderers into
+            // escape barriers.
+            self.capture(&[original]);
             return value;
         };
         if self.has_user_operators(&source) || self.has_user_operators(target) {
@@ -1392,7 +1414,20 @@ impl Builder<'_> {
         self.intrinsic_helper_effects(name, Some(result));
         match name {
             "Alloc#" | "Malloc#" => {
-                if args.len() != 1 {
+                // 2026-12-04 (#221): the source argument is optional —
+                // `Alloc#(size)` and `Alloc#(size, Malloc|Arena|Alloca|fn)`
+                // both allocate fresh storage (`emit_alloc` consumes the
+                // source; reclamation models the block either way). Before
+                // this the 2-arg stdlib form (`coll_alloc`'s
+                // `Alloc#(need, Malloc)`) tripped `args.len() != 1`, marked
+                // the helper `unsupported`, and that `unsupported` propagated
+                // up every caller's call closure — `coll_resize`,
+                // `coll_arena_begin`, and the whole render path were never
+                // classified (so `tui_draw` was not a region and every frame's
+                // String backing leaked). Only a missing or 3+-argument form
+                // is unmodeled; the source word itself is inert for
+                // reclamation.
+                if args.is_empty() || args.len() > 2 {
                     self.unsupported();
                 }
                 return self.graph.allocation(self.owner);

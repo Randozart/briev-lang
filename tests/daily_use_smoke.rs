@@ -611,8 +611,8 @@ fn enum_tuple_escape_asan_no_inline() {
 
 /// Arena enablement (2026-11-03): a folded loop with `Alloc#` must select the
 /// bump arena (not @malloc) and sum correctly. Guards the two-pass id
-/// clobbering, the inlined-main arena lifecycle (lazy init), and brk-aware
-/// teardown (no @free on a brk pointer).
+/// clobbering, the inlined-main arena lifecycle (lazy init), and mmap-aware
+/// teardown (no @free on the mmap mapping, and no brk — issue #221).
 #[test]
 fn arena_folded_loop_uses_arena() {
     if !has("clang") {
@@ -632,7 +632,11 @@ fn arena_folded_loop_uses_arena() {
     let main = function_text(&ir, "@main(");
     assert!(
         !main.contains("call void @free"),
-        "brk-backed arena must not be @free'd in the arena-owning function:\n{main}"
+        "mmap-backed arena must not be @free'd in the arena-owning function:\n{main}"
+    );
+    assert!(
+        !ir.contains("(i64 12, i64"),
+        "hosted arena must not move the program break with brk (issue #221):\n{ir}"
     );
 }
 

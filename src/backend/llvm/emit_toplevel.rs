@@ -1410,7 +1410,11 @@ impl LlvmBackend {
         // narrow, evidence-carrying subset rather than every recursion (the
         // 2026-10-23 ws_frame regression came from lowering all of them).
         let owned_carrying = self.ctx.owned_tail_params.contains_key(&d.name);
-        if !carrier_eligible && !plain_wasm && !owned_carrying {
+        // 2026-12-05 (#223): an iteration region is only a region because the
+        // loop scopes its frame per iteration — the lowering IS the
+        // iteration-boundary consumer the recursion guard asks for.
+        let iteration = self.ctx.iteration_regions.contains(&d.name);
+        if !carrier_eligible && !plain_wasm && !owned_carrying && !iteration {
             return false;
         }
         self.ctx.tail_loop.is_lowerable(&d.name)

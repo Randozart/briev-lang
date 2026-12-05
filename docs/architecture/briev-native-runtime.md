@@ -13,7 +13,19 @@ build or run a program. C remains available *to the user* through
 
 One runtime serves every target. Freestanding (bare-metal) is a target
 configuration (triple-driven), not a source variant; the allocator is the
-only behavioral fork (hosted grows via `brk`, freestanding is fixed).
+only behavioral fork (hosted grows in an independent `mmap`, freestanding is
+fixed).
+
+> **2026-12-04 amendment (#221).** The hosted arena was `brk`-backed; `brk`
+> moves the program break that libc `malloc` manages, so any hosted program
+> that enabled the arena *and* used libc allocation corrupted the heap
+> (`malloc(): invalid size (unsorted)`). The hosted arena is now an
+> independent anonymous `mmap` mapping (`SYS_mmap`), still libc-free, init'd
+> once and grown with `mremap(MAYMOVE)`; teardown is `munmap`. The 2026-09-10
+> perf report below recorded the `brk` era and is left as a historical
+> record — the zero-copy grow property is preserved (`mremap` may move, but
+> the cursor is rebased, and small grows extend in place).
+
 
 ## Perf report: the brk arena beats the C runtime 2.5×
 
@@ -66,7 +78,7 @@ arena allocation is a follow-up (see plan §2.3 follow-ups).
 | B — print/exit | `__print`, `__print_str`, `__eprint_str` (write(2)), `__print_int/bool` (lanes), `__print_float` (%.9g = `float_format`), `__print_char` (1-byte write), `__exit` (SYS_exit_group) | Briev defns |
 | C — string ops | `briev_str_eq`, `briev_str_substr` (Copy#), `briev_str_next_char` (UTF8 walk), `briev_char_len` (lead-byte count) | Briev defns |
 | D — vector gathers | `briev_mask_select` ×5 variants, `briev_slice_range64/_f32`, `__briev_coll_resize` (grow = coll_alloc + Copy#, old buffer retired; outside a request it falls back to malloc) | Briev defns + `lib/std/c/coll_arena.c` request bump arena (dynamic-shape — not shufflevector-able) |
-| E — allocator | arena init + grow as inline brk syscalls; `float_format` engine (Ryu-class %.9g/%g) in `float_fmt.bv` | Backend inline + Briev defns |
+| E — allocator | arena init + grow as inline syscalls (hosted `brk`; replaced by `mmap`/`mremap` on 2026-12-04, #221); `float_format` engine (Ryu-class %.9g/%g) in `float_fmt.bv` | Backend inline + Briev defns |
 | I — misc | `__briev_now` (clock_gettime syscall — watchdog-hot), `__watchdog_fail` (write + exit_group), `__briev_getcwd` (SYS_getcwd, C-string ABI preserved), `__briev_chdir`, `__briev_free` (arena no-op) | Briev defns |
 | G — tty/timerfd | 13 symbols DELETED — all stubs, zero referencers (timerfd/signalfd are SysCall#-expressible if wanted later; ttyname is a user-facing #System frgn) | deleted |
 | H — async | pthread pool + barriers + wait stubs DELETED (~130 lines); `emit_async_phase` emits direct sequential `@async_body_*` calls + reactor_tick (deterministic order); `__wait_for_trigger__` reborn as a sched_yield defn | Backend inline + Briev defns |
@@ -109,7 +121,7 @@ programs now print and exit (probe: 500/1000 ×2, exit 0).
    call libc malloc directly (List boxing, closure envs, struct allocas).
    Migrating them needs the one-arena-header design (the bump state must
    live in the heap, shareable between backend IR and stdlib defns — two
-   independent brk cursors are impossible).
+   independent arena cursors are impossible).
 3. **`float_to_str` %g precision > corpus** — the corpus pins %.9g and the
    common %g cases; exotic %g widths are follow-up corpus work.
 4. **Arch coverage** — syscall numbers are x86_64 (aarch64 templates
