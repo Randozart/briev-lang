@@ -497,6 +497,12 @@ impl Graph {
     }
 
     /// Platform-configured synchronous borrowing (mirror of the AST table).
+    /// 2026-12-04: a write sink is observable but retains nothing; its
+    /// helper family must root liveness without modelling argument escape.
+    pub(super) fn is_write_sink(&self, intrinsic: &str) -> bool {
+        write_sinks().intrinsics.contains(intrinsic)
+    }
+
     pub(super) fn syscall_borrows(&self, number: i64, args: &[Node]) -> bool {
         let table = syscall_effects();
         if table.synchronous_borrowing.contains(&number) {
@@ -581,6 +587,31 @@ struct Conditional {
     number: i64,
     argument: usize,
     absent_mask: i64,
+}
+
+#[derive(serde::Deserialize)]
+struct WriteSinks {
+    intrinsics: BTreeSet<String>,
+}
+
+/// 2026-12-04 (#218 generalised): the write-sink registry is data, not a
+/// Rust name match — add a sink to config/memory-effects.toml, not here.
+fn write_sinks() -> &'static WriteSinks {
+    static TABLE: std::sync::OnceLock<WriteSinks> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let config: toml::Value =
+            toml::from_str(include_str!("../../../config/memory-effects.toml"))
+                .expect("bundled memory-effect table");
+        // A missing section means "no configured sinks" — the walkers keep
+        // the conservative argument-copy behaviour for every intrinsic.
+        config
+            .get("write_sinks")
+            .cloned()
+            .and_then(|value| value.try_into().ok())
+            .unwrap_or(WriteSinks {
+                intrinsics: BTreeSet::new(),
+            })
+    })
 }
 
 fn syscall_effects() -> &'static Effects {
@@ -678,5 +709,22 @@ impl Iterator for WordNodes {
         let node = self.base + self.bits.trailing_zeros() as usize;
         self.bits &= self.bits - 1;
         Some(node)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-04: the HIR graph reads the same bundled write-sink registry
+    /// as the AST graph — a sink configured on one side must be honoured on
+    /// both, or the parity gate would silently classify the two walkers
+    /// differently.
+    #[test]
+    fn write_sink_registry_matches_config() {
+        let graph = Graph::default();
+        assert!(graph.is_write_sink("Print#"));
+        assert!(!graph.is_write_sink("Alloc#"));
+        assert!(!graph.is_write_sink("SysCall#"));
     }
 }

@@ -22,3 +22,13 @@ synchronous_borrowing = [0, 1, 2, 3, 5, 7, 8, 21, 35, 39, 41, 42, 43, 45, 48, 49
 number = 44
 argument = 3
 absent_mask = 67108864
+
+# 2026-12-04: intrinsics that observe (write) their arguments without
+# retaining them. The reclamation walkers root these helpers for liveness
+# but must not copy the arguments into the helper parameters, which would
+# turn every owner of a written value into an escape barrier. The
+# observable side effect (the DCE guard) comes from the signature table,
+# not from escape. Print# writes through write(2), which synchronous
+# borrowing above classifies as retaining nothing.
+[write_sinks]
+intrinsics = ["Print#"]

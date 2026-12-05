@@ -13,6 +13,32 @@ struct Effects {
     conditional_borrowing: Vec<Conditional>,
 }
 
+/// 2026-12-04 (#218 generalised): intrinsics that observe (write) their
+/// arguments without retaining them. The registry is data, not a Rust name
+/// match — add a sink here, not in the walkers.
+#[derive(serde::Deserialize)]
+struct WriteSinks {
+    intrinsics: BTreeSet<String>,
+}
+
+fn write_sinks() -> &'static WriteSinks {
+    static TABLE: std::sync::OnceLock<WriteSinks> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let config: toml::Value =
+            toml::from_str(include_str!("../../../config/memory-effects.toml"))
+                .expect("bundled memory-effect table");
+        // A missing section means "no configured sinks" — the walkers keep
+        // the conservative argument-copy behaviour for every intrinsic.
+        config
+            .get("write_sinks")
+            .cloned()
+            .and_then(|value| value.try_into().ok())
+            .unwrap_or(WriteSinks {
+                intrinsics: BTreeSet::new(),
+            })
+    })
+}
+
 #[derive(serde::Deserialize)]
 struct Conditional {
     number: i64,
@@ -34,6 +60,12 @@ fn effects() -> &'static Effects {
 }
 
 impl Graph {
+    /// 2026-12-04: a write sink is observable but retains nothing; its
+    /// helper family must root liveness without modelling argument escape.
+    pub(super) fn is_write_sink(&self, intrinsic: &str) -> bool {
+        write_sinks().intrinsics.contains(intrinsic)
+    }
+
     pub(super) fn syscall_borrows(&self, number: i64, args: &[Node]) -> bool {
         let table = effects();
         if table.synchronous_borrowing.contains(&number) {
@@ -141,6 +173,16 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-04: the write-sink registry is config data, not a Rust name
+    /// match. Print# is the bundled sink; an unknown intrinsic is not.
+    #[test]
+    fn write_sink_registry_matches_config() {
+        let graph = Graph::default();
+        assert!(graph.is_write_sink("Print#"));
+        assert!(!graph.is_write_sink("Alloc#"));
+        assert!(!graph.is_write_sink("SysCall#"));
+    }
 
     #[test]
     fn entropy_output_is_borrowed_even_with_dynamic_flags() {

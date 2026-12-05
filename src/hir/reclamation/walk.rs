@@ -1381,17 +1381,17 @@ impl Builder<'_> {
     /// The node standing for the intrinsic's arguments inside its helper
     /// family, or `None` when the family must not model argument escape.
     ///
-    /// 2026-12-04 (#218): `Print#` is a synchronous write sink — `write(2)`
-    /// borrows the buffer for the duration of the call and retains nothing.
-    /// Its helper family (`int_to_str`, `str_to_int`, `briev_str_substr`, the
-    /// `stdout_*` lane) roots liveness but does not store the argument, so
-    /// copying the printed node into their parameters made every owner of a
-    /// printed string an escape barrier. Liveness edges are recorded
-    /// separately by `record_helper_effect`; only the argument copy is
-    /// withheld. Undo: drop the `Print#` arm so every intrinsic shares one
+    /// 2026-12-04 (#218 generalised): a write sink is a synchronous write —
+    /// the callee borrows the buffer for the duration of the call and retains
+    /// nothing. The sink registry is data (config/memory-effects.toml
+    /// `[write_sinks]`), not a Rust name match: its helper family roots
+    /// liveness but must not model argument escape, which would barrier every
+    /// owner of a written value. Liveness edges are recorded separately by
+    /// `record_helper_effect`; only the argument copy is withheld. Undo:
+    /// delete the `[write_sinks]` section so every intrinsic shares one
     /// argument node again.
     fn helper_argument_node(&mut self, intrinsic: &str, args: &[Node]) -> Option<Node> {
-        if intrinsic == "Print#" {
+        if self.graph.is_write_sink(intrinsic) {
             return None;
         }
         let arguments = self.graph.unknown_value();
@@ -1554,6 +1554,14 @@ impl Builder<'_> {
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {
         let result = self.graph.unknown_value();
         self.intrinsic_helper_effects(name, args, result);
+        if self.graph.is_write_sink(name) {
+            // 2026-12-04 (#218 generalised): a write sink (config/memory-
+            // effects.toml [write_sinks]) is observable — the DCE guard
+            // comes from the signature table — but it retains nothing, so
+            // nothing more is modelled. The old "Print#" arm was this same
+            // rule hardcoded for one intrinsic.
+            return result;
+        }
         match name {
             "Alloc#" | "Malloc#" => {
                 // 2026-12-04 (#220): the optional second argument (`Malloc`,
@@ -1588,14 +1596,6 @@ impl Builder<'_> {
                         .constraints
                         .push(Constraint::Syscall(*number, args[1..].to_vec()));
                 }
-            }
-            "Print#" => {
-                // 2026-12-04 (#218): Print# is a write-only sink — the bytes
-                // go through write(2) and the pointer is not retained. The
-                // old EscapeContents marked the argument as escaping, which
-                // barriered the allocation owner and made build-and-print
-                // loops leak unboundedly. Observable side effect (DCE guard)
-                // comes from the signature table, not from escape.
             }
             "Environ#" => {
                 self.graph.points[result].insert(result);

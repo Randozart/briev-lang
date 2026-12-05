@@ -33,6 +33,10 @@ Both walkers (`src/analysis/reclamation/walk.rs`, `src/hir/reclamation/walk.rs`)
 changed identically, so `plan_parity` holds:
 
 1. `helper_argument_node(intrinsic, args)` returns `None` for `Print#`.
+   Generalised 2026-12-04 (#220 wave): the "is a write sink" decision is now
+   config data — `config/memory-effects.toml` `[write_sinks]`, read by
+   `Graph::is_write_sink` on both walkers; the Rust name matches are gone.
+   Add a new sink to the section, not to the walkers.
    `record_helper_effect` keeps the call edge unconditionally and copies into
 the helper parameters only when the node exists.
 2. `Print#`'s `Constraint::EscapeContents` push is deleted. `EscapeContents`
