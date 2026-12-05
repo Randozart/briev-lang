@@ -4225,6 +4225,25 @@ impl LlvmBackend {
         // pass. Sorted BTreeMap; consumed by `tail_loop_enabled` and the
         // backedge/exit release emission.
         self.ctx.owned_tail_params = analysis.owned_tail_params.clone();
+        // 2026-12-05 (#223): iteration regions are only scoped to the loop
+        // when the loop lowering actually runs for them. The reclamation plan
+        // is the frontend proof; this intersection is the backend's
+        // emission-fact guard, so a plan/lowering disagreement falls back to
+        // the ordinary region handling instead of an unscoped frame.
+        self.ctx.iteration_regions = analysis
+            .reclamation
+            .iteration_regions
+            .iter()
+            .filter(|name| self.ctx.tail_loop.is_lowerable(name))
+            .cloned()
+            .collect();
+        self.ctx.closed_iteration_regions = self
+            .ctx
+            .iteration_regions
+            .iter()
+            .filter(|name| analysis.reclamation.closed_regions.contains(*name))
+            .cloned()
+            .collect();
         self.ctx.tail_recursive = tail_plan
             .defns
             .iter()
@@ -7950,7 +7969,11 @@ impl LlvmBackend {
                     .any(|key| graph.get_cast_from_bit(key).is_some())
             });
             if !overridden {
-                return reclamation::lower(out, &analysis.reclamation);
+                return reclamation::lower(
+                    out,
+                    &analysis.reclamation,
+                    &self.ctx.iteration_regions,
+                );
             }
         }
         out

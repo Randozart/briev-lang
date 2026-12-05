@@ -129,6 +129,15 @@ pub fn analyze(
             index.casts.register_protocol_def(protocol);
         }
     }
+    // 2026-12-05 (#223): mirror of the AST iteration-region prerequisite.
+    index.self_tail = crate::hir::tail_recursion::build_tail_recursion_plan(program)
+        .defns
+        .into_iter()
+        .filter(|(_, class)| {
+            *class == crate::analysis::tail_recursion::TailRecursionClass::TailRecursive
+        })
+        .map(|(name, _)| name)
+        .collect();
     walk::register(&mut index, program);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
@@ -157,6 +166,11 @@ pub fn analyze(
     result
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
+    // 2026-12-05 (#223): mirror of the AST iteration fact union.
+    result.iteration_regions = std::mem::take(&mut accumulator.iteration_regions);
+    result
+        .iteration_regions
+        .retain(|owner| result.regions.contains(owner));
     if index.entry_nodes.len() == 1 && closed_initializers(program) {
         let owner = index.entry_nodes.iter().next().unwrap();
         result.entry_region = result.regions.contains(owner);
@@ -169,6 +183,9 @@ pub fn analyze(
         .retain(|owner| result.regions.contains(owner));
     result
         .transfer_returns
+        .retain(|owner| result.regions.contains(owner));
+    result
+        .iteration_regions
         .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     result
@@ -185,6 +202,8 @@ struct Accumulator {
     /// 2026-12-04: callables proven transfer regions in their OWN root (mirror
     /// of the AST accumulator field).
     own_transfer: std::collections::BTreeSet<String>,
+    /// 2026-12-05: callables proven iteration regions in their OWN root.
+    iteration_regions: std::collections::BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -220,6 +239,9 @@ impl Accumulator {
         }
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
+        }
+        if plan.iteration_regions.contains(owner) {
+            self.iteration_regions.insert(owner.to_string());
         }
         result.barriers.extend(plan.barriers.iter().cloned());
         self.publish_only.extend(plan.publish_only.iter().cloned());
@@ -391,6 +413,24 @@ mod tests {
         let expected = crate::analysis::reclamation::analyze(&items, &live, None);
         let actual = analyze(&crate::hir::lower_program(&items), &items, None);
         assert_eq!(actual, expected, "plan drift:\n{src}");
+    }
+
+    #[test]
+    fn plan_matches_ast_for_iteration_regions() {
+        // 2026-12-05 (#223): a direct self-tail recursion that drops a fresh
+        // value is an iteration region (the tail-loop lowering is the
+        // iteration-boundary consumer). Both walks must classify it alike.
+        plan_parity(
+            "defn drop_at(i: Int, n: Int, sink: Int)\n\
+                 [i >= 0 && n >= 0][term >= i]\n\
+                 -> Int\n\
+             {\n\
+                 when i >= n { term i; };\n\
+                 let p: Ptr = Malloc#(32);\n\
+                 Store#(p, 7, 8);\n\
+                 term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));\n\
+             };",
+        );
     }
 
     #[test]

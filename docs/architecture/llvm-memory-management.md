@@ -1444,3 +1444,57 @@ A recursive helper that returns a fresh `String` still cannot be a transfer
 region (a return epilogue would block tail-call elimination) and remains a
 barrier under another root's escape proof; its intermediate concatenation
 storage is bounded by the transcript size in practice.
+
+## Iteration regions (2026-12-05, #223)
+
+A fresh value returned by a callable and dropped by its caller was never
+reclaimed when the enclosing loop was a direct self-tail recursion: the
+recursion guard refuses a region because its frame `alloca` blocks LLVM
+tail-call elimination, so a `Mode::Inherit` caller with no entry region made
+every dropped value a plain `malloc` (RSS grew linearly, valgrind reported it
+definitely lost).
+
+A **direct self-tail recursion has a proved iteration-boundary consumer** — the
+tail-loop lowering already turns the self-call into a parameter-store + loop
+backedge. When
+
+- the tail-recursion proof classifies the defn `TailRecursive` (every self-call
+  in tail position) and no other callable can reach it back,
+- the ordinary region obligations hold: the call closure is classified, it
+  allocates, and none of its allocations can be reached from the returned
+  value or from incoming storage (self-call arguments are copied into the
+  callee's parameters, so an owned value passed to the next iteration refuses
+  the candidate),
+
+the defn becomes an **iteration region**: `ReclamationPlan.iteration_regions`
+records it (always a subset of `regions`), and the backend
+
+- enables the tail-loop lowering for it (`tail_loop_enabled`),
+- emits the frame allocas in the loop's entry block (reused, never growing),
+- emits `__briev_region_enter[_closed]` at the head of the loop body and
+  `__briev_region_leave` at the backedge, immediately before the parameter
+  stores + `br`,
+- leaves the ordinary `ret` leave for non-backedge (base-case) returns, so
+  every path leaves exactly once.
+
+When the closure contains a barrier or grower the region is also **closed**
+(`closed_regions`), which is what lets a parse tree allocated beneath
+`coll_alloc`'s suspend be owned and freed per iteration. The backend
+intersects `iteration_regions` with the functions it actually loop-lowered
+(`LlvmContext::iteration_regions`); a disagreement falls back to the ordinary
+region handling, never to a recursive frame. Undo by dropping the frontend
+branch and the backend mode; recursive allocating defns return to INHERIT.
+
+Measured on `/tmp/opencode/repro223.bv` (peak RSS, release, `RLIMIT_AS`
+1.5 GB):
+
+| case | N=1 000 | N=100 000 | N=1 000 000 |
+|---|---:|---:|---:|
+| alloc | 1 960 KB | 1 868 KB | 1 784 KB |
+| concat | 1 900 KB | 1 936 KB | 1 948 KB |
+| json | 1 964 KB | 1 868 KB | 1 868 KB |
+
+Valgrind `--leak-check=full`: ~0 per-iteration bytes lost (the residual
+constant ~230 bytes in 10 blocks is `arg()`'s process-lifetime copy of argv on
+the module-global variant); outputs match the reference for every case, and
+the no-global (entry-region) variant stays correct and valgrind-clean.

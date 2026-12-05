@@ -804,6 +804,62 @@ fn a_fresh_pointer_producer_transfers_its_result_and_frees_its_internals() {
     }
 }
 
+#[test]
+fn a_self_tail_loop_region_frees_at_the_backedge() {
+    // 2026-12-05 (#223): a direct self-tail-recursive defn that drops a fresh
+    // allocation every iteration is an iteration region: the tail-loop
+    // lowering enters the frame at the loop header and leaves at the
+    // backedge, so the dropped value is reclaimed per iteration instead of
+    // accumulating until process exit. The entry block must NOT enter (that
+    // would leave the prologue frame active); the header does.
+    let source = r#"
+        defn drop_at(i: Int, n: Int, sink: Int)
+            [i >= 0 && n >= 0][term >= i]
+            -> Int
+        {
+            when i >= n { term i; };
+            let p: Ptr = Malloc#(32);
+            Store#(p, 7, 8);
+            term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));
+        };
+        node entry [beginprogram][true] {
+            let v: Int = drop_at(0, 100000, 0);
+            endprogram 0;
+        };
+    "#;
+    let (items, universe) = normalized_program(source);
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .generate(&items, None);
+    let body = function_body_text(&ir, "@drop_at(");
+    let header = body
+        .find(".tail_header")
+        .unwrap_or_else(|| panic!("drop_at must be loop-lowered:\n{body}"));
+    assert!(
+        body.contains("__briev_region_enter"),
+        "the loop header must enter the iteration frame:\n{body}"
+    );
+    assert!(
+        body[header..].contains("__briev_region_enter"),
+        "the enter must follow the header label:\n{body}"
+    );
+    assert!(
+        !body[..header].contains("__briev_region_enter"),
+        "the entry block must not enter an iteration frame:\n{body}"
+    );
+    assert!(
+        body.contains("__briev_region_leave"),
+        "the backedge and returns must leave the iteration frame:\n{body}"
+    );
+    match crate::ir_verify::verify_llvm_ir(&ir, "scratch/iteration.bv", "iteration.ll") {
+        crate::ir_verify::IrVerify::Ok { .. } => {}
+        crate::ir_verify::IrVerify::Invalid(msg) => panic!("iteration IR invalid: {msg}"),
+    }
+    for optimization in ["-O0", "-O2"] {
+        super::logical_tests::clang_ir(&ir, optimization, true);
+    }
+}
+
 fn function_body_text(ir: &str, sig: &str) -> String {
     let start = ir
         .find(sig)

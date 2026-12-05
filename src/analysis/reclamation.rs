@@ -53,6 +53,15 @@ pub struct ReclamationPlan {
     /// it). A subset of `regions`. Undo by dropping this field and the
     /// classification branch; the transfer regions fall back to INHERIT.
     pub transfer_returns: BTreeSet<String>,
+    /// 2026-12-05 (#223): regions whose frame is scoped to one LOOP ITERATION
+    /// of a direct self-tail-recursive callable. The backend lowers the
+    /// callable with the existing tail-loop lowering (its only proven
+    /// iteration-boundary consumer) and enters/leaves the frame at the loop
+    /// head and backedge, so a value the caller drops each iteration is
+    /// reclaimed then instead of at the enclosing activation's exit. A subset
+    /// of `regions`. Undo by dropping this field and the classification
+    /// branch; the callables fall back to the recursion refusal (INHERIT).
+    pub iteration_regions: BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -128,6 +137,12 @@ struct Graph {
     /// lowering calls the resize helper, which is a barrier that suspends the
     /// enclosing region; a closed region must therefore own across it.
     growers: BTreeSet<String>,
+    /// 2026-12-05 (#223): top-level defns whose direct self-calls are all in
+    /// tail position (`analysis::tail_recursion` class `TailRecursive`). A
+    /// member may become an iteration region only when it is also free of any
+    /// other cycle back to itself. Set once per `analyze`, before root
+    /// classification.
+    self_tail: BTreeSet<String>,
 }
 
 impl Default for Graph {
@@ -164,6 +179,7 @@ impl Default for Graph {
             publish_call_args: BTreeMap::new(),
             unmodeled_helpers: BTreeSet::new(),
             growers: BTreeSet::new(),
+            self_tail: BTreeSet::new(),
         }
     }
 }
@@ -497,6 +513,75 @@ impl Graph {
                 .all(|root| !self.container_storage.contains(root))
     }
 
+    /// 2026-12-05 (#223): a direct self-tail-recursive callable may own its
+    /// allocations per loop ITERATION when no other callable can reach it back
+    /// (pure direct self-recursion) and the ordinary region obligations hold:
+    /// the closure is classified, it allocates, and none of its allocations
+    /// can be reached from the returned value or from incoming storage. The
+    /// backend scopes the frame to the loop iteration, so a fresh value the
+    /// caller drops is reclaimed at the backedge. Self-call arguments are
+    /// copied into the callee's parameters by the walk, so an owned value
+    /// passed to the next iteration counts as incoming retention and refuses
+    /// the candidate.
+    fn iteration_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.self_tail.contains(name) {
+            return false;
+        }
+        if callable.calls.iter().any(|callee| {
+            callee != name && self.call_closure(callee, &BTreeSet::new()).contains(name)
+        }) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        if !returned.is_disjoint(&allocations) {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        self.reachable(incoming).is_disjoint(&allocations)
+    }
+
+    /// 2026-12-05 (#223): grant a direct self-tail recursion an iteration
+    /// region when the ordinary region obligations hold. The tail-loop
+    /// lowering is its iteration-boundary consumer; the backend only scopes
+    /// the frame when it actually lowers that loop.
+    fn classify_iteration(
+        &self,
+        name: &str,
+        callable: &Callable,
+        plan: &mut ReclamationPlan,
+    ) -> bool {
+        if !self.iteration_candidate(name, callable, &plan.barriers) {
+            return false;
+        }
+        plan.regions.insert(name.into());
+        plan.iteration_regions.insert(name.into());
+        true
+    }
+
     fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
         if plan.barriers.contains(name) {
             return;
@@ -506,6 +591,14 @@ impl Graph {
             .iter()
             .any(|callee| self.call_closure(callee, &BTreeSet::new()).contains(name))
         {
+            // 2026-12-05 (#223): a direct self-tail recursion has a proved
+            // iteration-boundary consumer — the tail-loop lowering leaves the
+            // frame at the backedge. Grant the recursive callable a region so
+            // its per-iteration transients are reclaimed each iteration
+            // instead of accumulating to process exit.
+            if self.classify_iteration(name, callable, plan) {
+                return;
+            }
             // 2026-11-04: an added return epilogue would block LLVM tail-call
             // elimination and turn a bounded sampling loop into stack growth.
             // Nested proved scopes still reclaim each iteration's values.
@@ -757,6 +850,17 @@ pub fn analyze(
             index.casts.register_protocol_def(protocol);
         }
     }
+    // 2026-12-05 (#223): the iteration-boundary consumer for a recursive
+    // region is the tail-loop lowering. Only defns the tail-recursion proof
+    // classifies `TailRecursive` may become iteration regions.
+    index.self_tail = crate::analysis::tail_recursion::build_tail_recursion_plan(items)
+        .defns
+        .into_iter()
+        .filter(|(_, class)| {
+            *class == crate::analysis::tail_recursion::TailRecursionClass::TailRecursive
+        })
+        .map(|(name, _)| name)
+        .collect();
     walk::register(&mut index, items, live);
     if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
         eprintln!(
@@ -796,6 +900,11 @@ pub fn analyze(
     result
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
+    // 2026-12-05 (#223): the iteration fact travels with the region.
+    result.iteration_regions = std::mem::take(&mut accumulator.iteration_regions);
+    result
+        .iteration_regions
+        .retain(|owner| result.regions.contains(owner));
     // Main also executes global initialization. Until those allocations have
     // explicit global lifetime facts, only closed scalar initializers license
     // an entry scope. Helper proofs remain independent of this fallback.
@@ -814,6 +923,9 @@ pub fn analyze(
     result
         .transfer_returns
         .retain(|owner| result.regions.contains(owner));
+    result
+        .iteration_regions
+        .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     result
 }
@@ -831,6 +943,8 @@ struct Accumulator {
     /// are never demoted to barriers by another root's escape proof (the
     /// escape is the caller's, re-homed by the transfer at the return).
     own_transfer: BTreeSet<String>,
+    /// 2026-12-05: callables proven iteration regions in their OWN root.
+    iteration_regions: BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -861,6 +975,9 @@ impl Accumulator {
         }
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
+        }
+        if plan.iteration_regions.contains(owner) {
+            self.iteration_regions.insert(owner.to_string());
         }
         result.barriers.extend(plan.barriers.iter().cloned());
         self.publish_only.extend(plan.publish_only.iter().cloned());
@@ -1126,6 +1243,82 @@ mod tests {
         );
         assert!(plan.transfer_returns.contains("make"), "{plan:?}");
         assert!(!plan.barriers.contains("make"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_self_tail_loop_dropping_a_fresh_value_is_an_iteration_region() {
+        // 2026-12-05 (#223): the direct self-tail recursion has a proved
+        // iteration-boundary consumer (the tail-loop lowering), so the fresh
+        // value dropped each iteration may be reclaimed at the backedge. It
+        // must not fall back to the recursion refusal (INHERIT: never freed).
+        let plan = derive(
+            r#"
+            defn drop_at(i: Int, n: Int, sink: Int)
+                [i >= 0 && n >= 0][term >= i]
+                -> Int
+            {
+                when i >= n { term i; };
+                let p: Ptr = Malloc#(32);
+                Store#(p, 7, 8);
+                term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));
+            };
+        "#,
+        );
+        assert!(plan.regions.contains("drop_at"), "{plan:?}");
+        assert!(plan.iteration_regions.contains("drop_at"), "{plan:?}");
+        assert!(!plan.reasons.contains_key("drop_at"), "{plan:?}");
+    }
+
+    #[test]
+    fn mutual_recursion_is_not_an_iteration_region() {
+        // The iteration-boundary consumer is the DIRECT self-call loop: a
+        // cycle through another callable has no backedge to enter/leave at.
+        let plan = derive(
+            r#"
+            defn a(i: Int) -> Int { when i <= 0 { term 0; }; term b(i - 1); };
+            defn b(i: Int) -> Int {
+                when i <= 0 { term Malloc#(8) as Int; };
+                term a(i - 1);
+            };
+        "#,
+        );
+        assert!(!plan.iteration_regions.contains("a"), "{plan:?}");
+        assert!(!plan.iteration_regions.contains("b"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_self_call_carrying_an_owned_value_is_not_an_iteration_region() {
+        // Self-call arguments are next iteration's inputs: an allocation that
+        // reaches one survives the backedge and must not be freed there.
+        let plan = derive(
+            r#"
+            defn carry(i: Int, prior: Ptr)
+                [i >= 0][term >= i]
+                -> Int
+            {
+                when i <= 0 { term 0; };
+                let p: Ptr = Malloc#(32);
+                Store#(p, i, 8);
+                term carry(i - 1, p);
+            };
+        "#,
+        );
+        assert!(!plan.iteration_regions.contains("carry"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_self_tail_loop_returning_its_allocation_is_not_an_iteration_region() {
+        // The base case's allocation flows out through the recursive calls;
+        // freeing the iteration frame would dangle the returned pointer.
+        let plan = derive(
+            r#"
+            defn alloc_at(i: Int) -> Ptr {
+                when i <= 0 { term Malloc#(32); };
+                term alloc_at(i - 1);
+            };
+        "#,
+        );
+        assert!(!plan.iteration_regions.contains("alloc_at"), "{plan:?}");
     }
 
     fn derive(source: &str) -> ReclamationPlan {

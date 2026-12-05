@@ -1,4 +1,92 @@
-## 2026-12-04 — enum constructors and unresolved type reads unclassified their callers; a transfer region was demoted by its caller's escape (issue #221, FIXED)
+## 2026-12-05 — dropped heap values were never reclaimed in a self-tail loop (issue #223, FIXED)
+
+A fresh heap value returned by a callable and dropped by its caller was a
+plain `malloc` with no owner whenever the enclosing loop was a direct
+self-tail recursion. A module-level allocating global (codebender's
+`registered_tools`) disables the process entry region, so `Mode::Inherit`
+callers ran with no frame at all; even with the entry region, `main`'s frame
+lives for the whole process. The recursion guard refused these callables a
+region because a frame `alloca` blocks LLVM tail-call elimination. `alloc`
+grew ~96 B/iter, `concat` ~96 B/iter, `json_parse` ~5.1 KB/parse; valgrind
+reported the values definitely lost.
+
+### Root causes
+
+1. `entry_region == false` with an allocating module global; the fresh results
+   of `rr_alloc`/concat transferred to a null parent (record dropped) and
+   stayed untracked.
+2. `json_parse`'s whole intermediate (enum boxes, list buffers below
+   `coll_alloc`'s suspend, substring runs) reached the caller unowned.
+3. A recursive callable could not be a region: the frame `alloca` disables
+   LLVM TCE, turning the recursion into stack growth.
+
+### Fix
+
+**Iteration regions.** A direct self-tail recursion (all self-calls in tail
+position, no other cycle back to the callable) that satisfies the ordinary
+region obligations becomes a region whose frame is scoped to the loop
+**iteration**, using the tail-loop lowering as the proved iteration-boundary
+consumer: `__briev_region_enter[_closed]` at the loop head,
+`__briev_region_leave` at the backedge and at every base-case return. The
+frame allocas sit in the loop's entry block, so no stack growth and no TCE
+dependence. A closure containing a barrier/grower makes the region *closed*,
+which is what lets `json_parse`'s parse tree be owned and freed per iteration.
+`ReclamationPlan.iteration_regions` carries the frontend fact; the backend
+intersects it with the functions actually loop-lowered
+(`LlvmContext::iteration_regions`) and falls back to the ordinary region
+handling on any disagreement.
+
+### Evidence (`/tmp/opencode/repro223.bv`, release, `RLIMIT_AS` 1.5 GB)
+
+| case | N=1 000 before | N=100 000 before | N=1 000 after | N=100 000 after | N=1 000 000 after |
+|---|---:|---:|---:|---:|---:|
+| alloc | 1 972 KB | ~11 400 KB | 1 960 KB | 1 868 KB | 1 784 KB |
+| concat | 1 996 KB | ~11 400 KB | 1 900 KB | 1 936 KB | 1 948 KB |
+| json | (2 000) 12 132 KB | ~512 900 KB | 1 964 KB | 1 868 KB | 1 868 KB |
+
+Valgrind (`--show-leak-kinds=definite,indirect`): per-iteration bytes lost go
+from ~146 KB/49 KB/358 KB to zero; the residual constant ~230 bytes in 10
+blocks is `arg()`'s process-lifetime argv copy on the module-global variant.
+Outputs match the reference for every case; the no-global (entry-region)
+variant stays correct and valgrind-clean.
+
+Downstream (`codebender-wt-65` @ `cb-65-final-leak`, scripted TUI probe
+`mem_tui.py … 40 go`, frozen fixture):
+
+| compiler | idle | after 40 turns | delta/turn |
+|---|---:|---:|---:|
+| pinned release (`e074852ca`, what the harness ships) | 2 558 KB | 6 104 KB | ~89 KB |
+| #222 branch baseline (`c871b6f74`) | 2 568 KB | 4 796 KB | ~56 KB |
+| + iteration regions (this branch) | 2 572 KB | 4 770 KB | ~55 KB |
+
+### Regression pins
+
+- `analysis::reclamation::tests::a_self_tail_loop_dropping_a_fresh_value_is_an_iteration_region`
+- `analysis::reclamation::tests::mutual_recursion_is_not_an_iteration_region`
+- `analysis::reclamation::tests::a_self_call_carrying_an_owned_value_is_not_an_iteration_region`
+- `analysis::reclamation::tests::a_self_tail_loop_returning_its_allocation_is_not_an_iteration_region`
+- `hir::reclamation::tests::plan_matches_ast_for_iteration_regions`
+- `backend::llvm::crash_regressions::a_self_tail_loop_region_frees_at_the_backedge`
+
+### Residual (still open)
+
+The TUI probe's remaining ~55 KB/turn is not moved by iteration regions: the
+per-turn JSON parse loops are *mutual* recursion (`json_array_depth ↔
+json_value_depth ↔ json_object_depth ↔ json_array_entries`), which the
+direct-self-tail consumer cannot lower, and the parse-tree storage is
+reachable from the aggregate results of callers (`sess_parse_message`'s
+`Message` carries strings extracted from the tree), so those callers refuse a
+region. Reclaiming them needs whole-cluster (SCC) iteration scopes or
+aggregate-return escape partitioning — a frame-transfer / deep-drop consumer
+that does not exist yet. Escape-barrier transients that never enter any region
+also remain untracked (`coll_alloc`'s `Alloc#(need, Malloc)` is a barrier, and
+only closed iteration regions own across it); a recursive helper that returns
+a fresh `String` but is not loop-lowerable (signature/cleanup) still cannot
+carry a region. All are bounded by the entries that reach them.
+
+---
+
+
 
 The #221/#222 reclamation work made the builder *producers* regions, but the
 codebender TUI still grew ~0.84 MB/turn. Three gaps remained, all in the
