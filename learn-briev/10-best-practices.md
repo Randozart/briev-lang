@@ -249,6 +249,39 @@ txn process() {
 };
 ```
 
+## Memory and Reclamation
+
+Scoped reclamation is the default: a function whose allocations are provably
+region-local gets a fast scoped allocator, and its storage is released when
+the scope ends — no manual bookkeeping. When the compiler **cannot prove**
+safety, it does not guess and it does not stay silent: the function falls
+back to plain heap allocation (a *barrier*), and the fallback carries a
+recorded reason — an allocation owned by that function escapes the region,
+its effects are not modelled, or it publishes storage into a receiver
+parameter. The compiler asserts a fallback only when it can justify it; an
+unjustified suspend is a build failure, not a silent one.
+
+Two practical rules follow:
+
+- **Terminal string conversion is consuming.** Use `into_string(builder)` at
+  the end of a string-building flow; it returns the finished string and frees
+  the builder in one step, so the builder never outlives its conversion.
+- **Releasing collections is your job.** `coll_resize` and `coll_destroy`
+  release the backing storage of raw collection handles; abandoning a
+  handle (e.g. overwriting `data` without the old pointer being freed)
+  leaks that storage.
+
+To inspect the reclamation decision per function — which functions are
+barriers and *why* — build with the diagnostic channel:
+
+```bash
+BRIEV_DIAG_RECLAMATION=1 brievc program.bv
+```
+
+Each barriered function is printed with its reason. Treat a new barrier as
+the compiler reporting a leak it deliberately avoided rather than a
+performance note.
+
 ## Security Best Practices
 
 ### 1. Validate All Inputs
