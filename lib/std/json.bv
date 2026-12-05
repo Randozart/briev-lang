@@ -3,10 +3,21 @@
 // see docs/contributors/otto-westerlund.md.
 // Tier 2: String & Text Processing
 //
-// STATUS 2026-10-21: bounded recursive descent. The 2026-10-05 callable-txn
-// migration established interpreter/backend parity; malformed-input probes
-// subsequently exposed progress and framing errors. The strict parser below
-// preserves that parity while consuming input or returning an error per step.
+// STATUS 2026-12-05 (issue #223): the container walk is an explicit-stack
+// ITERATIVE parser whose core (`json_parse_core`) is one direct self-tail
+// loop — every self-call in tail position — the shape the #223
+// iteration-region consumer requires. (The consumer still refuses it a
+// per-iteration frame: the returned tree reaches the core's own allocations
+// and the loop-carried stack is a self-call argument. The rewrite's win is
+// structural: no per-element whole-list copies — the old walk built
+// `pairs + entry` per element — and no per-call ParseFrame boxes.) The
+// previous mutual recursion (json_value_depth ↔ json_object_depth ↔
+// json_object_entries, and the array trio) could not be lowered at all.
+// Scalar parsing (strings/escapes/numbers/UTF-8) is unchanged; behavior is
+// step-for-step identical, pinned by tests/tier1/json_* and the parser's
+// round-trip fixtures. The 2026-10-05 callable-txn migration established
+// interpreter/backend parity; the strict parser preserves that parity while
+// consuming input or returning an error per step.
 //
 // 2026-08-23 (Leg 2, json.bv migration): restored from the archive and
 // migrated to current idioms: stdlib char_at/is_digit/is_hex_digit/
@@ -33,6 +44,20 @@ import { UTF16_HIGH_MIN, UTF16_HIGH_MAX, UTF16_LOW_MIN, UTF16_LOW_MAX, UTF16_SPA
 obj ParseFrame {
     value: JsonValue;
     pos: Int;
+};
+
+// 2026-12-05 (issue #223): the explicit parse stack. One entry per OPEN
+// container. An object member remembers the key whose value is being parsed:
+// the value may span many loop iterations (a nested container), so the key
+// cannot live in a loop local.
+obj ObjectBuild {
+    pairs: List<(String, JsonValue)>;
+    key: String;
+};
+
+enum JsonBuild {
+    ArrayBuild(List<JsonValue>),
+    ObjectFrame(ObjectBuild)
 };
 
 enum JsonValue {
@@ -266,7 +291,11 @@ defn json_space(value: Char) -> Bool {
     term value == ' ' || value == '\t' || value == '\r' || value == '\n';
 };
 
-defn skip_ws(text: String, pos: Int) [true] -> Int {
+defn skip_ws(text: String, pos: Int)
+    [true]
+    [term >= 0]
+    -> Int
+{
     when pos < 0 { term 0; };
     when pos >= (text::Length) || !json_space(char_at(text,pos)) { term pos; };
     term skip_ws(text,pos+1);
@@ -276,23 +305,12 @@ defn json_digit_value(c: Char) [true] -> Int {
     term (c as Int) - 48;
 };
 
-defn parse_value(text: String, pos: Int) -> Result<ParseFrame,String> {
-    term json_value_depth(text,pos,0);
-};
-
-defn json_value_depth(text: String, pos: Int, depth: Int) -> Result<ParseFrame,String> {
-    when depth > 64 { term err_frame("nesting_limit"); };
-    let cursor: Int = skip_ws(text,pos);
-    when cursor >= (text::Length) { term err_frame(e_unexpend()); };
-    let token: Char = char_at(text,cursor);
-    when token == '"' { term parse_string(text,cursor); };
-    when token == '{' { term json_object_depth(text,cursor,depth+1); };
-    when token == '[' { term json_array_depth(text,cursor,depth+1); };
-    when token == '-' || is_digit(token) { term parse_number(text,cursor); };
-    when token == 'n' { term parse_keyword(text,cursor,"null",Null()); };
-    when token == 't' { term parse_keyword(text,cursor,"true",BoolVal(true)); };
-    when token == 'f' { term parse_keyword(text,cursor,"false",BoolVal(false)); };
-    term err_frame(e_utoken());
+defn parse_value(text: String, pos: Int)
+    [pos >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<ParseFrame,String>
+{
+    term json_parse_core(text,pos,0,[],0,Null());
 };
 
 defn parse_keyword(text: String, pos: Int, word: String, value: JsonValue) -> Result<ParseFrame,String> {
@@ -453,57 +471,157 @@ defn json_finite(value: Float64) -> Bool {
     term false;
 };
 
-defn parse_array(text: String, pos: Int) -> Result<ParseFrame,String> {
-    term json_array_depth(text,pos,1);
-};
-
-defn json_array_depth(text: String, pos: Int, depth: Int) -> Result<ParseFrame,String> {
-    let empty: List<JsonValue> = [];
-    let cursor: Int = skip_ws(text,pos+1);
-    when cursor < (text::Length) && char_at(text,cursor) == ']' { term Ok(ParseFrame { value: Array(empty), pos: cursor+1 }); };
-    term json_array_entries(text,cursor,empty,depth);
-};
-
-defn json_array_entries(text: String, pos: Int, entries: List<JsonValue>, depth: Int) -> Result<ParseFrame,String> {
-    let parsed: Result<ParseFrame,String> = json_value_depth(text,pos,depth);
-    when is_err(parsed) { term parsed; };
-    let frame: ParseFrame = unwrap(parsed);
-    let added: List<JsonValue> = [frame.value];
-    let values: List<JsonValue> = entries + added;
-    let cursor: Int = skip_ws(text,frame.pos);
+// ===== Explicit-stack iterative parse core (2026-12-05, issue #223) =====
+// The container walk is ONE direct self-tail loop: every iteration consumes
+// input or returns, and every self-call is in tail position — the shape the
+// #223 iteration-region consumer requires (the previous mutual recursion
+// json_value_depth ↔ json_object_depth ↔ json_object_entries, and the array
+// trio, had no backedge to enter/leave at). The frontend still refuses a
+// per-iteration frame because the returned tree reaches the core's own
+// allocations and the loop-carried stack is a self-call argument; the win
+// here is structural. Elements append in place (`elements <- pending`); the
+// previous walk copied the whole accumulated list per element
+// (`pairs + entry`).
+//
+// `stack` holds one entry per OPEN container and `top` counts the live
+// entries; dead slots beyond `top` are overwritten by the next push, so the
+// stack never grows past the document's depth. `place == 1` means `pending`
+// is a completed value waiting to be attached to the innermost open
+// container — or returned as the document when none is open. `place == 0`
+// means `pos` is at a value position (skip whitespace, read a token).
+//
+// Behavior is the previous walk's, step for step: the depth bound is
+// `top > 64` at a value position, empty containers consume `[]`/`{}` without
+// recursing, and every error string is produced at the same input state.
+// Invariants (maintained by every transition, documented rather than
+// contract-checked because `pos` arrives from ParseFrame payloads whose
+// non-negativity the checker does not track): `pos >= 0`; `top` counts the
+// live stack entries, so `0 <= top`; `place` is 0 or 1.
+defn json_parse_core(text: String, pos: Int, top: Int, stack: List<JsonBuild>, place: Int, pending: JsonValue)
+    [top >= 0 && (place == 0 || place == 1)]
+    [is_ok(term) || is_err(term)]
+    -> Result<ParseFrame,String>
+{
+    when place == 1 {
+        // A completed value: attach it to the innermost open container, or
+        // return it as the document.
+        when top == 0 { term Ok(ParseFrame { value: pending, pos: pos }); };
+        let top_frame: JsonBuild = stack[top - 1];
+        match top_frame {
+            ArrayBuild(elements) => {
+                elements <- pending;
+                // Write the grown list back into the frame: the interpreter
+                // (the reference) treats a list stored in an enum payload as a
+                // value, so the push above must be made visible to the next
+                // placement's frame read.
+                stack[top - 1] = ArrayBuild(elements);
+                let arr_cursor: Int = skip_ws(text,pos);
+                when arr_cursor >= (text::Length) { term err_frame(e_unexpend()); };
+                when char_at(text,arr_cursor) == ']' { term json_parse_core(text,arr_cursor+1,top-1,stack,1,Array(elements)); };
+                when char_at(text,arr_cursor) != ',' { term err_frame(e_expcomma()); };
+                term json_parse_core(text,skip_ws(text,arr_cursor+1),top,stack,0,pending);
+            },
+            ObjectFrame(obj_frame) => {
+                // Push through a local binding: the frame and the local share
+                // the list's backing block, so the member lands in the frame.
+                let obj_pairs: List<(String,JsonValue)> = obj_frame.pairs;
+                obj_pairs <- (obj_frame.key, pending);
+                let obj_cursor: Int = skip_ws(text,pos);
+                when obj_cursor >= (text::Length) { term err_frame(e_unexpend()); };
+                when char_at(text,obj_cursor) == '}' { term json_parse_core(text,obj_cursor+1,top-1,stack,1,Object(obj_pairs)); };
+                when char_at(text,obj_cursor) != ',' { term err_frame(e_expcomma()); };
+                // After a comma the next member needs its key before the
+                // value; parse it now and hold it in the frame.
+                let obj_keyed: Result<ParseFrame,String> = json_object_key(text,skip_ws(text,obj_cursor+1));
+                when is_err(obj_keyed) { term obj_keyed; };
+                let obj_key_frame: ParseFrame = unwrap(obj_keyed);
+                let obj_name: Result<String,String> = resolve_str_val(obj_key_frame.value);
+                when is_err(obj_name) { term err_frame(e_expkey()); };
+                // Rebuild the frame with the new key; the pairs handle is the
+                // same backing block, so the pushed member stays in place.
+                let obj_updated: ObjectBuild = ObjectBuild { pairs: obj_pairs, key: unwrap(obj_name) };
+                stack[top - 1] = ObjectFrame(obj_updated);
+                term json_parse_core(text,obj_key_frame.pos,top,stack,0,pending);
+            },
+        };
+    };
+    when top > 64 { term err_frame("nesting_limit"); };
+    let cursor: Int = skip_ws(text,pos);
     when cursor >= (text::Length) { term err_frame(e_unexpend()); };
-    when char_at(text,cursor) == ']' { term Ok(ParseFrame { value: Array(values), pos: cursor+1 }); };
-    when char_at(text,cursor) != ',' { term err_frame(e_expcomma()); };
-    term json_array_entries(text,skip_ws(text,cursor+1),values,depth);
+    let token: Char = char_at(text,cursor);
+    when token == '"' {
+        let str_parsed: Result<ParseFrame,String> = parse_string(text,cursor);
+        when is_err(str_parsed) { term str_parsed; };
+        let str_frame: ParseFrame = unwrap(str_parsed);
+        term json_parse_core(text,str_frame.pos,top,stack,1,str_frame.value);
+    };
+    when token == '{' {
+        let obj_after: Int = skip_ws(text,cursor+1);
+        when obj_after < (text::Length) && char_at(text,obj_after) == '}' {
+            let open_pairs: List<(String,JsonValue)> = [];
+            term json_parse_core(text,obj_after+1,top,stack,1,Object(open_pairs));
+        };
+        let open_keyed: Result<ParseFrame,String> = json_object_key(text,obj_after);
+        when is_err(open_keyed) { term open_keyed; };
+        let open_key_frame: ParseFrame = unwrap(open_keyed);
+        let open_name: Result<String,String> = resolve_str_val(open_key_frame.value);
+        when is_err(open_name) { term err_frame(e_expkey()); };
+        let object_build: ObjectBuild = ObjectBuild { pairs: [], key: unwrap(open_name) };
+        when top >= stack.Count#() { stack <- ObjectFrame(object_build); };
+        when top < stack.Count#() { stack[top] = ObjectFrame(object_build); };
+        term json_parse_core(text,open_key_frame.pos,top+1,stack,0,pending);
+    };
+    when token == '[' {
+        let arr_after: Int = skip_ws(text,cursor+1);
+        when arr_after < (text::Length) && char_at(text,arr_after) == ']' {
+            let arr_empty: List<JsonValue> = [];
+            term json_parse_core(text,arr_after+1,top,stack,1,Array(arr_empty));
+        };
+        let arr_values: List<JsonValue> = [];
+        when top >= stack.Count#() { stack <- ArrayBuild(arr_values); };
+        when top < stack.Count#() { stack[top] = ArrayBuild(arr_values); };
+        term json_parse_core(text,arr_after,top+1,stack,0,pending);
+    };
+    when token == '-' || is_digit(token) {
+        let num_parsed: Result<ParseFrame,String> = parse_number(text,cursor);
+        when is_err(num_parsed) { term num_parsed; };
+        let num_frame: ParseFrame = unwrap(num_parsed);
+        term json_parse_core(text,num_frame.pos,top,stack,1,num_frame.value);
+    };
+    when token == 'n' {
+        let null_parsed: Result<ParseFrame,String> = parse_keyword(text,cursor,"null",Null());
+        when is_err(null_parsed) { term null_parsed; };
+        let null_frame: ParseFrame = unwrap(null_parsed);
+        term json_parse_core(text,null_frame.pos,top,stack,1,null_frame.value);
+    };
+    when token == 't' {
+        let true_parsed: Result<ParseFrame,String> = parse_keyword(text,cursor,"true",BoolVal(true));
+        when is_err(true_parsed) { term true_parsed; };
+        let true_frame: ParseFrame = unwrap(true_parsed);
+        term json_parse_core(text,true_frame.pos,top,stack,1,true_frame.value);
+    };
+    when token == 'f' {
+        let false_parsed: Result<ParseFrame,String> = parse_keyword(text,cursor,"false",BoolVal(false));
+        when is_err(false_parsed) { term false_parsed; };
+        let false_frame: ParseFrame = unwrap(false_parsed);
+        term json_parse_core(text,false_frame.pos,top,stack,1,false_frame.value);
+    };
+    term err_frame(e_utoken());
 };
 
-defn parse_object(text: String, pos: Int) -> Result<ParseFrame,String> {
-    term json_object_depth(text,pos,1);
-};
-
-defn json_object_depth(text: String, pos: Int, depth: Int) -> Result<ParseFrame,String> {
-    let empty: List<(String,JsonValue)> = [];
-    let cursor: Int = skip_ws(text,pos+1);
-    when cursor < (text::Length) && char_at(text,cursor) == '}' { term Ok(ParseFrame { value: Object(empty), pos: cursor+1 }); };
-    term json_object_entries(text,cursor,empty,depth);
-};
-
-defn json_object_entries(text: String, pos: Int, pairs: List<(String,JsonValue)>, depth: Int) -> Result<ParseFrame,String> {
+// json_object_key — the `"key" :` prefix of one object member: parse the key
+// string, skip whitespace, and require the colon. The returned frame carries
+// the key's value and the position just past the colon. It does NOT call the
+// parse core, so the core stays a pure direct self-tail loop.
+defn json_object_key(text: String, pos: Int)
+    [pos >= 0]
+    [is_ok(term) || is_err(term)]
+    -> Result<ParseFrame,String>
+{
     let key: Result<ParseFrame,String> = parse_string(text,pos);
     when is_err(key) { term key; };
     let key_frame: ParseFrame = unwrap(key);
     let cursor: Int = skip_ws(text,key_frame.pos);
     when cursor >= (text::Length) || char_at(text,cursor) != ':' { term err_frame(e_expcolon()); };
-    let value: Result<ParseFrame,String> = json_value_depth(text,cursor+1,depth);
-    when is_err(value) { term value; };
-    let frame: ParseFrame = unwrap(value);
-    let name: Result<String,String> = resolve_str_val(key_frame.value);
-    when is_err(name) { term err_frame(e_expkey()); };
-    let entry: List<(String,JsonValue)> = [(unwrap(name),frame.value)];
-    let updated: List<(String,JsonValue)> = pairs + entry;
-    let after: Int = skip_ws(text,frame.pos);
-    when after >= (text::Length) { term err_frame(e_unexpend()); };
-    when char_at(text,after) == '}' { term Ok(ParseFrame { value: Object(updated), pos: after+1 }); };
-    when char_at(text,after) != ',' { term err_frame(e_expcomma()); };
-    term json_object_entries(text,skip_ws(text,after+1),updated,depth);
+    term Ok(ParseFrame { value: key_frame.value, pos: cursor+1 });
 };

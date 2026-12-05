@@ -1,3 +1,53 @@
+## 2026-12-05 — match-arm binding reused by a later `let` stores through the stale handle (invalid IR)
+
+A name bound by a match arm and later declared again with `let` in the same
+function makes the later `let` store its initializer through the current
+binding — the match arm's value register — instead of the local's
+entry-block slot. When the binding is a collection handle (i64), the store is
+`store i64 %v, ptr %v` and the emitted-module check rejects the module
+(`%t47 is defined as i64 but this instruction uses it as ptr`).
+
+The `reassigned_lets` pre-pass keys entry-block slots by NAME
+(`FunctionContext.let_bindings` / `reassigned_lets`), and the later `let`'s
+store resolves its slot from that name-keyed map, which still holds the match
+arm's binding. Rule-26 class: the fact (a slot address) is keyed by name, not
+carried by the binding.
+
+Minimal repro (fails at `3928a0ac8` and `dc301adde`):
+
+```briev
+enum Box { Arr(List<Int>), Scalar(Int) };
+
+defn probe2(stack: List<Box>, extra: Int) -> Int {
+    when stack.Count#() > 0 {
+        let item: Box = stack[0];
+        match item {
+            Arr(values) => { term values.Count#(); },
+            Scalar(k) => { term k; },
+        };
+    };
+    let values: List<Int> = [];   // same name as the match-arm binding
+    values <- extra;              // makes `values` a reassigned let (pre-declared slot)
+    term values.Count#();
+};
+```
+
+Worked around in `std/json.bv`'s parser by giving every scope a unique local
+name (the core's match bindings and later lets never share a name). The
+principled fix belongs in the `let` emitter: a let store must resolve its own
+pre-declared slot, never the name's current value binding.
+
+## 2026-12-05 — iteration region emits the loop frame without its alloca (`sort_ins`, arena `dc301adde`)
+
+On the arena worktree's `dc301adde`, codebender's `sort_ins` gets
+`__briev_region_enter`/`__briev_region_leave` at its tail-loop header but no
+`%briev.region.frame = alloca`, so LLVM rejects the module ("use of undefined
+value '%briev.region.frame'"). The same program builds cleanly at
+`3928a0ac8`; the failure reproduces with the unmodified stdlib, so it is a
+property of that arena commit's iteration-frame emission, not of any stdlib
+change. Recorded for the arena lane (repro shape: a self-tail list insert
+like `sort_ins` — `term sort_ins(xs, insert_sorted(acc, xs[i]), i + 1)`).
+
 ## 2026-12-05 — dropped heap values were never reclaimed in a self-tail loop (issue #223, FIXED)
 
 A fresh heap value returned by a callable and dropped by its caller was a
