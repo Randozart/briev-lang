@@ -26,7 +26,7 @@ import "std/iterator.bv";
 // 2026-10-21: the builder conversion shares a spelling with integer string
 // conversion. Give this dependency an explicit local name so JSON composes
 // with database/string users; keep the alias if builder internals change.
-import { StringBuilder, new_builder, append_char, append_str, into_string } from "std/string_builder";
+import { StringBuilder, new_builder, append_char, append_str, json_builder_string: to_string } from "std/string_builder";
 import "std/result";
 import { UTF16_HIGH_MIN, UTF16_HIGH_MAX, UTF16_LOW_MIN, UTF16_LOW_MAX, UTF16_SPAN, UTF16_OFFSET } from "std/constants.bv";
 
@@ -225,7 +225,7 @@ defn json_encode_segment(text: String, pos: Int, builder: StringBuilder) -> Resu
             };
         };
     };
-    term Ok(into_string(append_char(b, '"')));
+    term Ok(json_builder_string(append_char(b, '"')));
 };
 
 defn json_encode_array(values: List<JsonValue>, depth: Int) -> Result<String,String> {
@@ -237,7 +237,7 @@ defn json_encode_array(values: List<JsonValue>, depth: Int) -> Result<String,Str
         when idx > 0 { b = append_char(b, ','); };
         b = append_str(b, unwrap(entry));
     };
-    term Ok(into_string(append_char(b, ']')));
+    term Ok(json_builder_string(append_char(b, ']')));
 };
 
 defn json_encode_object(pairs: List<(String,JsonValue)>, depth: Int) -> Result<String,String> {
@@ -253,7 +253,7 @@ defn json_encode_object(pairs: List<(String,JsonValue)>, depth: Int) -> Result<S
         b = append_char(b, ':');
         b = append_str(b, unwrap(entry));
     };
-    term Ok(into_string(append_char(b, '}')));
+    term Ok(json_builder_string(append_char(b, '}')));
 };
 
 // ===== Strict, bounded recursive descent =====
@@ -310,7 +310,7 @@ defn parse_string(text: String, pos: Int) -> Result<ParseFrame,String> {
 defn parse_str_chars(text: String, pos: Int, builder: StringBuilder) -> Result<ParseFrame,String> {
     when pos >= (text::Length) { term err_frame(e_unexpend()); };
     let token: Char = char_at(text,pos);
-    when token == '"' { term Ok(ParseFrame { value: StrVal(into_string(builder)), pos: pos+1 }); };
+    when token == '"' { term Ok(ParseFrame { value: StrVal(json_builder_string(builder)), pos: pos+1 }); };
     when token < ' ' { term err_frame(e_invesc()); };
     when token == '\\' { term json_parse_escape(text,pos+1,builder); };
     let end: Int = json_string_run(text,pos);
@@ -421,15 +421,7 @@ defn json_signed_integer(text: String, pos: Int, end: Int, negative: Int, value:
     let cutoff: Int = minimum / 10;
     let last: Int = 0 - (minimum % 10);
     when negative == 0 { last = last - 1; };
-    // 2026-12-02 (#197): an integer that overflows i64 is still valid JSON —
-    // fall back to the FloatVal path instead of rejecting. The precision loss
-    // is inherent (Float64 has 53-bit mantissa); never reject valid JSON.
-    when value < cutoff || (value == cutoff && digit > last) {
-        let literal: String = text[0:end];
-        let fval: Float64 = literal as Float64;
-        when !json_finite(fval) { term err_frame(e_invnum()); };
-        term Ok(ParseFrame { value: FloatVal(fval), pos: end });
-    };
+    when value < cutoff || (value == cutoff && digit > last) { term err_frame(e_invnum()); };
     term json_signed_integer(text,pos+1,end,negative,value*10-digit);
 };
 

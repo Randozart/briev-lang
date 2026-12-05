@@ -2216,6 +2216,37 @@ impl LlvmBackend {
         self.ctx.field_briev_types.push(ty.clone());
     }
 
+    /// 2026-12-04 (#221): register a synthetic `%State` field at the NEXT slot
+    /// of the field list and return its index.
+    ///
+    /// The index MUST come from `field_types` (the field sequence), never from
+    /// `field_index_map.len()`. The two desync when a diamond import splices the
+    /// same top-level `let` twice — top-level lets have no dedup key
+    /// (`dedup_items_with_origins` keeps both copies), so the name-keyed map
+    /// holds fewer entries than the parallel type vectors. Using the map's
+    /// length then reused a live field's index AND its width: the arena triple
+    /// (i64) landed on a tail `i8` slot and the emitted `store i8 <arena base>`
+    /// was invalid IR, corrupting `%State` (issue #221). The field list is the
+    /// single source of truth for slot positions; the map is only a lookup.
+    ///
+    /// The injected type is recorded in lockstep with `push_field_type`'s
+    /// `field_types`/`field_briev_types` pair; callers that need an initializer
+    /// insert into `field_initializers` themselves.
+    pub(super) fn inject_synthetic_field(
+        &mut self,
+        name: &str,
+        llvm_ty: &str,
+        briev_ty: Type,
+    ) -> usize {
+        let idx = self.ctx.field_types.len();
+        self.ctx
+            .field_index_map
+            .insert(name.to_string(), idx);
+        self.ctx.field_types.push(llvm_ty.to_string());
+        self.ctx.field_briev_types.push(briev_ty);
+        idx
+    }
+
     pub fn with_optimize_size(mut self, byte_limit: u64) -> Self {
         self.ctx.optimize_size = Some(byte_limit);
         self.ctx.optimize_report = true;
@@ -2756,39 +2787,111 @@ impl LlvmBackend {
         }
     }
 
-    /// 2026-09-10 (Family E, allocator ownership): emit an INLINE `brk` syscall
-    /// (SYS_brk = 12) — the libc-free arena primitive. Same inline-asm shape as
-    /// the SysCall# emission (intrinsics.rs). Returns false when the target has
-    /// no brk lowering (caller keeps the libc fallback).
-    pub(crate) fn emit_brk_syscall(
+    /// Emit an INLINE Linux syscall. `op` names the syscall (resolved per
+    /// target by `intrinsics::resolve_syscall_number`), `args` are
+    /// already-emitted register names or i64 immediates, padded to the
+    /// six-argument register ABI. The operand shape matches the `SysCall#`
+    /// emission (intrinsics.rs): number first, then args, and the kernel may
+    /// touch user memory so `~{memory}` is clobbered. Returns false on targets
+    /// with no inline-syscall lowering (the caller keeps its portable
+    /// fallback).
+    fn emit_linux_syscall(
         &mut self,
         out: &mut String,
         v: &str,
-        arg_reg: &str,
+        op: &str,
+        args: &[&str],
         indent: &str,
     ) -> bool {
         let triple = self.ctx.target_triple.clone();
+        let Some(number) =
+            crate::backend::llvm::intrinsics::resolve_syscall_number(op, &triple)
+        else {
+            return false;
+        };
+        let mut operands = vec![format!("i64 {}", number)];
+        for a in args {
+            operands.push(format!("i64 {}", a));
+        }
+        while operands.len() < 7 {
+            operands.push("i64 0".to_string());
+        }
         if triple.starts_with("x86_64") && triple.contains("linux") {
-            // 2026-10-20 (BUGS.md concat -O2): brk() returns the new program
-            // break; ~{memory} keeps the allocator's stores ordered around it.
-            writeln!(out, "{}{} = call i64 asm sideeffect \"syscall\", \"={{rax}},{{rax}},{{rdi}},~{{rcx}},~{{r11}},~{{memory}}\" (i64 12, i64 {})",
-            indent, v, arg_reg).ok();
+            // x86_64: rax = number, then rdi/rsi/rdx/r10/r8/r9. syscall
+            // clobbers rcx (RIP) and r11 (RFLAGS). ~{memory}: the kernel
+            // reads/writes user memory through the pointer args (write/read/
+            // mmap), so without the clobber LLVM deletes the stores that fill
+            // a buffer before write(2) (BUGS.md concat -O2).
+            writeln!(out, "{}{} = call i64 asm sideeffect \"syscall\", \"={{rax}},{{rax}},{{rdi}},{{rsi}},{{rdx}},{{r10}},{{r8}},{{r9}},~{{rcx}},~{{r11}},~{{memory}}\" ({})",
+            indent, v, operands.join(", ")).ok();
+            self.fun.record_value_width(v, "i64");
             true
         } else if triple.starts_with("aarch64") && triple.contains("linux") {
-            // 2026-11-24 (cross-target sweep): the constraint list has TWO
-            // inputs ({x8} = syscall number, {x0} = the single brk argument),
-            // but this arm passed THREE operands — the old `(i64 12, i64 12,
-            // i64 {arg})` duplicate made every aarch64 arena-using program
-            // emit unverifiable IR ("number of input constraints does not
-            // match number of parameters"), so no arena/collection program
-            // could build for aarch64 at all. Mirrors the x86_64 arm above:
-            // number first (x8), then the one argument (x0).
-            writeln!(out, "{}{} = call i64 asm sideeffect \"svc #0\", \"={{x0}},{{x8}},{{x0}},~{{memory}}\" (i64 12, i64 {})",
-            indent, v, arg_reg).ok();
+            // aarch64: number in x8 (tied input, the kernel may clobber it),
+            // args in x0-x5, result in x0. ~{memory} for the same reason.
+            writeln!(out, "{}{} = call i64 asm sideeffect \"svc #0\", \"={{x0}},{{x8}},{{x0}},{{x1}},{{x2}},{{x3}},{{x4}},{{x5}},~{{memory}}\" ({})",
+            indent, v, operands.join(", ")).ok();
+            self.fun.record_value_width(v, "i64");
             true
         } else {
             false
         }
+    }
+
+    /// 2026-12-04 (#221): emit an INLINE anonymous `mmap` (SYS_mmap) and return
+    /// its address. prot = PROT_READ|PROT_WRITE (3); flags =
+    /// MAP_PRIVATE|MAP_ANONYMOUS (0x22 = 34); fd = -1; offset = 0. Returns
+    /// false on targets with no inline-syscall lowering.
+    fn emit_mmap_syscall(
+        &mut self,
+        out: &mut String,
+        v: &str,
+        len_reg: &str,
+        indent: &str,
+    ) -> bool {
+        self.emit_linux_syscall(
+            out,
+            v,
+            "Mmap",
+            &["0", len_reg, "3", "34", "-1", "0"],
+            indent,
+        )
+    }
+
+    /// 2026-12-04 (#221): emit an INLINE `munmap` (SYS_munmap): release the
+    /// mapping `[addr, addr+len)`. Returns false on targets with no
+    /// inline-syscall lowering.
+    fn emit_munmap_syscall(
+        &mut self,
+        out: &mut String,
+        v: &str,
+        addr_reg: &str,
+        len_reg: &str,
+        indent: &str,
+    ) -> bool {
+        self.emit_linux_syscall(out, v, "Munmap", &[addr_reg, len_reg], indent)
+    }
+
+    /// 2026-12-04 (#221): emit an INLINE `mremap` (SYS_mremap) growing
+    /// `[old_addr, old_addr+old_size)` to `new_size` bytes, allowed to move
+    /// (MREMAP_MAYMOVE = 1), and return the (possibly moved) address. Returns
+    /// false on targets with no inline-syscall lowering.
+    fn emit_mremap_syscall(
+        &mut self,
+        out: &mut String,
+        v: &str,
+        old_addr: &str,
+        old_size: &str,
+        new_size: &str,
+        indent: &str,
+    ) -> bool {
+        self.emit_linux_syscall(
+            out,
+            v,
+            "Mremap",
+            &[old_addr, old_size, new_size, "1"],
+            indent,
+        )
     }
 
     /// 2026-09-24: the shared malloc fallback for emit_arena_alloc's three
@@ -3062,24 +3165,18 @@ impl LlvmBackend {
             self.emit_state_store_i64_by_idx(out, indent, aend_idx, &end_i64);
             return;
         }
-        // 2026-09-10 (Family E, allocator ownership): the hosted arena is
-        // brk-backed — INLINE syscall, no libc. base = brk(0); brk(base +
-        // initial) extends the break; the region never moves (zero-copy
-        // growth later). The @malloc fallback remains for targets without
-        // brk lowering (non-linux).
+        // 2026-12-04 (#221): the hosted arena is mmap-backed — an independent
+        // anonymous mapping, NOT brk. brk moves the program break that libc
+        // `malloc` manages, so the arena and libc corrupted each other's heap
+        // metadata ("malloc(): invalid size (unsorted)"). mmap is a separate
+        // mapping, still libc-free (inline syscall), and reuses the same
+        // zero-copy base. The @malloc fallback remains for targets without
+        // mmap lowering (non-Linux).
         let init_i64 = self.fun.next_reg_with_prefix("arii");
-        let b0 = self.fun.next_reg_with_prefix("arb0");
-        let have_brk = self.emit_brk_syscall(out, &b0, "0", indent);
-        if have_brk {
-            let want = self.fun.next_reg_with_prefix("arbw");
-            writeln!(
-                out,
-                "{}{} = add i64 {}, {}",
-                indent, want, b0, self.ctx.arena_initial_size
-            )
-            .ok();
-            let ok = self.fun.next_reg_with_prefix("arbo");
-            self.emit_brk_syscall(out, &ok, &want, indent);
+        let b0 = self.fun.next_reg_with_prefix("armm");
+        let arena_size = self.ctx.arena_initial_size.to_string();
+        let have_mmap = self.emit_mmap_syscall(out, &b0, &arena_size, indent);
+        if have_mmap {
             writeln!(out, "{}{} = add i64 0, {}", indent, init_i64, b0).ok();
         } else {
             let init = self.fun.next_reg_with_prefix("arinit");
@@ -3148,14 +3245,24 @@ impl LlvmBackend {
             return;
         }
         let (base_val, _) = self.emit_state_load_i64_by_idx(out, indent, abase_idx);
-        // 2026-11-03: the hosted arena is brk-backed on Linux (init does
-        // brk(0)/brk(base+size)). Calling @free on a brk pointer is invalid
-        // (it was never malloc'd) and corrupted the heap. Shrink the program
-        // break back to the arena base instead — this releases the region so
-        // the next per-tick init reuses it (no 64KB/tick growth).
-        if self.arena_uses_brk() {
+        // 2026-12-04 (#221): the hosted arena is an mmap-backed mapping on
+        // Linux. Calling @free on it is invalid (never malloc'd); release the
+        // mapping with munmap(base, end-base) so the next per-tick init reuses
+        // a fresh mapping (no 64KB/tick leak). Zero the base afterwards so the
+        // lazy-init check (`base == 0`) re-maps if an allocation runs before
+        // the next tick's init.
+        if self.arena_uses_mmap() {
+            let Some(aend_idx) = self.arena_end_idx else {
+                return;
+            };
+            let (end_val, _) = self.emit_state_load_i64_by_idx(out, indent, aend_idx);
+            let len = self.fun.next_reg_with_prefix("afl");
+            writeln!(out, "{}{} = sub i64 {}, {}", indent, len, end_val, base_val).ok();
             let t = self.fun.next_reg_with_prefix("afb");
-            let _ = self.emit_brk_syscall(out, &t, &base_val, indent);
+            let _ = self.emit_munmap_syscall(out, &t, &base_val, &len, indent);
+            let zero = self.fun.next_reg_with_prefix("afz");
+            writeln!(out, "{}{} = add i64 0, 0", indent, zero).ok();
+            self.emit_state_store_i64_by_idx(out, indent, abase_idx, &zero);
             return;
         }
         let base_ptr = self.fun.next_reg_with_prefix("afp");
@@ -3168,8 +3275,11 @@ impl LlvmBackend {
         writeln!(out, "{}call void @free(ptr {})", indent, base_ptr).ok();
     }
 
-    /// True when the hosted arena is brk-backed (Linux x86_64/aarch64).
-    pub(crate) fn arena_uses_brk(&self) -> bool {
+    /// True when the hosted arena is mmap-backed (Linux x86_64/aarch64).
+    ///
+    /// 2026-12-04 (#221): an independent anonymous mapping, chosen over `brk`
+    /// so the arena never moves the program break libc `malloc` manages.
+    pub(crate) fn arena_uses_mmap(&self) -> bool {
         let t = &self.ctx.target_triple;
         (t.starts_with("x86_64") && t.contains("linux"))
             || (t.starts_with("aarch64") && t.contains("linux"))
@@ -4112,6 +4222,25 @@ impl LlvmBackend {
         // pass. Sorted BTreeMap; consumed by `tail_loop_enabled` and the
         // backedge/exit release emission.
         self.ctx.owned_tail_params = analysis.owned_tail_params.clone();
+        // 2026-12-05 (#223): iteration regions are only scoped to the loop
+        // when the loop lowering actually runs for them. The reclamation plan
+        // is the frontend proof; this intersection is the backend's
+        // emission-fact guard, so a plan/lowering disagreement falls back to
+        // the ordinary region handling instead of an unscoped frame.
+        self.ctx.iteration_regions = analysis
+            .reclamation
+            .iteration_regions
+            .iter()
+            .filter(|name| self.ctx.tail_loop.is_lowerable(name))
+            .cloned()
+            .collect();
+        self.ctx.closed_iteration_regions = self
+            .ctx
+            .iteration_regions
+            .iter()
+            .filter(|name| analysis.reclamation.closed_regions.contains(*name))
+            .cloned()
+            .collect();
         self.ctx.tail_recursive = tail_plan
             .defns
             .iter()
@@ -4164,24 +4293,14 @@ impl LlvmBackend {
         // Built-in trigger detection (stdin/timer/signal) is TODO.
         // For now, has_builtin_trg is always false.
         if has_builtin_trg && !self.ctx.field_index_map.contains_key("__trg_epfd") {
-            let idx = self.ctx.field_index_map.len();
-            self.ctx
-                .field_index_map
-                .insert("__trg_epfd".to_string(), idx);
-            self.ctx.field_types.push("i32".to_string());
-            self.ctx.field_briev_types.push(Type::int());
+            self.inject_synthetic_field("__trg_epfd", "i32", Type::int());
             self.ctx
                 .field_initializers
                 .insert("__trg_epfd".to_string(), None);
         }
         // Inject synthetic cycle_count field for watchdog timing
         if !self.ctx.field_index_map.contains_key("cycle_count") {
-            let idx = self.ctx.field_index_map.len();
-            self.ctx
-                .field_index_map
-                .insert("cycle_count".to_string(), idx);
-            self.ctx.field_types.push("i64".to_string());
-            self.ctx.field_briev_types.push(Type::int());
+            self.inject_synthetic_field("cycle_count", "i64", Type::int());
             self.ctx
                 .field_initializers
                 .insert("cycle_count".to_string(), Some(Expr::Decimal(0)));
@@ -4199,42 +4318,23 @@ impl LlvmBackend {
             let workers = self.ctx.thread_plan.worker_count as usize;
             let mut slots = Vec::with_capacity(workers);
             for worker in 0..workers {
-                let mut push = |backend: &mut Self, name: String| {
-                    let idx = backend.ctx.field_index_map.len();
-                    backend.ctx.field_index_map.insert(name, idx);
-                    backend.ctx.field_types.push("i64".to_string());
-                    backend.ctx.field_briev_types.push(Type::int());
-                    idx
-                };
-                let ptr = push(self, format!("__arena_ptr_w{worker}"));
-                let end = push(self, format!("__arena_end_w{worker}"));
-                let base = push(self, format!("__arena_base_w{worker}"));
+                let ptr = self
+                    .inject_synthetic_field(&format!("__arena_ptr_w{worker}"), "i64", Type::int());
+                let end = self
+                    .inject_synthetic_field(&format!("__arena_end_w{worker}"), "i64", Type::int());
+                let base = self
+                    .inject_synthetic_field(&format!("__arena_base_w{worker}"), "i64", Type::int());
                 slots.push(ArenaSlots { ptr, end, base });
             }
             self.arena_workers = slots;
         } else if !self.ctx.needs_arena.is_empty() {
-            let aptr = self.ctx.field_index_map.len();
-            self.ctx
-                .field_index_map
-                .insert("__arena_ptr".to_string(), aptr);
-            self.ctx.field_types.push("i64".to_string());
-            self.ctx.field_briev_types.push(Type::int());
+            let aptr = self.inject_synthetic_field("__arena_ptr", "i64", Type::int());
             self.arena_ptr_idx = Some(aptr);
 
-            let aend = self.ctx.field_index_map.len();
-            self.ctx
-                .field_index_map
-                .insert("__arena_end".to_string(), aend);
-            self.ctx.field_types.push("i64".to_string());
-            self.ctx.field_briev_types.push(Type::int());
+            let aend = self.inject_synthetic_field("__arena_end", "i64", Type::int());
             self.arena_end_idx = Some(aend);
 
-            let abase = self.ctx.field_index_map.len();
-            self.ctx
-                .field_index_map
-                .insert("__arena_base".to_string(), abase);
-            self.ctx.field_types.push("i64".to_string());
-            self.ctx.field_briev_types.push(Type::int());
+            let abase = self.inject_synthetic_field("__arena_base", "i64", Type::int());
             self.arena_base_idx = Some(abase);
         }
         self.validate_schema_types();
@@ -7872,7 +7972,11 @@ impl LlvmBackend {
                     .any(|key| graph.get_cast_from_bit(key).is_some())
             });
             if !overridden {
-                return reclamation::lower(out, &analysis.reclamation);
+                return reclamation::lower(
+                    out,
+                    &analysis.reclamation,
+                    &self.ctx.iteration_regions,
+                );
             }
         }
         out
@@ -10993,26 +11097,86 @@ impl crate::backend::llvm::LlvmBackend {
     }
 
     /// Hosted growth: extend the break in place (zero-copy, base fixed) or, on
-    /// targets without `brk` lowering, `realloc` the base and rebase the cursor.
+    /// Hosted growth. An mmap-backed arena grows via `mremap` (allowed to
+    /// move, rebasing the bump cursor); targets without inline-syscall
+    /// lowering `realloc` the base and rebase the cursor.
     fn emit_arena_grow_hosted(&mut self, out: &mut String, ctx: &ArenaGrow<'_>) -> String {
+        if self.arena_uses_mmap() {
+            return self.emit_arena_grow_mmap(out, ctx);
+        }
+        self.emit_arena_grow_hosted_realloc(out, ctx)
+    }
+
+    /// Portable hosted growth: `@realloc` the base and rebase the cursor onto
+    /// it (the region may move; live arena data is preserved).
+    fn emit_arena_grow_hosted_realloc(&mut self, out: &mut String, ctx: &ArenaGrow<'_>) -> String {
         let (indent, size_reg) = (ctx.indent, ctx.size_reg);
         let (aend_idx, abase_idx) = (ctx.slots.end, ctx.slots.base);
         let cur = ctx.cur;
-        let mut grow_incoming = String::new();
-        // 2026-09-10 (Family E, allocator ownership): libc-free growth.
-        // The brk-backed arena EXTENDS IN PLACE — `brk(end + min_sz)`
-        // moves the break; the base never moves and the copied data
-        // stays put (zero-copy, unlike @realloc). The bump restarts at
-        // base — the same grow contract as the realloc path. Fallback:
-        // @realloc for targets without brk lowering.
-        let end_g = arena_load_state_ptr!(self, out, indent, aend_idx, "aaeg");
-        let end_i64g = self.fun.next_reg_with_prefix("aagi");
+        let base_ptr = arena_load_state_ptr!(self, out, indent, abase_idx, "aaob");
+        let grow_sz2 = self.fun.next_reg_with_prefix("aags2");
+        writeln!(out, "{}{} = shl i64 {}, 1", indent, grow_sz2, size_reg).ok();
+        let min_sz2 = self.fun.next_reg_with_prefix("aams2");
+        writeln!(
+            out,
+            "{}{} = add i64 {}, {}",
+            indent, min_sz2, grow_sz2, self.ctx.arena_initial_size
+        )
+        .ok();
+        let new_base = self.fun.next_reg_with_prefix("aanb");
+        writeln!(
+            out,
+            "{}{} = call ptr @realloc(ptr {}, i64 {})",
+            indent, new_base, base_ptr, min_sz2
+        )
+        .ok();
+        arena_store_state_ptr!(self, out, indent, abase_idx, "aabs", &new_base);
+        let new_end = self.fun.next_reg_with_prefix("aane");
+        writeln!(
+            out,
+            "{}{} = getelementptr i8, ptr {}, i64 {}",
+            indent, new_end, new_base, min_sz2
+        )
+        .ok();
+        arena_store_state_ptr!(self, out, indent, aend_idx, "aaes", &new_end);
+        // Rebase the bump onto the moved base (preserve live data).
+        let cur_i = self.fun.next_reg_with_prefix("aacurb");
+        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, cur_i, cur).ok();
+        let base_i = self.fun.next_reg_with_prefix("aabasi");
         writeln!(
             out,
             "{}{} = ptrtoint ptr {} to i64",
-            indent, end_i64g, end_g
+            indent, base_i, base_ptr
         )
         .ok();
+        let off = self.fun.next_reg_with_prefix("aaoff");
+        writeln!(out, "{}{} = sub i64 {}, {}", indent, off, cur_i, base_i).ok();
+        let nb_i = self.fun.next_reg_with_prefix("aanbi");
+        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, nb_i, new_base).ok();
+        let nc_i = self.fun.next_reg_with_prefix("aanc");
+        writeln!(out, "{}{} = add i64 {}, {}", indent, nc_i, nb_i, off).ok();
+        let nc = self.fun.next_reg_with_prefix("aancp");
+        self.inttoptr_word(out, indent, &nc, &nc_i);
+        nc
+    }
+
+    /// mmap-backed growth (2026-12-04, #221): `mremap(base, end - base,
+    /// (end - base) + min_sz, MREMAP_MAYMOVE)`. The mapping may move; the base
+    /// and end slots are rewritten and the bump cursor rebased by the same
+    /// offset so live arena data is preserved. Unlike `brk`, this never touches
+    /// the program break libc `malloc` manages.
+    fn emit_arena_grow_mmap(&mut self, out: &mut String, ctx: &ArenaGrow<'_>) -> String {
+        let (indent, size_reg) = (ctx.indent, ctx.size_reg);
+        let (aend_idx, abase_idx) = (ctx.slots.end, ctx.slots.base);
+        let cur = ctx.cur;
+        let base_g = arena_load_state_ptr!(self, out, indent, abase_idx, "aabg");
+        let end_g = arena_load_state_ptr!(self, out, indent, aend_idx, "aaeg");
+        let base_i = self.fun.next_reg_with_prefix("aabi");
+        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, base_i, base_g).ok();
+        let end_i = self.fun.next_reg_with_prefix("aagi");
+        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, end_i, end_g).ok();
+        let old_size = self.fun.next_reg_with_prefix("aaos");
+        writeln!(out, "{}{} = sub i64 {}, {}", indent, old_size, end_i, base_i).ok();
         let grow_sz = self.fun.next_reg_with_prefix("aags");
         writeln!(out, "{}{} = shl i64 {}, 1", indent, grow_sz, size_reg).ok();
         let min_sz = self.fun.next_reg_with_prefix("aams");
@@ -11022,73 +11186,38 @@ impl crate::backend::llvm::LlvmBackend {
             indent, min_sz, grow_sz, self.ctx.arena_initial_size
         )
         .ok();
-        let want = self.fun.next_reg_with_prefix("aabw");
-        writeln!(out, "{}{} = add i64 {}, {}", indent, want, end_i64g, min_sz).ok();
-        let ok = self.fun.next_reg_with_prefix("aabo");
-        let have_brk = self.emit_brk_syscall(out, &ok, &want, indent);
-        if have_brk {
-            let new_end = self.fun.next_reg_with_prefix("aane");
-            writeln!(
-                out,
-                "{}{} = getelementptr i8, ptr {}, i64 {}",
-                indent, new_end, end_g, min_sz
-            )
-            .ok();
-            arena_store_state_ptr!(self, out, indent, aend_idx, "aaes", &new_end);
-            // 2026-11-03 (soundness): grow EXTENDS in place and KEEPS the
-            // bump. Resetting to base would overwrite live arena
-            // allocations. Bounded reuse is provided by scope-lifetime
-            // reset (`emit_arena_reset` at a proven-dead scope boundary),
-            // never by grow.
-            grow_incoming = cur.to_string();
-        } else {
-            let base_ptr = arena_load_state_ptr!(self, out, indent, abase_idx, "aaob");
-            let grow_sz2 = self.fun.next_reg_with_prefix("aags2");
-            writeln!(out, "{}{} = shl i64 {}, 1", indent, grow_sz2, size_reg).ok();
-            let min_sz2 = self.fun.next_reg_with_prefix("aams2");
-            writeln!(
-                out,
-                "{}{} = add i64 {}, {}",
-                indent, min_sz2, grow_sz2, self.ctx.arena_initial_size
-            )
-            .ok();
-            let new_base = self.fun.next_reg_with_prefix("aanb");
-            writeln!(
-                out,
-                "{}{} = call ptr @realloc(ptr {}, i64 {})",
-                indent, new_base, base_ptr, min_sz2
-            )
-            .ok();
-            arena_store_state_ptr!(self, out, indent, abase_idx, "aabs", &new_base);
-            let new_end = self.fun.next_reg_with_prefix("aane");
-            writeln!(
-                out,
-                "{}{} = getelementptr i8, ptr {}, i64 {}",
-                indent, new_end, new_base, min_sz2
-            )
-            .ok();
-            arena_store_state_ptr!(self, out, indent, aend_idx, "aaes", &new_end);
-            // Rebase the bump onto the moved base (preserve live data).
-            let cur_i = self.fun.next_reg_with_prefix("aacurb");
-            writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, cur_i, cur).ok();
-            let base_i = self.fun.next_reg_with_prefix("aabasi");
-            writeln!(
-                out,
-                "{}{} = ptrtoint ptr {} to i64",
-                indent, base_i, base_ptr
-            )
-            .ok();
-            let off = self.fun.next_reg_with_prefix("aaoff");
-            writeln!(out, "{}{} = sub i64 {}, {}", indent, off, cur_i, base_i).ok();
-            let nb_i = self.fun.next_reg_with_prefix("aanbi");
-            writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, nb_i, new_base).ok();
-            let nc_i = self.fun.next_reg_with_prefix("aanc");
-            writeln!(out, "{}{} = add i64 {}, {}", indent, nc_i, nb_i, off).ok();
-            let nc = self.fun.next_reg_with_prefix("aancp");
-            self.inttoptr_word(out, indent, &nc, &nc_i);
-            grow_incoming = nc;
+        let new_size = self.fun.next_reg_with_prefix("aans");
+        writeln!(out, "{}{} = add i64 {}, {}", indent, new_size, old_size, min_sz).ok();
+        let new_base = self.fun.next_reg_with_prefix("aanb");
+        let have = self.emit_mremap_syscall(out, &new_base, &base_i, &old_size, &new_size, indent);
+        if !have {
+            // Unreachable while `arena_uses_mmap` gates this arm; fall back to
+            // the portable realloc path rather than emit an unknown address.
+            return self.emit_arena_grow_hosted_realloc(out, ctx);
         }
-        grow_incoming
+        let new_base_p = self.fun.next_reg_with_prefix("aanbp");
+        self.inttoptr_word(out, indent, &new_base_p, &new_base);
+        arena_store_state_ptr!(self, out, indent, abase_idx, "aabs", &new_base_p);
+        let new_end = self.fun.next_reg_with_prefix("aane");
+        writeln!(
+            out,
+            "{}{} = getelementptr i8, ptr {}, i64 {}",
+            indent, new_end, new_base_p, new_size
+        )
+        .ok();
+        arena_store_state_ptr!(self, out, indent, aend_idx, "aaes", &new_end);
+        // Rebase the bump onto the (possibly moved) base, preserving offsets.
+        let cur_i = self.fun.next_reg_with_prefix("aacurb");
+        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, cur_i, cur).ok();
+        let off = self.fun.next_reg_with_prefix("aaoff");
+        writeln!(out, "{}{} = sub i64 {}, {}", indent, off, cur_i, base_i).ok();
+        let nb_i = self.fun.next_reg_with_prefix("aanbi");
+        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, nb_i, new_base_p).ok();
+        let nc_i = self.fun.next_reg_with_prefix("aanc");
+        writeln!(out, "{}{} = add i64 {}, {}", indent, nc_i, nb_i, off).ok();
+        let nc = self.fun.next_reg_with_prefix("aancp");
+        self.inttoptr_word(out, indent, &nc, &nc_i);
+        nc
     }
 
     /// Reserve one arena region for the whole worker pool and initialise every
@@ -11124,8 +11253,8 @@ impl crate::backend::llvm::LlvmBackend {
             .ok();
             return base;
         }
-        if self.arena_uses_brk() {
-            let base = self.emit_arena_reserve_brk(out, indent, total);
+        if self.arena_uses_mmap() {
+            let base = self.emit_arena_reserve_mmap(out, indent, total);
             if let Some(base) = base {
                 return base;
             }
@@ -11133,24 +11262,22 @@ impl crate::backend::llvm::LlvmBackend {
         self.emit_arena_reserve_malloc(out, indent, total)
     }
 
-    /// The hosted-Linux path: extend the program break once by the whole
-    /// reservation. `None` means this target has no `brk` lowering.
-    fn emit_arena_reserve_brk(
+    /// The hosted-Linux path: one anonymous `mmap` for the whole reservation.
+    /// `None` means this target has no `mmap` lowering.
+    ///
+    /// 2026-12-04 (#221): an mmap reservation, not a `brk` extension — the
+    /// pooled arena must never move the program break libc `malloc` manages.
+    fn emit_arena_reserve_mmap(
         &mut self,
         out: &mut String,
         indent: &str,
         total: u64,
     ) -> Option<String> {
-        let b0 = self.fun.next_reg_with_prefix("arp0");
-        if !self.emit_brk_syscall(out, &b0, "0", indent) {
+        let base = self.fun.next_reg_with_prefix("arpb");
+        let len = total.to_string();
+        if !self.emit_mmap_syscall(out, &base, &len, indent) {
             return None;
         }
-        let want = self.fun.next_reg_with_prefix("arpw");
-        writeln!(out, "{}{} = add i64 {}, {}", indent, want, b0, total).ok();
-        let ok = self.fun.next_reg_with_prefix("arpo");
-        self.emit_brk_syscall(out, &ok, &want, indent);
-        let base = self.fun.next_reg_with_prefix("arpb");
-        writeln!(out, "{}{} = add i64 0, {}", indent, base, b0).ok();
         Some(base)
     }
 

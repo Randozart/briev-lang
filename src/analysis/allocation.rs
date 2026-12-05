@@ -585,6 +585,26 @@ impl<'a> DagBuilder<'a> {
         }
     }
 
+    /// 2026-12-04 (#221): resolve an `Alloc#` call's effective strategy from
+    /// its explicit second argument, if present, else the scope default.
+    ///
+    /// `Alloc#(size, Source)` names its allocation source: `Arena` selects the
+    /// compiler bump arena; `Malloc`/`Alloca` request a libc/stack source, and
+    /// any other identifier names a user function (which `emit_alloc`
+    /// bookkeeps as `Malloc`). Only `Arena` may set `needs_arena`. A quoted
+    /// config strategy is not statically resolvable here, so it falls back to
+    /// the scope default (conservative for the arena).
+    fn alloc_strategy_for(&self, args: &[Expr]) -> AllocStrategy {
+        match args.get(1) {
+            Some(Expr::Identifier(name)) => match name.as_str() {
+                "Arena" => AllocStrategy::Arena,
+                "Alloca" => AllocStrategy::Alloca,
+                _ => AllocStrategy::Malloc,
+            },
+            _ => self.default_strategy(),
+        }
+    }
+
     /// Variables whose allocation the expression's value may alias. An
     /// identifier used only as a non-escaping call argument does not make the
     /// result alias it (`term read_at(p)` returns a scalar; `term pass(p)`
@@ -912,11 +932,13 @@ impl<'a> DagBuilder<'a> {
                         .insert(analysis_id, size_expr.clone());
                 }
                 let producer = format!("%alloc_{}", analysis_id);
-                let strategy = self.default_strategy();
-                // 2026-07-27: If this Alloc# defaults to Arena, mark needs_arena.
-                // Strategy may later be upgraded to Malloc (escape detected) but
-                // the conservative initial marking catches all cases where arena
-                // might be required.
+                // 2026-12-04 (#221): an explicit source argument overrides the
+                // scope default (the same precedence `emit_alloc` uses). Only
+                // the `Arena` keyword needs the arena; `Malloc`/`Alloca` — and
+                // any custom/config source — must not conservatively enable it,
+                // or a program that only asked for libc allocation still got
+                // the compiler arena injected.
+                let strategy = self.alloc_strategy_for(args);
                 if strategy == AllocStrategy::Arena {
                     self.needs_arena = true;
                 }
@@ -1514,5 +1536,46 @@ node entry [beginprogram][true] { Print#(grab(16)); endprogram; };"#,
             );
         }
         let _ = AllocStrategy::Arena;
+    }
+
+    /// 2026-12-04 (#221): an explicit `Alloc#(size, Malloc)` must NOT enable the
+    /// arena, even inside a node where the scope default is Arena. Before the
+    /// fix the walk ignored the source argument and set `needs_arena`, so a
+    /// program that only asked for libc allocation still got the compiler arena
+    /// (and its `%State` fields) injected.
+    #[test]
+    fn explicit_malloc_source_does_not_enable_arena() {
+        let mut it = items(
+            r#"node entry [beginprogram][true] {
+                let p: Int = Alloc#(64, Malloc) as Int;
+                Store#(p, 7, 8);
+                Print#(Load#(p, 8));
+                endprogram;
+            };"#,
+        );
+        let needed = analyze_arena_need(&mut it);
+        assert!(
+            needed.is_empty(),
+            "explicit Malloc source enabled the arena: {needed:?}"
+        );
+    }
+
+    /// The companion: an explicit `Arena` still selects it (the override works
+    /// in both directions, not by simply suppressing the arena).
+    #[test]
+    fn explicit_arena_source_enables_arena() {
+        let mut it = items(
+            r#"node entry [beginprogram][true] {
+                let p: Int = Alloc#(64, Arena) as Int;
+                Store#(p, 7, 8);
+                Print#(Load#(p, 8));
+                endprogram;
+            };"#,
+        );
+        let needed = analyze_arena_need(&mut it);
+        assert!(
+            needed.contains("entry"),
+            "explicit Arena source did not enable the arena: {needed:?}"
+        );
     }
 }

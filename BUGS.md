@@ -204,6 +204,377 @@ projection then `inttoptr`'d, and LLVM rejected the cast. Three separate sites:
 - `bash scripts/gate.sh quick` — PASS
 - `cargo test --lib conformance_sweep_every_active_source_parses_and_checks` — PASS
 
+## 2026-12-05 — dropped heap values were never reclaimed in a self-tail loop (issue #223, FIXED)
+
+A fresh heap value returned by a callable and dropped by its caller was a
+plain `malloc` with no owner whenever the enclosing loop was a direct
+self-tail recursion. A module-level allocating global (codebender's
+`registered_tools`) disables the process entry region, so `Mode::Inherit`
+callers ran with no frame at all; even with the entry region, `main`'s frame
+lives for the whole process. The recursion guard refused these callables a
+region because a frame `alloca` blocks LLVM tail-call elimination. `alloc`
+grew ~96 B/iter, `concat` ~96 B/iter, `json_parse` ~5.1 KB/parse; valgrind
+reported the values definitely lost.
+
+### Root causes
+
+1. `entry_region == false` with an allocating module global; the fresh results
+   of `rr_alloc`/concat transferred to a null parent (record dropped) and
+   stayed untracked.
+2. `json_parse`'s whole intermediate (enum boxes, list buffers below
+   `coll_alloc`'s suspend, substring runs) reached the caller unowned.
+3. A recursive callable could not be a region: the frame `alloca` disables
+   LLVM TCE, turning the recursion into stack growth.
+
+### Fix
+
+**Iteration regions.** A direct self-tail recursion (all self-calls in tail
+position, no other cycle back to the callable) that satisfies the ordinary
+region obligations becomes a region whose frame is scoped to the loop
+**iteration**, using the tail-loop lowering as the proved iteration-boundary
+consumer: `__briev_region_enter[_closed]` at the loop head,
+`__briev_region_leave` at the backedge and at every base-case return. The
+frame allocas sit in the loop's entry block, so no stack growth and no TCE
+dependence. A closure containing a barrier/grower makes the region *closed*,
+which is what lets `json_parse`'s parse tree be owned and freed per iteration.
+`ReclamationPlan.iteration_regions` carries the frontend fact; the backend
+intersects it with the functions actually loop-lowered
+(`LlvmContext::iteration_regions`) and falls back to the ordinary region
+handling on any disagreement.
+
+### Evidence (`/tmp/opencode/repro223.bv`, release, `RLIMIT_AS` 1.5 GB)
+
+| case | N=1 000 before | N=100 000 before | N=1 000 after | N=100 000 after | N=1 000 000 after |
+|---|---:|---:|---:|---:|---:|
+| alloc | 1 972 KB | ~11 400 KB | 1 960 KB | 1 868 KB | 1 784 KB |
+| concat | 1 996 KB | ~11 400 KB | 1 900 KB | 1 936 KB | 1 948 KB |
+| json | (2 000) 12 132 KB | ~512 900 KB | 1 964 KB | 1 868 KB | 1 868 KB |
+
+Valgrind (`--show-leak-kinds=definite,indirect`): per-iteration bytes lost go
+from ~146 KB/49 KB/358 KB to zero; the residual constant ~230 bytes in 10
+blocks is `arg()`'s process-lifetime argv copy on the module-global variant.
+Outputs match the reference for every case; the no-global (entry-region)
+variant stays correct and valgrind-clean.
+
+Downstream (`codebender-wt-65` @ `cb-65-final-leak`, scripted TUI probe
+`mem_tui.py … 40 go`, frozen fixture):
+
+| compiler | idle | after 40 turns | delta/turn |
+|---|---:|---:|---:|
+| pinned release (`e074852ca`, what the harness ships) | 2 558 KB | 6 104 KB | ~89 KB |
+| #222 branch baseline (`c871b6f74`) | 2 568 KB | 4 796 KB | ~56 KB |
+| + iteration regions (this branch) | 2 572 KB | 4 770 KB | ~55 KB |
+
+### Regression pins
+
+- `analysis::reclamation::tests::a_self_tail_loop_dropping_a_fresh_value_is_an_iteration_region`
+- `analysis::reclamation::tests::mutual_recursion_is_not_an_iteration_region`
+- `analysis::reclamation::tests::a_self_call_carrying_an_owned_value_is_not_an_iteration_region`
+- `analysis::reclamation::tests::a_self_tail_loop_returning_its_allocation_is_not_an_iteration_region`
+- `hir::reclamation::tests::plan_matches_ast_for_iteration_regions`
+- `backend::llvm::crash_regressions::a_self_tail_loop_region_frees_at_the_backedge`
+
+### Residual (still open)
+
+The TUI probe's remaining ~55 KB/turn is not moved by iteration regions: the
+per-turn JSON parse loops are *mutual* recursion (`json_array_depth ↔
+json_value_depth ↔ json_object_depth ↔ json_array_entries`), which the
+direct-self-tail consumer cannot lower, and the parse-tree storage is
+reachable from the aggregate results of callers (`sess_parse_message`'s
+`Message` carries strings extracted from the tree), so those callers refuse a
+region. Reclaiming them needs whole-cluster (SCC) iteration scopes or
+aggregate-return escape partitioning — a frame-transfer / deep-drop consumer
+that does not exist yet. Escape-barrier transients that never enter any region
+also remain untracked (`coll_alloc`'s `Alloc#(need, Malloc)` is a barrier, and
+only closed iteration regions own across it); a recursive helper that returns
+a fresh `String` but is not loop-lowerable (signature/cleanup) still cannot
+carry a region. All are bounded by the entries that reach them.
+
+---
+
+
+
+The #221/#222 reclamation work made the builder *producers* regions, but the
+codebender TUI still grew ~0.84 MB/turn. Three gaps remained, all in the
+reclamation classification, not the runtime.
+
+### Root causes
+
+1. **Enum variant constructors were unclassified.** `Graph::constructor_key`
+   stripped a `.` qualifier, but a variant is spelled with `::`
+   (`Role::Assistant`). `constructor_key` returned `None`, so the call fell
+   through to `intrinsic_or_unknown` and marked the *callable* `unsupported`.
+   `unsupported` propagates to every caller's call closure, so any function
+   that built an enum value (most of the TUI) became a barrier.
+2. **An unresolved operand/base type was treated as a user-operator effect.**
+   `binary`, `unary` and `indexed_base` marked the callable `unsupported`
+   whenever `expression_type` returned `None`, and `cast` did the same for an
+   unknown cast source. `struct`-field reads resolve to no type in the
+   reclamation universe (`r.ok`, `r.error`, `r.matches`, `r.hits[i].line`), so
+   every `struct`-field comparison, negation, `List` index or cast
+   unclassified its whole callable. That poisoned the tool renderers
+   (`render_glob`, `render_grep`, `render_read`, `render_write`,
+   `render_outcome`, `render_bash_outcome`) and — through `capture()` of the
+   unclassified operands into the `$external` global — the `StringBuilder`
+   helpers (`with_capacity`, `builder_ensure`, `append_str`). Those helpers
+   then became escape barriers, so every builder backing leaked.
+3. **A transfer region was demoted by another root's escape proof.** A
+   `String`/`Ptr`-returning producer is a transfer region in its own root: it
+   owns and frees its internals and hands the result to the caller via
+   `__briev_region_transfer`. When a caller stores that result in `%State`, the
+   *caller's* root sees the allocation reach a global and marks the producer an
+   escape barrier. The union across roots let that demote the producer, so it
+   suspended and stranded its transient backing.
+
+### Fix
+
+- `constructor_key` (AST and HIR) recognizes both `::` and `.` qualifiers, so a
+  variant constructor is modelled as a fresh aggregate of the current callable.
+- `indexed_base`, `binary`, `unary` and `cast` (AST and HIR) treat an
+  unresolved type as a resolution gap: capture the operands conservatively (so
+  their storage is observed) but do **not** mark the callable `unsupported`.
+  Only a resolved type with user operators still unclassifies.
+- Escape-partitioned ownership: `Accumulator.own_transfer` records the
+  callables that are transfer regions in their **own** root, and `analyze`
+  retains them out of `barriers` after the union. The own-root proof is a
+  property of the callable's body; a caller's escape is re-homed by the transfer
+  at the return and must not demote the producer.
+
+### Evidence (codebender TUI, frozen HEAD+arena harness, `mem_tui.py` 20 turns)
+
+| compiler | idle | after 20 turns |
+|---|---:|---:|
+| baseline | 2364 KB | 19028 KB |
+| this branch | 2388 KB | 5316 KB |
+
+40 turns: 5808 KB (sublinear — the arena tracks the growing transcript, it is
+reused, not leaked). `scripts/test.sh tests/tier1/tui.bv` (golden) passes.
+
+### Regression pins
+
+- `analysis::reclamation::tests::enum_variant_constructor_is_classified`
+- `analysis::reclamation::tests::unresolved_struct_field_operand_does_not_unclassify_its_callable`
+- `analysis::reclamation::tests::a_transfer_region_is_not_demoted_by_a_caller_escape`
+- `hir::reclamation::tests::plan_matches_ast_for_enum_constructors_and_struct_field_reads`
+
+### Residual (still open)
+
+A recursive helper that returns a fresh `String` (`messages_to_openai_json_at`,
+`render_glob_loop`, `tui_slice_str_from`) is still a barrier: it cannot be a
+transfer region (a return epilogue would block tail-call elimination), so
+another root's escape proof still marks it. Its intermediate concatenation
+storage adopts only if it is INHERIT, which the all-or-nothing union does not
+grant. Bounded by the transcript size in practice (40-turn RSS is sublinear).
+
+---
+
+## 2026-12-04 — the reclamation walk ignored the optional `Alloc#` source; a fresh value read only for a scalar projection had no release point (issue #221/#220, FIXED)
+
+The #221 arena fix landed the hosted `mmap` arena, but the codebender TUI still
+grew ~1.2 MB/turn on its tty path. Two reclamation gaps remained.
+
+### Root causes
+
+1. **The optional second `Alloc#` argument was unmodelled.** The reclamation
+   walk (`analysis::reclamation::walk::intrinsic_or_unknown`, mirrored in
+   `hir::reclamation::walk`) treated `Alloc#` as a 1-argument intrinsic and
+   called `unsupported()` for any other arity. The stdlib's explicit-source
+   form `Alloc#(need, Malloc)` (`std/coll_arena.bv::coll_alloc`,
+   `std/cast_lanes.bv::coll_resize`) therefore marked the *callable*
+   `unsupported`, and `unsupported` propagates up every caller's call closure:
+   `coll_alloc`, `coll_resize`, `coll_arena_begin` and the whole TUI render
+   path were never classified. `tui_draw` lowered as INHERIT under the
+   `tui_*` barriers, where `%briev_region_current` is null and every
+   `__briev_region_malloc`/`__briev_region_adopt` degrades to untracked
+   `malloc` — the frame String (and every substring beneath it) leaked each
+   frame. This is the same explicit-source precedence #221 fixed in
+   `analyze_arena_need`.
+2. **A fresh value whose only use is a scalar projection had no release
+   point.** `acc + build(k)::Length` reads the fresh String's header and drops
+   it, but the value is an inline temporary (no local for the scope sweep) and
+   the enclosing entry region lives for the whole program, so a loop
+   accumulated one String per iteration. A `term`/tail return has no
+   fall-through at all.
+
+### Fix
+
+- Both reclamation walks accept 1 OR 2 arguments for `Alloc#`/`Malloc#`; only
+  a missing or 3+-argument form is unmodeled. With this, `tui_draw` classifies
+  as a **region** and frees its frame String and substrings at every frame
+  exit.
+- `hir::owned_storage::hoist_scalar_reflect_owner` binds a proven-fresh call
+  used only as the receiver of a scalar projection (`::Length`, `::Size`,
+  `::Count`, `::Bytes`, `::Bits`, `::Capacity`, `::Alignment`), reads the
+  projection into a second local, and releases the receiver before the
+  enclosing statement — including `Term`/`Tail`. A borrow-returning call is
+  never bound (no use-after-free).
+- A function whose result is a fresh owned pointer (`String`/`Ptr`) becomes a
+  **transfer region**: it owns and frees its internal allocations at exit, and
+  `__briev_region_transfer` re-homes the returned value's record into the
+  caller's frame so the caller's region owns it. `ReclamationPlan.transfer_returns`
+  is derived from the graph (a closure-owned allocation reaches a `ptr` return
+  and is not a `container_storage` backing), never a name/type match.
+
+### Regression pins
+
+- `analysis::reclamation::tests::a_two_argument_alloc_source_does_not_unclassify_its_callers`
+- `hir::reclamation::tests::plan_matches_ast_for_two_argument_alloc_source`
+- `hir::owned_storage::tests::scalar_projection_releases_a_fresh_receiver_in_a_tail_call`
+- `hir::owned_storage::tests::scalar_projection_does_not_release_a_borrowed_receiver`
+- `src/backend/llvm/crash_regressions.rs::a_fresh_pointer_producer_transfers_its_result_and_frees_its_internals`
+
+### Residual (still open)
+
+A function that is an escape **barrier** (it publishes into the transcript or a
+global) still leaves its transient allocations untracked, because its region is
+suspended. The TUI's per-turn system/tool JSON builders are such barriers, so
+their `StringBuilder` struct images still leak ~0.8 MB/turn. Reclaiming them
+needs escape-partitioned region ownership (own the transients, keep the
+published storage alive), which the current all-or-nothing closed-region proof
+does not express.
+
+---
+
+## 2026-12-04 — hosted arena corrupts the libc heap + mis-injects arena fields (issue #221, FIXED)
+
+Two defects, one symptom. A hosted Linux program that set `needs_arena`
+(anything using the stdlib's plain `Alloc#` lanes) either aborted with
+`malloc(): invalid size (unsorted)` or, for `%State` layouts ending in exact
+`i8` fields, was rejected by the compiler as invalid IR.
+
+### Root causes
+
+1. **The hosted arena moved the program break.** `emit_arena_init` backed the
+   arena with an inline `brk(2)` syscall (`brk(0)`, `brk(base+size)`), and
+   `emit_arena_grow_hosted` extended it with a further `brk`. libc `malloc`
+   manages its heap through the same break, so the two allocators corrupted
+   each other's metadata.
+2. **Synthetic `%State` fields were injected at `field_index_map.len()`.**
+   `field_index_map` is name-keyed, so a diamond import — which splices the
+   same top-level `let` twice (top-level lets carry no dedup key, see
+   `dedup_items_with_origins`) — makes it shorter than the parallel
+   `field_types`/`field_briev_types` vectors. The injected fields (i64 arena
+   triples) then reused a live field's index AND its recorded width: with a
+   tail `i8` field the arena base landed on that slot and `store i8 <base>`
+   was invalid IR.
+3. **`analyze_arena_need` ignored the explicit source argument.**
+   `Alloc#(size, Malloc)` (used by `std/coll_arena.bv`) was walked with the
+   scope default, so a transaction-node `Alloc#` marked `needs_arena` even
+   when it explicitly asked for libc allocation.
+
+### Fix
+
+- The hosted arena is now an independent anonymous `mmap` mapping
+  (`SYS_mmap`), grown with `mremap(MAYMOVE)` and released with `munmap` — it
+  never touches the program break. Freestanding (`@embedded_heap`) and
+  non-Linux (`@malloc`/`@realloc`) paths are unchanged.
+- Synthetic fields are injected via `inject_synthetic_field`, which takes the
+  index from `field_types.len()` (the field sequence) and records the type in
+  lockstep with `push_field_type`. The map is a lookup, never the slot source.
+- `alloc_strategy_for` resolves an `Alloc#`'s explicit source (`Arena` /
+  `Malloc` / `Alloca` / custom) before the scope default; only `Arena` may set
+  `needs_arena`.
+
+### Regression pins
+
+- `src/backend/llvm/crash_regressions.rs::arena_injection_uses_the_field_list_not_the_name_map`
+  — duplicate top-level lets + tail `i8` + arena compiles to valid IR.
+- `...::hosted_arena_is_mmap_backed_not_brk` — the emitted IR contains the
+  `mmap` syscall and no `brk`.
+- `src/analysis/allocation.rs` `explicit_malloc_source_does_not_enable_arena`
+  / `explicit_arena_source_enables_arena`.
+- `tests/daily_use_smoke.rs::arena_folded_loop_uses_arena` runs the hosted
+  arena program clean and asserts no `brk`.
+
+### Separate defect discovered while reproducing (OPEN — not fixed here)
+
+An exact-width `i8` state field that is **written in a counter/folded loop**
+still emits invalid IR in the loop latch, with or without the arena:
+
+```briev
+type Small: Int { spec Bits: 8; };
+let x: Int = 0;
+let flag: Small = 0;
+node churn [x < 3][x == 3] {
+    flag = 1;
+    x = x + 1;
+    when x == 3 { println!(x); };
+    term;
+};
+```
+
+`error: the compiler produced invalid IR … '%t18' defined with type 'i64' but
+expected 'i8'`, at `.vd0_latch: %bl11 = select i1 true, i8 %t18, i8 %t18` where
+`%t18 = add i64 0, 1`. The value-carrying latch (`counter.rs`, the `select i1
+true, <ty> <val>, <ty> <val>` at `emit_countable_latch`) types the incoming word
+from the destination slot's width but leaves the initialising constant at i64.
+This is arena-independent (reproduced with no `Alloc#` at all) and is tracked
+separately from #221.
+
+## 2026-12-03 — `defer` flushed before a tail-call boundary expression (issue #214, FIXED)
+
+A `defer` in a block that exits via a **tail call** (`term f()`) ran its cleanup
+**before** the callee — the opposite of the interpreter's order. The non-tail
+binding shape (`let r = f(); term r;`) was already correct, so the defect was
+masked until a real program used the direct-call form.
+
+### Reproduction
+
+```briev
+import "std/io.bv";
+defn inner() [true][term >= 0] -> Int { print_str("inner "); term 0; };
+defn outer_tail() [true][term >= 0] -> Int {
+    print_str("enterA "); defer { print_str("deferA "); }; term inner();
+};
+defn outer_bind() [true][term >= 0] -> Int {
+    print_str("enterB "); defer { print_str("deferB "); }; let r: Int = inner(); term r;
+};
+```
+
+Before: `outer_tail → enterA deferA inner` (wrong), `outer_bind → enterB inner
+deferB` (right). The emitted IR for `outer_tail` was
+`call print("enterA"); call print("deferA"); call @inner(); ret` — cleanup ahead
+of the boundary call.
+
+### Root cause
+
+`src/backend/llvm/emit_hir_stmt.rs::emit_term_value` (and the AST opt-out
+counterpart in `src/backend/llvm/emit_stmt.rs`, `Statement::Term`) called
+`flush_defer_cleanup` **before** emitting the boundary value expression:
+
+```rust
+if val.is_some() && backend.fun.inline_member_exit.is_none() {
+    emit_web_flush_batch(...);
+    backend.flush_defer_cleanup(...);   // ← ran before `term <expr>`'s value
+}
+```
+
+When the value is itself a call (`term inner()`), flushing first reordered the
+callee's side effects after the cleanup and let the boundary call retain
+tail-call semantics. The interpreter is the reference and does the opposite:
+`eval.rs` `Term(Some(v))` evaluates `v`, then `run_body_once` drains the defer
+stack (`interpreter/mod.rs:521`). The `let r = f(); term r;` shape was already
+correct only because the call had already happened in the `let` — the boundary
+value was a bare identifier.
+
+### Fix
+
+Evaluate the boundary expression first, then flush defers, then emit the
+return (`emit_term_value`). A pending defer therefore keeps the caller's frame
+alive across the call — no tail-call optimization — so cleanup runs after the
+callee returns. The flush is skipped for a lowered self-tail loop
+(`tail_loop_backedge`): that path has already branched to its header with no
+frame exit here, and defn-with-`defer` is excluded from loop lowering
+(`has_cleanup_or_boundary`, `src/hir/tail_recursion.rs`). The flush predicate is
+centralized in `term_exit_runs_defer_cleanup`; the value emission is extracted
+to `emit_term_value_expr` (Praetor complexity budget).
+
+### Regression pin
+
+`tests/tier1/defer_tail_call.bv` (+ `.golden`, pins
+`enterA inner [deferA]|enterB inner [deferB]`) and
+`tests/defer_tail_call.rs` (E2E build+link+run, plus an IR-order assertion that
+the defer print follows the `@inner()` call in `@outer_tail`).
 ## 2026-12-03 — unused `Result` binding in a nested defn released as a collection (issue #211, FIXED)
 
 An **unused `let` binding of a `Result`** returned by a `defn` that frees a

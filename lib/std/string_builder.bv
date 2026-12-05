@@ -19,14 +19,9 @@
 // the Data→String door copy it, free the intermediate.
 //
 // Public surface: new_builder / with_capacity / append_char / append_str /
-// append_int / append_bool / append_float / builder_to_string /
-// into_string / clear / len / is_empty / capacity. The object no longer
-// exposes a `buffer` field: every former `sb.buffer` reader now calls
-// `builder_to_string(sb)`. The builder's conversion is `builder_to_string`
-// (not `to_string`) because `string.bv` defines `to_string(Int)` and a
-// shared-namespace import would collide. `into_string` (consuming:
-// builder_to_string + builder_free) is the terminal form for a builder
-// that is NOT reused.
+// append_int / append_bool / append_float / to_string / clear / len /
+// is_empty / capacity. The object no longer exposes a `buffer` field: every
+// former `sb.buffer` reader now calls `to_string(sb)`.
 
 // ===== STRUCT DEFINITION =====
 
@@ -147,7 +142,7 @@ defn append_float(builder: StringBuilder, f: Float)
 
 // to_string - copy the buffered bytes ONCE into a fresh owned String. The
 // builder is left usable; the returned String shares nothing with it.
-defn builder_to_string(builder: StringBuilder)
+defn to_string(builder: StringBuilder)
     [true]
     [CharCount#(term) == builder.chars && term::Length == builder.used]
     -> String
@@ -162,39 +157,35 @@ defn builder_to_string(builder: StringBuilder)
     term owned;
 };
 
-// clear - reset the builder to empty, keeping its capacity for reuse.
-defn clear(builder: StringBuilder) [true][term.used == 0 && term.chars == 0] -> StringBuilder {
-    term StringBuilder { ptr: builder.ptr, used: 0, cap: builder.cap, chars: 0 };
-};
-
-// builder_free - release the builder's Malloc#'d byte buffer.
-//
-// 2026-12-04 (#216): the buffer comes from Malloc# (not Alloc#), so it is NOT
-// reclaimed with the arena — a builder discarded without this call leaks its
-// final block. Call it exactly once, after the last append/to_string and only
-// when the builder will not be reused; `to_string` copies, so the String it
-// returned stays valid. `ptr` is not zeroed, so a second call would double-free.
+// builder_free - release the builder's backing buffer. Call exactly once,
+// after the last to_string/builder_to_string and only when the builder will
+// not be reused. The buffer comes from Alloc# (not Malloc#), so it is tracked
+// by the region; this explicit free matters for escape-barrier callables.
+// 2026-12-04 (#216 follow-up): terminal conversion sites that discard the
+// builder must release the backing; otherwise each completed builder retains
+// its buffer for the process lifetime.
 defn builder_free(builder: StringBuilder) [true] -> Void {
     Free#(builder.ptr as Ptr);
     term;
 };
 
-// into_string - to_string + builder_free: for a builder that is NOT reused.
-//
-// 2026-12-04 (#216 follow-up): every terminal conversion site converts and
-// then lets the builder die — but nothing released the final Malloc block,
-// so each completed builder retained up to ~2×n bytes for the process
-// lifetime. into_string is the consuming form: same contract as to_string,
-// plus the buffer release. A builder that is appended to after the call
-// must keep to_string (builder_free makes a later append a use-after-free).
+// into_string - builder_to_string + builder_free: for a builder that is NOT
+// reused. Same contract as builder_to_string, plus the buffer release. A
+// builder that is appended to after the call must keep builder_to_string
+// (builder_free makes a later append a use-after-free).
 defn into_string(builder: StringBuilder)
     [true]
     [CharCount#(term) == builder.chars && term::Length == builder.used]
     -> String
 {
-    let s: String = builder_to_string(builder);
+    let s: String = to_string(builder);
     builder_free(builder);
     term s;
+};
+
+// clear - reset the builder to empty, keeping its capacity for reuse.
+defn clear(builder: StringBuilder) [true][term.used == 0 && term.chars == 0] -> StringBuilder {
+    term StringBuilder { ptr: builder.ptr, used: 0, cap: builder.cap, chars: 0 };
 };
 
 // ===== METADATA =====

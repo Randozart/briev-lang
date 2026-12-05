@@ -76,10 +76,36 @@ fn collection_element_reads_do_not_escape_their_container() {
     assert_memcheck_if_available(&binary);
 }
 
-/// 2026-12-04: the 2-arg `Alloc#(need, Malloc)` form is a pool selector, not
-/// a lifetime question. Before the fix the walker's `unsupported()` call made
-/// every callable using the 2-arg form an escape barrier, so the region was
-/// suspended on entry and each call leaked the allocation it had just made.
+/// 2026-12-04 (#218): a callable that builds a String and prints it must lower
+/// as a reclaimable region. Print# is a write-only sink and write(2) borrows
+/// synchronously, so neither retains the payload. While either was recorded as
+/// an escape, `step` became a barrier and every iteration's allocation went
+/// through untracked malloc, so resident memory grew linearly with the print
+/// count.
+#[test]
+fn printed_allocations_are_reclaimed() {
+    let (_directory, binary) = build_native_fixture("reclamation_printed_allocation");
+    let result = Command::new("timeout")
+        .arg("60")
+        .arg(&binary)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "printed allocations grew without bound: {:?}: {}",
+        result.status,
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        result.stdout.ends_with(b"printed_regions_ok\n"),
+        "missing completion marker; output tail: {}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+}
+
+/// 2026-12-05 (#220 R3): the 2-arg `Alloc#` form (pool selector) is not a
+/// lifetime — it must not be an escape barrier. The arena-pool fixture
+/// allocates through the 2-arg form in a loop and pins that RSS stays flat.
 #[test]
 fn two_arg_alloc_is_not_an_escape_barrier() {
     let (_directory, binary) = build_native_fixture("reclamation_arena_pool");
@@ -102,12 +128,12 @@ fn two_arg_alloc_is_not_an_escape_barrier() {
     );
 }
 
-/// 2026-12-04: `into_string` is the consuming builder form (to_string +
-/// builder_free). Under the native region model the builder's Malloc block
-/// is reclaimed with the owning region even without the call; the explicit
-/// release matters for escape-barrier callables, where it is the only
-/// release point. This loop pins that the build-and-convert shape stays
-/// RSS-flat and that Malloc# blocks remain region-tracked.
+/// 2026-12-04 (#220 R4b): `into_string` is the consuming builder form
+/// (builder_to_string + builder_free). Under the native region model the
+/// builder's Malloc block is reclaimed with the owning region even without
+/// the call; the explicit release matters for escape-barrier callables, where
+/// it is the only release point. This loop pins that the build-and-convert
+/// shape stays RSS-flat and that Malloc# blocks remain region-tracked.
 #[test]
 fn string_builder_conversions_stay_a_reclaimable_region() {
     let (_directory, binary) = build_native_fixture("reclamation_string_builder");
@@ -130,10 +156,10 @@ fn string_builder_conversions_stay_a_reclaimable_region() {
     );
 }
 
-/// 2026-12-04: `coll_resize` abandoned the old backing on every growth —
-/// the new block was allocated and the old one never released. The owns
-/// check mirrors `coll_destroy`: Malloc-owned backings are freed, arena-
-/// owned blocks are retired until the arena resets.
+/// 2026-12-04 (#220 R4a): `coll_resize` must `Free#` the abandoned backing
+/// after the `Copy#`, guarded by `coll_arena_owns`. The fixture resizes a
+/// collection in a loop and pins that RSS stays flat — the pre-fix shape
+/// leaked one old backing per iteration (exit 3, not 0).
 #[test]
 fn coll_resize_releases_the_abandoned_backing() {
     let (_directory, binary) = build_native_fixture("reclamation_coll_resize");
@@ -151,34 +177,6 @@ fn coll_resize_releases_the_abandoned_backing() {
     );
     assert!(
         stdout.ends_with("resize_regions_ok\n"),
-        "unexpected tail: {:?}",
-        &stdout[stdout.len().saturating_sub(64)..]
-    );
-}
-
-/// 2026-12-04: printing is a synchronous write sink — the callee borrows its
-/// argument and never retains it. Modelling the printed argument as escaping
-/// made every printing function an escape barrier, so its frame was suspended
-/// on entry and each call leaked the string it had just built (#218). The
-/// fixture samples its own RSS across 50k build-and-print iterations and fails
-/// when the region's frame is not reclaimed.
-#[test]
-fn printing_a_locally_built_string_stays_a_reclaimable_region() {
-    let (_directory, binary) = build_native_fixture("reclamation_print_loop");
-    let result = Command::new("timeout")
-        .arg("120")
-        .arg(&binary)
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&result.stdout);
-    assert!(
-        result.status.success(),
-        "print-loop RSS probe failed ({:?}):\n{}",
-        result.status,
-        stdout
-    );
-    assert!(
-        stdout.ends_with("print_regions_ok\n"),
         "unexpected tail: {:?}",
         &stdout[stdout.len().saturating_sub(64)..]
     );

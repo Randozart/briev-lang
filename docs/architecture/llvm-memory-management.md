@@ -1295,11 +1295,16 @@ storage provenance, the container's owner became an escape barrier, and the
 frame was suspended without reclaiming the storage (the load-harness collector's
 per-sample leak). `container_storage` is the sole exclusion set; add any future
 storage-only relation to it rather than to `memory`. Intrinsic helper effects enter the graph through the
-shared `intrinsic_helpers` registry: a union of the intrinsic's arguments
-conservatively feeds every helper parameter and the helper result feeds the
-intrinsic result. A helper whose body is unavailable rejects closed ownership.
-This also models persistent output-buffer publication, so a region that prints
-is not closed.
+shared `intrinsic_helpers` registry: every helper body joins the intrinsic's
+call closure (so its allocations and escapes are modeled) and the helper result
+feeds the intrinsic result. A helper whose body is unavailable rejects closed
+ownership. Intrinsic arguments are **not** fed into helper parameters: the
+registry has no positional ABI mapping, and a union across helpers crossed
+type-incompatible sinks — a printed String reached the byte-level
+`stdout_byte`, whose body stores its parameter into the global stdout buffer,
+falsely escaping the value (#218). Entering each helper with opaque inputs
+keeps the persistent-output-buffer publication (so a region that prints is not
+closed) without inventing cross-type aliases.
 
 The LLVM consumer pushes a separate private closed-owner record beside the
 ordinary three-pointer frame. Allocation adoption selects the nearest closed
@@ -1376,3 +1381,127 @@ changing. A scalar argument forwarded alongside a local receiver therefore
 leaves the caller's allocation region active. A receiver passed through an
 incoming projection retains the publication barrier. The separate escape
 analysis still determines whether a local actually survives its caller.
+
+## Optional `Alloc#` source and scalar-projection release (2026-12-04, #221/#220)
+
+The reclamation walk modelled `Alloc#`/`Malloc#` as a one-argument intrinsic
+and marked any other arity `unsupported`. The stdlib's explicit-source form
+`Alloc#(need, Malloc)` (`coll_alloc`, `coll_resize`) therefore unclassified
+its enclosing callable, and `unsupported` propagates up every caller's call
+closure — `coll_resize`, `coll_arena_begin` and the whole TUI render path were
+never classified, so `tui_draw` lowered as INHERIT under the `tui_*` barriers
+(no active region; `region_malloc`/`adopt` degrade to untracked `malloc`).
+Both walks now accept one or two arguments; only a missing or three-plus form
+is unmodeled — the same precedence `analyze_arena_need` gained in #221.
+
+Separately, a proven-fresh call used only as the receiver of a scalar
+projection (`build(k)::Length`, `xs::Count`) is read and dropped in one
+statement with no local for the scope sweep. `hoist_scalar_reflect_owner`
+binds the receiver, reads the projection into a second local, and releases the
+receiver before the enclosing statement (including `term`/tail). Freshness is
+the per-callable `fresh`/`ok_fresh` fact; scalar-ness is the reflector-name
+family the walk already treats as non-aliasing. A borrow-returning call is
+never bound. Reclaiming the builder struct images allocated under the
+transcript-publishing barriers is a separate, open transfer problem.
+
+A function whose result is a fresh owned pointer (`String`/`Ptr`) is a
+**transfer region** when the reclamation graph proves a closure-owned
+allocation reaches the return and is not a `container_storage` backing. The
+region frees its internal allocations at exit and calls
+`__briev_region_transfer` on the returned pointer before leaving: the value's
+record is re-homed into the parent frame, so the caller's region owns it (or
+the value is returned untracked when the caller has no region). This lets a
+`String` producer reclaim its builder/buffer internals without freeing the
+value it hands back. `ReclamationPlan.transfer_returns` carries the set; it is
+always a subset of `regions`. Barriers (functions that publish into the
+transcript or a global) are not transfer regions — their transients remain
+untracked until escape-partitioned region ownership exists.
+
+## Escape-partitioned ownership (2026-12-04, #221)
+
+A callable that is a transfer region in its **own** root is no longer demoted to
+a barrier by another root's escape proof. The own-root proof is a property of
+the callable's body: no allocation it owns reaches its own globals or incoming
+storage, and its result is a fresh pointer the transfer re-homes. When a caller
+stores the returned value in `%State`, the *caller's* root sees the allocation
+reach a global and marks an escape barrier; that escape is the caller's and is
+handled by `__briev_region_transfer` at the return, so it must not suspend the
+producer and strand its transient backing. `Accumulator.own_transfer` records
+the own-root transfer regions; `analyze` retains them out of `barriers` after
+the union. Undo by dropping `own_transfer`; the union's conservative
+classification returns.
+
+Two classification gaps were closed so the proof reaches the builders:
+
+- **Enum variant constructors.** `constructor_key` stripped a `.` qualifier, but
+  a variant is spelled `Role::Assistant`; every callable that built an enum
+  value was `unsupported`, and `unsupported` propagates up every caller's call
+  closure. Both walks now strip `::` as well, modelling a variant construction
+  as a fresh aggregate of the current callable.
+- **Unresolved type reads.** `binary`, `unary`, `indexed_base` and `cast`
+  marked a callable `unsupported` whenever `expression_type` returned `None`.
+  `struct`-field reads resolve to no type in the reclamation universe, so every
+  `struct`-field comparison, `List` index or cast unclassified its whole
+  callable. A resolution gap is not evidence of a user-operator effect: the
+  operands are captured conservatively (their storage may be observed) without
+  unclassifying the callable. Only a resolved type with user operators still
+  unclassifies.
+
+A recursive helper that returns a fresh `String` still cannot be a transfer
+region (a return epilogue would block tail-call elimination) and remains a
+barrier under another root's escape proof; its intermediate concatenation
+storage is bounded by the transcript size in practice.
+
+## Iteration regions (2026-12-05, #223)
+
+A fresh value returned by a callable and dropped by its caller was never
+reclaimed when the enclosing loop was a direct self-tail recursion: the
+recursion guard refuses a region because its frame `alloca` blocks LLVM
+tail-call elimination, so a `Mode::Inherit` caller with no entry region made
+every dropped value a plain `malloc` (RSS grew linearly, valgrind reported it
+definitely lost).
+
+A **direct self-tail recursion has a proved iteration-boundary consumer** — the
+tail-loop lowering already turns the self-call into a parameter-store + loop
+backedge. When
+
+- the tail-recursion proof classifies the defn `TailRecursive` (every self-call
+  in tail position) and no other callable can reach it back,
+- the ordinary region obligations hold: the call closure is classified, it
+  allocates, and none of its allocations can be reached from the returned
+  value or from incoming storage (self-call arguments are copied into the
+  callee's parameters, so an owned value passed to the next iteration refuses
+  the candidate),
+
+the defn becomes an **iteration region**: `ReclamationPlan.iteration_regions`
+records it (always a subset of `regions`), and the backend
+
+- enables the tail-loop lowering for it (`tail_loop_enabled`),
+- emits the frame allocas in the loop's entry block (reused, never growing),
+- emits `__briev_region_enter[_closed]` at the head of the loop body and
+  `__briev_region_leave` at the backedge, immediately before the parameter
+  stores + `br`,
+- leaves the ordinary `ret` leave for non-backedge (base-case) returns, so
+  every path leaves exactly once.
+
+When the closure contains a barrier or grower the region is also **closed**
+(`closed_regions`), which is what lets a parse tree allocated beneath
+`coll_alloc`'s suspend be owned and freed per iteration. The backend
+intersects `iteration_regions` with the functions it actually loop-lowered
+(`LlvmContext::iteration_regions`); a disagreement falls back to the ordinary
+region handling, never to a recursive frame. Undo by dropping the frontend
+branch and the backend mode; recursive allocating defns return to INHERIT.
+
+Measured on `/tmp/opencode/repro223.bv` (peak RSS, release, `RLIMIT_AS`
+1.5 GB):
+
+| case | N=1 000 | N=100 000 | N=1 000 000 |
+|---|---:|---:|---:|
+| alloc | 1 960 KB | 1 868 KB | 1 784 KB |
+| concat | 1 900 KB | 1 936 KB | 1 948 KB |
+| json | 1 964 KB | 1 868 KB | 1 868 KB |
+
+Valgrind `--leak-check=full`: ~0 per-iteration bytes lost (the residual
+constant ~230 bytes in 10 blocks is `arg()`'s process-lifetime copy of argv on
+the module-global variant); outputs match the reference for every case, and
+the no-global (entry-region) variant stays correct and valgrind-clean.

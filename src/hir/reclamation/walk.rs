@@ -890,15 +890,21 @@ impl Builder<'_> {
 
     fn indexed_base(&mut self, expression: &HirExpr) -> Node {
         let value = self.expression(expression);
-        if self
-            .expression_type(expression)
-            .is_none_or(|ty| self.has_user_operators(&ty))
-        {
-            self.unsupported();
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!("reclamation HIR unsupported {}", self.owner);
+        match self.expression_type(expression) {
+            Some(ty) if self.has_user_operators(&ty) => {
+                self.unsupported();
+                if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                    eprintln!("reclamation HIR unsupported {}", self.owner);
+                }
+                self.capture(&[value]);
             }
-            self.capture(&[value]);
+            None => {
+                // 2026-12-04: parity with the AST walk — an unresolved base type
+                // is a type-resolution gap, not a user-operator effect. Capture
+                // conservatively without unclassifying the callable.
+                self.capture(&[value]);
+            }
+            Some(_) => {}
         }
         value
     }
@@ -939,23 +945,7 @@ impl Builder<'_> {
         let left = self.expression(lhs);
         let right = self.expression(rhs);
         let result = self.binary_value(operator, left, right);
-        if self.expression_type(lhs).is_none() || self.expression_type(rhs).is_none() {
-            self.unsupported();
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!("reclamation HIR unsupported {}", self.owner);
-            }
-            self.capture(&[left, right]);
-        }
-        if self
-            .expression_type(lhs)
-            .is_some_and(|ty| self.has_user_operators(&ty))
-        {
-            self.unsupported();
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!("reclamation HIR unsupported {}", self.owner);
-            }
-            self.capture(&[left, right]);
-        }
+        self.note_operand_effects(lhs, rhs, left, right);
         if matches!(
             operator,
             BinaryOpKind::Eq
@@ -977,6 +967,27 @@ impl Builder<'_> {
             self.graph.copy(allocation, result);
         }
         result
+    }
+
+    /// 2026-12-04: parity with the AST walk — see `note_operand_effects` there.
+    fn note_operand_effects(
+        &mut self,
+        lhs: &HirExpr,
+        rhs: &HirExpr,
+        left: Node,
+        right: Node,
+    ) {
+        let lhs_ty = self.expression_type(lhs);
+        let rhs_ty = self.expression_type(rhs);
+        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
+            self.unsupported();
+            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                eprintln!("reclamation HIR unsupported {}", self.owner);
+            }
+            self.capture(&[left, right]);
+        } else if lhs_ty.is_none() || rhs_ty.is_none() {
+            self.capture(&[left, right]);
+        }
     }
 
     fn binary_value(&mut self, operator: BinaryOpKind, left: Node, right: Node) -> Node {
@@ -1011,14 +1022,16 @@ impl Builder<'_> {
 
     fn unary(&mut self, operator: UnaryOpKind, expression: &HirExpr) -> Node {
         let value = self.expression(expression);
-        if self
-            .expression_type(expression)
-            .is_none_or(|ty| self.has_user_operators(&ty))
-        {
+        let ty = self.expression_type(expression);
+        if ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
             self.unsupported();
             if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
                 eprintln!("reclamation HIR unsupported {}", self.owner);
             }
+            self.capture(&[value]);
+        } else if ty.is_none() {
+            // 2026-12-04: parity with the AST walk — resolution gap, not a
+            // user-operator effect.
             self.capture(&[value]);
         }
         if operator == UnaryOpKind::Not {
@@ -1240,16 +1253,10 @@ impl Builder<'_> {
         let mut value = self.graph.unknown_value();
         self.graph.copy(original, value);
         let Some(source) = self.expression_type(expression) else {
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!(
-                    "reclamation HIR unknown cast source in {}: {expression:?}",
-                    self.owner
-                );
-            }
-            self.unsupported();
-            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                eprintln!("reclamation HIR unsupported {}", self.owner);
-            }
+            // 2026-12-04: parity with the AST walk — an unresolved cast source
+            // is a resolution gap; capture conservatively without
+            // unclassifying the callable.
+            self.capture(&[original]);
             return value;
         };
         if self.has_user_operators(&source) || self.has_user_operators(target) {
@@ -1367,41 +1374,31 @@ impl Builder<'_> {
         result
     }
 
-    fn intrinsic_helper_effects(&mut self, intrinsic: &str, args: &[Node], result: Node) {
-        let helpers = crate::analysis::defn_liveness::intrinsic_helpers(intrinsic);
-        if helpers.is_empty() {
-            return;
-        }
-        let arguments = self.helper_argument_node(intrinsic, args);
-        for helper in helpers {
-            self.record_helper_effect(helper, arguments, result);
-        }
-    }
-
-    /// The node standing for the intrinsic's arguments inside its helper
-    /// family, or `None` when the family must not model argument escape.
+    /// 2026-11-11: include backend-inserted helper effects from the shared
+    /// intrinsic-helper registry. The registry carries no positional ABI
+    /// mapping, so each helper body enters the intrinsic's call closure (its
+    /// allocations and escapes are modeled) and its result feeds the intrinsic
+    /// result.
     ///
-    /// 2026-12-04 (#218 generalised): a write sink is a synchronous write —
-    /// the callee borrows the buffer for the duration of the call and retains
-    /// nothing. The sink registry is data (config/memory-effects.toml
-    /// `[write_sinks]`), not a Rust name match: its helper family roots
-    /// liveness but must not model argument escape, which would barrier every
-    /// owner of a written value. Liveness edges are recorded separately by
-    /// `record_helper_effect`; only the argument copy is withheld. Undo:
-    /// delete the `[write_sinks]` section so every intrinsic shares one
-    /// argument node again.
-    fn helper_argument_node(&mut self, intrinsic: &str, args: &[Node]) -> Option<Node> {
-        if self.graph.is_write_sink(intrinsic) {
-            return None;
+    /// 2026-12-04 (#218): do NOT feed a union of the intrinsic's arguments into
+    /// every helper parameter. The union crossed type-incompatible helpers — a
+    /// printed String was routed into the print family's byte-level
+    /// `stdout_byte(b: Int)`, whose body stores its parameter into the global
+    /// stdout buffer. That made the printed value look globally reachable and
+    /// forced every build-and-print callable to an escape barrier. Registry
+    /// helpers are sinks/scanners that own their fresh results (e.g.
+    /// `briev_str_substr` allocates and copies), so entering their bodies with
+    /// opaque inputs models their real effects without inventing cross-type
+    /// aliases. A helper whose body is unavailable still rejects closed-call
+    /// ownership via `unmodeled_helpers`.
+    fn intrinsic_helper_effects(&mut self, intrinsic: &str, result: Node) {
+        let helpers = crate::analysis::defn_liveness::intrinsic_helpers(intrinsic);
+        for helper in helpers {
+            self.record_helper_effect(helper, result);
         }
-        let arguments = self.graph.unknown_value();
-        for arg in args {
-            self.graph.copy(*arg, arguments);
-        }
-        Some(arguments)
     }
 
-    fn record_helper_effect(&mut self, helper: &str, arguments: Option<Node>, result: Node) {
+    fn record_helper_effect(&mut self, helper: &str, result: Node) {
         let Some(callable) = self.graph.callables.get(helper).cloned() else {
             self.graph.unmodeled_helpers.insert(self.owner.into());
             return;
@@ -1412,11 +1409,6 @@ impl Builder<'_> {
             .unwrap()
             .calls
             .insert(helper.into());
-        if let Some(arguments) = arguments {
-            for param in callable.params {
-                self.graph.copy(arguments, param);
-            }
-        }
         self.graph.copy(callable.result, result);
         build_owner(self.graph, helper);
     }
@@ -1426,23 +1418,17 @@ impl Builder<'_> {
         if !self.graph.bodies.contains_key(target) {
             return;
         }
-        let args = arguments
-            .iter()
-            .map(|arg| {
-                let parameter =
-                    projection_root_and_path(arg).and_then(|(root, _)| match &root.kind {
-                        HirExprKind::Identifier(name) => self.parameter_index(name),
-                        _ => None,
-                    });
-                let local = match &arg.kind {
-                    HirExprKind::Identifier(name) if !self.param_names.contains(name) => {
-                        self.bindings.get(name).copied()
-                    }
-                    _ => None,
-                };
-                Argument { parameter, local }
-            })
-            .collect();
+        let args = arguments.iter().map(|arg| {
+            let parameter = projection_root_and_path(arg).and_then(|(root, _)| match &root.kind {
+                HirExprKind::Identifier(name) => self.parameter_index(name),
+                _ => None,
+            });
+            let local = match &arg.kind {
+                HirExprKind::Identifier(name) if !self.param_names.contains(name) => self.bindings.get(name).copied(),
+                _ => None,
+            };
+            Argument { parameter, local }
+        }).collect();
         self.graph.publication.call(self.owner, target, args);
     }
 
@@ -1454,12 +1440,7 @@ impl Builder<'_> {
     }
 
     fn parameter_index(&self, name: &str) -> Option<usize> {
-        self.graph
-            .bodies
-            .get(self.owner)?
-            .0
-            .iter()
-            .position(|(param, _)| param == name)
+        self.graph.bodies.get(self.owner)?.0.iter().position(|(param, _)| param == name)
     }
 
     fn free_member_target(&self, name: &str, arguments: &[HirExpr]) -> Option<String> {
@@ -1553,21 +1534,19 @@ impl Builder<'_> {
 
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {
         let result = self.graph.unknown_value();
-        self.intrinsic_helper_effects(name, args, result);
-        if self.graph.is_write_sink(name) {
-            // 2026-12-04 (#218 generalised): a write sink (config/memory-
-            // effects.toml [write_sinks]) is observable — the DCE guard
-            // comes from the signature table — but it retains nothing, so
-            // nothing more is modelled. The old "Print#" arm was this same
-            // rule hardcoded for one intrinsic.
-            return result;
-        }
+        self.intrinsic_helper_effects(name, result);
         match name {
             "Alloc#" | "Malloc#" => {
-                // 2026-12-04 (#220): the optional second argument (`Malloc`,
-                // `Arena`, …) selects a pool, not a lifetime. The lifetime
-                // question is identical to the 1-arg form, so the pool argument
-                // must not make the owner an escape barrier.
+                // 2026-12-04 (#221): parity with the AST walk — the optional
+                // second argument names the allocation source and does not
+                // change the block's reclamation identity. Only a missing or
+                // 3+-argument form is unmodeled.
+                if args.is_empty() || args.len() > 2 {
+                    self.unsupported();
+                    if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                        eprintln!("reclamation HIR unsupported {}", self.owner);
+                    }
+                }
                 return self.graph.allocation(self.owner);
             }
             "Free#" => {}
@@ -1596,6 +1575,11 @@ impl Builder<'_> {
                         .constraints
                         .push(Constraint::Syscall(*number, args[1..].to_vec()));
                 }
+            }
+            "Print#" => {
+                // 2026-12-04 (#218): parity with the AST walk — Print# is a
+                // write-only sink (write(2) copies the bytes, retains nothing),
+                // so its contents do not escape. Liveness stays separate.
             }
             "Environ#" => {
                 self.graph.points[result].insert(result);

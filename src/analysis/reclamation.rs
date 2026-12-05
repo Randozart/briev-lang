@@ -46,6 +46,22 @@ pub struct ReclamationPlan {
     /// 2026-11-09: per publisher, whether each call site's receiver argument is
     /// a non-escaping local of the caller (safe to inherit).
     pub publish_sites: BTreeMap<String, Vec<bool>>,
+    /// 2026-12-04 (#221/#220): regions whose result is a fresh owned pointer
+    /// (a String producer). The region owns and frees its internal
+    /// allocations; the backend unlinks the returned pointer from the frame
+    /// before leaving, transferring it to the caller (which adopts or releases
+    /// it). A subset of `regions`. Undo by dropping this field and the
+    /// classification branch; the transfer regions fall back to INHERIT.
+    pub transfer_returns: BTreeSet<String>,
+    /// 2026-12-05 (#223): regions whose frame is scoped to one LOOP ITERATION
+    /// of a direct self-tail-recursive callable. The backend lowers the
+    /// callable with the existing tail-loop lowering (its only proven
+    /// iteration-boundary consumer) and enters/leaves the frame at the loop
+    /// head and backedge, so a value the caller drops each iteration is
+    /// reclaimed then instead of at the enclosing activation's exit. A subset
+    /// of `regions`. Undo by dropping this field and the classification
+    /// branch; the callables fall back to the recursion refusal (INHERIT).
+    pub iteration_regions: BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -121,6 +137,12 @@ struct Graph {
     /// lowering calls the resize helper, which is a barrier that suspends the
     /// enclosing region; a closed region must therefore own across it.
     growers: BTreeSet<String>,
+    /// 2026-12-05 (#223): top-level defns whose direct self-calls are all in
+    /// tail position (`analysis::tail_recursion` class `TailRecursive`). A
+    /// member may become an iteration region only when it is also free of any
+    /// other cycle back to itself. Set once per `analyze`, before root
+    /// classification.
+    self_tail: BTreeSet<String>,
 }
 
 impl Default for Graph {
@@ -157,13 +179,20 @@ impl Default for Graph {
             publish_call_args: BTreeMap::new(),
             unmodeled_helpers: BTreeSet::new(),
             growers: BTreeSet::new(),
+            self_tail: BTreeSet::new(),
         }
     }
 }
 
 impl Graph {
     fn constructor_key(&self, name: &str) -> Option<String> {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
+        // 2026-12-04: an enum variant constructor is spelled with a `::`
+        // qualifier (`Role::Assistant`), not a `.` field access. Stripping only
+        // on `.` left every variant constructor unclassified, so any callable
+        // that built an enum value became `unsupported` and propagated to a
+        // barrier. Recognize both separators so the leaf matches the
+        // registered variant name.
+        let leaf = name.rsplit([':', '.']).next().unwrap_or(name);
         self.constructors.contains(leaf).then(|| leaf.into())
     }
 
@@ -322,24 +351,18 @@ impl Graph {
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
-        // The platform table describes synchronous borrowing interfaces. An
-        // unknown number remains capturing; this is never a helper-name rule.
-        //
-        // 2026-12-04 (#218): a synchronously-borrowing interface copies its
-        // buffers during the call and retains nothing, so it licenses
-        // reclamation of the arguments' owned contents. The old body marked
-        // the argument as escaping even in the borrowed case (contents when
-        // borrowed, points otherwise — both escape), which made every tracked
-        // buffer handed to a write/read barrier its owner: a build-and-print
-        // loop leaked unboundedly. Unknown and unproved numbers stay
-        // capturing, as before.
+        // The platform table describes synchronous borrowing interfaces. A
+        // borrowing syscall copies or reads its user buffers during the call
+        // and retains nothing (write/read/getrandom/...), so the arguments do
+        // NOT escape — the caller's region may reclaim them. An unknown number
+        // remains capturing; this is never a helper-name rule.
         let numbers = &self.constants[number];
-        if !self.inexact_constants.contains(&number)
+        let borrowed = !self.inexact_constants.contains(&number)
             && !numbers.is_empty()
             && numbers
                 .iter()
-                .all(|number| self.syscall_borrows(*number, args))
-        {
+                .all(|number| self.syscall_borrows(*number, args));
+        if borrowed {
             return false;
         }
         let mut refs = NodeSet::new();
@@ -390,6 +413,11 @@ impl Graph {
                 .or_insert("intrinsic effects are not modelled".into());
         }
         let publishers: BTreeSet<String> = self.incoming_store_owners.iter().cloned().collect();
+        for name in publishers.iter() {
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("publishes storage into a receiver parameter".into());
+        }
         plan.publish_only = publishers
             .difference(&plan.escape_barriers)
             .cloned()
@@ -398,11 +426,6 @@ impl Graph {
         // here. analyze() may drop a publisher proven safe at every call site.
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
-        for name in publishers.iter() {
-            plan.reasons
-                .entry(name.clone())
-                .or_insert("publishes storage into a receiver parameter".into());
-        }
         for (name, callable) in &self.callables {
             self.classify(name, callable, &mut plan);
         }
@@ -448,6 +471,132 @@ impl Graph {
             .contains(&local)
     }
 
+    /// 2026-12-04 (#221/#220): true when `name`'s result lowers to a single
+    /// pointer (`String`/`Ptr`), so the returned allocation can be unlinked by
+    /// value at the frame boundary. A handle return (`List`, i64) cannot.
+    fn returns_pointer(&self, name: &str) -> bool {
+        self.return_types
+            .get(name)
+            .map(|ty| self.casts.resolve_llvm_type(&self.universe, ty, 64) == "ptr")
+            .unwrap_or(false)
+    }
+
+    /// 2026-12-04 (#221/#220): a fresh owned pointer result may be transferred
+    /// to the caller instead of refusing the region. The region frees its
+    /// internal allocations; the backend unlinks the returned pointer from the
+    /// frame and hands it back. All the ordinary region obligations still hold
+    /// (the allocation must not survive in incoming storage, globals, or an
+    /// external escape root), and only a direct allocation (never a
+    /// `container_storage` backing reached through a handle) may be unlinked.
+    fn transfer_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.returns_pointer(name) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        if !self.reachable(incoming).is_disjoint(&allocations) {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
+        !overlap.is_empty()
+            && overlap
+                .iter()
+                .all(|root| !self.container_storage.contains(root))
+    }
+
+    /// 2026-12-05 (#223): a direct self-tail-recursive callable may own its
+    /// allocations per loop ITERATION when no other callable can reach it back
+    /// (pure direct self-recursion) and the ordinary region obligations hold:
+    /// the closure is classified, it allocates, and none of its allocations
+    /// can be reached from the returned value or from incoming storage. The
+    /// backend scopes the frame to the loop iteration, so a fresh value the
+    /// caller drops is reclaimed at the backedge. Self-call arguments are
+    /// copied into the callee's parameters by the walk, so an owned value
+    /// passed to the next iteration counts as incoming retention and refuses
+    /// the candidate.
+    fn iteration_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.self_tail.contains(name) {
+            return false;
+        }
+        if callable.calls.iter().any(|callee| {
+            callee != name && self.call_closure(callee, &BTreeSet::new()).contains(name)
+        }) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        if !returned.is_disjoint(&allocations) {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        self.reachable(incoming).is_disjoint(&allocations)
+    }
+
+    /// 2026-12-05 (#223): grant a direct self-tail recursion an iteration
+    /// region when the ordinary region obligations hold. The tail-loop
+    /// lowering is its iteration-boundary consumer; the backend only scopes
+    /// the frame when it actually lowers that loop.
+    fn classify_iteration(
+        &self,
+        name: &str,
+        callable: &Callable,
+        plan: &mut ReclamationPlan,
+    ) -> bool {
+        if !self.iteration_candidate(name, callable, &plan.barriers) {
+            return false;
+        }
+        plan.regions.insert(name.into());
+        plan.iteration_regions.insert(name.into());
+        true
+    }
+
     fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
         if plan.barriers.contains(name) {
             return;
@@ -457,6 +606,14 @@ impl Graph {
             .iter()
             .any(|callee| self.call_closure(callee, &BTreeSet::new()).contains(name))
         {
+            // 2026-12-05 (#223): a direct self-tail recursion has a proved
+            // iteration-boundary consumer — the tail-loop lowering leaves the
+            // frame at the backedge. Grant the recursive callable a region so
+            // its per-iteration transients are reclaimed each iteration
+            // instead of accumulating to process exit.
+            if self.classify_iteration(name, callable, plan) {
+                return;
+            }
             // 2026-11-04: an added return epilogue would block LLVM tail-call
             // elimination and turn a bounded sampling loop into stack growth.
             // Nested proved scopes still reclaim each iteration's values.
@@ -468,6 +625,15 @@ impl Graph {
             return;
         }
         if self.handle_returns.contains(name) {
+            // 2026-12-04 (#221/#220): a fresh owned pointer result is
+            // transferable — the region owns its internals and the backend
+            // hands the result to the caller. Only a proven producer qualifies;
+            // everything else keeps the conservative refusal.
+            if self.transfer_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.transfer_returns.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "result image or payload can be caller-owned".into(),
@@ -685,66 +851,6 @@ fn render_constraint(constraint: &Constraint, names: &mut BTreeMap<Node, usize>)
     }
 }
 
-pub fn analyze(
-    items: &[TopLevel],
-    live: &std::collections::HashSet<String>,
-    universe: Option<&crate::type_universe::TypeUniverse>,
-) -> ReclamationPlan {
-    let mut index = Graph::default();
-    if let Some(universe) = universe {
-        index.universe = universe.clone();
-    }
-    for item in items {
-        if let TopLevel::ProtocolDef(protocol) = item {
-            index.casts.register_protocol_def(protocol);
-        }
-    }
-    walk::register(&mut index, items, live);
-    if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-        eprintln!(
-            "reclamation AST declared user operators: {:?}",
-            index.user_operators
-        );
-    }
-    let owners: Vec<_> = index.bodies.keys().cloned().collect();
-    let mut result = ReclamationPlan::default();
-    let mut accumulator = Accumulator::default();
-    for owner in owners {
-        let mut graph = index.clone();
-        graph.seed_incoming_storage(&owner);
-        walk::build_owner(&mut graph, &owner);
-        graph.solve();
-        let plan = graph.plan();
-        accumulator.absorb(&owner, &graph, &plan, &mut result);
-    }
-    accumulator.reclassify_safe_publishers(&mut result);
-    result
-        .regions
-        .retain(|owner| !result.barriers.contains(owner));
-    result.closed_regions = std::mem::take(&mut accumulator.closed_regions);
-    result
-        .closed_regions
-        .retain(|owner| result.regions.contains(owner));
-    // Main also executes global initialization. Until those allocations have
-    // explicit global lifetime facts, only closed scalar initializers license
-    // an entry scope. Helper proofs remain independent of this fallback.
-    if index.entry_nodes.len() == 1 && walk::closed_initializers(items) {
-        let owner = index.entry_nodes.iter().next().unwrap();
-        result.entry_region = result.regions.contains(owner);
-    }
-    result
-        .regions
-        .retain(|owner| !index.entry_nodes.contains(owner));
-    // Entry-node names are not callable ABI names. Main's existing entry proof
-    // remains authoritative until it has a separate closed-initializer proof.
-    result
-        .closed_regions
-        .retain(|owner| result.regions.contains(owner));
-    accumulator.finish_mutating(&mut result);
-    assert_plan_soundness(&result);
-    result
-}
-
 /// 2026-12-05 (#220 R1): D31 is a REPORTING contract — a barrier is legal
 /// only when the plan explains it. `plan.barriers` is seeded by the
 /// escape/unsupported/publish sets and then extended by `classify`; any
@@ -766,6 +872,101 @@ pub fn assert_plan_soundness(result: &ReclamationPlan) {
     );
 }
 
+pub fn analyze(
+    items: &[TopLevel],
+    live: &std::collections::HashSet<String>,
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) -> ReclamationPlan {
+    let mut index = Graph::default();
+    if let Some(universe) = universe {
+        index.universe = universe.clone();
+    }
+    for item in items {
+        if let TopLevel::ProtocolDef(protocol) = item {
+            index.casts.register_protocol_def(protocol);
+        }
+    }
+    // 2026-12-05 (#223): the iteration-boundary consumer for a recursive
+    // region is the tail-loop lowering. Only defns the tail-recursion proof
+    // classifies `TailRecursive` may become iteration regions.
+    index.self_tail = crate::analysis::tail_recursion::build_tail_recursion_plan(items)
+        .defns
+        .into_iter()
+        .filter(|(_, class)| {
+            *class == crate::analysis::tail_recursion::TailRecursionClass::TailRecursive
+        })
+        .map(|(name, _)| name)
+        .collect();
+    walk::register(&mut index, items, live);
+    if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+        eprintln!(
+            "reclamation AST declared user operators: {:?}",
+            index.user_operators
+        );
+    }
+    let owners: Vec<_> = index.bodies.keys().cloned().collect();
+    let mut result = ReclamationPlan::default();
+    let mut accumulator = Accumulator::default();
+    for owner in owners {
+        let mut graph = index.clone();
+        graph.seed_incoming_storage(&owner);
+        walk::build_owner(&mut graph, &owner);
+        graph.solve();
+        let plan = graph.plan();
+        accumulator.absorb(&owner, &graph, &plan, &mut result);
+    }
+    accumulator.reclassify_safe_publishers(&mut result);
+    // 2026-12-04 (escape-partitioned ownership): a callable proven a transfer
+    // region in its OWN root is never a barrier. Its escape proof is a property
+    // of its body — no allocation it owns reaches its own globals/incoming
+    // storage, and its result is a fresh pointer the transfer re-homes. Another
+    // root may mark it an escape barrier because *its caller* publishes the
+    // returned value; that escape is the caller's, handled by the transfer at
+    // the return, so it must not demote the producer to a suspend barrier (which
+    // would strand the producer's transient allocations). Undo by dropping
+    // `own_transfer`; transfer regions fall back to the union's conservative
+    // barrier classification.
+    result
+        .barriers
+        .retain(|name| !accumulator.own_transfer.contains(name));
+    result
+        .regions
+        .retain(|owner| !result.barriers.contains(owner));
+    result.closed_regions = std::mem::take(&mut accumulator.closed_regions);
+    result
+        .closed_regions
+        .retain(|owner| result.regions.contains(owner));
+    // 2026-12-05 (#223): the iteration fact travels with the region.
+    result.iteration_regions = std::mem::take(&mut accumulator.iteration_regions);
+    result
+        .iteration_regions
+        .retain(|owner| result.regions.contains(owner));
+    // Main also executes global initialization. Until those allocations have
+    // explicit global lifetime facts, only closed scalar initializers license
+    // an entry scope. Helper proofs remain independent of this fallback.
+    if index.entry_nodes.len() == 1 && walk::closed_initializers(items) {
+        let owner = index.entry_nodes.iter().next().unwrap();
+        result.entry_region = result.regions.contains(owner);
+    }
+    result
+        .regions
+        .retain(|owner| !index.entry_nodes.contains(owner));
+    // Entry-node names are not callable ABI names. Main's existing entry proof
+    // remains authoritative until it has a separate closed-initializer proof.
+    result
+        .closed_regions
+        .retain(|owner| result.regions.contains(owner));
+    result
+        .transfer_returns
+        .retain(|owner| result.regions.contains(owner));
+    result
+        .iteration_regions
+        .retain(|owner| result.regions.contains(owner));
+    accumulator.finish_mutating(&mut result);
+    assert_plan_soundness(&result);
+    result
+}
+
 /// Per-owner accumulation of the plan inputs `analyze` unions across roots.
 #[derive(Default)]
 struct Accumulator {
@@ -775,6 +976,12 @@ struct Accumulator {
     escape_barriers: BTreeSet<String>,
     publish_sites: BTreeMap<String, Vec<bool>>,
     closed_regions: BTreeSet<String>,
+    /// 2026-12-04: callables proven transfer regions in their OWN root. These
+    /// are never demoted to barriers by another root's escape proof (the
+    /// escape is the caller's, re-homed by the transfer at the return).
+    own_transfer: BTreeSet<String>,
+    /// 2026-12-05: callables proven iteration regions in their OWN root.
+    iteration_regions: BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -797,8 +1004,17 @@ impl Accumulator {
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
+        result
+            .transfer_returns
+            .extend(plan.transfer_returns.iter().cloned());
+        if plan.transfer_returns.contains(owner) {
+            self.own_transfer.insert(owner.to_string());
+        }
         if plan.closed_regions.contains(owner) {
             self.closed_regions.insert(owner.to_string());
+        }
+        if plan.iteration_regions.contains(owner) {
+            self.iteration_regions.insert(owner.to_string());
         }
         result.barriers.extend(plan.barriers.iter().cloned());
         self.publish_only.extend(plan.publish_only.iter().cloned());
@@ -931,29 +1147,6 @@ mod kani_full_tests {
 mod tests {
     use super::*;
 
-    /// 2026-12-05 (#220 R1): a barrier without a recorded reason is an
-    /// unexplained suspend — the D31 reporting contract demands an entry in
-    /// `reasons` for every barrier. The post-pass is the counter-check:
-    /// it fails on a plan a future edit could produce.
-    #[test]
-    fn barrier_without_reason_is_a_soundness_failure() {
-        let mut plan = ReclamationPlan::default();
-        plan.barriers.insert("mystery".into());
-        assert!(plan.reasons.is_empty());
-        assert!(std::panic::catch_unwind(|| assert_plan_soundness(&plan)).is_err());
-    }
-
-    #[test]
-    fn seeded_reasons_pass_soundness() {
-        let mut plan = ReclamationPlan::default();
-        plan.barriers.insert("escapes".into());
-        plan.reasons.insert(
-            "escapes".into(),
-            "region-owned allocation escapes the region".into(),
-        );
-        assert_plan_soundness(&plan);
-    }
-
     #[test]
     fn nested_incoming_publication_is_not_a_closed_region() {
         let plan = derive(include_str!(
@@ -1036,6 +1229,140 @@ mod tests {
         assert!(!plan.regions.contains("arbitrary_entry"));
     }
 
+    #[test]
+    fn enum_variant_constructor_is_classified() {
+        // 2026-12-04: a `::`-qualified variant constructor (`Role::Assistant`)
+        // is a fresh aggregate of the current callable, not an unclassified
+        // call. Before this, any callable that built an enum value was
+        // `unsupported`, and that propagated to every caller's closure.
+        let plan = derive(
+            r#"
+            enum Role { System, User, Assistant, Tool };
+            defn pick(n: Int) -> Int {
+                let role: Role = Role.Assistant;
+                term match role {
+                    Role.System => 0, Role.User => 1, Role.Assistant => 2, Role.Tool => 3
+                };
+            };
+        "#,
+        );
+        assert!(!plan.barriers.contains("pick"), "{plan:?}");
+        assert!(!plan.reasons.contains_key("pick"), "{plan:?}");
+    }
+
+    #[test]
+    fn unresolved_struct_field_operand_does_not_unclassify_its_callable() {
+        // 2026-12-04: `struct`-field reads resolve to no type in the reclamation
+        // universe. Treating that resolution gap as a user-operator effect
+        // marked the whole callable `unsupported`; it must instead be a
+        // conservative capture that leaves the callable classifiable.
+        let plan = derive(
+            r#"
+            struct Row { ok: Bool; text: String; xs: List<String>; };
+            defn read(row: Row) -> String {
+                when row.ok == false { term row.text; };
+                term row.xs[0];
+            };
+        "#,
+        );
+        assert!(!plan.barriers.contains("read"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_transfer_region_is_not_demoted_by_a_caller_escape() {
+        // 2026-12-04 (escape-partitioned ownership): `make` is a transfer region
+        // in its own root — it owns and frees its internals and hands its fresh
+        // result to the caller. A caller that stores that result in a global
+        // makes the allocation globally reachable, but that escape is the
+        // caller's, re-homed by the transfer at the return; it must not demote
+        // the producer to a suspend barrier (which would strand its internals).
+        let plan = derive(
+            r#"
+            let published: Int = 0;
+            defn make(n: Int) -> Ptr { term Malloc#(n); };
+            defn publish(n: Int) -> Void { published = make(n) as Int; term; };
+        "#,
+        );
+        assert!(plan.transfer_returns.contains("make"), "{plan:?}");
+        assert!(!plan.barriers.contains("make"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_self_tail_loop_dropping_a_fresh_value_is_an_iteration_region() {
+        // 2026-12-05 (#223): the direct self-tail recursion has a proved
+        // iteration-boundary consumer (the tail-loop lowering), so the fresh
+        // value dropped each iteration may be reclaimed at the backedge. It
+        // must not fall back to the recursion refusal (INHERIT: never freed).
+        let plan = derive(
+            r#"
+            defn drop_at(i: Int, n: Int, sink: Int)
+                [i >= 0 && n >= 0][term >= i]
+                -> Int
+            {
+                when i >= n { term i; };
+                let p: Ptr = Malloc#(32);
+                Store#(p, 7, 8);
+                term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));
+            };
+        "#,
+        );
+        assert!(plan.regions.contains("drop_at"), "{plan:?}");
+        assert!(plan.iteration_regions.contains("drop_at"), "{plan:?}");
+        assert!(!plan.reasons.contains_key("drop_at"), "{plan:?}");
+    }
+
+    #[test]
+    fn mutual_recursion_is_not_an_iteration_region() {
+        // The iteration-boundary consumer is the DIRECT self-call loop: a
+        // cycle through another callable has no backedge to enter/leave at.
+        let plan = derive(
+            r#"
+            defn a(i: Int) -> Int { when i <= 0 { term 0; }; term b(i - 1); };
+            defn b(i: Int) -> Int {
+                when i <= 0 { term Malloc#(8) as Int; };
+                term a(i - 1);
+            };
+        "#,
+        );
+        assert!(!plan.iteration_regions.contains("a"), "{plan:?}");
+        assert!(!plan.iteration_regions.contains("b"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_self_call_carrying_an_owned_value_is_not_an_iteration_region() {
+        // Self-call arguments are next iteration's inputs: an allocation that
+        // reaches one survives the backedge and must not be freed there.
+        let plan = derive(
+            r#"
+            defn carry(i: Int, prior: Ptr)
+                [i >= 0][term >= i]
+                -> Int
+            {
+                when i <= 0 { term 0; };
+                let p: Ptr = Malloc#(32);
+                Store#(p, i, 8);
+                term carry(i - 1, p);
+            };
+        "#,
+        );
+        assert!(!plan.iteration_regions.contains("carry"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_self_tail_loop_returning_its_allocation_is_not_an_iteration_region() {
+        // The base case's allocation flows out through the recursive calls;
+        // freeing the iteration frame would dangle the returned pointer.
+        let plan = derive(
+            r#"
+            defn alloc_at(i: Int) -> Ptr {
+                when i <= 0 { term Malloc#(32); };
+                term alloc_at(i - 1);
+            };
+        "#,
+        );
+        assert!(!plan.iteration_regions.contains("alloc_at"), "{plan:?}");
+    }
+
     fn derive(source: &str) -> ReclamationPlan {
         let tokens = crate::lexer::tokenize(source).unwrap();
         let items = crate::parser::Parser::new(tokens, source)
@@ -1071,9 +1398,12 @@ mod tests {
         "#,
         );
         assert!(plan.regions.contains("inspect"), "{plan:?}");
+        // 2026-12-04 (#221): the tuple's Ptr payload reaches the `ptr` return,
+        // so `escape` is a transfer region — it hands the payload to the caller
+        // instead of being refused.
         assert!(
-            !plan.regions.contains("escape"),
-            "returned tuple payload must survive: {plan:?}"
+            plan.transfer_returns.contains("escape"),
+            "the returned payload is transferred to the caller: {plan:?}"
         );
     }
 
@@ -1102,6 +1432,74 @@ mod tests {
         assert!(
             plan.barriers.contains("assign"),
             "an allocation surviving in incoming storage must suspend the caller region: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn a_two_argument_alloc_source_does_not_unclassify_its_callers() {
+        // 2026-12-04 (#221): the stdlib's `Alloc#(need, Malloc)` (the optional
+        // source argument) was modelled as `Alloc#` with the wrong arity, so
+        // the walk marked the *callable* unsupported. That propagates through
+        // every caller's closure, which is why `coll_alloc` (the 2-arg form)
+        // made `coll_resize`, `coll_arena_begin`, and the whole TUI render
+        // path unclassifiable (and `tui_draw` never a region). The source word
+        // is inert for reclamation: both arities allocate fresh storage.
+        let plan = derive(
+            r#"
+            defn bump(n: Int) -> Int {
+                let p: Int = Alloc#(n, Malloc) as Int;
+                Store#(p,7,8);
+                term Load#(p,8);
+            };
+            defn use() -> Int { term bump(32); };
+        "#,
+        );
+        assert!(
+            plan.regions.contains("bump"),
+            "the 2-arg source must not unclassify the allocating callable: {plan:?}"
+        );
+        assert!(
+            plan.regions.contains("use"),
+            "the unclassifiability must not propagate to callers: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn a_printed_allocation_is_a_reclaimable_region() {
+        // 2026-12-04 (#218): Print# is a write-only sink — the print helper
+        // copies the argument's bytes through write(2) and returns without
+        // retaining the pointer. Escaping the argument's contents forced every
+        // build-and-print callable to a barrier (untracked malloc, never
+        // freed). The allocation is only read here, so the callable is a
+        // region; an unclassified sink still captures and barriers.
+        let plan = derive(
+            r#"
+            defn printed() -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                Print#(buffer);
+                term Load#(inner,8);
+            };
+            defn retained() -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                term SysCall#(999999,buffer,32);
+            };
+        "#,
+        );
+        assert!(
+            plan.regions.contains("printed"),
+            "a value only read by Print# must be reclaimable: {plan:?}"
+        );
+        assert!(
+            !plan.barriers.contains("printed"),
+            "Print# must not escape the contents it reads: {plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("retained"),
+            "an unknown sink must still capture its buffer: {plan:?}"
         );
     }
 
@@ -1241,7 +1639,10 @@ mod tests {
             };
         "#,
         );
-        assert!(!plan.regions.contains("create"));
+        assert!(
+            plan.transfer_returns.contains("create"),
+            "create hands its Malloc to the caller: {plan:?}"
+        );
         assert!(plan.regions.contains("inspect"), "{plan:?}");
     }
 
@@ -1352,5 +1753,41 @@ mod tests {
         );
         assert!(plan.regions.contains("inspect"), "{plan:?}");
         assert!(!plan.barriers.contains("inspect"));
+    }
+
+    /// 2026-12-05 (#220 R1): a barrier without a recorded reason is an
+    /// unexplained suspend — the D31 reporting contract demands an entry in
+    /// `reasons` for every barrier. The post-pass is the counter-check:
+    /// it fails on a plan a future edit could produce.
+    #[test]
+    fn barrier_without_reason_is_a_soundness_failure() {
+        let mut plan = ReclamationPlan::default();
+        plan.barriers.insert("mystery".into());
+        assert!(plan.reasons.is_empty());
+        assert!(std::panic::catch_unwind(|| assert_plan_soundness(&plan)).is_err());
+    }
+
+    /// 2026-12-05 (#220 R1): seeded reasons pass soundness — the escape,
+    /// unsupported, and publish seeds all carry a recorded reason, so the
+    /// post-pass accepts them.
+    #[test]
+    fn seeded_reasons_pass_soundness() {
+        let mut plan = ReclamationPlan::default();
+        plan.barriers.insert("escaping".into());
+        plan.reasons.insert(
+            "escaping".into(),
+            "region-owned allocation escapes the region".into(),
+        );
+        plan.barriers.insert("unmodelled".into());
+        plan.reasons.insert(
+            "unmodelled".into(),
+            "intrinsic effects are not modelled".into(),
+        );
+        plan.barriers.insert("publisher".into());
+        plan.reasons.insert(
+            "publisher".into(),
+            "publishes storage into a receiver parameter".into(),
+        );
+        assert_plan_soundness(&plan);
     }
 }

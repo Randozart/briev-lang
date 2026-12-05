@@ -57,6 +57,9 @@ pub(super) struct Graph {
     pub(super) growers: BTreeSet<String>,
     pub(super) publication: crate::analysis::reclamation::publication::Publication,
     pub(super) publish_call_args: BTreeMap<String, Vec<(String, Option<Node>)>>,
+    /// 2026-12-05 (#223): mirror of the AST graph field — top-level defns
+    /// whose direct self-calls are all in tail position.
+    pub(super) self_tail: BTreeSet<String>,
 }
 
 impl Default for Graph {
@@ -93,13 +96,16 @@ impl Default for Graph {
             growers: BTreeSet::new(),
             publication: Default::default(),
             publish_call_args: BTreeMap::new(),
+            self_tail: BTreeSet::new(),
         }
     }
 }
 
 impl Graph {
     pub(super) fn constructor_key(&self, name: &str) -> Option<String> {
-        let leaf = name.rsplit('.').next().unwrap_or(name);
+        // 2026-12-04: parity with the AST walk — a variant constructor is
+        // qualified with `::` (`Role::Assistant`), not `.`. See the AST note.
+        let leaf = name.rsplit([':', '.']).next().unwrap_or(name);
         self.constructors.contains(leaf).then(|| leaf.into())
     }
 
@@ -269,26 +275,22 @@ impl Graph {
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
-        // 2026-12-04 (#218): a synchronously-borrowing interface copies its
-        // buffers during the call and retains nothing, so it licenses
-        // reclamation of the arguments' owned contents. The old body marked
-        // the argument as escaping even in the borrowed case (contents when
-        // borrowed, points otherwise — both escape), which made every tracked
-        // buffer handed to a write/read barrier its owner: a build-and-print
-        // loop leaked unboundedly. Unknown and unproved numbers stay
-        // capturing, as before.
+        // 2026-12-04 (#218): mirror of `analysis::reclamation::Graph::syscall`.
+        // A proven synchronously-borrowing syscall copies/reads its buffers and
+        // retains nothing, so the arguments do not escape. Unknown numbers stay
+        // capturing.
         let numbers = &self.constants[number];
-        if !self.inexact_constants.contains(&number)
+        let borrowed = !self.inexact_constants.contains(&number)
             && !numbers.is_empty()
             && numbers
                 .iter()
-                .all(|number| self.syscall_borrows(*number, args))
-        {
+                .all(|number| self.syscall_borrows(*number, args));
+        if borrowed {
             return false;
         }
         let mut refs = NodeSet::new();
         for arg in args {
-            refs.union_with(&self.points[*arg].clone());
+            refs.union_with(&self.points[*arg]);
         }
         extend(&mut self.escaped, refs.iter())
     }
@@ -332,17 +334,17 @@ impl Graph {
                 .or_insert("intrinsic effects are not modelled".into());
         }
         let publishers: BTreeSet<String> = self.incoming_store_owners.iter().cloned().collect();
+        for name in publishers.iter() {
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("publishes storage into a receiver parameter".into());
+        }
         plan.publish_only = publishers
             .difference(&plan.escape_barriers)
             .cloned()
             .collect();
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
-        for name in publishers.iter() {
-            plan.reasons
-                .entry(name.clone())
-                .or_insert("publishes storage into a receiver parameter".into());
-        }
         for (name, callable) in &self.callables {
             self.classify(name, callable, &mut plan);
         }
@@ -429,6 +431,100 @@ impl Graph {
             .contains(&local)
     }
 
+    /// 2026-12-04 (#221/#220): mirror of the AST `returns_pointer` — a result
+    /// that lowers to a single pointer can be unlinked by value at the frame
+    /// boundary.
+    fn returns_pointer(&self, name: &str) -> bool {
+        self.return_types
+            .get(name)
+            .map(|ty| self.casts.resolve_llvm_type(&self.universe, ty, 64) == "ptr")
+            .unwrap_or(false)
+    }
+
+    /// Mirror of the AST `transfer_candidate`.
+    fn transfer_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.returns_pointer(name) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        if !self.reachable(incoming).is_disjoint(&allocations) {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
+        !overlap.is_empty()
+            && overlap
+                .iter()
+                .all(|root| !self.container_storage.contains(root))
+    }
+
+    /// Mirror of the AST `iteration_candidate` (#223): pure direct
+    /// self-tail recursion plus the ordinary region obligations.
+    fn iteration_candidate(
+        &self,
+        name: &str,
+        callable: &Callable,
+        barriers: &BTreeSet<String>,
+    ) -> bool {
+        if !self.self_tail.contains(name) {
+            return false;
+        }
+        if callable.calls.iter().any(|callee| {
+            callee != name && self.call_closure(callee, &BTreeSet::new()).contains(name)
+        }) {
+            return false;
+        }
+        if !self
+            .call_closure(name, &BTreeSet::new())
+            .is_disjoint(&self.unsupported)
+        {
+            return false;
+        }
+        let owners = self.call_closure(name, barriers);
+        let allocations: BTreeSet<_> = self
+            .allocation_owner
+            .iter()
+            .filter(|(_, owner)| owners.contains(*owner))
+            .map(|(root, _)| *root)
+            .collect();
+        if allocations.is_empty() {
+            return false;
+        }
+        let returned = self.reachable(self.points[callable.result].iter());
+        if !returned.is_disjoint(&allocations) {
+            return false;
+        }
+        let incoming = callable
+            .params
+            .iter()
+            .flat_map(|param| self.points[*param].iter());
+        self.reachable(incoming).is_disjoint(&allocations)
+    }
+
     fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
         if plan.barriers.contains(name) {
             return;
@@ -438,6 +534,12 @@ impl Graph {
             .iter()
             .any(|callee| self.call_closure(callee, &BTreeSet::new()).contains(name))
         {
+            // 2026-12-05 (#223): mirror of the AST iteration-region branch.
+            if self.iteration_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.iteration_regions.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "recursive region needs an iteration-boundary consumer".into(),
@@ -445,6 +547,12 @@ impl Graph {
             return;
         }
         if self.handle_returns.contains(name) {
+            // 2026-12-04 (#221/#220): mirror of the AST transfer branch.
+            if self.transfer_candidate(name, callable, &plan.barriers) {
+                plan.regions.insert(name.into());
+                plan.transfer_returns.insert(name.into());
+                return;
+            }
             plan.reasons.insert(
                 name.into(),
                 "result image or payload can be caller-owned".into(),
@@ -512,12 +620,6 @@ impl Graph {
     }
 
     /// Platform-configured synchronous borrowing (mirror of the AST table).
-    /// 2026-12-04: a write sink is observable but retains nothing; its
-    /// helper family must root liveness without modelling argument escape.
-    pub(super) fn is_write_sink(&self, intrinsic: &str) -> bool {
-        write_sinks().intrinsics.contains(intrinsic)
-    }
-
     pub(super) fn syscall_borrows(&self, number: i64, args: &[Node]) -> bool {
         let table = syscall_effects();
         if table.synchronous_borrowing.contains(&number) {
@@ -602,31 +704,6 @@ struct Conditional {
     number: i64,
     argument: usize,
     absent_mask: i64,
-}
-
-#[derive(serde::Deserialize)]
-struct WriteSinks {
-    intrinsics: BTreeSet<String>,
-}
-
-/// 2026-12-04 (#218 generalised): the write-sink registry is data, not a
-/// Rust name match — add a sink to config/memory-effects.toml, not here.
-fn write_sinks() -> &'static WriteSinks {
-    static TABLE: std::sync::OnceLock<WriteSinks> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let config: toml::Value =
-            toml::from_str(include_str!("../../../config/memory-effects.toml"))
-                .expect("bundled memory-effect table");
-        // A missing section means "no configured sinks" — the walkers keep
-        // the conservative argument-copy behaviour for every intrinsic.
-        config
-            .get("write_sinks")
-            .cloned()
-            .and_then(|value| value.try_into().ok())
-            .unwrap_or(WriteSinks {
-                intrinsics: BTreeSet::new(),
-            })
-    })
 }
 
 fn syscall_effects() -> &'static Effects {
@@ -724,22 +801,5 @@ impl Iterator for WordNodes {
         let node = self.base + self.bits.trailing_zeros() as usize;
         self.bits &= self.bits - 1;
         Some(node)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 2026-12-04: the HIR graph reads the same bundled write-sink registry
-    /// as the AST graph — a sink configured on one side must be honoured on
-    /// both, or the parity gate would silently classify the two walkers
-    /// differently.
-    #[test]
-    fn write_sink_registry_matches_config() {
-        let graph = Graph::default();
-        assert!(graph.is_write_sink("Print#"));
-        assert!(!graph.is_write_sink("Alloc#"));
-        assert!(!graph.is_write_sink("SysCall#"));
     }
 }

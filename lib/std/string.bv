@@ -13,7 +13,7 @@
 // Escaping
 // Encoding
 import "std/collections.bv";
-import { StringBuilder, new_builder, append_char, append_str, into_string } from "std/string_builder.bv";
+import { StringBuilder, new_builder, append_char, append_str, builder_to_string: to_string } from "std/string_builder.bv";
 import { int_to_char } from "std/char.bv";
 // 2026-10-25: the target prelude supplies byte_at (cast_lanes on native,
 // cast_portable on web). Importing cast_lanes here duplicates it in browser
@@ -488,7 +488,7 @@ txn capitalize_loop(s: String, sb: StringBuilder, i: Int)
         sb = append_char(sb, int_to_char(b));
     };
     i += 1;
-    term into_string(sb);
+    term builder_to_string(sb);
 };
 
 defn capitalize(s: String) [true][s::Length >= 0] -> String {
@@ -512,7 +512,7 @@ txn reverse_loop(s: String, sb: StringBuilder, i: Int)
     let b: Int = byte_at(s, s::Length - 1 - i);
     sb = append_char(sb, int_to_char(b));
     i += 1;
-    term into_string(sb);
+    term builder_to_string(sb);
 };
 
 defn reverse_str(s: String) [true][s::Length >= 0] -> String {
@@ -551,7 +551,7 @@ defn truncate_with_ellipsis(s: String, max_len: Int) [max_len >= 3][s::Length >=
     let sb = new_builder();
     sb = append_str(sb, s[0:max_len-3]);
     sb = append_str(sb, "...");
-    term into_string(sb);
+    term builder_to_string(sb);
 };
 
 defn ensure_prefix(s: String, prefix: String) [true][s::Length >= 0] -> String {
@@ -561,7 +561,7 @@ defn ensure_prefix(s: String, prefix: String) [true][s::Length >= 0] -> String {
     let sb = new_builder();
     sb = append_str(sb, prefix);
     sb = append_str(sb, s);
-    term into_string(sb);
+    term builder_to_string(sb);
 };
 
 defn ensure_suffix(s: String, suffix: String) [true][s::Length >= 0] -> String {
@@ -571,7 +571,7 @@ defn ensure_suffix(s: String, suffix: String) [true][s::Length >= 0] -> String {
     let sb = new_builder();
     sb = append_str(sb, s);
     sb = append_str(sb, suffix);
-    term into_string(sb);
+    term builder_to_string(sb);
 };
 
 defn remove_prefix(s: String, prefix: String) [true][CharCount#(term) <= CharCount#(s)] -> String {
