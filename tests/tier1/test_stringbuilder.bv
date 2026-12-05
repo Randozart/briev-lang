@@ -31,7 +31,7 @@ node main [done == 0][done == 1] {
     // grow is reused below (metadata + clear), so this is the one site that
     // must keep the non-consuming to_string; into_string would free the
     // buffer those checks still read.
-    let gs: String = to_string(grow);
+    let gs: String = builder_to_string(grow);
     when gs::Length != 10000 || gs[0:2] != "ab" || gs[9998:10000] != "ab" {
         endprogram 1;
     };
