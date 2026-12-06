@@ -1,3 +1,41 @@
+## 2026-12-05 — three full-gate failures that predate the C-intrinsic work (OPEN, proven by A/B)
+
+The C-intrinsic programme's evidence run (`scripts/gate.sh full`) is red on
+three tests. Each was reproduced with a compiler built from the **baseline
+commit** (`9e5fa96f2`) in a separate worktree
+(`git worktree add /scratch/briev-base-9e5 9e5fa96f2`), so none of them is
+caused by that programme:
+
+1. **`daily_use_smoke::tier1_corpus_compiles_links_and_runs` —
+   `match_arm_binding_leak` emits invalid IR.**
+   `%t47 = sub i64 %arg2, %t49` is used where a `ptr` is required (the emitter's
+   own verifier rejects the module, so the build fails). The fixture was added
+   by 9e5fa96f2 itself ("fix match-arm binding leak"), and the same compiler
+   reproduces the failure — the fix is incomplete for this shape. Repro:
+   `brievc build tests/tier1/match_arm_binding_leak.bv --llvm --out /tmp/x`.
+
+2. **`rbv_router::router_smoke_gate` — the wasm module imports `env.free`, which
+   the Node glue does not provide.**
+   `[LinkError: WebAssembly.instantiate(): Import #1 module="env" function="free":
+   function import requires a callable]`. Identical at the baseline commit; the
+   router's IR merely *declares* `@free`, so the import is coming from the
+   webstack linker/glue contract, not from the program.
+
+3. **`width_literal_ratchet::no_file_exceeds_its_width_literal_budget` —
+   `mod.rs` (+8) and `reclamation.rs` (+25) are over budget.**
+   Both deltas are identical at the baseline commit. (The C-intrinsic files this
+   programme touched are at their budgets: emit_toplevel 296, intrinsics 180,
+   helpers 131.)
+
+### Why they sat
+
+CI runs `cargo nextest run --lib`, so `tests/daily_use_smoke.rs`,
+`tests/rbv_router.rs` and `tests/width_literal_ratchet.rs` are not in the
+per-PR signal. The per-commit checklist's `gate.sh quick` is a *selection*; the
+three failures live outside it. This is the same shape as the `json_bigint`
+regression fixed earlier today, and it is the argument for running
+`bash scripts/gate.sh full` before a push that lands on shared main.
+
 ## 2026-12-05 — `rotate_left` was poison at n == 0 and wrong for negative x (FIXED); `as Int` is still poison out of range (OPEN)
 
 Two independent defects surfaced while auditing the intrinsic surface against

@@ -721,6 +721,33 @@ Deliberately not done, with reasons:
 
 ---
 
+### W8 evidence (2026-12-05)
+
+| Check | Result |
+|---|---|
+| `bash scripts/gate.sh quick` | PASS (per wave, and after the final fixes) |
+| `cargo nextest … lib -E 'test(~conformance_sweep)'` | PASS (590 s) |
+| `bash scripts/gate.sh full` | 4775/4779 — 4 failures, **all triaged** |
+| `benchmarks/ll_determinism_check.sh --quick` | ALL DETERMINISTIC |
+| `scripts/cross_target_ir.sh` | PASS — 176 programs, 0 failed on every shipped triple (baselines 0, 0) |
+| `praetor validate --warn --target src/backend/llvm` | no NEW diagnostics (the one it found — a 6-parameter helper — was removed rather than baselined) |
+| tier1 corpus, the seven new fixtures | green on the harness (both lanes byte-identical) |
+
+Full-gate triage, each **proven pre-existing** by building the baseline commit
+`9e5fa96f2` in a separate worktree and reproducing there:
+
+- `match_arm_binding_leak` emits invalid IR (its own fixture, added by that
+  commit) — BUGS.md.
+- `rbv_router` fails with a wasm `env.free` LinkError — BUGS.md.
+- `width_literal_ratchet`: `mod.rs` +8, `reclamation.rs` +25 over budget —
+  BUGS.md. (This programme's files are at their new budgets.)
+- `composite_float_accumulator_keeps_its_declared_type`: the one failure this
+  programme *caused* — its `!ir.contains("fptosi")` matched my new
+  `declare … @llvm.fptosi.sat…` line. Assertion narrowed to the conversion
+  instruction.
+
+---
+
 ## 13. Appendix — exact edit inventory
 
 **Rust (compiler)**
