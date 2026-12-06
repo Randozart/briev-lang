@@ -203,14 +203,25 @@ fn is_script_style(program: &[TopLevel]) -> bool {
             // treated as a script.
             || matches!(item, TopLevel::SyncGroup { .. })
     });
-    let has_other_defn = program.iter().any(|item| {
-        if let TopLevel::Definition(d) = item {
-            d.name != "main"
-        } else {
-            false
-        }
-    });
+    let has_other_defn = program.iter().any(|item| is_non_main_defn(item));
     !has_node_or_txn && !has_other_defn && !has_explicit_entry(program)
+}
+
+/// Whether `item` is a defn other than `main`, seeing through `export`
+/// wrappers (2026-12-05, issue #209).
+///
+/// `export defn f` parses as `TopLevel::Export(Export { inner: Definition })`,
+/// so matching only `TopLevel::Definition` made a module whose callables are
+/// all exported look defn-less. Combined with any top-level `const` that
+/// classified the module as a *script*, synthesizing a `script_main` node
+/// that then failed the concurrency gate against an importing program's own
+/// `node main`. `inner` is a `Box<TopLevel>`, so the unwrap recurses.
+fn is_non_main_defn(item: &TopLevel) -> bool {
+    match item {
+        TopLevel::Definition(d) => d.name != "main",
+        TopLevel::Export(e) => is_non_main_defn(e.inner.as_ref()),
+        _ => false,
+    }
 }
 
 /// A top-level binding colliding with a compiler-reserved name, if any.
@@ -418,6 +429,30 @@ mod tests {
         assert!(
             !debug.contains("script_main"),
             "entry! program must NOT be wrapped; got:\n{debug}"
+        );
+    }
+
+    /// Invariant 5 (issue #209): a module whose callables are all `export defn`
+    /// is NOT a script. `export defn` parses as `TopLevel::Export`, which the
+    /// old `has_other_defn` ignored, so a module with a top-level `const` looked
+    /// defn-less and got a synthesized `script_main` — which then failed the
+    /// concurrency gate against an importing program's own `node main`.
+    #[test]
+    fn export_defns_are_not_a_script() {
+        let mut program = parse(
+            r#"
+            const A: Int = 1;
+
+            export defn f() [true][term >= 0] -> Int {
+                term A;
+            };
+            "#,
+        );
+        resolve_script(&mut program).unwrap();
+        let debug = format!("{program:?}");
+        assert!(
+            !debug.contains("script_main"),
+            "a module of `export defn`s must NOT be treated as a script; got:\n{debug}"
         );
     }
 }
