@@ -493,3 +493,40 @@ This handles native enum payloads alongside boxed parameters without knowing
 any enum/type names. Equal-width operands and noninteger/vector paths retain
 their existing lowering. The native mixed-integer fixture verifies both operand
 orders, comparisons, signed negative values and unsigned high-bit values.
+
+## C-intrinsic tier: per-lane disposition (2026-12-05)
+
+27 intrinsics added in the C-intrinsic programme (plan
+`.opencode/plans/2026-12-05-c-intrinsic-tier-completion-plan.md`) are **LLVM-lane
+operations**. Every other lane must state a disposition rather than fail
+generically; the per-name remedy is emitted by
+`src/backend/normalizer.rs::lane_hint`, which turns
+
+    intrinsic 'Ln#' is not supported by this backend
+
+into
+
+    intrinsic 'Ln#' is not available on this backend: device lowering not wired
+    yet (GLSL.std.450 has this op) — use it in a host node for now
+
+`every_new_intrinsic_has_lane_disposition` pins the table (27 names, positive
+floor, hints must name a remedy).
+
+| Intrinsic | LLVM `.bv` | Interpreter | SPIR-V `.abv` / PTX | Webstack |
+|---|---|---|---|---|
+| `RotateLeft#` `RotateRight#` `ByteSwap#` | `llvm.fshl/fshr/bswap` | yes | no device op — shifts / host node | reject |
+| `MulHigh#` `UMulHigh#` | 2x-width `mul` | yes | no widening multiply (32-bit lane) — host node | reject |
+| `{Add,Sub,Mul}Overflow#` `{Add,Sub,Mul}WouldOverflow#` | `llvm.s*.with.overflow` | yes | no checked arithmetic — bound by contract, or host node | reject |
+| `ToIntSat#` `ToUIntSat#` | `llvm.fptosi.sat` / `fptoui.sat` | yes | conversion is undefined out of range — clamp first | reject |
+| `Copysign#` | `llvm.copysign` | yes | no device op — `Fabs#` + sign test | reject |
+| `RoundEven#` `Round#` `Trunc#` | `llvm.roundeven/round/trunc` | yes | GLSL.std.450 has them; **lowering not wired yet** | reject |
+| `IsNaN#` `IsInf#` | `llvm.is.fpclass` (0x003 / 0x204) | yes | GLSL `IsNan`/`IsInf`; **lowering not wired yet** | reject |
+| `IsFinite#` | `llvm.is.fpclass` (0x1F8) | yes | `!IsNaN# && !IsInf#` in the kernel | reject |
+| `Ln#` `Log2#` `Exp2#` `Tanh#` `Atan2#` | `llvm.log/log2/exp2`; `@tanh`/`@atan2` libm | yes | GLSL.std.450 has them; **lowering not wired yet** | reject |
+| `MemMove#` `MemCmp#` | `llvm.memmove`; `@memcmp` | yes | no byte-ranged memory op in the kernel surface | reject |
+
+"Lowering not wired yet" is deliberate and recorded: the GPU lane's own plan
+owns new kernel math, and shipping unverified device codegen for ten
+instructions with no device in the working session would be exactly the
+"probably fine" the operating contract forbids. The LLVM lane is complete and
+fixture-pinned; the device lane gets an actionable diagnostic until then.

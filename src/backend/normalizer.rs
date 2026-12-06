@@ -97,13 +97,68 @@ pub fn validate_intrinsics<'a>(items: &'a [TopLevel], supported: &HashSet<String
     let mut errors = Vec::new();
     for call in &intrinsics {
         if !supported.contains(call) {
-            errors.push(format!(
-                "intrinsic '{}' is not supported by this backend",
-                call
-            ));
+            match lane_hint(call) {
+                // A per-intrinsic hint turns "not supported" into what/why/fix:
+                // the author of a .abv kernel needs to know whether the
+                // operation has no device lowering at all or merely a different
+                // spelling there.
+                Some(hint) => errors.push(format!(
+                    "intrinsic '{}' is not available on this backend: {hint}",
+                    call
+                )),
+                None => errors.push(format!(
+                    "intrinsic '{}' is not supported by this backend",
+                    call
+                )),
+            }
         }
     }
     errors
+}
+
+/// Per-intrinsic remedy for a lane that does not admit it.
+///
+/// 2026-12-05 (C-intrinsic tier W6): the C-intrinsic additions are LLVM-lane
+/// operations; a `.abv` kernel that reaches for one should be told what to do
+/// instead, not just that it failed. This table is the disposition record — a
+/// name with no GPU lowering and no alternative stays `None` and keeps the
+/// plain message.
+pub fn lane_hint(name: &str) -> Option<&'static str> {
+    let hint = match name {
+        // Integer/bit tier: the GPU lane has 32-bit wrap and no widening
+        // multiply, so these cannot be synthesised faithfully.
+        "RotateLeft#" | "RotateRight#" | "ByteSwap#" => {
+            "no device lowering yet — compute it with shifts on the device, or move this step to a host node"
+        }
+        "MulHigh#" | "UMulHigh#" => {
+            "no device lowering: SPIR-V has no widening multiply and this lane's integers are 32-bit — restructure the reduction, or move it to a host node"
+        }
+        "AddOverflow#" | "SubOverflow#" | "MulOverflow#" | "AddWouldOverflow#"
+        | "SubWouldOverflow#" | "MulWouldOverflow#" => {
+            "no device lowering: SPIR-V has no overflow-checked arithmetic — bound the operands with a contract, or move this step to a host node"
+        }
+        "ToIntSat#" | "ToUIntSat#" => {
+            "no device lowering: SPIR-V conversion is undefined out of range — clamp with Min#/Max# first, or move this step to a host node"
+        }
+        // Float tier: GLSL.std.450 carries these, but the device lowering is
+        // not wired yet (the GPU lane's own plan owns new kernel math).
+        "Ln#" | "Log2#" | "Exp2#" | "Tanh#" | "Atan2#" | "Round#" | "RoundEven#" | "Trunc#"
+        | "IsNaN#" | "IsInf#" => {
+            "device lowering not wired yet (GLSL.std.450 has this op) — use it in a host node for now"
+        }
+        "IsFinite#" => {
+            "no direct device op — use `!IsNaN#(x) && !IsInf#(x)` in the kernel, or a host node"
+        }
+        "Copysign#" => {
+            "no device op — build it from Fabs# plus a sign test on the device, or use a host node"
+        }
+        // Memory tier: the kernel surface has no byte-ranged memory ops.
+        "MemMove#" | "MemCmp#" => {
+            "no device lowering: the kernel surface has no byte-ranged memory operation — move this step to a host node"
+        }
+        _ => return None,
+    };
+    Some(hint)
 }
 
 /// A queued harvest target. `Def`/`Txn` carry their contract halves; the

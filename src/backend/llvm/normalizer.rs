@@ -398,6 +398,66 @@ mod tests {
         assert!(validate_explicit_llvm("ptr").is_ok());
     }
 
+    /// 2026-12-05 (C-intrinsic tier INV-10): every intrinsic added by this
+    /// programme has an explicit disposition on the lanes that do not implement
+    /// it — a per-name remedy, not a bare "not supported". The C-intrinsic
+    /// additions are LLVM-lane operations; a `.abv` kernel that reaches for one
+    /// gets the reason and the alternative.
+    #[test]
+    fn every_new_intrinsic_has_lane_disposition() {
+        // The hint table lives in the SHARED gate (src/backend/normalizer.rs),
+        // where every lane's rejection message is built.
+        use crate::backend::normalizer::lane_hint;
+        const NEW_INTRINSICS: &[&str] = &[
+            "RotateLeft#",
+            "RotateRight#",
+            "ByteSwap#",
+            "MulHigh#",
+            "UMulHigh#",
+            "AddOverflow#",
+            "SubOverflow#",
+            "MulOverflow#",
+            "AddWouldOverflow#",
+            "SubWouldOverflow#",
+            "MulWouldOverflow#",
+            "ToIntSat#",
+            "ToUIntSat#",
+            "Copysign#",
+            "RoundEven#",
+            "Trunc#",
+            "Round#",
+            "IsNaN#",
+            "IsInf#",
+            "IsFinite#",
+            "Ln#",
+            "Log2#",
+            "Exp2#",
+            "Tanh#",
+            "Atan2#",
+            "MemMove#",
+            "MemCmp#",
+        ];
+        // Positive floor: a truncated list must fail, not pass silently.
+        assert_eq!(NEW_INTRINSICS.len(), 27, "the C-intrinsic tier is 27 names");
+        let missing: Vec<&str> = NEW_INTRINSICS
+            .iter()
+            .copied()
+            .filter(|n| lane_hint(n).is_none())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "these added intrinsics have no per-lane disposition: {missing:?}"
+        );
+        // The hints must say something useful, not just echo the name.
+        for name in NEW_INTRINSICS {
+            let hint = lane_hint(name).expect("disposition");
+            assert!(
+                hint.len() > 20 && !hint.contains("not supported"),
+                "{name}'s hint must name a remedy: {hint}"
+            );
+        }
+    }
+
     /// 2026-12-05 (C-intrinsic tier INV-2): every name the LLVM gate ADMITS must
     /// be mentioned by the emitter — as a match arm, a float-lane list entry, or
     /// an operation identity. This is the tripwire for the `Pow#` defect: `Pow`
