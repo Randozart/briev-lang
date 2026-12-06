@@ -12458,6 +12458,24 @@ impl LlvmBackend {
         }
     }
 
+/// Does the count's own declared type prove it lies inside `width`?
+///
+/// 2026-12-06 (typed-asm plan C4b, Rule 25): the refinement `Int in 0..W` is a
+/// discharged obligation — `0 <= n` and `n < W` were proven where the value
+/// was made — so the shift needs no clamp. Only a zero-based ceiling that fits
+/// the operand qualifies; anything else keeps the total form.
+fn count_type_proves_width(ty: &Type, width: &str) -> bool {
+    let bits: u64 = width.trim_start_matches('i').parse().unwrap_or(0);
+    if bits == 0 {
+        return false;
+    }
+    matches!(
+        ty,
+        Type::Constrained(_, crate::ast::BitRange::Range(lo, hi))
+            if *lo == 0 && (*hi as u64) <= bits
+    )
+}
+
     /// Resolve the current register for a name bound by `let` (or a pending
     /// last-value temp). Used to load a closure's env-address value.
     fn resolve_name_register(&self, name: &str) -> String {
@@ -12516,6 +12534,31 @@ impl LlvmBackend {
             BinaryOpKind::Concat => return None,
             _ => return None,
         };
+        // 2026-12-06 (typed-asm plan C4b): a shift's count domain is the
+        // OPERAND WIDTH, and the bare instruction is poison outside it. The
+        // single-line template cannot express a clamp + select, so shifts
+        // take the total emitter here and never reach the template lookup.
+        if matches!(kind, BinaryOpKind::Shl | BinaryOpKind::Shr) {
+            let width = self.llvm_type(&l.ty);
+            let op = if matches!(kind, BinaryOpKind::Shl) {
+                "shl"
+            } else {
+                "ashr"
+            };
+            // Rule 25: a count whose TYPE carries the bound (`Int in 0..W`) is
+            // a proof, so the clamp pair is dead. The guard stays in the
+            // source where the value was made; it is not re-derived here.
+            if Self::count_type_proves_width(&r.ty, &width) {
+                writeln!(out, "{indent}{v} = {op} {width} {}, {}", l.name, r.name).ok();
+            } else {
+                self.emit_total_shift(out, v, op, &width, &l.name, &r.name, indent);
+            }
+            self.fun.record_value_width(v.to_string(), &width);
+            return Some(TypedRegister {
+                name: v.to_string(),
+                ty: ret_ty.clone(),
+            });
+        }
         // 2026-08-01 (B1): String operands NEVER go through the config
         // template path. Their flexible primordial has bytes=0, so the
         // integer template derivation produces `i0` (invalid IR), and more

@@ -1450,6 +1450,12 @@ impl LlvmBackend {
             "and" => Some(li & ri),
             "or" => Some(li | ri),
             "xor" => Some(li ^ ri),
+            // 2026-12-06 (typed-asm plan C4b): a count outside the word is the
+            // TOTAL answer, not a wrapped one. `wrapping_shl(64)` shifts by 0
+            // and returns the operand, which contradicts both the typechecker
+            // (it rejects that literal) and the emitted dynamic form (zero
+            // fill). One semantic everywhere: every bit shifted out leaves 0.
+            "shl" | "lshr" if *ri < 0 || *ri >= 64 => Some(0),
             "shl" => Some(li.wrapping_shl(*ri as u32)),
             "lshr" => Some((*li as u64).wrapping_shr(*ri as u32) as i64),
             _ => None,
@@ -2159,6 +2165,55 @@ impl LlvmBackend {
         }
     }
 
+    /// Emit a shift whose count is a runtime value.
+    ///
+    /// 2026-12-06 (typed-asm plan C4b): the shift instruction is REFLEXIVE and
+    /// UNDEFINED at or beyond the operand width — LLVM makes it `poison`, and
+    /// the hardware wraps the count. Neither is a language semantic, so the
+    /// count is clamped to a defined value and the mathematical result is
+    /// selected: every bit shifted out leaves 0 for `shl`/`lshr`, and the sign
+    /// bit for `ashr` (which shifting by `width-1` produces exactly).
+    ///
+    /// A count the prover knows is in range (`Int in 0..W`, or a constant)
+    /// makes both selects dead: the fact, not this guard, is the contract.
+    pub(super) fn emit_total_shift(
+        &mut self,
+        out: &mut String,
+        result: &str,
+        op: &str,
+        width: &str,
+        lhs: &str,
+        rhs: &str,
+        indent: &str,
+    ) {
+        let bits: u64 = width.trim_start_matches('i').parse().unwrap_or(64);
+        let in_range = self.fun.next_reg_with_prefix("shc");
+        writeln!(out, "{indent}{in_range} = icmp ult {width} {rhs}, {bits}").ok();
+        let clamped = self.fun.next_reg_with_prefix("shk");
+        if op == "ashr" {
+            writeln!(
+                out,
+                "{indent}{clamped} = select i1 {in_range}, {width} {rhs}, {width} {}",
+                bits.saturating_sub(1)
+            )
+            .ok();
+            writeln!(out, "{indent}{result} = ashr {width} {lhs}, {clamped}").ok();
+            return;
+        }
+        writeln!(
+            out,
+            "{indent}{clamped} = select i1 {in_range}, {width} {rhs}, {width} 0"
+        )
+        .ok();
+        let raw = self.fun.next_reg_with_prefix("shv");
+        writeln!(out, "{indent}{raw} = {op} {width} {lhs}, {clamped}").ok();
+        writeln!(
+            out,
+            "{indent}{result} = select i1 {in_range}, {width} {raw}, {width} 0"
+        )
+        .ok();
+    }
+
     /// Fast-path projections for Int type.
     fn projection_int_fast_path(
         &mut self,
@@ -2204,6 +2259,16 @@ impl LlvmBackend {
             )
             .ok();
             writeln!(out, "{}{} = zext i1 {} to {}", indent, v, cmp, w).ok();
+            self.fun.record_value_width(v.to_string(), &w);
+            Some(TypedRegister {
+                name: v.to_string(),
+                ty: Type::int(),
+            })
+        } else if matches!(op, "shl" | "lshr") {
+            // 2026-12-06 (typed-asm plan C4b): the count is a runtime value, so
+            // the hardware shift (undefined at or beyond the width) must not
+            // be emitted bare.
+            self.emit_total_shift(out, v, op, &w, &src.name, &rhs.name, indent);
             self.fun.record_value_width(v.to_string(), &w);
             Some(TypedRegister {
                 name: v.to_string(),

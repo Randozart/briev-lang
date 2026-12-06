@@ -1,0 +1,28 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// shift_total — a shift count is TOTAL: at or beyond the operand width the
+// result is the mathematical one (0 for `<<`, sign fill for `>>`), never the
+// hardware's undefined wrap. The guarded `Int in 0..64` count is the proven
+// form: its bound is discharged once at construction, so no clamp is emitted
+// for it (the prelude's three untyped shifts still carry theirs).
+// spec: 17.4
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    let k: Int = get_env_int!("BOUND");
+    Print#(3 << k);
+    Print#(" ");
+    Print#(-8 >> (k + 59));
+    Print#(" ");
+    Print#(3 << (k + 59));
+    Print#(" ");
+    when k >= 0 {
+        when k < 64 {
+            let n: Int in 0..64 = k;
+            Print#(1 << n);
+        };
+    };
+    Print#("\n");
+    endprogram 0;
+};
