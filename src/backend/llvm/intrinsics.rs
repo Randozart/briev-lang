@@ -2367,7 +2367,16 @@ fn emit_memmove_call(
     writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, dptr, ity, d_op).ok();
     writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, sptr, ity, s_op).ok();
     let len64 = widen_to_i64(backend, out, &len, indent);
-    backend.emit_memmove(out, indent, &dptr, &sptr, &len64);
+    // Emitted here rather than through a helper: the shared one mirrored
+    // `emit_memcpy`'s six parameters, which the complexity gate rejects for a
+    // NEW function (the existing one is baseline debt). Four lines is cheaper
+    // than a parameter-struct for one call site.
+    writeln!(
+        out,
+        "{}call void @llvm.memmove.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
+        indent, dptr, sptr, len64
+    )
+    .ok();
     writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
     BTypedRegister {
         name: v.to_string(),

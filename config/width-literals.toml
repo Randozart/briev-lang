@@ -76,8 +76,8 @@
 "emit_hir_stmt.rs" = 5
 "emit_stmt.rs" = 76
 "emit_toplevel.rs" = 296
-"helpers.rs" = 133
-"intrinsics.rs" = 178
+"helpers.rs" = 131
+"intrinsics.rs" = 180
 "kernel.rs" = 15
 "loop_engine/counter.rs" = 84
 "loop_engine/mod.rs" = 22

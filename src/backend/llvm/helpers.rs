@@ -3155,26 +3155,6 @@ impl LlvmBackend {
         .ok();
     }
 
-    /// 2026-12-05 (C-intrinsic tier W4): overlap-safe copy. `emit_memcpy` is
-    /// `llvm.memcpy`, whose overlapping behaviour is UNDEFINED — and Briev's
-    /// zero-copy slices (docs/architecture/slicing.md) make overlap a designed
-    /// -for situation, not an accident. Same shape, different intrinsic.
-    pub(crate) fn emit_memmove(
-        &self,
-        out: &mut String,
-        indent: &str,
-        destination: &str,
-        source: &str,
-        bytes: &str,
-    ) {
-        writeln!(
-            out,
-            "{}call void @llvm.memmove.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
-            indent, destination, source, bytes
-        )
-        .ok();
-    }
-
     /// 2026-10-25: returning a local enum must transfer its image to the
     /// caller-owned result slot before the local frame dies. Constructors may
     /// already use that slot; loading the full image first also permits aliasing.
