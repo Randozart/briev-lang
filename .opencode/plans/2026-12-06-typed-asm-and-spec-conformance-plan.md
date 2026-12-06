@@ -31,7 +31,7 @@ Recorded so no later step re-litigates them. Each names the package it constrain
 | D4 | **§17.5/§17.6 sit under the existing §17.** | No renumbering; §17.3's stale "§18 intrinsics" cross-ref is corrected to §17.5 in the same edit |
 | D5 | **Wide register classes.** | B1/B2 ship `gpr64`/`vec128`/`fp`/`mask`/`flags`; narrow per-target sets (`reg_abcd`, `reg_byte`, `vreg_low16`) stay unmodelled until a consumer needs one |
 | D6 | **`ClMul#` ships as a bare intrinsic**, not an `axiom` wrapper. | B3 delivers the intrinsic + table rows + a stdlib *caller* in `std/checksum.bv`; no tautological contract is invented to justify a wrapper (SPEC rejects `[true][true]`, `SPEC.md:2262`) |
-| D1 | **Shift counts — still open.** | A2/INV-10 are written against the default (mask to `bits-1` at codegen + reject a *literal* count ≥ width). No corpus literal is affected: the only `1 << 64` occurrences are two comments explaining the workaround (`lib/std/ffi/xxhash.bv:36`, `lib/std/os/rand.bv:27`) |
+| D1 | **Shift counts — SETTLED: total semantics, not masking** (2026-12-06, landed as C1–C5). | A count at or beyond the width yields 0 for `<<` and the sign fill for `>>`; a readable count ≥ width is a compile error; a count typed `Int in 0..W` emits no clamp. Masking was rejected on evidence — it makes `x << 64 == x`, the footgun the change exists to remove. SPEC §17.4 + §15.4c state it; `docs/architecture/register-and-asm.md` records why |
 
 ---
 
@@ -362,6 +362,33 @@ UB in the meantime.
 **Risk.** The parser/typechecker/prover surface is real (4 commits before codegen changes);
 the mitigation is that every step is additive and the zeroing fallback keeps the language
 total throughout, so no commit leaves a UB window.
+
+---
+
+## Landed 2026-12-06 (this plan's first wave)
+
+| Item | Commit | Evidence |
+|---|---|---|
+| A1 + A3 — SPEC §17.5 inventory + the section-scoped coverage gate | `7dc230043` | whole-file gate PASSED falsification (it also sees §17.4), so the slice is load-bearing |
+| B6 — `reg` rejected where no lane consumes it | `a714bf8ef` | `reg let x = 1` on LLVM now reports the diagnostic with both escapes; CIRCT still accepts; falsified |
+| C1 — `Int in lo..hi` (reuses `Constrained`) | `f8af9d7b0` | parse/normalize tests; `alloca i64` proves erasure; falsified |
+| C2 — prover fact in BOTH executors | `2e38db1da` | corpus A/B identical (8330 proven / 391 unproven / 11 files) |
+| C4a — literal count ≥ width rejected | `8d32f74c1` | sized-scalar suite caught a first draft that erased `Int<8>` too |
+| C3 — guard-based construction | `59698e102` | half-guard rejected; the first test passed for the wrong reason and was rewritten |
+| C4b — total shift lowering + proven-count elision | `a258d40a0` | 13 clamps → 11 on the typed-count fixture; `3<<64 = 0`, `-8>>64 = -1` |
+| C5 — SPEC §15.4c + §17.4 shift rule | `0e2a9a163` | cross-target sweep 176 programs × 3 triples, 0 failures; determinism clean |
+
+**Measured corrections to this plan's assumptions:**
+
+- **B1 does not need a new file.** The register table already exists as
+  configuration (`config/bad-registers.dbvl`) with a working loader; B1 is a
+  shared accessor (portable ⇄ per-target spelling ⇄ preservation ⇄ class),
+  folded into B5a. Rationale in `docs/architecture/register-and-asm.md`.
+- **B3 cannot use `llvm.clmul`.** CI installs Ubuntu 24.04's clang (LLVM 18) and
+  the LLVM 19.1.0 IR changelog has no `clmul`; the per-target intrinsics are the
+  version-safe route, and the 2×-width result needs B2's `vec128` class first.
+- **A2's stopgap is moot.** D1 settled as total semantics + the range type, so
+  there is no "zero now, type later" phase.
 
 ---
 
