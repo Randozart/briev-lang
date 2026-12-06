@@ -4195,6 +4195,21 @@ values, not sentinels: `std/constants.bv` exposes `float_inf`,
 bitcast lane. A finite stand-in such as `-1e30` is not -infinity and silently
 corrupts a running maximum.
 
+**Raw-asm clobbers.** `Asm#`'s raw mode declares its result in a
+compiler-assigned register and its operands in general registers, and always
+clobbers memory. A template that also destroys a physical register must say so:
+
+```briev
+let lo: Int = Asm#("raw", "mul $1", "clobbers:rax,rdx", a);
+```
+
+The third literal is recognised by its `clobbers:` prefix, so it can never be
+confused with a string operand; names are the target's own spellings, without
+`%` or braces. A clobber is a **declare** surface: the compiler does not verify
+the template, it only stops the allocator from keeping a live value in a
+register the template destroys. Omitting a clobber the template really writes
+is an authoring bug the compiler cannot catch.
+
 ### 17.5 Intrinsic inventory and lane availability (2026-12-06)
 
 Every `Name#` is compiler-known: it is registered in `src/intrinsic_signatures.rs`, and it

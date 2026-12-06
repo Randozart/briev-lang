@@ -3214,6 +3214,50 @@ pub(crate) fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
 /// Constraints: result in a compiler-assigned `=r`, every operand in an
 /// `r`, memory clobbered. The empty `()` operand tail is REQUIRED (LLVM
 /// asm-call syntax).
+/// Parse an optional `"clobbers:rax,rcx"` declaration in `Asm#` raw mode.
+///
+/// 2026-12-06 (plan B4, D2): returns where the operands begin (2 without a
+/// declaration, 3 with one) plus the validated register names. A clobber is a
+/// promise to the register allocator, so a malformed entry is a compile error
+/// naming the spelling: the target's own name, no `%`, comma-separated.
+fn raw_clobber_decl(arg: Option<&Expr>) -> (usize, Vec<String>) {
+    let Some(Expr::Quoted(bytes)) = arg else {
+        return (2, Vec::new());
+    };
+    let text = String::from_utf8_lossy(bytes).to_string();
+    let Some(list) = text.strip_prefix("clobbers:") else {
+        return (2, Vec::new());
+    };
+    let clobbers: Vec<String> = list
+        .split(',')
+        .map(|c| {
+            c.trim()
+                .trim_start_matches('~')
+                .trim_start_matches('{')
+                .trim_end_matches('}')
+                .trim()
+                .to_string()
+        })
+        .filter(|c| !c.is_empty())
+        .collect();
+    if clobbers.is_empty() {
+        panic!(
+            "Asm# raw: an empty `clobbers:` list declares nothing - name at least one \
+             register (e.g. \"clobbers:rax,rcx\") or drop the argument"
+        );
+    }
+    if let Some(bad) = clobbers
+        .iter()
+        .find(|c| !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+    {
+        panic!(
+            "Asm# raw: `{bad}` is not a register name - write the target's own spelling \
+             (e.g. `rax`, `x0`) without `%` or braces, comma-separated"
+        );
+    }
+    (3, clobbers)
+}
+
 fn emit_asm(
     backend: &mut LlvmBackend,
     out: &mut String,
@@ -3234,11 +3278,16 @@ fn emit_asm(
         };
     };
     let mode = String::from_utf8_lossy(mode_bytes).to_string();
-    let operand_args: &[Expr] = if mode == "raw" {
-        &args[2..]
+    // 2026-12-06 (plan B4, D2): raw mode may DECLARE clobbers as the third
+    // literal, before the operands (`Asm#("raw", template, "clobbers:rax,rcx",
+    // ops...)`). The parse lives in `raw_clobber_decl` so this function stays
+    // one screen tall.
+    let (operand_start, clobbers) = if mode == "raw" {
+        raw_clobber_decl(args.get(2))
     } else {
-        &args[1..]
+        (1, Vec::new())
     };
+    let operand_args: &[Expr] = &args[operand_start.min(args.len())..];
     let mut regs = Vec::new();
     for a in operand_args {
         let reg = emit_arg(backend, out, a, indent);
@@ -3257,6 +3306,12 @@ fn emit_asm(
         constraints.push_str(",r");
     }
     constraints.push_str(",~{memory}");
+    // 2026-12-06 (plan B4): a declared clobber is a promise to the register
+    // allocator — without it, a template that scribbles a register tells LLVM
+    // nothing and a live value in that register is silently destroyed.
+    for c in &clobbers {
+        constraints.push_str(&format!(",~{{{c}}}"));
+    }
 
     let template: String = if mode == "raw" {
         // Structural check: every $N in the template must have an operand.
@@ -5077,5 +5132,50 @@ mod syscall_table_tests {
         // Unknown triple: None (the caller emits an ordinary runtime value
         // arg, pairing with the @briev_syscall C fallback).
         assert_eq!(resolve_syscall_number("Read", "wasm32-unknown-wasi"), None);
+    }
+}
+
+#[cfg(test)]
+mod raw_clobber_tests {
+    use super::*;
+
+    fn quoted(text: &str) -> Expr {
+        Expr::Quoted(text.as_bytes().to_vec())
+    }
+
+    /// 2026-12-06 (plan B4 / INV-21): without a declaration the operands begin
+    /// immediately — the pre-existing raw form keeps working unchanged.
+    #[test]
+    fn absent_declaration_keeps_the_old_operand_position() {
+        assert_eq!(raw_clobber_decl(None), (2, Vec::new()));
+        assert_eq!(
+            raw_clobber_decl(Some(&quoted("mov $1, $0"))),
+            (2, Vec::new()),
+            "a template is not a clobber declaration"
+        );
+    }
+
+    /// A declared list is parsed, decorated and shifts the operands by one.
+    #[test]
+    fn declared_clobbers_are_parsed_and_shift_the_operands() {
+        let (start, clobbers) = raw_clobber_decl(Some(&quoted("clobbers:rax, ~{rdx}")));
+        assert_eq!(start, 3);
+        assert_eq!(clobbers, vec!["rax".to_string(), "rdx".to_string()]);
+    }
+
+    /// A malformed entry is a compile error naming the required spelling —
+    /// never a silently empty clobber set (the failure this rule exists for).
+    #[test]
+    #[should_panic(expected = "is not a register name")]
+    fn malformed_clobber_names_the_spelling_rule() {
+        raw_clobber_decl(Some(&quoted("clobbers:%rax")));
+    }
+
+    /// An empty list declares nothing, which would look like a promise and
+    /// behave like none.
+    #[test]
+    #[should_panic(expected = "declares nothing")]
+    fn empty_clobber_list_is_rejected() {
+        raw_clobber_decl(Some(&quoted("clobbers:")));
     }
 }
