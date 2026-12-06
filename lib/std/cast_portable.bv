@@ -301,6 +301,8 @@ defn pf_ws(s: String, i: Int, len: Int) [true][term >= 0] -> Int {
 
 // pf_sign — optional +/-, returns (sign, next index). The index fact
 // (`term.1 >= 0`) is what lets its caller pass a non-negative index onward.
+// 2026-12-05 (#213): sign is `term.0`; the tuple-vs-int comparison never
+// typechecked before contracts were inferred.
 defn pf_sign(s: String, i: Int, len: Int)
     [i >= 0][term >= -1 && term <= 1 && term.1 >= 0]
     -> (Int, Int)

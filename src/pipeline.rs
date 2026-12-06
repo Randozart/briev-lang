@@ -1117,7 +1117,7 @@ fn path_within(source_path: &str, root: &str) -> bool {
 
 /// Install the gate for a compile of `source_path`, honouring an exempt root.
 pub fn install_contract_gate_for_source(source_path: &str) {
-    use crate::config_tuning::{install_contract_gate_policy, ContractGatePolicy};
+    use crate::config_tuning::{ContractGatePolicy, install_contract_gate_policy};
     install_contract_gate_from_config();
     let Some(root) = contract_gate_exempt_roots()
         .into_iter()
@@ -1142,7 +1142,7 @@ pub fn install_contract_gate_for_source(source_path: &str) {
 /// so the information is not lost, only the refusal.
 pub fn install_contract_gate_for_inspection() {
     use crate::config_tuning::{
-        contract_gate_policy, install_contract_gate_policy, ContractGatePolicy,
+        ContractGatePolicy, contract_gate_policy, install_contract_gate_policy,
     };
     install_contract_gate_from_config();
     if contract_gate_policy() == ContractGatePolicy::Deny {
@@ -1383,6 +1383,16 @@ pub fn compile_to_typed(
     // parameters per call-site arity before typecheck (SPEC §9.1).
     // Additive: appends instantiations + retargets call sites.
     crate::analysis::variadic_specialize::specialize_variadic(&mut items)?;
+    // 2026-12-05 (issue #207): the SAME pre-typecheck desugars the check and
+    // build paths run. This fn is the `brievc test` compile path and had
+    // never carried them, so a qualified imported-enum construction
+    // (`Color.Red`) was left as ordinary field access and the typechecker
+    // reported "undefined variable 'Color'" — while `brievc check` and
+    // `brievc build` accepted the identical source. check/build/test must
+    // consume one IR.
+    crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
+    crate::analysis::desugar::rewrite_multi_index(&mut items)?;
+    crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
     let mut universe = TypeUniverse::new();
     check_types(
         &mut items,
@@ -1827,6 +1837,40 @@ mod tests {
         assert!(
             result.is_ok(),
             "browser root import should typecheck: {result:?}"
+        );
+    }
+
+    /// Invariant 4 (issue #207): `brievc test` compiles the SAME program
+    /// `brievc check` and `brievc build` accept. `compile_to_typed` (the test
+    /// path) had never run the pre-typecheck desugars, so a qualified
+    /// imported-enum construction (`Color.Red`) reached the typechecker as
+    /// ordinary field access and failed with "undefined variable 'Color'".
+    #[test]
+    fn compile_to_typed_runs_enum_variant_rewrite() {
+        let dir = tempfile::tempdir().expect("temporary project directory");
+        std::fs::write(dir.path().join("dep_enum.bv"), "enum Color { Red, Green };").unwrap();
+        std::fs::write(
+            dir.path().join("dep_use.bv"),
+            "import \"./dep_enum.bv\";\n\ndefn pick() [true][term == Color.Red] -> Color {\n    term Color.Red;\n};\n",
+        )
+        .unwrap();
+        let root = dir.path().join("repro.bv");
+        let source = "import \"./dep_use.bv\";\n\ntest t { expect 1 == 1; };\n";
+        std::fs::write(&root, source).unwrap();
+        let opts = BuildOptions {
+            file_path: root.to_string_lossy().to_string(),
+            stdlib_path: Some(
+                crate::resource_root()
+                    .join("lib")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            ..BuildOptions::default()
+        };
+        let result = compile_to_typed(root.to_str().unwrap(), source, &opts);
+        assert!(
+            result.is_ok(),
+            "the test compile path must accept qualified imported-enum construction: {result:?}"
         );
     }
 

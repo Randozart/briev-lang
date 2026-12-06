@@ -117,7 +117,7 @@ defn serve_accept(listener: Socket) [listener.fd >= -4096][term.fd >= -4096] -> 
 // serve_next_request_bytewise — the A/B baseline the parity fixture pins.
 defn serve_next_request(conn: Socket, buf: ByteBuf, fed: Int)
     [conn.fd >= -4096 && fed >= 0 && fed == buf.len && fed <= buf.cap]
-    [term.len >= 0 && term.len <= term.cap]
+    [term.status == HTTP_NEED_MORE || term.status == HTTP_COMPLETE]
     -> HttpParse
 {
     term fill_request(conn, buf, fed, 0);
@@ -128,7 +128,7 @@ defn serve_next_request(conn: Socket, buf: ByteBuf, fed: Int)
 // tests/tier1/server_loop_smoke.bv). Do not use it on a new path.
 defn serve_next_request_bytewise(conn: Socket, buf: ByteBuf, fed: Int)
     [conn.fd >= -4096 && fed >= 0 && fed == buf.len && fed <= buf.cap]
-    [term.len >= 0 && term.len <= term.cap]
+    [term.status == HTTP_NEED_MORE || term.status == HTTP_COMPLETE]
     -> HttpParse
 {
     let parsed: HttpParse = http_parse_request(buf, fed);

@@ -305,6 +305,9 @@ defn int_leading_int(acc: Int, nd: Int, k: Int, want: Int)
 // appears in the corpus).
 defn round_all(all: Int, precision: Int, k: Int)
     [all >= 0 && all < 10000000000 && precision >= 1 && precision <= 9]
+    // 2026-12-05 (#213): the rounded mantissa is `term.0`; comparing the
+    // whole result tuple against 0 never typechecked before contracts were
+    // inferred.
     [term >= 0]
     -> (Int, Int)
 {

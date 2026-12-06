@@ -192,7 +192,7 @@ defn split(s: String, delim: String) -> List<String> {
 };
 
 // Lines
-defn lines(s: String) [true][CharCount#(term) >= 0] -> List<String> {
+defn lines(s: String) [true][term.Count#() >= 0] -> List<String> {
   let result: List<String> = split(s, "\n");
   term result;
 };
@@ -217,7 +217,7 @@ defn join(list: List<String>, delim: String) [true][CharCount#(term) >= 0] -> St
 };
 
 // Padding (basic)
-defn pad_left(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) == width.max(CharCount#(s))] -> String {
+defn pad_left(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) == Max#(width, CharCount#(s))] -> String {
   let spaces: Int = width - CharCount#(s);
   when spaces > 0 {
     let pad: String = "";
@@ -231,7 +231,7 @@ defn pad_left(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) =
   term s;
 };
 
-defn pad_right(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) == width.max(CharCount#(s))] -> String {
+defn pad_right(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) == Max#(width, CharCount#(s))] -> String {
   let spaces: Int = width - CharCount#(s);
   when spaces > 0 {
     let pad: String = "";
@@ -245,7 +245,7 @@ defn pad_right(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) 
   term s;
 };
 
-defn pad_both(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) == width.max(CharCount#(s))] -> String {
+defn pad_both(s: String, width: Int) [width >= CharCount#(s)][CharCount#(term) == Max#(width, CharCount#(s))] -> String {
   let spaces: Int = width - CharCount#(s);
   when spaces > 0 {
     let left: Int = spaces / 2;

@@ -1,3 +1,100 @@
+## 2026-12-05 — contracts are type-checked; four open issues fixed (#213, #201, #207, #209)
+
+### #213 — `::Length` on an `Int` receiver panicked in codegen
+
+**Cause.** Contracts were only ELABORATED, never INFERRED. `validate_contract`
+rejected tautologies and missing contracts, and `elaborate_ops` ran
+`elaborate_expr` over the two expressions — but nothing ever ran
+`infer_expression` on them. A contract therefore reached codegen unchecked, and
+`x::Length` on an `Int` hit the Len reflection catch-all `panic!` at
+`src/backend/llvm/emit_expr.rs` (issue #213's crash). A postcondition naming a
+completely undeclared identifier (`zzz`) also passed: the compiler simply never
+looked.
+
+**Fix.** `check_contract_expressions` runs both contract expressions through
+`infer_expression` from `check_top_level`, so every `::Target` resolves through
+`resolve_reflect` — the single authority for what a frame property means for a
+receiver type. Contract scope is wider than body scope in four documented ways:
+`term` is legal in EITHER bracket; `result` aliases it; generic type and
+**implicit size** parameters are in scope (`Vector<T, N>`); and BARE `term` on a
+tuple-typed result names COMPONENT 0 (the prover's semantics, pinned by
+`verify_bodies::tuple_result_tests::bare_term_names_the_first_component`), while
+`term.N` still projects. An ARROWLESS item leaves `term`/`result` polymorphic, so
+`[term == greeting]` and `[result == 0]` define them from the other operand.
+`null` is modelled as the polymorphic null literal.
+
+**24 latent defects the new check found** (each was unreachable while contracts
+went unchecked; all reproduced on `f8af9d7b0`):
+
+- `std/iterator.bv` — `.min()`/`.max()` method calls on `Int` that resolve to
+  nothing (`iter_take`, `iter_skip`, `iter_zip`). Rewritten with the `Min#`/`Max#`
+  intrinsics.
+- `std/string.bv` — the same `.max()` in `pad_left/right/both`; and `lines`
+  claimed `CharCount#(term) >= 0` on a `List<String>` result.
+- `std/memory/arena.bv` — `[term >= 0]` on a `Ptr` result; the intent is
+  non-null, so `[term != null]`.
+- `std/net/server_loop.bv` — `[term.len …]` where `term` is an `HttpParse`, which
+  has no `len`; the real post is `fill_request`'s status invariant.
+- `std/ffi/xxhash.bv`, `std/cast_portable.bv` — tuple-vs-Int comparisons that are
+  actually component-0 comparisons, now valid under the tuple rule.
+- `examples/hello-world` — postcondition named an undeclared `output_written`;
+  the flag is now declared and set before the swan song.
+- `examples/hello_arm.b.bv`, `addr_wired.b.bv`, `kernel_rv64.b.bv` —
+  `Int state == true` (should be `== 1`).
+- `.ebv` contracts are excluded from this check: the electronics surface binds
+  component pins through its own analysis, which stays the authority there.
+
+**Regression pins.** `typechecker::tests::reflect_target_in_contract_is_type_checked`,
+`contract_undeclared_name_is_rejected`,
+`contract_scope_allows_term_result_and_size_params`; the conformance sweep.
+
+### #201 — `brievc fmt` emitted output that does not compile
+
+**Cause.** `format_contract` always rendered `[pre][post]`, so a contract-less
+defn became `[true][true]` — which the typechecker rejects as a tautology. The
+formatter emitted a token the compiler then refused.
+
+**Fix.** `Contract.explicit` is the authority: an omitted contract renders as
+nothing, and the caller omits the separating space. The formatter's own doc
+comment had argued the brackets were required for idempotence; the value that
+must round-trip is `explicit`, and emitting nothing re-parses to
+`explicit == false`.
+
+**Regression pin.** `briev_verify::ast::canonical::contract_render_tests::contractless_defn_round_trips_without_brackets`.
+
+### #207 — `brievc test` rejected a program `check` and `build` accept
+
+**Cause.** `pipeline::compile_to_typed` (the `brievc test` path) called
+`check_types` without the three pre-typecheck desugars that `parse_and_check` and
+`compile_source` both run, so a qualified imported-enum construction
+(`Color.Red`) reached the typechecker as ordinary field access and failed with
+"undefined variable 'Color'".
+
+**Fix.** `compile_to_typed` runs `rewrite_enum_variant_access`,
+`rewrite_multi_index`, and `rewrite_wildcard_lift` before `check_types`, in the
+same order as the other two paths. check/build/test now consume one IR.
+
+**Regression pin.** `pipeline::tests::compile_to_typed_runs_enum_variant_rewrite`.
+
+### #209 — a module of `export defn`s was classified as a script
+
+**Cause.** `script_plugin::is_script_style` counted only `TopLevel::Definition`
+as a non-main defn. `export defn f` parses as `TopLevel::Export`, so a module
+whose callables are all exported looked defn-less; with any top-level `const` it
+was classified as a script and a `script_main` node was synthesized, which then
+failed the concurrency gate against an importing program's own `node main`.
+
+**Fix.** `is_non_main_defn` unwraps `TopLevel::Export` (recursively — `inner` is
+a `Box<TopLevel>`) before deciding.
+
+**Regression pin.** `plugin::script_plugin::tests::export_defns_are_not_a_script`.
+
+### #197 — closed as already fixed
+
+`std/json.bv` no longer rejects integers outside i64: on `f8af9d7b0` all five
+inputs of the issue's repro parse (`i64max`, `i64max_plus1`, 30-digit, negative
+30-digit, fractional). No code change; the issue is stale.
+
 ## 2026-12-05 — three full-gate failures that predate the C-intrinsic work (OPEN, proven by A/B)
 
 The C-intrinsic programme's evidence run (`scripts/gate.sh full`) is red on

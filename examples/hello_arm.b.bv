@@ -11,7 +11,7 @@
 
 let armed: Int = 0;
 
-bootstrap node reset [armed == true] {
+bootstrap node reset [armed == 1] {
     // MPS2-AN385 UART0 is a CMSDK APB UART (not PL011).  CTRL (0x008)
     // bit 0 = TXEN — writes to DATA are dropped while TX is disabled.
     VolatileStore#(0x40004008 as Ptr<Bit<32>>, 1);

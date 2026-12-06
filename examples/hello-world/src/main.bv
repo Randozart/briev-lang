@@ -3,6 +3,12 @@
 // Uses endprogram swan_song for observable output.
 // Without the swan song the program is dead code.
 
+// 2026-12-05 (#213): `output_written` was never declared, so the
+// postcondition named nothing (contracts were never typechecked). Declare the
+// flag and set it before the swan song — a state write is a native observable.
+let output_written: Bool = false;
+
 txn greet [true][output_written == true] {
+    output_written = true;
     endprogram Print#("Hello, World!");
 };

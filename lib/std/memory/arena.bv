@@ -31,7 +31,7 @@ defn arena_init(cap: Int) [cap >= 0][true] -> Arena {
 // on the obj receiver (reference semantics), so the next call sees it.
 defn arena_alloc(a: Arena, size: Int)
     [size >= 0 && a.offset + size <= a.capacity]
-    [term >= 0]
+    [term != null]
     -> Ptr<Bit<8>>
 {
     let ptr: Ptr<Bit<8>> = (a.base as Int + a.offset) as Ptr<Bit<8>>;
@@ -45,7 +45,7 @@ defn arena_alloc(a: Arena, size: Int)
 defn arena_alloc_aligned(a: Arena, size: Int, align: Int)
     [size >= 0 && align >= 1 && align <= 16 && (align & (align - 1)) == 0
         && a.offset + size + (align - 1) <= a.capacity]
-    [term >= 0]
+    [term != null]
     -> Ptr<Bit<8>>
 {
     let mis: Int = a.offset % align;
