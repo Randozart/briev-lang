@@ -461,6 +461,24 @@ mod tests {
         }
     }
 
+    /// 2026-12-06 (typed-asm plan B5a): the physical-register tier needs the
+    /// same disposition each lane names. It is a SECOND test rather than an
+    /// addition to `NEW_INTRINSICS`, because that list is pinned at the
+    /// C-intrinsic tier's 27 names — a pin worth keeping, so a new tier gets
+    /// its own.
+    #[test]
+    fn physreg_intrinsics_have_a_lane_disposition() {
+        use crate::backend::normalizer::lane_hint;
+        for name in ["ReadPhysReg#", "WritePhysReg#"] {
+            let hint = lane_hint(name)
+                .unwrap_or_else(|| panic!("{name} has no per-lane disposition"));
+            assert!(
+                hint.len() > 20 && !hint.contains("not supported"),
+                "{name}'s hint must name a remedy: {hint}"
+            );
+        }
+    }
+
     /// 2026-12-05 (C-intrinsic tier INV-2): every name the LLVM gate ADMITS must
     /// be mentioned by the emitter — as a match arm, a float-lane list entry, or
     /// an operation identity. This is the tripwire for the `Pow#` defect: `Pow`

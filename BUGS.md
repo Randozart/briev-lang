@@ -1,7 +1,7 @@
-## 2026-12-06 — three open defects found by the typed-asm / shift wave (OPEN)
+## 2026-12-06 — five open defects found by the typed-asm / shift wave (OPEN)
 
 The wave that landed `Int in lo..hi`, total shift counts, `Asm#` clobbers,
-`ReadPhysReg#`/`WritePhysReg#` and `frame defn` left these three unclosed. Each
+`ReadPhysReg#`/`WritePhysReg#` and `frame defn` left these five unclosed. Each
 was hit during the work, none blocks it, and each has a stated fix path.
 
 ### 1. `BadRegisters::resolve_real` rejects a *portable* register name
@@ -53,6 +53,42 @@ distrust the diagnostics.
 **Fix:** validate at the typechecker (spans live there) or thread `Result`
 through the intrinsic emitter — the same messages, delivered as diagnostics.
 The register-name check is small: `IntrinsicCall` already knows the arguments.
+
+### 4. `reg` is still a silent no-op on the tamer VM lane
+
+`src/backend/vm/mod.rs:43` sets `reg_memory_space: true` with a comment saying
+the lane is out of scope. That is the *same defect* B6 fixed for LLVM: the VM is
+a stack machine with no register model, so `reg let x = …` promises a placement
+the lane cannot honour and the promise is dropped without a word. B6's argument
+applies unchanged — a promise the compiler cannot keep is a compile error.
+
+**Fix:** flip the flag to `false` and accept the loss of any VM fixture that
+declares `reg` (none exist in the corpus today: `grep -rn "reg let" tests lib`
+is empty), or give the VM a memory-space model and honour it. Either answer is
+fine; "accept and drop" is the one that is not.
+
+### 5. The lane-disposition gate iterates a hardcoded list, not the registry
+
+`src/backend/llvm/normalizer.rs:410` (`every_new_intrinsic_has_lane_disposition`)
+checks a literal `NEW_INTRINSICS` array. A newly registered intrinsic therefore
+needs no disposition, and the gate stays green — which is why
+`ReadPhysReg#`/`WritePhysReg#` landed without hints and the test passed anyway.
+This is the "a gate that reports success by inspecting nothing" failure mode the
+working rules call out, in its mildest form: it inspects *some* things, just not
+the ones that matter next.
+
+Appending names to that array is **not** the interim: it is pinned by
+`assert_eq!(NEW_INTRINSICS.len(), 27, "the C-intrinsic tier is 27 names")`, and
+that pin is worth keeping (it caught this attempt immediately). The interim in
+place is a second, tier-scoped test
+(`physreg_intrinsics_have_a_lane_disposition`), which costs one test per tier.
+
+**Fix:** derive the list from `REGISTERED_INTRINSICS` and require either a
+`lane_hint` or an explicit "no hint by design" record, so the disposition table
+is total over the registry — a new intrinsic cannot land without a decision
+either way — and drop the per-tier tests and the count pin together.
+
+---
 
 ---
 
