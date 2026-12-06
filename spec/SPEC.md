@@ -4158,14 +4158,19 @@ in `src/intrinsic_signatures.rs` and documented per lane in
 the operand's own byte order at its own width (`llvm.bswap`) — it is not an
 endianness policy, and there is deliberately no `ToBigEndian#`.
 
-**Shift counting.** `<<` and `>>` treat their count as **total**: a count at
-or beyond the operand width yields `0` for `<<` and the sign fill for `>>`
+**Shift counting.** A count the compiler can read must be inside the operand
+width, on **every** lane: on a 64-bit operand `x << 64` is a compile error. A
+count typed `Int in 0..W` (§15.4c) emits no clamp anywhere, because its bound is
+a discharged obligation.
+
+For a count that is a runtime value, the native lane makes the shift **total**: a
+count at or beyond the width yields `0` for `<<` and the sign fill for `>>`
 (`-8 >> 64 == -1`), never the target's undefined wrap and never a reflexive
-`x << 64 == x`. A count the compiler can read must be inside the operand
-width — on a 64-bit operand `x << 64` is a compile error — and a count typed
-`Int in 0..W` (§15.4c) emits no clamp at all, because its bound is a
-discharged obligation. A dynamic count with no declared bound is clamped and
-selected, so the program remains defined without a proof.
+`x << 64 == x`. The device lanes mask the count in their own instruction set and
+are **not yet** brought to this rule — their dynamic counts keep the device's
+behaviour (mask or undefined, per the ISA) until their lowering carries the same
+clamp. A program that needs the total semantics on a device lane must bound the
+count with a range type, which removes the question.
 
 **Arithmetic tier.** `MulHigh#(a, b)` / `UMulHigh#(a, b)` return the high half
 of the full-width product (signed / unsigned reading of the same bits); the

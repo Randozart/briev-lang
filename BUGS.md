@@ -1,7 +1,7 @@
-## 2026-12-06 — five open defects found by the typed-asm / shift wave (OPEN)
+## 2026-12-06 — six open defects found by the typed-asm / shift wave (OPEN)
 
 The wave that landed `Int in lo..hi`, total shift counts, `Asm#` clobbers,
-`ReadPhysReg#`/`WritePhysReg#` and `frame defn` left these five unclosed. Each
+`ReadPhysReg#`/`WritePhysReg#` and `frame defn` left these six unclosed. Each
 was hit during the work, none blocks it, and each has a stated fix path.
 
 ### 1. `BadRegisters::resolve_real` rejects a *portable* register name
@@ -87,6 +87,31 @@ place is a second, tier-scoped test
 `lane_hint` or an explicit "no hint by design" record, so the disposition table
 is total over the registry — a new intrinsic cannot land without a decision
 either way — and drop the per-tier tests and the count pin together.
+
+---
+
+### 6. Device lanes do not yet make a dynamic shift count total
+
+`src/backend/spirv/lower.rs:1883` lowers `Shl` to `OpShiftLeftLogical` (and `Shr`
+to the arithmetic form) with the count untouched. The native lane clamps the
+count and selects the mathematical result (2026-12-06 C4b,
+`emit_total_shift`); the device lanes do not, so a dynamic count ≥ the width is
+whatever the ISA does — masked (SPIR-V ≥1.4 takes the count modulo the bit
+width) or undefined, depending on the target and version.
+
+This was found while correcting SPEC §17.4: the sentence originally claimed the
+total semantics for every lane, and the device lowering does not implement it.
+SPEC now states the limit honestly (typechecker rule is universal, runtime
+totalisation is the native lane's).
+
+**Severity:** correctness, not a crash. `x << k` with a runtime `k` is
+well-defined on the native lane and device-defined on a GPU lane, so the same
+program can differ across lanes.
+
+**Fix:** replicate `emit_total_shift` in the SPIR-V/PTX lowering (compare the
+count against the width, clamp, select `0`), then a kernel test asserting a
+count equal to the width yields 0 on a device run. Until then, a range-typed
+count is the portable spelling, since it removes the clamp entirely.
 
 ---
 
