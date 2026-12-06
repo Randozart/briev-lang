@@ -1984,12 +1984,7 @@ impl LlvmBackend {
         if self.is_native_float(&a.ty) || self.is_native_float(&b.ty) {
             let fa = self.ensure_float_reg(out, indent, &a);
             let fb = self.ensure_float_reg(out, indent, &b);
-            writeln!(
-                out,
-                "{}{} = fcmp {} float {}, {}",
-                indent, c, cond, fa, fb
-            )
-            .ok();
+            writeln!(out, "{}{} = fcmp {} float {}, {}", indent, c, cond, fa, fb).ok();
         } else {
             let icmp_cond = self.fcmp_to_icmp(cond);
             let a_i64 = self.adapt_to_i64(out, indent, &a);
@@ -3155,6 +3150,26 @@ impl LlvmBackend {
         writeln!(
             out,
             "{}call void @llvm.memcpy.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
+            indent, destination, source, bytes
+        )
+        .ok();
+    }
+
+    /// 2026-12-05 (C-intrinsic tier W4): overlap-safe copy. `emit_memcpy` is
+    /// `llvm.memcpy`, whose overlapping behaviour is UNDEFINED — and Briev's
+    /// zero-copy slices (docs/architecture/slicing.md) make overlap a designed
+    /// -for situation, not an accident. Same shape, different intrinsic.
+    pub(crate) fn emit_memmove(
+        &self,
+        out: &mut String,
+        indent: &str,
+        destination: &str,
+        source: &str,
+        bytes: &str,
+    ) {
+        writeln!(
+            out,
+            "{}call void @llvm.memmove.p0.p0.i64(ptr {}, ptr {}, i64 {}, i1 false)",
             indent, destination, source, bytes
         )
         .ok();

@@ -1400,6 +1400,15 @@ impl LlvmBackend {
         writeln!(out, "declare double @tanh(double) #1").ok();
         writeln!(out, "declare float @atan2f(float, float) #1").ok();
         writeln!(out, "declare double @atan2(double, double) #1").ok();
+        // 2026-12-05 (C-intrinsic tier W4): overlap-safe move (an intrinsic) and
+        // the C tri-state byte compare (a declared libc call — there is no
+        // llvm.memcmp; TargetLibraryInfo expands it).
+        writeln!(
+            out,
+            "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1) #1"
+        )
+        .ok();
+        writeln!(out, "declare i32 @memcmp(ptr, ptr, i64) #1").ok();
         writeln!(
             out,
             "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1) #1"

@@ -600,6 +600,44 @@ pub fn execute_intrinsic(
                 .map_err(|_| RuntimeError::HeapError("Copy# write failed".into()))?;
             Ok(Value::Void)
         }
+        // 2026-12-05 (C-intrinsic tier W4): overlap-safe move. The interpreter's
+        // Copy# already stages the source bytes in a Vec before writing, so it
+        // is overlap-safe by construction; naming the operation keeps the
+        // language surface honest (LLVM's memcpy is not).
+        "MemMove#" => {
+            let dst = arg_as_i64(args, 0)? as u64;
+            let src = arg_as_i64(args, 1)? as u64;
+            let n = arg_as_i64(args, 2)? as usize;
+            let data = heap
+                .read(src, n)
+                .ok_or_else(|| RuntimeError::HeapError("MemMove# read failed".into()))?;
+            let data_vec = data.to_vec();
+            heap.write(dst, &data_vec)
+                .map_err(|_| RuntimeError::HeapError("MemMove# write failed".into()))?;
+            Ok(Value::Void)
+        }
+        "MemCmp#" => {
+            let a = arg_as_i64(args, 0)? as u64;
+            let b = arg_as_i64(args, 1)? as u64;
+            let n = arg_as_i64(args, 2)? as usize;
+            let av = heap
+                .read(a, n)
+                .ok_or_else(|| RuntimeError::HeapError("MemCmp# read a failed".into()))?;
+            let bv = heap
+                .read(b, n)
+                .ok_or_else(|| RuntimeError::HeapError("MemCmp# read b failed".into()))?;
+            // C semantics: compare as UNSIGNED bytes; return the first
+            // difference, else the length difference (which is 0 here).
+            let mut out: i64 = 0;
+            for i in 0..n {
+                let (x, y) = (av[i], bv[i]);
+                if x != y {
+                    out = if x < y { -1 } else { 1 };
+                    break;
+                }
+            }
+            Ok(i64_to_bits(out))
+        }
         "Fill#" => {
             let ptr = arg_as_i64(args, 0)? as u64;
             let val = arg_as_i64(args, 1)?;

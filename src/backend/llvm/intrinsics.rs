@@ -80,6 +80,10 @@ pub fn emit_intrinsic_call(
         "Store#" => return emit_store(backend, out, v, args, indent),
         "Copy#" => return emit_copy(backend, out, v, args, indent),
         "Fill#" => return emit_fill(backend, out, v, args, indent),
+        // 2026-12-05 (C-intrinsic tier W4): the two memory operations the
+        // memcpy/memset pair left out — overlap-safe move and byte compare.
+        "MemMove#" => return emit_memmove_call(backend, out, v, args, indent),
+        "MemCmp#" => return emit_memcmp(backend, out, v, args, indent),
         // 2026-08-15 (coll plan §3.6): the capacity intrinsics — compiler-owned
         // capacity control on a coll handle (`[data, cap, len]`). "without
         // needing to set a property": the hidden cap slot is read/written
@@ -2337,6 +2341,85 @@ fn emit_fill(
     BTypedRegister {
         name: v.to_string(),
         ty: Type::void(),
+    }
+}
+
+/// 2026-12-05 (C-intrinsic tier W4 / plan §D-A9): `MemMove#(dst, src, len)` —
+/// an overlap-safe copy (`llvm.memmove`). `Copy#` is `llvm.memcpy`, whose
+/// overlapping behaviour is undefined; Briev's slices produce aliasing views by
+/// design, so "shift a range inside the same buffer" is a shape the language
+/// must be able to express without UB.
+fn emit_memmove_call(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &str,
+    args: &[Expr],
+    indent: &str,
+) -> BTypedRegister {
+    let dst = backend.emit_expr(out, &args[0], indent);
+    let src = backend.emit_expr(out, &args[1], indent);
+    let len = emit_arg(backend, out, &args[2], indent);
+    let ity = backend.ptr_int_ty();
+    let dptr = backend.fun.gen_reg();
+    let sptr = backend.fun.gen_reg();
+    let d_op = adapt_to_ptr_width(backend, out, &dst, indent);
+    let s_op = adapt_to_ptr_width(backend, out, &src, indent);
+    writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, dptr, ity, d_op).ok();
+    writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, sptr, ity, s_op).ok();
+    let len64 = widen_to_i64(backend, out, &len, indent);
+    backend.emit_memmove(out, indent, &dptr, &sptr, &len64);
+    writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
+    BTypedRegister {
+        name: v.to_string(),
+        ty: Type::void(),
+    }
+}
+
+/// 2026-12-05 (C-intrinsic tier W4 / plan §D-A10): `MemCmp#(a, b, len)` — the
+/// C tri-state (`<0/0/>0`) by unsigned-byte comparison, so it composes with
+/// sort/bsearch. There is no `llvm.memcmp`: this is a declared libc call, the
+/// same way `printf`/`malloc` enter the module. The i32 result is widened to
+/// the target Int width (an i32 `Int` on wasm32 needs no widening).
+fn emit_memcmp(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &str,
+    args: &[Expr],
+    indent: &str,
+) -> BTypedRegister {
+    let a = backend.emit_expr(out, &args[0], indent);
+    let b = backend.emit_expr(out, &args[1], indent);
+    let len = emit_arg(backend, out, &args[2], indent);
+    let ity = backend.ptr_int_ty();
+    let ap = backend.fun.gen_reg();
+    let bp = backend.fun.gen_reg();
+    let a_op = adapt_to_ptr_width(backend, out, &a, indent);
+    let b_op = adapt_to_ptr_width(backend, out, &b, indent);
+    writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, ap, ity, a_op).ok();
+    writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, bp, ity, b_op).ok();
+    let len64 = widen_to_i64(backend, out, &len, indent);
+    let r32 = backend.fun.gen_reg();
+    writeln!(
+        out,
+        "{}{r32} = call i32 @memcmp(ptr {ap}, ptr {bp}, i64 {len64})",
+        indent
+    )
+    .ok();
+    // SIGN-extend, not zero-extend: memcmp returns a signed tri-state, and a
+    // zext would turn -1 into 4294967295 — which reads as `> 0`, i.e. the
+    // WRONG ordering, silently (intrinsic_memmove caught it: `a=[1,2] <
+    // b=[1,3]` reported `gt`). `convert_int_width` zexts by design, so this
+    // widening is explicit.
+    let r = if backend.ctx.int_bits == 32 {
+        r32
+    } else {
+        let wide = backend.fun.gen_reg();
+        writeln!(out, "{}{} = sext i32 {r32} to i64", indent, wide).ok();
+        wide
+    };
+    BTypedRegister {
+        name: r,
+        ty: Type::int(),
     }
 }
 

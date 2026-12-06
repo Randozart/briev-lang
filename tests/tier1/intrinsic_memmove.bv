@@ -1,0 +1,53 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_memmove — MemMove# (overlap-safe) and MemCmp# (C tri-state).
+//
+// 2026-12-05 (C-intrinsic tier W4): the two memory operations the
+// memcpy/memset pair left out.
+//
+//   * `MemMove#(dst, src, len)` is `llvm.memmove`. `Copy#` is `llvm.memcpy`,
+//     whose overlapping behaviour is UNDEFINED — and Briev's zero-copy slices
+//     make aliasing views a designed-for situation, so "shift a range inside
+//     the same buffer" needs a defined operation. The shift below writes
+//     buf+2 from buf for 8 bytes: with memcpy the overlapping region would be
+//     re-read after being overwritten (1,2,1,2,1,2,…); memmove yields
+//     1,2,1,2,3,4,5,6,7,8.
+//   * `MemCmp#(a, b, len)` is C's tri-state by unsigned-byte comparison. The
+//     fixture tests the SIGN, not the magnitude: C specifies "negative/zero/
+//     positive", and the exact value is the platform's business.
+//
+// spec: 17.3
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    let n: Int = 12;
+    let base: Int = Malloc#(n) as Int;
+    let buf: Ptr<Bit<8>> = base as Ptr<Bit<8>>;
+    foreach i in 0..8 { buf[i] = (i + 1) as Bit<8>; };
+    // Overlapping forward shift: dst = base + 2, src = base.
+    MemMove#(base + 2, base, 8);
+    foreach i in 0..10 {
+        Print#(buf[i] as Int as String);
+        Print#(",");
+    };
+    // MemCmp#: sign only.
+    let a: Int = Malloc#(4) as Int;
+    let b: Int = Malloc#(4) as Int;
+    let pa: Ptr<Bit<8>> = a as Ptr<Bit<8>>;
+    let pb: Ptr<Bit<8>> = b as Ptr<Bit<8>>;
+    pa[0] = 1 as Bit<8>; pa[1] = 2 as Bit<8>;
+    pb[0] = 1 as Bit<8>; pb[1] = 3 as Bit<8>;
+    when MemCmp#(a, b, 2) < 0 { Print#("lt"); };
+    when MemCmp#(a, b, 2) == 0 { Print#("eq"); };
+    when MemCmp#(a, b, 2) > 0 { Print#("gt"); };
+    Print#("|");
+    when MemCmp#(a, a, 2) == 0 { Print#("self-eq"); };
+    Print#("|");
+    // Unsigned comparison: 0xFF (255) > 0x01, not -1 < 1.
+    pa[1] = 255 as Bit<8>;
+    pb[1] = 1 as Bit<8>;
+    when MemCmp#(a, b, 2) > 0 { Print#("unsigned"); };
+    Print#("|");
+    endprogram Print#("");
+};

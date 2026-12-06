@@ -1523,6 +1523,44 @@ node report [true][true] {
     }
 }
 
+/// 2026-12-05 (C-intrinsic tier W4): overlap-safe move and byte compare.
+/// memmove is an intrinsic; memcmp is a declared libc call whose SIGNED result
+/// must be sign-extended (a zext turns -1 into 4294967295, which reads as
+/// `> 0` — the wrong ordering, silently).
+#[test]
+fn memory_tier_lowers_to_memmove_and_memcmp() {
+    let src = r#"
+node report [true][true] {
+    let a: Int = Malloc#(8);
+    let b: Int = Malloc#(8);
+    MemMove#(a, b, 8);
+    let c: Int = MemCmp#(a, b, 8);
+    term;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut backend = LlvmBackend::new();
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("@llvm.memmove.p0.p0.i64(ptr"),
+        "MemMove# must emit llvm.memmove; got:\n{ir}"
+    );
+    assert!(
+        ir.contains("call i32 @memcmp(ptr"),
+        "MemCmp# must be a declared libc @memcmp call; got:\n{ir}"
+    );
+    assert!(
+        ir.contains("sext i32") && ir.contains("to i64"),
+        "the memcmp result must be SIGN-extended; got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("@MemMove(") && !ir.contains("@MemCmp("),
+        "the memory tier must never reach the external fallthrough; got:\n{ir}"
+    );
+}
+
 /// 2026-10-05 (BUGS.md int-literal-float-init): a DECLARED-type let with an
 /// Int-literal init must CONVERT the register (sitofp) — the A5 binding
 /// label alone produced `store float %t_i64` / `fadd fast float %t_i64`,

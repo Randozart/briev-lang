@@ -327,6 +327,8 @@ const STANDARD_OPS: &[&str] = &[
     "Exp2",
     "Tanh",
     "Atan2",
+    "MemMove",
+    "MemCmp",
 ];
 
 #[cfg(test)]

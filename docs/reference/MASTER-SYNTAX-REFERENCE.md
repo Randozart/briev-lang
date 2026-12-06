@@ -337,7 +337,14 @@ harness now matches.
 ### Memory
 
 `Malloc#` `Alloc#` `Free#` `Load#` `Store#` `VolatileLoad#` `VolatileStore#`
-`Copy#` (memcpy) `Fill#` (memset)
+`Copy#` (memcpy) `Fill#` (memset) `MemMove#` (memmove) `MemCmp#` (memcmp)
+
+`Copy#` is `llvm.memcpy` — copying **overlapping** ranges through it is
+undefined. `MemMove#(dst, src, len)` is the defined operation for shifting
+inside one buffer (`llvm.memmove`), which zero-copy slices make a normal shape,
+not an edge case. `MemCmp#(a, b, len)` is C's tri-state (`<0` / `0` / `>0`) by
+**unsigned** byte comparison; it is a declared libc `memcmp` (there is no
+`llvm.memcmp`) and its result is sign-extended.
 
 ### String & conversion
 

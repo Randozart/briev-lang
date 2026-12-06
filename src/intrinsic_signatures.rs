@@ -422,6 +422,23 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
             observable: false,
             variadic: false,
         }),
+        // 2026-12-05 (C-intrinsic tier W4, plan §D-A9/D-A10): memory tier.
+        // `MemMove#` is overlap-safe (llvm.memmove); `MemCmp#` is C's tri-state
+        // byte comparison (a declared libc call — there is no llvm.memcmp).
+        "MemMove#" => Some(Signature {
+            name: "MemMove#",
+            parameters: vec![],
+            return_kind: ReturnKind::Exact(Type::void()),
+            observable: true,
+            variadic: false,
+        }),
+        "MemCmp#" => Some(Signature {
+            name: "MemCmp#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Int"),
+            observable: false,
+            variadic: false,
+        }),
         // ── Logical (unary, no short-circuit) ────────────────────────────
         "Not#" => Some(Signature {
             name: "Not#",
@@ -1399,6 +1416,8 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "Exp2#",
     "Tanh#",
     "Atan2#",
+    "MemMove#",
+    "MemCmp#",
     "Not#",
     "Deref#",
     "Index#",
@@ -1563,7 +1582,7 @@ pub fn declared_min_arity(name: &str) -> Option<usize> {
         | "AtomicSub#" | "AtomicOr#" | "AtomicAnd#" | "AtomicXor#" | "AtomicLoadN#" | "DlOpen#"
         | "DlSym#" => 2,
         // (dst, src, len) / (addr, expected, desired[, ord]) / (dst, a, b[, count]).
-        "Copy#" | "Fill#" | "AtomicCas#" | "AtomicStoreN#" | "SimdAdd#" | "SimdSub#"
+        "Copy#" | "Fill#" | "MemMove#" | "MemCmp#" | "AtomicCas#" | "AtomicStoreN#" | "SimdAdd#" | "SimdSub#"
         | "SimdMul#" => 3,
         // (dst, a, b, c[, count]).
         "SimdFma#" => 4,
