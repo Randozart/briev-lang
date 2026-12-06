@@ -710,6 +710,42 @@ mod tests {
             missing.join(", ")
         );
     }
+
+    /// 2026-12-06 (typed-asm plan A3): the SPEC is the normative doc, and until
+    /// now nothing checked it — the *syntax reference* was gated (the test
+    /// above) while `spec/SPEC.md` drifted, leaving 76 of 160 registered
+    /// intrinsics undocumented. This is the missing direction: every registered
+    /// intrinsic must appear in the SPEC's inventory (§17.5).
+    #[test]
+    fn spec_covers_every_registered_intrinsic() {
+        let spec = include_str!("../spec/SPEC.md");
+        // Positive floor: a truncated read must fail, not pass vacuously.
+        assert!(spec.len() > 100_000, "spec/SPEC.md is unexpectedly small");
+        assert!(
+            crate::intrinsic_signatures::REGISTERED_INTRINSICS.len() >= 160,
+            "the registry shrank below its floor"
+        );
+        // Scope the check to the INVENTORY SECTION, not the whole document: a
+        // name merely mentioned in prose (e.g. in §17.4) must not satisfy the
+        // inventory obligation. Falsifying `ByteSwap#` in the table proved the
+        // whole-file version passed, because §17.4 also says `ByteSwap#`.
+        let start = spec.find("### 17.5").expect("SPEC §17.5 inventory section");
+        let end = spec[start..]
+            .find("\n## 18.")
+            .map(|e| start + e)
+            .expect("§17.5 must precede §18");
+        let inventory = &spec[start..end];
+        let missing: Vec<&str> = crate::intrinsic_signatures::REGISTERED_INTRINSICS
+            .iter()
+            .copied()
+            .filter(|name| !inventory.contains(name))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "spec/SPEC.md is missing registered intrinsics: {}",
+            missing.join(", ")
+        );
+    }
 }
 
 // ── 2026-08-22 (spec-conformance plan Phase 2): did-you-mean support ─────

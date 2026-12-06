@@ -4078,7 +4078,7 @@ Declaration/source metadata is compile-time-only unless explicitly materialized.
 
 `Absolute`, `BitReverse`, `Popcount`, `LeadingZeros`, and `TrailingZeros` are
 **explicit intrinsics** — `Abs#`, `BitReverse#`, `Popcount#`, `LeadingZeros#`,
-`TrailingZeros#` (SPEC §18 intrinsics, dispatch to `llvm.abs`/`llvm.bitreverse`/
+`TrailingZeros#` (SPEC §17.5 intrinsic inventory, dispatch to `llvm.abs`/`llvm.bitreverse`/
 `llvm.ctpop`/`llvm.ctlz`/`llvm.cttz`) — not universal projection names and not
 reflection targets. A computed truth is an intrinsic; reflection only observes
 stored/frozen facts. **2026-08-14:** the reflection target `::Absolute` was
@@ -4103,7 +4103,7 @@ error directing to `Abs#`.
 > verified block's length. A hostile block claiming an absurd length is
 > rejected without dereferencing the claim.
 
-## 17.4 Primitive arithmetic and memory intrinsics (2026-12-05)
+### 17.4 Primitive arithmetic and memory intrinsics (2026-12-05)
 
 The compiler owns a small set of operations that are one hardware instruction,
 type-generic, and required with no standard library at all. They are registered
@@ -4148,6 +4148,64 @@ values, not sentinels: `std/constants.bv` exposes `float_inf`,
 `float_neg_inf`, `float_nan` (and the Float64 spellings) built through the Data
 bitcast lane. A finite stand-in such as `-1e30` is not -infinity and silently
 corrupts a running maximum.
+
+### 17.5 Intrinsic inventory and lane availability (2026-12-06)
+
+Every `Name#` is compiler-known: it is registered in `src/intrinsic_signatures.rs`, and it
+is **available per lane**, not universally. A lane that cannot lower one must reject the
+call with a remedy naming the alternative — never silently accept it, and never emit a
+call to a symbol nothing defines.
+
+| Family | Intrinsics | Semantics |
+|---|---|---|
+| Operator identities (the `op` dispatch forms) | `Add#` `Sub#` `Mul#` `Div#` `Rem#` `Neg#` `Abs#` `Eq#` `Neq#` `Lt#` `Gt#` `Le#` `Ge#` `BitAnd#` `BitOr#` `BitXor#` `BitNot#` `Shl#` `Shr#` `Not#` | one per operator; lower through the operand's declared `op`, so the semantics are the type's |
+| Bit manipulation | `BitReverse#` `Popcount#` `LeadingZeros#` `TrailingZeros#` `RotateLeft#` `RotateRight#` `ByteSwap#` | one instruction each; rotate counts are modulo the width, byteswap is width-of-operand (see §17.4) |
+| Checked arithmetic, widening multiply, saturation | `MulHigh#` `UMulHigh#` `AddOverflow#` `SubOverflow#` `MulOverflow#` `AddWouldOverflow#` `SubWouldOverflow#` `MulWouldOverflow#` `ToIntSat#` `ToUIntSat#` | §17.4 states the semantics in full |
+| Floating point | `Sqrt#` `Sin#` `Cos#` `Fabs#` `Ceil#` `Floor#` `Exp#` `Pow#` `Fma#` `Max#` `Min#` `RoundEven#` `Round#` `Trunc#` `Copysign#` `IsNaN#` `IsInf#` `IsFinite#` `Ln#` `Log2#` `Exp2#` `Tanh#` `Atan2#` | `Max#`/`Min#` are IEEE maxNum (NaN-ignoring); rounding modes per §17.4; `Tanh#`/`Atan2#` are libm calls |
+| Memory | `Malloc#` `Alloc#` `Free#` `Load#` `Store#` `VolatileLoad#` `VolatileStore#` `Copy#` `Fill#` `MemMove#` `MemCmp#` | `Load`/`Store` are plain access, `Volatile*` is the observable MMIO form; `Copy` is memcpy, `MemMove` the defined overlapping form |
+| Pointers | `Deref#` `Index#` `Ptr#` `PtrAdd#` `PtrSub#` `PtrDiff#` `PtrEq#` `PtrLt#` | typed pointer arithmetic and comparison; `Ptr#` is the int→ptr forge (an airlock, not a safe cast) |
+| Collections and capacity | `Capacity#` `Resize#` `EnsureCap#` `TrimCap#` `Count#` `At#` `Slice#` `Insert#` `InsertAt#` `ExtractFrom#` `CopyFrom#` `Length#` `CharCount#` `Get#` | capacity intrinsics read/write the compiler-owned hidden slot; `Get#`/`Insert#`/`Length#` are `[legacy]` aliases of `At#`/`InsertAt#`/`Count#` |
+| Atomics and fences | `AtomicLoad#` `AtomicStore#` `AtomicCas#` `AtomicXchg#` `AtomicAdd#` `AtomicSub#` `AtomicOr#` `AtomicAnd#` `AtomicXor#` `AtomicLoadN#` `AtomicStoreN#` `AtomicAddAt#` `AtomicSubAt#` `AtomicXchgAt#` `AtomicCasAt#` `Fence#` | a trailing ordering word (`relaxed`/`acquire`/`release`/`bartered`/`seq`) is part of the call; `*N#` is an N-bit access, `*At#` is element-addressed (buffer, index, value) |
+| Portable SIMD | `SimdAdd#` `SimdSub#` `SimdMul#` `SimdFma#` | memory-to-memory element-wise ops over a length — not value operators |
+| GPU / SIMT | `GetGlobalId#` `GetGlobalSize#` `GetLocalId#` `GetGroupId#` `GetNumGroups#` `WorkgroupSize#` `Dims#` `Barrier#` `SubgroupFAdd#` `SubgroupFMax#` `SubgroupFMin#` `SubgroupBallot#` `SubgroupBroadcast#` `ShuffleDown#` `ShuffleXor#` | lane-scoped geometry ids and subgroup collectives; `Barrier#` is a control barrier, not a memory fence |
+| Host, OS, process, environment | `SysCall#` `SysConf#` `SetEnv#` `EnvGet#` `Environ#` `Argc#` `Args#` `GetCwd#` `ChDir#` `Spawn#` `SpawnWithOutput#` `ShellCmd#` `HttpFetch#` `DlOpen#` `DlSym#` `DlClose#` `StrSplit#` `SysQuery#` `TimeNow#` `ClockMonotonicNs#` `Print#` `Asm#` `AddressOf#` `CallPtr#` `TaskCall#` `CancelRequested#` `ClearCancel#` `Backtrace#` | the only family whose result is not a function of its arguments alone; every one is observable |
+| Conversion and control | `ToInt#` `ToFloat#` `ToString#` `Error#` | `Error#` never returns (a reachable compile-time failure); `As#`/`Cast#` are the cast pipeline, not callable intrinsics |
+
+**Atomics** carry a trailing ordering word as part of the call (`relaxed`, `acquire`,
+`release`, `bartered`, `seq`); the ordering is a *semantic* argument, not a tuning knob.
+`AtomicLoadN#`/`AtomicStoreN#` address a narrower word than the operand type, and the
+`*At#` family (`AtomicAddAt#`, `AtomicSubAt#`, `AtomicXchgAt#`, `AtomicCasAt#`) is
+element-addressed: `(buffer, index, value)`, returning the previous value.
+
+**Portable SIMD** intrinsics are memory-to-memory: `SimdAdd#(dst, a, b, count)` performs
+element-wise arithmetic over `count` elements of the destination and source spans. They are
+not value operators and produce no SSA value of their own.
+
+**GPU / SIMT** geometry ids (`GetGlobalId#`, `GetLocalId#`, `GetGroupId#`, `Dims#`, …) are
+lane-scoped and read the launch geometry, so their values differ per lane; `Barrier#` is a
+control barrier over the workgroup, distinct from the memory-ordering `Fence#`.
+
+**Operator identities** (`Add#`, `Eq#`, `At#`, `Slice#`, `InsertAt#`, `ExtractFrom#`,
+`CopyFrom#`, `Count#`, …) dispatch to the receiver's **declared `op`**. Their semantics are
+therefore the type's, not the compiler's: a type that declares `op Add` defines what `Add#`
+means for it. This is what keeps the operator set extensible without the compiler learning
+type names (§8).
+
+**Host / OS** intrinsics are the only family whose result is not a function of the
+arguments alone; all of them are observable, so they are never eliminated. `SysCall#`
+carries the raw syscall number, routed per triple by the compiler's table.
+
+**`[legacy]` names.** `Get#`, `Insert#` and `Length#` remain registered for source
+compatibility but are aliases or emitter-only forms: `At#`/`InsertAt#`/`Count#` are the
+current spellings, and `Cast#`/`Len#`/`GetEnv#`/`GetEnvInt#`/`Now#` are not user-callable
+at all (see the syntax reference's emitter-only table).
+
+**Lane availability.** A backend that cannot lower an intrinsic must reject it with a
+remedy naming the alternative (the per-name table lives in
+`src/backend/normalizer.rs::lane_hint`). The LLVM lane lowers the arithmetic, memory and
+host families; the SPIR-V/PTX `.abv` lane lowers the GPU family plus ALU/SIMD subsets; the
+webstack lane rejects the machine-level families outright. Rejection is a *capability*
+diagnostic, never an undefined symbol.
 
 ---
 

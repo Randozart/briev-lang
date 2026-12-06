@@ -1,3 +1,10 @@
+> **SUPERSEDED (same day).** This note's verdicts hold, but it predates the deeper
+> research and the smaller proposal. Read
+> `2026-12-06-register-asm-research-and-proposal.md` instead: it establishes that the
+> repo already has a full register model (`.bad`: portable names, pins, clobbers,
+> allocator, register contracts), so the proposal is "one register model, two surfaces"
+> rather than new language surface.
+
 # Registers and typed asm — design note
 
 **2026-12-06** · research/design note (no code changed). Follow-on question to the
