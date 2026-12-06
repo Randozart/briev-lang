@@ -283,6 +283,10 @@ pub fn emit_intrinsic_call(
         "CallPtr#" => return emit_call_ptr(backend, out, v, args, indent),
         // 2026-09-10 (Family F): Asm# - two-mode asm escape hatch.
         "Asm#" => return emit_asm(backend, out, v, args, indent),
+        // 2026-12-06 (typed-asm plan B5a): physical register access, resolved
+        // through the `.bad` register table (one table, two consumers).
+        "ReadPhysReg#" => return emit_physreg_read(backend, out, v, args, indent),
+        "WritePhysReg#" => return emit_physreg_write(backend, out, v, args, indent),
         // 2026-09-10 (task machine migration): segment dispatch - threads
         // the machine defn's hidden %state into the C-flat segment fn,
         // whose body may call state-taking runtime defns (Print# etc.).
@@ -3214,6 +3218,131 @@ pub(crate) fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
 /// Constraints: result in a compiler-assigned `=r`, every operand in an
 /// `r`, memory clobbered. The empty `()` operand tail is REQUIRED (LLVM
 /// asm-call syntax).
+/// The `.bad` register table, loaded once per process.
+///
+/// 2026-12-06 (B5a, D5): the physical-register intrinsics resolve spellings
+/// through the SAME table `.bad` uses (`config/bad-registers.dbvl`). A second
+/// mapping would let the two disagree about which register is caller-saved.
+fn register_table() -> &'static crate::backend::bad::registry::BadRegisters {
+    static TABLE: std::sync::OnceLock<crate::backend::bad::registry::BadRegisters> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| crate::backend::bad::registries().1)
+}
+
+/// The target family out of a triple (`x86_64-unknown-linux-gnu` → `x86_64`).
+fn physreg_family(triple: &str) -> String {
+    triple.split('-').next().unwrap_or(triple).to_string()
+}
+
+/// The register's spelling as LLVM's constraint wants it (`%rax` → `rax`).
+///
+/// Panics with what/why/fix when the name does not exist on this target: an
+/// unknown register must never be silently dropped, because the caller would
+/// believe it read a value it did not.
+fn physreg_spelling(name: &str, triple: &str) -> (String, crate::backend::bad::registry::RegProp) {
+    let family = physreg_family(triple);
+    let table = register_table();
+    // A name is either a target spelling (`rsp` → portable `sp`) or already a
+    // portable one (`sp`, `r0`). Both then resolve through the portable row —
+    // `resolve_real` cannot be used here because it aliases the PORTABLE name
+    // again, and "sp" is not a target alias.
+    let portable = match table.resolve_alias(name, &family) {
+        Some((portable, _width)) => portable,
+        None if table.exists(name, &family) => name.to_string(),
+        None => panic!(
+            "ReadPhysReg#/WritePhysReg#: `{name}` is not a register on {family} - \
+             write the target's own spelling (`rax`, `x0`, `a0`) or a portable one \
+             (`r0`, `sp`); the target's register set is config/bad-registers.dbvl"
+        ),
+    };
+    let Some(real) = table.resolve(&portable, &family) else {
+        panic!(
+            "ReadPhysReg#/WritePhysReg#: portable register `{portable}` has no {family} \
+             spelling - fix its row in config/bad-registers.dbvl"
+        );
+    };
+    let prop = table
+        .property(&portable, &family)
+        .unwrap_or(crate::backend::bad::registry::RegProp::None);
+    (real.trim_start_matches('%').to_string(), prop)
+}
+
+/// Emit `ReadPhysReg#("rax")` — an empty template pinned to the register, which
+/// yields the register's current value.
+///
+/// 2026-12-06 (B5a): reading is always legal (even `pc`); the value is an Int
+/// because a register holds one machine word.
+fn emit_physreg_read(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &str,
+    args: &[Expr],
+    indent: &str,
+) -> BTypedRegister {
+    let Some(Expr::Quoted(bytes)) = args.first() else {
+        panic!("ReadPhysReg#: the register name must be a string literal (`ReadPhysReg#(\"rax\")`)");
+    };
+    let name = String::from_utf8_lossy(bytes).to_string();
+    let (spelling, _prop) = physreg_spelling(&name, &backend.ctx.target_triple);
+    writeln!(
+        out,
+        "{indent}{v} = call i64 asm sideeffect \"\", \"={{{spelling}}}\" ()"
+    )
+    .ok();
+    BTypedRegister {
+        name: v.to_string(),
+        ty: Type::int(),
+    }
+}
+
+/// Emit `WritePhysReg#("rax", value)` — input and output pinned to the same
+/// register, whose new value is the result.
+///
+/// 2026-12-06 (B5a, D3): a read-only register (`pc`) is rejected. `sp` is
+/// rejected here because moving the stack under the caller needs the `frame`
+/// balance obligation; without it the write is unchecked, and an unchecked
+/// stack pointer write is exactly the trap this boundary exists to prevent.
+fn emit_physreg_write(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &str,
+    args: &[Expr],
+    indent: &str,
+) -> BTypedRegister {
+    let Some(Expr::Quoted(bytes)) = args.first() else {
+        panic!("WritePhysReg#: the register name must be a string literal (`WritePhysReg#(\"rax\", value)`)");
+    };
+    let name = String::from_utf8_lossy(bytes).to_string();
+    let (spelling, prop) = physreg_spelling(&name, &backend.ctx.target_triple);
+    if matches!(prop, crate::backend::bad::registry::RegProp::ReadOnly) {
+        panic!(
+            "WritePhysReg#: `{name}` is read-only on this target - writing it is not an \
+             operation the hardware supports; read it with ReadPhysReg# instead"
+        );
+    }
+    if spelling == "sp" {
+        panic!(
+            "WritePhysReg#: writing `sp` moves the stack under the caller and needs a \
+             stack-balance obligation this compiler does not yet check - leave the stack \
+             pointer to the prologue/epilogue, or use `Asm#` raw mode inside a defn whose \
+             exit balance you have verified"
+        );
+    }
+    let Some(value) = args.get(1) else {
+        panic!("WritePhysReg#: a value to write is required (`WritePhysReg#(\"{name}\", value)`)");
+    };
+    let reg = emit_arg(backend, out, value, indent);
+    writeln!(
+        out,
+        "{indent}{v} = call i64 asm sideeffect \"\", \"={{{spelling}}},{{{spelling}}},~{{memory}}\" (i64 {reg})"
+    )
+    .ok();
+    BTypedRegister {
+        name: v.to_string(),
+        ty: Type::int(),
+    }
+}
+
 /// Parse an optional `"clobbers:rax,rcx"` declaration in `Asm#` raw mode.
 ///
 /// 2026-12-06 (plan B4, D2): returns where the operands begin (2 without a

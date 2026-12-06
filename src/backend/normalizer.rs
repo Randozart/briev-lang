@@ -140,6 +140,12 @@ pub fn lane_hint(name: &str) -> Option<&'static str> {
         "ToIntSat#" | "ToUIntSat#" => {
             "no device lowering: SPIR-V conversion is undefined out of range — clamp with Min#/Max# first, or move this step to a host node"
         }
+        // 2026-12-06 (typed-asm plan B5a): a physical register is a
+        // machine-code notion; a GPU lane has no architectural register a
+        // program may name, and the VM has no register file at all.
+        "ReadPhysReg#" | "WritePhysReg#" => {
+            "no register model on this lane: name a register only on a machine-code target, or compute the value with ordinary operations"
+        }
         // Float tier: GLSL.std.450 carries these, but the device lowering is
         // not wired yet (the GPU lane's own plan owns new kernel math).
         "Ln#" | "Log2#" | "Exp2#" | "Tanh#" | "Atan2#" | "Round#" | "RoundEven#" | "Trunc#"

@@ -1030,6 +1030,28 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
             variadic: true,
         }),
 
+        // 2026-12-06 (typed-asm plan B5a): physical register access. The
+        // register is named by the TARGET's own spelling ("rax", "x0"), which
+        // the `.bad` register table (config/bad-registers.dbvl) already maps
+        // per target — one table, two consumers. Reads are always legal; a
+        // write to a read-only register is rejected, and a write to `sp`
+        // needs a `frame defn` (B5b) because it moves the stack under the
+        // caller.
+        "ReadPhysReg#" => Some(Signature {
+            name: "ReadPhysReg#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Int"),
+            observable: true,
+            variadic: true,
+        }),
+        "WritePhysReg#" => Some(Signature {
+            name: "WritePhysReg#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Int"),
+            observable: true,
+            variadic: true,
+        }),
+
         // ── Host cancellation ─────────────────────────────────────────
         // 2026-08-03: per-process cancel flag the host can raise via
         // __briev_set_cancel. A long-running Briev loop polls
@@ -1506,6 +1528,8 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "CallPtr#",
     "TaskCall#",
     "Asm#",
+    "ReadPhysReg#",
+    "WritePhysReg#",
     "CancelRequested#",
     "ClearCancel#",
     "SysCall#",
@@ -1563,6 +1587,9 @@ pub fn declared_min_arity(name: &str) -> Option<usize> {
         // operand's own width and takes only the value.
         "RotateLeft#" | "RotateRight#" => 2,
         "ByteSwap#" => 1,
+        // 2026-12-06 (B5a): (register) to read, (register, value) to write.
+        "ReadPhysReg#" => 1,
+        "WritePhysReg#" => 2,
         // 2026-12-05 (W2): widening multiply, overflow-checked arithmetic,
         // saturating float→int.
         "MulHigh#" | "UMulHigh#" => 2,

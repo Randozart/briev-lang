@@ -436,6 +436,8 @@ variable; v1 Int-only, plan `2026-10-01-atomic-element-rmw.md`):
 | `ClockMonotonicNs#` | `CLOCK_MONOTONIC` nanoseconds as one `Int` (`sec*1e9+nsec`, domain `[0, i64::MAX]`); syscall number routed per triple via the compiler's table (x86_64 228, asm-generic/aarch64 113) |
 | `TaskCall#` | async segment dispatch: threads the machine's state into a segment fn (Family H machine) |
 | `Asm#` | two-mode asm: abstract ops lowered per target via config/asm-lowering.dbvl, or raw templates (Family F; raw forbidden in strict profiles) |
+| `ReadPhysReg#` | read a named physical register (`ReadPhysReg#("rax")`) — resolved through the `.bad` register table; reads are always legal |
+| `WritePhysReg#` | write a named physical register (`WritePhysReg#("rbx", v)`) — read-only registers and `sp` are rejected |
 | `Len#` | `[legacy]` alias; use `Length#` |
 | `Now#` | `[internal]` monotonic clock, emitted by watchdog machinery; use `TimeNow#` |
 

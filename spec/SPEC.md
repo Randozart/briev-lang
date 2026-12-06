@@ -4195,6 +4195,17 @@ values, not sentinels: `std/constants.bv` exposes `float_inf`,
 bitcast lane. A finite stand-in such as `-1e30` is not -infinity and silently
 corrupts a running maximum.
 
+**Physical registers.** `ReadPhysReg#("rax")` yields a register's current word;
+`WritePhysReg#("rbx", value)` installs one and yields the value it wrote. Names are
+the target's own spellings (or the portable `r0`/`sp`), resolved through the same
+table `.bad` uses (`config/bad-registers.dbvl`) — a name that does not exist on the
+target is a compile error, never a silent no-op. Reads are always legal; a write to
+a read-only register (`pc`) is rejected. A write to `sp` is refused: moving the
+stack under the caller is legal only with a balance obligation on the enclosing
+definition, which this specification does not yet provide, and an unchecked stack
+pointer write is the trap the rule exists to prevent. Prefer `Asm#` and ordinary
+values; these intrinsics exist for register-level work that has no other spelling.
+
 **Raw-asm clobbers.** `Asm#`'s raw mode declares its result in a
 compiler-assigned register and its operands in general registers, and always
 clobbers memory. A template that also destroys a physical register must say so:
@@ -4230,6 +4241,7 @@ call to a symbol nothing defines.
 | Portable SIMD | `SimdAdd#` `SimdSub#` `SimdMul#` `SimdFma#` | memory-to-memory element-wise ops over a length — not value operators |
 | GPU / SIMT | `GetGlobalId#` `GetGlobalSize#` `GetLocalId#` `GetGroupId#` `GetNumGroups#` `WorkgroupSize#` `Dims#` `Barrier#` `SubgroupFAdd#` `SubgroupFMax#` `SubgroupFMin#` `SubgroupBallot#` `SubgroupBroadcast#` `ShuffleDown#` `ShuffleXor#` | lane-scoped geometry ids and subgroup collectives; `Barrier#` is a control barrier, not a memory fence |
 | Host, OS, process, environment | `SysCall#` `SysConf#` `SetEnv#` `EnvGet#` `Environ#` `Argc#` `Args#` `GetCwd#` `ChDir#` `Spawn#` `SpawnWithOutput#` `ShellCmd#` `HttpFetch#` `DlOpen#` `DlSym#` `DlClose#` `StrSplit#` `SysQuery#` `TimeNow#` `ClockMonotonicNs#` `Print#` `Asm#` `AddressOf#` `CallPtr#` `TaskCall#` `CancelRequested#` `ClearCancel#` `Backtrace#` | the only family whose result is not a function of its arguments alone; every one is observable |
+| Physical registers | `ReadPhysReg#` `WritePhysReg#` | named by the target's own spelling (`rax`, `x0`), resolved through the `.bad` register table; a read is always legal, a write to a read-only register is rejected; `sp` writes are refused until the stack-balance obligation exists (§17.4) |
 | Conversion and control | `ToInt#` `ToFloat#` `ToString#` `Error#` | `Error#` never returns (a reachable compile-time failure); `As#`/`Cast#` are the cast pipeline, not callable intrinsics |
 
 **Atomics** carry a trailing ordering word as part of the call (`relaxed`, `acquire`,

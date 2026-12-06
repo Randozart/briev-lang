@@ -197,6 +197,9 @@ fn build_supported_ops() -> HashSet<String> {
         // hatch — abstract ops lower through the lowering table,
         // raw mode is dialect-specific text. Both emit inline asm.
         "Asm#",
+        // 2026-12-06 (typed-asm plan B5a): physical register access.
+        "ReadPhysReg#",
+        "WritePhysReg#",
         // 2026-09-06 (plan 2026-09-06-cpp-expressiveness.md):
         // RMW family completion + width-parameterized access
         // + pointer arithmetic.
