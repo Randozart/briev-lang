@@ -1338,38 +1338,20 @@ impl LlvmBackend {
         writeln!(out, "declare i64 @llvm.bswap.i64(i64) #1").ok();
         // 2026-12-05 (C-intrinsic tier W2): overflow-checked arithmetic — the
         // value form takes extractvalue 0, the predicate form extractvalue 1.
-        // i32 variants serve narrow-Int operands (the width comes from the
-        // operand, never a hardcoded i64).
-        writeln!(
-            out,
-            "declare {{ i32, i1 }} @llvm.sadd.with.overflow.i32(i32, i32) #1"
-        )
-        .ok();
-        writeln!(
-            out,
-            "declare {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64, i64) #1"
-        )
-        .ok();
-        writeln!(
-            out,
-            "declare {{ i32, i1 }} @llvm.ssub.with.overflow.i32(i32, i32) #1"
-        )
-        .ok();
-        writeln!(
-            out,
-            "declare {{ i64, i1 }} @llvm.ssub.with.overflow.i64(i64, i64) #1"
-        )
-        .ok();
-        writeln!(
-            out,
-            "declare {{ i32, i1 }} @llvm.smul.with.overflow.i32(i32, i32) #1"
-        )
-        .ok();
-        writeln!(
-            out,
-            "declare {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64, i64) #1"
-        )
-        .ok();
+        // The intrinsic NAME embeds the operand width, so the declaration is
+        // derived from the target (Rule 26) instead of listing i32 and i64
+        // variants: a hardcoded pair is dead weight on one target and a silent
+        // width guess on the other.
+        {
+            let w = format!("i{}", self.ctx.int_bits);
+            for intr in ["sadd", "ssub", "smul"] {
+                writeln!(
+                    out,
+                    "declare {{ {w}, i1 }} @llvm.{intr}.with.overflow.{w}({w}, {w}) #1"
+                )
+                .ok();
+            }
+        }
         // Saturating float→int. Plain fptosi is poison for NaN/out-of-range;
         // these are the total conversions (Rust's `as` semantics).
         writeln!(out, "declare i64 @llvm.fptosi.sat.i64.f32(float) #1").ok();

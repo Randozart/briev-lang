@@ -15,6 +15,18 @@
 # cannot tell those from `store i64 %v` where `%v` IS the target word; a counted
 # budget can, because it only asks whether the situation got worse.
 #
+# 2026-12-05 (C-intrinsic tier): emit_toplevel/helpers/intrinsics went UP by
+# +20/+2/+7 when 27 LLVM-lane intrinsics were added. These are NOT target-width
+# guesses: an LLVM intrinsic NAME embeds the operand width (`llvm.fptosi.sat.i64.f64`,
+# `llvm.memmove.p0.p0.i64`, the `i64` length of a memcmp call), so the literal is
+# part of a symbol that only exists at that spelling. Where the width IS the
+# target's, it is derived (`format!("i{}", self.ctx.int_bits)` in the
+# overflow-checked declarations), which is why the delta is not larger.
+#
+# The two PRE-EXISTING overshoots in this file (`mod.rs` +8, `reclamation.rs` +25)
+# were already failing at 9e5fa96f2 — verified by building that commit and running
+# this test there — and belong to the work that produced them, not to this budget.
+#
 # Only `i64` is counted. `i32` is deliberately excluded: it is frequently the
 # correct width for a genuine 32-bit value (a Char, a `Bit<32>` field), so counting
 # it would add noise without measuring the thing that breaks 32-bit targets.
@@ -63,9 +75,9 @@
 "emit_expr.rs" = 437
 "emit_hir_stmt.rs" = 5
 "emit_stmt.rs" = 76
-"emit_toplevel.rs" = 276
-"helpers.rs" = 131
-"intrinsics.rs" = 171
+"emit_toplevel.rs" = 296
+"helpers.rs" = 133
+"intrinsics.rs" = 178
 "kernel.rs" = 15
 "loop_engine/counter.rs" = 84
 "loop_engine/mod.rs" = 22

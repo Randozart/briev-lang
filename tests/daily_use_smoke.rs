@@ -1227,8 +1227,12 @@ fn composite_float_accumulator_keeps_its_declared_type() {
     );
 
     let ir = std::fs::read_to_string(out_dir.join("defn-composite.ll")).expect("read emitted IR");
+    // 2026-12-05 (C-intrinsic tier): match the CONVERSION INSTRUCTION, not the
+    // substring — `declare i64 @llvm.fptosi.sat.i64.f32(float)` is a declaration
+    // for a different intrinsic and does not truncate anything. The original
+    // assertion passed only because no saturating declaration existed yet.
     assert!(
-        !ir.contains("fptosi"),
+        !ir.contains(" = fptosi "),
         "the accumulator must not be truncated back to an integer every iteration:\n{ir}"
     );
     assert!(
