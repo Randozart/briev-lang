@@ -189,6 +189,17 @@ caused by that programme:
    name→definition map is not function-scoped. That is a second, smaller defect
    in `src/ir_verify.rs` and it makes this class harder to read.
 
+   **Fixed 2026-12-05 (0ccea64a2+).** The reassignment resolved its slot from
+   `let_bindings` while the ARM's binding was still installed. `bind_pattern`
+   writes FIVE name-keyed maps, and the STATEMENT match emitter
+   (`emit_stmt.rs`, the path this fixture actually takes — not `emit_match` in
+   `emit_expr.rs` and not the HIR pair emitter) restored NONE of them. All three
+   emitters now snapshot and restore the five maps around the arm bodies, so the
+   later `let` resolves `%t0` (its own entry alloca) instead of `%t47` (the
+   arm's loaded payload): `LET_USE slot=Some("%t0")`, output `r=7`, golden match.
+   `daily_use_smoke` 53/53 green; `tests/tier1/match_arm_binding_leak.bv` is the
+   regression pin.
+
    **Coverage note.** `tier1_corpus_compiles_links_and_runs` aborts at the first
    failing fixture, so this one was hiding everything after it alphabetically.
    With the fixture pair held out, the whole corpus passes (1080 s, 2026-12-06) —

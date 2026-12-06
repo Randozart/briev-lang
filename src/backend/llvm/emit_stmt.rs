@@ -1073,6 +1073,16 @@ pub fn emit_statement(
             }
             // No arm matched: fall through to the merge.
             writeln!(out, "  br label %{}", merge).ok();
+            // 2026-12-05 (#224): a pattern binding writes five name-keyed maps
+            // (see `bind_pattern`). Restore them after the arms so a later
+            // `let` sharing a binding's name resolves its own slot instead of
+            // storing through the arm's register (`store i64 %v, ptr %reg` —
+            // invalid IR). Same discipline as `emit_match`.
+            let saved_bindings = backend.fun.let_bindings.clone();
+            let saved_bind_types = backend.fun.let_binding_types.clone();
+            let saved_orig_types = backend.fun.let_original_types.clone();
+            let saved_temps = backend.fun.last_val_temps.clone();
+            let saved_temp_types = backend.fun.last_val_types.clone();
             for (i, arm) in arms.iter().enumerate() {
                 let body_label = format!(".smt_body_{}_{}", counter, i);
                 writeln!(out, "{}:", body_label).ok();
@@ -1104,6 +1114,11 @@ pub fn emit_statement(
             // only the LAST arm, discarding earlier continuing arms. The
             // no-match edge always reaches this merge, as do continuing arms.
             // Keep it open; LLVM removes impossible condition-chain edges.
+            backend.fun.let_bindings = saved_bindings;
+            backend.fun.let_binding_types = saved_bind_types;
+            backend.fun.let_original_types = saved_orig_types;
+            backend.fun.last_val_temps = saved_temps;
+            backend.fun.last_val_types = saved_temp_types;
             writeln!(out, "{}:", merge).ok();
             backend.fun.terminated = false;
             backend.fun.cur_block = Some(merge);
