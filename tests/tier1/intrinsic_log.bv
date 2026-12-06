@@ -1,0 +1,46 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_log — Log# / Log2# / Exp2# / Tanh# / Atan2# and Copysign#.
+//
+// 2026-12-05 (C-intrinsic tier W3): the common libm set. Log/Log2/Exp2 lower to
+// their exact LLVM intrinsics; Tanh/Atan2 have NO LLVM intrinsic, so they are
+// float-ABI libm calls (declared `@tanh`/`@atan2`, never the i64 external-call
+// fallthrough that made Pow# emit an undefined symbol).
+//
+// The irrational results are checked by threshold (`when x > bound`), not by
+// printing a float: the exact decimal spelling of pi/4 or tanh(1) is libm
+// version-dependent, and this fixture pins the SEMANTICS, not the formatting.
+//
+// spec: 17.3
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    // Exact cases, routed through ToIntSat# so the digits are stable.
+    Print#(ToIntSat#(Log2#(8.0)) as String);
+    Print#("|");
+    Print#(ToIntSat#(Exp2#(Log2#(8.0))) as String);
+    Print#("|");
+    Print#(ToIntSat#(Ln#(1.0)) as String);
+    Print#("|");
+    Print#(ToIntSat#(Tanh#(0.0)) as String);
+    Print#("|");
+    // Copysign#: magnitude of the first, sign of the second (incl. -0).
+    Print#(ToIntSat#(Copysign#(2.0, 0.0 - 1.0)) as String);
+    Print#("|");
+    Print#(ToIntSat#(Copysign#(0.0 - 2.0, 1.0)) as String);
+    Print#("|");
+    // Irrational results: thresholds.
+    when Tanh#(1.0) > 0.76 { Print#("tanh1=T"); };
+    when Tanh#(1.0) < 0.76 { Print#("tanh1=F"); };
+    Print#("|");
+    // pi/4 = 0.7853981…
+    when Atan2#(1.0, 1.0) > 0.7853 { Print#("atan2=T"); };
+    when Atan2#(1.0, 1.0) < 0.7853 { Print#("atan2=F"); };
+    Print#("|");
+    // log of a value below 1 is negative; log(0) is -inf (not a trap).
+    when Ln#(0.5) < 0.0 { Print#("loghalf=T"); };
+    when IsInf#(Ln#(0.0)) { Print#("logzero=-inf"); };
+    Print#("|");
+    endprogram Print#("");
+};

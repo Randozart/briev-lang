@@ -1463,6 +1463,66 @@ node report [true][true] {
     );
 }
 
+/// 2026-12-05 (C-intrinsic tier W3): float semantics lower to their exact LLVM
+/// intrinsics; the two with no LLVM intrinsic (Tanh/Atan2) become FLOAT-ABI
+/// libm calls — never the i64 external fallthrough that made Pow# undefined.
+#[test]
+fn float_semantics_lower_to_llvm_intrinsics() {
+    let src = r#"
+node report [true][true] {
+    let x: Float = 1.5;
+    let r1: Float = RoundEven#(x);
+    let r2: Float = Round#(x);
+    let r3: Float = Trunc#(x);
+    let l1: Float = Ln#(x);
+    let l2: Float = Log2#(x);
+    let l3: Float = Exp2#(x);
+    let c: Float = Copysign#(x, x);
+    let t: Float = Tanh#(x);
+    let a: Float = Atan2#(x, x);
+    let b1: Bool = IsNaN#(x);
+    let b2: Bool = IsInf#(x);
+    let b3: Bool = IsFinite#(x);
+    term;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut backend = LlvmBackend::new();
+    let ir = backend.generate(&items, None);
+    for want in [
+        "@llvm.roundeven.f32",
+        "@llvm.round.f32",
+        "@llvm.trunc.f32",
+        "@llvm.log.f32",
+        "@llvm.log2.f32",
+        "@llvm.exp2.f32",
+        "@llvm.copysign.f32",
+        "@llvm.is.fpclass.f32",
+    ] {
+        assert!(ir.contains(want), "{want} must be emitted; got:\n{ir}");
+    }
+    // Tanh/Atan2 have no LLVM intrinsic: float-ABI libm calls, never @Tanh(...).
+    assert!(
+        ir.contains("call float @tanhf(float"),
+        "Tanh# must be a float-ABI @tanhf call; got:\n{ir}"
+    );
+    assert!(
+        ir.contains("call float @atan2f(float "),
+        "Atan2# must be a float-ABI @atan2f call; got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("i64 @tanh") && !ir.contains("i64 @atan2"),
+        "libm float math must not use the i64 external ABI; got:\n{ir}"
+    );
+    // The fpclass masks were the one place a constant is easy to get wrong:
+    // 0x003 any-NaN, 0x204 +-inf, 0x1F8 finite (bit i = 1 << i).
+    for mask in ["i32 3)", "i32 516)", "i32 504)"] {
+        assert!(ir.contains(mask), "fpclass mask {mask} missing; got:\n{ir}");
+    }
+}
+
 /// 2026-10-05 (BUGS.md int-literal-float-init): a DECLARED-type let with an
 /// Int-literal init must CONVERT the register (sitofp) — the A5 binding
 /// label alone produced `store float %t_i64` / `fadd fast float %t_i64`,

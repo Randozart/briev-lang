@@ -141,6 +141,13 @@ fn build_link_run_profile(
     let link = link
         .arg(&ll)
         .arg(format!("{PROJECT_ROOT}/lib/runtime/briev_rt.c"))
+        // 2026-12-05: libm, so this harness matches what `brievc build` links
+        // (src/compile.rs adds -lm -ldl for every non-freestanding target) and
+        // what benchmarks/build_and_bench.sh already passes. Without it a
+        // fixture using a libm-calling intrinsic (Tanh#/Atan2#, and any
+        // llvm.pow lowering) fails HERE while the product links fine — a gate
+        // that rejects correct programs is worse than no gate.
+        .arg("-lm")
         .arg("-o")
         .arg(&exe)
         .output()
@@ -377,8 +384,7 @@ fn float32_storage_width_interpreter_matches_native() {
 #[test]
 fn spawn_await_interpreter_matches_native() {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let fixture =
-        Path::new(PROJECT_ROOT).join("tests/tier1/spawn_await_segments_tests.bv");
+    let fixture = Path::new(PROJECT_ROOT).join("tests/tier1/spawn_await_segments_tests.bv");
     let run = Command::new(brievc)
         .arg("test")
         .arg(fixture.to_string_lossy().as_ref())

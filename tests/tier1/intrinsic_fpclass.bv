@@ -1,0 +1,44 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_fpclass — IsNaN# / IsInf# / IsFinite#.
+//
+// 2026-12-05 (C-intrinsic tier W3): one `llvm.is.fpclass` per predicate
+// (masks 0x003 any-NaN, 0x102 +-inf, 0x0FC finite). Before this,
+// lib/std/float_fmt.bv decoded the exponent field by hand to spell "nan"/"inf",
+// and `IsInf` had no expression at all without that dance.
+//
+// The special values are built through the Data bitcast lane (there is no
+// `nan`/`inf` literal in the grammar): 0x7FC00000 = quiet NaN float32,
+// 0x7F800000 = +inf float32.
+//
+// spec: 17.3
+import "std/io.bv";
+
+
+defn flag(name: String, v: Bool) [true][name::Length >= 0] -> Void {
+    Print#(name);
+    Print#("=");
+    when v { Print#("T"); };
+    when !v { Print#("F"); };
+    Print#("|");
+    term;
+};
+
+node entry [beginprogram][true] {
+    // Built IN the body: a top-level Float state slot is a different code path
+    // (and the fixture would then be testing state storage, not the predicate).
+    let q_nan: Float = (0x7FC00000 as Data) as Float;
+    let p_inf: Float = (0x7F800000 as Data) as Float;
+    let n_inf: Float = (0xFF800000 as Data) as Float;
+    let one: Float = 1.0;
+    flag("nan-isnan", IsNaN#(q_nan));
+    flag("one-isnan", IsNaN#(one));
+    flag("pinf-isinf", IsInf#(p_inf));
+    flag("ninf-isinf", IsInf#(n_inf));
+    flag("nan-isinf", IsInf#(q_nan));
+    flag("one-isfinite", IsFinite#(one));
+    flag("nan-isfinite", IsFinite#(q_nan));
+    flag("pinf-isfinite", IsFinite#(p_inf));
+    endprogram Print#("");
+};

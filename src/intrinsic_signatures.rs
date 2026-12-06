@@ -329,6 +329,99 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
             observable: false,
             variadic: false,
         }),
+        // 2026-12-05 (C-intrinsic tier W3, plan §D-A6/A7/A8/A11): float
+        // semantics — sign transfer, the missing rounding modes, NaN/Inf
+        // classification, and the common libm set.
+        //
+        // `Round#` is half-AWAY-FROM-ZERO (C `round`), `RoundEven#` is
+        // half-to-even (IEEE default, C `rint`/`nearbyint`), `Trunc#` is toward
+        // zero and does NOT convert to Int. `IsNaN#`/`IsInf#`/`IsFinite#` are
+        // one `llvm.is.fpclass` each. `Tanh#`/`Atan2#` have no LLVM intrinsic
+        // and are float-ABI libm calls (never the i64 external fallback).
+        "Copysign#" => Some(Signature {
+            name: "Copysign#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "RoundEven#" => Some(Signature {
+            name: "RoundEven#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "Trunc#" => Some(Signature {
+            name: "Trunc#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "Round#" => Some(Signature {
+            name: "Round#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "IsNaN#" => Some(Signature {
+            name: "IsNaN#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Bool"),
+            observable: false,
+            variadic: false,
+        }),
+        "IsInf#" => Some(Signature {
+            name: "IsInf#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Bool"),
+            observable: false,
+            variadic: false,
+        }),
+        "IsFinite#" => Some(Signature {
+            name: "IsFinite#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Bool"),
+            observable: false,
+            variadic: false,
+        }),
+        "Ln#" => Some(Signature {
+            name: "Ln#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "Log2#" => Some(Signature {
+            name: "Log2#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "Exp2#" => Some(Signature {
+            name: "Exp2#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "Tanh#" => Some(Signature {
+            name: "Tanh#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
+        "Atan2#" => Some(Signature {
+            name: "Atan2#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Float"),
+            observable: false,
+            variadic: false,
+        }),
         // ── Logical (unary, no short-circuit) ────────────────────────────
         "Not#" => Some(Signature {
             name: "Not#",
@@ -1294,6 +1387,18 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "MulWouldOverflow#",
     "ToIntSat#",
     "ToUIntSat#",
+    "Copysign#",
+    "RoundEven#",
+    "Trunc#",
+    "Round#",
+    "IsNaN#",
+    "IsInf#",
+    "IsFinite#",
+    "Ln#",
+    "Log2#",
+    "Exp2#",
+    "Tanh#",
+    "Atan2#",
     "Not#",
     "Deref#",
     "Index#",
@@ -1445,6 +1550,11 @@ pub fn declared_min_arity(name: &str) -> Option<usize> {
         "AddOverflow#" | "SubOverflow#" | "MulOverflow#" => 2,
         "AddWouldOverflow#" | "SubWouldOverflow#" | "MulWouldOverflow#" => 2,
         "ToIntSat#" | "ToUIntSat#" => 1,
+        // 2026-12-05 (W3): float semantics. Sign transfer and the two-argument
+        // arc tangent take two operands; the rest are unary.
+        "Copysign#" | "Atan2#" => 2,
+        "RoundEven#" | "Trunc#" | "Round#" | "IsNaN#" | "IsInf#" | "IsFinite#" | "Ln#"
+        | "Log2#" | "Exp2#" | "Tanh#" => 1,
         // Collection block handles — (handle[, n]).
         "Capacity#" | "TrimCap#" | "Load#" | "AtomicLoad#" | "Len#" | "Length#"
         | "GetGlobalId#" | "DlClose#" | "Print#" => 1,

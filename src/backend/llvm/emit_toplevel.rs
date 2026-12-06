@@ -1376,6 +1376,30 @@ impl LlvmBackend {
         writeln!(out, "declare i64 @llvm.fptosi.sat.i64.f64(double) #1").ok();
         writeln!(out, "declare i64 @llvm.fptoui.sat.i64.f32(float) #1").ok();
         writeln!(out, "declare i64 @llvm.fptoui.sat.i64.f64(double) #1").ok();
+        // 2026-12-05 (C-intrinsic tier W3): the missing float semantics.
+        // Rounding modes, logarithms, sign transfer, and IEEE classification.
+        writeln!(out, "declare float @llvm.trunc.f32(float) #1").ok();
+        writeln!(out, "declare double @llvm.trunc.f64(double) #1").ok();
+        writeln!(out, "declare float @llvm.round.f32(float) #1").ok();
+        writeln!(out, "declare double @llvm.round.f64(double) #1").ok();
+        writeln!(out, "declare float @llvm.roundeven.f32(float) #1").ok();
+        writeln!(out, "declare double @llvm.roundeven.f64(double) #1").ok();
+        writeln!(out, "declare float @llvm.log.f32(float) #1").ok();
+        writeln!(out, "declare double @llvm.log.f64(double) #1").ok();
+        writeln!(out, "declare float @llvm.log2.f32(float) #1").ok();
+        writeln!(out, "declare double @llvm.log2.f64(double) #1").ok();
+        writeln!(out, "declare float @llvm.exp2.f32(float) #1").ok();
+        writeln!(out, "declare double @llvm.exp2.f64(double) #1").ok();
+        writeln!(out, "declare float @llvm.copysign.f32(float, float) #1").ok();
+        writeln!(out, "declare double @llvm.copysign.f64(double, double) #1").ok();
+        writeln!(out, "declare i1 @llvm.is.fpclass.f32(float, i32) #1").ok();
+        writeln!(out, "declare i1 @llvm.is.fpclass.f64(double, i32) #1").ok();
+        // libm-only float math: LangRef has no llvm.tanh / llvm.atan2, so these
+        // are FLOAT-ABI library calls — the `f`-suffixed symbol for Float.
+        writeln!(out, "declare float @tanhf(float) #1").ok();
+        writeln!(out, "declare double @tanh(double) #1").ok();
+        writeln!(out, "declare float @atan2f(float, float) #1").ok();
+        writeln!(out, "declare double @atan2(double, double) #1").ok();
         writeln!(
             out,
             "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1) #1"

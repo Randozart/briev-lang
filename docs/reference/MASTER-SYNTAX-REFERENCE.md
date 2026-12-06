@@ -303,7 +303,32 @@ fact, not an operation, and naming it would smuggle a policy into a value.
 ### Float math (→ native Float)
 
 `Sqrt#` `Sin#` `Cos#` `Fabs#` `Ceil#` `Floor#` `Exp#`
-`Pow#` `Fma#` `Max#` `Min#` `[fall-to-external @Pow]`
+`Pow#` `Fma#` `Max#` `Min#`
+
+`Pow#` lowers to `llvm.pow` (it used to reach the external-call fallthrough and
+emit `@Pow` with an integer ABI — see BUGS.md 2026-12-05).
+
+### Float semantics: rounding, classification, sign
+
+`RoundEven#` `Round#` `Trunc#` `Copysign#` `IsNaN#` `IsInf#` `IsFinite#`
+
+`RoundEven#` is half-to-EVEN (`llvm.roundeven`, the IEEE default, C
+`rint`/`nearbyint`); `Round#` is half-AWAY-FROM-ZERO (`llvm.round`, C `round`);
+`Trunc#` is toward zero and does **not** convert to `Int`. `Copysign#(mag, sign)`
+lowers to `llvm.copysign`. The three predicates are one `llvm.is.fpclass` each
+(`0x003` any NaN, `0x204` ±inf, `0x1F8` finite — the mask is a bit per IEEE
+class, bit *i* = `1 << i`).
+
+### Logarithms and hyperbolics
+
+`Ln#` `Log2#` `Exp2#` `Tanh#` `Atan2#`
+
+`Ln#` (natural log, `llvm.log`) / `Log2#` / `Exp2#` lower to their LLVM
+intrinsics; `Ln#` is spelled `Ln` because `Log#` is the tamer VM host-service
+id and one name must not mean two things across lanes. `Tanh#`/`Atan2#` have no
+LLVM intrinsic: they are float-ABI libm calls (`@tanhf`/`@atan2f` for `Float`),
+so a program using them links libm — which `brievc build` does, and the tier1
+harness now matches.
 
 ### Printing / IO
 

@@ -43,13 +43,11 @@ defn strides_of(dims: List<Int>) -> List<Int> {
 // what ONNX's Round / quantize paths require. Deliberately NOT Floor#(v + 0.5),
 // which rounds halves up and is wrong for .5 cases.
 defn round_even(v: Float) -> Float {
-    let f: Float = Floor#(v);
-    let d: Float = v - f;
-    when d > 0.5 { term f + 1.0; };
-    when d < 0.5 { term f; };
-    let i: Int = f as Int;
-    when i % 2 == 0 { term f; };
-    term f + 1.0;
+    // 2026-12-05 (C-intrinsic tier W3): this was a floor + fraction + parity
+    // dance that happened to be right; `RoundEven#` is `llvm.roundeven`, the
+    // IEEE default rounding mode, and cannot drift from it. Ties still go to
+    // even (.5 -> the even neighbour), which is what ONNX Round requires.
+    term RoundEven#(v);
 };
 
 // pow_float — integer exponents by repeated multiplication (exact for small

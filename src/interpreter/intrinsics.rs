@@ -312,6 +312,38 @@ pub fn execute_intrinsic(
             let x = arg_as_f64(args, 0)?;
             Ok(i64_to_bits(x as u64 as i64))
         }
+        // 2026-12-05 (C-intrinsic tier W3): float semantics, matching each
+        // LLVM lane exactly — including the rounding-mode distinction
+        // (`Round#` = half away from zero, `RoundEven#` = half to even).
+        "Copysign#" => {
+            let mag = arg_as_f64(args, 0)?;
+            let sign = arg_as_f64(args, 1)?;
+            Ok(f64_to_bits(mag.copysign(sign)))
+        }
+        "RoundEven#" => {
+            let x = arg_as_f64(args, 0)?;
+            Ok(f64_to_bits(x.round_ties_even()))
+        }
+        "Trunc#" => {
+            let x = arg_as_f64(args, 0)?;
+            Ok(f64_to_bits(x.trunc()))
+        }
+        "Round#" => {
+            let x = arg_as_f64(args, 0)?;
+            Ok(f64_to_bits(x.round()))
+        }
+        "IsNaN#" => Ok(bool_to_bits(arg_as_f64(args, 0)?.is_nan())),
+        "IsInf#" => Ok(bool_to_bits(arg_as_f64(args, 0)?.is_infinite())),
+        "IsFinite#" => Ok(bool_to_bits(arg_as_f64(args, 0)?.is_finite())),
+        "Ln#" => Ok(f64_to_bits(arg_as_f64(args, 0)?.ln())),
+        "Log2#" => Ok(f64_to_bits(arg_as_f64(args, 0)?.log2())),
+        "Exp2#" => Ok(f64_to_bits(arg_as_f64(args, 0)?.exp2())),
+        "Tanh#" => Ok(f64_to_bits(arg_as_f64(args, 0)?.tanh())),
+        "Atan2#" => {
+            let y = arg_as_f64(args, 0)?;
+            let x = arg_as_f64(args, 1)?;
+            Ok(f64_to_bits(y.atan2(x)))
+        }
 
         // ── Comparison (type-polymorphic) ───────────────────────────
         "Eq#" => exec_cmp(args, |a, b| a == b, |a, b| (a - b).abs() < 1e-10),

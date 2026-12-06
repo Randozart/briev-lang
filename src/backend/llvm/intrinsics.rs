@@ -499,12 +499,37 @@ pub fn emit_intrinsic_call(
 
     let op_name = name.trim_end_matches('#');
     // 2026-07-17: Directly emit float intrinsics (Sqrt#, Sin#, Cos#, etc.)
+    // 2026-12-05 (C-intrinsic tier W3, plan §D-A7): rounding. `Ceil#`/`Floor#`
+    // already had the lane; these are the three that were missing, and
+    // `RoundEven#` is the IEEE default (half-to-even) that
+    // lib/std/tensor_util.bv used to hand-roll as a float->int->modulo dance.
+    // `Trunc` is float truncation toward zero — it does NOT convert to Int.
     let is_float_unary = matches!(
         op_name,
-        "Sqrt" | "Sin" | "Cos" | "Fabs" | "Ceil" | "Floor" | "Exp"
+        "Sqrt"
+            | "Sin"
+            | "Cos"
+            | "Fabs"
+            | "Ceil"
+            | "Floor"
+            | "Exp"
+            | "Trunc"
+            | "Round"
+            | "RoundEven"
+            | "Ln"
+            | "Log2"
+            | "Exp2"
     );
     if is_float_unary {
-        let llvm_name = op_name.to_lowercase();
+        // Briev spells the natural logarithm `Ln#` — unambiguous, and `Log#`
+        // is already the tamer VM's host-service id (src/backend/vm/mod.rs:394),
+        // so one name must not carry two meanings across lanes. LLVM spells the
+        // same operation `llvm.log`.
+        let llvm_name = if op_name == "Ln" {
+            "log".to_string()
+        } else {
+            op_name.to_lowercase()
+        };
         let (float_suffix, float_llvm_ty, ret_ty) = match llvm_ty.as_str() {
             "double" => ("f64", "double", Type::float64()),
             _ => ("f32", "float", Type::float()),
@@ -529,7 +554,7 @@ pub fn emit_intrinsic_call(
     // (BUGS.md 2026-12-05). This lane is deliberately separate from the
     // Max#/Min# block below: that one carries an INT branch (llvm.smax/smin)
     // and Rule 6 forbids restructuring it.
-    let is_float_math_binary = matches!(op_name, "Pow");
+    let is_float_math_binary = matches!(op_name, "Pow" | "Copysign");
     if is_float_math_binary && arg_regs.len() >= 2 {
         let llvm_name = op_name.to_lowercase();
         let (float_suffix, float_llvm_ty, ret_ty) = match llvm_ty.as_str() {
@@ -751,6 +776,84 @@ pub fn emit_intrinsic_call(
         return BTypedRegister {
             name: r,
             ty: Type::int(),
+        };
+    }
+
+    // 2026-12-05 (C-intrinsic tier W3, plan §D-A8): NaN / infinity predicates
+    // through llvm.is.fpclass (one call, exact IEEE classification) instead of
+    // `x != x` plus hand-decoded exponent fields (lib/std/float_fmt.bv did the
+    // latter to spell "nan"/"inf"). The result is the canonical i8 Bool.
+    //
+    // The mask is a BIT PER CLASS, bit i = 1 << i (LangRef llvm.is.fpclass):
+    // 0 sNaN, 1 qNaN, 2 -inf, 3 -normal, 4 -subnormal, 5 -zero,
+    // 6 +zero, 7 +subnormal, 8 +normal, 9 +inf.
+    //   NaN    = sNaN|qNaN            = 0x003
+    //   Inf    = -inf|+inf            = 0x204
+    //   Finite = all but those        = 0x1F8
+    // The first draft used 0x102 / 0x0FC (off by one bit position), which made
+    // NaN count as Infinity and every POSITIVE normal count as non-finite —
+    // tests/tier1/intrinsic_fpclass.bv caught both (100.0 and 1.0 were the
+    // discriminator; 0.0 and -1.0 passed, which is exactly the shifted mask).
+    let fpclass_mask = match op_name {
+        "IsNaN" => Some(0x003u32),
+        "IsInf" => Some(0x204u32),
+        "IsFinite" => Some(0x1F8u32),
+        _ => None,
+    };
+    if let Some(mask) = fpclass_mask {
+        if !arg_regs.is_empty() {
+            let (suffix, fty) = match backend.llvm_type(&arg_regs[0].ty).as_str() {
+                "double" => ("f64", "double"),
+                _ => ("f32", "float"),
+            };
+            let bit = backend.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{bit} = call i1 @llvm.is.fpclass.{suffix}({fty} {}, i32 {mask})",
+                indent, arg_regs[0].name
+            )
+            .ok();
+            writeln!(out, "{}{} = zext i1 {bit} to i8", indent, v).ok();
+            return BTypedRegister {
+                name: v.to_string(),
+                ty: Type::bool_(),
+            };
+        }
+    }
+
+    // 2026-12-05 (C-intrinsic tier W3, plan §D-A11): libm-only float math.
+    // LangRef has no llvm.atan2 and no llvm.tanh, so these are FLOAT-ABI calls
+    // with their own declarations. They must NOT reach emit_external_call, which
+    // formats every argument as i64 and types the result Int — that mistake is
+    // exactly the `Pow#` defect (BUGS.md 2026-12-05).
+    let libm_unary = matches!(op_name, "Tanh");
+    let libm_binary = matches!(op_name, "Atan2");
+    if (libm_unary && !arg_regs.is_empty()) || (libm_binary && arg_regs.len() >= 2) {
+        let (float_llvm_ty, ret_ty, cname) = match backend.llvm_type(&arg_regs[0].ty).as_str() {
+            "double" => ("double", Type::float64(), ""),
+            _ => ("float", Type::float(), "f"),
+        };
+        let sym = format!("{}{}", op_name.to_lowercase(), cname);
+        let a = coerce_float_operand(backend, out, &arg_regs[0], float_llvm_ty, indent);
+        if libm_unary {
+            writeln!(
+                out,
+                "{}{} = call {float_llvm_ty} @{sym}({float_llvm_ty} {a})",
+                indent, v
+            )
+            .ok();
+        } else {
+            let b = coerce_float_operand(backend, out, &arg_regs[1], float_llvm_ty, indent);
+            writeln!(
+                out,
+                "{}{} = call {float_llvm_ty} @{sym}({float_llvm_ty} {a}, {float_llvm_ty} {b})",
+                indent, v
+            )
+            .ok();
+        }
+        return BTypedRegister {
+            name: v.to_string(),
+            ty: ret_ty,
         };
     }
 

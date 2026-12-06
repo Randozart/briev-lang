@@ -315,6 +315,18 @@ const STANDARD_OPS: &[&str] = &[
     "MulWouldOverflow",
     "ToIntSat",
     "ToUIntSat",
+    "Copysign",
+    "RoundEven",
+    "Trunc",
+    "Round",
+    "IsNaN",
+    "IsInf",
+    "IsFinite",
+    "Ln",
+    "Log2",
+    "Exp2",
+    "Tanh",
+    "Atan2",
 ];
 
 #[cfg(test)]

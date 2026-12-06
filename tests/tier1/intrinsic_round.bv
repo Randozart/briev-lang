@@ -1,0 +1,41 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_round — RoundEven# / Round# / Trunc# and the tie rule.
+//
+// 2026-12-05 (C-intrinsic tier W3): the three rounding modes that were missing
+// (only Ceil#/Floor# existed), and the distinction between them at a tie:
+//   RoundEven#  2.5 -> 2   (half to EVEN — the IEEE default; C rint/nearbyint)
+//   Round#      2.5 -> 3   (half AWAY FROM ZERO — C round)
+//   Trunc#      2.7 -> 2   (toward zero; does NOT convert to Int)
+//
+// lib/std/tensor_util.bv hand-rolled round_even as a float->int->modulo dance
+// for exactly one of these. Results are routed through ToIntSat# so the
+// fixture pins integers, not float formatting.
+//
+// spec: 17.3
+import "std/io.bv";
+
+defn show_round(v: Float) [true][v == v || v != v] -> Void {
+    Print#(ToIntSat#(v) as String);
+    Print#("|");
+    term;
+};
+
+node entry [beginprogram][true] {
+    // Ties: the three modes disagree, which is the whole point.
+    show_round(RoundEven#(0.5));
+    show_round(RoundEven#(1.5));
+    show_round(RoundEven#(2.5));
+    show_round(Round#(0.5));
+    show_round(Round#(1.5));
+    show_round(Round#(2.5));
+    // Negative ties: "away from zero" and "toward zero" diverge.
+    show_round(Round#(0.0 - 2.5));
+    show_round(RoundEven#(0.0 - 2.5));
+    show_round(Trunc#(0.0 - 2.7));
+    // Non-ties agree.
+    show_round(Trunc#(2.7));
+    show_round(RoundEven#(0.0 - 1.5));
+    endprogram Print#("");
+};
