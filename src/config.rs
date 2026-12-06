@@ -221,6 +221,55 @@ pub struct AsmLowering {
     ops: HashMap<String, AsmOpEntry>,
 }
 
+/// Operand-class constraint letters for inline asm, from
+/// `config/asm-operand-classes.dbvl`.
+///
+/// 2026-12-06 (typed-asm plan B2): a class is a register *kind* (general,
+/// floating-point, vector), and the constraint letter for that kind is the
+/// target's business — x86 uses `x` for SSE, aarch64 `w` for V registers,
+/// riscv64 `f`. The table keeps that knowledge in configuration, so the
+/// backend asks instead of switching on a triple.
+#[derive(Debug, Clone, Default)]
+pub struct AsmOperandClasses {
+    classes: HashMap<String, Vec<(String, String)>>,
+}
+
+impl AsmOperandClasses {
+    pub fn load() -> Self {
+        let path = crate::resource_root().join("config/asm-operand-classes.dbvl");
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return AsmOperandClasses::default();
+        };
+        let Ok(db) = crate::dbriev::config_db::ConfigDb::from_quoted_str(&content) else {
+            eprintln!("warning: config/asm-operand-classes.dbvl parse error - using none");
+            return AsmOperandClasses::default();
+        };
+        let mut classes = HashMap::new();
+        for key in db.keys() {
+            let mut rows = Vec::new();
+            let mut idx = 0;
+            while let Some(field) = db.field_string(&key, idx) {
+                if let Some((target, letter)) = field.split_once(':') {
+                    rows.push((target.trim().to_string(), letter.trim().to_string()));
+                }
+                idx += 1;
+            }
+            classes.insert(key, rows);
+        }
+        AsmOperandClasses { classes }
+    }
+
+    /// The constraint letter for `class` on `family`, matched by prefix
+    /// (`x86_64` matches `x86_64-unknown-linux-gnu`).
+    pub fn letter(&self, class: &str, family: &str) -> Option<&str> {
+        self.classes
+            .get(class)?
+            .iter()
+            .find(|(target, _)| family.starts_with(target.as_str()))
+            .map(|(_, letter)| letter.as_str())
+    }
+}
+
 impl AsmLowering {
     pub fn load() -> Self {
         let path = crate::resource_root().join("config/asm-lowering.dbvl");

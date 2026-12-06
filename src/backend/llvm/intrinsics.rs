@@ -16,6 +16,11 @@ use std::sync::LazyLock;
 
 pub(crate) static ALLOC_CONFIG: LazyLock<AllocConfig> = LazyLock::new(|| AllocConfig::load());
 // 2026-09-10 (Family F, Asm#): abstract-asm lowering table.
+/// 2026-12-06 (typed-asm plan B2): operand-class constraint letters, loaded
+/// once (the class a Float operand rides is the target's business).
+pub(crate) static ASM_OPERAND_CLASSES: LazyLock<crate::config::AsmOperandClasses> =
+    LazyLock::new(crate::config::AsmOperandClasses::load);
+
 pub(crate) static ASM_LOWERING: LazyLock<crate::config::AsmLowering> =
     LazyLock::new(|| crate::config::AsmLowering::load());
 
@@ -3341,6 +3346,20 @@ fn emit_physreg_write(
 /// declaration, 3 with one) plus the validated register names. A clobber is a
 /// promise to the register allocator, so a malformed entry is a compile error
 /// naming the spelling: the target's own name, no `%`, comma-separated.
+/// The operand CLASS an asm constraint must use, derived from the value's
+/// emitted LLVM type (Rule 19: no Briev type-name matching).
+///
+/// 2026-12-06 (plan B2): only two classes carry letters today — floating point
+/// and everything else. Vectors would be a third (`vec128`), and that lands with
+/// the wide-class work; until then a vector operand keeps the general letter,
+/// which is what it had before.
+fn operand_class(backend: &LlvmBackend, ty: &Type) -> &'static str {
+    match backend.llvm_type(ty).as_str() {
+        "float" | "double" | "half" | "bfloat" | "fp128" => "fp",
+        _ => "gpr",
+    }
+}
+
 fn raw_clobber_decl(arg: Option<&Expr>) -> (usize, Vec<String>) {
     let Some(Expr::Quoted(bytes)) = arg else {
         return (2, Vec::new());
@@ -3409,11 +3428,20 @@ fn emit_asm(
         (1, Vec::new())
     };
     let operand_args: &[Expr] = &args[operand_start.min(args.len())..];
-    let mut regs = Vec::new();
+    // 2026-12-06 (plan B2): an operand keeps its TYPE here, because the class
+    // decides the constraint letter — a Float in a general-register constraint
+    // forced every FP template to move the value first.
+    let mut regs: Vec<BTypedRegister> = Vec::new();
     for a in operand_args {
-        let reg = emit_arg(backend, out, a, indent);
-        regs.push(reg);
+        regs.push(backend.emit_expr(out, a, indent));
     }
+    let family = backend
+        .ctx
+        .target_triple
+        .split('-')
+        .next()
+        .unwrap_or("")
+        .to_string();
     // Constraint string: earlyclobber output "=&r", one "r" per operand,
     // memory clobber. The & is load-bearing: without it LLVM may alias an
     // input register with $0 when the template writes $0 BEFORE reading the
@@ -3423,8 +3451,12 @@ fn emit_asm(
     // rv64 kernel templates never read an input after writing $0, so the
     // missing & was latent there.
     let mut constraints = String::from("=&r");
-    for _ in &regs {
-        constraints.push_str(",r");
+    for reg in &regs {
+        let letter = ASM_OPERAND_CLASSES
+            .letter(operand_class(backend, &reg.ty), &family)
+            .unwrap_or("r");
+        constraints.push(',');
+        constraints.push_str(letter);
     }
     constraints.push_str(",~{memory}");
     // 2026-12-06 (plan B4): a declared clobber is a promise to the register
@@ -3505,7 +3537,8 @@ fn emit_asm(
     // the i64 return discards it for no-result ops.
     let mut operand_list = String::new();
     for r in &regs {
-        operand_list.push_str(&format!("i64 {}, ", r));
+        let ty = backend.llvm_type(&r.ty);
+        operand_list.push_str(&format!("{} {}, ", ty, r.name));
     }
     let operand_list = operand_list.trim_end_matches(", ");
     writeln!(

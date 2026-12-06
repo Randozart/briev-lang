@@ -1,0 +1,17 @@
+// ── asm operand classes — constraint letters per target family ────────
+// 2026-12-06 (typed-asm plan B2): `Asm#` operands were all constrained `r`
+// (a general register), so a Float operand rode a GPR as a bit pattern and
+// no FP template could reference its register. The operand's CLASS decides
+// the constraint letter; the class itself derives from the operand's LLVM
+// type at emission time (float-ish → `fp`, everything else → `gpr`), never
+// from a type name (Rule 19).
+//
+// A family ABSENT from a row has no letter for that class: the emission
+// falls back to `r` (a general register), which is correct but may force
+// the template to move the value — the diagnostic-free fallback, never a
+// silent mis-registering.
+//
+// Row shape: `class: "target:letter"; "target:letter"; ...`
+
+gpr: "x86_64:r"; "aarch64:r"; "riscv64:r";
+fp: "x86_64:x"; "aarch64:w"; "riscv64:f";

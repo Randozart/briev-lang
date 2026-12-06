@@ -4219,6 +4219,12 @@ clobbers memory. A template that also destroys a physical register must say so:
 let lo: Int = Asm#("raw", "mul $1", "clobbers:rax,rdx", a);
 ```
 
+Operands keep their own class: a floating-point operand is constrained to a
+floating-point register (`x` on x86, `w` on aarch64) at its own width, and every
+other operand takes the target's general-register letter. The class is derived
+from the value's emitted type, and the letters are configuration
+(`config/asm-operand-classes.dbvl`), so no backend switches on a target name.
+
 The third literal is recognised by its `clobbers:` prefix, so it can never be
 confused with a string operand; names are the target's own spellings, without
 `%` or braces. A clobber is a **declare** surface: the compiler does not verify

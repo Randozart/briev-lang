@@ -3,16 +3,17 @@
 //===----------------------------------------------------------------------===//
 // spec: 17.4
 // physreg_roundtrip — ReadPhysReg#/WritePhysReg# resolve the target's own
-// spelling through the .bad register table. A read of rsp is legal and
-// positive; a write to a caller-saved register round-trips its value.
+// spelling through the .bad register table (portable `sp`/`r0`, so every
+// shipped triple resolves it). A read of `sp` is legal and positive; a
+// write to a caller-saved register round-trips its value.
 import "std/io.bv";
 
 node entry [beginprogram][true] {
-    let stack: Int = ReadPhysReg#("rsp");
+    let stack: Int = ReadPhysReg#("sp");
     Print#(stack > 0);
     Print#(" ");
-    let before: Int = ReadPhysReg#("rcx");
-    let after: Int = WritePhysReg#("rcx", before + 1);
+    let before: Int = ReadPhysReg#("r0");
+    let after: Int = WritePhysReg#("r0", before + 1);
     Print#(after == before + 1);
     Print#("\n");
     endprogram 0;
