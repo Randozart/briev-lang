@@ -19,7 +19,7 @@ let booted: Int = 0;
 let printed: Int = 0;
 let last_val: Int = 0;
 
-bootstrap node reset [booted == true] {
+bootstrap node reset [booted == 1] {
     // UART TX on.
     VolatileStore#(0x40004008 as Ptr<Bit<32>>, 1);
     // SysTick: LOAD 100000-1, clear VAL, ENABLE|CLKSOURCE (no interrupt).

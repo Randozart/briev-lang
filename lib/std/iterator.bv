@@ -64,7 +64,10 @@ txn iter_take_loop<T>(list: List<T>, n: Int, result: List<T>, i: Int)
     term result;
 };
 
-defn iter_take<T>(list: List<T>, n: Int) -> List<T> [n >= 0][term.Count#() == n.min(list.Count#())] {
+// 2026-12-05 (#213): `.min()`/`.max()` were method calls on `Int` that do not
+// resolve to anything — the contracts never typechecked, so nothing caught it.
+// Use the `Min#`/`Max#` intrinsics, which are the language's min/max.
+defn iter_take<T>(list: List<T>, n: Int) -> List<T> [n >= 0][term.Count#() == Min#(n, list.Count#())] {
     term iter_take_loop(list, n, [], 0);
 };
 
@@ -77,7 +80,7 @@ txn iter_skip_loop<T>(list: List<T>, n: Int, result: List<T>, i: Int)
     term result;
 };
 
-defn iter_skip<T>(list: List<T>, n: Int) -> List<T> [n >= 0][term.Count#() == (list.Count#() - n).max(0)] {
+defn iter_skip<T>(list: List<T>, n: Int) -> List<T> [n >= 0][term.Count#() == Max#(list.Count#() - n, 0)] {
     term iter_skip_loop(list, n, [], n);
 };
 
@@ -208,7 +211,7 @@ txn iter_zip_loop<T, U>(a: List<T>, b: List<U>, result: List<(T, U)>, i: Int)
     term result;
 };
 
-defn iter_zip<T, U>(a: List<T>, b: List<U>) -> List<(T, U)> [true][term.Count#() == a.Count#().min(b.Count#())] {
+defn iter_zip<T, U>(a: List<T>, b: List<U>) -> List<(T, U)> [true][term.Count#() == Min#(a.Count#(), b.Count#())] {
     term iter_zip_loop(a, b, [], 0);
 };
 

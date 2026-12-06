@@ -155,7 +155,7 @@ node trap_service @ 7 [current >= 0][current >= 0] {
 };
 
 // ── machine entry (reset vector) ──────────────────────────────────────
-bootstrap node reset [armed == true && ticks == 0] {
+bootstrap node reset [armed == 1 && ticks == 0] {
     pmp_grant_all(); // U-mode fetch/load/store: no matching PMP entry fails!
     // mscratch ← trap-frame base; frame slot 31 ← kernel stack (sp, set by
     // the entry scaffold). The scaffold's protocol, initialized.

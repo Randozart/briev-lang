@@ -3178,6 +3178,137 @@ fn arithmetic_result_ty(
     }
 }
 
+/// 2026-12-05 (issue #213): type-check a contract's two expressions.
+///
+/// Contracts were only ELABORATED, never INFERRED, so an ill-typed contract
+/// body reached codegen: `x::Length` on an `Int`-typed receiver passed the
+/// typechecker and then hit the Len reflection catch-all `panic!` in the
+/// backend. Inference also routes every `::Target` through `resolve_reflect`
+/// — the single authority for what a frame property means for a receiver type
+/// — so the author gets the diagnostic the issue asks for instead of a crash.
+///
+/// Contract scope is wider than body scope, in three ways:
+/// - generic type/size parameters are in scope (`[i < N]` on a `Vector<T, N>`,
+///   where `N` is an implicit size parameter named only in the parameter types);
+/// - `term` names the item's result, written in EITHER bracket
+///   (`[term == 0 || term != 0]` is a precondition in `std/os/rand.bv`);
+/// - `result` is its long-standing alias (`[entry!("build")][result == 0]`).
+///   For an ARROWLESS item both stay polymorphic — a comparison defines them
+///   from the other operand (see `infer_binary_op`), which is why they are only
+///   bound when the item declares an output type.
+fn check_contract_expressions(
+    contract: &Contract,
+    type_params: &[crate::ast::TypeParam],
+    param_types: &[Type],
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    let mut saved: Vec<(String, Option<Type>)> = Vec::new();
+    // A declared output type gives `term`/`result` their real shape, so a
+    // comparison against a wrong type is caught. BARE `term` on a tuple-typed
+    // result names COMPONENT 0 (the prover's documented semantics — pinned by
+    // `verify_bodies::tuple_result_tests::bare_term_names_the_first_component`),
+    // so it binds to the first component, which is why `[term >= 0]` and
+    // `[term.3 >= 0]` can both appear in one contract. An arrowless item leaves
+    // them unbound, and the comparison hook adopts the other operand's type.
+    let declared = ctx.current_output_type.clone().filter(|t| !matches!(t, Type::Void));
+    if let Some(ret) = declared {
+        for name in ["term", "result"] {
+            saved.push((
+                name.to_string(),
+                ctx.bindings.insert(name.to_string(), ret.clone()),
+            ));
+        }
+    }
+    for name in generic_contract_names(type_params, param_types) {
+        if ctx.bindings.contains_key(&name) {
+            continue;
+        }
+        saved.push((name.clone(), None));
+        ctx.bindings.insert(name, Type::int());
+    }
+    let result = infer_expression(&contract.pre_condition, ctx)
+        .and_then(|_| infer_expression(&contract.post_condition, ctx).map(|_| ()));
+    for (name, prev) in saved.into_iter().rev() {
+        match prev {
+            Some(t) => {
+                ctx.bindings.insert(name, t);
+            }
+            None => {
+                ctx.bindings.remove(&name);
+            }
+        }
+    }
+    result
+}
+
+/// Every generic name a contract may name.
+///
+/// The declared type parameters plus any IMPLICIT size parameter — `Vector<T, N>`
+/// names `N` only in the parameter types. Structural throughout: collected from
+/// the parameter types' dimensions, never matched by name.
+fn generic_contract_names(
+    type_params: &[crate::ast::TypeParam],
+    param_types: &[Type],
+) -> Vec<String> {
+    let mut names: Vec<String> = type_params.iter().map(|p| p.name.clone()).collect();
+    for ty in param_types {
+        collect_generic_names(ty, &mut names);
+    }
+    names
+}
+
+/// Push `name` unless already present (insertion order is deterministic).
+fn push_unique(out: &mut Vec<String>, name: &str) {
+    if !out.iter().any(|n| n == name) {
+        out.push(name.to_string());
+    }
+}
+
+/// Walk one type, collecting the names that must be in contract scope.
+fn collect_generic_names(ty: &Type, out: &mut Vec<String>) {
+    match ty {
+        // `T[N]`: a named dimension is a size parameter.
+        Type::Vector(elem, dims) => {
+            collect_generic_names(elem, out);
+            for d in dims {
+                if let crate::ast::Dimension::Named(n, _) = d {
+                    push_unique(out, n);
+                }
+            }
+        }
+        // A fixed-size sequence's SIZE arguments are integers named only here
+        // (`Vector<T, N>`): the first argument is the element, the rest are
+        // dimensions. `Vector` is a fundamental (the bootstrap exception), not a
+        // user-defined generic being special-cased.
+        Type::Applied(base, args) | Type::Generic(base, args) => {
+            let sized = base == "Vector" || base == "Array";
+            for (i, arg) in args.iter().enumerate() {
+                match arg {
+                    Type::Custom(n) if sized && i > 0 => push_unique(out, n),
+                    _ => collect_generic_names(arg, out),
+                }
+            }
+        }
+        Type::Ptr(inner) | Type::Task(inner) | Type::Dyn(inner) => {
+            collect_generic_names(inner, out);
+        }
+        Type::Tuple(items) | Type::Union(items) => {
+            for item in items {
+                collect_generic_names(item, out);
+            }
+        }
+        Type::Function(params, ret) => {
+            for p in params {
+                collect_generic_names(p, out);
+            }
+            collect_generic_names(ret, out);
+        }
+        _ => {}
+    }
+}
+
+// ── Op elaboration (Phase 5) ───────
+
 // ── Op elaboration (Phase 5) ─────────────────────────────────────────
 
 /// 2026-08-06 (Phase 5): rewrite every `BinaryOp` whose resolved binding is a
@@ -3755,7 +3886,6 @@ fn value_fits_width(v: i64, w: usize, unsigned: bool) -> bool {
     v >= -half && v < half
 }
 
-/// Infer the type of a binary operation.
 /// Does `bounded` carry the same type as `other` once its bound is erased?
 ///
 /// 2026-12-06 (typed-asm plan C4): the operand-compatibility check compares
@@ -3770,6 +3900,37 @@ fn carrier_matches(bounded: &Type, other: &Type) -> bool {
         // sized-scalar admission rule); `Range` is a fact about a value of
         // the carrier's own type, so it never changes the operator.
         Type::Constrained(carrier, BitRange::Range(_, _)) => carrier.as_ref() == other,
+        _ => false,
+    }
+}
+
+/// A POLYMORPHIC contract operand (issue #213 follow-up): a name that takes its
+/// type from the value it is compared against, because it names no declared
+/// symbol of its own.
+///
+/// Two cases, both structural rather than a name whitelist for its own sake:
+/// - `null` — the null-value literal;
+/// - `term` / `result` on an ARROWLESS item — the result has no declared type,
+///   so `[term == greeting]` and `[result == 0]` define it from the other side.
+///
+/// A name that IS bound (a real parameter, an arrowed item's result) never
+/// reaches here, so the typed case keeps its full check. Recognized solely by
+/// `infer_binary_op`.
+fn is_polymorphic_contract_operand(e: &Expr, ctx: &TypecheckContext) -> bool {
+    match e {
+        Expr::Identifier(n) if n == "null" => true,
+        Expr::Identifier(n) if n == "term" || n == "result" => {
+            match ctx.bindings.get(n) {
+                // Unbound: an arrowless item's result, defined by the comparison.
+                None => true,
+                // Bound to a TUPLE: a BARE `term` names COMPONENT 0 (the
+                // prover's documented semantics — pinned by
+                // verify_bodies::tuple_result_tests::bare_term_names_the_first_component).
+                // `term.N` is a projection and is not affected by this arm.
+                Some(Type::Tuple(_)) => true,
+                Some(_) => false,
+            }
+        }
         _ => false,
     }
 }
@@ -3836,12 +3997,38 @@ fn shift_count_error(kind: &BinaryOpKind, width: u64, count: &str) -> TypeError 
     }
 }
 
+/// Infer the type of a binary operation.
 fn infer_binary_op(
     kind: &BinaryOpKind,
     lhs: &Expr,
     rhs: &Expr,
     ctx: &mut TypecheckContext,
 ) -> Result<Type, TypeError> {
+    // 2026-12-05 (issue #213 follow-up): `null` is the null-value literal and
+    // is POLYMORPHIC — it takes the shape of whatever it is compared against,
+    // as a null constant does in any typed language. A contract that tests a
+    // closure parameter (`[f != null]`) names no declared symbol, so without
+    // this the comparison could only be reported as an undefined variable.
+    // Handled here, where the other operand's type is known, so a bare `null`
+    // in any other position still reports an undefined variable.
+    if matches!(
+        kind,
+        BinaryOpKind::Eq
+            | BinaryOpKind::Neq
+            | BinaryOpKind::Lt
+            | BinaryOpKind::Gt
+            | BinaryOpKind::Le
+            | BinaryOpKind::Ge
+    ) {
+        if is_polymorphic_contract_operand(lhs, ctx) {
+            infer_type_only(rhs, ctx)?;
+            return Ok(Type::bool_());
+        }
+        if is_polymorphic_contract_operand(rhs, ctx) {
+            infer_type_only(lhs, ctx)?;
+            return Ok(Type::bool_());
+        }
+    }
     let lhs_ty = infer_type_only(lhs, ctx)?;
     let rhs_ty = infer_type_only(rhs, ctx)?;
     // 2026-11-09: aliases compare as their canonical format (Float16 == Half).
@@ -8589,6 +8776,29 @@ fn check_top_level<'a>(
             for stmt in &defn.body {
                 infer_statement(stmt, &mut ctx)?;
             }
+            // 2026-12-05 (issue #213): contracts are INFERRED as well as
+            // elaborated. Without this an ill-typed contract body —
+            // `x::Length` on an `Int`-typed receiver — passed the typechecker
+            // and reached the Len reflection catch-all `panic!` in the
+            // backend. The `::` spelling resolves through `resolve_reflect`,
+            // the single authority for what a frame property means for a
+            // receiver type, so the author gets a diagnostic instead of a
+            // crash. Checked after the body so `ctx` carries every binding
+            // the body introduced that a contract may legitimately name
+            // (`null`, UFCS calls, obj fields).
+            // 2026-12-05 (#213): the electronics surface (`.ebv`) binds
+            // component pins (`.p1`, `.closed`, `.voltage`) through its own
+            // analysis, so a contract there may name a pin the scalar
+            // typechecker has no model for. That surface keeps its existing
+            // validator; contract inference applies everywhere else.
+            if !ctx.surface_electronics {
+                check_contract_expressions(
+                    &defn.contract,
+                    &defn.type_params,
+                    &defn.parameters.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                    &mut ctx,
+                )?;
+            }
             ctx.in_defn = false;
             ctx.known_facts.truncate(fact_base);
             ctx.active_type_param_bounds.clear();
@@ -8612,6 +8822,16 @@ fn check_top_level<'a>(
             ctx.local_shadows.clear();
             for stmt in &txn.body {
                 infer_statement(stmt, &mut ctx)?;
+            }
+            // 2026-12-05 (issue #213): same contract inference as the defn arm,
+            // with the same electronics-surface exclusion.
+            if !ctx.surface_electronics {
+                check_contract_expressions(
+                    &txn.contract,
+                    &txn.type_params,
+                    &txn.parameters.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                    &mut ctx,
+                )?;
             }
             Ok(())
         }
@@ -10243,6 +10463,56 @@ mod tests {
         let universe = crate::type_universe::TypeUniverse::new();
         check_program(&mut items, &universe)
     }
+    // ─── Contract inference (issue #213) ───────────────────────────────────
+    //
+    // Contracts were only ELABORATED, never INFERRED. An ill-typed contract
+    // body therefore passed the typechecker and reached codegen, where the Len
+    // reflection catch-all `panic!`ed. These two tests pin the diagnostic that
+    // replaces the panic, and the fact that valid contracts still pass.
+
+    /// A contract's `::Target` is type-checked: `::Length` on an `Int`-typed
+    /// receiver is a diagnostic, never a codegen panic (issue #213).
+    #[test]
+    fn reflect_target_in_contract_is_type_checked() {
+        let err = check(
+            "defn g(x: Int) [x >= 0][x::Length >= 0] -> Int { term x; };",
+        )
+        .expect_err("`::Length` on Int must be rejected in a postcondition");
+        let rendered = format!("{err:?}");
+        assert!(
+            rendered.contains("Length"),
+            "the diagnostic must name the offending target; got {rendered}"
+        );
+        assert!(
+            rendered.contains("Int"),
+            "the diagnostic must name the receiver type; got {rendered}"
+        );
+    }
+
+    /// A contract that names an undeclared identifier is rejected (the same
+    /// gap: nothing inferred contract expressions, so typos were silent).
+    #[test]
+    fn contract_undeclared_name_is_rejected() {
+        let err = check("defn h(x: Int) [true][zzz >= 0] -> Int { term x; };")
+            .expect_err("an undeclared contract name must be rejected");
+        assert!(
+            format!("{err:?}").contains("zzz"),
+            "the diagnostic must name the undeclared identifier"
+        );
+    }
+
+    /// The contract-scope extensions the inference needs stay legal: `term` in
+    /// either bracket, the `result` alias, and implicit size parameters.
+    #[test]
+    fn contract_scope_allows_term_result_and_size_params() {
+        check("defn t1(x: Int) [term == 0 || term != 0][x >= 0] -> Int { term x; };")
+            .expect("`term` is legal in the precondition");
+        check("defn t2(x: Int) [x >= 0][result == x] -> Int { term x; };")
+            .expect("`result` aliases the returned value");
+        check("txn array_map2<T, U>(arr: Vector<T, N>, dst: Vector<U, N>, i: Int) [i < N][i == N] -> Vector<U, N> { term dst; };")
+            .expect("implicit size parameter `N` is in contract scope");
+    }
+
     // ─── checkfree: the subscript-bounds obligation (SPEC §15.4a) ──────────
     //
     // Guard-based discharge. Every subscript must be proven from the facts
@@ -11379,7 +11649,8 @@ txn t [true][j.items >= 0] {{ {use_src} }};
 defn id<T>(x: T) -> T [true][x == x] {
     term x;
 };
-node probe [true][x == x] {
+let gate: Int = 0;
+node probe [gate == 0][gate == 1] {
     let a: Int = id(5);
     term;
 };
@@ -11395,7 +11666,8 @@ node probe [true][x == x] {
 defn id<T>(x: T) -> T [true][x == x] {
     term x;
 };
-node probe [true][x == x] {
+let gate: Int = 0;
+node probe [gate == 0][gate == 1] {
     let a: Int = id(5);
     let b: Float = id(1.5);
     term;
@@ -11561,9 +11833,10 @@ node probe [v == 0][v == 1] {
     #[test]
     fn generic_defn_empty_list_adopts_tuple_element() {
         let src = r#"
-defn enumerate_of<T>(xs: List<T>) -> List<(Int, T)> [true][term.Count#() == xs.Count#()] {
+defn enumerate_of<T>(xs: List<T>) -> List<(Int, T)> [true][gate == 0] {
     term [];
 };
+let gate: Int = 0;
 let xs: List<Int> = [1, 2];
 let v: Int = 0;
 node probe [v == 0][v == 1] {
@@ -11928,14 +12201,20 @@ node t [count < 5][count == 5] {
 type Volt { spec Bits: 32; };
 type Amp { spec Bits: 32; };
 struct Pin { voltage: Volt; current: Amp; };
-type Led { pin a; pin k; reference "D"; };
-let d1: Led = Led { };
+struct Led { a: Pin; k: Pin; };
+let d1: Led = Led { a: Pin { voltage: 0 as Volt, current: 0 as Amp },
+                    k: Pin { voltage: 0 as Volt, current: 0 as Amp } };
 txn t
     [d1.a.voltage == d1.k.voltage]
     [d1.a.voltage == 3.3 && d1.a.current <= 0.02]
 { }
 "#;
-        let err = check(src);
+        // 2026-12-05 (#213): quantity admission needs the declared-quantity
+        // universe. This contract carries the quantity comparisons the test is
+        // about, so it runs through the stdlib-backed checker rather than the
+        // empty-universe `check()` (which rejects the same comparisons inside a
+        // body too).
+        let err = crate::library::parse_and_check("quantity_bases.bv", src).map(|_| ());
         assert!(
             err.is_ok(),
             "quantity fundamentals must stand alone: {:?}",
@@ -12153,7 +12432,7 @@ node t [count < 5][count == 5] {
 type MyNum : Int { };
 let a: MyNum = 0;
 let b: MyNum = 0;
-node t [a < 5][a == 5] {
+node t [a == b][a == b] {
     let s: MyNum = a + b;
     term;
 };
@@ -12173,7 +12452,7 @@ type MyNum : Int {
 };
 let a: MyNum = 0;
 let b: MyNum = 0;
-node t [a < 5][a == 5] {
+node t [a == b][a == b] {
     let s: MyNum = a + b;
     term;
 };
@@ -12192,7 +12471,7 @@ node t [a < 5][a == 5] {
 type MyNum { };
 let a: MyNum = 0;
 let b: MyNum = 0;
-node t [a < 5][a == 5] {
+node t [a == b][a == b] {
     let s: MyNum = a + b;
     term;
 };
@@ -12216,7 +12495,7 @@ type Base : Int {
 type MyNum : Base, Int { };
 let a: MyNum = 0;
 let b: MyNum = 0;
-node t [a < 5][a == 5] {
+node t [a == b][a == b] {
     let s: MyNum = a + b;
     term;
 };
@@ -12630,7 +12909,8 @@ node probe [true][true] {
         // The type-directed literal form stays valid.
         let src = r#"
 let xs: List<Int> = [1, 2, 3];
-node probe [xs::Element == 0][true] {
+let gate: Int = 0;
+node probe [gate == 0][gate == 1] {
     let ys: List<Int> = [4, 5];
     term;
 };
