@@ -1,3 +1,33 @@
+## 2026-12-05 — `json_parse` rejected integers outside i64 (issue #197 regression, FIXED)
+
+`{"n":9223372036854775808}` parsed to `Err("invalid_number")`. Issue #197 fixed
+exactly this: an integer literal outside `i64` is still valid JSON and falls
+back to `FloatVal` (the precision loss is inherent to the fallback, and the
+fixture says so). `tests/tier1/json_bigint.bv` pins all five cases; it was red
+on both lanes (interpreter and LLVM) before this fix.
+
+### Root cause
+
+`json_signed_integer` (`lib/std/json.bv`) accumulates digits negatively and, on
+the overflow guard, returned `err_frame(e_invnum())` — the pre-#197 behaviour.
+The `FloatVal` fallback exists only in `parse_number`'s *fractional* branch, so
+a digits-only literal never reached it. The function also could not build the
+fallback itself: it receives the running cursor `pos`, not the literal's start,
+so by the time the guard fires the leading digits are gone.
+
+### Fix
+
+Thread the literal start through (`start`), and on the overflow guard re-read
+`text[start:end]` as `Float64`, reject only if the result is non-finite, and
+return `FloatVal`. Both lanes verified against the fixture's five cases.
+
+### Lesson
+
+The fixture was the spec and had been red without anyone noticing because
+`tests/daily_use_smoke.rs` is an integration suite that CI's `--lib` run does
+not execute. A contract that only a non-CI test pins is not pinned: the value
+was in running the corpus gate, not in assuming it was green.
+
 ## 2026-12-05 — `Pow#` emitted an undefined symbol with an integer ABI (FIXED)
 
 A program calling `Pow#(2.0, 10.0)` compiled and then failed at link/run: the

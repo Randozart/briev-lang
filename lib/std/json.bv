@@ -411,7 +411,14 @@ defn json_number_end(text: String, pos: Int) -> Int {
     term cursor;
 };
 
-defn json_signed_integer(text: String, pos: Int, end: Int, negative: Int, value: Int) -> Result<ParseFrame,String> {
+// 2026-12-05 (issue #197 regression, pre-existing red fixture): an integer
+// literal outside i64 is VALID JSON — it falls back to FloatVal, with the
+// precision loss inherent to the fallback. tests/tier1/json_bigint.bv is the
+// spec (it was failing on both the interpreter and the LLVM lane before this
+// fix: `i64max_plus1 ok=false msg=[invalid_number]`). `start` is the literal's
+// first byte so the fallback can re-read the whole text rather than the
+// remaining digits.
+defn json_signed_integer(text: String, start: Int, pos: Int, end: Int, negative: Int, value: Int) -> Result<ParseFrame,String> {
     when pos >= end {
         when negative == 1 { term Ok(ParseFrame { value: IntVal(value), pos: end }); };
         term Ok(ParseFrame { value: IntVal(0-value), pos: end });
@@ -421,8 +428,13 @@ defn json_signed_integer(text: String, pos: Int, end: Int, negative: Int, value:
     let cutoff: Int = minimum / 10;
     let last: Int = 0 - (minimum % 10);
     when negative == 0 { last = last - 1; };
-    when value < cutoff || (value == cutoff && digit > last) { term err_frame(e_invnum()); };
-    term json_signed_integer(text,pos+1,end,negative,value*10-digit);
+    when value < cutoff || (value == cutoff && digit > last) {
+        let literal: String = text[start:end];
+        let fallback: Float64 = literal as Float64;
+        when !json_finite(fallback) { term err_frame(e_invnum()); };
+        term Ok(ParseFrame { value: FloatVal(fallback), pos: end });
+    };
+    term json_signed_integer(text,start,pos+1,end,negative,value*10-digit);
 };
 
 defn parse_number(text: String, pos: Int) -> Result<ParseFrame,String> {
@@ -433,7 +445,7 @@ defn parse_number(text: String, pos: Int) -> Result<ParseFrame,String> {
     let begin: Int = pos;
     when negative == 1 { begin = pos+1; };
     let digits: Int = json_digit_end(text,begin);
-    when digits == end { term json_signed_integer(text,begin,end,negative,0); };
+    when digits == end { term json_signed_integer(text,begin,begin,end,negative,0); };
     let literal: String = text[pos:end];
     let value: Float64 = literal as Float64;
     when !json_finite(value) { term err_frame(e_invnum()); };
