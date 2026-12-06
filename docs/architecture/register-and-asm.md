@@ -119,5 +119,5 @@ entry that makes the difference lane-explicit instead of accidental.
 | INV-15 | `reg` is rejected on a lane with no memory-space model, and the message names both escapes | `reg_is_rejected_on_the_llvm_lane_with_a_remedy` |
 | INV-15b | A lane that consumes `reg` still accepts it | `reg_still_works_on_accel_lanes` |
 | INV-19 | A target absent from a register row is a capability error, never a remap | `.bad` tests for r14/r15 on x86_64 (`src/backend/bad/`) |
-| INV-20 | `WritePhysReg#` on `sp` is legal only in a `frame defn` whose exit balance is zero | B5b `check_frame_defns` tests (planned) |
-| INV-21 | A raw-mode `asm` is declared, never checked — and no diagnostic implies otherwise | plan B4 (planned) |
+| INV-20 | `WritePhysReg#` on `sp` is legal only in a `frame defn` whose last write restores the captured entry value; writing `sp` anywhere else is a compile error | `balanced_frame_defn_is_accepted`, `stack_pointer_write_without_the_modifier_is_rejected`, `frame_defn_must_end_with_the_captured_value`, `frame_defn_that_never_writes_the_stack_pointer_is_rejected` |
+| INV-21 | A raw-mode `asm` is declared, never checked — and a declared clobber stops the allocator from keeping a live value in a destroyed register | `raw_clobber_tests` (absent declaration, parsed list, malformed, empty) |

@@ -5757,6 +5757,153 @@ fn check_checkfree_defns(items: &[TopLevel], errors: &mut Vec<TypeError>) {
     }
 }
 
+/// 2026-12-06 (typed-asm plan B5b / D3): the stack-pointer obligation.
+///
+/// `WritePhysReg#("sp", …)` moves the stack under the caller, so it is legal
+/// only inside a `frame defn` — the modifier that promises the definition puts
+/// the pointer back. Inside one, the restore is CHECKED rather than trusted:
+/// the defn must capture the entry value (`let base: Int = ReadPhysReg#("sp")`)
+/// and its last stack-pointer write must be that capture, so balance holds by
+/// construction. Deliberately narrow: this proves restoration, not that every
+/// intermediate offset is a multiple of the alignment — the latter is the
+/// target's business.
+fn check_frame_defns(items: &[TopLevel], errors: &mut Vec<TypeError>) {
+    for defn in all_definitions(items) {
+        let mut captures: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut writes: Vec<Expr> = Vec::new();
+        collect_stack_pointer_uses(&defn.body, &mut captures, &mut writes);
+        let is_frame = defn.modifiers.iter().any(|m| m.name == "frame");
+        errors.extend(frame_defn_verdict(defn, is_frame, &captures, &writes));
+    }
+}
+
+/// The verdict for one definition's stack-pointer usage (what/why/fix text in
+/// each case). Kept separate from the walk so the rule reads as three cases.
+fn frame_defn_verdict(
+    defn: &Definition,
+    is_frame: bool,
+    captures: &std::collections::HashSet<String>,
+    writes: &[Expr],
+) -> Option<TypeError> {
+    if writes.is_empty() {
+        return is_frame.then(|| {
+            frame_error(
+                defn,
+                "declares the stack-pointer obligation but never writes `sp` - drop `frame`, \
+                 or restore `sp` from the value captured at entry",
+            )
+        });
+    }
+    if !is_frame {
+        return Some(frame_error(
+            defn,
+            "writes the stack pointer; that is legal only in a `frame defn`, which promises \
+             to put `sp` back - add the modifier and restore from the captured entry value",
+        ));
+    }
+    if captures.is_empty() {
+        return Some(frame_error(
+            defn,
+            "writes the stack pointer without capturing it - start with \
+             `let base: Int = ReadPhysReg#(\"sp\")` so the restore can be checked",
+        ));
+    }
+    let restored = writes
+        .last()
+        .is_some_and(|last| matches!(last, Expr::Identifier(n) if captures.contains(n)));
+    if !restored {
+        return Some(frame_error(
+            defn,
+            "does not end by restoring the captured stack pointer - the last write must be \
+             `WritePhysReg#(\"sp\", base)` with the name bound to `ReadPhysReg#(\"sp\")` at entry",
+        ));
+    }
+    None
+}
+
+fn frame_error(defn: &Definition, what: &str) -> TypeError {
+    TypeError::InvalidOperation {
+        operation: format!("`frame defn` '{}'", defn.name),
+        type_name: what.to_string(),
+    }
+}
+
+/// Every definition, in declaration order (top level or re-exported).
+fn all_definitions(items: &[TopLevel]) -> Vec<&Definition> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TopLevel::Definition(d) => Some(d),
+            TopLevel::Export(e) => match e.inner.as_ref() {
+                TopLevel::Definition(d) => Some(d),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// Collect the stack-pointer captures (`let n = ReadPhysReg#("sp")`) and the
+/// arguments of every `WritePhysReg#("sp", …)` in program order.
+fn collect_stack_pointer_uses(
+    stmts: &[Statement],
+    captures: &mut std::collections::HashSet<String>,
+    writes: &mut Vec<Expr>,
+) {
+    for stmt in stmts {
+        if let Statement::Let {
+            name,
+            expr: Some(e),
+            ..
+        } = stmt
+        {
+            if is_stack_pointer_capture(e) {
+                captures.insert(name.clone());
+            }
+            note_stack_pointer_write(e, writes);
+        }
+        // Nested bodies recurse; every statement's expressions are visited with
+        // the exhaustive visitor, so a new expression form cannot hide a write.
+        match stmt {
+            Statement::Guarded(_, inner)
+            | Statement::Block(inner)
+            | Statement::Defer(inner)
+            | Statement::Mutex(inner)
+            | Statement::SyncBlock(inner) => collect_stack_pointer_uses(inner, captures, writes),
+            Statement::Foreach { body, .. } => collect_stack_pointer_uses(body, captures, writes),
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    collect_stack_pointer_uses(&arm.body, captures, writes);
+                }
+            }
+            _ => {}
+        }
+        crate::ast::visit::walk_stmts(std::slice::from_ref(stmt), &mut |e: &Expr| {
+            note_stack_pointer_write(e, writes)
+        });
+    }
+}
+
+fn is_stack_pointer_capture(e: &Expr) -> bool {
+    matches!(e, Expr::Call(name, args, _) if name == "ReadPhysReg#" && quoted_is_sp(args.first()))
+}
+
+fn note_stack_pointer_write(e: &Expr, writes: &mut Vec<Expr>) {
+    let Expr::Call(name, args, _) = e else {
+        return;
+    };
+    if name != "WritePhysReg#" || !quoted_is_sp(args.first()) {
+        return;
+    }
+    if let Some(value) = args.get(1) {
+        writes.push(value.clone());
+    }
+}
+
+fn quoted_is_sp(arg: Option<&Expr>) -> bool {
+    matches!(arg, Some(Expr::Quoted(bytes)) if bytes == b"sp")
+}
+
 /// The definitions carrying the modifier — top-level or re-exported. The
 /// export wrapper is unwrapped because `export defn` is the same promise.
 fn checkfree_defns(items: &[TopLevel]) -> Vec<&Definition> {
@@ -6785,6 +6932,7 @@ pub fn check_program_with_target(
     // Opt-in per defn; consumes the same guard facts the call-site contract
     // gate trusts (SPEC §15.4a).
     check_checkfree_defns(items, &mut errors);
+    check_frame_defns(items, &mut errors);
     // 2026-08-05 (Phase 5): trait declarations, impl coherence, and explicit
     // trait conformance.
     check_trait_declarations(items, &mut errors);
@@ -15055,5 +15203,70 @@ mod shift_count_tests {
     fn untyped_dynamic_count_is_accepted() {
         let src = shifting("n", "let n: Int = 5;\n");
         check(&src).expect("a dynamic count is handled by the lowering");
+    }
+}
+
+#[cfg(test)]
+mod frame_defn_tests {
+    use super::*;
+
+    fn check(src: &str) -> Result<(), Vec<TypeError>> {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let mut items = p.parse_program().unwrap();
+        let universe = crate::type_universe::TypeUniverse::new();
+        check_program(&mut items, &universe)
+    }
+
+    fn message(src: &str) -> String {
+        let errs = check(src).expect_err("expected a diagnostic");
+        format!("{}", errs[0])
+    }
+
+    /// 2026-12-06 (plan B5b / INV-20): the shape the modifier exists for — the
+    /// frame is opened, adjusted, and restored from the captured entry value.
+    #[test]
+    fn balanced_frame_defn_is_accepted() {
+        let src = "frame defn f() -> Int {\n\
+                       let base: Int = ReadPhysReg#(\"sp\");\n\
+                       WritePhysReg#(\"sp\", base - 16);\n\
+                       WritePhysReg#(\"sp\", base);\n\
+                       term 0;\n\
+                   };\n";
+        check(src).expect("a captured, restored stack pointer is balanced");
+    }
+
+    /// Writing the stack pointer without the modifier is the one-way trap:
+    /// nothing promises the caller's stack is still there.
+    #[test]
+    fn stack_pointer_write_without_the_modifier_is_rejected() {
+        let src = "defn f() -> Int {\n\
+                       let base: Int = ReadPhysReg#(\"sp\");\n\
+                       WritePhysReg#(\"sp\", base);\n\
+                       term 0;\n\
+                   };\n";
+        assert!(message(src).contains("frame defn"), "{}", message(src));
+    }
+
+    /// Within a frame defn, the LAST write must be the capture — otherwise the
+    /// epilogue returns to a moved stack.
+    #[test]
+    fn frame_defn_must_end_with_the_captured_value() {
+        let src = "frame defn f() -> Int {\n\
+                       let base: Int = ReadPhysReg#(\"sp\");\n\
+                       WritePhysReg#(\"sp\", base - 16);\n\
+                       term 0;\n\
+                   };\n";
+        let msg = message(src);
+        assert!(msg.contains("restoring"), "{msg}");
+    }
+
+    /// The modifier is a promise; a defn that never touches `sp` makes it a
+    /// false claim, so it is rejected rather than ignored.
+    #[test]
+    fn frame_defn_that_never_writes_the_stack_pointer_is_rejected() {
+        let src = "frame defn f() -> Int { term 0; };\n";
+        let msg = message(src);
+        assert!(msg.contains("never writes"), "{msg}");
     }
 }

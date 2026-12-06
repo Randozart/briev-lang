@@ -1542,7 +1542,11 @@ impl<'a> Parser<'a> {
             // `unbounded` / `unbounded until [C]` open a modifier run: the loop
             // carries no termination obligation (SPEC 10.9). `checkfree` opens
             // one too — the defn carries the subscript-bounds obligation.
-            Some(Token::Identifier(word)) if word == "unbounded" || word == "checkfree" => true,
+            Some(Token::Identifier(word))
+                if word == "unbounded" || word == "checkfree" || word == "frame" =>
+            {
+                true
+            }
             // 2026-10-17 (plain storage): `state let` / `plain let` — the
             // storage-class assertions open a modifier run.
             Some(Token::Identifier(s))

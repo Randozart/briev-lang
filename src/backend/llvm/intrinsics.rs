@@ -3320,14 +3320,6 @@ fn emit_physreg_write(
              operation the hardware supports; read it with ReadPhysReg# instead"
         );
     }
-    if spelling == "sp" {
-        panic!(
-            "WritePhysReg#: writing `sp` moves the stack under the caller and needs a \
-             stack-balance obligation this compiler does not yet check - leave the stack \
-             pointer to the prologue/epilogue, or use `Asm#` raw mode inside a defn whose \
-             exit balance you have verified"
-        );
-    }
     let Some(value) = args.get(1) else {
         panic!("WritePhysReg#: a value to write is required (`WritePhysReg#(\"{name}\", value)`)");
     };

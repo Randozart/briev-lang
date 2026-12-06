@@ -4200,11 +4200,16 @@ corrupts a running maximum.
 the target's own spellings (or the portable `r0`/`sp`), resolved through the same
 table `.bad` uses (`config/bad-registers.dbvl`) — a name that does not exist on the
 target is a compile error, never a silent no-op. Reads are always legal; a write to
-a read-only register (`pc`) is rejected. A write to `sp` is refused: moving the
-stack under the caller is legal only with a balance obligation on the enclosing
-definition, which this specification does not yet provide, and an unchecked stack
-pointer write is the trap the rule exists to prevent. Prefer `Asm#` and ordinary
-values; these intrinsics exist for register-level work that has no other spelling.
+a read-only register (`pc`) is rejected. A write to `sp` is legal only inside a
+`frame defn`, the modifier that promises the definition restores it: the body
+captures the entry value (`let base: Int = ReadPhysReg#("sp")`), adjusts as it
+needs, and its **last** stack-pointer write is that capture. The compiler checks
+those three facts — capture present, restore written, restore is the capture —
+so balance holds by construction; it does not check that intermediate offsets
+are aligned, which is the target's business. Outside a `frame defn`, writing
+`sp` is a compile error, because an unchecked stack-pointer write moves the
+stack under the caller. Prefer `Asm#` and ordinary values; these intrinsics
+exist for register-level work that has no other spelling.
 
 **Raw-asm clobbers.** `Asm#`'s raw mode declares its result in a
 compiler-assigned register and its operands in general registers, and always

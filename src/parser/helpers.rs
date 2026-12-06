@@ -249,6 +249,18 @@ impl<'a> Parser<'a> {
                         value: None,
                     });
                 }
+                // 2026-12-06 (typed-asm plan B5b/D3): `frame` — this defn moves
+                // the stack pointer and restores it from the value captured at
+                // entry. An OBLIGATION, not a hint: writing `sp` outside a
+                // `frame defn` is a compile error, and inside one the restore
+                // is checked. Contextual identifier, like `checkfree`.
+                Some(Token::Identifier(word)) if word == "frame" => {
+                    self.pos += 1;
+                    prefix.annotations.push(Annotation {
+                        name: "frame".to_string(),
+                        value: None,
+                    });
+                }
                 Some(Token::Out) => self.record_annotation(&mut prefix, "out")?,
                 Some(Token::Mem) => self.record_annotation(&mut prefix, "mem")?,
                 Some(Token::Reg) => self.record_annotation(&mut prefix, "reg")?,
