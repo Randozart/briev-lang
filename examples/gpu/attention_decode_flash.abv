@@ -25,7 +25,11 @@ let a_out: Float[4096];
 
 async node fattn [h < H][h == H] {
     let kh: Int = h / G;
-    let m: Float = -1e30;
+    // 2026-12-05 (C-intrinsic tier W5): -1e30 was a stand-in for -inf up to
+    // the exponent. -FLT_MAX is the finite bound of the type (and the standard
+    // flash-attention init): any real score is above it, and `exp(x - max)`
+    // underflows to 0 rather than the sentinel masquerading as the maximum.
+    let m: Float = 0.0 - 3.402823466e38;
     let l: Float = 0;
     foreach j in 0..NKV {
         let sc: Float = 0;

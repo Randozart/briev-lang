@@ -1,3 +1,36 @@
+## 2026-12-05 — a `const` Float initializer folds a Data reinterpretation as a value conversion (OPEN, worked around)
+
+`const C_INF: Float = (0x7F800000 as Data) as Float;` does **not** produce
+infinity. Reading the constant back as bits gives `1325334528` = `0x4F000000` =
+`2147483648.0` — i.e. the initializer converted the integer **value** 2139095040
+to float (`sitofp`) instead of reinterpreting its bit pattern. A sibling
+`const C_ONE: Float = 1.0` folds correctly (`0x3F800000`), so only the
+reinterpretation is affected.
+
+### Why it matters
+
+The Data lane is the language's documented way to spell an IEEE special value
+(there is no `inf`/`nan` literal). A `const` that silently yields 2^31 instead of
+`+inf` is the worst failure shape: it type-checks, it compiles, and it makes
+comparisons answer wrongly. It was found while adding
+`lib/std/constants.bv`'s `float_inf`/`float_neg_inf`/`float_nan` for the C-intrinsic
+work: the constants "worked" only in the sense that they produced a finite float.
+
+### Workaround shipped
+
+The IEEE constants are **defns**, not consts
+(`lib/std/constants.bv`, section "IEEE special values"): a defn body takes the
+emission path, where the cast IS a bitcast, and clang folds the result at -O3 as
+a const would. `tests/tier1/float_special_values.bv` pins the behaviour on both
+lanes.
+
+### Not yet fixed
+
+The constant folder needs the same cast model the emitter has (a `Data` cast of
+a literal is a reinterpretation, not a numeric conversion). Until then: do not
+write `const X: Float = (<bits> as Data) as Float`. Largest risk is a future
+author reaching for the natural spelling, so the rule is stated here rather than
+only in the workaround's comment.
 ## 2026-12-05 — `json_parse` rejected integers outside i64 (issue #197 regression, FIXED)
 
 `{"n":9223372036854775808}` parsed to `Err("invalid_number")`. Issue #197 fixed

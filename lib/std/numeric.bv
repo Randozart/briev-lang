@@ -52,7 +52,14 @@ $defn softmax_fused(
             // Online: at each position, rescale the running sum AND the
             // accumulator by Exp#(old_max - new_max) — the algebra that
             // lets one sweep maintain exact softmax state.
-            let m_: Float = -1e30;
+            // 2026-12-05 (C-intrinsic tier W5): -1e30 was a sentinel that is
+            // not -inf — a score below it made the running maximum wrong from
+            // the first element. -FLT_MAX is the type's own floor (the standard
+            // flash-attention init) and must stay a LITERAL: the deferred
+            // reduction detector identifies the accumulator seed syntactically,
+            // so a call here makes the reduction invisible to it (PTX
+            // split/plan parity tests pin that).
+            let m_: Float = 0.0 - 3.402823466e38;
             let s_: Float = 0;
             foreach j in 0..jlen {
                 let sc: Float = 0;
@@ -76,7 +83,14 @@ $defn softmax_fused(
             // Deferred: pass 1 runs the max; pass 2 accumulates
             // unnormalized weights straight into the consumer's slice;
             // the tail divides once per element.
-            let m_: Float = -1e30;
+            // 2026-12-05 (C-intrinsic tier W5): -1e30 was a sentinel that is
+            // not -inf — a score below it made the running maximum wrong from
+            // the first element. -FLT_MAX is the type's own floor (the standard
+            // flash-attention init) and must stay a LITERAL: the deferred
+            // reduction detector identifies the accumulator seed syntactically,
+            // so a call here makes the reduction invisible to it (PTX
+            // split/plan parity tests pin that).
+            let m_: Float = 0.0 - 3.402823466e38;
             foreach j in 0..jlen {
                 let sc: Float = 0;
                 foreach d in 0..dlen {
@@ -122,7 +136,8 @@ $defn softmax_fused_row(
     accbase: Expr, outbase: Expr,
     j: ExprItem, d: ExprItem
 ) {
-    let m_: Float = -1e30;
+    // -FLT_MAX, not a -1e30 sentinel: see the note in softmax_fused.
+    let m_: Float = 0.0 - 3.402823466e38;
     foreach j in 0..jlen {
         m_ = Max#(m_, score);
     }

@@ -65,3 +65,41 @@ const SEC_PER_MIN: Int = 60;                    // 60 s
 const SEC_PER_HOUR: Int = 3600;                 // 60 * 60
 const SEC_PER_DAY: Int = 86400;                 // 24 * 60 * 60
 const NSEC_PER_SEC: Int = 1000000000;           // 10^9 ns
+
+// ── IEEE special values ───────────────────────────────────────────────────
+// 2026-12-05 (C-intrinsic tier W5): ±infinity and NaN, built through the Data
+// bitcast lane because the grammar has no `inf`/`nan` literal.
+//
+// These are DEFNS, not consts, and that is deliberate: a `const` initializer
+// folds `(0x7F800000 as Data) as Float` as an Int→Float VALUE conversion
+// (producing 2^31, 1325334528 in bits) instead of a bit reinterpretation —
+// a silent wrong-answer bug, recorded in BUGS.md. A defn body takes the
+// emission path, where the cast IS the bitcast, and clang folds the result at
+// -O3 exactly as a const would.
+//
+// Undo: delete this section and inline the bit patterns at the call sites.
+defn float_inf() [true][term > 0.0] -> Float {
+    term (0x7F800000 as Data) as Float;
+};
+
+defn float_neg_inf() [true][term < 0.0] -> Float {
+    // 0xFF800000 = -(0x00800000) in two's complement; the cast narrows to the
+    // operand's 32-bit float width, so the sign bit lands where IEEE wants it.
+    term ((0 - 0x00800000) as Data) as Float;
+};
+
+defn float_nan() [true][term == term || term != term] -> Float {
+    term (0x7FC00000 as Data) as Float;
+};
+
+// Binary64 spellings (same bits, double width).
+defn float64_inf() [true][term > 0.0] -> Float64 {
+    term (0x7FF0000000000000 as Data) as Float64;
+};
+
+defn float64_neg_inf() [true][term < 0.0] -> Float64 {
+    // 0xFFF0…0 is above i64::MAX as a decimal magnitude, so the pattern is
+    // written as the negation of its low half (two's complement is the same
+    // bits the cast reads).
+    term ((0 - 0x0010000000000000) as Data) as Float64;
+};

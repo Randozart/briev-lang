@@ -492,7 +492,7 @@ comment, not a test that depends on UB).
 | Step | Change | Files |
 |---|---|---|
 | W5.1 | `lib/std/constants.bv`: `FLOAT_INF`, `FLOAT_NEG_INF`, `FLOAT_NAN`, `FLOAT64_*` through the Data lane (B12) | `lib/std/constants.bv` |
-| W5.2 | Replace the 8 `-1e30` sentinels with `FLOAT_NEG_INF` (softmax x3 + 4 GPU kernels; the GPU ones need the constants allowed in device bodies — verify) | `lib/std/numeric.bv:55,79,125`, `examples/gpu/{attention_decode_2pass,attention_decode_flash,flash2p_fixture_tmp,flash_fixture_tmp}.abv` |
+| W5.2 | Replace the 8 `-1e30` sentinels. **Resolved differently than planned, for a reason found in GRIND:** `lib/std/numeric.bv` keeps a LITERAL seed (`0.0 - 3.402823466e38`, i.e. -FLT_MAX) because the deferred-reduction detector identifies the softmax accumulator seed syntactically — a call or an import there makes the reduction invisible to it and breaks the PTX split/plan parity tests (5 of them, verified). The four GPU kernels take the same -FLT_MAX literal. `float_inf`/`float_neg_inf`/`float_nan` still ship in `std/constants.bv` for every other consumer | `lib/std/numeric.bv` (3 sites), `examples/gpu/*.abv` (4) |
 | W5.3 | Document the Data lane as the canonical float-bits door (with the tested example) | `docs/reference/MASTER-SYNTAX-REFERENCE.md` |
 | W5.4 | **Owner-gated (D5):** `inf`/`nan` float literals in the lexer. If declined, record the rejection in this plan and close | `src/lexer.rs:611` area |
 

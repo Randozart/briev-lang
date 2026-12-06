@@ -1,0 +1,42 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// float_special_values — ±inf and NaN as values, and the sentinel they replace.
+//
+// 2026-12-05 (C-intrinsic tier W5): the grammar has no `inf`/`nan` literal, so
+// eight sites wrote `-1e30` as a stand-in for negative infinity (softmax max
+// accumulators). A sentinel is not -inf: when every score is BELOW the
+// sentinel, the running maximum starts too high and the first
+// `exp(score - max)` is wrong — the softmax silently normalizes against a
+// value that is not the maximum.
+//
+// std/constants.bv now carries float_inf/float_neg_inf/float_nan as DEFNS
+// (a const initializer folds `(bits as Data) as Float` as a value CONVERSION
+// instead of a reinterpretation — BUGS.md). The discriminators below fail with
+// any finite sentinel.
+//
+// spec: 17.3
+import "std/constants.bv";
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    // Classification.
+    when IsInf#(float_inf()) { Print#("posinf"); };
+    when IsInf#(float_neg_inf()) { Print#("|neginf"); };
+    when IsNaN#(float_nan()) { Print#("|nan"); };
+    when !IsFinite#(float_inf()) { Print#("|notfinite"); };
+    // Ordering: -inf is below every finite value, including values below the
+    // old -1e30 sentinel.
+    when float_neg_inf() < 0.0 - 2.0e30 { Print#("|below-sentinel"); };
+    // The softmax-max discriminator: starting from -inf, the running maximum
+    // becomes the first score. Starting from -1e30 it would stay -1e30.
+    when Max#(float_neg_inf(), 0.0 - 2.0e30) == 0.0 - 2.0e30 {
+        Print#("|max-is-score");
+    };
+    // A sentinel would also pass this one, so it is here only as a control.
+    when Max#(float_neg_inf(), 0.0 - 1.0e29) == 0.0 - 1.0e29 {
+        Print#("|max-is-bigger");
+    };
+    Print#("|");
+    endprogram Print#("");
+};
