@@ -1798,6 +1798,7 @@ fn step_statement(
         Statement::Assign(lhs, expr) => step_assign(lhs, expr, st, next),
         Statement::Let {
             name,
+            ty,
             names,
             expr: Some(e),
             ..
@@ -1806,6 +1807,12 @@ fn step_statement(
             // `names` holds the declared names; a plain `let x = e;` has one.
             if names.len() <= 1 {
                 s.assign(name, e);
+                // 2026-12-06 (typed-asm plan C2): a range-typed binding's
+                // bound is a fact, not a runtime check. Planted here — the
+                // body prover's own executor is this walker, not
+                // symbolic::enumerate_paths — so the fact is visible to the
+                // postcondition VC (Rule 25: the proof removes the check).
+                crate::symbolic::assume_range_bound(ty.as_ref(), name, &mut s);
             }
             next.push(s);
         }
@@ -3831,6 +3838,48 @@ mod unknown_identity_tests {
 ///
 /// The point of the feature is that labels are *metadata*: these tests pin both
 /// halves — the split is correct, and adding it cannot change a verdict.
+/// 2026-12-06 (typed-asm plan C2 / INV-17): the BODY prover's own executor
+/// must plant a range-typed binding's bound. `symbolic::enumerate_paths` is
+/// not the path the VC takes — `walk_block` is — so the fact is pinned
+/// here, at the executor the prover actually runs.
+#[cfg(test)]
+mod range_fact_tests {
+    use super::*;
+    use crate::ast::BitRange;
+
+    #[test]
+    fn range_typed_let_reaches_the_body_prover_state() {
+        let ty = Type::Constrained(Box::new(Type::int()), BitRange::Range(0, 64));
+        let body = vec![Statement::Let {
+            name: "n".to_string(),
+            names: Vec::new(),
+            ty: Some(ty),
+            expr: Some(Expr::Decimal(5)),
+            modifiers: Vec::new(),
+        }, Statement::Term(Some(Expr::Decimal(0)))];
+        let mut terminated = Vec::new();
+        walk_block(
+            &body,
+            SymbolicState::new(&Expr::Bool(true)),
+            &mut terminated,
+        );
+        assert_eq!(terminated.len(), 1, "one straight-line path");
+        let facts: Vec<String> = terminated[0]
+            .path_constraints
+            .iter()
+            .map(|f| format!("{f}"))
+            .collect();
+        assert!(
+            facts.iter().any(|f| f.contains('n') && f.contains("64")),
+            "the body prover must see `n < 64`: {facts:?}"
+        );
+        assert!(
+            facts.iter().any(|f| f.contains('n') && f.contains('0')),
+            "the body prover must see `0 <= n`: {facts:?}"
+        );
+    }
+}
+
 #[cfg(test)]
 mod origin_tests {
     use super::*;

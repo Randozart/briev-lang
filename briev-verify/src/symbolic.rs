@@ -29,7 +29,7 @@
 /// - Enumerates execution paths through guard blocks
 ///
 /// Coverage: ~90% of real Briev contracts
-use crate::ast::{BinaryOpKind, Expr, ReflectKind, Statement, UnaryOpKind};
+use crate::ast::{BinaryOpKind, BitRange, Expr, ReflectKind, Statement, Type, UnaryOpKind};
 use std::collections::HashMap;
 
 pub(crate) mod snapshot;
@@ -334,9 +334,7 @@ pub fn eval_symbolic(expr: &Expr, state: &SymbolicState) -> SymbolicValue {
         // 2026-11-21 (wave-9, one caret): every reflection site carries the
         // CompileTime tag now (the unified `^^` spelling), so the guard is by
         // property NAME, not by tag.
-        Expr::Reflect(base, target, _) if target == "Length" => {
-            length_atom(base, state)
-        }
+        Expr::Reflect(base, target, _) if target == "Length" => length_atom(base, state),
         Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
             length_atom(&args[0], state)
         }
@@ -760,14 +758,45 @@ fn execute_statement(stmt: &Statement, state: &mut SymbolicState) {
             }
         }
 
-        Statement::Let { name, expr, .. } => {
+        Statement::Let { name, ty, expr, .. } => {
             if let Some(e) = expr {
                 state.assign(name, e);
             }
+            // 2026-12-06 (typed-asm plan C2): a range-typed binding carries
+            // its bound as a PATH FACT — the type is the proof, so the fact
+            // costs nothing at runtime. Sound because construction is gated
+            // by the typechecker (a literal inside the bound today, a
+            // dominating guard once the construction rule lands): no value
+            // can reach here outside its declared bound.
+            assume_range_bound(ty.as_ref(), name, state);
         }
 
         _ => {}
     }
+}
+
+/// Assume a range-typed binding's half-open bound (`lo <= x < hi`) as path
+/// constraints on the current symbolic state.
+///
+/// 2026-12-06 (typed-asm plan C2): the fact is what licenses removing a
+/// runtime bounds check (Rule 25) — a shift count of type `Int in 0..64`
+/// needs no width mask, because the prover knows `n < 64`.
+pub(crate) fn assume_range_bound(ty: Option<&Type>, name: &str, state: &mut SymbolicState) {
+    let Some(Type::Constrained(_, BitRange::Range(lo, hi))) = ty else {
+        return;
+    };
+    let bound = Expr::BinaryOp(
+        BinaryOpKind::Ge,
+        Box::new(Expr::Identifier(name.to_string())),
+        Box::new(Expr::Decimal(*lo as i64)),
+    );
+    let ceiling = Expr::BinaryOp(
+        BinaryOpKind::Lt,
+        Box::new(Expr::Identifier(name.to_string())),
+        Box::new(Expr::Decimal(*hi as i64)),
+    );
+    state.path_constraints.push(bound);
+    state.path_constraints.push(ceiling);
 }
 
 /// 2026-07-16: P6 — Evaluate an expression symbolically given explicit input bindings.
@@ -815,6 +844,48 @@ pub fn eval_symbolic_expr(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-06 (typed-asm plan C2 / INV-17): a range-typed binding puts
+    /// its half-open bound into the path facts, which is what lets a later
+    /// pass drop a runtime bounds check. The facts are the type's content;
+    /// no statement in the body has to state them.
+    #[test]
+    fn range_typed_let_assumes_its_bound_as_a_path_fact() {
+        let ty = Type::Constrained(Box::new(Type::int()), BitRange::Range(0, 64));
+        let stmt = Statement::Let {
+            name: "n".to_string(),
+            names: Vec::new(),
+            ty: Some(ty),
+            expr: Some(Expr::Decimal(5)),
+            modifiers: Vec::new(),
+        };
+        let paths = enumerate_paths(std::slice::from_ref(&stmt));
+        assert_eq!(paths.len(), 1);
+        let facts: Vec<String> = paths[0].path_constraints.iter().map(|f| format!("{f}")).collect();
+        assert!(
+            facts.iter().any(|f| f.contains("n") && f.contains("0")),
+            "lower bound fact missing: {facts:?}"
+        );
+        assert!(
+            facts.iter().any(|f| f.contains("n") && f.contains("64")),
+            "upper bound fact missing: {facts:?}"
+        );
+    }
+
+    /// A binding with no range type adds nothing — the fact is the refinement,
+    /// not "every let is bounded".
+    #[test]
+    fn untyped_let_adds_no_bound_fact() {
+        let stmt = Statement::Let {
+            name: "n".to_string(),
+            names: Vec::new(),
+            ty: Some(Type::int()),
+            expr: Some(Expr::Decimal(5)),
+            modifiers: Vec::new(),
+        };
+        let paths = enumerate_paths(std::slice::from_ref(&stmt));
+        assert!(paths[0].path_constraints.is_empty());
+    }
 
     /// A constant negation folds to a literal so a negative bound
     /// (`term >= -1000`) is decidable by the interval verdict instead of
