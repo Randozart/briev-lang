@@ -1,0 +1,52 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_overflow — the overflow-checked arithmetic pair.
+//
+// 2026-12-05 (C-intrinsic tier W2): C23 <stdckdint.h> (`ckd_add`/`ckd_sub`/
+// `ckd_mul`) in Briev form. Two names per operation rather than one tuple:
+// `*Overflow#` returns the WRAPPED result, `*WouldOverflow#` returns the flag,
+// and both lower from the SAME `llvm.s*.with.overflow` call (the intrinsic is
+// pure, so a paired site is CSE'd to one add + one flag). A tuple return was
+// rejected because Briev tuples are malloc'd heap images — it would allocate on
+// every arithmetic call.
+//
+// `Int` arithmetic WRAPS (it is not UB, unlike C), so the flag is the only way
+// to detect it; `x > MAX - y` hand-written guards are what this replaces
+// (lib/std/os/proc_stat.bv and lib/std/os/time.bv both carried them).
+//
+// spec: 17.3
+import "std/io.bv";
+
+defn show_flag(name: String, flag: Bool) [true][name::Length >= 0] -> Void {
+    Print#(name);
+    Print#("=");
+    when flag { Print#("T"); };
+    when !flag { Print#("F"); };
+    Print#("|");
+    term;
+};
+
+node entry [beginprogram][true] {
+    // The non-overflowing path: the value form is plain arithmetic.
+    Print#(AddOverflow#(2, 3) as String);
+    Print#("|");
+    show_flag("add-ok", AddWouldOverflow#(2, 3));
+    // I64_MAX + 1 wraps to I64_MIN, and the flag says so.
+    Print#(AddOverflow#(9223372036854775807, 1) as String);
+    Print#("|");
+    show_flag("add-max", AddWouldOverflow#(9223372036854775807, 1));
+    // I64_MIN - 1 wraps to I64_MAX.
+    Print#(SubOverflow#(0 - 9223372036854775807 - 1, 1) as String);
+    Print#("|");
+    show_flag("sub-min", SubWouldOverflow#(0 - 9223372036854775807 - 1, 1));
+    // I64_MAX * 2 wraps to -2.
+    Print#(MulOverflow#(9223372036854775807, 2) as String);
+    Print#("|");
+    show_flag("mul-max", MulWouldOverflow#(9223372036854775807, 2));
+    // In range: no flag, exact product.
+    Print#(MulOverflow#(1000, 1000) as String);
+    Print#("|");
+    show_flag("mul-ok", MulWouldOverflow#(1000, 1000));
+    endprogram Print#("");
+};

@@ -266,6 +266,52 @@ pub fn execute_intrinsic(
             let a = arg_as_i64(args, 0)?;
             Ok(i64_to_bits(a.swap_bytes()))
         }
+        // 2026-12-05 (C-intrinsic tier W2): widening multiply high, checked
+        // arithmetic, saturating float→int. The interpreter is the reference
+        // (rule #4), so each matches its LLVM lane exactly — including the
+        // narrowed `fptosi.sat` saturation (Rust's `as` is saturating).
+        "MulHigh#" => {
+            let a = arg_as_i64(args, 0)? as i128;
+            let b = arg_as_i64(args, 1)? as i128;
+            Ok(i64_to_bits(((a * b) >> 64) as i64))
+        }
+        "UMulHigh#" => {
+            let a = arg_as_i64(args, 0)? as u64 as u128;
+            let b = arg_as_i64(args, 1)? as u64 as u128;
+            Ok(i64_to_bits(((a * b) >> 64) as i64))
+        }
+        "AddOverflow#" => Ok(i64_to_bits(
+            arg_as_i64(args, 0)?.wrapping_add(arg_as_i64(args, 1)?),
+        )),
+        "SubOverflow#" => Ok(i64_to_bits(
+            arg_as_i64(args, 0)?.wrapping_sub(arg_as_i64(args, 1)?),
+        )),
+        "MulOverflow#" => Ok(i64_to_bits(
+            arg_as_i64(args, 0)?.wrapping_mul(arg_as_i64(args, 1)?),
+        )),
+        "AddWouldOverflow#" => Ok(bool_to_bits(
+            arg_as_i64(args, 0)?
+                .checked_add(arg_as_i64(args, 1)?)
+                .is_none(),
+        )),
+        "SubWouldOverflow#" => Ok(bool_to_bits(
+            arg_as_i64(args, 0)?
+                .checked_sub(arg_as_i64(args, 1)?)
+                .is_none(),
+        )),
+        "MulWouldOverflow#" => Ok(bool_to_bits(
+            arg_as_i64(args, 0)?
+                .checked_mul(arg_as_i64(args, 1)?)
+                .is_none(),
+        )),
+        "ToIntSat#" => {
+            let x = arg_as_f64(args, 0)?;
+            Ok(i64_to_bits(x as i64))
+        }
+        "ToUIntSat#" => {
+            let x = arg_as_f64(args, 0)?;
+            Ok(i64_to_bits(x as u64 as i64))
+        }
 
         // ── Comparison (type-polymorphic) ───────────────────────────
         "Eq#" => exec_cmp(args, |a, b| a == b, |a, b| (a - b).abs() < 1e-10),

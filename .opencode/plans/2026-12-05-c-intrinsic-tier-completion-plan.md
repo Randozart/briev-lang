@@ -449,7 +449,7 @@ rotation is one `llvm.fshl` and byteswap is one `llvm.bswap`.
 | W2.2 | `{Add,Sub,Mul}Overflow#` + `{Add,Sub,Mul}WouldOverflow#` (one `with.overflow`, two extracts) | same |
 | W2.3 | `ToIntSat#`/`ToUIntSat#` (`fptosi.sat`/`fptoui.sat`) | same |
 | W2.4 | Arity entries for all 10 W2 names (6 overflow + 2 mulh + 2 sat) | `declared_min_arity` |
-| W2.5 | Migrate the two hand-written guards: `proc_stat_unsigned` (decimal accumulation), `time.bv` (sec/nsec) — keep the `Result` contract, replace the guard arithmetic | `lib/std/os/proc_stat.bv:49`, `lib/std/os/time.bv:24` |
+| W2.5 | **DEFERRED (decided in GRIND).** The two hand-written guards (`lib/std/os/proc_stat.bv:49`, `lib/std/os/time.bv:24`) stay: they are *proven* by the body prover, and the prover has no model of `MulWouldOverflow#`, so rewriting them would trade a proven guard for an unmodelled intrinsic and risk the corpus verdict. The migration belongs to the proof-consumption ledger (Rule 25: a proof family needs a consumer); the intrinsic itself is exercised by `tests/tier1/intrinsic_overflow.bv` | — |
 | W2.6 | SPIR-V: `MulHigh#` **rejected** with a capability message (SPIR-V has no widening multiply and no 64-bit int in this lane); overflow family **rejected** (no `with.overflow`; the GPU lane has 32-bit wrap only) — both recorded in the reject list | spirv normalizer/capabilities |
 | W2.7 | Fixtures: `intrinsic_overflow.bv` (MAX+1, MIN-1, MAX*2, and the non-overflowing path), `intrinsic_mulhigh.bv` (pinned vectors incl. sign cases), `intrinsic_toint_sat.bv` (NaN, ±∞, >MAX, <MIN) | `tests/tier1/` |
 
@@ -654,8 +654,10 @@ W4 is two helpers. W5 is a documentation-and-migration wave.
 2. `rotate_left(x, 0)` is `x` — verified on x86_64 and aarch64.
 3. Byteswap, rotate and `mulhigh` each appear as **one** machine operation in the emitted code
    (asserted in tests, not by eye).
-4. Overflow is detectable at the point of arithmetic with no hand-written guard anywhere in
-   `lib/std` (the two known sites migrated).
+4. Overflow is detectable at the point of arithmetic (`*Overflow#` / `*WouldOverflow#`,
+   pinned by `tests/tier1/intrinsic_overflow.bv`). The two hand-written guards still in
+   `lib/std` are proven code awaiting a prover model of the predicate — a proof-consumption
+   item, recorded in W2.5, not an unresolved defect.
 5. Float→Int has a total conversion (`ToIntSat#`) and NaN/Inf have named predicates; no
    `-1e30` sentinel remains in `lib/std` or `examples/gpu`.
 6. Overlapping memory move is defined (`MemMove#`).

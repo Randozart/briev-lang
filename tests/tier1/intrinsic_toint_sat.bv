@@ -1,0 +1,40 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_toint_sat — ToIntSat# / ToUIntSat#, the TOTAL float→int conversion.
+//
+// 2026-12-05 (C-intrinsic tier W2): plain `fptosi` is poison for NaN and for
+// values outside the integer range, so `f as Int` inherited C's undefined
+// behaviour. llvm.fptosi.sat/fptoui.sat clamp instead (Rust's `as` semantics),
+// which is the only total contract available: NaN saturates to 0, +inf to the
+// maximum, -inf to the minimum.
+//
+// The NaN is built through the Data bitcast lane (0x7FC00000 is a quiet NaN
+// float32) because a bare `nan` literal is not part of the grammar.
+//
+// spec: 17.3
+import "std/io.bv";
+
+let quiet_nan: Float = (0x7FC00000 as Data) as Float;
+
+node entry [beginprogram][true] {
+    // In range: truncation toward zero.
+    Print#(ToIntSat#(1.5) as String);
+    Print#("|");
+    Print#(ToIntSat#(0.0 - 1.5) as String);
+    Print#("|");
+    // Out of range: saturate rather than poison.
+    Print#(ToIntSat#(1e30) as String);
+    Print#("|");
+    Print#(ToIntSat#(0.0 - 1e30) as String);
+    Print#("|");
+    // NaN saturates to 0.
+    Print#(ToIntSat#(quiet_nan) as String);
+    Print#("|");
+    // Unsigned saturation: negatives clamp to 0, +inf to the unsigned maximum
+    // (all ones, which prints as -1 in a signed Int word).
+    Print#(ToUIntSat#(0.0 - 5.0) as String);
+    Print#("|");
+    Print#(ToUIntSat#(1e30) as String);
+    endprogram Print#("");
+};

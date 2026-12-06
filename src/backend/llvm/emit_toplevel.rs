@@ -1336,6 +1336,46 @@ impl LlvmBackend {
         writeln!(out, "declare i16 @llvm.bswap.i16(i16) #1").ok();
         writeln!(out, "declare i32 @llvm.bswap.i32(i32) #1").ok();
         writeln!(out, "declare i64 @llvm.bswap.i64(i64) #1").ok();
+        // 2026-12-05 (C-intrinsic tier W2): overflow-checked arithmetic — the
+        // value form takes extractvalue 0, the predicate form extractvalue 1.
+        // i32 variants serve narrow-Int operands (the width comes from the
+        // operand, never a hardcoded i64).
+        writeln!(
+            out,
+            "declare {{ i32, i1 }} @llvm.sadd.with.overflow.i32(i32, i32) #1"
+        )
+        .ok();
+        writeln!(
+            out,
+            "declare {{ i64, i1 }} @llvm.sadd.with.overflow.i64(i64, i64) #1"
+        )
+        .ok();
+        writeln!(
+            out,
+            "declare {{ i32, i1 }} @llvm.ssub.with.overflow.i32(i32, i32) #1"
+        )
+        .ok();
+        writeln!(
+            out,
+            "declare {{ i64, i1 }} @llvm.ssub.with.overflow.i64(i64, i64) #1"
+        )
+        .ok();
+        writeln!(
+            out,
+            "declare {{ i32, i1 }} @llvm.smul.with.overflow.i32(i32, i32) #1"
+        )
+        .ok();
+        writeln!(
+            out,
+            "declare {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64, i64) #1"
+        )
+        .ok();
+        // Saturating float→int. Plain fptosi is poison for NaN/out-of-range;
+        // these are the total conversions (Rust's `as` semantics).
+        writeln!(out, "declare i64 @llvm.fptosi.sat.i64.f32(float) #1").ok();
+        writeln!(out, "declare i64 @llvm.fptosi.sat.i64.f64(double) #1").ok();
+        writeln!(out, "declare i64 @llvm.fptoui.sat.i64.f32(float) #1").ok();
+        writeln!(out, "declare i64 @llvm.fptoui.sat.i64.f64(double) #1").ok();
         writeln!(
             out,
             "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1) #1"

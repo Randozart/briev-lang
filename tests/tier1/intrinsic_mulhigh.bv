@@ -1,0 +1,35 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_mulhigh — MulHigh# / UMulHigh#, the high half of a FULL-WIDTH
+// product.
+//
+// 2026-12-05 (C-intrinsic tier W2): Briev's `Int` is a fixed-width word and
+// there is no i128, so the high half of a 64x64 product is otherwise
+// UNREACHABLE — not merely slow. That is the case for an intrinsic: LangRef has
+// no llvm.umulh, so the backend emits the 2x-width multiply + shift that LLVM
+// selects umulh/smulh/mulx from.
+//
+// UMulHigh# interprets the bit patterns as unsigned (fibonacci/multiplicative
+// hashing), MulHigh# as signed (fixed-point and division work). They differ
+// exactly where the operands' signs differ.
+//
+// spec: 17.3
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    // 0xFFFF… * 0xFFFF… = 0xFFFF…FFFE0000…0001: high half 0xFFFF…FFFE.
+    Print#(UMulHigh#(-1, -1) as String);
+    Print#("|");
+    // 2^32 * 2^32 = 2^64: high half 1.
+    Print#(UMulHigh#(4294967296, 4294967296) as String);
+    Print#("|");
+    // Signed: -1 * 1 = -1, high half is the sign extension (all ones).
+    Print#(MulHigh#(-1, 1) as String);
+    Print#("|");
+    // Signed: -1 * -1 = 1, high half 0 — the unsigned form gave -2 above.
+    Print#(MulHigh#(-1, -1) as String);
+    Print#("|");
+    Print#(MulHigh#(4294967296, 4294967296) as String);
+    endprogram Print#("");
+};

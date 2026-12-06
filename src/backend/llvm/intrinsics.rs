@@ -620,6 +620,140 @@ pub fn emit_intrinsic_call(
         }
     }
 
+    // 2026-12-05 (C-intrinsic tier W2 / plan §D-A3, D-A4, D-A5): the integer
+    // arithmetic tier.
+    //
+    // MulHigh#/UMulHigh# — the HIGH half of a full-width product. LangRef has no
+    // llvm.umulh: the portable form is a 2x-width multiply + shift, and LLVM
+    // selects umulh/smulh/mulx from exactly that pattern. This is why it has to
+    // be an intrinsic — the language has no i128 to write the pattern in, so the
+    // high half is otherwise unreachable (not merely slow).
+    let is_mul_high = matches!(op_name, "MulHigh" | "UMulHigh");
+    if is_mul_high && arg_regs.len() >= 2 {
+        let it = {
+            let t = backend.llvm_type(&arg_regs[0].ty);
+            if t.starts_with('i') {
+                t
+            } else {
+                format!("i{}", backend.ctx.int_bits)
+            }
+        };
+        if let Some(width) = it.strip_prefix('i').and_then(|d| d.parse::<u32>().ok()) {
+            let signed = op_name == "MulHigh";
+            let wide = format!("i{}", width.saturating_mul(2));
+            let (ext, shift) = if signed {
+                ("sext", "ashr")
+            } else {
+                ("zext", "lshr")
+            };
+            let a2 = backend.fun.gen_reg();
+            let b2 = backend.fun.gen_reg();
+            let prod = backend.fun.gen_reg();
+            let hi = backend.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{a2} = {ext} {it} {} to {wide}",
+                indent, arg_regs[0].name
+            )
+            .ok();
+            writeln!(
+                out,
+                "{}{b2} = {ext} {it} {} to {wide}",
+                indent, arg_regs[1].name
+            )
+            .ok();
+            writeln!(out, "{}{prod} = mul {wide} {a2}, {b2}", indent).ok();
+            writeln!(out, "{}{hi} = {shift} {wide} {prod}, {width}", indent).ok();
+            writeln!(out, "{}{} = trunc {wide} {hi} to {it}", indent, v).ok();
+            return BTypedRegister {
+                name: v.to_string(),
+                ty: arg_regs[0].ty.clone(),
+            };
+        }
+    }
+
+    // Overflow-checked arithmetic (C23 <stdckdint.h>). The value form takes
+    // extractvalue 0, the predicate form extractvalue 1; both come from the SAME
+    // `llvm.s*.with.overflow` call — the intrinsic is pure and speculatable, so
+    // EarlyCSE merges a paired site into one add + one flag. A tuple return was
+    // rejected: Briev tuples are malloc'd images (emit_tuple_materialize), so
+    // `(Int, Bool)` would allocate on every arithmetic call.
+    let ovf_op = match op_name {
+        "AddOverflow" | "AddWouldOverflow" => Some("sadd"),
+        "SubOverflow" | "SubWouldOverflow" => Some("ssub"),
+        "MulOverflow" | "MulWouldOverflow" => Some("smul"),
+        _ => None,
+    };
+    if let Some(intr) = ovf_op {
+        if arg_regs.len() >= 2 {
+            let it = {
+                let t = backend.llvm_type(&arg_regs[0].ty);
+                if t.starts_with('i') {
+                    t
+                } else {
+                    format!("i{}", backend.ctx.int_bits)
+                }
+            };
+            let pair_ty = format!("{{{it}, i1}}");
+            let pair = backend.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{pair} = call {pair_ty} @llvm.{intr}.with.overflow.{it}({it} {}, {it} {})",
+                indent, arg_regs[0].name, arg_regs[1].name
+            )
+            .ok();
+            if op_name.ends_with("WouldOverflow") {
+                let flag = backend.fun.gen_reg();
+                writeln!(out, "{}{flag} = extractvalue {pair_ty} {pair}, 1", indent).ok();
+                // Bool is the canonical i8 (invariant: an i1 register typed
+                // Bool desynchronises every consumer's trunc).
+                writeln!(out, "{}{} = zext i1 {flag} to i8", indent, v).ok();
+                return BTypedRegister {
+                    name: v.to_string(),
+                    ty: Type::bool_(),
+                };
+            }
+            writeln!(out, "{}{} = extractvalue {pair_ty} {pair}, 0", indent, v).ok();
+            return BTypedRegister {
+                name: v.to_string(),
+                ty: arg_regs[0].ty.clone(),
+            };
+        }
+    }
+
+    // Saturating float→int (llvm.fptosi.sat / fptoui.sat). Plain `fptosi` is
+    // poison for NaN and for out-of-range values, so `as Int` inherited C's UB;
+    // this is the total conversion (NaN saturates to 0). Saturation is computed
+    // at i64 and narrowed to the target Int width, so one pair of declarations
+    // serves every Int width.
+    let is_to_int_sat = matches!(op_name, "ToIntSat" | "ToUIntSat");
+    if is_to_int_sat && !arg_regs.is_empty() {
+        let (suffix, fty) = match backend.llvm_type(&arg_regs[0].ty).as_str() {
+            "double" => ("f64", "double"),
+            _ => ("f32", "float"),
+        };
+        let opname = if op_name == "ToIntSat" {
+            "fptosi"
+        } else {
+            "fptoui"
+        };
+        let wide = backend.fun.gen_reg();
+        writeln!(
+            out,
+            "{}{wide} = call i64 @llvm.{opname}.sat.i64.{suffix}({fty} {})",
+            indent, arg_regs[0].name
+        )
+        .ok();
+        let target = format!("i{}", backend.ctx.int_bits);
+        let r = backend
+            .convert_int_width(out, indent, &wide, "i64", &target)
+            .unwrap_or(wide);
+        return BTypedRegister {
+            name: r,
+            ty: Type::int(),
+        };
+    }
+
     // 2026-09-17 (M2a): Max#/Min# — binary intrinsics. Float uses
     // llvm.maxnum/minnum; 2026-11-06 (§12 W3.1): Int operands lower to the
     // signed compare/select pair (llvm smax/smin intrinsics, LLVM 19+) —

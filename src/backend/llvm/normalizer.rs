@@ -305,6 +305,16 @@ const STANDARD_OPS: &[&str] = &[
     "RotateLeft",
     "RotateRight",
     "ByteSwap",
+    "MulHigh",
+    "UMulHigh",
+    "AddOverflow",
+    "SubOverflow",
+    "MulOverflow",
+    "AddWouldOverflow",
+    "SubWouldOverflow",
+    "MulWouldOverflow",
+    "ToIntSat",
+    "ToUIntSat",
 ];
 
 #[cfg(test)]

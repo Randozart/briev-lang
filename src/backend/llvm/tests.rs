@@ -1406,6 +1406,69 @@ node report [true][true] {
         .count();
     assert!(fshl_calls >= 1, "no fshl call emitted:\n{ir}");
 }
+/// 2026-12-05 (C-intrinsic tier W2): the arithmetic tier lowers to one
+/// operation each — a 2x-width multiply for the high half, `with.overflow` for
+/// the checked pair, `fptosi.sat` for the total conversion — and never to the
+/// external-call fallthrough.
+#[test]
+fn arithmetic_tier_lowers_to_llvm_intrinsics() {
+    let src = r#"
+node report [true][true] {
+    let a: Int = 7;
+    let b: Int = 3;
+    let hi: Int = MulHigh#(a, b);
+    let uhi: Int = UMulHigh#(a, b);
+    let w: Int = AddOverflow#(a, b);
+    let f: Bool = AddWouldOverflow#(a, b);
+    let g: Bool = SubWouldOverflow#(a, b);
+    let h: Bool = MulWouldOverflow#(a, b);
+    let x: Float = 1.5;
+    let sat: Int = ToIntSat#(x);
+    let usat: Int = ToUIntSat#(x);
+    term;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut backend = LlvmBackend::new();
+    let ir = backend.generate(&items, None);
+    for want in [
+        "mul i128",
+        "@llvm.sadd.with.overflow.i64",
+        "@llvm.ssub.with.overflow.i64",
+        "@llvm.smul.with.overflow.i64",
+        "@llvm.fptosi.sat.i64.f32",
+        "@llvm.fptoui.sat.i64.f32",
+    ] {
+        assert!(ir.contains(want), "{want} must be emitted; got:\n{ir}");
+    }
+    for forbidden in [
+        "@MulHigh(",
+        "@UMulHigh(",
+        "@AddOverflow(",
+        "@AddWouldOverflow(",
+        "@ToIntSat(",
+        "@ToUIntSat(",
+    ] {
+        assert!(
+            !ir.contains(forbidden),
+            "{forbidden} must never be emitted; got:\n{ir}"
+        );
+    }
+    // The predicate form must produce the canonical i8 Bool, not an i1.
+    assert!(
+        ir.contains("zext i1") && ir.contains("to i8"),
+        "overflow predicates must zext i1 to i8; got:\n{ir}"
+    );
+}
+
+/// 2026-10-05 (BUGS.md int-literal-float-init): a DECLARED-type let with an
+/// Int-literal init must CONVERT the register (sitofp) — the A5 binding
+/// label alone produced `store float %t_i64` / `fadd fast float %t_i64`,
+/// invalid IR clang alone rejected. The mini-verifier walks the IR: a
+/// register defined by `add i64`/`= add i64` may never feed a float-typed
+/// operand or store.
 #[test]
 fn test_float_let_int_init_converts_register() {
     // The state store keeps the float math live (an unobserved acc folds).

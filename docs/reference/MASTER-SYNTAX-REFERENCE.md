@@ -243,6 +243,28 @@ Tagged `[legacy]` = registered/unreachable or emitter-only; see notes.
 
 `Add#` `Sub#` `Mul#` `Div#` `Rem#` `Neg#` `Abs#`
 
+### Checked arithmetic, widening multiply, saturating conversion
+
+`MulHigh#` `UMulHigh#` `AddOverflow#` `SubOverflow#` `MulOverflow#`
+`AddWouldOverflow#` `SubWouldOverflow#` `MulWouldOverflow#`
+`ToIntSat#` `ToUIntSat#`
+
+`MulHigh#(a, b)` / `UMulHigh#(a, b)` return the **high half** of the full-width
+product (signed / unsigned interpretation of the same bits). Briev has no
+`i128`, so without this the high half is unreachable — not merely slow.
+
+Overflow is two names per operation, because `Int` arithmetic **wraps** (it is
+not undefined behaviour, so nothing traps) and a tuple return would allocate:
+`AddOverflow#(a, b)` is the wrapped result; `AddWouldOverflow#(a, b)` is the
+flag. Both lower from the same `llvm.s*.with.overflow` call, so a paired use
+costs one add and one flag.
+
+`ToIntSat#(f)` / `ToUIntSat#(f)` are the **total** float→int conversions
+(`llvm.fptosi.sat` / `llvm.fptoui.sat`): truncate toward zero in range, clamp at
+the bounds, and NaN → 0. Plain `fptosi` is poison for NaN and for out-of-range
+values, so this is the conversion to reach for when the value is not already
+proven in range.
+
 ### Comparison (→ Bool)
 
 `Eq#` `Neq#` `Lt#` `Gt#` `Le#` `Ge#`

@@ -251,6 +251,84 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
             observable: false,
             variadic: false,
         }),
+        // 2026-12-05 (C-intrinsic tier W2, plan §D-A3/D-A4/D-A5): the integer
+        // arithmetic tier — widening multiply high, overflow-checked
+        // arithmetic (C23 <stdckdint.h>), and saturating float→int.
+        //
+        // Overflow is TWO names per operation, not one tuple: Briev tuples are
+        // malloc'd heap images, so `(Int, Bool)` would allocate per call. Both
+        // names lower from the SAME `llvm.s*.with.overflow` call (pure, so
+        // EarlyCSE merges the pair at a shared site).
+        "MulHigh#" => Some(Signature {
+            name: "MulHigh#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "UMulHigh#" => Some(Signature {
+            name: "UMulHigh#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "AddOverflow#" => Some(Signature {
+            name: "AddOverflow#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "SubOverflow#" => Some(Signature {
+            name: "SubOverflow#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "MulOverflow#" => Some(Signature {
+            name: "MulOverflow#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "AddWouldOverflow#" => Some(Signature {
+            name: "AddWouldOverflow#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Bool"),
+            observable: false,
+            variadic: false,
+        }),
+        "SubWouldOverflow#" => Some(Signature {
+            name: "SubWouldOverflow#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Bool"),
+            observable: false,
+            variadic: false,
+        }),
+        "MulWouldOverflow#" => Some(Signature {
+            name: "MulWouldOverflow#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Bool"),
+            observable: false,
+            variadic: false,
+        }),
+        "ToIntSat#" => Some(Signature {
+            name: "ToIntSat#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Int"),
+            observable: false,
+            variadic: false,
+        }),
+        "ToUIntSat#" => Some(Signature {
+            name: "ToUIntSat#",
+            parameters: vec![],
+            return_kind: ReturnKind::Native("Int"),
+            observable: false,
+            variadic: false,
+        }),
         // ── Logical (unary, no short-circuit) ────────────────────────────
         "Not#" => Some(Signature {
             name: "Not#",
@@ -1206,6 +1284,16 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "RotateLeft#",
     "RotateRight#",
     "ByteSwap#",
+    "MulHigh#",
+    "UMulHigh#",
+    "AddOverflow#",
+    "SubOverflow#",
+    "MulOverflow#",
+    "AddWouldOverflow#",
+    "SubWouldOverflow#",
+    "MulWouldOverflow#",
+    "ToIntSat#",
+    "ToUIntSat#",
     "Not#",
     "Deref#",
     "Index#",
@@ -1351,6 +1439,12 @@ pub fn declared_min_arity(name: &str) -> Option<usize> {
         // operand's own width and takes only the value.
         "RotateLeft#" | "RotateRight#" => 2,
         "ByteSwap#" => 1,
+        // 2026-12-05 (W2): widening multiply, overflow-checked arithmetic,
+        // saturating float→int.
+        "MulHigh#" | "UMulHigh#" => 2,
+        "AddOverflow#" | "SubOverflow#" | "MulOverflow#" => 2,
+        "AddWouldOverflow#" | "SubWouldOverflow#" | "MulWouldOverflow#" => 2,
+        "ToIntSat#" | "ToUIntSat#" => 1,
         // Collection block handles — (handle[, n]).
         "Capacity#" | "TrimCap#" | "Load#" | "AtomicLoad#" | "Len#" | "Length#"
         | "GetGlobalId#" | "DlClose#" | "Print#" => 1,
