@@ -4103,6 +4103,54 @@ error directing to `Abs#`.
 > verified block's length. A hostile block claiming an absurd length is
 > rejected without dereferencing the claim.
 
+## 17.4 Primitive arithmetic and memory intrinsics (2026-12-05)
+
+The compiler owns a small set of operations that are one hardware instruction,
+type-generic, and required with no standard library at all. They are registered
+in `src/intrinsic_signatures.rs` and documented per lane in
+`docs/architecture/backend-contracts.md`.
+
+**Bit tier.** `RotateLeft#(x, n)` / `RotateRight#(x, n)` lower to
+`llvm.fshl`/`llvm.fshr`; the count is defined **modulo the operand's width**, so
+`n == 0`, `n == width` and a negative `n` are all total. `ByteSwap#(x)` reverses
+the operand's own byte order at its own width (`llvm.bswap`) — it is not an
+endianness policy, and there is deliberately no `ToBigEndian#`.
+
+**Arithmetic tier.** `MulHigh#(a, b)` / `UMulHigh#(a, b)` return the high half
+of the full-width product (signed / unsigned reading of the same bits); the
+language has no `i128`, so the high half is otherwise unreachable.
+`AddOverflow#`/`SubOverflow#`/`MulOverflow#` return the **wrapped** result and
+`AddWouldOverflow#`/`SubWouldOverflow#`/`MulWouldOverflow#` return the flag;
+both forms read the same `llvm.s*.with.overflow` call. Integer arithmetic wraps
+(it is not undefined behaviour), so the flag is the only way to detect it.
+`ToIntSat#`/`ToUIntSat#` are the **total** float→int conversions
+(`llvm.fptosi.sat`/`fptoui.sat`): truncate toward zero in range, clamp at the
+bounds, NaN → 0. The plain `as Int` conversion remains `fptosi` and is poison
+out of range; the saturating form is the one to use when the value is not
+already proven in range.
+
+**Float tier.** `RoundEven#` is half-to-even (the IEEE default),
+`Round#` is half-away-from-zero, `Trunc#` is toward zero and does not convert to
+`Int`. `Copysign#(magnitude, sign)` transfers the sign bit. `IsNaN#`, `IsInf#`,
+`IsFinite#` are one `llvm.is.fpclass` each; the mask is a bit per IEEE class
+(bit *i* = `1 << i`), so NaN = `0x003`, ±inf = `0x204`, finite = `0x1F8`.
+`Ln#` (natural log — spelled `Ln` because `Log#` is the tamer VM host-service
+id), `Log2#`, `Exp2#` lower to their LLVM intrinsics; `Tanh#`/`Atan2#` have no
+LLVM intrinsic and are float-ABI libm calls.
+
+**Memory tier.** `Copy#` is `llvm.memcpy`, so overlapping ranges through it are
+undefined; `MemMove#(dst, src, len)` is the defined operation (`llvm.memmove`)
+for shifting inside one buffer. `MemCmp#(a, b, len)` is C's tri-state
+(`<0`/`0`/`>0`) by unsigned-byte comparison (a libc `memcmp` call).
+
+**IEEE special values.** The grammar has no `inf`/`nan` literal. They are
+values, not sentinels: `std/constants.bv` exposes `float_inf`,
+`float_neg_inf`, `float_nan` (and the Float64 spellings) built through the Data
+bitcast lane. A finite stand-in such as `-1e30` is not -infinity and silently
+corrupts a running maximum.
+
+---
+
 ## 18. Compile-time execution and macros
 
 ### 18.1 Compile-time-only bindings

@@ -1,3 +1,39 @@
+## 2026-12-05 — `rotate_left` was poison at n == 0 and wrong for negative x (FIXED); `as Int` is still poison out of range (OPEN)
+
+Two independent defects surfaced while auditing the intrinsic surface against
+C's builtin tier.
+
+### 1. The stdlib rotate was undefined at its own edge case (FIXED)
+
+`lib/std/bits.bv` defined `rotate_left(x, n)` as `(x << n) | (x >> (64 - n))`.
+Two problems:
+
+- `n == 0` shifts right by the full width. The backend lowers `>>` to a raw
+  `ashr`, and LLVM defines a shift by >= bit-width as **poison** — the one case
+  a rotate is for.
+- `x >> (64 - n)` is **arithmetic**, so for a negative `x` the sign bits the
+  shift introduces are OR'd straight back into the low end: `rotate_left(0x8000…, 1)`
+  returned -1 instead of 1.
+
+`RotateLeft#`/`RotateRight#` now lower to `llvm.fshl`/`llvm.fshr`, whose count is
+defined modulo the width; the stdlib wrappers are one-line calls. The
+discriminator cases (n = 0, n = 64, a negative operand) are pinned by
+`tests/tier1/intrinsic_rotate.bv` on both lanes. The three divergent 32-bit
+copies in `std/net/sha1.bv` and `std/ffi/xxhash.bv` remain: they are *masked*
+word rotations, not 64-bit rotations, and the intrinsic does not express them.
+
+### 2. `as Int` (float → integer) is poison out of range (OPEN)
+
+`src/backend/llvm/emit_expr.rs` emits a bare `fptosi` for `as Int`, which is
+poison for NaN and for any value outside the integer range. `lib/std/tensor_util.bv`
+and the ONNX quantize path rely on it being total.
+
+`ToIntSat#`/`ToUIntSat#` (`llvm.fptosi.sat`/`fptoui.sat`) are now the total form
+and are pinned by `tests/tier1/intrinsic_toint_sat.bv`. The conversion operator
+itself is unchanged: changing `as` would alter the meaning of existing programs,
+so it needs a deliberate decision (saturate, trap, or keep poison and require
+the saturating intrinsic). Until then, use `ToIntSat#` where the value is not
+proven in range.
 ## 2026-12-05 — a `const` Float initializer folds a Data reinterpretation as a value conversion (OPEN, worked around)
 
 `const C_INF: Float = (0x7F800000 as Data) as Float;` does **not** produce

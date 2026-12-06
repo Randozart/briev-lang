@@ -672,6 +672,55 @@ W4 is two helpers. W5 is a documentation-and-migration wave.
 
 ---
 
+## 12.5 GRIND status (2026-12-05)
+
+Landed, one commit per wave:
+
+| Wave | Commit | What |
+|---|---|---|
+| W0 | `7789fb316` | `Pow#` float-binary lane + the two tripwires (gate⇔arm, registry↔const) + arity ratchet + probe arity synthesis |
+| — | `fb71ac917` | pre-existing regression found by the corpus gate: `json_parse` rejected integers outside i64 (issue #197) |
+| W1 | `d4aa07f87` | `RotateLeft#`/`RotateRight#`/`ByteSwap#`; `bits.bv` rotate fixed (was poison at n=0, wrong for negative x) |
+| W2 | `9a5c869b7` | `MulHigh#`/`UMulHigh#`, the overflow pair, `ToIntSat#`/`ToUIntSat#` |
+| W3 | `4c7592801` | rounding trio, `Copysign#`, `IsNaN#`/`IsInf#`/`IsFinite#`, `Ln#`/`Log2#`/`Exp2#`/`Tanh#`/`Atan2#`; `round_even` migrated |
+| W4 | `fac56e032` | `MemMove#`, `MemCmp#` |
+| W5 | `2980e26e2` | IEEE special-value constants; eight `-1e30` sentinels replaced |
+| W6 | `a3514f735` | per-lane disposition table + actionable diagnostics |
+| W7 | this commit | SPEC §17.4, BUGS records, this status |
+
+Bugs found and fixed *during* the waves (each caught by a fixture the plan
+required, which is the argument for the fixtures):
+
+1. `Pow#` emitted `call i64 @Pow(i64, i64)` — undefined symbol, integer ABI, Int
+   result for a Float operation (W0).
+2. The `is.fpclass` masks were off by one bit position: NaN counted as infinity
+   and every **positive normal** counted as non-finite (W3).
+3. The tier1 harness did not link `-lm`, so any libm-calling intrinsic linked
+   under `brievc build` but not under the gate (W3).
+4. `MemCmp#` was zero-extended instead of sign-extended, turning `-1` into
+   `4294967295` and silently reporting the wrong ordering (W4).
+5. `const X: Float = (bits as Data) as Float` folds as a value conversion
+   (2^31 instead of +inf) — OPEN, recorded in BUGS.md, worked around with defns
+   (W5).
+6. The softmax accumulator seed must stay a **literal**: the deferred-reduction
+   detector identifies it syntactically, so a call there breaks the PTX
+   split/plan parity tests (5 of them) (W5).
+
+Deliberately not done, with reasons:
+
+- **GPU lowering** for the ten GLSL-expressible names: no device in the session,
+  and unverified device codegen is the "probably fine" the contract forbids. The
+  lane now emits a remedy-bearing diagnostic instead (W6, backend-contracts.md).
+- **`as Int` → saturating**: changes existing programs' meaning; `ToIntSat#` is
+  the total form today (BUGS.md, OPEN).
+- **Guard migration in `lib/std`**: the two hand-written overflow guards are
+  proven code and the prover has no model of `*WouldOverflow#` (W2.5).
+- **32-bit rotates in `sha1`/`xxhash`**: masked word rotations, not 64-bit
+  rotations; the intrinsic does not express them.
+- **`ClMul#`/`Pdep#`/`Pext#`/`Crc32#`**: blocked/deferred as researched (§3.3).
+
+---
+
 ## 13. Appendix — exact edit inventory
 
 **Rust (compiler)**
