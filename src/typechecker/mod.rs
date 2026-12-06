@@ -3571,10 +3571,16 @@ fn literal_fits_sized(ty: &Type, expr: &Expr, universe: &TypeUniverse) -> bool {
     if matches!(expr, Expr::Bool(_)) && matches!(inner.as_ref(), Type::Custom(b) if b == "Bool") {
         return true;
     }
-    let BitRange::Single(w) = range else {
+    let Some(v) = decimal_value(expr) else {
         return false;
     };
-    let Some(v) = decimal_value(expr) else {
+    // 2026-12-06 (typed-asm plan C1): a numeric range admits a literal inside
+    // its half-open bound — `let n: Int in 0..64 = 5` needs no guard proof
+    // because the literal IS the proof.
+    if let BitRange::Range(lo, hi) = range {
+        return (*lo as i64) <= v && v < (*hi as i64);
+    }
+    let BitRange::Single(w) = range else {
         return false;
     };
     let unsigned = inner
@@ -14747,5 +14753,50 @@ defn apply1(f: Int -> Int, x: Int) -> Int { term f(x); };
 let r: Int = apply1(inc, 5);
 "#;
         check(src).expect("a defn name at a function-typed param must be admitted");
+    }
+}
+
+#[cfg(test)]
+mod numeric_range_tests {
+    use super::*;
+
+    /// Parse + typecheck a snippet.
+    fn check(src: &str) -> Result<(), Vec<TypeError>> {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let mut items = p.parse_program().unwrap();
+        let universe = crate::type_universe::TypeUniverse::new();
+        check_program(&mut items, &universe)
+    }
+
+    fn program(value: i64) -> String {
+        format!(
+            "let n: Int in 0..64 = {value};\n\
+             txn go() [n < 64][n < 64] {{ term; }};\n"
+        )
+    }
+
+    /// 2026-12-06 (typed-asm plan C1 / INV-16): a literal inside the range is
+    /// its own proof — no guard, no runtime check, no widening complaint.
+    #[test]
+    fn range_literal_inside_bound_constructs() {
+        check(&program(5)).expect("5 is inside 0..64");
+    }
+
+    /// The bound is half-open: the upper bound value itself does NOT fit, so
+    /// a shift count of exactly the width can never be spelled as a literal
+    /// of the count type.
+    #[test]
+    fn range_literal_at_upper_bound_is_rejected() {
+        assert!(check(&program(64)).is_err(), "64 is outside 0..64");
+    }
+
+    /// A lower-bounded range (a field offset, a loop start) rejects values
+    /// below its floor — the same admission, both sides.
+    #[test]
+    fn range_literal_below_lower_bound_is_rejected() {
+        let src = "let n: Int in 4..8 = 3;\n\
+                   txn go() [n < 8][n < 8] { term; };\n";
+        assert!(check(src).is_err(), "3 is outside 4..8");
     }
 }

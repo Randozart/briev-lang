@@ -12,7 +12,7 @@ impl<'a> Parser<'a> {
     /// 2026-07-16: Bits-thesis — all type names are Token::Identifier.
     /// Dispatch on identifier string, not token variant.
     pub fn parse_type(&mut self) -> Result<Type, SyntaxError> {
-                // 2026-08-22 (Phase 5, SPEC §8.6): `dyn TraitName` — a trait object.
+        // 2026-08-22 (Phase 5, SPEC §8.6): `dyn TraitName` — a trait object.
         // `dyn` is contextual (no Token); recognized only in type-prefix
         // position, so identifiers named dyn elsewhere are untouched.
         if self.check_identifier("dyn") {
@@ -139,6 +139,15 @@ impl<'a> Parser<'a> {
         // element type rides in the IndexIn for diagnostics. Parsed here —
         // before the array suffix loop — so `u32 in xs` never misparses as
         // an array of u32.
+        // 2026-12-06 (typed-asm plan C1): `Int in lo..hi` — a RANGE-bound
+        // value (Zig's Log2Int end state). The bound is a FACT about a value,
+        // not a second representation, so it reuses Constrained: codegen
+        // erases it to the carrier, arithmetic returns the plain carrier (a
+        // sum of bounded values is not bounded), and only the places that
+        // reason about range read the bound.
+        if let Some(bound_ty) = self.try_parse_numeric_range(&prim_name)? {
+            return Ok(bound_ty);
+        }
         if matches!(&prim_name[..], "UInt" | "u32" | "U32")
             && self
                 .peek()
@@ -386,6 +395,72 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Recognize a numeric range type (`Int in 0..64`) at the current
+    /// position, consuming it when present.
+    ///
+    /// 2026-12-06 (typed-asm plan C1): kept separate from `parse_type` so the
+    /// type grammar stays readable; the IndexIn form (`u32 in xs`) lives
+    /// right after and is distinguished by the integer that follows `in`.
+    fn try_parse_numeric_range(&mut self, base: &str) -> Result<Option<Type>, SyntaxError> {
+        if !matches!(base, "Int" | "UInt") {
+            return Ok(None);
+        }
+        let has_in = self
+            .peek()
+            .map(|t| matches!(t, Token::Identifier(n) if n == "in"))
+            .unwrap_or(false);
+        let bound_follows = matches!(
+            self.tokens.get(self.pos + 1).map(|(t, _)| t),
+            Some(Token::Integer(_))
+        );
+        if !has_in || !bound_follows {
+            return Ok(None);
+        }
+        self.pos += 1; // consume the identifier `in`
+        let (lo, hi) = self.parse_range_bound()?;
+        let carrier = if base == "UInt" {
+            Type::Custom("UInt".into())
+        } else {
+            Type::int()
+        };
+        Ok(Some(Type::Constrained(
+            Box::new(carrier),
+            BitRange::Range(lo, hi),
+        )))
+    }
+
+    /// Parse the bound of a numeric range type: `lo..hi` (hi exclusive) or
+    /// `lo..=hi` (stored exclusive as hi + 1).
+    ///
+    /// 2026-12-06 (typed-asm plan C1): the inclusive spelling exists because
+    /// a bit-width bound is naturally "last value", while every range FACT
+    /// the prover consumes is half-open — one storage form, no ambiguity.
+    fn parse_range_bound(&mut self) -> Result<(usize, usize), SyntaxError> {
+        let Some(&Token::Integer(lo)) = self.peek() else {
+            return self.error_at_current("expected the lower bound of the range");
+        };
+        self.pos += 1;
+        let inclusive = match self.peek() {
+            Some(&Token::DotDot) => false,
+            Some(&Token::DotDotEq) => true,
+            _ => return self.error_at_current("expected `..` or `..=` in the range bound"),
+        };
+        self.pos += 1;
+        let Some(&Token::Integer(hi)) = self.peek() else {
+            return self.error_at_current("expected the upper bound of the range");
+        };
+        self.pos += 1;
+        let (lo, hi) = (lo as usize, hi as usize);
+        if inclusive {
+            return Ok((lo, hi.saturating_add(1)));
+        }
+        if hi <= lo {
+            return self
+                .error_at_current("a range bound needs an upper bound above its lower bound");
+        }
+        Ok((lo, hi))
+    }
+
     /// Parse type parameters: `<T, U>` or nothing.
     pub fn parse_type_params(&mut self) -> Result<Vec<crate::ast::top::TypeParam>, SyntaxError> {
         if self.eat(&Token::Lt) {
@@ -495,5 +570,50 @@ mod index_type_parse_tests {
             "expected IndexIn, got {:?}",
             ty
         );
+    }
+
+    /// 2026-12-06 (typed-asm plan C1 / INV-16): a half-open numeric range
+    /// parses as the Constrained refinement — the carrier stays `Int`.
+    #[test]
+    fn numeric_range_type_parses_half_open() {
+        let src = "Int in 0..64";
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let ty = p.parse_type().unwrap();
+        match ty {
+            crate::ast::Type::Constrained(carrier, crate::ast::BitRange::Range(lo, hi)) => {
+                assert_eq!((lo, hi), (0, 64));
+                assert_eq!(carrier.as_ref(), &crate::ast::Type::int());
+            }
+            other => panic!("expected Constrained(Int, Range(0,64)), got {other:?}"),
+        }
+    }
+
+    /// The inclusive spelling is stored half-open, so every range fact the
+    /// prover consumes has one form (`hi` exclusive).
+    #[test]
+    fn numeric_range_inclusive_spelling_normalizes() {
+        let src = "Int in 0..=63";
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let ty = p.parse_type().unwrap();
+        assert!(
+            matches!(
+                ty,
+                crate::ast::Type::Constrained(_, crate::ast::BitRange::Range(0, 64))
+            ),
+            "`0..=63` must normalize to Range(0, 64), got {ty:?}"
+        );
+    }
+
+    /// An empty or inverted bound is a parse error, never a silent unbounded
+    /// type (a range that admits nothing cannot license any shift).
+    #[test]
+    fn numeric_range_inverted_bound_is_rejected() {
+        for src in ["Int in 8..8", "Int in 9..4"] {
+            let tokens = crate::lexer::tokenize(src).unwrap();
+            let mut p = crate::parser::Parser::new(tokens, src);
+            assert!(p.parse_type().is_err(), "`{src}` must be rejected");
+        }
     }
 }

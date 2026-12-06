@@ -391,10 +391,10 @@ impl fmt::Display for Type {
             }
             // 2026-08-25 (sized scalars): Single-width renders as the
             // source syntax `Int<8>`; exotic ranges keep the diagnostic form.
-            Type::Constrained(ty, range) => match range {
-                BitRange::Single(w) => write!(f, "{}<{}>", ty, w),
-                other => write!(f, "{} @/ {:?}", ty, other),
-            },
+            // 2026-12-06 (typed-asm plan C1): the range arm lives in
+            // `write_constrained` — this Display match is already the widest
+            // function in the file, and the constraint arm is self-contained.
+            Type::Constrained(ty, range) => write_constrained(f, ty, range),
             Type::LayoutPtr(c) => write!(f, "Ptr<Bits @/{}>", c.bytes),
         }
     }
@@ -953,4 +953,18 @@ pub fn display_bound_set(bound: &BoundSpec) -> String {
         }
     }
     render(bound)
+}
+
+/// Render a Constrained type: width specializations as `Int<8>`, numeric
+/// ranges in their source spelling (`Int in 0..64`).
+///
+/// 2026-12-06 (typed-asm plan C1): split out of `Type`'s Display so the
+/// widest match in the file does not grow another branch; a range must also
+/// read back as the author wrote it, not as an internal debug form.
+fn write_constrained(f: &mut fmt::Formatter<'_>, ty: &Type, range: &BitRange) -> fmt::Result {
+    match range {
+        BitRange::Single(w) => write!(f, "{}<{}>", ty, w),
+        BitRange::Range(lo, hi) => write!(f, "{} in {}..{}", ty, lo, hi),
+        other => write!(f, "{} @/ {:?}", ty, other),
+    }
 }
