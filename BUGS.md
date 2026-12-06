@@ -8,11 +8,36 @@ caused by that programme:
 
 1. **`daily_use_smoke::tier1_corpus_compiles_links_and_runs` —
    `match_arm_binding_leak` emits invalid IR.**
-   `%t47 = sub i64 %arg2, %t49` is used where a `ptr` is required (the emitter's
-   own verifier rejects the module, so the build fails). The fixture was added
-   by 9e5fa96f2 itself ("fix match-arm binding leak"), and the same compiler
-   reproduces the failure — the fix is incomplete for this shape. Repro:
+   The fixture was added by 9e5fa96f2 itself ("fix match-arm binding leak"), and
+   a compiler built from that commit reproduces the failure — the fix is
+   incomplete for this shape. Repro:
    `brievc build tests/tier1/match_arm_binding_leak.bv --llvm --out /tmp/x`.
+
+   **Diagnosis (2026-12-06, from the kept module).** In `@probe2` the fixture's
+   post-match `let values: List<Int> = []` + `values <- extra` stores through the
+   *loaded value* instead of the slot:
+
+       %t46 = …                       ; the binding's register (an i64 handle)
+       %t47 = load i64, ptr %t46      ; the VALUE
+       store i64 %t68, ptr %t47       ; ← the reassignment writes through it
+
+   The entry block does allocate the right slot (`%t0 = alloca i64`), so this is
+   the same class as #224: the reassignment target resolves to the name's
+   *binding register* (left over from the `Arr(values)` arm) rather than the let's
+   alloca. The save/restore added in 9e5fa96f2 covers `let_bindings` /
+   `let_binding_types` / `let_original_types`, but the reassigned-let slot path
+   evidently consults something else (`let_slots`-style map, or the alloca is
+   registered under a name the later `let` does not find).
+
+   The verifier's message is separately misleading: it reports the definition at
+   `%t47 = sub i64 …` inside `fill_pos` (a *different function*), so its
+   name→definition map is not function-scoped. That is a second, smaller defect
+   in `src/ir_verify.rs` and it makes this class harder to read.
+
+   **Coverage note.** `tier1_corpus_compiles_links_and_runs` aborts at the first
+   failing fixture, so this one was hiding everything after it alphabetically.
+   With the fixture pair held out, the whole corpus passes (1080 s, 2026-12-06) —
+   so this is the corpus's ONLY red fixture, not the first of several.
 
 2. **`rbv_router::router_smoke_gate` — the wasm module imports `env.free`, which
    the Node glue does not provide.**

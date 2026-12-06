@@ -737,7 +737,11 @@ Full-gate triage, each **proven pre-existing** by building the baseline commit
 `9e5fa96f2` in a separate worktree and reproducing there:
 
 - `match_arm_binding_leak` emits invalid IR (its own fixture, added by that
-  commit) — BUGS.md.
+  commit) — BUGS.md, with the diagnosis: the post-match `values <- extra`
+  stores through the loaded value (`store i64 %v, ptr %loaded`) instead of the
+  alloca the entry block already emitted. **The corpus test aborts at the first
+  failure**, so with that fixture pair held out the whole corpus passes (1080 s)
+  — it is the only red fixture, not the first of several.
 - `rbv_router` fails with a wasm `env.free` LinkError — BUGS.md.
 - `width_literal_ratchet`: `mod.rs` +8, `reclamation.rs` +25 over budget —
   BUGS.md. (This programme's files are at their new budgets.)
