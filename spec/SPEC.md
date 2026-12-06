@@ -1124,6 +1124,12 @@ reg    // (hardware targets) pin a state array to per-element registers:
        //   combinational access, full element obligations
 ```
 
+- `reg` requires a target with a memory-space model. On a target without
+  one (the native LLVM lane allocates registers itself and exposes no pin
+  surface) it is a compile error naming the escapes, never a silently
+  ignored promise: a `.bad` unit's `pin`/`declarations`, or the `Asm#`
+  operand contract for a value that must ride a specific register.
+
 - These markers carry the same rule as `seq`/`vol`/`async`: they must never
   make code faster than the default — the default is always the efficient
   path, and a marker-beaten default is a compiler bug.

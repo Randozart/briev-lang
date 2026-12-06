@@ -316,6 +316,55 @@ tripwires were proved with.
 
 ---
 
+## Track C — the shift-count bound type (full extent, supersedes A2's zeroing stopgap)
+
+**Owner intent:** plan the end state, not a temporary semantic. So A2's "zero now, type
+later" is replaced by: build the bound type, and use zeroing only as the *transitional*
+behaviour for counts that are not yet typed.
+
+**C1. Generalise the bound form, don't invent a second one.** `Type::IndexIn(coll, carrier)`
+already binds a value to a container's count (`src/typechecker/mod.rs:545,2985,3803,4811`).
+Add `Type::RangeIn(lo, hi, carrier)` — `Int in 0..64` — sharing its representation with the
+carrier (no ABI change, no new casting edge: it *is* an `Int` with a fact). Rejected
+alternative: `Bit<6>` as a narrow unsigned type, because narrow-bit arithmetic would have to
+define wrapping/saturation first — a second numeric semantics for one use case.
+
+**C2. Construction is a guard, discharged by the prover (the `checkfree` pattern).**
+`let n: Int in 0..64 = raw;` requires a dominating guard `0 <= raw < 64`; the prover
+discharges it exactly as it discharges subscripts today. No runtime check, no new proof
+machinery — the fact `n < 64` is then available to the shift.
+
+**C3. Shift typing.** `Shl`/`Shr` accept a count whose type is `RangeIn(0, W)` or a literal
+in range. Lowering: with the fact available, emit the bare `shl`/`ashr` (Rule 25 — the proof
+removes the guard). For an *untyped* dynamic count, emit the zeroing form (`icmp ult` +
+`select`, Swift's semantics) so untyped code is total and cross-target identical, and emit a
+**warning** naming the bound type; tighten to an error once the corpus is typed
+(warn-the-default / error-when-needed, the keyword taxonomy's rule).
+
+**C4. What this buys over the stopgap.** Zig's guarantee with Briev's mechanism: the
+obligation is discharged where the value is *created*, not at every shift; no annotation at
+shift sites; no runtime cost once guarded; and the zeroing fallback means no program is ever
+UB in the meantime.
+
+**C5. Work packages** (each a commit, each with a named test):
+1. `Type::RangeIn` + parser (`Int in lo..hi`) + casting-graph erasure to the carrier —
+   `range_type_erases_to_int_in_the_abi`.
+2. Prover fact: `x : RangeIn(lo, hi)` ⇒ `lo <= x < hi` at every use —
+   `range_fact_discharges_a_guard`.
+3. Construction checker (guard must dominate) with the fix in the diagnostic —
+   `range_construction_requires_a_dominating_guard`, `range_construction_without_guard_is_rejected`.
+4. Shift typing + lowering: typed count emits no select; untyped emits the zeroing select —
+   `typed_shift_count_emits_no_select`, `untyped_shift_is_zeroing_and_target_independent`,
+   `shift_count_literal_out_of_range_is_rejected`.
+5. SPEC: §17.4 sentence + the `RangeIn` form in the type section; corpus typing sweep
+   (warn first), then the tighten-to-error commit.
+
+**Risk.** The parser/typechecker/prover surface is real (4 commits before codegen changes);
+the mitigation is that every step is additive and the zeroing fallback keeps the language
+total throughout, so no commit leaves a UB window.
+
+---
+
 ## Sequencing
 
 ```

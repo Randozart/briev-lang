@@ -1794,6 +1794,10 @@ pub const CAPABILITIES: crate::backend::capabilities::BackendCapabilities = {
     );
     caps.obj_ports = true;
     caps.cells = false;
+    // 2026-12-06 (typed-asm plan B6): LLVM allocates registers itself and
+    // exposes no pin surface, so `reg` on a binding had no effect — the
+    // capability check now rejects it instead of silently ignoring it.
+    caps.reg_memory_space = false;
     // 2026-11-08 (P0 sibling audit): the `asm "..."` STATEMENT has no LLVM
     // lowering (the sanctioned path is the `Asm#` intrinsic). Declaring it
     // unsupported rejects such programs with the standard capability
@@ -2239,9 +2243,7 @@ impl LlvmBackend {
         briev_ty: Type,
     ) -> usize {
         let idx = self.ctx.field_types.len();
-        self.ctx
-            .field_index_map
-            .insert(name.to_string(), idx);
+        self.ctx.field_index_map.insert(name.to_string(), idx);
         self.ctx.field_types.push(llvm_ty.to_string());
         self.ctx.field_briev_types.push(briev_ty);
         idx
@@ -2804,8 +2806,7 @@ impl LlvmBackend {
         indent: &str,
     ) -> bool {
         let triple = self.ctx.target_triple.clone();
-        let Some(number) =
-            crate::backend::llvm::intrinsics::resolve_syscall_number(op, &triple)
+        let Some(number) = crate::backend::llvm::intrinsics::resolve_syscall_number(op, &triple)
         else {
             return false;
         };
@@ -4318,12 +4319,21 @@ impl LlvmBackend {
             let workers = self.ctx.thread_plan.worker_count as usize;
             let mut slots = Vec::with_capacity(workers);
             for worker in 0..workers {
-                let ptr = self
-                    .inject_synthetic_field(&format!("__arena_ptr_w{worker}"), "i64", Type::int());
-                let end = self
-                    .inject_synthetic_field(&format!("__arena_end_w{worker}"), "i64", Type::int());
-                let base = self
-                    .inject_synthetic_field(&format!("__arena_base_w{worker}"), "i64", Type::int());
+                let ptr = self.inject_synthetic_field(
+                    &format!("__arena_ptr_w{worker}"),
+                    "i64",
+                    Type::int(),
+                );
+                let end = self.inject_synthetic_field(
+                    &format!("__arena_end_w{worker}"),
+                    "i64",
+                    Type::int(),
+                );
+                let base = self.inject_synthetic_field(
+                    &format!("__arena_base_w{worker}"),
+                    "i64",
+                    Type::int(),
+                );
                 slots.push(ArenaSlots { ptr, end, base });
             }
             self.arena_workers = slots;
@@ -7972,11 +7982,7 @@ impl LlvmBackend {
                     .any(|key| graph.get_cast_from_bit(key).is_some())
             });
             if !overridden {
-                return reclamation::lower(
-                    out,
-                    &analysis.reclamation,
-                    &self.ctx.iteration_regions,
-                );
+                return reclamation::lower(out, &analysis.reclamation, &self.ctx.iteration_regions);
             }
         }
         out
@@ -11176,7 +11182,12 @@ impl crate::backend::llvm::LlvmBackend {
         let end_i = self.fun.next_reg_with_prefix("aagi");
         writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, end_i, end_g).ok();
         let old_size = self.fun.next_reg_with_prefix("aaos");
-        writeln!(out, "{}{} = sub i64 {}, {}", indent, old_size, end_i, base_i).ok();
+        writeln!(
+            out,
+            "{}{} = sub i64 {}, {}",
+            indent, old_size, end_i, base_i
+        )
+        .ok();
         let grow_sz = self.fun.next_reg_with_prefix("aags");
         writeln!(out, "{}{} = shl i64 {}, 1", indent, grow_sz, size_reg).ok();
         let min_sz = self.fun.next_reg_with_prefix("aams");
@@ -11187,7 +11198,12 @@ impl crate::backend::llvm::LlvmBackend {
         )
         .ok();
         let new_size = self.fun.next_reg_with_prefix("aans");
-        writeln!(out, "{}{} = add i64 {}, {}", indent, new_size, old_size, min_sz).ok();
+        writeln!(
+            out,
+            "{}{} = add i64 {}, {}",
+            indent, new_size, old_size, min_sz
+        )
+        .ok();
         let new_base = self.fun.next_reg_with_prefix("aanb");
         let have = self.emit_mremap_syscall(out, &new_base, &base_i, &old_size, &new_size, indent);
         if !have {
@@ -11212,7 +11228,12 @@ impl crate::backend::llvm::LlvmBackend {
         let off = self.fun.next_reg_with_prefix("aaoff");
         writeln!(out, "{}{} = sub i64 {}, {}", indent, off, cur_i, base_i).ok();
         let nb_i = self.fun.next_reg_with_prefix("aanbi");
-        writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, nb_i, new_base_p).ok();
+        writeln!(
+            out,
+            "{}{} = ptrtoint ptr {} to i64",
+            indent, nb_i, new_base_p
+        )
+        .ok();
         let nc_i = self.fun.next_reg_with_prefix("aanc");
         writeln!(out, "{}{} = add i64 {}, {}", indent, nc_i, nb_i, off).ok();
         let nc = self.fun.next_reg_with_prefix("aancp");

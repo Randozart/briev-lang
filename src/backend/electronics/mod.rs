@@ -63,6 +63,8 @@ pub const CAPABILITIES: BackendCapabilities = BackendCapabilities {
     derivation_blocks: false,
     within: false,
     let_stmt: true,
+    // 2026-12-06 (plan B6): consumed by the electronics dataflow pass.
+    reg_memory_space: true,
     assign_stmt: true,
     arrow_assign: false,
     guarded_stmt: true,

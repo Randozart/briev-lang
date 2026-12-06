@@ -100,6 +100,12 @@ pub struct BackendCapabilities {
     // ── Statements ───────────────────────────────────────────────
     /// let bindings (single + tuple destructuring).
     pub let_stmt: bool,
+    /// The `reg` memory-space annotation on a binding. Only backends whose
+    /// codegen consumes a memory-space fact honour it: CIRCT's memory policy
+    /// (`MemHint::Reg`) and the electronics dataflow pass read it today. On
+    /// any other lane the annotation would be silently ignored, promising a
+    /// register pin that never happens.
+    pub reg_memory_space: bool,
     /// assignment (plain, field, index targets).
     pub assign_stmt: bool,
     /// arrow assignment (`<-`, `~<-`, discard forms).
@@ -172,6 +178,7 @@ impl BackendCapabilities {
         derivation_blocks: false,
         within: false,
         let_stmt: false,
+        reg_memory_space: false,
         assign_stmt: false,
         arrow_assign: false,
         guarded_stmt: false,
@@ -233,6 +240,7 @@ impl BackendCapabilities {
             derivation_blocks: true,
             within: true,
             let_stmt: true,
+            reg_memory_space: true,
             assign_stmt: true,
             arrow_assign: true,
             guarded_stmt: true,
@@ -567,10 +575,48 @@ fn check_stmt(s: &Statement, caps: &BackendCapabilities, out: &mut Vec<String>) 
     check_stmt_body(s, caps, out);
 }
 
+/// Reject a `reg` annotation on a lane with no memory-space model.
+///
+/// 2026-12-06 (typed-asm plan B6): `reg let x = ...` compiled SILENTLY on
+/// the LLVM lane — no pin, no constraint, no diagnostic — so an author who
+/// asked for a physical register got whatever the allocator chose. The
+/// annotation is honest only where codegen reads it; everywhere else it is
+/// a promise the compiler cannot keep, which is a compile error here.
+fn check_reg_annotation(
+    binding: &str,
+    modifiers: &[crate::ast::Annotation],
+    caps: &BackendCapabilities,
+    out: &mut Vec<String>,
+) {
+    if caps.reg_memory_space {
+        return;
+    }
+    if !modifiers.iter().any(|m| m.name == "reg") {
+        return;
+    }
+    out.push(format!(
+        "{} does not support the `reg` memory-space annotation\n  \
+         why: `reg` asks codegen to keep `{}` in a machine register, and \
+         this target has no memory-space model to honour it — the \
+         annotation would be ignored, leaving the value's placement to the \
+         allocator.\n  fix: drop `reg` on this target, or pin a register \
+         explicitly where the target exposes one (a `.bad` unit's `pin`/\
+         `declarations`, or the `Asm#` operand contract for a value that \
+         must ride a specific register).",
+        caps.name, binding
+    ));
+}
+
 fn check_stmt_binding(s: &Statement, caps: &BackendCapabilities, out: &mut Vec<String>) -> bool {
     match s {
-        Statement::Let { expr, .. } => {
+        Statement::Let {
+            name,
+            expr,
+            modifiers,
+            ..
+        } => {
             require(caps.let_stmt, "let bindings", caps, out);
+            check_reg_annotation(name, modifiers, caps, out);
             if let Some(x) = expr {
                 check_expr(x, caps, out);
             }
@@ -802,5 +848,45 @@ mod tests {
     fn count_false_fields(c: &BackendCapabilities) -> usize {
         // Debug-format field counting keeps this honest without reflection.
         format!("{:?}", c).matches("false").count()
+    }
+
+    /// A program whose single binding carries the `reg` annotation — the
+    /// shape the parser produces for `reg let x = 1`.
+    fn reg_annotated_program() -> Vec<TopLevel> {
+        txn_with(vec![Statement::Let {
+            name: "x".into(),
+            names: vec![],
+            ty: None,
+            expr: Some(Expr::Decimal(1)),
+            modifiers: vec![crate::ast::top::Annotation {
+                name: "reg".into(),
+                value: None,
+            }],
+        }])
+    }
+
+    /// 2026-12-06 (typed-asm plan B6 / INV-15): `reg` on a lane with no
+    /// memory-space model is a compile error naming both remedies — never
+    /// the silent no-op that shipped (no pin, no constraint, no diagnostic).
+    #[test]
+    fn reg_is_rejected_on_the_llvm_lane_with_a_remedy() {
+        let prog = reg_annotated_program();
+        let errs = validate_program(&prog, &crate::backend::llvm::CAPABILITIES);
+        assert_eq!(errs.len(), 1, "one diagnostic, got {errs:?}");
+        let msg = &errs[0];
+        // The message must be actionable: what (the annotation), the binding
+        // it names, and BOTH escapes (.bad pin, Asm# operand contract).
+        for needle in ["`reg`", "`x`", "pin", "Asm#"] {
+            assert!(msg.contains(needle), "message must name {needle}: {msg}");
+        }
+    }
+
+    /// Plan B6: CIRCT's memory policy consumes `reg` (`MemHint::Reg`), so
+    /// the annotation must keep compiling there — the fix is lane-scoped.
+    #[test]
+    fn reg_still_works_on_accel_lanes() {
+        let prog = reg_annotated_program();
+        let errs = validate_program(&prog, &CIRCT);
+        assert!(errs.is_empty(), "CIRCT must accept `reg`, got {errs:?}");
     }
 }

@@ -40,6 +40,10 @@ pub const CAPABILITIES: crate::backend::capabilities::BackendCapabilities =
         casts: true,
         deref_addr_of: true,
         let_stmt: true,
+        // 2026-12-06 (plan B6): the VM is a stack machine with no register
+        // model; `reg` there is inert but the tamer lane is out of this
+        // plan's scope, so it stays accepted until the VM surface audit.
+        reg_memory_space: true,
         assign_stmt: true,
         guarded_stmt: true,
         term_endprogram: true,

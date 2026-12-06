@@ -169,6 +169,9 @@ impl CirctBackend {
             tuple_list_literals: true,
             casts: true,
             let_stmt: true,
+            // 2026-12-06 (plan B6): consumed by circt::mem_policy
+            // (`MemHint::Reg`), so the annotation is honoured here.
+            reg_memory_space: true,
             assign_stmt: true,
             guarded_stmt: true,
             term_endprogram: true,
