@@ -4931,50 +4931,103 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
                     }
                     _ => false,
                 };
-                let compatible =
-                    if vector_literal || sized_literal || float_literal || index_construction {
-                        true
-                    } else if types_compatible(declared, &inferred, ctx) {
-                        true
-                    } else if expr.as_ref().is_some_and(|value_expr| {
-                        // 2026-11-22 (issues #153/#154/#155): a Float-typed
-                        // value (a call result, an arithmetic chain) bound to
-                        // a wider Float variant — the width lane lands the
-                        // declaration. Kept INSIDE the chain (not an `else
-                        // if let`) so the generic-constructor fallback below
-                        // still runs for every value-bearing let.
-                        float_variant_admissible(declared, &inferred, value_expr, ctx)
-                    }) {
-                        true
-                    } else {
-                        // 2026-07-31: `let lb: ListBuffer<Int> = ListBuffer {...}`
-                        // — a generic-struct constructor infers the bare type; the
-                        // declared type application pins the type params.
-                        match (declared, &inferred) {
-                            (Type::Applied(dn, _), Type::Custom(inm)) => dn == inm,
-                            // 2026-08-01 (D3): a generic struct literal now infers
-                            // as the Applied form with type-param placeholders
-                            // (`HashMapEntry<K, V>`, `ListBuffer<T>`) — same base
-                            // accepts; the declared type's concrete args are pinned
-                            // by the mono instantiation.
-                            (Type::Applied(dn, _), Type::Applied(inm, _)) => dn == inm,
-                            // 2026-08-16 (Phase 3e, SPEC §17.1): `Bit<N>` ↔ `Bits`
-                            // unification — `Bits` (bare, no width) is the FLEXIBLE
-                            // bit type (Type::Bits(0)), and it accepts a value of
-                            // any `Bit<N>`. A declared `Bit<N>` accepts an inferred
-                            // `Bits(0)` (the flexible value's width is pinned by the
-                            // declaration). Equal widths stay compatible. This is
-                            // the "Bit<N>↔Bits unified" hierarchy fact: there is no
-                            // separate `Bits` type, only the width-0 flexible form.
-                            (Type::Bits(a), Type::Bits(b)) => *a == 0 || *b == 0 || a == b,
-                            _ => false,
-                        }
-                    };
+                // 2026-12-06 (typed-asm plan C3): `let n: Int in 0..W = raw;`
+                // — the refinement's construction rule. A literal inside the
+                // bound is its own proof (`sized_literal` above); a runtime
+                // value needs the bound STATED as a dominating guard, which
+                // the proof engine discharges from the guards in scope. The
+                // type then carries the fact (C2), so the guard is stated
+                // once, where the value is made — not at every use.
+                let range_construction = match (declared, expr.as_ref()) {
+                    (Type::Constrained(_, BitRange::Range(lo, hi)), Some(e)) => {
+                        let goal = Expr::BinaryOp(
+                            BinaryOpKind::And,
+                            Box::new(Expr::BinaryOp(
+                                BinaryOpKind::Ge,
+                                Box::new(e.clone()),
+                                Box::new(Expr::Decimal(*lo as i64)),
+                            )),
+                            Box::new(Expr::BinaryOp(
+                                BinaryOpKind::Lt,
+                                Box::new(e.clone()),
+                                Box::new(Expr::Decimal(*hi as i64)),
+                            )),
+                        );
+                        matches!(
+                            crate::proof_engine::callgate::prove_precondition(
+                                &goal,
+                                &ctx.known_facts
+                            ),
+                            crate::proof_engine::callgate::Verdict::Proven
+                        )
+                    }
+                    _ => false,
+                };
+                let compatible = if vector_literal
+                    || sized_literal
+                    || float_literal
+                    || index_construction
+                    || range_construction
+                {
+                    true
+                } else if types_compatible(declared, &inferred, ctx) {
+                    true
+                } else if expr.as_ref().is_some_and(|value_expr| {
+                    // 2026-11-22 (issues #153/#154/#155): a Float-typed
+                    // value (a call result, an arithmetic chain) bound to
+                    // a wider Float variant — the width lane lands the
+                    // declaration. Kept INSIDE the chain (not an `else
+                    // if let`) so the generic-constructor fallback below
+                    // still runs for every value-bearing let.
+                    float_variant_admissible(declared, &inferred, value_expr, ctx)
+                }) {
+                    true
+                } else {
+                    // 2026-07-31: `let lb: ListBuffer<Int> = ListBuffer {...}`
+                    // — a generic-struct constructor infers the bare type; the
+                    // declared type application pins the type params.
+                    match (declared, &inferred) {
+                        (Type::Applied(dn, _), Type::Custom(inm)) => dn == inm,
+                        // 2026-08-01 (D3): a generic struct literal now infers
+                        // as the Applied form with type-param placeholders
+                        // (`HashMapEntry<K, V>`, `ListBuffer<T>`) — same base
+                        // accepts; the declared type's concrete args are pinned
+                        // by the mono instantiation.
+                        (Type::Applied(dn, _), Type::Applied(inm, _)) => dn == inm,
+                        // 2026-08-16 (Phase 3e, SPEC §17.1): `Bit<N>` ↔ `Bits`
+                        // unification — `Bits` (bare, no width) is the FLEXIBLE
+                        // bit type (Type::Bits(0)), and it accepts a value of
+                        // any `Bit<N>`. A declared `Bit<N>` accepts an inferred
+                        // `Bits(0)` (the flexible value's width is pinned by the
+                        // declaration). Equal widths stay compatible. This is
+                        // the "Bit<N>↔Bits unified" hierarchy fact: there is no
+                        // separate `Bits` type, only the width-0 flexible form.
+                        (Type::Bits(a), Type::Bits(b)) => *a == 0 || *b == 0 || a == b,
+                        _ => false,
+                    }
+                };
                 if !compatible {
                     let coercible = expr
                         .as_ref()
                         .map_or(false, |e| try_coerce_via_parse(e, &inferred, declared, ctx));
                     if !coercible {
+                        // 2026-12-06 (typed-asm plan C3): a refinement's
+                        // failure is a MISSING PROOF, not a type clash — name
+                        // the guard that discharges it, not "add a cast" (a
+                        // cast would erase precisely the fact asked for).
+                        if let Type::Constrained(_, BitRange::Range(lo, hi)) = declared {
+                            return Err(TypeError::InvalidOperation {
+                                operation: format!("let '{}'", name),
+                                type_name: format!(
+                                    "`{inferred}` is a runtime value and `{declared}` needs \
+                                     proof that it lies in {lo}..{hi}; no guard in scope \
+                                     establishes it. Initialize with a literal in that range, \
+                                     or bind under a guard (`when <value> >= {lo} {{ when \
+                                     <value> < {hi} {{ ... }} }}`) — the type then carries the \
+                                     bound, so the guard is written once"
+                                ),
+                            });
+                        }
                         return Err(TypeError::TypeMismatch {
                             expected: format!("{}", declared),
                             found: format!("{}", inferred),
@@ -14890,6 +14943,54 @@ mod numeric_range_tests {
     #[test]
     fn range_literal_at_upper_bound_is_rejected() {
         assert!(check(&program(64)).is_err(), "64 is outside 0..64");
+    }
+
+    /// 2026-12-06 (typed-asm plan C3 / INV-16): a runtime value constructs a
+    /// range type ONLY under a guard that establishes both halves of the
+    /// bound. The guard is written once, where the value is made; the type
+    /// carries it from there (C2), so no use site re-checks.
+    ///
+    /// The count is a PARAMETER on purpose: a `let x: Int = 70;` derives
+    /// `x >= 0` from its literal, which would prove the lower half without
+    /// the guard and hide whether the guard rule works at all.
+    #[test]
+    fn range_construction_under_a_guard_is_accepted() {
+        let src = "txn go(raw: Int) [raw >= 0][raw < 2000] {\n\
+                       when raw < 64 {\n\
+                           let n: Int in 0..64 = raw;\n\
+                           term;\n\
+                       };\n\
+                   };\n";
+        check(src).expect("precondition has the floor, guard the ceiling");
+    }
+
+    /// Half a guard is not a proof: the upper bound alone leaves a negative
+    /// count admissible, so the construction must be refused.
+    #[test]
+    fn range_construction_with_half_a_guard_is_rejected() {
+        let src = "txn go(raw: Int) [raw < 1000][raw < 2000] {\n\
+                       when raw < 64 {\n\
+                           let n: Int in 0..64 = raw;\n\
+                           term;\n\
+                       };\n\
+                   };\n";
+        assert!(check(src).is_err(), "an unproven lower bound must not type");
+    }
+
+    /// A bare runtime value is refused with the guard form in the message —
+    /// not with "add a cast", which would erase the fact being requested.
+    #[test]
+    fn range_construction_without_a_guard_names_the_fix() {
+        let src = "txn go(raw: Int) [raw >= 0][raw < 2000] {\n\
+                       let n: Int in 0..64 = raw;\n\
+                       term;\n\
+                   };\n";
+        let err = check(src).expect_err("unguarded construction must fail");
+        let msg = format!("{}", err[0]);
+        assert!(
+            msg.contains("when") && msg.contains("0..64"),
+            "the diagnostic must show the guard form: {msg}"
+        );
     }
 
     /// A lower-bounded range (a field offset, a loop start) rejects values
