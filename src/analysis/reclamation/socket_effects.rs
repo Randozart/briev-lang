@@ -334,6 +334,17 @@ mod tests {
             plan.transfer_returns.contains("escaping"),
             "the returned allocation is transferred to the caller: {plan:?}"
         );
-        assert!(plan.barriers.contains("shadowed"), "{plan:?}");
+        // 2026-12-06: the implicit-receiver member `Packet::hidden` is modeled
+        // (receiver = params[0], `storage` reads through it), so
+        // `packet.hidden()` dispatches to the member — never to the same-named
+        // free function — and `shadowed` returns the fresh storage it
+        // allocated, exactly like `escaping`. Before the member was modeled,
+        // the call captured every local and `shadowed` was conservatively a
+        // barrier.
+        assert!(plan.known.contains("Packet::hidden"), "{plan:?}");
+        assert!(
+            plan.transfer_returns.contains("shadowed"),
+            "the member shadows the free function and transfers its result: {plan:?}"
+        );
     }
 }

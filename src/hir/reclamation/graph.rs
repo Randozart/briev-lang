@@ -60,6 +60,18 @@ pub(super) struct Graph {
     /// 2026-12-05 (#223): mirror of the AST graph field — top-level defns
     /// whose direct self-calls are all in tail position.
     pub(super) self_tail: BTreeSet<String>,
+    /// 2026-12-06: mirror of the AST graph field — synthetic callables for
+    /// implicit-receiver member defns, mapped to the receiver field names.
+    pub(super) implicit_receivers: BTreeMap<String, Vec<String>>,
+    /// 2026-12-06: mirror of the AST graph field — parameter indices whose
+    /// values are stored into an incoming receiver (entry-export coverage).
+    pub(super) publish_exports: BTreeMap<String, BTreeSet<usize>>,
+    /// 2026-12-06: mirror of the AST graph field — owners with a stored value
+    /// that is not one of their parameters (barrier retained).
+    pub(super) publish_uncovered: BTreeSet<String>,
+    /// 2026-12-06: mirror of the AST graph field — synthesized call images,
+    /// excluded from the escape proof.
+    pub(super) image_nodes: BTreeSet<Node>,
 }
 
 impl Default for Graph {
@@ -97,6 +109,10 @@ impl Default for Graph {
             publication: Default::default(),
             publish_call_args: BTreeMap::new(),
             self_tail: BTreeSet::new(),
+            implicit_receivers: BTreeMap::new(),
+            publish_exports: BTreeMap::new(),
+            publish_uncovered: BTreeSet::new(),
+            image_nodes: BTreeSet::new(),
         }
     }
 }
@@ -132,9 +148,17 @@ impl Graph {
         node
     }
 
+    /// 2026-12-06: mirror of the AST `Graph::external_storage` — an
+    /// externally supplied boundary root summarizes arbitrary reachable
+    /// storage; its self-edge preserves provenance through any number of
+    /// field/raw loads before publication. Only boundary roots get it.
+    pub(super) fn external_storage(&mut self, root: Node) {
+        self.memory[root].insert(root);
+    }
+
     pub(super) fn seed_incoming_storage(&mut self, owner: &str) {
         for param in self.callables[owner].params.clone() {
-            self.memory[param].insert(param);
+            self.external_storage(param);
             self.inexact_constants.insert(param);
         }
     }
@@ -154,6 +178,13 @@ impl Graph {
             return *node;
         }
         let node = self.root();
+        // 2026-12-06: mirror the AST `Graph::global` — a module global is a
+        // boundary root summarizing arbitrary reachable storage (its memory is
+        // a self-edge). Without the seed, a store that projects through a
+        // global reached via a parameter (e.g. `ledger.items <- e` where
+        // `ledger` is a global) was invisible to the HIR escape proof, so the
+        // HIR classified a growing member as a region while the AST barred it.
+        self.external_storage(node);
         self.inexact_constants.insert(node);
         self.globals.insert(name.into(), node);
         node
@@ -319,6 +350,11 @@ impl Graph {
             ..Default::default()
         };
         for root in &escaped {
+            // 2026-12-06: mirror of the AST skip — a synthesized call image is
+            // not storage the owner allocates.
+            if self.image_nodes.contains(root) {
+                continue;
+            }
             if let Some(owner) = self.allocation_owner.get(root) {
                 plan.escape_barriers.insert(owner.clone());
             }

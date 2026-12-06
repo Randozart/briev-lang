@@ -1498,3 +1498,52 @@ Valgrind `--leak-check=full`: ~0 per-iteration bytes lost (the residual
 constant ~230 bytes in 10 blocks is `arg()`'s process-lifetime copy of argv on
 the module-global variant); outputs match the reference for every case, and
 the no-global (entry-region) variant stays correct and valgrind-clean.
+
+## Publisher entry exports + implicit-receiver modeling (2026-12-06, #223)
+
+Two classification-evidence gaps kept the codebender turn path on plain
+`malloc` (183 `BARRIER` functions in the emitted IR):
+
+- **Implicit-receiver member defns were unclassified.** `defn set_event(v) {
+  event = v; }` mentions the receiver only through bare field identifiers, so
+  both walks registered a shadow entry and every `p.set_event(…)` was an
+  unresolved method call: capture + `unsupported`, which propagates through
+  every caller's closure. Both walks now register a synthetic callable whose
+  `params[0]` is the receiver (`self`); a bare field read is a `FieldLoad`
+  from it and a bare field store a `FieldStore` on it, so the publication
+  analysis sees the call exactly like `p.event = v`. The synthetic still
+  shadows a same-named free function.
+- **A publisher suspended its whole call subtree.** A callable that stores a
+  value into an incoming receiver is a barrier, and `__briev_region_suspend`
+  nulls `current`, so every allocation below (including transfer-region
+  results dropped at a null parent) had no owner. `ReclamationPlan.
+  publish_exports` now maps a publisher to the parameter indices whose values
+  it stores into its incoming receiver; the backend emits
+  `__briev_region_export(ptr %param)` at the publisher's entry and the
+  publisher stops being a barrier. The runtime helper unlinks the value's
+  record from every active frame (freeing only the record; the value lives on,
+  owned by the receiver). `store ptr %v, ptr @global` in a scoped function
+  emits the same export. A computed store (`request = a + b`) or a call site
+  whose value reaches nested allocations (a box/list handle whose fields own
+  storage) keeps the barrier treatment (`publish_uncovered` +
+  `check_export_exactness`): an entry export cannot unlink nested records.
+- **Call images do not bar their owners.** The synthesized per-callable
+  "image" allocation is a modelling artifact; the escape proof skips image
+  nodes, so a producer whose only global-reaching node is its image is
+  demoted while any real escaping allocation still bars it.
+- **HIR `global()` parity.** The AST walk seeds a module global's memory with
+  a self-edge (`external_storage`); the HIR walk did not, which made a grower
+  projecting through a global reached via a parameter invisible to the HIR
+  escape proof. Both walks now share the seed.
+
+Soundness: a value stored into global/incoming memory is unlinked from every
+frame at the store's owner; allocations that survive through an incoming
+parameter still refuse the caller's region, so the refusal cascades up the
+call chain and no frame frees storage a receiver retains.
+
+Measured (codebender TUI probe, 40 turns, frozen fixture, interleaved,
+2 runs): ~190 KB/turn → ~149 KB/turn; barriers 183 → 112. The residual is
+`to_string` results that transfer to a null parent because the turn path
+stays barred by i64 aggregate-handle stores into `%State`; closing it needs
+per-site allocation partitioning (plan:
+`docs/plans/2026-12-06-aggregate-return-escape-partition.md`).

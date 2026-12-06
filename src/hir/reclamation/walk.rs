@@ -109,13 +109,34 @@ fn register_method(
 ) {
     let key = (definition.name.clone(), callable.name.clone());
     graph.methods.insert(key.clone(), None);
-    if !explicit_receiver(definition, callable, field_names) {
+    if callable.kind != HirCallableKind::MemberDefn {
         return;
     }
+    if !definition.type_params.is_empty() || !callable.type_params.is_empty() {
+        return;
+    }
+    if explicit_receiver(definition, callable, field_names) {
+        let mut synthetic = callable.clone();
+        synthetic.name = format!("{}::{}", definition.name, callable.name);
+        register_definition(graph, &synthetic);
+        graph.methods.insert(key, Some(synthetic.name));
+        return;
+    }
+    let name = format!("{}::{}", definition.name, callable.name);
     let mut synthetic = callable.clone();
-    synthetic.name = format!("{}::{}", definition.name, callable.name);
+    synthetic.name = name.clone();
+    synthetic.params.insert(
+        0,
+        super::super::program::HirParam {
+            name: "self".to_string(),
+            ty: Type::Custom(definition.name.clone()),
+        },
+    );
     register_definition(graph, &synthetic);
-    graph.methods.insert(key, Some(synthetic.name));
+    graph
+        .implicit_receivers
+        .insert(name.clone(), field_names.to_vec());
+    graph.methods.insert(key, Some(name));
 }
 
 fn explicit_receiver(
@@ -220,6 +241,7 @@ fn register_result(graph: &mut Graph, name: &str, output: Option<&HirOutput>, vo
     }
     graph.handle_returns.insert(name.into());
     let image = graph.allocation(name);
+    graph.image_nodes.insert(image);
     let result = graph.callables[name].result;
     graph.copy(image, result);
 }
@@ -309,7 +331,10 @@ fn body(graph: &mut Graph, owner: &str, params: &[(String, Type)], statements: &
         result: callable.result,
         param_names,
         alloc_bindings: BTreeSet::new(),
+        implicit_receiver: None,
+        implicit_fields: BTreeSet::new(),
     };
+    builder.bind_implicit_receiver();
     builder.statements(statements);
 }
 
@@ -321,9 +346,35 @@ struct Builder<'a> {
     result: Node,
     param_names: BTreeSet<String>,
     alloc_bindings: BTreeSet<String>,
+    /// 2026-12-06: receiver node + field names for an implicit-receiver
+    /// member. Mirrors the AST Builder fields.
+    implicit_receiver: Option<Node>,
+    implicit_fields: BTreeSet<String>,
 }
 
 impl Builder<'_> {
+    /// 2026-12-06: mirror of the AST `bind_implicit_receiver`.
+    fn bind_implicit_receiver(&mut self) {
+        let Some(fields) = self.graph.implicit_receivers.get(self.owner).cloned() else {
+            return;
+        };
+        let Some(receiver) = self.bindings.get("self").copied() else {
+            return;
+        };
+        self.implicit_receiver = Some(receiver);
+        for field in fields {
+            self.implicit_fields.insert(field.clone());
+            if self.bindings.contains_key(&field) {
+                continue;
+            }
+            let node = self.graph.node();
+            self.graph
+                .constraints
+                .push(Constraint::FieldLoad(receiver, field.clone(), node));
+            self.bindings.insert(field, node);
+        }
+    }
+
     fn binding(&mut self, name: &str) -> Node {
         if let Some(node) = self.bindings.get(name) {
             return *node;
@@ -488,7 +539,66 @@ impl Builder<'_> {
                 self.alloc_bindings.insert(name.clone());
             }
         }
+        self.record_publish_value(target, value_expr);
         self.assign(target, value, allocating);
+    }
+
+    /// 2026-12-06: mirror of the AST `record_publish_value`.
+    fn record_publish_value(&mut self, target: &HirExpr, value_expr: &HirExpr) {
+        let Some(receiver) = self.publish_receiver_index(target) else {
+            return;
+        };
+        if let HirExprKind::Identifier(name) = &value_expr.kind {
+            if let Some(index) = self.parameter_index(name) {
+                self.graph
+                    .publish_exports
+                    .entry(self.owner.into())
+                    .or_default()
+                    .insert(index);
+                self.graph.publication.store(self.owner, receiver);
+                return;
+            }
+        }
+        if self.value_may_own_storage(value_expr) {
+            self.graph.publication.store(self.owner, receiver);
+            self.graph.publish_uncovered.insert(self.owner.into());
+        }
+    }
+
+    /// 2026-12-06: mirror of the AST `value_may_own_storage`.
+    fn value_may_own_storage(&self, expr: &HirExpr) -> bool {
+        match &expr.kind {
+            HirExprKind::Literal(HirLiteral::Int(_) | HirLiteral::TaggedInt(..))
+            | HirExprKind::Literal(HirLiteral::Float(_))
+            | HirExprKind::Literal(HirLiteral::Bool(_))
+            | HirExprKind::Literal(HirLiteral::Char(_)) => false,
+            HirExprKind::Identifier(name) => self
+                .types
+                .get(name)
+                .map(|ty| !scalar_result(self.graph, ty))
+                .unwrap_or(true),
+            _ => self
+                .expression_type(expr)
+                .map(|ty| !scalar_result(self.graph, &ty))
+                .unwrap_or(true),
+        }
+    }
+
+    /// The incoming parameter index a store target projects through, if any.
+    fn publish_receiver_index(&self, target: &HirExpr) -> Option<usize> {
+        match &target.kind {
+            HirExprKind::Field { receiver, .. } => match projection_root_and_path(receiver) {
+                Some((root, _)) => match &root.kind {
+                    HirExprKind::Identifier(name) => self.parameter_index(name),
+                    _ => None,
+                },
+                None => None,
+            },
+            HirExprKind::Identifier(name) if self.implicit_fields.contains(name) => {
+                self.parameter_index("self")
+            }
+            _ => None,
+        }
     }
 
     fn statement_arm(&mut self, value: Node, arm: &HirStmtMatchArm) {
@@ -500,6 +610,19 @@ impl Builder<'_> {
 
     fn assign(&mut self, target: &HirExpr, value: Node, allocating: bool) {
         if let HirExprKind::Identifier(name) = &target.kind {
+            // 2026-12-06: a bare store to an implicit receiver's field is a
+            // store through the receiver. Mirrors the AST `assign`.
+            if let Some(receiver) = self.implicit_receiver {
+                if self.implicit_fields.contains(name) {
+                    if allocating {
+                        self.graph.publication.store(self.owner, 0);
+                    }
+                    self.graph
+                        .constraints
+                        .push(Constraint::FieldStore(receiver, name.clone(), value));
+                    return;
+                }
+            }
             let target = self.binding(name);
             self.graph.copy(value, target);
             return;
@@ -1354,7 +1477,13 @@ impl Builder<'_> {
         self.capture(&values);
         self.unsupported();
         if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-            eprintln!("reclamation HIR unsupported {}", self.owner);
+            eprintln!(
+                "reclamation HIR method gap owner={} method={} receiver_type={:?} expr={:?}",
+                self.owner,
+                name,
+                self.expression_type(receiver),
+                receiver.kind
+            );
         }
         self.graph.unknown_value()
     }
@@ -1367,11 +1496,40 @@ impl Builder<'_> {
         if let Some(target) = self.free_member_target(name, arguments) {
             let result = self.call_nodes(&target, &args);
             self.record_publish_call(&target, arguments);
+            self.check_export_exactness(&target, &args);
             return result;
         }
         let result = self.call_nodes(name, &args);
         self.record_publish_call(name, arguments);
+        self.check_export_exactness(name, &args);
         result
+    }
+
+    /// 2026-12-06: mirror of the AST `check_export_exactness`.
+    fn check_export_exactness(&mut self, callee: &str, args: &[Node]) {
+        let Some(indices) = self.graph.publish_exports.get(callee).cloned() else {
+            return;
+        };
+        for index in indices {
+            let Some(node) = args.get(index) else { continue };
+            if self.value_reaches_nested_allocation(*node) {
+                self.graph.publish_uncovered.insert(callee.to_string());
+                return;
+            }
+        }
+    }
+
+    /// Mirror of the AST `value_reaches_nested_allocation`.
+    fn value_reaches_nested_allocation(&self, node: Node) -> bool {
+        let reached = self.graph.reachable(self.graph.points[node].iter());
+        reached.iter().any(|root| {
+            self.graph.allocation_owner.contains_key(root)
+                && self
+                    .graph
+                    .reachable([*root])
+                    .iter()
+                    .any(|inner| *inner != *root && self.graph.allocation_owner.contains_key(inner))
+        })
     }
 
     /// 2026-11-11: include backend-inserted helper effects from the shared

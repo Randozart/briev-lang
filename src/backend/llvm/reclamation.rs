@@ -13,9 +13,13 @@ pub(super) fn lower(
     plan: &ReclamationPlan,
     iteration_lowered: &BTreeSet<String>,
 ) -> String {
-    if (!plan.entry_region && plan.regions.is_empty())
+    // 2026-12-06: entry exports are meaningful only when frames can exist, but
+    // the calls still need the runtime appended, so the gate must run whenever
+    // a publisher export is declared.
+    let exports_declared = !plan.publish_exports.is_empty();
+    if ((!plan.entry_region && plan.regions.is_empty() && !exports_declared)
         || module.contains("musttail ")
-        || !has_heap_calls(&module)
+        || (!has_heap_calls(&module) && !exports_declared))
     {
         return module;
     }
@@ -30,6 +34,8 @@ pub(super) fn lower(
         transfer: false,
         header: None,
         iteration_closed: false,
+        exports: Vec::new(),
+        export_index: 0,
     };
     let mut lines = module.lines();
     while let Some(line) = lines.next() {
@@ -106,6 +112,12 @@ struct ModuleLowering<'a> {
     /// 2026-12-05 (#223): the current iteration region is closed (its closure
     /// contains a barrier/grower), so its enter is `enter_closed`.
     iteration_closed: bool,
+    /// 2026-12-06: parameter entry exports for the current definition
+    /// (publisher escape partitioning). Each is (register, llvm type); the
+    /// exports run at the first instruction of the body.
+    exports: Vec<(String, String)>,
+    /// 2026-12-06: unique suffix for the export's inttoptr temporaries.
+    export_index: usize,
 }
 
 impl ModuleLowering<'_> {
@@ -115,6 +127,7 @@ impl ModuleLowering<'_> {
             self.transfer = false;
             self.header = None;
             self.iteration_closed = false;
+            self.exports.clear();
         }
         self.boundaries(line);
         // 2026-12-05 (#223): a branch to the loop header AFTER the header
@@ -133,6 +146,21 @@ impl ModuleLowering<'_> {
                 "  call void @__briev_region_leave(ptr %briev.region.frame)"
             )
             .ok();
+        }
+        // 2026-12-06 (escape partitioning): a pointer value stored into module
+        // global storage outlives every frame; unlink it so no frame teardown
+        // frees storage the global still references. i64 stores are skipped —
+        // the global counters in the stdlib hot paths are integers, and a
+        // handle reaching a global through a setter is covered by that
+        // publisher's entry export.
+        if self.mode.is_some() {
+            if let Some(value) = global_pointer_store(line) {
+                writeln!(
+                    self.output,
+                    "  call void @__briev_region_export(ptr {value})"
+                )
+                .ok();
+            }
         }
         let line = if self.mode.is_some() {
             rewrite_allocator_call(line)
@@ -169,6 +197,17 @@ impl ModuleLowering<'_> {
         self.header = None;
         self.iteration_closed =
             name.is_some_and(|name| self.plan.closed_regions.contains(name));
+        // 2026-12-06 (escape partitioning): a publisher whose stored values
+        // are its own parameters exports them at entry, unlinking them from
+        // every caller frame (see the plan field's note).
+        self.exports.clear();
+        if let Some(indices) = name.and_then(|name| self.plan.publish_exports.get(name)) {
+            let params = parameter_registers(line);
+            self.exports = indices
+                .iter()
+                .filter_map(|index| params.get(*index).cloned())
+                .collect();
+        }
         let changes_effects =
             self.entry || name.is_some_and(|name| self.plan.mutating.contains(name));
         let scoped = matches!(
@@ -212,6 +251,37 @@ impl ModuleLowering<'_> {
             .is_some_and(|mode| !matches!(mode, Mode::Iteration | Mode::ClosedIteration));
         if finishing && line.trim() == "; briev.program_end" {
             writeln!(self.output, "  call void @__briev_region_finish()").ok();
+        }
+        // 2026-12-06: the publisher's entry exports run before the frame
+        // enter, so they see exactly the caller's frame chain.
+        if !self.exports.is_empty() && is_instruction(line) {
+            let exports = std::mem::take(&mut self.exports);
+            for (register, ty) in exports {
+                self.export_index += 1;
+                if ty == "ptr" {
+                    writeln!(
+                        self.output,
+                        "  call void @__briev_region_export(ptr {register})"
+                    )
+                    .ok();
+                    continue;
+                }
+                if !ty.starts_with('i') || !ty[1..].chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                writeln!(
+                    self.output,
+                    "  %briev.export.{}.ptr = inttoptr {ty} {register} to ptr",
+                    self.export_index
+                )
+                .ok();
+                writeln!(
+                    self.output,
+                    "  call void @__briev_region_export(ptr %briev.export.{}.ptr)",
+                    self.export_index
+                )
+                .ok();
+            }
         }
         if self.entry && is_instruction(line) {
             emit_entry(&mut self.output, self.mode.unwrap(), self.iteration_closed);
@@ -321,6 +391,80 @@ fn returned_pointer(line: &str) -> Option<&str> {
     }
     let register = parts.next()?;
     register.starts_with('%').then_some(register)
+}
+
+/// 2026-12-06: parse a definition header's parameter list into
+/// (register, llvm type) pairs, in declaration order. Aggregate and vector
+/// parameters are reported with an empty type so they are skipped (their
+/// values cannot be unlinked by a scalar register). Handles nested
+/// parentheses in attributes (`dereferenceable(25)`), braces in aggregate
+/// types, and multi-line headers.
+fn parameter_registers(header: &str) -> Vec<(String, String)> {
+    let Some(open) = header.find('(') else {
+        return Vec::new();
+    };
+    let mut depth = 1i32;
+    let mut end = None;
+    for (offset, byte) in header[open + 1..].bytes().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(open + 1 + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(end) = end else {
+        return Vec::new();
+    };
+    let mut registers = Vec::new();
+    let mut braces = 0i32;
+    let mut start = open + 1;
+    let mut segments = Vec::new();
+    for (offset, byte) in header[open + 1..end].bytes().enumerate() {
+        match byte {
+            b'{' | b'<' | b'[' => braces += 1,
+            b'}' | b'>' | b']' => braces -= 1,
+            b',' if braces == 0 => {
+                segments.push(&header[start..open + 1 + offset]);
+                start = open + 1 + offset + 1;
+            }
+            _ => {}
+        }
+    }
+    segments.push(&header[start..end]);
+    for segment in segments {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let Some(register) = tokens.iter().rev().find(|token| token.starts_with('%')) else {
+            continue;
+        };
+        let ty = match tokens.first() {
+            Some(token) if *token == "ptr" => "ptr",
+            Some(token)
+                if token.starts_with('i')
+                    && token[1..].chars().all(|c| c.is_ascii_digit()) =>
+            {
+                token
+            }
+            _ => "",
+        };
+        registers.push(((*register).to_string(), ty.to_string()));
+    }
+    registers
+}
+
+/// 2026-12-06: the pointer value of a `store ptr %v, ptr @global`
+/// instruction, if the destination is a module global (SSA values cannot be
+/// spelled `@name`, so a `@` destination is always global memory).
+fn global_pointer_store(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix("store ptr ")?;
+    let (value, target) = rest.split_once(", ptr @")?;
+    value.starts_with('%').then_some(value)
 }
 
 fn is_instruction(line: &str) -> bool {
@@ -832,5 +976,79 @@ attributes #0 = { norecurse }
         assert!(!rewritten.contains("memory("));
         assert!(rewritten.contains("nounwind alwaysinline"));
         assert!(rewritten.contains("\"target-cpu\"=\"x86-64\""));
+    }
+
+    #[test]
+    fn a_publisher_export_unlinks_its_parameter_at_entry() {
+        // 2026-12-06 (escape partitioning): `set_request(v) { st.request = v }`
+        // stores its own parameter into its receiver. The entry export unlinks
+        // the value's record from the caller's frame, so the receiver (state)
+        // keeps it and the caller's frame frees only its own transients.
+        let module = "declare ptr @malloc(i64)\ndefine void @publish(ptr noundef dereferenceable(25) align 8 %st, ptr %v) {\nentry:\n  %slot = getelementptr i8, ptr %st, i64 8\n  store ptr %v, ptr %slot\n  ret void\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("publish".into());
+        plan.publish_exports
+            .entry("publish".into())
+            .or_default()
+            .insert(1);
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
+        let body = ir
+            .split("define void @publish")
+            .nth(1)
+            .expect("publish body");
+        assert!(
+            body.contains("call void @__briev_region_export(ptr %v)"),
+            "{ir}"
+        );
+    }
+
+    #[test]
+    fn an_integer_parameter_export_converts_before_unlinking() {
+        // An i64 handle is the box/collection pointer; the runtime record holds
+        // the raw allocation pointer, so the export sees the same bits.
+        let module =
+            "declare ptr @malloc(i64)\ndefine void @publish(i64 %h) {\nentry:\n  ret void\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("publish".into());
+        plan.publish_exports
+            .entry("publish".into())
+            .or_default()
+            .insert(0);
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
+        let body = ir
+            .split("define void @publish")
+            .nth(1)
+            .expect("publish body");
+        let convert = body.find("inttoptr i64 %h to ptr").expect("inttoptr");
+        let export = body
+            .find("call void @__briev_region_export(ptr %briev.export.")
+            .expect("export");
+        assert!(convert < export, "{ir}");
+    }
+
+    #[test]
+    fn a_module_global_pointer_store_exports_the_value_first() {
+        // A value stored into module-global storage outlives every frame.
+        let module = "declare ptr @malloc(i64)\n@held = global ptr null\ndefine void @keep() {\nentry:\n  %v = call ptr @malloc(i64 8)\n  store ptr %v, ptr @held\n  ret void\n}\n";
+        let mut plan = ReclamationPlan::default();
+        plan.known.insert("keep".into());
+        plan.regions.insert("keep".into());
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
+        let body = ir.split("define void @keep").nth(1).expect("keep body");
+        let export = body
+            .find("call void @__briev_region_export(ptr %v)")
+            .expect("global store export");
+        let store = body.find("store ptr %v, ptr @held").expect("global store");
+        assert!(export < store, "the export must precede the store:\n{ir}");
+    }
+
+    #[test]
+    fn parameter_registers_handle_multiline_aggregate_signatures() {
+        let header = "define { i64, i64 } @f(\nptr noundef align 8 %a,\ni64 %b) {";
+        let params = parameter_registers(header);
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0].0, "%a");
+        assert_eq!(params[1].0, "%b");
+        assert_eq!(params[1].1, "i64");
     }
 }

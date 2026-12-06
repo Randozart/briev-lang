@@ -124,6 +124,7 @@ fn register_result(
     // enter runtime records. Retire with explicit materialization provenance.
     graph.handle_returns.insert(name.into());
     let image = graph.allocation(name);
+    graph.image_nodes.insert(image);
     let result = graph.callables[name].result;
     graph.copy(image, result);
 }
@@ -218,7 +219,23 @@ fn register_typedef(graph: &mut Graph, definition: &crate::ast::TypeDef) {
 // 2026-11-05: concrete explicit-receiver methods participate in the same call
 // graph as free functions. Unsupported members retain a shadowing entry so
 // they can never accidentally dispatch to a same-named free function.
+//
+// 2026-12-06: implicit-receiver members (`defn set_event(v) { event = v; }`)
+// are modeled too, as synthetic callables whose params[0] is the receiver and
+// whose body binds each declared field name to that receiver's field. A bare
+// field read becomes a FieldLoad and a bare field store a FieldStore on the
+// receiver, so the store is seen as publishing into incoming storage exactly
+// like the explicit-receiver spelling `p.event = v`. Without this, every
+// `p.set_x(…)` was an unresolved method call that unclassified its whole
+// caller. Undo by restoring the bare `continue` for implicit members; the
+// shadow entry remains and the call falls back to capture + unsupported.
 fn register_methods(graph: &mut Graph, definition: &crate::ast::TypeDef) {
+    let field_names: Vec<String> = definition
+        .body
+        .slots
+        .iter()
+        .map(|slot| slot.name.clone())
+        .collect();
     for member in &definition.body.members {
         if let TopLevel::Transaction(method) = member {
             graph
@@ -233,13 +250,21 @@ fn register_methods(graph: &mut Graph, definition: &crate::ast::TypeDef) {
         if !definition.type_params.is_empty() || !method.type_params.is_empty() {
             continue;
         }
-        if uses_implicit_receiver(definition, member) {
-            continue;
-        }
-        let Some((_, receiver)) = method.parameters.first() else {
-            continue;
-        };
-        if receiver.universe_key() != Some(definition.name.as_str()) {
+        // 2026-12-06: explicit receiver (`defn get(b: Owner, …)`, no
+        // implicit use) participates as before; every other member defn is an
+        // implicit-receiver method and gets a synthetic receiver-parameter
+        // callable. A member with no parameters at all is implicit too.
+        let explicit = method
+            .parameters
+            .first()
+            .is_some_and(|(_, receiver)| {
+                receiver.universe_key() == Some(definition.name.as_str())
+            })
+            && !uses_implicit_receiver(definition, member);
+        if !explicit {
+            let synthetic = format!("{}::{}", definition.name, method.name);
+            register_implicit_method(graph, definition, method, &field_names, &synthetic);
+            graph.methods.insert(key, Some(synthetic));
             continue;
         }
         let mut callable = method.clone();
@@ -247,6 +272,32 @@ fn register_methods(graph: &mut Graph, definition: &crate::ast::TypeDef) {
         register_definition(graph, &callable);
         graph.methods.insert(key, Some(callable.name));
     }
+}
+
+/// 2026-12-06: register the synthetic receiver-parameter callable for an
+/// implicit-receiver member. The receiver is prepended as `self`, so the
+/// call-site argument list (`receiver + args`) lines up with the callee's
+/// parameters and the ordinary call/copy machinery applies.
+fn register_implicit_method(
+    graph: &mut Graph,
+    definition: &crate::ast::TypeDef,
+    method: &crate::ast::Definition,
+    field_names: &[String],
+    name: &str,
+) {
+    let mut callable = method.clone();
+    callable.name = name.to_string();
+    callable.parameters.insert(
+        0,
+        (
+            "self".to_string(),
+            crate::ast::Type::Custom(definition.name.clone()),
+        ),
+    );
+    register_definition(graph, &callable);
+    graph
+        .implicit_receivers
+        .insert(name.to_string(), field_names.to_vec());
 }
 
 fn uses_implicit_receiver(definition: &crate::ast::TypeDef, member: &TopLevel) -> bool {
@@ -314,7 +365,10 @@ fn body(
         result: callable.result,
         param_names,
         alloc_bindings: BTreeSet::new(),
+        implicit_receiver: None,
+        implicit_fields: BTreeSet::new(),
     };
+    builder.bind_implicit_receiver();
     builder.statements(statements);
 }
 
@@ -331,9 +385,41 @@ struct Builder<'a> {
     /// the callable stayed a reclaimable region (dangling handle). Track
     /// allocation provenance across binds and copies to close that gap.
     alloc_bindings: BTreeSet<String>,
+    /// 2026-12-06: the receiver node when this owner is an implicit-receiver
+    /// member (receiver = params[0]); `implicit_fields` are its declared field
+    /// names. A bare field read is a FieldLoad node bound in `bindings`; a
+    /// bare field store is a FieldStore on the receiver and publishes into it.
+    implicit_receiver: Option<Node>,
+    implicit_fields: BTreeSet<String>,
 }
 
 impl Builder<'_> {
+    /// 2026-12-06: pre-bind an implicit receiver's declared field names.
+    /// `self` (params[0]) is the receiver; each field name resolves to a
+    /// FieldLoad node so bare reads see everything stored through the field,
+    /// and bare stores are emitted as FieldStore on the receiver (see
+    /// `assign`), which the publication analysis sees as publish-into-incoming.
+    fn bind_implicit_receiver(&mut self) {
+        let Some(fields) = self.graph.implicit_receivers.get(self.owner).cloned() else {
+            return;
+        };
+        let Some(receiver) = self.bindings.get("self").copied() else {
+            return;
+        };
+        self.implicit_receiver = Some(receiver);
+        for field in fields {
+            self.implicit_fields.insert(field.clone());
+            if self.bindings.contains_key(&field) {
+                continue;
+            }
+            let node = self.graph.node();
+            self.graph
+                .constraints
+                .push(Constraint::FieldLoad(receiver, field.clone(), node));
+            self.bindings.insert(field, node);
+        }
+    }
+
     fn binding(&mut self, name: &str) -> Node {
         if let Some(node) = self.bindings.get(name) {
             return *node;
@@ -506,7 +592,70 @@ impl Builder<'_> {
                 self.alloc_bindings.insert(name.clone());
             }
         }
+        self.record_publish_value(target, value_expr);
         self.assign(target, value, allocating);
+    }
+
+    /// 2026-12-06 (escape partitioning): a store into an incoming receiver's
+    /// field publishes storage whose lifetime is the receiver's. When the
+    /// stored value is one of this owner's parameters, the backend can unlink
+    /// it at this owner's entry (`__briev_region_export`) — the caller's frame
+    /// then keeps owning everything else. A computed value cannot be unlinked
+    /// at entry, so the owner keeps the barrier treatment.
+    fn record_publish_value(&mut self, target: &Expr, value_expr: &Expr) {
+        let Some(receiver) = self.publish_receiver_index(target) else {
+            return;
+        };
+        if let Expr::Identifier(name) = value_expr {
+            if let Some(index) = self.parameter_index(name) {
+                self.graph
+                    .publish_exports
+                    .entry(self.owner.into())
+                    .or_default()
+                    .insert(index);
+                self.graph.publication.store(self.owner, receiver);
+                return;
+            }
+        }
+        if self.value_may_own_storage(value_expr) {
+            self.graph.publication.store(self.owner, receiver);
+            self.graph.publish_uncovered.insert(self.owner.into());
+        }
+    }
+
+    /// 2026-12-06: can this value expression name heap storage? A scalar
+    /// (Int/Bool/Float/Char/Bit protocol) never owns anything, so storing one
+    /// into a receiver cannot dangle and needs no export. Everything else —
+    /// including a type the reclamation universe cannot resolve — is
+    /// conservatively treated as owning storage.
+    fn value_may_own_storage(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Decimal(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) => false,
+            Expr::Identifier(name) => self
+                .types
+                .get(name)
+                .map(|ty| !scalar_result(self.graph, ty))
+                .unwrap_or(true),
+            _ => self
+                .expression_type(expr)
+                .map(|ty| !scalar_result(self.graph, &ty))
+                .unwrap_or(true),
+        }
+    }
+
+    /// The incoming parameter index a store target projects through, if any.
+    /// Mirrors the roots `assign`/`assign_field` attribute stores to.
+    fn publish_receiver_index(&self, target: &Expr) -> Option<usize> {
+        match target {
+            Expr::Field(root, _) => match projection_root_and_path(root) {
+                Some((Expr::Identifier(name), _)) => self.parameter_index(name),
+                _ => None,
+            },
+            Expr::Identifier(name) if self.implicit_fields.contains(name) => {
+                self.parameter_index("self")
+            }
+            _ => None,
+        }
     }
 
     fn statement_arm(&mut self, value: Node, arm: &crate::ast::StmtMatchArm) {
@@ -518,6 +667,19 @@ impl Builder<'_> {
 
     fn assign(&mut self, target: &Expr, value: Node, allocating: bool) {
         if let Expr::Identifier(name) = target {
+            // 2026-12-06: a bare store to an implicit receiver's field is a
+            // store through the receiver, exactly like `p.field = value`.
+            if let Some(receiver) = self.implicit_receiver {
+                if self.implicit_fields.contains(name) {
+                    if allocating {
+                        self.graph.publication.store(self.owner, 0);
+                    }
+                    self.graph
+                        .constraints
+                        .push(Constraint::FieldStore(receiver, name.clone(), value));
+                    return;
+                }
+            }
             let target = self.binding(name);
             self.graph.copy(value, target);
             return;
@@ -1274,11 +1436,48 @@ impl Builder<'_> {
         if let Some(target) = self.free_member_target(name, arguments) {
             let result = self.call_nodes(&target, &args);
             self.record_publish_call(&target, arguments);
+            self.check_export_exactness(&target, &args);
             return result;
         }
         let result = self.call_nodes(name, &args);
         self.record_publish_call(name, arguments);
+        self.check_export_exactness(name, &args);
         result
+    }
+
+    /// 2026-12-06 (escape partitioning): an entry export is exact only when
+    /// the stored value's storage IS the exported block. A value that reaches
+    /// nested allocations (a box/list handle whose fields own storage) cannot
+    /// be unlinked by the export — the nested records would stay frame-owned
+    /// while the receiver keeps the handle — so such a call site blocks the
+    /// callee's demotion. String/pointer blocks hold no owned pointers and
+    /// pass.
+    fn check_export_exactness(&mut self, callee: &str, args: &[Node]) {
+        let Some(indices) = self.graph.publish_exports.get(callee).cloned() else {
+            return;
+        };
+        for index in indices {
+            let Some(node) = args.get(index) else { continue };
+            if self.value_reaches_nested_allocation(*node) {
+                self.graph.publish_uncovered.insert(callee.to_string());
+                return;
+            }
+        }
+    }
+
+    /// Does any allocation reachable from `node` reach another allocation?
+    /// (Allocation-to-allocation reachability, ignoring the synthesized call
+    /// images, which are modeling artifacts.)
+    fn value_reaches_nested_allocation(&self, node: Node) -> bool {
+        let reached = self.graph.reachable(self.graph.points[node].iter());
+        reached.iter().any(|root| {
+            self.graph.allocation_owner.contains_key(root)
+                && self
+                    .graph
+                    .reachable([*root])
+                    .iter()
+                    .any(|inner| *inner != *root && self.graph.allocation_owner.contains_key(inner))
+        })
     }
 
     /// 2026-11-09: record, for a publisher target, whether this call site passes

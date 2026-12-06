@@ -1,3 +1,107 @@
+## 2026-12-06 — the codebender TUI residual: publishers suspended their call subtree, implicit-receiver members were unclassified (issue #223, PARTIALLY FIXED)
+
+After #221/#222/#223 the codebender TUI still grew ~190 KB/turn on this
+machine's frozen fixture (the campaign measures ~50 KB/turn on its own
+machine). Profiling the scripted TUI under valgrind (2-turn vs 8-turn diff)
+attributed the per-turn growth to:
+
+| site (allocation stack) | per-turn |
+|---|---:|
+| `briev_bits_to_str` ← `builder_string` (std `to_string`) | ~99 KB |
+| `req_msg_obj` (message object strings) | ~48 KB |
+| `tui_window` / substr / read / parse / misc | ~45 KB |
+
+The pin's IR has 183 `BARRIER` functions, including the whole turn path.
+Classification-evidence bugs kept it that way:
+
+1. **Implicit-receiver member defns were unclassified.** `defn set_event(v) {
+   event = v; }` mentions the receiver only through bare field identifiers, so
+   the reclamation walks registered a shadow entry and every `p.set_event(…)`
+   was an unresolved method call: capture + `unsupported`, which propagates
+   through every caller's closure. Codebender has ~2,000 such calls.
+2. **A publisher's whole caller subtree suspended.** A callable that stores a
+   value into an incoming receiver is a barrier; `__briev_region_suspend`
+   nulls `current`, so everything below — including transfer-region results
+   that are then dropped at a null parent — stays plain `malloc` with no
+   owner.
+3. **Call images barred their owners.** Every non-scalar callable carries a
+   synthesized "image" allocation modelling caller-side materialization.
+   Storing a call result in a global made the whole chain's images
+   reachable, so producers were escape barriers even when no real allocation
+   of theirs survived the frame.
+4. **The HIR walk missed the AST's global external-storage seed.** With the
+   implicit-receiver modeling, a grower that projects through a global reached
+   via a parameter (`ledger.items <- e` where `ledger` is a module global) was
+   invisible to the HIR escape proof: the HIR classified the grower as a
+   region while the AST barred it. `Graph::global` in the HIR now seeds the
+   same memory self-edge as the AST (`external_storage`).
+
+### Fix
+
+- **Implicit-receiver modeling (both walks):** a member defn without an
+  explicit owner-typed receiver registers a synthetic callable with the
+  receiver as `params[0]`; the body's bare field identifiers resolve through
+  it (bare read → `FieldLoad`, bare store → `FieldStore` + publish), so the
+  publication analysis sees `p.set_event(v)` exactly like `p.event = v`. The
+  member still shadows a same-named free function.
+- **Publisher entry exports:** `ReclamationPlan.publish_exports` maps a
+  publisher to the parameter indices whose values it stores into its incoming
+  receiver. The backend emits `__briev_region_export(ptr %param)` at such a
+  publisher's entry — the runtime unlinks the value's record from every frame
+  (freeing only the record), so the receiver owns it and no frame frees it.
+  The publisher is no longer a suspend barrier. Computed stores (`request = a
+  + b`) and call sites whose value reaches nested allocations (box/list
+  handles) keep the barrier treatment (`publish_uncovered`), because an entry
+  export cannot unlink nested records.
+- **Global pointer stores:** `store ptr %v, ptr @global` in a scoped function
+  emits an export for `%v` (module globals outlive frames); i64 stores are
+  skipped (hot stdlib counters; handles through setters are covered by the
+  publisher export).
+- **Call images do not bar their owners:** the escape proof skips the
+  synthesized image nodes; any real global-reaching allocation still bars.
+
+`__briev_region_export` + the entry/global-store emission live in
+`src/backend/llvm/reclamation.{rs,ll}`; the classification and export facts in
+`src/analysis/reclamation.{rs,walk.rs}` and `src/hir/reclamation/*`.
+
+### Evidence
+
+Scripted TUI probe (`mem_tui.py`, 40 turns, frozen 60-body fixture, child
+capped at `RLIMIT_AS` 1.5 GB, interleaved within one session, 2 runs each):
+
+| build | idle | after 40 turns | delta/turn |
+|---|---:|---:|---:|
+| pinned `c7af607b9` | 2808/2868 KB | 10432/10492 KB | **~190 KB** |
+| this fix | 2860/2828 KB | 8820/8788 KB | **~149 KB** |
+
+Barriers in the emitted IR: **183 → 112**. Valgrind on the scripted TUI:
+no invalid frees/reads (0 errors); definite+indirect lost drops from
+520,475/178,781 (2 turns) and 1,477,302/229,377 (8 turns) to
+420,977/178,781 and 1,081,209/229,377 — the `req_msg_obj` per-message-object
+site (~48 KB/turn) is gone; the remaining per-turn site is
+`builder_string`/`to_string` (~99 KB/turn).
+
+`/tmp/opencode/repro223.bv` stays flat (1.7–2.0 MB at N=100 k and N=1 M for
+alloc/concat/json). `/tmp/opencode/agg_ret.bv` (fold/concat/json aggregate
+returns): the `fold` case completed at N=200,000 (the pin segfaults at
+N≥100,000 — the barrier blocked tail-call elimination and the recursion ran
+out of stack); valgrind reports 339 B definitely lost in 13 blocks
+(process-lifetime `arg()` copies), 0 B indirect.
+
+### Residual (issue #223)
+
+The remaining ~149 KB/turn is dominated by `to_string` results (~99 KB/turn)
+that transfer to a **null parent**: `stream_step`/`turn_next`/`read_step`
+stay bars because they publish i64 aggregate handles (boxes whose fields own
+storage) into `%State` — an entry export cannot unlink nested records, so
+those publishers keep the barrier treatment (`check_export_exactness` blocks
+the demotion). Closing the residual needs per-site allocation partitioning:
+allocation sites whose value reaches a returned aggregate / incoming /
+carried storage must be permanently untracked (plain `malloc`), so the
+enclosing per-turn/per-iteration region can own everything else. The
+mechanism and its soundness argument are recorded in
+`docs/plans/2026-12-06-aggregate-return-escape-partition.md`.
+
 ## 2026-12-05 — match-arm binding reused by a later `let` stores through the stale handle (invalid IR)
 
 A name bound by a match arm and later declared again with `let` in the same
