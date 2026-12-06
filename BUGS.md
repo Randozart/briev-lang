@@ -1,3 +1,61 @@
+## 2026-12-06 — three open defects found by the typed-asm / shift wave (OPEN)
+
+The wave that landed `Int in lo..hi`, total shift counts, `Asm#` clobbers,
+`ReadPhysReg#`/`WritePhysReg#` and `frame defn` left these three unclosed. Each
+was hit during the work, none blocks it, and each has a stated fix path.
+
+### 1. `BadRegisters::resolve_real` rejects a *portable* register name
+
+`src/backend/bad/registry.rs:417`. It calls `resolve_alias(name, family)` on its
+argument, and that index holds **target spellings** (`rsp` → `sp`), so a portable
+name is looked up as if it were a spelling and misses:
+
+    resolve("sp", "x86_64")      -> Some("%rsp")
+    resolve_real("sp", "x86_64") -> None      // same register, different answer
+
+Hit as a panic during B5a: `physreg_spelling` reported "portable register `sp`
+has no x86_64 spelling" for a register that has one. Worked around in place
+(alias first, then `resolve`); `.bad` lowering has been unaffected because it
+always passes spellings, which is why the trap stayed dormant.
+
+**Fix:** fall back to `exists()`/`resolve()` when the alias lookup misses, then
+run the `.bad` corpus (the whole `config/bad-*.dbvl` path) to confirm no caller
+depended on the miss. Not done here because `resolve_real`'s contract is `.bad`'s
+to change, not the intrinsic tier's.
+
+### 2. The tier1 corpus harness stops at the first failing fixture
+
+`tests/daily_use_smoke.rs:402` (`tier1_corpus_compiles_links_and_runs`). It
+builds and runs fixtures in sorted order and fails fast, so the known-broken
+`match_arm_binding_leak` (2026-12-05, still OPEN) aborts the run before every
+alphabetically-later fixture — including the two added on 2026-12-06
+(`shift_total`, `physreg_roundtrip`), whose goldens therefore had to be verified
+by hand with the harness's own build/run command.
+
+This is the "a gate must assert a positive floor" rule applied to a *sweep*: one
+known defect currently hides every program after it, so new breakage can land
+green-looking. **Fix:** collect all failures and report them together, or hold
+out known-bad fixtures through a manifest with a declared baseline count (the
+pattern `scripts/verify_bodies_corpus.sh` and `scripts/cross_target_ir.sh`
+already use).
+
+### 3. `Asm#` and physical-register argument errors abort instead of diagnosing
+
+`src/backend/llvm/intrinsics.rs` (`emit_asm`, `raw_clobber_decl`,
+`physreg_spelling`). Pre-existing style for the asm tier — the emit path has no
+`Result` channel — extended by B4/B5a. A typo such as
+`Asm#("raw", "nop", "clobbers:%rax")` or `ReadPhysReg#("bogus")` aborts the
+compiler (exit 101, panic text plus a backtrace hint) instead of producing a
+`TypeError` with a span. The text itself is house-style what/why/fix; only the
+delivery is wrong, and an ICE-shaped failure for a typo trains authors to
+distrust the diagnostics.
+
+**Fix:** validate at the typechecker (spans live there) or thread `Result`
+through the intrinsic emitter — the same messages, delivered as diagnostics.
+The register-name check is small: `IntrinsicCall` already knows the arguments.
+
+---
+
 ## 2026-12-05 — contracts are type-checked; four open issues fixed (#213, #201, #207, #209)
 
 ### #213 — `::Length` on an `Int` receiver panicked in codegen

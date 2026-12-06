@@ -5363,9 +5363,48 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
                         Type::Custom(n) => declares_pins(n, ctx),
                         _ => false,
                     });
-            if !types_compatible(&lhs_ty, &rhs_ty, ctx) && !intent_fact {
+            // 2026-12-06 (typed-asm plan C3, assignment half): a range-typed
+            // binding keeps its bound for life, so REASSIGNING it needs the
+            // same proof a `let` needs — the guards in scope. Without this the
+            // language would accept the guard once and then refuse the natural
+            // follow-up (`n = k;` inside the same guard), which is the kind of
+            // asymmetry that pushes authors to cast the fact away.
+            let range_reassign = match &lhs_ty {
+                Type::Constrained(_, BitRange::Range(lo, hi)) => {
+                    let goal = Expr::BinaryOp(
+                        BinaryOpKind::And,
+                        Box::new(Expr::BinaryOp(
+                            BinaryOpKind::Ge,
+                            Box::new(rhs.clone()),
+                            Box::new(Expr::Decimal(*lo as i64)),
+                        )),
+                        Box::new(Expr::BinaryOp(
+                            BinaryOpKind::Lt,
+                            Box::new(rhs.clone()),
+                            Box::new(Expr::Decimal(*hi as i64)),
+                        )),
+                    );
+                    matches!(
+                        crate::proof_engine::callgate::prove_precondition(&goal, &ctx.known_facts),
+                        crate::proof_engine::callgate::Verdict::Proven
+                    )
+                }
+                _ => false,
+            };
+            if !types_compatible(&lhs_ty, &rhs_ty, ctx) && !intent_fact && !range_reassign {
                 let coercible = try_coerce_via_parse(rhs, &rhs_ty, &lhs_ty, ctx);
                 if !coercible {
+                    if let Type::Constrained(_, BitRange::Range(lo, hi)) = &lhs_ty {
+                        return Err(TypeError::InvalidOperation {
+                            operation: "assignment".into(),
+                            type_name: format!(
+                                "this binding is `{lhs_ty}` and keeps its bound for life — \
+                                 `{rhs_ty}` is not known to lie in {lo}..{hi}. Reassign under \
+                                 a guard (`when <value> >= {lo} {{ when <value> < {hi} {{ ... }} }}`), \
+                                 or bind the new value as its own range-typed `let`"
+                            ),
+                        });
+                    }
                     return Err(TypeError::TypeMismatch {
                         expected: format!("{}", lhs_ty),
                         found: format!("{}", rhs_ty),
@@ -15548,5 +15587,50 @@ mod frame_defn_tests {
         let src = "frame defn f() -> Int { term 0; };\n";
         let msg = message(src);
         assert!(msg.contains("never writes"), "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod range_assignment_tests {
+    use super::*;
+
+    fn check(src: &str) -> Result<(), Vec<TypeError>> {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let mut items = p.parse_program().unwrap();
+        let universe = crate::type_universe::TypeUniverse::new();
+        check_program(&mut items, &universe)
+    }
+
+    /// 2026-12-06 (C3, assignment half): reassigning a range-typed binding under
+    /// a guard that establishes the bound is legal — the bound is stated once,
+    /// and the second value inherits it from the same proof.
+    #[test]
+    fn guarded_reassignment_is_accepted() {
+        let src = "txn go(raw: Int) [raw >= 0][raw < 2000] {\n\
+                       let n: Int in 0..64 = 5;\n\
+                       when raw < 64 {\n\
+                           n = raw;\n\
+                       };\n\
+                       term n;\n\
+                   };\n";
+        check(src).expect("the guard proves the reassignment");
+    }
+
+    /// An unguarded reassignment is refused, and the diagnostic names the
+    /// proof obligation rather than the generic type clash.
+    #[test]
+    fn unguarded_reassignment_names_the_obligation() {
+        let src = "txn go() [true][n >= 0] {\n\
+                       let n: Int in 0..64 = 5;\n\
+                       n = 100;\n\
+                       term n;\n\
+                   };\n";
+        let errs = check(src).expect_err("100 is outside the bound");
+        let msg = format!("{}", errs[0]);
+        assert!(
+            msg.contains("keeps its bound for life") && msg.contains("0..64"),
+            "the diagnostic must name the obligation: {msg}"
+        );
     }
 }

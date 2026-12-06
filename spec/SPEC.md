@@ -3728,6 +3728,11 @@ when raw >= 0 {
   where the value is made — not at every use. Half a proof (the ceiling
   without the floor) is rejected, and the diagnostic names the guard form
   rather than suggesting a cast, which would erase the fact requested.
+- **Reassignment keeps the obligation.** A range-typed binding's type
+  describes every value it will ever hold, so `n = expr` needs the same proof
+  the `let` needed — the guards in scope. `n = 100` on `Int in 0..64` is a
+  compile error that names the obligation; the same assignment under
+  `when k < 64` is accepted, because the proof is the guard, written once.
 - **Arithmetic degrades.** An expression over a bounded value has the plain
   carrier type: the sum of two bounded values is not bounded. Re-establish
   the bound by constructing again.
@@ -4196,7 +4201,12 @@ bitcast lane. A finite stand-in such as `-1e30` is not -infinity and silently
 corrupts a running maximum.
 
 **Physical registers.** `ReadPhysReg#("rax")` yields a register's current word;
-`WritePhysReg#("rbx", value)` installs one and yields the value it wrote. Names are
+`WritePhysReg#("rbx", value)` installs one and yields the value it wrote. Both
+carry **one machine word**, so a vector register can be read or written only as a
+word; a class-carrying value at this boundary needs the wide-class work, and until
+then the general-register width is the contract. The intrinsics exist only on lanes
+with a register model — a GPU lane has no architectural register a program may name
+and the tamer VM has no register file, so both refuse the call with a remedy. Names are
 the target's own spellings (or the portable `r0`/`sp`), resolved through the same
 table `.bad` uses (`config/bad-registers.dbvl`) — a name that does not exist on the
 target is a compile error, never a silent no-op. Reads are always legal; a write to
@@ -4221,7 +4231,11 @@ let lo: Int = Asm#("raw", "mul $1", "clobbers:rax,rdx", a);
 
 Operands keep their own class: a floating-point operand is constrained to a
 floating-point register (`x` on x86, `w` on aarch64) at its own width, and every
-other operand takes the target's general-register letter. The class is derived
+other operand takes the target's general-register letter. Two classes carry
+letters today (`fp`, `gpr`); a vector operand uses the general letter and would
+need a `vec128` class, which lands with the wide-class work. The RESULT is always
+one machine word: a template that produces a wider value must write it where the
+program can reach it rather than returning it. The class is derived
 from the value's emitted type, and the letters are configuration
 (`config/asm-operand-classes.dbvl`), so no backend switches on a target name.
 

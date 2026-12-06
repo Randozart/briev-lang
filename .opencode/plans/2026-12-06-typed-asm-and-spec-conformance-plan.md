@@ -309,6 +309,19 @@ absent); Praetor on `src/backend/llvm`, `src/backend/bad`, `src/config.rs`, `src
 | INV-14 | `frame` is a contextual keyword only: an identifier named `frame` still works outside the modifier position | `frame_is_contextual_not_reserved` (a fixture using `frame` as a variable) |
 | INV-10 | Shift-count out-of-range behaviour is stated in SPEC, and — if the precondition option is chosen — a provably out-of-range count is a compile error | `spec_states_shift_count_semantics` (prose check: the sentence exists) + `shift_count_out_of_range_is_rejected` (a compile-fail fixture) |
 | INV-11 | Cross-target: 0 failures on every shipped triple | `scripts/cross_target_ir.sh` |
+| INV-16 | A range type is constructed only from a proof — a literal inside the bound, or guards establishing **both** halves — and a reassignment carries the same obligation | `range_literal_inside_bound_constructs`, `range_literal_at_upper_bound_is_rejected`, `range_construction_under_a_guard_is_accepted`, `range_construction_with_half_a_guard_is_rejected`, `range_construction_without_a_guard_names_the_fix`, `guarded_reassignment_is_accepted`, `unguarded_reassignment_names_the_obligation` |
+| INV-17 | A range binding's bound is a prover path fact in **both** executors, so a consumer spends it instead of re-checking | `range_typed_let_assumes_its_bound_as_a_path_fact`, `untyped_let_adds_no_bound_fact`, `range_typed_let_reaches_the_body_prover_state` |
+| INV-18 | Shift counts are total: a readable count at or beyond the width is a compile error, a dynamic count is clamped and selected, a range-typed count emits no clamp | `literal_shift_at_the_width_is_rejected`, `literal_shift_inside_the_width_is_accepted`, `range_typed_count_is_accepted`, `untyped_dynamic_count_is_accepted`, `tests/tier1/shift_total.bv` + `.golden` |
+| INV-21 | Raw-mode `asm` is a DECLARE surface: a declared clobber reaches the constraint string, and a malformed or empty list is refused | `backend::llvm::intrinsics::raw_clobber_tests::*` |
+
+**Invariant numbering.** Rows INV-1…INV-14 are the plan's original set. INV-16/17/18
+and INV-21 were added as the C-track and the raw-clobber rule landed.
+`docs/architecture/register-and-asm.md` cites the same properties under its own
+labels — its INV-15 *is* INV-9 here (`reg`), its INV-19 is INV-5/INV-6
+(registers), its INV-20 is INV-12/INV-13 (`frame`), its INV-21 is INV-21. This
+table is canonical; a commit message that says "INV-15" for the `reg` rule means
+INV-9.
+
 
 Falsification protocol for the doc gates (INV-1/2/10): delete one name from SPEC (and one
 sentence) and watch each test fail, then restore — the same discipline the C-intrinsic W0
