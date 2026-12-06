@@ -3704,6 +3704,37 @@ when i - 1 < xs.Count#() {
 This is the static counterpart to `check` (§10.2): `check` proves a
 condition at a point, an index type carries a bound through a value.
 
+### 15.4c Numeric range types — `Int in lo..hi`
+
+```briev
+let raw: Int = get_env_int!("K");
+when raw >= 0 {
+    when raw < 64 {
+        let n: Int in 0..64 = raw;   // construction: the guards ARE the proof
+        endprogram 1 << n;           // no width clamp at the shift
+    };
+};
+```
+
+`Int in lo..hi` (and `UInt in lo..hi`) refines its carrier with the fact
+`lo <= x < hi`. The `..=` spelling is accepted and stored half-open.
+
+- **The bound is a fact, never a representation.** The carrier stays `Int`:
+  ABI width, operators, and emitted storage are unchanged, so a range type
+  costs nothing at runtime and every representation site erases it.
+- **Construction is a proof obligation.** The initializer must be a literal
+  inside the bound (the literal is its own proof) or a runtime value under
+  guards that establish **both** halves of it. The guard is written once,
+  where the value is made — not at every use. Half a proof (the ceiling
+  without the floor) is rejected, and the diagnostic names the guard form
+  rather than suggesting a cast, which would erase the fact requested.
+- **Arithmetic degrades.** An expression over a bounded value has the plain
+  carrier type: the sum of two bounded values is not bounded. Re-establish
+  the bound by constructing again.
+- **The bound is spent, not re-checked.** A shift count of type `Int in 0..W`
+  emits no width clamp (§17.4); a call that requires the bound is discharged
+  by the fact, not by a runtime test.
+
 ### 15.4b `checkfree` — the subscript-bounds obligation
 
 ```briev
@@ -4121,6 +4152,15 @@ in `src/intrinsic_signatures.rs` and documented per lane in
 `n == 0`, `n == width` and a negative `n` are all total. `ByteSwap#(x)` reverses
 the operand's own byte order at its own width (`llvm.bswap`) — it is not an
 endianness policy, and there is deliberately no `ToBigEndian#`.
+
+**Shift counting.** `<<` and `>>` treat their count as **total**: a count at
+or beyond the operand width yields `0` for `<<` and the sign fill for `>>`
+(`-8 >> 64 == -1`), never the target's undefined wrap and never a reflexive
+`x << 64 == x`. A count the compiler can read must be inside the operand
+width — on a 64-bit operand `x << 64` is a compile error — and a count typed
+`Int in 0..W` (§15.4c) emits no clamp at all, because its bound is a
+discharged obligation. A dynamic count with no declared bound is clamped and
+selected, so the program remains defined without a proof.
 
 **Arithmetic tier.** `MulHigh#(a, b)` / `UMulHigh#(a, b)` return the high half
 of the full-width product (signed / unsigned reading of the same bits); the
