@@ -376,7 +376,13 @@ total throughout, so no commit leaves a UB window.
 | C4a — literal count ≥ width rejected | `8d32f74c1` | sized-scalar suite caught a first draft that erased `Int<8>` too |
 | C3 — guard-based construction | `59698e102` | half-guard rejected; the first test passed for the wrong reason and was rewritten |
 | C4b — total shift lowering + proven-count elision | `a258d40a0` | 13 clamps → 11 on the typed-count fixture; `3<<64 = 0`, `-8>>64 = -1` |
-| C5 — SPEC §15.4c + §17.4 shift rule | `0e2a9a163` | cross-target sweep 176 programs × 3 triples, 0 failures; determinism clean |
+| B0 — decision record (prove/check/declare, D1–D6) | `d9cbb1415` | two measured corrections recorded (register table already config; `llvm.clmul` absent from LLVM 18/19) |
+| B4 — raw asm clobber declarations | `daf108985` | `"=&r,r,~{memory},~{rax}"` emitted; 4 parse tests; falsified |
+| B5a — `ReadPhysReg#`/`WritePhysReg#` | `a09cb3844` | `={rsp}` / `={rcx},{rcx}`; tier1 fixture; three gates (lane set, SPEC, master reference) each fired as designed |
+| B2 — asm operand classes | `e21086a0e` | float operand → `x` at its own width; cross-target sweep caught the x86-only fixture |
+| B5b — `frame defn` + sp balance | `6097c1a99` | four tests, three falsified; end-to-end frame opens and restores sp |
+| B3 — `ClMul#` | HELD | recorded in `docs/architecture/register-and-asm.md`: LLVM 18 has no `llvm.clmul`, per-target forms need an ungated feature, and the halves need the `Mul#`/`MulHigh#` convention settled. Prerequisite: a per-target feature gate |
+ cross-target sweep 176 programs × 3 triples, 0 failures; determinism clean |
 
 **Measured corrections to this plan's assumptions:**
 

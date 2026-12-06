@@ -103,6 +103,27 @@ measured 2026-12-06 delay it, and neither is a reason to special-case it:
 
 So B3 rides B2 and inherits the class model; it is not a standalone match arm.
 
+**Disposition (2026-12-06).** B2 has landed (operands carry their class), but B3
+is **held** rather than shipped in a form that cannot be verified here, for
+three measured reasons:
+
+1. `llvm.clmul.*` does not exist on the LLVM 18 the CI runs, and the per-target
+   forms (`llvm.x86.pclmulqdq`, `llvm.aarch64.neon.pmull64`, riscv64 `clmul`)
+   each require a target feature that this compiler does not yet gate on — an
+   ungated emission is an illegal instruction on a machine without the feature,
+   which is worse than no intrinsic.
+2. The result is 2× wide with no `i128` in the language, so the halves need a
+   convention. The precedent is `Mul#`/`MulHigh#`: plain op returns the low
+   half, `MulHigh#` the high. Carry-less should follow it — `ClMul#` low,
+   `ClMulHigh#` high — but naming the pair commits the surface, so it is a
+   recorded decision, not an implementation detail.
+3. The portable software path already exists in `lib/std/checksum.bv`; the
+   intrinsic is a performance escape, never a capability.
+
+**Prerequisite for B3**: a per-target feature gate (the capabilities/config
+channel that already answers "can this lane lower X?"), so the intrinsic is
+either emitted legally or refused with a remedy naming the required feature.
+
 ## What `reg` means now
 
 `reg` is a **memory-space annotation**, not a register pin. It is honoured where
