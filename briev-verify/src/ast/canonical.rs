@@ -579,7 +579,13 @@ fn format_callable(out: &mut String, level: usize, keyword: &str, c: &Callable) 
     if let Some(oty) = c.output_type {
         let _ = write!(out, " -> {}", oty);
     }
-    let _ = write!(out, " {}", format_contract(c.contract));
+    // 2026-12-05 (issue #201): `format_contract` returns empty for an omitted
+    // contract, so only add the separating space when there is a contract to
+    // separate.
+    let contract = format_contract(c.contract);
+    if !contract.is_empty() {
+        let _ = write!(out, " {}", contract);
+    }
     if let Some(deriv) = c.derivation {
         let _ = write!(out, " {}", deriv);
     }
@@ -745,11 +751,23 @@ fn format_stmt_into(stmt: &Statement, out: &mut String, level: usize) {
     out.push('\n');
 }
 
-/// 2026-08-05: canonical contract rendering. Always emits `[pre][post]` (an
-/// omitted contract becomes `[true][true]` — still idempotent because the
-/// parser sets `explicit=false` but the formatter output always carries the
-/// brackets). Watchdogs are emitted in a deterministic unit form.
+/// 2026-08-05: canonical contract rendering.
+///
+/// 2026-12-05 (issue #201): an OMITTED contract renders as nothing at all.
+/// The previous form always emitted `[pre][post]`, so a defn with no brackets
+/// became `[true][true]` — which the typechecker rejects as a tautology
+/// ("the contract [true][true] asserts nothing"). The formatter's own doc
+/// comment argued the brackets were needed for idempotence, but the value
+/// that must round-trip is `explicit`, not the bracket text: emitting no
+/// brackets re-parses to `explicit == false`, which formats to no brackets
+/// again. `explicit` is therefore the authority.
+///
+/// A watchdog is still emitted when present (it is authored syntax and only
+/// exists on an explicit contract).
 pub fn format_contract(c: &Contract) -> String {
+    if !c.explicit && c.watchdog.is_none() {
+        return String::new();
+    }
     let mut out = String::new();
     let _ = write!(out, "[{}][{}]", c.pre_condition, c.post_condition);
     if let Some(w) = &c.watchdog {
@@ -877,4 +895,35 @@ fn format_typedef_into(t: &TypeDef, out: &mut String, level: usize) {
     // shared printer (spec form for physical-layout keys, `attr` otherwise).
     print_metadata_clauses(out, &t.body.metadata);
     let _ = write!(out, " }};");
+}
+
+#[cfg(test)]
+mod contract_render_tests {
+    use super::format_contract;
+    use crate::ast::{Contract, Expr};
+
+    /// Invariant 3 (issue #201): an omitted contract renders as NOTHING.
+    ///
+    /// The old renderer always emitted `[pre][post]`, so a contract-less defn
+    /// formatted to `[true][true]` — which the typechecker rejects as a
+    /// tautology, making `brievc fmt` output uncompilable. `explicit` is the
+    /// authority; the bracket text was only ever a proxy for it.
+    #[test]
+    fn contractless_defn_round_trips_without_brackets() {
+        let implicit = Contract::new(Expr::Bool(true), Expr::Bool(true));
+        assert!(!implicit.explicit, "no brackets in source ⇒ explicit == false");
+        assert_eq!(
+            format_contract(&implicit),
+            "",
+            "an omitted contract must render empty, never `[true][true]`"
+        );
+
+        let mut explicit = Contract::new(Expr::Bool(true), Expr::Bool(true));
+        explicit.explicit = true;
+        assert_eq!(
+            format_contract(&explicit),
+            "[true][true]",
+            "an authored contract still renders its brackets"
+        );
+    }
 }
