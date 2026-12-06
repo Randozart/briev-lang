@@ -554,6 +554,72 @@ pub fn emit_intrinsic_call(
         };
     }
 
+    // 2026-12-05 (C-intrinsic tier W1 / plan §D-A1, D-A2): rotate + byteswap —
+    // one hardware op each, with edge semantics that differ from the shift/or
+    // idiom they replace:
+    //   * llvm.fshl/fshr define the count MODULO the width, so n == 0 and
+    //     n >= W are total. The stdlib idiom `(x << n) | (x >> (64 - n))` was
+    //     poison at n == 0 (a shift by the width) and wrong for negative x
+    //     (`>>` is arithmetic, so it ORs sign bits back in).
+    //   * llvm.bswap swaps the operand's OWN width. No endian policy is implied:
+    //     this is not `ToBigEndian#` (a policy name would smuggle a target fact
+    //     through an identifier).
+    // The width comes from the operand's resolved LLVM type (Rule 26), never a
+    // literal i64, and the count is adapted to that width rather than assumed
+    // i64 — the wasm32 Int is i32 and a mixed-width call is invalid IR.
+    let is_rotate = matches!(op_name, "RotateLeft" | "RotateRight");
+    let is_byteswap = op_name == "ByteSwap";
+    if (is_rotate || is_byteswap) && !arg_regs.is_empty() {
+        let int_w = {
+            let t = backend.llvm_type(&arg_regs[0].ty);
+            if t.starts_with('i') {
+                t
+            } else {
+                format!("i{}", backend.ctx.int_bits)
+            }
+        };
+        if is_byteswap {
+            // 8-bit needs no swap; any other non-integer width is a shape the
+            // template cannot express, so return the value unchanged rather
+            // than falling through to a bogus `@ByteSwap` external call.
+            if matches!(int_w.as_str(), "i16" | "i32" | "i64") {
+                writeln!(
+                    out,
+                    "{}{} = call {int_w} @llvm.bswap.{int_w}({int_w} {})",
+                    indent, v, arg_regs[0].name
+                )
+                .ok();
+            } else {
+                writeln!(out, "{}{} = add {int_w} {}, 0", indent, v, arg_regs[0].name).ok();
+            }
+            return BTypedRegister {
+                name: v.to_string(),
+                ty: arg_regs[0].ty.clone(),
+            };
+        }
+        if arg_regs.len() >= 2 {
+            let fsh = if op_name == "RotateLeft" {
+                "fshl"
+            } else {
+                "fshr"
+            };
+            let count_src = backend.llvm_type(&arg_regs[1].ty);
+            let count = backend
+                .convert_int_width(out, indent, &arg_regs[1].name, &count_src, &int_w)
+                .unwrap_or_else(|| arg_regs[1].name.clone());
+            writeln!(
+                out,
+                "{}{} = call {int_w} @llvm.{fsh}.{int_w}({int_w} {}, {int_w} {}, {int_w} {count})",
+                indent, v, arg_regs[0].name, arg_regs[0].name
+            )
+            .ok();
+            return BTypedRegister {
+                name: v.to_string(),
+                ty: arg_regs[0].ty.clone(),
+            };
+        }
+    }
+
     // 2026-09-17 (M2a): Max#/Min# — binary intrinsics. Float uses
     // llvm.maxnum/minnum; 2026-11-06 (§12 W3.1): Int operands lower to the
     // signed compare/select pair (llvm smax/smin intrinsics, LLVM 19+) —

@@ -48,12 +48,19 @@ defn is_power_of_two(x: Int) [true][term == true || term == false] -> Bool {
     term x != 0 && x & (x - 1) == 0;
 };
 
+// 2026-12-05 (C-intrinsic tier W1): these were `(x << n) | (x >> (64 - n))` —
+// POISON at n == 0 (a shift by the full width) and WRONG for negative x, because
+// `>>` in Briev is arithmetic (`ashr`), so the sign bits the shift brings in are
+// OR'd straight back into the low end. `RotateLeft#`/`RotateRight#` lower to
+// llvm.fshl/fshr, whose count is defined modulo the width: total at n == 0 and
+// at n == 64, and sign-correct for any x. See plan
+// .opencode/plans/2026-12-05-c-intrinsic-tier-completion-plan.md §D-A1.
 defn rotate_left(x: Int, n: Int) -> Int {
-    term (x << n) | (x >> (64 - n));
+    term RotateLeft#(x, n);
 };
 
 defn rotate_right(x: Int, n: Int) -> Int {
-    term (x >> n) | (x << (64 - n));
+    term RotateRight#(x, n);
 };
 // ===== SINGLE-BIT ACCESS =====
 

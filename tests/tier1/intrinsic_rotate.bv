@@ -1,0 +1,47 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// intrinsic_rotate — RotateLeft#/RotateRight#, including the cases the shift/or
+// idiom could not express.
+//
+// 2026-12-05 (C-intrinsic tier W1): the previous stdlib bodies were
+//   rotate_left  = (x << n) | (x >> (64 - n))
+//   rotate_right = (x >> n) | (x << (64 - n))
+// which is POISON at n == 0 (a shift by the full width) and WRONG for negative
+// x, because `>>` is arithmetic — the sign bits the shift brings in are OR'd
+// back into the low end. Both are exercised below:
+//   * n == 0 and n == 64  (the poison cases)
+//   * a NEGATIVE operand  (the arithmetic-shift case: old code gave -1, correct is 1)
+// llvm.fshl/fshr define the count modulo the width, so all of them are total.
+//
+// spec: 17.3
+import "std/io.bv";
+
+node entry [beginprogram][true] {
+    // n == 0 and n == 64: the old idiom shifted by the full width (poison).
+    Print#(RotateLeft#(1, 0) as String);
+    Print#("|");
+    Print#(RotateLeft#(1, 64) as String);
+    Print#("|");
+    // A negative operand: `>>` would feed the sign bits back in. 0x8000…0
+    // rotated left by one is 1, not -1. (I64_MIN cannot be a bare literal —
+    // its magnitude overflows i64, so it is written as the same expression
+    // lib/std/constants.bv uses.)
+    Print#(RotateLeft#(0 - 9223372036854775807 - 1, 1) as String);
+    Print#("|");
+    Print#(RotateRight#(1, 1) as String);
+    Print#("|");
+    Print#(RotateLeft#(81985529216486895, 8) as String);
+    Print#("|");
+    // Rotate out and back: identity.
+    Print#(RotateRight#(RotateLeft#(81985529216486895, 13), 13) as String);
+    Print#("|");
+    // ByteSwap# swaps the operand's own width: 0x0100000000000000 -> 1, and the
+    // involution ByteSwap#(ByteSwap#(x)) == x.
+    Print#(ByteSwap#(72057594037927936) as String);
+    Print#("|");
+    Print#(ByteSwap#(ByteSwap#(81985529216486895)) as String);
+    Print#("|");
+    Print#(ByteSwap#(-1) as String);
+    endprogram Print#("");
+};

@@ -253,7 +253,17 @@ Tagged `[legacy]` = registered/unreachable or emitter-only; see notes.
 
 ### Bit manipulation
 
-`BitReverse#` `Popcount#` `LeadingZeros#` `TrailingZeros#`
+`BitReverse#` `Popcount#` `LeadingZeros#` `TrailingZeros#` `RotateLeft#` `RotateRight#`
+`ByteSwap#`
+
+`RotateLeft#(x, n)` / `RotateRight#(x, n)` lower to `llvm.fshl`/`llvm.fshr`: the
+count is defined **modulo the operand's width**, so `n == 0`, `n == width`, and a
+negative `n` are all total (the `(x << n) | (x >> (W - n))` idiom is poison at
+`n == 0` and wrong for negative `x`, because `>>` is arithmetic).
+
+`ByteSwap#(x)` reverses the operand's own byte order at its own width (16/32/64)
+— `llvm.bswap`. There is deliberately no `ToBigEndian#`: endianness is a target
+fact, not an operation, and naming it would smuggle a policy into a value.
 
 ### Logical
 

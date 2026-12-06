@@ -226,6 +226,31 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
             observable: false,
             variadic: false,
         }),
+        // 2026-12-05 (C-intrinsic tier W1, plan §D-A1/D-A2): rotate and
+        // byteswap. Registry keeps `parameters: vec![]` (exact type equality in
+        // the typechecker would reject Int32/Bit<32> callers); the minimum
+        // arity is declared in `declared_min_arity`.
+        "RotateLeft#" => Some(Signature {
+            name: "RotateLeft#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "RotateRight#" => Some(Signature {
+            name: "RotateRight#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
+        "ByteSwap#" => Some(Signature {
+            name: "ByteSwap#",
+            parameters: vec![],
+            return_kind: ReturnKind::Inferred,
+            observable: false,
+            variadic: false,
+        }),
         // ── Logical (unary, no short-circuit) ────────────────────────────
         "Not#" => Some(Signature {
             name: "Not#",
@@ -1178,6 +1203,9 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "Popcount#",
     "LeadingZeros#",
     "TrailingZeros#",
+    "RotateLeft#",
+    "RotateRight#",
+    "ByteSwap#",
     "Not#",
     "Deref#",
     "Index#",
@@ -1319,6 +1347,10 @@ pub fn declared_min_arity(name: &str) -> Option<usize> {
     let arity = match name {
         // Pointer arithmetic / comparison — (ptr, offset | ptr).
         "PtrAdd#" | "PtrSub#" | "PtrDiff#" | "PtrEq#" | "PtrLt#" => 2,
+        // 2026-12-05 (W1): rotate is (value, count); byteswap swaps the
+        // operand's own width and takes only the value.
+        "RotateLeft#" | "RotateRight#" => 2,
+        "ByteSwap#" => 1,
         // Collection block handles — (handle[, n]).
         "Capacity#" | "TrimCap#" | "Load#" | "AtomicLoad#" | "Len#" | "Length#"
         | "GetGlobalId#" | "DlClose#" | "Print#" => 1,

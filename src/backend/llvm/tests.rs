@@ -1367,12 +1367,45 @@ node report [two > 0.0][true] {
     );
 }
 
-/// 2026-10-05 (BUGS.md int-literal-float-init): a DECLARED-type let with an
-/// Int-literal init must CONVERT the register (sitofp) — the A5 binding
-/// label alone produced `store float %t_i64` / `fadd fast float %t_i64`,
-/// invalid IR clang alone rejected. The mini-verifier walks the IR: a
-/// register defined by `add i64`/`= add i64` may never feed a float-typed
-/// operand or store.
+/// 2026-12-05 (C-intrinsic tier W1): rotate and byteswap each lower to ONE
+/// hardware intrinsic with defined edge semantics (llvm.fshl/fshr take the
+/// count modulo the width; llvm.bswap swaps the operand's own width). The old
+/// stdlib idiom was poison at n == 0 and wrong for negative operands.
+#[test]
+fn rotate_and_byteswap_lower_to_one_instruction() {
+    let src = r#"
+node report [true][true] {
+    let a: Int = 1;
+    let b: Int = 64;
+    let r: Int = RotateLeft#(a, b);
+    let s: Int = RotateRight#(a, b);
+    let t: Int = ByteSwap#(a);
+    term;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut backend = LlvmBackend::new();
+    let ir = backend.generate(&items, None);
+    for want in ["@llvm.fshl.i64", "@llvm.fshr.i64", "@llvm.bswap.i64"] {
+        assert!(ir.contains(want), "{want} must be emitted; got:\n{ir}");
+    }
+    for forbidden in ["@RotateLeft(", "@RotateRight(", "@ByteSwap("] {
+        assert!(
+            !ir.contains(forbidden),
+            "{forbidden} must never be emitted (external-call fallthrough); got:\n{ir}"
+        );
+    }
+    // One declaration + at least one call (the node body may be emitted both
+    // standalone and inlined, so the call count is not pinned — the point is
+    // that the CALL is the intrinsic, never the external fallthrough).
+    let fshl_calls = ir
+        .lines()
+        .filter(|l| l.contains("@llvm.fshl.i64") && l.contains("= call "))
+        .count();
+    assert!(fshl_calls >= 1, "no fshl call emitted:\n{ir}");
+}
 #[test]
 fn test_float_let_int_init_converts_register() {
     // The state store keeps the float math live (an unobserved acc folds).

@@ -248,6 +248,24 @@ pub fn execute_intrinsic(
             let a = arg_as_i64(args, 0)?;
             Ok(i64_to_bits(a.trailing_zeros() as i64))
         }
+        // 2026-12-05 (C-intrinsic tier W1): rotate and byteswap, with exactly
+        // the LLVM edge semantics — llvm.fshl/fshr take the count MODULO the
+        // width (`urem`), so n == 0 and negative n are defined; llvm.bswap
+        // swaps the operand's own width (i64 here, the interpreter's word).
+        "RotateLeft#" => {
+            let a = arg_as_i64(args, 0)?;
+            let n = arg_as_i64(args, 1)?;
+            Ok(i64_to_bits(a.rotate_left((n & 63) as u32)))
+        }
+        "RotateRight#" => {
+            let a = arg_as_i64(args, 0)?;
+            let n = arg_as_i64(args, 1)?;
+            Ok(i64_to_bits(a.rotate_right((n & 63) as u32)))
+        }
+        "ByteSwap#" => {
+            let a = arg_as_i64(args, 0)?;
+            Ok(i64_to_bits(a.swap_bytes()))
+        }
 
         // ── Comparison (type-polymorphic) ───────────────────────────
         "Eq#" => exec_cmp(args, |a, b| a == b, |a, b| (a - b).abs() < 1e-10),

@@ -1326,6 +1326,16 @@ impl LlvmBackend {
         writeln!(out, "declare i64 @llvm.cttz.i64(i64, i1) #1").ok();
         writeln!(out, "declare i64 @llvm.abs.i64(i64, i1) #1").ok();
         writeln!(out, "declare i64 @llvm.bitreverse.i64(i64) #1").ok();
+        // 2026-12-05 (C-intrinsic tier W1): rotate (count defined modulo the
+        // width) and byteswap (operand's own width). i32 variants are for
+        // narrow-Int / Bit<32> operands; the emitter picks by resolved width.
+        writeln!(out, "declare i32 @llvm.fshl.i32(i32, i32, i32) #1").ok();
+        writeln!(out, "declare i64 @llvm.fshl.i64(i64, i64, i64) #1").ok();
+        writeln!(out, "declare i32 @llvm.fshr.i32(i32, i32, i32) #1").ok();
+        writeln!(out, "declare i64 @llvm.fshr.i64(i64, i64, i64) #1").ok();
+        writeln!(out, "declare i16 @llvm.bswap.i16(i16) #1").ok();
+        writeln!(out, "declare i32 @llvm.bswap.i32(i32) #1").ok();
+        writeln!(out, "declare i64 @llvm.bswap.i64(i64) #1").ok();
         writeln!(
             out,
             "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1) #1"
