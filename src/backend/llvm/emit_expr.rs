@@ -11244,9 +11244,18 @@ impl LlvmBackend {
         // the pattern name. Without save/restore, a later `let` sharing the name
         // resolves its slot from the stale match-arm binding (an i64 register)
         // instead of the entry-block alloca, producing invalid IR.
+        // 2026-12-05 (#224): a pattern binding writes FIVE name-keyed maps
+        // (see `bind_pattern`). `last_val_temps`/`last_val_types` must be
+        // restored too: a later `let values` resolved its slot from the arm's
+        // binding register (%t47, the loaded payload) instead of its
+        // entry-block alloca and stored THROUGH the value (`store i64 %t68,
+        // ptr %t47` — invalid IR). Saving only the three binding maps left the
+        // stale temporaries behind.
         let saved_bindings = self.fun.let_bindings.clone();
         let saved_bind_types = self.fun.let_binding_types.clone();
         let saved_orig_types = self.fun.let_original_types.clone();
+        let saved_temps = self.fun.last_val_temps.clone();
+        let saved_temp_types = self.fun.last_val_types.clone();
         let mut phi_incoming: Vec<(String, String, crate::ast::Type)> = Vec::with_capacity(n);
         for i in 0..n {
             writeln!(out, "{}:", arm_labels[i]).ok();
@@ -11332,11 +11341,14 @@ impl LlvmBackend {
             phi_incoming.push((reg, pred, ty));
             writeln!(out, "  br label %{}", end_label).ok();
         }
-        // 2026-12-05 (#224): restore the name maps — the match arm's pattern
-        // bindings must not leak into the function's scope.
+        // 2026-12-05 (#224): restore ALL five name maps a pattern binding
+        // writes — the match arm's bindings must not leak into the function's
+        // scope.
         self.fun.let_bindings = saved_bindings;
         self.fun.let_binding_types = saved_bind_types;
         self.fun.let_original_types = saved_orig_types;
+        self.fun.last_val_temps = saved_temps;
+        self.fun.last_val_types = saved_temp_types;
         // 2026-12-01 (#190): restore the saved flag — the heap-placement
         // mandate applies only within the match arm bodies.
         self.fun.match_arm_return_struct = saved_match_arm_return_struct;

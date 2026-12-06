@@ -857,8 +857,24 @@ fn emit_match_statement(
         counter,
         indent,
     };
+    // 2026-12-05 (#224): a pattern binding writes five name-keyed maps (see
+    // `bind_pattern`). This HIR path restored NONE of them, so a later `let`
+    // sharing a binding's name resolved its slot from the ARM's register and
+    // stored THROUGH the value it loaded (`store i64 %t68, ptr %t47`) — invalid
+    // IR. Snapshot before the arm bodies, restore after: the arm's bindings are
+    // scope-local, exactly as in `emit_match`.
+    let saved_bindings = backend.fun.let_bindings.clone();
+    let saved_bind_types = backend.fun.let_binding_types.clone();
+    let saved_orig_types = backend.fun.let_original_types.clone();
+    let saved_temps = backend.fun.last_val_temps.clone();
+    let saved_temp_types = backend.fun.last_val_types.clone();
     emit_match_conditions(backend, out, arms, ast_arms, &ctx);
     emit_match_bodies(backend, out, arms, ast_arms, &ctx);
+    backend.fun.let_bindings = saved_bindings;
+    backend.fun.let_binding_types = saved_bind_types;
+    backend.fun.let_original_types = saved_orig_types;
+    backend.fun.last_val_temps = saved_temps;
+    backend.fun.last_val_types = saved_temp_types;
     // 2026-11-05 (#69 mirror): the merge stays open — the no-match edge
     // and continuing arms always reach it; only explicit
     // predecessor/exhaustiveness tracking may close it.
