@@ -537,6 +537,11 @@ impl<'a> TypecheckContext<'a> {
         if let Type::Constrained(base, _) = lhs {
             return self.resolve_binary_op_binding(kind, base, rhs);
         }
+        // 2026-12-06 (typed-asm plan C4): the same rule from the right — a
+        // bounded operand never changes which operator applies (`x << n`).
+        if let Type::Constrained(base, _) = rhs {
+            return self.resolve_binary_op_binding(kind, lhs, base);
+        }
         // 2026-11-20 (wave-6 W6-2, index types): an index value acts as its
         // unsigned carrier in arithmetic (Goose §15: index types are the
         // bounds proof, arithmetic widens to Int — `xs[i - 1]` is the
@@ -3751,6 +3756,86 @@ fn value_fits_width(v: i64, w: usize, unsigned: bool) -> bool {
 }
 
 /// Infer the type of a binary operation.
+/// Does `bounded` carry the same type as `other` once its bound is erased?
+///
+/// 2026-12-06 (typed-asm plan C4): the operand-compatibility check compares
+/// types by spelling, so a range-typed operand (`Int in 0..64`) would look
+/// foreign next to a plain `Int`. Erasing the bound here keeps the rule "the
+/// bound is a fact, never a representation" true at the one place that
+/// compares spellings.
+fn carrier_matches(bounded: &Type, other: &Type) -> bool {
+    match bounded {
+        // ONLY a range bound erases. `Int<8>` is a narrower representation,
+        // so mixing it with a full-width Int stays an explicit cast (the
+        // sized-scalar admission rule); `Range` is a fact about a value of
+        // the carrier's own type, so it never changes the operator.
+        Type::Constrained(carrier, BitRange::Range(_, _)) => carrier.as_ref() == other,
+        _ => false,
+    }
+}
+
+/// The width a shift's LEFT operand occupies, in bits.
+///
+/// 2026-12-06 (typed-asm plan C4): derived from the type universe (or an
+/// explicit `Int<N>` bound), never from a type name (Rule 19). An unknown
+/// width falls back to the 64-bit word the ABI boxed every scalar at.
+fn shift_operand_width(ty: &Type, ctx: &TypecheckContext) -> u64 {
+    if let Type::Constrained(_, BitRange::Single(w)) = ty {
+        return *w as u64;
+    }
+    ty.universe_key()
+        .and_then(|k| ctx.universe.get(k))
+        .map(|rt| rt.max_bits)
+        .filter(|bits| *bits > 0)
+        .unwrap_or(64)
+}
+
+/// Reject a shift count that is provably outside the operand width.
+///
+/// 2026-12-06 (typed-asm plan C4): two admissions, both proofs — a declared
+/// range whose ceiling fits (`Int in 0..64`) and a literal inside the width.
+/// Anything else is a runtime value the lowering must handle, so it passes
+/// here and becomes total there.
+fn check_shift_count(
+    kind: &BinaryOpKind,
+    lhs_ty: &Type,
+    rhs_ty: &Type,
+    rhs: &Expr,
+    ctx: &TypecheckContext,
+) -> Result<(), TypeError> {
+    let width = shift_operand_width(lhs_ty, ctx);
+    if width == 0 {
+        return Ok(());
+    }
+    if let Type::Constrained(_, BitRange::Range(_, hi)) = rhs_ty {
+        if *hi as u64 <= width {
+            return Ok(());
+        }
+        return Err(shift_count_error(kind, width, &format!("{rhs_ty}")));
+    }
+    let Some(n) = decimal_value(rhs) else {
+        return Ok(());
+    };
+    if n < 0 || (n as u64) >= width {
+        return Err(shift_count_error(kind, width, &n.to_string()));
+    }
+    Ok(())
+}
+
+/// The diagnostic for an out-of-range shift count: what, why, and both fixes.
+fn shift_count_error(kind: &BinaryOpKind, width: u64, count: &str) -> TypeError {
+    TypeError::InvalidOperation {
+        operation: format!("{kind}"),
+        type_name: format!(
+            "a shift count of {count} does not fit this {width}-bit operand — \
+             valid counts are 0..{width}, and every target's shift \
+             instruction is undefined at {width} or beyond. Use a smaller \
+             count, or type the count `Int in 0..{width}` (or prove it with a \
+             guard) so the bound is established once, where the value is made"
+        ),
+    }
+}
+
 fn infer_binary_op(
     kind: &BinaryOpKind,
     lhs: &Expr,
@@ -3762,6 +3847,15 @@ fn infer_binary_op(
     // 2026-11-09: aliases compare as their canonical format (Float16 == Half).
     let lhs_ty = ctx.canonical_alias(&lhs_ty);
     let rhs_ty = ctx.canonical_alias(&rhs_ty);
+
+    // 2026-12-06 (typed-asm plan C4): a shift count is the one operand whose
+    // domain is the OTHER operand's width — and the backend shift instruction
+    // is undefined at or beyond it. A count the compiler can read is judged
+    // here; a dynamic count is made total by the lowering (zero fill for
+    // `<<`, sign fill for `>>`), so no program is ever UB.
+    if matches!(kind, BinaryOpKind::Shl | BinaryOpKind::Shr) {
+        check_shift_count(kind, &lhs_ty, &rhs_ty, rhs, ctx)?;
+    }
 
     // Check type compatibility
     let lhs_str = format!("{}", lhs_ty);
@@ -3807,7 +3901,14 @@ fn infer_binary_op(
         // last-element read. Without this the UInt-vs-Int spelling check
         // would reject it.
         || matches!(lhs_ty, Type::IndexIn(_, _))
-        || matches!(rhs_ty, Type::IndexIn(_, _));
+        || matches!(rhs_ty, Type::IndexIn(_, _))
+        // 2026-12-06 (typed-asm plan C4): a bounded value acts as its CARRIER
+        // in arithmetic from either side — the bound is a fact about the
+        // value, not a second representation, so `x << n` with
+        // `n: Int in 0..64` is the plain-Int operator. The result type is the
+        // carrier (a sum of bounded values is not bounded).
+        || carrier_matches(&lhs_ty, &rhs_ty)
+        || carrier_matches(&rhs_ty, &lhs_ty);
 
     if kind.is_comparison() || kind.is_logical() {
         if lhs_str != rhs_str && !literal_admitted {
@@ -14798,5 +14899,60 @@ mod numeric_range_tests {
         let src = "let n: Int in 4..8 = 3;\n\
                    txn go() [n < 8][n < 8] { term; };\n";
         assert!(check(src).is_err(), "3 is outside 4..8");
+    }
+}
+
+#[cfg(test)]
+mod shift_count_tests {
+    use super::*;
+
+    /// Parse + typecheck a snippet.
+    fn check(src: &str) -> Result<(), Vec<TypeError>> {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let mut items = p.parse_program().unwrap();
+        let universe = crate::type_universe::TypeUniverse::new();
+        check_program(&mut items, &universe)
+    }
+
+    fn shifting(rhs: &str, extra: &str) -> String {
+        format!(
+            "let x: Int = 3;\n{extra}let y: Int = x << {rhs};\n\
+             txn go() [y >= 0][y >= 0] {{ term; }};\n"
+        )
+    }
+
+    /// 2026-12-06 (typed-asm plan C4 / INV-18): shifting by exactly the
+    /// operand width is undefined on every target — the one count the
+    /// compiler can see must be refused, not emitted as poison.
+    #[test]
+    fn literal_shift_at_the_width_is_rejected() {
+        assert!(
+            check(&shifting("64", "")).is_err(),
+            "x << 64 must not compile"
+        );
+    }
+
+    /// The last legal count stays legal: the bound is half-open, not `< 63`.
+    #[test]
+    fn literal_shift_inside_the_width_is_accepted() {
+        check(&shifting("63", "")).expect("x << 63 is defined");
+    }
+
+    /// A count whose own type carries the bound needs no further proof — this
+    /// is the form the lowering can compile without a guard.
+    #[test]
+    fn range_typed_count_is_accepted() {
+        let src = shifting("n", "let n: Int in 0..64 = 5;\n");
+        check(&src).expect("a `0..64` count is in range by construction");
+    }
+
+    /// A dynamic count with no declared bound is accepted: the lowering makes
+    /// it total (zero fill / sign fill), so the program is defined — it is
+    /// not an error just because the compiler cannot see the value.
+    #[test]
+    fn untyped_dynamic_count_is_accepted() {
+        let src = shifting("n", "let n: Int = 5;\n");
+        check(&src).expect("a dynamic count is handled by the lowering");
     }
 }
