@@ -1325,6 +1325,48 @@ node report [a < 0][true] {
     );
 }
 
+/// 2026-12-05 (C-intrinsic tier W0, BUGS.md): `Pow#` was admitted by the LLVM
+/// gate with NO lowering arm, so it fell through to `emit_external_call` and
+/// emitted `call i64 @Pow(i64, i64)` — an undefined symbol, an integer ABI for
+/// a float op, and an `Int` register where the registry infers `Float`.
+/// This pins both directions: the intrinsic lowers, and no plain `@Pow` call
+/// survives. It also pins the mixed-type guard: `Pow#(2.0, 3)` (integer
+/// exponent) must convert before the call, never emit `double ..., i64 ...`.
+#[test]
+fn pow_emits_llvm_pow() {
+    let src = r#"
+let two: Float = 2.0;
+let ten: Float = 10.0;
+node report [two > 0.0][true] {
+    let r: Float = Pow#(two, ten);
+    let q: Float = Pow#(two, 3);
+    term;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut backend = LlvmBackend::new();
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("llvm.pow"),
+        "Pow# must emit llvm.pow; got:\n{ir}"
+    );
+    assert!(
+        !ir.contains("@Pow(") && !ir.contains("i64 @Pow"),
+        "Pow# must never reach the external-call fallthrough; got:\n{ir}"
+    );
+    assert!(
+        !ir.lines()
+            .any(|l| l.contains("@llvm.pow.f32(float") && l.contains(", i64 ")),
+        "a mixed (float, i64) pow call is invalid IR; got:\n{ir}"
+    );
+    assert!(
+        ir.contains("sitofp i64") || ir.contains("sitofp i32"),
+        "the integer exponent must convert with sitofp; got:\n{ir}"
+    );
+}
+
 /// 2026-10-05 (BUGS.md int-literal-float-init): a DECLARED-type let with an
 /// Int-literal init must CONVERT the register (sitofp) — the A5 binding
 /// label alone produced `store float %t_i64` / `fadd fast float %t_i64`,

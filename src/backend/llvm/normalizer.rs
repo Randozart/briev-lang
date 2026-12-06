@@ -341,4 +341,43 @@ mod tests {
     fn test_validate_explicit_llvm_ptr() {
         assert!(validate_explicit_llvm("ptr").is_ok());
     }
+
+    /// 2026-12-05 (C-intrinsic tier INV-2): every name the LLVM gate ADMITS must
+    /// be mentioned by the emitter — as a match arm, a float-lane list entry, or
+    /// an operation identity. This is the tripwire for the `Pow#` defect: `Pow`
+    /// was in `STANDARD_OPS` with no mention anywhere in `intrinsics.rs`, so it
+    /// fell through `emit_intrinsic_call` to `emit_external_call` and emitted
+    /// `call i64 @Pow(i64, i64)` — an undefined symbol with an integer ABI.
+    ///
+    /// A source-text check, deliberately: the alternative (generate a program per
+    /// name) cannot reach GPU/device-only names in a unit test, so it would need
+    /// an allowlist large enough to hide the defect again. This one is exact for
+    /// the failure shape ("admitted, mentioned nowhere") and cheap. It is a
+    /// tripwire, not a proof — a comment mentioning the name satisfies it, which
+    /// is why the emitter's arms are the only place these names should appear.
+    #[test]
+    fn admitted_intrinsics_lower() {
+        let emitter = include_str!("intrinsics.rs");
+        let mut missing: Vec<&str> = Vec::new();
+        for op in STANDARD_OPS {
+            // The dispatcher matches on the `#`-suffixed name (`"Copy#" =>`),
+            // the template/lane lists match on the stripped one (`"Shl"`), so a
+            // lowered op is mentioned in exactly one of the two spellings.
+            let with_hash = format!("\"{op}#\"");
+            let bare = format!("\"{op}\"");
+            if !emitter.contains(&with_hash) && !emitter.contains(&bare) {
+                missing.push(op);
+            }
+        }
+        // Positive floor: a shrunken gate must fail, not silently pass.
+        assert!(
+            STANDARD_OPS.len() >= 20,
+            "STANDARD_OPS shrank to {} entries",
+            STANDARD_OPS.len()
+        );
+        assert!(
+            missing.is_empty(),
+            "gate-admitted intrinsics with no emitter mention (the Pow# class): {missing:?}"
+        );
+    }
 }

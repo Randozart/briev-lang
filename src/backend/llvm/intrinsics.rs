@@ -521,6 +521,39 @@ pub fn emit_intrinsic_call(
         };
     }
 
+    // 2026-12-05 (C-intrinsic tier W0 / plan §D-A11): float-binary math with no
+    // integer form. `Pow#` was gate-admitted (`STANDARD_OPS`) with NO lowering
+    // arm, so it fell through to `emit_external_call` and emitted
+    // `call i64 @Pow(i64, i64)` — an undefined symbol, an integer ABI for a
+    // float operation, and an Int result where the registry infers Float
+    // (BUGS.md 2026-12-05). This lane is deliberately separate from the
+    // Max#/Min# block below: that one carries an INT branch (llvm.smax/smin)
+    // and Rule 6 forbids restructuring it.
+    let is_float_math_binary = matches!(op_name, "Pow");
+    if is_float_math_binary && arg_regs.len() >= 2 {
+        let llvm_name = op_name.to_lowercase();
+        let (float_suffix, float_llvm_ty, ret_ty) = match llvm_ty.as_str() {
+            "double" => ("f64", "double", Type::float64()),
+            _ => ("f32", "float", Type::float()),
+        };
+        // `Pow#` is polymorphic (the registry keeps `parameters: vec![]` so a
+        // Bit<32>/Int32 caller is not rejected by exact type equality), so an
+        // integer exponent — `Pow#(2.0, 3)` — must be converted HERE; a
+        // mixed-type call is invalid IR, not a diagnostic.
+        let a = coerce_float_operand(backend, out, &arg_regs[0], float_llvm_ty, indent);
+        let b = coerce_float_operand(backend, out, &arg_regs[1], float_llvm_ty, indent);
+        writeln!(
+            out,
+            "{}{} = call {} @llvm.{}.{}({} {}, {} {})",
+            indent, v, float_llvm_ty, llvm_name, float_suffix, float_llvm_ty, a, float_llvm_ty, b
+        )
+        .ok();
+        return BTypedRegister {
+            name: v.to_string(),
+            ty: ret_ty,
+        };
+    }
+
     // 2026-09-17 (M2a): Max#/Min# — binary intrinsics. Float uses
     // llvm.maxnum/minnum; 2026-11-06 (§12 W3.1): Int operands lower to the
     // signed compare/select pair (llvm smax/smin intrinsics, LLVM 19+) —
@@ -857,6 +890,52 @@ fn emit_args(
 
 fn emit_arg(backend: &mut LlvmBackend, out: &mut String, arg: &Expr, indent: &str) -> String {
     backend.emit_expr(out, arg, indent).name
+}
+
+/// Coerce an operand to a float register of `target` LLVM type for the
+/// float-math intrinsics (Pow#/Atan2#/Copysign#). The registry keeps
+/// `parameters: vec![]` for these so a polymorphic caller is not rejected by
+/// exact type equality (`infer_intrinsic_call`), which means the emitter is the
+/// last place that can prevent a mixed-type call: an integer exponent becomes
+/// `sitofp`, a wrong float width becomes `fpext`/`fptrunc`. Never guesses — a
+/// non-numeric operand keeps its register and the call stays as written.
+fn coerce_float_operand(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    reg: &BTypedRegister,
+    target: &str,
+    indent: &str,
+) -> String {
+    let src_llvm = backend.llvm_type(&reg.ty);
+    let is_float = matches!(
+        src_llvm.as_str(),
+        "half" | "bfloat" | "float" | "double" | "x86_fp80" | "fp128"
+    );
+    if is_float && src_llvm == target {
+        return reg.name.clone();
+    }
+    let r = backend.fun.gen_reg();
+    if is_float {
+        let op = if target == "double" {
+            "fpext"
+        } else {
+            "fptrunc"
+        };
+        writeln!(
+            out,
+            "{indent}{r} = {op} {src_llvm} {} to {target}",
+            reg.name
+        )
+        .ok();
+        return r;
+    }
+    let src = if src_llvm.starts_with('i') {
+        src_llvm
+    } else {
+        format!("i{}", backend.ctx.int_bits)
+    };
+    writeln!(out, "{indent}{r} = sitofp {src} {} to {target}", reg.name).ok();
+    r
 }
 
 /// Emit an expression and adapt it to the i64 C-runtime ABI slot.

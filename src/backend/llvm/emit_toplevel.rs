@@ -1316,6 +1316,11 @@ impl LlvmBackend {
         writeln!(out, "declare double @llvm.fabs.f64(double) #1").ok();
         writeln!(out, "declare double @llvm.ceil.f64(double) #1").ok();
         writeln!(out, "declare double @llvm.floor.f64(double) #1").ok();
+        // 2026-12-05 (C-intrinsic tier W0): float-binary math has no integer
+        // form; the lane is `emit_intrinsic_call`'s `is_float_math_binary`.
+        // `Pow#` previously reached `emit_external_call` (undefined `@Pow`).
+        writeln!(out, "declare float @llvm.pow.f32(float, float) #1").ok();
+        writeln!(out, "declare double @llvm.pow.f64(double, double) #1").ok();
         writeln!(out, "declare i64 @llvm.ctpop.i64(i64) #1").ok();
         writeln!(out, "declare i64 @llvm.ctlz.i64(i64, i1) #1").ok();
         writeln!(out, "declare i64 @llvm.cttz.i64(i64, i1) #1").ok();

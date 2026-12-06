@@ -1,3 +1,59 @@
+## 2026-12-05 — `Pow#` emitted an undefined symbol with an integer ABI (FIXED)
+
+A program calling `Pow#(2.0, 10.0)` compiled and then failed at link/run: the
+emitted module contained `call i64 @Pow(i64, i64)` — a symbol nothing defines,
+arguments passed as `i64` although the operation is floating point, and the
+result registered as `Int` while the registry infers the operand type.
+
+### Root cause
+
+Three facts that each looked fine in isolation:
+
+1. `Pow` is in the LLVM admission gate (`STANDARD_OPS`,
+   `src/backend/llvm/normalizer.rs`), so `validate_intrinsics` accepted the call.
+2. The emitter had **no** `Pow` arm — neither the unary float lane
+   (`Sqrt|Sin|Cos|Fabs|Ceil|Floor|Exp`) nor the binary lane (`Max|Min`).
+3. `emit_intrinsic_call`'s last fallback is `emit_external_call`, which formats
+   every argument as `i64` and types the result `Int`.
+
+Gate membership was being treated as proof that a lowering arm existed. The
+2026-10-05 intrinsic audit established the rule *"gate membership ⇔ lowering
+arm + fixture"* and closed the same class for `Concat#`/`Backtrace#`/
+`GetGlobalSize#` by de-listing — but nothing mechanically checked the rule, so
+`Pow#` survived in the gate with no arm.
+
+A fourth, independent drift was found in the same pass: `Concat#` had been
+de-listed from the registry (2026-10-05) but was still listed in
+`REGISTERED_INTRINSICS`, so consumers of that const saw a name the registry
+rejects.
+
+### Fix
+
+1. `Pow#` joins a new float-binary lane (`llvm.pow.f32/f64`) with its own
+   declaration; the lane is separate from `Max#`/`Min#` because that block
+   carries an integer branch (`llvm.smax/smin`) the additive-only rule forbids
+   restructuring. Integer exponents convert with `sitofp` before the call, so
+   `Pow#(2.0, 3)` is valid IR instead of a mixed-type call.
+2. `REGISTERED_INTRINSICS` loses `Concat#` (de-listed from the registry in
+   2026-10-05, never removed from the const).
+3. Two tripwires, both with positive floors:
+   - `admitted_intrinsics_lower` (`src/backend/llvm/normalizer.rs` tests) fails
+     when a gate-admitted name is mentioned nowhere in the emitter. Verified by
+     renaming the `Pow` arm and watching it fail with `["Pow"]`, then restoring.
+   - `registry_arms_match_registered_const` (`src/intrinsic_signatures.rs`
+     tests) fails when the match arms and the const disagree.
+4. `arity_coverage_does_not_regress` records the 76 arms that still have no
+   `declared_min_arity` entry as a one-way ratchet (the 2026-10-05 panic class
+   needs the entry; the C-intrinsic work lowers the number).
+
+### Lesson
+
+A gate that only checks *membership* launders risk into a green tick: it
+certifies "this name is supported" without ever asking whether support exists.
+The check that closes it must be mechanical and must fail on the defect's exact
+shape ("admitted, mentioned nowhere"), not on a hand-maintained allowlist that
+grows with each miss.
+
 ## 2026-12-04 — a build-and-print loop leaked unboundedly: printing modelled as escape (issue #218, FIXED)
 
 A defn that built a `String` and printed it leaked one allocation per call. At

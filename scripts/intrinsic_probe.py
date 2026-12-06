@@ -5,6 +5,7 @@ For every registry intrinsic, emit a minimal probe on .bv and .abv and
 compile it. Build success = the lane's lowering chain accepted it; failure
 captures the diagnostic for classification (expected surface-own vs gap).
 """
+
 import re, subprocess, os, sys, json, concurrent.futures as cf
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -16,11 +17,13 @@ arms = re.findall(
     r'"([A-Za-z][A-Za-z0-9_]*#)"\s*=>\s*Some\(Signature \{(.*?)\}\),', reg, re.S
 )
 
+
 def param_types(body):
     m = re.search(r"parameters: vec!\[(.*?)\],\s*return_kind", body, re.S)
     if not m:
         return []
     return re.findall(r"Type::([\w]+)(?:\(([^)]*)\))?", m.group(1))
+
 
 def return_kind(body):
     m = re.search(r"return_kind: ReturnKind::(\w+)(?:\(([^)]*)\))?", body)
@@ -28,6 +31,7 @@ def return_kind(body):
     arg = m.group(2) if m and m.group(2) else ""
     arg = arg.strip('"')
     return kind, arg
+
 
 def arg_for(t, inner):
     if t == "string":
@@ -42,6 +46,7 @@ def arg_for(t, inner):
         return None  # special-cased
     return None
 
+
 specs = []
 for name, body in arms:
     pts = param_types(body)
@@ -49,8 +54,34 @@ for name, body in arms:
     variadic = "variadic: true" in body
     specs.append((name, pts, kind, rarg, variadic))
 
+# 2026-12-05 (C-intrinsic tier W0): the registry keeps `parameters: vec![]` for
+# polymorphic arms (typed params enforce exact type equality in the typechecker),
+# so the declared MINIMUM ARITY is the only arity fact available. Without this
+# the probe called every such intrinsic with zero arguments and the resulting
+# "arity" rejections buried real regressions in an expected-fail bucket.
+_arity_block = reg[reg.index("pub fn declared_min_arity") :]
+_arity_block = _arity_block[: _arity_block.index("#[cfg(test)]")]
+MIN_ARITY = {}
+for _m in re.finditer(r'((?:\s*"[^"]+"\s*\|?)+)\s*=>\s*(\d+)', _arity_block):
+    _n = int(_m.group(2))
+    for _nm in re.findall(r'"([^"]+)"', _m.group(1)):
+        MIN_ARITY[_nm] = _n
+
+
+def declared_arity(pts, variadic, name):
+    """Probe argument shapes: declared params, else the declared minimum arity."""
+    if pts or variadic:
+        return pts
+    n = MIN_ARITY.get(name)
+    if not n:
+        return pts
+    return [("int", "")] * n
+
+
 # ptr-param special case: only Free# takes a ptr — chain from Malloc#.
 def probe_src(name, pts, kind, rarg, surface):
+    pts = declared_arity(pts, False, name)
+
     kw = "async node" if surface == "abv" else "node"
     lines = ["let i: Int = 0;", "", kw + " Main [i < 1][i == 1] {"]
     args = []
@@ -77,15 +108,20 @@ def probe_src(name, pts, kind, rarg, surface):
         if kind == "Native":
             ann = ": " + rarg
         elif kind == "Exact" and "void" not in rarg:
-            if "int()" in rarg: ann = ": Int"
-            elif "float()" in rarg: ann = ": Float"
-            elif "bool_" in rarg: ann = ": Bool"
-            elif "string()" in rarg: ann = ": String"
+            if "int()" in rarg:
+                ann = ": Int"
+            elif "float()" in rarg:
+                ann = ": Float"
+            elif "bool_" in rarg:
+                ann = ": Bool"
+            elif "string()" in rarg:
+                ann = ": String"
         lines.append("    let _v%s = %s;" % (ann, call))
     lines.append("    i = i + 1;")
     lines.append("    term;")
     lines.append("};")
     return "\n".join(lines) + "\n"
+
 
 def build(surface, name, src):
     d = os.path.join(WORK, "probes", surface, name[:-1])
@@ -102,10 +138,14 @@ def build(surface, name, src):
     os.makedirs(out, exist_ok=True)
     p = subprocess.run(
         [BRIEVC, "build", path, "--out", out],
-        capture_output=True, text=True, cwd=REPO, timeout=120,
+        capture_output=True,
+        text=True,
+        cwd=REPO,
+        timeout=120,
     )
     msg = "\n".join((p.stderr or p.stdout).strip().splitlines()[:12])
     return name, surface, p.returncode, msg
+
 
 results = {}
 jobs = []
@@ -140,6 +180,7 @@ for name, bv, abv in fails:
         print(f"    abv : {abv[1][:220]}")
 json.dump(
     {n: {s: [rc, msg] for s, (rc, msg) in r.items()} for n, r in results.items()},
-    open(os.path.join(WORK, "probe_results.json"), "w"), indent=1,
+    open(os.path.join(WORK, "probe_results.json"), "w"),
+    indent=1,
 )
 print("saved probe_results.json")

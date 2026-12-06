@@ -1229,7 +1229,6 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "VolatileStore#",
     "Copy#",
     "Fill#",
-    "Concat#",
     "CharCount#",
     "Length#",
     "ToInt#",
@@ -1474,5 +1473,91 @@ mod tests {
         assert_eq!(sig.parameters[0].0, "id");
         assert!(!sig.observable);
         assert!(matches!(sig.return_kind, ReturnKind::Exact(_)));
+    }
+
+    /// 2026-12-05 (C-intrinsic tier INV-1): the match arms in
+    /// `get_intrinsic_signature` and the `REGISTERED_INTRINSICS` const must name
+    /// the same set. They are two hand-maintained lists, and they HAD drifted:
+    /// `Concat#` left the arms on 2026-10-05 (no lowering on any lane) but stayed
+    /// in the const, so every consumer saw a name the registry rejects. The
+    /// doc direction (const → syntax reference) is already pinned by
+    /// `src/vocab.rs`; this pins arms ↔ const, the missing direction.
+    #[test]
+    fn registry_arms_match_registered_const() {
+        let src = include_str!("intrinsic_signatures.rs");
+        let start = src
+            .find("pub fn get_intrinsic_signature")
+            .expect("registry fn must exist");
+        // Stop before the const: `declared_min_arity`'s multi-name arms
+        // (`"PtrAdd#" | "PtrSub#" => 2`) would otherwise parse as arm names.
+        let end = src[start..]
+            .find("pub const REGISTERED_INTRINSICS")
+            .map(|e| start + e)
+            .expect("REGISTERED_INTRINSICS must follow the registry fn");
+        let mut arms: Vec<String> = Vec::new();
+        for line in src[start..end].lines() {
+            let Some(rest) = line.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let Some(close) = rest.find('"') else {
+                continue;
+            };
+            let name = &rest[..close];
+            if name.ends_with('#') && rest[close..].contains("=>") {
+                arms.push(name.to_string());
+            }
+        }
+        arms.sort();
+        arms.dedup();
+        let mut registered: Vec<String> = REGISTERED_INTRINSICS
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        registered.sort();
+        registered.dedup();
+        // Positive floor: an empty scan must fail, never pass.
+        assert!(arms.len() >= 130, "arm scan found only {} arms", arms.len());
+        assert!(
+            registered.len() >= 130,
+            "const scan found only {} names",
+            registered.len()
+        );
+        let arm_only: Vec<&String> = arms.iter().filter(|n| !registered.contains(n)).collect();
+        let const_only: Vec<&String> = registered.iter().filter(|n| !arms.contains(n)).collect();
+        assert!(
+            arm_only.is_empty(),
+            "registered as an arm but missing from REGISTERED_INTRINSICS: {arm_only:?}"
+        );
+        assert!(
+            const_only.is_empty(),
+            "in REGISTERED_INTRINSICS but has no signature arm (de-listed): {const_only:?}"
+        );
+    }
+
+    /// 2026-12-05 (C-intrinsic tier INV-3, ratchet): every registered
+    /// non-variadic intrinsic should either declare typed `parameters` or
+    /// declare a minimum arity — without one, the typechecker performs no
+    /// arity check and an emitter indexes `args[i]` blindly (the 2026-10-05
+    /// panic class). 76 arms still lack the entry; this ratchet records that
+    /// debt and forbids it growing. The C-intrinsic waves lower the number and
+    /// `declared_min_arity` grows in the same commit.
+    #[test]
+    fn arity_coverage_does_not_regress() {
+        const BASELINE_UNCOVERED: usize = 76;
+        let uncovered: Vec<&str> = REGISTERED_INTRINSICS
+            .iter()
+            .copied()
+            .filter(|n| {
+                let Some(sig) = get_intrinsic_signature(n) else {
+                    return false;
+                };
+                !sig.variadic && sig.parameters.is_empty() && declared_min_arity(n).is_none()
+            })
+            .collect();
+        assert!(
+            uncovered.len() <= BASELINE_UNCOVERED,
+            "arity coverage regressed: {} uncovered (baseline {BASELINE_UNCOVERED}): {uncovered:?}",
+            uncovered.len()
+        );
     }
 }
