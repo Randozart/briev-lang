@@ -889,4 +889,20 @@ mod tests {
         let errs = validate_program(&prog, &CIRCT);
         assert!(errs.is_empty(), "CIRCT must accept `reg`, got {errs:?}");
     }
+
+    /// 2026-12-07 (BUGS #4, typed-asm wave): the VM lane flipped
+    /// `reg_memory_space` to false — `reg let` there is a compile error
+    /// with both remedies, never the silent no-op that B6 left in place
+    /// as "out of scope". No corpus fixture declares `reg` on the VM lane,
+    /// so the flip loses nothing.
+    #[test]
+    fn vm_reg_is_rejected() {
+        let prog = reg_annotated_program();
+        let errs = validate_program(&prog, &VM);
+        assert_eq!(errs.len(), 1, "one diagnostic, got {errs:?}");
+        let msg = &errs[0];
+        for needle in ["`reg`", "`x`", "memory-space"] {
+            assert!(msg.contains(needle), "message must name {needle}: {msg}");
+        }
+    }
 }

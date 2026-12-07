@@ -40,10 +40,14 @@ pub const CAPABILITIES: crate::backend::capabilities::BackendCapabilities =
         casts: true,
         deref_addr_of: true,
         let_stmt: true,
-        // 2026-12-06 (plan B6): the VM is a stack machine with no register
-        // model; `reg` there is inert but the tamer lane is out of this
-        // plan's scope, so it stays accepted until the VM surface audit.
-        reg_memory_space: true,
+        // 2026-12-07 (BUGS #4, typed-asm wave): the VM is a stack machine
+        // with no register model, so `reg let x = …` promises a placement the
+        // lane cannot honour — a promise the compiler cannot keep is a
+        // compile error, not a silent no-op. The flag was `true` with an
+        // "out of scope" comment since B6 (2026-12-06); no corpus fixture
+        // declares `reg` on the VM lane, so the flip loses nothing. The
+        // diagnostic comes from backend::capabilities::validate_program.
+        reg_memory_space: false,
         assign_stmt: true,
         guarded_stmt: true,
         term_endprogram: true,
