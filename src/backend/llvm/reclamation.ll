@@ -206,6 +206,54 @@ done:
   ret void
 }
 
+; 2026-12-06 (escape partitioning): a value stored into incoming/global
+; storage (a receiver field, a state slot, a module global) outlives every
+; frame on the current chain. Unlink its record from any frame that holds it
+; (freeing only the record), so no frame teardown frees storage the receiver
+; still references. The value itself stays live and untracked — the receiver
+; owns it until it is overwritten or explicitly freed. A no-op when the value
+; was never adopted (static, borrowed, or already exported). This is what lets
+; a publisher stop being a suspend barrier: its callers keep their region
+; frames for everything else while the published storage is partitioned out.
+define internal void @__briev_region_export(ptr %data) {
+entry:
+  %no_data = icmp eq ptr %data, null
+  br i1 %no_data, label %done, label %scan
+scan:
+  %initial = load ptr, ptr @__briev_region_active
+  br label %frames
+frames:
+  %frame = phi ptr [ %initial, %scan ], [ %parent, %nextframe ]
+  %no_frame = icmp eq ptr %frame, null
+  br i1 %no_frame, label %done, label %head
+head:
+  %head_slot = getelementptr { ptr, ptr }, ptr %frame, i32 0, i32 1
+  br label %records
+records:
+  %slot = phi ptr [ %head_slot, %head ], [ %record, %advance ]
+  %record = load ptr, ptr %slot
+  %no_record = icmp eq ptr %record, null
+  br i1 %no_record, label %nextframe, label %compare
+compare:
+  %value_slot = getelementptr { ptr, ptr }, ptr %record, i32 0, i32 1
+  %value = load ptr, ptr %value_slot
+  %found = icmp eq ptr %value, %data
+  br i1 %found, label %unlink, label %advance
+advance:
+  br label %records
+unlink:
+  %next = load ptr, ptr %record
+  store ptr %next, ptr %slot
+  call void @free(ptr %record)
+  br label %done
+nextframe:
+  %parent_slot = getelementptr { ptr, ptr, ptr }, ptr %frame, i32 0, i32 2
+  %parent = load ptr, ptr %parent_slot
+  br label %frames
+done:
+  ret void
+}
+
 define internal ptr @__briev_region_realloc(ptr %data, i64 %size) {entry:
   ; 2026-11-11: release zero-sized resizes through the tracked free path so the
   ; result never depends on libc's implementation-defined realloc(p, 0).

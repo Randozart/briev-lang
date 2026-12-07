@@ -1,0 +1,67 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// spec: 16.3
+// 2026-12-05 (issue #223): the explicit-stack iterative parser. Pins the
+// structural behavior the rewrite must preserve: nested round-trips, every
+// escape, empty containers, and the depth boundary (64 open containers parse,
+// 65 are refused with nesting_limit).
+import "std/collections.bv";
+import { json_parse, json_stringify } from "std/json.bv";
+
+// roundtrip — parse, stringify, re-parse, re-stringify: the encoding is a
+// fixpoint (escape spellings normalise, so compare s1 == s2, not s1 == input).
+defn roundtrip(text: String) -> Bool {
+    let first: JsonValue = match json_parse(text) { Ok(v) => v, Err(_) => Null() };
+    let s1: String = match json_stringify(first) { Ok(s) => s, Err(_) => "<err>" };
+    let second: JsonValue = match json_parse(s1) { Ok(v) => v, Err(_) => Null() };
+    let s2: String = match json_stringify(second) { Ok(s) => s, Err(_) => "<err2>" };
+    term s1 == s2 && s1 != "<err>";
+};
+
+// deep — `n` nested arrays around a single 1 (valid at n <= 64).
+defn deep(n: Int) -> String {
+    let s: String = "";
+    foreach i in 0..n { s = s + "["; };
+    s = s + "1";
+    foreach i in 0..n { s = s + "]"; };
+    term s;
+};
+
+// deep_obj — `n` nested `{"a":` objects around a single 1.
+defn deep_obj(n: Int) -> String {
+    let s: String = "";
+    foreach i in 0..n { s = s + "{\"a\":"; };
+    s = s + "1";
+    foreach i in 0..n { s = s + "}"; };
+    term s;
+};
+
+defn parse_err(text: String) -> String {
+    match json_parse(text) {
+        Ok(_) => "<ok>",
+        Err(e) => e,
+    };
+};
+
+let iter_done: Bool = false;
+node run [iter_done == false][iter_done == true] {
+    let nested: Bool = roundtrip("{\"a\":[1,[2,{\"b\":\"x\"}],3],\"c\":{},\"d\":[]}");
+    let escapes: Bool = roundtrip("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0041\\uD83C\\uDF0D\"") &&
+        roundtrip("\"\"") && roundtrip("\"a\\u0000b\"");
+    let empty: Bool = roundtrip("[]") && roundtrip("{}") && roundtrip("[[]]") && roundtrip("{\"a\":{}}");
+    let depth_ok: Bool = is_ok(json_parse(deep(64))) && is_ok(json_parse(deep_obj(64)));
+    let depth_refused: Bool = parse_err(deep(65)) == "nesting_limit" &&
+        parse_err(deep_obj(65)) == "nesting_limit";
+    let errors: Bool = parse_err("[1 2]") == "expected_comma" &&
+        parse_err("{\"a\" 1}") == "expected_colon" &&
+        parse_err("[1,") == "unexpected_end" &&
+        parse_err("1.") == "invalid_number" &&
+        parse_err("\"\\q\"") == "invalid_escape" &&
+        parse_err("@") == "unexpected_token";
+    println!("json_iter nested={} escapes={} empty={} depth_ok={} depth_refused={} errors={}",
+        nested,escapes,empty,depth_ok,depth_refused,errors);
+    when !nested || !escapes || !empty || !depth_ok || !depth_refused || !errors { endprogram 1; };
+    iter_done = true;
+    endprogram;
+};

@@ -151,9 +151,18 @@ pub fn analyze(
         walk::build_owner(&mut graph, &owner);
         graph.solve();
         let plan = graph.plan();
+
         accumulator.absorb(&owner, &graph, &plan, &mut result);
     }
     accumulator.reclassify_safe_publishers(&mut result);
+    // 2026-12-06 (escape partitioning): mirror of the AST publisher demotion.
+    result.barriers.retain(|name| {
+        !(accumulator.publish_exports.contains_key(name)
+            && !accumulator.publish_uncovered.contains(name)
+            && accumulator.publish_only.contains(name)
+            && !accumulator.escape_barriers.contains(name))
+    });
+    result.publish_exports = std::mem::take(&mut accumulator.publish_exports);
     // 2026-12-04 (escape-partitioned ownership): mirror of the AST union — a
     // callable proven a transfer region in its own root is never a barrier.
     result
@@ -205,6 +214,10 @@ struct Accumulator {
     own_transfer: std::collections::BTreeSet<String>,
     /// 2026-12-05: callables proven iteration regions in their OWN root.
     iteration_regions: std::collections::BTreeSet<String>,
+    /// 2026-12-06: mirror of the AST accumulator — per-publisher exported
+    /// parameter indices and owners with uncovered stores.
+    publish_exports: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    publish_uncovered: std::collections::BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -264,6 +277,14 @@ impl Accumulator {
         for (name, reason) in &plan.reasons {
             result.reasons.entry(name.clone()).or_insert(reason.clone());
         }
+        for (publisher, indices) in &graph.publish_exports {
+            self.publish_exports
+                .entry(publisher.clone())
+                .or_default()
+                .extend(indices.iter().copied());
+        }
+        self.publish_uncovered
+            .extend(graph.publish_uncovered.iter().cloned());
     }
 
     fn reclassify_safe_publishers(
@@ -382,6 +403,107 @@ mod tests {
             "defn add_impl(a: Int, b: Int) -> Int { term a + b; };\n\
              obj Box { value: Int; defn get(b: Box) -> Int { term b.value; };\n\
                         op Add: add_impl(#Lh, #Rh); };",
+        );
+    }
+
+    #[test]
+    fn registration_matches_ast_for_implicit_receiver_methods() {
+        // 2026-12-06: an implicit-receiver member registers a synthetic
+        // callable with the receiver as params[0], in both walks.
+        parity_facts(
+            "obj P { event: String; defn set_event(v: String) [true][event == v] { event = v; };\n\
+                       defn ping() -> Int { term 1; }; };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_implicit_receiver_methods() {
+        plan_parity(
+            "obj P { event: String;\n\
+                 defn set_event(v: String) [true][event == v] { event = v; };\n\
+             };\n\
+             defn fill(p: P, s: String) -> Void { p.set_event(s); term; };\n\
+             defn local_only() -> Int {\n\
+                 let q: P = P { event: \"\" };\n\
+                 q.set_event(\"x\" + q.event);\n\
+                 term q.event::Length;\n\
+             };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_call_images() {
+        // 2026-12-06: a call image reaching global storage must not bar its
+        // owner in either walk.
+        plan_parity(
+            "let held: Int = 0;\n\
+             defn forward(x: Ptr) -> Ptr { term x; };\n\
+             defn store(x: Ptr) -> Void { held = forward(x) as Int; term; };",
+        );
+    }
+
+    #[test]
+    fn constraint_parity_for_growing_implicit_member() {
+        constraint_parity(
+            "coll obj MyList { data: Ptr<Int>; };\n\
+             obj Ledger {\n\
+                 items: MyList;\n\
+                 defn put(e: Int) { items <- e; };\n\
+             };\n\
+             let ledger: Ledger = 0;\n\
+             let done: Bool = false;\n\
+             node go [done == false][done == true] {\n\
+                 ledger.put(1);\n\
+                 done = true;\n\
+                 term;\n\
+             };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_growing_implicit_member() {
+        // Reproduces the `test_foreach_over_pooled_member_list` /
+        // `ARROW_PUSH_POOLED_MEMBER_SRC` drift: an implicit-receiver member
+        // that grows its field (`items <- e`).
+        plan_parity(
+            "coll obj MyList { data: Ptr<Int>; };\n\
+             obj Ledger {\n\
+                 items: MyList;\n\
+                 defn put(e: Int) { items <- e; };\n\
+             };\n\
+             let ledger: Ledger = 0;\n\
+             let done: Bool = false;\n\
+             node go [done == false][done == true] {\n\
+                 ledger.put(1);\n\
+                 done = true;\n\
+                 term;\n\
+             };",
+        );
+    }
+
+    #[test]
+    fn plan_matches_ast_for_publisher_exports() {
+        // 2026-12-06: the entry-export facts and the demotion must agree
+        // across the AST and HIR walks.
+        plan_parity(
+            "obj St { request: String; count: Int;\n\
+                 defn set_request(v: String) [true][request == v] { request = v; };\n\
+                 defn append(a: String, b: String) [true][request == a] { request = a + b; };\n\
+                 defn set_count(v: Int) [true][count == v] { count = v; };\n\
+             };\n\
+             defn store_it(st: St, s: String, n: Int) -> Void {\n\
+                 st.set_request(s); st.append(s, s); st.set_count(n); term;\n\
+             };",
+        );
+    }
+
+    #[test]
+    fn constraint_parity_for_implicit_receiver_methods() {
+        constraint_parity(
+            "obj P { event: String;\n\
+                 defn set_event(v: String) [true][event == v] { event = v; };\n\
+             };\n\
+             defn fill(p: P, s: String) -> Void { p.set_event(s); term; };",
         );
     }
 
@@ -852,16 +974,39 @@ fn register_type_methods(
     for callable in members {
         let key = (def.name.clone(), callable.name.clone());
         facts.methods.insert(key.clone(), None);
-        if !synthetic_method(def, callable, &field_names) {
+        if callable.kind != super::program::HirCallableKind::MemberDefn
+            || !def.type_params.is_empty()
+            || !callable.type_params.is_empty()
+        {
             continue;
         }
+        let explicit = !uses_implicit_receiver(callable, &field_names)
+            && callable
+                .params
+                .first()
+                .is_some_and(|first| first.ty.universe_key() == Some(def.name.as_str()));
         let synthetic = format!("{}::{}", def.name, callable.name);
         facts.methods.insert(key, Some(synthetic.clone()));
-        let params = callable
-            .params
-            .iter()
-            .map(|p| (p.name.clone(), p.ty.clone()))
-            .collect();
+        let params = if explicit {
+            callable
+                .params
+                .iter()
+                .map(|p| (p.name.clone(), p.ty.clone()))
+                .collect()
+        } else {
+            // 2026-12-06: implicit-receiver member — receiver = params[0].
+            let mut params: Vec<(String, crate::ast::Type)> = vec![(
+                "self".to_string(),
+                crate::ast::Type::Custom(def.name.clone()),
+            )];
+            params.extend(
+                callable
+                    .params
+                    .iter()
+                    .map(|p| (p.name.clone(), p.ty.clone())),
+            );
+            params
+        };
         facts
             .bodies
             .insert(synthetic.clone(), (params, callable.body.statements.len()));

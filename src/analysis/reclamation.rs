@@ -76,6 +76,16 @@ pub struct ReclamationPlan {
     /// analysis_id lets the partition mark them, closing the construction-site
     /// identity gap.
     pub construction_site_ids: BTreeMap<Node, String>,
+    /// 2026-12-06 (escape partitioning): publishers whose every stored value
+    /// is one of their own parameters (`defn set_request(v) { request = v; }`).
+    /// The backend unlinks these parameters at the publisher's entry
+    /// (`__briev_region_export`), so the published storage survives every
+    /// region frame; the publisher (when nothing else forbids it) is no longer
+    /// a suspend barrier, and its callers keep their frames for everything
+    /// else. Maps publisher -> exported parameter indices. Undo by dropping
+    /// this field with the demotion in `analyze`; publishers return to
+    /// all-or-nothing barriers.
+    pub publish_exports: BTreeMap<String, BTreeSet<usize>>,
 }
 
 #[derive(Clone, Default)]
@@ -157,6 +167,32 @@ struct Graph {
     /// other cycle back to itself. Set once per `analyze`, before root
     /// classification.
     self_tail: BTreeSet<String>,
+    /// 2026-12-06: synthetic callables for implicit-receiver member defns
+    /// (`defn set_event(v) { event = v; }`). The receiver is params[0];
+    /// body uses of a declared field name read/store the receiver's field.
+    /// Maps the synthetic name (`Owner::method`) to the receiver field names.
+    /// Undo by dropping the map and the registration branch; such members
+    /// fall back to the unclassified shadow entry.
+    implicit_receivers: BTreeMap<String, Vec<String>>,
+    /// 2026-12-06 (escape partitioning): per owner, the parameter indices
+    /// whose values are stored into an incoming receiver (`st.request = v`
+    /// with `v` a parameter). The backend exports these at the owner's entry,
+    /// unlinking them from every region frame, so the publisher's callers may
+    /// keep their frames for everything else. Undo by dropping the map and the
+    /// entry-export emission; publishers fall back to suspend barriers.
+    publish_exports: BTreeMap<String, BTreeSet<usize>>,
+    /// 2026-12-06: owners that store a value which is not one of their
+    /// parameters into an incoming receiver. An entry export cannot cover it,
+    /// so the owner keeps its barrier treatment.
+    publish_uncovered: BTreeSet<String>,
+    /// 2026-12-06 (escape partitioning): the synthesized "image" allocation
+    /// every non-scalar callable carries (`register_result`). It models
+    /// possible caller-side materialization; a real allocation of the owner is
+    /// never this node. An image that reaches global storage must not bar its
+    /// owner — nothing of the owner's actually survives the frame.
+    /// Undo by removing the set and the skip in `plan`; images bar their
+    /// owners again.
+    image_nodes: BTreeSet<Node>,
 }
 
 impl Default for Graph {
@@ -194,6 +230,10 @@ impl Default for Graph {
             unmodeled_helpers: BTreeSet::new(),
             growers: BTreeSet::new(),
             self_tail: BTreeSet::new(),
+            implicit_receivers: BTreeMap::new(),
+            publish_exports: BTreeMap::new(),
+            publish_uncovered: BTreeSet::new(),
+            image_nodes: BTreeSet::new(),
         }
     }
 }
@@ -408,6 +448,13 @@ impl Graph {
             ..Default::default()
         };
         for root in &escaped {
+            // 2026-12-06: a synthesized call image is a modeling artifact, not
+            // storage the owner allocates. Excluding it from the escape proof
+            // lets a producer whose only "escaping" allocation is its image be
+            // demoted; any real allocation reaching globals still bars it.
+            if self.image_nodes.contains(root) {
+                continue;
+            }
             if let Some(owner) = self.allocation_owner.get(root) {
                 plan.escape_barriers.insert(owner.clone());
                 // 2026-12-05 (#220 R1): a barrier without a recorded reason
@@ -995,9 +1042,25 @@ pub fn analyze(
         walk::build_owner(&mut graph, &owner);
         graph.solve();
         let plan = graph.plan();
+
         accumulator.absorb(&owner, &graph, &plan, &mut result);
     }
     accumulator.reclassify_safe_publishers(&mut result);
+    // 2026-12-06 (escape partitioning): a publisher whose every stored value
+    // is one of its own parameters is protected by an entry export — the value
+    // is unlinked from every frame when the publisher is entered, so the
+    // receiver owns it no matter which frame its caller had active. Such a
+    // publisher stops being a suspend barrier, and its callers keep their
+    // frames for everything else. A publisher with a computed store
+    // (`p.field = a + b`) keeps the barrier treatment: an entry export cannot
+    // cover that value.
+    result.barriers.retain(|name| {
+        !(accumulator.publish_exports.contains_key(name)
+            && !accumulator.publish_uncovered.contains(name)
+            && accumulator.publish_only.contains(name)
+            && !accumulator.escape_barriers.contains(name))
+    });
+    result.publish_exports = std::mem::take(&mut accumulator.publish_exports);
     // 2026-12-04 (escape-partitioned ownership): a callable proven a transfer
     // region in its OWN root is never a barrier. Its escape proof is a property
     // of its body — no allocation it owns reaches its own globals/incoming
@@ -1064,6 +1127,13 @@ struct Accumulator {
     own_transfer: BTreeSet<String>,
     /// 2026-12-05: callables proven iteration regions in their OWN root.
     iteration_regions: BTreeSet<String>,
+    /// 2026-12-06: per-publisher exported parameter indices (union across
+    /// roots). A store into an incoming receiver of a parameter value is a
+    /// body property, so the union is the right accumulation.
+    publish_exports: BTreeMap<String, BTreeSet<usize>>,
+    /// 2026-12-06: owners with a stored value that is not one of their
+    /// parameters (cannot be covered by an entry export).
+    publish_uncovered: BTreeSet<String>,
 }
 
 impl Accumulator {
@@ -1120,6 +1190,14 @@ impl Accumulator {
         for (name, reason) in &plan.reasons {
             result.reasons.entry(name.clone()).or_insert(reason.clone());
         }
+        for (publisher, indices) in &graph.publish_exports {
+            self.publish_exports
+                .entry(publisher.clone())
+                .or_default()
+                .extend(indices.iter().copied());
+        }
+        self.publish_uncovered
+            .extend(graph.publish_uncovered.iter().cloned());
     }
 
     /// 2026-11-09: a publisher barriered only for publish-into-incoming may be
@@ -1348,6 +1426,139 @@ mod tests {
         "#,
         );
         assert!(!plan.barriers.contains("read"), "{plan:?}");
+    }
+
+    #[test]
+    fn implicit_receiver_member_call_is_classified() {
+        // 2026-12-06: an implicit-receiver setter (`defn set_event(v) {
+        // event = v; }`) used to be an unresolved method call — capture +
+        // `unsupported`, which propagated to every caller's closure (the
+        // codebender turn path was barred end to end). It is now a synthetic
+        // receiver-parameter callable: `self` is params[0], a bare field
+        // store is a store through the receiver, and the publication analysis
+        // sees the receiving callable exactly like the explicit spelling
+        // `p.event = v`.
+        let plan = derive(
+            r#"
+            obj P { event: String;
+                defn set_event(v: String) [true][event == v] { event = v; };
+            };
+            defn fill(p: P, s: String) -> Void { p.set_event(s); term; };
+        "#,
+        );
+        assert!(plan.known.contains("P::set_event"), "{plan:?}");
+        assert!(
+            !plan
+                .reasons
+                .get("fill")
+                .is_some_and(|reason| reason == "callee effects are not classified"),
+            "{plan:?}"
+        );
+        // The receiver is a parameter of `fill`, so no call site is a proven
+        // non-escaping local, but the stored value is `fill`'s own parameter:
+        // it is exported at the setter's entry, and the setter is not a
+        // suspend barrier.
+        assert!(
+            plan.publish_exports
+                .get("P::set_event")
+                .is_some_and(|indices| indices.contains(&1)),
+            "{plan:?}"
+        );
+        assert!(!plan.barriers.contains("P::set_event"), "{plan:?}");
+    }
+
+    #[test]
+    fn an_implicit_receiver_store_into_a_local_is_not_a_barrier() {
+        // A local receiver that neither escapes nor is returned licenses the
+        // caller's region to own the published storage — the same
+        // publisher-reclassification rule the explicit receiver uses.
+        let plan = derive(
+            r#"
+            obj P { event: String;
+                defn set_event(v: String) [true][event == v] { event = v; };
+            };
+            defn local_only() -> Int {
+                let q: P = P { event: "" };
+                q.set_event("x" + q.event);
+                term q.event::Length;
+            };
+        "#,
+        );
+        assert!(!plan.barriers.contains("P::set_event"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_publisher_storing_a_parameter_exports_it_instead_of_barriering() {
+        // 2026-12-06 (escape partitioning): `set_request(v)` stores its own
+        // parameter into its receiver. The value is unlinked from every frame
+        // at the publisher's entry (`__briev_region_export`), so the caller's
+        // frame may keep owning everything else; the publisher is no longer a
+        // suspend barrier.
+        let plan = derive(
+            r#"
+            obj St { request: String;
+                defn set_request(v: String) [true][request == v] { request = v; };
+            };
+            defn store_it(st: St, s: String) -> Void { st.set_request(s); term; };
+        "#,
+        );
+        assert!(
+            plan.publish_exports
+                .get("St::set_request")
+                .is_some_and(|indices| indices.contains(&1)),
+            "{plan:?}"
+        );
+        assert!(!plan.barriers.contains("St::set_request"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_publisher_storing_a_computed_value_stays_a_barrier() {
+        // A value assembled on the way in (`request = a + b`) cannot be
+        // unlinked at entry; the publisher keeps the all-or-nothing barrier
+        // treatment so the caller's frame never frees storage it retained.
+        let plan = derive(
+            r#"
+            obj St { request: String;
+                defn append(a: String, b: String) [true][request == a] { request = a + b; };
+            };
+            defn store_it(st: St, s: String) -> Void { st.append(s, s); term; };
+        "#,
+        );
+        assert!(!plan.publish_exports.contains_key("St::append"), "{plan:?}");
+        assert!(plan.barriers.contains("St::append"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_publisher_storing_a_scalar_parameter_is_not_a_barrier() {
+        // A scalar store cannot dangle and allocates nothing: the publisher is
+        // demoted without any export.
+        let plan = derive(
+            r#"
+            obj St { count: Int;
+                defn set_count(v: Int) [true][count == v] { count = v; };
+            };
+            defn store_it(st: St, n: Int) -> Void { st.set_count(n); term; };
+        "#,
+        );
+        assert!(!plan.barriers.contains("St::set_count"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_call_image_escape_does_not_bar_its_owner() {
+        // 2026-12-06: every non-scalar callable carries a synthesized "image"
+        // allocation modelling caller-side materialization. Storing a call
+        // result in a global makes the images of the whole call chain
+        // reachable; that is the caller's retention, not the producer's. A
+        // producer whose only escaping node is its image allocates nothing
+        // that survives and must not be a suspend barrier.
+        let plan = derive(
+            r#"
+            let held: Int = 0;
+            defn forward(x: Ptr) -> Ptr { term x; };
+            defn store(x: Ptr) -> Void { held = forward(x) as Int; term; };
+        "#,
+        );
+        assert!(!plan.barriers.contains("forward"), "{plan:?}");
     }
 
     #[test]
