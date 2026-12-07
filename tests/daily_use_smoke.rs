@@ -69,12 +69,57 @@ fn build_link_run(name: &str, slot: &str, env: &[(&str, &str)]) -> String {
     build_link_run_profile(name, slot, env, LinkProfile::Harness)
 }
 
+/// Harness-profile non-panicking build + link + run over the tier1 corpus
+/// (the one the corpus sweep uses to collect failures instead of aborting at
+/// the first).
+fn try_build_link_run(name: &str, slot: &str, env: &[(&str, &str)]) -> Result<String, String> {
+    try_build_link_run_in(
+        &Path::new(PROJECT_ROOT).join("tests/tier1"),
+        name,
+        slot,
+        env,
+    )
+}
+
+/// Fixture-dir-parameterized non-panicking build + link + run: the sweep and
+/// the collect-failures test run over their own dirs.
+fn try_build_link_run_in(
+    fixture_dir: &Path,
+    name: &str,
+    slot: &str,
+    env: &[(&str, &str)],
+) -> Result<String, String> {
+    try_build_link_run_profile_in(fixture_dir, name, slot, env, LinkProfile::Harness)
+}
+
 fn build_link_run_profile(
     name: &str,
     slot: &str,
     env: &[(&str, &str)],
     profile: LinkProfile,
 ) -> String {
+    try_build_link_run_profile_in(
+        &Path::new(PROJECT_ROOT).join("tests/tier1"),
+        name,
+        slot,
+        env,
+        profile,
+    )
+    .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Non-panicking core: build + link + run one fixture, returning stdout or a
+/// single error string naming the failed stage. The tier1 corpus sweep uses
+/// this to collect EVERY failing fixture and report them together (2026-12-07
+/// BUGS #2: a fail-fast sweep hides every alphabetically-later fixture behind
+/// one broken one, so new breakage can land green-looking).
+fn try_build_link_run_profile_in(
+    fixture_dir: &Path,
+    name: &str,
+    slot: &str,
+    env: &[(&str, &str)],
+    profile: LinkProfile,
+) -> Result<String, String> {
     let brievc = env!("CARGO_BIN_EXE_brievc");
     let out_dir = Path::new(PROJECT_ROOT)
         .join("target/briev_daily_use_smoke")
@@ -82,9 +127,7 @@ fn build_link_run_profile(
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    let fixture = Path::new(PROJECT_ROOT)
-        .join("tests/tier1")
-        .join(format!("{name}.bv"));
+    let fixture = fixture_dir.join(format!("{name}.bv"));
     let build = Command::new(brievc)
         .args([
             "build",
@@ -97,11 +140,12 @@ fn build_link_run_profile(
         ])
         .output()
         .unwrap_or_else(|e| panic!("{name}: failed to spawn brievc build: {e}"));
-    assert!(
-        build.status.success(),
-        "{name}: build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    if !build.status.success() {
+        return Err(format!(
+            "build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
 
     let ll = out_dir.join(format!("{name}.ll"));
     let exe = out_dir.join(name);
@@ -152,11 +196,12 @@ fn build_link_run_profile(
         .arg(&exe)
         .output()
         .unwrap_or_else(|e| panic!("{name}: failed to spawn clang: {e}"));
-    assert!(
-        link.status.success(),
-        "{name}: link failed:\n{}",
-        String::from_utf8_lossy(&link.stderr)
-    );
+    if !link.status.success() {
+        return Err(format!(
+            "link failed:\n{}",
+            String::from_utf8_lossy(&link.stderr)
+        ));
+    }
 
     let mut run = Command::new(&exe);
     for (k, v) in env {
@@ -165,40 +210,52 @@ fn build_link_run_profile(
     let run = run
         .output()
         .unwrap_or_else(|e| panic!("{name}: failed to run: {e}"));
-    assert!(
-        run.status.success(),
-        "{name}: run failed ({}): {}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
-    String::from_utf8_lossy(&run.stdout).to_string()
+    if !run.status.success() {
+        return Err(format!(
+            "run failed ({}): {}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&run.stdout).to_string())
 }
 
 /// Library-surface fixture: `brievc lib` must produce the archive.
 fn build_library(name: &str) {
+    try_build_library_in(&Path::new(PROJECT_ROOT).join("tests/tier1"), name)
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Non-panicking core of `build_library` (same rationale as
+/// `try_build_link_run_profile_in`): the tier1 corpus sweep collects
+/// failures instead of aborting at the first one.
+fn try_build_library(name: &str) -> Result<(), String> {
+    try_build_library_in(&Path::new(PROJECT_ROOT).join("tests/tier1"), name)
+}
+
+fn try_build_library_in(fixture_dir: &Path, name: &str) -> Result<(), String> {
     let brievc = env!("CARGO_BIN_EXE_brievc");
     let out_dir = Path::new(PROJECT_ROOT)
         .join("target/briev_daily_use_smoke")
         .join(format!("{name}_lib"));
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
-    let fixture = Path::new(PROJECT_ROOT)
-        .join("tests/tier1")
-        .join(format!("{name}.bv"));
+    let fixture = fixture_dir.join(format!("{name}.bv"));
     let build = Command::new(brievc)
         .current_dir(&out_dir)
         .args(["lib", &fixture.to_string_lossy()])
         .output()
         .unwrap_or_else(|e| panic!("{name}: failed to spawn brievc lib: {e}"));
-    assert!(
-        build.status.success(),
-        "{name}: library build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    assert!(
-        out_dir.join(format!("lib{name}.a")).exists(),
-        "{name}: library archive not produced"
-    );
+    if !build.status.success() {
+        return Err(format!(
+            "library build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    if !out_dir.join(format!("lib{name}.a")).exists() {
+        return Err("library archive not produced".to_string());
+    }
+    Ok(())
 }
 
 /// 2026-11-17 (BUGS.md 2026-11-15, Data→Float width mismatch): REGRESSION GATE.
@@ -422,36 +479,115 @@ fn tier1_corpus_compiles_links_and_runs() {
         "tier1 corpus shrank unexpectedly: {fixtures:?}"
     );
 
+    let sweep = sweep_fixtures(&dir, &fixtures);
+    assert!(
+        sweep.failures.is_empty(),
+        "tier1 corpus: {} failing fixture(s):\n{}",
+        sweep.failures.len(),
+        sweep.failures.join("\n")
+    );
+    eprintln!(
+        "tier1 E2E: {} program fixtures ran, {} library fixtures built, {} golden-pinned",
+        sweep.ran, sweep.lib, sweep.pinned
+    );
+}
+
+/// One build+link+run pass over a sorted fixture list, collecting every
+/// failure instead of stopping at the first (2026-12-07 BUGS #2).
+struct Sweep {
+    ran: usize,
+    lib: usize,
+    pinned: usize,
+    failures: Vec<String>,
+}
+
+fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
     let mut ran = 0;
     let mut lib = 0;
     let mut pinned = 0;
-    for name in &fixtures {
+    let mut failures: Vec<String> = Vec::new();
+    for name in fixtures {
         let src = std::fs::read_to_string(dir.join(format!("{name}.bv"))).unwrap();
         if is_library_surface(&src) {
-            build_library(name);
             lib += 1;
+            if let Err(e) = try_build_library_in(dir, name) {
+                failures.push(format!("{name}: {e}"));
+            }
             continue;
         }
         // BOUND exercises the env lane (get_env_int!) where used.
-        let out = build_link_run(name, "corpus", &[("BOUND", "5")]);
-        ran += 1;
-        // F3 golden convention (2026-11-19): a fixture with a sidecar
-        // <name>.golden must print exactly that stdout. The same convention
-        // already exists in load_prerequisites/tier2; this wires it into the
-        // daily-use tier1 harness so "must not crash" can be upgraded to
-        // "must print this" by adding one file.
-        let golden = dir.join(format!("{name}.golden"));
-        if let Ok(expect) = std::fs::read_to_string(&golden) {
-            pinned += 1;
-            assert_eq!(
-                out, expect,
-                "{name}: stdout drifted from tests/tier1/{name}.golden"
-            );
+        match try_build_link_run_in(dir, name, "corpus", &[("BOUND", "5")]) {
+            Ok(out) => {
+                ran += 1;
+                // F3 golden convention (2026-11-19): a fixture with a sidecar
+                // <name>.golden must print exactly that stdout. The same
+                // convention already exists in load_prerequisites/tier2;
+                // this wires it into the daily-use tier1 harness so "must
+                // not crash" can be upgraded to "must print this" by adding
+                // one file.
+                let golden = dir.join(format!("{name}.golden"));
+                if let Ok(expect) = std::fs::read_to_string(&golden) {
+                    pinned += 1;
+                    if out != expect {
+                        failures.push(format!(
+                            "{name}: stdout drifted from {} (got {:?})",
+                            golden.display(),
+                            out
+                        ));
+                    }
+                }
+            }
+            Err(e) => failures.push(format!("{name}: {e}")),
         }
     }
-    eprintln!(
-        "tier1 E2E: {ran} program fixtures ran, {lib} library fixtures built, {pinned} golden-pinned"
+    Sweep {
+        ran,
+        lib,
+        pinned,
+        failures,
+    }
+}
+
+/// 2026-12-07 (BUGS #2): the sweep must report EVERY failing fixture, not
+/// stop at the first. A synthetic dir with one broken fixture placed
+/// BEFORE a good one alphabetically proves it: under the old fail-fast
+/// harness the good fixture never ran and only the first failure surfaced.
+#[test]
+fn tier1_corpus_reports_all_failures() {
+    if !has("clang") {
+        eprintln!("SKIP: clang not available");
+        return;
+    }
+    // Under the repo target/ so the fixture's stdlib imports resolve the
+    // same way as the real corpus (a /tmp fixture finds no project root).
+    let dir = Path::new(PROJECT_ROOT).join("target/briev_sweep_collect_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // "00_broken" sorts first; an unparseable line fails the build.
+    std::fs::write(dir.join("00_broken.bv"), "this is not Briev syntax @@@\n").unwrap();
+    // "zz_good" sorts last; a minimal passing program.
+    let good =
+        std::fs::read_to_string(Path::new(PROJECT_ROOT).join("tests/tier1/daily_use_smoke.bv"))
+            .unwrap();
+    std::fs::write(dir.join("zz_good.bv"), good).unwrap();
+    let fixtures: Vec<String> = vec!["00_broken".to_string(), "zz_good".to_string()];
+    let sweep = sweep_fixtures(&dir, &fixtures);
+    assert_eq!(
+        sweep.failures.len(),
+        1,
+        "exactly the broken fixture must be reported, good one still ran: {}",
+        sweep.failures.join("\n")
     );
+    assert!(
+        sweep.failures[0].starts_with("00_broken"),
+        "the early failure must be the one reported: {}",
+        sweep.failures[0]
+    );
+    assert_eq!(
+        sweep.ran, 1,
+        "the later fixture must still run (no fail-fast)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
