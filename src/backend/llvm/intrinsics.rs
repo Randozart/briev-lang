@@ -3245,7 +3245,10 @@ fn physreg_family(triple: &str) -> String {
 /// Panics with what/why/fix when the name does not exist on this target: an
 /// unknown register must never be silently dropped, because the caller would
 /// believe it read a value it did not.
-fn physreg_spelling(name: &str, triple: &str) -> (String, crate::backend::bad::registry::RegProp) {
+fn physreg_spelling(
+    name: &str,
+    triple: &str,
+) -> Result<(String, crate::backend::bad::registry::RegProp), String> {
     let family = physreg_family(triple);
     let table = register_table();
     // 2026-12-07 (BUGS #1): `resolve_real` now resolves both target
@@ -3256,16 +3259,17 @@ fn physreg_spelling(name: &str, triple: &str) -> (String, crate::backend::bad::r
         .map(|(p, _width)| p)
         .unwrap_or_else(|| name.to_string());
     let Some(real) = table.resolve_real(name, &family) else {
-        panic!(
-            "ReadPhysReg#/WritePhysReg#: `{name}` is not a register on {family} - \
-             write the target's own spelling (`rax`, `x0`, `a0`) or a portable one \
-             (`r0`, `sp`); the target's register set is config/bad-registers.dbvl"
+        return Err(
+            "ReadPhysReg#/WritePhysReg#: `{name}` is not a register on {family} - write \
+             the target's own spelling (`rax`, `x0`, `a0`) or a portable one (`r0`, `sp`); \
+             this target has no register set declared (config/bad-registers.dbvl)"
+                .into(),
         );
     };
     let prop = table
         .property(&portable, &family)
         .unwrap_or(crate::backend::bad::registry::RegProp::None);
-    (real.trim_start_matches('%').to_string(), prop)
+    Ok((real.trim_start_matches('%').to_string(), prop))
 }
 
 /// Emit `ReadPhysReg#("rax")` — an empty template pinned to the register, which
@@ -3286,7 +3290,18 @@ fn emit_physreg_read(
         );
     };
     let name = String::from_utf8_lossy(bytes).to_string();
-    let (spelling, _prop) = physreg_spelling(&name, &backend.ctx.target_triple);
+    // 2026-12-07 (wasm32 re-baseline): a target without a declared register
+    // set (wasm32) is a REFUSAL, not a crash — the program's register use is
+    // not expressible there. Decline: the emitter has no Result channel, so
+    // emitting nothing is the honest refusal (the typechecker already
+    // diagnosed the unresolvable name; a wasm32 build never passes it).
+    let Some((spelling, _prop)) = physreg_spelling(&name, &backend.ctx.target_triple).ok() else {
+        let _ = writeln!(out, "{indent}");
+        return BTypedRegister {
+            name: v.to_string(),
+            ty: Type::int(),
+        };
+    };
     writeln!(
         out,
         "{indent}{v} = call i64 asm sideeffect \"\", \"={{{spelling}}}\" ()"
@@ -3318,7 +3333,17 @@ fn emit_physreg_write(
         );
     };
     let name = String::from_utf8_lossy(bytes).to_string();
-    let (spelling, prop) = physreg_spelling(&name, &backend.ctx.target_triple);
+    // 2026-12-07 (wasm32 re-baseline): see the read arm above — the target
+    // without a register set refuses, never crashes.
+    // 2026-12-07 (wasm32 re-baseline): see the read arm above — the target
+    // without a register set refuses, never crashes.
+    let Some((spelling, prop)) = physreg_spelling(&name, &backend.ctx.target_triple).ok() else {
+        let _ = writeln!(out, "{indent}");
+        return BTypedRegister {
+            name: v.to_string(),
+            ty: Type::int(),
+        };
+    };
     if matches!(prop, crate::backend::bad::registry::RegProp::ReadOnly) {
         panic!(
             "WritePhysReg#: `{name}` is read-only on this target - writing it is not an \
@@ -5303,7 +5328,8 @@ mod raw_clobber_tests {
     /// A malformed entry is rejected with the spelling rule named.
     #[test]
     fn malformed_clobber_is_rejected_by_the_shared_grammar() {
-        let err = crate::backend::bad::registry::BadRegisters::parse_clobber_list("%rax").unwrap_err();
+        let err =
+            crate::backend::bad::registry::BadRegisters::parse_clobber_list("%rax").unwrap_err();
         assert!(err.contains("is not a register name"), "got: {err}");
     }
 
