@@ -3247,23 +3247,18 @@ fn physreg_family(triple: &str) -> String {
 fn physreg_spelling(name: &str, triple: &str) -> (String, crate::backend::bad::registry::RegProp) {
     let family = physreg_family(triple);
     let table = register_table();
-    // A name is either a target spelling (`rsp` → portable `sp`) or already a
-    // portable one (`sp`, `r0`). Both then resolve through the portable row —
-    // `resolve_real` cannot be used here because it aliases the PORTABLE name
-    // again, and "sp" is not a target alias.
-    let portable = match table.resolve_alias(name, &family) {
-        Some((portable, _width)) => portable,
-        None if table.exists(name, &family) => name.to_string(),
-        None => panic!(
+    // 2026-12-07 (BUGS #1): `resolve_real` now resolves both target
+    // spellings (`rsp` → portable `sp`) and portable names (`sp`) through
+    // one entry point — the alias-first workaround is retired.
+    let portable = table
+        .resolve_alias(name, &family)
+        .map(|(p, _width)| p)
+        .unwrap_or_else(|| name.to_string());
+    let Some(real) = table.resolve_real(name, &family) else {
+        panic!(
             "ReadPhysReg#/WritePhysReg#: `{name}` is not a register on {family} - \
              write the target's own spelling (`rax`, `x0`, `a0`) or a portable one \
              (`r0`, `sp`); the target's register set is config/bad-registers.dbvl"
-        ),
-    };
-    let Some(real) = table.resolve(&portable, &family) else {
-        panic!(
-            "ReadPhysReg#/WritePhysReg#: portable register `{portable}` has no {family} \
-             spelling - fix its row in config/bad-registers.dbvl"
         );
     };
     let prop = table
@@ -3285,7 +3280,9 @@ fn emit_physreg_read(
     indent: &str,
 ) -> BTypedRegister {
     let Some(Expr::Quoted(bytes)) = args.first() else {
-        panic!("ReadPhysReg#: the register name must be a string literal (`ReadPhysReg#(\"rax\")`)");
+        panic!(
+            "ReadPhysReg#: the register name must be a string literal (`ReadPhysReg#(\"rax\")`)"
+        );
     };
     let name = String::from_utf8_lossy(bytes).to_string();
     let (spelling, _prop) = physreg_spelling(&name, &backend.ctx.target_triple);
@@ -3315,7 +3312,9 @@ fn emit_physreg_write(
     indent: &str,
 ) -> BTypedRegister {
     let Some(Expr::Quoted(bytes)) = args.first() else {
-        panic!("WritePhysReg#: the register name must be a string literal (`WritePhysReg#(\"rax\", value)`)");
+        panic!(
+            "WritePhysReg#: the register name must be a string literal (`WritePhysReg#(\"rax\", value)`)"
+        );
     };
     let name = String::from_utf8_lossy(bytes).to_string();
     let (spelling, prop) = physreg_spelling(&name, &backend.ctx.target_triple);

@@ -415,11 +415,21 @@ impl BadRegisters {
     /// have it. The returned token is width-correct (`%eax` for `eax`,
     /// `w0` for `w0`).
     pub fn resolve_real(&self, name: &str, family: &str) -> Option<&str> {
-        let (canonical, width) = self.resolve_alias(name, family)?;
-        match width {
-            Some(w) => self.resolve_w(&canonical, family, w),
-            None => self.resolve(&canonical, family),
+        if let Some((canonical, width)) = self.resolve_alias(name, family) {
+            return match width {
+                Some(w) => self.resolve_w(&canonical, family, w),
+                None => self.resolve(&canonical, family),
+            };
         }
+        // 2026-12-07 (BUGS #1): a portable name (`sp`) is not an alias key
+        // (the alias table holds TARGET spellings: `rsp` → `sp`), so the
+        // alias lookup misses on a name that has a spelling. Fall back to
+        // the direct portable-name resolution. Undo: delete this arm; the
+        // caller must pass a target spelling.
+        if self.exists(name, family) {
+            return self.resolve(name, family);
+        }
+        None
     }
 
     /// Every target that knows this target-specific spelling — for the
@@ -723,6 +733,31 @@ mod tests {
         assert_eq!(regs.imm_prefix("x86_64"), "$");
         assert_eq!(regs.imm_prefix("aarch64"), "#");
         assert_eq!(regs.imm_prefix("riscv64"), "");
+    }
+
+    /// 2026-12-07 (BUGS #1): `resolve_real` must accept BOTH target spellings
+    /// (`rsp` → `%rsp`) and portable names (`sp` → `%rsp`): before this fix
+    /// it only looked the argument up in the alias table (target spellings),
+    /// so a portable name resolved to None while `resolve` answered Some.
+    #[test]
+    fn resolve_real_accepts_portable_names() {
+        let regs = BadRegisters::load();
+        assert_eq!(
+            regs.resolve_real("rsp", "x86_64"),
+            regs.resolve("sp", "x86_64"),
+            "target spelling and portable name must agree"
+        );
+        assert_eq!(regs.resolve_real("sp", "x86_64"), Some("%rsp"));
+        assert_eq!(regs.resolve("sp", "x86_64"), Some("%rsp"));
+        assert_eq!(
+            regs.resolve_real("sp", "aarch64"),
+            regs.resolve("sp", "aarch64")
+        );
+        assert!(
+            regs.resolve_real("definitely-not-a-register", "x86_64")
+                .is_none(),
+            "unknown names must still miss"
+        );
     }
 
     /// 2026-10-08 (BILLD M3): the `abi_args_fp` row must reach the
