@@ -1,4 +1,11 @@
-## 2026-12-06 — six open defects found by the typed-asm / shift wave (OPEN)
+## 2026-12-06 — six open defects found by the typed-asm / shift wave (ALL FIXED 2026-12-07)
+
+> **Fixed 2026-12-07** across six commits (4e8209304, 6825b0479, 5f542e541,
+e4736c11c, d2dd4a80d, 3411f1eb5). Each fix carries the test named in its
+defect below. The defect texts are kept verbatim as the record of what was
+wrong and why; read the fix note at the end of each section for what changed.
+>The fixes were ordered by the gate-defect principle: the sweep and the
+disposition gate were broken *before* the defects they were hiding.
 
 The wave that landed `Int in lo..hi`, total shift counts, `Asm#` clobbers,
 `ReadPhysReg#`/`WritePhysReg#` and `frame defn` left these six unclosed. Each
@@ -23,6 +30,14 @@ run the `.bad` corpus (the whole `config/bad-*.dbvl` path) to confirm no caller
 depended on the miss. Not done here because `resolve_real`'s contract is `.bad`'s
 to change, not the intrinsic tier's.
 
+**Fixed 2026-12-07 (4e8209304).** `resolve_real` falls back to `exists()` /
+`resolve()` when the alias lookup misses, so a portable name and its target
+spelling now answer the same token. The alias-first workaround in
+`physreg_spelling` was retired with it (Rule 18: migrate when touched). The
+`.bad` corpus is unaffected — it always passed spellings, which is why the trap
+stayed dormant. Test:
+`backend::bad::registry::tests::resolve_real_accepts_portable_names`.
+
 ### 2. The tier1 corpus harness stops at the first failing fixture
 
 `tests/daily_use_smoke.rs:402` (`tier1_corpus_compiles_links_and_runs`). It
@@ -39,6 +54,16 @@ out known-bad fixtures through a manifest with a declared baseline count (the
 pattern `scripts/verify_bodies_corpus.sh` and `scripts/cross_target_ir.sh`
 already use).
 
+**Fixed 2026-12-07 (6825b0479).** The sweep collects every failure and reports
+them together; a non-empty list fails the test with all of them. Build, link,
+run and library-build each gained a non-panicking `try_` core, parameterised by
+fixture directory so the sweep and the new test run over their own dirs. No
+hold-out manifest was needed: `match_arm_binding_leak` was fixed by #224
+(6b0c6d787), so the corpus is clean and the floor can be zero. The positive
+floor on the fixture count stays. Test:
+`tier1_corpus_reports_all_failures` (an early broken fixture plus a later good
+one: exactly one failure reported, and the good one still ran).
+
 ### 3. `Asm#` and physical-register argument errors abort instead of diagnosing
 
 `src/backend/llvm/intrinsics.rs` (`emit_asm`, `raw_clobber_decl`,
@@ -54,6 +79,17 @@ distrust the diagnostics.
 through the intrinsic emitter — the same messages, delivered as diagnostics.
 The register-name check is small: `IntrinsicCall` already knows the arguments.
 
+**Fixed 2026-12-07 (5f542e541).** The target-independent half runs in the
+typechecker, following the `VolatileLoad#`/`Simd*` precedent: a physreg name
+must be a string literal known on at least one supported family
+(`BadRegisters::any_family_knows`), and a raw-mode clobber list must satisfy the
+shared grammar (`BadRegisters::parse_clobber_list`, which the emitter now also
+lowers through, so the two can never drift). The target-specific half (a name
+valid on another family) stays in the emitter, the only place that knows the
+triple. `register_table()` migrates to `BadRegisters::shared_table()` so the
+check and the lowering consult the same load. Tests:
+`typechecker::asm_arg_diagnostics_tests` (six).
+
 ### 4. `reg` is still a silent no-op on the tamer VM lane
 
 `src/backend/vm/mod.rs:43` sets `reg_memory_space: true` with a comment saying
@@ -66,6 +102,12 @@ applies unchanged — a promise the compiler cannot keep is a compile error.
 declares `reg` (none exist in the corpus today: `grep -rn "reg let" tests lib`
 is empty), or give the VM a memory-space model and honour it. Either answer is
 fine; "accept and drop" is the one that is not.
+
+**Fixed 2026-12-07 (e4736c11c).** The flag is `false`. The B6 diagnostic
+(`backend::capabilities::check_reg_annotation`) now fires on the VM lane with
+both remedies. The corpus check held: the only `reg let` in the tree is
+`tests/silicon/sized_register.sbv`, a device lane. Test:
+`backend::capabilities::tests::vm_reg_is_rejected`.
 
 ### 5. The lane-disposition gate iterates a hardcoded list, not the registry
 
@@ -87,6 +129,16 @@ place is a second, tier-scoped test
 `lane_hint` or an explicit "no hint by design" record, so the disposition table
 is total over the registry — a new intrinsic cannot land without a decision
 either way — and drop the per-tier tests and the count pin together.
+
+**Fixed 2026-12-07 (d2dd4a80d).** The disposition table is total:
+`NO_HINT_BY_DESIGN` in `src/backend/normalizer.rs` names every registered
+intrinsic without a hint, and the gate asserts that the hint table and that
+record are disjoint, that their union is exactly `REGISTERED_INTRINSICS`, and
+that the record names nothing de-listed. The per-tier lists and the 27-count pin
+are gone; the positive floor moved to the two documented per-lane tiers (29
+names). It caught two undecided names on the first run (`ShellCmd#`,
+`Backtrace#` — host-side, lane-uniform), which is the whole point. Test:
+`backend::llvm::normalizer::tests::every_intrinsic_has_lane_disposition`.
 
 ---
 
@@ -112,6 +164,17 @@ program can differ across lanes.
 count against the width, clamp, select `0`), then a kernel test asserting a
 count equal to the width yields 0 on a device run. Until then, a range-typed
 count is the portable spelling, since it removes the clamp entirely.
+
+**Fixed 2026-12-07 (3411f1eb5).** `emit_total_shift_device` mirrors the native
+helper: the count is compared with `OpULessThan` against the width constant and
+the mathematical result is selected (`in_range ? shift : 0` for Shl and the
+logical form; a `width-1` clamp for the arithmetic form, whose result is already
+the sign fill). The constants are typed from the operand's type id — SPIR-V
+treats signed and unsigned integers as distinct types, and a width-only constant
+mismatched `%long` with `%ulong_0` (spirv-val rejected the first attempt). PTX
+needs no change: it already REFUSES a count outside 0..64 with a diagnostic,
+which is total by refusal. Test:
+`backend::spirv::tests::device_shift_count_is_clamped`.
 
 ---
 
