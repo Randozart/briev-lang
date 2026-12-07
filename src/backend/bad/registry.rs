@@ -485,6 +485,61 @@ impl BadRegisters {
     }
 
     /// Whether the register exists on `family` at all.
+    /// Is `name` a register spelling or portable name on ANY family — the
+    /// target-independent half of the physreg argument check (2026-12-07,
+    /// BUGS #3): the typechecker consults it so a name unknown on every
+    /// target is a diagnostic with a span, never an emitter abort. The
+    /// target-specific half (known on another family, not this one) stays
+    /// in the emitter, which is the only place that knows the triple.
+    pub fn any_family_knows(&self, name: &str) -> bool {
+        self.regs.contains_key(name) || self.aliases.contains_key(name)
+    }
+
+    /// 2026-12-07 (BUGS #3): the `Asm#` raw-mode clobber-list grammar, shared
+    /// by the typechecker (diagnostic with a span) and the raw-asm emitter
+    /// (lowering). A token is an ASCII alphanumeric/underscore spelling
+    /// (`rax`, `x0`); `%`, braces and empty entries are rejected with the
+    /// what/why/fix text.
+    pub fn parse_clobber_list(text: &str) -> Result<Vec<String>, String> {
+        let clobbers: Vec<String> = text
+            .split(',')
+            .map(|c| {
+                c.trim()
+                    .trim_start_matches('~')
+                    .trim_start_matches('{')
+                    .trim_end_matches('}')
+                    .trim()
+                    .to_string()
+            })
+            .filter(|c| !c.is_empty())
+            .collect();
+        if clobbers.is_empty() {
+            return Err(
+                "an empty `clobbers:` list declares nothing - name at least one \
+                 register (e.g. \"clobbers:rax,rcx\") or drop the argument"
+                    .into(),
+            );
+        }
+        if let Some(bad) = clobbers
+            .iter()
+            .find(|c| !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
+        {
+            return Err(format!(
+                "`{bad}` is not a register name - write the target's own spelling \
+                 (e.g. `rax`, `x0`) without `%` or braces, comma-separated"
+            ));
+        }
+        Ok(clobbers)
+    }
+
+    /// 2026-12-07 (BUGS #3): the process-wide register table. The typechecker
+    /// and the LLVM intrinsic emitter consult the SAME load — the physreg
+    /// argument check and the lowering must never disagree on the register set.
+    pub fn shared_table() -> &'static BadRegisters {
+        static TABLE: std::sync::OnceLock<BadRegisters> = std::sync::OnceLock::new();
+        TABLE.get_or_init(BadRegisters::load)
+    }
+
     pub fn exists(&self, reg: &str, family: &str) -> bool {
         self.resolve(reg, family).is_some()
     }

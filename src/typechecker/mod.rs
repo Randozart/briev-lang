@@ -2882,6 +2882,17 @@ fn infer_intrinsic_call(
             }
         }
     }
+    // 2026-12-07 (BUGS #3, typed-asm wave): the target-independent half of
+    // the physreg/asm argument checks — a typo or a malformed clobber list
+    // is a diagnostic with a span, never an emitter abort. The target
+    // half (a register name valid on another family) stays in the
+    // emitter, which is the only place that knows the triple.
+    if matches!(sig.name, "ReadPhysReg#" | "WritePhysReg#") {
+        check_physreg_name_arg(args, sig.name)?;
+    }
+    if sig.name == "Asm#" {
+        check_asm_clobber_arg(args)?;
+    }
     // 2026-07-15: ReturnKind replaces return_type: Option<Type>
     Ok(match &sig.return_kind {
         ReturnKind::Native("Int") => Type::int(),
@@ -2945,6 +2956,59 @@ fn infer_intrinsic_call(
         }
         _ => Type::int(), // fallback for unknown Native kinds
     })
+}
+
+/// 2026-12-07 (BUGS #3): `ReadPhysReg#("sp")` / `WritePhysReg#("sp", base)`
+/// take a STRING-LITERAL register name known on at least one supported
+/// target family. A non-literal cannot be resolved at compile time, and a
+/// name unknown on every family would abort the emitter — both are
+/// diagnosed here, with a span, instead.
+fn check_physreg_name_arg(args: &[Expr], name: &str) -> Result<(), TypeError> {
+    let Some(Expr::Quoted(bytes)) = args.first() else {
+        return Err(TypeError::InvalidOperation {
+            operation: format!("call to '{name}'"),
+            type_name: "the register name must be a string literal (e.g. `ReadPhysReg#(\"sp\")`) - a non-literal cannot be resolved at compile time".into(),
+        });
+    };
+    let reg = String::from_utf8_lossy(bytes).to_string();
+    if crate::backend::bad::registry::BadRegisters::shared_table().any_family_knows(&reg) {
+        return Ok(());
+    }
+    Err(TypeError::InvalidOperation {
+        operation: format!("call to '{name}'"),
+        type_name: format!(
+            "`{reg}` is not a register on any supported target - write the target's own spelling (`rax`, `x0`, `a0`) or a portable one (`r0`, `sp`); the register set is config/bad-registers.dbvl"
+        ),
+    })
+}
+
+/// 2026-12-07 (BUGS #3): raw-mode `Asm#` may carry a clobber list as the
+/// third literal (`Asm#("raw", template, "clobbers:rax,rcx", …)`). The
+/// list grammar is target-independent, so it is diagnosed here instead of
+/// panicking in the emitter: non-empty, ASCII-alphanumeric tokens, no
+/// `%` or braces.
+fn check_asm_clobber_arg(args: &[Expr]) -> Result<(), TypeError> {
+    let is_raw = matches!(
+        args.first(),
+        Some(Expr::Quoted(bytes)) if String::from_utf8_lossy(bytes) == "raw"
+    );
+    if !is_raw {
+        return Ok(());
+    }
+    let Some(Expr::Quoted(bytes)) = args.get(2) else {
+        return Ok(());
+    };
+    let text = String::from_utf8_lossy(bytes).to_string();
+    let Some(list) = text.strip_prefix("clobbers:") else {
+        return Ok(());
+    };
+    if let Err(why) = crate::backend::bad::registry::BadRegisters::parse_clobber_list(list) {
+        return Err(TypeError::InvalidOperation {
+            operation: "call to 'Asm#'".into(),
+            type_name: format!("`{text}`: {why}"),
+        });
+    }
+    Ok(())
 }
 
 /// Resolve the result type for an arithmetic/bitwise binary op. Returns the
@@ -3210,7 +3274,10 @@ fn check_contract_expressions(
     // so it binds to the first component, which is why `[term >= 0]` and
     // `[term.3 >= 0]` can both appear in one contract. An arrowless item leaves
     // them unbound, and the comparison hook adopts the other operand's type.
-    let declared = ctx.current_output_type.clone().filter(|t| !matches!(t, Type::Void));
+    let declared = ctx
+        .current_output_type
+        .clone()
+        .filter(|t| !matches!(t, Type::Void));
     if let Some(ret) = declared {
         for name in ["term", "result"] {
             saved.push((
@@ -8982,7 +9049,11 @@ fn check_top_level<'a>(
                 check_contract_expressions(
                     &defn.contract,
                     &defn.type_params,
-                    &defn.parameters.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                    &defn
+                        .parameters
+                        .iter()
+                        .map(|(_, t)| t.clone())
+                        .collect::<Vec<_>>(),
                     &mut ctx,
                 )?;
             }
@@ -9016,7 +9087,10 @@ fn check_top_level<'a>(
                 check_contract_expressions(
                     &txn.contract,
                     &txn.type_params,
-                    &txn.parameters.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
+                    &txn.parameters
+                        .iter()
+                        .map(|(_, t)| t.clone())
+                        .collect::<Vec<_>>(),
                     &mut ctx,
                 )?;
             }
@@ -10661,10 +10735,8 @@ mod tests {
     /// receiver is a diagnostic, never a codegen panic (issue #213).
     #[test]
     fn reflect_target_in_contract_is_type_checked() {
-        let err = check(
-            "defn g(x: Int) [x >= 0][x::Length >= 0] -> Int { term x; };",
-        )
-        .expect_err("`::Length` on Int must be rejected in a postcondition");
+        let err = check("defn g(x: Int) [x >= 0][x::Length >= 0] -> Int { term x; };")
+            .expect_err("`::Length` on Int must be rejected in a postcondition");
         let rendered = format!("{err:?}");
         assert!(
             rendered.contains("Length"),
@@ -15587,6 +15659,87 @@ mod frame_defn_tests {
         let src = "frame defn f() -> Int { term 0; };\n";
         let msg = message(src);
         assert!(msg.contains("never writes"), "{msg}");
+    }
+}
+
+#[cfg(test)]
+mod asm_arg_diagnostics_tests {
+    use super::*;
+
+    fn check(src: &str) -> Result<(), Vec<TypeError>> {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let mut items = p.parse_program().unwrap();
+        let universe = crate::type_universe::TypeUniverse::new();
+        check_program(&mut items, &universe)
+    }
+
+    fn message(src: &str) -> String {
+        let errs = check(src).expect_err("expected a diagnostic");
+        format!("{}", errs[0])
+    }
+
+    /// 2026-12-07 (BUGS #3): a register name unknown on every target family
+    /// is a type error with a span, not an emitter abort.
+    #[test]
+    fn unknown_physreg_name_is_a_type_error() {
+        let src = "defn f() -> Int { let v: Int = ReadPhysReg#(\"bogus\"); term v; };\n";
+        let msg = message(src);
+        assert!(
+            msg.contains("not a register"),
+            "the diagnostic must name the failure: {msg}"
+        );
+    }
+
+    /// 2026-12-07 (BUGS #3): a known register name still typechecks — the
+    /// target-specific half stays in the emitter, and the typechecker must
+    /// not false-reject a valid name.
+    #[test]
+    fn known_physreg_name_still_typechecks() {
+        let src = "defn f() -> Int { let v: Int = ReadPhysReg#(\"sp\"); term v; };\n";
+        check(src).expect("`sp` is a portable register on the supported families");
+    }
+
+    /// 2026-12-07 (BUGS #3): a non-literal register name cannot be resolved
+    /// at compile time — a diagnostic, not a panic.
+    #[test]
+    fn non_literal_physreg_name_is_a_type_error() {
+        let src = "defn f(n: Int) -> Int { let v: Int = ReadPhysReg#(n); term v; };\n";
+        let msg = message(src);
+        assert!(
+            msg.contains("string literal"),
+            "the diagnostic must say the name must be a literal: {msg}"
+        );
+    }
+
+    /// 2026-12-07 (BUGS #3, the BUGS.md example): `clobbers:%rax` is
+    /// rejected by the target-independent grammar with a span — no abort.
+    #[test]
+    fn asm_clobber_percent_token_is_a_type_error() {
+        let src = "defn f() -> Int { Asm#(\"raw\", \"nop\", \"clobbers:%rax\"); term 0; };\n";
+        let msg = message(src);
+        assert!(
+            msg.contains("not a register name"),
+            "the diagnostic must name the bad token: {msg}"
+        );
+    }
+
+    /// 2026-12-07 (BUGS #3): an empty clobber list declares nothing.
+    #[test]
+    fn asm_empty_clobber_list_is_a_type_error() {
+        let src = "defn f() -> Int { Asm#(\"raw\", \"nop\", \"clobbers:\"); term 0; };\n";
+        let msg = message(src);
+        assert!(
+            msg.contains("declares nothing"),
+            "the diagnostic must explain the empty list: {msg}"
+        );
+    }
+
+    /// 2026-12-07 (BUGS #3): a well-formed clobber list still typechecks.
+    #[test]
+    fn asm_valid_clobber_list_still_typechecks() {
+        let src = "defn f() -> Int { Asm#(\"raw\", \"nop\", \"clobbers:rax,rcx\"); term 0; };\n";
+        check(src).expect("a clean clobber list is the common case");
     }
 }
 

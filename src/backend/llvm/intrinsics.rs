@@ -3229,9 +3229,10 @@ pub(crate) fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
 /// through the SAME table `.bad` uses (`config/bad-registers.dbvl`). A second
 /// mapping would let the two disagree about which register is caller-saved.
 fn register_table() -> &'static crate::backend::bad::registry::BadRegisters {
-    static TABLE: std::sync::OnceLock<crate::backend::bad::registry::BadRegisters> =
-        std::sync::OnceLock::new();
-    TABLE.get_or_init(|| crate::backend::bad::registries().1)
+    // 2026-12-07 (BUGS #3): the shared process-wide table — the typechecker's
+    // physreg argument check and this lowering consult the SAME load, so the
+    // "known on some family" decision can never drift between the two.
+    crate::backend::bad::registry::BadRegisters::shared_table()
 }
 
 /// The target family out of a triple (`x86_64-unknown-linux-gnu` → `x86_64`).
@@ -3367,33 +3368,12 @@ fn raw_clobber_decl(arg: Option<&Expr>) -> (usize, Vec<String>) {
     let Some(list) = text.strip_prefix("clobbers:") else {
         return (2, Vec::new());
     };
-    let clobbers: Vec<String> = list
-        .split(',')
-        .map(|c| {
-            c.trim()
-                .trim_start_matches('~')
-                .trim_start_matches('{')
-                .trim_end_matches('}')
-                .trim()
-                .to_string()
-        })
-        .filter(|c| !c.is_empty())
-        .collect();
-    if clobbers.is_empty() {
-        panic!(
-            "Asm# raw: an empty `clobbers:` list declares nothing - name at least one \
-             register (e.g. \"clobbers:rax,rcx\") or drop the argument"
-        );
-    }
-    if let Some(bad) = clobbers
-        .iter()
-        .find(|c| !c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'))
-    {
-        panic!(
-            "Asm# raw: `{bad}` is not a register name - write the target's own spelling \
-             (e.g. `rax`, `x0`) without `%` or braces, comma-separated"
-        );
-    }
+    // 2026-12-07 (BUGS #3): the grammar check is shared with the typechecker
+    // (which diagnoses it with a span); the emitter only lowers, and its
+    // panic is unreachable for programs that typechecked.
+    let Ok(clobbers) = crate::backend::bad::registry::BadRegisters::parse_clobber_list(list) else {
+        panic!("Asm# raw: clobber list `{text}` failed the grammar check");
+    };
     (3, clobbers)
 }
 
