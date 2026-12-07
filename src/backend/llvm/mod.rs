@@ -8426,15 +8426,27 @@ impl LlvmBackend {
         c: &crate::backend::llvm::context::PendingClosure,
     ) {
         self.fun = crate::backend::llvm::context::FunctionContext::new();
+        // 2026-12-07 (wasm32 re-baseline): a closure param is an Int on the
+        // target's word width (i32 on wasm32) — the body's arithmetic operates
+        // at that width, so a hardcoded i64 param over an i32 body was invalid
+        // (`fn_param_defn_call` lambda body: `add i32 %p0`). The i64 boxed ABI
+        // is the env-block slot and the RETURN; the parameter itself is a plain
+        // Int. x86_64 (int_bits=64) is byte-for-byte unchanged.
+        let hw = format!("i{}", self.ctx.int_bits);
         let param_list: Vec<String> = (0..c.params.len())
-            .map(|i| format!("i64 %p{}", i))
+            .map(|i| format!("{hw} %p{}", i))
             .collect();
         let params = if param_list.is_empty() {
             String::new()
         } else {
             format!(", {}", param_list.join(", "))
         };
-        writeln!(out, "define i64 @{}(ptr %env{}) {{", c.symbol, params).ok();
+        writeln!(
+            out,
+            "define i64 @{}(ptr %env{}) {{",
+            c.symbol, params
+        )
+        .ok();
         for (i, p) in c.params.iter().enumerate() {
             self.fun.let_bindings.insert(p.clone(), format!("%p{}", i));
             self.fun.let_binding_types.insert(p.clone(), Type::int());
@@ -8471,12 +8483,27 @@ impl LlvmBackend {
         // closure ABI uniform i64 (a Bool is as boxed as a Ptr/List handle).
         // 2026-08-15: check the Briev type directly — `lower_type(Bool, None)`
         // returns "i64" (no universe), so a type-based check was dead.
+        // 2026-12-07 (wasm32 re-baseline): the return is boxed to i64, and the
+        // body's value is at the target word (i32 on wasm32) — the box must
+        // widen it (`ret i64 <i32>` was rejected: `fn_param_defn_call` lambda
+        // body). The width comes from the register's EMITTED record first; the
+        // fallback is the target word. x86_64 is unchanged (i64 == i64).
+        let result_ty = self
+            .fun
+            .value_width(&result.name)
+            .filter(|w| w.starts_with('i'))
+            .map(|w| w.to_string())
+            .unwrap_or_else(|| format!("i{}", self.ctx.int_bits));
         if result.ty == crate::ast::Type::bool_() {
             let boxed = self.fun.gen_reg();
             writeln!(out, "  {} = zext i8 {} to i64", boxed, result.name).ok();
             writeln!(out, "  ret i64 {}", boxed).ok();
-        } else {
+        } else if result_ty == "i64" {
             writeln!(out, "  ret i64 {}", result.name).ok();
+        } else {
+            let boxed = self.fun.gen_reg();
+            writeln!(out, "  {} = zext {} {} to i64", boxed, result_ty, result.name).ok();
+            writeln!(out, "  ret i64 {}", boxed).ok();
         }
         writeln!(out, "}}").ok();
         writeln!(out).ok();
