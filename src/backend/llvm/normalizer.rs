@@ -401,81 +401,66 @@ mod tests {
         assert!(validate_explicit_llvm("ptr").is_ok());
     }
 
-    /// 2026-12-05 (C-intrinsic tier INV-10): every intrinsic added by this
-    /// programme has an explicit disposition on the lanes that do not implement
-    /// it — a per-name remedy, not a bare "not supported". The C-intrinsic
-    /// additions are LLVM-lane operations; a `.abv` kernel that reaches for one
-    /// gets the reason and the alternative.
+    /// 2026-12-07 (BUGS #5, typed-asm wave): the lane-disposition table is
+    /// TOTAL over the registry. Every name in REGISTERED_INTRINSICS either
+    /// carries a `lane_hint` (a per-lane refusal with a remedy) or an
+    /// explicit `NO_HINT_BY_DESIGN` record; the two sets are disjoint and
+    /// their union is exactly the registry. This replaces the two per-tier
+    /// hardcoded lists (the C-intrinsic 27-name pin and the physreg
+    /// two-name test): those inspected SOME names, so a new tier could land
+    /// with no disposition and the gate stayed green — the "a gate that
+    /// reports success by inspecting nothing" failure mode. Positive floor:
+    /// the hint table must still cover the 29 names of the two documented
+    /// per-lane tiers (C-intrinsic 27 + physreg 2).
     #[test]
-    fn every_new_intrinsic_has_lane_disposition() {
-        // The hint table lives in the SHARED gate (src/backend/normalizer.rs),
-        // where every lane's rejection message is built.
-        use crate::backend::normalizer::lane_hint;
-        const NEW_INTRINSICS: &[&str] = &[
-            "RotateLeft#",
-            "RotateRight#",
-            "ByteSwap#",
-            "MulHigh#",
-            "UMulHigh#",
-            "AddOverflow#",
-            "SubOverflow#",
-            "MulOverflow#",
-            "AddWouldOverflow#",
-            "SubWouldOverflow#",
-            "MulWouldOverflow#",
-            "ToIntSat#",
-            "ToUIntSat#",
-            "Copysign#",
-            "RoundEven#",
-            "Trunc#",
-            "Round#",
-            "IsNaN#",
-            "IsInf#",
-            "IsFinite#",
-            "Ln#",
-            "Log2#",
-            "Exp2#",
-            "Tanh#",
-            "Atan2#",
-            "MemMove#",
-            "MemCmp#",
-        ];
-        // Positive floor: a truncated list must fail, not pass silently.
-        assert_eq!(NEW_INTRINSICS.len(), 27, "the C-intrinsic tier is 27 names");
-        let missing: Vec<&str> = NEW_INTRINSICS
+    fn every_intrinsic_has_lane_disposition() {
+        use crate::backend::normalizer::{NO_HINT_BY_DESIGN, lane_hint};
+        use crate::intrinsic_signatures::REGISTERED_INTRINSICS;
+        let undecided: Vec<&str> = REGISTERED_INTRINSICS
             .iter()
             .copied()
-            .filter(|n| lane_hint(n).is_none())
+            .filter(|n| lane_hint(n).is_none() && !NO_HINT_BY_DESIGN.contains(n))
             .collect();
         assert!(
-            missing.is_empty(),
-            "these added intrinsics have no per-lane disposition: {missing:?}"
+            undecided.is_empty(),
+            "these intrinsics have no lane disposition (hint or by-design record): {undecided:?}"
+        );
+        let both: Vec<&str> = NO_HINT_BY_DESIGN
+            .iter()
+            .copied()
+            .filter(|n| lane_hint(n).is_some())
+            .collect();
+        assert!(
+            both.is_empty(),
+            "these intrinsics carry both a hint and a by-design record: {both:?}"
+        );
+        // The by-design list must not name a de-listed intrinsic.
+        let unregistered: Vec<&str> = NO_HINT_BY_DESIGN
+            .iter()
+            .copied()
+            .filter(|n| !REGISTERED_INTRINSICS.contains(n))
+            .collect();
+        assert!(
+            unregistered.is_empty(),
+            "the by-design record names unregistered intrinsics: {unregistered:?}"
+        );
+        // Positive floor: the per-lane tiers keep their hints.
+        let hinted: usize = REGISTERED_INTRINSICS
+            .iter()
+            .filter(|n| lane_hint(n).is_some())
+            .count();
+        assert!(
+            hinted >= 29,
+            "the two per-lane tiers (C-intrinsic 27 + physreg 2) lost their hints: {hinted}"
         );
         // The hints must say something useful, not just echo the name.
-        for name in NEW_INTRINSICS {
-            let hint = lane_hint(name).expect("disposition");
-            assert!(
-                hint.len() > 20 && !hint.contains("not supported"),
-                "{name}'s hint must name a remedy: {hint}"
-            );
-        }
-    }
-
-    /// 2026-12-06 (typed-asm plan B5a): the physical-register tier needs the
-    /// same disposition each lane names. It is a SECOND test rather than an
-    /// addition to `NEW_INTRINSICS`, because that list is pinned at the
-    /// C-intrinsic tier's 27 names — a pin worth keeping, so a new tier gets
-    /// its own.
-    #[test]
-    fn physreg_intrinsics_have_a_lane_disposition() {
-        use crate::backend::normalizer::lane_hint;
-        for name in ["ReadPhysReg#", "WritePhysReg#"] {
-            let hint = lane_hint(name)
-                .unwrap_or_else(|| panic!("{name} has no per-lane disposition"));
-            assert!(
-                hint.len() > 20 && !hint.contains("not supported"),
-                "{name}'s hint must name a remedy: {hint}"
-            );
+        for name in REGISTERED_INTRINSICS {
+            if let Some(hint) = lane_hint(name) {
+                assert!(
+                    hint.len() > 20 && !hint.contains("not supported"),
+                    "{name}'s hint must name a remedy: {hint}"
+                );
+            }
         }
     }
 
