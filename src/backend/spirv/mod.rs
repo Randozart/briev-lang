@@ -3705,6 +3705,112 @@ async node gemm [i < M * N][i == M * N] {
         assert!(err.contains("Fix:"), "diagnostic carries the fix: {}", err);
         assert!(err.contains("nosuch"), "names the plan's node: {}", err);
     }
+
+    /// 2026-12-07 (BUGS #6, typed-asm wave): a shift by a DYNAMIC count is
+    /// total on the device lane, exactly as it is on the native lane. SPIR-V
+    /// masks the count modulo the bit width (>=1.4) or leaves it undefined
+    /// (older), so an oversize count is not a defined operation — the
+    /// lowering must compare the count against the width and select the
+    /// mathematical result. The assertion is on the STRUCTURE (OpULessThan +
+    /// OpSelect around the shift), not one instruction name, because a
+    /// version-dependent mask would look "fine" in a disassembly.
+    #[test]
+    fn device_shift_count_is_clamped() {
+        if std::process::Command::new("spirv-dis")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("spirv-dis not found — skipping the shift-totality check");
+            return;
+        }
+        let program = vec![
+            TopLevel::StateDecl(StateDecl {
+                name: "i".into(),
+                ty: Type::int(),
+                span: None,
+            }),
+            TopLevel::StateDecl(StateDecl {
+                name: "n".into(),
+                ty: Type::int(),
+                span: None,
+            }),
+            state_decl("out", 1024),
+            TopLevel::Transaction(Transaction {
+                variadic_param: None,
+                name: "shifty".into(),
+                is_reactive: true,
+                is_async: false,
+                type_params: vec![],
+                parameters: vec![],
+                output_type: None,
+                outputs: vec![],
+                contract: Contract {
+                    pre_condition: Expr::BinaryOp(
+                        BinaryOpKind::Lt,
+                        Box::new(Expr::Identifier("i".into())),
+                        Box::new(Expr::Decimal(64)),
+                    ),
+                    post_condition: Expr::Bool(true),
+                    watchdog: None,
+                    explicit: false,
+                    span: None,
+                    post_authority: false,
+                },
+                body: vec![
+                    Statement::Assign(
+                        Expr::Index(
+                            Box::new(Expr::Identifier("out".into())),
+                            Box::new(Expr::Identifier("i".into())),
+                        ),
+                        Expr::BinaryOp(
+                            BinaryOpKind::Shl,
+                            Box::new(Expr::Identifier("n".into())),
+                            Box::new(Expr::Identifier("i".into())),
+                        ),
+                    ),
+                    Statement::Assign(
+                        Expr::Identifier("i".into()),
+                        Expr::BinaryOp(
+                            BinaryOpKind::Add,
+                            Box::new(Expr::Identifier("i".into())),
+                            Box::new(Expr::Decimal(1)),
+                        ),
+                    ),
+                ],
+                metadata: std::collections::HashMap::new(),
+                derivation: None,
+                modifiers: vec![],
+                span: None,
+                doc: None,
+            }),
+        ];
+        let analysis = analyze(&program);
+        let shape = eligible_shape(&analysis, "shifty").clone();
+        let mut builder = SpirvBuilder::new();
+        emit_kernel(
+            &mut builder,
+            "shifty",
+            &shape,
+            &program,
+            false,
+            &crate::backend::spirv::kernel::KernelSurface::default(),
+        )
+        .unwrap();
+        let asm = validate_and_disassemble(&builder.build().unwrap(), "shift_total");
+        assert!(
+            asm.contains("OpShiftLeftLogical"),
+            "the shift itself must still be emitted:\n{asm}"
+        );
+        assert!(
+            asm.contains("OpULessThan"),
+            "the count must be compared against the width (totality guard):\n{asm}"
+        );
+        assert!(
+            asm.contains("OpSelect"),
+            "the out-of-range result must be selected (zero fill), not left to the ISA:\n{asm}"
+        );
+    }
 }
 /// A short single-line rendering of a statement for a diagnostic.
 ///
@@ -3739,5 +3845,6 @@ mod excerpt_tests {
         assert!(!text.contains('\n'), "the excerpt is one line: {text}");
         assert!(!text.is_empty(), "the author's code must be quoted");
     }
+
 }
 pub mod runner;

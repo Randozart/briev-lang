@@ -41,6 +41,16 @@ pub struct Vec4Field {
     pub elem_float: bool,
 }
 
+/// 2026-12-07 (BUGS #6): the left operand and its type plus the right
+/// operand of a shift — bundled so the totalising helper stays under the
+/// parameter budget (the right operand's type is always coerced to the left's
+/// before the call).
+struct ShiftOperands<'t> {
+    lid: Word,
+    lty: &'t Type,
+    rid: Word,
+}
+
 pub struct FnLowerer<'a> {
     pub builder: &'a mut SpirvBuilder,
     /// Local variables: name → (Function-storage pointer id, type).
@@ -1916,6 +1926,24 @@ impl<'a> FnLowerer<'a> {
         // Both operands must share the lowered type id (Int vs Bits widths).
         let lid = self.coerce(lid, &lty, &rty)?;
         let rid = self.coerce(rid, &rty, &lty)?;
+        // 2026-12-07 (BUGS #6): a shift by a DYNAMIC count must be total, the
+        // same way the native lane's emit_total_shift makes it total. SPIR-V
+        // >=1.4 masks the count modulo the bit width and older targets leave
+        // it undefined, so a count >= width is not a defined operation. Emit
+        // `count_in_range ? shift(lhs, clamp) : fill` with the fill the
+        // native lane uses: zero for Shl/Shr-logical, sign-fill for the
+        // arithmetic form. A LITERAL count keeps the plain opcode — the
+        // frontend's C4b proof already covers the static case.
+        if matches!(kind, Shl | Shr) {
+            return self.emit_total_shift_device(
+                kind,
+                ShiftOperands {
+                    lid,
+                    lty: &lty,
+                    rid,
+                },
+            );
+        }
         let res = self.builder.gen_id();
         self.builder.emit(Instruction::new(
             op,
@@ -1924,6 +1952,108 @@ impl<'a> FnLowerer<'a> {
             vec![Operand::IdRef(lid), Operand::IdRef(rid)],
         ));
         Ok((res, if is_cmp { Type::Bits(1) } else { lty }))
+    }
+
+    /// 2026-12-07 (BUGS #6, typed-asm wave): a shift by a DYNAMIC count made
+    /// total on a device lane, mirroring the native lane's
+    /// `emit_total_shift` exactly. SPIR-V ≥1.4 takes the count modulo the bit
+    /// width and older targets leave an oversize count undefined, so the same
+    /// Briev program could change meaning with the target's SPIR-V version.
+    ///
+    /// Shl / Shr-logical: `in_range ? (lhs op clamp_0) : 0` — zero fill.
+    /// Shr-arithmetic: clamp the count to `width-1`, then shift — the result
+    /// is already the sign fill (the native lane does the same), so no select.
+    ///
+    /// A count the frontend proved static is still routed through here (the
+    /// ops are cheap and the shape is uniform); the difference is only that
+    /// the constant comparison folds away.
+    fn emit_total_shift_device(
+        &mut self,
+        kind: &crate::ast::BinaryOpKind,
+        operands: ShiftOperands<'_>,
+    ) -> Result<(Word, Type), String> {
+        use crate::ast::BinaryOpKind::*;
+        let ShiftOperands { lid, lty, rid } = operands;
+        let ty_id = self.type_id(lty)?;
+        let bits = match self.builder.shape_of(lty)? {
+            crate::casting::graph::SpirvShape::Int { bits, .. } => bits,
+            crate::casting::graph::SpirvShape::Bool => 1,
+            other => {
+                return self.err(format!(
+                    "shift on {other:?} — a shift needs an integer operand"
+                ));
+            }
+        };
+        let width_c = self.builder.int_const_of(ty_id, bits as u64);
+        let bool_ty = self.builder.lower_type(&Type::Bits(1))?;
+        let in_range = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::ULessThan,
+            Some(bool_ty),
+            Some(in_range),
+            vec![Operand::IdRef(rid), Operand::IdRef(width_c)],
+        ));
+        let in_range_bool = in_range;
+        let opcode = if matches!(kind, Shl) {
+            spirv::Op::ShiftLeftLogical
+        } else {
+            spirv::Op::ShiftRightArithmetic
+        };
+        if matches!(kind, Shr) {
+            // Arithmetic: `width-1` clamp is the sign fill.
+            let last_c = self.builder.int_const_of(ty_id, bits.saturating_sub(1) as u64);
+            let clamped = self.builder.gen_id();
+            self.builder.emit(Instruction::new(
+                spirv::Op::Select,
+                Some(ty_id),
+                Some(clamped),
+                vec![
+                    Operand::IdRef(in_range_bool),
+                    Operand::IdRef(rid),
+                    Operand::IdRef(last_c),
+                ],
+            ));
+            let res = self.builder.gen_id();
+            self.builder.emit(Instruction::new(
+                opcode,
+                Some(ty_id),
+                Some(res),
+                vec![Operand::IdRef(lid), Operand::IdRef(clamped)],
+            ));
+            return Ok((res, lty.clone()));
+        }
+        // Logical: clamp to 0 inside the shift, then select the zero fill.
+        let zero_c = self.builder.int_const_of(ty_id, 0);
+        let clamped = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::Select,
+            Some(ty_id),
+            Some(clamped),
+            vec![
+                Operand::IdRef(in_range_bool),
+                Operand::IdRef(rid),
+                Operand::IdRef(zero_c),
+            ],
+        ));
+        let raw = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            opcode,
+            Some(ty_id),
+            Some(raw),
+            vec![Operand::IdRef(lid), Operand::IdRef(clamped)],
+        ));
+        let res = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::Select,
+            Some(ty_id),
+            Some(res),
+            vec![
+                Operand::IdRef(in_range_bool),
+                Operand::IdRef(raw),
+                Operand::IdRef(zero_c),
+            ],
+        ));
+        Ok((res, lty.clone()))
     }
 
     /// 2026-08-31 (plan abv-gpu-by-default): the float opcode family. Mixed

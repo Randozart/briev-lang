@@ -544,6 +544,24 @@ impl SpirvBuilder {
         id
     }
 
+    /// 2026-12-07 (BUGS #6): an integer constant typed EXACTLY like the
+    /// arithmetic operand — the shift-totalisation needs `width` and `width-1`
+    /// at whatever width and SIGNEDNESS the operands are. SPIR-V treats signed
+    /// and unsigned integers as distinct types, so a constant built from the
+    /// width alone mismatched the operand's `%long` with a `%ulong_0` and
+    /// spirv-val rejected the select. The caller passes the operand's type id.
+    /// Undo by folding a caller back to `u32_const`, only correct for 32-bit
+    /// unsigned operands.
+    pub fn int_const_of(&mut self, ty_id: Word, v: u64) -> Word {
+        let key = format!("ic_{}_{}", ty_id, v);
+        if let Some(&id) = self.type_keys.get(&key) {
+            return id;
+        }
+        let id = self.builder.constant_bit64(ty_id, v);
+        self.type_keys.insert(key, id);
+        id
+    }
+
     /// 2026-08-31 (plan abv-gpu-by-default): cached float constant. OpConstant
     /// carries floats as literal BITS (f32/f64 payload word), so the value is
     /// keyed by its bit pattern — 0.0 and -0.0 stay distinct constants.
