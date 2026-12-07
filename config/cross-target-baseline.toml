@@ -59,4 +59,11 @@
 # the #202 wave validated them on aarch64 only. See the 2026-12-03 BUGS.md
 # entry. This is a REGRESSION from the 2026-11-28 zero, recorded here per
 # the file's rule — the real fix is a width-aware closure-ABI pass.
-"wasm32-unknown-wasi" = 2
+# 2026-12-07 (wasm32 re-baseline): the width-aware closure-ABI pass landed
+# (closure params and the boxed return are target-width; the six width-class
+# fixtures + the #202 fixtures all pass). The count drops 2 -> 1: the remaining
+# failure is physreg_roundtrip, whose register use is unexpressible on wasm32
+# (the register table has no wasm32 rows) — a refusal, not IR debt, counted
+# here because the sweep's debt-first rule treats any non-refusal marker as
+# debt.
+"wasm32-unknown-wasi" = 1
