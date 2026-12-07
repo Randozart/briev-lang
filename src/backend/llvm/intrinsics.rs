@@ -5296,19 +5296,22 @@ mod raw_clobber_tests {
         assert_eq!(clobbers, vec!["rax".to_string(), "rdx".to_string()]);
     }
 
-    /// A malformed entry is a compile error naming the required spelling —
-    /// never a silently empty clobber set (the failure this rule exists for).
+    // 2026-12-07 (BUGS #3): the grammar check moved to the typechecker, so
+    // these two tests pin the SHARED grammar (`BadRegisters::parse_clobber_list`)
+    // directly — the emitter's own panic is unreachable for programs that
+    // typechecked, so asserting on its message would test nothing.
+    /// A malformed entry is rejected with the spelling rule named.
     #[test]
-    #[should_panic(expected = "is not a register name")]
-    fn malformed_clobber_names_the_spelling_rule() {
-        raw_clobber_decl(Some(&quoted("clobbers:%rax")));
+    fn malformed_clobber_is_rejected_by_the_shared_grammar() {
+        let err = crate::backend::bad::registry::BadRegisters::parse_clobber_list("%rax").unwrap_err();
+        assert!(err.contains("is not a register name"), "got: {err}");
     }
 
     /// An empty list declares nothing, which would look like a promise and
     /// behave like none.
     #[test]
-    #[should_panic(expected = "declares nothing")]
-    fn empty_clobber_list_is_rejected() {
-        raw_clobber_decl(Some(&quoted("clobbers:")));
+    fn empty_clobber_list_is_rejected_by_the_shared_grammar() {
+        let err = crate::backend::bad::registry::BadRegisters::parse_clobber_list("").unwrap_err();
+        assert!(err.contains("declares nothing"), "got: {err}");
     }
 }

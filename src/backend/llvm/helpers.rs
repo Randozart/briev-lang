@@ -3786,8 +3786,43 @@ impl LlvmBackend {
         // A `Ptr<T>` VALUE is an integer handle by internal convention even
         // though llvm_type(Ptr) spells "ptr"; adapt_to_i64 returns that handle
         // unchanged and converts genuine String/Blob ptr registers.
-        let wide = self.adapt_to_i64(out, indent, reg);
+        //
+        // 2026-12-07 (wasm32 re-baseline): the WIDTH of the operand decides the
+        // conversion, not a hardcoded `i64`. An operand already at the target
+        // word (an `inline_field_handle` projection on wasm32, recorded `i32`
+        // by the emission) needs no narrowing; `zext i64 <i32 reg> to i32` was
+        // the invalid cast that followed the record-first `inline_field_handle`
+        // change (`struct_field_projection_arg` @main on wasm32). Record-first
+        // (Golden Rule 26): the emitted width is the fact; the `i64`-wide
+        // path is byte-for-byte as before.
         let hw = format!("i{}", self.ctx.int_bits);
+        match self.fun.value_width(reg.name.as_str()) {
+            // The operand is already at the target word — the handle lives there
+            // (an `inline_field_handle` projection on wasm32). No conversion.
+            Some(w) if w == hw => return reg.name.clone(),
+            // The operand is an integer at another width (a boxed i64 handle
+            // from `close_struct_image`). Narrow or widen to the word; the
+            // recorded width travels with the result (Golden Rule 26).
+            Some(w) if w.starts_with('i') && w != hw => {
+                let owned = w.to_string();
+                let t = self.fun.gen_reg();
+                // Widths are NUMBERS, not string lengths: `i64` → `i32` is a
+                // narrowing even though both spell three characters.
+                let from_bits: u64 = owned[1..].parse().unwrap_or(64);
+                let to_bits: u64 = hw[1..].parse().unwrap_or(32);
+                let op = if from_bits > to_bits { "trunc" } else { "zext" };
+                writeln!(
+                    out,
+                    "{}{} = {} {} {} to {}",
+                    indent, t, op, owned, reg.name, hw
+                )
+                .ok();
+                self.fun.record_value_width(&t, &hw);
+                return t;
+            }
+            _ => {}
+        }
+        let wide = self.adapt_to_i64(out, indent, reg);
         if hw == "i64" {
             wide
         } else {
@@ -3861,10 +3896,58 @@ impl LlvmBackend {
         // a handle's SSA form is the target word by documented convention, and
         // making the WIDTH type-directed is S3's job — where the value carries its
         // own LLVM type instead of being looked up by name.
+        //
+        // 2026-12-07 (wasm32 re-baseline): the convention says TARGET word, and
+        // the operand's own record says what it was actually emitted as. The
+        // record wins — a `ptrtoint ... to i32` handle (an inline struct literal,
+        // `emit_struct_literal_handle`) passed through this helper emitted
+        // `inttoptr i64 <i32> to ptr`, which the emitted-module check rejected
+        // (`struct_field_projection_arg` @proj on wasm32). A `ptr` record means
+        // the operand is already a pointer, so the conversion is an identity
+        // bitcast, as `inttoptr_word` does; an integer record narrows or widens
+        // to the target word first and is recorded, so the next consumer sees
+        // the fact. Absent record: the target word, exactly as before (the
+        // #119-safe path is unchanged).
         let ptr = self.fun.gen_reg();
         let hw = format!("i{}", self.ctx.int_bits);
-        writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, ptr, hw, handle).ok();
-        self.fun.record_value_width(ptr.clone(), "ptr");
+        match self.fun.value_width(handle) {
+            Some(w) if w == "ptr" => {
+                writeln!(out, "{}{} = bitcast ptr {} to ptr", indent, ptr, handle).ok();
+                self.fun.record_value_width(ptr.clone(), "ptr");
+            }
+            Some(w) if w.starts_with('i') => {
+                let owned = w.to_string();
+                if owned == hw {
+                    writeln!(
+                        out,
+                        "{}{} = inttoptr {} {} to ptr",
+                        indent, ptr, owned, handle
+                    )
+                    .ok();
+                    self.fun.record_value_width(ptr.clone(), "ptr");
+                } else {
+                    let t = self.fun.gen_reg();
+                    // Widths are NUMBERS, not string lengths: `i64` → `i32` is a
+                    // narrowing even though both spell three characters.
+                    let from_bits: u64 = owned[1..].parse().unwrap_or(64);
+                    let to_bits: u64 = hw[1..].parse().unwrap_or(32);
+                    let op = if from_bits > to_bits { "trunc" } else { "zext" };
+                    writeln!(
+                        out,
+                        "{}{} = {} {} {} to {}",
+                        indent, t, op, owned, handle, hw
+                    )
+                    .ok();
+                    self.fun.record_value_width(&t, &hw);
+                    writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, ptr, hw, &t).ok();
+                    self.fun.record_value_width(ptr.clone(), "ptr");
+                }
+            }
+            _ => {
+                writeln!(out, "{}{} = inttoptr {} {} to ptr", indent, ptr, hw, handle).ok();
+                self.fun.record_value_width(ptr.clone(), "ptr");
+            }
+        }
         ptr
     }
 
@@ -4031,6 +4114,17 @@ impl LlvmBackend {
             return c;
         }
         if val_ty == "i64" && ret_ty == "ptr" {
+            let c = self.fun.gen_reg();
+            self.inttoptr_word(out, indent, &c, &reg.name);
+            return c;
+        }
+        // 2026-12-07 (wasm32 re-baseline): the target word at a `ptr` ABI —
+        // the `i64` arm above only sees the BOXED word. On wasm32 a `Ptr` value
+        // emitted as the i32 target word (an `as Int` result, a call result
+        // recorded at the word width) falls through to `ret ptr <i32 reg>`,
+        // which the verifier rejects (`arena_smoke` `ret ptr %t24`). Route it
+        // through the same record-first inttoptr as the i64 case.
+        if ret_ty == "ptr" && val_ty.starts_with('i') {
             let c = self.fun.gen_reg();
             self.inttoptr_word(out, indent, &c, &reg.name);
             return c;

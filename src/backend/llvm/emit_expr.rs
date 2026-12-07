@@ -5653,18 +5653,24 @@ impl LlvmBackend {
             return None;
         }
         let handle = self.fun.gen_reg();
+        // 2026-12-07 (wasm32 re-baseline): emit the handle at the TARGET word
+        // (`i{int_bits}` — i32 on wasm32) and record THAT width. A boxed i64
+        // handle over a struct-typed register made the call site inttoptr it
+        // where the callee declared `ptr` — but on a 32-bit target the word
+        // IS the pointer width, so the handle lives at the word. `close_struct_image`
+        // records the boxed word (i64) for a literal because the STATE slot and
+        // the return ABI are the boxed word; a field PROJECTION has no such slot
+        // or return seam in this body, so its word-width handle is what the
+        // next consumer (the call argument adapter) sees and converts from.
+        // Record-first (Golden Rule 26): the emitted width is the fact.
         writeln!(
             out,
             "{indent}{handle} = ptrtoint ptr {address} to i{}",
             self.ctx.int_bits
         )
         .ok();
-        // 2026-12-03 (PR #206 regression): record the EMITTED width (i64 handle)
-        // so the call-site marshaling sees the i64 and converts it to a ptr
-        // parameter. Without this, the call site sees the struct type (not i64)
-        // and does not inttoptr the handle (invalid IR: `call i64 @use(ptr %t20)`
-        // where `%t20` is i64).
-        self.fun.record_value_width(&handle, BOXED_WORD);
+        self.fun
+            .record_value_width(&handle, format!("i{}", self.ctx.int_bits));
         Some(TypedRegister {
             name: handle,
             ty: ty.clone(),
@@ -12470,23 +12476,23 @@ impl LlvmBackend {
         }
     }
 
-/// Does the count's own declared type prove it lies inside `width`?
-///
-/// 2026-12-06 (typed-asm plan C4b, Rule 25): the refinement `Int in 0..W` is a
-/// discharged obligation — `0 <= n` and `n < W` were proven where the value
-/// was made — so the shift needs no clamp. Only a zero-based ceiling that fits
-/// the operand qualifies; anything else keeps the total form.
-fn count_type_proves_width(ty: &Type, width: &str) -> bool {
-    let bits: u64 = width.trim_start_matches('i').parse().unwrap_or(0);
-    if bits == 0 {
-        return false;
+    /// Does the count's own declared type prove it lies inside `width`?
+    ///
+    /// 2026-12-06 (typed-asm plan C4b, Rule 25): the refinement `Int in 0..W` is a
+    /// discharged obligation — `0 <= n` and `n < W` were proven where the value
+    /// was made — so the shift needs no clamp. Only a zero-based ceiling that fits
+    /// the operand qualifies; anything else keeps the total form.
+    fn count_type_proves_width(ty: &Type, width: &str) -> bool {
+        let bits: u64 = width.trim_start_matches('i').parse().unwrap_or(0);
+        if bits == 0 {
+            return false;
+        }
+        matches!(
+            ty,
+            Type::Constrained(_, crate::ast::BitRange::Range(lo, hi))
+                if *lo == 0 && (*hi as u64) <= bits
+        )
     }
-    matches!(
-        ty,
-        Type::Constrained(_, crate::ast::BitRange::Range(lo, hi))
-            if *lo == 0 && (*hi as u64) <= bits
-    )
-}
 
     /// Resolve the current register for a name bound by `let` (or a pending
     /// last-value temp). Used to load a closure's env-address value.
