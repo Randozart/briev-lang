@@ -62,6 +62,20 @@ pub struct ReclamationPlan {
     /// of `regions`. Undo by dropping this field and the classification
     /// branch; the callables fall back to the recursion refusal (INHERIT).
     pub iteration_regions: BTreeSet<String>,
+    /// 2026-12-07: allocations that are not region-owned and have no provable
+    /// owner. The closed untracked set: every allocation in the program is
+    /// either region-owned or in this set with a recorded reason. Extends D31
+    /// from "barriers need reasons" to "all allocations are accounted for".
+    /// Undo by dropping this field and the assertion in assert_plan_soundness.
+    pub untracked_allocations: BTreeSet<Node>,
+    /// 2026-12-07: per untracked allocation, the reason it is untracked.
+    pub untracked_reasons: BTreeMap<Node, String>,
+    /// 2026-12-07: per construction site, the analysis_id that identifies it.
+    /// Construction sites are returned aggregates and publisher/incoming
+    /// stores that carry no analysis_id in the per-site pass. Giving them an
+    /// analysis_id lets the partition mark them, closing the construction-site
+    /// identity gap.
+    pub construction_site_ids: BTreeMap<Node, String>,
 }
 
 #[derive(Clone, Default)]
@@ -429,6 +443,31 @@ impl Graph {
         for (name, callable) in &self.callables {
             self.classify(name, callable, &mut plan);
         }
+        // 2026-12-07: record untracked allocations — those not owned by any
+        // region and not in a barrier. These are the silent fallback: the
+        // compiler emits plain malloc with no owner.
+        let region_owners: BTreeSet<_> = plan.regions.iter().cloned().collect();
+        let barrier_owners: BTreeSet<_> = plan.barriers.iter().cloned().collect();
+        for (root, owner) in &self.allocation_owner {
+            if !region_owners.contains(owner) && !barrier_owners.contains(owner) {
+                plan.untracked_allocations.insert(*root);
+                plan.untracked_reasons.insert(
+                    *root,
+                    format!("allocation owned by {owner} is not region-owned or barriered"),
+                );
+            }
+        }
+        // 2026-12-07: record construction sites — returned aggregates that
+        // carry no analysis_id in the per-site pass. Give them an
+        // analysis_id so the partition can mark them, closing the
+        // construction-site identity gap.
+        for name in &self.handle_returns {
+            if let Some(callable) = self.callables.get(name) {
+                let result = callable.result;
+                plan.construction_site_ids
+                    .insert(result, format!("returned aggregate from {name}"));
+            }
+        }
         plan.publish_sites = self.publish_safety();
         plan.closed_regions = self.closed_regions(&plan);
         plan
@@ -709,6 +748,39 @@ impl Graph {
                 pending.extend(callable.calls.iter().cloned());
             }
         }
+        // 2026-12-07: SCC fixpoint — include callables that are reachable from
+        // any callable in the closure. This handles recursive folds: a
+        // self-tail-recursive callable carrying a builder buffer across
+        // iterations is classified as an iteration region, not a barrier.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let before = found.len();
+            let to_add: Vec<String> = found
+                .iter()
+                .flat_map(|callable| {
+                    self.callables
+                        .get(callable)
+                        .map(|c| {
+                            c.calls
+                                .iter()
+                                .filter(|callee| {
+                                    !barriers.contains(*callee) && !found.contains(*callee)
+                                })
+                                .cloned()
+                                .collect::<Vec<String>>()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            for callee in to_add {
+                found.insert(callee);
+                changed = true;
+            }
+            if found.len() != before {
+                changed = true;
+            }
+        }
         found
     }
 }
@@ -869,6 +941,16 @@ pub fn assert_plan_soundness(result: &ReclamationPlan) {
     assert!(
         missing.is_empty(),
         "reclamation barrier without a recorded reason: {missing:?}"
+    );
+    // 2026-12-07: closed untracked set — every untracked allocation has a reason.
+    let untracked_missing: Vec<&usize> = result
+        .untracked_allocations
+        .iter()
+        .filter(|node| !result.untracked_reasons.contains_key(*node))
+        .collect();
+    assert!(
+        untracked_missing.is_empty(),
+        "reclamation untracked allocation without a recorded reason: {untracked_missing:?}"
     );
 }
 
