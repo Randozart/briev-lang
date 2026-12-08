@@ -576,11 +576,15 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
                 let golden = dir.join(format!("{name}.golden"));
                 if let Ok(expect) = std::fs::read_to_string(&golden) {
                     pinned += 1;
-                    // 2026-12-08 (G1): normalize exactly one trailing newline —
-                    // the sidecars were captured from the raw run stdout (which
-                    // the fixture printed with a final newline), while `out`
-                    // drops it. A mid-stream newline difference still fails.
+                    // 2026-12-08 (G1): normalize exactly one trailing newline
+                    // on BOTH sides. The sidecars were captured from the raw
+                    // run stdout (which the fixture printed with a final
+                    // newline), and `out` is the same raw stdout. Stripping
+                    // the trailing newline from both sides makes the comparison
+                    // robust to whether the fixture ends with a newline. A
+                    // mid-stream newline difference still fails.
                     let expect = expect.strip_suffix('\n').unwrap_or(&expect).to_string();
+                    let out = out.strip_suffix('\n').unwrap_or(&out).to_string();
                     if out != expect {
                         failures.push(format!(
                             "{name}: stdout drifted from {} (got {:?})",
