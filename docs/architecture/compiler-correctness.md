@@ -166,16 +166,49 @@ close the gap:
 Both are wired into `scripts/gate_selection.py` `QUICK_INTEGRATIONS` so
 `scripts/gate.sh quick` runs them per commit.
 
+### Stage 1: Golden floor completion (2026-12-08)
+
+The tier1 corpus golden floor was extended from 91 → 147 pinned fixtures
+(floor raised from >= 60 to >= 130). The 56 newly-pinned fixtures cover
+codegen paths that were previously only "runs without crash" — arena, enum,
+obj, foreach, match, spawns, async. Every program-surface fixture now pins
+its exact stdout; the 2 library-surface fixtures (strexp, strexp2) are
+explicitly documented in the NO-PIN manifest. A deletion that drops the floor
+below 130 is a gate regression.
+
+### Stage 2: IR skeleton differential (2026-12-08)
+
+The missing FileCheck layer: `tests/ir_skeleton.rs` pins the *shape* of
+emitted LLVM IR for 20 high-risk fixtures (match-merge, width/ABI,
+ownership/reclamation, alloc/arena, loops, string). The normalizer strips
+volatile details (register names, attribute numbers, block labels) and keeps
+opcodes, types, and control-flow structure exactly. A fixture whose IR skeleton
+drifts from its `.ir.skeleton` sidecar fails the sweep; the floor is >= 15.
+The control test (`ir_skeleton_detects_drift`) proves the gate catches a
+planted opcode change. Refresh with `UPDATE_SKELETONS=1 cargo test --test
+ir_skeleton`. This catches IR-valid-but-structurally-wrong drift — the class
+behind the wasm32 27-module saga and cross-lane divergence.
+
+### Stage 3: Random program generation (2026-12-08)
+
+`tests/bv_stress.rs` generates 50 random well-formed programs per commit,
+compiles + runs each, and collects every failure. The generator is seeded
+(`BRIEV_SEED` env) for determinism. The floor is >= 50 (all 50 must pass).
+This is the fuzzing layer of the quick gate: it catches edge cases in the
+parser/typechecker/codegen that no hand-written fixture covers. Every fuzz
+find becomes a permanent tier1 fixture (with a `.golden`/`.ir.skeleton`
+pin) once fixed — the ratchet.
+
 ### Cross-lane output parity (2026-12-08, deferred)
 
 `scripts/cross_target_ir.sh` validates IR validity across target triples
 (wasm32, aarch64, riscv64) but does not capture runtime output. Cross-lane
 output parity (running the same program on multiple lanes and comparing stdout)
 is the natural next step but requires per-lane execution tooling (wasm32 via
-wasmtime, aarch64/riscv64 via QEMU or native). The G1/G3 floors above are the
-interim mitigation: they catch miscompiles on the host lane, which is where
-the majority of recurring bugs surface. The cross-lane output parity gate is
-recorded in the execution plan as a follow-up.
+wasmtime, aarch64/riscv64 via QEMU or native). The G1/G3/Stage 1-3 floors
+above are the interim mitigation: they catch miscompiles on the host lane, which
+is where the majority of recurring bugs surface. The cross-lane output parity
+gate is recorded in the execution plan as a follow-up.
 
 ## Controls and CI
 

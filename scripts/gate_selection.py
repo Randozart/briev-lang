@@ -48,11 +48,15 @@ QUICK_INTEGRATIONS = (
     "cli_args_test",
     "gate_runner",
     # 2026-12-08 (G1/G3): per-commit stdout-differential and memory-safety
-    # floors. tier1_corpus_compiles_links_and_runs pins 91 .golden sidecars
-    # (floor >= 60); per_commit_memory_safety_gate runs 8/8 families under
+    # floors. tier1_corpus_compiles_links_and_runs pins 147 .golden sidecars
+    # (floor >= 130); per_commit_memory_safety_gate runs 8/8 families under
     # ASan. Both are fast enough for the quick gate.
     "daily_use_smoke",
     "memory_campaign",
+    # 2026-12-08 (Stage 2): IR skeleton pins (floor >= 15).
+    "ir_skeleton",
+    # 2026-12-08 (Stage 3): random program generation (50 programs, floor >= 50).
+    "bv_stress",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",
