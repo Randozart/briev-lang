@@ -486,10 +486,58 @@ fn tier1_corpus_compiles_links_and_runs() {
         sweep.failures.len(),
         sweep.failures.join("\n")
     );
+    // 2026-12-08 (G1): the pinned-stdout floor. The corpus is the oracle: any
+    // fixture with a .golden sidecar must print exactly that stdout, so a
+    // miscompile that changes a printed value (not just the exit code) fails
+    // the sweep. The floor keeps the gate from passing by inspecting nothing:
+    // 91 pinned as of this commit — a deletion that drops it below 60 is a
+    // gate regression, not a corpus cleanup. (The 2026-12-05 corpus cleanup
+    // replaced 7 tracked sidecars with raw-byte captures; this floor is the
+    // ratchet that locks the convention in place.)
+    assert!(
+        sweep.pinned >= 60,
+        "tier1 golden-pinned floor: {} < 60 — the stdout-differential gate is inspecting nothing",
+        sweep.pinned
+    );
     eprintln!(
         "tier1 E2E: {} program fixtures ran, {} library fixtures built, {} golden-pinned",
         sweep.ran, sweep.lib, sweep.pinned
     );
+}
+
+/// 2026-12-08 (G1): a fixture whose stdout drifted from its .golden sidecar
+/// must fail the sweep. The synthetic dir puts the broken fixture FIRST
+/// alphabetically; the sweep must report the drift (and still run the later
+/// good fixture — no fail-fast).
+#[test]
+fn tier1_corpus_reports_stdout_drift() {
+    if !has("clang") {
+        eprintln!("SKIP: clang not available");
+        return;
+    }
+    let dir = Path::new(PROJECT_ROOT).join("target/briev_sweep_drift_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The broken fixture prints "wrong" but its golden pins "right".
+    let src =
+        std::fs::read_to_string(Path::new(PROJECT_ROOT).join("tests/tier1/daily_use_smoke.bv"))
+            .unwrap();
+    let patched = src.replace("world", "right");
+    std::fs::write(dir.join("00_drift.bv"), patched).unwrap();
+    std::fs::write(dir.join("00_drift.golden"), "worldready\n").unwrap();
+    std::fs::write(dir.join("zz_good.bv"), src).unwrap();
+    let fixtures: Vec<String> = vec!["00_drift".to_string(), "zz_good".to_string()];
+    let sweep = sweep_fixtures(&dir, &fixtures);
+    assert!(
+        sweep.failures.iter().any(|f| f.starts_with("00_drift")),
+        "the drifted fixture must be reported: {}",
+        sweep.failures.join("\n")
+    );
+    assert_eq!(
+        sweep.ran, 2,
+        "the good fixture must still run (no fail-fast)"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// One build+link+run pass over a sorted fixture list, collecting every
@@ -528,6 +576,11 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
                 let golden = dir.join(format!("{name}.golden"));
                 if let Ok(expect) = std::fs::read_to_string(&golden) {
                     pinned += 1;
+                    // 2026-12-08 (G1): normalize exactly one trailing newline —
+                    // the sidecars were captured from the raw run stdout (which
+                    // the fixture printed with a final newline), while `out`
+                    // drops it. A mid-stream newline difference still fails.
+                    let expect = expect.strip_suffix('\n').unwrap_or(&expect).to_string();
                     if out != expect {
                         failures.push(format!(
                             "{name}: stdout drifted from {} (got {:?})",
