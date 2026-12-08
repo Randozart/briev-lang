@@ -345,7 +345,10 @@ impl LlvmBackend {
     /// entry slot; otherwise the first projection reads an uninitialised
     /// handle. Collections/objs are deliberately excluded — their slots carry
     /// the aggregate/ABI form, not the boxed-word handle.
-    fn field_mutated_inline_struct_lets(&self, body: &[Statement]) -> Vec<(String, Option<Type>)> {
+    pub(crate) fn field_mutated_inline_struct_lets(
+        &self,
+        body: &[Statement],
+    ) -> Vec<(String, Option<Type>)> {
         let mut declared: std::collections::HashMap<String, Option<Type>> =
             std::collections::HashMap::new();
         collect_declared_let_types(body, &mut declared);

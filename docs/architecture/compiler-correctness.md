@@ -195,21 +195,24 @@ behind the wasm32 27-module saga and cross-lane divergence.
 Stages 1-3) generated 50 trivial programs. **V2** upgrades every axis and is
 what runs today:
 
-**Type-directed generation.** Four program shapes, each closed-form so the
+**Type-directed generation.** Five program shapes, each closed-form so the
 generator knows the answer independently of the compiler:
 
 | Shape | What it explores | Answer |
 |---|---|---|
 | int arith | defn with a bounded `foreach` + `when` ladder | `±sum(0..n)*2` |
 | list accum | `List<Int>` push in a loop, then sum | `Σ 2·i·stride` for `i % stride == 0` |
-| struct fields | bare struct-let + field writes + projection | `a + b` |
+| struct fields | bare struct-let + field writes + projection in a defn | `a + b` |
 | enum dispatch | payload enum + `match` in a defn | arm's value |
+| node-body struct | bare struct-let in a **node** body, mutated through projections | `a + b` |
 
-All shapes are **thin node + rich defn**: the node is trivially valid
-(`[beginprogram][true]`, one call, `endprogram r`) and the language
-exploration happens in the defn body. This is deliberate — a bare struct-let
-in a *node* body breaks in both the interpreter and native (a real bug class,
-see BUGS), so generating it would produce noise rather than signal.
+The first four shapes are **thin node + rich defn**: the node is trivially
+valid (`[beginprogram][true]`, one call, `endprogram r`) and the language
+exploration happens in the defn body. Shape 5 (node-body struct) is the
+inverse: a bare struct-let in a node body, the shape that segfaulted before
+the 2026-12-08 fix (BUGS.md). The SSA inline path now pre-declares the struct
+image (mirroring the defn path), so the node body allocates the image and the
+field writes land in the right slots.
 
 **Four oracles**, every generated program:
 
@@ -233,8 +236,17 @@ correct behaviour.
 
 **Minimiser + promotion.** An exit mismatch is shrunk (llvm-reduce style) by
 deleting statements while the failure persists, written to
-`target/bv_stress_findings/`, and recorded in `tests/bv_stress_findings.txt` so
-it can become a permanent fixture once fixed.
+`target/bv_stress_findings/`, and recorded in `tests/bv_stress_findings.txt`.
+
+**Blocking loop.** A finding that is **new** (not already in the manifest)
+**fails the gate** with a clear message pointing at the minimal repro and the
+fixture that needs to be created. A known bug that's already in the manifest is
+noise — the gate doesn't re-block on it. `BRIEV_STRESS_ALLOW_FINDINGS=1`
+acknowledges new findings (e.g. after triaging them into fixtures). This turns
+the detector into a **blocker**: a bug the gate finds cannot ship green. The
+control tests `bv_stress_promotion_loop_blocks_on_new_finding` and
+`bv_stress_promotion_loop_passes_on_known_finding` prove the loop both blocks
+and passes.
 
 **Counts and floors.** Defaults are sized for a ~2 minute per-commit run: 12
 generated programs, 4 `-O3`/`-O0` diffs, 2 ASan, 8 mutants. Every count is
@@ -251,6 +263,15 @@ fires is worse than no comparison.
 
 Every fuzz find becomes a permanent tier1 fixture (with a `.golden` /
 `.ir.skeleton` pin) once fixed — the ratchet.
+
+**Nightly campaign.** A separate workflow (`.github/workflows/stress-nightly.yml`)
+runs the same differential gate with much larger counts on a different seed
+(7 vs the per-commit 42): 500 generated programs, 100 `-O3`/`-O0` diffs, 50
+ASan, 30 mutants. It runs ~20-40 min, so it's scheduled (04:00 UTC nightly) and
+`workflow_dispatch`-triggerable, not push-triggered. Findings block the job
+(`BRIEV_STRESS_ALLOW_FINDINGS=0`), so a new miscompile fails the campaign and
+gets triaged. The per-commit gate is the fast floor; the nightly campaign is
+the deep sweep.
 
 ### Cross-lane output parity (2026-12-08, deferred)
 

@@ -115,11 +115,36 @@ struct Program {
 
 /// Generate one random program, `which` selects the shape family.
 fn generate(rng: &mut Rng, which: u64) -> Program {
-    match which % 4 {
+    match which % 5 {
         0 => int_arity_program(rng),
         1 => list_accum_program(rng),
         2 => struct_fields_program(rng),
-        _ => enum_dispatch_program(rng),
+        3 => enum_dispatch_program(rng),
+        _ => node_body_struct_program(rng),
+    }
+}
+
+/// Shape 5: a bare struct-let in a NODE body, mutated through projections.
+/// This is the shape that segfaulted before the 2026-12-08 fix (BUGS.md):
+/// the SSA inline path now pre-declares the struct image (mirroring the defn
+/// path), so the node body allocates the image and the field writes land in
+/// the right slots. Closed-form: `a + b`.
+fn node_body_struct_program(rng: &mut Rng) -> Program {
+    let a = rng.range(1, 10) as i64;
+    let b = rng.range(1, 10) as i64;
+    let src = format!(
+        "struct P {{ x: Int; y: Int; }};\n\n \
+         node entry [beginprogram][true] {{\n \
+         let o: P;\n \
+         o.x = {a};\n \
+         o.y = {b};\n \
+         Print#(o.x + o.y);\n \
+         endprogram o.x + o.y;\n \
+         }};"
+    );
+    Program {
+        src,
+        expected: Some(a + b),
     }
 }
 
@@ -451,20 +476,53 @@ fn shrink(src: &str, is_bad: &dyn Fn(&str) -> bool) -> String {
     blocks.join("\n")
 }
 
+/// A finding the differential gate produced: a minimal repro + its note.
+/// The gate blocks on new findings (not already in the manifest) so a bug
+/// cannot ship green. `BRIEV_STRESS_ALLOW_FINDINGS=1` acknowledges them.
+#[derive(Debug)]
+struct Finding {
+    seed: u64,
+    idx: u32,
+    path: std::path::PathBuf,
+    note: String,
+    was_new: bool,
+}
+
 /// Persist a minimal repro + append its index to the promotion manifest.
-fn save_finding(seed: u64, idx: u32, minimal: &str, note: &str) {
+/// Returns the finding so the gate can block on it.
+fn save_finding(seed: u64, idx: u32, minimal: &str, note: &str) -> Finding {
     let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_findings");
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join(format!("finding-{seed}-{idx}.bv"));
     let _ = std::fs::write(&file, minimal);
     let manifest = Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt");
     let line = format!("{seed} {idx} {note}\n");
-    if let Ok(cur) = std::fs::read_to_string(&manifest) {
-        if !cur.contains(&line) {
-            let _ = std::fs::write(&manifest, format!("{cur}{line}"));
-        }
+    let was_new = !manifest_exists_with_line(&manifest, &line);
+    if was_new {
+        let _ = append_manifest_line(&manifest, &line);
+    }
+    Finding {
+        seed,
+        idx,
+        path: file,
+        note: note.to_string(),
+        was_new,
+    }
+}
+
+/// Does the manifest already contain this line?
+fn manifest_exists_with_line(manifest: &Path, line: &str) -> bool {
+    std::fs::read_to_string(manifest)
+        .map(|cur| cur.contains(line))
+        .unwrap_or(false)
+}
+
+/// Append a line to the manifest (create if missing).
+fn append_manifest_line(manifest: &Path, line: &str) {
+    if let Ok(cur) = std::fs::read_to_string(manifest) {
+        let _ = std::fs::write(manifest, format!("{cur}{line}"));
     } else {
-        let _ = std::fs::write(&manifest, &line);
+        let _ = std::fs::write(manifest, line);
     }
 }
 
@@ -593,6 +651,7 @@ struct Gate {
     budget: Budget,
     tally: Tally,
     failures: Vec<String>,
+    findings: Vec<Finding>,
 }
 
 impl Gate {
@@ -603,6 +662,7 @@ impl Gate {
             budget: Budget::from_env(),
             tally: Tally::default(),
             failures: Vec::new(),
+            findings: Vec::new(),
         }
     }
 
@@ -639,7 +699,8 @@ impl Gate {
         let o3 = match native_run_from_ll(&ll, &name, &o3_args(), &prog.src) {
             Ok(r) => r,
             Err(e) => {
-                self.failures.push(format!("gen[{i}] {name}: native -O3 {e}"));
+                self.failures
+                    .push(format!("gen[{i}] {name}: native -O3 {e}"));
                 return;
             }
         };
@@ -651,7 +712,15 @@ impl Gate {
         let native_byte = o3.exit.rem_euclid(256) as i64;
         let ref_byte = expected.rem_euclid(256);
         if !exit_agrees(native_byte, ref_byte) {
-            self.record_exit_mismatch(i, prog, &name, ExitBytes { ref_byte, native: native_byte });
+            self.record_exit_mismatch(
+                i,
+                prog,
+                &name,
+                ExitBytes {
+                    ref_byte,
+                    native: native_byte,
+                },
+            );
         }
 
         self.check_optimisation_differential(i, &name, &o3, prog);
@@ -660,7 +729,13 @@ impl Gate {
 
     /// `-O3` vs `-O0` stdout differential on the leading subset: identical
     /// output is required (the string-concat-at-O2 bug class).
-    fn check_optimisation_differential(&mut self, i: u32, name: &str, o3: &NativeRun, prog: &Program) {
+    fn check_optimisation_differential(
+        &mut self,
+        i: u32,
+        name: &str,
+        o3: &NativeRun,
+        prog: &Program,
+    ) {
         if i >= self.budget.o_diff {
             return;
         }
@@ -671,7 +746,9 @@ impl Gate {
                 o3.stdout, o0.stdout
             )),
             Ok(_) => {}
-            Err(e) => self.failures.push(format!("gen[{i}] {name}: native -O0 {e}")),
+            Err(e) => self
+                .failures
+                .push(format!("gen[{i}] {name}: native -O0 {e}")),
         }
     }
 
@@ -696,7 +773,10 @@ impl Gate {
     /// Minimise an exit-value mismatch and persist it. A separate step so the
     /// differential stays flat and the expensive shrink path is clearly named.
     fn record_exit_mismatch(&mut self, i: u32, prog: &Program, name: &str, bytes: ExitBytes) {
-        let ExitBytes { ref_byte, native: native_byte } = bytes;
+        let ExitBytes {
+            ref_byte,
+            native: native_byte,
+        } = bytes;
         // Only shrink while the closed form STILL agrees with the interpreter
         // (a mismatch against the reference is the bug; against my arithmetic
         // is not).
@@ -708,12 +788,13 @@ impl Gate {
                 != ref_byte;
             interp_ok && native_bad
         });
-        save_finding(
+        let finding = save_finding(
             self.seed,
             i,
             &minimal,
             &format!("diff-exit expected-byte={ref_byte} native-byte={native_byte}"),
         );
+        self.findings.push(finding);
         self.failures.push(format!(
             "gen[{i}] {name}: exit differential — expected {ref_byte}, native -O3 {native_byte}\nminimal:\n{minimal}"
         ));
@@ -780,6 +861,37 @@ impl Gate {
             self.tally.mutants,
             b.mut_fixtures * b.mut_each
         );
+        self.assert_no_new_findings();
+    }
+
+    /// Block on findings the differential gate produced that are NEW (not
+    /// already in the manifest). A known bug that's already in the manifest
+    /// is noise — but a new finding means a bug can ship green, which is
+    /// worse than no gate (BUGS #2). `BRIEV_STRESS_ALLOW_FINDINGS=1`
+    /// acknowledges new findings (e.g. after triaging them into fixtures).
+    fn assert_no_new_findings(&self) {
+        let new: Vec<&Finding> = self.findings.iter().filter(|f| f.was_new).collect();
+        if new.is_empty() {
+            return;
+        }
+        if std::env::var("BRIEV_STRESS_ALLOW_FINDINGS").ok() == Some("1".to_string()) {
+            eprintln!(
+                "bv_stress: {} new finding(s) acknowledged (BRIEV_STRESS_ALLOW_FINDINGS=1)",
+                new.len()
+            );
+            return;
+        }
+        let mut msg = format!(
+            "bv_stress per-commit: {} NEW finding(s) — a bug can ship green.\n\n",
+            new.len()
+        );
+        for f in &new {
+            msg.push_str(&format!(
+                "  seed={} idx={} path={}\n    note: {}\n    fix: promote to a tier1 fixture + .golden, or set BRIEV_STRESS_ALLOW_FINDINGS=1\n\n",
+                f.seed, f.idx, f.path.display(), f.note
+            ));
+        }
+        panic!("{msg}");
     }
 }
 
@@ -896,7 +1008,10 @@ fn list_tier1_fixtures() -> Vec<std::path::PathBuf> {
 #[test]
 fn bv_stress_oracle_detects_mismatch() {
     assert!(exit_agrees(9, 9), "identical exit bytes must agree");
-    assert!(!exit_agrees(9, 8), "a one-bit exit mismatch must be rejected");
+    assert!(
+        !exit_agrees(9, 8),
+        "a one-bit exit mismatch must be rejected"
+    );
     assert!(!exit_agrees(0, 255), "0 vs 255 must be rejected");
     // The negative-number wrap: -1 as a status is byte 255.
     assert!(exit_agrees((-1i64).rem_euclid(256), 255));
@@ -912,5 +1027,74 @@ fn bv_stress_shrinker_never_grows() {
         minimal.lines().count() <= src.lines().count(),
         "shrinker must not grow the input"
     );
-    assert!(!minimal.is_empty(), "shrinker must keep at least one failing line");
+    assert!(
+        !minimal.is_empty(),
+        "shrinker must keep at least one failing line"
+    );
+}
+
+/// Positive control (BUGS #2): the promotion loop must BLOCK on a new finding
+/// (not already in the manifest) and PASS when the finding is already known.
+/// This proves the gate is a blocker, not a dead letter box.
+#[test]
+fn bv_stress_promotion_loop_blocks_on_new_finding() {
+    // A finding NOT in the manifest is new -> the gate must fail.
+    let manifest = Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt");
+    let fake_line = "999 99 fake-note\n";
+    assert!(
+        !manifest_exists_with_line(&manifest, fake_line),
+        "the fake finding must not be in the manifest (precondition)"
+    );
+    let finding = Finding {
+        seed: 999,
+        idx: 99,
+        path: Path::new("/tmp/fake-finding.bv").to_path_buf(),
+        note: "fake-note".to_string(),
+        was_new: true,
+    };
+    let gate = Gate {
+        seed: 999,
+        budget: Budget::from_env(),
+        tally: Tally::default(),
+        failures: Vec::new(),
+        findings: vec![finding],
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gate.assert_no_new_findings();
+    }));
+    assert!(
+        result.is_err(),
+        "assert_no_new_findings must PANIC on a new finding (the gate blocks)"
+    );
+}
+
+/// Positive control: a finding already in the manifest is NOT new -> the gate
+/// passes (no panic). This proves the gate doesn't re-block on known bugs.
+#[test]
+fn bv_stress_promotion_loop_passes_on_known_finding() {
+    let manifest = Path::new(PROJECT_ROOT).join("tests/bv_ststress_findings.txt");
+    // Use a line that IS in the manifest (seed 42, idx 2, from the real findings)
+    let known_line = "42 2 diff-exit interp=70 native=-1\n";
+    assert!(
+        manifest_exists_with_line(
+            &Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt"),
+            known_line
+        ),
+        "the known finding must be in the manifest (precondition)"
+    );
+    let finding = Finding {
+        seed: 42,
+        idx: 2,
+        path: Path::new("/tmp/known-finding.bv").to_path_buf(),
+        note: "diff-exit interp=70 native=-1".to_string(),
+        was_new: false,
+    };
+    let gate = Gate {
+        seed: 42,
+        budget: Budget::from_env(),
+        tally: Tally::default(),
+        failures: Vec::new(),
+        findings: vec![finding],
+    };
+    gate.assert_no_new_findings(); // must NOT panic
 }

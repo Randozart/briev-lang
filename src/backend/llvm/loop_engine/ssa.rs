@@ -453,12 +453,25 @@ impl LlvmBackend {
         // pattern): the let's seed store and all later stores target the
         // entry slot, which dominates everything. To undo: delete this block.
         {
-            let reassigned = txns
+            let mut reassigned = txns
                 .iter()
                 .flat_map(|(_, t)| {
                     crate::backend::llvm::LlvmBackend::collect_reassigned_lets(&t.body)
                 })
                 .collect::<std::collections::HashMap<String, Option<crate::ast::Type>>>();
+            // 2026-12-08 (node-body bare struct let): a bare `let o: Struct;`
+            // mutated only through projections (`o.x = …`) is not a top-level
+            // Assign, so `collect_reassigned_lets` misses it — the entry slot
+            // is never pre-declared and the bare-let read loads garbage.
+            // Mirror `emit_toplevel.rs::field_mutated_inline_struct_lets` so
+            // the SSA inline path allocates the struct image like the defn
+            // path does (BUGS.md 2026-12-08, struct-let node-body segfault).
+            for (name, ty) in txns
+                .iter()
+                .flat_map(|(_, t)| self.field_mutated_inline_struct_lets(&t.body))
+            {
+                reassigned.entry(name).or_insert(ty);
+            }
             // Sorted by name: the collected map is a HashMap and unsorted
             // iteration assigns the entry-alloca register numbers in
             // per-process random order (house rule §4, .ll determinism).

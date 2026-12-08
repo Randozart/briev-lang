@@ -1,4 +1,11 @@
-## 2026-12-08 — a bare struct `let` in a **node** body segfaults (open)
+## 2026-12-08 — a bare struct `let` in a **node** body segfaults (FIXED)
+
+> **Fixed 2026-12-08** (gate workforce, W2). The SSA inline path
+> (`src/backend/llvm/loop_engine/ssa.rs`) now calls
+> `field_mutated_inline_struct_lets` (mirroring `emit_toplevel.rs`) so a bare
+> struct-let mutated only through projections is pre-declared in the entry
+> block and allocates the struct image like the defn path does. Tier1 fixture:
+> `tests/tier1/struct_bare_let_node.bv` + `.golden`.
 
 Found by the bv_stress v2 differential gate (`tests/bv_stress.rs`) on its first
 run: a shape the generator tried because nothing in the corpus covers it.

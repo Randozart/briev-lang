@@ -1,0 +1,44 @@
+# 2026-12-08 (gate workforce, W3): a deep stress campaign that runs the
+# same differential gate with much larger counts on a different seed.
+# The per-commit budget is ~2 min; this runs ~20-40 min, so it's scheduled
+# (not push-triggered) to avoid blocking PRs. `workflow_dispatch` lets a
+# developer run it on demand. Findings block the job (BRIEV_STRESS_ALLOW_
+# FINDINGS=0), so a new miscompile fails the campaign and gets triaged.
+name: bv_stress nightly
+
+on:
+  schedule:
+    - cron: "0 4 * * *"  # 04:00 UTC nightly
+  workflow_dispatch: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  stress:
+    name: bv_stress nightly campaign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/compiler-tools
+        with:
+          cache-key: stress-nightly
+      - name: Nightly stress campaign
+        env:
+          BRIEV_SEED: "7"  # different seed from per-commit (42)
+          BRIEV_STRESS_N: "500"
+          BRIEV_STRESS_ODIFF: "100"
+          BRIEV_STRESS_ASAN: "50"
+          BRIEV_STRESS_MUTFIX: "30"
+          BRIEV_STRESS_MUT: "3"
+          BRIEV_STRESS_ALLOW_FINDINGS: "0"  # block on findings
+        run: cargo test --release --test bv_stress -- --nocapture
+      - name: Stress campaign artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bv_stress-nightly-${{ github.run_attempt }}
+          path: tests/bv_stress_findings.txt
+          if-no-files-found: ignore

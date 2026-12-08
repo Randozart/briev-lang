@@ -283,7 +283,7 @@ jobs:
           path: /tmp/counsel-check.log
           if-no-files-found: ignore
 
-  gates:
+    gates:
     name: Default gates
     if: always()
     needs: [gate-controls, verifier, library, compiler, workspace, native, browser, contracts]

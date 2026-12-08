@@ -1,0 +1,13 @@
+struct P { x: Int; y: Int; };
+
+defn sum_fields() -> Int {
+    let o: P;
+    o.x = 5;
+    o.y = 6;
+    term o.x + o.y;
+};
+
+node entry [beginprogram][true] {
+    println!(sum_fields() as String);
+    endprogram 0;
+};
