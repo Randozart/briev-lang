@@ -319,7 +319,10 @@ fn compare(case: &Case, directory: &Path) -> Result<(), String> {
     checked(
         Command::new("timeout")
             .arg("60")
-            .arg(std::env::var_os("MEM_COMPILER").unwrap_or_else(|| env!("CARGO_BIN_EXE_brievc").into()))
+            .arg(
+                std::env::var_os("MEM_COMPILER")
+                    .unwrap_or_else(|| env!("CARGO_BIN_EXE_brievc").into()),
+            )
             .current_dir(root)
             .env("BRIEV_HOME", root)
             .arg("build")
@@ -386,6 +389,106 @@ fn replay(path: &std::path::PathBuf, artifact: &Path) {
     );
     assert!(case.family <= 7, "family 0..=7");
     exercise(&case, artifact).unwrap();
+}
+
+/// 2026-12-08 (G3): the per-commit memory-safety gate. The full campaign
+/// (8 families × 4 seeded proptest cases, plus breadth fixtures) is a
+/// scheduled deep sweep; this is the fast per-commit floor that runs on the
+/// quick gate: one fixed case per family, one ASan profile, no Valgrind.
+///
+/// Positive floor: every family MUST produce a clean run (8/8). A family
+/// that cannot build/link/run here fails the gate — a sweep that inspects
+/// nothing (e.g. an empty family range) passes by accident, so the floor
+/// asserts the exact family count.
+///
+/// Collect-all: failures are accumulated and reported together (BUGS #2),
+/// not stopped at the first.
+#[test]
+fn per_commit_memory_safety_gate() {
+    let artifact = artifact_dir();
+    let result = collect_memory_gate(&artifact);
+    assert!(
+        result.clean == 8,
+        "memory-safety gate floor: {} of 8 families clean — the gate must inspect all eight:
+{}",
+        result.clean,
+        result.failures.join("\n")
+    );
+    assert!(
+        result.failures.is_empty(),
+        "memory-safety gate failures:\n{}",
+        result.failures.join("\n")
+    );
+    eprintln!("memory-safety gate: 8/8 families clean");
+}
+
+/// One clean run per family, collecting every failure (BUGS #2: no
+/// fail-fast). Factored out of the test so the test body is a pure
+/// assertion on the result.
+struct GateResult {
+    clean: usize,
+    failures: Vec<String>,
+}
+
+fn collect_memory_gate(artifact: &Path) -> GateResult {
+    let mut clean = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for family in 0..=7 {
+        let case = Case {
+            family,
+            size: 16,
+            depth: 2,
+            iterations: 3,
+        };
+        let directory = tempfile::tempdir().expect("tempdir");
+        if let Err(error) = compare_profile(&case, directory.path(), Profile::AsanO1) {
+            failures.push(format!("family {family}: {error}"));
+            let _ = save_artifact_to(&case, artifact, &error);
+        } else {
+            clean += 1;
+        }
+    }
+    GateResult { clean, failures }
+}
+
+/// One profile pass over a fixed case: build → link → run under ASan/LSan.
+/// Reuses the campaign's `compare` pipeline minus the profile list, so the
+/// gate and the campaign share the same sanitizer stack (no drift between
+/// the two).
+fn compare_profile(case: &Case, directory: &Path, profile: Profile) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = program(case);
+    let path = directory.join("memory.bv");
+    fs::write(&path, &source).map_err(|e| e.to_string())?;
+    checked(
+        Command::new("timeout")
+            .arg("60")
+            .arg(
+                std::env::var_os("MEM_COMPILER")
+                    .unwrap_or_else(|| env!("CARGO_BIN_EXE_brievc").into()),
+            )
+            .current_dir(root)
+            .env("BRIEV_HOME", root)
+            .arg("build")
+            .arg(&path)
+            .args(["--stdlib-path", "lib", "--config-dir", "config", "--out"])
+            .arg(directory),
+    )?;
+    let ll = directory.join("memory.ll");
+    let binary = directory.join(format!("memory-{}", profile.name()));
+    link(profile, root, &ll, &binary)?;
+    run_profile(profile, &binary, true)
+}
+
+/// Artifact persistence for the per-commit gate (the campaign's
+/// `save_artifact` writes case.json + failure.txt; the gate reuses it so a
+/// failure is replayable with MEM_REPLAY). The artifact root is a single dir
+/// per gate run; one file per family so a multi-failure run keeps every
+/// artifact.
+fn save_artifact_to(case: &Case, artifact: &Path, error: &str) {
+    let dir = artifact.join(format!("family-{}", case.family));
+    let empty = Path::new(".");
+    save_artifact(case, &dir, empty, error);
 }
 
 #[test]
