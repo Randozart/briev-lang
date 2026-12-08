@@ -34,10 +34,25 @@ class Suite:
 # 2026-11-15: one list fixes the five-suite cargo fallback coverage loss.
 # Extend this list for both runners; retire only if Cargo gains a shared suite manifest.
 QUICK_INTEGRATIONS = (
-    "diagnostics", "hir_snapshots", "hold_law", "publish_reclamation",
-    "deterministic_transitions", "unit_test_blocks", "interpreter_corpus_parity",
-    "hir_reclamation_parity", "reduction_scripts", "verify_report",
-    "integer_wrapping", "cli_args_test", "gate_runner",
+    "diagnostics",
+    "hir_snapshots",
+    "hold_law",
+    "publish_reclamation",
+    "deterministic_transitions",
+    "unit_test_blocks",
+    "interpreter_corpus_parity",
+    "hir_reclamation_parity",
+    "reduction_scripts",
+    "verify_report",
+    "integer_wrapping",
+    "cli_args_test",
+    "gate_runner",
+    # 2026-12-08 (G1/G3): per-commit stdout-differential and memory-safety
+    # floors. tier1_corpus_compiles_links_and_runs pins 91 .golden sidecars
+    # (floor >= 60); per_commit_memory_safety_gate runs 8/8 families under
+    # ASan. Both are fast enough for the quick gate.
+    "daily_use_smoke",
+    "memory_campaign",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",
@@ -58,9 +73,11 @@ TYPED_BOUNDARY_TESTS = (
 
 def phases(mode):
     verifier = [
-        [Suite("briev-verify", "lib", "briev_verify"),
-         Suite("briev-verify", "test", "arithmetic_boundary"),
-         Suite("briev-verify", "test", "call_fact_scope")],
+        [
+            Suite("briev-verify", "lib", "briev_verify"),
+            Suite("briev-verify", "test", "arithmetic_boundary"),
+            Suite("briev-verify", "test", "call_fact_scope"),
+        ],
         [Suite("briev-verify", "test", "solver_boundary", only=SOLVER_TESTS)],
         [Suite("briev-verify", "test", "typed_boundary", only=TYPED_BOUNDARY_TESTS)],
     ]
@@ -86,24 +103,61 @@ def execution_batches(suites, runner, records):
 
 
 def cargo_command(suite, operation):
-    command = ["cargo", "test", "--color", "never", "-p", suite.package,
-               *suite.target_args(), "--"]
+    command = [
+        "cargo",
+        "test",
+        "--color",
+        "never",
+        "-p",
+        suite.package,
+        *suite.target_args(),
+        "--",
+    ]
     if operation == "run":
-        return command + ["--format", "pretty", "--color", "never",
-                          "--test-threads=4", *suite.filters()]
+        return command + [
+            "--format",
+            "pretty",
+            "--color",
+            "never",
+            "--test-threads=4",
+            *suite.filters(),
+        ]
     command += ["--list", "--format", "terse"]
     return command + (["--ignored"] if operation == "ignored" else [])
 
 
 def nextest_command(suites, operation):
     first = suites[0]
-    assert all((s.package, s.skip, s.only) == (first.package, first.skip, first.only)
-               for s in suites), "a nextest phase must have one package/filter policy"
+    assert all(
+        (s.package, s.skip, s.only) == (first.package, first.skip, first.only)
+        for s in suites
+    ), "a nextest phase must have one package/filter policy"
     targets = [arg for suite in suites for arg in suite.target_args()]
-    command = ["cargo", "nextest", operation, "--color", "never", "-p", first.package,
-               *targets, "--ignore-default-filter"]
+    command = [
+        "cargo",
+        "nextest",
+        operation,
+        "--color",
+        "never",
+        "-p",
+        first.package,
+        *targets,
+        "--ignore-default-filter",
+    ]
     if operation == "list":
         return command + ["--message-format", "json"]
-    return command + ["-j", "4", "--retries", "0", "--no-fail-fast", "--no-tests", "fail",
-                      "--message-format", "libtest-json-plus",
-                      "--message-format-version", "0.1", "--", *first.filters()]
+    return command + [
+        "-j",
+        "4",
+        "--retries",
+        "0",
+        "--no-fail-fast",
+        "--no-tests",
+        "fail",
+        "--message-format",
+        "libtest-json-plus",
+        "--message-format-version",
+        "0.1",
+        "--",
+        *first.filters(),
+    ]

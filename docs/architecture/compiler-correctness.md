@@ -143,6 +143,40 @@ close those per-harness gaps. This increment accounts for runner-visible
 selection and results; Kani/Lean and device proof claims require their own
 named execution evidence.
 
+### Per-commit stdout-differential and memory-safety floors (2026-12-08)
+
+The exit-code-only differential (`tests/interpreter_corpus_parity.rs`) misses
+miscompiles that change printed values while still terminating cleanly — the
+match-merge / binding-name-map class (#188/#190/#224). Two per-commit floors
+close the gap:
+
+- **G1 — tier1 .golden sidecars** (`tests/daily_use_smoke.rs`): the tier1
+  corpus sweep already captures native stdout and compares `.golden` sidecars.
+  91 fixtures are pinned (floor >= 60). A fixture whose stdout drifts from its
+  sidecar fails the sweep; the collect-all rule (BUGS #2) reports every failing
+  fixture, not just the first. `tier1_corpus_reports_stdout_drift` proves the
+  sweep catches a drift and still runs the later good fixture.
+
+- **G3 — per-commit memory-safety gate** (`tests/memory_campaign.rs`):
+  `per_commit_memory_safety_gate` runs one fixed case per family (8 total) under
+  ASan/LSan, collecting every failure. The full campaign (8 families × 4 seeded
+  proptest cases + breadth fixtures) remains the scheduled deep sweep; this gate
+  is the fast per-commit floor.
+
+Both are wired into `scripts/gate_selection.py` `QUICK_INTEGRATIONS` so
+`scripts/gate.sh quick` runs them per commit.
+
+### Cross-lane output parity (2026-12-08, deferred)
+
+`scripts/cross_target_ir.sh` validates IR validity across target triples
+(wasm32, aarch64, riscv64) but does not capture runtime output. Cross-lane
+output parity (running the same program on multiple lanes and comparing stdout)
+is the natural next step but requires per-lane execution tooling (wasm32 via
+wasmtime, aarch64/riscv64 via QEMU or native). The G1/G3 floors above are the
+interim mitigation: they catch miscompiles on the host lane, which is where
+the majority of recurring bugs surface. The cross-lane output parity gate is
+recorded in the execution plan as a follow-up.
+
 ## Controls and CI
 
 `scripts/tests/test_gate.py` exercises both result adapters and real child
