@@ -21,8 +21,16 @@ find_cc() {
 }
 
 CC_ARGS=()
-# Resolve counsel-check binary
-if ! CC=$(find_cc 2>/dev/null); then
+# Resolve the counsel-check binary: an explicit path ($1, e.g. CI's fresh
+# build of counsel-crate) always wins over discovery. Without one, fall
+# back to the local counsel-crate checkout, else crates.io.
+# 2026-12-08 (Counsel graduation): the pre-fix script silently ignored $1, so
+# CI's locally-built counsel-check was never the one that ran — the crates.io
+# 0.5.0 binary decided the census instead.
+if [ $# -ge 1 ] && [ -n "${1:-}" ]; then
+    CC="$1"
+    echo "Using counsel-check: $CC"
+elif ! CC=$(find_cc 2>/dev/null); then
     echo "Installing counsel-check from crates.io..." >&2
     cargo install counsel --quiet --no-default-features --features static 2>/dev/null || true
     CC=counsel-check
@@ -69,7 +77,7 @@ MERGE
 
 # Parse census from JSON
 python3 - "$JSON" << 'EOF'
-import json, sys
+import json, os, sys
 path = sys.argv[1]
 try:
     with open(path) as f: data = json.load(f)
@@ -100,8 +108,16 @@ if violated > 0:
                 print("  {} in {}".format(v["name"], fi.get("file","?")), file=sys.stderr)
     sys.exit(1)
 
-if proven == 0 and unproven == 0 and skipped == 0:
-    print("\nwarning: no contracts found — is counsel-check scanning the right scope?", file=sys.stderr)
+# Positive floor: a census that proves almost nothing is a gate that inspects
+# almost nothing (BUGS #2, the Stage 1 golden-floor rule). A proven contract
+# count below this floor means contracts were removed or files stopped being
+# admitted — fail, so the gate cannot silently shrink to a green tick.
+FLOOR = int(os.environ.get("COUNSEL_PROVEN_FLOOR", "2"))
+if proven < FLOOR:
+    print("\nerror: proven contracts {} below floor {} — contracts removed or "
+          "files refused? (COUNSEL_PROVEN_FLOOR to override)".format(proven, FLOOR),
+          file=sys.stderr)
+    sys.exit(1)
 
 sys.exit(0)
 EOF

@@ -13,10 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
+// The counsel contract layer: inert identity attributes, checked by counsel-check.
 use crate::analysis::accel::AccelEntry;
 use crate::ast::BinaryOpKind;
 use crate::ast::Expr;
 use crate::ast::top::{Statement, TopLevel, Transaction};
+use counsel::post;
 
 /// The scheduling DAG computed from the program's node read/write sets.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -306,6 +308,11 @@ pub struct ArrayMeta {
 /// has no packed-acc epilogue and would silently DROP the scale — so it
 /// stays a separate kernel. Single source for the schedule's fused-consumer
 /// set, the PTX epilogue, and the runner's dispatch skip — they must agree.
+///
+/// The postcondition pins the element-width support: fusion never claims
+/// to apply for an element width other than 2 (f16) or 4 (f32)
+/// (2026-12-08, Counsel graduation).
+#[post(elem == 2 || elem == 4 || !term)]
 pub fn fusion_applies(elem: u64, f16_acc: bool) -> bool {
     elem == 4 || (elem == 2 && f16_acc)
 }

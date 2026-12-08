@@ -486,17 +486,22 @@ fn tier1_corpus_compiles_links_and_runs() {
         sweep.failures.len(),
         sweep.failures.join("\n")
     );
-    // 2026-12-08 (G1): the pinned-stdout floor. The corpus is the oracle: any
-    // fixture with a .golden sidecar must print exactly that stdout, so a
-    // miscompile that changes a printed value (not just the exit code) fails
-    // the sweep. The floor keeps the gate from passing by inspecting nothing:
-    // 91 pinned as of this commit — a deletion that drops it below 60 is a
-    // gate regression, not a corpus cleanup. (The 2026-12-05 corpus cleanup
-    // replaced 7 tracked sidecars with raw-byte captures; this floor is the
-    // ratchet that locks the convention in place.)
+    // 2026-12-08 (G1 + Stage 1): the pinned-stdout floor. The corpus is the
+    // oracle: any fixture with a .golden sidecar must print exactly that
+    // stdout, so a miscompile that changes a printed value (not just the
+    // exit code) fails the sweep. The floor keeps the gate from passing by
+    // inspecting nothing: 147 pinned as of this commit — a deletion that
+    // drops it below 130 is a gate regression, not a corpus cleanup.
+    //
+    // NO-PIN manifest (Stage 1, 2026-12-08): the 2 fixtures without a
+    // .golden sidecar are library-surface fixtures (export defn only, no
+    // node/txn entry) — they are built but not run, so they cannot have a
+    // stdout golden. They are: strexp, strexp2. Any new fixture that is
+    // program-surface (has a node/txn entry) MUST get a .golden sidecar;
+    // the floor ratchet enforces this.
     assert!(
-        sweep.pinned >= 60,
-        "tier1 golden-pinned floor: {} < 60 — the stdout-differential gate is inspecting nothing",
+        sweep.pinned >= 130,
+        "tier1 golden-pinned floor: {} < 130 — the stdout-differential gate is inspecting nothing",
         sweep.pinned
     );
     eprintln!(

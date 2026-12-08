@@ -222,8 +222,13 @@ pub fn eval_expr(
                     // the active prelude, including prefixes and signs. Raw
                     // Data addresses retain their independent word door below.
                     Value::Bits(_) => {
-                        let lane = if category == "UInt" { "str_to_uint" } else { "str_to_int" };
-                        call_user_fn(heap, bindings, functions, lane, vec![v.clone()]).unwrap_or(Ok(v))
+                        let lane = if category == "UInt" {
+                            "str_to_uint"
+                        } else {
+                            "str_to_int"
+                        };
+                        call_user_fn(heap, bindings, functions, lane, vec![v.clone()])
+                            .unwrap_or(Ok(v))
                     }
                     Value::Data(bits) => Ok(Value::int(bits as i64)),
                     Value::Atom(Atom::Bool(b)) => Ok(Value::Atom(Atom::Int(if b { 1 } else { 0 }))),

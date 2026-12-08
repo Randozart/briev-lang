@@ -21,9 +21,11 @@
 //! worker may read a field another worker writes. Anything less is a data race,
 //! which this language refuses rather than tolerates.
 
+// The counsel contract layer: inert identity attributes, checked by counsel-check.
 use crate::analysis::resource_effects::{ResourceEffects, ResourceMap};
 use crate::ast::{Annotation, Expr, TopLevel};
 use crate::proof_engine::check_satisfiable;
+use counsel::post;
 use std::collections::BTreeMap;
 
 /// The most workers a single program may pin. Keeps the emission bounded (a
@@ -167,6 +169,9 @@ fn record_pin<'a>(
 }
 
 /// Is the declared worker index outside the supported range?
+///
+/// 2026-12-08 (Counsel graduation): no contract here — the subset refuses
+/// u32-vs-const ordering, so a `#[post]` would be an unadmitted skip.
 fn n_out_of_range(pin: u32) -> bool {
     pin > MAX_THREADS
 }

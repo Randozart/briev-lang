@@ -246,8 +246,7 @@ jobs:
           if-no-files-found: ignore
 
   counsel:
-    name: Counsel static verification (non-blocking)
-    continue-on-error: true
+    name: Counsel static verification (blocking)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -255,16 +254,22 @@ jobs:
       - uses: ./.github/actions/compiler-tools
         with:
           cache-key: counsel
-      - name: Counsel static verification (per-file over src/ — non-blocking)
+      - name: Counsel static verification (per-file over src/ — blocking)
         # Clones counsel-crate, builds counsel-check (static half), runs it
         # per-file over src/. counsel-check is file-independent: a whole-tree
         # scan exits 2 on the first unadmittable file (glob imports, unexpanded
         # attribute macros) and produces no census, so we scan each .rs file
         # individually. Refused files are counted as skipped, not failures.
-        # Blocking since 2026-11-15: the per-file census has been 0 violated
-        # across all scannable files; a violated contract (a false proof)
-        # must fail the build. counsel-crate:
-        # https://github.com/Randozart/counsel
+        # Blocking since 2026-12-08 (Counsel graduation): a violated contract
+        # (false proof) fails the build, and the positive-floor census
+        # (proven >= 2 by default, COUNSEL_PROVEN_FLOOR to raise) stops the
+        # gate from shrinking to a green tick. Floor is 2 because the
+        # counsel-crate main branch (0.6.0-dev, stricter admission) proves
+        # fewer obligations than the crates.io 0.5.0 release binary.
+        # The script honours the $1 binary path, so this step's fresh
+        # counsel-crate build is the one that runs. Z3 is installed by
+        # compiler-tools, so SMT-dependent obligations prove here.
+        # counsel-crate: https://github.com/Randozart/counsel
         run: |
           git clone --depth 1 https://github.com/Randozart/counsel.git /tmp/counsel-crate
           (cd /tmp/counsel-crate && cargo build --release --features static --bin counsel-check)

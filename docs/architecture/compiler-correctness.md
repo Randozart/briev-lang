@@ -189,15 +189,68 @@ planted opcode change. Refresh with `UPDATE_SKELETONS=1 cargo test --test
 ir_skeleton`. This catches IR-valid-but-structurally-wrong drift — the class
 behind the wasm32 27-module saga and cross-lane divergence.
 
-### Stage 3: Random program generation (2026-12-08)
+### Stage 3: Differential stress testing (2026-12-08; v2 same day)
 
-`tests/bv_stress.rs` generates 50 random well-formed programs per commit,
-compiles + runs each, and collects every failure. The generator is seeded
-(`BRIEV_SEED` env) for determinism. The floor is >= 50 (all 50 must pass).
-This is the fuzzing layer of the quick gate: it catches edge cases in the
-parser/typechecker/codegen that no hand-written fixture covers. Every fuzz
-find becomes a permanent tier1 fixture (with a `.golden`/`.ir.skeleton`
-pin) once fixed — the ratchet.
+`tests/bv_stress.rs` is the differential fuzzing layer. V1 (landed with
+Stages 1-3) generated 50 trivial programs. **V2** upgrades every axis and is
+what runs today:
+
+**Type-directed generation.** Four program shapes, each closed-form so the
+generator knows the answer independently of the compiler:
+
+| Shape | What it explores | Answer |
+|---|---|---|
+| int arith | defn with a bounded `foreach` + `when` ladder | `±sum(0..n)*2` |
+| list accum | `List<Int>` push in a loop, then sum | `Σ 2·i·stride` for `i % stride == 0` |
+| struct fields | bare struct-let + field writes + projection | `a + b` |
+| enum dispatch | payload enum + `match` in a defn | arm's value |
+
+All shapes are **thin node + rich defn**: the node is trivially valid
+(`[beginprogram][true]`, one call, `endprogram r`) and the language
+exploration happens in the defn body. This is deliberate — a bare struct-let
+in a *node* body breaks in both the interpreter and native (a real bug class,
+see BUGS), so generating it would produce noise rather than signal.
+
+**Four oracles**, every generated program:
+
+1. **IR validity** — `brievc check --validate` must succeed (type-check +
+emitted IR verified). It also emits the `.ll` the native build links, so the
+program is compiled ONCE per run (the debug `brievc` is ~5s/invocation).
+2. **Interpreter vs native** (Golden Rule 5 — the interpreter is the
+reference): the two exit statuses must agree. Comparison is byte equality
+because POSIX truncates a status to 8 bits, so a negative interpreter value
+and its two's-complement byte agree.
+3. **`-O3` vs `-O0` stdout** (subset): identical output required. Catches
+optimisation-dependent miscompiles (the string-concat-at-O2 class).
+4. **AddressSanitizer** (subset): a clean run; any `ERROR: AddressSanitizer`
+report is a failure.
+
+**Corpus mutation.** Each of N tier1 fixtures gets mutations — drop a
+statement, flip a relational operator, widen a literal — and every mutant must
+reach a clean type-check diagnostic. Only a *compiler crash* (signal kill, or
+`panicked at` / `internal error` in stderr) is a find; a graceful rejection is
+correct behaviour.
+
+**Minimiser + promotion.** An exit mismatch is shrunk (llvm-reduce style) by
+deleting statements while the failure persists, written to
+`target/bv_stress_findings/`, and recorded in `tests/bv_stress_findings.txt` so
+it can become a permanent fixture once fixed.
+
+**Counts and floors.** Defaults are sized for a ~2 minute per-commit run: 12
+generated programs, 4 `-O3`/`-O0` diffs, 2 ASan, 8 mutants. Every count is
+env-overridable (`BRIEV_STRESS_N`, `_ODIFF`, `_ASAN`, `_MUTFIX`, `_MUT`) for a
+deeper nightly run. Floors assert every count actually ran and that at least
+half the generated programs cleared all oracles — a sweep that checked nothing
+fails at its floor rather than passing green (BUGS #2).
+
+**Controls.** `bv_stress_oracle_detects_mismatch` proves the differential
+accepts equal exit bytes and rejects a one-bit difference (including the
+negative-wrap case `-1 ≡ 255`). `bv_stress_shrinker_never_grows` proves the
+minimiser only shortens. Both are positive controls: a comparison that never
+fires is worse than no comparison.
+
+Every fuzz find becomes a permanent tier1 fixture (with a `.golden` /
+`.ir.skeleton` pin) once fixed — the ratchet.
 
 ### Cross-lane output parity (2026-12-08, deferred)
 
@@ -244,9 +297,13 @@ compiler producer; library/verifier failures cannot suppress sibling checks.
 | `contracts` | None | Existing conformance census with its warn-policy overlay |
 
 The native matrix uses `fail-fast: false`. `quarantine` (requires `compiler`)
-and `counsel` are explicitly non-blocking independent jobs and are excluded
-from the required aggregate. The census is a required **diagnostic execution**;
-its warn overlay does not establish a deny-policy proof guarantee. Workspace
+is an explicitly non-blocking independent job and is excluded from the
+required aggregate. `counsel` became blocking on 2026-12-08 (Counsel
+graduation, below): it is an independent job excluded from the `gates`
+aggregate, but without `continue-on-error` a violated contract or a census
+below its positive floor fails the run. The census is a required
+**diagnostic execution**; its warn overlay does not establish a deny-policy
+proof guarantee. Workspace
 tests continue using Cargo's debug compiler where they select
 `CARGO_BIN_EXE_brievc`; the release artifact serves shell consumers and the
 existing explicit release-path integration regression.
@@ -296,3 +353,80 @@ Key artifact prefixes: `verifier-gate-evidence-`, `ci-library-`,
 `deterministic-transition-failure-<attempt>`. See the
 [CI split execution record](../plans/2026-11-15-a0-independent-ci-jobs.md)
 for local checks versus GitHub-hosted qualification.
+
+## Counsel graduation (2026-12-08)
+
+Counsel (the `counsel` crate at `../counsel-crate`, published 0.5.0 / unreleased
+0.6.0-dev) is a **conservative static pre/post-condition verifier over a
+restricted pure-integer Rust subset**. The compiler dogfoods it: `#[pre]`/
+`#[post]` attributes in `src/` are inert in `brievc` (no runtime effect) and
+are checked by `counsel-check` in the CI `counsel` job via
+`scripts/counsel-check.sh`.
+
+### The graduation
+
+Before 2026-12-08 the `counsel` job was **non-blocking**
+(`continue-on-error: true`). It is now **blocking**: a `violated` contract
+(a false proof) fails the run. The census also carries a **positive floor**:
+`proven >= 2` by default (`COUNSEL_PROVEN_FLOOR` to raise), so the gate cannot
+silently shrink to a green tick that inspects nothing (BUGS #2, the Stage 1
+golden-floor rule). The floor is 2 because the two binary generations prove
+differently:
+
+- **crates.io 0.5.0** (local `command -v counsel-check`): 4 proven
+  (`fusion_applies`, `Interval::contains`, `is_null`,
+  `default_cross_verify_samples`), 7 unproven.
+- **counsel-crate main (0.6.0-dev)** (what CI clones): stricter admission —
+  2 proven (`fusion_applies`, `default_cross_verify_samples`), 1 unproven.
+  The 0.6.0-dev admission hardening (counsel-crate commits `5cd5b20`..`de7cb0e`)
+  refuses receiver-field comparisons and `u32`/`usize` ordering that 0.5.0
+  still admits.
+
+### Admission lessons (measured, both binaries)
+
+The subset is i64-centric. Measured refusals:
+
+- **u32/usize ordering refused** (`n_out_of_range(pin: u32)`,
+  `unroll_span(unroll: usize)`): "unsigned model". Equality over constants is
+  admitted; ordering/arithmetic is not.
+- **Receiver-field comparisons refused** (`Interval::contains` / `size`,
+  `ErrorConventions::is_null`): "comparison may use overloaded operators" —
+  the `&self` field access makes the operand type unresolved.
+- **Two-arg `#[post(cond, msg)]` is a parse error** — the contract grammar
+  takes a single expression only. A second argument makes the whole file
+  unparseable (measured: `align16` in `bld/alloc.rs` refused the file until
+  the message was dropped).
+- **Glob-import files refused wholesale** (`interpreter/eval.rs`,
+  `backend/llvm/emit_expr.rs`, `typechecker/mod.rs`): "glob imports have
+  unresolved type and constructor bindings".
+- **Unexpanded attribute files refused wholesale** (`target_spec/mod.rs`,
+  `serde::Deserialize` derives): "unexpanded attribute may change the function
+  body".
+
+So contracts land only in i64-pure functions in glob-free, attribute-free
+files. High-risk paths that are *outside* the subset keep a one-line
+"Counsel graduation" note in the doc comment explaining the refusal, so the
+gate's silence is explained, not accidental (the refused-files
+`NO-CONTRACT` pattern from Stage 1).
+
+### Contracts added this wave
+
+| Function | File | Contract | Proven by |
+|---|---|---|---|
+| `fusion_applies` | `analysis/gpu_schedule.rs` | `elem == 2 \\|\| elem == 4 \\|\| !term` (element-width bound) | both binaries (structural) |
+| `default_cross_verify_samples` | `target.rs` | `term == 50` (constant pin) | both binaries |
+| `align16` | `backend/bld/alloc.rs` | `pre(n>=0) post(term>=n)` (growth-only) | SMT (Z3, CI) |
+| `Interval::contains` | `analysis/region.rs` | `val < lo \\|\| val > hi \\|\| term` (membership) | 0.5.0 only |
+
+### Open work
+
+- **counsel-crate GitHub main is 4 commits behind local** (`d1ec0ff`..`de7cb0e`:
+  the 0.5.0 release + admission hardening). CI clones `Randozart/counsel` main,
+  so until those land, CI runs the pre-hardening 0.5.0-era binary. Pushing them
+  is a counsel-crate release decision, not a compiler one.
+- **`align16`'s division bound** proves only with Z3 present (CI installs it via
+  `compiler-tools`; local machines without Z3 report it `unproven`).
+- **Census floor ratchet**: as more i64-pure contracts are added to high-risk
+  functions (the IR-emission helpers, the width-channel recorders), raise
+  `COUNSEL_PROVEN_FLOOR` accordingly — the floor is the ratchet, the contracts
+  are the coverage.

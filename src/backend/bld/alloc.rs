@@ -56,6 +56,7 @@ use crate::ast::bad::{
     BadBodyItem, BadBranch, BadInstr, BadLabel, BadOperand, BadProgram, BadSite, BadTopLevel,
 };
 use crate::backend::bad::registry::{BadIsa, BadRegisters, RegProp};
+use counsel::{post, pre}; // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use std::collections::HashMap;
 
 const SPILL_SCRATCHES: usize = 2;
@@ -457,6 +458,9 @@ fn callee_names(
     out
 }
 
+/// Round `n` up to the next multiple of 16 (arena/section alignment).
+#[pre(n >= 0)]
+#[post(term >= n)]
 fn align16(n: i64) -> i64 {
     (n + 15) / 16 * 16
 }

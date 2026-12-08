@@ -1,3 +1,70 @@
+## 2026-12-08 — a bare struct `let` in a **node** body segfaults (open)
+
+Found by the bv_stress v2 differential gate (`tests/bv_stress.rs`) on its first
+run: a shape the generator tried because nothing in the corpus covers it.
+
+### Symptom
+
+```briev
+struct P { x: Int; y: Int; };
+
+node entry [beginprogram][true] {
+  let o: P;
+  o.x = 5;
+  o.y = 6;
+  Print#(5 + 6);
+  endprogram 11;
+};
+```
+
+`brievc check` says **OK** (the IR is "valid"), the native binary **segfaults**
+(exit 139), and `brievc test` (the interpreter) fails with exit code -1.
+
+### Isolation matrix
+
+| shape | native | interpreter |
+|---|---|---|
+| bare struct-let **in a defn** (`struct_bare_let_storage`) | 0 (correct) | ok |
+| struct literal `let o: P = P { x: 5, y: 6 };` in a node | 11 (correct) | ok |
+| bare **Int** let in a node (`let n: Int; n = 5;`) | 5 (correct) | ok |
+| bare **struct** let in a node | **139 (segfault)** | **fails** |
+
+So it is not "bare lets in nodes" and not "structs in nodes" — it is precisely
+the *bare (uninitialised) struct declaration inside a reactor/node body*.
+
+The defect reproduces with the projection removed (the dead field writes alone
+are enough), so the fault is at declaration/allocation, not at field access.
+
+### What is known
+
+`c17403e9c`..`b8983c200` fixed the same shape when it lives in a **defn**
+(`alloca<llvm_type(T)>` gave `alloca ptr` for a StaticStruct; the fix allocates
+the struct image, zeroes it, and binds the boxed-word handle). The node path
+does not take that route: the node body's storage goes through the
+state/arena path, and the emitted IR shows the `%State` allocation but no
+struct image for `o`.
+
+### Why it matters
+
+Any reactive body that declares a struct and fills fields — a natural shape for
+transaction scratch state — produces a binary that crashes with no diagnostic.
+It is also invisible to `brievc check --validate`, which is why the differential
+oracle (interpreter vs native exit status) was what caught it.
+
+### Next probe
+
+Emit the node body's local storage and diff it against the defn path for the
+same declaration; the defn path is the known-good reference. Then either route
+the node's bare struct declaration through the same image-allocation helper or
+reject the shape with a diagnostic (a crash is the only unacceptable outcome).
+
+### Gate note
+
+The generator deliberately keeps struct work inside a `defn` until this is
+fixed, so the gate reports real miscompiles rather than this known-crash noise.
+When the defect closes, add the node-body shape as a generated variant plus a
+permanent tier1 fixture.
+
 ## 2026-12-06 — six open defects found by the typed-asm / shift wave (ALL FIXED 2026-12-07)
 
 > **Fixed 2026-12-07** across six commits (4e8209304, 6825b0479, 5f542e541,

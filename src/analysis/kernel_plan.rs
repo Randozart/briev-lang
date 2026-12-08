@@ -230,6 +230,9 @@ fn fold_side(e: &Expr, consts: &std::collections::HashMap<String, Expr>) -> Resu
 /// preconditions: 32-divisible slices, a combine block `dim ≤ 1024`).
 /// 2026-10-01 (item 4): moved from `backend::ptx` verbatim — the plan's
 /// split intent applies the SAME preconditions the emitter enforces.
+///
+/// 2026-12-08 (Counsel graduation): no contract here — the `s: u64` parameter
+/// makes u64 ordering unadmittable (counsel's subset is i64-centric).
 pub(crate) fn split_eligible(kv: i64, dim: i64, s: u64) -> bool {
     s > 1
         && dim > 0

@@ -67,6 +67,12 @@ pub struct BottleneckSection {
     pub fpga_clock_mhz: f64,
 }
 
+/// The default memory-bank defaults: these constants are the reference
+/// configuration every target without an explicit spec gets.
+///
+/// 2026-12-08 (Counsel graduation): the whole file is refused by counsel
+/// (unexpanded serde attributes), so no contracts can be admitted here —
+/// the reference configuration is pinned by the `default_spec` tests instead.
 fn default_pcie_bw() -> f64 {
     15.75
 }

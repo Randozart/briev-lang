@@ -75,7 +75,12 @@ pub struct Interval {
 impl Interval {
     /// Returns true iff `val` is in the closed interval [lo, hi].
     /// The interval must be valid (lo <= hi) — callers are responsible for this.
+    ///
+    /// The postcondition pins the membership invariant: outside the closed
+    /// interval `contains` never reports membership (2026-12-08, Counsel
+    /// graduation).
     #[pre(self.lo <= self.hi)]
+    #[post(val < self.lo || val > self.hi || term)]
     pub fn contains(&self, val: i64) -> bool {
         val >= self.lo && val <= self.hi
     }

@@ -3,6 +3,8 @@
 // Maps file extension → (backend, default CLI flags).
 // --backend flag overrides the config.
 
+// The counsel contract layer: inert identity attributes, checked by counsel-check.
+use counsel::post;
 use std::collections::HashMap;
 
 /// Backend kinds that the compiler can dispatch to.
@@ -60,6 +62,9 @@ pub struct TargetEntry {
 fn default_assembler() -> String {
     "none".to_string()
 }
+/// The cross-verification sample count for a target without an explicit
+/// `cross_verify_samples` field. Pinned by the counsel census (2026-12-08).
+#[post(term == 50)]
 fn default_cross_verify_samples() -> u32 {
     50
 }

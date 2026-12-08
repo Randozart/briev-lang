@@ -748,6 +748,12 @@ struct UnrollCtx<'a> {
 /// The unroll factor must be ≥ 2 and tile the trip count exactly (no tail
 /// in v1 — a tail would need a peeled remainder loop; not worth it while
 /// the whole point is a dense issue stream).
+/// The unroll factor a span admits: `None` when the span is too short or not
+/// evenly divisible by the factor.
+///
+/// 2026-12-08 (Counsel graduation): no contract here — the `unroll: usize`
+/// parameter makes the `as i64` cast unadmittable (counsel's subset is
+/// i64-centric). The admitted-span bound is pinned by the unit tests instead.
 fn unroll_span(start: i64, end: i64, unroll: usize) -> Option<i64> {
     if unroll < 2 {
         return None;

@@ -377,6 +377,9 @@ fn compare_arguments(
 /// wide it is. `i64`, `i32`, `ptr` and `i1` are all integer-class; `float`,
 /// `double` and `half` are floating-class; aggregates, vectors and `void` are
 /// their own class and must match exactly.
+///
+/// 2026-12-08: no `#[post]` here — the body compares `&str`, which is outside
+/// Counsel's pure-integer subset, so a contract would be an unadmitted skip.
 fn class_of(type_head: &str) -> &'static str {
     if type_head == "ptr"
         || (type_head.starts_with('i') && type_head[1..].chars().all(|c| c.is_ascii_digit()))
