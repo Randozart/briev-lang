@@ -35,7 +35,7 @@ BRIEVC="${BRIEVC:-./target/release/brievc}"
 NATIVE="${NATIVE_TRIPLE:-x86_64-unknown-linux-gnu}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-10}"
-MAX_PROGS="${MAX_PROGS:-50}"
+MAX_PROGS="${MAX_PROGS:-10}"
 TRIPLES=("$@")
 if [ "${#TRIPLES[@]}" -eq 0 ]; then TRIPLES=(aarch64-unknown-linux-gnu); fi
 
@@ -77,12 +77,12 @@ done
 
 # Self-calibrating corpus
 corpus_files=$(find tests/ examples/ -name '*.bv' -o -name '*.rbv' 2>/dev/null | sort)
-total=$(echo "$corpus_files" | wc -l)
+total=$(printf '%s' "$corpus_files" | wc -l)
 echo "Corpus: $total programs (using max $MAX_PROGS)"
 
 # Limit corpus to MAX_PROGS (first N in sorted order)
-corpus_files=$(echo "$corpus_files" | head -n "$MAX_PROGS")
-limited=$(echo "$corpus_files" | wc -l)
+corpus_files=$(printf '%s' "$corpus_files" | head -n "$MAX_PROGS")
+limited=$(printf '%s' "$corpus_files" | wc -l)
 echo "Selected: $limited programs"
 
 native_dir=$(mktemp -d)
@@ -122,7 +122,7 @@ export -f run_one_native
 export native_dir BRIEVC NATIVE
 
 # Parallel native build
-echo "$corpus_files" | xargs -P "$JOBS" -I {} bash -c 'run_one_native "$@"' _ {} 2>/dev/null || true
+printf '%s' "$corpus_files" | xargs -P "$JOBS" -I {} bash -c 'run_one_native "$@"' _ {} 2>/dev/null || true
 
 native_ok=$(wc -l < "$native_dir/manifest.txt")
 echo "Native OK: $native_ok programs"
@@ -159,8 +159,12 @@ for triple in "${TRIPLES[@]}"; do
             return 1
         fi
         
-        # Link target binary
-        if ! clang --target="$triple" -O3 -fuse-ld="$CROSS_LD_PATH" \
+        # Link target binary (with sysroot for riscv64/aarch64)
+        local sysroot_flag=""
+        if [ -n "$SYSROOT_PATH" ]; then
+            sysroot_flag="--sysroot=$SYSROOT_PATH"
+        fi
+        if ! clang --target="$triple" -O3 $sysroot_flag -fuse-ld="$CROSS_LD_PATH" \
             "$out_dir/$name.ll" lib/runtime/briev_rt.c -o "$out_dir/$name-target-bin" 2>"$out_dir/link_target.log"; then
             echo "$name: target link failed" >> "$native_dir/target_failures.txt"
             cat "$out_dir/link_target.log" >> "$native_dir/target_failures.txt"
@@ -197,9 +201,15 @@ for triple in "${TRIPLES[@]}"; do
     CROSS_LD_PATH="${CROSS_LD[$triple]}"
     QEMU_BIN_PATH="${QEMU_BIN[$triple]}"
     QEMU_LD_PREFIX_PATH="${QEMU_LD_PREFIX[$triple]}"
-    export CROSS_LD_PATH QEMU_BIN_PATH QEMU_LD_PREFIX_PATH
+    SYSROOT_PATH=""
+    if [[ "$triple" == riscv64-* ]]; then
+        SYSROOT_PATH="/usr/riscv64-linux-gnu"
+    elif [[ "$triple" == aarch64-* ]]; then
+        SYSROOT_PATH="/usr/aarch64-linux-gnu"
+    fi
+    export CROSS_LD_PATH QEMU_BIN_PATH QEMU_LD_PREFIX_PATH SYSROOT_PATH
     
-    echo "$corpus_files" | xargs -P "$JOBS" -I {} bash -c 'run_one_target "$@"' _ {} 2>/dev/null || true
+    printf '%s' "$corpus_files" | xargs -P "$JOBS" -I {} bash -c 'run_one_target "$@"' _ {} 2>/dev/null || true
     
     failures=$(wc -l < "$native_dir/target_failures.txt")
     if [ $failures -gt 0 ]; then

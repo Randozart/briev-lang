@@ -740,7 +740,7 @@ const STDOUT_CAP: Int = 65536;
 
 out defn stdout_flush() [true][term >= 0] -> Int {
     when stdout_fill > 0 {
-        let n: Int = SysCall#(1, 1, stdout_buf, stdout_fill, 0, 0, 0);
+        let n: Int = SysCall#("Write", 1, stdout_buf, stdout_fill, 0, 0, 0);
         stdout_fill = 0;
         term n;
     };
@@ -774,7 +774,7 @@ defn write_all(fd: Int, s: String) [fd >= 0][term >= 0] -> Int {
         };
         term len;
     };
-    term SysCall#(1, fd, addr + 8, len, 0, 0, 0);
+    term SysCall#("Write", fd, addr + 8, len, 0, 0, 0);
 };
 
 out defn print_str(s: String) [true][term >= 0] -> Int {
@@ -832,10 +832,10 @@ out defn put_char(c: Int) [c >= 0][term >= 0] -> Int {
 };
 
 out defn exit_prog(code: Int) [true][term >= 0] -> Int {
-    // Flush the stdout buffer before SYS_exit_group (231, x86_64) —
-    // nothing runs after the process ends.
+    // Flush the stdout buffer before exit — nothing runs after the
+    // process ends.
     let f: Int = stdout_flush();
-    term SysCall#(231, code, 0, 0, 0, 0, 0);
+    term SysCall#("Exit", code, 0, 0, 0, 0, 0);
 };
 
 // str_first_char — the first UTF8 codepoint (0 when empty). Mirror of C
@@ -1316,18 +1316,18 @@ out defn rt_now_ns() [true][term >= 0] -> Int {
     let ts: Int = Alloc#(16) as Int;
     Store#(ts, 0, 8);
     Store#(ts + 8, 0, 8);
-    SysCall#(228, 1, ts, 0, 0, 0, 0);
+    SysCall#("ClockMonotonic", 1, ts, 0, 0, 0, 0);
     let sec: Int = Load#(ts, 8);
     let ns: Int = Load#(ts + 8, 8);
     term sec * 1000000000 + ns;
 };
 
 // watchdog_fail — a required watchdog fired: message to stderr, exit(1).
-// (The C printed via fprintf + libc exit; the write+exit_group pair is the
+// (The C printed via fprintf + libc exit; the write+exit pair is the
 // Briev-native equivalent.)
 out defn watchdog_fail() [true][term >= 0] -> Int {
     let _m: Int = write_all(2, "briev: required watchdog fired\n");
-    SysCall#(231, 1, 0, 0, 0, 0, 0);
+    SysCall#("Exit", 1, 0, 0, 0, 0, 0);
     term 0;
 };
 
@@ -1337,16 +1337,16 @@ out defn watchdog_fail() [true][term >= 0] -> Int {
 // so the site's null-check + dance is untouched). Failure → 0 (null).
 out defn rt_getcwd() [true][term >= 0] -> Int {
     let buf: Int = Alloc#(PAGE_SIZE) as Int;
-    let r: Int = SysCall#(63, buf, PAGE_SIZE, 0, 0, 0, 0);
+    let r: Int = SysCall#("GetCwd", buf, PAGE_SIZE, 0, 0, 0, 0);
     when r < 0 {
         term 0;
     };
     term buf;
 };
 
-// rt_chdir — SYS_chdir(80).
+// rt_chdir — ChDir.
 out defn rt_chdir(p: Int) [p >= 0][term >= -1 && term <= 0] -> Int {
-    term SysCall#(80, p, 0, 0, 0, 0, 0);
+    term SysCall#("ChDir", p, 0, 0, 0, 0, 0);
 };
 
 // rt_free — arena semantics: a no-op. Arena memory retires when the
@@ -1358,10 +1358,10 @@ out defn rt_free(p: Int) [p >= 0][term >= 0] -> Int {
 };
 
 // wait_for_trigger — the idle-tick yield for unbounded async loops
-// (was pause()). sched_yield(24) hands the CPU back; a proper wake-trigger
+// (was pause()). SchedYield hands the CPU back; a proper wake-trigger
 // wait (nanosleep/futex) is the wake-trigger follow-up.
 out defn wait_for_trigger() [true][term >= 0] -> Int {
-    SysCall#(24, 0, 0, 0, 0, 0, 0);
+    SysCall#("SchedYield", 0, 0, 0, 0, 0, 0);
     term 0;
 };
 
@@ -1714,6 +1714,6 @@ out defn briev_event_fire_impl(events: Int, slot: Int, payload: Int)
 // message to stderr, exit(1).
 out defn event_strict_trap() [true][term >= 0] -> Int {
     let _m: Int = write_all(2, "briev: read of an unready event port outside a task - gate the read with ::Ready\n");
-    SysCall#(231, 1, 0, 0, 0, 0, 0);
+    SysCall#("Exit", 1, 0, 0, 0, 0, 0);
     term 0;
 };

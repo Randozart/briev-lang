@@ -2810,6 +2810,13 @@ fn infer_intrinsic_call(
         };
         let arg_str = format!("{}", arg_ty);
         let param_str = format!("{}", param_ty);
+        // 2026-12-08 (G2 debt): SysCall# param 0 accepts Int (raw number) or
+        // String (op name, resolved through the per-triple table). The
+        // interpreter and backend already handle both forms; the typechecker
+        // must admit both.
+        if sig.name == "SysCall#" && i == 0 && (arg_str == "Int" || arg_str == "String") {
+            continue;
+        }
         if arg_str != param_str {
             // 2026-07-20: Check for Parse op coercion before reporting error
             if !try_coerce_via_parse(arg, &arg_ty, param_ty, ctx) {
