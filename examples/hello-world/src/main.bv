@@ -8,7 +8,8 @@
 // flag and set it before the swan song — a state write is a native observable.
 let output_written: Bool = false;
 
-txn greet [true][output_written == true] {
+defn main() -> Int {
     output_written = true;
-    endprogram Print#("Hello, World!");
+    Print#("Hello, World!");
+    term 0;
 };
