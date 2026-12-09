@@ -104,12 +104,20 @@ run_one_native() {
         return 1  # skip
     fi
     
-    if ! clang -O3 "$out_dir/$name.ll" lib/runtime/briev_rt.c -o "$out_dir/$name-bin" 2>"$out_dir/link.log"; then
+    # If the IR emits _start (freestanding), link WITHOUT briev_rt.c.
+    # If the IR does NOT emit _start (C runtime), link WITH briev_rt.c.
+    local rt_flag="lib/runtime/briev_rt.c"
+    local nostdlib_flag=""
+    if grep -q "define void @_start" "$out_dir/$name.ll" 2>/dev/null; then
+        rt_flag=""
+        nostdlib_flag="-nostdlib"
+    fi
+    if ! clang -O3 $nostdlib_flag "$out_dir/$name.ll" $rt_flag -o "$out_dir/$name-bin" 2>"$out_dir/link.log"; then
         return 1  # skip
     fi
     
     local native_out
-    native_out=$(timeout 10 "$out_dir/$name-bin" 2>"$out_dir/run_stderr.log")
+    native_out=$(timeout 30 "$out_dir/$name-bin" 2>"$out_dir/run_stderr.log")
     local native_rc=$?
     
     # Skip programs that hang or crash natively (rc != 0 and != 0)
@@ -159,13 +167,21 @@ for triple in "${TRIPLES[@]}"; do
             return 1
         fi
         
-        # Link target binary (with sysroot for riscv64/aarch64)
+        # Link target binary (with sysroot for riscv64/aarch64).
+        # If the IR emits _start (freestanding), link WITHOUT briev_rt.c.
+        # If the IR does NOT emit _start (C runtime), link WITH briev_rt.c.
         local sysroot_flag=""
         if [ -n "$SYSROOT_PATH" ]; then
             sysroot_flag="--sysroot=$SYSROOT_PATH"
         fi
-        if ! clang --target="$triple" -O3 $sysroot_flag -fuse-ld="$CROSS_LD_PATH" \
-            "$out_dir/$name.ll" lib/runtime/briev_rt.c -o "$out_dir/$name-target-bin" 2>"$out_dir/link_target.log"; then
+        local rt_flag="lib/runtime/briev_rt.c"
+        local nostdlib_flag=""
+        if grep -q "define void @_start" "$out_dir/$name.ll" 2>/dev/null; then
+            rt_flag=""
+            nostdlib_flag="-nostdlib"
+        fi
+        if ! clang --target="$triple" -O3 $sysroot_flag -fuse-ld="$CROSS_LD_PATH" $nostdlib_flag \
+            "$out_dir/$name.ll" $rt_flag -o "$out_dir/$name-target-bin" 2>"$out_dir/link_target.log"; then
             echo "$name: target link failed" >> "$native_dir/target_failures.txt"
             cat "$out_dir/link_target.log" >> "$native_dir/target_failures.txt"
             return 1
