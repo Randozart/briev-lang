@@ -935,6 +935,24 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Consume the OPTIONAL `;` that may terminate a `}`-closing body.
+    ///
+    /// 2026-12-09 (SPEC §5.3 body termination): `}` and `};` are equivalent
+    /// after every body — a statement body (`when`, `hold`, `foreach`, `sync`,
+    /// `defer`, `mutex`, a bare block) and an item body (`defn`, `txn`, `node`,
+    /// `type`, `init`, …). The `}` alone is a complete terminator because the
+    /// brace cannot be continued by anything that belongs to the construct;
+    /// the `;` is a redundant, accepted separator. Nothing is parsed from the
+    /// `;`, so both spellings produce the same AST — no analysis or codegen
+    /// path may depend on which was written.
+    ///
+    /// Use this at EVERY body-closing terminator. `expect(Token::Semicolon)`
+    /// after a `}` is the asymmetry this helper removes: it made `when c { … }`
+    /// an error while `foreach x in xs { … }` was fine.
+    pub fn eat_body_terminator(&mut self) -> bool {
+        self.eat(&Token::Semicolon)
+    }
+
     /// 2026-07-25: Consume `>` or `>>` as a type close bracket.
     /// `>>` in nested generics like `Foo<Bar<Int>>` is lexed as a single Shr token.
     /// This method consumes it as one `>` and sets pending_gt for the second.

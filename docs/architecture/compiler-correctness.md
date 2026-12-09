@@ -304,6 +304,34 @@ The gate runs in CI as the `cross-output` case (limited corpus: MAX_PROGS=50)
 to stay inside the gate budget. Full-corpus runs can be triggered with
 `MAX_PROGS=0` (unlimited).
 
+### Executable surfaces a corpus cannot see (2026-12-09)
+
+A corpus proves a program *runs*; it cannot prove a spelling is *equivalent*.
+Two failures the output-differential net structurally missed, and the check
+that now covers each:
+
+| Failure | Why the corpus missed it | Now pinned by |
+|---|---|---|
+| `SysCall#("Exit", …)` resolved as `ptrtoint` of the literal, so every `endprogram` segfaulted | the only executable fixtures lived in an integration test (`tests/endprogram_status.rs`) that the quick gate never selected | `tests/endprogram_status.rs::quoted_syscall_op_name_exits_with_the_number` + the `quoted_op_name_resolves_per_triple` unit table |
+| `}` vs `};` accepted inconsistently per body kind | the corpus writes each construct one way, so "the other spelling parses" is never sampled | `tests/body_terminator_symmetry.rs` (formatter round-trip of both spellings) |
+
+Both belong to one class: **a rule with two legal spellings needs a test that
+feeds it both**. A differential gate compares programs against each other; an
+equivalence gate compares a program against itself. The second is cheap and it
+is the only net that catches a parser asymmetry.
+
+The formatter is the oracle for the equivalence class, not a bespoke AST
+dump: `ast::format_program` re-emits every construct with one canonical
+terminator (`};` for items, `,` for arms), so byte-identical output means the
+two spellings produced identical ASTs — and it also proves nothing downstream
+remembers which was written.
+
+**Gate-selection lesson.** `tests/endprogram_status.rs` already existed and
+already built and ran real `endprogram` programs — the exact failing fixture.
+It was green because it never ran. A gate that is not selected is not a gate;
+when an executable surface exists, wire it into the per-commit set or record
+explicitly why it waits for the full run.
+
 ## Controls and CI
 
 `scripts/tests/test_gate.py` exercises both result adapters and real child
@@ -471,3 +499,36 @@ gate's silence is explained, not accidental (the refused-files
   functions (the IR-emission helpers, the width-channel recorders), raise
   `COUNSEL_PROVEN_FLOOR` accordingly — the floor is the ratchet, the contracts
   are the coverage.
+
+## Oracles must be tracked, and must state exactly what the program does (2026-12-09)
+
+Two oracle defects surfaced in the same gate run; both are about the *witness*,
+not the compiler.
+
+**An oracle the VCS ignores guards one machine.** `.gitignore` had
+`tests/tier1/*` with negations for `*.bv` and `*.golden` only, so the Stage-2 IR
+skeleton pins (`*.ir.skeleton`) were untracked build artifacts. Consequences:
+a fresh checkout had zero pins and the sweep's own `pinned >= 15` floor failed;
+a dirty machine compared today's IR against a stale pin and reported 20 false
+drifts. Pins are source. The sweep now also treats *a missing pin for a listed
+high-risk fixture* as a failure rather than a `continue`, because
+"no sidecar" and "checked and correct" must never look the same.
+
+**A golden states the program's bytes, not the text file's convention.** Two
+tier1 goldens ended in a newline while their nodes end with
+`endprogram Print#("")` — a raw write of an empty string. Two independent
+implementations (the interpreter's `Print#` arm and the pure-Briev
+`print_str` → `write_all`) agree no newline is emitted, and the plain sibling
+fixture of the same node body already pinned the output without one. The
+sidecars were corrected.
+
+The comparison rules are deliberately different per harness and now documented
+so neither is mistaken for the other:
+
+| Harness | Trailing newline |
+|---|---|
+| `brievc test` (`.golden` sidecar) | byte-exact — the strict oracle |
+| tier1 corpus sweep (`tests/daily_use_smoke.rs`) | exactly one trailing newline stripped from both sides (2026-12-08 G1), so a mid-stream newline difference still fails but a terminal one does not |
+
+The sweep's tolerance is why the defect survived; the exact comparison is why
+it was found. Keeping both is the point: one detector, one oracle.

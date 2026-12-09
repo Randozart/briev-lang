@@ -745,11 +745,26 @@ pub fn execute_intrinsic(
                     sysno = *n;
                 }
                 Value::Bits(b) => {
-                    // Convert Vec<u8> to i64 (little-endian)
-                    let mut arr = [0u8; 8];
-                    let copy_len = b.len().min(8);
-                    arr[..copy_len].copy_from_slice(&b[..copy_len]);
-                    sysno = i64::from_le_bytes(arr);
+                    // 2026-12-09 (endprogram segfault): a quoted first argument
+                    // is the portable op-name spelling `SysCall#("Exit", ...)`.
+                    // `Expr::Quoted` evaluates to `Value::Bits`, so the bytes
+                    // must be tried as an op name BEFORE the raw-word reading
+                    // below — otherwise "Exit" becomes 0x74697845 and the
+                    // reference performs a garbage syscall. A Bits value that
+                    // does not name a known op keeps the little-endian numeric
+                    // reading, so numeric byte payloads stay valid.
+                    sysno = match std::str::from_utf8(b)
+                        .ok()
+                        .and_then(resolve_syscall_number_interp)
+                    {
+                        Some(n) => n,
+                        None => {
+                            let mut arr = [0u8; 8];
+                            let copy_len = b.len().min(8);
+                            arr[..copy_len].copy_from_slice(&b[..copy_len]);
+                            i64::from_le_bytes(arr)
+                        }
+                    };
                 }
                 other => {
                     let name = format!("{:?}", other);

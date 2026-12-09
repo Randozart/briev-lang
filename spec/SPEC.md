@@ -810,6 +810,37 @@ Generic application uses `<...>` only. Square-bracket generic aliases are invali
 
 `<:` and `:>` do not exist.
 
+### 5.3 Body termination
+
+`}` and `};` are equivalent terminators. Every body in the language — a
+statement body (`when`, `hold`, `foreach`, `sync`, `defer`, `mutex`, a bare
+block) and an item body (`defn`, `txn`, `node`, `type`, `init`, `test`,
+`stage`, `mode`, `hold` law, `render`, `fab` …) — closes with `}`. The `;`
+that may follow it is a **redundant but accepted separator**: it parses to
+nothing, and no analysis or codegen path may distinguish the two spellings.
+
+```briev
+defn twice(n: Int) -> Int [n >= 0][term >= 0] { term n + n; }
+defn twice(n: Int) -> Int [n >= 0][term >= 0] { term n + n; };
+when ready { flush(); }
+when ready { flush(); };
+```
+
+Both forms above are the same program. The reason `}` alone is sufficient: a
+closing brace cannot be continued by anything that belongs to the construct,
+so there is no parse to disambiguate. The rule is symmetric — a construct
+must never accept one spelling and reject the other, and no warning attaches
+to either.
+
+The `;` remains **required** where a `}` is not the terminator: an
+expression statement (`x = 1;`), a `let`/`const`/`init` value form
+(`let x: Int = 1;`), a declaration with no body (`trg a @ b;`), and an
+`expect` statement. Those constructs have no brace to delimit them, so the
+separator is their only ending.
+
+Match arms carry their own rule (§11.3): an arm ends with `,` or `;`, and the
+final arm may omit both.
+
 ## 6. Grammar overview
 
 The grammar below is normative at the structural level. Expression precedence is defined in §15.
@@ -2885,6 +2916,11 @@ match value {
 ```
 
 - Arms use `=>`.
+- An arm ends with `,` or `;` — the two are interchangeable, and the final arm
+  may omit the separator entirely (the closing `}` terminates it). The `match`
+  itself is a statement body, so `}` and `};` both close it (§5.3).
+  Mixed separators in one `match` are accepted; the canonical formatter
+  normalizes to `,`.
 - Guards use `when`, never `if`.
 - Closed sums and enums require exhaustive coverage.
 - Open or unknown alternatives require `_ =>`.
@@ -4556,6 +4592,24 @@ A variadic foreign signature has an explicit final named variadic parameter. GLU
 ### 19.5 Raw system transitions
 
 Named system APIs use `frgn ... from #System`. Raw target-specific kernel transitions use an explicit intrinsic such as `SysCall#(...)`. There is no `syscall` keyword.
+
+The first argument names the transition. Two spellings are accepted:
+
+- **A quoted op name** — `SysCall#("Exit", code, 0, 0, 0, 0, 0)`. The compiler
+  resolves it through the active target's table, so one source tree is correct
+  everywhere. This is the form the standard library uses and the form new code
+  should write.
+- **A raw number** — `SysCall#(60, code, …)`. Passed through unchanged. It is
+  correct only on the target whose table it was written for: 231 is
+  `exit_group` on x86_64 but `ioctl` on aarch64, and 60 is `exit` on x86_64
+  but `umask` on aarch64.
+
+An op name follows the same rule as an `Identifier` first argument: a name the
+target's table does not define is **not** a syscall number, so it keeps ordinary
+value semantics rather than being guessed. That rule exists so a `SysCall#`
+wrapper can thread a number — or the name — through as a parameter; it also
+means every op name the standard library uses must exist in every shipped
+target's table, which `syscall_table_tests` in the backend pins per triple.
 
 ### 19.6 Foreign layouts
 

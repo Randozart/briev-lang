@@ -187,6 +187,12 @@ const HIGH_RISK_FIXTURES: &[&str] = &[
 ];
 
 /// Per-commit gate: compile each high-risk fixture, normalize, compare.
+///
+/// 2026-12-09: a fixture in `HIGH_RISK_FIXTURES` without a `.ir.skeleton`
+/// sidecar is a FAILURE, not a skip. The pins were ignored by `.gitignore`
+/// until this commit, so a fresh checkout had zero pins: the sweep "passed"
+/// every fixture it never checked and then failed its own floor. A missing
+/// pin is an unguarded codegen path.
 #[test]
 fn ir_skeleton_sweep() {
     let mut pinned = 0;
@@ -198,6 +204,11 @@ fn ir_skeleton_sweep() {
             .join(format!("{name}.ir.skeleton"));
 
         if !skeleton_path.exists() {
+            failures.push(format!(
+                "{name}: no pinned skeleton at {} — pin it with UPDATE_SKELETONS=1 \
+                 (an unpinned high-risk fixture is not guarded)",
+                skeleton_path.display()
+            ));
             continue;
         }
 

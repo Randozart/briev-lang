@@ -133,13 +133,14 @@ impl<'a> Parser<'a> {
             Some(Token::Test) => self.parse_test_block(),
             // Script control flow uses the ordinary statement grammar. A
             // static law still starts with `hold`.
-            Some(Token::When | Token::Foreach | Token::EndProgram) => {
-                self.parse_statement().map(|stmt| TopLevel::Statement(Box::new(stmt)))
-            }
+            Some(Token::When | Token::Foreach | Token::EndProgram) => self
+                .parse_statement()
+                .map(|stmt| TopLevel::Statement(Box::new(stmt))),
             Some(Token::Seq | Token::Approx | Token::Exact)
                 if self.statement_modifiers_target_foreach() =>
             {
-                self.parse_statement().map(|stmt| TopLevel::Statement(Box::new(stmt)))
+                self.parse_statement()
+                    .map(|stmt| TopLevel::Statement(Box::new(stmt)))
             }
             Some(Token::Txn) => self
                 .parse_transaction(false, false)
@@ -1168,7 +1169,11 @@ impl<'a> Parser<'a> {
             self.expect(Token::Semicolon)?;
         } else if self.check(&Token::LBrace) {
             body = self.parse_block()?;
-            self.expect(Token::Semicolon)?;
+            // 2026-12-09 (SPEC §5.3): optional `;` after the seeding body —
+            // `init x: Int { … }` and `init x: Int { … };` are the same
+            // declaration. The value form above still needs its `;` because
+            // `= expr` has no closing brace to delimit it.
+            self.eat_body_terminator();
         } else {
             return self.error_at_current(
                 "expected '=' with a seeding expression or '{ ... }' body after the \
@@ -2554,7 +2559,7 @@ impl<'a> Parser<'a> {
         self.pos += 1; // consume 'test'
         let domain = self.expect_identifier()?;
         let body = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         Ok(TopLevel::TestBlock(crate::ast::top::TestBlock {
             domain,
             body,
@@ -2566,7 +2571,7 @@ impl<'a> Parser<'a> {
         self.pos += 1; // consume 'hold'
         let guard = self.parse_expression()?;
         let mut facts = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         let lifecycle = match facts.as_slice() {
             [Statement::EndProgram(None)] => {
                 facts.clear();
@@ -2676,7 +2681,7 @@ impl<'a> Parser<'a> {
         self.pos += 1; // consume 'hold'
         let guard = self.parse_expression()?;
         let facts = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         // Type-body laws are FACT laws only — lifecycle arms are a
         // top-level construct (residency/termination are program-scoped).
         Ok(crate::ast::top::HoldLawDecl {
@@ -2695,7 +2700,7 @@ impl<'a> Parser<'a> {
         self.pos += 1; // consume contextual 'mode'
         let name = self.expect_identifier()?;
         let facts = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         let span = self
             .tokens
             .get(start)
@@ -3271,7 +3276,7 @@ impl<'a> Parser<'a> {
         // Contracts are mandatory on ISR declarations.
         let contract = self.parse_contract()?;
         let body = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         let span = self
             .tokens
             .get(start)

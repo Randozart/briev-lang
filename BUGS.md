@@ -1,3 +1,233 @@
+## 2026-12-09 — IR skeleton pins were gitignored, so the Stage-2 gate never guarded a fresh checkout (FIXED)
+
+The Stage-2 IR-shape gate (`tests/ir_skeleton.rs`, added 2026-12-08) compiles 20
+high-risk tier1 fixtures and compares the normalized emitted IR against a
+`<name>.ir.skeleton` sidecar. `.gitignore` had `tests/tier1/*` with negations
+for `*.bv` and `*.golden` only, so every `.ir.skeleton` was ignored.
+
+### Symptom
+
+On a fresh checkout the sweep finds no sidecars, `continue`s past all 20
+fixtures, and fails its own `pinned >= 15` floor — the gate could only ever pass
+on a machine that had already run `UPDATE_SKELETONS=1`. On this machine the
+local (untracked) pins were older than the stdlib syscall migration, so the
+sweep reported 20 drifted fixtures whose only real difference was the string
+constant table.
+
+### Root cause
+
+Two defects stacked:
+
+1. `.ir.skeleton` was treated as a build artifact in `.gitignore`; it is the
+   gate's oracle, i.e. source.
+2. `ir_skeleton_sweep` skipped a fixture with no sidecar instead of failing,
+   so "inspecting nothing" was indistinguishable from "all good" until the
+   floor assert at the end.
+
+### Fix
+
+- `.gitignore`: re-include `!tests/tier1/*.ir.skeleton`.
+- `tests/ir_skeleton.rs`: a missing sidecar for a listed fixture is now a
+  named failure ("pin it with UPDATE_SKELETONS=1"), not a skip.
+- Pins refreshed against a compiler built with the quoted-op-name fix, so the
+  syscall arguments are resolved immediates (`i64 1` for `Write`, `i64 60` for
+  `Exit` on x86_64) instead of `ptrtoint`'d string addresses.
+
+### Lesson
+
+A pin the VCS ignores is a pin that exists on exactly one machine. The
+positive-floor assert caught it only because the floor was higher than zero —
+the same class as the `cross_target_ir.sh` "15 invalid modules counted as
+refused" false pass.
+
+## 2026-12-09 — two tier1 `.golden` sidecars claimed a trailing newline the program never prints (FIXED)
+
+`tests/tier1/float32_storage_width_tests.golden` (0x0a) and
+`tests/tier1/spawn_await_segments_tests.golden` (`21|7\n`) each ended in a
+newline, but their nodes end with `endprogram Print#("");` — a raw write of an
+empty string. Two independent implementations agree the newline was never
+emitted: the interpreter's `Print#` arm prints the argument's bytes only
+(`src/interpreter/intrinsics.rs`), and the pure-Briev `print_str` → `write_all`
+helper has no newline call (`lib/std/cast_lanes.bv`). The plain sibling fixture
+`tests/tier1/spawn_await_segments.bv` pins the same node body as `21|7` with no
+newline and passes.
+
+### Why it surfaced now
+
+`brievc test` compares program stdout to the sidecar **byte-exactly**, while the
+tier1 corpus sweep strips exactly one trailing newline from both sides (2026-12-08
+G1, deliberate). The sweep was therefore blind to this class; only the exact
+comparison saw it.
+
+### Fix
+
+Both sidecars now state what the program prints (`21|7`, and empty for the
+print-nothing fixture). The cross-harness difference is documented: `brievc test`
+is the strict oracle; the sweep is newline-tolerant by design.
+
+## 2026-12-09 — stdlib `SYS_*` constants are x86_64 numbers on every target (OPEN)
+
+Found by the G2 cross-target output gate after the quoted-op-name fix landed:
+`examples/apps/task_board/backend/main.bv` now **runs** on aarch64 instead of
+segfaulting, and immediately reports a socket failure.
+
+### Symptom
+
+| target | behaviour of the task-board backend |
+|---|---|
+| x86_64 (native) | runs as a server (blocked in `accept`, killed at the timeout) |
+| aarch64 (qemu) | prints `-14` and exits 0 |
+
+Minimal repro (both targets compiled from the same source):
+
+```briev
+import "std/net/socket.bv";
+
+node e [beginprogram][true] {
+    let fd: Int = SysCall#("Socket", 2, 1, 6, 0, 0, 0);
+    Print#(fd); Print#("\n");
+    let s: Socket = Socket { fd: fd };
+    when s.fd >= -4096 {
+        let r: Int = sock_bind_listen(s, 19999, 4);
+        Print#(r); Print#("\n");
+    };
+    endprogram 0;
+};
+```
+
+```
+x86_64 : fd=3   bind=0
+aarch64: fd=3   bind=-14        (EFAULT)
+```
+
+`socket(2)` succeeds on both — the quoted op name resolves per target — so the
+failure is entirely in the number passed to `bind(2)`.
+
+### Root cause
+
+`lib/std/posix/syscall.bv` exports the syscall table as **constants holding
+x86_64 numbers**, with no per-target variant:
+
+```briev
+export const SYS_SOCKET: Int = 41;    // x86_64 socket; asm-generic socket is 198
+export const SYS_BIND:   Int = 49;    // x86_64 bind;   asm-generic bind   is 200
+export const SYS_LISTEN: Int = 50;    // x86_64 listen; asm-generic listen is 201
+export const SYS_ACCEPT: Int = 43;
+export const SYS_CONNECT: Int = 42;
+...
+```
+
+Emitted aarch64 IR confirms the constant, not the target, decides:
+
+```llvm
+@SYS_BIND = constant i64 49        ; 49 is aarch64's __NR_chdir
+@SYS_LISTEN = constant i64 50      ; 50 is aarch64's __NR_fchdir
+@SYS_SOCKET = constant i64 41      ; 41 is asm-generic __NR_pivot_root
+```
+
+`/usr/aarch64-linux-gnu/include/asm/unistd_64.h` gives the real numbers:
+`socket` 198, `bind` 200, `listen` 201, `accept` 202, `connect` 203.
+
+The EFAULT is therefore fully explained: the task-board called
+`sock_bind_listen(fd, 19999, 4)`, which issued aarch64 syscall 49 — `chdir` —
+with `fd` (3) as the path pointer. The kernel tried to walk the string at
+address 3 and returned `-EFAULT`. Nothing about sockets ran at all.
+
+The extensionless `import ... from "std/posix/syscall.bv"` selects a sibling
+variant per target when one exists (§3.3). None exists, so every target
+silently receives the x86_64 table — the mechanism degrades to "wrong numbers"
+rather than to a diagnostic.
+
+### Scope
+
+Not socket-only. Every `SYS_*` consumer is x86_64-correct and
+non-x86_64-wrong: `lib/std/posix/io.bv`, `process.bv`, `lib/std/net/*.bv`,
+`lib/std/db/pg.bv`. The earlier wave (`6c0553662`) migrated six calls
+(`Write`, `Exit`, `ClockMonotonic`, `GetCwd`, `ChDir`, `SchedYield`) to quoted
+op names precisely because their numbers are per-target; the remaining table
+was left as literals.
+
+### Fix shape (not yet applied)
+
+Delete the numeric table's cross-target pretense and let the compiler resolve
+the name, which is the rule SPEC §19.5 now states: `syscall(SYS_BIND, …)`
+becomes `SysCall#("Bind", …)` at the call site, so a name that the target's
+table lacks is one place to fix instead of 60 numbers to duplicate per target.
+
+Acceptance: `bash scripts/cross_target_output.sh` green for
+`aarch64-unknown-linux-gnu` and `riscv64-unknown-linux-gnu` on the task-board
+backend, plus the repro above printing `bind=0` on all three targets.
+
+## 2026-12-09 — `endprogram` segfaults on every target (quoted syscall op name) (FIXED)
+
+> **Fixed 2026-12-09.** `src/backend/llvm/intrinsics.rs::emit_syscall` now
+> resolves a QUOTED first argument (`SysCall#("Exit", …)`) through the target
+> syscall table before falling back to value emission, and
+> `src/interpreter/intrinsics.rs` does the same for a `Value::Bits` that decodes
+> to a known op name. Pinned by
+> `intrinsics::syscall_table_tests::quoted_op_name_resolves_per_triple`,
+> `quoted_non_op_name_is_not_resolved`, and
+> `tests/endprogram_status.rs::quoted_syscall_op_name_exits_with_the_number`.
+
+Found while writing the hello-world example: a correct-looking program printed
+its greeting and then died with **exit 139 (SIGSEGV)**.
+
+### Symptom
+
+```briev
+let x: Int = 0;
+node test [x == 0][x == 1] {
+    x = 1;
+    endprogram Print#("Hello, World!");
+};
+```
+
+`brievc build` succeeds, the IR "verifies", the greeting is printed — then the
+process segfaults. `endprogram 7` segfaults the same way, as does
+`endprogram;`, so it is every `endprogram`, not one operand form.
+
+### Root cause
+
+The emitted exit helper was wrong:
+
+```llvm
+define i64 @exit_prog(i64 %arg0) {
+  %t3 = bitcast <{ i64, [5 x i8] }>* @str.5 to ptr   ; "Exit"
+  %t4 = ptrtoint ptr %t3 to i64                        ; <- the STRING ADDRESS
+  %t1 = call i64 asm sideeffect "syscall", "={rax},{rax},…" (i64 %t4, …)
+}
+```
+
+`%rax` received the **address of the literal `"Exit"`** instead of 60, so the
+kernel dispatched a garbage syscall from an unmapped pointer.
+
+Why the address: the stdlib spells syscalls by op name
+(`lib/std/cast_lanes.bv`, `exit_prog` → `SysCall#("Exit", code, …)`) because a
+raw number is triple-specific. `emit_syscall` only resolved op names for
+`Expr::Identifier`; the quoted form arrives as `Expr::Quoted` and fell to
+`emit_arg_i64`, which lowers a String literal to `ptrtoint` of its global.
+
+### Why the existing gates missed it
+
+`tests/endprogram_status.rs` already built and ran real `endprogram` programs —
+exactly the fixture that fails — but it is not selected by
+`scripts/gate.sh quick`; it only runs in the full gate. The G2 cross-lane gate
+(`scripts/cross_target_output.sh`) would also have caught it, as a mismatch on
+every program.
+
+The general lesson is the one already recorded in `compiler-correctness.md`:
+a gate that never runs is a green tick over an unverified claim. The exit path
+is now covered in two places instead of none.
+
+### Related asymmetry found the same day
+
+`when c { … }`, `hold c { … }` and a block-bodied `init x: T { … }` REQUIRED a
+trailing `;` while `foreach`, `sync`, `defer`, `mutex`, bare blocks and every
+item body accepted `}` alone. SPEC §5.3 now states the rule — `}` and `};` are
+equivalent after every body — and `parser::eat_body_terminator` is the single
+place the optional separator is consumed. Pinned by
+`tests/body_terminator_symmetry.rs`.
+
 ## 2026-12-08 — a bare struct `let` in a **node** body segfaults (FIXED)
 
 > **Fixed 2026-12-08** (gate workforce, W2). The SSA inline path

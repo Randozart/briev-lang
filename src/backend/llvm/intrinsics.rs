@@ -3559,6 +3559,14 @@ fn emit_asm(
     }
 }
 
+/// Resolve a quoted `SysCall#` first argument (`"Exit"`) to the target's raw
+/// syscall number. Returns None when the bytes are not a known op name, so the
+/// caller keeps ordinary value emission for String-valued wrapper parameters.
+fn quoted_syscall_op(bytes: &[u8], triple: &str) -> Option<i64> {
+    let op = std::str::from_utf8(bytes).ok()?;
+    resolve_syscall_number(op, triple)
+}
+
 fn emit_syscall(
     backend: &mut LlvmBackend,
     out: &mut String,
@@ -3591,6 +3599,21 @@ fn emit_syscall(
                 None => emit_arg_i64(backend, out, &args[0], indent),
             }
         }
+        // 2026-12-09 (endprogram segfault): a QUOTED op name is the portable
+        // spelling the stdlib uses (`SysCall#("Exit", code, ...)` — SPEC
+        // §host/OS family). The String form discloses the special treatment at
+        // the call site (SPEC §19.5) and resolves per target, unlike a raw number, which is
+        // correct only on the triple it was written for (SysCall#(231) is
+        // exit_group on x86_64 but ioctl on aarch64). Before this arm the
+        // quoted bytes fell through to emit_arg_i64, which ptrtoint'd the
+        // string LITERAL's address into the syscall-number register: every
+        // `endprogram` executed a garbage syscall and segfaulted. A quoted
+        // first arg that does NOT name a known op keeps the value emission, so
+        // a String-valued wrapper parameter still works.
+        Expr::Quoted(bytes) => match quoted_syscall_op(bytes, &backend.ctx.target_triple) {
+            Some(n) => n.to_string(),
+            None => emit_arg_i64(backend, out, &args[0], indent),
+        },
         _ => emit_arg_i64(backend, out, &args[0], indent),
     };
     // Emit remaining args as i64, padding to 7 total (num + 6 args)
@@ -5290,6 +5313,61 @@ mod syscall_table_tests {
         // Unknown triple: None (the caller emits an ordinary runtime value
         // arg, pairing with the @briev_syscall C fallback).
         assert_eq!(resolve_syscall_number("Read", "wasm32-unknown-wasi"), None);
+    }
+
+    /// 2026-12-09 (endprogram segfault): the stdlib spells syscalls by op name
+    /// — `SysCall#("Exit", code, ...)` — because a raw number is correct only
+    /// on the triple it was written for (231 is exit_group on x86_64, ioctl on
+    /// aarch64). A quoted first argument arrives as `Expr::Quoted`, which the
+    /// emitter used to ptrtoint into the syscall-number register: `endprogram`
+    /// then executed a garbage syscall and segfaulted on every target. This
+    /// pins the resolution that broke, per triple, for all three families the
+    /// stdlib calls.
+    #[test]
+    fn quoted_op_name_resolves_per_triple() {
+        // Exit: 60 on x86_64, 93 on the asm-generic table (aarch64/riscv64).
+        assert_eq!(
+            quoted_syscall_op(b"Exit", "x86_64-unknown-linux-gnu"),
+            Some(60)
+        );
+        assert_eq!(
+            quoted_syscall_op(b"Exit", "aarch64-unknown-linux-gnu"),
+            Some(93)
+        );
+        assert_eq!(
+            quoted_syscall_op(b"Exit", "riscv64-unknown-linux-gnu"),
+            Some(93)
+        );
+        // The other quoted ops the stdlib reaches through the same door.
+        assert_eq!(
+            quoted_syscall_op(b"Write", "aarch64-unknown-linux-gnu"),
+            Some(64)
+        );
+        assert_eq!(
+            quoted_syscall_op(b"ClockMonotonic", "riscv64-unknown-linux-gnu"),
+            Some(113)
+        );
+    }
+
+    /// A quoted first argument that is NOT an op name must keep ordinary value
+    /// emission: a `SysCall#` wrapper threading a String parameter through is
+    /// legal, and the resolution must not fabricate a number for it.
+    #[test]
+    fn quoted_non_op_name_is_not_resolved() {
+        assert_eq!(
+            quoted_syscall_op(b"syscall3", "x86_64-unknown-linux-gnu"),
+            None
+        );
+        assert_eq!(
+            quoted_syscall_op(b"", "x86_64-unknown-linux-gnu"),
+            None,
+            "an empty string is not an op name"
+        );
+        assert_eq!(
+            quoted_syscall_op(&[0xff, 0xfe], "x86_64-unknown-linux-gnu"),
+            None,
+            "non-UTF8 bytes cannot name an op"
+        );
     }
 }
 

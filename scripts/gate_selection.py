@@ -55,6 +55,16 @@ QUICK_INTEGRATIONS = (
     "memory_campaign",
     # 2026-12-08 (Stage 2): IR skeleton pins (floor >= 15).
     "ir_skeleton",
+    # 2026-12-09: the process-exit path, built and RUN. `endprogram` goes
+    # through the stdlib's `SysCall#("Exit", ...)`; when a quoted op name
+    # stopped resolving, every `endprogram` segfaulted and nothing in the
+    # quick gate noticed — this suite existed and was never selected. Seven
+    # real programs build+run in ~11s.
+    # 2026-12-09: body-terminator symmetry (SPEC §5.3). `}` and `};` must
+    # parse to the same program after every body; the formatter round-trip is
+    # the oracle. Pure parser, no build — runs in milliseconds.
+    "body_terminator_symmetry",
+    "endprogram_status",
     # 2026-12-08 (Stage 3): random program generation (50 programs, floor >= 50).
     "bv_stress",
 )

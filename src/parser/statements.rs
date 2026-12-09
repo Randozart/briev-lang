@@ -495,7 +495,7 @@ impl<'a> Parser<'a> {
         let body = self.parse_block()?;
         // 2026-08-05 (Phase 2 canonical formatter): consume optional `;`
         // (matches when/match termination).
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         Ok(Statement::Foreach {
             item,
             list: Box::new(list),
@@ -539,7 +539,7 @@ impl<'a> Parser<'a> {
         self.pos += 1;
         let body = self.parse_block()?;
         // 2026-08-05 (Phase 2 canonical formatter): consume optional `;`.
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         Ok(Statement::SyncBlock(body))
     }
 
@@ -548,7 +548,7 @@ impl<'a> Parser<'a> {
     fn parse_defer_statement(&mut self) -> Result<Statement, SyntaxError> {
         self.pos += 1;
         let body = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         Ok(Statement::Defer(body))
     }
 
@@ -556,7 +556,7 @@ impl<'a> Parser<'a> {
     fn parse_mutex_statement(&mut self) -> Result<Statement, SyntaxError> {
         self.pos += 1;
         let body = self.parse_block()?;
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         Ok(Statement::Mutex(body))
     }
 
@@ -564,7 +564,7 @@ impl<'a> Parser<'a> {
     fn parse_block_statement(&mut self) -> Result<Statement, SyntaxError> {
         let stmts = self.parse_block()?;
         // 2026-08-05 (Phase 2 canonical formatter): consume optional `;`.
-        self.eat(&Token::Semicolon);
+        self.eat_body_terminator();
         Ok(Statement::Block(stmts))
     }
 
@@ -618,7 +618,10 @@ impl<'a> Parser<'a> {
             );
         }
         // 2026-07-17: Same trailing semicolon fix as bracket guard.
-        self.expect(Token::Semicolon)?;
+        // 2026-12-09 (SPEC §5.3): the `;` is OPTIONAL — `when c { … }` is a
+        // complete statement, so requiring the separator made the two body
+        // spellings asymmetric (`foreach` accepted both, `when` did not).
+        self.eat_body_terminator();
         Ok(Statement::Guarded(cond, body))
     }
 
@@ -658,7 +661,10 @@ impl<'a> Parser<'a> {
                 crate::ast::PropertyValue::Identifier(name),
             ));
         }
-        self.expect(Token::Semicolon)?;
+        // 2026-12-09 (SPEC §5.3): optional `;` after the `hold` body; the
+        // `through <Type>` clause above belongs to the statement, so the
+        // terminator is tested last.
+        self.eat_body_terminator();
         Ok(Statement::Guarded(cond, body))
     }
 

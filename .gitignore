@@ -413,10 +413,15 @@ benchmarks/parity/_out/
 .pi/
 
 # Compiled Briev test binaries (brievc test drops an extension-less ELF next
-# to each .bv fixture; tests/tier1 tracks only .bv + .golden today).
+# to each .bv fixture; tests/tier1 tracks only .bv + .golden + .ir.skeleton).
+# 2026-12-09: .ir.skeleton is a PIN, not a build artifact — the Stage-2 IR-shape
+# gate compares emitted IR against it, so ignoring it made the gate fail its
+# positive floor on any fresh checkout (0 pins) while passing locally on
+# machine-only files. Pins are source; re-include them.
 tests/tier1/*
 !tests/tier1/*.bv
 !tests/tier1/*.golden
+!tests/tier1/*.ir.skeleton
 
 # Compiled saltpetre library probes (lib/saltpetre/*.bv builds in place).
 lib/saltpetre/*

@@ -120,3 +120,25 @@ fn endprogram_print_form_status_is_not_the_byte_count() {
     assert_eq!(out, "123456");
     assert_eq!(code, 0, "the Print# status is 0, not the byte count");
 }
+
+/// A quoted op name is a SUPPORTED surface, not a stdlib detail.
+///
+/// 2026-12-09: the stdlib spells its syscalls `SysCall#("Exit", …)` so one
+/// source tree is correct on every target (raw numbers are triple-specific:
+/// exit_group is 231 on x86_64, 94 on aarch64, 93 on riscv64 — and 231 is
+/// ioctl on aarch64). That spelling reaches the emitter as `Expr::Quoted`,
+/// which was ptrtoint'd into the syscall-number register instead of resolved:
+/// every `endprogram` — and therefore this whole file — segfaulted. Exercising
+/// the quoted form directly keeps the surface itself under test, so the next
+/// breakage names the door rather than only the statement that used it.
+#[test]
+fn quoted_syscall_op_name_exits_with_the_number() {
+    let src = "node entry [beginprogram][true] {\n    SysCall#(\"Exit\", 3, 0, 0, 0, 0, 0);\n};\n";
+    let (out, code) = build_and_run("ep_quoted_op", src);
+    assert_eq!(out, "", "the syscall writes nothing, got {out:?}");
+    assert_eq!(
+        code, 3,
+        "SysCall#(\"Exit\", 3, …) must exit 3 — the op name resolves through the \
+         target table, a ptrtoint of the string would not"
+    );
+}
