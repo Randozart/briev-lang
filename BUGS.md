@@ -18602,3 +18602,32 @@ apply the authored override and package its bytes as a CUDA image. An
 on-device check also caught obsolete projection offsets in
 `examples/gpu/bad_override.abv`. The fixture uses the current offsets and
 the device gate requires the selected driver and the full output oracle.
+
+## 2026-12-08 — stdlib hardcodes x86_64 syscall numbers (open)
+
+**Symptom**: A Briev program that calls `Print#(42); endprogram 0;` compiles
+correctly for x86_64 but **hangs** when run on aarch64 under QEMU.
+
+**Root cause**: The stdlib (`lib/std/cast_lanes.bv`) hardcodes x86_64 syscall
+numbers as raw Int literals in `SysCall#` calls:
+- `SysCall#(1, ...)` — x86_64 `write`, but aarch64 `ioctl` (syscall 1)
+- `SysCall#(231, ...)` — x86_64 `exit_group`, aarch64 `exit_group` (same number)
+
+The `SysCall#` intrinsic only resolves **op names** (e.g. `"Write"`,
+`"ExitGroup"`) through the per-triple table (`resolve_syscall_number`). Raw
+numbers are passed through as-is, so on aarch64 the wrong syscall is invoked.
+
+**Fix**: Use op names instead of raw numbers in the stdlib:
+```briev
+SysCall#("Write", 1, stdout_buf, stdout_fill, 0, 0, 0);
+SysCall#("ExitGroup", code, 0, 0, 0, 0, 0);
+```
+
+**Blocker**: The typechecker rejects string op names for `SysCall#` parameter 0
+(`type mismatch: expected Int for parameter 0`). The typechecker needs to
+accept either Int (raw number) or String (op name) for the first arg.
+
+**G2 relevance**: This is exactly the class of bug G2 (cross-lane output parity)
+is designed to catch — valid IR on x86_64, wrong behavior on aarch64. The G2
+gate will fail when it runs the aarch64 binary and detects the hang/mismatch.
+

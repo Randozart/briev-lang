@@ -273,16 +273,36 @@ ASan, 30 mutants. It runs ~20-40 min, so it's scheduled (04:00 UTC nightly) and
 gets triaged. The per-commit gate is the fast floor; the nightly campaign is
 the deep sweep.
 
-### Cross-lane output parity (2026-12-08, deferred)
+### Cross-lane output parity (G2, 2026-12-08)
 
-`scripts/cross_target_ir.sh` validates IR validity across target triples
-(wasm32, aarch64, riscv64) but does not capture runtime output. Cross-lane
-output parity (running the same program on multiple lanes and comparing stdout)
-is the natural next step but requires per-lane execution tooling (wasm32 via
-wasmtime, aarch64/riscv64 via QEMU or native). The G1/G3/Stage 1-3 floors
-above are the interim mitigation: they catch miscompiles on the host lane, which
-is where the majority of recurring bugs surface. The cross-lane output parity
-gate is recorded in the execution plan as a follow-up.
+`scripts/cross_target_output.sh` extends `cross_target_ir.sh` (IR-validity only)
+to **runtime output comparison**. For each program in the corpus, the gate:
+
+1. Builds the program natively (x86_64) and captures stdout + exit code.
+2. Builds the program for the target triple (aarch64, riscv64, wasm32).
+3. Links the target IR into a runnable binary (cross-clang + cross-ld).
+4. Executes the binary (QEMU for aarch64/riscv64, Node for wasm32) with a
+   timeout (catches hangs).
+5. Compares target stdout + rc against native.
+
+**Failure modes**:
+- **Link failure**: cross linker rejects the IR (new bug class).
+- **Execution hang**: QEMU timeout (rc=124) — recorded as a finding.
+- **Output mismatch**: stdout or rc differs from native — **blocks the gate**.
+
+**Positive floor**: at least 5 programs must actually run and compare (not
+"0 failures" which could mean "0 programs checked").
+
+**Bugs caught by G2** (2026-12-08):
+- **Stdlib syscall-number bug**: `SysCall#(1, ...)` is `write` on x86_64 but
+  `ioctl` on aarch64 — the stdlib hardcodes x86_64 syscall numbers as raw Int
+  literals. G2 detects the resulting segfaults/hangs/mismatches on aarch64.
+- **Runtime portability bug**: `briev_rt.c` uses `__regparm__` (x86-only),
+  which fails to compile for riscv64. G2 detects the link failure.
+
+The gate runs in CI as the `cross-output` case (limited corpus: MAX_PROGS=50)
+to stay inside the gate budget. Full-corpus runs can be triggered with
+`MAX_PROGS=0` (unlimited).
 
 ## Controls and CI
 

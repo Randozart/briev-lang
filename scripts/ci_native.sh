@@ -57,8 +57,18 @@ case "${1:-}" in
     parity)
         bash benchmarks/parity/run.sh cast_cases float_cases float_fmt_cases int_cases parse_cases string_cases
         ;;
+    cross-output)
+        # 2026-12-08 (G2): cross-target OUTPUT parity — runtime output
+        # comparison, not just IR-validity. Catches the class of bug where
+        # valid IR produces wrong behavior on a specific target (e.g. the
+        # stdlib syscall-number bug: `SysCall#(1, ...)` is `write` on x86_64
+        # but `ioctl` on aarch64). Uses a limited corpus (MAX_PROGS=50) to
+        # stay inside the gate budget.
+        cargo build --release --bin brievc
+        bash scripts/cross_target_output.sh aarch64-unknown-linux-gnu
+        ;;
     *)
-        echo "usage: scripts/ci_native.sh effect-shape|targets|cross-target|accel|determinism|parity" >&2
+        echo "usage: scripts/ci_native.sh effect-shape|targets|cross-target|cross-output|accel|determinism|parity" >&2
         exit 2
         ;;
 esac
