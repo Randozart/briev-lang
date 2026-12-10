@@ -8,18 +8,34 @@ use crate::interpreter::{
     Atom, Value, VirtualHeap, bool_to_bits, f64_to_bits, i64_to_bits, zero_bits,
 };
 
-// 2026-07-15: SysCall# abstract op → syscall number mapping (x86_64).
+// 2026-07-15: SysCall# abstract op → syscall number mapping.
 // 2026-12-09 (syscall-table-config): reads the SAME `config/syscall-table.toml`
-// the backend uses (the x86_64 section — the interpreter is host-native).
-// The interpreter and the backend are now structurally in lockstep: both read
-// the same table, so an op name that resolves in one resolves identically in
-// the other.
+// the backend uses. The interpreter and the backend are now structurally in
+// lockstep: both read the same table, so an op name that resolves in one
+// resolves identically in the other.
+//
+// 2026-12-10 (W4): the SECTION follows the HOST architecture, read from the
+// table's own `[lookup]` map. It used to be hardcoded to `x86_64`, so on
+// aarch64/riscv64 every op name resolved to `None` and `SysCall#("Exit", ...)`
+// fell through to an ordinary value argument. The interpreter is host-native, so
+// `std::env::consts::ARCH` is the right key: it is exactly the triple prefix the
+// backend maps in the same `[lookup]` table.
 fn resolve_syscall_number_interp(name: &str) -> Option<i64> {
     static TABLE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         toml::from_str::<toml::Value>(include_str!("../../config/syscall-table.toml")).unwrap()
     });
-    table.get("x86_64")?.get(name)?.get("n")?.as_integer()
+    let section = host_syscall_section(table)?;
+    table.get(section)?.get(name)?.get("n")?.as_integer()
+}
+
+/// The syscall-table section for the host architecture.
+///
+/// `None` means this host has no section: the table declares which chips it
+/// knows in `[lookup]`, so a new chip is a TOML row, not a Rust arm (the same
+/// rule the backend's `syscall_table_section` follows).
+fn host_syscall_section(table: &toml::Value) -> Option<&str> {
+    table.get("lookup")?.get(std::env::consts::ARCH)?.as_str()
 }
 
 /// Execute a named intrinsic with the given evaluated arguments.
@@ -1325,6 +1341,47 @@ fn resolve_address_for_interp(id: &str) -> u64 {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    /// 2026-12-10 (W4): the interpreter resolves `SysCall#` against the HOST
+    /// architecture's section, not a hardcoded `x86_64`. The old hardcode made
+    /// every op name resolve to `None` on aarch64/riscv64, so an
+    /// `endprogram`-style `SysCall#("Exit", ...)` silently became an ordinary
+    /// value argument there.
+    #[test]
+    fn syscall_section_follows_the_host_architecture() {
+        let table: toml::Value =
+            toml::from_str(include_str!("../../config/syscall-table.toml")).unwrap();
+
+        // The floor: every chip the table declares must actually have a section
+        // that carries `Exit`. A `[lookup]` row pointing at a missing section is
+        // a typo that would silently disable the whole mapping for that chip.
+        let lookup = table.get("lookup").expect("[lookup] must exist");
+        let mut checked = 0;
+        for (arch, section) in lookup.as_table().unwrap() {
+            let name = section.as_str().unwrap();
+            let section_table = table
+                .get(name)
+                .unwrap_or_else(|| panic!("{arch} -> {name}: no such section"));
+            assert!(
+                section_table.get("Exit").is_some(),
+                "section {name} (for {arch}) must carry Exit"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 3, "floor: expected >= 3 chips, found {checked}");
+
+        // And the host itself resolves through that same path.
+        let host = host_syscall_section(&table).expect("this host must have a syscall section");
+        assert!(table.get(host).is_some(), "host section {host} must exist");
+        assert!(
+            resolve_syscall_number_interp("Exit").is_some(),
+            "Exit must resolve on {host}"
+        );
+        assert!(
+            resolve_syscall_number_interp("NoSuchOp").is_none(),
+            "an unknown op must not resolve"
+        );
+    }
 
     #[test]
     #[cfg(unix)]

@@ -131,6 +131,32 @@ Illustrative placements (to be decided):
 | Volatility (`vol`) | non-volatile | **warn** if the address looks MMIO/IO |
 | Atomicity (`atomic`) | non-atomic | **error** if overlapping writes can't be proven safe |
 
+### 5.1 The memory-ownership error arm, as landed (2026-12-09, W2)
+
+The table above is doctrine; this is what the compiler actually does.
+
+- **Default:** the lifetime scheduler derives ownership. Every field whose last
+  consumer has run is freed automatically; the author writes nothing.
+- **Hints disclose an exception:** `free x;` declares this use is the last one;
+  `keep x;` declares the scheduler must not free it (it escapes or is freed
+  elsewhere).
+- **Warn arm:** a `keep` on a field the scheduler would not free anyway is
+  redundant — it is disclosed, not obeyed silently.
+- **Error arm:** an explicit `free`/`keep` on a **non-foldable** last consumer is
+  unsound. "Non-foldable" is the operative word: the scheduler proves it cannot
+  honour the hint, so the hint is a lie about the program, not a preference. The
+  program does not compile; the diagnostic names the field and the reason.
+- **Silent fallback is the third arm and it is deliberate:** a field that simply
+  lives for the whole program (never freed) is *not* an error. Nothing was
+  declared, so nothing is contradicted — the scheduler picks "lives for the
+  program" and says nothing. Only a contradicted hint errors.
+
+Implementation: `src/analysis/global_lifetime.rs` (AST) and
+`src/hir/global_lifetime.rs` (HIR) both return `free_errors`; the backend lifts
+them to compile errors, so the two lanes cannot disagree. Tests:
+`unsound_free_is_an_error`, `unsound_keep_is_an_error`,
+`sound_free_is_not_an_error`.
+
 ## 6. What this implies for the compiler
 
 - **Everything determinate is derivable.** The only non-derivable thing is
@@ -241,3 +267,40 @@ coexist: order pinned across iterations, per-op contraction still permitted.
 - **Not:** a speed keyword (a keyword-beaten default is still a failing
   default), a queue mechanism (`queue` stays a stdlib ring + `sync<group>`),
   or a licence to skip `async`.
+
+## `wait` (2026-12-10, W6 — core keyword, not an ambiguity)
+
+- **Category:** a third kind — a *sequencing* requirement (a timing gate), not a
+  strategy keyword and not an ambiguity keyword. It states that execution may not
+  proceed until a condition holds.
+- **Why a keyword rather than a library call:** "do not go past this until E" is
+  a control-flow fact the scheduler must honour. A library call could be
+  optimised around; the statement is the intent.
+- **Not `when`:** `when c { b }` is a one-shot guard (run `b` once if `c`), and a
+  false guard simply skips. `wait c;` is temporal: the *following* statement
+  waits. Collapsing the two would hide which one the author meant.
+- **Not `check`:** `check c;` is a static assertion with no runtime meaning;
+  `wait` is purely runtime sequencing.
+- **Not a speed keyword.** It never buys performance and must never be required
+  to reach it (Rule 2).
+- **What the compiler owes today:** evaluate the condition (so its observable
+  reads are emitted and ordered) and disclose that it does not yet spin — a true
+  spin-until-true needs basic-block splitting. SPEC §11.7 states the lowering
+  honestly rather than implying a block.
+
+## `device` (2026-12-09, W1 — declared register file, not a keyword conflict)
+
+- **Category:** a declaration, like `data`/`trg`. `device` is contextual: it is
+  recognised at top level before an identifier, so programs that use `device` as
+  a name elsewhere are unaffected.
+- **Why it exists:** `VolatileStore#(addr, value)` made the author restate the
+  address, the width and the access intent at every site, and nothing checked
+  that the register was writable. A `device` block declares the layout and the
+  per-field capability once, and each access is a volatile load/store at a
+  derived offset.
+- **Disclosure:** the field name says which register; the declaration says
+  whether it may be written (`rw`/`ro`/`wo`). Writing a `ro` field is a compile
+  error, which is the whole point — the capability is not a comment.
+- **Relationship to `@` pins:** an addressed trigger (§13.1) is an input pin;
+  `device` covers output and mixed registers. Both are volatile; both make the
+  memory location the observable.

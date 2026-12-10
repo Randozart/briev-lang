@@ -3262,6 +3262,38 @@ mutex {
   classification by `sync<group>` (§12.1).
 - `sync<group>` is reserved for node classification.
 
+### 11.7 `wait` (2026-12-10)
+
+```briev
+wait ClockMonotonicNs#() / 1_000_000 > 0;
+```
+
+`wait <condition>;` is a **timing gate**: execution does not proceed past it
+until the condition holds. It answers *when*, and it is deliberately distinct
+from its two neighbours:
+
+| form | meaning |
+|---|---|
+| `when c { body }` | a one-shot guard — runs `body` once if `c` holds, else skips it |
+| `check c;` | a static assertion — proven at compile time, or rejected; no runtime meaning |
+| `wait c;` | a temporal gate — the *next* statement is not reached until `c` holds |
+
+`wait` is not a speed keyword and carries no performance intent; it states a
+sequencing requirement the scheduler must honour.
+
+**Current lowering.** The condition is evaluated at the point of execution —
+its subexpressions stay ordered, so an observable read such as
+`ClockMonotonicNs#()` is emitted and cannot be discarded — and the statement is
+then a no-op. A true spin-until-true requires splitting the enclosing basic
+block, which the backend does not yet do; the emitted code therefore does **not**
+block. Programs that need a real time base bound should make the condition
+observable and let the surrounding reactive structure re-fire (a node whose
+guard is the timing condition), rather than relying on `wait` today.
+
+A constant condition (`wait true;`) is accepted. It is useless as a gate but
+valid; note that it also erases the observable, which is why the conformance
+fixture uses a clock value.
+
 ## 12. Concurrency and task lifecycle
 
 ### 12.1 No implicit concurrency
@@ -3424,6 +3456,42 @@ field, or use `VolatileStore#` over a computed pointer for output
 registers). Dynamic (`@ *ptr`) and symbolic address forms have no static
 pin: on `sbv` they are capability errors; on native surfaces they flow
 through the existing pointer/deref paths.
+
+#### 13.1.1 Output registers: `device` (2026-12-09)
+
+An addressed trigger is an **input** pin. A block of **output** (or mixed)
+registers is a `device`: a register file whose fields each declare their own
+read/write capability.
+
+```briev
+device uart @ 0x40010000 {
+    data: Int rw;    // offset 0
+    status: Int ro;  // offset 8
+    ctrl: Int wo;    // offset 16
+};
+
+uart.data = 42;          // volatile store at 0x40010000
+let s: Int = uart.status; // volatile load  at 0x40010008
+```
+
+- The base address is a literal; offsets are **derived** from field order
+  (8 bytes per `Int`), so the declaration is the layout — there is no separate
+  offset table to keep in sync.
+- Every field access is a **volatile** load or store: the location is the
+  observable, so the optimiser may not fold, hoist or eliminate it (§10
+  observability).
+- The capability is enforced: writing a `ro` field or reading a `wo` field is
+  a compile error, not a silent access.
+- A device instance is also a type name, so a device can be passed where a
+  register file is expected.
+
+`device` discloses what `VolatileStore#(addr, …)` did implicitly: the field
+name says *which* register, and the declaration says *whether* it may be
+written. Reading a trigger pin and writing a device field are the two halves of
+the MMIO surface.
+
+On silicon (`sbv`) the mapping onto ports is staged; the native (`ll`) surface
+emits the volatile accesses described here.
 
 `trg!` does not exist. Local asynchronous suspension uses ports, nodes, spawned tasks, and `await`.
 
@@ -4646,7 +4714,17 @@ There is no `meld` declaration. Foreign shapes adapt through configured descript
 
 ### 19.7 MMIO
 
-`frgn name @ address` is invalid. Memory-mapped I/O uses configured device/cell ports or explicit pointer/address intrinsics.
+`frgn name @ address` is invalid. Memory-mapped I/O uses the declared surfaces
+instead of an FFI attribute:
+
+- **input**: an addressed trigger (`trg sensor @ 0x1000;`) is a readable pin, see
+  §13.1;
+- **output / mixed**: a `device` register file with per-field `rw`/`ro`/`wo`
+  capabilities (`device uart @ 0x40010000 { data: Int rw; };`), see §13.1.1;
+- **computed pointers**: `VolatileLoad#` / `VolatileStore#` over an address the
+  program computes, for register blocks whose layout is not static.
+
+Every one of these is a volatile access: the memory location is the observable.
 
 ### 19.8 Export
 
