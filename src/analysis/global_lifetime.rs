@@ -29,6 +29,12 @@ pub struct GlobalLifetime {
     /// memcheck report lines; `.s` strict profiles escalate them to errors.
     /// Empty for scalars — only genuine heap fallbacks belong here.
     pub lifetime_fallbacks: Vec<(String, &'static str)>,
+    /// 2026-12-09 (W2, SPEC §3.2): a `free x;` on a field whose last consumer
+    /// has no sound emission point (not foldable) — the user's intent cannot
+    /// be honored. This is the taxonomy's **error arm** (keyword-taxonomy.md:
+    /// 130): a direct compile error, not a silent drop. Each entry is
+    /// `(field, reason)`.
+    pub free_errors: Vec<(String, String)>,
 }
 
 /// Compute the scheduled frees. `field_initializers` maps a state field to its
@@ -60,14 +66,6 @@ pub fn analyze(
         .flat_map(|body| body.iter())
         .filter_map(|stmt| manual_free_target(stmt, &state_fields))
         .collect();
-    // Only heap-allocated (Malloc#/Alloc#) fields are schedulable — a plain
-    // Ptr slot pointing at borrowed/static memory must never be freed.
-    let heap_backed: Vec<String> = field_initializers
-        .iter()
-        .filter(|(_, init)| contains_heap_alloc(init))
-        .filter(|(name, _)| !manually_freed.contains(name.as_str()))
-        .map(|(name, _)| name.clone())
-        .collect();
     // 2026-08-01 (Phase 5): redundant-`keep` detection runs even when nothing
     // is schedulable — a `keep x;` on a field the scheduler would never
     // auto-free (e.g. a scalar) is a warning.
@@ -83,11 +81,28 @@ pub fn analyze(
             _ => None,
         })
         .collect();
-    if heap_backed.is_empty() {
+    // Only heap-allocated (Malloc#/Alloc#) fields are schedulable — a plain
+    // Ptr slot pointing at borrowed/static memory must never be freed.
+    // 2026-12-09 (W2): manually-freed fields (FreeHint/Free#) are excluded
+    // from SCHEDULING (the user manages them), but they are still checked for
+    // the unsound-free error arm (a FreeHint on a non-foldable last consumer
+    // is a direct compile error).
+    let all_heap_backed: Vec<String> = field_initializers
+        .iter()
+        .filter(|(_, init)| contains_heap_alloc(init))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let heap_backed: Vec<String> = all_heap_backed
+        .iter()
+        .filter(|name| !manually_freed.contains(name.as_str()))
+        .cloned()
+        .collect();
+    if all_heap_backed.is_empty() {
         return GlobalLifetime {
             free_after: HashMap::new(),
             redundant_keeps: kept.into_iter().collect(),
             lifetime_fallbacks: Vec::new(),
+            free_errors: Vec::new(),
         };
     }
 
@@ -112,6 +127,30 @@ pub fn analyze(
 
     let mut free_after: HashMap<String, Vec<String>> = HashMap::new();
     let mut fallbacks: Vec<(String, &'static str)> = Vec::new();
+    let mut free_errors: Vec<(String, String)> = Vec::new();
+    // 2026-12-09 (W2): check ALL heap-backed fields (including manually-freed
+    // ones) for the unsound-free error arm. A `free x;` on a field whose last
+    // consumer is not foldable is a direct compile error.
+    for field in &all_heap_backed {
+        if !foldable.contains(
+            node_order
+                .iter()
+                .filter(|n| txn_touches.get(*n).map_or(false, |t| t.contains(field)))
+                .last()
+                .map_or("", |l| l.as_str()),
+        ) {
+            if kept.contains(field.as_str()) || manually_freed.contains(field.as_str()) {
+                free_errors.push((
+                    field.clone(),
+                    format!(
+                        "`free {}` cannot be honored: its last consumer has no \
+                         bounded-loop shape to free after (a sound emission point)",
+                        field,
+                    ),
+                ));
+            }
+        }
+    }
     for field in &heap_backed {
         // The ordered list of txns that touch this field, in reactor order.
         let consumers: Vec<&String> = node_order
@@ -129,10 +168,25 @@ pub fn analyze(
         // point). A non-foldable last consumer falls back to "lives for the
         // program" — scheduling here would be silently dropped.
         if !foldable.contains(last.as_str()) {
-            fallbacks.push((
-                field.clone(),
-                "its last consumer has no bounded-loop shape to free after",
-            ));
+            // 2026-12-09 (W2): if the user EXPLICITLY wrote `free x;` on this
+            // field, the intent cannot be honored — this is a direct compile
+            // error (the taxonomy's error arm). Otherwise, fall back to
+            // "lives for the program" (the silent drop).
+            if kept.contains(field.as_str()) || manually_freed.contains(field.as_str()) {
+                free_errors.push((
+                    field.clone(),
+                    format!(
+                        "`free {}` cannot be honored: its last consumer '{}' has no \
+                         bounded-loop shape to free after (a sound emission point)",
+                        field, last
+                    ),
+                ));
+            } else {
+                fallbacks.push((
+                    field.clone(),
+                    "its last consumer has no bounded-loop shape to free after",
+                ));
+            }
             continue;
         }
         free_after
@@ -156,6 +210,7 @@ pub fn analyze(
         free_after,
         redundant_keeps,
         lifetime_fallbacks: fallbacks,
+        free_errors,
     }
 }
 
@@ -480,6 +535,170 @@ mod tests {
         assert!(
             gl.free_after.is_empty(),
             "a non-foldable last consumer must not be scheduled for a free"
+        );
+    }
+
+    /// 2026-12-09 (W2): a `free x;` on a field whose last consumer is NOT
+    /// foldable is a direct compile error (the taxonomy's error arm).
+    #[test]
+    fn unsound_free_is_an_error() {
+        let mk = |name: &str, body: Vec<crate::ast::Statement>| {
+            TopLevel::Transaction(crate::ast::Transaction {
+                variadic_param: None,
+                name: name.into(),
+                is_reactive: true,
+                is_async: false,
+                type_params: vec![],
+                parameters: vec![],
+                output_type: None,
+                outputs: vec![],
+                contract: crate::ast::top::Contract {
+                    pre_condition: crate::ast::Expr::Bool(true),
+                    post_condition: crate::ast::Expr::Bool(true),
+                    watchdog: None,
+                    span: None,
+                    explicit: false,
+                    post_authority: false,
+                },
+                body,
+                metadata: Default::default(),
+                derivation: None,
+                modifiers: vec![],
+                span: None,
+                doc: None,
+            })
+        };
+        // A txn that touches buf and has a `free buf;` hint, but is NOT
+        // foldable — the free cannot be honored → error.
+        let items = vec![mk(
+            "life",
+            vec![
+                crate::ast::Statement::Expression(Expr::Identifier("buf".to_string())),
+                crate::ast::Statement::FreeHint("buf".to_string()),
+            ],
+        )];
+        let fields = HashMap::from([field("buf", true)]);
+        // `life` is NOT foldable (empty foldable set).
+        let gl = analyze(
+            &items,
+            &fields,
+            &["life".to_string()],
+            &std::collections::HashSet::new(),
+        );
+        assert!(
+            gl.free_after.is_empty(),
+            "a non-foldable last consumer must not be scheduled for a free"
+        );
+        assert_eq!(
+            gl.free_errors.len(),
+            1,
+            "an unsound free must produce exactly one error"
+        );
+        assert_eq!(gl.free_errors[0].0, "buf");
+        assert!(gl.free_errors[0].1.contains("cannot be honored"));
+    }
+
+    /// 2026-12-09 (W2): a `keep x;` on a field whose last consumer is NOT
+    /// foldable is also a direct compile error (the user's intent cannot be
+    /// honored).
+    #[test]
+    fn unsound_keep_is_an_error() {
+        let mk = |name: &str, body: Vec<crate::ast::Statement>| {
+            TopLevel::Transaction(crate::ast::Transaction {
+                variadic_param: None,
+                name: name.into(),
+                is_reactive: true,
+                is_async: false,
+                type_params: vec![],
+                parameters: vec![],
+                output_type: None,
+                outputs: vec![],
+                contract: crate::ast::top::Contract {
+                    pre_condition: crate::ast::Expr::Bool(true),
+                    post_condition: crate::ast::Expr::Bool(true),
+                    watchdog: None,
+                    span: None,
+                    explicit: false,
+                    post_authority: false,
+                },
+                body,
+                metadata: Default::default(),
+                derivation: None,
+                modifiers: vec![],
+                span: None,
+                doc: None,
+            })
+        };
+        let items = vec![mk(
+            "life",
+            vec![
+                crate::ast::Statement::Expression(Expr::Identifier("buf".to_string())),
+                crate::ast::Statement::KeepHint("buf".to_string()),
+            ],
+        )];
+        let fields = HashMap::from([field("buf", true)]);
+        let gl = analyze(
+            &items,
+            &fields,
+            &["life".to_string()],
+            &std::collections::HashSet::new(),
+        );
+        assert_eq!(
+            gl.free_errors.len(),
+            1,
+            "an unsound keep must produce exactly one error"
+        );
+        assert_eq!(gl.free_errors[0].0, "buf");
+    }
+
+    /// 2026-12-09 (W2): a benign `free x;` on a FOLDABLE last consumer is NOT
+    /// an error — the free is scheduled normally.
+    #[test]
+    fn sound_free_is_not_an_error() {
+        let mk = |name: &str, body: Vec<crate::ast::Statement>| {
+            TopLevel::Transaction(crate::ast::Transaction {
+                variadic_param: None,
+                name: name.into(),
+                is_reactive: true,
+                is_async: false,
+                type_params: vec![],
+                parameters: vec![],
+                output_type: None,
+                outputs: vec![],
+                contract: crate::ast::top::Contract {
+                    pre_condition: crate::ast::Expr::Bool(true),
+                    post_condition: crate::ast::Expr::Bool(true),
+                    watchdog: None,
+                    span: None,
+                    explicit: false,
+                    post_authority: false,
+                },
+                body,
+                metadata: Default::default(),
+                derivation: None,
+                modifiers: vec![],
+                span: None,
+                doc: None,
+            })
+        };
+        let items = vec![mk(
+            "life",
+            vec![
+                crate::ast::Statement::Expression(Expr::Identifier("buf".to_string())),
+                crate::ast::Statement::FreeHint("buf".to_string()),
+            ],
+        )];
+        let fields = HashMap::from([field("buf", true)]);
+        // `life` IS foldable.
+        let gl = analyze(
+            &items,
+            &fields,
+            &["life".to_string()],
+            &["life".to_string()].iter().cloned().collect(),
+        );
+        assert!(
+            gl.free_errors.is_empty(),
+            "a sound free must not produce an error"
         );
     }
 }

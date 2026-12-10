@@ -21,20 +21,35 @@ pub fn analyze(
 ) -> GlobalLifetime {
     let state_fields: HashSet<String> = field_initializers.keys().cloned().collect();
     let (manually_freed, kept, txn_touches) = scan_txns(program, &state_fields);
-    let heap_backed: Vec<String> = field_initializers
+    // 2026-12-09 (W2): check ALL heap-backed fields (including manually-freed
+    // ones) for the unsound-free error arm.
+    let all_heap_backed: Vec<String> = field_initializers
         .iter()
         .filter(|(_, init)| contains_heap_alloc(init))
-        .filter(|(name, _)| !manually_freed.contains(name.as_str()))
         .map(|(name, _)| name.clone())
         .collect();
-    if heap_backed.is_empty() {
+    let heap_backed: Vec<String> = all_heap_backed
+        .iter()
+        .filter(|name| !manually_freed.contains(name.as_str()))
+        .cloned()
+        .collect();
+    if all_heap_backed.is_empty() {
         return GlobalLifetime {
             free_after: HashMap::new(),
             redundant_keeps: kept.into_iter().collect(),
             lifetime_fallbacks: Vec::new(),
+            free_errors: Vec::new(),
         };
     }
-    let (free_after, fallbacks) = schedule_frees(&heap_backed, node_order, foldable, &txn_touches);
+    let (free_after, fallbacks, free_errors) = schedule_frees(
+        &all_heap_backed,
+        &heap_backed,
+        node_order,
+        foldable,
+        &txn_touches,
+        &kept,
+        &manually_freed,
+    );
     let scheduled: HashSet<String> = free_after.values().flatten().cloned().collect();
     let redundant_keeps: Vec<String> = kept
         .into_iter()
@@ -44,6 +59,7 @@ pub fn analyze(
         free_after,
         redundant_keeps,
         lifetime_fallbacks: fallbacks,
+        free_errors,
     }
 }
 
@@ -100,15 +116,48 @@ fn txn_touch_set(c: &HirCallable, state_fields: &HashSet<String>) -> HashSet<Str
 }
 
 /// Schedule each heap-backed field after its last foldable consumer; record
-/// fallback reasons otherwise.
+/// fallback reasons otherwise. 2026-12-09 (W2): a `free x;` on a field whose
+/// last consumer is not foldable is a direct compile error (the taxonomy's
+/// error arm), not a silent drop.
 fn schedule_frees(
+    all_heap_backed: &[String],
     heap_backed: &[String],
     node_order: &[String],
     foldable: &HashSet<String>,
     txn_touches: &HashMap<String, HashSet<String>>,
-) -> (HashMap<String, Vec<String>>, Vec<(String, &'static str)>) {
+    kept: &HashSet<String>,
+    manually_freed: &HashSet<String>,
+) -> (
+    HashMap<String, Vec<String>>,
+    Vec<(String, &'static str)>,
+    Vec<(String, String)>,
+) {
     let mut free_after: HashMap<String, Vec<String>> = HashMap::new();
     let mut fallbacks: Vec<(String, &'static str)> = Vec::new();
+    let mut free_errors: Vec<(String, String)> = Vec::new();
+    // 2026-12-09 (W2): check ALL heap-backed fields (including manually-freed
+    // ones) for the unsound-free error arm.
+    for field in all_heap_backed {
+        let consumers: Vec<&String> = node_order
+            .iter()
+            .filter(|n| txn_touches.get(*n).map_or(false, |t| t.contains(field)))
+            .collect();
+        let Some(last) = consumers.last() else {
+            continue;
+        };
+        if !foldable.contains(last.as_str())
+            && (kept.contains(field.as_str()) || manually_freed.contains(field.as_str()))
+        {
+            free_errors.push((
+                field.clone(),
+                format!(
+                    "`free {}` cannot be honored: its last consumer '{}' has no \
+                     bounded-loop shape to free after (a sound emission point)",
+                    field, last
+                ),
+            ));
+        }
+    }
     for field in heap_backed {
         let consumers: Vec<&String> = node_order
             .iter()
@@ -119,10 +168,21 @@ fn schedule_frees(
             continue;
         };
         if !foldable.contains(last.as_str()) {
-            fallbacks.push((
-                field.clone(),
-                "its last consumer has no bounded-loop shape to free after",
-            ));
+            if kept.contains(field.as_str()) || manually_freed.contains(field.as_str()) {
+                free_errors.push((
+                    field.clone(),
+                    format!(
+                        "`free {}` cannot be honored: its last consumer '{}' has no \
+                         bounded-loop shape to free after (a sound emission point)",
+                        field, last
+                    ),
+                ));
+            } else {
+                fallbacks.push((
+                    field.clone(),
+                    "its last consumer has no bounded-loop shape to free after",
+                ));
+            }
             continue;
         }
         free_after
@@ -133,7 +193,7 @@ fn schedule_frees(
     for v in free_after.values_mut() {
         v.sort();
     }
-    (free_after, fallbacks)
+    (free_after, fallbacks, free_errors)
 }
 
 fn manual_free_target(stmt: &HirStmt, state_fields: &HashSet<String>) -> Option<String> {

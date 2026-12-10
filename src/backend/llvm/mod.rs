@@ -1853,6 +1853,10 @@ pub struct LlvmBackend {
     // ── Reporting & Diagnostics ────────────────────────────
     pub(crate) report_lines: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    /// 2026-12-09 (W2): hard compile errors (the taxonomy's error arm) — a
+    /// `free x;` that cannot be honored. Unlike `warnings`, these fail the
+    /// compile.
+    pub(crate) errors: Vec<String>,
     /// D7e: emit the next definition under this LLVM symbol while keeping its
     /// authored Briev name for plan/ABI lookups.
     pub(crate) definition_symbol_override: Option<String>,
@@ -2031,6 +2035,7 @@ impl LlvmBackend {
             cell_thread_names: Vec::new(),
             report_lines: Vec::new(),
             warnings: Vec::new(),
+            errors: Vec::new(),
             definition_symbol_override: None,
             remarks: Vec::new(),
             llvm_extra_flags: Vec::new(),
@@ -3931,6 +3936,15 @@ impl LlvmBackend {
             self.warnings.push(format!(
                 "warning: 'keep {};' is redundant — the scheduler would not auto-free '{}'",
                 k, k
+            ));
+        }
+        // 2026-12-09 (W2, SPEC §3.2): a `free x;` on a field whose last consumer
+        // has no sound emission point is a direct compile error (the taxonomy's
+        // error arm) — the user's intent cannot be honored.
+        for (field, reason) in &analysis.global_lifetime.free_errors {
+            self.errors.push(format!(
+                "error: `free {}` cannot be honored: {}",
+                field, reason
             ));
         }
 
@@ -8441,12 +8455,7 @@ impl LlvmBackend {
         } else {
             format!(", {}", param_list.join(", "))
         };
-        writeln!(
-            out,
-            "define i64 @{}(ptr %env{}) {{",
-            c.symbol, params
-        )
-        .ok();
+        writeln!(out, "define i64 @{}(ptr %env{}) {{", c.symbol, params).ok();
         for (i, p) in c.params.iter().enumerate() {
             self.fun.let_bindings.insert(p.clone(), format!("%p{}", i));
             self.fun.let_binding_types.insert(p.clone(), Type::int());
@@ -8502,7 +8511,12 @@ impl LlvmBackend {
             writeln!(out, "  ret i64 {}", result.name).ok();
         } else {
             let boxed = self.fun.gen_reg();
-            writeln!(out, "  {} = zext {} {} to i64", boxed, result_ty, result.name).ok();
+            writeln!(
+                out,
+                "  {} = zext {} {} to i64",
+                boxed, result_ty, result.name
+            )
+            .ok();
             writeln!(out, "  ret i64 {}", boxed).ok();
         }
         writeln!(out, "}}").ok();
@@ -9271,6 +9285,11 @@ impl LlvmBackend {
 
     pub fn warnings(&self) -> &[String] {
         &self.warnings
+    }
+
+    /// 2026-12-09 (W2): hard compile errors (the taxonomy's error arm).
+    pub fn errors(&self) -> &[String] {
+        &self.errors
     }
 
     /// Return any extra flags needed for `opt`. Currently emits
