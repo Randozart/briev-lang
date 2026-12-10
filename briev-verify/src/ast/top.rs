@@ -61,6 +61,11 @@ pub enum TopLevel {
     Import(Import),
     Export(Export),
     Trigger(Trigger),
+    /// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// An MMIO register file. `device name @ 0xADDR { field: Type rw/ro/wo;
+    /// … };` Each field has a *declared* read/write semantic; reads/writes
+    /// of fields emit `VolatileLoad#`/`VolatileStore#` at the derived offset.
+    Device(DeviceDecl),
     // ── Backend-compat variants (old AST) ─────────────────────────────
     Constant(Constant),
     ForeignBinding(ForeignBinding),
@@ -883,6 +888,35 @@ pub struct Trigger {
     pub name: String,
     pub instance: Expr,
     pub span: Option<Span>,
+}
+
+/// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+/// An MMIO register file. `device name @ 0xADDR { field: Type rw/ro/wo; … };`
+/// Each field has a *declared* read/write semantic; reads/writes of fields
+/// emit `VolatileLoad#`/`VolatileStore#` at the derived offset (base + offset).
+#[derive(Debug, Clone)]
+pub struct DeviceDecl {
+    pub name: String,
+    pub base_address: u64,
+    pub fields: Vec<DeviceField>,
+    pub span: Option<Span>,
+}
+
+/// One field in a `DeviceDecl`. The access is *declared*, not guessed.
+#[derive(Debug, Clone)]
+pub struct DeviceField {
+    pub name: String,
+    pub ty: Type,
+    pub access: DeviceAccess,
+    pub offset: usize, // derived from field order
+}
+
+/// The declared read/write semantic for a device field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeviceAccess {
+    ReadWrite, // rw
+    ReadOnly,  // ro
+    WriteOnly, // wo
 }
 
 #[derive(Debug, Clone, PartialEq)]

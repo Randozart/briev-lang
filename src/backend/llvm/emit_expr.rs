@@ -5257,6 +5257,30 @@ impl LlvmBackend {
         indent: &str,
     ) -> TypedRegister {
         let (v, field) = site;
+        // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+        // Device field access — `uart.data` emits a volatile load at the
+        // derived offset (base + field offset). The receiver is an Identifier
+        // whose name matches a device declaration.
+        if let ExprView::Ast(Expr::Identifier(dev_name)) = recv {
+            if let Some(dev) = self.devices.get(dev_name) {
+                if let Some(f) = dev.fields.iter().find(|f| f.name == *field) {
+                    let addr = dev.base_address + f.offset as u64;
+                    let llvm_ty = self.llvm_type(&f.ty);
+                    let ptr = self.fun.gen_reg();
+                    writeln!(out, "{}{} = inttoptr i64 {} to ptr", indent, ptr, addr).ok();
+                    writeln!(
+                        out,
+                        "{}{} = load volatile {}, ptr {}, align 8",
+                        indent, v, llvm_ty, ptr
+                    )
+                    .ok();
+                    return TypedRegister {
+                        name: v.to_string(),
+                        ty: f.ty.clone(),
+                    };
+                }
+            }
+        }
         if let Some(value) = self.emit_pooled_field_member(out, indent, recv, field) {
             return value;
         }

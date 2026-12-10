@@ -2593,6 +2593,8 @@ fn resolve_dollar_refs_in_toplevel(tl: &mut TopLevel, scope: &Scope) -> Result<(
         TopLevel::Unpop(_) | TopLevel::ShortCircuit(_) => Ok(()),
         // 2026-09-27 (E2): data tables hold integer literals only — no $-refs.
         TopLevel::Data(_) => Ok(()),
+        // 2026-12-09 (W1): device register file — no $-refs to resolve.
+        TopLevel::Device(_) => Ok(()),
         // 2026-09-30 (D30): the module-config block is raw config text —
         // no $-refs to resolve.
         TopLevel::ModuleConfig(_) => Ok(()),

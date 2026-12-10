@@ -3076,6 +3076,34 @@ pub(crate) fn emit_assign_statement(
         AssignValue::Ast(a) => a,
         AssignValue::Hir(_, a) => a,
     };
+    // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    // Device field assignment — `uart.data = 42` emits a `VolatileStore#` at
+    // the derived offset (base + field offset). The LHS is a Field access
+    // whose receiver is a device declaration.
+    if let Expr::Field(receiver, field_name) = lhs {
+        if let Expr::Identifier(ref dev_name) = **receiver {
+            if let Some(dev) = backend.devices.get(dev_name.as_str()) {
+                if let Some(f) = dev.fields.iter().find(|f| f.name == *field_name) {
+                    let addr = dev.base_address + f.offset as u64;
+                    let field_ty = f.ty.clone();
+                    let llvm_ty = backend.llvm_type(&field_ty);
+                    let rhs_reg = backend.emit_expr(out, rhs, indent);
+                    let ptr = backend.fun.gen_reg();
+                    writeln!(out, "{}{} = inttoptr i64 {} to ptr", indent, ptr, addr).ok();
+                    writeln!(
+                        out,
+                        "{}store volatile {} {}, ptr {}",
+                        indent, llvm_ty, rhs_reg.name, ptr
+                    )
+                    .ok();
+                    return TypedRegister {
+                        name: rhs_reg.name.clone(),
+                        ty: field_ty,
+                    };
+                }
+            }
+        }
+    }
     // 2026-07-17: Pop: `x <- &queue` → Assign(Identifier(x), AddrOf(source)).
     // Detect this pattern BEFORE emitting the RHS (which would get the
     // address, not the popped value). Emit the ring buffer pop directly.

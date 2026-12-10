@@ -221,6 +221,10 @@ pub struct TypecheckContext<'a> {
     /// Whether the checking unit is on the electronics surface (`.ebv`) —
     /// the only surface whose pipeline materializes component-pin layout.
     surface_electronics: bool,
+    /// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// Device register files — `device name @ 0xADDR { field: Type rw/ro/wo; … };`
+    /// Each device is a name → its fields (with declared access).
+    devices: HashMap<String, crate::ast::top::DeviceDecl>,
 }
 
 impl<'a> TypecheckContext<'a> {
@@ -271,6 +275,7 @@ impl<'a> TypecheckContext<'a> {
             trigger_pins: std::collections::HashSet::new(),
             component_pins: HashMap::new(),
             surface_electronics: false,
+            devices: HashMap::new(),
         }
     }
 
@@ -1278,6 +1283,21 @@ pub fn infer_expression(
             // panic — the LLVM lane has no layout for a pin type, BUGS.md).
             if let Some(err) = component_pin_boundary_error(&obj_ty, name, ctx) {
                 return Err(err);
+            }
+            // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+            // Device field access — `uart.data` resolves to the field's declared
+            // type. The receiver is an Identifier whose name matches a device
+            // declaration; the field is looked up in the device's field list.
+            if let Type::Custom(ref dev_name) = obj_ty {
+                if let Some(dev) = ctx.devices.get(dev_name.as_str()) {
+                    if let Some(field) = dev.fields.iter().find(|f| f.name == *name) {
+                        return Ok((field.ty.clone(), obj_prov));
+                    }
+                    return Err(TypeError::InvalidOperation {
+                        operation: format!("field access '.{}' on device '{}'", name, dev_name),
+                        type_name: format!("{}", obj_ty),
+                    });
+                }
             }
             let field_ty = resolve_field_type(&obj_ty, name, ctx).ok_or_else(|| {
                 // 2026-08-22 (Phase 7a, SPEC §9.6): a miss on a CELL receiver
@@ -7096,6 +7116,14 @@ pub fn check_program_with_target(
                 TopLevel::Trigger(trg) => {
                     return Some((trg.name.clone(), Type::int()));
                 }
+                // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+                // An MMIO register file. The device name is registered as a
+                // custom type whose name IS the device name; field accesses
+                // (`uart.data`) are resolved by the typechecker's field-access
+                // logic (see `Expr::Field` arm).
+                TopLevel::Device(dev) => {
+                    return Some((dev.name.clone(), Type::Custom(dev.name.clone())));
+                }
                 // 2026-08-23: `export let` wraps a Constant OR a typed Let
                 // statement — unwrap both so exported constants are visible
                 // to the file's own bodies (posix/io.bv's FD_STDOUT was
@@ -7488,6 +7516,14 @@ pub fn check_program_with_target(
     // 2026-10-05 (surface-capability gate): COMPONENT (TypeDef) pins —
     // split from the cell-pin table; see the context field.
     let mut all_component_pins: HashMap<String, Vec<crate::ast::top::PinDecl>> = HashMap::new();
+    // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    // Device register files — `device name @ 0xADDR { field: Type rw/ro/wo; … };`
+    let mut all_devices: HashMap<String, crate::ast::top::DeviceDecl> = HashMap::new();
+    for item in items.iter() {
+        if let TopLevel::Device(dev) = item {
+            all_devices.insert(dev.name.clone(), dev.clone());
+        }
+    }
     // 2026-08-22 (Phase 5): explicit trait assertions per concrete type
     // (`type Meter: Int, Comparable<Meter>, Printable { … }` → traits list).
     let mut all_trait_assertions: HashMap<String, Vec<String>> = HashMap::new();
@@ -7890,6 +7926,7 @@ pub fn check_program_with_target(
         all_type_slots: &all_type_slots,
         all_type_pins: &all_type_pins,
         all_component_pins: all_component_pins.clone(),
+        all_devices: all_devices.clone(),
         surface_electronics,
         all_type_members: &all_type_members,
         all_type_params: &all_type_params,
@@ -8751,6 +8788,10 @@ struct CheckEnv<'a> {
     /// 2026-10-05 (surface-capability gate): COMPONENT (TypeDef) pins —
     /// resolve only on the electronics surface; see the context field.
     all_component_pins: HashMap<String, Vec<crate::ast::top::PinDecl>>,
+    /// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// Device register files — `device name @ 0xADDR { field: Type rw/ro/wo; … };`
+    /// Each device is a name → its fields (with declared access).
+    all_devices: HashMap<String, crate::ast::top::DeviceDecl>,
     /// Whether the checking unit is on the electronics surface (`.ebv`).
     surface_electronics: bool,
     all_type_members: &'a HashMap<String, Vec<TopLevel>>,
@@ -8800,6 +8841,7 @@ fn make_typecheck_context<'a>(
     ctx.type_slots = env.all_type_slots.clone();
     ctx.type_pins = env.all_type_pins.clone();
     ctx.component_pins = env.all_component_pins.clone();
+    ctx.devices = env.all_devices.clone();
     ctx.surface_electronics = env.surface_electronics;
     ctx.type_members = env.all_type_members.clone();
     ctx.type_params = env.all_type_params.clone();
@@ -9592,6 +9634,15 @@ fn resolve_field_type(receiver: &Type, field: &str, ctx: &TypecheckContext) -> O
     };
     if let Some(pin_ty) = resolve_pin_field(type_name, field, ctx) {
         return Some(pin_ty);
+    }
+    // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    // Device field access — `uart.data` resolves to the field's declared type.
+    if let Some(dev) = ctx.devices.get(type_name) {
+        return dev
+            .fields
+            .iter()
+            .find(|f| f.name == field)
+            .map(|f| f.ty.clone());
     }
     let slots = ctx.type_slots.get(type_name)?;
     let slot_ty = slots

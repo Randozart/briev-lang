@@ -164,6 +164,19 @@ fn format_item_into(item: &TopLevel, out: &mut String, level: usize) {
             indent(out, level);
             let _ = write!(out, "trg {} @ {};", trg.name, trg.instance);
         }
+        TopLevel::Device(dev) => {
+            indent(out, level);
+            let _ = write!(out, "device {} @ 0x{:x} {{", dev.name, dev.base_address);
+            for field in &dev.fields {
+                let access = match field.access {
+                    crate::ast::top::DeviceAccess::ReadWrite => "rw",
+                    crate::ast::top::DeviceAccess::ReadOnly => "ro",
+                    crate::ast::top::DeviceAccess::WriteOnly => "wo",
+                };
+                let _ = write!(out, "\n    {}: {} {};", field.name, field.ty, access);
+            }
+            let _ = write!(out, "\n}};");
+        }
         TopLevel::Budget(b) => {
             indent(out, level);
             let _ = write!(out, "budget {};", b.contract);
@@ -911,7 +924,10 @@ mod contract_render_tests {
     #[test]
     fn contractless_defn_round_trips_without_brackets() {
         let implicit = Contract::new(Expr::Bool(true), Expr::Bool(true));
-        assert!(!implicit.explicit, "no brackets in source ⇒ explicit == false");
+        assert!(
+            !implicit.explicit,
+            "no brackets in source ⇒ explicit == false"
+        );
         assert_eq!(
             format_contract(&implicit),
             "",

@@ -1857,6 +1857,10 @@ pub struct LlvmBackend {
     /// `free x;` that cannot be honored. Unlike `warnings`, these fail the
     /// compile.
     pub(crate) errors: Vec<String>,
+    /// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// Device register files — `device name @ 0xADDR { field: Type rw/ro/wo; … };`
+    /// Each device is a name → its declaration (base address + fields).
+    pub(crate) devices: HashMap<String, crate::ast::top::DeviceDecl>,
     /// D7e: emit the next definition under this LLVM symbol while keeping its
     /// authored Briev name for plan/ABI lookups.
     pub(crate) definition_symbol_override: Option<String>,
@@ -2036,6 +2040,7 @@ impl LlvmBackend {
             report_lines: Vec::new(),
             warnings: Vec::new(),
             errors: Vec::new(),
+            devices: HashMap::new(),
             definition_symbol_override: None,
             remarks: Vec::new(),
             llvm_extra_flags: Vec::new(),
@@ -3565,6 +3570,14 @@ impl LlvmBackend {
         self.liveness_fixpoint_extra.clear();
         self.liveness_fixpoint_rounds = 0;
         let entry_warnings = self.warnings.clone();
+        // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+        // Register device declarations so field access can emit volatile loads.
+        self.devices.clear();
+        for item in items {
+            if let TopLevel::Device(dev) = item {
+                self.devices.insert(dev.name.clone(), dev.clone());
+            }
+        }
         // 2026-08-23 (Plan 0.1): consume the pipeline-computed analysis when
         // the caller provided it (.with_analysis); otherwise self-compute —
         // identical inputs, identical result, so both paths agree. Taken

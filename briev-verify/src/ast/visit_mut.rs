@@ -264,6 +264,11 @@ pub fn walk_toplevel<F: FnMut(&mut Expr)>(item: &mut TopLevel, f: &mut F) {
         TopLevel::StageBlock(b) => walk_stmts(&mut b.body, f),
         TopLevel::Fuzzed { item, .. } => walk_toplevel(item, f),
         TopLevel::Trigger(t) => walk_expr(&mut t.instance, f),
+        TopLevel::Device(dev) => {
+            for field in &mut dev.fields {
+                walk_expr(&mut crate::ast::Expr::Identifier(field.name.clone()), f);
+            }
+        }
         TopLevel::TriggerBinding { instance, .. } => walk_expr(instance, f),
         TopLevel::IsrHandler(h) => walk_expr(&mut h.vector, f),
         TopLevel::ProtocolDef(p) => {

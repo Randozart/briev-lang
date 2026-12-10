@@ -1,0 +1,24 @@
+// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+// An MMIO register file on the electronics surface. `device name @ 0xADDR
+// { field: Type rw/ro/wo; … };` Each field has a *declared* read/write
+// semantic; reads/writes of fields emit volatile loads/stores at the
+// derived offset (base + offset).
+
+device uart @ 0x40010000 {
+    data: Int rw;    // offset 0
+    status: Int ro;  // offset 8
+    ctrl: Int wo;    // offset 16
+};
+
+const baud = 9400;
+
+node main [beginprogram][true] {
+    // Write to the data register (offset 0)
+    uart.data = 42;
+    // Read from the status register (offset 8)
+    let status: Int = uart.status;
+    // Write to the ctrl register (offset 16)
+    uart.ctrl = 1;
+    Print#(status);
+    Print#(baud);
+}

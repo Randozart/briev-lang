@@ -68,6 +68,14 @@ impl<'a> Parser<'a> {
         if self.check_identifier("data") {
             return self.parse_top_level_data();
         }
+        // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+        // `device name @ 0xADDR { field: Type rw/ro/wo; ... };` — an MMIO
+        // register file. Each field has a *declared* read/write semantic;
+        // reads/writes of fields emit `VolatileLoad#`/`VolatileStore#` at the
+        // derived offset. Contextual keyword.
+        if self.check_identifier("device") {
+            return self.parse_top_level_device();
+        }
         // 2026-09-22 (plan 2026-09-22-electronics-participation-and-when-law,
         // Slice B): `unpop <inst>;` — a part excluded from the BOM but
         // verified in both present/absent states. Contextual keyword.
@@ -2340,6 +2348,76 @@ impl<'a> Parser<'a> {
             ty,
             dims,
             cells,
+            span: None,
+        }))
+    }
+
+    /// 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// Parse a `device` declaration — an MMIO register file.
+    /// `device name @ 0xADDR { field: Type rw/ro/wo; … };`
+    fn parse_top_level_device(&mut self) -> Result<TopLevel, SyntaxError> {
+        self.pos += 1; // consume `device`
+        let name = self.expect_identifier()?;
+        self.expect(Token::At)?;
+        // Parse the base address (hex or decimal)
+        let base_address = match self.peek() {
+            Some(Token::Integer(n)) => {
+                let v = *n;
+                self.pos += 1;
+                v as u64
+            }
+            Some(Token::Float(f)) => {
+                let v = *f;
+                self.pos += 1;
+                v as u64
+            }
+            _ => {
+                return self.error_at_current(
+                    "expected an address after `@` in `device name @ ADDR { … }`",
+                );
+            }
+        };
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        let mut offset = 0usize;
+        // Parse fields until `}`
+        loop {
+            if self.check(&Token::RBrace) {
+                break;
+            }
+            let field_name = self.expect_identifier()?;
+            self.expect(Token::Colon)?;
+            let ty = self.parse_type()?;
+            // Parse the access (rw/ro/wo)
+            let access = match self.eat_identifier("rw") {
+                true => crate::ast::top::DeviceAccess::ReadWrite,
+                false => {
+                    if self.eat_identifier("ro") {
+                        crate::ast::top::DeviceAccess::ReadOnly
+                    } else if self.eat_identifier("wo") {
+                        crate::ast::top::DeviceAccess::WriteOnly
+                    } else {
+                        return self.error_at_current(
+                            "expected `rw`, `ro`, or `wo` after the field type in a `device` block",
+                        );
+                    }
+                }
+            };
+            self.expect(Token::Semicolon)?;
+            fields.push(crate::ast::top::DeviceField {
+                name: field_name,
+                ty,
+                access,
+                offset,
+            });
+            offset += 8; // each field is 8 bytes (Int = 8 bytes)
+        }
+        self.expect(Token::RBrace)?;
+        self.eat(&Token::Semicolon);
+        Ok(TopLevel::Device(crate::ast::top::DeviceDecl {
+            name,
+            base_address,
+            fields,
             span: None,
         }))
     }

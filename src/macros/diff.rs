@@ -36,6 +36,8 @@ fn item_key(tl: &TopLevel) -> String {
         ForeignBinding(f) => format!("frgn:{}", f.effective_briev_name()),
         Export(e) => format!("export:{}", e.export_name.as_deref().unwrap_or("_")),
         Constant(c) => format!("constant:{}", c.name),
+        // 2026-12-09 (W1): device register file.
+        Device(d) => format!("device:{}", d.name),
         Obj(s) => format!("obj:{}", s.name),
         StaticStruct(s) => format!("struct:{}", s.name),
         Enum(e) => format!("enum:{}", e.name),
@@ -96,6 +98,8 @@ pub fn item_summary(tl: &TopLevel) -> String {
         ForeignBinding(f) => format!("frgn {}", f.foreign_name),
         Export(e) => format!("export {}", e.export_name.as_deref().unwrap_or("_")),
         Constant(c) => format!("constant {}", c.name),
+        // 2026-12-09 (W1): device register file.
+        Device(d) => format!("device {} @ 0x{:x}", d.name, d.base_address),
         Obj(s) => format!("obj {}", s.name),
         StaticStruct(s) => format!("struct {}", s.name),
         Enum(e) => format!("enum {}", e.name),

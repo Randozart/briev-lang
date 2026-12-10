@@ -469,6 +469,8 @@ fn seed_toplevel<'a>(item: &'a TopLevel, work: &mut Vec<Seed<'a>>) {
         TopLevel::TestBlock(_) => {}
         TopLevel::Trigger(t) => work.push(Seed::Expr(&t.instance)),
         TopLevel::TriggerBinding { instance, .. } => work.push(Seed::Expr(instance)),
+        // 2026-12-09 (W1): device register file — no expressions to seed.
+        TopLevel::Device(_) => {}
         TopLevel::Budget(b) => work.push(Seed::Expr(&b.contract)),
         TopLevel::Definition(_) | TopLevel::CompileTimeDefn(_) => {
             // Root definitions are the DEAD-code surface — reached only
