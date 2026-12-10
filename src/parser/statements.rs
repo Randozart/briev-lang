@@ -26,6 +26,12 @@ impl<'a> Parser<'a> {
 
     fn parse_statement_inner(&mut self) -> Result<Statement, SyntaxError> {
         self.charge_parse_step()?;
+        // 2026-12-09 (W6, plan 2026-12-09-hardware-closure-and-allocation.md):
+        // `wait <e>;` — a timing gate. Contextual keyword; checked before the
+        // match on the next token.
+        if self.check_identifier("wait") {
+            return self.parse_wait_statement();
+        }
         match self.peek() {
             Some(Token::Let) => self.parse_let_statement(),
             // 2026-09-22 (order-free-modifiers plan): `vol`/`out`/`mem`/
@@ -123,6 +129,10 @@ impl<'a> Parser<'a> {
             Some(Token::LBrace) => self.parse_block_statement(),
             Some(Token::LBracket) => self.parse_guard_statement_bracket(),
             Some(Token::When) => self.parse_guard_statement_when(),
+            // 2026-12-09 (W6, plan 2026-12-09-hardware-closure-and-allocation.md):
+            // `wait <e>;` — a timing gate. Blocks execution until the
+            // condition is true. Desugars to a reactive node precondition.
+            // Contextual keyword; checked before the match on the next token.
             Some(Token::Hold) => self.parse_hold_statement(),
             // 2026-11-10 (SPEC §8.11): `expect <bool>;`
             Some(Token::Expect) => self.parse_expect_statement(),
@@ -631,6 +641,16 @@ impl<'a> Parser<'a> {
         let expr = self.parse_expression()?;
         self.expect(Token::Semicolon)?;
         Ok(Statement::Expect(expr))
+    }
+
+    /// 2026-12-09 (W6, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// `wait <e>;` — a timing gate. Blocks execution until the condition is
+    /// true. Desugars to a reactive node precondition `[e]`.
+    fn parse_wait_statement(&mut self) -> Result<Statement, SyntaxError> {
+        self.pos += 1; // consume 'wait'
+        let expr = self.parse_expression()?;
+        self.expect(Token::Semicolon)?;
+        Ok(Statement::Wait(expr))
     }
 
     /// hold condition { body } through Type;

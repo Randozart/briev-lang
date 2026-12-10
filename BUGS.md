@@ -1,3 +1,110 @@
+## 2026-12-10 — `Statement` PartialEq was hand-written with a `_ => false` catch-all and silently missed `Wait`/`Expect` (FIXED)
+
+`briev-verify/src/ast/top.rs` could not derive `PartialEq for Statement`
+because `InlineDefn` wraps a `Definition` that did not implement it, so the impl
+was written by hand and ended in a deliberate fail-loud `_ => false`.
+
+### Symptom
+
+Adding the `Wait` variant (W6) made
+`debug_assert_eq!(hir_songs, ast_songs, "HIR/AST swan-song drift")`
+(`src/backend/mod.rs:976`) fire on programs that were provably identical. Both
+sides of the assertion printed the SAME map; the maps were equal as data. The
+equality RELATION was wrong: `Wait(x) == Wait(x)` evaluated to `false`.
+
+Two days of reading walker/visitor arms found nothing, because there was nothing
+to find in the maps.
+
+### Root cause
+
+Set-differencing the variants declared in `enum Statement` against the variants
+matched in the manual impl:
+
+```
+DECLARED BUT NOT HANDLED: Expect Wait
+```
+
+`Expect` had been silently broken since 2026-11-10 and was masked because
+`Expect` is legal only inside `test` bodies. A new `Statement` variant is
+compiler-checked in every `match` (non-exhaustive arms are an error) but NOT in a
+hand-written `PartialEq` with a catch-all — so the compiler had nothing to say and
+every gate stayed green.
+
+### Fix
+
+Derive it. Added `PartialEq` to the five types that blocked derivation
+(`Definition`, `TypeBinding`, `VariadicParam`, `TypeParam`, `OutputType` — every
+field was already derivable), then `#[derive(PartialEq)]` on `StmtMatchArm` and
+`Statement`, deleting both manual impls (~104 lines). The equality relation is now
+compiler-checked for every future variant.
+
+The only consumer of `Statement` equality in the tree is the swan-song drift
+assert, so the semantic change (`InlineDefn` and `Match` used to compare as
+always-false; they now compare structurally) removes two false positives and
+cannot affect codegen.
+
+Pinned by `briev-verify/src/ast/top.rs::statement_equality_tests::statement_equality_is_structural_for_every_variant`.
+
+### Lesson
+
+Adding an enum variant is safe in `match` and unsafe in a hand-written equality
+impl. Prefer derive; when a derive is blocked, unblock the derive rather than
+enumerate variants by hand.
+
+---
+
+## 2026-12-10 — the tier1 corpus gate was red for one commit: an MMIO fixture cannot be RUN (FIXED)
+
+`tests/tier1/device_register_file.bv` (W1, commit `2baf857ef`) declares MMIO at
+`0x40010000`. `tier1_corpus_compiles_links_and_runs` builds, links and **executes**
+every program-surface fixture, so it ran the program and got
+`signal: 11 (SIGSEGV)`: the address is not mapped in a hosted process.
+
+### Why the gate did not catch it earlier
+
+W1 landed with a dedicated compile-and-inspect-IR test, which passed. The corpus
+gate would have caught it, but the commit landed without a full gate run — and
+the failure looks like an environment crash rather than a rule violation, so it
+was easy to read past.
+
+### Fix
+
+`tests/tier1` is the RUNNABLE corpus. MMIO is compile-only by nature, so the
+fixture moved to `tests/fixtures/device_register_file.bv` and its test now uses
+`CARGO_BIN_EXE_brievc` (it used to run a nested `cargo build --release` from
+inside `cargo test`) and writes the `.ll` into `target/`, not the source tree.
+The `.ebv` companion moved to `tests/electronics/`, which
+`hir::electronics::tests::corpus_parity_for_ebv_fixtures` actually sweeps — the
+old comment claiming it was "included in the conformance sweep" was not true of
+any gate.
+
+The rule is now stated in the corpus test's doc comment: a fixture whose emitted
+code cannot run in a hosted process belongs in `tests/fixtures/` and is verified
+by inspecting its IR.
+
+---
+
+## 2026-12-10 — `full` gate baseline on this machine: 10 failures, 9 pre-existing (OPEN, not introduced here)
+
+Recorded so the next session does not re-investigate. Evidence is in
+`/tmp` logs from the run at `2baf857ef` + this session's changes.
+
+| suite::test | cause | attribution |
+|---|---|---|
+| `width_literal_ratchet` | `emit_expr +1`, `emit_stmt +1`, `intrinsics +4`, `mod.rs +10`, `reclamation +35` over budget | **pre-existing at HEAD**: the same counts reproduce from `git show HEAD:<file>`; `reclamation.rs` is another agent's uncommitted work |
+| `abv_runner_parity::ptx_affine_reads...` | shift-count bound diagnostic | GPU/PTX suite, untouched |
+| `rbv_router::router_smoke_gate` | `LinkError: Import #1 module="env" function="free": requires a callable` (Node host) | wasm host import surface, untouched |
+| `tier2_payload_abi::tier2_list_payload_result_through_let` | `Count#` requires `op Count` on `Result<List<Int>, Int>` | op/protocol resolution gap, untouched |
+| `stdlib_header_conformance` | the numeric-`SysCall#` scanner counted a COMMENT | **introduced by the syscall wave, fixed here** |
+| `wasm32_parity::wasm32_and_native_agree_on_the_exit_status` | wasm trap at `txn_entry`, exit 120 | wasm backend, untouched |
+| `reclamation_runtime::repeated_scopes_preserve_bounded_tail_execution` | exit 3 | `reclamation.rs` is another agent's in-flight work |
+| `thread_pin::*` (3 tests) | `SIGTERM` | the operator's timeout killed the run, not a failure |
+
+The full run was truncated at 3500 s; `tier1_corpus_compiles_links_and_runs`
+reported SLOW (passing) at 1211 s with the device fixture moved out.
+
+---
+
 ## 2026-12-09 — generic struct literal materialises the BASE layout while the projection reads the MONO layout (OPEN)
 
 Found by `bash scripts/cross_target_output.sh` on the full corpus: the tier1

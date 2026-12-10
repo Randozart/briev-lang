@@ -120,7 +120,7 @@ pub fn walk_stmt_mut<F: FnMut(&mut HirExpr)>(stmt: &mut HirStmt, f: &mut F) {
         HirStmtKind::Tail(expr)
         | HirStmtKind::Check(expr)
         | HirStmtKind::Expression(expr)
-        | HirStmtKind::Gate(expr) => walk_expr_mut(expr, f),
+        | HirStmtKind::Wait(expr) => walk_expr_mut(expr, f),
         HirStmtKind::Guarded(cond, body) => {
             walk_expr_mut(cond, f);
             walk_body_mut(body, f);
@@ -154,6 +154,8 @@ pub fn walk_stmt_mut<F: FnMut(&mut HirExpr)>(stmt: &mut HirStmt, f: &mut F) {
         | HirStmtKind::MetadataAssignment(_, _)
         | HirStmtKind::InlineAsm { .. }
         | HirStmtKind::InlineDefn(_)
+        | HirStmtKind::Gate(_)
+        | HirStmtKind::Wait(_)
         | HirStmtKind::Other(_) => {}
     }
 }
@@ -320,7 +322,7 @@ pub fn walk_stmt<F: FnMut(&HirExpr)>(stmt: &HirStmt, f: &mut F) {
         HirStmtKind::Tail(expr)
         | HirStmtKind::Check(expr)
         | HirStmtKind::Expression(expr)
-        | HirStmtKind::Gate(expr) => walk_expr(expr, f),
+        | HirStmtKind::Wait(expr) => walk_expr(expr, f),
         HirStmtKind::Guarded(cond, body) => {
             walk_expr(cond, f);
             walk_body(body, f);
@@ -354,6 +356,8 @@ pub fn walk_stmt<F: FnMut(&HirExpr)>(stmt: &HirStmt, f: &mut F) {
         | HirStmtKind::MetadataAssignment(_, _)
         | HirStmtKind::InlineAsm { .. }
         | HirStmtKind::InlineDefn(_)
+        | HirStmtKind::Gate(_)
+        | HirStmtKind::Wait(_)
         | HirStmtKind::Other(_) => {}
     }
 }

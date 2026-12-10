@@ -142,7 +142,7 @@ pub fn walk_stmts<F: FnMut(&mut Expr)>(stmts: &mut [Statement], f: &mut F) {
                 }
             }
             Statement::Tail(e) => walk_expr(e, f),
-            Statement::Check(e) | Statement::Gate(e) => walk_expr(e, f),
+            Statement::Check(e) | Statement::Gate(e) | Statement::Wait(e) => walk_expr(e, f),
             Statement::Guarded(cond, body) => {
                 walk_expr(cond, f);
                 walk_stmts(body, f);

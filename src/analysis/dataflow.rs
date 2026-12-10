@@ -243,6 +243,9 @@ impl<'a> DataflowAnalyzer<'a> {
             Statement::Gate(cond) => {
                 self.extract_ids_recursive(cond, ids);
             }
+            Statement::Wait(cond) => {
+                self.extract_ids_recursive(cond, ids);
+            }
             Statement::Trap | Statement::Halt => {}
             Statement::Break => {}
             Statement::Expression(expr) => {

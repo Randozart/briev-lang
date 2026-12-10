@@ -146,7 +146,7 @@ fn walk_stmt_for_storage(s: &HirStmt, out: &mut HashMap<String, SpawnStorage>) {
         HirStmtKind::Term(Some(e)) | HirStmtKind::EndProgram(Some(e)) | HirStmtKind::Tail(e) => {
             walk_expr_for_storage(e, out);
         }
-        HirStmtKind::Expression(e) | HirStmtKind::Gate(e) => walk_expr_for_storage(e, out),
+        HirStmtKind::Expression(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => walk_expr_for_storage(e, out),
         HirStmtKind::Guarded(_, body) => {
             for s in body {
                 walk_stmt_for_storage(s, out);
@@ -407,7 +407,7 @@ fn walk_stmt(stmt: &HirStmt, multiplier: i64, ctx: &mut WalkCtx, sink: &mut Sink
         HirStmtKind::Term(Some(e)) | HirStmtKind::EndProgram(Some(e)) | HirStmtKind::Tail(e) => {
             walk_expr(e, multiplier, ctx, sink)
         }
-        HirStmtKind::Expression(e) | HirStmtKind::Gate(e) => walk_expr(e, multiplier, ctx, sink),
+        HirStmtKind::Expression(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => walk_expr(e, multiplier, ctx, sink),
         HirStmtKind::FreeHint(_) | HirStmtKind::KeepHint(_) => {}
         HirStmtKind::Let { expr: Some(e), .. } => walk_expr(e, multiplier, ctx, sink),
         _ => {}

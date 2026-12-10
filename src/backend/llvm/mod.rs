@@ -314,8 +314,8 @@ fn collect_called_names_stmt(s: &Statement, out: &mut std::collections::HashSet<
         // would UNDER-approximate the raw-memory set (a defn reaching
         // SysCall# only from a match arm/foreach/check would keep the
         // argmemonly lie). Cover every statement that carries expressions.
-        Statement::Check(e) | Statement::Gate(e) | Statement::Tail(e) => {
-            collect_called_names_expr(e, out);
+        Statement::Check(e) | Statement::Gate(e) | Statement::Wait(e) | Statement::Tail(e) => {
+            collect_called_names_expr(e, out)
         }
         Statement::EndProgram(Some(e)) | Statement::Rollback(Some(e)) => {
             collect_called_names_expr(e, out);
@@ -743,7 +743,9 @@ fn collect_bytes_stmt(
         }
         Statement::Term(Some(expr)) | Statement::Tail(expr) => collect_bytes_expr(expr, seen, out),
         Statement::Assign(_, rhs) => collect_bytes_expr(rhs, seen, out),
-        Statement::Expression(e) | Statement::Gate(e) => collect_bytes_expr(e, seen, out),
+        Statement::Expression(e) | Statement::Gate(e) | Statement::Wait(e) => {
+            collect_bytes_expr(e, seen, out)
+        }
         Statement::Guarded(_, body) | Statement::Block(body) | Statement::SyncBlock(body) => {
             for s in body {
                 collect_bytes_stmt(s, seen, out);
@@ -874,7 +876,9 @@ fn collect_masks_stmt(
             collect_masks_expr(expr, seen, out)
         }
         Statement::Assign(_, rhs) => collect_masks_expr(rhs, seen, out),
-        Statement::Expression(e) | Statement::Gate(e) => collect_masks_expr(e, seen, out),
+        Statement::Expression(e) | Statement::Gate(e) | Statement::Wait(e) => {
+            collect_masks_expr(e, seen, out)
+        }
         Statement::Guarded(_, body) | Statement::Block(body) | Statement::SyncBlock(body) => {
             for s in body {
                 collect_masks_stmt(s, seen, out);
@@ -1087,6 +1091,7 @@ fn collect_strings_stmt(
             collect_strings_expr(value, seen, out);
         }
         Statement::FreeHint(_) | Statement::KeepHint(_) | Statement::Trap | Statement::Halt => {}
+        Statement::Wait(e) => collect_strings_expr(e, seen, out),
         Statement::Break => {}
         Statement::Expression(e) => {
             collect_strings_expr(e, seen, out);

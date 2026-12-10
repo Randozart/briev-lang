@@ -220,7 +220,7 @@ fn stmt_needs_state(stmt: &HirStmt, ctx: &Ctx<'_>) -> bool {
         }
         HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e)
+        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
         | HirStmtKind::Expression(e) => rec(e),
         HirStmtKind::Guarded(cond, body) => rec(cond) || rec_stmts(body),
         HirStmtKind::Block(body)
@@ -440,7 +440,7 @@ fn collect_stmt_local(s: &HirStmt, out: &mut HashSet<String>) {
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e)
+        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
         | HirStmtKind::Expression(e) => collect_expr_locals(e, out),
         _ => {}
     }

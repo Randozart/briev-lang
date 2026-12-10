@@ -15182,7 +15182,7 @@ fn hir_stmt_lossless(stmt: &crate::hir::stmt::HirStmt) -> bool {
         K::Assign(a, b) => expr(a) && expr(b),
         K::ArrowAssign { target, value, .. } => target.as_ref().map_or(true, expr) && expr(value),
         K::Term(e) | K::EndProgram(e) | K::Rollback(e) => e.as_ref().map_or(true, expr),
-        K::Tail(e) | K::Check(e) | K::Expression(e) | K::Gate(e) => expr(e),
+        K::Tail(e) | K::Check(e) | K::Expression(e) | K::Gate(e) | K::Wait(e) => expr(e),
         K::Guarded(c, b) => expr(c) && body(b),
         K::Block(b) | K::SyncBlock(b) | K::Defer(b) | K::Mutex(b) => body(b),
         K::Foreach { list, body: b, .. } => expr(list) && body(b),

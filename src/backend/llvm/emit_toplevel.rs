@@ -4095,7 +4095,8 @@ impl LlvmBackend {
             | Statement::Term(Some(e))
             | Statement::Tail(e)
             | Statement::EndProgram(Some(e))
-            | Statement::Gate(e) => Self::has_observable_expr(e, observable),
+            | Statement::Gate(e)
+            | Statement::Wait(e) => Self::has_observable_expr(e, observable),
             Statement::Assign(_, e) => Self::has_observable_expr(e, observable),
             Statement::Guarded(_, body) | Statement::Block(body) => body
                 .iter()

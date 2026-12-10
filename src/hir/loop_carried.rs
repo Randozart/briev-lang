@@ -77,7 +77,7 @@ fn statement_reads(stmt: &HirStmt, field: &str) -> bool {
         HirStmtKind::Guarded(cond, body) => {
             expr_reads(cond, field) || body.iter().any(|s| statement_reads(s, field))
         }
-        HirStmtKind::Gate(e) | HirStmtKind::Check(e) => expr_reads(e, field),
+        HirStmtKind::Gate(e) | HirStmtKind::Wait(e) | HirStmtKind::Check(e) => expr_reads(e, field),
         HirStmtKind::Block(b) => b.iter().any(|s| statement_reads(s, field)),
         _ => false,
     }

@@ -462,17 +462,50 @@ fn scan_numeric_syscall_args(root: &Path) -> Vec<String> {
             let src = std::fs::read_to_string(&path).ok()?;
             let hits = src
                 .lines()
-                .filter_map(|line| {
-                    let at = line.find("SysCall#(")? + "SysCall#(".len();
-                    let rest = line[at..].trim_start();
-                    let digit = rest.starts_with(|c: char| c.is_ascii_digit() || c == '-');
-                    digit.then(|| format!("{}:{}", path.display(), line.trim()))
-                })
+                .filter(|line| numeric_syscall_offence(line))
+                .map(|line| format!("{}:{}", path.display(), line.trim()))
                 .collect::<Vec<_>>();
             Some(hits)
         })
         .flatten()
         .collect()
+}
+
+/// Whether one source line calls `SysCall#` with a raw numeric first argument.
+///
+/// 2026-12-10: the scan is line-based and used to ignore comments, so the
+/// provenance note how the migration gets documented — `// this used
+/// SysCall#(7, ...)` — counted as a violation and the gate rejected its own
+/// documentation (`lib/std/os/poll.bv:40`). The rule is about call sites; a
+/// comment cannot call anything. The predicate is separate so the ambiguous
+/// inputs have a test (`numeric_syscall_classifier_ignores_comments`).
+fn numeric_syscall_offence(line: &str) -> bool {
+    let Some(found) = line.find("SysCall#(") else {
+        return false;
+    };
+    // A `//` before the call means the whole call is inside a comment.
+    if line[..found].contains("//") {
+        return false;
+    }
+    let rest = line[found + "SysCall#(".len()..].trim_start();
+    rest.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+}
+
+#[test]
+fn numeric_syscall_classifier_ignores_comments() {
+    // Real call sites with a number are the defect the ratchet exists for.
+    assert!(numeric_syscall_offence("let a = SysCall#(45, p, n);"));
+    assert!(numeric_syscall_offence("SysCall#(-1)"));
+    // Op names are the portable spelling.
+    assert!(!numeric_syscall_offence("let a = SysCall#(\"Recv\", p, n);"));
+    // Comments are documentation, never call sites — including the migration
+    // provenance note that made this gate fail on its own history.
+    assert!(!numeric_syscall_offence(
+        "// 2026-12-09: this used `SysCall#(7, ...)` — the x86_64 number"
+    ));
+    assert!(!numeric_syscall_offence("    // SysCall#(7, ...)"));
+    // An unrelated line is not an offence.
+    assert!(!numeric_syscall_offence("let x = 1;"));
 }
 
 #[test]

@@ -72,6 +72,7 @@ impl Annotator {
                     self.collect_calls_from_body(statements, calls);
                 }
                 Statement::Gate(cond) => self.collect_calls_from_expr(cond, calls),
+                Statement::Wait(cond) => self.collect_calls_from_expr(cond, calls),
                 Statement::Trap | Statement::Halt => {}
                 Statement::Break => {}
                 Statement::Term(val) => {
@@ -485,6 +486,9 @@ impl Annotator {
             }
             Statement::Gate(cond) => {
                 format!("{}[{}];\n", spaces, self.format_expr(cond))
+            }
+            Statement::Wait(cond) => {
+                format!("{}wait {};\n", spaces, self.format_expr(cond))
             }
             Statement::Term(val) => {
                 let val_str = val

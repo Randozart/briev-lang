@@ -61,6 +61,9 @@ pub enum HirStmtKind {
     Yield,
     EndProgram(Option<HirExpr>),
     Gate(HirExpr),
+    /// 2026-12-09 (W6, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// `wait <e>;` — a timing gate.
+    Wait(HirExpr),
     Rollback(Option<HirExpr>),
     FreeHint(String),
     KeepHint(String),

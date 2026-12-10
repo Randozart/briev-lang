@@ -36,7 +36,7 @@ fn walk_stmt(stmt: &HirStmt, f: &mut dyn FnMut(&HirExpr)) {
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e)
+        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
         | HirStmtKind::Expression(e) => rec(e, f),
         HirStmtKind::Guarded(c, b) => {
             rec(c, f);

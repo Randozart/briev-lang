@@ -161,7 +161,7 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &T
         }
         HirStmtKind::Tail(e)
         | HirStmtKind::Expression(e)
-        | HirStmtKind::Gate(e)
+        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
         | HirStmtKind::Check(e) => annotate_expr(e, env, returns, facts),
         HirStmtKind::Guarded(cond, body) => {
             annotate_expr(cond, env, returns, facts);

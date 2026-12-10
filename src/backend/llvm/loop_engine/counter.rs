@@ -3115,6 +3115,7 @@ impl LlvmBackend {
                 | Statement::Halt
                 | Statement::Check(_)
                 | Statement::Gate(_)
+                | Statement::Wait(_)
                 | Statement::Rollback(_)
                 | Statement::SyncBlock(_)
                 | Statement::Open(..)

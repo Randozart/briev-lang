@@ -492,6 +492,8 @@ impl fmt::Display for Statement {
                 Ok(())
             }
             Statement::Gate(cond) => write!(f, "[{}];", cond),
+            // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+            Statement::Wait(e) => write!(f, "wait {};", e),
             Statement::Expression(expr) => write!(f, "{};", expr),
             Statement::Expect(expr) => write!(f, "expect {};", expr),
             Statement::Block(stmts) => {

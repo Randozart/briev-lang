@@ -196,6 +196,12 @@ const HIGH_RISK_FIXTURES: &[&str] = &[
     "string_concat_probe",
     "enum_local_return",
     "enum_state_lifetime",
+    // 2026-12-10: `wait` is the first statement whose HIR arm once emitted
+    // NOTHING while the AST arm evaluated the condition, so the default HIR
+    // lane dropped the observable clock read (plan
+    // 2026-12-10-w6-wait-gate-and-statement-equality.md). The pin holds the
+    // `briev_clock_monotonic_ns` call inside @main.
+    "wait_timing_gate",
 ];
 
 /// Report the first differing line, so a drift message names the change.
@@ -228,8 +234,21 @@ fn first_difference(expected: &str, actual: &str) -> String {
 /// until this commit, so a fresh checkout had zero pins: the sweep "passed"
 /// every fixture it never checked and then failed its own floor. A missing
 /// pin is an unguarded codegen path.
+/// 2026-12-10: under `UPDATE_SKELETONS=1` the sweep used to race the refresh:
+/// both tests run on threads, so the sweep read pins the refresh had not yet
+/// rewritten and the refresh run failed at its own gate. Now the sweep states
+/// loudly that it validated NOTHING in update mode, and the operator runs it
+/// again without the variable — the alternative (silently passing) is exactly
+/// the "gate that inspects nothing" this file exists to prevent.
 #[test]
 fn ir_skeleton_sweep() {
+    if std::env::var("UPDATE_SKELETONS").is_ok() {
+        eprintln!(
+            "SKIP: UPDATE_SKELETONS is set — this run REWROTE the pins and did not \
+             validate them. Re-run without UPDATE_SKELETONS=1 for the verdict."
+        );
+        return;
+    }
     let mut pinned = 0;
     let mut failures: Vec<String> = Vec::new();
 

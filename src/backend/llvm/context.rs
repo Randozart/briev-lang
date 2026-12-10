@@ -1031,9 +1031,9 @@ fn collect_free_stmts(
             crate::ast::Statement::Term(Some(v))
             | crate::ast::Statement::EndProgram(Some(v))
             | crate::ast::Statement::Tail(v) => collect_free_expr(v, bound, free),
-            crate::ast::Statement::Expression(v) | crate::ast::Statement::Gate(v) => {
-                collect_free_expr(v, bound, free)
-            }
+            crate::ast::Statement::Expression(v)
+            | crate::ast::Statement::Gate(v)
+            | crate::ast::Statement::Wait(v) => collect_free_expr(v, bound, free),
             crate::ast::Statement::Assign(_, v) => collect_free_expr(v, bound, free),
             _ => {}
         }

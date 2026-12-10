@@ -119,7 +119,7 @@ fn collect_stmt(facts: &mut HirSinkFacts, callable: &HirCallable, stmt: &HirStmt
             );
             scan_expr(facts, expr);
         }
-        HirStmtKind::Check(expr) | HirStmtKind::Expression(expr) | HirStmtKind::Gate(expr) => {
+        HirStmtKind::Check(expr) | HirStmtKind::Expression(expr) | HirStmtKind::Gate(expr) | HirStmtKind::Wait(expr) => {
             scan_expr(facts, expr)
         }
         HirStmtKind::Guarded(cond, body) => {

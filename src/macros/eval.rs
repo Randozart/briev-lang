@@ -849,6 +849,11 @@ fn evaluate_stage_stmt(
             eval_nav_chain(guard, program, universe, stage, scope, sandbox, pm)?;
             Ok(None)
         }
+        // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+        Statement::Wait(cond) => {
+            eval_nav_chain(cond, program, universe, stage, scope, sandbox, pm)?;
+            Ok(None)
+        }
         // 2026-07-23: Term — evaluate and return the expression value.
         Statement::Term(opt) => {
             let val = match opt {
@@ -2499,6 +2504,7 @@ fn resolve_dollar_refs_in_stmt(stmt: &mut Statement, scope: &Scope) -> Result<()
             Ok(())
         }
         Statement::Gate(cond) => resolve_dollar_refs_in_expr(cond, scope),
+        Statement::Wait(cond) => resolve_dollar_refs_in_expr(cond, scope),
         Statement::Block(stmts)
         | Statement::SyncBlock(stmts)
         | Statement::Defer(stmts)

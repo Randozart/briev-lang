@@ -322,6 +322,11 @@ impl Reactor {
                 interp.eval_expr(cond)?;
                 Ok(StmtResult::Continue)
             }
+            // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+            Statement::Wait(cond) => {
+                interp.eval_expr(cond)?;
+                Ok(StmtResult::Continue)
+            }
             // 2026-08-13 (layout-keywords plan Phase 4): `trap;` — the abort
             // diagnostic stops the reactor (SPEC §8.8), mirroring the LLVM
             // `llvm.trap` + `unreachable` sequence.

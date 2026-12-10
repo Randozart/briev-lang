@@ -1313,6 +1313,8 @@ fn lower_stmt(statement: &Statement, ids: &mut IdSupply) -> HirStmt {
             HirStmtKind::EndProgram(expr.as_ref().map(|expr| lower_expr(expr, ids)))
         }
         Statement::Gate(expr) => HirStmtKind::Gate(lower_expr(expr, ids)),
+        // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+        Statement::Wait(expr) => HirStmtKind::Wait(lower_expr(expr, ids)),
         Statement::Rollback(expr) => {
             HirStmtKind::Rollback(expr.as_ref().map(|expr| lower_expr(expr, ids)))
         }

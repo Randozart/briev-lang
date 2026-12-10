@@ -1292,6 +1292,21 @@ fn emit_terminal_statement(
             None => None,
         },
         HirStmtKind::Gate(cond) => emit_gate_statement(backend, out, cond, indent),
+        // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+        // 2026-12-10: identical to the AST lane (`emit_stmt.rs`): evaluate the
+        // condition so its emission side effects stay ordered (a
+        // `ClockMonotonicNs#()` read is observable), then discard the value.
+        // This arm previously emitted NOTHING while claiming it evaluated the
+        // condition, so the default HIR lane silently dropped the read.
+        // A real spin-until-true needs basic-block restructuring and is not
+        // part of this lowering.
+        HirStmtKind::Wait(cond) => match backend.emit_hir_operand(out, cond, indent) {
+            Some(_) => Some(TypedRegister {
+                name: backend.fun.gen_reg(),
+                ty: crate::ast::Type::void(),
+            }),
+            None => None,
+        },
         HirStmtKind::Rollback(_) => emit_rollback_statement(backend, out, indent),
         HirStmtKind::KeepHint(_) => Some(TypedRegister {
             name: backend.fun.gen_reg(),
@@ -1349,6 +1364,7 @@ pub(crate) fn emit_hir_statement(
         | HirStmtKind::Yield
         | HirStmtKind::Check(_)
         | HirStmtKind::Gate(_)
+        | HirStmtKind::Wait(_)
         | HirStmtKind::Rollback(_)
         | HirStmtKind::KeepHint(_)
         | HirStmtKind::FreeHint(_)

@@ -1,0 +1,17 @@
+// 2026-12-10 (W6, plan 2026-12-09-hardware-closure-and-allocation.md §3 W6):
+// `wait <e>;` — a timing gate. Execution may not proceed until `e` is true.
+//
+// This fixture pins two things:
+//   1. the condition is EVALUATED (not dropped) — `ClockMonotonicNs#()` is a
+//      volatile clock read, so its load must appear in the emitted IR in both
+//      the AST and HIR lanes;
+//   2. the program is otherwise unchanged by the gate — stdout is `42`.
+//
+// The condition is written as a value comparison rather than `true` on purpose:
+// a constant would let dead-code elimination erase the observable read and the
+// gate would pass while inspecting nothing.
+node main [beginprogram][true] {
+    wait ClockMonotonicNs#() / 1_000_000 > 0;
+    Print#(42);
+    endprogram 0;
+}

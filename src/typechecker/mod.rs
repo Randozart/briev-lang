@@ -3566,7 +3566,9 @@ fn elaborate_stmt(stmt: &mut Statement, ctx: &mut TypecheckContext, errors: &mut
         | Statement::Tail(e)
         | Statement::EndProgram(Some(e))
         | Statement::Rollback(Some(e)) => elaborate_expr(e, ctx, errors),
-        Statement::Expression(e) | Statement::Gate(e) => elaborate_expr(e, ctx, errors),
+        Statement::Expression(e) | Statement::Gate(e) | Statement::Wait(e) => {
+            elaborate_expr(e, ctx, errors)
+        }
         Statement::Check(cond) => {
             elaborate_expr(cond, ctx, errors);
             ctx.known_facts
@@ -5841,6 +5843,11 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
             infer_type_only(cond, ctx)?;
             Ok(())
         }
+        // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+        Statement::Wait(cond) => {
+            infer_type_only(cond, ctx)?;
+            Ok(())
+        }
         Statement::Block(stmts) => {
             for stmt in stmts {
                 infer_statement(stmt, ctx)?;
@@ -6330,6 +6337,7 @@ fn walk_scoped_stmts(
             | Statement::Check(_)
             | Statement::EndProgram(_)
             | Statement::Gate(_)
+            | Statement::Wait(_)
             | Statement::Expression(_)
             | Statement::Expect(_)
             | Statement::MetadataAssignment(..)
@@ -9452,7 +9460,8 @@ fn collect_body_exprs(stmts: &[Statement]) -> Vec<&Expr> {
                 | Statement::Tail(e)
                 | Statement::Rollback(Some(e))
                 | Statement::Check(e)
-                | Statement::Gate(e) => out.push(e),
+                | Statement::Gate(e)
+                | Statement::Wait(e) => out.push(e),
                 Statement::Guarded(g, body) => {
                     out.push(g);
                     walk(body, out);
@@ -9499,7 +9508,8 @@ fn isr_body_exprs(stmts: &[Statement]) -> Vec<&Expr> {
                 | Statement::Tail(e)
                 | Statement::Rollback(Some(e))
                 | Statement::Check(e)
-                | Statement::Gate(e) => out.push(e),
+                | Statement::Gate(e)
+                | Statement::Wait(e) => out.push(e),
                 Statement::Guarded(g, body) => {
                     out.push(g);
                     walk(body, out);
@@ -10534,7 +10544,7 @@ pub(crate) fn substitute_stmt_types(stmt: &mut Statement, subst: &HashMap<String
             }
         }
         Statement::Tail(e) => substitute_expr_types(e, subst),
-        Statement::Check(e) | Statement::Gate(e) | Statement::Expression(e) => {
+        Statement::Check(e) | Statement::Gate(e) | Statement::Wait(e) | Statement::Expression(e) => {
             substitute_expr_types(e, subst);
         }
         Statement::Guarded(c, body) => {
@@ -15843,5 +15853,57 @@ mod range_assignment_tests {
             msg.contains("keeps its bound for life") && msg.contains("0..64"),
             "the diagnostic must name the obligation: {msg}"
         );
+    }
+}
+
+#[cfg(test)]
+mod wait_condition_tests {
+    use super::{collect_body_exprs, isr_body_exprs, substitute_stmt_types};
+    use crate::ast::{Expr, Statement, Type};
+    use std::collections::HashMap;
+
+    /// Invariant 4 (`plans/2026-12-10-w6-wait-gate-and-statement-equality.md`):
+    /// the `wait` condition participates in expression collection and in type
+    /// substitution.
+    ///
+    /// Three collectors grouped `Check(e) | Gate(e)` and omitted `Wait(e)`
+    /// (2026-12-10), so the condition was invisible to expression collection and
+    /// generic substitution left `wait (x as T)` with the unresolved `T`. The
+    /// omissions were silent: the arms are grouped, so no exhaustiveness error.
+    #[test]
+    fn wait_condition_is_collected_and_substituted() {
+        let stmt = Statement::Wait(Expr::Identifier("clk".to_string()));
+
+        let ids = collect_body_exprs(std::slice::from_ref(&stmt));
+        assert!(
+            ids.iter()
+                .any(|e| matches!(e, Expr::Identifier(n) if n == "clk")),
+            "collect_body_exprs must yield the wait condition, got {ids:?}"
+        );
+
+        let isr = isr_body_exprs(std::slice::from_ref(&stmt));
+        assert!(
+            isr.iter()
+                .any(|e| matches!(e, Expr::Identifier(n) if n == "clk")),
+            "isr_body_exprs must yield the wait condition, got {isr:?}"
+        );
+
+        // A cast target is the only inline type a statement body carries, so it
+        // is the observable probe for substitution descending into `wait`.
+        let mut generic = Statement::Wait(Expr::Cast(
+            Box::new(Expr::Identifier("x".to_string())),
+            Type::Custom("T".to_string()),
+        ));
+        let mut subst = HashMap::new();
+        subst.insert("T".to_string(), Type::int());
+        substitute_stmt_types(&mut generic, &subst);
+        match generic {
+            Statement::Wait(Expr::Cast(_, ty)) => assert_eq!(
+                ty,
+                Type::int(),
+                "substitution must rewrite the wait condition's inline type"
+            ),
+            other => panic!("wait must stay a wait after substitution, got {other:?}"),
+        }
     }
 }

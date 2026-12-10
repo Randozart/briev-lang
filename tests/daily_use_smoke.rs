@@ -70,6 +70,16 @@ fn build_link_run(name: &str, slot: &str, env: &[(&str, &str)]) -> String {
 }
 
 /// Harness-profile non-panicking build + link + run over the tier1 corpus
+///
+/// 2026-12-10: this corpus RUNS every program it builds, so it is for
+/// EXECUTABLE programs only. A fixture whose emitted code cannot run in a
+/// hosted process belongs in `tests/fixtures/` and is verified by inspecting its
+/// IR (see `tests/test_device_register_file.rs`). An MMIO program is the
+/// canonical case: `device uart @ 0x40010000` emits a deliberate volatile access
+/// to an unmapped address, so running it SIGSEGVs — `device_register_file` sat
+/// in `tests/tier1/` and kept this gate red for one commit (2baf857ef).
+/// The assertion below is what catches that class: a build-and-run corpus turns
+/// "this program is not runnable" into a failure instead of a silent skip.
 /// (the one the corpus sweep uses to collect failures instead of aborting at
 /// the first).
 fn try_build_link_run(name: &str, slot: &str, env: &[(&str, &str)]) -> Result<String, String> {

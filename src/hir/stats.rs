@@ -114,7 +114,7 @@ fn count_stmt(stmt: &HirStmt, counts: &mut UnsupportedCounts) {
         HirStmtKind::EndProgram(expr) | HirStmtKind::Rollback(expr) => {
             count_opt_expr(expr.as_ref(), counts)
         }
-        HirStmtKind::Gate(expr) | HirStmtKind::TrgBinding { instance: expr, .. } => {
+        HirStmtKind::Gate(expr) | HirStmtKind::Wait(expr) | HirStmtKind::TrgBinding { instance: expr, .. } => {
             count_expr(expr, counts)
         }
         HirStmtKind::SyncBlock(body) | HirStmtKind::Defer(body) | HirStmtKind::Mutex(body) => {

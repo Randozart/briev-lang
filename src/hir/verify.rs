@@ -122,7 +122,7 @@ fn verify_stmt(stmt: &HirStmt, nodes: &mut BTreeSet<NodeId>) -> Result<(), Strin
         HirStmtKind::EndProgram(expr) | HirStmtKind::Rollback(expr) => {
             verify_opt_expr(expr.as_ref(), nodes)
         }
-        HirStmtKind::Gate(expr) | HirStmtKind::TrgBinding { instance: expr, .. } => {
+        HirStmtKind::Gate(expr) | HirStmtKind::Wait(expr) | HirStmtKind::TrgBinding { instance: expr, .. } => {
             verify_expr(expr, nodes)
         }
         HirStmtKind::SyncBlock(body) | HirStmtKind::Defer(body) | HirStmtKind::Mutex(body) => {
@@ -405,7 +405,7 @@ fn verify_one_stmt_types(
         HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
         | HirStmtKind::Expression(e)
-        | HirStmtKind::Gate(e) => verify_expr_types(e, env, universe, graph),
+        | HirStmtKind::Wait(e) => verify_expr_types(e, env, universe, graph),
         _ => Ok(()),
     }
 }

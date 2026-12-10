@@ -1199,6 +1199,9 @@ fn scan_for_state_identifiers(
             Statement::Gate(cond) => {
                 collect_state_identifiers(cond, state_fields, out);
             }
+            Statement::Wait(cond) => {
+                collect_state_identifiers(cond, state_fields, out);
+            }
             Statement::Term(Some(expr)) | Statement::Tail(expr) => {
                 collect_state_identifiers(expr, state_fields, out);
             }

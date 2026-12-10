@@ -85,7 +85,7 @@ fn weight_of_stmt(stmt: &HirStmt) -> u32 {
         HirStmtKind::Term(None) | HirStmtKind::EndProgram(None) => 1,
         HirStmtKind::Expression(e) => 1 + weight_of_expr(e),
         HirStmtKind::Guarded(cond, body) => 1 + weight_of_expr(cond) + weight_of_body(body),
-        HirStmtKind::Gate(e) => 1 + weight_of_expr(e),
+        HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => 1 + weight_of_expr(e),
         HirStmtKind::Block(b) => 1 + weight_of_body(b),
         HirStmtKind::Foreach { list, body, .. } => 1 + weight_of_expr(list) + weight_of_body(body),
         HirStmtKind::MetadataAssignment(..) => 1,

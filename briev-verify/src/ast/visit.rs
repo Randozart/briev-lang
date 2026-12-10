@@ -150,7 +150,7 @@ pub fn walk_stmts<F: FnMut(&Expr)>(stmts: &[Statement], f: &mut F) {
                 }
             }
             Statement::Tail(e) => walk_expr(e, f),
-            Statement::Check(e) | Statement::Gate(e) => walk_expr(e, f),
+            Statement::Check(e) | Statement::Gate(e) | Statement::Wait(e) => walk_expr(e, f),
             Statement::Guarded(cond, body) => {
                 walk_expr(cond, f);
                 walk_stmts(body, f);
@@ -225,6 +225,7 @@ pub fn walk_assign_pairs<F: FnMut(&Expr, &Expr)>(stmts: &[Statement], f: &mut F)
             | Statement::Rollback(_)
             | Statement::Check(_)
             | Statement::Gate(_)
+            | Statement::Wait(_)
             | Statement::Expression(_)
             | Statement::TrgBinding { .. }
             | Statement::Open(_, _)

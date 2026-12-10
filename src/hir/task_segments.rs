@@ -157,7 +157,7 @@ fn stmt_exprs(s: &HirStmt) -> Vec<&HirExpr> {
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::EndProgram(Some(e))
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e) => vec![e],
+        | HirStmtKind::Wait(e) => vec![e],
         HirStmtKind::Guarded(cond, _) => vec![cond],
         HirStmtKind::Foreach { list, .. } => vec![list],
         HirStmtKind::ArrowAssign { target, value, .. } => {
@@ -238,7 +238,7 @@ pub fn mentions_param_field(stmt: &HirStmt, params: &[String]) -> bool {
             | HirStmtKind::Rollback(Some(e))
             | HirStmtKind::EndProgram(Some(e))
             | HirStmtKind::Check(e)
-            | HirStmtKind::Gate(e) => expr_walk(e, params),
+            | HirStmtKind::Wait(e) => expr_walk(e, params),
             HirStmtKind::Guarded(cond, body) => {
                 expr_walk(cond, params) || body.iter().any(|s| stmt_exprs(s, params))
             }

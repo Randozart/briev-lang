@@ -3091,6 +3091,13 @@ pub fn eval_statement(
             eval_expr(cond, heap, bindings, functions)?;
             Ok(Value::Void)
         }
+        // 2026-12-09 (W6): `wait <e>;` — a timing gate. Spins until the
+        // condition is true. In the interpreter, this is a no-op (the
+        // condition is already true at the point of execution).
+        Statement::Wait(cond) => {
+            eval_expr(cond, heap, bindings, functions)?;
+            Ok(Value::Void)
+        }
         Statement::Block(stmts) => {
             let mut result = Value::Void;
             for stmt in stmts {

@@ -601,7 +601,7 @@ fn max_node(stmts: &[HirStmt]) -> u32 {
             HirStmtKind::ArrowAssign { value, .. }
             | HirStmtKind::Check(value)
             | HirStmtKind::Expression(value)
-            | HirStmtKind::Gate(value) => {
+            | HirStmtKind::Wait(value) => {
                 max = max.max(expr_max(value));
             }
             HirStmtKind::Tail(e) => max = max.max(expr_max(e)),
@@ -761,7 +761,7 @@ fn freed_sources(program: &HirProgram) -> HashMap<String, HashSet<String>> {
 fn freed_in(stmts: &[HirStmt], out: &mut HashSet<String>) {
     for st in stmts {
         match &st.kind {
-            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) => {
+            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => {
                 freed_expr(e, out)
             }
             HirStmtKind::Let { expr: Some(e), .. }
@@ -1838,7 +1838,7 @@ fn consumed_params(program: &HirProgram) -> HashMap<String, HashSet<usize>> {
 fn consumed_in(stmts: &[HirStmt], out: &mut HashSet<String>) {
     for s in stmts {
         match &s.kind {
-            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) => {
+            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => {
                 consumed_expr(e, out)
             }
             HirStmtKind::Let { expr: Some(e), .. } | HirStmtKind::Term(Some(e)) => {
@@ -2352,7 +2352,7 @@ fn rewrite_list(
                 }
                 out.push(s);
             }
-            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) => {
+            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => {
                 uses(e, owned, ctx);
                 out.push(s);
             }

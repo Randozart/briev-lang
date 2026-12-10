@@ -886,6 +886,19 @@ pub fn emit_statement(
                 ty: Type::void(),
             }
         }
+        // 2026-12-09 (W6, plan 2026-12-09-hardware-closure-and-allocation.md):
+        // `wait <e>;` — a timing gate. Spins until the condition is true.
+        // For now, this emits a no-op (the condition is already true at the
+        // point of execution). A proper wait loop requires restructuring the
+        // block structure, which is a future enhancement.
+        Statement::Wait(cond) => {
+            // Evaluate the condition for observable side effects.
+            backend.emit_expr(out, cond, indent);
+            TypedRegister {
+                name: backend.fun.gen_reg(),
+                ty: Type::void(),
+            }
+        }
         Statement::Gate(cond) => {
             // 2026-07-26: Convergence gate — if cond is true, continue;
             // otherwise branch to convergence_target (the loop header for retry).

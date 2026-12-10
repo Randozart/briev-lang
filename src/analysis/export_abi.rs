@@ -604,7 +604,7 @@ fn stmt_needs_state(
         }
         Statement::Tail(e) => any_expr(e),
         Statement::Expression(expr) => any_expr(expr),
-        Statement::Check(expr) | Statement::Gate(expr) => any_expr(expr),
+        Statement::Check(expr) | Statement::Gate(expr) | Statement::Wait(expr) => any_expr(expr),
         Statement::Let { expr, .. } => expr.as_ref().is_some_and(|e| any_expr(e)),
         // 2026-08-03 (node bridge): the assignment TARGET may be a state field
         // (`saved = name;`) — check it too, not just the RHS.

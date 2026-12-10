@@ -309,6 +309,8 @@ pub fn stmt(s: &HirStmt) -> Option<Statement> {
         HirStmtKind::Yield => Statement::Yield,
         HirStmtKind::EndProgram(e) => Statement::EndProgram(opt_expr(e)?),
         HirStmtKind::Gate(e) => Statement::Gate(expr(e)?),
+        // 2026-12-09 (W6): `wait <e>;` — a timing gate.
+        HirStmtKind::Wait(e) => Statement::Wait(expr(e)?),
         HirStmtKind::Rollback(e) => Statement::Rollback(opt_expr(e)?),
         HirStmtKind::FreeHint(n) => Statement::FreeHint(n.clone()),
         HirStmtKind::KeepHint(n) => Statement::KeepHint(n.clone()),

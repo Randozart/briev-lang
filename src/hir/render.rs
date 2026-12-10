@@ -200,7 +200,7 @@ fn render_stmt(out: &mut String, level: usize, stmt: &HirStmt) {
         HirStmtKind::Tail(expr)
         | HirStmtKind::Check(expr)
         | HirStmtKind::Expression(expr)
-        | HirStmtKind::Gate(expr) => {
+        | HirStmtKind::Wait(expr) => {
             line(
                 out,
                 level,
@@ -284,6 +284,7 @@ fn stmt_tag(kind: &HirStmtKind) -> &'static str {
         HirStmtKind::Yield => "yield",
         HirStmtKind::EndProgram(_) => "endprogram",
         HirStmtKind::Gate(_) => "gate",
+        HirStmtKind::Wait(_) => "wait",
         HirStmtKind::Rollback(_) => "rollback",
         HirStmtKind::FreeHint(_) => "free-hint",
         HirStmtKind::ReleaseOwned { .. } => "release-owned",

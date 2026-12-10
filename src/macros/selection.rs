@@ -478,6 +478,7 @@ pub fn stmt_tag(stmt: &Statement) -> &str {
         Statement::EndProgram(_) => "term!",
         Statement::Guarded(_, _) => "when",
         Statement::Gate(_) => "gate",
+        Statement::Wait(_) => "wait",
         Statement::Expression(_) => "expr",
         Statement::Block(_) => "block",
         Statement::MetadataAssignment(_, _) => "metadata",
