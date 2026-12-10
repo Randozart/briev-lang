@@ -3030,178 +3030,56 @@ fn emit_len(
 
 // ─── SysCall# — raw OS syscall ───────────────────────────────────────
 
-/// Resolve a PascalCase abstract op name to a syscall number.
+/// Resolve a PascalCase abstract op name to a syscall number for the target.
+///
 /// 2026-07-15: Single mapping table for all OS operations.
 /// 2026-09-13 (rv64 capability kernel): target-aware — riscv64 numbers
 /// differ from x86_64 for the same abstract op.
+/// 2026-12-09 (syscall-table-config): the table moved from two hand-written
+/// `match` blocks to `config/syscall-table.toml`. This function is now a thin
+/// lookup over the loaded table; a new chip is a TOML section + a triple→
+/// section mapping, NOT a Rust `match` arm. The `table_matches_headers` gate
+/// proves the table matches the target's actual headers (the retirement gate
+/// for header-derivation, Rule 24).
 pub(crate) fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
-    // 2026-11-20 (wave-5 W5-1): aarch64 Linux uses the SAME asm-generic
-    // syscall numbers as riscv64 (both derive from include/uapi/asm-generic/
-    // unistd.h). Before this branch aarch64 fell through to the x86_64
-    // table — every number wrong (Read 63 vs 0, Socket 198 vs 41), and the
-    // svc #0 asm arm had no x8 constraint, so the number never reached the
-    // kernel register file at all. aarch64 syscalls could not work.
-    if triple.starts_with("aarch64") || triple.starts_with("riscv64") {
-        // asm-generic Linux syscall numbers (riscv64 + aarch64)
-        return Some(match op {
-            "Read" => 63,
-            "Write" => 64,
-            "Open" => 56,
-            "Close" => 57,
-            "ClockMonotonic" => 113,
-            "Stat" => 179,
-            "FStat" => 80,
-            "LSeek" => 62,
-            "Mmap" => 222,
-            "Munmap" => 215,
-            "Mremap" => 216,
-            "Brk" => 214,
-            "RtSigAction" => 134,
-            "RtSigProcmask" => 135,
-            "IoCtl" => 29,
-            "Pipe" => 59,
-            "SchedYield" => 124,
-            "NanoSleep" => 101,
-            "GetPid" => 172,
-            "GetPPid" => 173,
-            "Socket" => 198,
-            "Connect" => 203,
-            "Accept" => 202,
-            "Send" => 211,
-            "Recv" => 207,
-            "SendTo" => 206,
-            "RecvFrom" => 209,
-            "Bind" => 200,
-            "Listen" => 201,
-            "Exit" => 93,
-            "Fcntl" => 25,
-            "FTruncate" => 46,
-            "GetCwd" => 17,
-            "ChDir" => 49,
-            "MkDir" => 34,
-            "RmDir" => 35,
-            "Unlink" => 36,
-            "Dup" => 22,
-            "Dup2" => 23,
-            "FSync" => 72,
-            "MkDt" => 33,
-            "ReadLink" => 78,
-            "ChMod" => 55,
-            "ChOwn" => 53,
-            "Clone" => 220,
-            "GetEgid" => 177,
-            "GetEuid" => 175,
-            "GetGid" => 176,
-            "GetPgid" => 180,
-            "GetSid" => 182,
-            "GetSockOpt" => 204,
-            "GetUid" => 174,
-            "Mlock" => 221,
-            "Mprotect" => 226,
-            "SetSockOpt" => 208,
-            "ShmGet" => 194,
-            "Shutdown" => 210,
-            "UMask" => 166,
-            "ShmAt" => 195,
-            "ShmDt" => 196,
-            "SemGet" => 193,
-            "SemOp" => 192,
-            "SemCtl" => 191,
-            "ClockGetTime" => 113,
-            "ClockSetTime" => 114,
-            "Futex" => 98,
-            "GetRandom" => 278,
-            "Openat" => 56,
-            "Membarrier" => 283,
-            "CopyFileRange" => 285,
-            "PRead" => 67,
-            "PWrite" => 68,
-            _ => return None,
-        });
-    } else if triple.starts_with("x86_64") {
-        // x86_64 Linux syscall numbers (asm/unistd_64.h)
-        Some(match op {
-            "Read" => 0,
-            "Write" => 1,
-            "Open" => 2,
-            "Close" => 3,
-            "ClockMonotonic" => 228,
-            "Stat" => 4,
-            "FStat" => 5,
-            "LSeek" => 8,
-            "Mmap" => 9,
-            "Munmap" => 11,
-            "Mremap" => 25,
-            "Brk" => 12,
-            "RtSigAction" => 13,
-            "RtSigProcmask" => 14,
-            "IoCtl" => 16,
-            "Pipe" => 22,
-            "SchedYield" => 24,
-            "NanoSleep" => 35,
-            "GetPid" => 39,
-            "GetPPid" => 40,
-            "Socket" => 41,
-            "Connect" => 42,
-            "Accept" => 43,
-            "Send" => 44,
-            "Recv" => 45,
-            "SendTo" => 44,
-            "RecvFrom" => 45,
-            "Bind" => 49,
-            "Listen" => 50,
-            "Exit" => 60,
-            "Fcntl" => 72,
-            "FTruncate" => 77,
-            "GetCwd" => 79,
-            "ChDir" => 80,
-            "MkDir" => 83,
-            "RmDir" => 84,
-            "Unlink" => 87,
-            "Dup" => 32,
-            "Dup2" => 33,
-            "FSync" => 74,
-            "MkDt" => 85,
-            "ReadLink" => 89,
-            "ChMod" => 90,
-            "ChOwn" => 92,
-            "Clone" => 56,
-            "GetEgid" => 108,
-            "GetEuid" => 107,
-            "GetGid" => 104,
-            "GetPgid" => 109,
-            "GetSid" => 124,
-            "GetSockOpt" => 55,
-            "GetUid" => 102,
-            "Mlock" => 149,
-            "Mprotect" => 10,
-            "SetSockOpt" => 54,
-            "ShmGet" => 29,
-            "Shutdown" => 48,
-            "UMask" => 95,
-            "ShmAt" => 30,
-            "ShmDt" => 31,
-            "SemGet" => 64,
-            "SemOp" => 65,
-            "SemCtl" => 66,
-            "ClockGetTime" => 228,
-            "ClockSetTime" => 229,
-            "Futex" => 202,
-            "GetRandom" => 318,
-            "Openat" => 257,
-            "Membarrier" => 324,
-            "CopyFileRange" => 326,
-            "PRead" => 17,
-            "PWrite" => 18,
-            _ => return None,
-        })
-    } else {
-        // 2026-11-20 (wave-5 W5-1): non-x86_64/riscv64/aarch64 triples have
-        // no inline-syscall ABI here — the caller (emit_syscall) treats
-        // None as an ordinary runtime-value argument, which pairs with the
-        // @briev_syscall C fallback.
-        None
-    }
+    let section = syscall_table_section(triple)?;
+    syscall_table_lookup(section, op)
+}
+
+/// Map a triple prefix to its syscall-table section name.
+///
+/// 2026-12-09 (syscall-table-config): the triple→section mapping lives in the
+/// `[lookup]` table of `config/syscall-table.toml`. A triple with no mapping
+/// (e.g. wasm32) returns `None` — the caller treats it as an ordinary
+/// runtime-value argument, which pairs with the `@briev_syscall` C fallback.
+fn syscall_table_section(triple: &str) -> Option<&'static str> {
+    static TABLE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        toml::from_str::<toml::Value>(include_str!("../../../config/syscall-table.toml")).unwrap()
+    });
+    let prefix = triple.split('-').next()?;
+    table.get("lookup")?.get(prefix)?.as_str()
+}
+
+/// Look up an op name in a syscall-table section.
+///
+/// 2026-12-09 (syscall-table-config): reads the section's
+/// `op = { n = N, hdr = "macro" }` rows and returns `n`. The `hdr` field is
+/// the header macro the row mirrors; `table_matches_headers`
+/// (tests/stdlib_header_conformance.rs) proves `n` equals `__NR_<hdr>` from the
+/// target's own `asm/unistd_64.h`, so the table is authored from the headers
+/// and never trusted as a transcription.
+///
+/// `None` means the op is not in the table for that target (or is x86_64-only
+/// and the target is asm-generic). The caller (`emit_syscall`) then emits an
+/// ordinary runtime value, and the user-facing fix is to use the portable op
+/// name (`Openat`, not `Open`) or add the row here.
+fn syscall_table_lookup(section: &str, op: &str) -> Option<i64> {
+    static TABLE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        toml::from_str::<toml::Value>(include_str!("../../../config/syscall-table.toml")).unwrap()
+    });
+    table.get(section)?.get(op)?.get("n")?.as_integer()
 }
 
 /// 2026-07-26: Emit SysCall# — first arg is op (Int raw number or PascalCase
@@ -5344,7 +5222,7 @@ mod syscall_table_tests {
             Some(64)
         );
         assert_eq!(
-            quoted_syscall_op(b"ClockMonotonic", "riscv64-unknown-linux-gnu"),
+            quoted_syscall_op(b"ClockGetTime", "riscv64-unknown-linux-gnu"),
             Some(113)
         );
     }
@@ -5367,6 +5245,98 @@ mod syscall_table_tests {
             quoted_syscall_op(&[0xff, 0xfe], "x86_64-unknown-linux-gnu"),
             None,
             "non-UTF8 bytes cannot name an op"
+        );
+    }
+
+    /// 2026-12-09 (syscall-table-config): the four ops the stdlib needs that
+    /// the old Rust `match` tables did not cover. Every expected value here is
+    /// the header's own number — the first authoring of this table from
+    /// `asm/unistd_64.h` corrected five inherited rows (asm-generic GetDents64
+    /// 26->61, Wait4 261->260, GetSockName 205->204, Mlock 221->228, and x86_64
+    /// GetPPid 40->110), so the pins below are header truth, not the old
+    /// transcription.
+    #[test]
+    fn table_covers_new_stdlib_ops() {
+        // GetSockName: 51 on x86_64, 204 on asm-generic.
+        assert_eq!(
+            resolve_syscall_number("GetSockName", "x86_64-unknown-linux-gnu"),
+            Some(51)
+        );
+        assert_eq!(
+            resolve_syscall_number("GetSockName", "aarch64-unknown-linux-gnu"),
+            Some(204)
+        );
+        // ExecVe: 59 on x86_64, 221 on asm-generic.
+        assert_eq!(
+            resolve_syscall_number("ExecVe", "x86_64-unknown-linux-gnu"),
+            Some(59)
+        );
+        assert_eq!(
+            resolve_syscall_number("ExecVe", "riscv64-unknown-linux-gnu"),
+            Some(221)
+        );
+        // Wait4: 61 on x86_64, 260 on asm-generic.
+        assert_eq!(
+            resolve_syscall_number("Wait4", "x86_64-unknown-linux-gnu"),
+            Some(61)
+        );
+        assert_eq!(
+            resolve_syscall_number("Wait4", "aarch64-unknown-linux-gnu"),
+            Some(260)
+        );
+        // GetDents64: 217 on x86_64, 61 on asm-generic.
+        assert_eq!(
+            resolve_syscall_number("GetDents64", "x86_64-unknown-linux-gnu"),
+            Some(217)
+        );
+        assert_eq!(
+            resolve_syscall_number("GetDents64", "riscv64-unknown-linux-gnu"),
+            Some(61)
+        );
+        // ExitGroup: 231 on x86_64, 94 on asm-generic (asm-generic DOES have
+        // exit_group — it was 26 rows into the table, not a synonym for exit).
+        assert_eq!(
+            resolve_syscall_number("ExitGroup", "x86_64-unknown-linux-gnu"),
+            Some(231)
+        );
+        assert_eq!(
+            resolve_syscall_number("ExitGroup", "aarch64-unknown-linux-gnu"),
+            Some(94)
+        );
+    }
+
+    /// 2026-12-09 (syscall-table-config): an op name that is NOT in the
+    /// table for the target resolves to `None` — the caller (emit_syscall)
+    /// falls through to ordinary value emission (a raw number or a String-
+    /// valued wrapper parameter). This is the pre-config behaviour preserved
+    /// for non-portable spellings; the diagnostic "add it to
+    /// config/syscall-table.toml" is the fix the user sees when a portable
+    /// spelling is missing from the table.
+    #[test]
+    fn unknown_op_is_none() {
+        // Not in the table at all.
+        assert_eq!(
+            resolve_syscall_number("NotAnOp", "x86_64-unknown-linux-gnu"),
+            None
+        );
+        // In the x86_64 table but not the asm-generic table (MkNod, SemGet).
+        assert_eq!(
+            resolve_syscall_number("MkNod", "aarch64-unknown-linux-gnu"),
+            None
+        );
+        assert_eq!(
+            resolve_syscall_number("Open", "aarch64-unknown-linux-gnu"),
+            None,
+            "asm-generic has no `open` — the portable spelling is Openat"
+        );
+        assert_eq!(
+            resolve_syscall_number("Openat", "aarch64-unknown-linux-gnu"),
+            Some(56)
+        );
+        // In the table but on a triple with no mapping (wasm32).
+        assert_eq!(
+            resolve_syscall_number("Read", "wasm32-unknown-unknown"),
+            None
         );
     }
 }

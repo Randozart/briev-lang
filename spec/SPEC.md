@@ -4611,6 +4611,33 @@ wrapper can thread a number — or the name — through as a parameter; it also
 means every op name the standard library uses must exist in every shipped
 target's table, which `syscall_table_tests` in the backend pins per triple.
 
+**The table is configuration.** `config/syscall-table.toml` holds one section
+per ABI family (`[x86_64]`, `[asm-generic]`) mapping an op name to `n` (the
+number) and `hdr` (the header macro it must equal). The compiler contains no
+numbers: `resolve_syscall_number` reads the section the triple names. Each row
+is authored from the target's own `asm/unistd_64.h` and re-proved on every
+commit — `stdlib_header_conformance::syscall_table_matches_installed_headers`
+compares `n == __NR_<hdr>` for every row against the installed cross headers, so
+a transcribed number cannot survive. This is what turns "the AI remembers that
+`getdents64` is 61" into a fact the machine checks.
+
+**The standard library names ops, never numbers.** `SysCall#(45, …)` is
+correct on exactly one ABI and silently wrong on the rest (`45` is `recvfrom`
+on x86_64 and `brk` on aarch64), and no constant makes it visible — so a raw
+numeric first argument is a review defect in `lib/std`. Two gates enforce the
+rule over a recursive walk of `lib/std`: no `SYS_*` constant survives, and no
+`SysCall#(<digits>` survives.
+
+**An op that some targets lack is not portable — pick the portable spelling.**
+`[x86_64]`-only rows exist for the legacy non-`*at` and `poll`/`fork` spellings
+(`Open`, `Stat`, `MkDir`, `Unlink`, `ReadLink`, `Poll`, `Fork`); on asm-generic
+they resolve to nothing. The portable spelling is the `*at` form with
+`AT_FDCWD` (`Openat`, `UnlinkAt`, `MkDirAt`), or the newer call that exists on
+every ABI — `PPoll` with a timespec and a NULL sigset IS `poll(2)`, and `Clone`
+with `SIGCHLD` and a null stack IS `fork(2)`. Choosing the portable spelling is
+the author's job; the table makes the choice visible instead of hiding it behind
+a number that happens to work on the development machine.
+
 ### 19.6 Foreign layouts
 
 Exact foreign field order, width, alignment, calling convention, and release policy live in GLUE/Data Briev configuration.

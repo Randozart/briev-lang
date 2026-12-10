@@ -36,10 +36,23 @@ defn poll_set(polls: PollSet, index: Int, fd: Int, events: Int) -> Void {
 
 // Finite waits only. EINTR is returned; the caller recomputes its deadline.
 // Clear prior events even on syscall failure, so stale readiness is not reused.
+//
+// 2026-12-09 (syscall-table-config): this used `SysCall#(7, ...)` — the x86_64
+// `poll(2)` number. asm-generic (aarch64/riscv64) has no `poll` syscall at all,
+// only `ppoll`, so the literal became a different syscall there and every wait
+// returned an error the caller read as "not ready". `ppoll` with a NULL sigset
+// IS `poll`, and it exists on every Linux ABI, so the portable spelling is
+// `PPoll` with the same relative timeout carried in a timespec.
 defn poll_wait(polls: PollSet, timeout_ms: Int) -> Int {
     when polls.address == 0 || timeout_ms < 0 || timeout_ms > I32_MAX { trap; };
     foreach index in 0..polls.count { Store#(polls.address + index * 8 + 6, 0, 2); };
-    term SysCall#(7, polls.address, polls.count, timeout_ms);
+    let stamp: Int = Malloc#(16) as Int;
+    when stamp == 0 { term -12; };
+    Store#(stamp, timeout_ms / 1000, 8);
+    Store#(stamp + 8, (timeout_ms % 1000) * 1000000, 8);
+    let ready: Int = SysCall#("PPoll", polls.address, polls.count, stamp, 0, 0);
+    Free#(stamp as Ptr);
+    term ready;
 };
 
 defn poll_events(polls: PollSet, index: Int) -> Int {

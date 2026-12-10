@@ -1,0 +1,218 @@
+# ===----------------------------------------------------------------------=== #
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# ===----------------------------------------------------------------------=== #
+# Syscall op-name -> per-target number table.
+#
+# THE COMPILER DERIVES THE NUMBER FROM THE TARGET; THE PROGRAM DECLARES THE OP
+# NAME. `SysCall#("Bind", ...)` is portable: the target's ABI fact (this table)
+# decides the number. A raw number (`SysCall#(49, ...)`) is correct only on the
+# triple it was written for (49 = bind on x86_64, chdir on aarch64), so the
+# op-name spelling is the primary surface and the raw number is the escape hatch.
+#
+# 2026-12-09 (syscall-table-config): the table moved here from two hand-written
+# Rust `match` blocks in `src/backend/llvm/intrinsics.rs`. A new chip is a TOML
+# section plus a triple->section mapping, NOT a Rust `match` arm.
+#
+# EVERY ROW CARRIES THE HEADER MACRO IT MIRRORS (`hdr`). The
+# `table_matches_headers` gate reads the target's own `asm/unistd_64.h` and
+# fails when `n` disagrees with `__NR_<hdr>`. The table is therefore never
+# transcribed by trust: it is authored from the headers and proven against them
+# on every commit. (The first authoring caught GetDents64 26/61, Wait4 261/260,
+# GetSockName 205/204, Mlock 221/228 and x86_64 GetPPid 40/110 in the inherited
+# Rust tables.)
+#
+# RETIREMENT GATE (Rule 24): when header-derivation (reading `asm/unistd_*.h`
+# from the target's sysroot at build time) is proven across all shipped
+# targets, this table retires into the compiler's derivation. Until then the
+# gate stands in for it.
+#
+# PORTABLE SPELLING. Rows under [asm-generic] exist only where the syscall
+# exists on aarch64/riscv64. `open`/`mkdir`/`unlink`/`rmdir`/`stat`/`pipe`/
+# `readlink`/`chmod`/`chown`/`dup2` have NO asm-generic equivalent: the portable
+# surface is the `*at` form (`Openat`, `MkDirAt`, `UnlinkAt`, ...) with
+# AT_FDCWD, and those are what the stdlib calls. The legacy spellings stay under
+# [x86_64] so a program that truly targets x86_64 can still name them.
+#
+# Triple prefixes map to sections:
+#   x86_64  -> [x86_64]       (asm/unistd_64.h)
+#   aarch64 -> [asm-generic]  (asm-generic/unistd.h, generated unistd_64.h)
+#   riscv64 -> [asm-generic]
+
+[x86_64]
+Accept = { n = 43, hdr = "accept" }
+Bind = { n = 49, hdr = "bind" }
+Brk = { n = 12, hdr = "brk" }
+ChDir = { n = 80, hdr = "chdir" }
+ChMod = { n = 90, hdr = "chmod" }
+ChOwn = { n = 92, hdr = "chown" }
+ClockGetTime = { n = 228, hdr = "clock_gettime" }
+ClockSetTime = { n = 227, hdr = "clock_settime" }
+Clone = { n = 56, hdr = "clone" }
+Clone3 = { n = 435, hdr = "clone3" }
+Close = { n = 3, hdr = "close" }
+Connect = { n = 42, hdr = "connect" }
+CopyFileRange = { n = 326, hdr = "copy_file_range" }
+Dup = { n = 32, hdr = "dup" }
+Dup2 = { n = 33, hdr = "dup2" }
+Dup3 = { n = 292, hdr = "dup3" }
+ExecVe = { n = 59, hdr = "execve" }
+Exit = { n = 60, hdr = "exit" }
+ExitGroup = { n = 231, hdr = "exit_group" }
+FChModAt = { n = 268, hdr = "fchmodat" }
+FChOwnAt = { n = 260, hdr = "fchownat" }
+FStat = { n = 5, hdr = "fstat" }
+FSync = { n = 74, hdr = "fsync" }
+FTruncate = { n = 77, hdr = "ftruncate" }
+Fcntl = { n = 72, hdr = "fcntl" }
+Fork = { n = 57, hdr = "fork" }
+Futex = { n = 202, hdr = "futex" }
+GetCwd = { n = 79, hdr = "getcwd" }
+GetDents64 = { n = 217, hdr = "getdents64" }
+GetEgid = { n = 108, hdr = "getegid" }
+GetEuid = { n = 107, hdr = "geteuid" }
+GetGid = { n = 104, hdr = "getgid" }
+GetPPid = { n = 110, hdr = "getppid" }
+GetPgid = { n = 121, hdr = "getpgid" }
+GetPid = { n = 39, hdr = "getpid" }
+GetRandom = { n = 318, hdr = "getrandom" }
+GetSid = { n = 124, hdr = "getsid" }
+GetSockName = { n = 51, hdr = "getsockname" }
+GetSockOpt = { n = 55, hdr = "getsockopt" }
+GetUid = { n = 102, hdr = "getuid" }
+Getrlimit = { n = 97, hdr = "getrlimit" }
+IoCtl = { n = 16, hdr = "ioctl" }
+LSeek = { n = 8, hdr = "lseek" }
+LStat = { n = 6, hdr = "lstat" }
+Listen = { n = 50, hdr = "listen" }
+Membarrier = { n = 324, hdr = "membarrier" }
+MkDir = { n = 83, hdr = "mkdir" }
+MkDirAt = { n = 258, hdr = "mkdirat" }
+MkNod = { n = 133, hdr = "mknod" }
+MkNodAt = { n = 259, hdr = "mknodat" }
+Mlock = { n = 149, hdr = "mlock" }
+Mmap = { n = 9, hdr = "mmap" }
+Mprotect = { n = 10, hdr = "mprotect" }
+Mremap = { n = 25, hdr = "mremap" }
+Munlock = { n = 150, hdr = "munlock" }
+Munmap = { n = 11, hdr = "munmap" }
+NanoSleep = { n = 35, hdr = "nanosleep" }
+Open = { n = 2, hdr = "open" }
+Openat = { n = 257, hdr = "openat" }
+PPoll = { n = 271, hdr = "ppoll" }
+PRead = { n = 17, hdr = "pread64" }
+PWrite = { n = 18, hdr = "pwrite64" }
+Pipe = { n = 22, hdr = "pipe" }
+Pipe2 = { n = 293, hdr = "pipe2" }
+Poll = { n = 7, hdr = "poll" }
+Read = { n = 0, hdr = "read" }
+ReadLink = { n = 89, hdr = "readlink" }
+ReadLinkAt = { n = 267, hdr = "readlinkat" }
+Recv = { n = 45, hdr = "recvfrom" }
+RecvFrom = { n = 45, hdr = "recvfrom" }
+RmDir = { n = 84, hdr = "rmdir" }
+RtSigAction = { n = 13, hdr = "rt_sigaction" }
+RtSigProcmask = { n = 14, hdr = "rt_sigprocmask" }
+SchedYield = { n = 24, hdr = "sched_yield" }
+SemCtl = { n = 66, hdr = "semctl" }
+SemGet = { n = 64, hdr = "semget" }
+SemOp = { n = 65, hdr = "semop" }
+Send = { n = 44, hdr = "sendto" }
+SendTo = { n = 44, hdr = "sendto" }
+SetSockOpt = { n = 54, hdr = "setsockopt" }
+Setrlimit = { n = 160, hdr = "setrlimit" }
+ShmAt = { n = 30, hdr = "shmat" }
+ShmDt = { n = 67, hdr = "shmdt" }
+ShmGet = { n = 29, hdr = "shmget" }
+Shutdown = { n = 48, hdr = "shutdown" }
+Socket = { n = 41, hdr = "socket" }
+SocketPair = { n = 53, hdr = "socketpair" }
+Stat = { n = 4, hdr = "stat" }
+Statx = { n = 332, hdr = "statx" }
+UMask = { n = 95, hdr = "umask" }
+Unlink = { n = 87, hdr = "unlink" }
+UnlinkAt = { n = 263, hdr = "unlinkat" }
+Wait4 = { n = 61, hdr = "wait4" }
+Write = { n = 1, hdr = "write" }
+
+[asm-generic]
+Accept = { n = 202, hdr = "accept" }
+Bind = { n = 200, hdr = "bind" }
+Brk = { n = 214, hdr = "brk" }
+ChDir = { n = 49, hdr = "chdir" }
+ClockGetTime = { n = 113, hdr = "clock_gettime" }
+ClockSetTime = { n = 112, hdr = "clock_settime" }
+Clone = { n = 220, hdr = "clone" }
+Clone3 = { n = 435, hdr = "clone3" }
+Close = { n = 57, hdr = "close" }
+Connect = { n = 203, hdr = "connect" }
+CopyFileRange = { n = 285, hdr = "copy_file_range" }
+Dup = { n = 23, hdr = "dup" }
+Dup3 = { n = 24, hdr = "dup3" }
+ExecVe = { n = 221, hdr = "execve" }
+Exit = { n = 93, hdr = "exit" }
+ExitGroup = { n = 94, hdr = "exit_group" }
+FChModAt = { n = 53, hdr = "fchmodat" }
+FChOwnAt = { n = 54, hdr = "fchownat" }
+FStat = { n = 80, hdr = "fstat" }
+FSync = { n = 82, hdr = "fsync" }
+FTruncate = { n = 46, hdr = "ftruncate" }
+Fcntl = { n = 25, hdr = "fcntl" }
+Futex = { n = 98, hdr = "futex" }
+GetCwd = { n = 17, hdr = "getcwd" }
+GetDents64 = { n = 61, hdr = "getdents64" }
+GetEgid = { n = 177, hdr = "getegid" }
+GetEuid = { n = 175, hdr = "geteuid" }
+GetGid = { n = 176, hdr = "getgid" }
+GetPPid = { n = 173, hdr = "getppid" }
+GetPgid = { n = 155, hdr = "getpgid" }
+GetPid = { n = 172, hdr = "getpid" }
+GetRandom = { n = 278, hdr = "getrandom" }
+GetSid = { n = 156, hdr = "getsid" }
+GetSockName = { n = 204, hdr = "getsockname" }
+GetSockOpt = { n = 209, hdr = "getsockopt" }
+GetUid = { n = 174, hdr = "getuid" }
+Getrlimit = { n = 163, hdr = "getrlimit" }
+IoCtl = { n = 29, hdr = "ioctl" }
+LSeek = { n = 62, hdr = "lseek" }
+Listen = { n = 201, hdr = "listen" }
+Membarrier = { n = 283, hdr = "membarrier" }
+MkDirAt = { n = 34, hdr = "mkdirat" }
+Mlock = { n = 228, hdr = "mlock" }
+Mmap = { n = 222, hdr = "mmap" }
+Mprotect = { n = 226, hdr = "mprotect" }
+Mremap = { n = 216, hdr = "mremap" }
+Munlock = { n = 229, hdr = "munlock" }
+Munmap = { n = 215, hdr = "munmap" }
+NanoSleep = { n = 101, hdr = "nanosleep" }
+Openat = { n = 56, hdr = "openat" }
+PPoll = { n = 73, hdr = "ppoll" }
+PRead = { n = 67, hdr = "pread64" }
+PWrite = { n = 68, hdr = "pwrite64" }
+Pipe2 = { n = 59, hdr = "pipe2" }
+Read = { n = 63, hdr = "read" }
+ReadLinkAt = { n = 78, hdr = "readlinkat" }
+Recv = { n = 207, hdr = "recvfrom" }
+RecvFrom = { n = 207, hdr = "recvfrom" }
+RtSigAction = { n = 134, hdr = "rt_sigaction" }
+RtSigProcmask = { n = 135, hdr = "rt_sigprocmask" }
+SchedYield = { n = 124, hdr = "sched_yield" }
+Send = { n = 206, hdr = "sendto" }
+SendTo = { n = 206, hdr = "sendto" }
+SetSockOpt = { n = 208, hdr = "setsockopt" }
+Setrlimit = { n = 164, hdr = "setrlimit" }
+Shutdown = { n = 210, hdr = "shutdown" }
+Socket = { n = 198, hdr = "socket" }
+SocketPair = { n = 199, hdr = "socketpair" }
+Statx = { n = 291, hdr = "statx" }
+UMask = { n = 166, hdr = "umask" }
+UnlinkAt = { n = 35, hdr = "unlinkat" }
+Wait4 = { n = 260, hdr = "wait4" }
+Write = { n = 64, hdr = "write" }
+
+# Triple prefix -> section. A prefix absent here (e.g. wasm32) has no inline
+# syscall ABI: the caller emits an ordinary runtime value, pairing with the
+# `@briev_syscall` C fallback.
+[lookup]
+x86_64 = "x86_64"
+aarch64 = "asm-generic"
+riscv64 = "asm-generic"

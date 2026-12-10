@@ -8,9 +8,9 @@ defn bound_socket(listening: Bool) -> Socket {
     let socket: Socket = sock_tcp_nonblocking();
     when socket.fd < 0 { trap; };
     let address: ByteBuf = make_sockaddr_in(ip_v4(127,0,0,1),0);
-    when SysCall#(49,socket.fd,address.ptr,16) != 0 { trap; };
+    when SysCall#("Bind",socket.fd,address.ptr,16) != 0 { trap; };
     sockaddr_free(address);
-    when listening && SysCall#(50,socket.fd,1) != 0 { trap; };
+    when listening && SysCall#("Listen",socket.fd,1) != 0 { trap; };
     term socket;
 };
 
@@ -19,7 +19,7 @@ defn bound_port(socket: Socket) -> Int {
     let size: Int = Malloc#(4) as Int;
     when size == 0 { trap; };
     Store#(size,16,4);
-    when SysCall#(51,socket.fd,address.ptr,size) != 0 || Load#(size,4) != 16 { trap; };
+    when SysCall#("GetSockName",socket.fd,address.ptr,size) != 0 || Load#(size,4) != 16 { trap; };
     address.len = 16;
     let port: Int = get_u16_be(address,2);
     buf_free(address);

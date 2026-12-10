@@ -130,8 +130,21 @@ fn normalize_blocks(line: &str) -> String {
 }
 
 /// Compile a fixture to IR using brievc --llvm.
+/// Compile one fixture into its own scratch directory and return the IR.
+///
+/// 2026-12-09 (race): the scratch dir was the single shared
+/// `target/ir_skeleton_tmp`, wiped at the start of every call. Rust runs the
+/// tests in one binary on threads, so `ir_skeleton_refresh` (the
+/// `UPDATE_SKELETONS=1` writer) deleted the directory while
+/// `ir_skeleton_sweep` was compiling into it. The sweep then read a
+/// half-written file — or another fixture's — and reported drift on fixtures
+/// that were byte-identical, which is how this gate "failed" 20 fixtures and
+/// then, after a refresh that changed only 14, still "failed" 6. One directory
+/// per fixture, never removed globally, makes the two tests independent.
 fn compile_to_ir(name: &str) -> Result<String, String> {
-    let out_dir = Path::new(PROJECT_ROOT).join("target/ir_skeleton_tmp");
+    let out_dir = Path::new(PROJECT_ROOT)
+        .join("target/ir_skeleton_tmp")
+        .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
@@ -161,7 +174,6 @@ fn compile_to_ir(name: &str) -> Result<String, String> {
     let _ = std::fs::remove_dir_all(&out_dir);
     Ok(ir)
 }
-
 /// The high-risk fixtures selected by bug history.
 const HIGH_RISK_FIXTURES: &[&str] = &[
     "match_arm_binding_leak",
@@ -185,6 +197,29 @@ const HIGH_RISK_FIXTURES: &[&str] = &[
     "enum_local_return",
     "enum_state_lifetime",
 ];
+
+/// Report the first differing line, so a drift message names the change.
+///
+/// 2026-12-09: the message used to say only "drifted" plus two line counts. All
+/// six fixtures that failed here had identical counts, so the message carried no
+/// information at all — the operator had to bisect by eye. A gate that says
+/// "something changed" without saying what is one step from being ignored.
+fn first_difference(expected: &str, actual: &str) -> String {
+    for (index, (want, got)) in expected.lines().zip(actual.lines()).enumerate() {
+        if want != got {
+            return format!(
+                "  first difference at line {}:\n    expected: {}\n    actual:   {}",
+                index + 1,
+                want,
+                got
+            );
+        }
+    }
+    format!(
+        "  no differing line among {} shared lines (trailing-content difference)",
+        expected.lines().count().min(actual.lines().count())
+    )
+}
 
 /// Per-commit gate: compile each high-risk fixture, normalize, compare.
 ///
@@ -218,10 +253,12 @@ fn ir_skeleton_sweep() {
                 let expected = std::fs::read_to_string(&skeleton_path).unwrap();
                 if canonical != expected {
                     failures.push(format!(
-                        "{name}: IR skeleton drifted from {} (got {} lines, expected {} lines)",
+                        "{name}: IR skeleton drifted from {} (got {} lines, expected {} lines)\
+                         {}",
                         skeleton_path.display(),
                         canonical.lines().count(),
-                        expected.lines().count()
+                        expected.lines().count(),
+                        first_difference(&expected, &canonical)
                     ));
                 } else {
                     pinned += 1;

@@ -1,6 +1,10 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
+// cross-target: skip rss_pages() measures the host process's resident pages, and
+// under qemu-user that count includes the emulator's own translation cache —
+// an absolute page bound is not a cross-ISA observable, so this fixture
+// cannot compare target output.
 // 2026-12-04 (#218): a callable that builds a String and prints it must lower
 // as a reclaimable region. Print# is a write-only sink (its helper copies the
 // bytes through write(2) and retains nothing) and write(2) is a synchronously
@@ -14,11 +18,11 @@ import { to_c_string } from "std/string_c.bv";
 // read makes an unreclaimed region observable after repeated calls.
 defn rss_pages() -> Int {
     let path: Int = to_c_string("/proc/self/statm");
-    let fd: Int = SysCall#(2, path, 0, 0);
+    let fd: Int = SysCall#("Openat", 0 - 100, path, 0, 0);
     when fd < 0 { endprogram 2; };
     let buf: Int = Alloc#(4096) as Int;
-    let count: Int = SysCall#(0, fd, buf, 4096);
-    let closed: Int = SysCall#(3, fd);
+    let count: Int = SysCall#("Read", fd, buf, 4096);
+    let closed: Int = SysCall#("Close", fd);
     when count <= 0 || closed != 0 { endprogram 2; };
     let field: Int = 0;
     let pages: Int = 0;

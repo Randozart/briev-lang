@@ -1,3 +1,101 @@
+## 2026-12-09 — generic struct literal materialises the BASE layout while the projection reads the MONO layout (OPEN)
+
+Found by `bash scripts/cross_target_output.sh` on the full corpus: the tier1
+fixture `tests/tier1/generic_struct_match.bv` — whose own golden is
+`gen=7 plain=7` — prints a different answer per target and per optimisation
+level.
+
+### Symptom
+
+| build | output |
+|---|---|
+| x86_64, harness flags (`-O3 -flto -march=native`) | `gen=7 plain=7` (matches the golden) |
+| x86_64, `-O2` | `gen=0 plain=7` |
+| aarch64, `-O2` or `-O3` | `gen=1 plain=7` |
+
+`plain()` (the concrete `BoxN` twin) is always right. Only the generic form
+under `match b { z => z.n }` is wrong, and it is wrong by an amount that changes
+with the optimiser — the signature of an out-of-bounds read, not of a wrong
+constant.
+
+The `.golden` sweep passes because it links with `-O3` on x86_64, where the
+read happens to land on the value 7. **A passing golden is not evidence here:**
+the same source is wrong at `-O2` on the same machine.
+
+### Root cause (IR evidence)
+
+```llvm
+define i64 @gen() {                 ; Box<S> — S { p: Int; q: Int; } by value
+define i64 @plain() {               ; BoxN   — identical declared shape
+```
+
+`gen()` allocates **16** bytes and stores `v` as a handle:
+
+```llvm
+  %t1 = alloca i8, i64 16
+  %t3 = call ptr @malloc(i64 16)     ; S built behind a pointer
+  store i64 5, ptr %t3
+  store i64 6, ptr %t3+8
+  %t8 = ptrtoint ptr %t3 to i64
+  store i64 %t8, ptr %t1             ; v stored as a WORD at +0
+  store i64 7, ptr %t1+8             ; n at +8
+```
+
+`plain()` allocates **24** bytes and stores `v` inline:
+
+```llvm
+  %t1 = alloca i8, i64 24
+  store [16 x i8] %t11, ptr %t1      ; v inline, 16 bytes at +0
+  store i64 7, ptr %t1+16            ; n at +16
+```
+
+So the constructor emits the *base* layout (`T` a word, `Box` = 16 bytes) while
+the match projection reads the *substituted* layout (`S` inline, `Box<S>` = 24
+bytes, `n` at +16). `n` is written at +8 and read at +16 — one word past the
+allocation.
+
+This is the second defect the fixture's header comment claims to pin ("the
+generic CONSTRUCTOR used the BASE layout (`Box` — param `T` a word) while the
+projection resolved the SUBSTITUTED layout"). The mono key reaches the
+projection and does **not** reach the constructor.
+
+### Fix shape (not yet applied)
+
+Both the literal's storage decision (inline `v` vs word handle) and the
+projection's field offset must read ONE resolved struct layout, keyed by the
+mono key the typed `let` establishes. It must not depend on optimisation level
+or target, and `gen()`'s IR must become structurally identical to `plain()`'s
+modulo the name — which is what makes this checkable: compare the two functions'
+normalised IR, not just their stdout.
+
+Acceptance: `cross_target_output.sh` green for this fixture on aarch64 and
+riscv64; `gen()` IR in `generic_struct_match.ir.skeleton` shows `alloca i8, i64
+24` and `n` at +16; the fixture prints `gen=7 plain=7` at `-O0`, `-O2` and `-O3`.
+Until then the gate carries it in `DECLARED_FAILURES` and fails the ratchet the
+moment it starts passing.
+
+## 2026-12-09 — `Asm#("Rdtsc")` panicked on aarch64: no lowering row (FIXED)
+
+`examples/syntax/decl/reflect.bv` compiles and runs natively, but
+`brievc build --llvm --triple aarch64-unknown-linux-gnu` **panicked**:
+
+```
+thread 'main' panicked at src/backend/llvm/intrinsics.rs:3401:
+Asm#: abstract asm op 'Rdtsc' has no 'aarch64' lowering - add a row to
+config/asm-lowering.dbvl (known ops: Prefetch, Rdtsc)
+```
+
+`config/asm-lowering.dbvl` carried `x86_64:rdtsc` and `riscv64:csrrs time` but no
+aarch64 row, so the abstract op had no EL0-readable counter. Fixed as a **data
+change**, exactly as that file's own header prescribes ("adding an op is a data
+change, never a Rust change"): `aarch64:mrs $0, cntvct_el0` — the virtual counter
+Linux exposes to userspace, the architectural peer of `rdtsc`.
+
+Still open in the same path: `emit_asm` reports a missing lowering by `panic!`,
+and the LLVM emitter has no user-facing diagnostic channel at all
+(`backend.warnings()` is consumed only by tests). A valid program must not take
+the compiler down; this needs an error channel from `emit_*` to the driver.
+
 ## 2026-12-09 — IR skeleton pins were gitignored, so the Stage-2 gate never guarded a fresh checkout (FIXED)
 
 The Stage-2 IR-shape gate (`tests/ir_skeleton.rs`, added 2026-12-08) compiles 20
@@ -65,7 +163,34 @@ Both sidecars now state what the program prints (`21|7`, and empty for the
 print-nothing fixture). The cross-harness difference is documented: `brievc test`
 is the strict oracle; the sweep is newline-tolerant by design.
 
-## 2026-12-09 — stdlib `SYS_*` constants are x86_64 numbers on every target (OPEN)
+## 2026-12-09 — stdlib `SYS_*` constants are x86_64 numbers on every target (FIXED)
+
+> **Fixed 2026-12-09.** The numeric table is gone. `SysCall#("Bind", …)` (a
+> quoted op name) is now the only portable spelling, and the per-target number
+> lives in `config/syscall-table.toml`, resolved by
+> `backend::llvm::intrinsics::resolve_syscall_number` (and the interpreter's
+> twin) from the ABI the triple names — `[x86_64]` or `[asm-generic]`.
+> `lib/std/posix/syscall.bv` exports only `AT_FDCWD`/`AT_REMOVEDIR` and the
+> raw-number escape hatch; every stdlib call site (`os/fs`, `os/dir`,
+> `os/time`, `os/tty`, `os/poll`, `posix/io`, `posix/process`, `net/socket`,
+> `net/nonblocking`, `net/evented`, `cast_lanes`) names its op.
+>
+> Two follow-on defects the same sweep surfaced, both fixed here:
+> **`poll_wait` called x86_64 `poll(2)` (7)**, which asm-generic does not have —
+> every evented wait returned an error that the caller read as "not ready";
+> it now uses `PPoll` (271/73) with the timeout in a timespec and a NULL sigset,
+> which IS `poll(2)` on both ABIs. And four raw literals in `net/nonblocking.bv`
+> (41/44/45/55) made `sock_pending_error` issue `fchownat` on aarch64.
+>
+> Gates: `tests/stdlib_header_conformance.rs` proves no `SYS_*` survives **and**
+> no `SysCall#(<digits>` survives, over a recursive walk of `lib/std` (the first
+> version of that scan was one directory deep and inspected almost nothing);
+> `syscall_table_matches_installed_headers` proves every row equals
+> `__NR_<hdr>` in the target's own header, which is how six wrong inherited rows
+> were found (`GetDents64` 26→61 under asm-generic, `Mlock` 221→228, `Wait4`
+> 261→260, `GetSockName` 205→204, `GetPPid` 40→110, `ClockSetTime` 229→227).
+> `bash scripts/cross_target_output.sh` is green for aarch64 and riscv64 on the
+> full 442-program corpus.
 
 Found by the G2 cross-target output gate after the quoted-op-name fix landed:
 `examples/apps/task_board/backend/main.bv` now **runs** on aarch64 instead of

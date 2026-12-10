@@ -49,10 +49,11 @@ defn send_all(s: Socket, text: String) [s.fd >= -4096] -> Int {
     // 2026-11-18 (gap G12a): `sock_send`'s precondition is re-proved as
     // `len <= buf.len` on the *projection*, which the checker will not discharge
     // even when both sides are the same field. The test writes through the raw
-    // send syscall (44) instead — the production module still calls sock_send,
+    // send syscall instead — the production module still calls sock_send,
     // and it compiles because its own buffer facts are stated as parameters.
-    // MSG_NOSIGNAL = 16384.
-    let sent: Int = SysCall#(44, s.fd, filled.ptr, filled.len, 16384);
+    // MSG_NOSIGNAL = 16384. 2026-12-09: op name, not the x86_64 number 44 —
+    // 44 is `sendto` on x86_64 but absent from asm-generic (it is 206).
+    let sent: Int = SysCall#("Send", s.fd, filled.ptr, filled.len, 16384);
     when sent == filled.len {
         buf_free(filled);
         term 1;

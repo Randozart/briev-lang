@@ -217,33 +217,166 @@ fn probe_values(dir: &Path) -> Option<BTreeMap<String, i64>> {
     Some(map)
 }
 
-/// The installed x86_64 syscall table; None when the header is absent.
-fn syscall_table() -> Option<BTreeMap<String, i64>> {
-    for p in [
-        "/usr/include/x86_64-linux-gnu/asm/unistd_64.h",
-        "/usr/include/asm/unistd_64.h",
-    ] {
-        let src = match std::fs::read_to_string(p) {
-            Ok(s) => s,
-            Err(_) => continue,
+/// Locate `asm/unistd_64.h` for a syscall-table section.
+///
+/// 2026-12-09 (syscall-table-config): the section names are ABI families, not
+/// install paths. The x86_64 header ships with glibc; the cross headers come
+/// from the `linux-libc-dev-<arch>-cross` packages. A missing cross header
+/// skips that section rather than guessing — the floor below still fails if
+/// nothing at all was audited.
+fn header_for_section(section: &str) -> Option<&'static str> {
+    const CANDIDATES: &[(&str, &[&str])] = &[
+        (
+            "x86_64",
+            &[
+                "/usr/include/x86_64-linux-gnu/asm/unistd_64.h",
+                "/usr/include/asm/unistd_64.h",
+            ],
+        ),
+        (
+            "asm-generic",
+            &[
+                "/usr/aarch64-linux-gnu/include/asm/unistd_64.h",
+                "/usr/aarch64-linux-gnu/include/asm-generic/unistd.h",
+                "/usr/riscv64-linux-gnu/include/asm/unistd_64.h",
+                "/usr/riscv64-linux-gnu/include/asm-generic/unistd.h",
+            ],
+        ),
+    ];
+    CANDIDATES
+        .iter()
+        .find(|(name, _)| *name == section)
+        .and_then(|(_, paths)| paths.iter().find(|p| Path::new(p).exists()).copied())
+}
+
+/// Parse `#define __NR_<name> <n>` rows from a unistd header.
+fn parse_nr_header(path: &str) -> BTreeMap<String, i64> {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    let mut table = BTreeMap::new();
+    for line in src.lines() {
+        let Some(rest) = line.trim().strip_prefix("#define __NR_") else {
+            continue;
         };
-        let mut table = BTreeMap::new();
-        for cap in src
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("#define __NR_"))
-        {
-            let mut it = cap.split_whitespace();
-            if let (Some(name), Some(num)) = (it.next(), it.next()) {
-                if let Ok(v) = num.parse::<i64>() {
-                    table.insert(name.to_string(), v);
-                }
+        let mut it = rest.split_whitespace();
+        if let (Some(name), Some(num)) = (it.next(), it.next()) {
+            if let Ok(v) = num.parse::<i64>() {
+                table.insert(name.to_string(), v);
             }
         }
-        if !table.is_empty() {
-            return Some(table);
+    }
+    table
+}
+
+struct TableAudit {
+    audited: usize,
+    failures: Vec<String>,
+    skipped_sections: Vec<String>,
+}
+
+/// 2026-12-09 (syscall-table-config): prove every `config/syscall-table.toml`
+/// row against the target's OWN header.
+///
+/// This replaces the old `SYS_*` constant sweep: the numbers no longer live in
+/// `lib/std/posix/syscall.bv` (they are per-target ABI facts the compiler
+/// resolves), so the thing to audit is the table the compiler reads. Each row
+/// carries the header macro it mirrors (`hdr`), so the comparison is exact —
+/// `n == __NR_<hdr>` — with no name-guessing between PascalCase ops and
+/// snake_case macros. Authoring the table this way caught five wrong
+/// aarch64 rows and one wrong x86_64 row that the hand-transcribed Rust
+/// `match` blocks had carried since 2026-07.
+fn audit_syscall_table(table_path: &Path, root: &Path) -> TableAudit {
+    let mut audit = TableAudit {
+        audited: 0,
+        failures: Vec::new(),
+        skipped_sections: Vec::new(),
+    };
+    let Ok(src) = std::fs::read_to_string(table_path) else {
+        audit.failures.push(format!(
+            "{}: unreadable (the compiler include_str!s this file)",
+            table_path.display()
+        ));
+        return audit;
+    };
+    let Ok(doc) = src.parse::<toml::Value>() else {
+        audit
+            .failures
+            .push(format!("{}: not valid TOML", table_path.display()));
+        return audit;
+    };
+    for section in ["x86_64", "asm-generic"] {
+        let Some(rows) = doc.get(section).and_then(|v| v.as_table()) else {
+            audit.failures.push(format!("[{section}] section missing"));
+            continue;
+        };
+        let Some(header_path) = header_for_section(section) else {
+            audit.skipped_sections.push(section.to_string());
+            continue;
+        };
+        let header = parse_nr_header(header_path);
+        audit_table_section(rows, &header, header_path, &mut audit);
+    }
+    audit
+}
+
+/// Compare one table section against one parsed header. Split out so the
+/// per-section walk stays flat (one loop, one match) per AGENTS flat-control
+/// rule. `root` is unused here but kept by the caller for path diagnostics.
+fn audit_table_section(
+    rows: &toml::map::Map<String, toml::Value>,
+    header: &BTreeMap<String, i64>,
+    header_path: &str,
+    audit: &mut TableAudit,
+) {
+    for (op, row) in rows {
+        let n = match row.get("n").and_then(|v| v.as_integer()) {
+            Some(n) => n,
+            None => {
+                audit.failures.push(format!("{op}: row has no integer `n`"));
+                continue;
+            }
+        };
+        let Some(macro_name) = row.get("hdr").and_then(|v| v.as_str()) else {
+            audit
+                .failures
+                .push(format!("{op}: row has no `hdr` macro name"));
+            continue;
+        };
+        match header.get(macro_name) {
+            Some(expect) if *expect == n => audit.audited += 1,
+            Some(expect) => audit.failures.push(format!(
+                "{op} = {n} but __NR_{macro_name} = {expect} in {header_path} \
+                 (per-target ABI fact disagrees with the target's own header)"
+            )),
+            None => audit.failures.push(format!(
+                "{op}: hdr = \"{macro_name}\" is not in {header_path}"
+            )),
         }
     }
-    None
+}
+
+#[test]
+fn syscall_table_matches_installed_headers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let audit = audit_syscall_table(&root.join("config/syscall-table.toml"), root);
+    for section in &audit.skipped_sections {
+        eprintln!("  skip [{section}]: no cross header installed");
+    }
+    // Positive floor: the table has ~160 rows; the floor catches a parser that
+    // silently matched nothing (the failure mode the SYS_* sweep had when the
+    // constants were deleted).
+    assert!(
+        audit.audited >= 70,
+        "syscall-table header oracle collapsed ({} rows audited) — check the \
+         cross headers and the table's `hdr` fields",
+        audit.audited
+    );
+    assert!(
+        audit.failures.is_empty(),
+        "config/syscall-table.toml disagrees with the installed headers:\n  - {}",
+        audit.failures.join("\n  - ")
+    );
 }
 
 /// Parse every `const NAME: Int = <int>;` (optionally `export`) from one file.
@@ -270,16 +403,87 @@ fn stdlib_consts(path: &Path) -> BTreeMap<String, i64> {
     out
 }
 
+/// 2026-12-09 (syscall-table-config): find every surviving `SYS_*` constant in
+/// `lib/std/` — the negative check for the op-name migration. After the
+/// migration the numbers live in `config/syscall-table.toml`, so a surviving
+/// constant is a regression to the x86_64-only spelling.
+/// Every `.bv` file under `root`, recursively. The first version of the scan
+/// used `read_dir` on `lib/std` alone — one non-recursive level — so it never
+/// opened `lib/std/posix/syscall.bv`, `lib/std/net/*.bv`, `lib/std/os/*.bv`, and
+/// reported "no SYS_* constants survive" while 68 of them did. A scan that
+/// reports success by inspecting nothing is the failure mode this gate exists
+/// to prevent, so the walk is explicit and the caller asserts a floor.
+///
+/// Recursion rather than an explicit worklist: the nesting is then structural
+/// (one directory per call), not two loops, and each level keeps its own vec.
+fn collect_bv_files(root: &Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        match path.is_dir() {
+            true => out.extend(collect_bv_files(&path)),
+            false if path.extension().map(|e| e == "bv").unwrap_or(false) => out.push(path),
+            false => {}
+        }
+    }
+    out.sort();
+    out
+}
+
+fn scan_sys_consts(root: &Path) -> Vec<String> {
+    collect_bv_files(&root.join("lib/std"))
+        .into_iter()
+        .filter_map(|path| {
+            let src = std::fs::read_to_string(&path).ok()?;
+            let hits = src
+                .lines()
+                .map(str::trim)
+                .filter(|t| t.starts_with("export const SYS_") || t.starts_with("const SYS_"))
+                .map(|t| format!("{}:{}", path.display(), t))
+                .collect::<Vec<_>>();
+            Some(hits)
+        })
+        .flatten()
+        .collect()
+}
+
+/// `SysCall#(44, ...)` — a raw numeric syscall number at a call site. It is
+/// invisible to a `SYS_*` scan because no constant is involved, yet it is the
+/// same bug: the literal is correct only on the ABI it was written for. Three
+/// files still carried one after the constant sweep (`nonblocking.bv` 41/44/45/55,
+/// `evented.bv` 44/45, `poll.bv` 7), and the aarch64 parity gate found them by
+/// comparing output, not by reading code. The portable spelling is the op name.
+fn scan_numeric_syscall_args(root: &Path) -> Vec<String> {
+    collect_bv_files(&root.join("lib/std"))
+        .into_iter()
+        .filter_map(|path| {
+            let src = std::fs::read_to_string(&path).ok()?;
+            let hits = src
+                .lines()
+                .filter_map(|line| {
+                    let at = line.find("SysCall#(")? + "SysCall#(".len();
+                    let rest = line[at..].trim_start();
+                    let digit = rest.starts_with(|c: char| c.is_ascii_digit() || c == '-');
+                    digit.then(|| format!("{}:{}", path.display(), line.trim()))
+                })
+                .collect::<Vec<_>>();
+            Some(hits)
+        })
+        .flatten()
+        .collect()
+}
+
 #[test]
 fn stdlib_platform_constants_match_installed_headers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let probe_dir = std::env::temp_dir().join("briev-constprobe");
     std::fs::create_dir_all(&probe_dir).expect("probe dir writable");
     let probed = probe_values(&probe_dir);
-    let syscalls = syscall_table();
 
-    if probed.is_none() && syscalls.is_none() {
-        eprintln!("SKIP: no C compiler and no unistd_64.h — nothing to compare");
+    if probed.is_none() {
+        eprintln!("SKIP: no C compiler — nothing to compare");
         return;
     }
 
@@ -330,44 +534,48 @@ fn stdlib_platform_constants_match_installed_headers() {
         }
     }
 
-    // The full SYS_* sweep: every declared syscall number vs __NR_*.
-    if let Some(table) = &syscalls {
-        let src = std::fs::read_to_string(root.join("lib/std/posix/syscall.bv")).unwrap();
-        for line in src.lines() {
-            let line = line.trim();
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            let rest = match line.strip_prefix("const SYS_") {
-                Some(rest) => rest,
-                None => continue,
-            };
-            let name = match rest.split(':').next() {
-                Some(n) => n.trim().to_string(),
-                None => continue,
-            };
-            let value = match rest.split('=').nth(1) {
-                Some(v) => v
-                    .trim()
-                    .trim_end_matches(';')
-                    .trim()
-                    .parse()
-                    .unwrap_or(i64::MIN),
-                None => continue,
-            };
-            let key = name.to_lowercase();
-            match table.get(&key) {
-                Some(expect) if *expect == value => audited += 1,
-                Some(expect) => failures.push(format!(
-                    "lib/std/posix/syscall.bv:SYS_{name} = {value} but __NR_{key} = {expect}"
-                )),
-                None => eprintln!("  skip SYS_{name}: not in the installed syscall table"),
-            }
-        }
-    } else {
-        eprintln!("  skip SYS_* sweep: no unistd_64.h");
-    }
+    // 2026-12-09 (syscall-table-config): after the op-name migration, NO
+    // `SYS_*` constant may survive in `lib/std/`. The syscall numbers moved to
+    // `config/syscall-table.toml` (resolved per target by the compiler), so a
+    // surviving constant is a regression to the x86_64-only spelling. This is
+    // the negative check: the set of `SYS_*` declarations must be empty.
+    let sys_consts = scan_sys_consts(root);
 
     assert!(
-        audited >= 80,
+        sys_consts.is_empty(),
+        "SYS_* constants must not survive the op-name migration — syscall \
+         numbers live in config/syscall-table.toml (resolved per target):\n  - {}",
+        sys_consts.join("\n  - ")
+    );
+
+    // The companion ratchet: a call site can name a number with no constant at
+    // all (`SysCall#(45, ...)`), which the SYS_* scan cannot see. Both are the
+    // same defect and only the op name is portable.
+    let numeric_calls = scan_numeric_syscall_args(root);
+    assert!(
+        numeric_calls.is_empty(),
+        "SysCall# must take an op name, not a raw syscall number — the number is \
+         per-target and lives in config/syscall-table.toml. Write \
+         SysCall#(\"Recv\", ...), not SysCall#(45, ...):\n  - {}",
+        numeric_calls.join("\n  - ")
+    );
+
+    // Positive floor: the walk must actually open stdlib files, or an empty
+    // result proves nothing. lib/std has >100 .bv files as of 2026-12-09.
+    let scanned = collect_bv_files(&root.join("lib/std")).len();
+    assert!(
+        scanned >= 80,
+        "only {scanned} stdlib files were scanned; the walk is not reaching the \
+         stdlib tree, so the SYS_*/numeric sweeps above prove nothing"
+    );
+
+    // Positive floor: ~59 probed/fixed constants are audited here on a host
+    // with headers + cc. The syscall numbers moved to the table, which the
+    // separate `syscall_table_matches_installed_headers` gate audits (>=70
+    // rows); this floor guards the remaining platform constants against a
+    // probe that silently matched nothing.
+    assert!(
+        audited >= 50,
         "header oracle collapsed ({audited} audited) — the test must not \
          silently audit nothing; check cc and the installed headers"
     );

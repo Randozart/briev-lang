@@ -194,7 +194,7 @@ declare i64 @pagesize() #136
 @str.3 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"false\00" }>, align 8
 @str.4 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Write\00" }>, align 8
 @str.5 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Exit\00" }>, align 8
-@str.6 = private unnamed_addr constant <{ i64, [15 x i8] }> <{ i64 14, [15 x i8] c"ClockMonotonic\00" }>, align 8
+@str.6 = private unnamed_addr constant <{ i64, [13 x i8] }> <{ i64 12, [13 x i8] c"ClockGetTime\00" }>, align 8
 @str.7 = private unnamed_addr constant <{ i64, [32 x i8] }> <{ i64 31, [32 x i8] c"briev: required watchdog fired\0a\00" }>, align 8
 @str.8 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"GetCwd\00" }>, align 8
 @str.9 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"ChDir\00" }>, align 8

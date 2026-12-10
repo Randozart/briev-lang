@@ -69,7 +69,7 @@ defn send_text(conn: Socket, text: String)
 {
     let count: Int = text::Length;
     let data: Int = ((text as Data) as Int) + 8;
-    term SysCall#(44, conn.fd, data, count, 16384, 0, 0);
+    term SysCall#("Send", conn.fd, data, count, 16384, 0, 0);
 };
 
 // read_request - read one complete request off `conn` (headers + the
@@ -275,7 +275,11 @@ node entry [beginprogram][true] {
     // Fork the test server. The child runs the canned exchanges and exits
     // with a raw exit (never a reactor unwind, so no buffered output is flushed
     // twice and the parent's stdout is the only observable).
-    let pid: Int = SysCall#(57, 0, 0, 0, 0, 0, 0);
+    // 2026-12-09: `Clone` with SIGCHLD (17) and a null stack IS fork(2), and it
+    // exists on every Linux ABI. The bare `Fork` row is x86_64-only: asm-generic
+    // has no `fork` syscall at all (aarch64/riscv64 clone), so the old raw 57
+    // compiled to a nonexistent syscall on every other target.
+    let pid: Int = SysCall#("Clone", 17, 0, 0, 0, 0, 0);
     when pid == 0 {
         let ok_get: Int = server_get(listener);
         let ok_post: Int = server_post(listener);
@@ -287,7 +291,7 @@ node entry [beginprogram][true] {
         let ok_bad: Int = server_chunked_bad(listener);
         let ok_big: Int = server_chunked_big(listener);
         let code: Int = (ok_get + ok_post + ok_short + ok_chunked + ok_split + ok_trailer + ok_ows + ok_bad + ok_big) - 9;
-        SysCall#(60, code, 0, 0, 0, 0, 0);
+        SysCall#("Exit", code, 0, 0, 0, 0, 0);
     };
 
     // 1. GET: status, body, and a header value.
@@ -390,6 +394,6 @@ node entry [beginprogram][true] {
         Print#("\n");
     };
 
-    let waited: Int = SysCall#(61, pid, 0, 0, 0, 0, 0);
+    let waited: Int = SysCall#("Wait4", pid, 0, 0, 0, 0, 0);
     endprogram;
 };

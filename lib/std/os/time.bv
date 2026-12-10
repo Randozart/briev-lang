@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 // Native Linux clock and sleep over the centralized syscall interface.
-import { syscall, SYS_CLOCK_GETTIME, SYS_NANOSLEEP } from "std/posix/syscall.bv";
+// 2026-12-09 (syscall-table-config): portable op names, no SYS_* numbers —
+// the target's table decides clock_gettime/nanosleep per ABI. `SysCall#` is an
+// intrinsic, so no syscall-module import is needed.
 
 import { Ok, Err, is_err, unwrap } from "std/result.bv";
 import { I64_MAX, NSEC_PER_SEC } from "std/constants.bv";
@@ -15,7 +17,7 @@ const CLOCK_MONOTONIC: Int = 1;
 defn clock_ns_res(clock_id: Int) -> Result<Int,Int> {
     let ts: Int = Malloc#(16) as Int;
     when ts == 0 { term Err(0 - 12); };
-    let result: Int = syscall(SYS_CLOCK_GETTIME,clock_id,ts);
+    let result: Int = SysCall#("ClockGetTime", clock_id, ts);
     when result < 0 { Free#(ts as Ptr); term Err(result); };
     let sec: Int = Load#(ts,8);
     let nsec: Int = Load#(ts+8,8);
@@ -42,7 +44,7 @@ defn sleep_ms(ms: Int) -> Int [ms >= 0][term <= 0] {
     when req == 0 { term 0 - 12; };
     Store#(req,ms / 1000,8);
     Store#(req+8,(ms % 1000) * 1000000,8);
-    let result: Int = syscall(SYS_NANOSLEEP,req,0);
+    let result: Int = SysCall#("NanoSleep", req, 0);
     Free#(req as Ptr);
     when result < 0 { term result; };
     term 0;

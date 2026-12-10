@@ -1,6 +1,10 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
+// cross-target: skip rss_pages() measures the host process's resident pages, and
+// under qemu-user that count includes the emulator's own translation cache —
+// an absolute page bound is not a cross-ISA observable, so this fixture
+// cannot compare target output.
 // 2026-12-04: regression for #220 (stdlib half). coll_resize abandoned the
 // old backing on every growth — the new block was allocated and the old one
 // was never released. The owns check mirrors coll_destroy: Malloc-owned
@@ -13,11 +17,11 @@ import "std/string_c.bv";
 
 defn rss_pages() -> Int {
     let path: Int = to_c_string("/proc/self/statm");
-    let fd: Int = SysCall#(2, path, 0, 0);
+    let fd: Int = SysCall#("Openat", 0 - 100, path, 0, 0);
     when fd < 0 { endprogram 2; };
     let buf: Int = Alloc#(4096) as Int;
-    let count: Int = SysCall#(0, fd, buf, 4096);
-    let closed: Int = SysCall#(3, fd);
+    let count: Int = SysCall#("Read", fd, buf, 4096);
+    let closed: Int = SysCall#("Close", fd);
     when count <= 0 || closed != 0 { endprogram 2; };
     let field: Int = 0;
     let pages: Int = 0;

@@ -275,7 +275,7 @@ node main [done == false][done == true] {
 #[test]
 fn tty_pty_raw_size_and_read() {
     let src = r#"
-import { syscall, SYS_IOCTL } from "std/posix/syscall.bv";
+import "std/posix/syscall.bv";
 import { isatty, winsize, size_rows, size_cols, raw_enter, raw_restore, read_byte }
     from "std/os/tty.bv";
 import { is_ok } from "std/result.bv";
@@ -287,7 +287,7 @@ const TCGETS: Int = 21505;
 // lflag — c_lflag (offset 12) of fd's termios image, or -1 on error.
 defn lflag(fd: Int) [true][term >= -1] -> Int {
     let buf: Int = Alloc#(60) as Int;
-    let rc: Int = syscall(SYS_IOCTL, fd, TCGETS, buf);
+    let rc: Int = SysCall#("IoCtl", fd, TCGETS, buf);
     when rc < 0 {
         Free#(buf as Ptr<Bit<8>>);
         term -1;

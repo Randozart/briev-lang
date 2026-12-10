@@ -16,7 +16,7 @@ node main [!done][done] {
     when !is_err(proc_stat_unsigned("9223372036854775808",0,19)) { endprogram 7; };
     when unwrap(proc_stat_unsigned("9223372036854775807",0,19)) != 9223372036854775807 { endprogram 8; };
     when !is_err(proc_stat_unsigned("-1",0,2)) { endprogram 9; };
-    let pid: Int = SysCall#(39);
+    let pid: Int = SysCall#("GetPid");
     let live: Result<ProcStat,Int> = proc_stat_read(pid);
     when is_err(live) { endprogram 10; };
     let current: ProcStat = unwrap(live);

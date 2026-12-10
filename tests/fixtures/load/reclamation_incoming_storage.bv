@@ -1,6 +1,10 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
+// cross-target: skip rss_pages() measures the host process's resident pages, and
+// under qemu-user that count includes the emulator's own translation cache —
+// an absolute page bound is not a cross-ISA observable, so this fixture
+// cannot compare target output.
 obj Storage { address: Int; };
 obj Envelope { storage: Storage; };
 

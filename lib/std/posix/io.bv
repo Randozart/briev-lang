@@ -17,15 +17,11 @@ export let O_RDWR:   Int = 2;
 export let O_CREAT:  Int = 64;
 export let O_TRUNC:  Int = 512;
 
-// Linux x86_64 syscall numbers (asm/unistd.h)
-//
-// 2026-11-17 (class D): these six used to be re-declared here as
-// `export let SYS_*`, while `syscall.bv` — imported two lines above — already
-// exports them as `export const SYS_*`. Both declarations reached the module, so
-// it emitted `@SYS_CLOSE = constant i64 3` AND `@SYS_CLOSE = global i64 3`:
-// "redefinition of global". The import already makes them visible; re-declaring
-// them is the bug. Consumers import them from `syscall.bv` (see
-// `lib/std/os/fs.bv`), which stays the single home for syscall numbers.
+// 2026-12-09 (syscall-table-config): the numbers themselves are GONE — they
+// live in config/syscall-table.toml and the compiler resolves them from the op
+// name, so the redefinition class cannot recur and every call site is portable.
+// The ops used here (Write, ExitGroup, Openat, Read, Close, LSeek) exist on
+// both x86_64 and asm-generic.
 export let O_APPEND: Int = 1024;
 
 // ── Print ─────────────────────────────────────────────────────────────────
@@ -33,31 +29,37 @@ export let O_APPEND: Int = 1024;
 export defn print_char(c: Int) -> Int {
     let buf = Alloc#(8) as Ptr<Int>;
     *buf = c;
-    term syscall(1, FD_STDOUT, buf as Int, 1);
+    term SysCall#("Write", FD_STDOUT, buf as Int, 1);
 };
 
+// exit — terminate the process. `ExitGroup` (231 on x86_64, 94 on
+// asm-generic) ends every thread, which is what a program-level exit means;
+// `Exit` (60/93) only ends the calling thread. 2026-12-09: the raw 231 was an
+// x86_64 number spelled at the call site — 231 is `ioctl` on aarch64.
 export defn exit(code: Int) -> Int {
-    term syscall(231, code);
+    term SysCall#("ExitGroup", code);
 };
 
 // ── File I/O ──────────────────────────────────────────────────────────────
 
+// open — `Openat` with AT_FDCWD: the portable spelling of open(2), which
+// does not exist on asm-generic targets.
 export defn open(path: Int, flags: Int, mode: Int) -> Int {
-    term syscall(2, path, flags, mode);
+    term SysCall#("Openat", AT_FDCWD, path, flags, mode);
 };
 
 export defn read(fd: Int, buf: Int, count: Int) -> Int {
-    term syscall(0, fd, buf, count);
+    term SysCall#("Read", fd, buf, count);
 };
 
 export defn write(fd: Int, buf: Int, count: Int) -> Int {
-    term syscall(1, fd, buf, count);
+    term SysCall#("Write", fd, buf, count);
 };
 
 export defn close(fd: Int) -> Int {
-    term syscall(3, fd);
+    term SysCall#("Close", fd);
 };
 
 export defn lseek(fd: Int, offset: Int, whence: Int) -> Int {
-    term syscall(8, fd, offset, whence);
+    term SysCall#("LSeek", fd, offset, whence);
 };

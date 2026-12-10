@@ -1,6 +1,10 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
+// cross-target: skip rss_pages() measures the host process's resident pages, and
+// under qemu-user that count includes the emulator's own translation cache —
+// an absolute page bound is not a cross-ISA observable, so this fixture
+// cannot compare target output.
 // A scalar element read from a grown collection must not inherit the
 // collection's backing storage as its provenance. If it does, the value
 // appears to alias the container, the container's owner becomes an escape

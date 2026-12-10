@@ -7,21 +7,24 @@ export let CLONE_VM:      Int = 0x100;
 export let SIGCHLD:       Int = 17;
 
 export defn clone(flags: Int, stack: Int) -> Int {
-    term syscall(56, flags, stack);
+    term SysCall#("Clone", flags, stack);
 };
 
 export defn execve(path: Int, argv: Int, envp: Int) -> Int {
-    term syscall(59, path, argv, envp);
+    term SysCall#("ExecVe", path, argv, envp);
 };
 
 export defn wait4(pid: Int, wstatus: Int, options: Int) -> Int {
-    term syscall(61, pid, wstatus, options);
+    term SysCall#("Wait4", pid, wstatus, options);
 };
 
-// Linux x86_64 syscall numbers (asm/unistd.h)
+// Syscall numbers (2026-12-09, syscall-table-config)
 //
-// 2026-11-17 (class D): `syscall.bv` (imported above) already exports
+// 2026-11-17 (class D): `syscall.bv` (imported above) already exported
 // SYS_CLONE, SYS_EXECVE and SYS_WAIT4. Re-declaring the first two here emitted a
 // second definition of the same symbol (`redefinition of global '@SYS_CLONE'`).
-// The import makes them visible; syscall.bv remains the one home for syscall
-// numbers.
+//
+// 2026-12-09: the numbers are GONE — config/syscall-table.toml resolves them
+// per target, so clone is 56 on x86_64 but 220 on asm-generic, execve 59/221
+// and wait4 61/260. The old raw literals would have called clone3's neighbour
+// on aarch64.

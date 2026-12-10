@@ -46,7 +46,8 @@
 //
 // Undo: delete this module and its test; it carries no compiler coupling.
 
-import { syscall, SYS_IOCTL, SYS_READ } from "std/posix/syscall.bv";
+// 2026-12-09 (syscall-table-config): `SysCall#` is an intrinsic, so no syscall
+// module import is needed — the op name is resolved by the compiler.
 import { Ok, Err, is_ok, is_err } from "std/result.bv";
 
 // ── ioctl request numbers (Linux x86_64, <termios.h> + <sys/ioctl.h>) ────
@@ -130,14 +131,14 @@ const TTY_EOF: Int = -1;
 // or 0 for a no-argument request.
 defn tty_ioctl(fd: Int, req: Int, arg: Int)
     [true][term >= -4096] -> Int {
-    term syscall(SYS_IOCTL, fd, req, arg);
+    term SysCall#("IoCtl", fd, req, arg);
 };
 
 // tty_read — read(2) into `buf`. Returns the byte count, 0 at EOF, or the
 // negative errno.
 defn tty_read(fd: Int, buf: Int, count: Int)
     [count >= 0][term >= -4096] -> Int {
-    term syscall(SYS_READ, fd, buf, count);
+    term SysCall#("Read", fd, buf, count);
 };
 
 // ── pure flag algebra (testable without a terminal) ──────────────────────

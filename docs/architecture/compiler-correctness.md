@@ -189,6 +189,36 @@ planted opcode change. Refresh with `UPDATE_SKELETONS=1 cargo test --test
 ir_skeleton`. This catches IR-valid-but-structurally-wrong drift — the class
 behind the wasm32 27-module saga and cross-lane divergence.
 
+#### Two ways this gate lied about itself (2026-12-09)
+
+The pins themselves were the first liar: `.gitignore` carried `tests/tier1/*`
+with negations for `*.bv` and `*.golden` only, so every `.ir.skeleton` was
+ignored. On a fresh checkout the sweep found no sidecars, `continue`d past all
+20, and failed its own `>= 15` floor — it could only ever pass on a machine that
+had already run the refresh. The lesson is now a rule: **pins are source, not
+build artifacts**, and a missing pin is a FAILURE, not a skip.
+
+The second liar was the refresh path. `compile_to_ir` wrote into one shared
+scratch directory (`target/ir_skeleton_tmp`) that it wiped at the start of every
+call, while Rust runs both tests in the same binary on threads — so
+`ir_skeleton_refresh` deleted the directory out from under
+`ir_skeleton_sweep`, and the sweep read a half-written file or another
+fixture's. The symptom was 20 "drifted" fixtures of which a refresh changed 14
+and left 6 still "drifted", with identical line counts throughout. Each fixture
+gets its own directory now; the two runs are independent, and the sweep is
+green.
+
+And the drift message carried no information: `drifted (got 4947 lines,
+expected 4947 lines)` names no line. It now prints the first differing line
+with both sides, because a gate that says "something changed" without saying
+what is one step away from being switched off.
+
+Re-pinning after a legitimate emission change is not laundering, but it must be
+inspectable: the 2026-12-09 refresh touched 20 skeletons and every changed line
+was the same string constant (`ClockMonotonic` → `ClockGetTime`, the stdlib's
+op-name migration). Verifying that with `git diff -U0 … | uniq -c` is the step
+that separates a re-pin from a cover-up.
+
 ### Stage 3: Differential stress testing (2026-12-08; v2 same day)
 
 `tests/bv_stress.rs` is the differential fuzzing layer. V1 (landed with
@@ -303,6 +333,60 @@ to **runtime output comparison**. For each program in the corpus, the gate:
 The gate runs in CI as the `cross-output` case (limited corpus: MAX_PROGS=50)
 to stay inside the gate budget. Full-corpus runs can be triggered with
 `MAX_PROGS=0` (unlimited).
+
+#### Corrections and the declared-failure ratchet (2026-12-09)
+
+Five defects in the gate itself, each of which had been *manufacturing* the
+report instead of measuring the compiler:
+
+1. **Duplicate basenames collided.** Every program was stored under its
+   basename, so two `main.bv` overwrote each other's artefacts and the second
+   run compared the first program's output. The scratch key is now `slug()` —
+   the whole path, `/` → `_`.
+2. **`pipefail` + `| head -n N` raced into SIGPIPE.** Selecting the corpus
+   through a `head` pipeline killed the sweep with rc=141 *before* any
+   comparison ran, and the non-zero pipeline read as "failures". Selection is
+   now `mapfile` + array slicing; the truncation at the end is `sed -n '1,Np'`.
+3. **Pinned-target firmware hung the sweep.** `examples/hello_arm.b.bv` carries
+   `// target: thumbv7m-none-eabi`, writes the MPS2-AN385 UART over MMIO and
+   never terminates; run as a Linux userspace binary it burned the timeout and
+   reported a bogus HANG. A `// target:` header now skips it — it is not a
+   candidate for comparison.
+4. **Natively-non-terminating programs have no oracle.** A reactor program that
+   is killed at the timeout cannot distinguish a target hang from its own
+   design. Those are skipped and counted (`skipped 13`) rather than reported.
+5. **A stale `$name.ll` broke the target link.** The native branch used
+   `$name.ll`, the target branch wrote `$stem.ll`; the leftover native file
+   produced `_start` multiple-definition link errors that looked like codegen
+   bugs. Both branches use `$stem.ll`.
+
+Two further rules keep the gate actionable rather than noisy:
+
+- **`// cross-target: skip <reason>`** declares a real oracle whose own scope is
+  not portable (an RSS assertion, a fixture that names x86_64 numbers on
+  purpose). The reason is mandatory and lives in the first ten lines, so the
+  exclusion is reviewable instead of accumulating silently.
+- **`DECLARED_FAILURES`** is the known-bug list, each entry tied to a BUGS.md id.
+  The gate fails on any failure not listed (a new portability bug cannot be
+  laundered into a green tick) **and** fails when a listed program passes on
+  every target (the entry must be deleted, not outlive the bug).
+
+What the corrected gate then found, in one full 442-program sweep on aarch64
+and riscv64: the `SYS_*`/raw-number syscall family (BUGS.md), `poll_wait`
+calling x86_64 `poll(2)` where asm-generic has only `ppoll`, `Asm#("Rdtsc")`
+panicking for lack of an aarch64 row in `config/asm-lowering.dbvl`, and the
+generic-struct constructor/projection layout split (BUGS.md, OPEN).
+
+#### Syscall numbers are configuration, not code
+
+The `SYS_*` bug's durable fix is structural: `config/syscall-table.toml` holds
+one section per ABI family and the compiler resolves an op **name** through it.
+That is the general rule this gate argues for — a fact that differs per target
+belongs in configuration with a checker that re-derives it from the target's own
+headers, never in a Rust `match` arm or a transcribed constant. The table's
+`hdr` column makes every number falsifiable: `syscall_table_matches_installed_headers`
+re-proves `n == __NR_<hdr>` against the installed cross headers each commit,
+which is how six wrong inherited rows surfaced.
 
 ### Executable surfaces a corpus cannot see (2026-12-09)
 

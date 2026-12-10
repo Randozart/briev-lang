@@ -6,7 +6,7 @@
 // pure-Briev TCP client AND server built directly on posix/syscall.bv - no
 // libc, no third-party runtime. socket(2)/connect(2)/send(2)/recv(2) and the
 // server-side bind(2)/listen(2)/accept(2) are issued through the ONE variadic
-// `syscall(nr, ...)` wrapper, which returns the kernel's -errno on failure.
+// `SysCall#("Op", ...)` names, which returns the kernel's -errno on failure.
 //
 // Error convention (inherited from `syscall`): every syscall-returning value
 // is the kernel return - a non-negative result on success, a value in
@@ -14,16 +14,12 @@
 // unchanged (the postcondition `term >= -4096` pins the error domain), so a
 // caller tests `< 0` for failure exactly as it would in C.
 //
-// SELECTIVE import - exactly the socket/file syscall numbers this module
-// issues plus the one variadic `syscall`. (A full import would pull every
-// SYS_* number into this unit's namespace for no reason; fs.bv established
-// the selective-import discipline for the universal posix namespace.)
-import {
-    syscall,
-    SYS_SOCKET, SYS_CONNECT, SYS_BIND, SYS_LISTEN, SYS_ACCEPT,
-    SYS_SEND, SYS_RECV, SYS_SHUTDOWN, SYS_SETSOCKOPT, SYS_FCNTL, SYS_CLOSE,
-    SYS_UNLINK, SYS_GETSOCKNAME
-} from "std/posix/syscall.bv";
+// 2026-12-09 (syscall-table-config): the SYS_* numbers moved to
+// config/syscall-table.toml (resolved per target by the compiler). Call sites
+// use the portable op-name spelling `SysCall#("X", ...)` — a raw number is
+// correct only on the triple it was written for (49 = bind on x86_64, chdir on
+// aarch64). `SysCall#` is an intrinsic, so no syscall import is needed.
+import { AT_FDCWD } from "std/posix/syscall.bv";
 import { U8_MAX, U16_MAX, U32_MAX } from "std/constants.bv";
 
 // L1 framing - the fixed ByteBuf and its ByteSink writers. The 16-byte
@@ -84,7 +80,7 @@ obj Socket {
 // No precondition (the arguments are compile-time constants); the fd-domain
 // postcondition is the syscall's error domain.
 defn sock_tcp() [true][term.fd >= -4096] -> Socket {
-    let fd: Int = syscall(SYS_SOCKET, AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    let fd: Int = SysCall#("Socket", AF_INET, SOCK_STREAM, IPPROTO_TCP);
     term Socket { fd: fd };
 };
 
@@ -92,7 +88,7 @@ defn sock_tcp() [true][term.fd >= -4096] -> Socket {
 // 0 on success or -errno. Requires a non-negative fd (closing a negative,
 // never-opened fd is a logic error, not a runtime recovery path).
 defn sock_close(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
-    term syscall(SYS_CLOSE, s.fd);
+    term SysCall#("Close", s.fd);
 };
 
 // sock_shutdown - shutdown(2) BOTH directions (SHUT_RDWR): stop further sends
@@ -100,14 +96,14 @@ defn sock_close(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
 // (close still follows). Returns 0 on success or -errno. Distinguished from
 // close because a graceful teardown half-closes before the fd is reclaimed.
 defn sock_shutdown(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
-    term syscall(SYS_SHUTDOWN, s.fd, SHUT_RDWR);
+    term SysCall#("Shutdown", s.fd, SHUT_RDWR);
 };
 
 // sock_shutdown_write - shutdown(2) only the WRITE side (SHUT_WR): flush our
 // request and signal EOF to the peer while keeping the read side open for the
 // response. Used by the kiosk native daemon's per-request upstream relay.
 defn sock_shutdown_write(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
-    term syscall(SYS_SHUTDOWN, s.fd, SHUT_WR);
+    term SysCall#("Shutdown", s.fd, SHUT_WR);
 };
 
 // ── struct sockaddr_in (16 bytes, Linux) ──────────────────────────────────
@@ -220,7 +216,7 @@ defn sock_connect(s: Socket, addr: Int, port: Int)
     -> Int
 {
     let sa: ByteBuf = make_sockaddr_in(addr, port);
-    let rc: Int = syscall(SYS_CONNECT, s.fd, sa.ptr, SOCKADDR_IN_LEN);
+    let rc: Int = SysCall#("Connect", s.fd, sa.ptr, SOCKADDR_IN_LEN);
     sockaddr_free(sa);
     term rc;
 };
@@ -271,7 +267,7 @@ defn send_loop(s: Socket, base: Int, len: Int, done: Int)
         term len;
     };
     // send(fd, buf, len, flags=MSG_NOSIGNAL)
-    let n: Int = syscall(SYS_SEND, s.fd, base + done, len - done, MSG_NOSIGNAL);
+    let n: Int = SysCall#("Send", s.fd, base + done, len - done, MSG_NOSIGNAL);
     when n < 0 {
         term n;
     };
@@ -319,7 +315,7 @@ defn recv_loop(s: Socket, base: Int, cap: Int, got: Int)
         term got;
     };
     // recv(fd, buf, len, flags=0)
-    let n: Int = syscall(SYS_RECV, s.fd, base + got, cap - got, 0);
+    let n: Int = SysCall#("Recv", s.fd, base + got, cap - got, 0);
     when n < 0 {
         term n;
     };
@@ -346,11 +342,11 @@ const SO_RCVTIMEO:  Int = 20;
 // GET the current flags, OR in O_NONBLOCK, then SET - never clobbering the
 // other flags. Returns 0 on success or the first -errno.
 defn sock_set_nonblocking(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
-    let flags: Int = syscall(SYS_FCNTL, s.fd, F_GETFL, 0);
+    let flags: Int = SysCall#("Fcntl", s.fd, F_GETFL, 0);
     when flags < 0 {
         term flags;
     };
-    term syscall(SYS_FCNTL, s.fd, F_SETFL, flags | O_NONBLOCK);
+    term SysCall#("Fcntl", s.fd, F_SETFL, flags | O_NONBLOCK);
 };
 
 // sock_set_reuseaddr - set SO_REUSEADDR so a listener can rebind a port still
@@ -360,7 +356,7 @@ defn sock_set_nonblocking(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
 defn sock_set_reuseaddr(s: Socket) [s.fd >= -4096][term >= -4096] -> Int {
     // optval = 1 as a 4-byte little-endian int: low byte 1, then three zeros.
     let opt: ByteBuf = buf_new(4).put_u8(1).put_u8(0).put_u8(0).put_u8(0);
-    let rc: Int = syscall(SYS_SETSOCKOPT, s.fd, SOL_SOCKET, SO_REUSEADDR, opt.ptr, 4);
+    let rc: Int = SysCall#("SetSockOpt", s.fd, SOL_SOCKET, SO_REUSEADDR, opt.ptr, 4);
     Free#(opt.ptr as Ptr);
     term rc;
 };
@@ -379,7 +375,7 @@ defn sock_set_recv_timeout(s: Socket, seconds: Int)
         .put_u8(0).put_u8(0).put_u8(0).put_u8(0)
         .put_u8(0).put_u8(0).put_u8(0).put_u8(0)
         .put_u8(0).put_u8(0).put_u8(0).put_u8(0);
-    let rc: Int = syscall(SYS_SETSOCKOPT, s.fd, SOL_SOCKET, SO_RCVTIMEO, opt.ptr, 16);
+    let rc: Int = SysCall#("SetSockOpt", s.fd, SOL_SOCKET, SO_RCVTIMEO, opt.ptr, 16);
     Free#(opt.ptr as Ptr);
     term rc;
 };
@@ -389,7 +385,7 @@ defn sock_set_recv_timeout(s: Socket, seconds: Int)
 // path (sun_path is 108 bytes). The kernel receives family + path + NUL.
 
 defn sock_unix() [true][term.fd >= -4096] -> Socket {
-    let fd: Int = syscall(SYS_SOCKET, AF_UNIX, SOCK_STREAM, 0);
+    let fd: Int = SysCall#("Socket", AF_UNIX, SOCK_STREAM, 0);
     term Socket { fd: fd };
 };
 
@@ -413,7 +409,7 @@ defn sock_connect_unix(s: Socket, path: String)
     -> Int
 {
     let sa: ByteBuf = make_sockaddr_un(path);
-    let rc: Int = syscall(SYS_CONNECT, s.fd, sa.ptr, sa.len);
+    let rc: Int = SysCall#("Connect", s.fd, sa.ptr, sa.len);
     sockaddr_free(sa);
     term rc;
 };
@@ -427,14 +423,15 @@ defn sock_bind_listen_unix(s: Socket, path: String, backlog: Int)
     -> Int
 {
     let path_addr: Int = (path as Data) as Int + 8;
-    let _unlink: Int = syscall(SYS_UNLINK, path_addr);
+    // `UnlinkAt` with the flag clear is unlink(2) on every Linux ABI.
+    let _unlink: Int = SysCall#("UnlinkAt", AT_FDCWD, path_addr, 0);
     let sa: ByteBuf = make_sockaddr_un(path);
-    let brc: Int = syscall(SYS_BIND, s.fd, sa.ptr, sa.len);
+    let brc: Int = SysCall#("Bind", s.fd, sa.ptr, sa.len);
     sockaddr_free(sa);
     when brc < 0 {
         term brc;
     };
-    term syscall(SYS_LISTEN, s.fd, backlog);
+    term SysCall#("Listen", s.fd, backlog);
 };
 
 // ── 1.7  server side: bind + listen + accept ────────────────────────────────
@@ -466,12 +463,12 @@ defn sock_bind_listen_at(s: Socket, addr: Int, port: Int, backlog: Int)
         term reuse;
     };
     let sa: ByteBuf = make_sockaddr_in(addr, port);
-    let brc: Int = syscall(SYS_BIND, s.fd, sa.ptr, SOCKADDR_IN_LEN);
+    let brc: Int = SysCall#("Bind", s.fd, sa.ptr, SOCKADDR_IN_LEN);
     sockaddr_free(sa);
     when brc < 0 {
         term brc;
     };
-    term syscall(SYS_LISTEN, s.fd, backlog);
+    term SysCall#("Listen", s.fd, backlog);
 };
 
 // sock_bind_listen - the ANY-address form: accepts on every interface,
@@ -520,7 +517,7 @@ defn sock_local_addr(s: Socket) [s.fd >= -4096] -> Result<Int,Int> {
         term Err(0 - 12);
     };
     Store#(len, SOCKADDR_IN_LEN, 4);
-    let rc: Int = syscall(SYS_GETSOCKNAME, s.fd, sa, len);
+    let rc: Int = SysCall#("GetSockName", s.fd, sa, len);
     when rc < 0 {
         Free#(sa as Ptr);
         Free#(len as Ptr);
@@ -542,6 +539,6 @@ defn sock_local_addr(s: Socket) [s.fd >= -4096] -> Result<Int,Int> {
 // -errno wrapped in the obj (accept returns -EAGAIN on a non-blocking listener
 // with no pending connection - the caller treats that like "nothing ready").
 defn sock_accept(s: Socket) [s.fd >= -4096][term.fd >= -4096] -> Socket {
-    let fd: Int = syscall(SYS_ACCEPT, s.fd, 0, 0);
+    let fd: Int = SysCall#("Accept", s.fd, 0, 0);
     term Socket { fd: fd };
 };

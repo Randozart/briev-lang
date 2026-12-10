@@ -17,12 +17,13 @@
 // with the length stored at offset 0. Syscall returns: fd >= 0 ok, negative
 // = -errno; read() 0 = EOF; write() short counts are looped.
 
-// SELECTIVE import — the SYS_* numbers + the ONE variadic syscall
-// (2026-10-14: the syscall0..6 wrapper families retired into it, so there
-// is no second syscall family to collide with). fs.bv pulls exactly the
-// names it uses.
-import { syscall, SYS_OPEN, SYS_READ, SYS_WRITE, SYS_CLOSE, SYS_UNLINK, SYS_MKDIR }
-    from "std/posix/syscall.bv";
+// Syscall surface — portable op names, no SYS_* numbers.
+//
+// 2026-12-09 (syscall-table-config): fs.bv used to import the x86_64 `SYS_*`
+// numbers. They are gone: `SysCall#("Op", ...)` lets the compiler pick the
+// target's number. Path opens use the portable `Openat` form with AT_FDCWD
+// because asm-generic targets have no `open` syscall at all.
+import { AT_FDCWD } from "std/posix/syscall.bv";
 import "std/string_c.bv";
 // SELECTIVE import — option.bv declares its own `unwrap` (same name,
 // different body), and this module loads in EVERY unit via the prelude, so
@@ -33,13 +34,13 @@ import { Ok, Err, is_ok, is_err, unwrap, unwrap_err } from "std/result.bv";
 import "std/cast_lanes.bv";
 
 // ── open flags + mode (Linux x86_64) ─────────────────────────────────────
-// The SYS_* syscall NUMBERS come from std/posix/syscall.bv (imported above,
-// `export let`) — redeclaring them here as `const` collides with those
-// state-field bindings (both names in one unit; the identifier then
-// resolves to whichever registration won, and the print family's
-// stdout_fill clobbered the shared slot mid-program — the -EBADF probe
-// lesson, 2026-10-12). The O_* flags appear in no imported module, so they
-// are file-local consts here.
+// The SYS_* syscall NUMBERS are GONE (2026-12-09, syscall-table-config): they
+// live in config/syscall-table.toml and the compiler resolves them from the op
+// name. They were also never safe to redeclare here as `const` — a `const`
+// with an imported name collided with the state-field binding (both names in
+// one unit; the identifier resolved to whichever registration won — the
+// -EBADF probe lesson, 2026-10-12). The O_* flags appear in no imported
+// module, so they are file-local consts here.
 
 const O_RDONLY: Int = 0;
 const O_WRONLY: Int = 1;
@@ -57,21 +58,21 @@ const MODE_0755: Int = 493;
 
 defn fs_open(path: Int, flags: Int, mode: Int)
     [true][term >= -4096] -> Int {
-    term syscall(2, path, flags, mode);
+    term SysCall#("Openat", AT_FDCWD, path, flags, mode);
 };
 
 defn fs_read(fd: Int, buf: Int, count: Int)
     [true][term >= -4096] -> Int {
-    term syscall(0, fd, buf, count);
+    term SysCall#("Read", fd, buf, count);
 };
 
 defn fs_write(fd: Int, buf: Int, count: Int)
     [true][term >= -4096] -> Int {
-    term syscall(1, fd, buf, count);
+    term SysCall#("Write", fd, buf, count);
 };
 
 defn fs_close(fd: Int)  -> Int {
-    term syscall(3, fd);
+    term SysCall#("Close", fd);
 };
 
 // ── public API ────────────────────────────────────────────────────────────
@@ -89,8 +90,10 @@ export defn file_exists(path: String) [true][term == true || term == false] -> B
 };
 
 // fs_unlink — raw unlink(2) over a C-string path.
+// 2026-12-09 (syscall-table-config): `UnlinkAt` with the flag clear is
+// `unlink(2)` on every Linux ABI; asm-generic has no bare `unlink`.
 defn fs_unlink(path: Int) [true][term >= -4096] -> Int {
-    term syscall(87, path);
+    term SysCall#("UnlinkAt", AT_FDCWD, path, 0);
 };
 
 // remove_file — delete a file by path. Ok(0) on success; Err(-errno) when
@@ -115,9 +118,11 @@ export defn remove_file(path: String) [true][is_ok(term) || is_err(term)] -> Res
 // 2026-12-02 (codebender issue #26, read/write tools): the write tool must
 // create missing parent directories, and the stdlib had no mkdir. Uses the
 // proven C-string + syscall path.
+// 2026-12-09 (syscall-table-config): `MkDirAt` with AT_FDCWD is `mkdir(2)` and
+// exists on every Linux ABI (asm-generic has no bare `mkdir`).
 export defn create_dir(path: String) [true][is_ok(term) || is_err(term)] -> Result<Int, Int> {
     let cpath: Int = to_c_string(path);
-    let rc: Int = syscall(SYS_MKDIR, cpath, MODE_0755);
+    let rc: Int = SysCall#("MkDirAt", AT_FDCWD, cpath, MODE_0755);
     Free#(cpath as Ptr<Bit<8>>);
     when rc < 0 {
         term Err(rc);

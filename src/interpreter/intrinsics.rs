@@ -8,81 +8,18 @@ use crate::interpreter::{
     Atom, Value, VirtualHeap, bool_to_bits, f64_to_bits, i64_to_bits, zero_bits,
 };
 
-// 2026-07-15: SysCall# abstract op → syscall number mapping (x86_64)
+// 2026-07-15: SysCall# abstract op → syscall number mapping (x86_64).
+// 2026-12-09 (syscall-table-config): reads the SAME `config/syscall-table.toml`
+// the backend uses (the x86_64 section — the interpreter is host-native).
+// The interpreter and the backend are now structurally in lockstep: both read
+// the same table, so an op name that resolves in one resolves identically in
+// the other.
 fn resolve_syscall_number_interp(name: &str) -> Option<i64> {
-    Some(match name {
-        "Read" => 0,
-        "Write" => 1,
-        "Open" => 2,
-        "Close" => 3,
-        "Stat" => 4,
-        "FStat" => 5,
-        "LSeek" => 8,
-        "Mmap" => 9,
-        "Munmap" => 11,
-        "Brk" => 12,
-        "RtSigAction" => 13,
-        "RtSigProcmask" => 14,
-        "IoCtl" => 16,
-        "Pipe" => 22,
-        "SchedYield" => 24,
-        "NanoSleep" => 35,
-        "GetPid" => 39,
-        "GetPPid" => 40,
-        "Socket" => 41,
-        "Connect" => 42,
-        "Accept" => 43,
-        "Send" => 44,
-        "Recv" => 45,
-        "SendTo" => 44,
-        "RecvFrom" => 45,
-        "Bind" => 49,
-        "Listen" => 50,
-        "Exit" => 60,
-        "Fcntl" => 72,
-        "FTruncate" => 77,
-        "GetCwd" => 79,
-        "ChDir" => 80,
-        "MkDir" => 83,
-        "RmDir" => 84,
-        "Unlink" => 87,
-        "Dup" => 32,
-        "Dup2" => 33,
-        "FSync" => 74,
-        "MkDt" => 85,
-        "ReadLink" => 89,
-        "ChMod" => 90,
-        "ChOwn" => 92,
-        "Clone" => 56,
-        "GetEgid" => 108,
-        "GetEuid" => 107,
-        "GetGid" => 104,
-        "GetPgid" => 109,
-        "GetSid" => 124,
-        "GetSockOpt" => 55,
-        "GetUid" => 102,
-        "Mlock" => 149,
-        "Mprotect" => 10,
-        "SetSockOpt" => 54,
-        "ShmGet" => 29,
-        "Shutdown" => 48,
-        "UMask" => 95,
-        "ShmAt" => 30,
-        "ShmDt" => 31,
-        "SemGet" => 64,
-        "SemOp" => 65,
-        "SemCtl" => 66,
-        "ClockGetTime" => 228,
-        "ClockSetTime" => 229,
-        "Futex" => 202,
-        "GetRandom" => 318,
-        "Openat" => 257,
-        "Membarrier" => 324,
-        "CopyFileRange" => 326,
-        "PRead" => 17,
-        "PWrite" => 18,
-        _ => return None,
-    })
+    static TABLE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        toml::from_str::<toml::Value>(include_str!("../../config/syscall-table.toml")).unwrap()
+    });
+    table.get("x86_64")?.get(name)?.get("n")?.as_integer()
 }
 
 /// Execute a named intrinsic with the given evaluated arguments.

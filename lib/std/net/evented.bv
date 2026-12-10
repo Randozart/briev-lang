@@ -236,7 +236,7 @@ defn recv_into(socket: Socket, buffer: ByteBuf, offset: Int, room: Int, flags: I
     [term >= -1040 && term <= room]
     -> Int
 {
-    term SysCall#(45, socket.fd, buffer.ptr + offset, room, flags);
+    term SysCall#("Recv", socket.fd, buffer.ptr + offset, room, flags);
 };
 
 // fill_request - read one request through the parser in CHUNKS.
@@ -332,7 +332,7 @@ defn send_into(socket: Socket, buffer: ByteBuf, offset: Int, room: Int, flags: I
     [term >= -1040 && term <= room]
     -> Int
 {
-    term SysCall#(44, socket.fd, buffer.ptr + offset, room, flags);
+    term SysCall#("Send", socket.fd, buffer.ptr + offset, room, flags);
 };
 
 // drain_response - advance a buffer's write by as much as the kernel will
