@@ -2242,6 +2242,23 @@ fn run_memcheck_cmd(args: &[String]) -> Result<(), String> {
         );
     }
     let escapes = briev_compiler::analysis::allocation::summarize_escapes_pub(&items);
+    // W3′ (2026-12-10): report frees of values the analysis PROVED escape. This
+    // is report mode — the compile-error arm (Stage C of
+    // plans/2026-12-10-w3-escape-hatch-veto.md) is enabled only once this census
+    // has no false positives, so the flip is evidence-based rather than hopeful.
+    let free_escapes = briev_compiler::analysis::allocation::free_of_escaping_allocs(&mut items);
+    println!("=== memcheck — escape/free contradictions (W3′) ===");
+    if free_escapes.is_empty() {
+        println!("  none — no allocation is freed after the analysis proved it escapes");
+    }
+    for hit in &free_escapes {
+        println!(
+            "  {}: `{}` {} — the `Free#` is a use-after-free: the value outlives this scope",
+            hit.function,
+            hit.value,
+            hit.escape.describe()
+        );
+    }
     if std::env::var("BRIEV_MEMCHECK_DEBUG").is_ok() {
         let names: Vec<String> = program.callables.iter().map(|c| c.name.clone()).collect();
         let fresh: Vec<_> = names.iter().filter(|n| n.contains("fresh")).collect();

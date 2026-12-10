@@ -1082,6 +1082,36 @@ fn compile_program(
     // 2026-07-26: Convert constant-bounds Expr::Slice to direct array access.
     briev_compiler::analysis::narrow_slice::narrow_slices(&mut items);
 
+    // ── Escape-hatch veto (2026-12-10, W3′) ──────────────────────────────
+    // The ownership scheduler DERIVES which allocations escape. `Free#` is the
+    // disclosed escape from that scheduler, and where it contradicts the
+    // derivation the program has a use-after-free — the taxonomy's error arm
+    // (docs/architecture/keyword-taxonomy.md §5, plan
+    // .opencode/plans/2026-12-10-w3-escape-hatch-veto.md). This runs BEFORE the
+    // strategy pass, which owns the Alloc# stamps.
+    let escape_frees = briev_compiler::analysis::allocation::free_of_escaping_allocs(&mut items);
+    if !escape_frees.is_empty() {
+        let mut detail = String::new();
+        for hit in &escape_frees {
+            detail.push_str(&format!(
+                "\n  {}: `{}` {}",
+                hit.function,
+                hit.value,
+                hit.escape.describe()
+            ));
+        }
+        return Err(format!(
+            "use-after-free: {} allocation(s) are freed after they escape{detail}\n\
+             \n\
+             why: the program returns or stores the value, so the `Free#` hands the \
+             caller a pointer into freed memory\n\
+             fix: remove the `Free#` — the returned/stored value owns that \
+             allocation. If the value really is scratch, copy out of it first \
+             and free that copy instead.",
+            escape_frees.len()
+        ));
+    }
+
     // ── Allocation strategy analysis ──────────────────────────────────
     let alloc_strategies =
         briev_compiler::analysis::allocation::analyze_alloc_strategies(&mut items);

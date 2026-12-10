@@ -145,7 +145,10 @@ out defn char_to_str(c: Int) [c >= 0][term::Length >= 1] -> String {
     Store#(addr + 8 + n, 0, 1);
     Store#(addr, n, 8);
     let owned: String = (addr as Data) as String;
-    Free#(addr as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 
@@ -565,7 +568,10 @@ out defn briev_str_substr(s: String, a: Int, b: Int) [true][term::Length >= 0] -
     };
     Store#(buf + 8 + n, 0, 1);
     let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 
@@ -1233,7 +1239,10 @@ defn fresh_string(text: String)
     Store#(buf, n, 8);
     Copy#(buf + 8, ((text as Data) as Int) + 8, n + 1);
     let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 
@@ -1374,6 +1383,25 @@ out defn wait_for_trigger() [true][term >= 0] -> Int {
 
 // cstr_len — NUL-terminated string length (replaces the libc strlen the
 // GetCwd# call site used — one of the last libc references).
+// cstr_to_string — copy a NUL-terminated C string into an owned Briev String.
+//
+// 2026-12-10 (W3′): this is the ONE definition of the "[len][bytes][NUL]"
+// adoption recipe; `lib/glue/c/types.bv`'s cstr_to_briev and the AI lane both
+// delegate here. The returned String IS the allocation, so there is no `Free#`:
+// the caller owns it (the shape `alloc; free; term owned;` was a use-after-free,
+// see plans/2026-12-10-w3-escape-hatch-veto.md).
+out defn cstr_to_string(p: Int) [true][term::Length >= 0] -> String {
+    when p <= 0 {
+        term fresh_string("");
+    };
+    let len: Int = cstr_len(p);
+    let buf: Int = Alloc#(8 + len + 1) as Int;
+    Store#(buf, len, 8);
+    Copy#(buf + 8, p, len);
+    Store#(buf + 8 + len, 0, 1);
+    term (buf as Data) as String;
+};
+
 out defn cstr_len(p: Int) [true][term >= 0] -> Int {
     when Load#(p, 1) == 0 {
         term 0;
@@ -1422,7 +1450,10 @@ out defn briev_getenv_briev_impl(key: Int, environ: Int)
         Store#(empty, 0, 8);
         Store#(empty + 8, 0, 1);
         let owned: String = (empty as Data) as String;
-        Free#(empty as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
         term owned;
     };
     let vlen: Int = cstr_len(vp);
@@ -1431,7 +1462,10 @@ out defn briev_getenv_briev_impl(key: Int, environ: Int)
     Copy#(buf + 8, vp, vlen);
     Store#(buf + 8 + vlen, 0, 1);
     let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 

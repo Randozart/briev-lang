@@ -153,7 +153,10 @@ defn builder_to_string(builder: StringBuilder)
     Copy#(buf + 8, builder.ptr, n);
     Store#(buf + 8 + n, 0, 1);
     let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 

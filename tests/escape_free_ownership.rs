@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//! W3′ — the escape hatch must not contradict a derived fact.
+//!
+//! Plan: `.opencode/plans/2026-12-10-w3-escape-hatch-veto.md`.
+//!
+//! The ownership scheduler derives which allocations escape. `Free#` is the
+//! disclosed escape from that scheduler, and where it contradicts the
+//! derivation the program has a use-after-free (keyword-taxonomy.md §5: the
+//! error arm). These tests drive the real `brievc` binary end to end so the
+//! diagnostic text, the exit status and the emission are all asserted.
+//!
+//! History: the rule found 11 sites in `lib/std` that all had the shape
+//! `let owned = (buf as Data) as String; Free#(buf); term owned;` — building a
+//! String and freeing the header they were about to return. They were latent
+//! only because `emit_free` elides arena/alloca allocations, so the free was a
+//! no-op; under a Malloc strategy the same source is a use-after-free.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+/// Write a program to a per-test temp file and return its path.
+fn write_tmp(tag: &str, src: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("escape_free_{}_{}.bv", tag, std::process::id()));
+    std::fs::write(&p, src).expect("write temp .bv");
+    p
+}
+
+/// Run `brievc build <program>` and capture everything.
+fn build(tag: &str, src: &str) -> (Output, PathBuf) {
+    let path = write_tmp(tag, src);
+    let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args(["build", &path.to_string_lossy()])
+        .output()
+        .expect("spawn brievc");
+    (out, path)
+}
+
+/// Both streams, for diagnostics assertions.
+fn combined(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// Invariant 1: freeing an allocation that escapes by being RETURNED is a
+/// compile error naming the value and the proof.
+#[test]
+fn free_of_returned_local_is_an_error() {
+    let (out, path) = build(
+        "returned",
+        r#"
+defn adopt() [true][term::Length >= 0] -> String {
+    let buf: Int = Alloc#(16) as Int;
+    Store#(buf, 7, 8);
+    let owned: String = (buf as Data) as String;
+    Free#(buf as Ptr<Bit<8>>);
+    term owned;
+}
+node main [beginprogram][true] {
+    Print#(adopt());
+    endprogram 0;
+}
+"#,
+    );
+    let text = combined(&out);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !out.status.success(),
+        "a free of a returned allocation must not compile, got success:\n{text}"
+    );
+    assert!(
+        text.contains("use-after-free"),
+        "the diagnostic must name the defect class:\n{text}"
+    );
+    assert!(
+        text.contains("`buf`") && text.contains("is returned to the caller"),
+        "the diagnostic must name the value AND the proof (invariant 4):\n{text}"
+    );
+    assert!(
+        text.contains("remove the `Free#`"),
+        "the diagnostic must give the fix:\n{text}"
+    );
+}
+
+/// Invariant 2: the same for escape by a STATE write, with its own reason
+/// string — proof that the rule consumes distinct facts, not one heuristic.
+#[test]
+fn free_of_state_stored_local_is_an_error() {
+    let (out, path) = build(
+        "statewrite",
+        r#"
+let slot: Int = 0;
+node main [beginprogram][true] {
+    let buf: Int = Alloc#(16) as Int;
+    Store#(buf, 7, 8);
+    slot = buf;
+    Free#(buf as Ptr<Bit<8>>);
+    Print#(1);
+    endprogram 0;
+}
+"#,
+    );
+    let text = combined(&out);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !out.status.success(),
+        "a free of a state-stored allocation must not compile:\n{text}"
+    );
+    assert!(
+        text.contains("is stored into program state"),
+        "the state-write escape must report its own reason:\n{text}"
+    );
+}
+
+/// Invariant 3: no over-reach. Freeing a NON-escaping allocation still
+/// compiles, still frees, and the program still runs.
+#[test]
+fn free_of_non_escaping_local_is_accepted() {
+    let (out, path) = build(
+        "nonescape",
+        r#"
+node main [beginprogram][true] {
+    let buf: Int = Alloc#(16) as Int;
+    Store#(buf, 7, 8);
+    Print#(Load#(buf, 8));
+    Free#(buf as Ptr<Bit<8>>);
+    endprogram 0;
+}
+"#,
+    );
+    let text = combined(&out);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "freeing a non-escaping allocation is legal and must compile:\n{text}"
+    );
+    assert!(
+        !text.contains("use-after-free"),
+        "no diagnostic may fire on the canonical pattern:\n{text}"
+    );
+}
+
+/// Invariant 7 (the staged-flip evidence): the detector is connected to the
+/// compiled program, not only to `memcheck`. A program that replicates the
+/// stdlib shape is rejected — so the gate cannot pass by inspecting nothing.
+#[test]
+fn escape_free_report_finds_the_known_site() {
+    let src = r#"
+defn adopt(p: Int) [p > 0][term::Length >= 0] -> String {
+    let buf: Int = Alloc#(9) as Int;
+    Store#(buf, 0, 8);
+    Store#(buf + 8, 0, 1);
+    let owned: String = (buf as Data) as String;
+    Free#(buf as Ptr<Bit<8>>);
+    term owned;
+}
+node main [beginprogram][true] {
+    Print#(adopt(1));
+    endprogram 0;
+}
+"#;
+    let (out, path) = build("knownsite", src);
+    let text = combined(&out);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !out.status.success() && text.contains("use-after-free"),
+        "the shape the stdlib used to contain must be rejected:\n{text}"
+    );
+    assert!(
+        text.contains("adopt"),
+        "the diagnostic must name the function:\n{text}"
+    );
+}
+
+/// Build a program into a fresh directory and RUN it, returning stdout.
+fn build_and_run(tag: &str, src: &str) -> String {
+    let path = write_tmp(tag, src);
+    let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+    let mut out_dir = std::env::temp_dir();
+    out_dir.push(format!("escape_free_out_{}_{}", tag, std::process::id()));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    std::fs::create_dir_all(&out_dir).expect("out dir");
+    let build = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args([
+            "build",
+            &path.to_string_lossy(),
+            "--out",
+            &out_dir.to_string_lossy(),
+        ])
+        .output()
+        .expect("spawn brievc");
+    assert!(
+        build.status.success(),
+        "build failed: {}",
+        combined(&build)
+    );
+    let binary = out_dir.join(&stem);
+    let run = Command::new(&binary).output().expect("run program");
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir_all(&out_dir);
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    )
+}
+
+/// Invariant 6: a String produced by the ADOPTION path and one produced by the
+/// compiler's own construction path are interchangeable — same `Length`, same
+/// bytes, and the adopted handle carries the compiler's `[len][bytes][NUL]`
+/// layout (first data byte at handle + 8).
+///
+/// This is the gate that lets the adoption recipe live in one place in stdlib:
+/// if codegen's layout and the stdlib's `Store#`/`Copy#` writes ever disagree,
+/// one of these numbers moves.
+#[test]
+fn adopted_and_constructed_strings_are_interchangeable() {
+    let stdout = build_and_run(
+        "interchange",
+        r#"
+node main [beginprogram][true] {
+    let src: String = "hello";
+    let raw: Int = Alloc#(6) as Int;
+    Copy#(raw, ((src as Data) as Int) + 8, 5);
+    Store#(raw + 5, 0, 1);
+    let adopted: String = cstr_to_string(raw);
+    // 1. the adopted Length equals the constructed one
+    Print#(adopted::Length);
+    Print#(src::Length);
+    // 2. the bytes are the same
+    Print#(adopted);
+    // 3. the handle has the compiler's layout: data starts at handle + 8
+    Print#(Load#((adopted as Data as Int) + 8, 1));
+    Free#(raw as Ptr<Bit<8>>);
+    endprogram 0;
+}
+"#,
+    );
+    assert_eq!(
+        stdout, "55hello104",
+        "adopted and constructed Strings must be interchangeable (Length, bytes, \
+         handle+8 layout); got {stdout:?}"
+    );
+}
+
+/// Invariant 5: the "[len][bytes][NUL]" adoption recipe is a CENSUS that may
+/// only shrink. The recipe is duplicated by design in mirror lanes
+/// (`cast_lanes.bv` / `cast_portable.bv`) and by unrelated callers
+/// (`os/dir.bv` resizes, `fs.bv` grows), so this does not demand one copy —
+/// it demands that the number of copies never grows unnoticed.
+///
+/// 2026-12-10: 17 sites when the census was written. The AI lane's copy was
+/// consolidated into `cast_lanes.bv`'s `cstr_to_string` in the same change, so
+/// that particular duplicate is gone; the rest are per-lane mirrors.
+#[test]
+fn adoption_recipe_census_ratchet() {
+    const CEILING: usize = 17;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut count = 0usize;
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    collect_bv(&root.join("lib"), &mut files);
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        for line in text.lines() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            if line.contains("Alloc#(8 +") {
+                count += 1;
+            }
+        }
+    }
+    assert!(
+        count <= CEILING,
+        "the [len][bytes][NUL] adoption recipe went UP: {count} > {CEILING}.\
+         A new copy is a new place for the layout to drift from codegen — \
+         reuse the canonical primitive (`cast_lanes.bv::cstr_to_string` / \
+         `glue/c/types.bv::cstr_to_briev`) instead of writing the recipe again."
+    );
+    assert!(
+        count > 0,
+        "census is inspecting nothing — the scan found no .bv files under lib/"
+    );
+}
+
+/// Every `.bv` under a directory (sorted, so the census is deterministic).
+fn collect_bv(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_bv(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("bv") {
+            out.push(path);
+        }
+    }
+    out.sort();
+}

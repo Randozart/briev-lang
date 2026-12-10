@@ -67,6 +67,11 @@ QUICK_INTEGRATIONS = (
     "endprogram_status",
     # 2026-12-08 (Stage 3): random program generation (50 programs, floor >= 50).
     "bv_stress",
+    # 2026-12-10 (W3'): the escape-hatch veto. `Free#` of a value the ownership
+    # analysis proved escapes is a use-after-free (it found 11 such sites in
+    # lib/std, all `Free#` of the String header they were about to return).
+    # Compiled-here-and-run, ~7s.
+    "escape_free_ownership",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",

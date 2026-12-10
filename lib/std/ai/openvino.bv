@@ -83,22 +83,10 @@ frgn ov_tensor_get_element_type(tensor: Int, type_out: Int) -> Int
 
 // ── Briev-side helpers ───────────────────────────────────────────────────
 
-// cstr_to_string — copy a NUL-terminated C string into a Briev String.
-// Same [len][bytes][NUL] construction as glue/c.bv's cstr_to_briev; kept
-// local so the stdlib AI lane does not import the GLUE product lane.
-defn cstr_to_string(p: Int) -> String [true][term::Length >= 0] {
-    when p <= 0 {
-        term "";
-    };
-    let len: Int = cstr_len(p);
-    let buf: Int = Alloc#(8 + len + 1) as Int;
-    Store#(buf, len, 8);
-    Copy#(buf + 8, p, len);
-    Store#(buf + 8 + len, 0, 1);
-    let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
-    term owned;
-};
+// cstr_to_string is the std cast lane's adoption primitive
+// (lib/std/cast_lanes.bv). 2026-12-10 (W3′): this file used to carry a byte-for-
+// byte copy, one line different — it freed the header it returned, and that is
+// the use-after-free the escape-hatch veto now rejects, so the copy is gone.
 
 // cell_new — 8-byte out-parameter cell (a C `T**` target).
 defn cell_new() -> Int [true][term > 0] {

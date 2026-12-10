@@ -101,6 +101,65 @@ struct EscapeBody {
     body: Vec<Statement>,
 }
 
+// ── Escape/free contradiction (W3′, 2026-12-10) ──────────────────────────
+//
+// The ownership scheduler derives which allocations escape (the DAG below
+// records `Return`/`StateWrite`/retaining-call sinks). `Free#` is the disclosed
+// escape from that scheduler. Where the hatch CONTRADICTS the derivation the
+// program has a use-after-free, and the taxonomy's error arm applies
+// (keyword-taxonomy.md §5). Plan: plans/2026-12-10-w3-escape-hatch-veto.md.
+
+/// Why an allocation leaves its scope, as proved by the dataflow DAG.
+///
+/// Deliberately only the two UNAMBIGUOUS proofs. A call argument is not here:
+/// `summarize_escapes` marks a position `true` when the callee's RESULT may
+/// alias that argument, which is a different claim from "the callee retains
+/// it" (2026-12-10 triage: `fill_neg` returns its buffer, `tty_ioctl` only
+/// writes into it, and both were reported before this distinction was made).
+/// Splitting that summary into `returns_alias` / `retains` is the next step;
+/// until then a call is not a enough proof to reject a program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EscapeKind {
+    /// `term x;` / `tail x` — the value is the function's result.
+    Returned,
+    /// `state.field = x;` — the value outlives the call.
+    StateWritten,
+}
+
+impl EscapeKind {
+    /// Human phrasing for the diagnostic, so the message states the proof.
+    pub fn describe(&self) -> String {
+        match self {
+            EscapeKind::Returned => "is returned to the caller".to_string(),
+            EscapeKind::StateWritten => "is stored into program state".to_string(),
+        }
+    }
+}
+
+/// An allocation that escapes AND is freed: a use-after-free.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FreeOfEscape {
+    /// The function whose body frees an escaped value.
+    pub function: String,
+    /// The variable the `Free#` names (as the author wrote it).
+    pub value: String,
+    /// What the DAG proved about that value.
+    pub escape: EscapeKind,
+}
+
+/// The variable a `Free#` argument names, through transparent wrappers only.
+///
+/// `Free#(buf as Ptr<Bit<8>>)` frees `buf`. `Free#(buf + 8)` frees a DERIVED
+/// pointer rather than the allocation's base, so it is not reported: naming the
+/// wrong value in a diagnostic is worse than staying silent.
+fn free_target(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Identifier(n) => Some(n.clone()),
+        Expr::Cast(i, _) | Expr::AddrOf(i) | Expr::Deref(i) => free_target(i),
+        _ => None,
+    }
+}
+
 fn is_borrowed_intrinsic(name: &str) -> bool {
     matches!(
         name,
@@ -1577,5 +1636,266 @@ node entry [beginprogram][true] { Print#(grab(16)); endprogram; };"#,
             needed.contains("entry"),
             "explicit Arena source did not enable the arena: {needed:?}"
         );
+    }
+}
+
+// ── W3′: the escape hatch must not contradict a derived fact (2026-12-10) ──
+
+/// Every allocation a body frees and then lets escape: a use-after-free.
+///
+/// W3′ (`plans/2026-12-10-w3-escape-hatch-veto.md`). `Free#` is the disclosed
+/// escape from the ownership scheduler; where it contradicts a derived fact the
+/// program has a use-after-free and the taxonomy's error arm applies
+/// (keyword-taxonomy.md §5).
+///
+/// **The check is deliberately local: one statement list at a time.** Three
+/// false-positive classes surfaced while calibrating it against the stdlib, and
+/// all three were flow-insensitivity:
+///
+/// 1. a callee that RETURNS its argument read as retaining it (`fill_neg`,
+///    `tty_ioctl` — the summary cannot yet distinguish return from retention);
+/// 2. a call's result assumed to denote its argument (`briev_bits_to_str`
+///    copies out, and `int_to_str` correctly frees the scratch afterwards);
+/// 3. a free inside one `when` branch paired with a `term` in another
+///    (`tty_snapshot` frees on the error path and returns the buffer otherwise).
+///
+/// Requiring the free and the escape to sit in the SAME list rules out (3);
+/// withholding call-derived aliases rules out (1) and (2). Every real site in
+/// the stdlib is literally `Free#(buf); term owned;`, so nothing is lost.
+pub fn free_of_escaping_allocs(items: &mut [TopLevel]) -> Vec<FreeOfEscape> {
+    let state_fields = state_field_names(items);
+    let mut hits = Vec::new();
+    for item in items.iter() {
+        match item {
+            TopLevel::Transaction(txn) => scan_list(&txn.name, &txn.body, &state_fields, &mut hits),
+            TopLevel::Definition(defn) => scan_list(&defn.name, &defn.body, &state_fields, &mut hits),
+            TopLevel::Cell(cell) => {
+                for txn in &cell.transactions {
+                    scan_list(&txn.name, &txn.body, &state_fields, &mut hits);
+                }
+                for defn in &cell.definitions {
+                    scan_list(&defn.name, &defn.body, &state_fields, &mut hits);
+                }
+            }
+            _ => {}
+        }
+    }
+    hits
+}
+
+thread_local! {
+    /// Aliases inherited by a nested list. Replace-based, so `scan_list` clears
+    /// it on entry: a list only ever sees its immediate parent's bindings.
+    static NESTED_SEED: std::cell::RefCell<HashMap<String, usize>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// State of one statement list's scan.
+struct ScanState {
+    /// value name -> allocation identity, for pure (non-call) assignments.
+    alloc_of: HashMap<String, usize>,
+    /// values named by a `Free#`, with the allocation they denote.
+    freed: Vec<(String, usize)>,
+    /// allocations proved RETURNED in this list.
+    returned: Vec<usize>,
+    /// allocations proved written into program state in this list.
+    wrote_state: Vec<usize>,
+    next_id: usize,
+}
+
+/// Scan one statement list. Never crosses a branch boundary on purpose.
+fn scan_list(
+    function: &str,
+    body: &[Statement],
+    state_fields: &std::collections::HashSet<String>,
+    hits: &mut Vec<FreeOfEscape>,
+) {
+    let mut st = ScanState {
+        alloc_of: NESTED_SEED.with(|seed| seed.replace(HashMap::new())),
+        freed: Vec::new(),
+        returned: Vec::new(),
+        wrote_state: Vec::new(),
+        next_id: 0,
+    };
+    for stmt in body {
+        scan_stmt(stmt, function, state_fields, &mut st, hits);
+    }
+    emit_hits(function, &st, hits);
+}
+
+/// Join this list's frees against its escapes.
+///
+/// The join happens AFTER the list is walked: within one list the two may
+/// appear in either order (`slot = buf; Free#(buf);` is the same defect as
+/// `Free#(buf); slot = buf;`). Across lists they are never joined, which is
+/// what keeps the check path-local.
+fn emit_hits(function: &str, st: &ScanState, hits: &mut Vec<FreeOfEscape>) {
+    for (value, id) in &st.freed {
+        let escape = if st.wrote_state.contains(id) {
+            EscapeKind::StateWritten
+        } else if st.returned.contains(id) {
+            EscapeKind::Returned
+        } else {
+            continue;
+        };
+        hits.push(FreeOfEscape {
+            function: function.to_string(),
+            value: value.clone(),
+            escape,
+        });
+    }
+}
+
+/// Classify one statement (kept separate so `scan_list` stays flat).
+fn scan_stmt(
+    stmt: &Statement,
+    function: &str,
+    state_fields: &std::collections::HashSet<String>,
+    st: &mut ScanState,
+    hits: &mut Vec<FreeOfEscape>,
+) {
+    match stmt {
+        Statement::Let {
+            name,
+            expr: Some(e),
+            ..
+        } => bind(&mut st.alloc_of, name, e, &mut st.next_id),
+        Statement::Assign(lhs, rhs) => scan_assign(lhs, rhs, state_fields, st),
+        Statement::Term(Some(e)) | Statement::EndProgram(Some(e)) | Statement::Tail(e) => {
+            st.returned.extend(ids_of(e, &st.alloc_of));
+        }
+        Statement::Expression(Expr::Call(name, args, _)) if name == "Free#" => {
+            if let Some(target) = args.first().and_then(free_target) {
+                if let Some(id) = st.alloc_of.get(&target).copied() {
+                    st.freed.push((target, id));
+                }
+            }
+        }
+        // Nested lists are scanned as their own scope: the enclosing aliases are
+        // visible (a clone, so bindings cannot leak back out), but the enclosing
+        // FREED set is not. That is what keeps the check path-local —
+        // `tty_snapshot` frees inside `when rc != 0` and returns `buf` outside
+        // it, and the two are never compared.
+        Statement::Guarded(_, body)
+        | Statement::Block(body)
+        | Statement::Defer(body)
+        | Statement::SyncBlock(body)
+        | Statement::Mutex(body) => scan_nested(function, body, state_fields, st, hits),
+        Statement::Foreach { body, .. } => scan_nested(function, body, state_fields, st, hits),
+        Statement::Match { arms, .. } => {
+            for arm in arms {
+                scan_nested(function, &arm.body, state_fields, st, hits);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `name = rhs` (a local rebind) versus `state.field = rhs` (an escape).
+fn scan_assign(
+    lhs: &Expr,
+    rhs: &Expr,
+    state_fields: &std::collections::HashSet<String>,
+    st: &mut ScanState,
+) {
+    // A top-level `let` field IS the program state, so assigning to it by name
+    // escapes exactly like `obj.field = value`.
+    let writes_state = match lhs {
+        Expr::Field(..) => true,
+        Expr::Identifier(name) => state_fields.contains(name),
+        _ => false,
+    };
+    if writes_state {
+        st.wrote_state.extend(ids_of(rhs, &st.alloc_of));
+        return;
+    }
+    if let Expr::Identifier(name) = lhs {
+        bind(&mut st.alloc_of, name, rhs, &mut st.next_id);
+    }
+}
+
+/// Scan a nested statement list with the enclosing aliases as a seed.
+fn scan_nested(
+    function: &str,
+    body: &[Statement],
+    state_fields: &std::collections::HashSet<String>,
+    st: &ScanState,
+    hits: &mut Vec<FreeOfEscape>,
+) {
+    let saved = NESTED_SEED.with(|seed| seed.replace(st.alloc_of.clone()));
+    scan_list(function, body, state_fields, hits);
+    NESTED_SEED.with(|seed| {
+        seed.replace(saved);
+    });
+}
+
+/// Record `name` as holding an allocation when `expr` derives from one without
+/// passing through a call.
+///
+/// A call result is not evidence: `summarize_escapes` cannot yet distinguish
+/// "returns its argument" from "retains it", so treating `let x = f(p)` as
+/// `x == p` reports correct code — `int_to_str` frees a scratch buffer that
+/// `briev_bits_to_str` has already copied out of.
+fn bind(alloc_of: &mut HashMap<String, usize>, name: &str, expr: &Expr, next_id: &mut usize) {
+    if matches!(expr, Expr::Call(..)) {
+        alloc_of.remove(name);
+        return;
+    }
+    if let Some(id) = ids_of(expr, alloc_of).into_iter().next() {
+        alloc_of.insert(name.to_string(), id);
+        return;
+    }
+    if contains_alloc(expr) {
+        *next_id += 1;
+        alloc_of.insert(name.to_string(), *next_id);
+        return;
+    }
+    alloc_of.remove(name);
+}
+
+/// Allocation identities named by `expr`. A call's ARGUMENTS are not followed:
+/// the value is not returned by being passed to a call.
+fn ids_of(expr: &Expr, alloc_of: &HashMap<String, usize>) -> Vec<usize> {
+    match expr {
+        Expr::Identifier(n) => alloc_of.get(n).copied().into_iter().collect(),
+        Expr::Cast(e, _)
+        | Expr::Consume(e)
+        | Expr::Await(e)
+        | Expr::Deref(e)
+        | Expr::AddrOf(e)
+        | Expr::UnaryOp(_, e)
+        | Expr::Field(e, _) => ids_of(e, alloc_of),
+        Expr::BinaryOp(_, l, r) => {
+            let mut out = ids_of(l, alloc_of);
+            out.extend(ids_of(r, alloc_of));
+            out
+        }
+        Expr::Index(e, i) => {
+            let mut out = ids_of(e, alloc_of);
+            out.extend(ids_of(i, alloc_of));
+            out
+        }
+        Expr::Tuple(es) | Expr::List(es) => {
+            es.iter().flat_map(|e| ids_of(e, alloc_of)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Does this expression contain `Alloc#`, under transparent wrappers only?
+fn contains_alloc(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(name, _, _) => name == "Alloc#",
+        Expr::Cast(e, _)
+        | Expr::Consume(e)
+        | Expr::Await(e)
+        | Expr::Deref(e)
+        | Expr::AddrOf(e)
+        | Expr::UnaryOp(_, e)
+        | Expr::Field(e, _) => contains_alloc(e),
+        Expr::BinaryOp(_, l, r) => contains_alloc(l) || contains_alloc(r),
+        Expr::Index(e, i) => contains_alloc(e) || contains_alloc(i),
+        Expr::Tuple(es) | Expr::List(es) => es.iter().any(contains_alloc),
+        _ => false,
     }
 }

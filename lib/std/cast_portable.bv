@@ -135,7 +135,10 @@ out defn char_to_str(c: Int) [c >= 0][term::Length >= 1] -> String {
     let n: Int = utf8_encode(addr + 8, c);
     Store#(addr, n, 8);
     let owned: String = (addr as Data) as String;
-    Free#(addr as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 
@@ -570,7 +573,10 @@ out defn briev_str_substr(s: String, a: Int, b: Int) [true][term::Length >= 0] -
     };
     Store#(buf + 8 + n, 0, 1);
     let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 
@@ -1115,7 +1121,10 @@ defn fresh_string(text: String)
     Store#(buf, n, 8);
     Copy#(buf + 8, ((text as Data) as Int) + 8, n + 1);
     let owned: String = (buf as Data) as String;
-    Free#(buf as Ptr<Bit<8>>);
+    // 2026-12-10 (W3'): this used to `Free#` the header it is about to
+    // return. The returned String IS that allocation, so freeing it here
+    // was a use-after-free (masked only because `emit_free` elides arena
+    // allocations); the caller owns the result.
     term owned;
 };
 
