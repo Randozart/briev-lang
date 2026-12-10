@@ -243,7 +243,11 @@ pub enum BoundTerm {
 /// compile-time composite (§18.2). `min`/`max` are the arity bounds
 /// (0 ≤ count ≤ max; default min = 0, default max = 16, hard ceiling 64).
 /// A composite rest ignores the bounds (its `...` is unbounded by design).
-#[derive(Debug, Clone)]
+// 2026-12-10: PartialEq added so `Definition` (and through it `Statement`) can
+// DERIVE its equality. A hand-written `Statement` PartialEq with a `_ => false`
+// catch-all is not compiler-checked for new variants; `Wait` and `Expect` both
+// silently fell through it (see plans/2026-12-10-w6-wait-gate-and-statement-equality.md).
+#[derive(Debug, Clone, PartialEq)]
 pub struct VariadicParam {
     pub name: String,
     pub element_type: Type,
@@ -253,7 +257,7 @@ pub struct VariadicParam {
 
 // ── Definition ─────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
     pub name: String,
     pub type_params: Vec<TypeParam>,
@@ -425,7 +429,7 @@ pub struct CellDef {
 
 // ── Statement ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     /// let name: Type = expr;
     Let {
@@ -497,6 +501,10 @@ pub enum Statement {
     Guarded(Expr, Vec<Statement>),
     /// [condition]; — convergence gate (static assertion, re-convergence point)
     Gate(Expr),
+    /// 2026-12-09 (W6, plan 2026-12-09-hardware-closure-and-allocation.md):
+    /// `wait <e>;` — a timing gate. Blocks execution until the condition is
+    /// true. Desugars to a reactive node precondition `[e]`.
+    Wait(Expr),
     /// expr;
     Expression(Expr),
     /// 2026-11-10 (SPEC §8.11): `expect <bool>;` — a test assertion. Only
@@ -564,132 +572,21 @@ pub enum Statement {
 /// pattern grammar (`ast::expr::Pattern`) — one grammar, both forms (DRY).
 /// `patterns` holds the `|`-separated alternatives (`0x30 | 0x31 => …`);
 /// first match wins. Statement arms take block bodies.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StmtMatchArm {
     pub patterns: Vec<crate::ast::expr::Pattern>,
     pub body: Vec<Statement>,
 }
 
-impl PartialEq for StmtMatchArm {
-    fn eq(&self, other: &Self) -> bool {
-        self.patterns == other.patterns && self.body == other.body
-    }
-}
-
-// 2026-07-23: Manual PartialEq — InlineDefn wraps a Definition (which doesn't
-// implement PartialEq). All other variants compare field-by-field.
-impl PartialEq for Statement {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Statement::InlineDefn(_), _) | (_, Statement::InlineDefn(_)) => false,
-            (
-                Statement::Let {
-                    name: n1,
-                    names: ns1,
-                    ty: t1,
-                    expr: e1,
-                    modifiers: m1,
-                    ..
-                },
-                Statement::Let {
-                    name: n2,
-                    names: ns2,
-                    ty: t2,
-                    expr: e2,
-                    modifiers: m2,
-                    ..
-                },
-            ) => n1 == n2 && ns1 == ns2 && t1 == t2 && e1 == e2 && m1 == m2,
-            (Statement::Assign(l1, r1), Statement::Assign(l2, r2)) => l1 == l2 && r1 == r2,
-            (
-                Statement::ArrowAssign {
-                    target: t1,
-                    value: v1,
-                    consume: c1,
-                },
-                Statement::ArrowAssign {
-                    target: t2,
-                    value: v2,
-                    consume: c2,
-                },
-            ) => t1 == t2 && v1 == v2 && c1 == c2,
-            (Statement::Tail(e1), Statement::Tail(e2)) => e1 == e2,
-            (Statement::FreeHint(n1), Statement::FreeHint(n2)) => n1 == n2,
-            (Statement::KeepHint(n1), Statement::KeepHint(n2)) => n1 == n2,
-            (Statement::Defer(b1), Statement::Defer(b2)) => b1 == b2,
-            (Statement::Mutex(b1), Statement::Mutex(b2)) => b1 == b2,
-            (Statement::Trap, Statement::Trap) => true,
-            (Statement::Halt, Statement::Halt) => true,
-            (Statement::Term(e1), Statement::Term(e2)) => e1 == e2,
-            (Statement::Break, Statement::Break) => true,
-            (Statement::Yield, Statement::Yield) => true,
-            (Statement::Check(e1), Statement::Check(e2)) => e1 == e2,
-            (Statement::EndProgram(e1), Statement::EndProgram(e2)) => e1 == e2,
-            (Statement::Guarded(c1, b1), Statement::Guarded(c2, b2)) => c1 == c2 && b1 == b2,
-            (Statement::Gate(c1), Statement::Gate(c2)) => c1 == c2,
-            (Statement::Expression(e1), Statement::Expression(e2)) => e1 == e2,
-            (Statement::Block(b1), Statement::Block(b2)) => b1 == b2,
-            (Statement::MetadataAssignment(k1, v1), Statement::MetadataAssignment(k2, v2)) => {
-                k1 == k2 && v1 == v2
-            }
-            (Statement::Rollback(e1), Statement::Rollback(e2)) => e1 == e2,
-            (
-                Statement::Foreach {
-                    item: i1,
-                    list: l1,
-                    body: b1,
-                    ..
-                },
-                Statement::Foreach {
-                    item: i2,
-                    list: l2,
-                    body: b2,
-                    ..
-                },
-            ) => i1 == i2 && l1 == l2 && b1 == b2,
-            (
-                Statement::TrgBinding {
-                    name: n1,
-                    instance: i1,
-                },
-                Statement::TrgBinding {
-                    name: n2,
-                    instance: i2,
-                },
-            ) => n1 == n2 && i1 == i2,
-            (
-                Statement::InlineAsm {
-                    asm_string: a1,
-                    clobbers: c1,
-                    span: s1,
-                },
-                Statement::InlineAsm {
-                    asm_string: a2,
-                    clobbers: c2,
-                    span: s2,
-                },
-            ) => a1 == a2 && c1 == c2 && s1 == s2,
-            (Statement::SyncBlock(b1), Statement::SyncBlock(b2)) => b1 == b2,
-            (Statement::Match { expr: e1, arms: a1 }, Statement::Match { expr: e2, arms: a2 }) => {
-                e1 == e2 && a1 == a2
-            }
-            (Statement::Match { .. }, _) | (_, Statement::Match { .. }) => false,
-            // 2026-09-22 (D16 p3b): author-expressed disconnection.
-            (Statement::Open(l1, r1), Statement::Open(l2, r2)) => l1 == l2 && r1 == r2,
-            _ => false,
-        }
-    }
-}
-
 // ── Supporting Types ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypeParam {
     pub name: String,
     pub bound: Option<Type>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OutputType {
     Single(Type),
     Union(Vec<OutputType>),
@@ -943,7 +840,7 @@ impl Annotation {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypeBinding {
     pub name: String,
     pub ty: Type,
@@ -1820,6 +1717,87 @@ impl CfgCondition {
             }
             CfgCondition::Not(c) => Ok(!c.evaluate(target_os, target_arch, board)?),
             CfgCondition::Bool(b) => Ok(*b),
+        }
+    }
+}
+
+#[cfg(test)]
+mod statement_equality_tests {
+    use super::{Definition, Statement, StmtMatchArm};
+    use crate::ast::{Contract, Expr};
+
+    /// Invariant 1 (`plans/2026-12-10-w6-wait-gate-and-statement-equality.md`):
+    /// `Statement` equality must be structural and reflexive for EVERY variant.
+    ///
+    /// This was a hand-written `impl PartialEq` with a `_ => false` catch-all,
+    /// which the compiler cannot check for new variants. `Wait` (2026-12-09) and
+    /// `Expect` (2026-11-10) both fell through it: `Wait(x) == Wait(x)` returned
+    /// `false`, so identical HIR/AST swan-song maps compared unequal and the
+    /// drift assertion at `src/backend/mod.rs:976` fired. The impl is now
+    /// derived, so this test guards against anyone re-introducing a manual one.
+    #[test]
+    fn statement_equality_is_structural_for_every_variant() {
+        let t = Statement::Wait(Expr::Bool(true));
+        assert_eq!(t, t.clone(), "wait must be reflexive");
+        assert_ne!(
+            Statement::Wait(Expr::Bool(true)),
+            Statement::Wait(Expr::Bool(false)),
+            "wait must compare its condition"
+        );
+
+        let e = Statement::Expect(Expr::Bool(true));
+        assert_eq!(e, e.clone(), "expect must be reflexive");
+        assert_ne!(
+            Statement::Expect(Expr::Bool(true)),
+            Statement::Expect(Expr::Bool(false)),
+            "expect must compare its condition"
+        );
+
+        let m = Statement::Match {
+            expr: Box::new(Expr::Identifier("x".to_string())),
+            arms: vec![StmtMatchArm {
+                patterns: Vec::new(),
+                body: Vec::new(),
+            }],
+        };
+        assert_eq!(m, m.clone(), "match must be reflexive");
+
+        // A variant whose payload carries a `Definition` (the reason the impl
+        // used to be manual). Two structurally identical definitions are EQUAL
+        // now; the old impl answered `false` unconditionally, which was itself a
+        // drift false-positive.
+        let defn = Definition {
+            name: "d".to_string(),
+            type_params: Vec::new(),
+            parameters: Vec::new(),
+            output_type: None,
+            outputs: Vec::new(),
+            contract: Contract::new(Expr::Bool(true), Expr::Bool(true)),
+            body: Vec::new(),
+            metadata: Default::default(),
+            derivation: None,
+            modifiers: Vec::new(),
+            annotations: Vec::new(),
+            span: None,
+            variadic_param: None,
+            doc: None,
+        };
+        assert_eq!(
+            Statement::InlineDefn(defn.clone()),
+            Statement::InlineDefn(defn),
+            "identical inline definitions must be equal"
+        );
+
+        // The class of bug this test exists for: a variant with no arm in a
+        // manual impl compares unequal to itself. Assert reflexivity for the
+        // payload-free variants too, so a future catch-all cannot hide again.
+        for s in [
+            Statement::Trap,
+            Statement::Halt,
+            Statement::Yield,
+            Statement::Break,
+        ] {
+            assert_eq!(s, s.clone(), "payload-free variant must be reflexive");
         }
     }
 }
