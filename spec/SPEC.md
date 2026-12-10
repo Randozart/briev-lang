@@ -3634,6 +3634,22 @@ keep value;
 - `keep` transfers the value to boundary/owner lifetime.
 - Unresolved lifetime is a warning in normal profiles and a hard error in `.s`.
 - A boundary collector may service warned unresolved lifetimes in normal profiles.
+- **A release that contradicts a derived escape is an error** (2026-12-10). If
+  the analysis proves the value leaves its scope — it is returned, or stored
+  into program state — then releasing it here hands the receiver a pointer into
+  freed memory. The compiler rejects the program rather than performing the
+  free. The same holds for the `Free#` intrinsic: the escape hatch is trusted
+  only where it cannot contradict a derived fact.
+
+  ```briev
+  // rejected: the String IS the allocation being freed
+  let owned: String = (buf as Data) as String;
+  Free#(buf as Ptr<Bit<8>>);
+  term owned;
+  ```
+
+  The fix is to remove the free: the returned value owns that allocation, and
+  the caller releases it if it is owned by contract.
 
 ### 14.4 Unified effects
 

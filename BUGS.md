@@ -1,3 +1,85 @@
+## 2026-12-10 — eleven stdlib String builders freed the header they returned (FIXED, latent)
+
+`lib/std` carried eleven copies of the same eight-line shape:
+
+```briev
+let owned: String = (buf as Data) as String;
+Free#(buf as Ptr<Bit<8>>);   // the String handle IS buf
+term owned;                  // ...which is now freed memory
+```
+
+Sites: `ai/openvino.bv::cstr_to_string`, `cli.bv::arg`,
+`cast_lanes.bv::{char_to_str, briev_str_substr, fresh_string, briev_getenv_briev_impl}`,
+`cast_portable.bv::{char_to_str, briev_str_substr, fresh_string}`,
+`string_builder.bv::builder_to_string`.
+
+### Why nothing crashed (measured, not assumed)
+
+The free WAS emitted. `char_to_str`'s IR contained, in order:
+
+```llvm
+%t386 = call ptr @__briev_region_adopt(ptr %t387.untracked)
+%t388 = inttoptr i64 %t389 to ptr
+call void @__briev_region_free(ptr %t390)      ; the header being returned
+call void @__briev_region_transfer(ptr %t392)  ; ...then handed to the caller
+ret ptr %t393
+```
+
+`__briev_region_free` walks the active region's frames and unhooks the buffer's
+record (falling through to `release` when no frame owns it). Unhooking does not
+poison anything — the region is abut allocator over one block — so the returned
+handle keeps pointing at a live byte range that the allocator may now hand to the
+next `Alloc#`. An interleaved A/B under ASan (`fresh_string("hello")`, and the
+same program with the `Free#` deleted) is byte-identical and silent for exactly
+that reason: ASan tracks individual allocations, and this path never frees the
+region block.
+
+The correct reading: **a latent defect, not a passing design** — it corrupts on
+the next allocation from the same region, and it is an outright use-after-free
+under a `Malloc` strategy. `lib/glue/c/types.bv`'s `cstr_to_briev` — the canonical
+function the others were copied from — never had the `Free#`, which is what made
+the copies wrong.
+
+### Fix
+
+The `Free#` is removed at all eleven sites (the returned String owns the
+allocation; the caller releases it, per the documented "owned String" contract),
+and the AI lane's duplicate of the adoption recipe now calls the std lane's
+`cast_lanes.bv::cstr_to_string` instead of carrying its own copy.
+
+### The gate that catches the class
+
+`free_of_escaping_allocs` (`src/analysis/allocation.rs`) rejects any program that
+frees a value the allocation analysis proved escapes (returned or written into
+state). It is wired into `compile.rs`, so the whole stdlib is covered
+transitively, and pinned by `tests/escape_free_ownership.rs` (in the
+per-commit gate). Calibration against the stdlib removed three false-positive
+classes before the arm was enabled — see `keyword-taxonomy.md` §5.2.
+
+### Lesson
+
+A free that contradicts a derived escape is not a style issue. The analysis
+already proved the value escapes; the compiler simply never asked.
+
+---
+
+## 2026-12-10 — `hir/owned_storage.rs` matches type NAMES (OPEN, Rule 19)
+
+`src/hir/owned_storage.rs:506-516`:
+
+```rust
+fn is_string(ty: &Type) -> bool { matches!(ty, Type::Custom(n) if n == "String") }
+fn is_list(ty: &Type)   -> bool { matches!(ty, Type::Generic(n, _) | Type::Applied(n, _) if n == "List") }
+```
+
+Golden Rule 19 forbids matching Briev type names in Rust; ownership categories
+must come from the `TypeUniverse` / casting graph. Pre-existing and out of scope
+for W3′ (the veto consumes `analysis/allocation.rs`, which is type-agnostic), but
+recorded so it is not lost. Fixing it means threading a universe into the
+owned-storage pass and deriving "owns heap storage" from the type's protocol.
+
+---
+
 ## 2026-12-10 — `Statement` PartialEq was hand-written with a `_ => false` catch-all and silently missed `Wait`/`Expect` (FIXED)
 
 `briev-verify/src/ast/top.rs` could not derive `PartialEq for Statement`

@@ -157,6 +157,37 @@ them to compile errors, so the two lanes cannot disagree. Tests:
 `unsound_free_is_an_error`, `unsound_keep_is_an_error`,
 `sound_free_is_not_an_error`.
 
+### 5.2 The escape hatch cannot contradict a derived fact (2026-12-10, W3′)
+
+The release side has a second arm, and it is the more important one: it does not
+depend on the author declaring anything.
+
+- **The derived fact**: the allocation analysis proves which values escape — the
+  DAG records `Return` and `StateWrite` sinks (`src/analysis/allocation.rs`).
+- **The hatch**: `Free#` is the disclosed escape from the ownership scheduler.
+- **The rule**: where the hatch contradicts the derived fact, the program is
+  rejected. `Free#` of a returned or state-stored allocation hands the receiver
+  a pointer into freed memory; it is not a preference, it is a use-after-free.
+
+Three calibration lessons are baked into the implementation, and each is a class
+of false positive that a naive rule produces:
+
+1. **A callee that returns its argument is not retaining it.** `summarize_escapes`
+   marks a position `true` when the callee's RESULT may alias the argument, which
+   is a different claim. A call is therefore not a proof.
+2. **A call result does not denote its argument.** `int_to_str` correctly frees a
+   scratch buffer after `briev_bits_to_str` has copied out of it.
+3. **Branches are not paths.** `tty_snapshot` frees on the error path and returns
+   the buffer on the success path; pairing those is an artefact of a flow-
+   insensitive graph.
+
+Hence the check is deliberately LOCAL: the free and the escape must occur in the
+same statement list, and a free only ever compares against escapes inside its own
+list. It found 11 real sites in `lib/std` on its first run — every one of them
+`Free#` of the String header the function was about to return. Plan:
+`.opencode/plans/2026-12-10-w3-escape-hatch-veto.md`; tests:
+`tests/escape_free_ownership.rs`.
+
 ## 6. What this implies for the compiler
 
 - **Everything determinate is derivable.** The only non-derivable thing is
