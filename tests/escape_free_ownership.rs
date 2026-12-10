@@ -301,3 +301,74 @@ fn collect_bv(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
     out.sort();
 }
+
+/// Invariant 2 (the arm deferred until the summaries were split): passing an
+/// allocation to a callee that PROVABLY retains it (writes it into program
+/// state) and then freeing it is an error, with its own reason string.
+#[test]
+fn free_of_local_passed_to_retaining_param_is_an_error() {
+    let (out, path) = build(
+        "retained",
+        r#"
+let slot: Int = 0;
+defn keep_it(p: Int) [p > 0][term >= 0] -> Int {
+    slot = p;
+    term 0;
+}
+node main [beginprogram][true] {
+    let buf: Int = Alloc#(16) as Int;
+    when buf > 0 {
+        keep_it(buf);
+        Free#(buf as Ptr<Bit<8>>);
+    };
+    endprogram 0;
+}
+"#,
+    );
+    let text = combined(&out);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        !out.status.success(),
+        "freeing a value a callee retains must not compile:\n{text}"
+    );
+    assert!(
+        text.contains("is passed to `keep_it`, which retains it"),
+        "the retain arm must name the callee and the proof:\n{text}"
+    );
+}
+
+/// The counter-case that made the first version of this rule wrong: a callee
+/// that RETURNS its argument is not retaining it, so freeing after the call is
+/// legal. `summarize_escapes` cannot tell the two apart; `summarize_retains`
+/// can, because it only marks a parameter that provably reaches program state.
+#[test]
+fn returning_callee_is_not_retention() {
+    let (out, path) = build(
+        "returnsarg",
+        r#"
+defn pass_through(p: Int) [p > 0][term >= 0] -> Int {
+    Store#(p, 7, 8);
+    term p;
+}
+node main [beginprogram][true] {
+    let buf: Int = Alloc#(16) as Int;
+    when buf > 0 {
+        let same: Int = pass_through(buf);
+        Free#(buf as Ptr<Bit<8>>);
+        Print#(same);
+    };
+    endprogram 0;
+}
+"#,
+    );
+    let text = combined(&out);
+    let _ = std::fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "a callee that returns its argument does not retain it, so this is legal:\n{text}"
+    );
+    assert!(
+        !text.contains("use-after-free"),
+        "returning an argument must not be reported as retention:\n{text}"
+    );
+}

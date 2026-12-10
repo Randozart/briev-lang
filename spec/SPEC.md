@@ -3648,6 +3648,11 @@ keep value;
   term owned;
   ```
 
+  The same holds when the value is passed to a callee that **provably retains**
+  it — a callee whose body stores the argument into program state, or hands it to
+  another such callee. Ignorance is not proof: a call to an unknown or foreign
+  callee never triggers this rule.
+
   The fix is to remove the free: the returned value owns that allocation, and
   the caller releases it if it is owned by contract.
 

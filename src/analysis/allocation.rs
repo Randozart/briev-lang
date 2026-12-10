@@ -109,21 +109,22 @@ struct EscapeBody {
 // program has a use-after-free, and the taxonomy's error arm applies
 // (keyword-taxonomy.md §5). Plan: plans/2026-12-10-w3-escape-hatch-veto.md.
 
-/// Why an allocation leaves its scope, as proved by the dataflow DAG.
+/// Why an allocation leaves its scope.
 ///
-/// Deliberately only the two UNAMBIGUOUS proofs. A call argument is not here:
-/// `summarize_escapes` marks a position `true` when the callee's RESULT may
-/// alias that argument, which is a different claim from "the callee retains
-/// it" (2026-12-10 triage: `fill_neg` returns its buffer, `tty_ioctl` only
-/// writes into it, and both were reported before this distinction was made).
-/// Splitting that summary into `returns_alias` / `retains` is the next step;
-/// until then a call is not a enough proof to reject a program.
+/// Only PROOFS are here. `Returned` and `StateWritten` are direct; a call
+/// argument is included only when `summarize_retains` proved the callee retains
+/// it. `summarize_escapes` cannot answer that question — it marks a position
+/// `true` when the callee's RESULT may alias the argument, which is why using it
+/// reported `fill_neg` (returns its buffer) and `tty_ioctl` (only writes into it)
+/// as defects before the summaries were separated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EscapeKind {
     /// `term x;` / `tail x` — the value is the function's result.
     Returned,
     /// `state.field = x;` — the value outlives the call.
     StateWritten,
+    /// Passed at a parameter position the callee PROVABLY retains.
+    RetainedByCall(String),
 }
 
 impl EscapeKind {
@@ -132,6 +133,9 @@ impl EscapeKind {
         match self {
             EscapeKind::Returned => "is returned to the caller".to_string(),
             EscapeKind::StateWritten => "is stored into program state".to_string(),
+            EscapeKind::RetainedByCall(callee) => {
+                format!("is passed to `{callee}`, which retains it")
+            }
         }
     }
 }
@@ -1664,17 +1668,22 @@ node entry [beginprogram][true] { Print#(grab(16)); endprogram; };"#,
 /// the stdlib is literally `Free#(buf); term owned;`, so nothing is lost.
 pub fn free_of_escaping_allocs(items: &mut [TopLevel]) -> Vec<FreeOfEscape> {
     let state_fields = state_field_names(items);
+    let retains = summarize_retains(items);
     let mut hits = Vec::new();
     for item in items.iter() {
         match item {
-            TopLevel::Transaction(txn) => scan_list(&txn.name, &txn.body, &state_fields, &mut hits),
-            TopLevel::Definition(defn) => scan_list(&defn.name, &defn.body, &state_fields, &mut hits),
+            TopLevel::Transaction(txn) => {
+                scan_list(&txn.name, &txn.body, &state_fields, &retains, &mut hits)
+            }
+            TopLevel::Definition(defn) => {
+                scan_list(&defn.name, &defn.body, &state_fields, &retains, &mut hits)
+            }
             TopLevel::Cell(cell) => {
                 for txn in &cell.transactions {
-                    scan_list(&txn.name, &txn.body, &state_fields, &mut hits);
+                    scan_list(&txn.name, &txn.body, &state_fields, &retains, &mut hits);
                 }
                 for defn in &cell.definitions {
-                    scan_list(&defn.name, &defn.body, &state_fields, &mut hits);
+                    scan_list(&defn.name, &defn.body, &state_fields, &retains, &mut hits);
                 }
             }
             _ => {}
@@ -1700,6 +1709,8 @@ struct ScanState {
     returned: Vec<usize>,
     /// allocations proved written into program state in this list.
     wrote_state: Vec<usize>,
+    /// (allocation, callee) pairs proved retained by a call in this list.
+    retained_by: Vec<(usize, String)>,
     next_id: usize,
 }
 
@@ -1708,6 +1719,7 @@ fn scan_list(
     function: &str,
     body: &[Statement],
     state_fields: &std::collections::HashSet<String>,
+    retains: &HashMap<String, Vec<bool>>,
     hits: &mut Vec<FreeOfEscape>,
 ) {
     let mut st = ScanState {
@@ -1715,10 +1727,11 @@ fn scan_list(
         freed: Vec::new(),
         returned: Vec::new(),
         wrote_state: Vec::new(),
+        retained_by: Vec::new(),
         next_id: 0,
     };
     for stmt in body {
-        scan_stmt(stmt, function, state_fields, &mut st, hits);
+        scan_stmt(stmt, function, state_fields, retains, &mut st, hits);
     }
     emit_hits(function, &st, hits);
 }
@@ -1733,6 +1746,8 @@ fn emit_hits(function: &str, st: &ScanState, hits: &mut Vec<FreeOfEscape>) {
     for (value, id) in &st.freed {
         let escape = if st.wrote_state.contains(id) {
             EscapeKind::StateWritten
+        } else if let Some((_, callee)) = st.retained_by.iter().find(|(rid, _)| rid == id) {
+            EscapeKind::RetainedByCall(callee.clone())
         } else if st.returned.contains(id) {
             EscapeKind::Returned
         } else {
@@ -1751,9 +1766,11 @@ fn scan_stmt(
     stmt: &Statement,
     function: &str,
     state_fields: &std::collections::HashSet<String>,
+    retains: &HashMap<String, Vec<bool>>,
     st: &mut ScanState,
     hits: &mut Vec<FreeOfEscape>,
 ) {
+    note_retaining_calls(stmt, retains, st);
     match stmt {
         Statement::Let {
             name,
@@ -1780,11 +1797,13 @@ fn scan_stmt(
         | Statement::Block(body)
         | Statement::Defer(body)
         | Statement::SyncBlock(body)
-        | Statement::Mutex(body) => scan_nested(function, body, state_fields, st, hits),
-        Statement::Foreach { body, .. } => scan_nested(function, body, state_fields, st, hits),
+        | Statement::Mutex(body) => scan_nested(function, body, state_fields, retains, st, hits),
+        Statement::Foreach { body, .. } => {
+            scan_nested(function, body, state_fields, retains, st, hits)
+        }
         Statement::Match { arms, .. } => {
             for arm in arms {
-                scan_nested(function, &arm.body, state_fields, st, hits);
+                scan_nested(function, &arm.body, state_fields, retains, st, hits);
             }
         }
         _ => {}
@@ -1819,11 +1838,12 @@ fn scan_nested(
     function: &str,
     body: &[Statement],
     state_fields: &std::collections::HashSet<String>,
+    retains: &HashMap<String, Vec<bool>>,
     st: &ScanState,
     hits: &mut Vec<FreeOfEscape>,
 ) {
     let saved = NESTED_SEED.with(|seed| seed.replace(st.alloc_of.clone()));
-    scan_list(function, body, state_fields, hits);
+    scan_list(function, body, state_fields, retains, hits);
     NESTED_SEED.with(|seed| {
         seed.replace(saved);
     });
@@ -1897,5 +1917,224 @@ fn contains_alloc(expr: &Expr) -> bool {
         Expr::Index(e, i) => contains_alloc(e) || contains_alloc(i),
         Expr::Tuple(es) | Expr::List(es) => es.iter().any(contains_alloc),
         _ => false,
+    }
+}
+
+// ── Retention proofs (W3′, invariant 2's deferred arm) ──────────────────
+
+/// Per-callee, per-parameter: does the callee PROVABLY retain this argument?
+///
+/// This is deliberately not `summarize_escapes`. That summary marks a position
+/// `true` when the callee's RESULT may alias the argument — a different claim,
+/// which is why treating it as retention reported `fill_neg` (returns its buffer)
+/// and `tty_ioctl` (only writes into it) as defects.
+///
+/// The polarity is proof-based, because it feeds a veto: a parameter is retained
+/// only when the body PROVES it — a write into program state, or a pass to a
+/// callee already proven to retain. A call to an unknown/foreign callee proves
+/// nothing and therefore marks nothing.
+pub(crate) fn summarize_retains(items: &[TopLevel]) -> HashMap<String, Vec<bool>> {
+    let bodies = collect_escape_bodies(items);
+    let state_fields = state_field_names(items);
+    let mut retains: HashMap<String, Vec<bool>> = bodies
+        .iter()
+        .map(|(name, body)| (name.clone(), vec![false; body.params.len()]))
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (name, body) in &bodies {
+            let next = retains_of_body(body, &retains, &state_fields);
+            if retains.get(name) != Some(&next) {
+                retains.insert(name.clone(), next);
+                changed = true;
+            }
+        }
+    }
+    retains
+}
+
+/// One body's contribution: which parameters provably reach program state.
+fn retains_of_body(
+    body: &EscapeBody,
+    retains: &HashMap<String, Vec<bool>>,
+    state_fields: &HashSet<String>,
+) -> Vec<bool> {
+    let mut aliases: HashMap<String, HashSet<usize>> = HashMap::new();
+    for (i, param) in body.params.iter().enumerate() {
+        aliases.insert(param.clone(), HashSet::from([i]));
+    }
+    let mut retained: HashSet<usize> = HashSet::new();
+    retain_stmts(&body.body, &mut aliases, retains, state_fields, &mut retained);
+    let mut next = vec![false; body.params.len()];
+    for i in retained {
+        if i < next.len() {
+            next[i] = true;
+        }
+    }
+    next
+}
+
+/// Mirror of `stmt_aliases`, with RETENTION as the only escape sink.
+fn retain_stmts(
+    stmts: &[Statement],
+    aliases: &mut HashMap<String, HashSet<usize>>,
+    retains: &HashMap<String, Vec<bool>>,
+    state_fields: &HashSet<String>,
+    retained: &mut HashSet<usize>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Statement::Let {
+                name,
+                expr: Some(e),
+                ..
+            } => {
+                let bits = retain_of_expr(e, aliases, retains, state_fields, retained);
+                aliases.insert(name.clone(), bits);
+            }
+            Statement::Assign(lhs, rhs) => {
+                let bits = retain_of_expr(rhs, aliases, retains, state_fields, retained);
+                match lhs {
+                    Expr::Identifier(n) if state_fields.contains(n) => {
+                        retained.extend(bits);
+                    }
+                    Expr::Field(..) => retained.extend(bits),
+                    Expr::Identifier(n) => {
+                        aliases.insert(n.clone(), bits);
+                    }
+                    _ => {}
+                }
+            }
+            Statement::Guarded(cond, body) => {
+                let _ = retain_of_expr(cond, aliases, retains, state_fields, retained);
+                // Guards can re-fire: two passes reach the small fixpoint.
+                for _ in 0..2 {
+                    retain_stmts(body, aliases, retains, state_fields, retained);
+                }
+            }
+            Statement::Block(body)
+            | Statement::Defer(body)
+            | Statement::SyncBlock(body)
+            | Statement::Mutex(body) => {
+                retain_stmts(body, aliases, retains, state_fields, retained);
+            }
+            Statement::Expression(e)
+            | Statement::Term(Some(e))
+            | Statement::Tail(e)
+            | Statement::EndProgram(Some(e)) => {
+                // A RETURN is aliasing, not retention, so nothing is marked here;
+                // `retain_of_expr` only records call positions proven to retain.
+                let _ = retain_of_expr(e, aliases, retains, state_fields, retained);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Alias bits of `expr`, recording any argument passed at a PROVEN-retaining
+/// parameter position. Unknown callees prove nothing and mark nothing.
+fn retain_of_expr(
+    expr: &Expr,
+    aliases: &HashMap<String, HashSet<usize>>,
+    retains: &HashMap<String, Vec<bool>>,
+    state_fields: &HashSet<String>,
+    retained: &mut HashSet<usize>,
+) -> HashSet<usize> {
+    match expr {
+        Expr::Call(name, args, _) => {
+            let Some(summary) = retains.get(name) else {
+                return HashSet::new();
+            };
+            for (i, arg) in args.iter().enumerate() {
+                if summary.get(i).copied().unwrap_or(false) {
+                    let mut scratch = HashSet::new();
+                    let bits =
+                        expr_alias_set(arg, aliases, retains, state_fields, &mut scratch);
+                    retained.extend(bits.clone());
+                    retained.extend(scratch);
+                }
+            }
+            // A call result does not alias its arguments for retention purposes.
+            HashSet::new()
+        }
+        Expr::Identifier(n) => aliases.get(n).cloned().unwrap_or_default(),
+        Expr::Cast(e, _)
+        | Expr::Deref(e)
+        | Expr::AddrOf(e)
+        | Expr::Field(e, _)
+        | Expr::UnaryOp(_, e)
+        | Expr::Consume(e)
+        | Expr::Await(e) => retain_of_expr(e, aliases, retains, state_fields, retained),
+        Expr::BinaryOp(_, l, r) | Expr::Index(l, r) => {
+            let mut out = retain_of_expr(l, aliases, retains, state_fields, retained);
+            out.extend(retain_of_expr(r, aliases, retains, state_fields, retained));
+            out
+        }
+        Expr::Tuple(es) | Expr::List(es) => es
+            .iter()
+            .flat_map(|e| retain_of_expr(e, aliases, retains, state_fields, retained))
+            .collect(),
+        _ => HashSet::new(),
+    }
+}
+
+/// Record allocations passed at a PROVEN-retaining parameter position.
+///
+/// Runs before the statement is classified so the fact exists even when the
+/// call is a bare `f(buf);` statement.
+fn note_retaining_calls(stmt: &Statement, retains: &HashMap<String, Vec<bool>>, st: &mut ScanState) {
+    let mut exprs: Vec<&Expr> = Vec::new();
+    match stmt {
+        Statement::Let { expr: Some(e), .. } => exprs.push(e),
+        Statement::Assign(lhs, rhs) => {
+            exprs.push(lhs);
+            exprs.push(rhs);
+        }
+        Statement::Expression(e)
+        | Statement::Term(Some(e))
+        | Statement::Tail(e)
+        | Statement::EndProgram(Some(e)) => exprs.push(e),
+        _ => {}
+    }
+    for expr in exprs {
+        collect_retaining(expr, retains, st);
+    }
+}
+
+/// Depth-first search for calls whose callee retains an argument.
+fn collect_retaining(expr: &Expr, retains: &HashMap<String, Vec<bool>>, st: &mut ScanState) {
+    match expr {
+        Expr::Call(name, args, _) => {
+            if let Some(summary) = retains.get(name) {
+                for (i, arg) in args.iter().enumerate() {
+                    if summary.get(i).copied().unwrap_or(false) {
+                        for id in ids_of(arg, &st.alloc_of) {
+                            st.retained_by.push((id, name.clone()));
+                        }
+                    }
+                }
+            }
+            for arg in args {
+                collect_retaining(arg, retains, st);
+            }
+        }
+        Expr::Cast(e, _)
+        | Expr::Deref(e)
+        | Expr::AddrOf(e)
+        | Expr::Field(e, _)
+        | Expr::UnaryOp(_, e)
+        | Expr::Consume(e)
+        | Expr::Await(e) => collect_retaining(e, retains, st),
+        Expr::BinaryOp(_, l, r) | Expr::Index(l, r) => {
+            collect_retaining(l, retains, st);
+            collect_retaining(r, retains, st);
+        }
+        Expr::Tuple(es) | Expr::List(es) => {
+            for e in es {
+                collect_retaining(e, retains, st);
+            }
+        }
+        _ => {}
     }
 }

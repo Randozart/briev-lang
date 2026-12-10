@@ -174,7 +174,11 @@ of false positive that a naive rule produces:
 
 1. **A callee that returns its argument is not retaining it.** `summarize_escapes`
    marks a position `true` when the callee's RESULT may alias the argument, which
-   is a different claim. A call is therefore not a proof.
+   is a different claim. Retention therefore has its own proof-based summary
+   (`summarize_retains`): a parameter is retained only when the body proves it
+   reaches program state (directly or through another proven-retaining callee).
+   An unknown or foreign callee proves nothing and marks nothing — the polarity a
+   veto needs, since it must never reject on ignorance.
 2. **A call result does not denote its argument.** `int_to_str` correctly frees a
    scratch buffer after `briev_bits_to_str` has copied out of it.
 3. **Branches are not paths.** `tty_snapshot` frees on the error path and returns

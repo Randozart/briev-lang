@@ -154,9 +154,18 @@ callers (`os/dir`, `os/fs`) grow rather than adopt. The invariant is therefore a
 census that may only fall (`adoption_recipe_census_ratchet`, ceiling 17, with a
 non-zero floor so it cannot pass by inspecting nothing).
 
-**Invariant 2 amended**: `StateWritten` is implemented (top-level `let` fields
-count as state); the retaining-parameter arm is deferred until
-`summarize_escapes` distinguishes `returns_alias` from `retains`.
+**Invariant 2 completed (2026-12-10, follow-up).** `StateWritten` landed first
+(top-level `let` fields count as state). The retaining-parameter arm needed a
+summary that `summarize_escapes` cannot supply, so a second, PROOF-BASED one was
+added: `summarize_retains` marks a parameter only when its body proves it reaches
+program state, or passes it to a callee already proven to retain. Unknown/foreign
+callees prove nothing and therefore mark nothing — the polarity a veto requires.
+`summarize_escapes` is untouched, so allocation-strategy selection is unchanged
+bit for bit. Pinned by `free_of_local_passed_to_retaining_param_is_an_error` and
+its counter-case `returning_callee_is_not_retention` (the exact false positive
+that the conflated summary produced: `fill_neg`/`tty_ioctl` return or write into
+their argument, and are correctly not retention). Census over `lib/` after the
+change: still 0.
 
 ## Verification record
 
