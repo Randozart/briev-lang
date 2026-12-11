@@ -1744,6 +1744,22 @@ derivation is the one type fact a compiler pass may read without asking (release
 and liveness decisions depend on it), and it is what `::StorageClass` reports for
 a materialised collection (§17.2).
 
+> **2026-12-11 (ownership is derived, not enumerated).** Storage class and
+> ownership are properties of the *declaration*, and they apply to **every**
+> `coll`, not to the built-in `List`. A user-declared `coll obj Queue<T>` is a
+> first-class owner the moment it is declared: the compiler inserts its release
+> with no compiler change, because the release goes through the coll scaffold's
+> single generic releaser (`coll_destroy`) over the standard handle — one block
+> pointer plus compiler-owned `len`/`cap` — rather than through a per-type path.
+> There is no per-coll destroy operation today; if one is ever introduced, the
+> compiler must derive the releaser from the declaration and the ownership gate
+> fails until it does. A value whose storage the derivation cannot place
+> (`Unknown`) or that carries no heap block (`Inline`) is never released: a
+> classifier gap is a conservative omission, never a wrong free, and the compiler
+> records it rather than guessing. Refinement aliases (`type Ints: List<Int>`)
+> are not yet resolved to their underlying declaration and are therefore not
+> released — a recorded limitation, not a license to match names.
+
 - **Length and capacity are compiler properties** — exposed only through
   `::Length` (stored length, §17.1), `Count#` (element count), and the
   capacity intrinsics `Capacity#`/`Resize#`/`EnsureCap#`/`TrimCap#` (§15.2).
@@ -3673,6 +3689,13 @@ keep value;
   "Does this value own storage" is the declared fact
   (`Ownership`/`owns_heap_storage`), not the frozen `::StorageClass` (§17.2) —
   the two answer different questions and a compiler pass must read the former.
+
+  The declared fact is derived from the type's declaration (§8.10), not from a
+  list of known type names: every heap-stored `coll` and the compiler-named
+  primordial `String` own storage, and the release kind follows the same
+  derivation (`String` frees a header, a coll goes through the scaffold's
+  generic releaser). A pass that needs to know *how* to release must read that
+  derivation; a pass may never infer ownership from a type's spelling.
 
 ### 14.4 Unified effects
 

@@ -325,51 +325,17 @@ SPEC §17.2's arm list (append-only note).
 
 ### Stage 3 — switch the three guessers
 
-#### Prerequisites landed 2026-12-11 (`7b69120dc`, `37c7596de`)
+#### Status 2026-12-11: moved to its own plan
 
-- `coll_storage::owned_kind` derives the release KIND (`Str` vs `Lst`) from the
-  primordial table plus the declared coll shape. Two owned types need two
-  releasers, and `owns_heap_storage` collapses that on purpose, so the kind is a
-  separate derived fact rather than a widened predicate.
-- `hir::type_shapes::HirShapes` implements `TypeShapes` from
-  `HirProgram::type_defs`. Nothing implemented the trait before, which is why
-  every pass re-derived shape from names.
+The switch outgrew a section of this plan: research found that `is_string`
+answers two different questions, that the freshness recursion needs a context
+bundle, and that broadening ownership to user colls is the point rather than a
+side effect. It is planned, decided and gated in
+`2026-12-11-ownership-switch-to-derived-facts.md`, which also supersedes the
+`kind_of` totality note below by requiring a recorded gap event on every skip.
 
-#### Decision the switch must carry: `kind_of` is no longer total
-
-`kind_of(ty) -> OwnKind` cannot fail today because its two inputs are name tests
-(`String` → `Str`, everything else → `Lst`). After the switch it is derived, so it
-can return `None` — and **both** available fallbacks are wrong at a release site:
-picking `Lst` could call `coll_destroy` on a `String` header (corruption), picking
-`Str` could free a coll object with the wrong primitive. `kind_of` is only reached
-for values the pass believes are owned, so `None` there is an invariant violation,
-not a normal case.
-
-**Policy (decided, to implement in the switch):** the release path takes
-`Option<OwnedKind>`; `None` emits NO release. That keeps `owned_kind`'s
-conservative direction ("a classifier gap can skip an optimisation, never select
-the wrong releaser"), so a gap produces a diagnosable leak rather than memory
-corruption. Any gap the pins or `memory_campaign` reveal is then a derivation bug
-to fix in `coll_storage`, not a guess to paper over in the pass.
-
-
-- `src/hir/owned_storage.rs`: `is_string`/`is_list`/`owned_ty` deleted; the 15
-  call sites call `owns_heap_storage`. **Never** `StorageClass` — the release/liveness
-  decisions must rest on the declared fact, not the frozen materialisation
-  (invariant 11).
-- `src/analysis/defn_liveness.rs:924` switched.
-- `src/analysis/enum_repr.rs:245` + `src/hir/enum_repr.rs:389`: switched **or**
-  explicitly recorded as a different question (payload shape ≠ storage shape) —
-  see §6 decision 1.
-- **Files:** the three above (+ `src/analysis/allocation.rs` untouched, it is the
-  escape veto's home and already reads provenance, not types).
-- **Gate**: `ownership_switch_is_ir_identical` — the whole
-  `HIGH_RISK_FIXTURES` `.ir.skeleton` set (19 pins) byte-identical, tier1 goldens
-  unchanged, `memory_campaign` + reclamation suites green. Any pin movement means
-  the predicate disagrees somewhere and the switch must stop.
-- **Gate**: `no_name_based_ownership_checks` — a grep assertion (positive floor:
-  it must find the predicate, and must find no `n == "String"`/`n == "List"` in
-  `src/hir/owned_storage.rs` or `src/analysis/defn_liveness.rs`).
+Prerequisites already landed: `owned_kind` (`7b69120dc`), `HirShapes`
+(`37c7596de`).
 
 ### Stage 4 — layout-arithmetic census and ratchet
 
