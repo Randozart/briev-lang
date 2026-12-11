@@ -1,10 +1,42 @@
-## 2026-12-10 — `::StorageClass` loses a value's provenance through a local binding (OPEN, new)
+## 2026-12-10 — `::StorageClass` reported a literal differently in its direct and bound forms (FIXED 2026-12-11)
 
-`let s: String = "x"; Print#(s::StorageClass);` reports the value's materialisation
-from the register-name map rather than from where the value was produced, so a
-literal bound to a local does NOT report `Static` while `"x"::StorageClass` does.
+`"hello"::StorageClass` reported `Static` while `let s: String = "hello";
+s::StorageClass` reported `HeapGrowable` — the two disagreed about what looked
+like the same value.
 
-### Root cause
+### Root cause (measured, not inferred)
+
+The S2b mapping special-cased **literal expressions** to `Static` before
+consulting any recorded fact. Instrumenting the emission site
+(`BRIEV_SC_DEBUG=1`) settled what actually happens:
+
+```
+[sc] reg=%t10 ty=Custom("String") strat=None call=false arm=Static      # "hello"::…
+[sc] reg=%t8  ty=Custom("String") strat=Some(Malloc) call=false arm=HeapGrowable  # s::…
+```
+
+The bare literal has **no allocation** — the emitter holds
+`bitcast <{ i64, [N x i8] }>* @str to ptr` — so `Static` is exact for that value.
+The binding coerces the constant into an **owned heap copy** (`call ptr @malloc`,
+strategy `Malloc`), so `HeapGrowable` is exact for *that* value. They are different
+values at different points, and `::StorageClass` is per-point by contract.
+
+### Fix
+
+Delete the literal shortcut. The arm now consults `alloc_strategies` (written at
+the definition site) for non-call receivers; a bare literal finds no entry and
+correctly reports `Static`, while the binding finds `Malloc`. Two tests pin the
+distinction: `literal_expression_is_static`, `literal_binding_is_heap_materialised`.
+
+### Lesson
+
+A shortcut keyed on the *expression shape* at the use site overrode the fact
+recorded where the value was made. That is the same error as consulting a
+name-keyed map first: the answer belongs to the value, not to the syntax in front
+of you. The instrument (`BRIEV_SC_DEBUG`) is kept — it is what separated "the map
+is stale" from "the shortcut is wrong" in one run.
+
+## Root cause
 
 `::StorageClass` is emitted at the USE site (`src/backend/llvm/emit_expr.rs`), where
 the receiver expression is `Identifier("s")` — the literal is no longer visible.

@@ -59,9 +59,12 @@ this?* `Static` was added 2026-12-10 because reporting a literal as
 `NotMaterialized` claimed there was no storage when `.rodata` holds a fully
 materialised header.
 
-**Known limitation:** the answer is exact for the expression that produced the
-value; a value bound to a local loses that provenance, because the materialisation
-fact is not yet carried with the value (Rule 26's fix, not yet built).
+**Per value at this point, not per origin.** A bare string literal is `Static`
+(no allocation exists for it yet); `let s: String = "x"` is `HeapGrowable`
+(the binding coerces the constant into an owned heap copy, `call ptr @malloc`).
+Both are exact and they describe different values. Measured 2026-12-11 with
+`BRIEV_SC_DEBUG=1`, which prints the register, its type, the recorded strategy and
+the chosen arm at the emission site — the instrument that settled it.
 
 **Consequence, with a test:** release insertion runs before layout optimisation
 (`src/compile.rs`: analysis at `:1115`, layout at `:1267`), so it decides on the

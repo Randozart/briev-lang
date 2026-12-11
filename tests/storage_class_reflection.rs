@@ -18,8 +18,8 @@ use std::process::Command;
 /// Numbers from `config/storage-class.toml` (append-only).
 const NOT_MATERIALIZED: i64 = 1;
 const INLINE: i64 = 2;
-const HEAP_GROWABLE: i64 = 3;
 const STATIC: i64 = 5;
+const HEAP_GROWABLE: i64 = 3;
 
 const ARM_NUMBERS: [i64; 5] = [1, 2, 3, 4, 5];
 
@@ -141,12 +141,16 @@ node main [beginprogram][true] {
     );
 }
 
-/// Invariant 14 (Stage 2b): a string literal points at compile-time storage, so it
-/// reports `Static` — real storage that the program must NOT free. Before Stage 2b
-/// this said `NotMaterialized`, which claimed there was no storage at all.
+/// Invariant 14 (corrected 2026-12-11 by measurement): a STRING LITERAL
+/// EXPRESSION reports `Static`. At that point the compiler holds the read-only
+/// constant (`bitcast <{ i64, [N x i8] }>* @str to ptr`) and has made no
+/// allocation for it — there is nothing to free.
+///
+/// This is per-VALUE-at-a-point, which is what `::StorageClass` promises. The
+/// BOUND form below is a different value and legitimately differs.
 #[test]
-fn storage_class_static_for_literals() {
-    let (stdout, _) = build_and_run(
+fn literal_expression_is_static() {
+    let (stdout, ll) = build_and_run(
         "literal",
         r#"
 node main [beginprogram][true] {
@@ -158,6 +162,38 @@ node main [beginprogram][true] {
     assert_eq!(
         stdout,
         format!("{STATIC}"),
-        "a literal's storage exists at compile time; expected Static ({STATIC}), got {stdout:?}"
+        "a bare literal expression has compile-time storage; expected Static ({STATIC}), got {stdout:?}"
+    );
+    assert!(
+        ll.contains(&format!("add i64 0, {STATIC}")),
+        "the arm must be a compile-time constant"
+    );
+}
+
+/// The BOUND form materialises: `let s: String = "hello"` coerces the constant
+/// into an owned heap copy (`call ptr @malloc`, strategy `Malloc`), so `s`
+/// reports `HeapGrowable` and the program must free it.
+///
+/// Together with `literal_expression_is_static` this pins the semantic the
+/// accessor actually has: the answer is about the value at this point, not about
+/// the syntactic origin of the value. An earlier revision forced the literal to
+/// report `Static` in both forms, which made the bound form lie about the
+/// allocation it owns.
+#[test]
+fn literal_binding_is_heap_materialised() {
+    let (stdout, _) = build_and_run(
+        "bound",
+        r#"
+node main [beginprogram][true] {
+    let s: String = "hello";
+    Print#(s::StorageClass);
+    endprogram 0;
+}
+"#,
+    );
+    assert_eq!(
+        stdout,
+        format!("{HEAP_GROWABLE}"),
+        "binding a literal coerces it into an owned copy; expected HeapGrowable ({HEAP_GROWABLE}), got {stdout:?}"
     );
 }

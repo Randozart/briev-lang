@@ -118,6 +118,76 @@ Threading scope is unchanged: 7 helper signatures (`returns_owned`,
 
 ## 3. The plan, in order
 
+### Step 0 — the red test is a real retention regression (RESEARCH: confirmed)
+
+The test (`tests/reclamation_runtime.rs:56-59`) builds
+`tests/fixtures/load/reclamation_bounded.bv` and requires exit 0 + stdout
+`bounded_regions_ok\n`. The fixture's own gate is line 44:
+
+```briev
+let before: Int = rss_pages();
+let after: Int = sample_repeatedly(5000);
+when before <= 0 || after > before + 128 { endprogram 3; };
+```
+
+Verified in this phase:
+
+| Question | Answer | Evidence |
+|---|---|---|
+| parse-failure branch (`before <= 0`)? | **No** — `rss_pages()` exits **2**, not 3, when `pages <= 0` (`:30`) | so `before` is positive by construction |
+| glibc arena retention? | **No** — `MALLOC_ARENA_MAX=1` fails identically | |
+| early abort? | **No** — 45 ms for 5000 samples (≈9 µs each: openat+read+close+4 KiB) | |
+| failing condition | **`after > before + 128`** — RSS grows past 512 KiB across 5000 tail-lowered samples | the remaining branch |
+
+**Measured (temporary print, reverted):** `before = 569` pages, `after = 5629`
+pages over 5000 samples — **5060 pages ≈ 19.8 MB, one 4 KiB allocation retained
+per iteration.** That is the leak: each tail-lowered iteration's `Alloc#(4096)`
+is never reclaimed, and the region frame is not released per iteration. The
+fixture's threshold (128 pages) is 40× tighter than the observed growth.
+
+**Step 0 verdict:** a genuine retention defect in the tail-lowered region path,
+not a fixture artifact and not the parse branch. Fix queued as its own item —
+the emission lives in `src/backend/llvm/reclamation.rs` (`iteration_closed` /
+`Mode::Iteration`, region enter/leave per iteration). Bisect by era before
+changing it (Performance Recovery Protocol), and gate on this very test.
+
+### Step 1 — DONE (2026-12-11): the strategy was EARNED; the shortcut was the bug
+
+The instrument answered it in one run:
+
+```
+[sc] reg=%t8  ty=Custom("String") strat=Some(Malloc) call=false arm=HeapGrowable
+```
+
+`alloc_strategies` is written at the DEFINITION site (`emit_expr.rs:1340` and the
+`emit_alloc`/`emit_free` records), and the bound literal genuinely has `Malloc`
+— it is an owned heap copy. So the S2b shape-first `literal → Static` shortcut
+was overriding a recorded fact, which made the bound form disagree. Shortcut
+deleted; both forms now report their own truth (`Static` for the bare constant,
+`HeapGrowable` for the binding). No provenance channel is needed: the map already
+carried the fact, and the shape check was lying about it. `BUGS.md` entry closed.
+
+The `BRIEV_SC_DEBUG` instrument is kept — it is what separated "stale map" from
+"wrong shortcut" in a single build.
+
+### Step 1 (original research note) — narrowed to one writer
+
+`alloc_strategies` has exactly one writer (`src/backend/llvm/emit_expr.rs:1340`):
+
+```rust
+if address_cast {
+    if let Some(st) = &src_strategy {
+        self.fun.alloc_strategies.insert(v.to_string(), st.clone());
+    }
+}
+```
+
+A register acquires a strategy only as the **result of an address cast** whose
+source had one. The emitted IR for the bound literal is
+`%t8 = bitcast <{ i64, [6 x i8] }>* @str.34 to ptr` — a *bitcast*, not an address
+cast. So either the HIR lane's literal path routes through the address-cast arm,
+or the source register was seeded earlier. One print answers it.
+
 ### Step 0 — diagnose the one red test (before anything else)
 
 `repeated_scopes_preserve_bounded_tail_execution` fails with `ExitStatus(768)`

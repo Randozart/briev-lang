@@ -7292,12 +7292,19 @@ impl LlvmBackend {
                 // InlineFixed has no separate allocation, NotMaterialized has
                 // nothing to free, Unknown must not be assumed.
                 //
-                // Order matters: the EXPRESSION SHAPE is decided first. A literal's
-                // storage is compile-time (`.rodata`), and a call result's
-                // provenance is the callee's contract -- neither may be inferred
-                // from `alloc_strategies`, which is keyed by REGISTER NAME and is
-                // therefore the Rule 26 trap ("the map says X, the emission says
-                // Y"). Only the non-call, non-literal case consults it.
+                // 2026-12-11 (measured, not assumed): a string literal is NOT
+                // bare `.rodata` — the emitter materialises a heap copy
+                // (`call ptr @malloc`, strategy Malloc), so a literal correctly
+                // reports HeapGrowable and the program owns it. An earlier
+                // revision special-cased literals to `Static`, which made the
+                // direct form disagree with a bound local and lie about the
+                // allocation. The literal branch is therefore GONE.
+                //
+                // A call result's provenance is the callee's contract and the
+                // per-value reflection cannot see it, so it says Unknown. Only
+                // the remaining case consults `alloc_strategies` — which is keyed
+                // by REGISTER NAME and is the Rule 26 trap, so it is consulted
+                // last, never first.
                 use crate::analysis::coll_storage::primordial_ownership;
                 use crate::analysis::coll_storage::{Ownership, StorageClassArm};
                 let owns_heap = match &recv_reg.ty {
@@ -7307,16 +7314,6 @@ impl LlvmBackend {
                     }
                     _ => false,
                 };
-                let literal = match recv {
-                    ExprView::Ast(crate::ast::Expr::Quoted(_)) => true,
-                    ExprView::Hir(e) => matches!(
-                        e.kind,
-                        crate::hir::expr::HirExprKind::Literal(
-                            crate::hir::expr::HirLiteral::Bytes(_)
-                        )
-                    ),
-                    _ => false,
-                };
                 let from_call = match recv {
                     ExprView::Ast(crate::ast::Expr::Call(..)) => true,
                     ExprView::Hir(e) => {
@@ -7324,9 +7321,7 @@ impl LlvmBackend {
                     }
                     _ => false,
                 };
-                let arm = if literal {
-                    StorageClassArm::Static
-                } else if from_call {
+                let arm = if from_call {
                     // The callee's contract decides; the per-value reflection
                     // cannot see it here, so it says Unknown rather than guessing.
                     StorageClassArm::Unknown
@@ -7341,6 +7336,16 @@ impl LlvmBackend {
                         None => StorageClassArm::Static,
                     }
                 };
+                if std::env::var("BRIEV_SC_DEBUG").is_ok() {
+                    eprintln!(
+                        "[sc] reg={} ty={:?} strat={:?} call={} arm={:?}",
+                        recv_reg.name,
+                        recv_reg.ty,
+                        self.fun.alloc_strategies.get(&recv_reg.name),
+                        from_call,
+                        arm
+                    );
+                }
                 let r = self.fun.gen_reg();
                 writeln!(out, "{}{} = add i64 0, {}", indent, r, arm.number()).ok();
                 TypedRegister {

@@ -4253,10 +4253,13 @@ compare the value against a named constant.
   `InlineFixed` has no separate allocation, and `NotMaterialized` has nothing to
   free. Together the arms answer the one question with consequences: *may I free
   this?*
-- **Known limitation (2026-12-10):** the answer is exact when the accessor is
-  applied to the expression that produced the value, but a value bound to a local
-  (`let s = "x"; s::StorageClass`) loses that provenance, because the fact is not
-  yet carried with the value. Reporting is then conservative rather than exact.
+- **The answer is per value at this point, not per syntactic origin.** A bare
+  string literal reports `Static` — the compiler holds the read-only constant and
+  has allocated nothing — while `let s: String = "x"; s::StorageClass` reports
+  `HeapGrowable`, because the binding coerces the constant into an owned heap
+  copy. Both are exact; they describe different values. (This is why an earlier
+  revision that forced literals to report `Static` in both forms was wrong: it
+  made the bound form lie about the allocation it owns.)
 - Its **phase** differs from `Bytes`/`Alignment`: storage class is a **semantic**
   fact derived from declarations, available before layout freezing, which is why
   the release and liveness passes read it. `Bytes` and `Alignment` are layout
