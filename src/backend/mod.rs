@@ -34,6 +34,7 @@ use std::collections::HashMap;
 /// Backends check `optimize_mode` to decide whether to use optimized paths
 /// (pre-scheduled DAG emission) or fall back to full idiomatic codegen.
 pub struct AnalysisResults {
+    pub(crate) overwrite_loops: crate::analysis::reclamation::overwrite_loop::Plan,
     pub reclamation: crate::analysis::reclamation::ReclamationPlan,
     pub call_graph: CallGraph,
     pub param_ranges: ParameterRanges,
@@ -672,8 +673,9 @@ pub fn analyze_program(
             &|_| None,
         )
     };
+    let (ast, overwrite_loops) =
+        crate::analysis::reclamation::analyze_with_loops(items, &defn_liveness.live, type_universe);
     let reclamation = if hir_emit_enabled() {
-        let ast = crate::analysis::reclamation::analyze(items, &defn_liveness.live, type_universe);
         let h = crate::hir::reclamation::analyze(&hir, items, type_universe);
         if h != ast {
             if let Ok(dir) = std::env::var("BRIEV_DRIFT_DIR") {
@@ -684,7 +686,7 @@ pub fn analyze_program(
         }
         h
     } else {
-        crate::analysis::reclamation::analyze(items, &defn_liveness.live, type_universe)
+        ast
     };
     let mut owned_tail_params = crate::hir::owned_storage::OwnedTailLoopPlan::new();
     let mut static_returns = crate::hir::owned_storage::StaticReturnSummary::new();
@@ -709,6 +711,7 @@ pub fn analyze_program(
         &loop_shapes,
     );
     AnalysisResults {
+        overwrite_loops,
         reclamation,
         static_returns,
         call_graph: CallGraph::new(),

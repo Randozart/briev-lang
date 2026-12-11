@@ -347,3 +347,62 @@ release:
 done:
   ret void
 }
+
+; #232: retire the previous generation only on positive evidence that the
+; sole output now points at this batch's fresh storage. A borrowed, static,
+; interior, or unchanged handle conservatively keeps both batches.
+define internal void @__briev_region_replace(ptr %kept, ptr %batch, ptr %published) {
+entry:
+  %slot = getelementptr { ptr, ptr }, ptr %batch, i32 0, i32 1
+  %first = load ptr, ptr %slot
+  br label %scan
+scan:
+  %record = phi ptr [ %first, %entry ], [ %next, %advance ]
+  %empty = icmp eq ptr %record, null
+  br i1 %empty, label %preserve, label %compare
+compare:
+  %data_slot = getelementptr { ptr, ptr }, ptr %record, i32 0, i32 1
+  %data = load ptr, ptr %data_slot
+  %found = icmp eq ptr %data, %published
+  br i1 %found, label %swap, label %advance
+advance:
+  %next = load ptr, ptr %record
+  br label %scan
+preserve:
+  call void @__briev_region_commit(ptr %batch)
+  ret void
+swap:
+  %kept_slot = getelementptr { ptr, ptr }, ptr %kept, i32 0, i32 1
+  %batch_slot = getelementptr { ptr, ptr }, ptr %batch, i32 0, i32 1
+  %old = load ptr, ptr %kept_slot
+  %new = load ptr, ptr %batch_slot
+  store ptr %new, ptr %kept_slot
+  store ptr %old, ptr %batch_slot
+  call void @__briev_region_leave(ptr %batch)
+  ret void
+}
+
+; Commit the surviving generation back into the proven enclosing entry frame.
+define internal void @__briev_region_commit(ptr %frame) {
+entry:
+  %head = getelementptr { ptr, ptr }, ptr %frame, i32 0, i32 1
+  %first = load ptr, ptr %head
+  %empty = icmp eq ptr %first, null
+  br i1 %empty, label %finish, label %walk
+walk:
+  %record = phi ptr [ %first, %entry ], [ %next, %walk ]
+  %next = load ptr, ptr %record
+  %last = icmp eq ptr %next, null
+  br i1 %last, label %attach, label %walk
+attach:
+  %parent = load ptr, ptr %frame
+  %parent_head = getelementptr { ptr, ptr }, ptr %parent, i32 0, i32 1
+  %previous = load ptr, ptr %parent_head
+  store ptr %previous, ptr %record
+  store ptr %first, ptr %parent_head
+  store ptr null, ptr %head
+  br label %finish
+finish:
+  call void @__briev_region_leave(ptr %frame)
+  ret void
+}
