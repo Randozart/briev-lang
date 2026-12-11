@@ -4692,4 +4692,162 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
             "no candidate temp should be inserted for a Result selector"
         );
     }
+
+    // ── Stage 0 of the ownership switch (2026-12-11) ────────────────────
+    // The pass decides ownership by name today (`is_string`/`is_list`). Before
+    // switching to `coll_storage::owns_heap_storage`, classify every input as
+    // either EQUIVALENT (both predicates agree) or WIDENING (the derivation
+    // knows an owner the name test missed). Anything unclassified fails, and the
+    // widening rows must be non-empty: otherwise the table proves nothing about
+    // generality -- only that two name tests happen to match.
+    //
+    // The coll declarations below mirror the stdlib's (`lib/std/collections.bv`)
+    // because a lib test cannot resolve stdlib imports.
+    #[derive(Debug, PartialEq)]
+    enum Agreement {
+        Equivalent,
+        Widening,
+    }
+
+    fn coll_shapes() -> crate::hir::type_shapes::HirShapes {
+        let program = annotated(
+            r#"
+            struct ListBuffer<T> { data: Ptr<T>; };
+            coll obj List<T> { inner: ListBuffer<T>; };
+            coll obj Queue<T> { inner: ListBuffer<T>; };
+            coll struct Fixed { data: Int[4]; };
+            defn touches(xs: List<Int>, q: Queue<Int>, f: Fixed) -> Int { term 0; };
+        "#,
+        );
+        crate::hir::type_shapes::HirShapes::from_program(&program)
+    }
+
+    /// The pass's predicates before the switch, kept as the reference the
+    /// derivation must agree with (except where widening is intended).
+    fn legacy_owned(ty: &Type) -> bool {
+        is_string(ty) || is_list(ty)
+    }
+
+    fn derived_owned(ty: &Type, shapes: &crate::hir::type_shapes::HirShapes) -> bool {
+        crate::analysis::coll_storage::owns_heap_storage(ty, shapes)
+            == crate::analysis::coll_storage::Ownership::Owned
+    }
+
+    fn classification() -> Vec<(&'static str, Type, Agreement)> {
+        vec![
+            (
+                "String",
+                Type::Custom("String".to_owned()),
+                Agreement::Equivalent,
+            ),
+            (
+                "List (generic)",
+                Type::Generic("List".to_owned(), vec![Type::int()]),
+                Agreement::Equivalent,
+            ),
+            (
+                "List (applied)",
+                Type::Applied("List".to_owned(), vec![Type::int()]),
+                Agreement::Equivalent,
+            ),
+            (
+                "Queue (user growable coll)",
+                Type::Generic("Queue".to_owned(), vec![Type::int()]),
+                Agreement::Widening,
+            ),
+            (
+                "Fixed (inline coll)",
+                Type::Custom("Fixed".to_owned()),
+                Agreement::Equivalent,
+            ),
+            ("Int", Type::int(), Agreement::Equivalent),
+            (
+                "undeclared",
+                Type::Custom("NeverDeclared".to_owned()),
+                Agreement::Equivalent,
+            ),
+        ]
+    }
+
+    #[test]
+    fn hir_shapes_agrees_with_legacy_for_string_and_list() {
+        let shapes = coll_shapes();
+        for (label, ty, agreement) in classification() {
+            let legacy = legacy_owned(&ty);
+            let derived = derived_owned(&ty, &shapes);
+            match agreement {
+                Agreement::Equivalent => assert_eq!(
+                    legacy, derived,
+                    "{label}: the derivation must agree with the name test before the switch"
+                ),
+                Agreement::Widening => assert!(
+                    derived && !legacy,
+                    "{label}: a widening row means derived=true, legacy=false"
+                ),
+            }
+        }
+        // The two owners the pass already released keep their release KIND.
+        assert_eq!(
+            crate::analysis::coll_storage::owned_kind(&Type::Custom("String".to_owned()), &shapes),
+            Some(crate::analysis::coll_storage::OwnedKind::Str)
+        );
+        assert_eq!(
+            crate::analysis::coll_storage::owned_kind(
+                &Type::Generic("List".to_owned(), vec![Type::int()]),
+                &shapes
+            ),
+            Some(crate::analysis::coll_storage::OwnedKind::Lst)
+        );
+    }
+
+    #[test]
+    fn a_user_coll_is_owned_though_the_legacy_predicate_says_no() {
+        // The switch's purpose, not a side effect: an author declares
+        // `coll obj Queue<T>` and ownership follows the declaration. A table
+        // with no widening row would prove only that two name tests coincide.
+        let shapes = coll_shapes();
+        let widening: Vec<_> = classification()
+            .into_iter()
+            .filter(|(_, _, agreement)| *agreement == Agreement::Widening)
+            .collect();
+        assert!(
+            !widening.is_empty(),
+            "the classification table must contain at least one widening row"
+        );
+        for (label, ty, _) in widening {
+            assert!(!legacy_owned(&ty), "{label}: the name test must miss this");
+            assert!(
+                derived_owned(&ty, &shapes),
+                "{label}: the derivation must claim it"
+            );
+            assert_eq!(
+                crate::analysis::coll_storage::owned_kind(&ty, &shapes),
+                Some(crate::analysis::coll_storage::OwnedKind::Lst),
+                "{label}: a heap coll releases through the coll scaffold"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_and_unknown_still_unreleased() {
+        // The conservative direction is unchanged: nothing is freed for a value
+        // with no heap block, and an unplaceable type is `Unknown`, never
+        // `Inline` -- a wrong `Inline` would drop a release that is owed.
+        let shapes = coll_shapes();
+        for (label, ty) in [
+            ("inline coll", Type::Custom("Fixed".to_owned())),
+            ("undeclared", Type::Custom("NeverDeclared".to_owned())),
+            ("scalar", Type::int()),
+        ] {
+            assert!(
+                !derived_owned(&ty, &shapes),
+                "{label}: must not be released"
+            );
+            assert_eq!(
+                crate::analysis::coll_storage::owned_kind(&ty, &shapes),
+                None,
+                "{label}: no release kind"
+            );
+        }
+    }
 }

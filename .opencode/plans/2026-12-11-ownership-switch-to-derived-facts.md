@@ -78,12 +78,20 @@ composite and ownership works with zero compiler changes (Golden Rule 24's test)
 - `src/analysis/coll_storage.rs`: a declared classification table over
   hand-built shapes — String, `List<T>` (`Generic`/`Applied`/`Custom`),
   a user growable coll, an inline coll, an undeclared name, a scalar.
-- A test proving `HirShapes::from_program` over a lowered program that imports
-  the collections module sees `List` with `is_coll` **and** `HeapGrowable`
-  (F8 — the assumption that would otherwise be discovered after the switch).
+- ~~A test proving `HirShapes` sees the stdlib declaration~~ **Deviation
+  (2026-12-11):** a lib test cannot resolve stdlib imports (no public
+  resolve-to-items helper exists), so the test indexes a **mirror** of the
+  stdlib declarations (`struct ListBuffer<T> { data: Ptr<T>; }; coll obj
+  List<T> { inner: ListBuffer<T>; };`). F8 is detected instead by invariant 3:
+  if `HirShapes` failed to see the stdlib `List`, every List would derive
+  `Unknown`, no release would be inserted, and `match_arm_binding_leak` (F7)
+  would move immediately. The mirror test proves the *indexing*; the pins prove
+  the *visibility*.
 
 **Gate:** the classification test passes with `equivalent` for String/List and
-exactly one `widening` row; the `List`-visibility test is green.
+exactly one `widening` row. **Result 2026-12-11:** 36/36 `owned_storage` tests,
+including a `List` in both `Generic` and `Applied` spellings agreeing with the
+name test, and `Queue` owning where the name test says no.
 
 ### Stage 1 — plumbing only (no semantic change)
 
