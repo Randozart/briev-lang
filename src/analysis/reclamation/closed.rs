@@ -41,12 +41,7 @@ impl Graph {
         if !closure.is_disjoint(&self.unmodeled_helpers) {
             return false;
         }
-        let allocations: BTreeSet<_> = self
-            .allocation_owner
-            .iter()
-            .filter(|(_, owner)| closure.contains(*owner))
-            .map(|(root, _)| *root)
-            .collect();
+        let allocations = self.allocations_in(&closure);
         if allocations.is_empty() {
             return false;
         }

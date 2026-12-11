@@ -90,7 +90,7 @@ fn register_definition(graph: &mut Graph, definition: &crate::ast::Definition) {
     register_callable(graph, &definition.name, definition.parameters.len());
     graph.bodies.insert(
         definition.name.clone(),
-        (definition.parameters.clone(), definition.body.clone()),
+        std::rc::Rc::new((definition.parameters.clone(), definition.body.clone())),
     );
     register_result(
         graph,
@@ -174,7 +174,7 @@ fn register_transaction(graph: &mut Graph, transaction: &crate::ast::Transaction
     ));
     graph.bodies.insert(
         transaction.name.clone(),
-        (transaction.parameters.clone(), body),
+        std::rc::Rc::new((transaction.parameters.clone(), body)),
     );
     register_result(
         graph,
@@ -336,8 +336,8 @@ pub(super) fn build_owner(graph: &mut Graph, owner: &str) {
     if !graph.built.insert(owner.into()) {
         return;
     }
-    if let Some((params, statements)) = graph.bodies.get(owner).cloned() {
-        body(graph, owner, &params, &statements);
+    if let Some(declaration) = graph.bodies.get(owner).cloned() {
+        body(graph, owner, &declaration.0, &declaration.1);
     }
 }
 

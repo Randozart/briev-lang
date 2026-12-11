@@ -12,10 +12,10 @@ use crate::ast::{Expr, Statement, TopLevel};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod closed;
-mod node_set;
+pub(crate) mod node_set;
 pub(crate) mod publication;
 mod socket_effects;
-mod storage;
+pub(crate) mod storage;
 mod walk;
 use node_set::NodeSet;
 #[cfg(test)]
@@ -111,10 +111,10 @@ pub(crate) enum Constraint {
 #[derive(Clone)]
 struct Graph {
     universe: crate::type_universe::TypeUniverse,
-    casts: crate::casting::graph::CastingGraph,
+    casts: std::rc::Rc<crate::casting::graph::CastingGraph>,
     return_types: BTreeMap<String, crate::ast::Type>,
     generics: BTreeMap<String, crate::ast::Definition>,
-    bodies: BTreeMap<String, (Vec<(String, crate::ast::Type)>, Vec<Statement>)>,
+    bodies: BTreeMap<String, std::rc::Rc<(Vec<(String, crate::ast::Type)>, Vec<Statement>)>>,
     built: BTreeSet<String>,
     handle_returns: BTreeSet<String>,
     default_encoding_targets: BTreeSet<String>,
@@ -124,16 +124,16 @@ struct Graph {
     points: Vec<NodeSet>,
     constants: Vec<BTreeSet<i64>>,
     inexact_constants: BTreeSet<Node>,
-    memory: Vec<NodeSet>,
+    memory: Vec<storage::RootMemory<NodeSet>>,
     /// 2026-11-12: backing-storage proxies recorded by collection growth. They
     /// model the storage a container owns: a container escaping must keep them
     /// reachable, but reading an element must not inherit them. Undo by storing
     /// them in `memory` again (the pre-2026-11-12 conflation that made scalar
     /// element reads look like their container escaped).
-    container_storage: BTreeSet<Node>,
-    named_memory: BTreeMap<(Node, String), NodeSet>,
+    container_storage: NodeSet,
     constraints: Vec<Constraint>,
     allocation_owner: BTreeMap<Node, String>,
+    owner_allocations: BTreeMap<String, Vec<Node>>,
     callables: BTreeMap<String, Callable>,
     globals: BTreeMap<String, Node>,
     global_types: BTreeMap<String, crate::ast::Type>,
@@ -199,7 +199,7 @@ impl Default for Graph {
     fn default() -> Self {
         Self {
             universe: crate::type_universe::TypeUniverse::new(),
-            casts: crate::casting::graph::CastingGraph::new(),
+            casts: std::rc::Rc::new(crate::casting::graph::CastingGraph::new()),
             return_types: BTreeMap::new(),
             generics: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -211,11 +211,11 @@ impl Default for Graph {
             points: Vec::new(),
             constants: Vec::new(),
             memory: Vec::new(),
-            container_storage: BTreeSet::new(),
+            container_storage: NodeSet::new(),
             inexact_constants: BTreeSet::new(),
-            named_memory: BTreeMap::new(),
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
+            owner_allocations: BTreeMap::new(),
             callables: BTreeMap::new(),
             globals: BTreeMap::new(),
             global_types: BTreeMap::new(),
@@ -254,7 +254,7 @@ impl Graph {
         let node = self.points.len();
         self.points.push(NodeSet::new());
         self.constants.push(BTreeSet::new());
-        self.memory.push(NodeSet::new());
+        self.memory.push(Default::default());
         node
     }
 
@@ -289,7 +289,20 @@ impl Graph {
     fn allocation(&mut self, owner: &str) -> Node {
         let root = self.root();
         self.allocation_owner.insert(root, owner.into());
+        self.owner_allocations
+            .entry(owner.into())
+            .or_default()
+            .push(root);
         root
+    }
+
+    fn allocations_in(&self, owners: &BTreeSet<String>) -> BTreeSet<Node> {
+        owners
+            .iter()
+            .filter_map(|owner| self.owner_allocations.get(owner))
+            .flatten()
+            .copied()
+            .collect()
     }
 
     fn copy(&mut self, source: Node, target: Node) {
@@ -310,31 +323,56 @@ impl Graph {
     fn solve(&mut self) {
         self.publication
             .resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
-        while self.propagate_once() {}
-        for constraint in self.constraints.clone() {
+        let constraints = std::mem::take(&mut self.constraints);
+        let mut previous = vec![None; constraints.len()];
+        while self.propagate_once(&constraints, &mut previous) {}
+        for constraint in &constraints {
             match constraint {
                 Constraint::Syscall(number, args) => {
-                    self.syscall(number, &args);
+                    self.syscall(*number, args);
                 }
                 Constraint::EscapeContents(value) => {
-                    let refs = self.contents(value);
+                    let refs = self.contents(*value, None);
                     self.escaped.extend(refs.iter());
                 }
                 _ => {}
             }
         }
+        self.constraints = constraints;
     }
 
-    fn propagate_once(&mut self) -> bool {
+    fn propagate_once(
+        &mut self,
+        constraints: &[Constraint],
+        previous: &mut [Option<(usize, usize, bool)>],
+    ) -> bool {
         let mut changed = false;
-        for constraint in self.constraints.clone() {
+        for (constraint, last) in constraints.iter().zip(previous) {
+            // Within one solve, input sets only gain members. Equal lengths
+            // therefore mean identical inputs to these idempotent transfers.
+            // Loads also depend on changes to aliased memory and always run.
+            let inputs = match *constraint {
+                Constraint::Store(base, value) | Constraint::FieldStore(base, _, value) => {
+                    Some((self.points[base].len(), self.points[value].len(), false))
+                }
+                Constraint::Copy(source, _) => Some((
+                    self.points[source].len(),
+                    self.constants[source].len(),
+                    self.inexact_constants.contains(&source),
+                )),
+                _ => None,
+            };
+            if inputs.is_some() && inputs == *last {
+                continue;
+            }
+            *last = inputs;
             changed |= self.apply(constraint);
         }
         changed
     }
 
-    fn apply(&mut self, constraint: Constraint) -> bool {
-        match constraint {
+    fn apply(&mut self, constraint: &Constraint) -> bool {
+        match *constraint {
             Constraint::Bitwise(operator, left, right, result) => {
                 self.bitwise_facts(operator, left, right, result)
             }
@@ -352,29 +390,27 @@ impl Graph {
                 self.points[result].union_with(&refs) | self.inexact_constants.insert(result)
             }
             Constraint::Store(base, value) => self.store(base, self.points[value].clone()),
-            Constraint::CopyMemory(source, target) => self.store(target, self.contents(source)),
+            Constraint::CopyMemory(source, target) => {
+                self.store(target, self.contents(source, None))
+            }
             Constraint::Syscall(..) => false,
             Constraint::EscapeContents(_) => false,
-            Constraint::FieldLoad(base, field, target) => {
-                let refs = self.field_contents(base, &field);
+            Constraint::FieldLoad(base, ref field, target) => {
+                let refs = self.contents(base, Some(field));
                 self.points[target].union_with(&refs) | self.inexact_constants.insert(target)
             }
-            Constraint::FieldStore(base, field, value) => {
+            Constraint::FieldStore(base, ref field, value) => {
                 let mut changed = false;
-                for root in self.points[base].clone().iter() {
-                    changed |= self
-                        .named_memory
-                        .entry((root, field.clone()))
-                        .or_default()
-                        .union_with(&self.points[value]);
+                for root in self.points[base].iter() {
+                    changed |= self.memory[root].store_field(field, &self.points[value]);
                 }
                 changed
             }
         }
     }
 
-    fn contents(&self, base: Node) -> NodeSet {
-        storage::contents(&self.points[base], &self.memory, &self.named_memory)
+    fn contents(&self, base: Node, field: Option<&str>) -> NodeSet {
+        storage::contents(&self.points[base], &self.memory, field)
     }
 
     /// 2026-11-12: a load reads the *values* stored in the container, never the
@@ -383,21 +419,9 @@ impl Graph {
     /// must not become the provenance of an element read, or a plain scalar
     /// element would appear to alias its container and force an escape barrier.
     fn load_contents(&self, base: Node) -> NodeSet {
-        let mut refs = NodeSet::new();
-        for node in self.contents(base).iter() {
-            if !self.container_storage.contains(&node) {
-                refs.insert(node);
-            }
-        }
+        let mut refs = self.contents(base, None);
+        refs.subtract(&self.container_storage);
         refs
-    }
-
-    fn root_contents(&self, root: Node) -> NodeSet {
-        storage::root_contents(&self.memory, &self.named_memory, root)
-    }
-
-    fn field_contents(&self, base: Node, field: &str) -> NodeSet {
-        storage::field_contents(&self.points[base], &self.memory, &self.named_memory, field)
     }
 
     fn store(&mut self, base: Node, refs: NodeSet) -> bool {
@@ -427,14 +451,7 @@ impl Graph {
     }
 
     fn reachable(&self, roots: impl IntoIterator<Item = Node>) -> BTreeSet<Node> {
-        let mut found = BTreeSet::new();
-        let mut pending: Vec<_> = roots.into_iter().collect();
-        while let Some(root) = pending.pop() {
-            if found.insert(root) {
-                pending.extend(self.root_contents(root).iter());
-            }
-        }
-        found
+        storage::reachable(&self.memory, roots)
     }
 
     fn plan(&self) -> ReclamationPlan {
@@ -583,12 +600,7 @@ impl Graph {
             return false;
         }
         let owners = self.call_closure(name, barriers);
-        let allocations: BTreeSet<_> = self
-            .allocation_owner
-            .iter()
-            .filter(|(_, owner)| owners.contains(*owner))
-            .map(|(root, _)| *root)
-            .collect();
+        let allocations = self.allocations_in(&owners);
         if allocations.is_empty() {
             return false;
         }
@@ -638,12 +650,7 @@ impl Graph {
             return false;
         }
         let owners = self.call_closure(name, barriers);
-        let allocations: BTreeSet<_> = self
-            .allocation_owner
-            .iter()
-            .filter(|(_, owner)| owners.contains(*owner))
-            .map(|(root, _)| *root)
-            .collect();
+        let allocations = self.allocations_in(&owners);
         if allocations.is_empty() {
             return false;
         }
@@ -728,12 +735,7 @@ impl Graph {
             return;
         }
         let owners = self.call_closure(name, &plan.barriers);
-        let allocations: BTreeSet<_> = self
-            .allocation_owner
-            .iter()
-            .filter(|(_, owner)| owners.contains(*owner))
-            .map(|(root, _)| *root)
-            .collect();
+        let allocations = self.allocations_in(&owners);
         if allocations.is_empty() {
             return;
         }
@@ -841,7 +843,7 @@ pub(crate) fn registration_facts_for_test(
     let bodies = graph
         .bodies
         .iter()
-        .map(|(name, (params, body))| (name.clone(), (params.clone(), body.len())))
+        .map(|(name, body)| (name.clone(), (body.0.clone(), body.1.len())))
         .collect();
     let unsupported = graph.unsupported.clone();
     crate::hir::reclamation::RegistrationFacts {
@@ -878,7 +880,7 @@ pub(crate) fn constraints_for_test(
     }
     for item in items {
         if let TopLevel::ProtocolDef(protocol) = item {
-            index.casts.register_protocol_def(protocol);
+            std::rc::Rc::make_mut(&mut index.casts).register_protocol_def(protocol);
         }
     }
     walk::register(&mut index, items, &std::collections::HashSet::new());
@@ -1005,7 +1007,7 @@ pub fn analyze(
     }
     for item in items {
         if let TopLevel::ProtocolDef(protocol) = item {
-            index.casts.register_protocol_def(protocol);
+            std::rc::Rc::make_mut(&mut index.casts).register_protocol_def(protocol);
         }
     }
     // 2026-12-05 (#223): the iteration-boundary consumer for a recursive

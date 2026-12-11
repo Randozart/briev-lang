@@ -186,7 +186,7 @@ fn register_definition(graph: &mut Graph, callable: &HirCallable) {
         .collect();
     graph.bodies.insert(
         callable.name.clone(),
-        (params, callable.body.statements.clone()),
+        std::rc::Rc::new((params, callable.body.statements.clone())),
     );
     register_result(graph, &callable.name, callable.outputs.as_ref(), false);
 }
@@ -203,7 +203,7 @@ fn register_transaction(graph: &mut Graph, callable: &HirCallable) {
         .iter()
         .map(|param| (param.name.clone(), param.ty.clone()))
         .collect();
-    graph.bodies.insert(callable.name.clone(), (params, body));
+    graph.bodies.insert(callable.name.clone(), std::rc::Rc::new((params, body)));
     register_result(
         graph,
         &callable.name,
@@ -307,8 +307,8 @@ pub(super) fn build_owner(graph: &mut Graph, owner: &str) {
     if !graph.built.insert(owner.into()) {
         return;
     }
-    if let Some((params, statements)) = graph.bodies.get(owner).cloned() {
-        body(graph, owner, &params, &statements);
+    if let Some(declaration) = graph.bodies.get(owner).cloned() {
+        body(graph, owner, &declaration.0, &declaration.1);
     }
 }
 

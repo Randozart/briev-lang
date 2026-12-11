@@ -8,7 +8,7 @@
 use super::{Node, NodeSet};
 use std::collections::BTreeMap;
 
-pub(super) trait Facts: Clone {
+pub(crate) trait Facts: Clone {
     fn empty() -> Self;
     fn insert(&mut self, root: Node);
     fn union_with(&mut self, other: &Self) -> bool;
@@ -30,71 +30,83 @@ impl Facts for NodeSet {
     }
 }
 
-pub(super) fn seed_external<S: Facts>(memory: &mut [S], root: Node) {
-    memory[root].insert(root);
+/// Facts for one allocation. Raw loads see every field. Field loads see raw
+/// stores and their particular field. All writes are monotone, so updating
+/// the union at the same time as the precise slot keeps raw loads exact.
+#[derive(Clone, Default)]
+pub(crate) struct RootMemory<S> {
+    pub(super) raw: S,
+    pub(super) fields: BTreeMap<String, S>,
+    all: S,
 }
 
-pub(super) fn root_contents<S: Facts>(
-    memory: &[S],
-    named: &BTreeMap<(Node, String), S>,
-    root: Node,
-) -> S {
-    let mut refs = S::empty();
-    extend_root_contents(&mut refs, memory, named, root);
-    refs
-}
+impl<S: Facts> RootMemory<S> {
+    pub(crate) fn contents(&self) -> &S {
+        &self.all
+    }
 
-fn extend_root_contents<S: Facts>(
-    refs: &mut S,
-    memory: &[S],
-    named: &BTreeMap<(Node, String), S>,
-    root: Node,
-) {
-    refs.union_with(&memory[root]);
-    // Tuple keys sort first by owner. The empty string includes every field
-    // of this root, and the first different owner ends the contiguous range.
-    for ((owner, _), values) in named.range((root, String::new())..) {
-        if *owner != root {
-            break;
+    pub(crate) fn store_field(&mut self, field: &str, values: &S) -> bool {
+        let slot = if let Some(slot) = self.fields.get_mut(field) {
+            slot
+        } else {
+            self.fields.entry(field.to_owned()).or_insert_with(S::empty)
+        };
+        let changed = slot.union_with(values);
+        if changed {
+            self.all.union_with(values);
         }
-        refs.union_with(values);
+        changed
     }
 }
 
-pub(super) fn field_contents<S: Facts>(
-    points: &S,
-    memory: &[S],
-    named: &BTreeMap<(Node, String), S>,
-    field: &str,
-) -> S {
+pub(crate) fn seed_external<S: Facts>(memory: &mut [RootMemory<S>], root: Node) {
+    memory[root].raw.insert(root);
+    memory[root].all.insert(root);
+}
+
+pub(crate) fn contents<S: Facts>(points: &S, memory: &[RootMemory<S>], field: Option<&str>) -> S {
     let mut refs = S::empty();
     for root in points.iter() {
-        refs.union_with(&memory[root]);
-        if let Some(values) = named.get(&(root, field.into())) {
-            refs.union_with(values);
+        let slot = &memory[root];
+        if let Some(field) = field {
+            refs.union_with(&slot.raw);
+            if let Some(values) = slot.fields.get(field) {
+                refs.union_with(values);
+            }
+        } else {
+            refs.union_with(slot.contents());
         }
     }
     refs
 }
 
-pub(super) fn contents<S: Facts>(
-    points: &S,
-    memory: &[S],
-    named: &BTreeMap<(Node, String), S>,
-) -> S {
-    let mut refs = S::empty();
-    for root in points.iter() {
-        extend_root_contents(&mut refs, memory, named, root);
-    }
-    refs
-}
-
-pub(super) fn store<S: Facts>(points: &S, memory: &mut [S], refs: &S) -> bool {
+pub(crate) fn store<S: Facts>(points: &S, memory: &mut [RootMemory<S>], refs: &S) -> bool {
     let mut changed = false;
     for root in points.iter() {
-        changed |= memory[root].union_with(refs);
+        let slot = &mut memory[root];
+        if slot.raw.union_with(refs) {
+            slot.all.union_with(refs);
+            changed = true;
+        }
     }
     changed
+}
+
+pub(crate) fn reachable(
+    memory: &[RootMemory<NodeSet>],
+    roots: impl IntoIterator<Item = Node>,
+) -> std::collections::BTreeSet<Node> {
+    let mut found = NodeSet::new();
+    let mut pending = Vec::new();
+    for root in roots {
+        if found.insert(root) {
+            pending.push(root);
+        }
+    }
+    while let Some(root) = pending.pop() {
+        found.extend_pending(memory[root].contents(), &mut pending);
+    }
+    found.iter().collect()
 }
 
 #[cfg(test)]
@@ -103,21 +115,18 @@ mod tests {
 
     #[test]
     fn root_lookup_includes_all_its_fields_and_only_its_fields() {
-        let memory: Vec<_> = (0..5)
-            .map(|node| {
-                let mut facts = NodeSet::new();
-                facts.insert(node);
-                facts
-            })
-            .collect();
-        let mut named = BTreeMap::new();
+        let mut memory = vec![RootMemory::<NodeSet>::default(); 5];
+        for root in 0..memory.len() {
+            seed_external(&mut memory, root);
+        }
         for (root, field, target) in [(0, "x", 5), (2, "", 6), (2, "β", 7), (4, "", 8)] {
-            let facts: &mut NodeSet = named.entry((root, field.into())).or_default();
-            facts.insert(target);
+            let mut values = NodeSet::new();
+            values.insert(target);
+            memory[root].store_field(field, &values);
         }
         let expected = [vec![0, 5], vec![1], vec![2, 6, 7], vec![3], vec![4, 8]];
         for (root, expected) in expected.iter().enumerate() {
-            let found: Vec<_> = root_contents(&memory, &named, root).iter().collect();
+            let found: Vec<_> = memory[root].contents().iter().collect();
             assert_eq!(&found, expected);
         }
     }
@@ -130,8 +139,8 @@ mod proofs {
 
     // Explicit bounded set model, not a substitute implementation of the
     // storage rules. Union and iteration use the production word primitives;
-    // NodeSet's sparse-map integration is tested against ordered sets.
-    #[derive(Clone)]
+    // The paged NodeSet is tested against ordered sets.
+    #[derive(Clone, Default)]
     struct WordFacts(u64);
 
     impl Facts for WordFacts {
@@ -158,24 +167,19 @@ mod proofs {
     // Unwinding assertions remain enabled: an insufficient bound is a failure.
     #[kani::unwind(4)]
     fn external_storage_publication_remains_boundary_reachable() {
-        let mut memory = [WordFacts::empty(), WordFacts::empty()];
-        let named = BTreeMap::new();
+        let mut memory = [RootMemory::<WordFacts>::default(), RootMemory::default()];
         let mut incoming = WordFacts::empty();
         incoming.insert(0);
         seed_external(&mut memory, 0);
         let member = if kani::any::<bool>() {
-            field_contents(&incoming, &memory, &named, "x")
+            contents(&incoming, &memory, Some("x"))
         } else {
-            contents(&incoming, &memory, &named)
+            contents(&incoming, &memory, None)
         };
-        let address = contents(&member, &memory, &named);
+        let address = contents(&member, &memory, None);
         let mut payload = WordFacts::empty();
         payload.insert(1);
         store(&address, &mut memory, &payload);
-        assert!(
-            root_contents(&memory, &named, 0)
-                .iter()
-                .any(|root| root == 1)
-        );
+        assert!(memory[0].contents().iter().any(|root| root == 1));
     }
 }
