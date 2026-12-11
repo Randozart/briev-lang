@@ -63,7 +63,7 @@ already proved the value escapes; the compiler simply never asked.
 
 ---
 
-## 2026-12-10 — `hir/owned_storage.rs` matches type NAMES (OPEN, Rule 19)
+## 2026-12-10 — `hir/owned_storage.rs` matches type NAMES (IN PROGRESS, Rule 19)
 
 `src/hir/owned_storage.rs:506-516`:
 
@@ -72,11 +72,24 @@ fn is_string(ty: &Type) -> bool { matches!(ty, Type::Custom(n) if n == "String")
 fn is_list(ty: &Type)   -> bool { matches!(ty, Type::Generic(n, _) | Type::Applied(n, _) if n == "List") }
 ```
 
-Golden Rule 19 forbids matching Briev type names in Rust; ownership categories
-must come from the `TypeUniverse` / casting graph. Pre-existing and out of scope
-for W3′ (the veto consumes `analysis/allocation.rs`, which is type-agnostic), but
-recorded so it is not lost. Fixing it means threading a universe into the
-owned-storage pass and deriving "owns heap storage" from the type's protocol.
+**Status 2026-12-10: the shared fact and the public accessor have landed; the
+switch in this pass has not.**
+
+Landed (`fc593abcd` + the `::StorageClass` commit): `src/analysis/coll_storage.rs`
+owns the single derivation (`coll_storage_mode`/`derive_sequence_member`, moved
+out of the backend) and the semantic predicate
+`owns_heap_storage(ty, &impl TypeShapes) -> Ownership { Owned, Inline, Borrowed,
+Unknown }`, with `String` as one row in a declared primordial table. SPEC §17.2's
+`StorageClass` reflection is implemented as a compile-time constant with
+`NotMaterialized`, and `docs/architecture/type-facts.md` records the model.
+
+Remaining: `owned_storage` still uses its private `is_string`/`is_list`/`owned_ty`
+helpers. Switching them means threading a `TypeShapes` view through the pass's
+pre-`Pass` helpers — measured at 7 helper signatures (`returns_owned`,
+`tail_loop_slot_representable`, `kind_of`, `owned_tail_params`, `is_fresh`) plus
+the `Pass`/`TailFactCtx` structs, and ~20 call sites. The acceptance is the plan's
+zero-drift gate: all 19 `HIGH_RISK_FIXTURES` `.ir.skeleton` pins byte-identical.
+Plan: `.opencode/plans/2026-12-10-type-facts-storage-class.md` §3 Stage 3.
 
 ---
 

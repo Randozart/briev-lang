@@ -1,0 +1,85 @@
+# Type facts: declared, derived, observed
+
+**Added 2026-12-10** (plan `.opencode/plans/2026-12-10-type-facts-storage-class.md`).
+
+Briev has **no canonical layout**. The compiler picks the most efficient layout it
+can manage, and a declared collection need not exist at all — the compiler may
+fold or inline it away. So "what is this type?" is never answered by assuming a
+layout. There are exactly three legitimate sources of a type fact, and they are
+different kinds of thing.
+
+| Tier | Meaning | Examples | Where it lives |
+|---|---|---|---|
+| **Declared contract** | pinned by something the compiler does not control | `String`'s `[len][bytes][NUL]` (C ABI); `device` register addresses; `Ptr` word width (the target) | an ABI/representation row — `config/abi/*.dbvl` for per-target ABI, a declared representation row for a compiler-owned value contract |
+| **Derived structure** | a consequence of the declaration | `coll` + `Ptr<T>` ⇒ growable heap block; `coll` + `T[N]` ⇒ inline array | derived, once — `src/analysis/coll_storage.rs` |
+| **Observed (frozen)** | may be *asked*, never assumed | `::Bytes`, `::Bits`, `::Alignment`, `::Endian`, `::StorageClass` | the frame accessor, SPEC §17.2 |
+
+## The three rules
+
+**R1 — Layout is asked, never assumed.** User code may not do layout arithmetic.
+`(s as Data as Int) + 8` is the anti-pattern: it hardcodes the representation.
+A compiler intrinsic may use layout internally; it must never *return* an offset,
+or the pattern regrows around it.
+
+**R2 — Capability is a descriptor field, never a type name.** The field already
+exists in the specification: `StorageClass` (§17.2). Adding a new owning type
+must be a declaration, not a compiler edit.
+
+**R3 — Observation never influences materialisation.** Asking
+`::StorageClass` must not change what the compiler chose (§17.2: reflection "may
+not introduce new layout requirements"). The corollary is load-bearing: **a pass
+never reads the frozen materialisation to decide anything.** Release and liveness
+decisions read the declared fact.
+
+## Two facts that look like one
+
+This is the distinction the plan was built around, because conflating them
+produces both leaks and false rejections:
+
+| | `owns_heap_storage` | `::StorageClass` |
+|---|---|---|
+| Question | does this value own a heap block? | what did the compiler make of it *here*? |
+| Kind | semantic, from the declaration | frozen, per point |
+| May be absent | **no** | **yes** — `NotMaterialized` |
+| Consumers | release insertion, liveness, the escape veto | the author, projections, intrinsics |
+| Where | `src/analysis/coll_storage.rs` | emitted constant; arms in `config/storage-class.toml` |
+
+`NotMaterialized` is a *real* answer, not an error: a `coll` the compiler folded
+into scalars has no storage of its own at that point. It is kept distinct from
+`Unknown` ("the compiler could not tell"), because the second must stay
+conservative.
+
+**Consequence, with a test:** release insertion runs before layout optimisation
+(`src/compile.rs`: analysis at `:1115`, layout at `:1267`), so it decides on the
+*declared* ownership. If the value is later dematerialised, the inserted release
+becomes dead and must be eliminated as dead code — never emitted as a call on a
+value that has no allocation. `dematerialised_owner_release_is_dead_code` will
+pin that.
+
+## Phase: why storage class is semantic and `Bytes` is layout
+
+- `owns_heap_storage` / `StorageClass`'s *class* is decided from declarations, so
+  it is available with the type universe and before layout freezing. The passes
+  that need it run there.
+- `Bytes` / `Alignment` are target-dependent layout facts and are only valid
+  after layout freezing — hence "compile-time reflection occurs after
+  semantic/layout freezing" (SPEC §17.2).
+
+## The one surviving type name
+
+`String` is a compiler-owned primordial with no `.bv` declaration, so it appears
+as one row in the declared primordial table (`primordial_ownership`,
+`src/analysis/coll_storage.rs`), beside where `analysis::storage_class` already
+lists `Int`/`Bool`. "Zero names" is unachievable while primordials are
+compiler-named; the rule is: **confined to one declared table, never a per-pass
+guess.**
+
+## Extending this
+
+- **New owning type** (a `coll` with a `Ptr<T>` sequence): nothing to do — the
+  derivation answers from the declaration.
+- **New materialisation shape**: add a `StorageClass` arm with a *new* number
+  (append-only) and a row in `config/storage-class.toml`;
+  `storage_class_table_matches_variants` fails on drift.
+- **New ABI-pinned type**: record the contract in the ABI/representation tier and
+  expose access through `::`, never through arithmetic.

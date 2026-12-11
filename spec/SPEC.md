@@ -1738,6 +1738,12 @@ coll struct Fixed<T, N> {
 };
 ```
 
+The declared storage shape is also the type's **storage class**: a `Ptr<T>`
+sequence is a growable heap block, a `T[N]` sequence is inline storage. That
+derivation is the one type fact a compiler pass may read without asking (release
+and liveness decisions depend on it), and it is what `::StorageClass` reports for
+a materialised collection (§17.2).
+
 - **Length and capacity are compiler properties** — exposed only through
   `::Length` (stored length, §17.1), `Count#` (element count), and the
   capacity intrinsics `Capacity#`/`Resize#`/`EnsureCap#`/`TrimCap#` (§15.2).
@@ -3589,7 +3595,15 @@ Allocation and destruction policy is configured rather than hardcoded into the o
 These five words are **strategy keywords** (§8.1): `borrow`/`consume`/`owned`/
 `shared` are the program-independent *category* — their meaning is intrinsic and
 must compile even with `--no-stdlib` and no configuration; `borrowed<source>` is
-the mechanism form, where `<>` carries the lifetime source input. What each
+the mechanism form, where `<>` carries the lifetime source input.
+
+> **2026-12-10 — implementation status.** These annotations are **specified, not
+> yet implemented**: there is no parser or AST support for `borrow`, `consume`,
+> `owned` or `borrowed<source>`, and `config/alloc-strategies.dbvl` holds
+> allocation strategies, not ownership categories. Until they land, every return
+> is owned, which is why view-like operations in the standard library return
+> copies. (The `consume` *word* used on `dest ~<- value` is the destructive-extract
+> marker, §11.6 — a different thing that shares the name.) What each
 category permits at a boundary (retain-after-call, who frees, exclusivity
 obligation) resolves through the shared mechanism registry
 (`config/alloc-strategies.dbvl` and per-category rows), the same way allocation
@@ -3655,6 +3669,10 @@ keep value;
 
   The fix is to remove the free: the returned value owns that allocation, and
   the caller releases it if it is owned by contract.
+
+  "Does this value own storage" is the declared fact
+  (`Ownership`/`owns_heap_storage`), not the frozen `::StorageClass` (§17.2) —
+  the two answer different questions and a compiler pass must read the former.
 
 ### 14.4 Unified effects
 
@@ -4221,11 +4239,29 @@ value::Effects
 
 Compile-time reflection occurs after semantic/layout freezing. Reflection-driven specialization may inspect the frozen descriptor but may not introduce new layout requirements that invalidate the freeze.
 
+**`StorageClass` (implemented 2026-12-10).** `value::StorageClass` reports what the
+compiler made of this value — as a compile-time constant, never a load. Its arms
+are `NotMaterialized`, `InlineFixed`, `HeapGrowable`, `Unknown`, with
+**append-only** numbers (`config/storage-class.toml`), because a program may
+compare the value against a named constant.
+
+- `NotMaterialized` is a real answer: Briev has no canonical layout, and a
+  declared `coll` need not exist — the compiler may fold or inline it away. It is
+  deliberately distinct from `Unknown` ("the compiler could not tell").
+- Its **phase** differs from `Bytes`/`Alignment`: storage class is a **semantic**
+  fact derived from declarations, available before layout freezing, which is why
+  the release and liveness passes read it. `Bytes` and `Alignment` are layout
+  facts and live at layout freeze.
+- **Observation never influences materialisation.** Asking `::StorageClass` must
+  not change what the compiler chose; a compiler pass therefore reads the
+  declared fact (`Ownership`), never this frozen one.
+
 Descriptor fields include, where applicable:
 
 - `Type`, `Ops`, `Effects`;
 - `Bytes`, `Bits`, `MaxBits`, `Alignment`, `Endian`, `StorageClass`, `AddressSpace`, `Addressable`;
 - declaration metadata `Name`, `Params`, `Returns`, `Arity`, `Loc`, `FnSpan`, `Doc`, `Hash`, `Contracts`, `Module`, `IsPure`.
+
 
 `value::Element` is the element type of an iterable receiver. **2026-08-14:
 single-source proof form** — the element type IS the read op's return type
