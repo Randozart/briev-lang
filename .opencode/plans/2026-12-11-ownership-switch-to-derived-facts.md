@@ -28,6 +28,14 @@ code with their reasoning):
    declarations the real pipeline receives from the stdlib. The pins confirm the
    real pipeline was never affected — the fixtures were.
 
+**Invariant 5's corpus clause landed** (`tests/ownership_gap_corpus.rs`): the
+whole corpus — 187 programs across `tests/tier1` and `tests/fixtures/load` — is
+swept through `brievc memcheck` in `gate.sh full`, asserting zero gaps. Two floors
+keep it honest: a file floor (≥150) so a sweep that finds nothing fails, and a
+**release floor** (≥20 releases observed) so "zero gaps" cannot be true merely
+because the census saw no release work. Proven discriminating: with the derivation
+forced to fail the sweep fails in 7 s; restored, it passes in 5.7 s.
+
 **Invariant 5 landed too** (`skipped_gap` at every derived-kind site, a gap line in
 `brievc memcheck`, and a per-commit sweep over the pinned + user-coll fixtures with
 a floor of 10 programs). Full library suite 4209/4209 after the switch.
