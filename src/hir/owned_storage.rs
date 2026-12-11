@@ -166,14 +166,15 @@ fn insert_releases_with_report(
     let shapes = crate::hir::type_shapes::HirShapes::from_program(program);
     let mut escape_view = escapes.clone();
     let escapes: &HashMap<String, Vec<bool>> = &escape_view;
-    let fresh = fresh_callables(program, escapes, &freed);
+    let fresh = fresh_callables(program, &shapes, escapes, &freed);
     let param_return = param_return_summaries(program);
-    let ok_fresh = ok_fresh_callables(program, escapes, &param_return, &fresh, &freed);
+    let ok_fresh = ok_fresh_callables(program, &shapes, escapes, &param_return, &fresh, &freed);
     // 2026-11-20 (K3): provenance of owned returns, derived next to `fresh`
     // from the same HIR facts (fresh set + terminal walks). Consumed by
     // emit_free so an explicit Free# on a possibly-static call result is a
     // diagnostic/no-op, not an unsound @free.
-    let static_returns = static_return_summaries(program, &fresh, &param_return, &ok_fresh, &freed);
+    let static_returns =
+        static_return_summaries(program, &shapes, &fresh, &param_return, &ok_fresh, &freed);
     let borrow_returns = borrow_result_summaries(program);
     let mut consumed = consumed_params(program);
     if std::env::var("BRIEV_MEMCHECK_DEBUG").is_ok() {
@@ -203,7 +204,7 @@ fn insert_releases_with_report(
                     .callables
                     .iter()
                     .find(|c| c.name == n)
-                    .map(returns_owned)
+                    .map(|c| returns_owned(c, &shapes))
                     .unwrap_or(false)
             );
         }
@@ -230,10 +231,13 @@ fn insert_releases_with_report(
             collect_fresh(
                 &fl_c.body.statements,
                 &mut fvars,
-                &fresh,
-                &param_return,
-                &ok_fresh,
-                &fn_freed,
+                &FreshCtx {
+                    shapes: &shapes,
+                    fresh: &fresh,
+                    pr: &param_return,
+                    ok: &ok_fresh,
+                    freed: &fn_freed,
+                },
             );
             eprintln!("[owned-dbg] fresh_int_list vars={fvars:?}");
             let mut freturns = Vec::new();
@@ -260,14 +264,17 @@ fn insert_releases_with_report(
             collect_fresh(
                 &fs_c.body.statements,
                 &mut fvars,
-                &fresh,
-                &param_return,
-                &ok_fresh,
-                &fn_freed,
+                &FreshCtx {
+                    shapes: &shapes,
+                    fresh: &fresh,
+                    pr: &param_return,
+                    ok: &ok_fresh,
+                    freed: &fn_freed,
+                },
             );
             eprintln!(
                 "[owned-dbg] fresh_string vars={fvars:?} returns_owned={} type_params={:?} result={:?}",
-                returns_owned(fs_c),
+                returns_owned(fs_c, &shapes),
                 fs_c.type_params,
                 fs_c.result
             );
@@ -455,6 +462,7 @@ fn insert_releases_with_report(
 /// result; Owned when the callable itself is in the fresh set; Mixed otherwise.
 fn static_return_summaries(
     program: &HirProgram,
+    shapes: &crate::hir::type_shapes::HirShapes,
     fresh: &HashSet<String>,
     param_return: &HashMap<String, Vec<usize>>,
     ok: &HashSet<String>,
@@ -462,7 +470,7 @@ fn static_return_summaries(
 ) -> StaticReturnSummary {
     let mut out = StaticReturnSummary::new();
     for c in &program.callables {
-        if !returns_owned(c) {
+        if !returns_owned(c, shapes) {
             continue;
         }
         if fresh.contains(&c.name) {
@@ -476,7 +484,7 @@ fn static_return_summaries(
         }
         let fn_freed = freed.get(&c.name).cloned().unwrap_or_default();
         let empty_vars: HashMap<String, bool> = HashMap::new();
-        let any_static = returns.iter().any(|e| terminal_is_static(e, fresh));
+        let any_static = returns.iter().any(|e| terminal_is_static(e, fresh, shapes));
         if any_static {
             out.insert(c.name.clone(), StaticClass::Static);
         } else {
@@ -497,11 +505,15 @@ fn static_return_summaries(
 /// A terminal expression is static when it is a Bytes literal or a call to a
 /// callee NOT in the fresh set whose own result type is a String (the
 /// static-literal producer shape: float_format's guard arms).
-fn terminal_is_static(e: &HirExpr, fresh: &HashSet<String>) -> bool {
+fn terminal_is_static(
+    e: &HirExpr,
+    fresh: &HashSet<String>,
+    shapes: &crate::hir::type_shapes::HirShapes,
+) -> bool {
     match &e.kind {
         HirExprKind::Literal(HirLiteral::Bytes(_)) => true,
         HirExprKind::Call { callee, .. } => {
-            !fresh.contains(callee) && e.ty.as_ref().is_some_and(is_string)
+            !fresh.contains(callee) && e.ty.as_ref().is_some_and(is_string_abi)
         }
         _ => false,
     }
@@ -1043,7 +1055,7 @@ fn owned_tail_params(callable: &HirCallable, ctx: &TailFactCtx<'_>) -> Vec<Owned
     let call_sites = ctx.call_sites;
     let dbg = std::env::var("BRIEV_MEMCHECK_DEBUG").is_ok();
     if !tail_loop.is_lowerable(&callable.name) {
-        if dbg && callable.params.iter().any(|p| owned_ty(&p.ty)) {
+        if dbg && callable.params.iter().any(|p| owned_ty(&p.ty, ctx.shapes)) {
             eprintln!("[fact] {} not loop-lowerable", callable.name);
         }
         return Vec::new();
@@ -1057,7 +1069,7 @@ fn owned_tail_params(callable: &HirCallable, ctx: &TailFactCtx<'_>) -> Vec<Owned
     if !callable
         .params
         .iter()
-        .all(|p| tail_loop_slot_representable(&p.ty))
+        .all(|p| tail_loop_slot_representable(&p.ty, ctx.shapes))
     {
         return Vec::new();
     }
@@ -1094,9 +1106,15 @@ fn owned_tail_params(callable: &HirCallable, ctx: &TailFactCtx<'_>) -> Vec<Owned
     let exit_transfers = exit_transfers_map(&callable.body.statements, &callable.params);
     let mut out = Vec::new();
     for (i, p) in callable.params.iter().enumerate() {
-        if !owned_ty(&p.ty) {
+        if !owned_ty(&p.ty, ctx.shapes) {
             continue;
         }
+        // A gap means the derivation cannot name a releaser for a parameter it
+        // says is owned: skip the fact rather than claim a fix that would emit
+        // the wrong release.
+        let Some(kind) = kind_of(&p.ty, ctx.shapes) else {
+            continue;
+        };
         let mut free_first = true;
         let transferable = sites.iter().all(|site| {
             let args = &site.args;
@@ -1153,7 +1171,7 @@ fn owned_tail_params(callable: &HirCallable, ctx: &TailFactCtx<'_>) -> Vec<Owned
             index: i,
             exit_transfers: exit_transfers.get(&i).copied().unwrap_or(false),
             free_first,
-            storage: match kind_of(&p.ty) {
+            storage: match kind {
                 OwnKind::Str => StorageKind::Str,
                 OwnKind::Lst => StorageKind::List,
             },
@@ -1505,6 +1523,7 @@ fn is_result_type(ty: &Type) -> bool {
 /// cold-path literals (no behavior change, no new allocations).
 fn ok_fresh_callables(
     program: &HirProgram,
+    shapes: &crate::hir::type_shapes::HirShapes,
     escapes: &HashMap<String, Vec<bool>>,
     pr: &HashMap<String, Vec<usize>>,
     fresh: &HashSet<String>,
@@ -1583,6 +1602,7 @@ fn ok_fresh_callables(
 
 fn fresh_callables(
     program: &HirProgram,
+    shapes: &crate::hir::type_shapes::HirShapes,
     escapes: &HashMap<String, Vec<bool>>,
     freed: &HashMap<String, HashSet<String>>,
 ) -> HashSet<String> {
@@ -1604,12 +1624,12 @@ fn fresh_callables(
     let pr = param_return_summaries(program);
     // Ok-side freshness is derived first (it only needs pr + its own fixed
     // point), so the plain-fresh derivation can consult it.
-    let mut ok0 = ok_fresh_callables(program, escapes, &pr, &fresh, &freed);
+    let mut ok0 = ok_fresh_callables(program, shapes, escapes, &pr, &fresh, &freed);
     for _ in 0..program.callables.len().max(1) {
         let mut changed = false;
         let mut fresh_changed = false;
         for c in &program.callables {
-            if !returns_owned(c) || fresh.contains(&c.name) {
+            if !returns_owned(c, shapes) || fresh.contains(&c.name) {
                 continue;
             }
             // Fresh-set soundness gate: if ANY parameter escapes (stored into
@@ -1651,7 +1671,7 @@ fn fresh_callables(
         // Without this, ok0 is a stale snapshot taken when fresh={}, and
         // is_fresh(tensor_new(n)) uses wrong ok info for the whole loop.
         if fresh_changed {
-            ok0 = ok_fresh_callables(program, escapes, &pr, &fresh, &freed);
+            ok0 = ok_fresh_callables(program, shapes, escapes, &pr, &fresh, &freed);
         }
         if !changed {
             break;
@@ -1842,7 +1862,7 @@ fn is_fresh_rhs(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -
 fn string_expr(e: &HirExpr, fresh: &HashSet<String>) -> bool {
     // 2026-11-13: a call whose callable is in the fresh set returns fresh
     // String storage (digits_of_int recursion, concat chains).
-    e.ty.as_ref().is_some_and(is_string)
+    e.ty.as_ref().is_some_and(is_string_abi)
         || match &e.kind {
             HirExprKind::Literal(HirLiteral::Bytes(_)) => true,
             HirExprKind::Identifier(_) => true,
@@ -2101,27 +2121,30 @@ fn rewrite_list(
                 ..
             } => {
                 uses(e, owned, ctx);
-                let own_flag =
-                    ty.as_ref().is_some_and(owned_ty) || e.ty.as_ref().is_some_and(owned_ty);
+                let own_flag = ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes))
+                    || e.ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes));
                 // Result locals are not OWNED, but they CARRY freshness into
                 // the pr-identity chain (unwrap): track them in fresh_vars so
                 // `bytes = unwrap(f)` sees f's ok_fresh verdict.
                 let carries = own_flag
                     || ty.as_ref().is_some_and(is_result_type)
                     || e.ty.as_ref().is_some_and(is_result_type);
+                // A gap (no named releaser) must skip the release, not guess.
                 let kind = ty
                     .as_ref()
                     .or(e.ty.as_ref())
-                    .map(kind_of)
-                    .unwrap_or(OwnKind::Str);
+                    .and_then(|t| kind_of(t, ctx.shapes));
                 let fresh = carries
                     && is_fresh_rhs(
                         e,
                         fresh_vars,
-                        ctx.param_return,
-                        ctx.fresh,
-                        ctx.ok_fresh,
-                        &fn_freed,
+                        &FreshCtx {
+                            shapes: ctx.shapes,
+                            fresh: ctx.fresh,
+                            pr: ctx.param_return,
+                            ok: ctx.ok_fresh,
+                            freed: &fn_freed,
+                        },
                     );
                 if carries {
                     fresh_vars.insert(name.clone(), fresh);
@@ -2176,7 +2199,9 @@ fn rewrite_list(
                                 // by its own selector temps only when it is
                                 // itself a selector result; otherwise re-own
                                 // it so scope end frees it exactly once.
-                                if let HirExprKind::Identifier(n) = &a.kind {
+                                if let (HirExprKind::Identifier(n), Some(kind)) =
+                                    (&a.kind, kind)
+                                {
                                     if !sel_results.contains(n) {
                                         owned.insert(n.clone(), kind);
                                     }
@@ -2216,7 +2241,9 @@ fn rewrite_list(
                             // read (typically inside the following foreach),
                             // so an inline ReleaseOwned would be a
                             // use-after-free.
-                            owned.insert(tname.clone(), kind);
+                            if let Some(kind) = kind {
+                                owned.insert(tname.clone(), kind);
+                            }
                             pending_temp_stmts.push(let_insert);
                         }
                         if let HirExprKind::Call { args, .. } = &mut e.kind {
@@ -2246,7 +2273,9 @@ fn rewrite_list(
                     // `coll_destroy`, freeing a stack address (SIGSEGV at -O3,
                     // "double free or corruption" at -O0). The `Assign` arm
                     // already gates on `own_flag`; mirror it here.
-                    owned.insert(name.clone(), kind);
+                    if let Some(kind) = kind {
+                        owned.insert(name.clone(), kind);
+                    }
                 } else {
                     owned.remove(name);
                     if matches!(e.kind, HirExprKind::Identifier(_)) {
@@ -2335,18 +2364,21 @@ fn rewrite_list(
                         let rhs_fresh = is_fresh(
                             rhs,
                             fresh_vars,
-                            ctx.param_return,
-                            ctx.fresh,
-                            ctx.ok_fresh,
-                            &fn_freed,
+                            &FreshCtx {
+                                shapes: ctx.shapes,
+                                fresh: ctx.fresh,
+                                pr: ctx.param_return,
+                                ok: ctx.ok_fresh,
+                                freed: &fn_freed,
+                            },
                         );
                         if !rhs_ids.contains(n) && (rhs_fresh || rhs_ids.is_empty()) {
                             out.push(release(n, kind, ctx));
                             owned.remove(n);
                         }
                     }
-                    let own_flag = lhs.ty.as_ref().is_some_and(owned_ty)
-                        || rhs.ty.as_ref().is_some_and(owned_ty);
+                    let own_flag = lhs.ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes))
+                        || rhs.ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes));
                     let carries = own_flag
                         || lhs.ty.as_ref().is_some_and(is_result_type)
                         || rhs.ty.as_ref().is_some_and(is_result_type);
@@ -2354,20 +2386,24 @@ fn rewrite_list(
                         .ty
                         .as_ref()
                         .or(rhs.ty.as_ref())
-                        .map(kind_of)
-                        .unwrap_or(OwnKind::Str);
+                        .and_then(|t| kind_of(t, ctx.shapes));
                     let fresh = carries
                         && is_fresh_rhs(
                             rhs,
                             fresh_vars,
-                            ctx.param_return,
-                            ctx.fresh,
-                            ctx.ok_fresh,
-                            &fn_freed,
+                            &FreshCtx {
+                                shapes: ctx.shapes,
+                                fresh: ctx.fresh,
+                                pr: ctx.param_return,
+                                ok: ctx.ok_fresh,
+                                freed: &fn_freed,
+                            },
                         );
                     fresh_vars.insert(n.clone(), fresh);
                     if fresh && own_flag {
-                        owned.insert(n.clone(), kind);
+                        if let Some(kind) = kind {
+                            owned.insert(n.clone(), kind);
+                        }
                     } else {
                         owned.remove(n);
                     }
@@ -2437,10 +2473,13 @@ fn rewrite_list(
                 let ret_fresh = is_fresh(
                     e,
                     fresh_vars,
-                    ctx.param_return,
-                    ctx.fresh,
-                    ctx.ok_fresh,
-                    &fn_freed,
+                    &FreshCtx {
+                        shapes: ctx.shapes,
+                        fresh: ctx.fresh,
+                        pr: ctx.param_return,
+                        ok: ctx.ok_fresh,
+                        freed: &fn_freed,
+                    },
                 );
                 // 2026-11-14: a SELF tail call must NOT be temp-transferred.
                 // The binding would emit the recursive call, and tail-loop
@@ -2469,14 +2508,18 @@ fn rewrite_list(
                             // Scalars are copied values: `is_fresh` says true for
                             // them (they cannot leak) but they own no storage, so
                             // require an owned storage type as well.
-                            let owns_storage = a.ty.as_ref().is_some_and(owned_ty);
+                            let owns_storage =
+                                a.ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes));
                             let owned_temp = is_fresh(
                                 a,
                                 fresh_vars,
-                                ctx.param_return,
-                                ctx.fresh,
-                                ctx.ok_fresh,
-                                &fn_freed,
+                                &FreshCtx {
+                                    shapes: ctx.shapes,
+                                    fresh: ctx.fresh,
+                                    pr: ctx.param_return,
+                                    ok: ctx.ok_fresh,
+                                    freed: &fn_freed,
+                                },
                             );
                             if inline && owns_storage && owned_temp {
                                 // 2026-11-16 (M2): a recorded owned tail-loop
@@ -2788,7 +2831,14 @@ fn is_owned_temp_expr(e: &HirExpr, ctx: &Pass<'_>) -> bool {
             // a pointer (`inttoptr ptr` — invalid IR). String argument
             // temporaries therefore stay on their current path: they leak
             // exactly as they do today, never miscompiled.
-            if !e.ty.as_ref().is_some_and(is_list) {
+            // COLL handles only -- a String temporary must stay on its current
+            // path: binding it makes the argument adapter emit `inttoptr` on a
+            // register that is already a pointer (invalid IR). The old test was
+            // `is_list`, deliberately narrower than "owns storage".
+            if !e.ty
+                .as_ref()
+                .is_some_and(|t| matches!(kind_of(t, ctx.shapes), Some(OwnKind::Lst)))
+            {
                 return false;
             }
             // A multi-candidate selector's candidates are owned through the
@@ -2933,7 +2983,10 @@ fn hoist_scalar_reflect_owner(e: &mut HirExpr, pre: &mut Vec<HirStmt>, ctx: &mut
         },
     });
     ctx.next += 1;
-    pre.push(release(&tname, kind_of(&value_ty), ctx));
+    match kind_of(&value_ty, ctx.shapes) {
+        Some(kind) => pre.push(release(&tname, kind, ctx)),
+        None => skipped_gap(&tname, ctx),
+    }
 }
 
 /// 2026-11-21 (K3 residual leak): hoist owned ARGUMENT temporaries.
@@ -3100,8 +3153,10 @@ fn hoist_in_expr(
             },
         });
         ctx.next += 1;
-        let kind = kind_of(&value_ty);
-        post.push(release(&tname, kind, ctx));
+        match kind_of(&value_ty, ctx.shapes) {
+            Some(kind) => post.push(release(&tname, kind, ctx)),
+            None => skipped_gap(&tname, ctx),
+        }
     }
 }
 
@@ -3207,6 +3262,19 @@ fn hoist_in_children(
         }
         _ => {}
     }
+}
+
+/// The derivation says the value owns storage but names no releaser.
+///
+/// Skipping is the only sound answer — the wrong releaser corrupts the heap
+/// while a skipped release only leaks — and the event keeps the gap visible, so
+/// the census can prove it never happens instead of it vanishing silently.
+fn skipped_gap(name: &str, ctx: &mut Pass<'_>) {
+    ctx.events.push(OwnedEvent {
+        function: ctx.function.clone(),
+        name: name.to_string(),
+        kind: OwnedEventKind::GapNoKind,
+    });
 }
 
 fn release(name: &str, kind: OwnKind, ctx: &mut Pass<'_>) -> HirStmt {
@@ -3578,8 +3646,14 @@ mod tests {
         parser.parse_program().expect("parse")
     }
 
+    /// The collections declarations the real pipeline receives from the stdlib.
+    /// Ownership is DERIVED (2026-12-11), so a test source that uses `List<T>`
+    /// without declaring it would derive `Unknown` and insert no release — a
+    /// fixture gap, not a compiler one.
+    const COLL_PRELUDE: &str = "struct ListBuffer<T> { data: Ptr<T>; }; coll obj List<T> { inner: ListBuffer<T>; };";
+
     fn annotated(src: &str) -> HirProgram {
-        let mut program = lower_program(&parse(src));
+        let mut program = lower_program(&parse(&format!("{COLL_PRELUDE}\n{src}")));
         let universe = TypeUniverse::new();
         let graph = CastingGraph::new();
         crate::hir::typing::annotate_types(&mut program, &universe, &graph);
@@ -3656,7 +3730,8 @@ defn fresh_int_list(items: List<Int>) [true][true] -> List<Int> {
 "#,
         );
         let no_freed_map: HashMap<String, HashSet<String>> = HashMap::new();
-        let fresh = fresh_callables(&program, &HashMap::new(), &no_freed_map);
+        let shapes = crate::hir::type_shapes::HirShapes::from_program(&program);
+        let fresh = fresh_callables(&program, &shapes, &HashMap::new(), &no_freed_map);
         eprintln!(
             "dbg fresh_int_list fresh={}",
             fresh.contains("fresh_int_list")
@@ -3674,10 +3749,13 @@ defn fresh_int_list(items: List<Int>) [true][true] -> List<Int> {
         collect_fresh(
             &b.body.statements,
             &mut vars,
-            &fresh,
-            &no_pr,
-            &no_ok,
-            &no_freed,
+            &FreshCtx {
+                shapes: &shapes,
+                fresh: &fresh,
+                pr: &no_pr,
+                ok: &no_ok,
+                freed: &no_freed,
+            },
         );
         eprintln!("dbg vars={vars:?}");
         for s in &b.body.statements {
@@ -3692,7 +3770,7 @@ defn fresh_int_list(items: List<Int>) [true][true] -> List<Int> {
             eprintln!(
                 "dbg ret={:?} fresh={}",
                 e.kind,
-                is_fresh(e, &vars, &no_pr, &fresh, &no_ok, &no_freed)
+                is_fresh(e, &vars, &FreshCtx { shapes: &shapes, fresh: &fresh, pr: &no_pr, ok: &no_ok, freed: &no_freed })
             );
         }
     }
@@ -4108,7 +4186,8 @@ defn owned() [true][true] -> List<Int> {
 
         let no_freed_map: HashMap<String, HashSet<String>> = HashMap::new();
         let escapes: HashMap<String, Vec<bool>> = HashMap::new();
-        let fresh = fresh_callables(&program, &escapes, &no_freed_map);
+        let shapes = crate::hir::type_shapes::HirShapes::from_program(&program);
+        let fresh = fresh_callables(&program, &shapes, &escapes, &no_freed_map);
         let no_ok: HashSet<String> = HashSet::new();
         let no_freed: HashSet<String> = HashSet::new();
 
@@ -4119,10 +4198,13 @@ defn owned() [true][true] -> List<Int> {
             collect_fresh(
                 &c.body.statements,
                 &mut vars,
-                &fresh,
-                &pr,
-                &no_ok,
-                &no_freed,
+                &FreshCtx {
+                    shapes: &shapes,
+                    fresh: &fresh,
+                    pr: &pr,
+                    ok: &no_ok,
+                    freed: &no_freed,
+                },
             );
             vars.get(var).copied()
         };
@@ -4734,27 +4816,26 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
         );
     }
 
-    // ── Stage 0 of the ownership switch (2026-12-11) ────────────────────
-    // The pass decides ownership by name today (`is_string`/`is_list`). Before
-    // switching to `coll_storage::owns_heap_storage`, classify every input as
-    // either EQUIVALENT (both predicates agree) or WIDENING (the derivation
-    // knows an owner the name test missed). Anything unclassified fails, and the
-    // widening rows must be non-empty: otherwise the table proves nothing about
-    // generality -- only that two name tests happen to match.
+    // ── Stage 0/1 of the ownership switch (2026-12-11) ──────────────────
+    // Ownership is now DERIVED (`coll_storage`), so the expectations are data,
+    // not a second implementation: each row states what the old name test said
+    // (`named`) and what the declaration says (`declared`). A row where the two
+    // differ is the intended WIDENING -- the derivation knows an owner the name
+    // test missed -- and the table must contain at least one, or it proves only
+    // that two name tests happened to coincide.
     //
-    // The coll declarations below mirror the stdlib's (`lib/std/collections.bv`)
+    // The coll declarations mirror the stdlib's (`lib/std/collections.bv`)
     // because a lib test cannot resolve stdlib imports.
-    #[derive(Debug, PartialEq)]
-    enum Agreement {
-        Equivalent,
-        Widening,
+    struct Row {
+        label: &'static str,
+        ty: Type,
+        named: bool,
+        declared: bool,
     }
 
     fn coll_shapes() -> crate::hir::type_shapes::HirShapes {
         let program = annotated(
             r#"
-            struct ListBuffer<T> { data: Ptr<T>; };
-            coll obj List<T> { inner: ListBuffer<T>; };
             coll obj Queue<T> { inner: ListBuffer<T>; };
             coll struct Fixed { data: Int[4]; };
             defn touches(xs: List<Int>, q: Queue<Int>, f: Fixed) -> Int { term 0; };
@@ -4763,71 +4844,78 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
         crate::hir::type_shapes::HirShapes::from_program(&program)
     }
 
-    /// The pass's predicates before the switch, kept as the reference the
-    /// derivation must agree with (except where widening is intended).
-    fn legacy_owned(ty: &Type) -> bool {
-        is_string(ty) || is_list(ty)
-    }
-
     fn derived_owned(ty: &Type, shapes: &crate::hir::type_shapes::HirShapes) -> bool {
         crate::analysis::coll_storage::owns_heap_storage(ty, shapes)
             == crate::analysis::coll_storage::Ownership::Owned
     }
 
-    fn classification() -> Vec<(&'static str, Type, Agreement)> {
+    fn classification() -> Vec<Row> {
+        let list = Type::Generic("List".to_owned(), vec![Type::int()]);
         vec![
-            (
-                "String",
-                Type::Custom("String".to_owned()),
-                Agreement::Equivalent,
-            ),
-            (
-                "List (generic)",
-                Type::Generic("List".to_owned(), vec![Type::int()]),
-                Agreement::Equivalent,
-            ),
-            (
-                "List (applied)",
-                Type::Applied("List".to_owned(), vec![Type::int()]),
-                Agreement::Equivalent,
-            ),
-            (
-                "Queue (user growable coll)",
-                Type::Generic("Queue".to_owned(), vec![Type::int()]),
-                Agreement::Widening,
-            ),
-            (
-                "Fixed (inline coll)",
-                Type::Custom("Fixed".to_owned()),
-                Agreement::Equivalent,
-            ),
-            ("Int", Type::int(), Agreement::Equivalent),
-            (
-                "undeclared",
-                Type::Custom("NeverDeclared".to_owned()),
-                Agreement::Equivalent,
-            ),
+            Row {
+                label: "String",
+                ty: Type::Custom("String".to_owned()),
+                named: true,
+                declared: true,
+            },
+            Row {
+                label: "List (generic)",
+                ty: list.clone(),
+                named: true,
+                declared: true,
+            },
+            Row {
+                label: "List (applied)",
+                ty: Type::Applied("List".to_owned(), vec![Type::int()]),
+                named: true,
+                declared: true,
+            },
+            Row {
+                label: "Queue (user growable coll)",
+                ty: Type::Generic("Queue".to_owned(), vec![Type::int()]),
+                named: false,
+                declared: true,
+            },
+            Row {
+                label: "Fixed (inline coll)",
+                ty: Type::Custom("Fixed".to_owned()),
+                named: false,
+                declared: false,
+            },
+            Row {
+                label: "Int",
+                ty: Type::int(),
+                named: false,
+                declared: false,
+            },
+            Row {
+                label: "undeclared",
+                ty: Type::Custom("NeverDeclared".to_owned()),
+                named: false,
+                declared: false,
+            },
         ]
     }
 
     #[test]
-    fn hir_shapes_agrees_with_legacy_for_string_and_list() {
+    fn hir_shapes_agrees_with_the_named_predicate_except_where_widening() {
         let shapes = coll_shapes();
-        for (label, ty, agreement) in classification() {
-            let legacy = legacy_owned(&ty);
-            let derived = derived_owned(&ty, &shapes);
-            match agreement {
-                Agreement::Equivalent => assert_eq!(
-                    legacy, derived,
-                    "{label}: the derivation must agree with the name test before the switch"
-                ),
-                Agreement::Widening => assert!(
-                    derived && !legacy,
-                    "{label}: a widening row means derived=true, legacy=false"
-                ),
+        for row in classification() {
+            assert_eq!(
+                derived_owned(&row.ty, &shapes),
+                row.declared,
+                "{}: the derivation must answer what the declaration says",
+                row.label
+            );
+            if row.named != row.declared {
+                assert!(
+                    row.declared && !row.named,
+                    "{}: the only permitted disagreement is a widening",
+                    row.label
+                );
             }
         }
-        // The two owners the pass already released keep their release KIND.
+        // The two long-standing owners keep their release KIND.
         assert_eq!(
             crate::analysis::coll_storage::owned_kind(&Type::Custom("String".to_owned()), &shapes),
             Some(crate::analysis::coll_storage::OwnedKind::Str)
@@ -4842,29 +4930,29 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
     }
 
     #[test]
-    fn a_user_coll_is_owned_though_the_legacy_predicate_says_no() {
+    fn a_user_coll_is_owned_though_the_named_predicate_says_no() {
         // The switch's purpose, not a side effect: an author declares
-        // `coll obj Queue<T>` and ownership follows the declaration. A table
-        // with no widening row would prove only that two name tests coincide.
+        // `coll obj Queue<T>` and ownership follows the declaration.
         let shapes = coll_shapes();
         let widening: Vec<_> = classification()
             .into_iter()
-            .filter(|(_, _, agreement)| *agreement == Agreement::Widening)
+            .filter(|row| row.declared && !row.named)
             .collect();
         assert!(
             !widening.is_empty(),
-            "the classification table must contain at least one widening row"
+            "the table must contain at least one widening row"
         );
-        for (label, ty, _) in widening {
-            assert!(!legacy_owned(&ty), "{label}: the name test must miss this");
+        for row in widening {
             assert!(
-                derived_owned(&ty, &shapes),
-                "{label}: the derivation must claim it"
+                derived_owned(&row.ty, &shapes),
+                "{}: the derivation must claim it",
+                row.label
             );
             assert_eq!(
-                crate::analysis::coll_storage::owned_kind(&ty, &shapes),
+                crate::analysis::coll_storage::owned_kind(&row.ty, &shapes),
                 Some(crate::analysis::coll_storage::OwnedKind::Lst),
-                "{label}: a heap coll releases through the coll scaffold"
+                "{}: a heap coll releases through the coll scaffold",
+                row.label
             );
         }
     }
@@ -4880,10 +4968,7 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
             ("undeclared", Type::Custom("NeverDeclared".to_owned())),
             ("scalar", Type::int()),
         ] {
-            assert!(
-                !derived_owned(&ty, &shapes),
-                "{label}: must not be released"
-            );
+            assert!(!derived_owned(&ty, &shapes), "{label}: must not be released");
             assert_eq!(
                 crate::analysis::coll_storage::owned_kind(&ty, &shapes),
                 None,
