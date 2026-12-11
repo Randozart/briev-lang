@@ -22,46 +22,13 @@ use crate::ast::top::{
 };
 use crate::ast::{Expr, Type};
 
-/// The storage the compiler chooses for a `coll` (SPEC §8.10 — "storage is
-/// the compiler's choice"; `seq coll` forces the contiguous element block).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CollStorage {
-    /// Growable `Ptr<T>` sequence — a heap block `[data, cap, len]`. Never
-    /// pooled (the value must outlive the creating scope). `seq` is already
-    /// satisfied: the data buffer IS one contiguous block.
-    HeapGrowable,
-    /// Fixed `T[N]` sequence — an inline array. May pool (unpack to columns)
-    /// when zero/literal-initialized as a named instance; `seq` forbids the
-    /// columnar layout (inline only).
-    InlineFixed,
-}
-
-/// Classify a coll type's storage from its one sequence member.
-pub(crate) fn coll_storage_mode(
-    slots: &[TypeDefSlot],
-    struct_types: &std::collections::HashMap<String, Vec<(String, crate::ast::Type)>>,
-) -> Option<CollStorage> {
-    let seq = derive_sequence_member(slots, struct_types)?;
-    // The sequence member's element store: Ptr<T> (growable) vs T[N] (fixed).
-    for slot in slots {
-        match &slot.ty {
-            Type::Ptr(_) => return Some(CollStorage::HeapGrowable),
-            Type::Vector(..) => return Some(CollStorage::InlineFixed),
-            // Nested buffer (`inner: ListBuffer<T>`) — resolve its store.
-            Type::Custom(n) | Type::Applied(n, _) => {
-                if let Some(fields) = struct_types.get(n) {
-                    if fields.iter().any(|(_, t)| matches!(t, Type::Ptr(_))) {
-                        return Some(CollStorage::HeapGrowable);
-                    }
-                }
-                return Some(CollStorage::InlineFixed);
-            }
-            _ => {}
-        }
-    }
-    let _ = seq;
-    None
-}
+// 2026-12-10 (type-facts plan): the coll storage derivation lives in
+// `analysis::coll_storage` so frontend passes can reach the same derivation the
+// backend uses. Re-exported here so existing `coll_scaffold::…` paths keep
+// working.
+pub use crate::analysis::coll_storage::{
+    coll_storage_mode, derive_sequence_member, CollStorage,
+};
 
 /// Build the sequence-member access expression from its path: `data` → a
 /// plain identifier; `inner.data` → `Field(Identifier("inner"), "data")`.
@@ -415,73 +382,6 @@ fn default_coll_contract() -> Contract {
         post_authority: false,
         span: None,
     }
-}
-
-/// Derive the sequence member's access path and element type from a coll
-/// type's declared slots.
-///
-/// - `data: Ptr<T>` → seq expr `data`, elem `T` (direct pointer member).
-/// - `inner: ListBuffer<T>` (a struct whose first slot is `data: Ptr<T>`) →
-///   seq expr `inner.data`, elem `T` (nested buffer, one level).
-/// - `T[N]` array → seq expr `data`, elem `T` (coll struct).
-///
-/// `struct_types` resolves a nested buffer's slots (one level). Returns
-/// `(seq_expr, elem_ty)` or None if no single sequence member.
-pub(crate) fn derive_sequence_member(
-    slots: &[TypeDefSlot],
-    struct_types: &std::collections::HashMap<String, Vec<(String, crate::ast::Type)>>,
-) -> Option<(String, crate::ast::Type)> {
-    let mut seq: Option<(String, crate::ast::Type)> = None;
-    for slot in slots {
-        let derived = match &slot.ty {
-            // `data: Ptr<T>` — the sequence is the pointer; elements are `T`.
-            Type::Ptr(inner) => Some((slot.name.clone(), (**inner).clone())),
-            // `inner: ListBuffer<T>` — a nested struct whose first slot is a
-            // `data: Ptr<T>`. Sequence path is `inner.data`, elem `T`.
-            Type::Custom(n) => {
-                // Resolve the nested struct's slots (one level) for a Ptr.
-                struct_types.get(n).and_then(|fields| {
-                    fields
-                        .iter()
-                        .find(|(_, t)| matches!(t, Type::Ptr(_)))
-                        .map(|(field, ptr_ty)| {
-                            let elem = match ptr_ty {
-                                Type::Ptr(inner) => (**inner).clone(),
-                                _ => Type::int(),
-                            };
-                            (format!("{}.{}", slot.name, field), elem)
-                        })
-                })
-            }
-            Type::Applied(n, args) => {
-                struct_types.get(n).and_then(|fields| {
-                    fields
-                        .iter()
-                        .find(|(_, t)| matches!(t, Type::Ptr(_)))
-                        .map(|(field, _)| {
-                            // elem from the applied type's arg (ListBuffer<T> → T)
-                            let elem = args.first().cloned().unwrap_or_else(Type::int);
-                            (format!("{}.{}", slot.name, field), elem)
-                        })
-                })
-            }
-            // 2026-08-16 (Phase 3a, coll struct literal): a fixed `T[N]`
-            // sequence member — `coll struct Fixed { data: Int[4] }`. The
-            // sequence is the inline array; elements are the inner type. This
-            // is the arm that makes a `coll struct` derive (previously it
-            // returned None and fell to the heap-seq literal path, which
-            // misaligned the inline array reads by the [len] header).
-            Type::Vector(inner, _) => Some((slot.name.clone(), (**inner).clone())),
-            _ => None,
-        };
-        if derived.is_some() {
-            if seq.is_some() {
-                return None; // two sequence members — validation catches it too
-            }
-            seq = derived;
-        }
-    }
-    seq
 }
 
 /// Synthesize the full member list for a `coll` type: the op-as-member

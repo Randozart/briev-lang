@@ -1,0 +1,322 @@
+// ── Coll storage + ownership (2026-12-10, type-facts plan) ──────────────
+// The plan `.opencode/plans/2026-12-10-type-facts-storage-class.md` §3 Stage 1.
+//
+// WHY THIS MODULE EXISTS: the derivation of a `coll`'s storage class lived in
+// `backend::llvm::coll_scaffold`, so the frontend passes that need the same
+// fact (`hir::owned_storage`, `analysis::defn_liveness`) could not reach it and
+// each re-derived it from Briev type NAMES (Golden Rule 19). Moving the
+// derivation here gives every consumer ONE implementation. SPEC §8.10 is the
+// authority: the author writes the storage shape (the one sequence member) and
+// the compiler owns the rest.
+//
+// TWO FACTS, NOT ONE (§8 of the plan):
+//   * `owns_heap_storage` — semantic: does this value own a heap block? It is
+//     decided from the declaration and SURVIVES materialisation; release and
+//     liveness passes read this one.
+//   * `::StorageClass` (emit layer) — frozen, per point: what did the compiler
+//     make of it? It may answer `NotMaterialized`. No pass may read it.
+//
+// TO UNDO: delete this module, restore the two functions to `coll_scaffold`, and
+// return `owned_storage` to its `is_string`/`is_list` helpers.
+
+use crate::ast::top::TypeDefSlot;
+use crate::ast::Type;
+use std::collections::HashMap;
+
+/// The storage the compiler chooses for a `coll` (SPEC §8.10 — "storage is
+/// the compiler's choice"; `seq coll` forces the contiguous element block).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CollStorage {
+    /// Growable `Ptr<T>` sequence — a heap block `[data, cap, len]`. Never
+    /// pooled (the value must outlive the creating scope). `seq` is already
+    /// satisfied: the data buffer IS one contiguous block.
+    HeapGrowable,
+    /// Fixed `T[N]` sequence — an inline array. May pool (unpack to columns)
+    /// when zero/literal-initialized as a named instance; `seq` forbids the
+    /// columnar layout (inline only).
+    InlineFixed,
+}
+
+/// Classify a coll type's storage from its one sequence member.
+pub fn coll_storage_mode(
+    slots: &[TypeDefSlot],
+    struct_types: &std::collections::HashMap<String, Vec<(String, crate::ast::Type)>>,
+) -> Option<CollStorage> {
+    let seq = derive_sequence_member(slots, struct_types)?;
+    // The sequence member's element store: Ptr<T> (growable) vs T[N] (fixed).
+    for slot in slots {
+        match &slot.ty {
+            Type::Ptr(_) => return Some(CollStorage::HeapGrowable),
+            Type::Vector(..) => return Some(CollStorage::InlineFixed),
+            // Nested buffer (`inner: ListBuffer<T>`) — resolve its store.
+            Type::Custom(n) | Type::Applied(n, _) => {
+                if let Some(fields) = struct_types.get(n) {
+                    if fields.iter().any(|(_, t)| matches!(t, Type::Ptr(_))) {
+                        return Some(CollStorage::HeapGrowable);
+                    }
+                }
+                return Some(CollStorage::InlineFixed);
+            }
+            _ => {}
+        }
+    }
+    let _ = seq;
+    None
+}
+
+/// Derive the sequence member's access path and element type from a coll
+/// type's declared slots.
+///
+/// - `data: Ptr<T>` → seq expr `data`, elem `T` (direct pointer member).
+/// - `inner: ListBuffer<T>` (a struct whose first slot is `data: Ptr<T>`) →
+///   seq expr `inner.data`, elem `T` (nested buffer, one level).
+/// - `T[N]` array → seq expr `data`, elem `T` (coll struct).
+///
+/// `struct_types` resolves a nested buffer's slots (one level). Returns
+/// `(seq_expr, elem_ty)` or None if no single sequence member.
+pub fn derive_sequence_member(
+    slots: &[TypeDefSlot],
+    struct_types: &std::collections::HashMap<String, Vec<(String, crate::ast::Type)>>,
+) -> Option<(String, crate::ast::Type)> {
+    let mut seq: Option<(String, crate::ast::Type)> = None;
+    for slot in slots {
+        let derived = match &slot.ty {
+            // `data: Ptr<T>` — the sequence is the pointer; elements are `T`.
+            Type::Ptr(inner) => Some((slot.name.clone(), (**inner).clone())),
+            // `inner: ListBuffer<T>` — a nested struct whose first slot is a
+            // `data: Ptr<T>`. Sequence path is `inner.data`, elem `T`.
+            Type::Custom(n) => {
+                // Resolve the nested struct's slots (one level) for a Ptr.
+                struct_types.get(n).and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|(_, t)| matches!(t, Type::Ptr(_)))
+                        .map(|(field, ptr_ty)| {
+                            let elem = match ptr_ty {
+                                Type::Ptr(inner) => (**inner).clone(),
+                                _ => Type::int(),
+                            };
+                            (format!("{}.{}", slot.name, field), elem)
+                        })
+                })
+            }
+            Type::Applied(n, args) => {
+                struct_types.get(n).and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|(_, t)| matches!(t, Type::Ptr(_)))
+                        .map(|(field, _)| {
+                            // elem from the applied type's arg (ListBuffer<T> → T)
+                            let elem = args.first().cloned().unwrap_or_else(Type::int);
+                            (format!("{}.{}", slot.name, field), elem)
+                        })
+                })
+            }
+            // 2026-08-16 (Phase 3a, coll struct literal): a fixed `T[N]`
+            // sequence member — `coll struct Fixed { data: Int[4] }`. The
+            // sequence is the inline array; elements are the inner type. This
+            // is the arm that makes a `coll struct` derive (previously it
+            // returned None and fell to the heap-seq literal path, which
+            // misaligned the inline array reads by the [len] header).
+            Type::Vector(inner, _) => Some((slot.name.clone(), (**inner).clone())),
+            _ => None,
+        };
+        if derived.is_some() {
+            if seq.is_some() {
+                return None; // two sequence members — validation catches it too
+            }
+            seq = derived;
+        }
+    }
+    seq
+}
+
+/// What a value of this type is responsible for owning.
+///
+/// Deliberately not `StorageClass` (SPEC §17.2): that answers "what did the
+/// compiler make of it", which may be nothing, and is a per-point frozen fact.
+/// This answers "does this value own a heap block", which is a property of the
+/// declaration and does not change under materialisation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ownership {
+    /// Owns a heap block it must release (a growable `coll`, `String`).
+    Owned,
+    /// No heap block of its own (an inline `T[N]` sequence, a scalar).
+    Inline,
+    /// A view over someone else's storage. Reserved for the borrowed-return
+    /// work; nothing produces it yet.
+    Borrowed,
+    /// The classifier could not place it. MUST be treated conservatively by
+    /// callers and must never be read as `Inline` (a wrong `Inline` drops a
+    /// release and leaks).
+    Unknown,
+}
+
+/// The declared shape of a type, as seen by whichever phase asks.
+///
+/// Implementors: the HIR (from `HirProgram::type_defs`, `HirTypeDefKind::Object
+/// /Struct { fields }` and `is_coll`), and the backend (from `ctx.struct_types`
+/// plus its coll registry). The trait exists so one derivation serves both
+/// without the universe — `ResolvedType::fields` is always empty.
+pub trait TypeShapes {
+    /// The type's declared slots, if it is a declared `obj`/`struct`.
+    fn slots_of(&self, name: &str) -> Option<&[TypeDefSlot]>;
+    /// Nested one-level slot lookup for `inner: ListBuffer<T>`-style members.
+    fn nested_map(&self) -> &HashMap<String, Vec<(String, Type)>>;
+    /// Is this a `coll` declaration (SPEC §8.10)?
+    fn is_coll(&self, name: &str) -> bool;
+}
+
+/// Declared ownership rows for compiler-owned primordials.
+///
+/// `String` is the only primordial that owns heap storage today; `Int`, `Bool`
+/// and the rest carry values. This table is the ONE place a primordial name is
+/// matched for ownership — beside where `analysis::storage_class` already lists
+/// `Int`/`Bool`. "Zero names" is unachievable while primordials are
+/// compiler-named, so the rule is: confined to one declared table, never a
+/// per-pass guess.
+pub fn primordial_ownership(name: &str) -> Option<Ownership> {
+    match name {
+        "String" => Some(Ownership::Owned),
+        _ => None,
+    }
+}
+
+/// Does a value of this type own a heap block it is responsible for?
+///
+/// Answers from the DECLARATION (primordial table, then `coll` storage shape),
+/// never from layout and never from materialisation.
+pub fn owns_heap_storage(ty: &Type, shapes: &impl TypeShapes) -> Ownership {
+    let name = match ty {
+        Type::Custom(n) | Type::Applied(n, _) | Type::Generic(n, _) => n,
+        _ => return Ownership::Unknown,
+    };
+    if let Some(row) = primordial_ownership(name) {
+        return row;
+    }
+    if !shapes.is_coll(name) {
+        return Ownership::Unknown;
+    }
+    let Some(slots) = shapes.slots_of(name) else {
+        return Ownership::Unknown;
+    };
+    match coll_storage_mode(slots, shapes.nested_map()) {
+        Some(CollStorage::HeapGrowable) => Ownership::Owned,
+        Some(CollStorage::InlineFixed) => Ownership::Inline,
+        None => Ownership::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    /// A hand-built shape table, so the predicate is tested without a compiler
+    /// run. Mirrors what the HIR adapter supplies.
+    struct Fake {
+        slots: HashMap<String, Vec<TypeDefSlot>>,
+        nested: HashMap<String, Vec<(String, Type)>>,
+        colls: HashSet<String>,
+    }
+
+    fn slot(name: &str, ty: Type) -> TypeDefSlot {
+        TypeDefSlot {
+            name: name.to_string(),
+            ty,
+            bit_range: None,
+        }
+    }
+
+    fn fake() -> Fake {
+        let mut slots: HashMap<String, Vec<TypeDefSlot>> = HashMap::new();
+        let mut nested: HashMap<String, Vec<(String, Type)>> = HashMap::new();
+        let mut colls = HashSet::new();
+
+        // struct ListBuffer<T> { data: Ptr<T> }
+        nested.insert("ListBuffer".into(), vec![("data".into(), Type::Ptr(Box::new(Type::int())))]);
+        // coll obj List<T> { inner: ListBuffer<T> }
+        slots.insert("List".into(), vec![slot("inner", Type::Custom("ListBuffer".into()))]);
+        colls.insert("List".into());
+
+        // coll struct Fixed<T, N> { data: T[N] }
+        slots.insert("Fixed".into(), vec![slot("data", Type::Vector(Box::new(Type::int()), vec![crate::ast::Dimension::Anonymous(4)]))]);
+        colls.insert("Fixed".into());
+
+        // A user-declared growable coll — no compiler change required.
+        slots.insert("Queue".into(), vec![slot("inner", Type::Custom("ListBuffer".into()))]);
+        colls.insert("Queue".into());
+
+        // A plain struct that happens to hold a Ptr — NOT a coll, so NOT owned.
+        slots.insert("Scratch".into(), vec![slot("p", Type::Ptr(Box::new(Type::int())))]);
+        nested.insert("Scratch".into(), vec![("p".into(), Type::Ptr(Box::new(Type::int())))]);
+
+        Fake { slots, nested, colls }
+    }
+
+    impl TypeShapes for Fake {
+        fn slots_of(&self, name: &str) -> Option<&[TypeDefSlot]> {
+            self.slots.get(name).map(|v| v.as_slice())
+        }
+        fn nested_map(&self) -> &HashMap<String, Vec<(String, Type)>> {
+            &self.nested
+        }
+        fn is_coll(&self, name: &str) -> bool {
+            self.colls.contains(name)
+        }
+    }
+
+    /// Invariant 1 + 12: a growable `coll` owns heap storage, including an
+    /// APPLIED `List<Int>` and a user-declared coll that no compiler edit was
+    /// made for.
+    #[test]
+    fn growable_coll_owns_heap_storage() {
+        let f = fake();
+        assert_eq!(
+            owns_heap_storage(&Type::Applied("List".into(), vec![Type::int()]), &f),
+            Ownership::Owned
+        );
+        assert_eq!(
+            owns_heap_storage(&Type::Applied("Queue".into(), vec![Type::int()]), &f),
+            Ownership::Owned,
+            "a user-declared coll needs no compiler change"
+        );
+    }
+
+    /// Invariant 1: an inline `T[N]` coll owns nothing of its own.
+    #[test]
+    fn inline_coll_is_inline() {
+        let f = fake();
+        assert_eq!(
+            owns_heap_storage(&Type::Applied("Fixed".into(), vec![Type::int()]), &f),
+            Ownership::Inline
+        );
+    }
+
+    /// The one primordial row: `String` owns; scalars do not.
+    #[test]
+    fn string_owns_and_int_does_not() {
+        let f = fake();
+        assert_eq!(owns_heap_storage(&Type::Custom("String".into()), &f), Ownership::Owned);
+        assert_eq!(
+            owns_heap_storage(&Type::Custom("Int".into()), &f),
+            Ownership::Unknown,
+            "an unowned primitive is Unknown, not Inline — Unknown must stay conservative"
+        );
+    }
+
+    /// Invariant 7: a non-coll struct with a `Ptr` field is NOT owned, and an
+    /// unplaceable type is `Unknown`, never `Inline`.
+    #[test]
+    fn unknown_is_not_inline() {
+        let f = fake();
+        assert_eq!(
+            owns_heap_storage(&Type::Custom("Scratch".into()), &f),
+            Ownership::Unknown
+        );
+        assert_eq!(
+            owns_heap_storage(&Type::Custom("NoSuchType".into()), &f),
+            Ownership::Unknown
+        );
+    }
+}
