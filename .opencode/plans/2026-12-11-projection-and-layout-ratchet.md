@@ -1,0 +1,130 @@
+# `StringData#` projection and the layout-arithmetic ratchet
+
+**Date:** 2026-12-11
+**Predecessors:** `2026-12-10-type-facts-storage-class.md` Stage 4,
+`2026-12-11-type-facts-next-leg.md` Step 5.
+**Status:** plan. Census measured (§1); no code changed.
+
+---
+
+## 1. The census, measured (2026-12-11)
+
+The recorded "51 sites" was never given a definition, so it could not be
+re-measured — the first thing this leg did was find one. The operational metric is:
+
+> **`as Data` occurrences in `lib/std/**` and `lib/glue/**`** — each one is a place
+> a Briev program had to drop to the raw floor to know layout.
+
+```
+grep -rh "as Data" lib/std/*.bv lib/glue/**/*.bv | wc -l   # => 52
+```
+
+| File | Sites |
+|---|---|
+| `lib/std/cast_lanes.bv` | 15 |
+| `lib/std/cast_portable.bv` | 11 |
+| `lib/std/constants.bv` | 6 |
+| `lib/std/string.bv` | 4 |
+| `lib/std/cli.bv` | 4 |
+| `lib/std/string_c.bv` | 2 |
+| `lib/std/string_builder.bv` | 2 |
+| `lib/std/float_fmt.bv` | 2 |
+| `lib/std/env.bv` | 2 |
+| `lib/glue/c/types.bv` | 2 |
+| `lib/std/json.bv`, `lib/std/byte_at.bv` | 1 each |
+| **Total** | **52** |
+
+Two narrower metrics were tried and rejected as too narrow to be the ratchet:
+`(x as Data) as Int + <offset>` yields 5, and `+ (8|16|24|32)` yields 130 (it
+counts struct-field arithmetic that is not layout-*knowing*). The `as Data`
+metric is the one that means "this program stopped using type facts".
+
+## 2. Why the ceiling is not set yet
+
+Stage 4 of the storage-class plan is explicit: **the ceiling is measured after the
+PR queue lands**, because `#229` (`(text as Data) as Int + 8`) and `#230`
+(`(body as Data) as Int + 8`) each add sites. Setting a "may only decrease"
+ceiling at 52 today would force an exemption for every incoming PR — the ratchet
+would describe a tree that no longer exists.
+
+So this leg does the **projection first** (which decreases the count) and leaves
+the ratchet to the leg that follows the stack merge. That ordering is also what
+makes the ratchet meaningful: a ceiling set before any reduction just freezes the
+status quo.
+
+## 3. `StringData#` — the projection
+
+Today a program asks for a String's bytes with
+`Load#((s as Data) as Int + 8, 1)` — a cast to the raw floor, an integer add, and a
+load. The compiler knows that offset; the program should not.
+
+```briev
+StringData#(s: String) -> Ptr<Bit<8>>   // the data region; the compiler knows +8
+```
+
+**No such projection exists today** (checked 2026-12-11): the reflection property
+`::Bytes` on a String *loads the length prefix* (`emit_expr.rs:7246`), it does not
+return the data pointer. So the `+ 8` arithmetic in `lib/std` has no typed
+alternative — this intrinsic is the missing surface, not a rename of an existing
+one.
+
+- Register the intrinsic (signature table, backend, interpreter). Touch points to
+  wire in one commit: `intrinsic_signatures.rs` (signature + the name list),
+  backend emission beside `::Bytes` (so the header layout stays in one file),
+  the interpreter arm, the typechecker's intrinsic inference, `spec/SPEC.md`
+  §15.2, and the fixture that proves the projection equals the arithmetic.
+- Emit `base + header offset` where the layout is already known — the same place
+  `::Bytes` reads the header (`emit_expr.rs:7245`), so the knowledge stays in one
+  file.
+- Migrate only the sites that wanted the *data pointer*; a site that genuinely
+  reasons about a second field stays as it is.
+- The `Ptr<Bit<8>>` return is deliberate: pointer-typed results go through
+  `ReturnKind::Exact`, so the projection is cheap. A struct-valued `ByteBuf` view is
+  a separate question, to be evaluated only after this lands.
+
+## 4. Invariants
+
+1. **`StringData#` is equivalent to the arithmetic it replaces.** For every
+   migrated site the emitted IR addresses the same byte. →
+   `string_data_matches_the_header_arithmetic` (compare against a program that
+   does the `as Data + 8` form; the linked binary's output must be identical).
+2. **The projection is not a second layout knowledge site outside the allowlist.**
+   The ratchet's allowlist names the intrinsic's implementation file. →
+   `layout_arithmetic_census_below_ceiling` (Stage 4, after the queue)
+3. **The count decreases and cannot rise back.** The migration removes sites from
+   the census; the ratchet's stale check (count < ceiling ⇒ fail until the ceiling
+   is lowered) keeps the gain. → `layout_arithmetic_census_below_ceiling`
+4. **The intrinsic is observable where it must be.** A program that reads a
+   String's bytes through the projection is live and prints the same output as
+   before. → `string_data_projection_preserves_output`
+5. **Instruction semantics do not drift between the interpreter and codegen.**
+   → `interpreter_and_backend_agree_on_string_data` (the interpreter arm returns
+   the same pointer arithmetic the backend emits)
+
+## 5. Verification
+
+Per commit: the intrinsic's unit tests, `interpreter_corpus_parity`, the tier1
+goldens that touch strings, `ir_skeleton` (19 pins — a migrated site changes IR
+only inside `lib/std`, which the pins do not compile, but the goldens do),
+`ownership_gap_corpus`, `memory_campaign`. `bash scripts/gate.sh quick
+--timeout-seconds 3200` before landing. `rustfmt --edition 2024 --check`;
+`praetor validate --warn --target` on each changed directory.
+
+**Every gate above lands with its disproof** (AGENTS.md Golden Rule 27). For the
+census metric the disproof is explicit and cheap: add one `as Data` line to a
+`lib/std` file and watch the count rise above the ceiling.
+
+## 6. Risks
+
+| Risk | Mitigation |
+|---|---|
+| A migration site needs a *different* field, not the data pointer | migrate only data-pointer sites; the classification is recorded per site before editing |
+| The census metric is wrong for the ratchet's purpose | it is defined here, re-measurable by one command, and the tests pin the number |
+| Setting a ceiling too early freezes the queue's additions | §2: the ceiling is set after Stack B lands |
+| Interpreter/backend drift | invariant 5, plus `interpreter_corpus_parity` |
+| A "reduction" that just moves the arithmetic | the metric counts `as Data`, so moving an offset into another helper does not reduce it |
+
+## 7. Out of scope
+
+Borrowed views (Wave 2) — a language feature with its own retirement gate;
+`String`-as-`coll`; per-coll destroy ops.
