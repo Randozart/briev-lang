@@ -17,7 +17,9 @@ use super::expr::{HirExpr, HirExprKind, HirLiteral};
 use super::ids::NodeId;
 use super::program::{HirCallable, HirProgram};
 use super::stmt::{HirStmt, HirStmtKind, StorageKind};
-use crate::analysis::coll_storage::{OwnedKind, Ownership, owns_heap_storage, primordial_ownership};
+use crate::analysis::coll_storage::{
+    OwnedKind, Ownership, owns_heap_storage, primordial_ownership,
+};
 use crate::ast::{BinaryOpKind, Type};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -245,7 +247,17 @@ fn insert_releases_with_report(
             for e in &freturns {
                 eprintln!(
                     "[owned-dbg] fl ret fresh={} kind={}",
-                    is_fresh(e, &fvars, &FreshCtx { shapes: &shapes, fresh: &fresh, pr: &param_return, ok: &ok_fresh, freed: &fn_freed }),
+                    is_fresh(
+                        e,
+                        &fvars,
+                        &FreshCtx {
+                            shapes: &shapes,
+                            fresh: &fresh,
+                            pr: &param_return,
+                            ok: &ok_fresh,
+                            freed: &fn_freed
+                        }
+                    ),
                     match &e.kind {
                         HirExprKind::Call { callee, .. } => format!("call {callee}"),
                         HirExprKind::Identifier(n) => format!("id {n}"),
@@ -283,7 +295,17 @@ fn insert_releases_with_report(
             for e in &freturns {
                 eprintln!(
                     "[owned-dbg] fs ret fresh={} kind={}",
-                    is_fresh(e, &fvars, &FreshCtx { shapes: &shapes, fresh: &fresh, pr: &param_return, ok: &ok_fresh, freed: &fn_freed }),
+                    is_fresh(
+                        e,
+                        &fvars,
+                        &FreshCtx {
+                            shapes: &shapes,
+                            fresh: &fresh,
+                            pr: &param_return,
+                            ok: &ok_fresh,
+                            freed: &fn_freed
+                        }
+                    ),
                     match &e.kind {
                         HirExprKind::Call { callee, .. } => format!("call {callee}"),
                         HirExprKind::Identifier(n) => format!("id {n}"),
@@ -489,9 +511,19 @@ fn static_return_summaries(
             out.insert(c.name.clone(), StaticClass::Static);
         } else {
             // No static terminal, but not proven fresh either: unknown.
-            let all_owned = returns
-                .iter()
-                .all(|e| is_fresh(e, &empty_vars, &FreshCtx { shapes, fresh, pr: param_return, ok, freed: &fn_freed }));
+            let all_owned = returns.iter().all(|e| {
+                is_fresh(
+                    e,
+                    &empty_vars,
+                    &FreshCtx {
+                        shapes,
+                        fresh,
+                        pr: param_return,
+                        ok,
+                        freed: &fn_freed,
+                    },
+                )
+            });
             if all_owned {
                 out.insert(c.name.clone(), StaticClass::Owned);
             } else {
@@ -550,10 +582,7 @@ fn owned_ty(ty: &Type, shapes: &crate::hir::type_shapes::HirShapes) -> bool {
 /// i1/ptr slot. Deliberately conservative — the backend additionally rejects
 /// protocol members such as `Float` (which keeps a native register cache), and
 /// the loop plan already rejects vectors, dyn, tasks, and aggregates.
-fn tail_loop_slot_representable(
-    ty: &Type,
-    shapes: &crate::hir::type_shapes::HirShapes,
-) -> bool {
+fn tail_loop_slot_representable(ty: &Type, shapes: &crate::hir::type_shapes::HirShapes) -> bool {
     if owned_ty(ty, shapes) {
         return true;
     }
@@ -597,10 +626,7 @@ impl OwnKind {
 /// `coll_destroy`). Returns `None` when the derivation disagrees with the
 /// ownership verdict — a classifier gap that must skip the release, never guess
 /// a kind (the wrong releaser corrupts the heap instead of leaking).
-fn kind_of(
-    ty: &Type,
-    shapes: &crate::hir::type_shapes::HirShapes,
-) -> Option<OwnKind> {
+fn kind_of(ty: &Type, shapes: &crate::hir::type_shapes::HirShapes) -> Option<OwnKind> {
     let kind = crate::analysis::coll_storage::owned_kind(ty, shapes).map(OwnKind::of);
     // Structurally total: `owns_heap_storage` says Owned only for the primordial
     // owned row (String -> Str) or a declared heap coll (-> Coll). A `None` here
@@ -818,9 +844,10 @@ fn freed_sources(program: &HirProgram) -> HashMap<String, HashSet<String>> {
 fn freed_in(stmts: &[HirStmt], out: &mut HashSet<String>) {
     for st in stmts {
         match &st.kind {
-            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => {
-                freed_expr(e, out)
-            }
+            HirStmtKind::Expression(e)
+            | HirStmtKind::Check(e)
+            | HirStmtKind::Gate(e)
+            | HirStmtKind::Wait(e) => freed_expr(e, out),
             HirStmtKind::Let { expr: Some(e), .. }
             | HirStmtKind::Term(Some(e))
             | HirStmtKind::Tail(e) => freed_expr(e, out),
@@ -1562,7 +1589,17 @@ fn ok_fresh_callables(
             let mut vars: HashMap<String, bool> =
                 c.params.iter().map(|p| (p.name.clone(), false)).collect();
             let fn_freed = freed.get(&c.name).cloned().unwrap_or_default();
-            collect_fresh(&c.body.statements, &mut vars, &FreshCtx { shapes, fresh, pr, ok: &ok, freed: &fn_freed });
+            collect_fresh(
+                &c.body.statements,
+                &mut vars,
+                &FreshCtx {
+                    shapes,
+                    fresh,
+                    pr,
+                    ok: &ok,
+                    freed: &fn_freed,
+                },
+            );
             let mut returns = Vec::new();
             collect_returns(&c.body.statements, &mut returns);
             if returns.is_empty() {
@@ -1573,8 +1610,19 @@ fn ok_fresh_callables(
                     if callee == "Err" {
                         true
                     } else if callee == "Ok" {
-                        args.first()
-                            .is_some_and(|a| is_fresh(a, &vars, &FreshCtx { shapes, fresh, pr, ok: &ok, freed: &freed_set }))
+                        args.first().is_some_and(|a| {
+                            is_fresh(
+                                a,
+                                &vars,
+                                &FreshCtx {
+                                    shapes,
+                                    fresh,
+                                    pr,
+                                    ok: &ok,
+                                    freed: &freed_set,
+                                },
+                            )
+                        })
                     } else if *callee == c.name {
                         // Tail self-recursion carries the Result through
                         // unchanged (read_whole recursing on its own
@@ -1655,7 +1703,17 @@ fn fresh_callables(
             let mut vars: HashMap<String, bool> =
                 c.params.iter().map(|p| (p.name.clone(), false)).collect();
             let fn_freed = freed.get(&c.name).cloned().unwrap_or_default();
-            collect_fresh(&c.body.statements, &mut vars, &FreshCtx { shapes, fresh: &fresh, pr: &pr, ok: &ok0, freed: &fn_freed });
+            collect_fresh(
+                &c.body.statements,
+                &mut vars,
+                &FreshCtx {
+                    shapes,
+                    fresh: &fresh,
+                    pr: &pr,
+                    ok: &ok0,
+                    freed: &fn_freed,
+                },
+            );
             let mut returns = Vec::new();
             collect_returns(&c.body.statements, &mut returns);
             // Self-recursion propagates the result unchanged: the recursive
@@ -1665,7 +1723,17 @@ fn fresh_callables(
             if !returns.is_empty()
                 && returns.iter().all(|e| match &e.kind {
                     HirExprKind::Call { callee, .. } if *callee == c.name => true,
-                    _ => is_fresh(e, &vars, &FreshCtx { shapes, fresh: &fresh, pr: &pr, ok: &ok0, freed: &fn_freed }),
+                    _ => is_fresh(
+                        e,
+                        &vars,
+                        &FreshCtx {
+                            shapes,
+                            fresh: &fresh,
+                            pr: &pr,
+                            ok: &ok0,
+                            freed: &fn_freed,
+                        },
+                    ),
                 })
             {
                 fresh.insert(c.name.clone());
@@ -1823,17 +1891,15 @@ fn is_fresh(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -> bo
                 // Ok payload carries the same freshness as the Result itself.
                 // Without this, read_file/Result-callable freshness stalls at the
                 // unwrap boundary and the String payload is never freed.
-                args.first()
-                    .is_some_and(|a| is_fresh(a, vars, ctx))
+                args.first().is_some_and(|a| is_fresh(a, vars, ctx))
             } else if let Some(cands) = pr.get(callee) {
                 // Fresh only when EVERY candidate return is caller-owned. A
                 // selector handing back one of several arguments is owned
                 // exactly when all of them are (see identity_return_param).
                 !cands.is_empty()
-                    && cands.iter().all(|i| {
-                        args.get(*i)
-                            .is_some_and(|a| is_fresh(a, vars, ctx))
-                    })
+                    && cands
+                        .iter()
+                        .all(|i| args.get(*i).is_some_and(|a| is_fresh(a, vars, ctx)))
             } else {
                 false
             }
@@ -1849,15 +1915,11 @@ fn is_fresh(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -> bo
             then_branch,
             else_branch,
             ..
-        } => else_branch.as_ref().is_some_and(|e| {
-            is_fresh(then_branch, vars, ctx)
-                && is_fresh(e, vars, ctx)
-        }),
+        } => else_branch
+            .as_ref()
+            .is_some_and(|e| is_fresh(then_branch, vars, ctx) && is_fresh(e, vars, ctx)),
         HirExprKind::Match { arms, .. } => {
-            !arms.is_empty()
-                && arms
-                    .iter()
-                    .all(|a| is_fresh(&a.body, vars, ctx))
+            !arms.is_empty() && arms.iter().all(|a| is_fresh(&a.body, vars, ctx))
         }
         _ => false,
     }
@@ -1905,9 +1967,10 @@ fn consumed_params(program: &HirProgram) -> HashMap<String, HashSet<usize>> {
 fn consumed_in(stmts: &[HirStmt], out: &mut HashSet<String>) {
     for s in stmts {
         match &s.kind {
-            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => {
-                consumed_expr(e, out)
-            }
+            HirStmtKind::Expression(e)
+            | HirStmtKind::Check(e)
+            | HirStmtKind::Gate(e)
+            | HirStmtKind::Wait(e) => consumed_expr(e, out),
             HirStmtKind::Let { expr: Some(e), .. } | HirStmtKind::Term(Some(e)) => {
                 consumed_expr(e, out)
             }
@@ -2448,7 +2511,10 @@ fn rewrite_list(
                 }
                 out.push(s);
             }
-            HirStmtKind::Expression(e) | HirStmtKind::Check(e) | HirStmtKind::Gate(e) | HirStmtKind::Wait(e) => {
+            HirStmtKind::Expression(e)
+            | HirStmtKind::Check(e)
+            | HirStmtKind::Gate(e)
+            | HirStmtKind::Wait(e) => {
                 uses(e, owned, ctx);
                 out.push(s);
             }
@@ -2854,7 +2920,8 @@ fn is_owned_temp_expr(e: &HirExpr, ctx: &Pass<'_>) -> bool {
             // path: binding it makes the argument adapter emit `inttoptr` on a
             // register that is already a pointer (invalid IR). The old test was
             // `is_list`, deliberately narrower than "owns storage".
-            if !e.ty
+            if !e
+                .ty
                 .as_ref()
                 .is_some_and(|t| matches!(kind_of(t, ctx.shapes), Some(OwnKind::Coll)))
             {
@@ -2907,8 +2974,7 @@ fn hoist_value_type(e: &HirExpr) -> Option<Type> {
 fn is_scalar_reflect(name: &str) -> bool {
     matches!(
         name,
-        "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment"
-        | "StorageClass"
+        "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment" | "StorageClass"
     )
 }
 
@@ -3669,7 +3735,8 @@ mod tests {
     /// Ownership is DERIVED (2026-12-11), so a test source that uses `List<T>`
     /// without declaring it would derive `Unknown` and insert no release — a
     /// fixture gap, not a compiler one.
-    const COLL_PRELUDE: &str = "struct ListBuffer<T> { data: Ptr<T>; }; coll obj List<T> { inner: ListBuffer<T>; };";
+    const COLL_PRELUDE: &str =
+        "struct ListBuffer<T> { data: Ptr<T>; }; coll obj List<T> { inner: ListBuffer<T>; };";
 
     fn annotated(src: &str) -> HirProgram {
         let mut program = lower_program(&parse(&format!("{COLL_PRELUDE}\n{src}")));
@@ -3789,7 +3856,17 @@ defn fresh_int_list(items: List<Int>) [true][true] -> List<Int> {
             eprintln!(
                 "dbg ret={:?} fresh={}",
                 e.kind,
-                is_fresh(e, &vars, &FreshCtx { shapes: &shapes, fresh: &fresh, pr: &no_pr, ok: &no_ok, freed: &no_freed })
+                is_fresh(
+                    e,
+                    &vars,
+                    &FreshCtx {
+                        shapes: &shapes,
+                        fresh: &fresh,
+                        pr: &no_pr,
+                        ok: &no_ok,
+                        freed: &no_freed
+                    }
+                )
             );
         }
     }
@@ -5088,7 +5165,10 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
             ("undeclared", Type::Custom("NeverDeclared".to_owned())),
             ("scalar", Type::int()),
         ] {
-            assert!(!derived_owned(&ty, &shapes), "{label}: must not be released");
+            assert!(
+                !derived_owned(&ty, &shapes),
+                "{label}: must not be released"
+            );
             assert_eq!(
                 crate::analysis::coll_storage::owned_kind(&ty, &shapes),
                 None,

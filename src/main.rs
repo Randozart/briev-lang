@@ -2291,7 +2291,10 @@ fn run_memcheck_cmd(args: &[String]) -> Result<(), String> {
     }
     println!("=== memcheck — owned String/List locals ===");
     println!("  releases inserted: {releases}");
-    println!("  ownership gaps (owned but no named releaser): {}", gaps.len());
+    println!(
+        "  ownership gaps (owned but no named releaser): {}",
+        gaps.len()
+    );
     for e in &gaps {
         println!("    {} in {}", e.name, e.function);
     }
