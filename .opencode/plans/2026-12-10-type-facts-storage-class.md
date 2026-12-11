@@ -222,9 +222,10 @@ so the only acceptance evidence needed is that nothing changes.
   makes its numbers quasi-ABI. Therefore:
   - the arm→number table lives in config (`config/storage-class.toml`) and is
     **append-only** (never renumber), the same discipline as
-    `config/syscall-table.toml`;
+    `config/syscall-table.toml`. **Landed as 4 arms; Stage 2b adds `Static`**;
   - stdlib exposes named constants (`StorageClass.HeapGrowable`, `…InlineFixed`,
-    `…NotMaterialized`, `…Unknown`) so no author hardcodes a number;
+    `…NotMaterialized`, `…Unknown`) so no author hardcodes a number —
+    **not yet added: see Stage 2b**;
   - a gate keeps table and enum in sync: `storage_class_table_matches_variants`
     (every compiler variant has a row; no row lacks a variant).
   Do **not** invent a symbolic-value channel for this — the machinery does not
@@ -240,6 +241,72 @@ so the only acceptance evidence needed is that nothing changes.
   `storage_class_may_be_absent` — a scalarised `coll` reports `NotMaterialized` and
   the program still compiles; `storage_class_table_matches_variants` — table ↔
   enum sync.
+
+### Stage 2b — correct the arm set (append-only) and record the String decision
+
+Two things were settled after the discussion of Briev's philosophy, and both are
+cheap **now** and expensive later: the table is append-only, and no `lib/` code
+reads the property yet.
+
+**B1 — the mapping is factually wrong for two cases; fix it, do not document
+around it.**
+
+- A string **literal** points at `.rodata`. `NotMaterialized` claims there is no
+  storage, which is false: the storage exists and was materialised at compile
+  time. Add **`Static` (n = 5)**: *storage exists at compile time; not owned by
+  the program.*
+- A **scalar** reports `NotMaterialized` today, but its storage is inline in the
+  value. Map it to **`Inline`**.
+
+The result is that one ask answers the question with consequences — *may I free
+this?*:
+
+| arm | meaning | freeable |
+|---|---|---|
+| `Inline` (2) | storage is part of the value: scalars, inline `T[N]`, SSO | no separate free |
+| `HeapGrowable` (3) | an allocated growable block **the program owns** | yes |
+| `NotMaterialized` (1) | the compiler folded the value away / never built storage | nothing to free |
+| `Static` (5, new) | compile-time storage: string literals, globals | **not yours** |
+| `Unknown` (4) | the classifier could not tell | conservative |
+
+- **Do not add `Borrowed` or `Device` arms.** Those are *ownership* categories,
+  not materialisation; a borrowed view's shape is still heap-backed or static.
+  Adding them now would recreate the conflation this plan removes. Trigger to
+  revisit: the borrowed-views wave, when a view must report both where it points
+  and who owns it — and then it is a second property, not more arms.
+- **Test changes:** `scalar_reports_not_materialized` becomes
+  `scalar_reports_inline`; add `storage_class_static_for_literals` (a literal
+  reports `Static`, and `HeapGrowable` for an `Alloc#` value is unchanged).
+  `config/storage-class.toml` gains the `Static = { n = 5 }` row and
+  `storage_class_table_matches_variants` enforces it.
+
+**B2 — `String` stays a value; record it as a retirement-gated decision, not a
+taste-vote.** (Rule 24: an existence decision carries the conditions that would
+end it.)
+
+> **Decision (2026-12-10).** `String` remains a **value** (one pointer-word
+> handle) whose representation is an **ABI-tier contract**, not a `coll`
+> derivation. Reasons: its value is a word, not a struct (`type_universe/mod.rs`
+> seeds it flexible-width with `base: Data`), its handle *is* the header
+> (`str_to_c` returns `handle + 8`), and making it a `coll` would move the length
+> word into compiler-managed struct slots — breaking the C ABI, `glue/c.bv`, and
+> B0. **Reopening requires either** (a) a foreign consumer that can accept a
+> struct-valued `String`, **or** (b) the C boundary moving to a view-based API
+> (`Bytes`-style) so `handle + 8` no longer exists. Absent those, it is a
+> language+ABI migration paid for uniformity alone.
+
+**B3 — the byte projection (`Bytes#`-style view) is its own named step, before
+Wave 2.** It needs no `borrow` annotation: it returns a `ByteBuf`-shaped *value*
+whose pointer is the String's data region, computed in codegen where the layout
+is known. #230 shows the shape is expressible today; the `+ 8` is what must move
+into the compiler. This is what lets the layout-arithmetic count actually fall,
+and it gives Wave 2 a projection to make borrowed instead of inventing one.
+Not part of Stage 2b's gates — it is the first task of the projection step.
+
+**Gates:** `storage_class_static_for_literals`, `scalar_reports_inline`,
+`storage_class_table_matches_variants` (now 5 rows), and the existing three
+unchanged. Plus: the decision record in `docs/architecture/type-facts.md` and
+SPEC §17.2's arm list (append-only note).
 
 ### Stage 3 — switch the three guessers
 
@@ -266,6 +333,12 @@ so the only acceptance evidence needed is that nothing changes.
 - Classify the 51 sites: ABI/legitimate (the foreign-facing layer), vs
   should-ask (`::Bytes`/`::Length`/`::Alignment`), vs should-be-a-projection.
   Record the classification in the plan.
+**Timing: the ceiling is measured AFTER the PR queue lands (§14).** Two open
+PRs (§14) add new layout arithmetic to `lib/std` (#229 rewrites JSON decoding with
+`(text as Data) as Int + 8`; #230 adds `(body as Data) as Int + 8`). Setting a
+ceiling before they merge would force an exemption for every incoming PR — the
+ratchet must describe the post-merge tree.
+
 - Add `layout_arithmetic_census_ratchet`, backed by
   `config/layout-arithmetic.toml`:
   - a **total** ceiling that may only decrease, plus a stale-record check (if the
@@ -349,6 +422,10 @@ so the only acceptance evidence needed is that nothing changes.
     exactly one row in `config/storage-class.toml`, and no row lacks an arm
     (append-only: numbers are never reused or renumbered).
     → `storage_class_table_matches_variants`
+14. **A literal reports `Static`, not `NotMaterialized`** — compile-time storage
+    exists and the program does not own it. → `storage_class_static_for_literals`
+15. **A scalar reports `Inline`, not `NotMaterialized`** — its storage is part of
+    the value. → `scalar_reports_inline`
 
 ### Acceptance bar
 
@@ -377,8 +454,15 @@ implementer gets misled — which is exactly what §14.1 did to this investigati
 
 - **Borrowed views** (`borrow`/`borrowed<source>`): the structural fix for the
   copy-to-own pressure and the eleven UAFs found today. It needs parser, AST,
-  typechecker lifetime sources, and reclamation — its own plan. This plan only
-  makes the `Owned` cell correct and reserves `Borrowed` in the enum.
+  typechecker lifetime sources, and reclamation — its own plan (Wave 2). This plan
+  only makes the `Owned` cell correct and reserves **`Ownership::Borrowed`** — the
+  *predicate* cell, which the release passes will one day produce. It does **not**
+  add a `Borrowed` *arm* to `::StorageClass`: that accessor reports
+  materialisation, not ownership (Stage 2b, B1).
+  **Prerequisite now satisfied:** SPEC §14.1 records the family as
+  specified-but-unimplemented, so Wave 2 implements a declared surface rather
+  than inventing one. Stage 2b's projection (B3) gives it a target to make
+  borrowed.
 - **Composition depth**: does an `obj` containing an owning field own storage?
   Today's classifier is shallow; answering transitively changes release insertion
   and is therefore a semantic change, not a refactor. Measure first, plan
@@ -545,7 +629,8 @@ Every one of these lands **in the same commit as the behaviour it describes**:
 | `spec/SPEC.md` §8.10 | `coll` storage class is **derived** from the sequence member and is the one fact a pass may read without asking |
 | `spec/SPEC.md` §14.1 | **correction**: `borrow`/`consume`/`owned`/`borrowed<source>` are **staged, not implemented** — no parser/AST support exists, and `config/alloc-strategies.dbvl` holds allocation strategies, not ownership categories |
 | `spec/SPEC.md` §14.3 | cross-reference `owns_heap_storage` as the source of "does this value own storage"; the release-contradicts-escape error already landed |
-| `spec/SPEC.md` §17.2 | `StorageClass` implemented; its **phase** stated; `NotMaterialized` documented and kept distinct from `Unknown`; R3 stated; the arm→number table (`config/storage-class.toml`, append-only) and the stdlib constants named as the author-facing surface |
+| `spec/SPEC.md` §17.2 | `StorageClass` implemented; its **phase** stated; the **five** arms documented (`Inline`, `HeapGrowable`, `NotMaterialized`, **`Static`**, `Unknown`) with `NotMaterialized` ≡ "no storage was made" and `Static` ≡ "storage exists, not yours"; R3 stated; the append-only table (`config/storage-class.toml`) and the stdlib constants named as the author-facing surface |
+| `docs/architecture/type-facts.md` | + the **String-as-`coll` retirement-gated decision** (Stage 2b B2), and the arm→"may I free this?" reading table |
 | `BUGS.md` | close the `owned_storage` Rule 19 entry with the commit; note the two spec'd-but-unimplemented surfaces found (`StorageClass`, `borrow` family) |
 | `AGENTS.md` | one Reference Index row for `type-facts.md` |
 | this plan | execution record: census numbers, pin-drift result, decisions taken |
@@ -586,6 +671,9 @@ individual alloca instructions into nice clean scalar SSA form"), `mem2reg`,
 | "three guessers of one fact" | §2.1; Stage 3 |
 | "zero-drift acceptance" | invariant 5 (19 pins byte-identical) |
 | "make sure SPEC is updated" | Stage 5 / §10 (seven SPEC/anchor updates, one of them a correction) |
+| "your recommendation on the representation" | String stays a value with an ABI-tier representation contract; byte access becomes a projection (Stage 2b B2/B3); SPEC §8.10 records the derivation, §17.2 the contract |
+| "the caveats" | Stage 2b: `Static` arm added (literals were mis-reported as `NotMaterialized`), scalars remapped to `Inline`, and the String-as-coll decision recorded as retirement-gated rather than "not now" |
+| "open PRs to fold into the next leg" | §14: two stacks identified (#227→#228 perf; #230→#229→{233,234} stdlib), ordering A → Stage 3 → B → ratchet, with per-PR gates and the two known traps |
 | "the four open questions" | §6 (settled) with the evidence in §2.6: `enum_repr` is a different question; the HIR already carries slots; the ratchet is total-count + file exemptions; the absent arm is `NotMaterialized` with an append-only discriminant table |
 
 ---
@@ -599,7 +687,98 @@ git. Stage 4 adds a gate and a classification file, nothing else.
 
 ---
 
-## 14. Execution record (2026-12-10)
+## 14. PR queue: dependency stacks and ordering (2026-12-10)
+
+Six open PRs from @odecode, inspected via `gh_pr_view` / `gh_pr_diff`. Two are
+cut from **our** W3′ commit `fa78e51c1`, so they predate S1/S2/S5 and need a
+rebase. The dependency structure decides the order, and it is not flat.
+
+### Stack A — reclamation performance (#227 → #228)
+
+- **#227** `perf/codebender-compile-time` (+72/−39): `analysis/reclamation.rs`,
+  `reclamation/closed.rs`, `reclamation/storage.rs`, `resource_effects.rs`. Seeks
+  the ordered field map instead of scanning every owner; caches global/external
+  escape reachability per solved graph; borrows the callable table instead of
+  cloning it. #228 says "merge #227 first".
+- **#228** `perf/reclamation-storage` (+387/−356): **indexes storage by
+  allocation** — raw stores, named fields, and their union per allocation — plus
+  ordered sparse bit pages and `Rc`-shared immutable declarations.
+  Measured: Codebender native build **15 min 03.79 s → 1 min 35.09 s**.
+
+Architecturally #228 is Golden Rule 26 applied to reclamation (facts keyed by the
+allocation, not by a name-keyed map), which is the same principle as this plan.
+Its compile-time win also makes *our* verification loop cheaper, which is why it
+goes first.
+
+**Conflict surface with S1/S2/S5:** small. It does not touch
+`src/hir/owned_storage.rs`. The only overlapping file is
+`analysis/reclamation/walk.rs`, where S2 added `"StorageClass"` to the reflection
+list — the diff is truncated before that file, so **verify at rebase**. That file
+is a known trap: the HIR/AST lane-parity assert caught a one-sided list edit there
+earlier today.
+
+### Stack B — stdlib lane (#230 → #229 → {#233, #234})
+
+- **#230** `feat/http-request-byte-body`: adds `StringBuilder` single-writer ops
+  (`reserve_append_space`, `write_reserved_bytes`, `append_str_in_place`,
+  `append_bytes_in_place`) and `http_request_bytes`, which takes a **borrowed**
+  `ByteBuf` and lets the caller free the body immediately. Its own comment now
+  states that the backing buffer "is allocated by `Malloc#` and is owned by the
+  caller until it is freed or consumed by `into_string`".
+- **#229** `fix/json-string-decoding`: **imports `builder_free` and
+  `into_string` from `std/string_builder`** — i.e. it consumes #230's new
+  surface, and rewrites `json_decode_escapes` with a bounded builder.
+- **#233** (validated JSON field access by byte offset) and **#234** (reclaim
+  discarded JSON trees) sit above #229.
+
+So Stack B is a chain, not a set: **#230 must land before #229**, and #233/#234
+after it.
+
+### Ordering (and why)
+
+1. **Stack A (#227, then #228)** — orthogonal to Stage 3, and it buys back build
+   time we spend on every gate run.
+   Gates: `ir_skeleton` zero-drift; `hir_reclamation_parity`,
+   `publish_reclamation`, `reclamation_runtime`; `memory_campaign` (ASan);
+   `escape_free_ownership`; and a lane-parity check on
+   `analysis/reclamation/walk.rs`.
+2. **Stage 2b** (append-only arm correction: add `Static`, scalars → `Inline`) —
+   must precede Stack B, whose values are literal-backed and view-shaped; a wrong
+   class would be baked in from the day those merge.
+3. **Stage 3** (the `owned_storage` switch) — no PR touches
+   `src/hir/owned_storage.rs`, so doing it here avoids rebasing the file I rewrite
+   across ~25 sites.
+4. **Stack B (#230 → #229 → #233/#234)** — stdlib, gated by the tier1 goldens.
+5. **Projection step (B3)** — the `Bytes#`-style view, so the layout arithmetic
+   starts falling instead of growing.
+6. **Stage 4** — measure the layout-arithmetic ceiling on the post-queue tree;
+   then add the ratchet. The projection step is what makes the ceiling fall;
+   the ratchet only records that it may not rise.
+
+### Evidence that the borrowed-views wave is about ergonomics, not possibility
+
+`#230` implements a "borrowed body" **without** a `borrow` annotation: a contract
+(`[body.len >= 0 && body.len <= body.cap]`) plus a caller that frees immediately.
+That works today. It is also precisely the shape that a real borrowed return would
+make *safe* rather than *conventional* — and the shape that `cstr_to_briev`
+could not be written in once a projection replaced the header arithmetic. This
+does not change the ordering; it confirms the wave's value (safety, not
+expressiveness) and that it can wait behind Stage 3.
+
+### Two checks to run on every Stack B merge
+
+- **`escape_free_ownership`** — these PRs add frees (`builder_free(b); term
+  entry;`, `Free#(ptr as Ptr)` inside `reserve_append_space`). Both shapes are
+  *correct* (the freed value does not escape; a different value does), and the
+  veto must stay silent. Worth adding `builder_free(b); term entry;` to the suite
+  as an accepted case so a future tightening cannot reject it.
+- **`layout_arithmetic_census_ratchet`** (once it exists) — Stack B *adds* sites;
+  that is the argument for measuring the ceiling afterwards, and for prioritising
+  the byte view over tightening the ratchet.
+
+---
+
+## 15. Execution record (2026-12-10)
 
 **Landed: Stage 1 (`fc593abcd`), Stage 2 (following commit), Stage 5 (docs).**
 
@@ -643,3 +822,26 @@ git. Stage 4 adds a gate and a classification file, nothing else.
 list-ish, which is a *representation* distinction, not ownership. The switch must
 keep that available (a `primordial_repr` row or an `owned_kind`), or release and
 tail-loop behaviour changes silently.
+
+### Next leg (ordered, §14)
+
+0. **Housekeeping first.** Two artifacts of this session are still uncommitted:
+   this plan (§14/§15 amendments) and the untracked research note
+   `2026-12-10-research-ownership-capability.md`. Commit both. Then triage the
+   three dirty code files left by another session
+   (`backend/llvm/reclamation.rs`, `crash_regressions.rs`, `spirv/runner.rs`) —
+   they make the width-literal ratchet read `+35` and make `gate.sh full`
+   unusable as a signal. Do not discard them; they are not mine.
+1. **Stack A (#227 → #228).** Rebase over `fc593abcd`..`4d95be8f8`. Gates: the
+   reclamation suites, `memory_campaign`, `ir_skeleton` zero-drift,
+   `escape_free_ownership`, lane-parity on `analysis/reclamation/walk.rs`.
+2. **Stage 2b** — add `Static` (n=5), remap scalars to `Inline`, record the
+   String-as-`coll` decision, add the two named tests. **Before Stack B**, whose
+   values are literal-backed and view-shaped.
+3. **Stage 3** — the `owned_storage` switch (the biggest item; keep `kind_of`'s
+   Str-vs-List representation distinction).
+4. **Stack B (#230 → #229 → #233/#234).**
+5. **Projection step (B3)** — `Bytes#`-style view; the first real decrease in
+   layout arithmetic, and Wave 2's target.
+6. **Stage 4** — measure the ceiling on the post-queue tree, then add the
+   ratchet.
