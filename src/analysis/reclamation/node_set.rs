@@ -50,7 +50,6 @@ impl NodeSet {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn contains(&self, node: &usize) -> bool {
         self.words
             .get(&(node / 64))

@@ -17,9 +17,10 @@ pub(super) fn lower(
     // the calls still need the runtime appended, so the gate must run whenever
     // a publisher export is declared.
     let exports_declared = !plan.publish_exports.is_empty();
-    if ((!plan.entry_region && plan.regions.is_empty() && !exports_declared)
+    let has_scopes = plan.entry_region || plan.post_init_entry_region || !plan.regions.is_empty();
+    if (!has_scopes && !exports_declared)
         || module.contains("musttail ")
-        || (!has_heap_calls(&module) && !exports_declared))
+        || (!has_heap_calls(&module) && !exports_declared)
     {
         return module;
     }
@@ -81,6 +82,7 @@ fn definition_header<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Region,
+    PostInitRegion,
     ClosedRegion,
     /// 2026-12-05 (#223): a region scoped to the loop iterations of a
     /// loop-lowered direct self-tail recursion. The loop lowering emits the
@@ -128,6 +130,9 @@ impl ModuleLowering<'_> {
             self.header = None;
             self.iteration_closed = false;
             self.exports.clear();
+        }
+        if matches!(self.mode, Some(Mode::Region | Mode::PostInitRegion)) {
+            super::overwrite_loop::boundary(&mut self.output, line);
         }
         self.boundaries(line);
         // 2026-12-05 (#223): a branch to the loop header AFTER the header
@@ -214,6 +219,7 @@ impl ModuleLowering<'_> {
             self.mode,
             Some(
                 Mode::Region
+                    | Mode::PostInitRegion
                     | Mode::ClosedRegion
                     | Mode::Iteration
                     | Mode::ClosedIteration
@@ -249,6 +255,14 @@ impl ModuleLowering<'_> {
         let finishing = self
             .mode
             .is_some_and(|mode| !matches!(mode, Mode::Iteration | Mode::ClosedIteration));
+        if self.mode == Some(Mode::PostInitRegion) && line.trim() == "; briev.global_init_complete"
+        {
+            writeln!(
+                self.output,
+                "  call void @__briev_region_restore(ptr %briev.region.frame)"
+            )
+            .ok();
+        }
         if finishing && line.trim() == "; briev.program_end" {
             writeln!(self.output, "  call void @__briev_region_finish()").ok();
         }
@@ -352,6 +366,9 @@ fn mode_for(plan: &ReclamationPlan, name: &str, iteration_lowered: &BTreeSet<Str
     }
     if name == "main" && plan.entry_region {
         return Mode::Region;
+    }
+    if name == "main" && plan.post_init_entry_region {
+        return Mode::PostInitRegion;
     }
     if iteration && plan.regions.contains(name) {
         return Mode::Iteration;
@@ -667,7 +684,7 @@ fn rewrite_allocator_call(line: &str) -> String {
 
 fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
     match mode {
-        Mode::Region => {
+        Mode::Region | Mode::PostInitRegion => {
             writeln!(
                 output,
                 "  %briev.region.frame = alloca {{ ptr, ptr, ptr }}, align 8"
@@ -678,6 +695,15 @@ fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
                 "  call void @__briev_region_enter(ptr %briev.region.frame)"
             )
             .ok();
+            // Keep the frame balanced even on an initializer's early exit.
+            // It can adopt allocations only after the initialization boundary.
+            if mode == Mode::PostInitRegion {
+                writeln!(
+                    output,
+                    "  %briev.region.initializing = call ptr @__briev_region_suspend()"
+                )
+                .ok();
+            }
         }
         Mode::ClosedRegion => {
             writeln!(
@@ -719,7 +745,11 @@ fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
 
 fn emit_exit(output: &mut String, mode: Mode) {
     match mode {
-        Mode::Region | Mode::ClosedRegion | Mode::Iteration | Mode::ClosedIteration => {
+        Mode::Region
+        | Mode::PostInitRegion
+        | Mode::ClosedRegion
+        | Mode::Iteration
+        | Mode::ClosedIteration => {
             writeln!(
                 output,
                 "  call void @__briev_region_leave(ptr %briev.region.frame)"
@@ -800,6 +830,37 @@ pub(super) fn permits_raw_memory(ir: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_init_frame_is_balanced_on_initializer_and_body_exits() {
+        let module = r#"declare ptr @malloc(i64)
+define i32 @main(i1 %skip) {
+entry:
+  %global = call ptr @malloc(i64 16)
+  br i1 %skip, label %early, label %body
+early:
+  ret i32 1
+body:
+  ; briev.global_init_complete
+  %temporary = call ptr @malloc(i64 32)
+  ret i32 0
+}
+"#;
+        let plan = ReclamationPlan {
+            post_init_entry_region: true,
+            ..Default::default()
+        };
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
+        let main = ir.split_once("\n}").unwrap().0;
+        let suspend = main.find("call ptr @__briev_region_suspend()").unwrap();
+        let global = main.find("%global = call").unwrap();
+        let resume = main
+            .find("call void @__briev_region_restore(ptr %briev.region.frame)")
+            .unwrap();
+        let temporary = main.find("%temporary = call").unwrap();
+        assert!(suspend < global && global < resume && resume < temporary);
+        assert_eq!(main.matches("call void @__briev_region_leave(").count(), 2);
+    }
 
     #[test]
     fn closed_proof_adds_an_owner_without_removing_helper_barriers() {

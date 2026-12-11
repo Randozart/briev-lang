@@ -180,10 +180,7 @@ pub fn analyze(
     result
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
-    if index.entry_nodes.len() == 1 && closed_initializers(program) {
-        let owner = index.entry_nodes.iter().next().unwrap();
-        result.entry_region = result.regions.contains(owner);
-    }
+    result.classify_entry(&index.entry_nodes, || closed_initializers(program));
     result
         .regions
         .retain(|owner| !index.entry_nodes.contains(owner));

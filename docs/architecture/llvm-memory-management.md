@@ -1338,12 +1338,25 @@ independently of its source name. Multiple reactive nodes do not license this
 entry scope. An explicit program-end marker drains active scopes after evaluating
 the exit value. Process-lifetime global allocations remain outside these scopes.
 
-Entry eligibility additionally requires closed scalar global initializers.
-State declarations or executable/allocating initializers without global lifetime
-facts disable the process scope; independently proved helper scopes still work.
+With closed scalar initializers the entry frame owns from the start of main.
+For other initializers, main suspends its empty frame until state initialization,
+bootstrap, and driver preallocation have finished. The entry proof then applies to
+the reactor body. An early return still balances the frame. A driver without
+an explicit end-of-initialization boundary keeps the frame suspended.
 Reactor pre/postcondition expressions participate in the graph because their
 calls execute in the same driver as the node body. Global binding types come
 from declarations, so ordinary scalar state tests retain their proved effects.
+
+On the hosted Linux x86-64 SSA driver, a counted entry loop may retain one batch of
+allocations for a newly constructed local object's sole pointer field. The
+iteration graph treats its old field value as a distinct input. The optimization
+requires a write-only receiver, no escaping loop locals, and no publication
+through global storage or another incoming argument. Unknown store addresses,
+system calls, and unclassified callees prevent this proof. At the backedge the
+runtime checks whether the published pointer is an allocation in this batch.
+A match keeps the entire new batch, including any nested payload, and releases
+the previous one. Otherwise both batches stay live. The final batch rejoins
+the process frame when the loop ends.
 
 `Malloc#` and hosted `Alloc#` share allocator emission and provenance bookkeeping.
 Their handles and remaining-size metadata use the target pointer width; only

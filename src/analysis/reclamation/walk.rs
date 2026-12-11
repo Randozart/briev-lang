@@ -516,8 +516,11 @@ impl Builder<'_> {
             Statement::Break
             | Statement::Trap
             | Statement::Halt
-            | Statement::MetadataAssignment(..)
-            | Statement::FreeHint(_) => {}
+            | Statement::MetadataAssignment(..) => {}
+            Statement::FreeHint(name) if self.graph.loop_observations.is_some() => {
+                self.expression(&Expr::Identifier(name.clone()));
+            }
+            Statement::FreeHint(_) => {}
             _ => self.unsupported(),
         }
     }
@@ -713,7 +716,7 @@ impl Builder<'_> {
         };
         if let Some((root, path)) = projection_root_and_path(target) {
             self.record_incoming_store(allocating, root);
-            let base = self.expression(root);
+            let base = self.forwarded_value(root);
             self.graph
                 .constraints
                 .push(Constraint::FieldStore(base, path, value));
@@ -819,7 +822,29 @@ impl Builder<'_> {
         root
     }
 
+    // Only forwarding a bare identifier to a modeled callable, or taking it
+    // as the base of a named field store, can use the write-only receiver.
+    fn forwarded_value(&mut self, expression: &Expr) -> Node {
+        if let Expr::Identifier(name) = expression {
+            let node = self.binding(name);
+            if let Some(obs) = &mut self.graph.loop_observations {
+                obs.reads.push(node);
+            }
+            return node;
+        }
+        self.expression(expression)
+    }
+
     fn expression(&mut self, expression: &Expr) -> Node {
+        let node = self.expression_value(expression);
+        if let Some(obs) = &mut self.graph.loop_observations {
+            obs.reads.push(node);
+            obs.non_forwarded.push(node);
+        }
+        node
+    }
+
+    fn expression_value(&mut self, expression: &Expr) -> Node {
         match expression {
             Expr::Identifier(name) => self.binding(name),
             Expr::Decimal(value) => {
@@ -1432,7 +1457,10 @@ impl Builder<'_> {
     }
 
     fn call(&mut self, name: &str, arguments: &[Expr]) -> Node {
-        let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
+        let args: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.forwarded_value(arg))
+            .collect();
         if let Some(generic) = self.graph.generics.get(name).cloned() {
             return self.specialize(&generic, arguments, &args);
         }
@@ -1606,6 +1634,11 @@ impl Builder<'_> {
             return root;
         }
         if let Some(callable) = self.graph.callables.get(name).cloned() {
+            if self.graph.loop_observations.is_some()
+                && (args.len() != callable.params.len() || !self.graph.bodies.contains_key(name))
+            {
+                self.graph.unmodeled_helpers.insert(self.owner.into());
+            }
             self.graph
                 .callables
                 .get_mut(self.owner)
@@ -1622,6 +1655,9 @@ impl Builder<'_> {
     }
 
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {
+        if let Some(obs) = &mut self.graph.loop_observations {
+            obs.non_forwarded.extend_from_slice(args);
+        }
         let result = self.graph.unknown_value();
         self.intrinsic_helper_effects(name, Some(result));
         match name {
@@ -1746,6 +1782,9 @@ impl Builder<'_> {
             self.graph.unmodeled_helpers.insert(self.owner.into());
             return;
         };
+        if let Some(obs) = &mut self.graph.loop_observations {
+            obs.opaque_params.extend(&callable.params);
+        }
         self.graph
             .callables
             .get_mut(self.owner)

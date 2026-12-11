@@ -7791,7 +7791,7 @@ impl LlvmBackend {
     /// Get the fields of a struct type from the type universe or struct_types.
     /// 2026-07-24: Falls back to struct_types (registration pass) when the
     /// type universe is unavailable (common in test environments).
-    fn get_struct_fields(&self, type_name: &str) -> Option<&[(String, Type)]> {
+    pub(super) fn get_struct_fields(&self, type_name: &str) -> Option<&[(String, Type)]> {
         // 2026-08-12 (slice 4, wasm32 maze): a MONO key (`ListBuffer<Int>`)
         // must prefer the SUBSTITUTED struct_types — the universe holds the
         // generic base fields (`Ptr<T>`), which leak the raw type param into

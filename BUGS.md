@@ -1,3 +1,13 @@
+## 2026-12-11 — allocating globals suppressed entry-node reclamation (#232)
+
+A module-level list disabled reclamation for the entire native process driver.
+In the JSON field-update reproducer this lost 325,996 bytes directly and
+461,508 indirectly after 500 updates. The entry-node proof now takes effect
+after global initialization. A counted loop with one proven write-only output
+also releases the previous batch once it publishes a fresh replacement. The
+native regression checks the surviving field under a 32 MiB address-space cap
+at 50,000 updates and runs Memcheck at 500 updates when installed.
+
 ## 2026-12-10 — eleven stdlib String builders freed the header they returned (FIXED, latent)
 
 `lib/std` carried eleven copies of the same eight-line shape:
