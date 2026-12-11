@@ -230,8 +230,12 @@ tail-end append. Commit per stage and land with `git fetch` +
 
 ## 7. Out of scope (recorded, not forgotten)
 
-- **Refinement aliases** (`type Ints: List<Int>`): not `is_coll`, so unowned —
-  a silent leak, unchanged by the switch. Resolution path: `HirTypeDef.parent`.
+- **Refinement aliases** (`type Ints: List<Int>`): **CLOSED as unreachable**
+  (2026-12-11). A probe proved a coll cannot be a refinement parent (not even one
+  declared in the same file) and a coll literal never has the refinement's type.
+  Pinned by `a_coll_refinement_cannot_be_declared`; see
+  `2026-12-11-hygiene-alias-and-named-sendto.md` item A. `HirTypeDef.parent`
+  remains the path if the language ever permits it.
 - `analysis/defn_liveness.rs:924` and the two `enum_repr` sites: they ask about
   **payload** shape, not storage shape — a different question, its own leg.
 - Per-coll destroy ops: do not exist (F5). When they do, invariant 9 fails first

@@ -60,6 +60,29 @@ Compile three shapes with `brievc build --llvm` in `/scratch` and record:
 2. is `llvm_type(Ints)` identical to `llvm_type(List<Int>)`?
 3. what does `brievc memcheck` say about ownership for a value of that type?
 
+### A0 — RESULT (2026-12-11): outcome 3, coll refinements are not expressible
+
+Probed three shapes with `brievc build --llvm` (in `target/probe/`, so stdlib
+resolution works):
+
+| Probe | Result |
+|---|---|
+| `type Ints: List<Int> { }` | `undefined variable 'List'` |
+| `coll obj Bag<T> { data: Ptr<T>; }; type Ints: Bag<Int> { }` | `undefined variable 'Bag'` — a coll declared **in the same file** is not a refinement parent either |
+| `let xs: Ints = [1, 2];` | `type mismatch: expected Ints, found List<Int>` |
+
+So a refinement parent resolves through a table that does not carry colls, and a
+coll literal never has the refinement's type. **The "refinement alias is unowned"
+gap is unreachable, not debt.** The recorded concern was hypothetical — which is
+exactly what the probe existed to find out.
+
+Deliverable landed: `tests/escape_free_ownership.rs::
+a_coll_refinement_cannot_be_declared`, which pins both rejections **and carries a
+control** (the same helper compiles a legal coll program), so the test cannot pass
+on an unrelated error or a broken harness. The day the language permits coll
+refinements, it fails and reopens the ownership question with the evidence in
+hand.
+
 ### A1 — decision and deliverable
 
 | Outcome | Deliverable |

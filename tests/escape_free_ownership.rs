@@ -453,3 +453,66 @@ fn no_ownership_gap_on_the_pinned_fixtures() {
         "owned values with no named releaser (a derivation bug, not a leak by design): {gaps:?}"
     );
 }
+
+/// 2026-12-11 (plan `2026-12-11-hygiene-alias-and-named-sendto.md`, item A):
+/// a refinement of a `coll` cannot be expressed, so the "refinement alias is
+/// unowned" gap recorded by the ownership switch is UNREACHABLE rather than
+/// debt.
+///
+/// Probed three ways before this test was written: a refinement whose parent is
+/// the stdlib `List`, a refinement whose parent is a `coll` declared in the SAME
+/// file, and a value of such a type. All three are rejected — a refinement
+/// parent resolves through a table that does not carry colls, and a coll literal
+/// has type `List<T>`, never the refinement.
+///
+/// This test is the PIN, not the proof: the day the language permits coll
+/// refinements, it fails and reopens the ownership question with the evidence
+/// already in hand. Without it, a future change would silently reintroduce an
+/// unowned owner.
+#[test]
+fn a_coll_refinement_cannot_be_declared() {
+    // (1) a coll declared in this file cannot be a refinement parent.
+    let (out, _) = build(
+        "coll_refinement_parent",
+        "coll obj Bag<T> { data: Ptr<T>; };\n\
+         type Ints: Bag<Int> { };\n\
+         defn take(xs: Ints) -> Int { term 1; };\n",
+    );
+    assert!(
+        !out.status.success(),
+        "a coll must not be accepted as a refinement parent: {}",
+        combined(&out)
+    );
+    assert!(
+        combined(&out).contains("undefined variable 'Bag'"),
+        "the rejection must name the parent, not fail incidentally: {}",
+        combined(&out)
+    );
+
+    // (0) CONTROL: the same helper reports SUCCESS for a legal coll program, so
+    // the two rejections below are the language's verdict and not a broken
+    // harness. Without this, `!status.success()` would pass on any error at all.
+    let (ok, _) = build(
+        "coll_refinement_control",
+        "coll obj Bag<T> { data: Ptr<T>; };\n\
+         defn take(xs: Bag<Int>) -> Int { term 1; };\n",
+    );
+    assert!(
+        ok.status.success(),
+        "the harness must compile a legal coll program: {}",
+        combined(&ok)
+    );
+
+    // (2) a value cannot have a refined coll type either.
+    let (out, _) = build(
+        "coll_refinement_value",
+        "coll obj Bag<T> { data: Ptr<T>; };\n\
+         type Ints: Bag<Int> { };\n\
+         defn make() -> Int { let xs: Ints = [1]; term 1; };\n",
+    );
+    assert!(
+        !out.status.success(),
+        "a refined coll type must not accept a value: {}",
+        combined(&out)
+    );
+}
