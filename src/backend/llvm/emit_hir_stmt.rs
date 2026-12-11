@@ -68,7 +68,7 @@ pub(crate) fn emit_release_owned_statement(
 ) -> Option<TypedRegister> {
     match storage {
         crate::hir::stmt::StorageKind::Str => emit_release_owned_str(backend, out, name, indent),
-        crate::hir::stmt::StorageKind::List => {
+        crate::hir::stmt::StorageKind::Coll => {
             // stdlib-extension gate: coll_destroy lives in the stdlib prelude.
             // Bodies compiled without stdlib (bare-compiler corpus tests) have
             // no definition to call — skip the release (conservative leak,
@@ -291,7 +291,7 @@ pub(crate) fn emit_pending_inserts(
         match &hir_stmt.kind {
             HirStmtKind::ReleaseOwned { storage, .. } => {
                 backend.hir_stmts_seen += 1;
-                if *storage == crate::hir::stmt::StorageKind::List
+                if *storage == crate::hir::stmt::StorageKind::Coll
                     && !coll_destroy_available(backend)
                 {
                     *hi += 1;

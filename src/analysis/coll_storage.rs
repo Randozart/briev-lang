@@ -278,13 +278,13 @@ pub enum OwnedKind {
     /// `String`: a header plus its bytes.
     Str,
     /// A growable `coll`: object free + arena-aware data free.
-    Lst,
+    Coll,
 }
 
 /// The release kind for a value of this type, or `None` when it owns nothing.
 ///
 /// Derived, never name-matched: the primordial table decides `Str`, a declared
-/// `coll` with growable storage decides `Lst`. The direction is conservative —
+/// `coll` with growable storage decides `Coll`. The direction is conservative —
 /// `Inline` and `Unknown` both return `None`, so a classifier gap can only skip
 /// an optimisation, never call the wrong releaser.
 pub fn owned_kind(ty: &Type, shapes: &impl TypeShapes) -> Option<OwnedKind> {
@@ -298,7 +298,7 @@ pub fn owned_kind(ty: &Type, shapes: &impl TypeShapes) -> Option<OwnedKind> {
     if primordial_ownership(name) == Some(Ownership::Owned) {
         return Some(OwnedKind::Str);
     }
-    shapes.is_coll(name).then_some(OwnedKind::Lst)
+    shapes.is_coll(name).then_some(OwnedKind::Coll)
 }
 
 #[cfg(test)]
@@ -456,12 +456,12 @@ mod tests {
         );
         assert_eq!(
             owned_kind(&Type::Generic("List".into(), vec![]), &shapes),
-            Some(OwnedKind::Lst)
+            Some(OwnedKind::Coll)
         );
         // A user-declared growable coll: no compiler change required.
         assert_eq!(
             owned_kind(&Type::Custom("Queue".into()), &shapes),
-            Some(OwnedKind::Lst)
+            Some(OwnedKind::Coll)
         );
     }
 

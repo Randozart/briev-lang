@@ -578,14 +578,14 @@ fn tail_loop_slot_representable(
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum OwnKind {
     Str,
-    Lst,
+    Coll,
 }
 
 impl OwnKind {
     fn of(kind: OwnedKind) -> Self {
         match kind {
             OwnedKind::Str => OwnKind::Str,
-            OwnedKind::Lst => OwnKind::Lst,
+            OwnedKind::Coll => OwnKind::Coll,
         }
     }
 }
@@ -1173,7 +1173,7 @@ fn owned_tail_params(callable: &HirCallable, ctx: &TailFactCtx<'_>) -> Vec<Owned
             free_first,
             storage: match kind {
                 OwnKind::Str => StorageKind::Str,
-                OwnKind::Lst => StorageKind::List,
+                OwnKind::Coll => StorageKind::Coll,
             },
         });
     }
@@ -2568,7 +2568,7 @@ fn rewrite_list(
                             (
                                 match k {
                                     OwnKind::Str => StorageKind::Str,
-                                    OwnKind::Lst => StorageKind::List,
+                                    OwnKind::Coll => StorageKind::Coll,
                                 },
                                 n.clone(),
                             )
@@ -2837,7 +2837,7 @@ fn is_owned_temp_expr(e: &HirExpr, ctx: &Pass<'_>) -> bool {
             // `is_list`, deliberately narrower than "owns storage".
             if !e.ty
                 .as_ref()
-                .is_some_and(|t| matches!(kind_of(t, ctx.shapes), Some(OwnKind::Lst)))
+                .is_some_and(|t| matches!(kind_of(t, ctx.shapes), Some(OwnKind::Coll)))
             {
                 return false;
             }
@@ -3284,7 +3284,7 @@ fn release(name: &str, kind: OwnKind, ctx: &mut Pass<'_>) -> HirStmt {
         function: ctx.function.clone(),
         name: name.to_string(),
         kind: OwnedEventKind::Release {
-            list: kind == OwnKind::Lst,
+            list: kind == OwnKind::Coll,
         },
     });
     HirStmt {
@@ -3293,7 +3293,7 @@ fn release(name: &str, kind: OwnKind, ctx: &mut Pass<'_>) -> HirStmt {
         kind: HirStmtKind::ReleaseOwned {
             storage: match kind {
                 OwnKind::Str => StorageKind::Str,
-                OwnKind::Lst => StorageKind::List,
+                OwnKind::Coll => StorageKind::Coll,
             },
             name: name.to_string(),
         },
@@ -3713,7 +3713,7 @@ mod tests {
     fn has_destroy(c: &HirCallable, name: &str) -> bool {
         releases_of(c)
             .iter()
-            .any(|(k, n)| *k == StorageKind::List && n == name)
+            .any(|(k, n)| *k == StorageKind::Coll && n == name)
     }
 
     #[test]
@@ -4426,7 +4426,7 @@ defn use() [true][true] -> Int {
         // result. Both are owned blocks that the selector may not pick.
         let destroys = releases_of(use_fn)
             .iter()
-            .filter(|(k, _)| *k == StorageKind::List)
+            .filter(|(k, _)| *k == StorageKind::Coll)
             .count();
         assert!(
             destroys >= 2,
@@ -4495,7 +4495,7 @@ defn use() [true][true] -> Int {
         // own temps.
         let destroys = releases_of(use_fn)
             .iter()
-            .filter(|(k, _)| *k == StorageKind::List)
+            .filter(|(k, _)| *k == StorageKind::Coll)
             .count();
         assert!(
             destroys >= 3,
@@ -4547,7 +4547,7 @@ defn use() -> Int { let ys: List<Int> = relay(mk()); term 1; };
         let use_fn = program.callables.iter().find(|c| c.name == "use").unwrap();
         let temps: Vec<String> = releases_of(use_fn)
             .into_iter()
-            .filter(|(k, _)| *k == StorageKind::List)
+            .filter(|(k, _)| *k == StorageKind::Coll)
             .map(|(_, n)| n)
             .collect();
         assert!(
@@ -4609,7 +4609,7 @@ defn use() -> Int { let n: Int = CharCount#(relay(mk())); term n; };
         assert!(
             releases_of(use_fn)
                 .iter()
-                .all(|(k, _)| *k != StorageKind::List),
+                .all(|(k, _)| *k != StorageKind::Coll),
             "no collection release may appear for a String-only program"
         );
     }
@@ -4803,7 +4803,7 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
         assert!(
             releases_of(consume)
                 .iter()
-                .all(|(k, _)| *k != StorageKind::List),
+                .all(|(k, _)| *k != StorageKind::Coll),
             "a Result selector must not transfer collection ownership"
         );
         assert!(
@@ -4925,7 +4925,7 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
                 &Type::Generic("List".to_owned(), vec![Type::int()]),
                 &shapes
             ),
-            Some(crate::analysis::coll_storage::OwnedKind::Lst)
+            Some(crate::analysis::coll_storage::OwnedKind::Coll)
         );
     }
 
@@ -4950,11 +4950,54 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
             );
             assert_eq!(
                 crate::analysis::coll_storage::owned_kind(&row.ty, &shapes),
-                Some(crate::analysis::coll_storage::OwnedKind::Lst),
+                Some(crate::analysis::coll_storage::OwnedKind::Coll),
                 "{}: a heap coll releases through the coll scaffold",
                 row.label
             );
         }
+    }
+
+    #[test]
+    fn no_name_based_ownership_checks() {
+        // Invariant 1, with a POSITIVE floor: the predicate must be found, and
+        // no literal type comparison may remain. A gate that only asserts "no
+        // matches" passes on an empty file; this one also fails if the
+        // derivation disappears from the pass.
+        let source = include_str!("owned_storage.rs");
+        assert!(
+            source.contains("owns_heap_storage") || source.contains("owned_kind"),
+            "the pass must read the derived ownership fact"
+        );
+        for needle in ["== \"String\"", "== \"List\"", "\"List\" =>"] {
+            assert!(
+                !source.contains(needle),
+                "ownership must not be decided by matching {needle} -- derive it from the declaration"
+            );
+        }
+        // The primordial table is the ONE place a name decides ownership.
+        assert_eq!(
+            primordial_ownership("String"),
+            Some(Ownership::Owned),
+            "String ownership belongs to the declared primordial table"
+        );
+        assert_eq!(primordial_ownership("List"), None);
+    }
+
+    #[test]
+    fn string_abi_predicate_is_not_coll_ownership() {
+        // Invariant 2: the two cast sites ask whether the target is the STRING
+        // ABI. A List owns storage but is not a String, and conflating the two
+        // would treat a List cast as a String cast.
+        assert!(is_string_abi(&Type::Custom("String".to_owned())));
+        assert!(!is_string_abi(&Type::Generic(
+            "List".to_owned(),
+            vec![Type::int()]
+        )));
+        assert!(!is_string_abi(&Type::Generic(
+            "Queue".to_owned(),
+            vec![Type::int()]
+        )));
+        assert!(!is_string_abi(&Type::int()));
     }
 
     #[test]

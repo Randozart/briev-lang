@@ -127,7 +127,7 @@ pub enum StorageKind {
     /// `Free#(name)` — a String handle.
     Str,
     /// `coll_destroy(name)` — a coll List handle (object + arena-aware data).
-    List,
+    Coll,
 }
 
 /// The return form a TempTransfer replaced.
