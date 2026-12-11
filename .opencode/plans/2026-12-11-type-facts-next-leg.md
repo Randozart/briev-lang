@@ -145,11 +145,14 @@ per iteration.** That is the leak: each tail-lowered iteration's `Alloc#(4096)`
 is never reclaimed, and the region frame is not released per iteration. The
 fixture's threshold (128 pages) is 40× tighter than the observed growth.
 
-**Step 0 verdict:** a genuine retention defect in the tail-lowered region path,
-not a fixture artifact and not the parse branch. Fix queued as its own item —
-the emission lives in `src/backend/llvm/reclamation.rs` (`iteration_closed` /
-`Mode::Iteration`, region enter/leave per iteration). Bisect by era before
-changing it (Performance Recovery Protocol), and gate on this very test.
+**Step 0 verdict (refined 2026-12-11): the tail call is not lowered to a loop.**
+The IR for `sample_repeatedly` contains no backedge — it self-recalls
+(`%t10 = call i64 @sample_repeatedly(...)`) — so 5000 frames stay live, each
+holding a suspended region frame (~1 page) = the observed 5060 pages. The region
+allocator is exonerated (`__briev_region_finish` calls `region_leave`; `Read` is
+in `synchronous_borrowing`). The fix is a tail-loop lowering restoration, not a
+region change; bisect the tail-recursion/destination-model era first and gate on
+this test. `BUGS.md` carries the IR evidence.
 
 ### Step 1 — DONE (2026-12-11): the strategy was EARNED; the shortcut was the bug
 

@@ -1,3 +1,50 @@
+## 2026-12-11 — tail recursion is not lowered to a loop, so repeated scopes leak a page per frame (OPEN)
+
+`tests/reclamation_runtime::repeated_scopes_preserve_bounded_tail_execution`
+fails with exit 3. Measured: `before = 569` pages, `after = 5629` over 5000
+samples — **5060 pages ≈ 19.8 MB, one 4 KiB unit per iteration**.
+
+### Root cause (IR evidence)
+
+The fixture's sampler is the canonical tail shape:
+
+```briev
+defn sample_repeatedly(remaining: Int) -> Int {
+    when remaining == 0 { term rss_pages(); };
+    let current: Int = rss_pages();
+    term sample_repeatedly(remaining-1);
+};
+```
+
+The emitted `IR` shows it is **NOT loop-lowered** — it self-recalls, glibly:
+
+```llvm
+define i64 @sample_repeatedly(ptr %state, i64 %arg0) {
+  br i1 %t5, label %guard.then4, label %guard.end4
+  %t10 = call i64 @sample_repeatedly(ptr %state, i64 %t11)
+}
+```
+
+No backedge, no loop header. So `sample_repeatedly(5000)` recurses 5000 deep and
+5000 frames stay live simultaneously. Each live frame holds a suspended region
+frame (~1 page), which is the observed 5060 pages. The region allocator is
+**not** at fault: `__briev_region_finish` does `call void
+@__briev_region_leave(ptr %frame)`, and `Read` (syscall 0) is already in
+`[linux_x86_64.synchronous_borrowing]`.
+
+Ruled out during diagnosis: the RSS parse branch (`rss_pages` exits 2, not 3, on
+parse failure); glibc arenas (`MALLOC_ARENA_MAX=1` identical); an early abort
+(45 ms for 5000 samples).
+
+### Fix (not yet made)
+
+Restore tail-loop lowering for the `when`-guard + `term self-call` shape. The
+suspects are the tail-recursion/destination-model analyses that the recent
+iteration-region work touched (`5a1dba240`, `3928a0ac8` "demote an unlowered
+iteration region to its pre-#223 verdict", `25fa50c09`). Bisect by era before
+changing emission (Performance Recovery Protocol), and gate on this test, whose
+name already states the required property: bounded tail execution.
+
 ## 2026-12-10 — `::StorageClass` reported a literal differently in its direct and bound forms (FIXED 2026-12-11)
 
 `"hello"::StorageClass` reported `Static` while `let s: String = "hello";
