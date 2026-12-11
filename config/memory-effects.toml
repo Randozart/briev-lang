@@ -56,3 +56,10 @@ absent_mask = 67108864
 # borrowing above classifies as retaining nothing.
 [write_sinks]
 intrinsics = ["Print#"]
+
+# 2026-12-11: named ops whose borrowing depends on an absent flag bit. The
+# number-keyed `conditional_borrowing` above cannot reach the portable spelling.
+[[conditional_borrowing_ops]]
+op = "SendTo"
+argument = 3
+absent_mask = 67108864

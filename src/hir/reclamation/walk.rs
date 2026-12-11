@@ -1506,16 +1506,19 @@ impl Builder<'_> {
         let HirExprKind::Literal(HirLiteral::Bytes(op)) = &arguments.first()?.kind else {
             return None;
         };
-        if !crate::analysis::reclamation::socket_effects::op_borrows(&String::from_utf8_lossy(op)) {
+        let Some(mask) = crate::analysis::reclamation::socket_effects::op_borrowing_rule(&String::from_utf8_lossy(op)) else {
             return None;
-        }
+        };
         let buffers: Vec<Node> = arguments[1..]
             .iter()
             .map(|argument| self.expression(argument))
             .collect();
         self.graph
             .constraints
-            .push(Constraint::BorrowingSyscall(buffers));
+            .push(Constraint::BorrowingSyscall {
+                args: buffers,
+                mask,
+            });
         Some(self.graph.unknown_value())
     }
 

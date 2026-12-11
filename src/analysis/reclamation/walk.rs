@@ -1449,16 +1449,19 @@ impl Builder<'_> {
         let Expr::Quoted(op) = arguments.first()? else {
             return None;
         };
-        if !super::socket_effects::op_borrows(&String::from_utf8_lossy(op)) {
+        let Some(mask) = super::socket_effects::op_borrowing_rule(&String::from_utf8_lossy(op)) else {
             return None;
-        }
+        };
         let buffers: Vec<Node> = arguments[1..]
             .iter()
             .map(|argument| self.expression(argument))
             .collect();
         self.graph
             .constraints
-            .push(Constraint::BorrowingSyscall(buffers));
+            .push(Constraint::BorrowingSyscall {
+                args: buffers,
+                mask,
+            });
         Some(self.graph.unknown_value())
     }
 

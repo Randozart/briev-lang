@@ -91,6 +91,75 @@ pub(crate) fn op_borrows(op: &str) -> bool {
     borrowing_ops().0.contains(op)
 }
 
+/// 2026-12-11: a named op whose borrowing depends on an absent flag bit.
+/// Mirrors `conditional_borrowing` (which is number-keyed and therefore cannot
+/// reach the portable spelling): `SysCall#("SendTo", …)` retains the buffer when
+/// MSG_ZEROCOPY is set, and the analysis cannot prove the flags at the walk site
+/// — only the constant lattice in the solver can.
+/// `[[conditional_borrowing_ops]]` is an ARRAY of tables, so the loader is a
+/// transparent newtype over the array — not a struct with a `rules` field, which
+/// silently parsed nothing and left every named conditional op capturing.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+struct ConditionalOps(Vec<ConditionalOpRule>);
+
+#[derive(serde::Deserialize)]
+struct ConditionalOpRule {
+    op: String,
+    argument: usize,
+    absent_mask: i64,
+}
+
+fn conditional_ops() -> &'static ConditionalOps {
+    static TABLE: std::sync::OnceLock<ConditionalOps> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let config: toml::Value =
+            toml::from_str(include_str!("../../../config/memory-effects.toml"))
+                .expect("bundled memory-effect table");
+        config
+            .get("conditional_borrowing_ops")
+            .cloned()
+            .and_then(|value| value.try_into().ok())
+            .unwrap_or(ConditionalOps(Vec::new()))
+    })
+}
+
+/// The `(argument, absent_mask)` rule for a named op, if it has one.
+pub(crate) fn conditional_op_rule(op: &str) -> Option<(usize, i64)> {
+    conditional_ops()
+        .0
+        .iter()
+        .find(|rule| rule.op == op)
+        .map(|rule| (rule.argument, rule.absent_mask))
+}
+
+/// The walk site's question, answered in one place: `None` means the op is not a
+/// borrowing op; `Some(None)` is unconditional borrowing; `Some(Some(rule))` is
+/// conditional and needs the solver's constant lattice to decide.
+pub(crate) fn op_borrowing_rule(op: &str) -> Option<Option<(usize, i64)>> {
+    if borrowing_ops().0.contains(op) {
+        return Some(None);
+    }
+    conditional_op_rule(op).map(Some)
+}
+
+/// Does the constant lattice prove that `argument` cannot carry any bit of
+/// `absent_mask`? Shared by the numeric rule and the named rule so the proof
+/// cannot drift between them. Ignorance — an inexact register, an empty
+/// constant set — never satisfies it.
+pub(crate) fn mask_proves_absent(
+    argument: Node,
+    absent_mask: i64,
+    constants: &[BTreeSet<i64>],
+    inexact_constants: &BTreeSet<Node>,
+) -> bool {
+    !inexact_constants.contains(&argument)
+        && !constants[argument].is_empty()
+        && constants[argument]
+            .iter()
+            .all(|value| value & absent_mask == 0)
+}
+
 /// 2026-12-11: one verdict for both reclamation lanes. The AST graph and the HIR
 /// graph hold the same `constants` / `inexact_constants` shapes, so the table
 /// lives here once instead of in two hand-maintained `impl` bodies. A syscall
@@ -112,11 +181,7 @@ pub(crate) fn syscall_borrows(
             return false;
         };
         rule.number == number
-            && !inexact_constants.contains(argument)
-            && !constants[*argument].is_empty()
-            && constants[*argument]
-                .iter()
-                .all(|value| value & rule.absent_mask == 0)
+            && mask_proves_absent(*argument, rule.absent_mask, constants, inexact_constants)
     })
 }
 
@@ -496,6 +561,43 @@ mod tests {
         let plan = plan_of(source, &["named", "numeric"]);
         assert!(plan.regions.contains("named"), "{plan:?}");
         assert!(plan.regions.contains("numeric"), "{plan:?}");
+    }
+
+    #[test]
+    fn named_sendto_borrows_only_when_zerocopy_is_proved_absent() {
+        // 2026-12-11: the portable spelling of a CONDITIONAL borrowing op. The
+        // mask proof needs the constant lattice, so the constraint carries the
+        // rule and the solver decides -- the walk site cannot.
+        // Each defn OWNS a buffer (Malloc#) so the verdict shows up as a region
+        // (reclaimable) or a barrier (retained). A bare parameter would leave the
+        // plan empty and the test would pass by inspecting nothing.
+        let source = r#"
+            defn copies(sock: Int) -> Int {
+                let buffer: Ptr = Malloc#(16);
+                term SysCall#("SendTo",sock,buffer,16,0);
+            };
+            defn zero_copy(sock: Int) -> Int {
+                let buffer: Ptr = Malloc#(16);
+                term SysCall#("SendTo",sock,buffer,16,67108864);
+            };
+            defn dynamic(sock: Int, flags: Int) -> Int {
+                let buffer: Ptr = Malloc#(16);
+                term SysCall#("SendTo",sock,buffer,16,flags);
+            };
+        "#;
+        let plan = plan_of(source, &["copies", "zero_copy", "dynamic"]);
+        assert!(
+            plan.regions.contains("copies"),
+            "flags without MSG_ZEROCOPY copy the buffer: {plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("zero_copy"),
+            "MSG_ZEROCOPY retains the buffer until notification: {plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("dynamic"),
+            "unproven flags must stay capturing: {plan:?}"
+        );
     }
 
     #[test]

@@ -196,7 +196,28 @@ impl Graph {
                     self.syscall(number, &args);
                 }
                 // 2026-12-11: a borrowing syscall retains nothing.
-                Constraint::BorrowingSyscall(_) => {}
+                Constraint::BorrowingSyscall {
+                    args, mask: None, ..
+                } => {
+                    let _ = args;
+                }
+                Constraint::BorrowingSyscall { args, mask: Some(rule) } => {
+                    let proved = args.get(rule.0).is_some_and(|argument| {
+                        crate::analysis::reclamation::socket_effects::mask_proves_absent(
+                            *argument,
+                            rule.1,
+                            &self.constants,
+                            &self.inexact_constants,
+                        )
+                    });
+                    if !proved {
+                        let mut refs = crate::analysis::reclamation::node_set::NodeSet::new();
+                        for argument in &args {
+                            refs.union_with(&self.points[*argument]);
+                        }
+                        extend(&mut self.escaped, refs.iter());
+                    }
+                }
                 Constraint::EscapeContents(value) => {
                     let refs = self.contents(value);
                     self.escaped.extend(refs.iter());
@@ -235,7 +256,7 @@ impl Graph {
             Constraint::Store(base, value) => self.store(base, self.points[value].clone()),
             Constraint::CopyMemory(source, target) => self.store(target, self.contents(source)),
             Constraint::Syscall(..) => false,
-            Constraint::BorrowingSyscall(..) => false,
+            Constraint::BorrowingSyscall { .. } => false,
             Constraint::EscapeContents(_) => false,
             Constraint::FieldLoad(base, field, target) => {
                 let refs = self.field_contents(base, &field);

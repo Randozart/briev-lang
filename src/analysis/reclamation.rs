@@ -107,7 +107,13 @@ pub(crate) enum Constraint {
     /// buffers. It carries neither number nor name on purpose: the verdict was
     /// taken in the walker (where the quoted op literal exists) from a list that
     /// is target-independent, so no per-arch knowledge enters the solver.
-    BorrowingSyscall(Vec<Node>),
+    BorrowingSyscall {
+        args: Vec<Node>,
+        /// `(argument index, absent mask)`: the call borrows only when every
+        /// constant value of that argument has none of the mask's bits. `None`
+        /// is an unconditional borrowing op.
+        mask: Option<(usize, i64)>,
+    },
     EscapeContents(Node),
     FieldLoad(Node, String, Node),
     FieldStore(Node, String, Node),
@@ -338,7 +344,33 @@ impl Graph {
                 }
                 // 2026-12-11: a borrowing syscall retains nothing, so none of its
                 // buffers escape.
-                Constraint::BorrowingSyscall(_) => {}
+                Constraint::BorrowingSyscall {
+                    args, mask: None, ..
+                } => {
+                    let _ = args;
+                }
+                Constraint::BorrowingSyscall { args, mask: Some(rule) } => {
+                    // Conditional borrowing: the solver owns the proof, so the
+                    // decision lands here with the constant lattice in reach.
+                    // `rule.0` is the argument INDEX; the proof needs its node.
+                    let proved = args.get(rule.0).is_some_and(|argument| {
+                        super::reclamation::socket_effects::mask_proves_absent(
+                            *argument,
+                            rule.1,
+                            &self.constants,
+                            &self.inexact_constants,
+                        )
+                    });
+                    if !proved {
+                        // The flags do not prove the buffer is unretained, so the
+                        // arguments escape exactly as a capturing call's would.
+                        let mut refs = NodeSet::new();
+                        for argument in args {
+                            refs.union_with(&self.points[*argument]);
+                        }
+                        extend(&mut self.escaped, refs.iter());
+                    }
+                }
                 Constraint::EscapeContents(value) => {
                     let refs = self.contents(*value, None);
                     self.escaped.extend(refs.iter());
@@ -402,7 +434,7 @@ impl Graph {
                 self.store(target, self.contents(source, None))
             }
             Constraint::Syscall(..) => false,
-            Constraint::BorrowingSyscall(..) => false,
+            Constraint::BorrowingSyscall { .. } => false,
             Constraint::EscapeContents(_) => false,
             Constraint::FieldLoad(base, ref field, target) => {
                 let refs = self.contents(base, Some(field));
@@ -964,9 +996,15 @@ fn render_constraint(constraint: &Constraint, names: &mut BTreeMap<Node, usize>)
             let args: Vec<_> = args.iter().map(|arg| node(*arg)).collect();
             format!("syscall {} [{}]", node(*number), args.join(", "))
         }
-        Constraint::BorrowingSyscall(args) => {
+        Constraint::BorrowingSyscall { args, mask } => {
             let args: Vec<_> = args.iter().map(|arg| node(*arg)).collect();
-            format!("borrowing-syscall [{}]", args.join(", "))
+            match mask {
+                None => format!("borrowing-syscall [{}]", args.join(", ")),
+                Some((argument, absent)) => format!(
+                    "conditional-borrowing-syscall [{}] unless arg{argument} has {absent:#x}",
+                    args.join(", ")
+                ),
+            }
         }
         Constraint::EscapeContents(value) => format!("escape-contents {}", node(*value)),
         Constraint::FieldLoad(base, field, target) => {

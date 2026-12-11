@@ -3,7 +3,25 @@
 **Date:** 2026-12-11
 **Predecessor:** `2026-12-11-ownership-switch-to-derived-facts.md` (landed; nine
 invariants gated, corpus gap census at zero).
-**Status:** confirmed 2026-12-11. Three items, in this order.
+**Status:** ALL THREE LANDED 2026-12-11 — `5d22f7494` (C1 untrack .pyc),
+`851606044` (C2 format main.rs), `d085e41d4` (A: coll refinements unreachable),
+and the B commit (named `Sendto`).
+
+**B result.** `Constraint::BorrowingSyscall` now carries an optional
+`(argument index, absent mask)` rule, and the solver decides it with the constant
+lattice in reach — the walk site cannot, because the mask proof is a lattice
+question. `mask_proves_absent` is shared with the numeric rule so the proof cannot
+drift between spellings. Two real bugs were found while wiring it, both by the
+test: the TOML loader was a struct with a `rules` field while `[[section]]` parses
+to an ARRAY (so every conditional op silently stayed capturing), and the solver
+arm passed the argument INDEX where the proof wanted the argument's NODE.
+
+**B evidence.** `named_sendto_borrows_only_when_zerocopy_is_proved_absent`:
+literal flags without MSG_ZEROCOPY → region (released); MSG_ZEROCOPY set →
+barrier; dynamic flags → barrier. Proven discriminating: disabling the
+conditional path makes the first case a barrier and the test fails. 119/119
+reclamation + socket_effects, 18/18 across `escape_free_ownership`,
+`ownership_gap_corpus`, `ir_skeleton` and `memory_campaign`.
 
 ---
 

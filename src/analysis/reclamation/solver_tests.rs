@@ -94,7 +94,7 @@ impl TreeFacts {
             }
             Constraint::EscapeContents(_)
             | Constraint::Syscall(..)
-            | Constraint::BorrowingSyscall(..) => {}
+            | Constraint::BorrowingSyscall { .. } => {}
         }
     }
 
