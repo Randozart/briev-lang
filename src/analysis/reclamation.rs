@@ -103,6 +103,11 @@ pub(crate) enum Constraint {
     Store(Node, Node),
     CopyMemory(Node, Node),
     Syscall(Node, Vec<Node>),
+    /// 2026-12-11: an op-name syscall the platform table proves borrows its
+    /// buffers. It carries neither number nor name on purpose: the verdict was
+    /// taken in the walker (where the quoted op literal exists) from a list that
+    /// is target-independent, so no per-arch knowledge enters the solver.
+    BorrowingSyscall(Vec<Node>),
     EscapeContents(Node),
     FieldLoad(Node, String, Node),
     FieldStore(Node, String, Node),
@@ -331,6 +336,9 @@ impl Graph {
                 Constraint::Syscall(number, args) => {
                     self.syscall(*number, args);
                 }
+                // 2026-12-11: a borrowing syscall retains nothing, so none of its
+                // buffers escape.
+                Constraint::BorrowingSyscall(_) => {}
                 Constraint::EscapeContents(value) => {
                     let refs = self.contents(*value, None);
                     self.escaped.extend(refs.iter());
@@ -394,6 +402,7 @@ impl Graph {
                 self.store(target, self.contents(source, None))
             }
             Constraint::Syscall(..) => false,
+            Constraint::BorrowingSyscall(..) => false,
             Constraint::EscapeContents(_) => false,
             Constraint::FieldLoad(base, ref field, target) => {
                 let refs = self.contents(base, Some(field));
@@ -954,6 +963,10 @@ fn render_constraint(constraint: &Constraint, names: &mut BTreeMap<Node, usize>)
         Constraint::Syscall(number, args) => {
             let args: Vec<_> = args.iter().map(|arg| node(*arg)).collect();
             format!("syscall {} [{}]", node(*number), args.join(", "))
+        }
+        Constraint::BorrowingSyscall(args) => {
+            let args: Vec<_> = args.iter().map(|arg| node(*arg)).collect();
+            format!("borrowing-syscall [{}]", args.join(", "))
         }
         Constraint::EscapeContents(value) => format!("escape-contents {}", node(*value)),
         Constraint::FieldLoad(base, field, target) => {

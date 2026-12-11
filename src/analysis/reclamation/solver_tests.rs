@@ -92,7 +92,9 @@ impl TreeFacts {
             Constraint::CopyMemory(source, target) => {
                 self.store(*target, None, self.read(*source, None))
             }
-            Constraint::EscapeContents(_) | Constraint::Syscall(..) => {}
+            Constraint::EscapeContents(_)
+            | Constraint::Syscall(..)
+            | Constraint::BorrowingSyscall(..) => {}
         }
     }
 

@@ -254,13 +254,10 @@ fn register_methods(graph: &mut Graph, definition: &crate::ast::TypeDef) {
         // implicit use) participates as before; every other member defn is an
         // implicit-receiver method and gets a synthetic receiver-parameter
         // callable. A member with no parameters at all is implicit too.
-        let explicit = method
-            .parameters
-            .first()
-            .is_some_and(|(_, receiver)| {
+        let explicit =
+            method.parameters.first().is_some_and(|(_, receiver)| {
                 receiver.universe_key() == Some(definition.name.as_str())
-            })
-            && !uses_implicit_receiver(definition, member);
+            }) && !uses_implicit_receiver(definition, member);
         if !explicit {
             let synthetic = format!("{}::{}", definition.name, method.name);
             register_implicit_method(graph, definition, method, &field_names, &synthetic);
@@ -674,9 +671,11 @@ impl Builder<'_> {
                     if allocating {
                         self.graph.publication.store(self.owner, 0);
                     }
-                    self.graph
-                        .constraints
-                        .push(Constraint::FieldStore(receiver, name.clone(), value));
+                    self.graph.constraints.push(Constraint::FieldStore(
+                        receiver,
+                        name.clone(),
+                        value,
+                    ));
                     return;
                 }
             }
@@ -926,8 +925,14 @@ impl Builder<'_> {
                 let value = self.expression(value);
                 if matches!(
                     name.as_str(),
-                    "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment"
-                    | "StorageClass"
+                    "Length"
+                        | "Size"
+                        | "Count"
+                        | "Bytes"
+                        | "Bits"
+                        | "Capacity"
+                        | "Alignment"
+                        | "StorageClass"
                 ) {
                     return self.graph.unknown_value();
                 }
@@ -1432,7 +1437,35 @@ impl Builder<'_> {
         self.graph.unknown_value()
     }
 
+    /// 2026-12-11: the portable `SysCall#("Read", ...)` spelling. The op name is
+    /// a quoted literal and borrow-only-ness is a property of the op, so the
+    /// verdict is taken HERE, where the literal still exists — the node
+    /// conversion below loses it, which is why named syscalls were never
+    /// classified. Returns the call's result when the op borrows.
+    fn borrowing_syscall(&mut self, name: &str, arguments: &[Expr]) -> Option<Node> {
+        if name != "SysCall#" {
+            return None;
+        }
+        let Expr::Quoted(op) = arguments.first()? else {
+            return None;
+        };
+        if !super::socket_effects::op_borrows(&String::from_utf8_lossy(op)) {
+            return None;
+        }
+        let buffers: Vec<Node> = arguments[1..]
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect();
+        self.graph
+            .constraints
+            .push(Constraint::BorrowingSyscall(buffers));
+        Some(self.graph.unknown_value())
+    }
+
     fn call(&mut self, name: &str, arguments: &[Expr]) -> Node {
+        if let Some(result) = self.borrowing_syscall(name, arguments) {
+            return result;
+        }
         let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
         if let Some(generic) = self.graph.generics.get(name).cloned() {
             return self.specialize(&generic, arguments, &args);
@@ -1461,7 +1494,9 @@ impl Builder<'_> {
             return;
         };
         for index in indices {
-            let Some(node) = args.get(index) else { continue };
+            let Some(node) = args.get(index) else {
+                continue;
+            };
             if self.value_reaches_nested_allocation(*node) {
                 self.graph.publish_uncovered.insert(callee.to_string());
                 return;

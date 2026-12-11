@@ -203,7 +203,9 @@ fn register_transaction(graph: &mut Graph, callable: &HirCallable) {
         .iter()
         .map(|param| (param.name.clone(), param.ty.clone()))
         .collect();
-    graph.bodies.insert(callable.name.clone(), std::rc::Rc::new((params, body)));
+    graph
+        .bodies
+        .insert(callable.name.clone(), std::rc::Rc::new((params, body)));
     register_result(
         graph,
         &callable.name,
@@ -617,9 +619,11 @@ impl Builder<'_> {
                     if allocating {
                         self.graph.publication.store(self.owner, 0);
                     }
-                    self.graph
-                        .constraints
-                        .push(Constraint::FieldStore(receiver, name.clone(), value));
+                    self.graph.constraints.push(Constraint::FieldStore(
+                        receiver,
+                        name.clone(),
+                        value,
+                    ));
                     return;
                 }
             }
@@ -833,8 +837,14 @@ impl Builder<'_> {
                 let value = self.expression(receiver);
                 if matches!(
                     name.as_str(),
-                    "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment"
-                    | "StorageClass"
+                    "Length"
+                        | "Size"
+                        | "Count"
+                        | "Bytes"
+                        | "Bits"
+                        | "Capacity"
+                        | "Alignment"
+                        | "StorageClass"
                 ) {
                     return self.graph.unknown_value();
                 }
@@ -1094,16 +1104,13 @@ impl Builder<'_> {
     }
 
     /// 2026-12-04: parity with the AST walk — see `note_operand_effects` there.
-    fn note_operand_effects(
-        &mut self,
-        lhs: &HirExpr,
-        rhs: &HirExpr,
-        left: Node,
-        right: Node,
-    ) {
+    fn note_operand_effects(&mut self, lhs: &HirExpr, rhs: &HirExpr, left: Node, right: Node) {
         let lhs_ty = self.expression_type(lhs);
         let rhs_ty = self.expression_type(rhs);
-        if lhs_ty.as_ref().is_some_and(|ty| self.has_user_operators(ty)) {
+        if lhs_ty
+            .as_ref()
+            .is_some_and(|ty| self.has_user_operators(ty))
+        {
             self.unsupported();
             if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
                 eprintln!("reclamation HIR unsupported {}", self.owner);
@@ -1489,7 +1496,33 @@ impl Builder<'_> {
         self.graph.unknown_value()
     }
 
+    /// 2026-12-11: mirror of the AST lane's `borrowing_syscall` — the quoted op
+    /// name is still present here, so the shared name-keyed table decides before
+    /// the node conversion loses it.
+    fn borrowing_syscall(&mut self, name: &str, arguments: &[HirExpr]) -> Option<Node> {
+        if name != "SysCall#" {
+            return None;
+        }
+        let HirExprKind::Literal(HirLiteral::Bytes(op)) = &arguments.first()?.kind else {
+            return None;
+        };
+        if !crate::analysis::reclamation::socket_effects::op_borrows(&String::from_utf8_lossy(op)) {
+            return None;
+        }
+        let buffers: Vec<Node> = arguments[1..]
+            .iter()
+            .map(|argument| self.expression(argument))
+            .collect();
+        self.graph
+            .constraints
+            .push(Constraint::BorrowingSyscall(buffers));
+        Some(self.graph.unknown_value())
+    }
+
     fn call(&mut self, name: &str, arguments: &[HirExpr]) -> Node {
+        if let Some(result) = self.borrowing_syscall(name, arguments) {
+            return result;
+        }
         let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
         if let Some(generic) = self.graph.generics.get(name).cloned() {
             return self.specialize(&generic, arguments, &args);
@@ -1512,7 +1545,9 @@ impl Builder<'_> {
             return;
         };
         for index in indices {
-            let Some(node) = args.get(index) else { continue };
+            let Some(node) = args.get(index) else {
+                continue;
+            };
             if self.value_reaches_nested_allocation(*node) {
                 self.graph.publish_uncovered.insert(callee.to_string());
                 return;
@@ -1577,17 +1612,23 @@ impl Builder<'_> {
         if !self.graph.bodies.contains_key(target) {
             return;
         }
-        let args = arguments.iter().map(|arg| {
-            let parameter = projection_root_and_path(arg).and_then(|(root, _)| match &root.kind {
-                HirExprKind::Identifier(name) => self.parameter_index(name),
-                _ => None,
-            });
-            let local = match &arg.kind {
-                HirExprKind::Identifier(name) if !self.param_names.contains(name) => self.bindings.get(name).copied(),
-                _ => None,
-            };
-            Argument { parameter, local }
-        }).collect();
+        let args = arguments
+            .iter()
+            .map(|arg| {
+                let parameter =
+                    projection_root_and_path(arg).and_then(|(root, _)| match &root.kind {
+                        HirExprKind::Identifier(name) => self.parameter_index(name),
+                        _ => None,
+                    });
+                let local = match &arg.kind {
+                    HirExprKind::Identifier(name) if !self.param_names.contains(name) => {
+                        self.bindings.get(name).copied()
+                    }
+                    _ => None,
+                };
+                Argument { parameter, local }
+            })
+            .collect();
         self.graph.publication.call(self.owner, target, args);
     }
 
@@ -1599,7 +1640,12 @@ impl Builder<'_> {
     }
 
     fn parameter_index(&self, name: &str) -> Option<usize> {
-        self.graph.bodies.get(self.owner)?.0.iter().position(|(param, _)| param == name)
+        self.graph
+            .bodies
+            .get(self.owner)?
+            .0
+            .iter()
+            .position(|(param, _)| param == name)
     }
 
     fn free_member_target(&self, name: &str, arguments: &[HirExpr]) -> Option<String> {

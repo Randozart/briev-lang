@@ -2,6 +2,30 @@
 # The buffers remain caller-owned. References copied out of those buffers
 # still escape; unknown/dynamic interfaces are conservatively capturing.
 # Retire entries only when equivalent explicit platform effect contracts exist.
+# 2026-12-11 (op-name borrowing): ops whose buffers are BORROWED, keyed by op
+# name rather than by number. Borrow-only-ness is a property of the operation,
+# not of its number (`read` is 0 on x86_64 and 63 on aarch64), so this one list
+# serves every target and cannot drift per architecture. The numeric
+# `synchronous_borrowing` list under [linux_x86_64] below stays as the disclosed
+# escape hatch for `SysCall#(N, ...)`.
+#
+# The analysis reads this list where the quoted op literal still exists (the
+# walker, not the solver): the constraint it emits carries no number, so the
+# verdict never depends on the target. An op absent from this list, or a
+# dynamic op name, stays capturing.
+#
+# 21 (access), 52 (getpeername), 96 (gettimeofday) and 229 (clock_getres) are
+# classified by number but have no row in config/syscall-table.toml, so they
+# cannot be spelled by name yet; their numeric form remains classified.
+borrowing_ops = [
+    "Accept", "Bind", "ClockGetTime", "Close", "Connect", "Exit",
+    "ExitGroup", "FStat", "GetEgid", "GetEuid", "GetGid", "GetPPid",
+    "GetPid", "GetRandom", "GetSockName", "GetSockOpt", "GetUid",
+    "Getrlimit", "LSeek", "Listen", "NanoSleep", "Open", "Openat", "Poll",
+    "Read", "ReadLink", "Recv", "RecvFrom", "SetSockOpt", "Shutdown",
+    "Socket", "SocketPair", "Write",
+]
+
 [linux_x86_64]
 # read, write, open, close, fstat, poll, lseek, access, nanosleep, getpid,
 # readlink, gettimeofday, getrlimit, getuid, getgid, geteuid, getegid,

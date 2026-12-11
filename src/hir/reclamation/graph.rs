@@ -195,6 +195,8 @@ impl Graph {
                 Constraint::Syscall(number, args) => {
                     self.syscall(number, &args);
                 }
+                // 2026-12-11: a borrowing syscall retains nothing.
+                Constraint::BorrowingSyscall(_) => {}
                 Constraint::EscapeContents(value) => {
                     let refs = self.contents(value);
                     self.escaped.extend(refs.iter());
@@ -233,6 +235,7 @@ impl Graph {
             Constraint::Store(base, value) => self.store(base, self.points[value].clone()),
             Constraint::CopyMemory(source, target) => self.store(target, self.contents(source)),
             Constraint::Syscall(..) => false,
+            Constraint::BorrowingSyscall(..) => false,
             Constraint::EscapeContents(_) => false,
             Constraint::FieldLoad(base, field, target) => {
                 let refs = self.field_contents(base, &field);

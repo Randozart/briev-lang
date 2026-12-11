@@ -59,6 +59,38 @@ fn effects() -> &'static Effects {
     })
 }
 
+/// 2026-12-11: named ops whose buffers are borrowed. `#[serde(transparent)]`
+/// keeps the file shape a plain list, following the `[write_sinks]` precedent.
+#[derive(serde::Deserialize)]
+#[serde(transparent)]
+struct BorrowingOps(BTreeSet<String>);
+
+fn borrowing_ops() -> &'static BorrowingOps {
+    static TABLE: std::sync::OnceLock<BorrowingOps> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let config: toml::Value =
+            toml::from_str(include_str!("../../../config/memory-effects.toml"))
+                .expect("bundled memory-effect table");
+        config
+            .get("borrowing_ops")
+            .cloned()
+            .and_then(|value| value.try_into().ok())
+            .unwrap_or(BorrowingOps(BTreeSet::new()))
+    })
+}
+
+/// The named form of [`syscall_borrows`]: an op listed here copies or reads its
+/// buffers during the call and retains nothing, so the caller's region may
+/// reclaim them. An unlisted op, or a dynamic op name, stays capturing —
+/// ignorance must never license reclamation.
+///
+/// The verdict is deliberately taken from the op NAME: keying it by number would
+/// force this analysis to carry per-arch tables, re-creating the duplication
+/// `config/syscall-table.toml` removed from the backend.
+pub(crate) fn op_borrows(op: &str) -> bool {
+    borrowing_ops().0.contains(op)
+}
+
 /// 2026-12-11: one verdict for both reclamation lanes. The AST graph and the HIR
 /// graph hold the same `constants` / `inexact_constants` shapes, so the table
 /// lives here once instead of in two hand-maintained `impl` bodies. A syscall
@@ -404,5 +436,108 @@ mod tests {
             plan.transfer_returns.contains("shadowed"),
             "the member shadows the free function and transfers its result: {plan:?}"
         );
+    }
+
+    fn plan_of(source: &str, live: &[&str]) -> super::super::ReclamationPlan {
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
+        let live = live.iter().map(|name| name.to_string()).collect();
+        super::super::analyze(&items, &live, None)
+    }
+
+    #[test]
+    fn a_named_borrowing_syscall_does_not_escape_its_buffer_contents() {
+        // 2026-12-11: the op-name form is the portable surface the syscall table
+        // exists for, and it was never classified — the first argument is a
+        // quoted literal, so the constraint's constant set stayed empty and the
+        // solver treated every named syscall as retaining. The walker now decides
+        // by op name, where the literal still exists.
+        let source = r#"
+            defn borrowed(fd: Int) -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                term SysCall#("Read",fd,buffer,32);
+            };
+            defn capturing(fd: Int) -> Int {
+                let inner: Ptr = Malloc#(8);
+                let buffer: Ptr = Malloc#(32);
+                Store#(buffer,inner,8);
+                term SysCall#("IoCtl",fd,buffer,32);
+            };
+        "#;
+        let plan = plan_of(source, &["borrowed", "capturing"]);
+        assert!(
+            plan.regions.contains("borrowed"),
+            "a named borrowing syscall retains nothing: {plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("capturing"),
+            "an unlisted op name must stay capturing: {plan:?}"
+        );
+    }
+
+    #[test]
+    fn named_and_numeric_spellings_of_the_same_op_agree() {
+        // The invariant that makes the named table safe: spellings of one op must
+        // not disagree about retention.
+        let source = r#"
+            defn named(fd: Int) -> Int {
+                let buffer: Ptr = Malloc#(32);
+                term SysCall#("Read",fd,buffer,32);
+            };
+            defn numeric(fd: Int) -> Int {
+                let buffer: Ptr = Malloc#(32);
+                term SysCall#(0,fd,buffer,32);
+            };
+        "#;
+        let plan = plan_of(source, &["named", "numeric"]);
+        assert!(plan.regions.contains("named"), "{plan:?}");
+        assert!(plan.regions.contains("numeric"), "{plan:?}");
+    }
+
+    #[test]
+    fn borrowing_op_names_resolve_and_agree_with_the_numeric_table() {
+        // Config hygiene with a floor: a name nobody can resolve, or a name whose
+        // number the numeric table does not classify, is a silent classification
+        // gap. `Openat` is the documented exception — it is the bug this list
+        // fixed (257 was absent from the numeric list while `open` was present).
+        let ops = toml::from_str::<toml::Value>(include_str!(
+            "../../../config/memory-effects.toml"
+        ))
+        .unwrap();
+        let table = toml::from_str::<toml::Value>(include_str!(
+            "../../../config/syscall-table.toml"
+        ))
+        .unwrap();
+        let x86 = table["x86_64"].as_table().expect("x86_64 section");
+        let numeric: BTreeSet<i64> = ops["linux_x86_64"]["synchronous_borrowing"]
+            .as_array()
+            .expect("numeric borrowing list")
+            .iter()
+            .filter_map(|value| value.as_integer())
+            .collect();
+        let names = ops["borrowing_ops"]
+            .as_array()
+            .expect("named borrowing list");
+        assert!(
+            names.len() >= 20,
+            "the named list must not be empty (found {})",
+            names.len()
+        );
+        for entry in names {
+            let op = entry.as_str().expect("op name");
+            let number = x86
+                .get(op)
+                .and_then(|row| row.get("n"))
+                .and_then(|n| n.as_integer())
+                .unwrap_or_else(|| panic!("{op} has no row in config/syscall-table.toml"));
+            assert!(
+                numeric.contains(&number) || op == "Openat",
+                "{op} = {number} is classified by name but not by number"
+            );
+        }
     }
 }

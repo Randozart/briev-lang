@@ -3,7 +3,12 @@
 **Date:** 2026-12-11
 **Predecessor:** `.opencode/plans/2026-12-11-type-facts-next-leg.md` (Steps 0–1 landed;
 `a030c870a`, `7168d5a84`, `1ec2edc4f`).
-**Status:** plan. No code changed.
+**Status:** plan, revised 2026-12-11 (Step 1 split into 1a/1b after research).
+No code changed.
+
+**Revision note:** the first draft said "add `257`", then "re-key the table". Both
+were wrong about where the work is. The name is dropped *before* the constraint is
+built, and the table exists twice. Steps 1a/1b below are the researched shape.
 
 ---
 
@@ -69,48 +74,67 @@ re-measure before touching emission (Rule 20: measure before you build).
 
 ## 3. Steps
 
-### Step 1 — classify borrowing by op name (the fix for both leaks)
+### Step 1a — one shared syscall-effect table (behaviour-neutral)
 
-- `config/memory-effects.toml`: replace the numeric `synchronous_borrowing` list
-  with an **op-name** list (`"Read"`, `"Write"`, `"Open"`, `"Openat"`, `"Close"`,
-  `"Fstat"`, `"Poll"`, `"Lseek"`, `"Getrandom"`, `"Recvfrom"`, …), derived from the
-  existing x86-64 list by number → name via `config/syscall-table.toml`.
-  `conditional_borrowing` becomes `op = "Sendto"` with the same `argument` /
-  `absent_mask` fields.
-- Keep a `[linux_x86_64]` numeric list as the **disclosed escape hatch** for
-  `SysCall#(N, …)`, so numeric calls behave exactly as today.
-- `src/analysis/reclamation/socket_effects.rs`: load both shapes; `syscall_borrows`
-  gains an op-name entry point. The callers (`analysis/reclamation.rs:442`,
-  `hir/reclamation/graph.rs:279`) consult the **op name first** when the first
-  argument is a quoted constant, and fall back to the constant-set path for a
-  numeric argument. No behaviour change for numeric calls.
-- **Both lanes**, or the drift assert fires (the HIR/AST reclamation parity gate —
-  the same trap as the `walk.rs` list edit).
+*Research finding (PLAN, 2026-12-11): the table, its loader, and `syscall_borrows`
+exist **twice**, verbatim.*
 
-**Implementation detail discovered before coding (2026-12-11):** the constraint
-does **not** carry the op name today —
+| | AST lane | HIR lane |
+|---|---|---|
+| `struct Effects` / `Conditional` | `socket_effects.rs:8-44` | `hir/reclamation/graph.rs:677-691` |
+| `fn effects()` (hardcodes `config["linux_x86_64"]`) | `socket_effects.rs:49` | `hir/reclamation/graph.rs:693` |
+| `syscall_borrows` | `socket_effects.rs:69` | `hir/reclamation/graph.rs:606` |
 
-```rust
-// src/analysis/reclamation.rs:105
-Syscall(Node, Vec<Node>),        // (number-node, args) -- no name
+The `Constraint` enum itself is **shared** (`analysis/reclamation.rs:105`; the HIR
+graph imports it at `graph.rs:7`), so only the table is duplicated — and adding
+`borrowing_ops` to two loaders by hand is exactly the drift trap that bit the
+`walk.rs` reflection lists twice. Dedupe first, then extend once.
 
-// src/analysis/reclamation/walk.rs:1672
-.push(Constraint::Syscall(*number, args[1..].to_vec()));
-```
+- Move `Effects`/`Conditional`/`effects()`/`syscall_borrows` body into one
+  `pub(crate)` free function that takes the constant/inexact sets explicitly
+  (`&impl Index<Node, Output = BTreeSet<i64>>`, `&BTreeSet<Node>`), so both graph
+  types delegate without a trait.
+- HIR `syscall_borrows` becomes a one-line delegation; delete the HIR loader.
+- Acceptance: **behaviour-neutral** — 19 pins byte-identical, the reclamation lib
+  suites and `hir_reclamation_parity` unchanged, `git diff --stat` touching only
+  these two files. Land on its own; it is mechanical and low risk.
 
-so Step 1 is a **schema change in both reclamation lanes**, not only a config
-change: `Constraint::Syscall` gains `op: Option<String>`, and its construction and
-every match site follow (`analysis/reclamation.rs:105,331,396,954,1366`,
-`hir/reclamation/graph.rs:279,606`, `analysis/reclamation/solver_tests.rs:95`, the
-HIR walker, plus two test fixtures that build the constraint directly). Estimated
-~40 lines of mechanical churn across the two lanes before the config work starts.
-Both lanes must move in one commit or the HIR/AST parity assert fires.
+### Step 1b — classify borrowing by op name (the fix for both leaks)
 
-**Gate:** new test `named_syscall_borrows_its_buffers` (a `SysCall#("Read", …)`
-buffer must not be marked escaping — assert via `memcheck` or the reclamation
-plan, not by eyeballing IR); existing `escape_free_ownership`,
-`hir_reclamation_parity`, `publish_reclamation`, `reclamation_runtime`, plus
-`gate.sh quick`.
+*Research finding: `resolve_syscall_number` is backend-only
+(`backend/llvm/intrinsics.rs:3044`), and the analysis walkers receive only
+`&[Node]` (`intrinsic_or_unknown` at `walk.rs:1625`, `hir/.../walk.rs:1694`), so the
+op-name literal is already lost by the time `Constraint::Syscall` is pushed
+(`walk.rs:1672`, `hir/.../walk.rs:1731`). Do **not** give the analysis a
+name→number map: that map is per-arch and would recreate the duplication the
+syscall-wave removed. Decide the predicate where the literal still exists.*
+
+- `config/memory-effects.toml`: a new **target-neutral top-level** section, following
+  the existing `[write_sinks]` precedent:
+  `borrowing_ops = ["Read", "Write", "Open", "Openat", "Close", "Fstat", ...]`,
+  derived from the current x86-64 numeric list via `config/syscall-table.toml`.
+  The numeric `synchronous_borrowing` list stays as the disclosed escape hatch.
+- New constraint arm `Constraint::BorrowingSyscall(Vec<Node>)` meaning "these
+  arguments are borrowed and nothing escapes" — no number, no name, so it is
+  arch-independent by construction.
+- Walker (both lanes), in the `Expr::Call` arm **before** converting arguments:
+  when the callee is `SysCall#` and `args[0]` is a string literal listed in
+  `borrowing_ops`, convert `args[1..]`, push `BorrowingSyscall(values)`, and return
+  `graph.unknown_value()` (identical to what `intrinsic_or_unknown` returns). Every
+  other case falls through to today's numeric path unchanged.
+- Solver/graph impls (both lanes): `BorrowingSyscall(_) => false` — nothing
+  escapes, mirroring the `borrowed` early return in `Syscall`.
+- **Deferred, recorded:** op-name `Sendto` keeps the conditional mask rule only in
+  numeric form; the named form stays *capturing* (conservative). Reclaiming it needs
+  the conditional rule to be name-keyed too — a later step, not a blocker.
+
+**Gate:** `named_borrowing_syscall_does_not_escape_its_buffer`,
+`named_unlisted_syscall_retains_its_buffer` (ignorance must never license
+reclamation), `named_and_numeric_syscall_agree` (both lanes, same verdict),
+`borrowing_op_names_resolve_in_the_syscall_table` (config hygiene, floor = the
+set's size, so an empty list fails), plus `escape_free_ownership`,
+`hir_reclamation_parity`, `publish_reclamation`, `reclamation_runtime`, and
+`gate.sh quick --timeout-seconds 3200`.
 
 ### Step 2 — re-measure, then decide about the region
 
@@ -162,6 +186,9 @@ reasons, a stale-record check, and a non-zero floor.
 6. **The switch changes no emission.** → `ir_skeleton_sweep` (19 pins)
 7. **No name-based ownership check outside the primordial table.** →
    `no_name_based_ownership_checks`
+8. **One syscall-effect table.** Neither lane may carry its own loader after 1a.
+   → `single_syscall_effect_table` (assert both lanes resolve a sentinel number and
+   a sentinel op identically, so a re-divergence fails)
 
 ## 5. Verification
 
@@ -179,7 +206,7 @@ step, land with `git fetch` + `git push origin HEAD:main`.
 | Risk | Mitigation |
 |---|---|
 | Re-keying the table changes escape verdicts across stdlib | keep the numeric path intact (invariant 3); gate on the reclamation suites + tier1 corpus |
-| Only one lane is updated | the HIR/AST parity assert is the tripwire; update both files in the same commit |
+| Only one lane is updated | 1a removes the duplication instead of guarding it; 1b adds one arm to each of two impls, and the parity assert remains the tripwire |
 | The op-name list is transcribed by guesswork | derive it from the existing x86-64 numbers via `config/syscall-table.toml`, and assert every listed name resolves there |
 | Step 2 is skipped and the region gets blamed again | Step 2 is a measurement gate, not a suggestion; the 20 MB was already mis-attributed twice |
 | Stage 3 drifts on `kind_of` | `owned_kind` first; the 19-pin gate stops the switch on any movement |
