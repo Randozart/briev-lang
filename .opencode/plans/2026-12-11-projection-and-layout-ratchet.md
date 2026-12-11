@@ -3,7 +3,25 @@
 **Date:** 2026-12-11
 **Predecessors:** `2026-12-10-type-facts-storage-class.md` Stage 4,
 `2026-12-11-type-facts-next-leg.md` Step 5.
-**Status:** plan. Census measured (§1); no code changed.
+**Status:** the intrinsic is LANDED; the stdlib migration and the ratchet remain.
+
+**Landed (2026-12-11).** `StringData#(s) -> Ptr<Bit<8>>` is wired end to end:
+signature + both name lists (`intrinsic_signatures.rs`), the backend emitter
+(`emit_string_data`, a `getelementptr` past the `[len: i64]` header),
+the normalizer's supported-set, the interpreter arm, and SPEC §15.2. The
+interpreter's heap-backed String has the SAME `[len][bytes]` layout, so the arm
+is `addr + 8` and the two lanes agree by construction; a host-bytes value is
+**refused** rather than given an address that aliases nothing.
+
+**Gate, and its disproof.** `tests/projections.rs::string_data_matches_the_header_arithmetic`
+runs two programs — one through the projection, one through `(s as Data) as Int + 8`
+— and asserts identical stdout (65, the first byte of "AB", so the comparison
+cannot pass on two empty outputs). Forcing the emitter's offset to 0 fails it with
+"the projection must address the same byte as the header arithmetic".
+
+**Not done here, deliberately:** migrating the 52 `as Data` sites. Each needs its
+own classification (data pointer vs a genuinely different field), and the count
+only decreases meaningfully with the ratchet in place to keep the gain.
 
 ---
 

@@ -2681,6 +2681,15 @@ the old length across. Only **lower bounds at or below zero** are decidable from
 it: `term::Length >= 0` proves; `== 1`, an upper bound, or a comparison against
 another handle's length is content/length-algebra reasoning and stays out.
 
+**String data region.** `StringData#(s)` returns the `String`'s byte region as a
+`Ptr<Bit<8>>` — the address of the first byte after the length prefix, which is a
+compiler-owned layout fact. It is a **projection**, not an escape hatch: a program
+that wants a `String`'s bytes reads them through this rather than casting the
+handle to `Data`, adding the header offset, and loading. A projection keeps the
+layout knowledge in one place; the arithmetic spread it across every caller.
+The result is pointer-typed, so it flows into `Load#`, `Copy#`, or a `Ptr<T>`
+parameter without a cast round trip.
+
 **Per-field results.** A tuple result is proved component-wise: each element is
 bound as `term.N`, and a bare `term` names the **first** component (the same
 convention the call gate uses). A field that contradicts the body still refutes —

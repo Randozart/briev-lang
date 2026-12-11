@@ -46,6 +46,9 @@ pub fn emit_intrinsic_call(
         // scan (a computed property, so an intrinsic; `::Length` is the stored
         // byte count).
         "CharCount#" => return emit_char_count(backend, out, v, args, indent),
+        // 2026-12-11: the String data region. One layout site: a String handle is
+        // a pointer to [len: i64][bytes], so the region starts at byte 8.
+        "StringData#" => return emit_string_data(backend, out, v, args, indent),
         "Alloc#" => return emit_alloc(backend, out, v, args, indent, analysis_id),
         "Free#" => return emit_free(backend, out, v, args, indent),
         "Now#" => {
@@ -2013,6 +2016,31 @@ fn emit_free(
     BTypedRegister {
         name: v.to_string(),
         ty: Type::void(),
+    }
+}
+
+/// 2026-12-11: `StringData#(s)` — the bytes after the length prefix.
+///
+/// The result is a POINTER (not an Int), so the call site hands it straight to
+/// `Load#`/`Copy#`/a `Ptr<T>` parameter without a cast round trip. This is the
+/// projection that lets stdlib stop writing `(s as Data) as Int + 8`.
+fn emit_string_data(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &str,
+    args: &[Expr],
+    indent: &str,
+) -> BTypedRegister {
+    let handle = backend.emit_expr(out, &args[0], indent);
+    writeln!(
+        out,
+        "{}{} = getelementptr inbounds i8, ptr {}, i64 8",
+        indent, v, handle.name
+    )
+    .ok();
+    BTypedRegister {
+        name: v.to_string(),
+        ty: Type::ptr(Type::bits(8)),
     }
 }
 

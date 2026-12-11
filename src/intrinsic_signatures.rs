@@ -719,6 +719,18 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
         // 2026-08-12 (Iterable protocol): the UTF8 CHAR count of a String —
         // a COMPUTED property (the scan), so it is an intrinsic, not
         // reflection. `::Length` is the stored byte count (SPEC §17.1).
+        // 2026-12-11: `StringData#(s)` — the String's [len][bytes] data region.
+        // The header is a compiler fact, so the +8 offset lives in the backend
+        // instead of in every stdlib site that wrote `(s as Data) as Int + 8`
+        // (52 such sites; see .opencode/plans/2026-12-11-projection-and-layout-ratchet.md).
+        // Pointer-typed, so call sites need no ptrtoint/inttoptr round trip.
+        "StringData#" => Some(Signature {
+            name: "StringData#",
+            parameters: vec![("s", Type::string())],
+            return_kind: ReturnKind::Exact(Type::ptr(Type::bits(8))),
+            observable: false,
+            variadic: false,
+        }),
         "CharCount#" => Some(Signature {
             name: "CharCount#",
             parameters: vec![("s", Type::string())],
@@ -1492,6 +1504,7 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "Copy#",
     "Fill#",
     "CharCount#",
+    "StringData#",
     "Length#",
     "ToInt#",
     "ToFloat#",

@@ -57,6 +57,26 @@ pub fn execute_intrinsic(
             let chars = bytes.iter().filter(|b| (**b & 0xC0) != 0x80).count();
             Ok(Value::int(chars as i64))
         }
+        // 2026-12-11: `StringData#(s)` — the bytes after the length prefix.
+        // The interpreter's heap-backed String uses the SAME [len: i64][bytes]
+        // layout as codegen, so the projection is the address + 8 and the two
+        // lanes agree by construction. A host-bytes value has no address;
+        // materializing one would invent storage the program never allocated,
+        // so it is refused rather than answered with an address that aliases
+        // nothing.
+        "StringData#" => {
+            let s = args.first().ok_or_else(|| {
+                crate::errors::RuntimeError::HeapError("StringData# takes one argument".into())
+            })?;
+            match s {
+                Value::Atom(Atom::Int(addr)) if *addr > 0 => Ok(Value::Data((*addr as u64) + 8)),
+                _ => Err(crate::errors::RuntimeError::HeapError(
+                    "StringData# requires a heap-backed String: a host-bytes value has no \
+                     data address"
+                        .into(),
+                )),
+            }
+        }
         // 2026-08-14 (UOL §6b): the collection-op intrinsic forms — value
         // parity with the codegen's op-member dispatch. A collection is a
         // `Value::Product` (fields = the element sequence or the collection's

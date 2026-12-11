@@ -72,6 +72,9 @@ QUICK_INTEGRATIONS = (
     # lib/std, all `Free#` of the String header they were about to return).
     # Compiled-here-and-run, ~7s.
     "escape_free_ownership",
+    # 2026-12-11: projection intrinsics (StringData#): execution equality against
+    # the header arithmetic it replaces.
+    "projections",
     # 2026-12-10 (type-facts plan S2): `::StorageClass` — compile-time constant,
     # NotMaterialized is a real answer, and a declared coll may report it.
     "storage_class_reflection",

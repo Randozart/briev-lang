@@ -184,6 +184,9 @@ fn build_supported_ops() -> HashSet<String> {
         "Store#",
         "Copy#",
         "Fill#",
+        // 2026-12-11: the String data region — emit_string_data lowers it as a
+        // getelementptr past the [len: i64] header.
+        "StringData#",
         // 2026-08-27 (Slice C): typed volatile MMIO access.
         "VolatileLoad#",
         "VolatileStore#",
