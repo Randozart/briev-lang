@@ -19,8 +19,8 @@
 // TO UNDO: delete this module, restore the two functions to `coll_scaffold`, and
 // return `owned_storage` to its `is_string`/`is_list` helpers.
 
-use crate::ast::top::TypeDefSlot;
 use crate::ast::Type;
+use crate::ast::top::TypeDefSlot;
 use std::collections::HashMap;
 
 /// The storage the compiler chooses for a `coll` (SPEC §8.10 — "storage is
@@ -266,6 +266,41 @@ pub fn owns_heap_storage(ty: &Type, shapes: &impl TypeShapes) -> Ownership {
     }
 }
 
+/// Which release primitive a released owner needs.
+///
+/// This is a REPRESENTATION distinction, deliberately not part of `Ownership`:
+/// two types can both own heap storage and still need different releases (a
+/// `String` frees a header; a growable `coll` goes through `coll_destroy`, an
+/// object free plus an arena-aware data free). `owns_heap_storage` collapses
+/// that on purpose — it answers "must I release this?", this answers "how?".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OwnedKind {
+    /// `String`: a header plus its bytes.
+    Str,
+    /// A growable `coll`: object free + arena-aware data free.
+    Lst,
+}
+
+/// The release kind for a value of this type, or `None` when it owns nothing.
+///
+/// Derived, never name-matched: the primordial table decides `Str`, a declared
+/// `coll` with growable storage decides `Lst`. The direction is conservative —
+/// `Inline` and `Unknown` both return `None`, so a classifier gap can only skip
+/// an optimisation, never call the wrong releaser.
+pub fn owned_kind(ty: &Type, shapes: &impl TypeShapes) -> Option<OwnedKind> {
+    if owns_heap_storage(ty, shapes) != Ownership::Owned {
+        return None;
+    }
+    let name = match ty {
+        Type::Custom(n) | Type::Applied(n, _) | Type::Generic(n, _) => n,
+        _ => return None,
+    };
+    if primordial_ownership(name) == Some(Ownership::Owned) {
+        return Some(OwnedKind::Str);
+    }
+    shapes.is_coll(name).then_some(OwnedKind::Lst)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,24 +328,52 @@ mod tests {
         let mut colls = HashSet::new();
 
         // struct ListBuffer<T> { data: Ptr<T> }
-        nested.insert("ListBuffer".into(), vec![("data".into(), Type::Ptr(Box::new(Type::int())))]);
+        nested.insert(
+            "ListBuffer".into(),
+            vec![("data".into(), Type::Ptr(Box::new(Type::int())))],
+        );
         // coll obj List<T> { inner: ListBuffer<T> }
-        slots.insert("List".into(), vec![slot("inner", Type::Custom("ListBuffer".into()))]);
+        slots.insert(
+            "List".into(),
+            vec![slot("inner", Type::Custom("ListBuffer".into()))],
+        );
         colls.insert("List".into());
 
         // coll struct Fixed<T, N> { data: T[N] }
-        slots.insert("Fixed".into(), vec![slot("data", Type::Vector(Box::new(Type::int()), vec![crate::ast::Dimension::Anonymous(4)]))]);
+        slots.insert(
+            "Fixed".into(),
+            vec![slot(
+                "data",
+                Type::Vector(
+                    Box::new(Type::int()),
+                    vec![crate::ast::Dimension::Anonymous(4)],
+                ),
+            )],
+        );
         colls.insert("Fixed".into());
 
         // A user-declared growable coll — no compiler change required.
-        slots.insert("Queue".into(), vec![slot("inner", Type::Custom("ListBuffer".into()))]);
+        slots.insert(
+            "Queue".into(),
+            vec![slot("inner", Type::Custom("ListBuffer".into()))],
+        );
         colls.insert("Queue".into());
 
         // A plain struct that happens to hold a Ptr — NOT a coll, so NOT owned.
-        slots.insert("Scratch".into(), vec![slot("p", Type::Ptr(Box::new(Type::int())))]);
-        nested.insert("Scratch".into(), vec![("p".into(), Type::Ptr(Box::new(Type::int())))]);
+        slots.insert(
+            "Scratch".into(),
+            vec![slot("p", Type::Ptr(Box::new(Type::int())))],
+        );
+        nested.insert(
+            "Scratch".into(),
+            vec![("p".into(), Type::Ptr(Box::new(Type::int())))],
+        );
 
-        Fake { slots, nested, colls }
+        Fake {
+            slots,
+            nested,
+            colls,
+        }
     }
 
     impl TypeShapes for Fake {
@@ -356,7 +419,10 @@ mod tests {
     #[test]
     fn string_owns_and_int_does_not() {
         let f = fake();
-        assert_eq!(owns_heap_storage(&Type::Custom("String".into()), &f), Ownership::Owned);
+        assert_eq!(
+            owns_heap_storage(&Type::Custom("String".into()), &f),
+            Ownership::Owned
+        );
         assert_eq!(
             owns_heap_storage(&Type::Custom("Int".into()), &f),
             Ownership::Unknown,
@@ -376,6 +442,44 @@ mod tests {
         assert_eq!(
             owns_heap_storage(&Type::Custom("NoSuchType".into()), &f),
             Ownership::Unknown
+        );
+    }
+    #[test]
+    fn owned_kind_distinguishes_string_from_growable_coll() {
+        // Two owned types, two releasers. A `String` frees a header; a growable
+        // coll goes through `coll_destroy`. Collapsing them (as `Ownership`
+        // deliberately does) would call the wrong release.
+        let shapes = fake();
+        assert_eq!(
+            owned_kind(&Type::Custom("String".into()), &shapes),
+            Some(OwnedKind::Str)
+        );
+        assert_eq!(
+            owned_kind(&Type::Generic("List".into(), vec![]), &shapes),
+            Some(OwnedKind::Lst)
+        );
+        // A user-declared growable coll: no compiler change required.
+        assert_eq!(
+            owned_kind(&Type::Custom("Queue".into()), &shapes),
+            Some(OwnedKind::Lst)
+        );
+    }
+
+    #[test]
+    fn owned_kind_is_none_for_everything_that_owns_nothing() {
+        // The conservative direction: `Inline` and `Unknown` both say "no
+        // release", so a classifier gap can never select a releaser.
+        let shapes = fake();
+        assert_eq!(
+            owned_kind(&Type::Custom("Fixed".into()), &shapes),
+            None,
+            "an inline coll has no separate allocation"
+        );
+        assert_eq!(owned_kind(&Type::Custom("Scratch".into()), &shapes), None);
+        assert_eq!(owned_kind(&Type::int(), &shapes), None);
+        assert_eq!(
+            owned_kind(&Type::Custom("NeverDeclared".into()), &shapes),
+            None
         );
     }
 }
@@ -405,7 +509,10 @@ mod storage_class_table_tests {
             let row = rows
                 .get(arm.table_name())
                 .unwrap_or_else(|| panic!("missing arm {}", arm.table_name()));
-            let n = row.get("n").and_then(|v| v.as_integer()).expect("each row needs n");
+            let n = row
+                .get("n")
+                .and_then(|v| v.as_integer())
+                .expect("each row needs n");
             assert_eq!(
                 n,
                 arm.number(),
