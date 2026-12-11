@@ -797,4 +797,3 @@ fn hosted_arena_is_mmap_backed_not_brk() {
         "the hosted arena must not emit a brk syscall (SYS_brk = 12):\n{ir}"
     );
 }
-

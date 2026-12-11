@@ -631,7 +631,10 @@ fn emit_scalar_read(
                 ));
             };
             if *k < 0 || *k as u64 >= fd.count {
-                return Err(format!("index {k} exceeds array '{fname}' with {} elements", fd.count));
+                return Err(format!(
+                    "index {k} exceeds array '{fname}' with {} elements",
+                    fd.count
+                ));
             }
             let t = match (fd.type_is_float, fd.elem_bytes) {
                 (true, 4) => "float",
@@ -643,7 +646,11 @@ fn emit_scalar_read(
                 _ => return Err(format!("unsupported host observation width for '{fname}'")),
             };
             let delta = *k as u64 * u64::from(fd.elem_bytes);
-            out.push_str(&format!("ABV_INDEX({t}, {}, {})", fd.offset + delta, fd.proj_offset + delta));
+            out.push_str(&format!(
+                "ABV_INDEX({t}, {}, {})",
+                fd.offset + delta,
+                fd.proj_offset + delta
+            ));
             Ok(())
         }
         other => Err(format!(
@@ -1173,7 +1180,9 @@ pub fn emit_runner_artifact(
     out.push_str(
         "    if (++guard > 2000000000L) { fprintf(stderr, \"briev: run cap reached\\n\"); return abv_fail(BRIEV_ABV_RUN_LIMIT); }\n",
     );
-    out.push_str("#ifdef BRIEV_ABV_PREPARED\n    if (abv_fault) return BRIEV_ABV_DEVICE_ERROR;\n#endif\n");
+    out.push_str(
+        "#ifdef BRIEV_ABV_PREPARED\n    if (abv_fault) return BRIEV_ABV_DEVICE_ERROR;\n#endif\n",
+    );
     out.push_str("    int fired = 0;\n");
     let mut done_label_used = false;
     // 2026-09-14 (gpu_schedule Phase 1): iterate the node DAG's

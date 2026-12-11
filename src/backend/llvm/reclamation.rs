@@ -177,7 +177,11 @@ impl ModuleLowering<'_> {
             if self.iteration_closed {
                 writeln!(self.output, "  call void @__briev_region_enter_closed(ptr %briev.region.frame, ptr %briev.region.closed)").ok();
             } else {
-                writeln!(self.output, "  call void @__briev_region_enter(ptr %briev.region.frame)").ok();
+                writeln!(
+                    self.output,
+                    "  call void @__briev_region_enter(ptr %briev.region.frame)"
+                )
+                .ok();
             }
         }
     }
@@ -195,8 +199,7 @@ impl ModuleLowering<'_> {
         self.entry = self.mode.is_some_and(|mode| mode != Mode::Inherit);
         self.transfer = name.is_some_and(|name| self.plan.transfer_returns.contains(name));
         self.header = None;
-        self.iteration_closed =
-            name.is_some_and(|name| self.plan.closed_regions.contains(name));
+        self.iteration_closed = name.is_some_and(|name| self.plan.closed_regions.contains(name));
         // 2026-12-06 (escape partitioning): a publisher whose stored values
         // are its own parameters exports them at entry, unlinking them from
         // every caller frame (see the plan field's note).
@@ -212,12 +215,7 @@ impl ModuleLowering<'_> {
             self.entry || name.is_some_and(|name| self.plan.mutating.contains(name));
         let scoped = matches!(
             self.mode,
-            Some(
-                Mode::Region
-                    | Mode::ClosedRegion
-                    | Mode::Iteration
-                    | Mode::ClosedIteration
-            )
+            Some(Mode::Region | Mode::ClosedRegion | Mode::Iteration | Mode::ClosedIteration)
         );
         let line = if scoped {
             strip_inline_attributes(line)
@@ -445,8 +443,7 @@ fn parameter_registers(header: &str) -> Vec<(String, String)> {
         let ty = match tokens.first() {
             Some(token) if *token == "ptr" => "ptr",
             Some(token)
-                if token.starts_with('i')
-                    && token[1..].chars().all(|c| c.is_ascii_digit()) =>
+                if token.starts_with('i') && token[1..].chars().all(|c| c.is_ascii_digit()) =>
             {
                 token
             }
@@ -703,7 +700,11 @@ fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
             )
             .ok();
             if closed_iteration {
-                writeln!(output, "  %briev.region.closed = alloca {{ ptr, ptr }}, align 8").ok();
+                writeln!(
+                    output,
+                    "  %briev.region.closed = alloca {{ ptr, ptr }}, align 8"
+                )
+                .ok();
             }
         }
         Mode::Barrier => {
@@ -882,8 +883,14 @@ attributes #0 = { norecurse }
             .nth(1)
             .and_then(|rest| rest.split("\n}").next())
             .expect("iter body");
-        assert!(!unlowered_body.contains("__briev_region_enter"), "{unlowered}");
-        assert!(!unlowered_body.contains("__briev_region_leave"), "{unlowered}");
+        assert!(
+            !unlowered_body.contains("__briev_region_enter"),
+            "{unlowered}"
+        );
+        assert!(
+            !unlowered_body.contains("__briev_region_leave"),
+            "{unlowered}"
+        );
         assert!(
             !unlowered_body.contains("%briev.region.frame"),
             "{unlowered}"
