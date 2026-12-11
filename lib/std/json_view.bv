@@ -7,6 +7,36 @@ defn json_view_valid(text: String) [true][term || !term] -> Bool {
     term is_ok(json_parse(text));
 };
 
+// A framed protocol can validate a range of a larger input without copying
+// the payload. The half-open end may precede more whitespace in the packet.
+defn json_view_ends_at(text: String, pos: Int, limit: Int)
+    [true][term || !term] -> Bool {
+    when pos < 0 || pos > limit || limit > text::Length { term false; };
+    foreach i in pos..limit {
+        when !json_space(char_at(text, i)) { term false; };
+    };
+    term true;
+};
+
+defn json_view_valid_span(text: String, start: Int, limit: Int)
+    [true][term || !term] -> Bool {
+    when start < 0 || limit <= start || limit > text::Length { term false; };
+    // A following digit or exponent can extend a numeric token past the
+    // requested boundary. Isolate that uncommon boundary before parsing.
+    when limit < text::Length && !json_space(char_at(text, limit)) {
+        term json_view_valid(text[start:limit]);
+    };
+    term json_view_value_ends_at(text, start, limit);
+};
+
+defn json_view_value_ends_at(text: String, start: Int, limit: Int)
+    [start >= 0][term || !term] -> Bool {
+    term match parse_value(text, start) {
+        Ok(f) => json_view_ends_at(text, f.pos, limit),
+        Err(_) => false,
+    };
+};
+
 // Skip one complete value, including any nested containers or quoted delimiters.
 defn json_view_end(text: String, start: Int) [true][term >= -1] -> Int {
     when start < 0 || start >= text::Length { term -1; };

@@ -17,6 +17,10 @@ node entry [beginprogram][true] {
     when json_view_first(text, json_view_member(text, root, "empty")) != -1 { endprogram 5; };
     when json_view_int(text, json_view_member(text, root, "fraction"), 9) != 9 { endprogram 6; };
     when json_view_member(text, -1, "x") != -1 || json_view_string(text, -1) != "" { endprogram 7; };
+    let packet = "x [1,2]  next";
+    when !json_view_valid_span(packet, 1, 8) || json_view_valid_span(packet, 1, 6) { endprogram 8; };
+    when json_view_valid_span(packet, 1, 10) || json_view_valid_span(packet, 7, 9) { endprogram 9; };
+    when !json_view_valid_span("1234", 0, 2) || json_view_valid_span("1e3", 0, 2) { endprogram 10; };
     println!("json view passed");
     endprogram 0;
 };
