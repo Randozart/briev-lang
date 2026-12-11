@@ -12,7 +12,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use briev_compiler::library;
-use briev_compiler::target::{get_extension, BackendKind, TargetConfig};
+use briev_compiler::target::{BackendKind, TargetConfig, get_extension};
 use briev_compiler::vocab;
 use compile::BeastFilter;
 
@@ -150,43 +150,53 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         .unwrap_or("briev-compiler");
     writeln!(out, "Briev Compiler").ok();
     writeln!(out, "Usage:").ok();
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv>                 Compile a Briev source file",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} lsp                             Run the language server (stdio; VS Code extension)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} test <file|dir>                 Run *.bv tests (exit 0 passes; <name>.golden pins stdout)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --llvm           Emit LLVM IR only, no binary",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --config-dir <d>  Set config directory",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --out <dir>      Set output directory",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --backend <name> Select backend: llvm, circt, webstack, gpu, spirv, vulkan, ptx",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.rbv> --split          Emit separate web assets (default: one bundled HTML)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --emit-beast [stage]  Emit AST (.beast) / IR (.ir) snapshots",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --emit-hir             Emit canonical HIR at Typed/Provenanced",
         name
     );
@@ -200,124 +210,158 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} mermaid <file.bv>               Print a Mermaid reactor graph",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --no-std          Disable prelude (all prelude-family plugins)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --keep-all-defns  Emit every defn (diagnostic: liveness A/B)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --verify-bodies  Prove each txn/defn body satisfies its own [pre][post]",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --stdlib-path <p>   Set stdlib search path",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --disable-plugin <name>  Disable a system plugin by name",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --enable-plugin <name>   Enable only specific plugins",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --macro-budget <n>       Set instruction limit for macros (0 = unlimited)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --allow-read             Allow macros to read files",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --allow-write            Allow macros to write files",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --allow-run              Allow macros to execute shell commands",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --allow-sys-query        Allow macros to query host hardware",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --allow-net              Allow macros network access",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --dump-vfs               Print virtual filesystem contents after build",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --dump-traces            Print macro expansion traces after build",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --diff                   Show macro changes (dry-run, no output)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} targets                            List extension→target support rows",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --target <name>           Build for a specific target profile from folio.toml",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --accel-cpu-fallback <n>  Min work items for GPU dispatch; below n runs the CPU loop",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --sysquery <key=value>    Override a SysQuery$ result (repeatable, highest priority)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --sysquery-file <path>    Load SysQuery$ overrides from a key=value file",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} build <file.bv> --update-lockfile        Regenerate macro-lock.toml from plugin files",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} audit [file.bv]                Scan for $ intrinsic usage and capability requirements",
         name
     );
-    writeln!(out, "  {} check <file.bv>               Type-check only", name);
-    writeln!(out, 
+    writeln!(
+        out,
+        "  {} check <file.bv>               Type-check only",
+        name
+    );
+    writeln!(
+        out,
         "  {} check --validate <file.bv>    Type-check + validate emitted IR (no link)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} derive <file.bv>              Synthesize derivation blocks",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} derive --stochastic <file.bv> Synthesize + MCMC superoptimize (writes .opt.bv)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} accept <file.bv>              Fold synthesized bodies into source",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} library <file.bv>             Compile to .a library",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} export <file.bv> <lang> [--out <dir>]  Generate a GLUE bridge for <lang>",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} doc <file.bv>                  Generate HTML documentation from doc comments",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} link <library.so/a/o>         Analyze a foreign library for frgn declarations",
         name
     );
@@ -326,55 +370,71 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} link <program_runner.c>       Build a generated GPU runner executable",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} config list                   List available config profiles",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} config show                   Show active config profile",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} config set <name>             Switch to a config profile",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} config init <name>            Create a new config profile",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} bounty <file.bv>              Package a .bounty for install-time compilation",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} init <name>                   Create a new project",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} install-deps                 Download optional deps (z3, dwarfdump)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} install-highlighter [--vsix-only]  Build & install the syntax highlighter .vsix for VS Code / VSCodium",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} vocab [path]                 Emit the canonical language vocabulary manifest (default: stdout)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} grammar <path>               Regenerate the TextMate grammar keyword/type patterns from the vocab",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} fmt <file> [--stdout|--check]  Format a source file canonically (round-trip safe)",
         name
     );
-    writeln!(out, 
+    writeln!(
+        out,
         "  {} freshness                     Check the brievc binary is newer than src/ + config/ (stale-binary guard)",
         name
     );
-    writeln!(out, "  {} help                          Show this help", name);
+    writeln!(
+        out,
+        "  {} help                          Show this help",
+        name
+    );
 }
 
 /// 2026-08-05 (Phase 1): emit the canonical language vocabulary manifest for
@@ -1904,11 +1964,7 @@ fn find_changed_rbv(
     walk_rbv(dir, &mut newest);
     newest.and_then(
         |(mtime, path)| {
-            if mtime > *since {
-                Some(path)
-            } else {
-                None
-            }
+            if mtime > *since { Some(path) } else { None }
         },
     )
 }
@@ -1979,10 +2035,12 @@ fn run_reactor_view(args: &[String], proof: bool) -> Result<(), String> {
         return Err(format!("usage: brievc {command} <file.bv>"));
     };
     if !file.ends_with(".bv") || file.starts_with('-') {
-        return Err(format!("{command} needs a native .bv file. Use brievc {command} <file.bv>."));
+        return Err(format!(
+            "{command} needs a native .bv file. Use brievc {command} <file.bv>."
+        ));
     }
-    let source = std::fs::read_to_string(file)
-        .map_err(|error| format!("cannot read '{file}': {error}"))?;
+    let source =
+        std::fs::read_to_string(file).map_err(|error| format!("cannot read '{file}': {error}"))?;
     briev_compiler::pipeline::install_contract_gate_for_source(file);
     let report = if proof {
         briev_compiler::analysis::reactor_proof::from_source(file, &source)?
