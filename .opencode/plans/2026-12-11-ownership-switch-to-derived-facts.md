@@ -28,8 +28,24 @@ code with their reasoning):
    declarations the real pipeline receives from the stdlib. The pins confirm the
    real pipeline was never affected — the fixtures were.
 
-**Remaining from this plan:** invariant 5's corpus clause only. Full library suite
-4209/4209 after the switch.
+**Invariant 5 landed too** (`skipped_gap` at every derived-kind site, a gap line in
+`brievc memcheck`, and a per-commit sweep over the pinned + user-coll fixtures with
+a floor of 10 programs). Full library suite 4209/4209 after the switch.
+
+**The census alone was not enough — and the experiment proved it.** Forcing the
+derivation to fail (`kind_of -> None`) and re-running memcheck reported
+`releases inserted: 0, ownership gaps: 0` on a fixture that had emitted one
+release. The release never happened and *nothing recorded why*: the kind flows
+through the `owned` map, so a gap there was silent, and only the two direct
+release sites reported. That is the project's own failure mode — a gate that
+reports success by inspecting nothing.
+
+Fixed by (a) calling `skipped_gap` at every site that derives a kind, including
+the map inserts, and (b) a `debug_assert` in `kind_of` that an owned type always
+has a releaser, which the forced failure hit instantly with
+`an owned type must have a release kind: Applied("SampleSeries", ...)`. The
+assertion is the real tripwire in test builds; the census is the safety net for
+release builds, where assertions are off.
 
 ---
 

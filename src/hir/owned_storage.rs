@@ -601,7 +601,15 @@ fn kind_of(
     ty: &Type,
     shapes: &crate::hir::type_shapes::HirShapes,
 ) -> Option<OwnKind> {
-    crate::analysis::coll_storage::owned_kind(ty, shapes).map(OwnKind::of)
+    let kind = crate::analysis::coll_storage::owned_kind(ty, shapes).map(OwnKind::of);
+    // Structurally total: `owns_heap_storage` says Owned only for the primordial
+    // owned row (String -> Str) or a declared heap coll (-> Coll). A `None` here
+    // means the two derivations disagree, which is a compiler bug, not a case.
+    debug_assert!(
+        kind.is_some() || !owned_ty(ty, shapes),
+        "an owned type must have a release kind: {ty:?}"
+    );
+    kind
 }
 
 fn max_node(stmts: &[HirStmt]) -> u32 {
@@ -2199,11 +2207,13 @@ fn rewrite_list(
                                 // by its own selector temps only when it is
                                 // itself a selector result; otherwise re-own
                                 // it so scope end frees it exactly once.
-                                if let (HirExprKind::Identifier(n), Some(kind)) =
-                                    (&a.kind, kind)
-                                {
-                                    if !sel_results.contains(n) {
-                                        owned.insert(n.clone(), kind);
+                                if let HirExprKind::Identifier(n) = &a.kind {
+                                    match kind {
+                                        Some(kind) if !sel_results.contains(n) => {
+                                            owned.insert(n.clone(), kind);
+                                        }
+                                        Some(_) => {}
+                                        None => skipped_gap(n, ctx),
                                     }
                                 }
                                 continue;
@@ -2241,8 +2251,11 @@ fn rewrite_list(
                             // read (typically inside the following foreach),
                             // so an inline ReleaseOwned would be a
                             // use-after-free.
-                            if let Some(kind) = kind {
-                                owned.insert(tname.clone(), kind);
+                            match kind {
+                                Some(kind) => {
+                                    owned.insert(tname.clone(), kind);
+                                }
+                                None => skipped_gap(&tname, ctx),
                             }
                             pending_temp_stmts.push(let_insert);
                         }
@@ -2273,8 +2286,11 @@ fn rewrite_list(
                     // `coll_destroy`, freeing a stack address (SIGSEGV at -O3,
                     // "double free or corruption" at -O0). The `Assign` arm
                     // already gates on `own_flag`; mirror it here.
-                    if let Some(kind) = kind {
-                        owned.insert(name.clone(), kind);
+                    match kind {
+                        Some(kind) => {
+                            owned.insert(name.clone(), kind);
+                        }
+                        None => skipped_gap(name, ctx),
                     }
                 } else {
                     owned.remove(name);
@@ -2401,8 +2417,11 @@ fn rewrite_list(
                         );
                     fresh_vars.insert(n.clone(), fresh);
                     if fresh && own_flag {
-                        if let Some(kind) = kind {
-                            owned.insert(n.clone(), kind);
+                        match kind {
+                            Some(kind) => {
+                                owned.insert(n.clone(), kind);
+                            }
+                            None => skipped_gap(n, ctx),
                         }
                     } else {
                         owned.remove(n);

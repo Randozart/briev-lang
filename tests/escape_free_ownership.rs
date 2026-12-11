@@ -372,3 +372,84 @@ node main [beginprogram][true] {
         "returning an argument must not be reported as retention:\n{text}"
     );
 }
+
+/// 2026-12-11 (invariant 5): the ownership derivation must never leave the pass
+/// with an owned value it cannot name a releaser for.
+///
+/// A gap is not a conservative drop. The pass inserts no release for it — the
+/// wrong releaser corrupts the heap while a skipped release only leaks — but it
+/// records `GapNoKind` so the census can prove zero instead of the gap hiding
+/// among the intentional leaks. The sweep covers the pinned fixtures plus the
+/// user-declared colls, whose ownership was only just derived, with a floor on
+/// the number of programs inspected: a sweep that checks nothing must fail.
+#[test]
+fn no_ownership_gap_on_the_pinned_fixtures() {
+    let tier1 = std::path::Path::new("tests/tier1");
+    let load = std::path::Path::new("tests/fixtures/load");
+    let mut swept = 0usize;
+    let mut gaps = Vec::new();
+    for dir in [tier1, load] {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("bv") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            // The pinned set plus the two user-declared colls. Everything else is
+            // covered by the full gate; keeping the per-commit sweep narrow keeps
+            // it honest about being a subset.
+            let pinned = matches!(
+                name.as_str(),
+                "match_arm_binding_leak.bv"
+                    | "string_concat_probe.bv"
+                    | "unused_result_free.bv"
+                    | "nested_local_dominance.bv"
+                    | "enum_local_return.bv"
+                    | "enum_state_lifetime.bv"
+                    | "defer_tail_call.bv"
+                    | "arena_smoke.bv"
+                    | "arena_free_cast.bv"
+                    | "collection_index_store_gate.bv"
+                    | "fixed_collection_elements_gate.bv"
+            ) || name.contains("owned");
+            if !pinned {
+                continue;
+            }
+            let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+                .args(["memcheck", &path.to_string_lossy(), "--stdlib-path", "lib/std"])
+                .output()
+                .expect("spawn brievc memcheck");
+            let text = combined(&out);
+            assert!(
+                out.status.success(),
+                "memcheck failed for {name}: {text}"
+            );
+            swept += 1;
+            // The section is printed for every program; a program that emits no
+            // line at all would silently pass, so require the marker.
+            let marker = text
+                .lines()
+                .find(|l| l.contains("ownership gaps (owned but no named releaser)"))
+                .unwrap_or_else(|| panic!("{name}: the gap census did not run:\n{text}"));
+            let count: usize = marker
+                .rsplit(':')
+                .next()
+                .and_then(|n| n.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{name}: unparsable gap count: {marker}"));
+            if count > 0 {
+                gaps.push(format!("{name}: {count}"));
+            }
+        }
+    }
+    assert!(
+        swept >= 10,
+        "the sweep must inspect a meaningful subset, inspected {swept}"
+    );
+    assert!(
+        gaps.is_empty(),
+        "owned values with no named releaser (a derivation bug, not a leak by design): {gaps:?}"
+    );
+}

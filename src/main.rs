@@ -2273,6 +2273,11 @@ fn run_memcheck_cmd(args: &[String]) -> Result<(), String> {
     let mut undecided: Vec<&briev_compiler::hir::owned_storage::OwnedEvent> = Vec::new();
     let mut drops: Vec<&briev_compiler::hir::owned_storage::OwnedEvent> = Vec::new();
     let mut statics: Vec<&briev_compiler::hir::owned_storage::OwnedEvent> = Vec::new();
+    // 2026-12-11: a GAP is not a conservative drop. The pass believed the value
+    // owned storage and the derivation could not name a releaser, so it skipped
+    // the release. Reported separately and counted, so a corpus sweep can assert
+    // ZERO instead of the gap hiding among the intentional leaks.
+    let mut gaps: Vec<&briev_compiler::hir::owned_storage::OwnedEvent> = Vec::new();
     for e in &events {
         match &e.kind {
             briev_compiler::hir::owned_storage::OwnedEventKind::Release { .. } => releases += 1,
@@ -2280,11 +2285,16 @@ fn run_memcheck_cmd(args: &[String]) -> Result<(), String> {
                 undecided.push(e)
             }
             briev_compiler::hir::owned_storage::OwnedEventKind::Static => statics.push(e),
+            briev_compiler::hir::owned_storage::OwnedEventKind::GapNoKind => gaps.push(e),
             _ => drops.push(e),
         }
     }
     println!("=== memcheck — owned String/List locals ===");
     println!("  releases inserted: {releases}");
+    println!("  ownership gaps (owned but no named releaser): {}", gaps.len());
+    for e in &gaps {
+        println!("    {} in {}", e.name, e.function);
+    }
     if !undecided.is_empty() {
         println!(
             "  undecided owners ({}) — the pass could not prove freshness:",

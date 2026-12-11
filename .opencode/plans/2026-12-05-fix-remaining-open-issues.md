@@ -16,11 +16,7 @@ closing; **five reproduce** and need code.
 | **#201** fmt output fails to compile | **reproduces (new shape)** | `^^` is gone, but `fmt` now emits `[true][true]` for a contract-less defn and `brievc build` of that output fails: "the contract [true][true] asserts nothing" |
 | **#207** `compile_to_typed` skips desugar | **reproduces** | `brievc check` OK, `brievc test` → `undefined variable 'Color'` |
 | **#209** spurious `script_main` for `export defn` | **reproduces** | `has_other_defn` only matches `TopLevel::Definition` |
-| **#197** json rejects integers outside i64 | **fixed on main (`f8af9d7b0`)** | all five inputs → `ok=true`; close only, no code |
-
-**Re-verified at `f8af9d7b0`** (the commit the worktree was cut from): #213, #201,
-#207, #209 still reproduce; #197 now passes. The four remaining fixes are
-unchanged from the design below.
+| **#197** json rejects integers outside i64 | **reproduces** | `9223372036854775808` → `ok=false msg=[invalid_number]` |
 
 ## Root causes
 
