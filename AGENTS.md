@@ -207,6 +207,42 @@ Patches are unacceptable. There is no "go fast and break things."
     invented purely to give a map a lifetime; confidence = high (measured twice,
     in both directions).
 
+27. **A GATE LANDS WITH ITS DISPROOF (2026-12-11)**: Every new gate, ratchet or
+    invariant ships in the same commit as the experiment that makes it FAIL, and
+    the evidence goes in the commit message. A gate whose failure mode has never
+    been observed is not evidence — it is a green tick that launders risk, and it
+    will be believed precisely because it is cheap to pass.
+    - **Apply it to the gate, not only the feature.** Force the condition it
+      guards, run it, record the failure, then restore. If the forced failure
+      produces the *wrong* failure (no output, a skipped case, a count of zero
+      because nothing ran), the gate is broken: fix the instrumentation before
+      trusting the pass.
+    - **Give every gate a positive floor.** A count of zero must mean "the bad
+      thing did not happen", not "nothing was inspected". Pair it: the census of
+      the bad thing AND a floor on the work observed (files swept, releases
+      counted, callables reached). A test that asserts only `== 0` passes on an
+      empty input forever.
+    - **Prefer an assertion in the code path over a census beside it.** A census
+      only counts what reaches a reporting site; if a change silently stops the
+      work from reaching it, the census reads zero and looks healthy. Assert the
+      invariant where it is decided (`debug_assert!` in the derivation), and keep
+      the census as the release-build safety net.
+    - **Lesson record (2026-12-11)**: cue = a new `GapNoKind` census for
+      ownership derivation gaps; lesson = the first version reported
+      `0 gaps / 0 releases` when the derivation was deliberately broken, because
+      the release never happened and nothing recorded why; evidence = forcing
+      `kind_of -> None` turned a fixture with one release into zero releases and
+      zero gaps, while the `debug_assert` added afterwards fired immediately with
+      `an owned type must have a release kind: Applied("SampleSeries", …)`;
+      confidence = high (the disproof experiment is in the commit).
+    - **Corollary for probes**: when a fix depends on an assumption about the
+      *language* (can this be written at all?), probe it before implementing.
+      The 2026-12-11 coll-refinement item was going to add parent-chaining code;
+      a three-file probe showed a coll cannot be a refinement parent at all, so
+      the deliverable became a pin with a control case instead of speculative
+      machinery.
+
+
 ## Performance Recovery Protocol
 
 When a benchmark is at/above parity but a mechanism made it faster before:
