@@ -153,7 +153,7 @@ pub struct TypecheckContext<'a> {
     fn_param_types: HashMap<String, Vec<Type>>,
     /// 2026-10-19 (contract tiers, Option 1): callee preconditions (name →
     /// param names + precondition) for the call-site proof gate.
-    fn_contracts: HashMap<String, crate::proof_engine::callgate::FnContract>,
+    fn_contracts: std::borrow::Cow<'a, HashMap<String, crate::proof_engine::callgate::FnContract>>,
     /// Compile-time constants (`const`/`export const`) with literal bodies.
     /// Call goals fold them before proving, so `syscall(SYS_OPEN, ..)` sees
     /// `2` rather than an opaque identifier.
@@ -255,7 +255,7 @@ impl<'a> TypecheckContext<'a> {
             type_members: HashMap::new(),
             type_params: HashMap::new(),
             fn_param_types: HashMap::new(),
-            fn_contracts: HashMap::new(),
+            fn_contracts: Default::default(),
             constant_defs: HashMap::new(),
             known_facts: Vec::new(),
             current_fn_name: None,
@@ -7975,7 +7975,7 @@ pub fn check_program_with_target(
         mctx.type_members = all_type_members.clone();
         mctx.type_params = all_type_params.clone();
         mctx.fn_param_types = fn_param_types.clone();
-        mctx.fn_contracts = fn_contracts.clone();
+        mctx.fn_contracts = std::borrow::Cow::Borrowed(&fn_contracts);
         // 2026-11-17: a member body must see the same callable-name set as a
         // top-level body. Without this, `defined_fns` was empty in a member
         // context, so any call that is not resolved through a return type —
@@ -8910,9 +8910,7 @@ fn make_typecheck_context<'a>(
     for (name, ty) in env.fn_return_types {
         ctx.fn_return_types.insert(name.clone(), ty.clone());
     }
-    for (name, contract) in env.fn_contracts {
-        ctx.fn_contracts.insert(name.clone(), contract.clone());
-    }
+    ctx.fn_contracts = std::borrow::Cow::Borrowed(env.fn_contracts);
     for name in env.optional_frgns {
         ctx.optional_frgns.insert(name.clone());
     }

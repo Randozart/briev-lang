@@ -39,13 +39,26 @@ pub(super) fn root_contents<S: Facts>(
     named: &BTreeMap<(Node, String), S>,
     root: Node,
 ) -> S {
-    let mut refs = memory[root].clone();
-    for ((owner, _), values) in named {
-        if *owner == root {
-            refs.union_with(values);
-        }
-    }
+    let mut refs = S::empty();
+    extend_root_contents(&mut refs, memory, named, root);
     refs
+}
+
+fn extend_root_contents<S: Facts>(
+    refs: &mut S,
+    memory: &[S],
+    named: &BTreeMap<(Node, String), S>,
+    root: Node,
+) {
+    refs.union_with(&memory[root]);
+    // Tuple keys sort first by owner. The empty string includes every field
+    // of this root, and the first different owner ends the contiguous range.
+    for ((owner, _), values) in named.range((root, String::new())..) {
+        if *owner != root {
+            break;
+        }
+        refs.union_with(values);
+    }
 }
 
 pub(super) fn field_contents<S: Facts>(
@@ -71,7 +84,7 @@ pub(super) fn contents<S: Facts>(
 ) -> S {
     let mut refs = S::empty();
     for root in points.iter() {
-        refs.union_with(&root_contents(memory, named, root));
+        extend_root_contents(&mut refs, memory, named, root);
     }
     refs
 }
@@ -82,6 +95,32 @@ pub(super) fn store<S: Facts>(points: &S, memory: &mut [S], refs: &S) -> bool {
         changed |= memory[root].union_with(refs);
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn root_lookup_includes_all_its_fields_and_only_its_fields() {
+        let memory: Vec<_> = (0..5)
+            .map(|node| {
+                let mut facts = NodeSet::new();
+                facts.insert(node);
+                facts
+            })
+            .collect();
+        let mut named = BTreeMap::new();
+        for (root, field, target) in [(0, "x", 5), (2, "", 6), (2, "β", 7), (4, "", 8)] {
+            let facts: &mut NodeSet = named.entry((root, field.into())).or_default();
+            facts.insert(target);
+        }
+        let expected = [vec![0, 5], vec![1], vec![2, 6, 7], vec![3], vec![4, 8]];
+        for (root, expected) in expected.iter().enumerate() {
+            let found: Vec<_> = root_contents(&memory, &named, root).iter().collect();
+            assert_eq!(&found, expected);
+        }
+    }
 }
 
 #[cfg(all(feature = "kani", feature = "kani_full"))]

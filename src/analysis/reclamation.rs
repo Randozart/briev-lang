@@ -515,8 +515,8 @@ impl Graph {
                     .insert(result, format!("returned aggregate from {name}"));
             }
         }
-        plan.publish_sites = self.publish_safety();
-        plan.closed_regions = self.closed_regions(&plan);
+        plan.publish_sites = self.publish_safety(&escaped);
+        plan.closed_regions = self.closed_regions(&plan, &escaped);
         plan
     }
 
@@ -524,29 +524,22 @@ impl Graph {
     /// receiver argument that is a bare local of the caller and does not escape
     /// that caller (not global-reachable, not returned). Only then may the
     /// caller's region own the published storage.
-    fn publish_safety(&self) -> BTreeMap<String, Vec<bool>> {
+    fn publish_safety(&self, escaped: &BTreeSet<Node>) -> BTreeMap<String, Vec<bool>> {
         self.publish_call_args
             .iter()
             .map(|(publisher, sites)| {
                 let safety = sites
                     .iter()
-                    .map(|(owner, local)| self.site_is_safe(owner, *local))
+                    .map(|(owner, local)| self.site_is_safe(owner, *local, escaped))
                     .collect();
                 (publisher.clone(), safety)
             })
             .collect()
     }
 
-    fn site_is_safe(&self, owner: &str, local: Option<Node>) -> bool {
+    fn site_is_safe(&self, owner: &str, local: Option<Node>, escaped: &BTreeSet<Node>) -> bool {
         let Some(local) = local else { return false };
-        let global_roots = self
-            .globals
-            .values()
-            .flat_map(|node| self.points[*node].iter());
-        if self
-            .reachable(global_roots.chain(self.escaped.iter().copied()))
-            .contains(&local)
-        {
+        if escaped.contains(&local) {
             return false;
         }
         let Some(callable) = self.callables.get(owner) else {

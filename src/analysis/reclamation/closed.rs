@@ -11,10 +11,14 @@ use super::{Graph, Node, ReclamationPlan};
 use std::collections::BTreeSet;
 
 impl Graph {
-    pub(super) fn closed_regions(&self, plan: &ReclamationPlan) -> BTreeSet<String> {
+    pub(super) fn closed_regions(
+        &self,
+        plan: &ReclamationPlan,
+        escaped: &BTreeSet<Node>,
+    ) -> BTreeSet<String> {
         plan.regions
             .iter()
-            .filter(|name| self.is_closed_region(name, plan))
+            .filter(|name| self.is_closed_region(name, plan, escaped))
             .cloned()
             .collect()
     }
@@ -24,7 +28,12 @@ impl Graph {
     /// global storage and external escape roots. The closure must include a
     /// barrier (otherwise the ordinary region proof already suffices) and must
     /// not depend on an intrinsic whose helper effects are unmodeled.
-    fn is_closed_region(&self, name: &str, plan: &ReclamationPlan) -> bool {
+    fn is_closed_region(
+        &self,
+        name: &str,
+        plan: &ReclamationPlan,
+        escaped: &BTreeSet<Node>,
+    ) -> bool {
         let closure = self.call_closure(name, &BTreeSet::new());
         if closure.is_disjoint(&plan.barriers) && closure.is_disjoint(&self.growers) {
             return false;
@@ -41,12 +50,7 @@ impl Graph {
         if allocations.is_empty() {
             return false;
         }
-        let global_roots = self
-            .globals
-            .values()
-            .flat_map(|node| self.points[*node].iter());
-        let escaped = self.reachable(global_roots.chain(self.escaped.iter().copied()));
-        if !allocations.is_disjoint(&escaped) {
+        if !allocations.is_disjoint(escaped) {
             return false;
         }
         let callable = &self.callables[name];
