@@ -602,23 +602,15 @@ impl Graph {
         found
     }
 
-    /// Platform-configured synchronous borrowing (mirror of the AST table).
+    /// Platform-configured synchronous borrowing, shared with the AST lane
+    /// (2026-12-11: one table; the mirrored loader is gone).
     pub(super) fn syscall_borrows(&self, number: i64, args: &[Node]) -> bool {
-        let table = syscall_effects();
-        if table.synchronous_borrowing.contains(&number) {
-            return true;
-        }
-        table.conditional_borrowing.iter().any(|rule| {
-            let Some(argument) = args.get(rule.argument) else {
-                return false;
-            };
-            rule.number == number
-                && !self.inexact_constants.contains(argument)
-                && !self.constants[*argument].is_empty()
-                && self.constants[*argument]
-                    .iter()
-                    .all(|value| value & rule.absent_mask == 0)
-        })
+        crate::analysis::reclamation::socket_effects::syscall_borrows(
+            number,
+            args,
+            &self.constants,
+            &self.inexact_constants,
+        )
     }
 
     /// Mirror of `analysis::reclamation::socket_effects::bitwise_facts`.
@@ -673,33 +665,6 @@ impl Graph {
         }
         self.constants[result].extend(values);
     }
-}
-
-#[derive(serde::Deserialize)]
-struct Effects {
-    synchronous_borrowing: BTreeSet<i64>,
-    #[serde(default)]
-    conditional_borrowing: Vec<Conditional>,
-}
-
-#[derive(serde::Deserialize)]
-struct Conditional {
-    number: i64,
-    argument: usize,
-    absent_mask: i64,
-}
-
-fn syscall_effects() -> &'static Effects {
-    static TABLE: std::sync::OnceLock<Effects> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let config: toml::Value =
-            toml::from_str(include_str!("../../../config/memory-effects.toml"))
-                .expect("bundled memory-effect table");
-        config["linux_x86_64"]
-            .clone()
-            .try_into()
-            .expect("platform memory effects")
-    })
 }
 
 fn bitwise(operator: BinaryOpKind, lhs: i64, rhs: i64) -> i64 {

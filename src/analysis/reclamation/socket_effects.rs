@@ -59,6 +59,35 @@ fn effects() -> &'static Effects {
     })
 }
 
+/// 2026-12-11: one verdict for both reclamation lanes. The AST graph and the HIR
+/// graph hold the same `constants` / `inexact_constants` shapes, so the table
+/// lives here once instead of in two hand-maintained `impl` bodies. A syscall
+/// borrows its buffers when the platform table lists its number, or when a
+/// conditional rule's mask proves the flags cannot retain the pointer. Unknown
+/// numbers and unknown ops stay capturing.
+pub(crate) fn syscall_borrows(
+    number: i64,
+    args: &[Node],
+    constants: &[BTreeSet<i64>],
+    inexact_constants: &BTreeSet<Node>,
+) -> bool {
+    let table = effects();
+    if table.synchronous_borrowing.contains(&number) {
+        return true;
+    }
+    table.conditional_borrowing.iter().any(|rule| {
+        let Some(argument) = args.get(rule.argument) else {
+            return false;
+        };
+        rule.number == number
+            && !inexact_constants.contains(argument)
+            && !constants[*argument].is_empty()
+            && constants[*argument]
+                .iter()
+                .all(|value| value & rule.absent_mask == 0)
+    })
+}
+
 impl Graph {
     /// 2026-12-04: a write sink is observable but retains nothing; its
     /// helper family must root liveness without modelling argument escape.
@@ -66,22 +95,9 @@ impl Graph {
         write_sinks().intrinsics.contains(intrinsic)
     }
 
+    /// 2026-12-11: delegate to the shared table so the two lanes cannot diverge.
     pub(super) fn syscall_borrows(&self, number: i64, args: &[Node]) -> bool {
-        let table = effects();
-        if table.synchronous_borrowing.contains(&number) {
-            return true;
-        }
-        table.conditional_borrowing.iter().any(|rule| {
-            let Some(argument) = args.get(rule.argument) else {
-                return false;
-            };
-            rule.number == number
-                && !self.inexact_constants.contains(argument)
-                && !self.constants[*argument].is_empty()
-                && self.constants[*argument]
-                    .iter()
-                    .all(|value| value & rule.absent_mask == 0)
-        })
+        syscall_borrows(number, args, &self.constants, &self.inexact_constants)
     }
 
     /// 2026-11-05: prove composed flags without dropping pointer provenance.

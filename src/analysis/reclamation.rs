@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod closed;
 pub(crate) mod node_set;
 pub(crate) mod publication;
-mod socket_effects;
+pub(crate) mod socket_effects;
 pub(crate) mod storage;
 mod walk;
 use node_set::NodeSet;
