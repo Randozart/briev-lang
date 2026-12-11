@@ -284,11 +284,55 @@ non-zero floor.
 
 ## 5. Verification per step
 
+### 5.0 The rule this leg earned the hard way: inspect the LINKED BINARY
+
+**A claim about emission or behaviour is not verified by the `.ll` alone.** Twice
+on 2026-12-11 the unoptimized IR told one story and the compiled artifact told the
+truth:
+
+| Claim | `.ll` said | linked binary said |
+|---|---|---|
+| "the tail recursion is not loop-lowered, so frames leak" | `sample_repeatedly` self-calls, no backedge — looks unlowered | `nm` has no such symbol and `main` has 12 backward jumps — **LLVM TCO'd it**; the diagnosis was wrong until this was checked |
+| "the 4 KiB block is retained per call" | `Alloc#(4096)` → `__briev_region_malloc` | the same, confirmed after the TCO question was settled |
+
+`llc -O2` / raw `.ll` inspection does not reflect the `-O3 -flto` pipeline the
+harness uses (AGENTS.md's LTO lesson). For anything about what actually runs:
+
+```bash
+# does the symbol survive, and is there a loop?
+nm  <binary> | grep -E "<fn>"
+objdump -d <binary> | awk '/<fn>:/,/^$/' | grep -E "j[a-z]+ +[0-9a-f]+ <fn"
+
+# what does the program actually grow to? (no strace on this machine)
+#   temporary in-fixture print of before/after RSS, run the binary directly,
+#   then REVERT the fixture and confirm `git diff` is empty
+```
+
+`strace` is not installed here; do not plan an experiment that needs it.
+
+### 5.1 Per-step gates
+
 `cargo build --lib`; the targeted suites named above; `bash scripts/gate.sh quick
 --timeout-seconds 3200` (the internal default is 1800 s and the tier1 corpus alone
 takes ~1200 s); the conformance complement `cargo nextest run -p briev-compiler
 --lib -E 'test(~conformance_sweep)' --no-tests fail`. Commit per step; land with
 `git fetch` + `git push origin HEAD:main`.
+
+### 5.2 Rules learned in this leg, applied to every step
+
+- **Instrument before building.** The `BRIEV_SC_DEBUG` trace settled a
+  design-versus-bug question in one build; the temporary RSS print turned "a leak"
+  into "1.01 pages per call". Both were cheaper than the fix they informed.
+- **Nothing temporary ships.** A temp print is reverted in the same session and
+  `git diff` is confirmed empty before the next commit.
+- **Classify by evidence, not by the shape of the code.** Two hypotheses died in
+  front of the data (glibc arenas; tail lowering). Record the exonerations in
+  `BUGS.md` — they are as valuable as the cause.
+- **A config change is a behaviour change.** `Openat` → `synchronous_borrowing`
+  alters escape analysis for every file-opening program: it needs its own gate
+  run, not a tail-end append.
+- **Prefer the linked-artifact check over an argument** whenever the two can
+  disagree (TCO, LTO, inlining, constant folding).
 
 ## 6. Out of scope
 
