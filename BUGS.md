@@ -1,3 +1,30 @@
+## 2026-12-10 — `::StorageClass` loses a value's provenance through a local binding (OPEN, new)
+
+`let s: String = "x"; Print#(s::StorageClass);` reports the value's materialisation
+from the register-name map rather than from where the value was produced, so a
+literal bound to a local does NOT report `Static` while `"x"::StorageClass` does.
+
+### Root cause
+
+`::StorageClass` is emitted at the USE site (`src/backend/llvm/emit_expr.rs`), where
+the receiver expression is `Identifier("s")` — the literal is no longer visible.
+The fallback consults `fun.alloc_strategies`, which is keyed by **register name**:
+the exact shape Golden Rule 26 names ("the map says X, the emission says Y").
+During the first attempt at this mapping a literal was reported `HeapGrowable`
+because a same-named register had an allocation strategy recorded.
+
+### Fix (not yet made)
+
+Carry the materialisation fact **with the value**: record it when the value is
+defined (literal → Static, `Alloc#` result → the strategy chosen, call result →
+the callee's return provenance) and have the accessor read that record. The
+current shape-first order in the emitter (`literal` → `Static`, `call` →
+`Unknown`, else the map) is a mitigation: it is exact for direct expressions and
+conservative for locals, never wrong-by-claiming.
+
+Recorded rather than rushed: a per-value provenance channel is the same fix Rule
+26 prescribes for `reg_type_cache` and friends, and it should be built once, not
+per accessor.
 ## 2026-12-10 — eleven stdlib String builders freed the header they returned (FIXED, latent)
 
 `lib/std` carried eleven copies of the same eight-line shape:

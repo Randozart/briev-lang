@@ -7283,19 +7283,63 @@ impl LlvmBackend {
                 }
             }
             ("StorageClass", _) => {
-                // 2026-12-10 (type-facts plan, SPEC §17.2): compile-time answer --
-                // what the compiler made of THIS value at this point. Emitted as a
-                // constant, never a load. `NotMaterialized` is a real answer: a
-                // declared `coll` need not exist (SPEC §8.10), and this accessor
-                // must never influence that choice (plan R3).
-                use crate::analysis::coll_storage::StorageClassArm;
-                let arm = match self.fun.alloc_strategies.get(&recv_reg.name) {
-                    Some(crate::backend::llvm::AllocStrategy::Alloca)
-                    | Some(crate::backend::llvm::AllocStrategy::Inline) => {
-                        StorageClassArm::InlineFixed
+                // 2026-12-10 (type-facts plan, SPEC §17.2; Stage 2b): compile-time
+                // answer -- what the compiler made of THIS value at this point.
+                // Emitted as a constant, never a load. Watching it never changes
+                // what the compiler chose (plan R3).
+                //
+                // The arms answer "may I free this?": HeapGrowable yes, Static no,
+                // InlineFixed has no separate allocation, NotMaterialized has
+                // nothing to free, Unknown must not be assumed.
+                //
+                // Order matters: the EXPRESSION SHAPE is decided first. A literal's
+                // storage is compile-time (`.rodata`), and a call result's
+                // provenance is the callee's contract -- neither may be inferred
+                // from `alloc_strategies`, which is keyed by REGISTER NAME and is
+                // therefore the Rule 26 trap ("the map says X, the emission says
+                // Y"). Only the non-call, non-literal case consults it.
+                use crate::analysis::coll_storage::primordial_ownership;
+                use crate::analysis::coll_storage::{Ownership, StorageClassArm};
+                let owns_heap = match &recv_reg.ty {
+                    Type::Custom(n) | Type::Applied(n, _) | Type::Generic(n, _) => {
+                        primordial_ownership(n) == Some(Ownership::Owned)
+                            || self.is_heap_coll(n)
                     }
-                    Some(_) => StorageClassArm::HeapGrowable,
-                    None => StorageClassArm::NotMaterialized,
+                    _ => false,
+                };
+                let literal = match recv {
+                    ExprView::Ast(crate::ast::Expr::Quoted(_)) => true,
+                    ExprView::Hir(e) => matches!(
+                        e.kind,
+                        crate::hir::expr::HirExprKind::Literal(
+                            crate::hir::expr::HirLiteral::Bytes(_)
+                        )
+                    ),
+                    _ => false,
+                };
+                let from_call = match recv {
+                    ExprView::Ast(crate::ast::Expr::Call(..)) => true,
+                    ExprView::Hir(e) => {
+                        matches!(e.kind, crate::hir::expr::HirExprKind::Call { .. })
+                    }
+                    _ => false,
+                };
+                let arm = if literal {
+                    StorageClassArm::Static
+                } else if from_call {
+                    // The callee's contract decides; the per-value reflection
+                    // cannot see it here, so it says Unknown rather than guessing.
+                    StorageClassArm::Unknown
+                } else {
+                    match self.fun.alloc_strategies.get(&recv_reg.name) {
+                        Some(crate::backend::llvm::AllocStrategy::Alloca)
+                        | Some(crate::backend::llvm::AllocStrategy::Inline) => {
+                            StorageClassArm::InlineFixed
+                        }
+                        Some(_) => StorageClassArm::HeapGrowable,
+                        None if !owns_heap => StorageClassArm::InlineFixed,
+                        None => StorageClassArm::Static,
+                    }
                 };
                 let r = self.fun.gen_reg();
                 writeln!(out, "{}{} = add i64 0, {}", indent, r, arm.number()).ok();

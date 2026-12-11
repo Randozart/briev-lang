@@ -303,6 +303,21 @@ into the compiler. This is what lets the layout-arithmetic count actually fall,
 and it gives Wave 2 a projection to make borrowed instead of inventing one.
 Not part of Stage 2b's gates — it is the first task of the projection step.
 
+**B4 — known limitation found while implementing (recorded, not hidden).**
+`::StorageClass` is emitted at the USE site, where a value bound to a local is
+just `Identifier("s")`. The fact therefore cannot be read from the expression; the
+fallback is `fun.alloc_strategies`, keyed by **register name** — the very shape
+Rule 26 names. The first attempt reported a literal as `HeapGrowable` because a
+same-named register had a strategy recorded.
+
+The mapping is therefore ordered shape-first (literal → `Static`, call →
+`Unknown`, otherwise the map), which is exact for direct expressions and
+conservative for locals. The real fix is a per-value provenance channel (record
+the fact where the value is defined; read it at the accessor) — the same fix Rule
+26 prescribes for `reg_type_cache`, to be built once rather than per accessor.
+`BUGS.md` carries the OPEN entry. `storage_class_static_for_literals` uses the
+direct form (`Print#("hello"::StorageClass)`), which is the exact case.
+
 **Gates:** `storage_class_static_for_literals`, `scalar_reports_inline`,
 `storage_class_table_matches_variants` (now 5 rows), and the existing three
 unchanged. Plus: the decision record in `docs/architecture/type-facts.md` and

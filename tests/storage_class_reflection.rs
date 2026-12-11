@@ -17,9 +17,11 @@ use std::process::Command;
 
 /// Numbers from `config/storage-class.toml` (append-only).
 const NOT_MATERIALIZED: i64 = 1;
+const INLINE: i64 = 2;
 const HEAP_GROWABLE: i64 = 3;
+const STATIC: i64 = 5;
 
-const ARM_NUMBERS: [i64; 4] = [1, 2, 3, 4];
+const ARM_NUMBERS: [i64; 5] = [1, 2, 3, 4, 5];
 
 /// Write the program, build it into a fresh dir, run it, return stdout.
 fn build_and_run(tag: &str, src: &str) -> (String, String) {
@@ -93,10 +95,10 @@ node main [beginprogram][true] {
     );
 }
 
-/// Invariant: `NotMaterialized` is a real answer. A scalar has no storage of its
-/// own, and the program compiles and runs — no branch on the class is required.
+/// Invariant 15 (Stage 2b): a scalar's storage IS the value, so it reports
+/// `InlineFixed` — not `NotMaterialized`, which claims there is no storage.
 #[test]
-fn scalar_reports_not_materialized() {
+fn scalar_reports_inline() {
     let (stdout, _) = build_and_run(
         "scalar",
         r#"
@@ -109,8 +111,8 @@ node main [beginprogram][true] {
     );
     assert_eq!(
         stdout,
-        format!("{NOT_MATERIALIZED}"),
-        "a scalar has no storage of its own; expected NotMaterialized ({NOT_MATERIALIZED}), got {stdout:?}"
+        format!("{INLINE}"),
+        "a scalar's storage is inline; expected InlineFixed ({INLINE}), got {stdout:?}"
     );
 }
 
@@ -136,5 +138,26 @@ node main [beginprogram][true] {
     assert!(
         ARM_NUMBERS.contains(&arm),
         "a declared coll must report a valid StorageClass arm (one of {ARM_NUMBERS:?}), got {arm} in {stdout:?}"
+    );
+}
+
+/// Invariant 14 (Stage 2b): a string literal points at compile-time storage, so it
+/// reports `Static` — real storage that the program must NOT free. Before Stage 2b
+/// this said `NotMaterialized`, which claimed there was no storage at all.
+#[test]
+fn storage_class_static_for_literals() {
+    let (stdout, _) = build_and_run(
+        "literal",
+        r#"
+node main [beginprogram][true] {
+    Print#("hello"::StorageClass);
+    endprogram 0;
+}
+"#,
+    );
+    assert_eq!(
+        stdout,
+        format!("{STATIC}"),
+        "a literal's storage exists at compile time; expected Static ({STATIC}), got {stdout:?}"
     );
 }

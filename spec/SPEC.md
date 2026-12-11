@@ -4241,13 +4241,22 @@ Compile-time reflection occurs after semantic/layout freezing. Reflection-driven
 
 **`StorageClass` (implemented 2026-12-10).** `value::StorageClass` reports what the
 compiler made of this value — as a compile-time constant, never a load. Its arms
-are `NotMaterialized`, `InlineFixed`, `HeapGrowable`, `Unknown`, with
-**append-only** numbers (`config/storage-class.toml`), because a program may
+are `NotMaterialized`, `InlineFixed`, `HeapGrowable`, `Unknown` and `Static`,
+with **append-only** numbers (`config/storage-class.toml`), because a program may
 compare the value against a named constant.
 
 - `NotMaterialized` is a real answer: Briev has no canonical layout, and a
   declared `coll` need not exist — the compiler may fold or inline it away. It is
   deliberately distinct from `Unknown` ("the compiler could not tell").
+- `Static` means the storage exists at **compile time** — a string literal's
+  read-only data, a global — and is therefore **not the program's to free**.
+  `InlineFixed` has no separate allocation, and `NotMaterialized` has nothing to
+  free. Together the arms answer the one question with consequences: *may I free
+  this?*
+- **Known limitation (2026-12-10):** the answer is exact when the accessor is
+  applied to the expression that produced the value, but a value bound to a local
+  (`let s = "x"; s::StorageClass`) loses that provenance, because the fact is not
+  yet carried with the value. Reporting is then conservative rather than exact.
 - Its **phase** differs from `Bytes`/`Alignment`: storage class is a **semantic**
   fact derived from declarations, available before layout freezing, which is why
   the release and liveness passes read it. `Bytes` and `Alignment` are layout

@@ -28,3 +28,7 @@ NotMaterialized = { n = 1 }
 InlineFixed = { n = 2 }
 HeapGrowable = { n = 3 }
 Unknown = { n = 4 }
+# 2026-12-10 (Stage 2b): storage exists at COMPILE time (a string literal's
+# .rodata, a global). Real storage, not the program's to free. Previously
+# reported as NotMaterialized, which wrongly claimed there was none.
+Static = { n = 5 }

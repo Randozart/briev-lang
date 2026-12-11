@@ -49,6 +49,20 @@ into scalars has no storage of its own at that point. It is kept distinct from
 `Unknown` ("the compiler could not tell"), because the second must stay
 conservative.
 
+**The arms, and what they answer.** `InlineFixed` (storage is part of the value:
+scalars, inline `T[N]`, SSO — no separate free), `HeapGrowable` (an allocated block
+the program owns — freeable), `NotMaterialized` (the compiler folded the value away
+or never built storage — nothing to free), `Static` (storage exists at compile
+time: literals, globals — **not yours**), `Unknown` (cannot tell — must not be
+assumed). Together they answer the one question with consequences: *may I free
+this?* `Static` was added 2026-12-10 because reporting a literal as
+`NotMaterialized` claimed there was no storage when `.rodata` holds a fully
+materialised header.
+
+**Known limitation:** the answer is exact for the expression that produced the
+value; a value bound to a local loses that provenance, because the materialisation
+fact is not yet carried with the value (Rule 26's fix, not yet built).
+
 **Consequence, with a test:** release insertion runs before layout optimisation
 (`src/compile.rs`: analysis at `:1115`, layout at `:1267`), so it decides on the
 *declared* ownership. If the value is later dematerialised, the inserted release

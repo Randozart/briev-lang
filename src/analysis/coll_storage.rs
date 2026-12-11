@@ -175,6 +175,11 @@ pub trait TypeShapes {
 /// This is the FROZEN, per-point answer — what the compiler made of a value — and
 /// it may be `NotMaterialized`. It is deliberately a different fact from
 /// `Ownership` (see the module header).
+///
+/// The arms also answer the one question with consequences — *may I free this?*:
+/// `HeapGrowable` yes (the program owns it), `Static` no (compile-time storage),
+/// `InlineFixed` has no separate allocation, `NotMaterialized` has nothing to
+/// free, `Unknown` must not be assumed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum StorageClassArm {
     /// No storage of its own at this point: the compiler removed the collection
@@ -186,6 +191,12 @@ pub enum StorageClassArm {
     /// The compiler could not classify the value. Kept distinct from
     /// `NotMaterialized`: "I cannot tell" is not "there is nothing".
     Unknown = 4,
+    /// 2026-12-10 (Stage 2b): storage exists at COMPILE time — a string literal's
+    /// `.rodata`, a global, or any pointer the program did not allocate for this
+    /// value. The storage is real but NOT the program's to free.
+    /// This was previously reported as `NotMaterialized`, which claimed there was
+    /// no storage at all; that was factually wrong for literals.
+    Static = 5,
 }
 
 impl StorageClassArm {
@@ -195,11 +206,12 @@ impl StorageClassArm {
     }
 
     /// Every arm, for the table-sync gate.
-    pub const ALL: [StorageClassArm; 4] = [
+    pub const ALL: [StorageClassArm; 5] = [
         StorageClassArm::NotMaterialized,
         StorageClassArm::InlineFixed,
         StorageClassArm::HeapGrowable,
         StorageClassArm::Unknown,
+        StorageClassArm::Static,
     ];
 
     /// The name the config table uses for this arm.
@@ -209,6 +221,7 @@ impl StorageClassArm {
             StorageClassArm::InlineFixed => "InlineFixed",
             StorageClassArm::HeapGrowable => "HeapGrowable",
             StorageClassArm::Unknown => "Unknown",
+            StorageClassArm::Static => "Static",
         }
     }
 }
