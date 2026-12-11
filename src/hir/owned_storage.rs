@@ -4958,6 +4958,64 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
     }
 
     #[test]
+    fn every_growable_coll_releases_through_the_scaffold() {
+        // Invariant 9, and the tripwire for the premise that makes broadening
+        // `Owned` to user colls sound: EVERY heap coll releases through the
+        // scaffold's single generic releaser. A per-coll destroy operation does
+        // not exist today; if one is ever introduced, this test fails first --
+        // and the compiler must derive the releaser deliberately instead of
+        // calling coll_destroy on a type that declared its own.
+        //
+        // The emitter is the only file scanned: a per-type releaser would appear
+        // where releases are emitted. The needles are built with `concat!` so the
+        // test cannot match its own source.
+        let backend = include_str!("../backend/llvm/emit_hir_stmt.rs");
+        assert!(
+            backend.contains(concat!("@", "coll_destroy")),
+            "the coll release must go through the scaffold releaser"
+        );
+        for per_type in [concat!("@", "List_destroy"), concat!("op ", "Destroy")] {
+            assert!(
+                !backend.contains(per_type),
+                "a per-type coll releaser ({per_type}) does not exist; the ownership \
+                 derivation must carry it deliberately if it ever does"
+            );
+        }
+    }
+
+    #[test]
+    fn owned_storage_is_one_handle_slot() {
+        use crate::analysis::coll_storage::TypeShapes;
+
+        // Invariant 4: a heap coll's sequence member is a POINTER (growable) or
+        // a nested buffer holding one, so its handle is a single slot. That is
+        // what lets the release path and the backend's LLVM-type tail-loop gate
+        // (i64|ptr|boxed) agree about the same value.
+        let shapes = coll_shapes();
+        for ty in [
+            Type::Generic("List".to_owned(), vec![Type::int()]),
+            Type::Generic("Queue".to_owned(), vec![Type::int()]),
+        ] {
+            assert_eq!(
+                crate::analysis::coll_storage::owned_kind(&ty, &shapes),
+                Some(OwnedKind::Coll),
+                "a heap coll owns storage"
+            );
+            let name = match &ty {
+                Type::Generic(n, _) | Type::Custom(n) => n.clone(),
+                other => panic!("unexpected {other:?}"),
+            };
+            let slots = shapes.slots_of(&name).expect("declared slots");
+            let mode = crate::analysis::coll_storage::coll_storage_mode(slots, shapes.nested_map());
+            assert_eq!(
+                mode,
+                Some(crate::analysis::coll_storage::CollStorage::HeapGrowable),
+                "an owned coll is pointer-backed, i.e. one handle slot"
+            );
+        }
+    }
+
+    #[test]
     fn no_name_based_ownership_checks() {
         // Invariant 1, with a POSITIVE floor: the predicate must be found, and
         // no literal type comparison may remain. A gate that only asserts "no
