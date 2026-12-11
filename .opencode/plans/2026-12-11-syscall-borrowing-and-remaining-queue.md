@@ -7,6 +7,13 @@
 the remaining queue. The region investigation is retired — the measurement passed
 without touching emission.
 
+**Gate (final tree, `2256e4043`):** `gate.sh quick` PASS —
+`target/gate-results/20261211T183552Z-445614138e90/manifest.json` (library suite plus
+all 21 focused integration suites, including `ir_skeleton`'s 19 pins,
+`escape_free_ownership`, `memory_campaign` and `storage_class_reflection`; zero
+fail manifests). The one red step seen earlier in the day was the watchdog print
+stub's shared /tmp path, fixed in `2ce08ffff`.
+
 **Revision note:** the first draft said "add `257`", then "re-key the table". Both
 were wrong about where the work is. The name is dropped *before* the constraint is
 built, and the table exists twice. Steps 1a/1b below are the researched shape.
