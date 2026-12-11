@@ -504,14 +504,12 @@ mod tests {
         // number the numeric table does not classify, is a silent classification
         // gap. `Openat` is the documented exception — it is the bug this list
         // fixed (257 was absent from the numeric list while `open` was present).
-        let ops = toml::from_str::<toml::Value>(include_str!(
-            "../../../config/memory-effects.toml"
-        ))
-        .unwrap();
-        let table = toml::from_str::<toml::Value>(include_str!(
-            "../../../config/syscall-table.toml"
-        ))
-        .unwrap();
+        let ops =
+            toml::from_str::<toml::Value>(include_str!("../../../config/memory-effects.toml"))
+                .unwrap();
+        let table =
+            toml::from_str::<toml::Value>(include_str!("../../../config/syscall-table.toml"))
+                .unwrap();
         let x86 = table["x86_64"].as_table().expect("x86_64 section");
         let numeric: BTreeSet<i64> = ops["linux_x86_64"]["synchronous_borrowing"]
             .as_array()

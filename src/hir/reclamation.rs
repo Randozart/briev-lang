@@ -556,6 +556,26 @@ mod tests {
     }
 
     #[test]
+    fn plan_matches_ast_for_named_syscall_borrowing() {
+        // 2026-12-11: the portable `SysCall#("Read", …)` spelling borrows its
+        // buffers, and the unlisted name stays capturing. The AST test proves the
+        // verdict; this proves the HIR walker reaches it too, so the two lanes
+        // cannot drift on the new constraint.
+        plan_parity(
+            r#"
+            defn borrowed(fd: Int) -> Int {
+                let buffer: Ptr = Malloc#(32);
+                term SysCall#("Read",fd,buffer,32);
+            };
+            defn capturing(fd: Int) -> Int {
+                let buffer: Ptr = Malloc#(32);
+                term SysCall#("IoCtl",fd,buffer,32);
+            };
+        "#,
+        );
+    }
+
+    #[test]
     fn plan_matches_ast_for_iteration_regions() {
         // 2026-12-05 (#223): a direct self-tail recursion that drops a fresh
         // value is an iteration region (the tail-loop lowering is the

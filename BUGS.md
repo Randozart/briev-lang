@@ -1,4 +1,30 @@
-## 2026-12-11 — a 4 KiB region allocation inside a repeatedly-called helper is retained (OPEN)
+## 2026-12-11 — a 4 KiB region allocation inside a repeatedly-called helper is retained (FIXED, `544f35786`)
+
+**Resolution.** One cause explained both defects below: the op-name syscall
+spelling was never classified. `SysCall#("Read", …)` pushed
+`Constraint::Syscall(<node of the quoted literal>, args)`; the solver read that
+node's constant set, found it empty, and fell back to *capturing*. Every buffer
+given to a named syscall was therefore treated as retained, its `Alloc#` was
+never arena-materialised, and nothing reclaimed it per call.
+
+The fix decides in the walker — where the quoted literal still exists — against a
+target-neutral `borrowing_ops` list, emitting `Constraint::BorrowingSyscall`
+(no number, so no per-arch table enters the analysis). Evidence:
+
+- `repeated_scopes_preserve_bounded_tail_execution` now prints
+  `bounded_regions_ok`: RSS growth stayed under the fixture's own 128-page
+  ceiling across 5000 iterations (was **5060 pages ≈ 19.8 MB**).
+- With the verdict disabled the new regression test fails with exactly
+  `"region-owned allocation escapes the region"`; with it enabled it passes.
+- `Openat` (257) is now classified by name in both spellings; its absence from
+  the numeric list is pinned as the one documented exception in
+  `borrowing_op_names_resolve_and_agree_with_the_numeric_table`.
+
+The region-frame investigation this entry proposed is **not needed**: the region
+allocator was never at fault, and `__briev_region_finish` → `_leave` behaves as
+documented. Historical detail retained below.
+
+### Original report
 
 `tests/reclamation_runtime::repeated_scopes_preserve_bounded_tail_execution`
 fails with exit 3. Measured: `before = 569` pages, `after = 5629` over ~5034
@@ -30,7 +56,7 @@ let buf:  Int = Alloc#(4096) as Int;               // region_malloc(4096), never
 5060/5034 ≈ 1.01 page per call, so the retained unit is the **4096-byte
 `Alloc#`**, not the 17-byte C string (which would be ≈ 39 pages).
 
-### Second, independent defect found while measuring
+### Second, independent defect found while measuring (also fixed above)
 
 `Openat` is syscall **257** and is **absent** from
 `[linux_x86_64.synchronous_borrowing]` in `config/memory-effects.toml`, so
@@ -39,7 +65,7 @@ let buf:  Int = Alloc#(4096) as Int;               // region_malloc(4096), never
 leak with a one-line config fix, and it should be fixed on its own merits even
 though it is not the 20 MB.
 
-### Next step
+### Next step (superseded — see Resolution)
 
 Read the region frame protocol (`__briev_region_suspend` / `_malloc` / `_finish`
 / `_restore`) and determine why a frame entered and left once per call does not

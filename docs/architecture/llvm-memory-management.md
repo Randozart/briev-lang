@@ -1324,6 +1324,21 @@ requires an exact number: a known literal mixed with an unknown value or used in
 arithmetic is not evidence that the resulting number names a borrowing interface.
 The constant lattice propagates uncertainty as well as known alternatives.
 
+2026-12-11 (op-name borrowing): the same predicate applies to the portable
+spelling. `SysCall#("Read", …)` carries no number inside the analysis — the number
+is a target fact resolved at codegen (`resolve_syscall_number`) — so the walker
+decides by op name, where the quoted literal still exists, against the
+target-neutral `borrowing_ops` list in `config/memory-effects.toml`, and emits
+`Constraint::BorrowingSyscall`, which retains nothing. Borrow-only-ness is a
+property of the operation (`read` is 0 on x86_64 and 63 on aarch64), so one list
+serves every target and no per-arch table enters the analysis; the numeric list
+under `[linux_x86_64]` remains the disclosed escape hatch with unchanged
+verdicts. Before this, every named syscall fell back to capturing because the
+quoted literal has an empty constant set: the buffer's `Alloc#` was never
+arena-materialised and one 4 KiB unit leaked per call (BUGS.md 2026-12-11). The
+table, its loader and the verdict are shared with the HIR lane — one
+implementation, not a mirrored copy.
+
 Recursive functions inherit enclosing scopes rather than receiving a return
 epilogue that would prevent tail-call elimination. Proved nonrecursive scopes
 retain their frames in separate `noinline` calls. A generated-IR A/B established

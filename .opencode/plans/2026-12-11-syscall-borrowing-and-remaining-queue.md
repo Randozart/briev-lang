@@ -3,8 +3,9 @@
 **Date:** 2026-12-11
 **Predecessor:** `.opencode/plans/2026-12-11-type-facts-next-leg.md` (Steps 0–1 landed;
 `a030c870a`, `7168d5a84`, `1ec2edc4f`).
-**Status:** plan, revised 2026-12-11 (Step 1 split into 1a/1b after research).
-No code changed.
+**Status:** Steps 1a, 1b and 2 LANDED (`987c93fdb`, `544f35786`). Steps 3–5 are
+the remaining queue. The region investigation is retired — the measurement passed
+without touching emission.
 
 **Revision note:** the first draft said "add `257`", then "re-key the table". Both
 were wrong about where the work is. The name is dropped *before* the constraint is
@@ -74,7 +75,7 @@ re-measure before touching emission (Rule 20: measure before you build).
 
 ## 3. Steps
 
-### Step 1a — one shared syscall-effect table (behaviour-neutral)
+### Step 1a — one shared syscall-effect table (behaviour-neutral) — DONE `987c93fdb`
 
 *Research finding (PLAN, 2026-12-11): the table, its loader, and `syscall_borrows`
 exist **twice**, verbatim.*
@@ -99,7 +100,7 @@ graph imports it at `graph.rs:7`), so only the table is duplicated — and addin
   suites and `hir_reclamation_parity` unchanged, `git diff --stat` touching only
   these two files. Land on its own; it is mechanical and low risk.
 
-### Step 1b — classify borrowing by op name (the fix for both leaks)
+### Step 1b — classify borrowing by op name (the fix for both leaks) — DONE `544f35786`
 
 *Research finding: `resolve_syscall_number` is backend-only
 (`backend/llvm/intrinsics.rs:3044`), and the analysis walkers receive only
@@ -136,7 +137,7 @@ set's size, so an empty list fails), plus `escape_free_ownership`,
 `hir_reclamation_parity`, `publish_reclamation`, `reclamation_runtime`, and
 `gate.sh quick --timeout-seconds 3200`.
 
-### Step 2 — re-measure, then decide about the region
+### Step 2 — re-measure, then decide about the region — DONE (passed first try)
 
 Run `reclamation_bounded` and the temporary before/after RSS print (reverted
 afterwards, per §5.2 of the predecessor plan).

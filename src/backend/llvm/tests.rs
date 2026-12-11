@@ -14819,8 +14819,21 @@ fn run_with_print_stub(src: &str, test_tag: &str) -> String {
     let ir = backend.generate(&items, None);
     use std::process::Command;
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let rt = std::env::temp_dir().join(format!("briev_wd_stub_{}.c", test_tag));
+    // 2026-12-11: the stub used a predictable path shared by every process, so a
+    // parallel gate run could link against a file another process had removed
+    // ("error reading '/tmp/briev_wd_stub_ssa.c'"). Unique per process, and
+    // verified present at link time so the failure names the missing file.
+    let rt = std::env::temp_dir().join(format!(
+        "briev_wd_stub_{}_{}.c",
+        test_tag,
+        std::process::id()
+    ));
     std::fs::write(&rt, "#include <stdio.h>\n#include <stdint.h>\nint64_t __print_int(int64_t n) { printf(\"%ld\", (long)n); return 0; }\nint64_t __print_char(int64_t c) { putchar((int)c); return 0; }\nint64_t wait_for_trigger(void* s) { (void)s; return 0; }\nint64_t watchdog_fail(void* s) { (void)s; return -1; }\n").expect("write stub");
+    assert!(
+        rt.exists(),
+        "the print stub vanished before link: {}",
+        rt.display()
+    );
     let out = std::env::temp_dir().join(format!("briev_wd_{}_{}", test_tag, std::process::id()));
     let ll = out.with_extension("ll");
     let prelude = "declare i64 @__print_int(i64)\ndeclare i64 @__print_char(i64)\ndeclare void @wait_for_trigger(ptr)\ndeclare i64 @watchdog_fail(ptr)\n";
