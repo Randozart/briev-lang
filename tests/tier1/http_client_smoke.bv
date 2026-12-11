@@ -266,6 +266,15 @@ defn server_chunked_big(listener: Socket)
 };
 
 node entry [beginprogram][true] {
+    let source = buf_new(2);
+    let body = source.put_u8(0).put_u8(255);
+    when body.len < 0 || body.len > body.cap { endprogram 1; };
+    let packet = http_request_bytes("POST", "/", "localhost", "", body);
+    buf_free(body);
+    when Load#(packet.ptr + packet.len - 2, 1) != 0 || Load#(packet.ptr + packet.len - 1, 1) != 255 {
+        endprogram 1;
+    };
+    grow_free(packet);
     let listener: Socket = sock_tcp();
     let bound: Int = sock_bind_listen(listener, TEST_PORT, 8);
     when bound != 0 {

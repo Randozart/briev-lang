@@ -103,6 +103,18 @@ defn http_request(method: String, path: String, host: String, headers: String, b
     [term.len >= body::Length]
     -> GrowBuf
 {
+    let n: Int = body::Length;
+    let bytes: ByteBuf = ByteBuf { ptr: ((body as Data) as Int) + 8, len: n, cap: n };
+    term http_request_bytes(method, path, host, headers, bytes);
+};
+
+// Encode a borrowed byte buffer into an owned HTTP request. The caller may
+// reuse or release the body as soon as the function returns.
+defn http_request_bytes(method: String, path: String, host: String, headers: String, body: ByteBuf)
+    [body.len >= 0 && body.len <= body.cap]
+    [term.len >= body.len]
+    -> GrowBuf
+{
     let sink: GrowBuf = grow_new(256);
     let s0: GrowBuf = put_str(sink, method);
     let s1: GrowBuf = put_str(s0, " ");
@@ -112,9 +124,10 @@ defn http_request(method: String, path: String, host: String, headers: String, b
     let s5: GrowBuf = put_str(s4, "\r\n");
     let s6: GrowBuf = http_request_headers(s5, headers);
     let s7: GrowBuf = put_str(s6, "Content-Length: ");
-    let s8: GrowBuf = put_str(s7, body::Length as String);
+    let s8: GrowBuf = put_str(s7, body.len as String);
     let s9: GrowBuf = put_str(s8, "\r\nConnection: close\r\n\r\n");
-    term put_str(s9, body);
+    when body.len == 0 { term s9; };
+    term s9.put_bytes(body.ptr, body.len);
 };
 
 // http_request_headers - append the caller's header lines (each terminated by

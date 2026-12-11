@@ -30,6 +30,30 @@ obj StringBuilder {
     used: Int;   // bytes written so far (the logical length)
     cap: Int;    // bytes allocated (the physical capacity)
     chars: Int;  // UTF-8 codepoint count (the historic `len` semantics)
+
+    // Single-writer operations. All aliases observe the new storage and size.
+    defn reserve_append_space(needed: Int)
+        [needed >= 0][cap >= used + needed] {
+        let enough: Int = used + needed;
+        when enough > cap {
+            let new_cap: Int = cap * 2;
+            when enough > new_cap { new_cap = enough; };
+            let new_ptr: Int = Malloc#(new_cap) as Int;
+            Copy#(new_ptr, ptr, used);
+            Free#(ptr as Ptr);
+            ptr = new_ptr;
+            cap = new_cap;
+        };
+    };
+
+    // Copy from a disjoint source into already reserved space.
+    defn write_reserved_bytes(src: Int, count: Int, codepoints: Int)
+        [count >= 0 && codepoints >= 0 && used + count <= cap]
+        [used <= cap] {
+        when count > 0 { Copy#(ptr + used, src, count); };
+        used = used + count;
+        chars = chars + codepoints;
+    };
 };
 
 // ===== CONSTRUCTION =====
@@ -65,15 +89,9 @@ defn builder_ensure(builder: StringBuilder, needed: Int)
     when builder.used + needed <= builder.cap {
         term builder;
     };
-    let enough: Int = builder.used + needed;
-    let new_cap: Int = builder.cap * 2;
-    when enough > new_cap {
-        new_cap = enough;
-    };
-    let new_ptr: Int = Malloc#(new_cap) as Int;
-    Copy#(new_ptr, builder.ptr, builder.used);
-    Free#(builder.ptr as Ptr);
-    term StringBuilder { ptr: new_ptr, used: builder.used, cap: new_cap, chars: builder.chars };
+    let grown = StringBuilder { ptr: builder.ptr, used: builder.used, cap: builder.cap, chars: builder.chars };
+    grown.reserve_append_space(needed);
+    term grown;
 };
 
 // ===== APPEND OPERATIONS =====
@@ -97,6 +115,29 @@ defn append_str(builder: StringBuilder, s: String)
         cap: grown.cap,
         chars: grown.chars + CharCount#(s),
     };
+};
+
+// Append using this descriptor as the single writer. Returning the same
+// builder allows chaining without allocating a descriptor at each append.
+defn append_str_in_place(builder: StringBuilder, s: String)
+    [true][term.used >= builder.used && term.used >= s::Length && term.cap >= term.used]
+    -> StringBuilder
+{
+    let n: Int = s::Length;
+    builder.reserve_append_space(n);
+    builder.write_reserved_bytes(((s as Data) as Int) + 8, n, CharCount#(s));
+    term builder;
+};
+
+// Append a disjoint byte span whose codepoint count the caller already knows.
+defn append_bytes_in_place(builder: StringBuilder, src: Int, count: Int, codepoints: Int)
+    [count >= 0 && codepoints >= 0]
+    [term.used >= builder.used && term.used >= count && term.cap >= term.used]
+    -> StringBuilder
+{
+    builder.reserve_append_space(count);
+    builder.write_reserved_bytes(src, count, codepoints);
+    term builder;
 };
 
 // append_char - append one UTF-8 codepoint (1..4 bytes).
@@ -162,8 +203,8 @@ defn builder_to_string(builder: StringBuilder)
 
 // builder_free - release the builder's backing buffer. Call exactly once,
 // after the last to_string/builder_to_string and only when the builder will
-// not be reused. The buffer comes from Alloc# (not Malloc#), so it is tracked
-// by the region; this explicit free matters for escape-barrier callables.
+// not be reused. The backing buffer is allocated by Malloc# and is owned
+// by the caller until it is freed or consumed by into_string.
 // 2026-12-04 (#216 follow-up): terminal conversion sites that discard the
 // builder must release the backing; otherwise each completed builder retains
 // its buffer for the process lifetime.
