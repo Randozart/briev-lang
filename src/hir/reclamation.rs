@@ -63,7 +63,7 @@ pub(crate) fn constraints_for_test(
         index.universe = universe.clone();
     }
     if let Some(casts) = casts {
-        index.casts = casts.clone();
+        index.casts = std::rc::Rc::new(casts.clone());
     }
     walk::register(&mut index, program);
     if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
@@ -126,7 +126,7 @@ pub fn analyze(
     // invisible (find_path returns None), causing spurious barriers.
     for item in items {
         if let crate::ast::TopLevel::ProtocolDef(protocol) = item {
-            index.casts.register_protocol_def(protocol);
+            std::rc::Rc::make_mut(&mut index.casts).register_protocol_def(protocol);
         }
     }
     // 2026-12-05 (#223): mirror of the AST iteration-region prerequisite.

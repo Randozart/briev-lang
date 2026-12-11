@@ -3,70 +3,137 @@
 //===----------------------------------------------------------------------===//
 //! 2026-11-09: exact, sparse word sets for dense analysis node identifiers.
 //! Repeated points-to unions must not insert each individual fact into a tree.
-//! Ordered word keys retain deterministic traversal without allocating space for
+//! Ordered page keys retain deterministic traversal without allocating space for
 //! absent high identifiers. Replace only with an equally exact set abstraction.
 
-use std::collections::BTreeMap;
+// Four consecutive words share an index. A sparse high identifier costs one
+// page, while unions of dense alias sets scan adjacent words in memory.
+const PAGE_WORDS: usize = 4;
+const PAGE_BITS: usize = 64 * PAGE_WORDS;
+type Page = [u64; PAGE_WORDS];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct NodeSet {
-    words: BTreeMap<usize, u64>,
+pub(crate) struct NodeSet {
+    pages: Vec<(usize, Page)>,
     len: usize,
 }
 
 impl NodeSet {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 
-    pub(super) fn clear(&mut self) {
-        self.words.clear();
+    pub(crate) fn clear(&mut self) {
+        self.pages.clear();
         self.len = 0;
     }
 
-    pub(super) fn insert(&mut self, node: usize) -> bool {
-        let word = self.words.entry(node / 64).or_default();
-        let added = merge_word(word, 1u64 << (node % 64));
+    // Both inputs to a union are ordered. After a match the next source page
+    // often occupies the next slot, avoiding another search in dense regions.
+    fn page_slot(&mut self, index: usize, start: usize) -> usize {
+        if self.pages.get(start).is_some_and(|entry| entry.0 == index) {
+            return start;
+        }
+        match self.pages[start..].binary_search_by_key(&index, |entry| entry.0) {
+            Ok(offset) => start + offset,
+            Err(offset) => {
+                self.pages.insert(start + offset, (index, [0; PAGE_WORDS]));
+                start + offset
+            }
+        }
+    }
+
+    pub(crate) fn insert(&mut self, node: usize) -> bool {
+        let slot = self.page_slot(node / PAGE_BITS, 0);
+        let page = &mut self.pages[slot].1;
+        let added = merge_word(&mut page[node % PAGE_BITS / 64], 1 << (node % 64));
         self.len += added;
         added != 0
     }
 
-    pub(super) fn union_with(&mut self, other: &Self) -> bool {
-        let before = self.len;
-        for (index, bits) in &other.words {
-            self.len += merge_word(self.words.entry(*index).or_default(), *bits);
+    pub(crate) fn union_with(&mut self, other: &Self) -> bool {
+        let mut added = 0;
+        let mut cursor = 0;
+        for (index, source) in &other.pages {
+            let slot = self.page_slot(*index, cursor);
+            cursor = slot + 1;
+            let page = &mut self.pages[slot].1;
+            for (target, bits) in page.iter_mut().zip(source) {
+                added += merge_word(target, *bits);
+            }
         }
-        before != self.len
+        self.len += added;
+        added != 0
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.words.iter().flat_map(|(&index, &bits)| WordNodes {
-            base: index * 64,
-            bits,
+    pub(crate) fn subtract(&mut self, excluded: &Self) {
+        if excluded.pages.is_empty() {
+            return;
+        }
+        let mut removed = 0;
+        self.pages.retain_mut(|(index, page)| {
+            let Ok(slot) = excluded.pages.binary_search_by_key(index, |entry| entry.0) else {
+                return true;
+            };
+            for (word, mask) in page.iter_mut().zip(excluded.pages[slot].1) {
+                removed += (*word & mask).count_ones() as usize;
+                *word &= !mask;
+            }
+            page.iter().any(|bits| *bits != 0)
+        });
+        self.len -= removed;
+    }
+
+    pub(crate) fn extend_pending(&mut self, other: &Self, pending: &mut Vec<usize>) {
+        let mut added = 0;
+        let mut cursor = 0;
+        for (index, source) in &other.pages {
+            let slot = self.page_slot(*index, cursor);
+            cursor = slot + 1;
+            let page = &mut self.pages[slot].1;
+            for (offset, (word, bits)) in page.iter_mut().zip(source).enumerate() {
+                let fresh = bits & !*word;
+                added += merge_word(word, *bits);
+                pending.extend(WordNodes {
+                    base: index * PAGE_BITS + offset * 64,
+                    bits: fresh,
+                });
+            }
+        }
+        self.len += added;
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.pages.iter().flat_map(|(index, page)| {
+            page.iter()
+                .enumerate()
+                .flat_map(move |(offset, bits)| WordNodes {
+                    base: index * PAGE_BITS + offset * 64,
+                    bits: *bits,
+                })
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn contains(&self, node: &usize) -> bool {
-        self.words
-            .get(&(node / 64))
-            .is_some_and(|bits| bits & (1u64 << (node % 64)) != 0)
+    pub(crate) fn contains(&self, node: &usize) -> bool {
+        self.pages
+            .binary_search_by_key(&(node / PAGE_BITS), |entry| entry.0)
+            .is_ok_and(|slot| self.pages[slot].1[node % PAGE_BITS / 64] & (1 << (node % 64)) != 0)
     }
 }
 
-pub(super) fn merge_word(target: &mut u64, source: u64) -> usize {
+pub(crate) fn merge_word(target: &mut u64, source: u64) -> usize {
     let added = (source & !*target).count_ones() as usize;
     *target |= source;
     added
 }
 
-pub(super) struct WordNodes {
-    pub(super) base: usize,
-    pub(super) bits: u64,
+pub(crate) struct WordNodes {
+    pub(crate) base: usize,
+    pub(crate) bits: u64,
 }
 
 impl Iterator for WordNodes {
@@ -119,6 +186,41 @@ mod tests {
         first.clear();
         assert_eq!(first.len(), 0);
         assert_eq!(first.iter().next(), None);
+    }
+
+    #[test]
+    fn pending_contains_only_new_nodes_across_page_boundaries() {
+        let mut seen = NodeSet::new();
+        let mut incoming = NodeSet::new();
+        for node in [0, 63, 255, 512, usize::MAX] {
+            seen.insert(node);
+        }
+        for node in [0, 64, 255, 256, 511, 512, usize::MAX - 1] {
+            incoming.insert(node);
+        }
+        let mut pending = vec![42];
+        seen.extend_pending(&incoming, &mut pending);
+        assert_eq!(pending, [42, 64, 256, 511, usize::MAX - 1]);
+        seen.extend_pending(&incoming, &mut pending);
+        assert_eq!(pending.len(), 5);
+        assert_eq!(seen.len(), 9);
+        assert_eq!(seen.iter().count(), seen.len());
+    }
+
+    #[test]
+    fn subtraction_removes_partial_and_complete_pages() {
+        let mut nodes = NodeSet::new();
+        let mut excluded = NodeSet::new();
+        for n in [0, 5, 65, 256, 511, 512, usize::MAX] {
+            nodes.insert(n);
+        }
+        for n in [5, 64, 256, 511, usize::MAX] {
+            excluded.insert(n);
+        }
+        nodes.subtract(&excluded);
+        assert!(nodes.iter().eq([0, 65, 512]));
+        assert_eq!(nodes.len(), 3);
+        assert!(nodes.insert(256));
     }
 
     #[test]

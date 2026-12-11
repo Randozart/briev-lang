@@ -4,7 +4,7 @@
 //! shapes identical so the parity gate compares only Builder output.
 
 use super::super::program::HirCallable;
-use crate::analysis::reclamation::{Constraint, ReclamationPlan};
+use crate::analysis::reclamation::{Constraint, ReclamationPlan, node_set::NodeSet, storage};
 use crate::ast::{BinaryOpKind, Type};
 use crate::casting::graph::CastingGraph;
 use crate::type_universe::TypeUniverse;
@@ -22,10 +22,11 @@ pub(super) struct Callable {
 #[derive(Clone)]
 pub(super) struct Graph {
     pub(super) universe: TypeUniverse,
-    pub(super) casts: CastingGraph,
+    pub(super) casts: std::rc::Rc<CastingGraph>,
     pub(super) return_types: BTreeMap<String, Type>,
     pub(super) generics: BTreeMap<String, HirCallable>,
-    pub(super) bodies: BTreeMap<String, (Vec<(String, Type)>, Vec<super::super::stmt::HirStmt>)>,
+    pub(super) bodies:
+        BTreeMap<String, std::rc::Rc<(Vec<(String, Type)>, Vec<super::super::stmt::HirStmt>)>>,
     pub(super) built: BTreeSet<String>,
     pub(super) handle_returns: BTreeSet<String>,
     pub(super) default_encoding_targets: BTreeSet<String>,
@@ -35,14 +36,13 @@ pub(super) struct Graph {
     pub(super) points: Vec<NodeSet>,
     pub(super) constants: Vec<BTreeSet<i64>>,
     pub(super) inexact_constants: BTreeSet<Node>,
-    pub(super) memory: Vec<NodeSet>,
+    pub(super) memory: Vec<storage::RootMemory<NodeSet>>,
     /// 2026-11-12: backing-storage proxies recorded by collection growth. They
     /// model the storage a container owns: a container escaping must keep them
     /// reachable, but reading an element must not inherit them. Undo by storing
     /// them in `memory` again (the pre-2026-11-12 conflation that made scalar
     /// element reads look like their container escaped).
-    pub(super) container_storage: BTreeSet<Node>,
-    pub(super) named_memory: BTreeMap<(Node, String), NodeSet>,
+    pub(super) container_storage: NodeSet,
     pub(super) constraints: Vec<Constraint>,
     pub(super) allocation_owner: BTreeMap<Node, String>,
     pub(super) callables: BTreeMap<String, Callable>,
@@ -78,7 +78,7 @@ impl Default for Graph {
     fn default() -> Self {
         Self {
             universe: TypeUniverse::new(),
-            casts: CastingGraph::new(),
+            casts: std::rc::Rc::new(CastingGraph::new()),
             return_types: BTreeMap::new(),
             generics: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -92,8 +92,7 @@ impl Default for Graph {
             constants: Vec::new(),
             inexact_constants: BTreeSet::new(),
             memory: Vec::new(),
-            container_storage: BTreeSet::new(),
-            named_memory: BTreeMap::new(),
+            container_storage: NodeSet::new(),
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
             callables: BTreeMap::new(),
@@ -129,7 +128,7 @@ impl Graph {
         let node = self.points.len();
         self.points.push(NodeSet::new());
         self.constants.push(BTreeSet::new());
-        self.memory.push(NodeSet::new());
+        self.memory.push(Default::default());
         node
     }
 
@@ -150,7 +149,7 @@ impl Graph {
     /// storage; its self-edge preserves provenance through any number of
     /// field/raw loads before publication. Only boundary roots get it.
     pub(super) fn external_storage(&mut self, root: Node) {
-        self.memory[root].insert(root);
+        storage::seed_external(&mut self.memory, root);
     }
 
     pub(super) fn seed_incoming_storage(&mut self, owner: &str) {
@@ -241,12 +240,8 @@ impl Graph {
             }
             Constraint::FieldStore(base, field, value) => {
                 let mut changed = false;
-                for root in self.points[base].clone().iter() {
-                    changed |= self
-                        .named_memory
-                        .entry((root, field.clone()))
-                        .or_default()
-                        .union_with(&self.points[value]);
+                for root in self.points[base].iter() {
+                    changed |= self.memory[root].store_field(&field, &self.points[value]);
                 }
                 changed
             }
@@ -254,55 +249,21 @@ impl Graph {
     }
 
     fn contents(&self, base: Node) -> NodeSet {
-        let mut refs = NodeSet::new();
-        for root in self.points[base].iter() {
-            refs.union_with(&self.root_contents(root));
-        }
-        refs
+        storage::contents(&self.points[base], &self.memory, None)
     }
 
-    /// 2026-11-12: a load reads the *values* stored in the container, never the
-    /// container's own backing storage. Storage proxies stay reachable through
-    /// `root_contents` (so an escaping container keeps its storage alive) but
-    /// must not become the provenance of an element read, or a plain scalar
-    /// element would appear to alias its container and force an escape barrier.
     fn load_contents(&self, base: Node) -> NodeSet {
-        let mut refs = NodeSet::new();
-        for node in self.contents(base).iter() {
-            if !self.container_storage.contains(&node) {
-                refs.insert(node);
-            }
-        }
-        refs
-    }
-
-    fn root_contents(&self, root: Node) -> NodeSet {
-        let mut refs = self.memory[root].clone();
-        for ((owner, _), values) in &self.named_memory {
-            if *owner == root {
-                refs.union_with(values);
-            }
-        }
+        let mut refs = self.contents(base);
+        refs.subtract(&self.container_storage);
         refs
     }
 
     fn field_contents(&self, base: Node, field: &str) -> NodeSet {
-        let mut refs = NodeSet::new();
-        for root in self.points[base].iter() {
-            refs.union_with(&self.memory[root]);
-            if let Some(values) = self.named_memory.get(&(root, field.into())) {
-                refs.union_with(values);
-            }
-        }
-        refs
+        storage::contents(&self.points[base], &self.memory, Some(field))
     }
 
     fn store(&mut self, base: Node, refs: NodeSet) -> bool {
-        let mut changed = false;
-        for root in self.points[base].clone().iter() {
-            changed |= self.memory[root].union_with(&refs);
-        }
-        changed
+        storage::store(&self.points[base], &mut self.memory, &refs)
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
@@ -327,14 +288,7 @@ impl Graph {
     }
 
     pub(super) fn reachable(&self, roots: impl IntoIterator<Item = Node>) -> BTreeSet<Node> {
-        let mut found = BTreeSet::new();
-        let mut pending: Vec<_> = roots.into_iter().collect();
-        while let Some(root) = pending.pop() {
-            if found.insert(root) {
-                pending.extend(self.root_contents(root).iter());
-            }
-        }
-        found
+        storage::reachable(&self.memory, roots)
     }
 
     pub(super) fn plan(&self) -> ReclamationPlan {
@@ -384,15 +338,15 @@ impl Graph {
         for (name, callable) in &self.callables {
             self.classify(name, callable, &mut plan);
         }
-        plan.publish_sites = self.publish_safety();
-        plan.closed_regions = self.closed_regions(&plan);
+        plan.publish_sites = self.publish_safety(&escaped);
+        plan.closed_regions = self.closed_regions(&plan, &escaped);
         plan
     }
 
-    fn closed_regions(&self, plan: &ReclamationPlan) -> BTreeSet<String> {
+    fn closed_regions(&self, plan: &ReclamationPlan, escaped: &BTreeSet<Node>) -> BTreeSet<String> {
         plan.regions
             .iter()
-            .filter(|name| self.is_closed_region(name, plan))
+            .filter(|name| self.is_closed_region(name, plan, escaped))
             .cloned()
             .collect()
     }
@@ -400,7 +354,12 @@ impl Graph {
     /// A region is closed when every allocation owned by its complete call
     /// closure is unreachable from its return/incoming/global/external roots;
     /// the closure must include a barrier or a grower.
-    fn is_closed_region(&self, name: &str, plan: &ReclamationPlan) -> bool {
+    fn is_closed_region(
+        &self,
+        name: &str,
+        plan: &ReclamationPlan,
+        escaped: &BTreeSet<Node>,
+    ) -> bool {
         let closure = self.call_closure(name, &BTreeSet::new());
         if closure.is_disjoint(&plan.barriers) && closure.is_disjoint(&self.growers) {
             return false;
@@ -417,12 +376,7 @@ impl Graph {
         if allocations.is_empty() {
             return false;
         }
-        let global_roots = self
-            .globals
-            .values()
-            .flat_map(|node| self.points[*node].iter());
-        let escaped = self.reachable(global_roots.chain(self.escaped.iter().copied()));
-        if !allocations.is_disjoint(&escaped) {
+        if !allocations.is_disjoint(escaped) {
             return false;
         }
         let callable = &self.callables[name];
@@ -434,29 +388,22 @@ impl Graph {
         self.reachable(roots).is_disjoint(&allocations)
     }
 
-    fn publish_safety(&self) -> BTreeMap<String, Vec<bool>> {
+    fn publish_safety(&self, escaped: &BTreeSet<Node>) -> BTreeMap<String, Vec<bool>> {
         self.publish_call_args
             .iter()
             .map(|(publisher, sites)| {
                 let safety = sites
                     .iter()
-                    .map(|(owner, local)| self.site_is_safe(owner, *local))
+                    .map(|(owner, local)| self.site_is_safe(owner, *local, escaped))
                     .collect();
                 (publisher.clone(), safety)
             })
             .collect()
     }
 
-    fn site_is_safe(&self, owner: &str, local: Option<Node>) -> bool {
+    fn site_is_safe(&self, owner: &str, local: Option<Node>, escaped: &BTreeSet<Node>) -> bool {
         let Some(local) = local else { return false };
-        let global_roots = self
-            .globals
-            .values()
-            .flat_map(|node| self.points[*node].iter());
-        if self
-            .reachable(global_roots.chain(self.escaped.iter().copied()))
-            .contains(&local)
-        {
+        if escaped.contains(&local) {
             return false;
         }
         let Some(callable) = self.callables.get(owner) else {
@@ -771,71 +718,4 @@ pub(super) fn extend<T: Ord>(
     let before = target.len();
     target.extend(values);
     target.len() != before
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct NodeSet {
-    words: BTreeMap<usize, u64>,
-    len: usize,
-}
-
-impl NodeSet {
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.words.clear();
-        self.len = 0;
-    }
-
-    pub(super) fn insert(&mut self, node: usize) -> bool {
-        let word = self.words.entry(node / 64).or_default();
-        let added = merge_word(word, 1u64 << (node % 64));
-        self.len += added;
-        added != 0
-    }
-
-    pub(super) fn union_with(&mut self, other: &Self) -> bool {
-        let before = self.len;
-        for (index, bits) in &other.words {
-            self.len += merge_word(self.words.entry(*index).or_default(), *bits);
-        }
-        before != self.len
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.words.iter().flat_map(|(&index, &bits)| WordNodes {
-            base: index * 64,
-            bits,
-        })
-    }
-}
-
-fn merge_word(target: &mut u64, source: u64) -> usize {
-    let added = (source & !*target).count_ones() as usize;
-    *target |= source;
-    added
-}
-
-struct WordNodes {
-    base: usize,
-    bits: u64,
-}
-
-impl Iterator for WordNodes {
-    type Item = usize;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.bits == 0 {
-            return None;
-        }
-        let node = self.base + self.bits.trailing_zeros() as usize;
-        self.bits &= self.bits - 1;
-        Some(node)
-    }
 }

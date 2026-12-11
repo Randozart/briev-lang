@@ -22,12 +22,17 @@ impl TreeFacts {
             memory: graph
                 .memory
                 .iter()
-                .map(|set| set.iter().collect())
+                .map(|slot| slot.raw.iter().collect())
                 .collect(),
             named: graph
-                .named_memory
+                .memory
                 .iter()
-                .map(|(key, set)| (key.clone(), set.iter().collect()))
+                .enumerate()
+                .flat_map(|(root, slot)| {
+                    slot.fields
+                        .iter()
+                        .map(move |(field, set)| ((root, field.clone()), set.iter().collect()))
+                })
                 .collect(),
         }
     }
@@ -116,8 +121,18 @@ fn cyclic_memory_constraints_match_elementwise_fixed_point() {
         reference.solve(&graph.constraints);
         graph.solve();
         assert_eq!(TreeFacts::capture(&graph), reference, "seed {seed}");
+        for (root, slot) in graph.memory.iter().enumerate() {
+            let mut expected = reference.memory[root].clone();
+            expected.extend(reference.named_values(root, None));
+            assert!(
+                slot.contents().iter().eq(expected),
+                "seed {seed}, root {root}"
+            );
+        }
         let fixed = TreeFacts::capture(&graph);
-        assert!(!graph.propagate_once());
+        let constraints = graph.constraints.clone();
+        let mut fresh = vec![None; constraints.len()];
+        assert!(!graph.propagate_once(&constraints, &mut fresh));
         assert_eq!(TreeFacts::capture(&graph), fixed);
     }
 }
