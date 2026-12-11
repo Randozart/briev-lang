@@ -9752,6 +9752,11 @@ fn resolve_reflect(
         "Alignment" => Ok(Type::int()),
         // Frozen descriptor — the protocol category code.
         "Type" => Ok(Type::int()),
+        // 2026-12-10 (type-facts plan, SPEC §17.2): the frozen materialisation
+        // class. Compile-time; may be NotMaterialized because a declared `coll`
+        // need not exist (SPEC §8.10). Distinct from `Ownership`, which is a
+        // declaration fact the release passes read.
+        "StorageClass" => Ok(Type::int()),
         _ => {
             // The removed `Absolute` gets a targeted hint directing to `Abs#`.
             let hint = if target == "Absolute" {
@@ -9766,7 +9771,7 @@ fn resolve_reflect(
                 // Element, Available and Ready — three of the nine.
                 type_name: format!(
                     "unknown frame property — expected Length, Ptr, Size, Bytes, Alignment, Type, \
-                     Element, Available, or Ready{hint}"
+                     StorageClass, Element, Available, or Ready{hint}"
                 ),
             })
         }
@@ -13148,6 +13153,7 @@ node probe [true][true] {
             "Bytes",
             "Alignment",
             "Type",
+            "StorageClass",
             "Element",
             "Available",
             "Ready",

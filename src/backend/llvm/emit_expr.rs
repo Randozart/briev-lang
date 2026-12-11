@@ -7282,6 +7282,28 @@ impl LlvmBackend {
                     ty: Type::int(),
                 }
             }
+            ("StorageClass", _) => {
+                // 2026-12-10 (type-facts plan, SPEC §17.2): compile-time answer --
+                // what the compiler made of THIS value at this point. Emitted as a
+                // constant, never a load. `NotMaterialized` is a real answer: a
+                // declared `coll` need not exist (SPEC §8.10), and this accessor
+                // must never influence that choice (plan R3).
+                use crate::analysis::coll_storage::StorageClassArm;
+                let arm = match self.fun.alloc_strategies.get(&recv_reg.name) {
+                    Some(crate::backend::llvm::AllocStrategy::Alloca)
+                    | Some(crate::backend::llvm::AllocStrategy::Inline) => {
+                        StorageClassArm::InlineFixed
+                    }
+                    Some(_) => StorageClassArm::HeapGrowable,
+                    None => StorageClassArm::NotMaterialized,
+                };
+                let r = self.fun.gen_reg();
+                writeln!(out, "{}{} = add i64 0, {}", indent, r, arm.number()).ok();
+                TypedRegister {
+                    name: self.adapt_from_i64(out, indent, &r, &Type::int()),
+                    ty: Type::int(),
+                }
+            }
             ("Ptr", _) => {
                 // x::Ptr ≡ &x — reuse the address-of path.
                 match recv {

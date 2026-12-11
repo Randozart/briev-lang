@@ -491,7 +491,8 @@ impl<'a> Builder<'a> {
             // Closed value inspections (cannot resolve a callable by name):
             // walk the receiver only — same closed set as the AST twin.
             // Anything else keep-all.
-            "Size" | "Bytes" | "Alignment" | "Type" | "Length" | "Ptr" | "Ready" => {
+            "Size" | "Bytes" | "Alignment" | "Type" | "Length" | "Ptr" | "Ready"
+            | "StorageClass" => {
                 self.walk_expr(receiver, queue)
             }
             _ => self.keep_all = true,

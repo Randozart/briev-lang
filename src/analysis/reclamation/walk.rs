@@ -927,6 +927,7 @@ impl Builder<'_> {
                 if matches!(
                     name.as_str(),
                     "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment"
+                    | "StorageClass"
                 ) {
                     return self.graph.unknown_value();
                 }

@@ -2798,6 +2798,7 @@ fn is_scalar_reflect(name: &str) -> bool {
     matches!(
         name,
         "Length" | "Size" | "Count" | "Bytes" | "Bits" | "Capacity" | "Alignment"
+        | "StorageClass"
     )
 }
 

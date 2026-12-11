@@ -757,7 +757,10 @@ impl<'a> Builder<'a> {
                 }
             }
             Expr::Reflect(receiver, target, crate::ast::ReflectKind::CompileTime)
-                if matches!(target.as_str(), "Size" | "Bytes" | "Alignment" | "Type") =>
+                if matches!(
+                    target.as_str(),
+                    "Size" | "Bytes" | "Alignment" | "Type" | "StorageClass"
+                ) =>
             {
                 // 2026-10-22: these closed value inspections cannot resolve a
                 // callable by name. Pinning every imported definition emitted
@@ -1587,7 +1590,7 @@ mod tests {
 
     #[test]
     fn closed_reflection_inspections_keep_only_receiver_dependencies() {
-        for target in ["Size", "Bytes", "Alignment", "Type"] {
+        for target in ["Size", "Bytes", "Alignment", "Type", "StorageClass"] {
             let items = vec![
                 txn(
                     "main_node",

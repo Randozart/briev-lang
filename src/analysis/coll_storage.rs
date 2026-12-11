@@ -167,6 +167,52 @@ pub trait TypeShapes {
     fn is_coll(&self, name: &str) -> bool;
 }
 
+/// The arms `::StorageClass` can report (SPEC §17.2), with **append-only**
+/// discriminants: add new arms, never renumber (the pattern
+/// `config/syscall-table.toml` follows — `storage_class_table_matches_variants`
+/// fails if the table and this enum drift).
+///
+/// This is the FROZEN, per-point answer — what the compiler made of a value — and
+/// it may be `NotMaterialized`. It is deliberately a different fact from
+/// `Ownership` (see the module header).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StorageClassArm {
+    /// No storage of its own at this point: the compiler removed the collection
+    /// or never needed to build it. True whether it was folded away or was never
+    /// created, which is why it is not called "dematerialised".
+    NotMaterialized = 1,
+    InlineFixed = 2,
+    HeapGrowable = 3,
+    /// The compiler could not classify the value. Kept distinct from
+    /// `NotMaterialized`: "I cannot tell" is not "there is nothing".
+    Unknown = 4,
+}
+
+impl StorageClassArm {
+    /// The integer `x::StorageClass` evaluates to.
+    pub fn number(self) -> i64 {
+        self as i64
+    }
+
+    /// Every arm, for the table-sync gate.
+    pub const ALL: [StorageClassArm; 4] = [
+        StorageClassArm::NotMaterialized,
+        StorageClassArm::InlineFixed,
+        StorageClassArm::HeapGrowable,
+        StorageClassArm::Unknown,
+    ];
+
+    /// The name the config table uses for this arm.
+    pub fn table_name(self) -> &'static str {
+        match self {
+            StorageClassArm::NotMaterialized => "NotMaterialized",
+            StorageClassArm::InlineFixed => "InlineFixed",
+            StorageClassArm::HeapGrowable => "HeapGrowable",
+            StorageClassArm::Unknown => "Unknown",
+        }
+    }
+}
+
 /// Declared ownership rows for compiler-owned primordials.
 ///
 /// `String` is the only primordial that owns heap storage today; `Int`, `Bool`
@@ -318,5 +364,42 @@ mod tests {
             owns_heap_storage(&Type::Custom("NoSuchType".into()), &f),
             Ownership::Unknown
         );
+    }
+}
+
+#[cfg(test)]
+mod storage_class_table_tests {
+    use super::*;
+
+    /// Invariant 13: the config table and the compiler enum are in sync, and the
+    /// numbers are append-only (renumbering an arm would silently change what
+    /// every existing program comparing `::StorageClass` sees).
+    #[test]
+    fn storage_class_table_matches_variants() {
+        let table: toml::Value = toml::from_str(include_str!("../../config/storage-class.toml"))
+            .expect("config/storage-class.toml must parse");
+        let rows = table
+            .get("arms")
+            .and_then(|a| a.as_table())
+            .expect("config/storage-class.toml needs an [arms] table");
+
+        assert_eq!(
+            rows.len(),
+            StorageClassArm::ALL.len(),
+            "the table must have exactly one row per arm"
+        );
+        for arm in StorageClassArm::ALL {
+            let row = rows
+                .get(arm.table_name())
+                .unwrap_or_else(|| panic!("missing arm {}", arm.table_name()));
+            let n = row.get("n").and_then(|v| v.as_integer()).expect("each row needs n");
+            assert_eq!(
+                n,
+                arm.number(),
+                "arm {} is numbered {n} in config but {} in the compiler (append-only: never renumber)",
+                arm.table_name(),
+                arm.number()
+            );
+        }
     }
 }

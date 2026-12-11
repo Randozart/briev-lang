@@ -1,0 +1,30 @@
+# ===----------------------------------------------------------------------=== #
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# ===----------------------------------------------------------------------=== #
+# StorageClass arm -> number, for `x::StorageClass` (SPEC §17.2).
+#
+# THE COMPILER OWNS THE PICK; THE PROGRAM MAY ASK WHAT IT GOT. Briev has no
+# canonical layout, and a declared `coll` need not exist at all -- the compiler
+# may fold or inline it away. So `::StorageClass` answers what the compiler made
+# of this value AT THIS POINT, and `NotMaterialized` is a real answer.
+#
+# APPEND-ONLY. These numbers are quasi-ABI: a program may compare
+# `x::StorageClass` against a named constant. Renumbering an arm would silently
+# change the meaning of existing programs. New arms get new numbers; existing
+# arms are never reused or renumbered. `storage_class_table_matches_variants`
+# (src/analysis/coll_storage.rs) fails if this table and the compiler enum drift.
+#
+# The mapping from an allocation strategy is in the emitter
+# (src/backend/llvm/emit_expr.rs): Arena/Malloc/Config/Custom -> HeapGrowable,
+# Alloca/Inline -> InlineFixed, RingBuffer -> HeapGrowable, no recorded strategy
+# -> NotMaterialized.
+#
+# NotMaterialized is deliberately distinct from Unknown: "the compiler made
+# nothing of it here" is not "the compiler could not tell".
+
+[arms]
+# folded away, or never needed to be built at this point
+NotMaterialized = { n = 1 }
+InlineFixed = { n = 2 }
+HeapGrowable = { n = 3 }
+Unknown = { n = 4 }

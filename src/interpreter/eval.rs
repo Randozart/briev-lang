@@ -1695,6 +1695,13 @@ fn eval_reflect(
             }) => Ok(Value::int(fields.len() as i64)),
             _ => Ok(Value::int(1)),
         },
+        // 2026-12-10 (type-facts plan): `::StorageClass` is COMPILE-TIME reflection
+        // of what the compiler made of a value. The interpreter has no
+        // materialisation view, so it answers `Unknown` and says so rather than
+        // guessing a shape the backend did not pick.
+        "StorageClass" => Ok(Value::int(
+            crate::analysis::coll_storage::StorageClassArm::Unknown.number(),
+        )),
         "Bytes" => match val {
             Value::Bits(bytes) => Ok(Value::int(bytes.len() as i64)),
             (Value::Product { fields, .. }
