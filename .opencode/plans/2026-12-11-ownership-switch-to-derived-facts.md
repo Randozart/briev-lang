@@ -4,7 +4,32 @@
 **Parent:** `.opencode/plans/2026-12-10-type-facts-storage-class.md` Stage 3.
 **Prerequisites landed:** `owned_kind` (`7b69120dc`), `HirShapes` (`37c7596de`),
 the `kind_of` totality decision (`2256e4043`).
-**Status:** confirmed by the owner 2026-12-11; implementation follows this plan.
+**Status:** LANDED 2026-12-11 — `26ad1933c` (Stage 0), `127ad506d` (the switch),
+`47d49dd13` (rename + gates), `c7abd2cdf` (invariants 4 and 9). Invariants 1–4,
+6–9 have their tests. Only invariant 5's **corpus clause** remains: the skip-not-
+guess policy and the `GapNoKind` event are in place, but nothing yet sweeps the
+corpus asserting the gap count is zero.
+
+**Result.** 19/19 `.ir.skeleton` pins byte-identical through the full pipeline —
+which also answered the open question whether `HirShapes` sees the stdlib coll
+(it does). 36/36 `owned_storage`, 47/47 with `coll_storage` + `type_shapes`,
+15/15 across `memory_campaign`, `escape_free_ownership`, `publish_reclamation`
+and `load_prerequisites`.
+
+**Two real differences the tests caught during the switch** (both kept in the
+code with their reasoning):
+
+1. Replacing `is_list` with "owns storage" in the argument-temp hoister let
+   **String** temporaries be hoisted, which makes the argument adapter emit
+   `inttoptr` on an already-pointer register — invalid IR. That gate is coll-only
+   again (`kind_of == Some(Coll)`): still derived, still narrower than ownership.
+2. Five lib fixtures used `List<T>` without declaring it. Ownership is derived
+   from the declaration, so `annotated()` now prepends the collections
+   declarations the real pipeline receives from the stdlib. The pins confirm the
+   real pipeline was never affected — the fixtures were.
+
+**Remaining from this plan:** invariant 5's corpus clause only. Full library suite
+4209/4209 after the switch.
 
 ---
 
