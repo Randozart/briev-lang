@@ -1,10 +1,52 @@
-## 2026-12-11 — tail recursion is not lowered to a loop, so repeated scopes leak a page per frame (OPEN)
+## 2026-12-11 — a 4 KiB region allocation inside a repeatedly-called helper is retained (OPEN)
 
 `tests/reclamation_runtime::repeated_scopes_preserve_bounded_tail_execution`
-fails with exit 3. Measured: `before = 569` pages, `after = 5629` over 5000
-samples — **5060 pages ≈ 19.8 MB, one 4 KiB unit per iteration**.
+fails with exit 3. Measured: `before = 569` pages, `after = 5629` over ~5034
+calls to `rss_pages()` — **5060 pages ≈ 19.8 MB, one 4 KiB unit per call**.
 
-### Root cause (IR evidence)
+### What it is NOT (each ruled out by evidence)
+
+- **Not the tail recursion / missing loop lowering.** The source IR shows
+  `sample_repeatedly` self-calling, but the LINKED binary has no such symbol and
+  `main` contains 12 backward jumps — LLVM applied TCO, as
+  `tail_loop_enabled`'s comment predicts for native. (An earlier revision of this
+  entry claimed the opposite; the binary disproves it.)
+- **Not glibc arena retention** — `MALLOC_ARENA_MAX=1` fails identically.
+- **Not the RSS parse branch** — `rss_pages` exits **2**, not 3, when the parse
+  fails, so `before` is positive by construction.
+- **Not an early abort** — 45 ms for ~5034 calls ≈ 9 µs each.
+- **Not the region frame leaking wholesale** — `__briev_region_finish` calls
+  `__briev_region_leave(ptr %frame)` on every return path.
+
+### The retained unit
+
+`rss_pages()` allocates exactly two things per call:
+
+```briev
+let path: Int = to_c_string("/proc/self/statm");   // Malloc#(17), never freed
+let buf:  Int = Alloc#(4096) as Int;               // region_malloc(4096), never freed
+```
+
+5060/5034 ≈ 1.01 page per call, so the retained unit is the **4096-byte
+`Alloc#`**, not the 17-byte C string (which would be ≈ 39 pages).
+
+### Second, independent defect found while measuring
+
+`Openat` is syscall **257** and is **absent** from
+`[linux_x86_64.synchronous_borrowing]` in `config/memory-effects.toml`, so
+`SysCall#("Openat", …, path, …)` is classified as *retaining* its argument: the
+`path` buffer escapes and no release is scheduled for it. That is a real (small)
+leak with a one-line config fix, and it should be fixed on its own merits even
+though it is not the 20 MB.
+
+### Next step
+
+Read the region frame protocol (`__briev_region_suspend` / `_malloc` / `_finish`
+/ `_restore`) and determine why a frame entered and left once per call does not
+return a 4096-byte block. Bisect the iteration-region era
+(`5a1dba240`, `3928a0ac8`, `25fa50c09`) before changing emission.
+
+## Root cause (IR evidence)
 
 The fixture's sampler is the canonical tail shape:
 
