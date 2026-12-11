@@ -44,6 +44,7 @@ pub mod pattern;
 pub mod program;
 pub mod purity;
 pub mod reclamation;
+pub mod type_shapes;
 pub mod region;
 pub mod sinks;
 pub mod slp_isomorphism;
