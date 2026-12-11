@@ -466,3 +466,8 @@ examples/multi_page_b.html
 
 # Preserve the previously tracked native compiler snapshot in its archive.
 !/archive/compiler-output/native/officina
+
+# 2026-12-11: Python bytecode is regenerated on every gate run; tracking it left
+# the worktree permanently dirty.
+__pycache__/
+*.pyc
