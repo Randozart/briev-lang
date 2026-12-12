@@ -19,3 +19,4 @@ This is the only table in the file: anything added here must stay parseable by
 |---|---|---|---|---|---|
 | 2026-12-12T14:09:27+01:00 | 8341131da | gate:quick | fail | 4213/4456 tests, runner=nextest | target/gate-results/20261212T130403Z-6166e73f7c51/manifest.json |
 | 2026-12-12T15:03:11+01:00 | fd88ec3bd-dirty | gate:quick | fail | 4374/4456 tests, runner=nextest | target/gate-results/20261212T133015Z-57efb9bc183a/manifest.json |
+| 2026-12-12T15:59:32+01:00 | 82ff60f39 | gate:quick | pass | 4457/4457 tests, runner=nextest | target/gate-results/20261212T141831Z-b025258c02be/manifest.json |
