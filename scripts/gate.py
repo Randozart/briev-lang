@@ -146,8 +146,31 @@ def execute(evidence):
             "not every required test passed")
 
 
+CANONICAL_ARTIFACTS = Path("target") / "gate-results"
+
+
+def should_record(manifest):
+    """Only a CANONICAL gate run belongs in the register.
+
+    2026-12-12: tests/gate_runner runs gate.py in a temp artifacts directory to
+    exercise the runner. Without this filter those sandboxed invocations appended
+    real-looking rows to benchmarks/RUNS.md -- twelve of them on one run, each
+    naming a /tmp manifest that no longer exists. A register that records
+    exercises cannot be trusted about runs.
+    """
+    if os.environ.get("BRIEV_RUN_RECORD") == "0":
+        return False
+    try:
+        manifest.resolve().relative_to((Path.cwd() / CANONICAL_ARTIFACTS).resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def record_gate(data, manifest):
     """Append this run to benchmarks/RUNS.md. Never changes the gate's verdict."""
+    if not should_record(manifest):
+        return
     counts = data.get("counts", {})
     detail = "{passed}/{selected} tests".format(
         passed=counts.get("passed", "?"), selected=counts.get("selected", "?")

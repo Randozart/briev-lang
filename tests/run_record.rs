@@ -143,3 +143,32 @@ fn a_written_row_lands_in_the_named_file() {
     );
     let _ = std::fs::remove_file(Path::new(&scratch));
 }
+
+#[test]
+fn a_sandboxed_gate_run_does_not_enter_the_register() {
+    // 2026-12-12: tests/gate_runner exercises gate.py in a temp artifacts dir.
+    // The first wiring recorded those exercises as runs -- twelve rows on one
+    // gate, each naming a /tmp manifest. Only a canonical run (artifacts under
+    // target/gate-results) may append.
+    let scratch = root().join("target/run_record_sandbox_test.md");
+    let _ = std::fs::remove_file(&scratch);
+    let sandbox = root().join("target/run_record_sandbox_artifacts");
+    let out = Command::new("python3")
+        .arg(root().join("scripts/gate.py"))
+        .arg("verifier")
+        .args(["--artifacts", &sandbox.to_string_lossy()])
+        .args(["--timeout-seconds", "1"])
+        .env("BRIEV_RUN_RECORD_PATH", &scratch)
+        .output()
+        .expect("spawn gate.py");
+    // The run itself is irrelevant (a 1 s budget cannot pass); what matters is
+    // that it left no row.
+    let text = std::fs::read_to_string(&scratch).unwrap_or_default();
+    assert!(
+        !text.contains("gate:"),
+        "a sandboxed gate run must not enter the register:\n{text}"
+    );
+    let _ = std::fs::remove_dir_all(&sandbox);
+    let _ = std::fs::remove_file(&scratch);
+    let _ = out;
+}
