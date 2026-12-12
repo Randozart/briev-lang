@@ -90,3 +90,56 @@ node main [done == false][done == true] {
         "golden mismatch → non-zero runner exit"
     );
 }
+
+#[test]
+fn test_runner_links_declared_library() {
+    // Use a private archive so the fixture cannot pass by finding the symbol
+    // in the system runtime or in the compiler's default libraries.
+    let suite = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tier2_link_suite");
+    fs::create_dir_all(&suite).unwrap();
+    fs::write(
+        suite.join("answer.c"),
+        "long briev_fixture_answer(void) { return 42; }",
+    )
+    .unwrap();
+    assert!(Command::new("clang")
+        .current_dir(&suite)
+        .args(["-c", "answer.c", "-o", "answer.o"])
+        .status()
+        .unwrap()
+        .success());
+    assert!(Command::new("ar")
+        .current_dir(&suite)
+        .args(["rcs", "libbrievfixture.a", "answer.o"])
+        .status()
+        .unwrap()
+        .success());
+
+    fs::write(
+        suite.join("linked.bv"),
+        r#"// EXPECT-STDOUT: 42
+frgn briev_fixture_answer() -> Int from #Link<brievfixture>;
+let done: Bool = false;
+node main [!done][done] {
+    println!(briev_fixture_answer());
+    done = true;
+    term;
+};
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .env("LIBRARY_PATH", &suite)
+        .arg("test")
+        .arg(suite.join("linked.bv"))
+        .arg("--out")
+        .arg(suite.join("out"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
