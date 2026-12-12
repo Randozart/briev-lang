@@ -232,7 +232,7 @@ impl Graph {
                     });
                     if !proved {
                         let mut refs = crate::analysis::reclamation::node_set::NodeSet::new();
-                        for argument in &args {
+                        for argument in args {
                             refs.union_with(&self.points[*argument]);
                         }
                         extend(&mut self.escaped, refs.iter());
