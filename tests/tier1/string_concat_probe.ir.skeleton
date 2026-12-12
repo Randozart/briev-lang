@@ -1087,7 +1087,8 @@ define void @init_state(ptr noundef dereferenceable(16) noalias nocapture align 
 
 define i32 @main(i32 %argc, ptr %argv) local_unnamed_addr #156 {
 entry:
-  %briev.region.saved = call ptr @__briev_region_suspend()
+  %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
+  call void @__briev_region_enter(ptr %briev.region.frame)
   store i32 %argc, ptr @__briev_argc
   call void @__briev_region_export(ptr %argv)
   store ptr %argv, ptr @__briev_argv
@@ -1232,7 +1233,7 @@ entry:
   br i1 %t1023, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
-  call void @__briev_region_restore(ptr %briev.region.saved)
+  call void @__briev_region_leave(ptr %briev.region.frame)
   ret i32 0
 }
 

@@ -1445,6 +1445,8 @@ define i64 @print_str(ptr %arg0) local_unnamed_addr #167 {
 
 define i64 @print_int(i64 %arg0) local_unnamed_addr #168 {
   entry:
+  %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
+  call void @__briev_region_enter(ptr %briev.region.frame)
   %t1556 = call ptr @int_to_str(i64 %arg0)
   %t1557 = add i64 0, 1
   %t1558 = call i64 @write_all(i64 %t1559, ptr %t1560)
@@ -1453,6 +1455,7 @@ define i64 @print_int(i64 %arg0) local_unnamed_addr #168 {
   call void @__briev_region_free(ptr %t1565)
   %t1566 = add i64 0, 0
   %t1567 = add i64 0, 0
+  call void @__briev_region_leave(ptr %briev.region.frame)
   ret i64 %t1568
 }
 
@@ -2541,7 +2544,6 @@ define i64 @int_digit_count(i64 %arg0) local_unnamed_addr #189 {
 
 define ptr @digits_of_int(i64 %arg0) local_unnamed_addr #190 {
   entry:
-  %briev.region.saved = call ptr @__briev_region_suspend()
   %t2891 = add i64 0, 10
   %t2892 = icmp slt i64 %arg0, %t2893
   %t2894 = zext i1 %t2895 to i8
@@ -2549,7 +2551,6 @@ define ptr @digits_of_int(i64 %arg0) local_unnamed_addr #190 {
   br i1 %t2898, label %guard.then4, label %guard.end4
   guard.then4:
   %t2899 = call ptr @digit_char(i64 %arg0)
-  call void @__briev_region_restore(ptr %briev.region.saved)
   ret ptr %t2900
   guard.end4:
   %t2901 = add i64 0, 10
@@ -2607,13 +2608,11 @@ define ptr @digits_of_int(i64 %arg0) local_unnamed_addr #190 {
   br label %af_b_53
   af_b_53:
   %t2927 = bitcast ptr %crp35 to ptr
-  call void @__briev_region_restore(ptr %briev.region.saved)
   ret ptr %t2928
 }
 
 define ptr @zeros(i64 %arg0) local_unnamed_addr #191 {
   entry:
-  %briev.region.saved = call ptr @__briev_region_suspend()
   %t2929 = add i64 0, 0
   %t2930 = icmp eq i64 %arg0, %t2931
   %t2932 = zext i1 %t2933 to i8
@@ -2621,7 +2620,6 @@ define ptr @zeros(i64 %arg0) local_unnamed_addr #191 {
   br i1 %t2936, label %guard.then4, label %guard.end4
   guard.then4:
   %t2937 = bitcast <{ i64, [1 x i8] }>* @str.0 to ptr
-  call void @__briev_region_restore(ptr %briev.region.saved)
   ret ptr %t2938
   guard.end4:
   %t2939 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
@@ -2677,7 +2675,6 @@ define ptr @zeros(i64 %arg0) local_unnamed_addr #191 {
   br label %af_b_51
   af_b_51:
   %t2961 = bitcast ptr %crp33 to ptr
-  call void @__briev_region_restore(ptr %briev.region.saved)
   ret ptr %t2962
 }
 

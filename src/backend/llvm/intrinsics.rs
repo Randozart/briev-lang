@@ -2032,12 +2032,18 @@ fn emit_string_data(
     indent: &str,
 ) -> BTypedRegister {
     let handle = backend.emit_expr(out, &args[0], indent);
+    let gep = backend.fun.gen_reg();
     writeln!(
         out,
         "{}{} = getelementptr inbounds i8, ptr {}, i64 8",
-        indent, v, handle.name
+        indent, gep, handle.name
     )
     .ok();
+    // The backend stores a Ptr<T> value in an i64 register (ptrtoint at the
+    // boundary; `emit_cast` treats Ptr -> Int as an identity for that reason).
+    // Returning a raw `ptr` here breaks that convention: the caller's `as Int`
+    // would be elided and the pointer would land in an `add i64` — invalid IR.
+    writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, v, gep).ok();
     BTypedRegister {
         name: v.to_string(),
         ty: Type::ptr(Type::bits(8)),

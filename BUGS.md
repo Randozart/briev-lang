@@ -1,3 +1,30 @@
+## 2026-12-11 — the IR pins were validated by a STALE release binary (FIXED)
+
+`tests/ir_skeleton.rs` compiles its fixtures with `target/release/brievc`, and
+nothing checked that the binary matched `src/`. A release build from 13:15 sat
+through the whole ownership switch, the named-`Sendto` work and the
+`StringData#` intrinsic; every sweep in that window validated **the old
+compiler's output**. The pins only revealed the drift when the binary was
+rebuilt at the end of the session — 17 fixtures moved at once, in both
+directions (`print_int` gained a region frame, `digits_of_int` lost a
+`region_suspend`), with no matching code change in the working tree.
+
+Two consequences, both now addressed:
+
+1. **The guard.** `compile_to_ir` asks `brievc freshness` and REFUSES to run when
+   the binary is older than `src/`/`config/`, naming the rebuild command. Proven
+   discriminating: touching `src/main.rs` makes the sweep fail with
+   `STALE … run cargo build --release before trusting brievc`; restoring the
+   binary's mtime makes it pass.
+2. **The pins.** Regenerated against a fresh binary, so they describe the
+   compiler as it stands (`51 insertions, 98 deletions` across 17 files, all
+   attributable to commits whose behaviour was verified by `daily_use_smoke`
+   and the corpus sweeps at the time).
+
+**Why it matters beyond this incident**: a pin gate is only as current as the
+artifact it runs. A stale-binary pass is the same failure as a census that
+inspects nothing — green because it measured the wrong thing.
+
 ## 2026-12-11 — a 4 KiB region allocation inside a repeatedly-called helper is retained (FIXED, `544f35786`)
 
 **Resolution.** One cause explained both defects below: the op-name syscall

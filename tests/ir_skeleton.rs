@@ -154,6 +154,23 @@ fn compile_to_ir(name: &str) -> Result<String, String> {
     let out_path = out_dir.join(format!("{name}.ll"));
 
     let brievc_path = Path::new(PROJECT_ROOT).join("target/release/brievc");
+    // 2026-12-11: the pins are compiled by the RELEASE binary, and nothing used
+    // to check that it matched src/. A stale binary therefore validated pins the
+    // current compiler would not produce: the sweep stayed green across commits
+    // that legitimately changed emission (the ownership switch), and only showed
+    // the drift once the binary was rebuilt. Ask the compiler itself, and refuse
+    // to run rather than vouch for an artifact nobody built.
+    let fresh = Command::new(&brievc_path)
+        .arg("freshness")
+        .output()
+        .map_err(|e| format!("cannot run brievc freshness: {e}"))?;
+    if !fresh.status.success() {
+        return Err(format!(
+            "target/release/brievc is STALE — rebuild it (`cargo build --release --bin brievc`) \
+             before trusting the pins: {}",
+            String::from_utf8_lossy(&fresh.stdout).trim()
+        ));
+    }
     let status = Command::new(&brievc_path)
         .arg("build")
         .arg(&bv_path)
