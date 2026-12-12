@@ -13,10 +13,9 @@
 // `pairs + entry` per element — and no per-call ParseFrame boxes.) The
 // previous mutual recursion (json_value_depth ↔ json_object_depth ↔
 // json_object_entries, and the array trio) could not be lowered at all.
-// Scalar parsing (strings/escapes/numbers/UTF-8) is unchanged; behavior is
-// step-for-step identical, pinned by tests/tier1/json_* and the parser's
-// round-trip fixtures. The 2026-10-05 callable-txn migration established
-// interpreter/backend parity; the strict parser preserves that parity while
+// String tokens also use bounded byte loops. The JSON fixtures cover
+// scalar validation, container parsing, and round trips. The 2026-10-05
+// callable-txn migration established interpreter/backend parity; the strict parser preserves that parity while
 // consuming input or returning an error per step.
 //
 // 2026-08-23 (Leg 2, json.bv migration): restored from the archive and
@@ -34,10 +33,8 @@
 import "std/char";
 import "std/collections.bv";
 import "std/iterator.bv";
-// 2026-10-21: the builder conversion shares a spelling with integer string
-// conversion. Give this dependency an explicit local name so JSON composes
-// with database/string users; keep the alias if builder internals change.
-import { StringBuilder, new_builder, append_char, append_str, json_builder_string: builder_to_string } from "std/string_builder";
+// Final conversion consumes the current builder and releases its backing buffer.
+import { StringBuilder, new_builder, with_capacity, append_char, append_str, builder_free, json_finish_string: into_string } from "std/string_builder";
 import "std/result";
 import { UTF16_HIGH_MIN, UTF16_HIGH_MAX, UTF16_LOW_MIN, UTF16_LOW_MAX, UTF16_SPAN, UTF16_OFFSET } from "std/constants.bv";
 
@@ -244,13 +241,13 @@ defn json_encode_segment(text: String, pos: Int, builder: StringBuilder) -> Resu
             };
             when byte >= 32 && byte != 34 && byte != 92 {
                 let width: Int = json_utf8_width(text, i);
-                when width < 1 { term Err("invalid_utf8"); };
+                when width < 1 { builder_free(b); term Err("invalid_utf8"); };
                 b = append_str(b, text[i:i+width]);
                 cursor = i + width;
             };
         };
     };
-    term Ok(json_builder_string(append_char(b, '"')));
+    term Ok(json_finish_string(append_char(b, '"')));
 };
 
 defn json_encode_array(values: List<JsonValue>, depth: Int) -> Result<String,String> {
@@ -258,11 +255,11 @@ defn json_encode_array(values: List<JsonValue>, depth: Int) -> Result<String,Str
     let b: StringBuilder = append_char(new_builder(), '[');
     foreach idx in 0..n {
         let entry: Result<String,String> = json_encode_depth(values[idx], depth);
-        when is_err(entry) { term entry; };
+        when is_err(entry) { builder_free(b); term entry; };
         when idx > 0 { b = append_char(b, ','); };
         b = append_str(b, unwrap(entry));
     };
-    term Ok(json_builder_string(append_char(b, ']')));
+    term Ok(json_finish_string(append_char(b, ']')));
 };
 
 defn json_encode_object(pairs: List<(String,JsonValue)>, depth: Int) -> Result<String,String> {
@@ -270,15 +267,15 @@ defn json_encode_object(pairs: List<(String,JsonValue)>, depth: Int) -> Result<S
     let b: StringBuilder = append_char(new_builder(), '{');
     foreach idx in 0..n {
         let key: Result<String,String> = json_encode_text(pairs[idx].0, 0, "\"");
-        when is_err(key) { term key; };
+        when is_err(key) { builder_free(b); term key; };
         let entry: Result<String,String> = json_encode_depth(pairs[idx].1, depth);
-        when is_err(entry) { term entry; };
+        when is_err(entry) { builder_free(b); term entry; };
         when idx > 0 { b = append_char(b, ','); };
         b = append_str(b, unwrap(key));
         b = append_char(b, ':');
         b = append_str(b, unwrap(entry));
     };
-    term Ok(json_builder_string(append_char(b, '}')));
+    term Ok(json_finish_string(append_char(b, '}')));
 };
 
 // ===== Strict, bounded recursive descent =====
@@ -322,27 +319,78 @@ defn parse_keyword(text: String, pos: Int, word: String, value: JsonValue) -> Re
 
 defn parse_string(text: String, pos: Int) -> Result<ParseFrame,String> {
     when pos >= (text::Length) || char_at(text,pos) != '"' { term err_frame(e_utoken()); };
-    term parse_str_chars(text,pos+1,new_builder());
+    let start: Int = pos+1;
+    let first: Int = json_string_run(text,start);
+    when first < 0 { term err_frame("invalid_utf8"); };
+    when first == text::Length { term err_frame(e_unexpend()); };
+    when text[first] == 34 { term Ok(ParseFrame { value: StrVal(text[start:first]), pos: first+1 }); };
+    when text[first] < 32 { term err_frame(e_invesc()); };
+    term json_decode_escapes(text,start,json_closing_quote(text,first));
 };
 
-defn parse_str_chars(text: String, pos: Int, builder: StringBuilder) -> Result<ParseFrame,String> {
-    when pos >= (text::Length) { term err_frame(e_unexpend()); };
-    let token: Char = char_at(text,pos);
-    when token == '"' { term Ok(ParseFrame { value: StrVal(json_builder_string(builder)), pos: pos+1 }); };
-    when token < ' ' { term err_frame(e_invesc()); };
-    when token == '\\' { term json_parse_escape(text,pos+1,builder); };
-    let end: Int = json_string_run(text,pos);
-    when end < 0 { term err_frame("invalid_utf8"); };
-    term parse_str_chars(text,end,append_str(builder,text[pos:end]));
+// Bound the temporary buffer to this token. Skip the byte after a backslash
+// so escaped quotes do not terminate the token. Validation follows in source
+// order, including for unterminated strings.
+defn json_closing_quote(text: String, pos: Int) -> Int {
+    let escaped: Bool = false;
+    foreach i in pos..(text::Length) {
+        let byte: Int = text[i];
+        when !escaped && byte == 34 { term i; };
+        escaped = !escaped && byte == 92;
+    };
+    term text::Length;
+};
+
+// A raw scalar occupies its input width. Every escape decodes to at most its
+// input width, so the single backing allocation cannot grow. Only the final
+// owned string escapes this call.
+defn json_decode_escapes(text: String, start: Int, end: Int) -> Result<ParseFrame,String> {
+    let b: StringBuilder = with_capacity(end-start);
+    let used: Int = 0;
+    let chars: Int = 0;
+    let cursor: Int = start;
+    let src: Int = ((text as Data) as Int)+8;
+    foreach i in start..end {
+        when i == cursor {
+            let byte: Int = text[i];
+            when byte < 32 { builder_free(b); term err_frame(e_invesc()); };
+            when byte == 92 {
+                when i+1 == end { builder_free(b); term err_frame(e_unexpend()); };
+                let escape: Int = text[i+1];
+                let scalar: Int = json_escape_scalar(text,i+1,escape);
+                when scalar < 0 { builder_free(b); term err_frame(e_invesc()); };
+                used = used+utf8_encode(b.ptr+used,scalar);
+                cursor = i+2;
+                when escape == 117 { cursor = i+6; };
+                when scalar > 65535 { cursor = i+12; };
+            };
+            when byte != 92 {
+                let width: Int = json_utf8_width(text,i);
+                when width == 0 { builder_free(b); term err_frame("invalid_utf8"); };
+                Copy#(b.ptr+used,src+i,width);
+                used = used+width;
+                cursor = i+width;
+            };
+            chars = chars+1;
+        };
+    };
+    when end == text::Length { builder_free(b); term err_frame(e_unexpend()); };
+    let filled: StringBuilder = StringBuilder { ptr: b.ptr, used: used, cap: b.cap, chars: chars };
+    term Ok(ParseFrame { value: StrVal(json_finish_string(filled)), pos: end+1 });
 };
 
 defn json_string_run(text: String, pos: Int) -> Int {
-    when pos >= text::Length { term pos; };
-    let byte: Int = text[pos];
-    when byte == 34 || byte == 92 || byte < 32 { term pos; };
-    let width: Int = json_utf8_width(text,pos);
-    when width == 0 { term -1; };
-    term json_string_run(text,pos+width);
+    let cursor: Int = pos;
+    foreach i in pos..(text::Length) {
+        when i == cursor {
+            let byte: Int = text[i];
+            when byte == 34 || byte == 92 || byte < 32 { term i; };
+            let width: Int = json_utf8_width(text,i);
+            when width == 0 { term -1; };
+            cursor = i+width;
+        };
+    };
+    term cursor;
 };
 
 defn json_utf8_width(text: String, pos: Int) -> Int {
@@ -363,17 +411,18 @@ defn json_utf8_width(text: String, pos: Int) -> Int {
     term width;
 };
 
-defn json_parse_escape(text: String, pos: Int, builder: StringBuilder) -> Result<ParseFrame,String> {
-    when pos >= (text::Length) { term err_frame(e_unexpend()); };
-    let token: Char = char_at(text,pos);
-    when token == 'u' { term json_unicode(text,pos+1,builder); };
-    when token == '"' || token == '\\' || token == '/' { term parse_str_chars(text,pos+1,append_char(builder,token)); };
-    when token == 'n' { term parse_str_chars(text,pos+1,append_char(builder,'\n')); };
-    when token == 'r' { term parse_str_chars(text,pos+1,append_char(builder,'\r')); };
-    when token == 't' { term parse_str_chars(text,pos+1,append_char(builder,'\t')); };
-    when token == 'b' { term parse_str_chars(text,pos+1,append_char(builder,'\b')); };
-    when token == 'f' { term parse_str_chars(text,pos+1,append_char(builder,'\f')); };
-    term err_frame(e_invesc());
+// A negative result represents an invalid escape. Only a surrogate pair
+// produces a scalar above the BMP, consuming twelve source bytes. The
+// single-letter escape codes below are u, quote/backslash/slash, n, r, t, b, f.
+defn json_escape_scalar(text: String, pos: Int, escape: Int) -> Int {
+    when escape == 117 { term json_unicode_scalar(text,pos+1); };
+    when escape == 34 || escape == 92 || escape == 47 { term escape; };
+    when escape == 110 { term 10; };
+    when escape == 114 { term 13; };
+    when escape == 116 { term 9; };
+    when escape == 98 { term 8; };
+    when escape == 102 { term 12; };
+    term -1;
 };
 
 defn parse_hex_escape(text: String, pos: Int) -> Result<Int,String> {
@@ -387,19 +436,19 @@ defn parse_hex_escape(text: String, pos: Int) -> Result<Int,String> {
     term Ok(code);
 };
 
-defn json_unicode(text: String, pos: Int, builder: StringBuilder) -> Result<ParseFrame,String> {
+defn json_unicode_scalar(text: String, pos: Int) -> Int {
     let escaped: Result<Int,String> = parse_hex_escape(text,pos);
-    when is_err(escaped) { term err_frame(e_invesc()); };
+    when is_err(escaped) { term -1; };
     let code: Int = unwrap(escaped);
-    when code >= UTF16_LOW_MIN && code <= UTF16_LOW_MAX { term err_frame(e_invesc()); };
-    when code < UTF16_HIGH_MIN || code > UTF16_HIGH_MAX { term parse_str_chars(text,pos+4,append_char(builder,code as Char)); };
-    when pos+10 > (text::Length) || char_at(text,pos+4) != '\\' || char_at(text,pos+5) != 'u' { term err_frame(e_invesc()); };
+    when code >= UTF16_LOW_MIN && code <= UTF16_LOW_MAX { term -1; };
+    when code < UTF16_HIGH_MIN || code > UTF16_HIGH_MAX { term code; };
+    when pos+10 > (text::Length) || char_at(text,pos+4) != '\\' || char_at(text,pos+5) != 'u' { term -1; };
     let second: Result<Int,String> = parse_hex_escape(text,pos+6);
-    when is_err(second) { term err_frame(e_invesc()); };
+    when is_err(second) { term -1; };
     let low: Int = unwrap(second);
-    when low < UTF16_LOW_MIN || low > UTF16_LOW_MAX { term err_frame(e_invesc()); };
+    when low < UTF16_LOW_MIN || low > UTF16_LOW_MAX { term -1; };
     let combined: Int = UTF16_OFFSET+(code-UTF16_HIGH_MIN)*UTF16_SPAN+low-UTF16_LOW_MIN;
-    term parse_str_chars(text,pos+10,append_char(builder,combined as Char));
+    term combined;
 };
 
 defn json_digit_end(text: String, pos: Int) -> Int {
