@@ -1,0 +1,25 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+defn count_limit() -> Int {
+    let setting = get_env!("BRIEV_COUNT");
+    term match setting {
+        "" => 3,
+        _ => setting as Int,
+    };
+};
+
+let count: Int = 0;
+let limit: Int = count_limit();
+
+node increment [count < limit][count == limit] {
+    count = count + 1;
+    println!(count);
+    term;
+};
+
+node finish [count >= limit][true] {
+    println!("Done after {} steps", count);
+    endprogram 0;
+};
