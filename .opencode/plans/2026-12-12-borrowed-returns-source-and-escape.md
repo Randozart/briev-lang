@@ -78,7 +78,38 @@ claiming a single source there would be the "guess with a nicer name" failure.
 **Gate:** 21 `.ir.skeleton` pins byte-identical; `layout_arithmetic_census`
 unchanged; the existing `owned_storage` suite green.
 
-### S2 — the escape check (the new capability)
+### S2 — the escape check — **RETIRED IN WRITING (2026-12-12), premise refuted**
+
+Implemented as written (a `Single(i)` borrow whose source argument is a
+temporary), tested, and the test failed with the answer in the message: the
+binding came out as `Release { list: true }`, not `Borrow`.
+
+Reading the code showed why, and that the code is right:
+
+- `is_fresh` on a call whose callee is a **param-return** summary
+  (`owned_storage.rs`, the `pr.get(callee)` arm) judges the call fresh when
+  **every candidate argument is fresh**;
+- a List literal *is* fresh (`HirExprKind::List(_) => true`);
+- so `let v = tail([1, 2])` where `tail` hands its parameter back is a legitimate
+  ownership **transfer**: `v` owns the literal's block, and releasing it at scope
+  end frees it exactly once.
+
+There is no escape. My detector would have reported correct programs — or, at
+best, never fired on the shape I believed unsafe.
+
+**What the real escape would need** is a lifetime argument, not a shape: the
+source's storage being *released before the binding's last use* (source local
+reassigned or scope-exited while the result lives). That is a dataflow question
+over the same `owned` map, materially larger than S2 as planned, and it must not
+be attempted as a heuristic — the refuted version is evidence for why.
+
+**Disposition.** S1 stands (the source is now carried, ready for a consumer that
+can use it). S2 is retired rather than deferred: the next attempt should start from
+the *release-before-last-use* shape and prove the shape is reachable before writing
+a detector for it.
+
+### S2 (original specification, kept for the record)
+
 
 When a call result from a `Single(i)` callee is bound in a way that outlives the
 source argument's storage, record a `BorrowEscapes { source: String }` event:
