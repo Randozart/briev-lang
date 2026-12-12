@@ -44,6 +44,15 @@ node main [done == 0][done == 1] {
         endprogram 1;
     };
 
+    let owned = with_capacity(2);
+    let alias = owned;
+    let first = append_str_in_place(owned, "α");
+    let last = append_str_in_place(first, "😀!");
+    when last.used != 7 || alias.chars != 3 || builder_to_string(alias) != "α😀!" {
+        endprogram 1;
+    };
+    builder_free(last);
+
     println!("stringbuilder-ok");
     done = 1;
     term;

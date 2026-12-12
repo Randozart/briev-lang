@@ -1,3 +1,29 @@
+## 2026-12-12 — `tier1_corpus_reports_all_failures` flakes under a parallel corpus run (OPEN)
+
+`tests/daily_use_smoke.rs:628` sweeps two fixtures — a deliberately broken
+`00_broken.bv` and a copy of `daily_use_smoke.bv` as `zz_good.bv` — and asserts an
+**exact** failure count of 1.
+
+Observed twice while the 67-way `tier1_corpus_compiles_links_and_runs` was
+compiling in the same test binary: the negative control failed after 14.3 s and
+16.2 s. Alone, it passes in 13.9 s; alongside the corpus test on a third attempt it
+passed too. So the trigger is machine saturation, not content.
+
+Mechanism (inferred, not yet proven): the good fixture is a full prelude program,
+and under a saturated machine its build can exceed the sweep's per-fixture budget,
+which the sweep then counts as a failure — making the count 2 instead of 1.
+
+Two ways to close it, neither taken during a merge (changing an unrelated gate
+mid-merge is how regressions slip in):
+
+1. assert on the NAMED failure (`00_broken` reported once, nothing else reported
+   *except* a timeout) instead of a bare count;
+2. give the sweep a larger per-fixture budget when it is handed a two-file
+   directory.
+
+Until then: a red here on a loaded machine is not evidence about the code
+compiled. Re-run it alone before believing it.
+
 ## 2026-12-11 — the IR pins were validated by a STALE release binary (FIXED)
 
 `tests/ir_skeleton.rs` compiles its fixtures with `target/release/brievc`, and
