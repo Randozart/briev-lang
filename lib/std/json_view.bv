@@ -1,0 +1,137 @@
+// Look up selected values in a validated JSON document by byte offset. Offsets
+// borrow the unchanged source. Missing members and array entries return -1.
+// Validate once before traversal. Only extracted strings need owned storage.
+import "std/json.bv";
+
+defn json_view_valid(text: String) [true][term || !term] -> Bool {
+    term is_ok(json_parse(text));
+};
+
+// A framed protocol can validate a range of a larger input without copying
+// the payload. The half-open end may precede more whitespace in the packet.
+defn json_view_ends_at(text: String, pos: Int, limit: Int)
+    [true][term || !term] -> Bool {
+    when pos < 0 || pos > limit || limit > text::Length { term false; };
+    foreach i in pos..limit {
+        when !json_space(char_at(text, i)) { term false; };
+    };
+    term true;
+};
+
+defn json_view_valid_span(text: String, start: Int, limit: Int)
+    [true][term || !term] -> Bool {
+    when start < 0 || limit <= start || limit > text::Length { term false; };
+    // A following digit or exponent can extend a numeric token past the
+    // requested boundary. Isolate that uncommon boundary before parsing.
+    when limit < text::Length && !json_space(char_at(text, limit)) {
+        term json_view_valid(text[start:limit]);
+    };
+    term json_view_value_ends_at(text, start, limit);
+};
+
+defn json_view_value_ends_at(text: String, start: Int, limit: Int)
+    [start >= 0][term || !term] -> Bool {
+    term match parse_value(text, start) {
+        Ok(f) => json_view_ends_at(text, f.pos, limit),
+        Err(_) => false,
+    };
+};
+
+// Skip one complete value, including any nested containers or quoted delimiters.
+defn json_view_end(text: String, start: Int) [true][term >= -1] -> Int {
+    when start < 0 || start >= text::Length { term -1; };
+    let depth: Int = 0;
+    let quoted: Bool = false;
+    let escaped: Bool = false;
+    foreach i in start..text::Length {
+        let b: Int = byte_at(text, i);
+        let was_quoted = quoted;
+        when was_quoted {
+            when !escaped && b == 34 {
+                quoted = false;
+                when depth == 0 { term i + 1; };
+            };
+            escaped = !escaped && b == 92;
+        };
+        when !was_quoted {
+            when b == 34 { quoted = true; };
+            when b == 123 || b == 91 { depth = depth + 1; };
+            when b == 125 || b == 93 {
+                when depth == 0 { term i; };
+                depth = depth - 1;
+                when depth == 0 { term i + 1; };
+            };
+            when depth == 0 && (b == 44 || b <= 32) { term i; };
+        };
+    };
+    when quoted || depth != 0 { term -1; };
+    term text::Length;
+};
+
+defn json_view_key_matches(text: String, start: Int, end: Int, key: String)
+    [start >= 0 && end > start][term || !term] -> Bool {
+    let n: Int = end - start - 2;
+    foreach i in 0..n {
+        let b = byte_at(text, start + 1 + i);
+        when b == 92 {
+            let frame = parse_string(text, start);
+            when is_err(frame) { term false; };
+            term match unwrap(frame).value { StrVal(s) => s == key, _ => false };
+        };
+        when i >= key::Length || b != byte_at(key, i) { term false; };
+    };
+    term n == key::Length;
+};
+
+defn json_view_member(text: String, object: Int, key: String)
+    [true][term >= -1] -> Int {
+    when byte_at(text, object) != 123 { term -1; };
+    let pos = skip_ws(text, object + 1);
+    foreach member in 0..(text::Length - pos) {
+        when byte_at(text, pos) != 34 { term -1; };
+        let end = json_view_end(text, pos);
+        when pos < 0 || end <= pos { term -1; };
+        let colon = skip_ws(text, end);
+        when byte_at(text, colon) != 58 { term -1; };
+        let value = skip_ws(text, colon + 1);
+        when json_view_key_matches(text, pos, end, key) { term value; };
+        let next = json_view_end(text, value);
+        when next <= value { term -1; };
+        let delimiter = skip_ws(text, next);
+        when byte_at(text, delimiter) != 44 { term -1; };
+        pos = skip_ws(text, delimiter + 1);
+    };
+    term -1;
+};
+
+defn json_view_first(text: String, array: Int) [true][term >= -1] -> Int {
+    when byte_at(text, array) != 91 { term -1; };
+    let pos = skip_ws(text, array + 1);
+    when pos >= text::Length || byte_at(text, pos) == 93 { term -1; };
+    term pos;
+};
+
+defn json_view_next(text: String, item: Int) [true][term >= -1] -> Int {
+    let end = json_view_end(text, item);
+    when end < 0 { term -1; };
+    let delimiter = skip_ws(text, end);
+    when byte_at(text, delimiter) != 44 { term -1; };
+    term skip_ws(text, delimiter + 1);
+};
+
+defn json_view_string(text: String, pos: Int) [true][term::Length >= 0] -> String {
+    when byte_at(text, pos) != 34 { term ""; };
+    let end = json_string_run(text, pos + 1);
+    when end > pos && byte_at(text, end) == 34 { term text[(pos + 1):end]; };
+    let frame = parse_string(text, pos);
+    when is_err(frame) { term ""; };
+    term match unwrap(frame).value { StrVal(s) => s, _ => "" };
+};
+
+defn json_view_int(text: String, pos: Int, fallback: Int) [true][term >= 0 || term < 0] -> Int {
+    let b = byte_at(text, pos);
+    when b != 45 && (b < 48 || b > 57) { term fallback; };
+    let frame = parse_number(text, pos);
+    when is_err(frame) { term fallback; };
+    term match unwrap(frame).value { IntVal(n) => n, _ => fallback };
+};
