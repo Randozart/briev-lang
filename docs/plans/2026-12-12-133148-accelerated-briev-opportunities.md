@@ -181,3 +181,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 - 2026-12-12T13:31:48+01:00 — Plan created before implementation.
 
 - 2026-12-12T14:05:19+01:00 — 2026-12-12 first increment: commit 3eaad8fd1 made CUDA launch synchronization conditional, centralized counted completion waits, and added a CUDA runtime compile regression. Verified: clang compile, tests/vendored_c_libs (4 passed), accel_rt unit tests (6 passed), abv_runner_parity test target builds. Hardware timing is pending because nvidia-smi cannot communicate with a driver and /dev/nvidia* is absent in this environment. Release brievc build exceeded a 300-second local timeout and was not claimed as complete.
+
+- 2026-12-12T14:12:58+01:00 — 2026-12-12 release verification completed later: timeout 900 with CARGO_BUILD_JOBS=2 succeeded in 7m06s and produced target/release/brievc. Hardware timing remains pending because this environment has no reachable NVIDIA driver/device.
