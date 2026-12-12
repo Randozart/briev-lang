@@ -1,3 +1,47 @@
+## 2026-12-12 — 7 of 68 benchmarks no longer compile (OPEN, found by a new sweep)
+
+`tests/benchmark_compile.rs` (added this commit) compiles every `benchmarks/*.bv`
+with `brievc build --llvm`. Nothing in the per-commit gates compiled a benchmark
+before, because the timing harness takes ~40 minutes and is run by hand; the sweep
+takes ~16 minutes and found seven failures on the first run.
+
+| benchmark | failure |
+|---|---|
+| `ring_buffer`, `global_lifetime`, `hash_ops` | `call i64 @rt_free(ptr %state, ptr %t109)` in `@main`'s flush path, while `rt_free` is defined with ONE parameter (`out defn rt_free(p: Int)`, `lib/std/cast_lanes.bv:1367`) |
+| `nbody_newton_soa` | the compiler produced invalid IR (module rejected) |
+| `meld-bridge` | `cannot read 'lib/meld_bridge.c'` — a companion source the custom build provides; the sweep should use the harness's benchmark list rather than every `*.bv` |
+| `popcount_derive`, `popcount_derive.derive` | `derivation assertion: popcount example 1: postcondition violated (result=Atom(Int(0)))` |
+
+### The `rt_free` ABI mismatch — mechanism
+
+`LlvmContext::defn_takes_state` (`src/backend/llvm/context.rs:616`) is:
+
+```rust
+self.defn_params.contains_key(name)
+    && self.defn_needs_state.get(name).copied().unwrap_or(true)
+```
+
+`defn_params` knows `rt_free` (so the flush helper at `helpers.rs:1254-1275` emits a
+call), but `defn_needs_state` — computed once by
+`analysis::export_abi::compute_defn_needs_state_with_arena` — has no row for it in
+these three programs, and the `unwrap_or(true)` default turns a missing fact into
+"takes state". The definition is emitted stateless, so the call site passes an
+argument the callee never declared. That is Golden Rule 26's shape exactly: an ABI
+fact with two sources, one of them absent, plus a default that guesses.
+
+The emitted-module check catches this correctly — after the fact. A default cannot
+be safe here in either direction (`true` passes an extra argument, `false` omits a
+required one), so the fix is to make the registry TOTAL over `defn_params` and let a
+missing row be a reported compiler defect, not a default.
+
+### Disposition
+
+The benchmark suite cannot be used for the README showcase until these are
+triaged — a table of results from a suite where 7 programs do not build would be a
+showcase of the wrong thing. `tests/benchmark_compile.rs` is NOT registered in
+`QUICK_INTEGRATIONS` yet: it is red by design until the seven are fixed, and a gate
+that is red on arrival trains people to ignore it.
+
 ## 2026-12-12 — `tier1_corpus_reports_all_failures` flakes under a parallel corpus run (OPEN)
 
 `tests/daily_use_smoke.rs:628` sweeps two fixtures — a deliberately broken
