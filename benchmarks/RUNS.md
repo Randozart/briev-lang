@@ -1,0 +1,19 @@
+# Run register
+
+One row per gate or benchmark run, appended automatically by
+`scripts/run_record.py` (wired into `scripts/gate.py` and
+`benchmarks/build_and_bench.sh`). **Never edit a row**: a timestamped record is
+historical, and the numbers belong to the commit and tree named beside them.
+
+Columns, in order: `when` (ISO-8601 local time at the END of the run), `commit`
+(short hash, with a `-dirty` suffix when the worktree had uncommitted tracked
+changes -- a dirty run says nothing about the commit alone), `what`
+(`gate:<mode>`, `bench:<suite>`, or a caller-supplied label), `outcome`, `detail`
+(counts and numbers, one line), `evidence` (the manifest or results path the row
+summarises).
+
+This is the only table in the file: anything added here must stay parseable by
+`tests/run_record.rs`, so keep prose as prose.
+
+| when | commit | what | outcome | detail | evidence |
+|---|---|---|---|---|---|

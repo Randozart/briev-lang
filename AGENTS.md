@@ -514,6 +514,10 @@ contracts.
 - **Test backend registry**: `cargo test --lib -- backend::tests`
 - **Compile RBV**: `./target/release/brievc rbv <file.rbv>`
 - **Benchmark**: `bash benchmarks/build_and_bench.sh` — always use this harness.
+  Every gate and benchmark run appends one row to **`benchmarks/RUNS.md`**
+  (timestamp, commit + `-dirty`, what, outcome, counts, evidence path) via
+  `scripts/run_record.py`; the register is append-only and must never be edited
+  by hand. A number with no row is not a result.
   Ad-hoc timing produces false hangs and imprecise numbers.
 - **Compare against baseline**: `bash benchmarks/compare_baseline.sh <name>`
 - **`.ll` determinism gate**: `bash benchmarks/ll_determinism_check.sh --quick`

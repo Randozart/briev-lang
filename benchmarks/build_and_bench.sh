@@ -971,6 +971,17 @@ if [ ${#RESULTS[@]} -gt 0 ]; then
     print_summary_table
 fi
 
+# 2026-12-12: one line per benchmark run in benchmarks/RUNS.md, so a number can
+# always be traced to a time and a commit. Best effort by design: a log failure
+# must never fail a benchmark suite.
+rec_detail="rows=${#RESULTS[@]} failures=${#BUILD_FAILURES[@]}"
+python3 "$(dirname "$0")/../scripts/run_record.py" \
+    --what "bench:build_and_bench" \
+    --outcome "$([ ${#BUILD_FAILURES[@]} -eq 0 ] && echo pass || echo fail)" \
+    --detail "$rec_detail" \
+    --evidence "benchmarks/results/" 2>/dev/null || \
+    echo "bench: warning: could not append to benchmarks/RUNS.md" >&2
+
 # 2026-10-17 (suite tolerance): failures are loud AFTER the full suite has
 # run — record and continue during the loops, aggregate non-zero exit here.
 if [ ${#BUILD_FAILURES[@]} -gt 0 ]; then

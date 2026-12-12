@@ -17,6 +17,7 @@ from gate_evidence import Evidence, timestamp
 from gate_protocol import (GateError, cargo_list, cargo_results, inventory,
                            nextest_list, nextest_results, require)
 from gate_selection import cargo_command, execution_batches, nextest_command, phases
+from run_record import Entry, record
 
 
 def options():
@@ -145,6 +146,24 @@ def execute(evidence):
             "not every required test passed")
 
 
+def record_gate(data, manifest):
+    """Append this run to benchmarks/RUNS.md. Never changes the gate's verdict."""
+    counts = data.get("counts", {})
+    detail = "{passed}/{selected} tests".format(
+        passed=counts.get("passed", "?"), selected=counts.get("selected", "?")
+    )
+    if data.get("runner"):
+        detail += ", runner=" + str(data["runner"])
+    record(
+        Entry(
+            "gate:" + str(data.get("mode", "?")),
+            str(data.get("outcome", "?")),
+            detail,
+            str(manifest),
+        )
+    )
+
+
 def finish(evidence):
     try:
         execute(evidence)
@@ -162,7 +181,9 @@ def finish(evidence):
     finally:
         evidence.data["finished_at"] = timestamp()
         evidence.save()
-        print(f"gate: {evidence.data['outcome']}; {evidence.directory / 'manifest.json'}", flush=True)
+        manifest = evidence.directory / "manifest.json"
+        record_gate(evidence.data, manifest)
+        print(f"gate: {evidence.data['outcome']}; {manifest}", flush=True)
         if "error" in evidence.data:
             print(evidence.data["error"], file=sys.stderr)
 

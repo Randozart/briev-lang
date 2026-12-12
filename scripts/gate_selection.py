@@ -77,6 +77,8 @@ QUICK_INTEGRATIONS = (
     "projections",
     # 2026-12-11: layout-arithmetic ratchet (ceiling + stale-record + exemption audit).
     "layout_arithmetic_census",
+    # 2026-12-12: the run register's writer and its markdown contract.
+    "run_record",
     # 2026-12-10 (type-facts plan S2): `::StorageClass` — compile-time constant,
     # NotMaterialized is a real answer, and a declared coll may report it.
     "storage_class_reflection",
