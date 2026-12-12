@@ -96,6 +96,20 @@ This command parser uses a slice to read the one-byte command prefix and `match`
 
 ![The same command parser and test block in indented Briev](assets/screenshots/command-indented.png)
 
+In brace-delimited Briev, the semicolon after a function’s closing brace is optional. Both spellings mean the same thing. Use whichever feels natural or matches your muscle memory.
+
+```briev
+defn twice(n: Int) -> Int {
+    term n + n;
+};
+```
+
+```briev
+defn twice(n: Int) -> Int {
+    term n + n;
+}
+```
+
 ### A value outlives a call
 
 `record` creates a sensor reading and appends it with `<-`. The caller reads the entry from the returned list after `record` has finished and prints `Sensor 7: 23 C`. The reading’s lifetime follows the list that carries it. [Runnable source](examples/readme/readings.bv)
