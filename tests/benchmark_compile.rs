@@ -11,9 +11,15 @@
 //! because nothing in the gates compiled a benchmark.
 //!
 //! This sweep is compile-only: no linking, no timing, no machine sensitivity. It
-//! answers one question — does `brievc build --llvm` accept the program? — and it
-//! answers it for every `benchmarks/*.bv`, with a floor so an empty directory
-//! cannot pass and a named list so a failure says WHICH benchmark and why.
+//! answers one question — does `brievc build --llvm` accept the program?
+//!
+//! **The list comes from the harness, not from a glob.** `benchmarks/*.bv` drags
+//! in derivation sources (`*.derive`) and custom-build companions that are not
+//! standalone programs, so a glob reports failures that are artefacts of the
+//! sweep. `BENCHMARKS=(…)` in `benchmarks/build_and_bench.sh` is the authority on
+//! what a benchmark is; this file parses it. Names in that list with no `.bv`
+//! source (`bridge_glue`, `bridge_multi`) are custom builds and are counted, not
+//! compiled. A floor on BOTH counts keeps a parser regression from passing.
 //!
 //! Deliberately not a timing gate: timings belong to the harness, which controls
 //! the link line, `-O3 -flto`, and the C baseline. This is the cheap half that
@@ -23,51 +29,66 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A sweep over fewer programs than this is not a sweep.
-const MIN_BENCHMARKS: usize = 50;
+const MIN_LISTED: usize = 40;
+/// Of those, the harness's custom-build entries have no `.bv` to compile.
+const MIN_COMPILED: usize = 38;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Every benchmark source, sorted so a failure list is stable.
-fn benchmark_sources() -> Vec<PathBuf> {
-    let dir = root().join("benchmarks");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        panic!("no benchmarks directory at {}", dir.display());
-    };
-    let mut out: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("bv"))
-        .collect();
-    out.sort();
-    out
+/// The harness's own benchmark list: quoted names inside `BENCHMARKS=( … )`,
+/// with `#` comments (including commented-out entries) ignored.
+fn harness_list() -> Vec<String> {
+    let script = root().join("benchmarks/build_and_bench.sh");
+    let text = std::fs::read_to_string(&script)
+        .unwrap_or_else(|e| panic!("{} must be readable: {e}", script.display()));
+    let start = text
+        .find("BENCHMARKS=(")
+        .unwrap_or_else(|| panic!("{} has no BENCHMARKS=( list", script.display()))
+        + "BENCHMARKS=(".len();
+    let body = &text[start..];
+    let end = body.find("\n)").expect("the BENCHMARKS list must be closed");
+    let mut names = Vec::new();
+    for line in body[..end].lines() {
+        let code = line.split('#').next().unwrap_or("");
+        for quoted in code.split('"').skip(1).step_by(2) {
+            if !quoted.is_empty() {
+                names.push(quoted.to_string());
+            }
+        }
+    }
+    names
 }
 
 #[test]
 fn every_benchmark_compiles() {
     let out_dir = root().join("target/benchmark_compile");
     std::fs::create_dir_all(&out_dir).expect("create target/benchmark_compile");
-    let sources = benchmark_sources();
+    let listed = harness_list();
     assert!(
-        sources.len() >= MIN_BENCHMARKS,
-        "the sweep found {} benchmarks, floor {MIN_BENCHMARKS} — a sweep that compiles \
+        listed.len() >= MIN_LISTED,
+        "the harness lists {} benchmarks, floor {MIN_LISTED} — a parser that finds \
          nothing must not pass",
-        sources.len()
+        listed.len()
     );
 
+    let mut compiled = 0usize;
+    let mut custom: Vec<String> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
-    for source in &sources {
-        let name = source
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
+    for name in &listed {
+        let source = root().join("benchmarks").join(format!("{name}.bv"));
+        if !source.exists() {
+            custom.push(name.clone());
+            continue;
+        }
+        compiled += 1;
         let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
             .arg("build")
-            .arg(source)
+            .arg(&source)
             .arg("--llvm")
             .arg("--out")
-            .arg(out_dir.join(&name))
+            .arg(out_dir.join(name))
             .arg("--stdlib-path")
             .arg(root().join("lib/std"))
             .output()
@@ -76,11 +97,11 @@ fn every_benchmark_compiles() {
             continue;
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
-        // Keep the FIRST diagnostic line: the full text for 60 benchmarks would
-        // bury the list, and the first line names the defect.
+        // The first ERROR (not a warning's "why:" line) names the defect.
         let why = stderr
             .lines()
-            .find(|line| line.contains("error") || line.contains("why:"))
+            .find(|line| line.trim_start().starts_with("error"))
+            .or_else(|| stderr.lines().find(|line| line.contains("why:")))
             .unwrap_or("(no diagnostic)")
             .trim()
             .to_string();
@@ -88,10 +109,14 @@ fn every_benchmark_compiles() {
     }
 
     assert!(
+        compiled >= MIN_COMPILED,
+        "compiled {compiled} benchmarks, floor {MIN_COMPILED} (custom builds: {custom:?})"
+    );
+    assert!(
         failures.is_empty(),
         "{} of {} benchmarks no longer compile:\n{}",
         failures.len(),
-        sources.len(),
+        compiled,
         failures.join("\n")
     );
 }

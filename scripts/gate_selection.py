@@ -79,6 +79,8 @@ QUICK_INTEGRATIONS = (
     "layout_arithmetic_census",
     # 2026-12-12: the run register's writer and its markdown contract.
     "run_record",
+    # 2026-12-12: every harness-listed benchmark must compile (~5 min, no timing).
+    "benchmark_compile",
     # 2026-12-10 (type-facts plan S2): `::StorageClass` — compile-time constant,
     # NotMaterialized is a real answer, and a declared coll may report it.
     "storage_class_reflection",

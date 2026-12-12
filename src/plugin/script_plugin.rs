@@ -193,8 +193,23 @@ fn take_script_body(program: &mut Vec<TopLevel>, start: usize) -> Vec<Statement>
     body
 }
 
-/// A script-style program: no reactive node/txn, no sync<group>, no non-main
-/// defn, and no explicit entry!.
+/// A script-style program: no reactive node/txn, no sync<group>, and no
+/// explicit entry!.
+///
+/// Two shapes qualify (2026-08-01, plan §4.5):
+///
+///   1. `defn main()` exists. A unit that declares `main` IS a program; any
+///      other definitions in the same unit are its helpers. Requiring a LONE
+///      `main` (the pre-2026-12-12 rule) made every factored program
+///      synthesize no `script_main` node, so liveness had no roots, `main` was
+///      dead, and the binary linked, printed nothing and exited 0.
+///   2. Bare top-level statements, with no reactive node/txn and no non-main
+///      defn. That second clause is what issue #209 (2026-12-05) is about: a
+///      library of exported defns plus file-scope `const`s once synthesized a
+///      `script_main` that then collided with the importing program's own
+///      `node main`. A non-main defn therefore still disqualifies a module
+///      that has no `main` of its own — the exclusion now applies only where
+///      it was needed.
 fn is_script_style(program: &[TopLevel]) -> bool {
     let has_node_or_txn = program.iter().any(|item| {
         matches!(item, TopLevel::Transaction(_))
@@ -203,8 +218,13 @@ fn is_script_style(program: &[TopLevel]) -> bool {
             // treated as a script.
             || matches!(item, TopLevel::SyncGroup { .. })
     });
-    let has_other_defn = program.iter().any(|item| is_non_main_defn(item));
-    !has_node_or_txn && !has_other_defn && !has_explicit_entry(program)
+    if has_node_or_txn || has_explicit_entry(program) {
+        return false;
+    }
+    if has_main_defn(program) {
+        return true;
+    }
+    !program.iter().any(|item| is_non_main_defn(item))
 }
 
 /// Whether `item` is a defn other than `main`, seeing through `export`
