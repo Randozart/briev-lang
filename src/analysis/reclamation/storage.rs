@@ -38,6 +38,7 @@ pub(crate) struct RootMemory<S> {
     pub(super) raw: S,
     pub(super) fields: BTreeMap<String, S>,
     all: S,
+    pub(crate) modified: u64,
 }
 
 impl<S: Facts> RootMemory<S> {
@@ -65,9 +66,23 @@ pub(crate) fn seed_external<S: Facts>(memory: &mut [RootMemory<S>], root: Node) 
 }
 
 pub(crate) fn contents<S: Facts>(points: &S, memory: &[RootMemory<S>], field: Option<&str>) -> S {
+    contents_since(points, memory, field, None)
+}
+
+// Earlier facts already reached the destination. A read may skip an older
+// slot only while both its source and destination alias sets are unchanged.
+pub(crate) fn contents_since<S: Facts>(
+    points: &S,
+    memory: &[RootMemory<S>],
+    field: Option<&str>,
+    after: Option<u64>,
+) -> S {
     let mut refs = S::empty();
     for root in points.iter() {
         let slot = &memory[root];
+        if after.is_some_and(|epoch| slot.modified <= epoch) {
+            continue;
+        }
         if let Some(field) = field {
             refs.union_with(&slot.raw);
             if let Some(values) = slot.fields.get(field) {
@@ -80,12 +95,18 @@ pub(crate) fn contents<S: Facts>(points: &S, memory: &[RootMemory<S>], field: Op
     refs
 }
 
-pub(crate) fn store<S: Facts>(points: &S, memory: &mut [RootMemory<S>], refs: &S) -> bool {
+pub(crate) fn store_at<S: Facts>(
+    points: &S,
+    memory: &mut [RootMemory<S>],
+    refs: &S,
+    epoch: u64,
+) -> bool {
     let mut changed = false;
     for root in points.iter() {
         let slot = &mut memory[root];
         if slot.raw.union_with(refs) {
             slot.all.union_with(refs);
+            slot.modified = epoch;
             changed = true;
         }
     }
@@ -163,6 +184,21 @@ mod proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(4)]
+    fn unchanged_aliases_can_read_only_storage_modified_since_their_last_visit() {
+        let address = WordFacts(1);
+        let mut memory = [RootMemory::<WordFacts>::default()];
+        let first = WordFacts(kani::any());
+        let next = WordFacts(kani::any());
+        store_at(&address, &mut memory, &first, 1);
+        let mut accumulated = contents(&address, &memory, None);
+        store_at(&address, &mut memory, &next, 2);
+        let updates = contents_since(&address, &memory, None, Some(1));
+        accumulated.union_with(&updates);
+        assert_eq!(accumulated.0, first.0 | next.0);
+    }
+
+    #[kani::proof]
     // Two roots, one bitset word, and no named fields need only short loops.
     // Unwinding assertions remain enabled: an insufficient bound is a failure.
     #[kani::unwind(4)]
@@ -179,7 +215,7 @@ mod proofs {
         let address = contents(&member, &memory, None);
         let mut payload = WordFacts::empty();
         payload.insert(1);
-        store(&address, &mut memory, &payload);
+        store_at(&address, &mut memory, &payload, 1);
         assert!(memory[0].contents().iter().any(|root| root == 1));
     }
 }

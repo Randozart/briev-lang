@@ -7,6 +7,7 @@
 //! authoritative until the port is complete.
 
 use super::program::HirProgram;
+use crate::analysis::reclamation::owner_jobs::RootFacts;
 
 mod graph;
 mod walk;
@@ -63,7 +64,7 @@ pub(crate) fn constraints_for_test(
         index.universe = universe.clone();
     }
     if let Some(casts) = casts {
-        index.casts = std::rc::Rc::new(casts.clone());
+        index.casts = std::sync::Arc::new(casts.clone());
     }
     walk::register(&mut index, program);
     if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
@@ -126,7 +127,7 @@ pub fn analyze(
     // invisible (find_path returns None), causing spurious barriers.
     for item in items {
         if let crate::ast::TopLevel::ProtocolDef(protocol) = item {
-            std::rc::Rc::make_mut(&mut index.casts).register_protocol_def(protocol);
+            std::sync::Arc::make_mut(&mut index.casts).register_protocol_def(protocol);
         }
     }
     // 2026-12-05 (#223): mirror of the AST iteration-region prerequisite.
@@ -142,18 +143,44 @@ pub fn analyze(
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
     let mut accumulator = Accumulator::default();
-    for owner in owners {
-        let mut graph = index.clone();
-        graph
-            .inexact_constants
-            .extend(graph.callables[&owner].params.iter().copied());
-        graph.seed_incoming_storage(&owner);
-        walk::build_owner(&mut graph, &owner);
-        graph.solve();
-        let plan = graph.plan();
-
-        accumulator.absorb(&owner, &graph, &plan, &mut result);
-    }
+    crate::analysis::reclamation::owner_jobs::for_each_ordered(
+        &owners,
+        |owner| {
+            let mut graph = index.clone();
+            graph
+                .inexact_constants
+                .extend(graph.callables[owner].params.iter().copied());
+            graph.seed_incoming_storage(owner);
+            walk::build_owner(&mut graph, owner);
+            graph.solve();
+            let plan = graph.plan();
+            if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
+                eprintln!(
+                    "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
+                    plan.barriers,
+                    plan.escape_barriers,
+                    graph.unsupported,
+                    graph.incoming_store_owners
+                );
+            }
+            let dependencies = graph
+                .built
+                .iter()
+                .map(|name| (name.clone(), graph.call_closure(name, &Default::default())))
+                .collect();
+            let facts = RootFacts {
+                allocating: graph.owner_allocations.into_keys().collect(),
+                dependencies,
+                default_encoding_targets: graph.default_encoding_targets,
+                publish_exports: graph.publish_exports,
+                publish_uncovered: graph.publish_uncovered,
+            };
+            (facts, plan)
+        },
+        |owner, (facts, plan)| {
+            accumulator.absorb(owner, facts, plan, &mut result);
+        },
+    );
     accumulator.reclassify_safe_publishers(&mut result);
     // 2026-12-06 (escape partitioning): mirror of the AST publisher demotion.
     result.barriers.retain(|name| {
@@ -224,30 +251,17 @@ impl Accumulator {
     fn absorb(
         &mut self,
         owner: &str,
-        graph: &graph::Graph,
-        plan: &crate::analysis::reclamation::ReclamationPlan,
+        facts: RootFacts,
+        plan: crate::analysis::reclamation::ReclamationPlan,
         result: &mut crate::analysis::reclamation::ReclamationPlan,
     ) {
-        if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
-            eprintln!(
-                "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
-                plan.barriers, plan.escape_barriers, graph.unsupported, graph.incoming_store_owners
-            );
-        }
-        self.allocating
-            .extend(graph.allocation_owner.values().cloned());
-        for built in &graph.built {
-            self.dependencies
-                .entry(built.clone())
-                .or_default()
-                .extend(graph.call_closure(built, &std::collections::BTreeSet::new()));
+        self.allocating.extend(facts.allocating);
+        for (name, calls) in facts.dependencies {
+            self.dependencies.entry(name).or_default().extend(calls);
         }
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
-        result
-            .transfer_returns
-            .extend(plan.transfer_returns.iter().cloned());
         if plan.transfer_returns.contains(owner) {
             self.own_transfer.insert(owner.to_string());
         }
@@ -257,34 +271,33 @@ impl Accumulator {
         if plan.iteration_regions.contains(owner) {
             self.iteration_regions.insert(owner.to_string());
         }
-        result.barriers.extend(plan.barriers.iter().cloned());
-        self.publish_only.extend(plan.publish_only.iter().cloned());
-        self.escape_barriers
-            .extend(plan.escape_barriers.iter().cloned());
-        for (publisher, sites) in &plan.publish_sites {
+        result.transfer_returns.extend(plan.transfer_returns);
+        result.barriers.extend(plan.barriers);
+        self.publish_only.extend(plan.publish_only);
+        self.escape_barriers.extend(plan.escape_barriers);
+        for (publisher, sites) in plan.publish_sites {
             self.publish_sites
-                .entry(publisher.clone())
+                .entry(publisher)
                 .or_default()
-                .extend(sites.iter().copied());
+                .extend(sites);
         }
-        result.known.extend(plan.known.iter().cloned());
+        result.known.extend(plan.known);
         result
             .default_encoding_targets
-            .extend(graph.default_encoding_targets.iter().cloned());
+            .extend(facts.default_encoding_targets);
         // 2026-12-05 (#220 R1): mirror the AST absorb — merge the whole
         // reason map so the accumulated plan stays consistent with
         // `result.barriers`; first reason in sorted-owner order wins.
-        for (name, reason) in &plan.reasons {
-            result.reasons.entry(name.clone()).or_insert(reason.clone());
+        for (name, reason) in plan.reasons {
+            result.reasons.entry(name).or_insert(reason);
         }
-        for (publisher, indices) in &graph.publish_exports {
+        for (publisher, indices) in facts.publish_exports {
             self.publish_exports
-                .entry(publisher.clone())
+                .entry(publisher)
                 .or_default()
-                .extend(indices.iter().copied());
+                .extend(indices);
         }
-        self.publish_uncovered
-            .extend(graph.publish_uncovered.iter().cloned());
+        self.publish_uncovered.extend(facts.publish_uncovered);
     }
 
     fn reclassify_safe_publishers(

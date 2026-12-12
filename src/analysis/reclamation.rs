@@ -11,8 +11,11 @@
 use crate::ast::{Expr, Statement, TopLevel};
 use std::collections::{BTreeMap, BTreeSet};
 
+use owner_jobs::RootFacts;
+
 mod closed;
 pub(crate) mod node_set;
+pub(crate) mod owner_jobs;
 pub(crate) mod publication;
 pub(crate) mod socket_effects;
 pub(crate) mod storage;
@@ -119,13 +122,59 @@ pub(crate) enum Constraint {
     FieldStore(Node, String, Node),
 }
 
+// Facts grow monotonically during a solve. An unchanged cardinality therefore
+// identifies the same set. Memory reads also depend on writes through aliases.
+impl Constraint {
+    pub(crate) fn inputs(
+        &self,
+        points: &[NodeSet],
+        constants: &[BTreeSet<i64>],
+        inexact: &BTreeSet<Node>,
+        memory_epoch: u64,
+    ) -> Option<(usize, usize, u64)> {
+        match *self {
+            Self::Copy(source, _) => Some((
+                points[source].len(),
+                constants[source].len(),
+                inexact.contains(&source) as u64,
+            )),
+            Self::Store(base, value) | Self::FieldStore(base, _, value) => {
+                Some((points[base].len(), points[value].len(), 0))
+            }
+            Self::Load(base, _) | Self::FieldLoad(base, _, _) => {
+                Some((points[base].len(), 0, memory_epoch))
+            }
+            Self::CopyMemory(source, target) => {
+                Some((points[source].len(), points[target].len(), memory_epoch))
+            }
+            _ => None,
+        }
+    }
+}
+
+// Shared by clones of a registered graph. Resolve only on the same path that
+// needs the classification. A specialized declaration gets its own cache.
+pub(crate) struct ReturnType {
+    pub(crate) ty: crate::ast::Type,
+    pub(crate) pointer: std::sync::OnceLock<bool>,
+}
+
+impl From<crate::ast::Type> for ReturnType {
+    fn from(ty: crate::ast::Type) -> Self {
+        Self {
+            ty,
+            pointer: Default::default(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Graph {
     universe: crate::type_universe::TypeUniverse,
-    casts: std::rc::Rc<crate::casting::graph::CastingGraph>,
-    return_types: BTreeMap<String, crate::ast::Type>,
-    generics: BTreeMap<String, crate::ast::Definition>,
-    bodies: BTreeMap<String, std::rc::Rc<(Vec<(String, crate::ast::Type)>, Vec<Statement>)>>,
+    casts: std::sync::Arc<crate::casting::graph::CastingGraph>,
+    return_types: BTreeMap<String, std::sync::Arc<ReturnType>>,
+    generics: BTreeMap<String, std::sync::Arc<crate::ast::Definition>>,
+    bodies: BTreeMap<String, std::sync::Arc<(Vec<(String, crate::ast::Type)>, Vec<Statement>)>>,
     built: BTreeSet<String>,
     handle_returns: BTreeSet<String>,
     default_encoding_targets: BTreeSet<String>,
@@ -210,7 +259,7 @@ impl Default for Graph {
     fn default() -> Self {
         Self {
             universe: crate::type_universe::TypeUniverse::new(),
-            casts: std::rc::Rc::new(crate::casting::graph::CastingGraph::new()),
+            casts: std::sync::Arc::new(crate::casting::graph::CastingGraph::new()),
             return_types: BTreeMap::new(),
             generics: BTreeMap::new(),
             bodies: BTreeMap::new(),
@@ -336,7 +385,8 @@ impl Graph {
             .resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
         let constraints = std::mem::take(&mut self.constraints);
         let mut previous = vec![None; constraints.len()];
-        while self.propagate_once(&constraints, &mut previous) {}
+        let mut epoch = 0;
+        while self.propagate_once(&constraints, &mut previous, &mut epoch) {}
         for constraint in &constraints {
             match constraint {
                 Constraint::Syscall(number, args) => {
@@ -384,34 +434,39 @@ impl Graph {
     fn propagate_once(
         &mut self,
         constraints: &[Constraint],
-        previous: &mut [Option<(usize, usize, bool)>],
+        previous: &mut [Option<(usize, usize, u64)>],
+        epoch: &mut u64,
     ) -> bool {
         let mut changed = false;
         for (constraint, last) in constraints.iter().zip(previous) {
-            // Within one solve, input sets only gain members. Equal lengths
-            // therefore mean identical inputs to these idempotent transfers.
-            // Loads also depend on changes to aliased memory and always run.
-            let inputs = match *constraint {
-                Constraint::Store(base, value) | Constraint::FieldStore(base, _, value) => {
-                    Some((self.points[base].len(), self.points[value].len(), false))
-                }
-                Constraint::Copy(source, _) => Some((
-                    self.points[source].len(),
-                    self.constants[source].len(),
-                    self.inexact_constants.contains(&source),
-                )),
-                _ => None,
-            };
+            let inputs = constraint.inputs(
+                &self.points,
+                &self.constants,
+                &self.inexact_constants,
+                *epoch,
+            );
             if inputs.is_some() && inputs == *last {
                 continue;
             }
+            let after = match (*last, inputs) {
+                (Some((a, b, stamp)), Some((x, y, _))) if a == x && b == y => Some(stamp),
+                _ => None,
+            };
             *last = inputs;
-            changed |= self.apply(constraint);
+            if self.apply(constraint, after, *epoch + 1) {
+                changed = true;
+                if matches!(
+                    constraint,
+                    Constraint::Store(..) | Constraint::FieldStore(..) | Constraint::CopyMemory(..)
+                ) {
+                    *epoch += 1;
+                }
+            }
         }
         changed
     }
 
-    fn apply(&mut self, constraint: &Constraint) -> bool {
+    fn apply(&mut self, constraint: &Constraint, after: Option<u64>, next_epoch: u64) -> bool {
         match *constraint {
             Constraint::Bitwise(operator, left, right, result) => {
                 self.bitwise_facts(operator, left, right, result)
@@ -426,24 +481,39 @@ impl Graph {
                     | inexact
             }
             Constraint::Load(base, result) => {
-                let refs = self.load_contents(base);
+                let mut refs =
+                    storage::contents_since(&self.points[base], &self.memory, None, after);
+                // A raw element load sees stored values. The container's
+                // backing storage stays reachable through the container.
+                refs.subtract(&self.container_storage);
                 self.points[result].union_with(&refs) | self.inexact_constants.insert(result)
             }
-            Constraint::Store(base, value) => self.store(base, self.points[value].clone()),
+            Constraint::Store(base, value) => storage::store_at(
+                &self.points[base],
+                &mut self.memory,
+                &self.points[value],
+                next_epoch,
+            ),
             Constraint::CopyMemory(source, target) => {
-                self.store(target, self.contents(source, None))
+                let refs = storage::contents_since(&self.points[source], &self.memory, None, after);
+                storage::store_at(&self.points[target], &mut self.memory, &refs, next_epoch)
             }
             Constraint::Syscall(..) => false,
             Constraint::BorrowingSyscall { .. } => false,
             Constraint::EscapeContents(_) => false,
             Constraint::FieldLoad(base, ref field, target) => {
-                let refs = self.contents(base, Some(field));
+                let refs =
+                    storage::contents_since(&self.points[base], &self.memory, Some(field), after);
                 self.points[target].union_with(&refs) | self.inexact_constants.insert(target)
             }
             Constraint::FieldStore(base, ref field, value) => {
                 let mut changed = false;
                 for root in self.points[base].iter() {
-                    changed |= self.memory[root].store_field(field, &self.points[value]);
+                    let slot = &mut self.memory[root];
+                    if slot.store_field(field, &self.points[value]) {
+                        slot.modified = next_epoch;
+                        changed = true;
+                    }
                 }
                 changed
             }
@@ -452,21 +522,6 @@ impl Graph {
 
     fn contents(&self, base: Node, field: Option<&str>) -> NodeSet {
         storage::contents(&self.points[base], &self.memory, field)
-    }
-
-    /// 2026-11-12: a load reads the *values* stored in the container, never the
-    /// container's own backing storage. Storage proxies stay reachable through
-    /// `root_contents` (so an escaping container keeps its storage alive) but
-    /// must not become the provenance of an element read, or a plain scalar
-    /// element would appear to alias its container and force an escape barrier.
-    fn load_contents(&self, base: Node) -> NodeSet {
-        let mut refs = self.contents(base, None);
-        refs.subtract(&self.container_storage);
-        refs
-    }
-
-    fn store(&mut self, base: Node, refs: NodeSet) -> bool {
-        storage::store(&self.points[base], &mut self.memory, &refs)
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {
@@ -612,10 +667,11 @@ impl Graph {
     /// pointer (`String`/`Ptr`), so the returned allocation can be unlinked by
     /// value at the frame boundary. A handle return (`List`, i64) cannot.
     fn returns_pointer(&self, name: &str) -> bool {
-        self.return_types
-            .get(name)
-            .map(|ty| self.casts.resolve_llvm_type(&self.universe, ty, 64) == "ptr")
-            .unwrap_or(false)
+        self.return_types.get(name).is_some_and(|result| {
+            *result.pointer.get_or_init(|| {
+                self.casts.resolve_llvm_type(&self.universe, &result.ty, 64) == "ptr"
+            })
+        })
     }
 
     /// 2026-12-04 (#221/#220): a fresh owned pointer result may be transferred
@@ -890,7 +946,11 @@ pub(crate) fn registration_facts_for_test(
     crate::hir::reclamation::RegistrationFacts {
         bodies,
         generics: graph.generics.keys().cloned().collect(),
-        return_types: graph.return_types.clone(),
+        return_types: graph
+            .return_types
+            .iter()
+            .map(|(name, result)| (name.clone(), result.ty.clone()))
+            .collect(),
         entry_nodes: graph.entry_nodes.clone(),
         unsupported,
         constructors: graph.constructors.clone(),
@@ -921,7 +981,7 @@ pub(crate) fn constraints_for_test(
     }
     for item in items {
         if let TopLevel::ProtocolDef(protocol) = item {
-            std::rc::Rc::make_mut(&mut index.casts).register_protocol_def(protocol);
+            std::sync::Arc::make_mut(&mut index.casts).register_protocol_def(protocol);
         }
     }
     walk::register(&mut index, items, &std::collections::HashSet::new());
@@ -1058,7 +1118,7 @@ pub fn analyze(
     }
     for item in items {
         if let TopLevel::ProtocolDef(protocol) = item {
-            std::rc::Rc::make_mut(&mut index.casts).register_protocol_def(protocol);
+            std::sync::Arc::make_mut(&mut index.casts).register_protocol_def(protocol);
         }
     }
     // 2026-12-05 (#223): the iteration-boundary consumer for a recursive
@@ -1082,15 +1142,42 @@ pub fn analyze(
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = ReclamationPlan::default();
     let mut accumulator = Accumulator::default();
-    for owner in owners {
-        let mut graph = index.clone();
-        graph.seed_incoming_storage(&owner);
-        walk::build_owner(&mut graph, &owner);
-        graph.solve();
-        let plan = graph.plan();
-
-        accumulator.absorb(&owner, &graph, &plan, &mut result);
-    }
+    owner_jobs::for_each_ordered(
+        &owners,
+        |owner| {
+            let mut graph = index.clone();
+            graph.seed_incoming_storage(owner);
+            walk::build_owner(&mut graph, owner);
+            graph.solve();
+            let plan = graph.plan();
+            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                eprintln!(
+                    "reclamation root {owner}: barriers={:?}, closed={:?}, regions={:?}, reasons={:?}, unsupported={:?}",
+                    plan.barriers,
+                    plan.closed_regions,
+                    plan.regions,
+                    plan.reasons,
+                    graph.unsupported
+                );
+            }
+            let dependencies = graph
+                .built
+                .iter()
+                .map(|name| (name.clone(), graph.call_closure(name, &Default::default())))
+                .collect();
+            let facts = RootFacts {
+                allocating: graph.owner_allocations.into_keys().collect(),
+                dependencies,
+                default_encoding_targets: graph.default_encoding_targets,
+                publish_exports: graph.publish_exports,
+                publish_uncovered: graph.publish_uncovered,
+            };
+            (facts, plan)
+        },
+        |owner, (facts, plan)| {
+            accumulator.absorb(owner, facts, plan, &mut result);
+        },
+    );
     accumulator.reclassify_safe_publishers(&mut result);
     // 2026-12-06 (escape partitioning): a publisher whose every stored value
     // is one of its own parameters is protected by an entry export — the value
@@ -1186,25 +1273,17 @@ impl Accumulator {
     fn absorb(
         &mut self,
         owner: &str,
-        graph: &Graph,
-        plan: &ReclamationPlan,
+        facts: RootFacts,
+        plan: ReclamationPlan,
         result: &mut ReclamationPlan,
     ) {
-        self.allocating
-            .extend(graph.allocation_owner.values().cloned());
-        record_dependencies(graph, &mut self.dependencies);
-        if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-            eprintln!(
-                "reclamation root {owner}: barriers={:?}, closed={:?}, regions={:?}, reasons={:?}, unsupported={:?}",
-                plan.barriers, plan.closed_regions, plan.regions, plan.reasons, graph.unsupported
-            );
+        self.allocating.extend(facts.allocating);
+        for (name, calls) in facts.dependencies {
+            self.dependencies.entry(name).or_default().extend(calls);
         }
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
-        result
-            .transfer_returns
-            .extend(plan.transfer_returns.iter().cloned());
         if plan.transfer_returns.contains(owner) {
             self.own_transfer.insert(owner.to_string());
         }
@@ -1214,36 +1293,35 @@ impl Accumulator {
         if plan.iteration_regions.contains(owner) {
             self.iteration_regions.insert(owner.to_string());
         }
-        result.barriers.extend(plan.barriers.iter().cloned());
-        self.publish_only.extend(plan.publish_only.iter().cloned());
-        self.escape_barriers
-            .extend(plan.escape_barriers.iter().cloned());
-        for (publisher, sites) in &plan.publish_sites {
+        result.transfer_returns.extend(plan.transfer_returns);
+        result.barriers.extend(plan.barriers);
+        self.publish_only.extend(plan.publish_only);
+        self.escape_barriers.extend(plan.escape_barriers);
+        for (publisher, sites) in plan.publish_sites {
             self.publish_sites
-                .entry(publisher.clone())
+                .entry(publisher)
                 .or_default()
-                .extend(sites.iter().copied());
+                .extend(sites);
         }
-        result.known.extend(plan.known.iter().cloned());
+        result.known.extend(plan.known);
         result
             .default_encoding_targets
-            .extend(graph.default_encoding_targets.iter().cloned());
+            .extend(facts.default_encoding_targets);
         // 2026-12-05 (#220 R1): a root's plan records reasons for barriers it
         // seeded (escape owners, unsupported, publishers) and classified,
         // which may include other callables. Merge the whole map so the
         // accumulated plan stays consistent with `result.barriers`; first
         // reason in sorted-owner order wins.
-        for (name, reason) in &plan.reasons {
-            result.reasons.entry(name.clone()).or_insert(reason.clone());
+        for (name, reason) in plan.reasons {
+            result.reasons.entry(name).or_insert(reason);
         }
-        for (publisher, indices) in &graph.publish_exports {
+        for (publisher, indices) in facts.publish_exports {
             self.publish_exports
-                .entry(publisher.clone())
+                .entry(publisher)
                 .or_default()
-                .extend(indices.iter().copied());
+                .extend(indices);
         }
-        self.publish_uncovered
-            .extend(graph.publish_uncovered.iter().cloned());
+        self.publish_uncovered.extend(facts.publish_uncovered);
     }
 
     /// 2026-11-09: a publisher barriered only for publish-into-incoming may be
@@ -1277,15 +1355,6 @@ impl Accumulator {
             .filter(|(_, calls)| !calls.is_disjoint(&allocating))
             .map(|(owner, _)| owner)
             .collect();
-    }
-}
-
-fn record_dependencies(graph: &Graph, dependencies: &mut BTreeMap<String, BTreeSet<String>>) {
-    for built in &graph.built {
-        dependencies
-            .entry(built.clone())
-            .or_default()
-            .extend(graph.call_closure(built, &BTreeSet::new()));
     }
 }
 

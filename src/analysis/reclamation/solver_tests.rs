@@ -134,8 +134,40 @@ fn cyclic_memory_constraints_match_elementwise_fixed_point() {
         let fixed = TreeFacts::capture(&graph);
         let constraints = graph.constraints.clone();
         let mut fresh = vec![None; constraints.len()];
-        assert!(!graph.propagate_once(&constraints, &mut fresh));
+        assert!(!graph.propagate_once(&constraints, &mut fresh, &mut 0));
         assert_eq!(TreeFacts::capture(&graph), fixed);
+    }
+}
+
+// A memory copy needs old contents for a newly discovered destination, and
+// later writes through either alias must reach readers on a subsequent sweep.
+#[test]
+fn memory_copy_tracks_late_aliases_and_field_writes() {
+    for late_write in [false, true] {
+        let mut graph = Graph::default();
+        let source = graph.root();
+        let target = graph.root();
+        let extra_target = graph.root();
+        let old_value = graph.root();
+        graph.memory[source].store_field("existing", &graph.points[old_value]);
+        let value = graph.root();
+        let result = graph.root();
+        graph.constraints = vec![
+            Constraint::Load(extra_target, result),
+            Constraint::CopyMemory(source, target),
+            Constraint::Copy(extra_target, target),
+        ];
+        if late_write {
+            graph
+                .constraints
+                .push(Constraint::FieldStore(source, "payload".into(), value));
+        }
+        let mut reference = TreeFacts::capture(&graph);
+        reference.solve(&graph.constraints);
+        graph.solve();
+        assert_eq!(TreeFacts::capture(&graph), reference);
+        assert!(graph.points[result].contains(&old_value));
+        assert_eq!(graph.points[result].contains(&value), late_write);
     }
 }
 

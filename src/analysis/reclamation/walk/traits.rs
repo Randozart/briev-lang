@@ -34,7 +34,9 @@ fn register_trait(graph: &mut Graph, trait_def: &crate::ast::TraitDef) {
             name: "Self".into(),
             bound: Some(crate::ast::Type::Custom(trait_def.name.clone())),
         }];
-        graph.generics.insert(method.name.clone(), generic);
+        graph
+            .generics
+            .insert(method.name.clone(), std::sync::Arc::new(generic));
     }
 }
 
