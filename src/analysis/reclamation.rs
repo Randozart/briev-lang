@@ -12,6 +12,7 @@ use crate::ast::{Expr, Statement, TopLevel};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod closed;
+pub(crate) mod overwrite_loop;
 pub(crate) mod node_set;
 pub(crate) mod publication;
 pub(crate) mod socket_effects;
@@ -28,6 +29,9 @@ type Node = usize;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReclamationPlan {
     pub entry_region: bool,
+    /// The entry body is proven, but allocating initializers must run outside
+    /// its frame. Only inline main paths with an explicit boundary activate it.
+    pub post_init_entry_region: bool,
     pub default_encoding_targets: BTreeSet<String>,
     pub known: BTreeSet<String>,
     pub mutating: BTreeSet<String>,
@@ -86,6 +90,21 @@ pub struct ReclamationPlan {
     /// this field with the demotion in `analyze`; publishers return to
     /// all-or-nothing barriers.
     pub publish_exports: BTreeMap<String, BTreeSet<usize>>,
+}
+
+impl ReclamationPlan {
+    /// 2026-12-11 (#232): main combines two distinct lifetimes. Classify
+    /// the node first, then decide when its proven region may start owning.
+    pub(crate) fn classify_entry(
+        &mut self,
+        nodes: &BTreeSet<String>,
+        closed_initializers: impl FnOnce() -> bool,
+    ) {
+        if nodes.len() == 1 && nodes.is_subset(&self.regions) {
+            self.entry_region = closed_initializers();
+            self.post_init_entry_region = !self.entry_region;
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -151,6 +170,7 @@ struct Graph {
     constructors: BTreeSet<String>,
     variant_types: BTreeMap<String, (Vec<String>, Vec<crate::ast::Type>)>,
     escaped: BTreeSet<Node>,
+    loop_observations: Option<overwrite_loop::Observations>,
     unsupported: BTreeSet<String>,
     /// 2026-11-07: callables that store a value into a projection of an
     /// incoming (parameter) receiver. Such a store publishes storage into
@@ -233,6 +253,7 @@ impl Default for Graph {
             constructors: BTreeSet::new(),
             variant_types: BTreeMap::new(),
             escaped: BTreeSet::new(),
+            loop_observations: None,
             unsupported: BTreeSet::new(),
             methods: BTreeMap::new(),
             incoming_store_owners: BTreeSet::new(),
@@ -1052,6 +1073,14 @@ pub fn analyze(
     live: &std::collections::HashSet<String>,
     universe: Option<&crate::type_universe::TypeUniverse>,
 ) -> ReclamationPlan {
+    analyze_with_loops(items, live, universe).0
+}
+
+pub(crate) fn analyze_with_loops(
+    items: &[TopLevel],
+    live: &std::collections::HashSet<String>,
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) -> (ReclamationPlan, overwrite_loop::Plan) {
     let mut index = Graph::default();
     if let Some(universe) = universe {
         index.universe = universe.clone();
@@ -1132,18 +1161,10 @@ pub fn analyze(
     result
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
-    // Main also executes global initialization. Until those allocations have
-    // explicit global lifetime facts, only closed scalar initializers license
-    // an entry scope. Helper proofs remain independent of this fallback.
-    if index.entry_nodes.len() == 1 && walk::closed_initializers(items) {
-        let owner = index.entry_nodes.iter().next().unwrap();
-        result.entry_region = result.regions.contains(owner);
-    }
+    result.classify_entry(&index.entry_nodes, || walk::closed_initializers(items));
     result
         .regions
         .retain(|owner| !index.entry_nodes.contains(owner));
-    // Entry-node names are not callable ABI names. Main's existing entry proof
-    // remains authoritative until it has a separate closed-initializer proof.
     result
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
@@ -1155,7 +1176,8 @@ pub fn analyze(
         .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     assert_plan_soundness(&result);
-    result
+    let loops = overwrite_loop::analyze(items, &index, &result);
+    (result, loops)
 }
 
 /// Per-owner accumulation of the plan inputs `analyze` unions across roots.
@@ -1364,7 +1386,7 @@ mod tests {
     }
 
     #[test]
-    fn unclassified_global_initialization_prevents_an_entry_region() {
+    fn allocating_global_delays_a_proven_entry_region() {
         let plan = derive(
             r#"
             let retained: Ptr = Malloc#(32);
@@ -1376,6 +1398,7 @@ mod tests {
         "#,
         );
         assert!(!plan.entry_region, "{plan:?}");
+        assert!(plan.post_init_entry_region, "{plan:?}");
     }
 
     #[test]
@@ -1390,6 +1413,7 @@ mod tests {
         "#,
         );
         assert!(!plan.entry_region, "{plan:?}");
+        assert!(!plan.post_init_entry_region, "{plan:?}");
     }
 
     #[test]

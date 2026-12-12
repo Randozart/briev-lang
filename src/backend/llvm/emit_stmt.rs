@@ -2046,6 +2046,7 @@ pub(crate) fn emit_bare_term_gate(backend: &mut LlvmBackend, out: &mut String, i
 /// back into emit_statement's `Foreach` arm.
 pub(crate) enum ForeachBody<'a> {
     Ast(&'a [Statement]),
+    Overwrite(&'a [Statement], String),
     Hir {
         hir: &'a [crate::hir::stmt::HirStmt],
         ast: &'a [Statement],
@@ -2183,6 +2184,10 @@ pub(crate) fn emit_foreach_statement(
             }
         }
     };
+    let publication = match &body {
+        ForeachBody::Overwrite(_, address) => Some(address.clone()),
+        _ => None,
+    };
     let label_n = backend.fun.txn_counter;
     backend.fun.txn_counter += 1;
     let header = format!("foreach.hdr{}", label_n);
@@ -2240,6 +2245,9 @@ pub(crate) fn emit_foreach_statement(
         indent, slot_ty, init_reg, slot
     )
     .ok();
+    if publication.is_some() {
+        writeln!(out, "{indent}; briev.overwrite.start {label_n}").ok();
+    }
     writeln!(out, "{}br label %{}", indent, header).ok();
     writeln!(out, "{}{}:", indent, header).ok();
     let cur = backend.fun.gen_reg();
@@ -2304,6 +2312,9 @@ pub(crate) fn emit_foreach_statement(
         .ok();
     }
     writeln!(out, "{}{}:", indent, body_lbl).ok();
+    if publication.is_some() {
+        writeln!(out, "{indent}; briev.overwrite.enter {label_n}").ok();
+    }
     // Derive the item value for this iteration.
     let item_reg = match &iter {
         IterKind::Counter { .. } => cur.clone(),
@@ -2525,7 +2536,7 @@ pub(crate) fn emit_foreach_statement(
     // label the break target while the body runs (popped after).
     backend.fun.foreach_break_labels.push(end_lbl.clone());
     match &body {
-        ForeachBody::Ast(a) => {
+        ForeachBody::Ast(a) | ForeachBody::Overwrite(a, _) => {
             for stmt in a.iter() {
                 emit_statement(backend, out, stmt, indent);
             }
@@ -2577,6 +2588,9 @@ pub(crate) fn emit_foreach_statement(
             backend.fun.terminated = false;
             return;
         }
+        if let Some(address) = &publication {
+            writeln!(out, "{indent}; briev.overwrite.advance {label_n} {address}").ok();
+        }
         let next = if let IterKind::Tier1Cursor { list, .. } = &iter {
             // 2026-08-12 (Iterable protocol, Tier 1): advance the
             // cursor via the collection's `op Step(cur)` member.
@@ -2613,6 +2627,9 @@ pub(crate) fn emit_foreach_statement(
         writeln!(out, "{}br label %{}", indent, header).ok();
     }
     writeln!(out, "{}{}:", indent, end_lbl).ok();
+    if publication.is_some() {
+        writeln!(out, "{indent}; briev.overwrite.finish {label_n}").ok();
+    }
     // 2026-08-17 (P4, plan 2026-08-17-hashmap-storage-tuple-correctness.md):
     // a COUNTDOWN body that ends in a `foreach` (e.g. an inlined
     // collection member's probe loop) must report the foreach's END

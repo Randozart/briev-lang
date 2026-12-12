@@ -18,6 +18,7 @@ mod logical;
 pub mod loop_engine;
 pub mod normalizer;
 mod reclamation;
+mod overwrite_loop;
 pub mod strategy;
 mod tuple_values;
 pub mod types;
@@ -4260,6 +4261,7 @@ impl LlvmBackend {
         // is the frontend proof; this intersection is the backend's
         // emission-fact guard, so a plan/lowering disagreement falls back to
         // the ordinary region handling instead of an unscoped frame.
+        self.ctx.overwrite_loops = analysis.overwrite_loops.clone();
         self.ctx.iteration_regions = analysis
             .reclamation
             .iteration_regions

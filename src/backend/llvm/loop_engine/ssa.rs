@@ -416,6 +416,14 @@ impl LlvmBackend {
             }
         }
         self.emit_ssa_mt_prealloc(out, txns);
+        // #232: the node proof covers dispatch after all startup work,
+        // including the optional bootstrap and driver preallocation.
+        writeln!(out, "  ; briev.global_init_complete").ok();
+        if !self.ctx.overwrite_loops.is_empty() {
+            // The checked loops are top-level and disjoint. Reuse these slots
+            // on every reactor firing, including when a goal takes many passes.
+            writeln!(out, "  ; briev.overwrite.storage").ok();
+        }
         // 2026-07-18: Convergence check — if no wake triggers and no async,
         // the program is one-shot. Exit when all txns have converged
         // (precondition false for all).
@@ -629,11 +637,13 @@ impl LlvmBackend {
                         writeln!(out, "{}:", next_label).ok();
                         continue;
                     }
-                    for stmt in &txn.body {
+                    for (index, stmt) in txn.body.iter().enumerate() {
                         if self.fun.terminated {
                             break;
                         }
-                        self.emit_statement(out, stmt, "  ");
+                        if !self.emit_overwrite_loop(out, txn, index) {
+                            self.emit_statement(out, stmt, "  ");
+                        }
                     }
                     self.fun.void_txn_abort_label = None;
                     if !self.fun.terminated {

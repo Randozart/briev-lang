@@ -4068,6 +4068,7 @@ entry:
   %sa7 = alloca i64, align 8
   %sa8 = alloca i64, align 8
   %sa9 = alloca i64, align 8
+  ; briev.global_init_complete
   %any_active_10 = alloca i64, align 8
   br label %.ss_main_loop
 .ss_main_loop:
