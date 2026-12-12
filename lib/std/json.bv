@@ -30,6 +30,10 @@
 //   json_is_array(v) -> Bool ; json_length(v) -> Int
 //   json_stringify(value) -> Result<String, String>
 
+// 2026-12-12: `utf8_encode` (used by the string decoder) lives in the cast
+// lane, and the prelude injection that masks the omission for the COMPILER does
+// not exist for the reference interpreter -- a module imports what it calls.
+import "std/cast_lanes.bv";
 import "std/char";
 import "std/collections.bv";
 import "std/iterator.bv";
