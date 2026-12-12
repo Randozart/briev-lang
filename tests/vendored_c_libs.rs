@@ -67,3 +67,27 @@ fn test_lz4_compiles() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// The CUDA driver is compiled as a standalone C translation unit in release
+/// builds. Keep its dlopen-only interface compiler-clean even when no CUDA
+/// device is present in the test environment.
+#[test]
+fn test_cuda_runtime_compiles() {
+    let out = Command::new("clang")
+        .args([
+            "-c",
+            "-x",
+            "c",
+            "-Ilib/runtime",
+            "-o",
+            "/dev/null",
+            "lib/runtime/briev_dev_cuda.c",
+        ])
+        .output()
+        .expect("clang must be in PATH");
+    assert!(
+        out.status.success(),
+        "CUDA runtime compilation failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
