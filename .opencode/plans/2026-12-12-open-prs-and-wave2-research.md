@@ -233,7 +233,18 @@ wrong about the *response*: migration was cheap, so the ceiling stayed 0. That i
 the ratchet doing its job — it forced the question, and the answer was better than
 the plan's.
 
-**#234 (discarded JSON trees) is NOT merged: six real conflicts**, including
+**#234 is now MERGED (`ac610394a`), and the conflicts were smaller than they
+looked**: one block per file, five of them unions, and the sixth (node_set.rs) was
+a stale branch point rather than a divergence — #234 predates Stack A's paged
+implementation and its new pass never touches the node set. The real work was three
+API adaptations inside their pass (a `Rc`-wrapped `variant_types`, `named_memory`
+replaced by today's `memory[root].store_field` via `Constraint::FieldStore`, and
+`BorrowingSyscall` arms in two matches). Verified: 122/122 reclamation lib tests,
+both runtime fixtures (`returned_storage` and `replace_generations`) side by side,
+21 pins refreshed after inspecting the `global_init_complete` drift, 4218/4218
+library tests and the tier1 corpus green. Superseded text follows.
+
+**#234 was, before the merge, the unmerged one: six real conflicts**, including
 `src/analysis/reclamation.rs`, `src/analysis/reclamation/walk.rs`,
 `node_set.rs` and `src/backend/llvm/reclamation.rs`. It was cut before today's
 reclamation work (the `BorrowingSyscall` constraint, the ownership switch), so the
@@ -243,11 +254,9 @@ aborted and the tree left at `ad99151c5`.
 
 Two ways forward, the owner's call:
 
-1. ask the author to rebase onto current main (cheapest, keeps their authorship and
-   their verification);
-2. take it as its own leg: resolve the six conflicts against today's reclamation
-   architecture, then rebuild, refresh pins deliberately, and run the corpus + the
-   PR's `reclamation_global_entry` fixture.
+Both options were superseded: the take-as-a-leg path was taken and completed the
+same day, with the author's PR content intact and the adaptations recorded in the
+merge commit.
 
 ## 5. What I did not do
 
