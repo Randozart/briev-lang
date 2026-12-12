@@ -168,7 +168,12 @@ fn compile_to_ir(name: &str) -> Result<String, String> {
         return Err(format!(
             "target/release/brievc is STALE — rebuild it (`cargo build --release --bin brievc`) \
              before trusting the pins: {}",
-            String::from_utf8_lossy(&fresh.stdout).trim()
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&fresh.stdout),
+                String::from_utf8_lossy(&fresh.stderr)
+            )
+            .trim()
         ));
     }
     let status = Command::new(&brievc_path)
