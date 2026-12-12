@@ -28,32 +28,25 @@ There was another design question from the beginning: could I make a language so
 
 ## What does that look like?
 
-Suppose I want a counter to print the numbers one through three. I know what the state looks like when I start, when another increment makes sense, and where I want to end up. In Briev I can write those things down directly.
+Suppose I want a counter to print the numbers one through three and report when it’s done. I know where it starts, when another increment makes sense, and where it should stop. In Briev I can write those things down directly. [Full source](examples/readme/counter.bv)
 
-```briev
-let count: Int = 0;
+![Briev counter with a configurable limit, a guarded increment node, and a finish node that prints the final count and exits](assets/screenshots/readme-counter.png)
 
-node increment [count < 3][count == 3] {
-    count = count + 1;
-    println!(count);
-    term;
-};
-```
+The first pair of brackets on `increment` gives its guard. The second gives its goal. After the first firing, `count` is one. That is a perfectly good intermediate state. `term;` ends the firing, and the guard lets the node fire again. When the count reaches the limit, `finish` prints the total and exits.
 
-The first pair of brackets says when the node can fire. The second gives its goal. After the first increment, `count` is one. That is a perfectly good intermediate state. `term;` ends that firing, and the node is eligible to fire again. At three, the goal holds and the guard is false.
-
-That distinction matters to me. A contract like `[count == 3]` would be wrong if it meant “every increment produces three.” Here it tells you where the work is going. For the details of what the compiler can prove today, see the [language specification](spec/SPEC.md). For why I wanted to write programs this way in the first place, see [Topology over Timing](PRAXIS.md).
+That distinction matters to me. The goal tells you where the work is going, even when getting there takes several firings. [Language specification](spec/SPEC.md) · [Topology over Timing](PRAXIS.md)
 
 ## Try it
 
 The commands below were tested on Linux. For a fresh checkout, the [CI setup](.github/actions/compiler-tools/action.yml) lists the Rust, LLVM and solver tools used to build and test the compiler.
 
-Save the first counter example as `counter.bv` in the repository root, then run it.
+Build and run the native counter from the repository root. It counts to three by default. Set `BRIEV_COUNT` to choose a different limit at runtime.
 
 ```sh
 cargo build --release --bin brievc
-./target/release/brievc build counter.bv --out target/demo/native
+./target/release/brievc build examples/readme/counter.bv --out target/demo/native
 ./target/demo/native/counter
+BRIEV_COUNT=5 ./target/demo/native/counter
 ```
 
 For the web version, try the counter already in the repository. Its state starts at five, and the buttons call transactions on the counter object. The markup and the transactions live in the [same source file](examples/counter.rbv).
@@ -74,10 +67,10 @@ The [Accelerated Briev guide](docs/guides/running-abv.md) shows how to reuse the
 
 ### Draw the reactor
 
-Use the native counter saved above to generate a Mermaid diagram.
+Use the native counter to generate a Mermaid diagram.
 
 ```sh
-./target/release/brievc mermaid counter.bv > counter.mmd
+./target/release/brievc mermaid examples/readme/counter.bv > counter.mmd
 ```
 
 The diagram shows top-level reactive nodes, their guards and goals, triggers, and
@@ -92,6 +85,24 @@ scalar state. The report can show quiescent exit, an unreachable node, a
 repeatable cycle, or a concrete state where multiple guards are true and
 their nodes touch the same state. Inconclusive cases print `unknown`.
 See the [reactor proof model](docs/architecture/reactor-flow-proofs.md) for the scope.
+
+## Writing Briev
+
+### Braces or indentation
+
+This command parser uses a slice to read the one-byte command prefix and `match` to interpret it. The `test` block checks valid and invalid commands. In `.f.bv`, indentation marks the blocks and statement semicolons disappear. Both files run the same program and check the same cases. [Brace source](examples/readme/command.bv) · [Indented source](examples/readme/command.f.bv)
+
+![Command parser and test block in brace-delimited Briev](assets/screenshots/command-braces.png)
+
+![The same command parser and test block in indented Briev](assets/screenshots/command-indented.png)
+
+### A value outlives a call
+
+`record` creates a sensor reading and appends it with `<-`. The caller reads the entry from the returned list after `record` has finished and prints `Sensor 7: 23 C`. The reading’s lifetime follows the list that carries it. [Runnable source](examples/readme/readings.bv)
+
+![The record function appending a local reading to a list, and its caller reading that entry after record returns](assets/screenshots/reading-lifetime.png)
+
+The compiler rejects an explicit free of an allocation it can prove is being returned to the caller. The regression test checks that the diagnostic names the allocation, explains where it goes, and tells the reader to remove the free. [Compiler diagnostic test](tests/escape_free_ownership.rs#L51) · [Memory rules](spec/SPEC.md#143-free-and-keep)
 
 ## Ecosystem
 
@@ -115,10 +126,6 @@ The family portraits above are the logos. These are the little symbols you’ll 
 `$defn` defines a compile-time composite. Here, `aligned_size!(4)` expands where it’s called and gives the node a value. [`.bv` source](examples/syntax/meta/val-composite.bv#L8-L18)
 
 ![Native Briev with a highlighted compile-time composite declaration and expansion](assets/screenshots/native-composite.png)
-
-If you prefer indentation, `.f.bv` gives you the same language with indented blocks and no statement semicolons. Brackets still hold the node’s guard and goal. [`.f.bv` source](.smoke/smoke-formatted.f.bv#L4-L16)
-
-![Formatted Briev with an indented match and reactor node](assets/screenshots/formatted-node.png)
 
 The counter’s markup binds its text to `count` and its buttons to transactions on the same object. [`.rbv` source](examples/counter.rbv#L24-L31)
 
