@@ -326,6 +326,6 @@ defn sha1_digest(src_addr: Int, msg_len: Int)
 // count is::Length. Returns the owned 20-byte digest ByteBuf.
 defn sha1_digest_str(text: String) [true][term.len == 20 && term.cap >= 20] -> ByteBuf {
     let count: Int = text::Length;
-    let data_addr: Int = ((text as Data) as Int) + 8;
+    let data_addr: Int = StringData#(text) as Int;
     term sha1_digest(data_addr, count);
 };

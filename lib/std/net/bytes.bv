@@ -84,7 +84,7 @@ trait ByteSink {
     // Built on put_bytes then put_u8, inheriting their room contracts.
     defn put_cstr(sink: Self, text: String) -> Self {
         let count: Int = text::Length;
-        let data_addr: Int = ((text as Data) as Int) + 8;
+        let data_addr: Int = StringData#(text) as Int;
         let copied: Self = put_bytes(sink, data_addr, count);
         term put_u8(copied, 0);
     };

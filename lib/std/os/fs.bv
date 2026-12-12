@@ -205,7 +205,7 @@ defn write_loop(fd: Int, data: String, len: Int, done: Int)
     when done >= len {
         term done;
     };
-    let n: Int = fs_write(fd, (data as Data) as Int + 8 + done, len - done);
+    let n: Int = fs_write(fd, StringData#(data) as Int + done, len - done);
     when n < 0 {
         term n;
     };

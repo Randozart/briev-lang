@@ -75,6 +75,8 @@ QUICK_INTEGRATIONS = (
     # 2026-12-11: projection intrinsics (StringData#): execution equality against
     # the header arithmetic it replaces.
     "projections",
+    # 2026-12-11: layout-arithmetic ratchet (ceiling + stale-record + exemption audit).
+    "layout_arithmetic_census",
     # 2026-12-10 (type-facts plan S2): `::StorageClass` — compile-time constant,
     # NotMaterialized is a real answer, and a declared coll may report it.
     "storage_class_reflection",

@@ -359,7 +359,7 @@ defn http_content_length(head: String) [true][term >= 0] -> Int {
 // both response writers).
 defn put_str(sink: GrowBuf, text: String) [true][term.len == sink.len + text::Length] -> GrowBuf {
     let count: Int = text::Length;
-    let data_addr: Int = ((text as Data) as Int) + 8;
+    let data_addr: Int = StringData#(text) as Int;
     term sink.put_bytes(data_addr, count);
 };
 

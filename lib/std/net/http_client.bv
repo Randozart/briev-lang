@@ -528,7 +528,7 @@ defn http_parse_chunked(text: String, start: Int, status: Int, headers: String)
     -> Result<HttpResponse, String>
 {
     let len: Int = text::Length;
-    let base: Int = ((text as Data) as Int) + 8;
+    let base: Int = StringData#(text) as Int;
     let view: ByteBuf = ByteBuf { ptr: base, len: len, cap: len };
     let body: ByteBuf = buf_new(HTTP_CLIENT_MAX_RESPONSE);
     check start <= len && len <= view.len;

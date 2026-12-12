@@ -1,0 +1,23 @@
+# 2026-12-11 — layout-arithmetic ceiling
+# Plan: .opencode/plans/2026-12-11-projection-and-layout-ratchet.md
+#
+# A NET site is a place a Briev program drops to the raw floor to compute a
+# String's layout: cast to Data, cast to Int, and then ADD an offset or load a
+# header field. Protocol casts (`(buf as Data) as String`) are NOT layout
+# arithmetic and are not counted — counting them made the "51 sites" figure 4x too
+# large (41 of 47 were construction, not offsetting).
+#
+# The two counted shapes:
+#   (x as Data) as Int + <n>      -- the data pointer
+#   (x as Data) as Int + <n> ...  -- any offset arithmetic
+#   Load#((x as Data) as Int, 8)  -- the length header
+#
+# 2026-12-11 baseline: 1 net site (all 11 migrated to `StringData#` and
+# `::Bytes`). Stack B's #229/#230 each add a net site; when they land this
+# ceiling must be RAISED to 3 in a reviewed edit -- the stale-record check below
+# is what makes that edit explicit rather than a silent drift.
+total_ceiling = 0
+
+[[exemptions]]
+file = "lib/glue/c/types.bv"
+reason = "foreign C ABI: the glue layer legitimately knows the handle layout"

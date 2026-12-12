@@ -397,6 +397,6 @@ defn when_incomplete_or_protocol(e: String) -> WsMessage {
 // length form. Returns the GrowBuf the caller owns.
 defn ws_encode_text(payload: String) -> GrowBuf {
     let plen: Int = payload::Length;
-    let data_addr: Int = ((payload as Data) as Int) + 8;
+    let data_addr: Int = StringData#(payload) as Int;
     term ws_encode(grow_new(plen + 10), true, 1, false, 0, data_addr, plen);  // WS_OP_TEXT
 };

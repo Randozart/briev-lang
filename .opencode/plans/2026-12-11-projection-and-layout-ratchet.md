@@ -54,7 +54,36 @@ arm the migration's frame delta is exactly **0**.
 (`gep i8 +8; ptrtoint` instead of `add 0, 8; add; inttoptr`); no new `alloca`
 appears in any pin.
 
-**Still not done:** the ratchet itself. With the corrected metric its ceiling is 1
+**The recursive census found eleven more sites, and the ratchet is landed.**
+
+The hand greps behind the earlier counts only ever read `lib/std/*.bv`. The
+recursive walk in the new gate reads `lib/std/**` and `lib/glue/**`, and it
+immediately reported **11 further sites** in `ai/`, `db/`, `image/`, `net/` and
+`os/` — the same two shapes, each verified to be a `String` before migrating.
+That is the census tool correcting the operator on its first run, which is the
+argument for building the measuring instrument before trusting the number (the
+same lesson the ownership switch learned).
+
+All 11 are migrated, so the net count is now **0** and the ceiling is 0, with the
+foreign C ABI as the single exemption.
+
+`tests/layout_arithmetic_census.rs` (registered per commit) enforces four
+properties, each with its disproof:
+
+| Property | Disproof run |
+|---|---|
+| count ≤ ceiling | injected `((s as Data) as Int) + 8` into `string.bv` → fails naming the file and line |
+| ceiling not stale (count < ceiling fails) | lowering a ceiling without a gain leaves the test red until re-baselined |
+| corpus floor (≥ 40 files read) | the floor is in the test; an empty walk fails it |
+| every exemption is real (file exists AND carries sites) | removing a site from `lib/glue/c/types.bv` fails the exemption audit |
+
+`daily_use_smoke`'s tier1 corpus (1317 s) and the conformance sweep (356 s) both
+run over the migrated tree; the census is the only test whose `--nocapture` output
+is designed to be read by an operator.
+
+**Still not done:** nothing in this plan. Stack B's `#229`/`#230` each add a site,
+so that PR must raise `total_ceiling` to 2 in the same reviewed edit — the stale
+check makes that unavoidable rather than optional. With the corrected metric its ceiling is 1
 (a single documented exemption), but `#229`/`#230` each add a layout site, so the
 number must be set after they land — exactly as Stage 4 requires.
 

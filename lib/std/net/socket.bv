@@ -422,7 +422,7 @@ defn sock_bind_listen_unix(s: Socket, path: String, backlog: Int)
     [term >= -4096]
     -> Int
 {
-    let path_addr: Int = (path as Data) as Int + 8;
+    let path_addr: Int = StringData#(path) as Int;
     // `UnlinkAt` with the flag clear is unlink(2) on every Linux ABI.
     let _unlink: Int = SysCall#("UnlinkAt", AT_FDCWD, path_addr, 0);
     let sa: ByteBuf = make_sockaddr_un(path);

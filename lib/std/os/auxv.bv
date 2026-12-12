@@ -15,7 +15,7 @@ obj ProcessUnits { page_bytes: Int; ticks_per_second: Int; };
 // tags return -2, malformed vectors -22, values beyond Int range -34.
 defn auxv_value(bytes: String, wanted: Int) -> Result<Int,Int> {
     when wanted <= 0 || bytes::Length % 16 != 0 { term Err(-22); };
-    let base: Int = ((bytes as Data) as Int) + 8;
+    let base: Int = StringData#(bytes) as Int;
     let found: Bool = false;
     let value: Int = 0;
     foreach index in 0..(bytes::Length / 16) {

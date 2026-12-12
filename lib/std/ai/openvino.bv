@@ -206,7 +206,7 @@ defn openvino_read_model(core: Int, model_path: String, bin_path: String) -> Int
 defn openvino_read_model_from_string(core: Int, model_text: String) -> Int
     [core >= 0][term >= 0]
 {
-    let nbytes: Int = Load#((model_text as Data) as Int, 8);
+    let nbytes: Int = model_text::Bytes;
     let ms: Int = to_c_string(model_text);
     let cell: Int = cell_new();
     let st: Int = ov_core_read_model_from_memory_buffer(core, ms, nbytes, 0, cell);
