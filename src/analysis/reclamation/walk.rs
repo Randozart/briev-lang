@@ -82,15 +82,16 @@ fn register_item(graph: &mut Graph, item: &TopLevel, live: &std::collections::Ha
 
 fn register_definition(graph: &mut Graph, definition: &crate::ast::Definition) {
     if !definition.type_params.is_empty() {
-        graph
-            .generics
-            .insert(definition.name.clone(), definition.clone());
+        graph.generics.insert(
+            definition.name.clone(),
+            std::sync::Arc::new(definition.clone()),
+        );
         return;
     }
     register_callable(graph, &definition.name, definition.parameters.len());
     graph.bodies.insert(
         definition.name.clone(),
-        std::rc::Rc::new((definition.parameters.clone(), definition.body.clone())),
+        std::sync::Arc::new((definition.parameters.clone(), definition.body.clone())),
     );
     register_result(
         graph,
@@ -113,7 +114,9 @@ fn register_result(
         _ => false,
     };
     if let Some(ty) = ty {
-        graph.return_types.insert(name.into(), ty);
+        graph
+            .return_types
+            .insert(name.into(), std::sync::Arc::new(ty.into()));
     }
     if scalar {
         return;
@@ -174,7 +177,7 @@ fn register_transaction(graph: &mut Graph, transaction: &crate::ast::Transaction
     ));
     graph.bodies.insert(
         transaction.name.clone(),
-        std::rc::Rc::new((transaction.parameters.clone(), body)),
+        std::sync::Arc::new((transaction.parameters.clone(), body)),
     );
     register_result(
         graph,
@@ -1207,7 +1210,7 @@ impl Builder<'_> {
                         self.graph
                             .return_types
                             .get(&target)
-                            .cloned()
+                            .map(|result| result.ty.clone())
                             .or_else(|| self.generic_result(&target, &arguments))
                     }
                 }
@@ -1216,11 +1219,11 @@ impl Builder<'_> {
                 .graph
                 .return_types
                 .get(name)
-                .cloned()
+                .map(|result| result.ty.clone())
                 .or_else(|| self.generic_result(name, arguments))
                 .or_else(|| {
                     let target = self.free_member_target(name, arguments)?;
-                    self.graph.return_types.get(&target).cloned()
+                    self.graph.return_types.get(&target).map(|result| result.ty.clone())
                 })
                 .or_else(|| {
                     use crate::intrinsic_signatures::ReturnKind;

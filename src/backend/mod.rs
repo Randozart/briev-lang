@@ -673,14 +673,23 @@ pub fn analyze_program(
         )
     };
     let reclamation = if hir_emit_enabled() {
-        let ast = crate::analysis::reclamation::analyze(items, &defn_liveness.live, type_universe);
+        // Release emission consumes the HIR plan. Keep the independent AST
+        // oracle for debug assertions and explicit diagnostic runs.
+        let check_ast = cfg!(debug_assertions)
+            || std::env::var_os("BRIEV_DRIFT_DIR").is_some()
+            || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
+        let ast = check_ast.then(|| {
+            crate::analysis::reclamation::analyze(items, &defn_liveness.live, type_universe)
+        });
         let h = crate::hir::reclamation::analyze(&hir, items, type_universe);
-        if h != ast {
-            if let Ok(dir) = std::env::var("BRIEV_DRIFT_DIR") {
-                let _ = std::fs::write(format!("{dir}/left.json"), format!("{h:#?}"));
-                let _ = std::fs::write(format!("{dir}/right.json"), format!("{ast:#?}"));
+        if let Some(ast) = ast {
+            if h != ast {
+                if let Ok(dir) = std::env::var("BRIEV_DRIFT_DIR") {
+                    let _ = std::fs::write(format!("{dir}/left.json"), format!("{h:#?}"));
+                    let _ = std::fs::write(format!("{dir}/right.json"), format!("{ast:#?}"));
+                }
+                debug_assert_eq!(h, ast, "HIR/AST reclamation-plan drift");
             }
-            debug_assert_eq!(h, ast, "HIR/AST reclamation-plan drift");
         }
         h
     } else {
