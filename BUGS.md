@@ -29,7 +29,19 @@ these three programs, and the `unwrap_or(true)` default turns a missing fact int
 argument the callee never declared. That is Golden Rule 26's shape exactly: an ABI
 fact with two sources, one of them absent, plus a default that guesses.
 
-The emitted-module check catches this correctly — after the fact. A default cannot
+The emitted-module check catches this correctly — after the fact.
+
+**Investigated (2026-12-12) and where the next probe goes.** Filling
+`defn_needs_state` with `false` for every `TopLevel::Definition` in `items` at the
+registry site (`mod.rs:3927`) does NOT fix it: `rt_free` is absent from `items`
+there, because `defn_params` is populated later from a resolved list
+(`mod.rs:4476/4537`) that includes imported stdlib defns. So the two maps are
+built from DIFFERENT lists at DIFFERENT times — the registry site sees fewer names
+than the call site. The next step is a probe, not a guess: make
+`defn_takes_state` report, once per missing row, which maps contain the name, and
+compile `benchmarks/ring_buffer.bv`. That names the list the fill must use
+(or the layering fix: compute the registry from the same resolved list that
+`defn_params` is built from). A default cannot
 be safe here in either direction (`true` passes an extra argument, `false` omits a
 required one), so the fix is to make the registry TOTAL over `defn_params` and let a
 missing row be a reported compiler defect, not a default.
