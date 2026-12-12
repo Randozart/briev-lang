@@ -359,6 +359,34 @@ mod tests {
         );
     }
 
+    /// D1 (2026-12-12): `main` plus another definition is still a program.
+    /// The helper is not evidence of a library; requiring a LONE `main` left
+    /// liveness with no roots, so the binary linked, printed nothing and exited
+    /// 0. The helper here is never called on purpose — mere presence was
+    /// enough to reproduce the defect.
+    #[test]
+    fn defn_main_with_helper_still_synthesizes_opening_node() {
+        let mut program = parse(
+            r#"
+            defn helper(x: Int) [x >= 0][term == x] -> Int { term x; };
+
+            defn main() -> Int {
+                term 0;
+            };
+            "#,
+        );
+        resolve_script(&mut program).unwrap();
+        let debug = format!("{program:?}");
+        assert!(
+            debug.contains("script_main"),
+            "a defn main with a helper must still synthesize script_main (D1); got:\n{debug}"
+        );
+        assert!(
+            debug.contains("Call(\"main\""),
+            "the opening node must call main(); got:\n{debug}"
+        );
+    }
+
     #[test]
     fn test_bare_lets_synthesize_opening_node() {
         let mut program = parse(

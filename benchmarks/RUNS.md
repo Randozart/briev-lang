@@ -21,3 +21,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-12T15:03:11+01:00 | fd88ec3bd-dirty | gate:quick | fail | 4374/4456 tests, runner=nextest | target/gate-results/20261212T133015Z-57efb9bc183a/manifest.json |
 | 2026-12-12T15:59:32+01:00 | 82ff60f39 | gate:quick | pass | 4457/4457 tests, runner=nextest | target/gate-results/20261212T141831Z-b025258c02be/manifest.json |
 | 2026-12-12T18:42:15+01:00 | 191bcc23d | gate:quick | fail | 4378/4460 tests, runner=nextest | target/gate-results/20261212T171130Z-6d7811476933/manifest.json |
+| 2026-12-12T22:01:06+01:00 | 28a20a467-dirty | gate:quick | fail | 4217/4462 tests, runner=nextest | target/gate-results/20261212T205848Z-b7314dc199ff/manifest.json |
