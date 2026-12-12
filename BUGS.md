@@ -2573,13 +2573,21 @@ image failure is unconfirmed. The local reproduction bundle includes
 the portable fixture, the executor and the failure log. See the
 [prepared reactor experiment](docs/plans/2026-11-30-110454-prepared-reactor-stdlib-residency.md).
 
-## 2026-11-30 — the CUDA async launch branch still waits for its stream (open)
+## 2026-11-30 — the CUDA async launch branch still waits for its stream (code fixed 2026-12-12)
 
-`cuda_launch_grid` calls `cuStreamSynchronize` before it checks the async
-flag. The async branch then ignores the wait result. The benchmark keeps
+`cuda_launch_grid` called `cuStreamSynchronize` before it checked the async
+flag. The async branch then ignored the wait result. The benchmark kept
 that path as a current-runtime control and measures a separate stream
 reference with one completion wait after all three kernels and readback.
-See the [replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+[Replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+
+The launch path now synchronizes only when the caller requests it. Download,
+range-readback, prepared-I/O, and shutdown boundaries still synchronize. The
+driver counts synchronizations and reports the count on verbose shutdown so a
+sync run and an async run are distinguishable without a profiler. The C
+translation unit and focused accelerator tests pass. GPU timing qualification
+is pending because the current environment has no reachable NVIDIA device.
+[Accelerated Briev plan](docs/plans/2026-12-12-133148-accelerated-briev-opportunities.md).
 
 ## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
 
