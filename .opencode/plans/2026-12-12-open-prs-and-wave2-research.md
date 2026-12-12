@@ -216,6 +216,39 @@ matches both the SPEC's own preference for derivation and Rust's elision rules:
 
 ---
 
+## 4b. Landing results (2026-12-12, same day)
+
+Four of the five PRs are merged into main with the order and gates this note
+prescribed:
+
+| PR | Merge | Verification on the merged tree |
+|---|---|---|
+| #235 | `8fb866797` | pins byte-identical with **no refresh**; 162/162 reclamation lib tests; 55/55 `daily_use_smoke` incl. the 1354 s corpus run |
+| #229 | `c2cc1984f` | pins unchanged; census green; tier1 corpus matches the new JSON golden (1582 s) |
+| #230 | `f305ec8ab` | **the ratchet fired at ceiling 0** on its two new layout sites — both MIGRATED to `StringData#` instead of raising the ceiling; corpus green alone (2239 s) |
+| #233 | `ad99151c5` | new files only; `brievc test tests/tier1/json_view.bv` PASS; pins unchanged |
+
+The prediction that #230 would raise the ceiling was right about the *sites* and
+wrong about the *response*: migration was cheap, so the ceiling stayed 0. That is
+the ratchet doing its job — it forced the question, and the answer was better than
+the plan's.
+
+**#234 (discarded JSON trees) is NOT merged: six real conflicts**, including
+`src/analysis/reclamation.rs`, `src/analysis/reclamation/walk.rs`,
+`node_set.rs` and `src/backend/llvm/reclamation.rs`. It was cut before today's
+reclamation work (the `BorrowingSyscall` constraint, the ownership switch), so the
+overlap is semantic, not textual. Resolving a compiler pass by hand at the end of a
+session is the failure this project's rules exist to prevent: the merge was
+aborted and the tree left at `ad99151c5`.
+
+Two ways forward, the owner's call:
+
+1. ask the author to rebase onto current main (cheapest, keeps their authorship and
+   their verification);
+2. take it as its own leg: resolve the six conflicts against today's reclamation
+   architecture, then rebuild, refresh pins deliberately, and run the corpus + the
+   PR's `reclamation_global_entry` fixture.
+
 ## 5. What I did not do
 
 - Did not read #229 or #234 in detail.
