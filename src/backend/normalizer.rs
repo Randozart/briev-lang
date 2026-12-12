@@ -293,6 +293,10 @@ pub const NO_HINT_BY_DESIGN: &[&str] = &[
     "Sqrt#",
     "Store#",
     "StrSplit#",
+    // 2026-12-11: a getelementptr past the String header; every lane that has
+    // the String ABI can lower it, so no per-lane remedy is needed. The
+    // interpreter refuses a host-bytes value with its own message.
+    "StringData#",
     "Sub#",
     "Backtrace#",
     "SubgroupBallot#",

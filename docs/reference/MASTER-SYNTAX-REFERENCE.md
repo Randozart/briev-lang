@@ -348,7 +348,7 @@ not an edge case. `MemCmp#(a, b, len)` is C's tri-state (`<0` / `0` / `>0`) by
 
 ### String & conversion
 
-`Concat#` `[fall-to-external]` `CharCount#` `Length#`
+`Concat#` `[fall-to-external]` `CharCount#` `StringData#` `Length#`
 `ToInt#` `[legacy: fall-to-external]` `ToFloat#` `[legacy: fall-to-external]`
 `ToString#` `[legacy: fall-to-external]`
 

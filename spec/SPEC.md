@@ -4459,7 +4459,15 @@ is an authoring bug the compiler cannot catch.
 ### 17.5 Intrinsic inventory and lane availability (2026-12-06)
 
 Every `Name#` is compiler-known: it is registered in `src/intrinsic_signatures.rs`, and it
-is **available per lane**, not universally. A lane that cannot lower one must reject the
+is **available per lane**, not universally.
+
+`StringData#(s)` is the one projection in this inventory: it returns a `String`'s
+byte region as a `Ptr<Bit<8>>`, which is a compiler-owned layout fact (the bytes
+after the length prefix). A program that wants the bytes reads them through it
+rather than casting the handle to `Data` and adding the offset; the projection
+keeps the knowledge in one place, and a lane that cannot lower it must reject it
+with a remedy (the interpreter refuses a host-bytes value, whose bytes have no
+address to project). A lane that cannot lower one must reject the
 call with a remedy naming the alternative — never silently accept it, and never emit a
 call to a symbol nothing defines.
 
@@ -4471,7 +4479,7 @@ call to a symbol nothing defines.
 | Floating point | `Sqrt#` `Sin#` `Cos#` `Fabs#` `Ceil#` `Floor#` `Exp#` `Pow#` `Fma#` `Max#` `Min#` `RoundEven#` `Round#` `Trunc#` `Copysign#` `IsNaN#` `IsInf#` `IsFinite#` `Ln#` `Log2#` `Exp2#` `Tanh#` `Atan2#` | `Max#`/`Min#` are IEEE maxNum (NaN-ignoring); rounding modes per §17.4; `Tanh#`/`Atan2#` are libm calls |
 | Memory | `Malloc#` `Alloc#` `Free#` `Load#` `Store#` `VolatileLoad#` `VolatileStore#` `Copy#` `Fill#` `MemMove#` `MemCmp#` | `Load`/`Store` are plain access, `Volatile*` is the observable MMIO form; `Copy` is memcpy, `MemMove` the defined overlapping form |
 | Pointers | `Deref#` `Index#` `Ptr#` `PtrAdd#` `PtrSub#` `PtrDiff#` `PtrEq#` `PtrLt#` | typed pointer arithmetic and comparison; `Ptr#` is the int→ptr forge (an airlock, not a safe cast) |
-| Collections and capacity | `Capacity#` `Resize#` `EnsureCap#` `TrimCap#` `Count#` `At#` `Slice#` `Insert#` `InsertAt#` `ExtractFrom#` `CopyFrom#` `Length#` `CharCount#` `Get#` | capacity intrinsics read/write the compiler-owned hidden slot; `Get#`/`Insert#`/`Length#` are `[legacy]` aliases of `At#`/`InsertAt#`/`Count#` |
+| Collections and capacity | `Capacity#` `Resize#` `EnsureCap#` `TrimCap#` `Count#` `At#` `Slice#` `Insert#` `InsertAt#` `ExtractFrom#` `CopyFrom#` `Length#` `CharCount#` `StringData#` `Get#` | capacity intrinsics read/write the compiler-owned hidden slot; `Get#`/`Insert#`/`Length#` are `[legacy]` aliases of `At#`/`InsertAt#`/`Count#` |
 | Atomics and fences | `AtomicLoad#` `AtomicStore#` `AtomicCas#` `AtomicXchg#` `AtomicAdd#` `AtomicSub#` `AtomicOr#` `AtomicAnd#` `AtomicXor#` `AtomicLoadN#` `AtomicStoreN#` `AtomicAddAt#` `AtomicSubAt#` `AtomicXchgAt#` `AtomicCasAt#` `Fence#` | a trailing ordering word (`relaxed`/`acquire`/`release`/`bartered`/`seq`) is part of the call; `*N#` is an N-bit access, `*At#` is element-addressed (buffer, index, value) |
 | Portable SIMD | `SimdAdd#` `SimdSub#` `SimdMul#` `SimdFma#` | memory-to-memory element-wise ops over a length — not value operators |
 | GPU / SIMT | `GetGlobalId#` `GetGlobalSize#` `GetLocalId#` `GetGroupId#` `GetNumGroups#` `WorkgroupSize#` `Dims#` `Barrier#` `SubgroupFAdd#` `SubgroupFMax#` `SubgroupFMin#` `SubgroupBallot#` `SubgroupBroadcast#` `ShuffleDown#` `ShuffleXor#` | lane-scoped geometry ids and subgroup collectives; `Barrier#` is a control barrier, not a memory fence |
