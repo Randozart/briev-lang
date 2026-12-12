@@ -3707,12 +3707,16 @@ pub(crate) fn emit_assign_statement(
                     let agg_ty = backend
                         .vector_array_llvm_type(&obj_reg.ty)
                         .unwrap_or_else(|| "i64".to_string());
+                    // 2026-12-12 (D2): the receiver's register is the loaded
+                    // aggregate VALUE for a local fixed array; a GEP base must
+                    // be a pointer. Same substitution as the read path.
+                    let base = backend.index_base_address(obj, &obj_reg);
                     let elem = backend.fun.gen_reg();
                     let gep_idx = backend.gep_index(out, indent, &idx_reg);
                     writeln!(
                         out,
                         "{}{} = getelementptr {}, ptr {}, i64 0, i64 {}",
-                        indent, elem, agg_ty, obj_reg.name, gep_idx
+                        indent, elem, agg_ty, base, gep_idx
                     )
                     .ok();
                     let inner_llvm = backend.array_element_llvm_type(inner);

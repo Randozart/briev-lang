@@ -3641,6 +3641,27 @@ impl LlvmBackend {
         array_reg
     }
 
+    /// The storage address to GEP through when indexing.
+    ///
+    /// A local aggregate binding's operand register holds the loaded VALUE (a
+    /// `load [N x T]`), and a GEP base must be a pointer. Globals already
+    /// carry their address, and state fields are handled by the state-GEP
+    /// branches above, so only a caller-scoped local aggregate needs the slot
+    /// substituted (2026-12-12, D2: local arrays emitted invalid IR).
+    pub(crate) fn index_base_address(&self, obj: &Expr, obj_reg: &TypedRegister) -> String {
+        let value = obj_reg.name.clone();
+        let Expr::Identifier(name) = obj else {
+            return value;
+        };
+        if self.ctx.field_index_map.contains_key(name) {
+            return value; // a %State field: its own branch already ran
+        }
+        if !matches!(self.fun.let_binding_types.get(name), Some(Type::Vector(..))) {
+            return value; // scalar / non-aggregate binding
+        }
+        self.fun.let_bindings.get(name).cloned().unwrap_or(value)
+    }
+
     pub(crate) fn emit_index_with_obj(
         &mut self,
         out: &mut String,
@@ -3887,12 +3908,18 @@ impl LlvmBackend {
                 let agg_ty = self
                     .vector_array_llvm_type(&obj_reg.ty)
                     .unwrap_or_else(|| "i64".to_string());
+                // 2026-12-12 (D2): a LOCAL fixed array's operand register
+                // holds the loaded aggregate VALUE, and a GEP base must be a
+                // pointer. Globals carry their address already, which is why
+                // only local arrays emitted invalid IR. Index through the
+                // binding slot for locals.
+                let base = self.index_base_address(obj, &obj_reg);
                 let elem = self.fun.gen_reg();
                 let gep_idx = self.gep_index(out, indent, &idx_clone);
                 writeln!(
                     out,
                     "{}{} = getelementptr {}, ptr {}, i64 0, i64 {}",
-                    indent, elem, agg_ty, obj_reg.name, gep_idx
+                    indent, elem, agg_ty, base, gep_idx
                 )
                 .ok();
                 if dims.len() == 1 {
@@ -7309,8 +7336,7 @@ impl LlvmBackend {
                 use crate::analysis::coll_storage::{Ownership, StorageClassArm};
                 let owns_heap = match &recv_reg.ty {
                     Type::Custom(n) | Type::Applied(n, _) | Type::Generic(n, _) => {
-                        primordial_ownership(n) == Some(Ownership::Owned)
-                            || self.is_heap_coll(n)
+                        primordial_ownership(n) == Some(Ownership::Owned) || self.is_heap_coll(n)
                     }
                     _ => false,
                 };

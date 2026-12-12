@@ -1,0 +1,11 @@
+// spec: 8.4
+// D2 companion: the same defect through a counted loop body, which is the
+// shape every kernel wants (fill a local tile).
+defn main() [true][term >= 0] -> Int {
+    let x: Int[4];
+    foreach k in 0..4 {
+        x[k] = k * k;
+    };
+    println!(x[3] as String);
+    endprogram 0;
+};
