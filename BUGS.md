@@ -1,3 +1,24 @@
+## 2026-12-12 — `nbody_newton_accel` runs unbounded; `BENCH_BOUND` is a step count, not a time budget (OPEN)
+
+The runtime suite stalls on `nbody_newton_accel`. Observed timers: **4:59:55** and
+**2:20:48**; the second was orphaned by an earlier aborted harness run and had been
+consuming a core for the rest of the session.
+
+Mechanism: `BENCH_ENV[nbody_newton_accel]="BODYCOUNT=2048"` with
+`BENCH_BOUND[nbody_newton_accel]=50000` (`benchmarks/build_and_bench.sh:84,86`), and
+the harness's own comment states each step is O(BODYCOUNT) — 50 000 × 2 048 ≈ 1e11
+operations. A step bound is not a time budget, so the benchmark cannot finish and
+nothing warns. Because the timer is a separate process, aborting the script leaves
+it running.
+
+Consequence: the runtime suite has **no complete numbers table** yet. It did build 44
+of 48 with **zero build failures** (the `rt_free` fix holds under the harness) and
+reported `correctness: MATCH` wherever it got that far.
+
+Fix direction: add a wall-clock ceiling beside the step bound (the harness already
+times with `/usr/bin/time`), refuse to start a benchmark whose estimated cost
+exceeds it, and reap the timer with a `trap` on exit.
+
 ## 2026-12-12 — 7 of 68 benchmarks no longer compile (OPEN, found by a new sweep)
 
 `tests/benchmark_compile.rs` (added this commit) compiles every `benchmarks/*.bv`
@@ -45,6 +66,21 @@ compile `benchmarks/ring_buffer.bv`. That names the list the fill must use
 be safe here in either direction (`true` passes an extra argument, `false` omits a
 required one), so the fix is to make the registry TOTAL over `defn_params` and let a
 missing row be a reported compiler defect, not a default.
+
+### Scope correction (2026-12-12, after the sweep used the harness's list)
+
+Two of the seven are **outside the harness's contract**, which lists 48 benchmarks in
+`BENCHMARKS=(…)` (`benchmarks/build_and_bench.sh:157`): `nbody_newton_soa` and the
+`popcount_derive` pair are not in it (`popcount_derive` is in `DERIVE_BENCHMARKS=`
+and is a derivation example, not a timed benchmark). The compile sweep now parses
+that list, so it reports 46 compiled and **0 failing** — the three `rt_free`
+benchmarks are fixed (the emitter asked the ABI predicate instead of hardcoding the
+stateful call shape; `__briev_free` is `void @(ptr)`, so the old line was wrong for
+both symbols).
+
+`nbody_newton_soa` still emits invalid IR ("PHI node entries do not match
+predecessors"), which is a real codegen defect regardless of whether the harness
+times it — kept OPEN below, deprioritised because no shipped benchmark exercises it.
 
 ### Disposition
 
