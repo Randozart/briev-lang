@@ -416,7 +416,7 @@ defn to_lower_str(s: String) [true][term::Length == s::Length] -> String {
     when n == 0 { term fresh_string(""); };
     let dstp: Int = Malloc#(n + 9) as Int;
     Store#(dstp, n, 8);
-    fold_lower_copy((s as Data) as Int + 8, dstp + 8, 0, n);
+    fold_lower_copy(StringData#(s) as Int, dstp + 8, 0, n);
     Store#(dstp + 8 + n, 0, 1);
     let owned: String = (dstp as Data) as String;
     Free#(dstp as Ptr<Bit<8>>);
@@ -428,7 +428,7 @@ defn to_upper_str(s: String) [true][term::Length == s::Length] -> String {
     when n == 0 { term ""; };
     let dstp: Int = Malloc#(n + 9) as Int;
     Store#(dstp, n, 8);
-    fold_upper_copy((s as Data) as Int + 8, dstp + 8, 0, n);
+    fold_upper_copy(StringData#(s) as Int, dstp + 8, 0, n);
     Store#(dstp + 8 + n, 0, 1);
     let owned: String = (dstp as Data) as String;
     Free#(dstp as Ptr<Bit<8>>);

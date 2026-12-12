@@ -522,12 +522,14 @@ defn pow10d_small(k: Int, acc: Float64) [k >= 0 && k <= 22][term >= 0.0 || term 
 
 // str_len_bytes — the O(1) header read (Bytes prop, not CharCount#).
 defn str_len_bytes(s: String) [true][term >= 0] -> Int {
-    term Load#((s as Data) as Int, 8);
+    // 2026-12-11: the header read IS `::Bytes`; the projection removes the
+    // last layout arithmetic from this helper.
+    term s::Bytes;
 };
 
 // byte_raw — the i-th payload byte, unbounded (callers clamp).
 defn byte_raw(s: String, i: Int) [true][term >= 0] -> Int {
-    term Load#((s as Data) as Int + 8 + i, 1);
+    term Load#(StringData#(s) as Int + i, 1);
 };
 
 // bytes_equal_at — do n payload bytes of a and b match (from offset 0)?
@@ -1237,7 +1239,7 @@ defn fresh_string(text: String)
     let n: Int = text::Length;
     let buf: Int = Alloc#(8 + n + 1) as Int;
     Store#(buf, n, 8);
-    Copy#(buf + 8, ((text as Data) as Int) + 8, n + 1);
+    Copy#(buf + 8, StringData#(text) as Int, n + 1);
     let owned: String = (buf as Data) as String;
     // 2026-12-10 (W3'): this used to `Free#` the header it is about to
     // return. The returned String IS that allocation, so freeing it here

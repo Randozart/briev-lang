@@ -234,477 +234,472 @@ define i64 @str_len_bytes(ptr %arg0) local_unnamed_addr #137 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
   %t1 = inttoptr i64 %ac0 to ptr
-  %t2 = ptrtoint ptr %t3 to i64
-  %t4 = bitcast i64 %t5 to i64
-  %t6 = inttoptr i64 %t7 to ptr
-  %t8 = load i64, ptr %t9
-  ret i64 %t10
+  %t2 = load i64, ptr %t3
+  ret i64 %t4
 }
 
 define i64 @byte_raw(ptr %arg0, i64 %arg1) local_unnamed_addr #138 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t11 = inttoptr i64 %ac0 to ptr
-  %t12 = ptrtoint ptr %t13 to i64
-  %t14 = bitcast i64 %t15 to i64
-  %t16 = add i64 0, 8
-  %t17 = add i64 %t18, %t19
-  %t20 = add i64 %t21, %arg1
-  %t22 = inttoptr i64 %t23 to ptr
-  %t24 = load i8, ptr %t25
-  %t26 = zext i8 %t27 to i64
-  ret i64 %t28
+  %t5 = inttoptr i64 %ac0 to ptr
+  %t6 = getelementptr inbounds i8, ptr %t7, i64 8
+  %t8 = ptrtoint ptr %t9 to i64
+  %t10 = add i64 %t11, %arg1
+  %t12 = inttoptr i64 %t13 to ptr
+  %t14 = load i8, ptr %t15
+  %t16 = zext i8 %t17 to i64
+  ret i64 %t18
 }
 
 define i8 @bytes_equal_at(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #139 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
   %ac1 = ptrtoint ptr %arg1 to i64
-  %t29 = add i64 0, 0
-  %t30 = icmp eq i64 %arg2, %t31
-  %t32 = zext i1 %t33 to i8
-  %t34 = trunc i8 %t35 to i1
-  br i1 %t36, label %guard.then4, label %guard.end4
+  %t19 = add i64 0, 0
+  %t20 = icmp eq i64 %arg2, %t21
+  %t22 = zext i1 %t23 to i8
+  %t24 = trunc i8 %t25 to i1
+  br i1 %t26, label %guard.then4, label %guard.end4
   guard.then4:
-  %t37 = add i8 0, 1
-  ret i8 %t38
+  %t27 = add i8 0, 1
+  ret i8 %t28
   guard.end4:
-  %t39 = inttoptr i64 %ac0 to ptr
-  %t40 = add i64 0, 1
-  %t41 = sub i64 %arg2, %t42
-  %t43 = call i64 @byte_raw(ptr %t44, i64 %t45)
-  %t46 = inttoptr i64 %ac1 to ptr
-  %t47 = add i64 0, 1
-  %t48 = sub i64 %arg2, %t49
-  %t50 = call i64 @byte_raw(ptr %t51, i64 %t52)
-  %t53 = icmp ne i64 %t54, %t55
-  %t56 = zext i1 %t57 to i8
-  %t58 = trunc i8 %t59 to i1
-  br i1 %t60, label %guard.then23, label %guard.end23
+  %t29 = inttoptr i64 %ac0 to ptr
+  %t30 = add i64 0, 1
+  %t31 = sub i64 %arg2, %t32
+  %t33 = call i64 @byte_raw(ptr %t34, i64 %t35)
+  %t36 = inttoptr i64 %ac1 to ptr
+  %t37 = add i64 0, 1
+  %t38 = sub i64 %arg2, %t39
+  %t40 = call i64 @byte_raw(ptr %t41, i64 %t42)
+  %t43 = icmp ne i64 %t44, %t45
+  %t46 = zext i1 %t47 to i8
+  %t48 = trunc i8 %t49 to i1
+  br i1 %t50, label %guard.then23, label %guard.end23
   guard.then23:
-  %t61 = add i8 0, 0
-  ret i8 %t62
+  %t51 = add i8 0, 0
+  ret i8 %t52
   guard.end23:
-  %t63 = inttoptr i64 %ac0 to ptr
-  %t64 = inttoptr i64 %ac1 to ptr
-  %t65 = add i64 0, 1
-  %t66 = sub i64 %arg2, %t67
-  %t68 = call i8 @bytes_equal_at(ptr %t69, ptr %t70, i64 %t71)
-  ret i8 %t72
+  %t53 = inttoptr i64 %ac0 to ptr
+  %t54 = inttoptr i64 %ac1 to ptr
+  %t55 = add i64 0, 1
+  %t56 = sub i64 %arg2, %t57
+  %t58 = call i8 @bytes_equal_at(ptr %t59, ptr %t60, i64 %t61)
+  ret i8 %t62
 }
 
 define i64 @briev_str_eq(ptr %arg0, ptr %arg1) local_unnamed_addr #140 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
   %ac1 = ptrtoint ptr %arg1 to i64
-  %t73 = inttoptr i64 %ac0 to ptr
-  %t74 = call i64 @str_len_bytes(ptr %t75)
-  %t76 = inttoptr i64 %ac1 to ptr
-  %t77 = call i64 @str_len_bytes(ptr %t78)
-  %t79 = icmp ne i64 %t80, %t81
-  %t82 = zext i1 %t83 to i8
-  %t84 = trunc i8 %t85 to i1
-  br i1 %t86, label %guard.then9, label %guard.end9
+  %t63 = inttoptr i64 %ac0 to ptr
+  %t64 = call i64 @str_len_bytes(ptr %t65)
+  %t66 = inttoptr i64 %ac1 to ptr
+  %t67 = call i64 @str_len_bytes(ptr %t68)
+  %t69 = icmp ne i64 %t70, %t71
+  %t72 = zext i1 %t73 to i8
+  %t74 = trunc i8 %t75 to i1
+  br i1 %t76, label %guard.then9, label %guard.end9
   guard.then9:
-  %t87 = add i64 0, 0
-  ret i64 %t88
+  %t77 = add i64 0, 0
+  ret i64 %t78
   guard.end9:
-  %t89 = inttoptr i64 %ac0 to ptr
-  %t90 = inttoptr i64 %ac1 to ptr
-  %t91 = call i8 @bytes_equal_at(ptr %t92, ptr %t93, i64 %t94)
-  %t95 = trunc i8 %t96 to i1
-  br i1 %t97, label %guard.then20, label %guard.end20
+  %t79 = inttoptr i64 %ac0 to ptr
+  %t80 = inttoptr i64 %ac1 to ptr
+  %t81 = call i8 @bytes_equal_at(ptr %t82, ptr %t83, i64 %t84)
+  %t85 = trunc i8 %t86 to i1
+  br i1 %t87, label %guard.then20, label %guard.end20
   guard.then20:
-  %t98 = add i64 0, 1
-  ret i64 %t99
+  %t88 = add i64 0, 1
+  ret i64 %t89
   guard.end20:
-  %t100 = add i64 0, 0
-  ret i64 %t101
+  %t90 = add i64 0, 0
+  ret i64 %t91
 }
 
 define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #141 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t102 = inttoptr i64 %ac0 to ptr
-  %t103 = ptrtoint ptr %t104 to i64
-  %t105 = bitcast i64 %t106 to i64
-  %t107 = inttoptr i64 %ac0 to ptr
-  %t108 = call i64 @str_len_bytes(ptr %t109)
-  %t110 = inttoptr i64 %arg1 to ptr
-  %t111 = load i64, ptr %t112
-  %t113 = add i64 0, 0
-  %t114 = icmp slt i64 %t115, %t116
-  %t117 = zext i1 %t118 to i8
-  %t119 = icmp sge i64 %t120, %t121
-  %t122 = zext i1 %t123 to i8
-  %t124 = icmp ne i8 %t125, 0
-  %t126 = icmp ne i8 %t127, 0
-  %t128 = or i1 %t129, %t130
-  %t131 = zext i1 %t132 to i8
-  %t133 = trunc i8 %t134 to i1
-  br i1 %t135, label %guard.then23, label %guard.end23
+  %t92 = inttoptr i64 %ac0 to ptr
+  %t93 = ptrtoint ptr %t94 to i64
+  %t95 = bitcast i64 %t96 to i64
+  %t97 = inttoptr i64 %ac0 to ptr
+  %t98 = call i64 @str_len_bytes(ptr %t99)
+  %t100 = inttoptr i64 %arg1 to ptr
+  %t101 = load i64, ptr %t102
+  %t103 = add i64 0, 0
+  %t104 = icmp slt i64 %t105, %t106
+  %t107 = zext i1 %t108 to i8
+  %t109 = icmp sge i64 %t110, %t111
+  %t112 = zext i1 %t113 to i8
+  %t114 = icmp ne i8 %t115, 0
+  %t116 = icmp ne i8 %t117, 0
+  %t118 = or i1 %t119, %t120
+  %t121 = zext i1 %t122 to i8
+  %t123 = trunc i8 %t124 to i1
+  br i1 %t125, label %guard.then23, label %guard.end23
   guard.then23:
-  %t136 = add i64 0, 0
-  ret i64 %t137
+  %t126 = add i64 0, 0
+  ret i64 %t127
   guard.end23:
-  %t138 = inttoptr i64 %ac0 to ptr
-  %t139 = call i64 @byte_raw(ptr %t140, i64 %t141)
-  %t142 = add i64 0, 128
-  %t143 = icmp slt i64 %t144, %t145
-  %t146 = zext i1 %t147 to i8
-  %t148 = trunc i8 %t149 to i1
-  br i1 %t150, label %guard.then36, label %guard.end36
+  %t128 = inttoptr i64 %ac0 to ptr
+  %t129 = call i64 @byte_raw(ptr %t130, i64 %t131)
+  %t132 = add i64 0, 128
+  %t133 = icmp slt i64 %t134, %t135
+  %t136 = zext i1 %t137 to i8
+  %t138 = trunc i8 %t139 to i1
+  br i1 %t140, label %guard.then36, label %guard.end36
   guard.then36:
-  %t151 = add i64 0, 1
-  %t152 = add i64 %t153, %t154
-  %t155 = inttoptr i64 %arg1 to ptr
-  store i64 %t156, ptr %t157
-  %t158 = add i64 0, 0
-  ret i64 %t159
+  %t141 = add i64 0, 1
+  %t142 = add i64 %t143, %t144
+  %t145 = inttoptr i64 %arg1 to ptr
+  store i64 %t146, ptr %t147
+  %t148 = add i64 0, 0
+  ret i64 %t149
   guard.end36:
-  %t160 = add i64 0, 224
-  %t161 = and i64 %t162, %t163
-  %t164 = add i64 0, 192
-  %t165 = icmp eq i64 %t166, %t167
-  %t168 = zext i1 %t169 to i8
-  %t170 = trunc i8 %t171 to i1
-  br i1 %t172, label %guard.then53, label %guard.end53
+  %t150 = add i64 0, 224
+  %t151 = and i64 %t152, %t153
+  %t154 = add i64 0, 192
+  %t155 = icmp eq i64 %t156, %t157
+  %t158 = zext i1 %t159 to i8
+  %t160 = trunc i8 %t161 to i1
+  br i1 %t162, label %guard.then53, label %guard.end53
   guard.then53:
-  %t173 = inttoptr i64 %ac0 to ptr
-  %t174 = add i64 0, 2
-  %t175 = add i64 0, 31
-  %t176 = and i64 %t177, %t178
-  %t179 = call i64 @decode_cont(ptr %t180, i64 %t181, i64 %t182, i64 %t183, i64 %t184)
-  %t185 = inttoptr i64 %ac0 to ptr
-  %t186 = add i64 0, 2
-  %t187 = call i64 @decode_width(ptr %t188, i64 %t189, i64 %t190, i64 %t191)
-  %t192 = add i64 %t193, %t194
-  %t195 = inttoptr i64 %arg1 to ptr
-  store i64 %t196, ptr %t197
-  %t198 = add i64 0, 0
-  ret i64 %t199
+  %t163 = inttoptr i64 %ac0 to ptr
+  %t164 = add i64 0, 2
+  %t165 = add i64 0, 31
+  %t166 = and i64 %t167, %t168
+  %t169 = call i64 @decode_cont(ptr %t170, i64 %t171, i64 %t172, i64 %t173, i64 %t174)
+  %t175 = inttoptr i64 %ac0 to ptr
+  %t176 = add i64 0, 2
+  %t177 = call i64 @decode_width(ptr %t178, i64 %t179, i64 %t180, i64 %t181)
+  %t182 = add i64 %t183, %t184
+  %t185 = inttoptr i64 %arg1 to ptr
+  store i64 %t186, ptr %t187
+  %t188 = add i64 0, 0
+  ret i64 %t189
   guard.end53:
-  %t200 = add i64 0, 240
-  %t201 = and i64 %t202, %t203
-  %t204 = add i64 0, 224
-  %t205 = icmp eq i64 %t206, %t207
-  %t208 = zext i1 %t209 to i8
-  %t210 = trunc i8 %t211 to i1
-  br i1 %t212, label %guard.then84, label %guard.end84
+  %t190 = add i64 0, 240
+  %t191 = and i64 %t192, %t193
+  %t194 = add i64 0, 224
+  %t195 = icmp eq i64 %t196, %t197
+  %t198 = zext i1 %t199 to i8
+  %t200 = trunc i8 %t201 to i1
+  br i1 %t202, label %guard.then84, label %guard.end84
   guard.then84:
-  %t213 = inttoptr i64 %ac0 to ptr
-  %t214 = add i64 0, 3
-  %t215 = add i64 0, 15
-  %t216 = and i64 %t217, %t218
-  %t219 = call i64 @decode_cont(ptr %t220, i64 %t221, i64 %t222, i64 %t223, i64 %t224)
-  %t225 = inttoptr i64 %ac0 to ptr
-  %t226 = add i64 0, 3
-  %t227 = call i64 @decode_width(ptr %t228, i64 %t229, i64 %t230, i64 %t231)
-  %t232 = add i64 %t233, %t234
-  %t235 = inttoptr i64 %arg1 to ptr
-  store i64 %t236, ptr %t237
-  %t238 = add i64 0, 0
-  ret i64 %t239
+  %t203 = inttoptr i64 %ac0 to ptr
+  %t204 = add i64 0, 3
+  %t205 = add i64 0, 15
+  %t206 = and i64 %t207, %t208
+  %t209 = call i64 @decode_cont(ptr %t210, i64 %t211, i64 %t212, i64 %t213, i64 %t214)
+  %t215 = inttoptr i64 %ac0 to ptr
+  %t216 = add i64 0, 3
+  %t217 = call i64 @decode_width(ptr %t218, i64 %t219, i64 %t220, i64 %t221)
+  %t222 = add i64 %t223, %t224
+  %t225 = inttoptr i64 %arg1 to ptr
+  store i64 %t226, ptr %t227
+  %t228 = add i64 0, 0
+  ret i64 %t229
   guard.end84:
-  %t240 = add i64 0, 248
-  %t241 = and i64 %t242, %t243
-  %t244 = add i64 0, 240
-  %t245 = icmp eq i64 %t246, %t247
-  %t248 = zext i1 %t249 to i8
-  %t250 = trunc i8 %t251 to i1
-  br i1 %t252, label %guard.then115, label %guard.end115
+  %t230 = add i64 0, 248
+  %t231 = and i64 %t232, %t233
+  %t234 = add i64 0, 240
+  %t235 = icmp eq i64 %t236, %t237
+  %t238 = zext i1 %t239 to i8
+  %t240 = trunc i8 %t241 to i1
+  br i1 %t242, label %guard.then115, label %guard.end115
   guard.then115:
-  %t253 = inttoptr i64 %ac0 to ptr
-  %t254 = add i64 0, 4
-  %t255 = add i64 0, 7
-  %t256 = and i64 %t257, %t258
-  %t259 = call i64 @decode_cont(ptr %t260, i64 %t261, i64 %t262, i64 %t263, i64 %t264)
-  %t265 = inttoptr i64 %ac0 to ptr
-  %t266 = add i64 0, 4
-  %t267 = call i64 @decode_width(ptr %t268, i64 %t269, i64 %t270, i64 %t271)
-  %t272 = add i64 %t273, %t274
-  %t275 = inttoptr i64 %arg1 to ptr
-  store i64 %t276, ptr %t277
-  %t278 = add i64 0, 0
-  ret i64 %t279
+  %t243 = inttoptr i64 %ac0 to ptr
+  %t244 = add i64 0, 4
+  %t245 = add i64 0, 7
+  %t246 = and i64 %t247, %t248
+  %t249 = call i64 @decode_cont(ptr %t250, i64 %t251, i64 %t252, i64 %t253, i64 %t254)
+  %t255 = inttoptr i64 %ac0 to ptr
+  %t256 = add i64 0, 4
+  %t257 = call i64 @decode_width(ptr %t258, i64 %t259, i64 %t260, i64 %t261)
+  %t262 = add i64 %t263, %t264
+  %t265 = inttoptr i64 %arg1 to ptr
+  store i64 %t266, ptr %t267
+  %t268 = add i64 0, 0
+  ret i64 %t269
   guard.end115:
-  %t280 = add i64 0, 1
-  %t281 = add i64 %t282, %t283
-  %t284 = inttoptr i64 %arg1 to ptr
-  store i64 %t285, ptr %t286
-  %t287 = add i64 0, 0
-  ret i64 %t288
+  %t270 = add i64 0, 1
+  %t271 = add i64 %t272, %t273
+  %t274 = inttoptr i64 %arg1 to ptr
+  store i64 %t275, ptr %t276
+  %t277 = add i64 0, 0
+  ret i64 %t278
 }
 
 define i64 @decode_cont(ptr %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4) local_unnamed_addr #142 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t289 = add i64 0, 1
-  %t290 = icmp sle i64 %arg3, %t291
-  %t292 = zext i1 %t293 to i8
-  %t294 = trunc i8 %t295 to i1
-  br i1 %t296, label %guard.then4, label %guard.end4
+  %t279 = add i64 0, 1
+  %t280 = icmp sle i64 %arg3, %t281
+  %t282 = zext i1 %t283 to i8
+  %t284 = trunc i8 %t285 to i1
+  br i1 %t286, label %guard.then4, label %guard.end4
   guard.then4:
   ret i64 %arg4
   guard.end4:
-  %t297 = add i64 0, 1
-  %t298 = add i64 %arg1, %t299
-  %t300 = icmp sge i64 %t301, %arg2
-  %t302 = zext i1 %t303 to i8
-  %t304 = trunc i8 %t305 to i1
-  br i1 %t306, label %guard.then15, label %guard.end15
+  %t287 = add i64 0, 1
+  %t288 = add i64 %arg1, %t289
+  %t290 = icmp sge i64 %t291, %arg2
+  %t292 = zext i1 %t293 to i8
+  %t294 = trunc i8 %t295 to i1
+  br i1 %t296, label %guard.then15, label %guard.end15
   guard.then15:
   ret i64 %arg4
   guard.end15:
-  %t307 = inttoptr i64 %ac0 to ptr
-  %t308 = add i64 0, 1
-  %t309 = add i64 %arg1, %t310
-  %t311 = call i64 @byte_raw(ptr %t312, i64 %t313)
-  %t314 = add i64 0, 192
-  %t315 = and i64 %t316, %t317
-  %t318 = add i64 0, 128
-  %t319 = icmp ne i64 %t320, %t321
-  %t322 = zext i1 %t323 to i8
-  %t324 = trunc i8 %t325 to i1
-  br i1 %t326, label %guard.then32, label %guard.end32
+  %t297 = inttoptr i64 %ac0 to ptr
+  %t298 = add i64 0, 1
+  %t299 = add i64 %arg1, %t300
+  %t301 = call i64 @byte_raw(ptr %t302, i64 %t303)
+  %t304 = add i64 0, 192
+  %t305 = and i64 %t306, %t307
+  %t308 = add i64 0, 128
+  %t309 = icmp ne i64 %t310, %t311
+  %t312 = zext i1 %t313 to i8
+  %t314 = trunc i8 %t315 to i1
+  br i1 %t316, label %guard.then32, label %guard.end32
   guard.then32:
   ret i64 %arg4
   guard.end32:
-  %t327 = add i64 0, 6
-  %shc41 = icmp ult i64 %t328, 64
-  %shk42 = select i1 %shc41, i64 %t329, i64 0
+  %t317 = add i64 0, 6
+  %shc41 = icmp ult i64 %t318, 64
+  %shk42 = select i1 %shc41, i64 %t319, i64 0
   %shv43 = shl i64 %arg4, %shk42
-  %t330 = select i1 %shc41, i64 %shv43, i64 0
-  %t331 = add i64 0, 63
-  %t332 = and i64 %t333, %t334
-  %t335 = or i64 %t336, %t337
-  %t338 = inttoptr i64 %ac0 to ptr
-  %t339 = add i64 0, 1
-  %t340 = add i64 %arg1, %t341
-  %t342 = add i64 0, 1
-  %t343 = sub i64 %arg3, %t344
-  %t345 = call i64 @decode_cont(ptr %t346, i64 %t347, i64 %arg2, i64 %t348, i64 %t349)
-  ret i64 %t350
+  %t320 = select i1 %shc41, i64 %shv43, i64 0
+  %t321 = add i64 0, 63
+  %t322 = and i64 %t323, %t324
+  %t325 = or i64 %t326, %t327
+  %t328 = inttoptr i64 %ac0 to ptr
+  %t329 = add i64 0, 1
+  %t330 = add i64 %arg1, %t331
+  %t332 = add i64 0, 1
+  %t333 = sub i64 %arg3, %t334
+  %t335 = call i64 @decode_cont(ptr %t336, i64 %t337, i64 %arg2, i64 %t338, i64 %t339)
+  ret i64 %t340
 }
 
 define i64 @decode_width(ptr %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_addr #143 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t351 = add i64 0, 1
-  %t352 = icmp sle i64 %arg3, %t353
-  %t354 = zext i1 %t355 to i8
-  %t356 = trunc i8 %t357 to i1
-  br i1 %t358, label %guard.then4, label %guard.end4
+  %t341 = add i64 0, 1
+  %t342 = icmp sle i64 %arg3, %t343
+  %t344 = zext i1 %t345 to i8
+  %t346 = trunc i8 %t347 to i1
+  br i1 %t348, label %guard.then4, label %guard.end4
   guard.then4:
-  %t359 = add i64 0, 1
-  ret i64 %t360
+  %t349 = add i64 0, 1
+  ret i64 %t350
   guard.end4:
-  %t361 = add i64 0, 1
-  %t362 = add i64 %arg1, %t363
-  %t364 = icmp sge i64 %t365, %arg2
-  %t366 = zext i1 %t367 to i8
-  %t368 = trunc i8 %t369 to i1
-  br i1 %t370, label %guard.then15, label %guard.end15
+  %t351 = add i64 0, 1
+  %t352 = add i64 %arg1, %t353
+  %t354 = icmp sge i64 %t355, %arg2
+  %t356 = zext i1 %t357 to i8
+  %t358 = trunc i8 %t359 to i1
+  br i1 %t360, label %guard.then15, label %guard.end15
   guard.then15:
-  %t371 = add i64 0, 1
-  ret i64 %t372
+  %t361 = add i64 0, 1
+  ret i64 %t362
   guard.end15:
-  %t373 = inttoptr i64 %ac0 to ptr
-  %t374 = add i64 0, 1
-  %t375 = add i64 %arg1, %t376
-  %t377 = call i64 @byte_raw(ptr %t378, i64 %t379)
-  %t380 = add i64 0, 192
-  %t381 = and i64 %t382, %t383
-  %t384 = add i64 0, 128
-  %t385 = icmp ne i64 %t386, %t387
-  %t388 = zext i1 %t389 to i8
-  %t390 = trunc i8 %t391 to i1
-  br i1 %t392, label %guard.then32, label %guard.end32
+  %t363 = inttoptr i64 %ac0 to ptr
+  %t364 = add i64 0, 1
+  %t365 = add i64 %arg1, %t366
+  %t367 = call i64 @byte_raw(ptr %t368, i64 %t369)
+  %t370 = add i64 0, 192
+  %t371 = and i64 %t372, %t373
+  %t374 = add i64 0, 128
+  %t375 = icmp ne i64 %t376, %t377
+  %t378 = zext i1 %t379 to i8
+  %t380 = trunc i8 %t381 to i1
+  br i1 %t382, label %guard.then32, label %guard.end32
   guard.then32:
-  %t393 = add i64 0, 1
-  ret i64 %t394
+  %t383 = add i64 0, 1
+  ret i64 %t384
   guard.end32:
-  %t395 = add i64 0, 1
-  %t396 = inttoptr i64 %ac0 to ptr
-  %t397 = add i64 0, 1
-  %t398 = add i64 %arg1, %t399
-  %t400 = add i64 0, 1
-  %t401 = sub i64 %arg3, %t402
-  %t403 = call i64 @decode_width(ptr %t404, i64 %t405, i64 %arg2, i64 %t406)
-  %t407 = add i64 %t408, %t409
-  ret i64 %t410
+  %t385 = add i64 0, 1
+  %t386 = inttoptr i64 %ac0 to ptr
+  %t387 = add i64 0, 1
+  %t388 = add i64 %arg1, %t389
+  %t390 = add i64 0, 1
+  %t391 = sub i64 %arg3, %t392
+  %t393 = call i64 @decode_width(ptr %t394, i64 %t395, i64 %arg2, i64 %t396)
+  %t397 = add i64 %t398, %t399
+  ret i64 %t400
 }
 
 define i64 @stdout_flush() local_unnamed_addr #144 {
   entry:
-  %t411 = load i64, ptr @stdout_fill, align 8
-  %t412 = add i64 0, 0
-  %t413 = icmp sgt i64 %t414, %t415
-  %t416 = zext i1 %t417 to i8
-  %t418 = trunc i8 %t419 to i1
-  br i1 %t420, label %guard.then5, label %guard.end5
+  %t401 = load i64, ptr @stdout_fill, align 8
+  %t402 = add i64 0, 0
+  %t403 = icmp sgt i64 %t404, %t405
+  %t406 = zext i1 %t407 to i8
+  %t408 = trunc i8 %t409 to i1
+  br i1 %t410, label %guard.then5, label %guard.end5
   guard.then5:
-  %t421 = add i64 0, 1
-  %t422 = load i64, ptr @stdout_buf, align 8
-  %t423 = load i64, ptr @stdout_fill, align 8
-  %t424 = add i64 0, 0
-  %t425 = add i64 0, 0
-  %t426 = add i64 0, 0
-  %t427 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 1, i64 %t428, i64 %t429, i64 %t430, i64 %t431, i64 %t432, i64 %t433
+  %t411 = add i64 0, 1
+  %t412 = load i64, ptr @stdout_buf, align 8
+  %t413 = load i64, ptr @stdout_fill, align 8
+  %t414 = add i64 0, 0
+  %t415 = add i64 0, 0
+  %t416 = add i64 0, 0
+  %t417 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 1, i64 %t418, i64 %t419, i64 %t420, i64 %t421, i64 %t422, i64 %t423
     )
-  %t434 = add i64 0, 0
-  store i64 %t435, ptr @stdout_fill, align 8
-  ret i64 %t436
+  %t424 = add i64 0, 0
+  store i64 %t425, ptr @stdout_fill, align 8
+  ret i64 %t426
   guard.end5:
-  %t437 = add i64 0, 0
-  ret i64 %t438
+  %t427 = add i64 0, 0
+  ret i64 %t428
 }
 
 define i64 @stdout_byte(i64 %arg0) local_unnamed_addr #145 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t439 = load i64, ptr @stdout_buf, align 8
-  %t440 = add i64 0, 0
-  %t441 = icmp eq i64 %t442, %t443
-  %t444 = zext i1 %t445 to i8
-  %t446 = trunc i8 %t447 to i1
-  br i1 %t448, label %guard.then5, label %guard.end5
+  %t429 = load i64, ptr @stdout_buf, align 8
+  %t430 = add i64 0, 0
+  %t431 = icmp eq i64 %t432, %t433
+  %t434 = zext i1 %t435 to i8
+  %t436 = trunc i8 %t437 to i1
+  br i1 %t438, label %guard.then5, label %guard.end5
   guard.then5:
-  %t449 = load i64, ptr @STDOUT_CAP
-  %t450_p = call ptr @__briev_region_malloc(i64 %t451)
-  %t452 = ptrtoint ptr %t453_p to i64
-   %t454 = add i64 %t455, 0
-  store i64 %t456, ptr @stdout_buf, align 8
+  %t439 = load i64, ptr @STDOUT_CAP
+  %t440_p = call ptr @__briev_region_malloc(i64 %t441)
+  %t442 = ptrtoint ptr %t443_p to i64
+   %t444 = add i64 %t445, 0
+  store i64 %t446, ptr @stdout_buf, align 8
   br label %guard.end5
   guard.end5:
-  %t457 = load i64, ptr @stdout_buf, align 8
+  %t447 = load i64, ptr @stdout_buf, align 8
+  %t448 = load i64, ptr @stdout_fill, align 8
+  %t449 = add i64 %t450, %t451
+  %t452 = inttoptr i64 %t453 to ptr
+  %t454 = trunc i64 %arg0 to i8
+  store i8 %t455, ptr %t456
+  %t457 = add i64 0, 0
   %t458 = load i64, ptr @stdout_fill, align 8
-  %t459 = add i64 %t460, %t461
-  %t462 = inttoptr i64 %t463 to ptr
-  %t464 = trunc i64 %arg0 to i8
-  store i8 %t465, ptr %t466
-  %t467 = add i64 0, 0
-  %t468 = load i64, ptr @stdout_fill, align 8
-  %t469 = add i64 0, 1
-  %t470 = add i64 %t471, %t472
-  store i64 %t473, ptr @stdout_fill, align 8
-  %t474 = load i64, ptr @STDOUT_CAP
-  %t475 = icmp eq i64 %t476, %t477
-  %t478 = zext i1 %t479 to i8
-  %t480 = trunc i8 %t481 to i1
-  br i1 %t482, label %guard.then29, label %guard.end29
+  %t459 = add i64 0, 1
+  %t460 = add i64 %t461, %t462
+  store i64 %t463, ptr @stdout_fill, align 8
+  %t464 = load i64, ptr @STDOUT_CAP
+  %t465 = icmp eq i64 %t466, %t467
+  %t468 = zext i1 %t469 to i8
+  %t470 = trunc i8 %t471 to i1
+  br i1 %t472, label %guard.then29, label %guard.end29
   guard.then29:
-  %t483 = call i64 @stdout_flush()
+  %t473 = call i64 @stdout_flush()
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t484
+  ret i64 %t474
   guard.end29:
-  %t485 = add i64 0, 0
+  %t475 = add i64 0, 0
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t486
+  ret i64 %t476
 }
 
 define i64 @write_all(i64 %arg0, ptr %arg1) local_unnamed_addr #146 {
   entry:
   %ac1 = ptrtoint ptr %arg1 to i64
-  %t487 = inttoptr i64 %ac1 to ptr
-  %t488 = ptrtoint ptr %t489 to i64
-  %t490 = bitcast i64 %t491 to i64
-  %t492 = inttoptr i64 %t493 to ptr
-  %t494 = load i64, ptr %t495
-  %t496 = add i64 0, 0
-  %t497 = icmp sle i64 %t498, %t499
+  %t477 = inttoptr i64 %ac1 to ptr
+  %t478 = ptrtoint ptr %t479 to i64
+  %t480 = bitcast i64 %t481 to i64
+  %t482 = inttoptr i64 %t483 to ptr
+  %t484 = load i64, ptr %t485
+  %t486 = add i64 0, 0
+  %t487 = icmp sle i64 %t488, %t489
+  %t490 = zext i1 %t491 to i8
+  %t492 = trunc i8 %t493 to i1
+  br i1 %t494, label %guard.then11, label %guard.end11
+  guard.then11:
+  %t495 = add i64 0, 0
+  ret i64 %t496
+  guard.end11:
+  %t497 = add i64 0, 1
+  %t498 = icmp eq i64 %arg0, %t499
   %t500 = zext i1 %t501 to i8
   %t502 = trunc i8 %t503 to i1
-  br i1 %t504, label %guard.then11, label %guard.end11
-  guard.then11:
-  %t505 = add i64 0, 0
-  ret i64 %t506
-  guard.end11:
-  %t507 = add i64 0, 1
-  %t508 = icmp eq i64 %arg0, %t509
-  %t510 = zext i1 %t511 to i8
-  %t512 = trunc i8 %t513 to i1
-  br i1 %t514, label %guard.then20, label %guard.end20
+  br i1 %t504, label %guard.then20, label %guard.end20
   guard.then20:
-  %t515 = add i64 0, 0
-  %t516 = alloca i64
-  store i64 %t517, ptr %t518
+  %t505 = add i64 0, 0
+  %t506 = alloca i64
+  store i64 %t507, ptr %t508
   br label %foreach.hdr24
   foreach.hdr24:
-  %t519 = load i64, ptr %t520
-  %t521 = icmp slt i64 %t522, %t523
-  br i1 %t524, label %foreach.body24, label %foreach.end24
+  %t509 = load i64, ptr %t510
+  %t511 = icmp slt i64 %t512, %t513
+  br i1 %t514, label %foreach.body24, label %foreach.end24
   foreach.body24:
-  %t525 = add i64 0, 8
-  %t526 = add i64 %t527, %t528
-  %t529 = add i64 %t530, %t531
-  %t532 = inttoptr i64 %t533 to ptr
-  %t534 = load i8, ptr %t535
-  %t536 = zext i8 %t537 to i64
-  %t538 = call i64 @stdout_byte(i64 %t539)
-  %t540 = add i64 %t541, 1
-  store i64 %t542, ptr %t543
+  %t515 = add i64 0, 8
+  %t516 = add i64 %t517, %t518
+  %t519 = add i64 %t520, %t521
+  %t522 = inttoptr i64 %t523 to ptr
+  %t524 = load i8, ptr %t525
+  %t526 = zext i8 %t527 to i64
+  %t528 = call i64 @stdout_byte(i64 %t529)
+  %t530 = add i64 %t531, 1
+  store i64 %t532, ptr %t533
   br label %foreach.hdr24
   foreach.end24:
-  ret i64 %t544
+  ret i64 %t534
   guard.end20:
-  %t545 = add i64 0, 8
-  %t546 = add i64 %t547, %t548
-  %t549 = add i64 0, 0
-  %t550 = add i64 0, 0
-  %t551 = add i64 0, 0
-  %t552 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 1, i64 %arg0, i64 %t553, i64 %t554, i64 %t555, i64 %t556, i64 %t557
+  %t535 = add i64 0, 8
+  %t536 = add i64 %t537, %t538
+  %t539 = add i64 0, 0
+  %t540 = add i64 0, 0
+  %t541 = add i64 0, 0
+  %t542 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 1, i64 %arg0, i64 %t543, i64 %t544, i64 %t545, i64 %t546, i64 %t547
     )
-  ret i64 %t558
+  ret i64 %t548
 }
 
 define i64 @print_str(ptr %arg0) local_unnamed_addr #147 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t559 = add i64 0, 1
-  %t560 = inttoptr i64 %ac0 to ptr
-  %t561 = call i64 @write_all(i64 %t562, ptr %t563)
-  %t564 = add i64 0, 0
-  ret i64 %t565
+  %t549 = add i64 0, 1
+  %t550 = inttoptr i64 %ac0 to ptr
+  %t551 = call i64 @write_all(i64 %t552, ptr %t553)
+  %t554 = add i64 0, 0
+  ret i64 %t555
 }
 
 define i64 @exit_prog(i64 %arg0) local_unnamed_addr #148 {
   entry:
-  %t566 = call i64 @stdout_flush()
-  %t567 = add i64 0, 0
-  %t568 = add i64 0, 0
-  %t569 = add i64 0, 0
-  %t570 = add i64 0, 0
-  %t571 = add i64 0, 0
-  %t572 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 60, i64 %arg0, i64 %t573, i64 %t574, i64 %t575, i64 %t576, i64 %t577
+  %t556 = call i64 @stdout_flush()
+  %t557 = add i64 0, 0
+  %t558 = add i64 0, 0
+  %t559 = add i64 0, 0
+  %t560 = add i64 0, 0
+  %t561 = add i64 0, 0
+  %t562 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 60, i64 %arg0, i64 %t563, i64 %t564, i64 %t565, i64 %t566, i64 %t567
     )
-  ret i64 %t578
+  ret i64 %t568
 }
 
 define i64 @coll_min(i64 %arg0, i64 %arg1) local_unnamed_addr #149 {
   entry:
+  %t569 = add i64 0, 0
+  %t570 = icmp slt i64 %arg0, %t571
+  %t572 = zext i1 %t573 to i8
+  %t574 = trunc i8 %t575 to i1
+  br i1 %t576, label %guard.then4, label %guard.end4
+  guard.then4:
+  %t577 = add i64 0, 0
+  ret i64 %t578
+  guard.end4:
   %t579 = add i64 0, 0
-  %t580 = icmp slt i64 %arg0, %t581
+  %t580 = icmp slt i64 %arg1, %t581
   %t582 = zext i1 %t583 to i8
   %t584 = trunc i8 %t585 to i1
-  br i1 %t586, label %guard.then4, label %guard.end4
-  guard.then4:
+  br i1 %t586, label %guard.then13, label %guard.end13
+  guard.then13:
   %t587 = add i64 0, 0
   ret i64 %t588
-  guard.end4:
-  %t589 = add i64 0, 0
-  %t590 = icmp slt i64 %arg1, %t591
-  %t592 = zext i1 %t593 to i8
-  %t594 = trunc i8 %t595 to i1
-  br i1 %t596, label %guard.then13, label %guard.end13
-  guard.then13:
-  %t597 = add i64 0, 0
-  ret i64 %t598
   guard.end13:
-  %t599 = icmp sgt i64 %arg0, %arg1
-  %t600 = zext i1 %t601 to i8
-  %t602 = trunc i8 %t603 to i1
-  br i1 %t604, label %guard.then22, label %guard.end22
+  %t589 = icmp sgt i64 %arg0, %arg1
+  %t590 = zext i1 %t591 to i8
+  %t592 = trunc i8 %t593 to i1
+  br i1 %t594, label %guard.then22, label %guard.end22
   guard.then22:
   ret i64 %arg1
   guard.end22:
@@ -713,298 +708,298 @@ define i64 @coll_min(i64 %arg0, i64 %arg1) local_unnamed_addr #149 {
 
 define i64 @coll_arena_owns(i64 %arg0) local_unnamed_addr #150 {
   entry:
-  %t605 = load i64, ptr @coll_arena_active, align 8
-  %t606 = add i64 0, 0
-  %t607 = icmp ne i64 %t608, %t609
-  %t610 = zext i1 %t611 to i8
-  %t612 = load i64, ptr @coll_arena_base, align 8
-  %t613 = icmp sge i64 %arg0, %t614
-  %t615 = zext i1 %t616 to i8
-  %t617 = icmp ne i8 %t618, 0
-  %t619 = icmp ne i8 %t620, 0
-  %t621 = and i1 %t622, %t623
-  %t624 = zext i1 %t625 to i8
-  %t626 = trunc i8 %t627 to i1
-  br i1 %t628, label %guard.then15, label %guard.end15
+  %t595 = load i64, ptr @coll_arena_active, align 8
+  %t596 = add i64 0, 0
+  %t597 = icmp ne i64 %t598, %t599
+  %t600 = zext i1 %t601 to i8
+  %t602 = load i64, ptr @coll_arena_base, align 8
+  %t603 = icmp sge i64 %arg0, %t604
+  %t605 = zext i1 %t606 to i8
+  %t607 = icmp ne i8 %t608, 0
+  %t609 = icmp ne i8 %t610, 0
+  %t611 = and i1 %t612, %t613
+  %t614 = zext i1 %t615 to i8
+  %t616 = trunc i8 %t617 to i1
+  br i1 %t618, label %guard.then15, label %guard.end15
   guard.then15:
-  %t629 = load i64, ptr @coll_arena_base, align 8
-  %t630 = sub i64 %arg0, %t631
-  %t632 = load i64, ptr @coll_arena_high, align 8
-  %t633 = icmp slt i64 %t634, %t635
-  %t636 = zext i1 %t637 to i8
-  %t638 = trunc i8 %t639 to i1
-  br i1 %t640, label %guard.then25, label %guard.end25
+  %t619 = load i64, ptr @coll_arena_base, align 8
+  %t620 = sub i64 %arg0, %t621
+  %t622 = load i64, ptr @coll_arena_high, align 8
+  %t623 = icmp slt i64 %t624, %t625
+  %t626 = zext i1 %t627 to i8
+  %t628 = trunc i8 %t629 to i1
+  br i1 %t630, label %guard.then25, label %guard.end25
   guard.then25:
-  %t641 = add i64 0, 1
-  ret i64 %t642
+  %t631 = add i64 0, 1
+  ret i64 %t632
   guard.end25:
   br label %guard.end15
   guard.end15:
-  %t643 = add i64 0, 0
-  ret i64 %t644
+  %t633 = add i64 0, 0
+  ret i64 %t634
 }
 
 define i64 @coll_alloc(i64 %arg0) local_unnamed_addr #151 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t645 = alloca i64, align 8
-  %t646 = add i64 0, 0
-  store i64 %t647, ptr %t648
-  %t649 = add i64 0, 0
-  %t650 = icmp sgt i64 %arg0, %t651
-  %t652 = zext i1 %t653 to i8
-  %t654 = trunc i8 %t655 to i1
-  br i1 %t656, label %guard.then6, label %guard.end6
+  %t635 = alloca i64, align 8
+  %t636 = add i64 0, 0
+  store i64 %t637, ptr %t638
+  %t639 = add i64 0, 0
+  %t640 = icmp sgt i64 %arg0, %t641
+  %t642 = zext i1 %t643 to i8
+  %t644 = trunc i8 %t645 to i1
+  br i1 %t646, label %guard.then6, label %guard.end6
   guard.then6:
-  store i64 %arg0, ptr %t657
+  store i64 %arg0, ptr %t647
   br label %guard.end6
   guard.end6:
-  %t658 = load i64, ptr @coll_arena_active, align 8
-  %t659 = add i64 0, 0
-  %t660 = icmp ne i64 %t661, %t662
-  %t663 = zext i1 %t664 to i8
-  %t665 = trunc i8 %t666 to i1
-  br i1 %t667, label %guard.then15, label %guard.end15
+  %t648 = load i64, ptr @coll_arena_active, align 8
+  %t649 = add i64 0, 0
+  %t650 = icmp ne i64 %t651, %t652
+  %t653 = zext i1 %t654 to i8
+  %t655 = trunc i8 %t656 to i1
+  br i1 %t657, label %guard.then15, label %guard.end15
   guard.then15:
-  %t668 = add i64 0, 8
-  %t669 = load i64, ptr @coll_arena_off, align 8
-  %t670 = add i64 0, 8
-  %t671 = srem i64 %t672, %t673
-  %t674 = sub i64 %t675, %t676
-  %t677 = add i64 0, 8
-  %t678 = srem i64 %t679, %t680
-  %t681 = load i64, ptr @coll_arena_cap, align 8
-  %t682 = load i64, ptr @coll_arena_off, align 8
+  %t658 = add i64 0, 8
+  %t659 = load i64, ptr @coll_arena_off, align 8
+  %t660 = add i64 0, 8
+  %t661 = srem i64 %t662, %t663
+  %t664 = sub i64 %t665, %t666
+  %t667 = add i64 0, 8
+  %t668 = srem i64 %t669, %t670
+  %t671 = load i64, ptr @coll_arena_cap, align 8
+  %t672 = load i64, ptr @coll_arena_off, align 8
+  %t673 = sub i64 %t674, %t675
+  %t676 = icmp sle i64 %t677, %t678
+  %t679 = zext i1 %t680 to i8
+  %t681 = load i64, ptr %t682, align 8
   %t683 = sub i64 %t684, %t685
   %t686 = icmp sle i64 %t687, %t688
   %t689 = zext i1 %t690 to i8
-  %t691 = load i64, ptr %t692, align 8
-  %t693 = sub i64 %t694, %t695
-  %t696 = icmp sle i64 %t697, %t698
-  %t699 = zext i1 %t700 to i8
-  %t701 = icmp ne i8 %t702, 0
-  %t703 = icmp ne i8 %t704, 0
-  %t705 = and i1 %t706, %t707
-  %t708 = zext i1 %t709 to i8
-  %t710 = trunc i8 %t711 to i1
-  br i1 %t712, label %guard.then46, label %guard.end46
+  %t691 = icmp ne i8 %t692, 0
+  %t693 = icmp ne i8 %t694, 0
+  %t695 = and i1 %t696, %t697
+  %t698 = zext i1 %t699 to i8
+  %t700 = trunc i8 %t701 to i1
+  br i1 %t702, label %guard.then46, label %guard.end46
   guard.then46:
-  %t713 = load i64, ptr @coll_arena_off, align 8
-  %t714 = add i64 %t715, %t716
-  %t717 = load i64, ptr %t718, align 8
-  %t719 = add i64 %t720, %t721
-  store i64 %t722, ptr @coll_arena_off, align 8
-  %t723 = load i64, ptr @coll_arena_high, align 8
-  %t724 = icmp sgt i64 %t725, %t726
-  %t727 = zext i1 %t728 to i8
-  %t729 = trunc i8 %t730 to i1
-  br i1 %t731, label %guard.then61, label %guard.end61
+  %t703 = load i64, ptr @coll_arena_off, align 8
+  %t704 = add i64 %t705, %t706
+  %t707 = load i64, ptr %t708, align 8
+  %t709 = add i64 %t710, %t711
+  store i64 %t712, ptr @coll_arena_off, align 8
+  %t713 = load i64, ptr @coll_arena_high, align 8
+  %t714 = icmp sgt i64 %t715, %t716
+  %t717 = zext i1 %t718 to i8
+  %t719 = trunc i8 %t720 to i1
+  br i1 %t721, label %guard.then61, label %guard.end61
   guard.then61:
-  store i64 %t732, ptr @coll_arena_high, align 8
+  store i64 %t722, ptr @coll_arena_high, align 8
   br label %guard.end61
   guard.end61:
-  %t733 = load i64, ptr @coll_arena_base, align 8
-  %t734 = add i64 %t735, %t736
+  %t723 = load i64, ptr @coll_arena_base, align 8
+  %t724 = add i64 %t725, %t726
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t737
+  ret i64 %t727
   guard.end46:
   br label %guard.end15
   guard.end15:
-  %t738 = load i64, ptr %t739, align 8
-  %t740_p = call ptr @__briev_region_malloc(i64 %t741)
-  %t742 = ptrtoint ptr %t743_p to i64
-   %t744 = add i64 %t745, 0
+  %t728 = load i64, ptr %t729, align 8
+  %t730_p = call ptr @__briev_region_malloc(i64 %t731)
+  %t732 = ptrtoint ptr %t733_p to i64
+   %t734 = add i64 %t735, 0
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t746
+  ret i64 %t736
 }
 
 define i64 @coll_resize(i64 %arg0, i64 %arg1) local_unnamed_addr #152 {
   entry:
-  %t747 = add i64 0, 0
-  %t748 = icmp slt i64 %arg1, %t749
-  %t750 = zext i1 %t751 to i8
-  %t752 = trunc i8 %t753 to i1
-  br i1 %t754, label %guard.then4, label %guard.end4
+  %t737 = add i64 0, 0
+  %t738 = icmp slt i64 %arg1, %t739
+  %t740 = zext i1 %t741 to i8
+  %t742 = trunc i8 %t743 to i1
+  br i1 %t744, label %guard.then4, label %guard.end4
   guard.then4:
-  %t755 = add i64 0, 1
-  ret i64 %t756
+  %t745 = add i64 0, 1
+  ret i64 %t746
   guard.end4:
-  %t757 = inttoptr i64 %arg0 to ptr
-  %t758 = load i64, ptr %t759
-  %t760 = add i64 0, 8
-  %t761 = add i64 %arg0, %t762
-  %t763 = inttoptr i64 %t764 to ptr
-  %t765 = load i64, ptr %t766
-  %t767 = add i64 0, 16
-  %t768 = add i64 %arg0, %t769
-  %t770 = inttoptr i64 %t771 to ptr
-  %t772 = load i64, ptr %t773
-  %t774 = add i64 0, 0
-  %t775 = icmp eq i64 %arg1, %t776
-  %t777 = zext i1 %t778 to i8
-  %t779 = trunc i8 %t780 to i1
-  br i1 %t781, label %guard.then26, label %guard.end26
+  %t747 = inttoptr i64 %arg0 to ptr
+  %t748 = load i64, ptr %t749
+  %t750 = add i64 0, 8
+  %t751 = add i64 %arg0, %t752
+  %t753 = inttoptr i64 %t754 to ptr
+  %t755 = load i64, ptr %t756
+  %t757 = add i64 0, 16
+  %t758 = add i64 %arg0, %t759
+  %t760 = inttoptr i64 %t761 to ptr
+  %t762 = load i64, ptr %t763
+  %t764 = add i64 0, 0
+  %t765 = icmp eq i64 %arg1, %t766
+  %t767 = zext i1 %t768 to i8
+  %t769 = trunc i8 %t770 to i1
+  br i1 %t771, label %guard.then26, label %guard.end26
   guard.then26:
-  %t782 = add i64 0, 0
-  %t783 = icmp ne i64 %t784, %t785
-  %t786 = zext i1 %t787 to i8
-  %t788 = icmp ne i8 %t789, 0
-  br i1 %t790, label %logical.rhs.t34, label %logical.short.t34
+  %t772 = add i64 0, 0
+  %t773 = icmp ne i64 %t774, %t775
+  %t776 = zext i1 %t777 to i8
+  %t778 = icmp ne i8 %t779, 0
+  br i1 %t780, label %logical.rhs.t34, label %logical.short.t34
 logical.short.t34:
   br label %logical.end.t34
 logical.rhs.t34:
-  %t791 = call i64 @coll_arena_owns(i64 %t792)
-  %t793 = add i64 0, 0
-  %t794 = icmp eq i64 %t795, %t796
-  %t797 = zext i1 %t798 to i8
-  %t799 = icmp ne i8 %t800, 0
-  %t801 = zext i1 %t802 to i8
+  %t781 = call i64 @coll_arena_owns(i64 %t782)
+  %t783 = add i64 0, 0
+  %t784 = icmp eq i64 %t785, %t786
+  %t787 = zext i1 %t788 to i8
+  %t789 = icmp ne i8 %t790, 0
+  %t791 = zext i1 %t792 to i8
   br label %logical.value.t34
 logical.value.t34:
   br label %logical.end.t34
 logical.end.t34:
-  %t803 = phi i8 [ 0, %logical.short.t34 ], [ %t804, %logical.value.t34 ]
-  %t805 = trunc i8 %t806 to i1
-  br i1 %t807, label %guard.then43, label %guard.end43
+  %t793 = phi i8 [ 0, %logical.short.t34 ], [ %t794, %logical.value.t34 ]
+  %t795 = trunc i8 %t796 to i1
+  br i1 %t797, label %guard.then43, label %guard.end43
   guard.then43:
-  %t808 = inttoptr i64 %t809 to ptr
-  call void @__briev_region_free(ptr %t810)
-  %t811 = add i64 0, 0
+  %t798 = inttoptr i64 %t799 to ptr
+  call void @__briev_region_free(ptr %t800)
+  %t801 = add i64 0, 0
   br label %guard.end43
   guard.end43:
-  %t812 = add i64 0, 0
-  %t813 = inttoptr i64 %arg0 to ptr
-  store i64 %t814, ptr %t815
+  %t802 = add i64 0, 0
+  %t803 = inttoptr i64 %arg0 to ptr
+  store i64 %t804, ptr %t805
+  %t806 = add i64 0, 0
+  %t807 = add i64 0, 8
+  %t808 = add i64 %arg0, %t809
+  %t810 = add i64 0, 0
+  %t811 = inttoptr i64 %t812 to ptr
+  store i64 %t813, ptr %t814
+  %t815 = add i64 0, 0
   %t816 = add i64 0, 0
-  %t817 = add i64 0, 8
-  %t818 = add i64 %arg0, %t819
-  %t820 = add i64 0, 0
-  %t821 = inttoptr i64 %t822 to ptr
-  store i64 %t823, ptr %t824
-  %t825 = add i64 0, 0
-  %t826 = add i64 0, 0
-  ret i64 %t827
+  ret i64 %t817
   guard.end26:
-  %t828 = add i64 0, 8
-  %t829 = mul i64 %t830, %arg1
-  %t831 = call i64 @coll_alloc(i64 %t832)
-  %t833 = call i64 @coll_min(i64 %t834, i64 %arg1)
-  %t835 = add i64 0, 0
-  %t836 = icmp sgt i64 %t837, %t838
-  %t839 = zext i1 %t840 to i8
-  %t841 = trunc i8 %t842 to i1
-  br i1 %t843, label %guard.then74, label %guard.end74
+  %t818 = add i64 0, 8
+  %t819 = mul i64 %t820, %arg1
+  %t821 = call i64 @coll_alloc(i64 %t822)
+  %t823 = call i64 @coll_min(i64 %t824, i64 %arg1)
+  %t825 = add i64 0, 0
+  %t826 = icmp sgt i64 %t827, %t828
+  %t829 = zext i1 %t830 to i8
+  %t831 = trunc i8 %t832 to i1
+  br i1 %t833, label %guard.then74, label %guard.end74
   guard.then74:
-  %t844 = add i64 0, 8
-  %t845 = mul i64 %t846, %t847
-  %t848 = inttoptr i64 %t849 to ptr
-  %t850 = inttoptr i64 %t851 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %t852, ptr %t853, i64 %t854, i1 false)
-  %t855 = add i64 0, 0
+  %t834 = add i64 0, 8
+  %t835 = mul i64 %t836, %t837
+  %t838 = inttoptr i64 %t839 to ptr
+  %t840 = inttoptr i64 %t841 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %t842, ptr %t843, i64 %t844, i1 false)
+  %t845 = add i64 0, 0
   br label %guard.end74
   guard.end74:
-  %t856 = add i64 0, 0
-  %t857 = icmp ne i64 %t858, %t859
-  %t860 = zext i1 %t861 to i8
-  %t862 = icmp ne i8 %t863, 0
-  br i1 %t864, label %logical.rhs.t91, label %logical.short.t91
+  %t846 = add i64 0, 0
+  %t847 = icmp ne i64 %t848, %t849
+  %t850 = zext i1 %t851 to i8
+  %t852 = icmp ne i8 %t853, 0
+  br i1 %t854, label %logical.rhs.t91, label %logical.short.t91
 logical.short.t91:
   br label %logical.end.t91
 logical.rhs.t91:
-  %t865 = call i64 @coll_arena_owns(i64 %t866)
-  %t867 = add i64 0, 0
-  %t868 = icmp eq i64 %t869, %t870
-  %t871 = zext i1 %t872 to i8
-  %t873 = icmp ne i8 %t874, 0
-  %t875 = zext i1 %t876 to i8
+  %t855 = call i64 @coll_arena_owns(i64 %t856)
+  %t857 = add i64 0, 0
+  %t858 = icmp eq i64 %t859, %t860
+  %t861 = zext i1 %t862 to i8
+  %t863 = icmp ne i8 %t864, 0
+  %t865 = zext i1 %t866 to i8
   br label %logical.value.t91
 logical.value.t91:
   br label %logical.end.t91
 logical.end.t91:
-  %t877 = phi i8 [ 0, %logical.short.t91 ], [ %t878, %logical.value.t91 ]
-  %t879 = trunc i8 %t880 to i1
-  br i1 %t881, label %guard.then100, label %guard.end100
+  %t867 = phi i8 [ 0, %logical.short.t91 ], [ %t868, %logical.value.t91 ]
+  %t869 = trunc i8 %t870 to i1
+  br i1 %t871, label %guard.then100, label %guard.end100
   guard.then100:
-  %t882 = inttoptr i64 %t883 to ptr
-  call void @__briev_region_free(ptr %t884)
-  %t885 = add i64 0, 0
+  %t872 = inttoptr i64 %t873 to ptr
+  call void @__briev_region_free(ptr %t874)
+  %t875 = add i64 0, 0
   br label %guard.end100
   guard.end100:
-  %t886 = inttoptr i64 %arg0 to ptr
-  store i64 %t887, ptr %t888
-  %t889 = add i64 0, 0
-  %t890 = add i64 0, 8
-  %t891 = add i64 %arg0, %t892
-  %t893 = inttoptr i64 %t894 to ptr
-  store i64 %arg1, ptr %t895
-  %t896 = add i64 0, 0
-  %t897 = add i64 0, 0
-  ret i64 %t898
+  %t876 = inttoptr i64 %arg0 to ptr
+  store i64 %t877, ptr %t878
+  %t879 = add i64 0, 0
+  %t880 = add i64 0, 8
+  %t881 = add i64 %arg0, %t882
+  %t883 = inttoptr i64 %t884 to ptr
+  store i64 %arg1, ptr %t885
+  %t886 = add i64 0, 0
+  %t887 = add i64 0, 0
+  ret i64 %t888
 }
 
 define i64 @rt_free(i64 %arg0) local_unnamed_addr #153 {
   entry:
-  %t899 = add i64 0, 0
-  ret i64 %t900
+  %t889 = add i64 0, 0
+  ret i64 %t890
 }
 
 define i64 @inner() local_unnamed_addr #154 {
   entry:
-  %t901 = bitcast <{ i64, [7 x i8] }>* @str.34 to ptr
-  %t902 = call i64 @print_str(ptr %t903)
-  %t904 = add i64 0, 0
-  ret i64 %t905
+  %t891 = bitcast <{ i64, [7 x i8] }>* @str.34 to ptr
+  %t892 = call i64 @print_str(ptr %t893)
+  %t894 = add i64 0, 0
+  ret i64 %t895
 }
 
 define i64 @outer_tail() local_unnamed_addr #155 {
   entry:
-  %t906 = bitcast <{ i64, [8 x i8] }>* @str.35 to ptr
-  %t907 = call i64 @print_str(ptr %t908)
-  %t909 = call i64 @inner()
-  %t910 = bitcast <{ i64, [9 x i8] }>* @str.36 to ptr
-  %t911 = call i64 @print_str(ptr %t912)
-  ret i64 %t913
+  %t896 = bitcast <{ i64, [8 x i8] }>* @str.35 to ptr
+  %t897 = call i64 @print_str(ptr %t898)
+  %t899 = call i64 @inner()
+  %t900 = bitcast <{ i64, [9 x i8] }>* @str.36 to ptr
+  %t901 = call i64 @print_str(ptr %t902)
+  ret i64 %t903
 }
 
 define i64 @outer_bind() local_unnamed_addr #156 {
   entry:
-  %t914 = bitcast <{ i64, [8 x i8] }>* @str.37 to ptr
-  %t915 = call i64 @print_str(ptr %t916)
-  %t917 = call i64 @inner()
-  %t918 = bitcast <{ i64, [9 x i8] }>* @str.38 to ptr
-  %t919 = call i64 @print_str(ptr %t920)
-  ret i64 %t921
+  %t904 = bitcast <{ i64, [8 x i8] }>* @str.37 to ptr
+  %t905 = call i64 @print_str(ptr %t906)
+  %t907 = call i64 @inner()
+  %t908 = bitcast <{ i64, [9 x i8] }>* @str.38 to ptr
+  %t909 = call i64 @print_str(ptr %t910)
+  ret i64 %t911
 }
 
 define void @txn_entry(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #157 alwaysinline {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t922 = load i1, ptr @briev_begin_entry
-  %t923 = zext i1 %t924 to i8
-  %pi12 = trunc i8 %t925 to i1
+  %t912 = load i1, ptr @briev_begin_entry
+  %t913 = zext i1 %t914 to i8
+  %pi12 = trunc i8 %t915 to i1
   br i1 %pi12, label %ps14, label %pp13
   pp13:
     unreachable
   ps14:
   call void @llvm.assume(i1 %pi12)
-  %t926 = call i64 @outer_tail()
-  %t927 = bitcast <{ i64, [2 x i8] }>* @str.39 to ptr
-  %t928 = call i64 @print_str(ptr %t929)
-  %t930 = call i64 @outer_bind()
-  %t931 = add i64 0, 0
+  %t916 = call i64 @outer_tail()
+  %t917 = bitcast <{ i64, [2 x i8] }>* @str.39 to ptr
+  %t918 = call i64 @print_str(ptr %t919)
+  %t920 = call i64 @outer_bind()
+  %t921 = add i64 0, 0
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t932)
+  call i64 @exit_prog(i64 %t922)
   unreachable
 }
 
 define internal i8 @pre_entry(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) #158 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t933 = load i1, ptr @briev_begin_entry
-  %t934 = zext i1 %t935 to i8
+  %t923 = load i1, ptr @briev_begin_entry
+  %t924 = zext i1 %t925 to i8
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i8 %t936
+  ret i8 %t926
 }
 define void @init_state(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #159 {
   entry:
@@ -1028,32 +1023,32 @@ entry:
   call void @__briev_region_export(ptr %envp_slot2)
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t937 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 0, ptr %t938, align 8
+  %t927 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 0, ptr %t928, align 8
   %sa1 = alloca i64, align 8
   %any_active_2 = alloca i64, align 8
   br label %.ss_main_loop
 .ss_main_loop:
   store i64 0, ptr %any_active_2
-  %t939 = load i1, ptr @briev_begin_entry
-  %t940 = zext i1 %t941 to i8
-  %tb5 = trunc i8 %t942 to i1
+  %t929 = load i1, ptr @briev_begin_entry
+  %t930 = zext i1 %t931 to i8
+  %tb5 = trunc i8 %t932 to i1
   br i1 %tb5, label %.ssb_entry, label %.ssn_entry
 .ssb_entry:
   store i64 1, ptr %any_active_2
-  %t943 = call i64 @outer_tail()
-  %t944 = bitcast <{ i64, [2 x i8] }>* @str.39 to ptr
-  %t945 = call i64 @print_str(ptr %t946)
-  %t947 = call i64 @outer_bind()
-  %t948 = add i64 0, 0
+  %t933 = call i64 @outer_tail()
+  %t934 = bitcast <{ i64, [2 x i8] }>* @str.39 to ptr
+  %t935 = call i64 @print_str(ptr %t936)
+  %t937 = call i64 @outer_bind()
+  %t938 = add i64 0, 0
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t949)
+  call i64 @exit_prog(i64 %t939)
   unreachable
 .ssn_entry:
-  %t950 = load i64, ptr %any_active_2
-  %t951 = icmp eq i64 %t952, 0
-  br i1 %t953, label %.end, label %.ss_main_loop
+  %t940 = load i64, ptr %any_active_2
+  %t941 = icmp eq i64 %t942, 0
+  br i1 %t943, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   call void @__briev_region_restore(ptr %briev.region.saved)

@@ -1789,6 +1789,17 @@ impl Builder<'_> {
                 // write-only sink (write(2) copies the bytes, retains nothing),
                 // so its contents do not escape. Liveness stays separate.
             }
+            // 2026-12-11: `StringData#` is an INTERIOR POINTER into the
+            // receiver's storage -- a view, never a fresh allocation. The
+            // fallback would treat its result as an allocation, and the
+            // enclosing callable (and every caller inlining it) then gains a
+            // region frame: measured at 539 added `region.frame` lines across
+            // the 21 IR pins before this arm existed.
+            "StringData#" => {
+                if let Some(base) = args.first() {
+                    self.graph.constraints.push(Constraint::Copy(*base, result));
+                }
+            }
             "Environ#" => {
                 self.graph.points[result].insert(result);
             }

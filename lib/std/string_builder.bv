@@ -90,7 +90,7 @@ defn append_str(builder: StringBuilder, s: String)
 {
     let n: Int = s::Length;
     let grown: StringBuilder = builder_ensure(builder, n);
-    Copy#(grown.ptr + grown.used, ((s as Data) as Int) + 8, n);
+    Copy#(grown.ptr + grown.used, StringData#(s) as Int, n);
     term StringBuilder {
         ptr: grown.ptr,
         used: grown.used + n,

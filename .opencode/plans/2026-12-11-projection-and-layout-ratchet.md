@@ -19,9 +19,44 @@ runs two programs — one through the projection, one through `(s as Data) as In
 cannot pass on two empty outputs). Forcing the emitter's offset to 0 fails it with
 "the projection must address the same byte as the header arithmetic".
 
-**Not done here, deliberately:** migrating the 52 `as Data` sites. Each needs its
-own classification (data pointer vs a genuinely different field), and the count
-only decreases meaningfully with the ratchet in place to keep the gain.
+**Migration landed (2026-12-11) — and the metric was wrong.**
+
+Classifying the 52 `as Data` sites split them three ways: **9 data-pointer** sites
+(`(s as Data) as Int + 8`), **2 header reads** (`Load#((s as Data) as Int, 8)`, which
+*is* `::Bytes`), and **41 protocol casts** (`(buf as Data) as String`, `(flag as
+Data) as Int`) that are not layout arithmetic at all. So the census metric defined
+in §1 over-counted by 4×: the honest unit is **layout arithmetic**, and its
+baseline was 11, not 52. The plan's own number is corrected here rather than
+carried forward.
+
+All 11 are migrated: the 9 data-pointer sites to `StringData#`, the 2 header reads
+to `s::Bytes`. **One site remains**, and it is the ABI exemption this file
+predicted: `lib/glue/c/types.bv:56` (`((handle as Data) as Int) + 8`) is the
+foreign boundary, which is legitimately layout-aware.
+
+**The migration needed a fourth wiring site, found by measuring IR, not by
+reading code.** `StringData#` returned a raw `ptr`, but the backend stores a
+`Ptr<T>` in an **i64 register** by convention (`emit_cast` treats `Ptr → Int` as
+an identity for that reason). The result was `add i64 %ptr, …` — invalid IR,
+caught by the verifier. `emit_string_data` now `ptrtoint`s after the GEP.
+
+**And a fifth: the reclamation walkers.** Left unclassified, the fallback treats
+the intrinsic's result as an *allocation*, and every callable inlining it gains a
+region frame — measured at **539 added `region.frame` lines** across the 21 IR
+pins. Both lanes now model it as `Constraint::Copy(base, result)`: an interior
+pointer into the receiver's storage, a view, never a fresh allocation. With that
+arm the migration's frame delta is exactly **0**.
+
+**Evidence.** 74/74 across `ir_skeleton`, `projections`,
+`interpreter_corpus_parity`, `escape_free_ownership`, `memory_campaign` and
+`daily_use_smoke` (the last compiles, links and runs the whole tier1 corpus —
+1317 s). The pin churn is register renumbering plus `byte_raw`'s shape
+(`gep i8 +8; ptrtoint` instead of `add 0, 8; add; inttoptr`); no new `alloca`
+appears in any pin.
+
+**Still not done:** the ratchet itself. With the corrected metric its ceiling is 1
+(a single documented exemption), but `#229`/`#230` each add a layout site, so the
+number must be set after they land — exactly as Stage 4 requires.
 
 ---
 
