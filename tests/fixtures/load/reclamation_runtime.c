@@ -25,6 +25,7 @@
             if (address && size == 0 && !resized) --live;
             return resized;
         }
+        extern void __briev_region_transfer(void *);
         extern void __briev_region_finish(void);
         extern void __briev_region_enter(void *);
         extern void __briev_region_enter_closed(void *, void *);
@@ -83,8 +84,26 @@
             __briev_region_free(unowned);
             return live != 0;
         }
+        static int returned_storage(void) {
+            void *owner[3], *caller[3], *callee[3];
+            __briev_region_enter(owner);
+            void *borrowed = __briev_region_malloc(8);
+            __briev_region_enter(caller);
+            __briev_region_enter(callee);
+            void *fresh = __briev_region_malloc(8);
+            __briev_region_transfer(borrowed);
+            __briev_region_transfer(fresh);
+            __briev_region_leave(callee);
+            if (live != 4) return 30;
+            __briev_region_leave(caller);
+            if (live != 2) return 31;
+            __briev_region_leave(owner);
+            return live != 0;
+        }
         int main(void) {
             void *outer[3], *inner[3], *nested[3];
+            int transfer = returned_storage();
+            if (transfer) return transfer;
             char *borrowed = __briev_region_malloc(32);
             borrowed[0] = 42;
             __briev_region_enter(outer);

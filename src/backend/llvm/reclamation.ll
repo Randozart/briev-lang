@@ -156,26 +156,21 @@ release:
 ; caller's region owns (and frees) it — the value survives the producer's
 ; teardown. With no parent (the caller has no region) the record is dropped and
 ; the value is returned untracked. A no-op when the value was never adopted.
+; A borrowed result keeps its original owner. Only transfer records owned by
+; the returning frame, even when an older frame tracks the same pointer.
 define internal void @__briev_region_transfer(ptr %data) {
 entry:
   %current = load ptr, ptr @__briev_region_current
   %no_current = icmp eq ptr %current, null
-  br i1 %no_current, label %done, label %scan
-scan:
-  %initial = load ptr, ptr @__briev_region_active
-  br label %frames
-frames:
-  %frame = phi ptr [ %initial, %scan ], [ %parent, %nextframe ]
-  %no_frame = icmp eq ptr %frame, null
-  br i1 %no_frame, label %done, label %head
+  br i1 %no_current, label %done, label %head
 head:
-  %head_slot = getelementptr { ptr, ptr }, ptr %frame, i32 0, i32 1
+  %head_slot = getelementptr { ptr, ptr }, ptr %current, i32 0, i32 1
   br label %records
 records:
   %slot = phi ptr [ %head_slot, %head ], [ %record, %advance ]
   %record = load ptr, ptr %slot
   %no_record = icmp eq ptr %record, null
-  br i1 %no_record, label %nextframe, label %compare
+  br i1 %no_record, label %done, label %compare
 compare:
   %value_slot = getelementptr { ptr, ptr }, ptr %record, i32 0, i32 1
   %value = load ptr, ptr %value_slot
@@ -198,10 +193,6 @@ link:
   store ptr %previous, ptr %record
   store ptr %record, ptr %target_head
   br label %done
-nextframe:
-  %parent_slot = getelementptr { ptr, ptr, ptr }, ptr %frame, i32 0, i32 2
-  %parent = load ptr, ptr %parent_slot
-  br label %frames
 done:
   ret void
 }
