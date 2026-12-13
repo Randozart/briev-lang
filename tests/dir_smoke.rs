@@ -13,6 +13,8 @@
 // Err branch (-ENOENT for a missing dir). The scratch dir lives under
 // target/ (unique per test slot — cargo runs tests in parallel).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -20,9 +22,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn build_link_run(name: &str, src: &str, dir: &str, missing: &str) -> (String, i32) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_dir_smoke")
-        .join(name);
+    let out_dir = common::scratch_root("dir_smoke").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join(format!("{name}.bv"));
@@ -84,7 +84,7 @@ fn build_link_run(name: &str, src: &str, dir: &str, missing: &str) -> (String, i
 /// -ENOENT through the same monomorphized contract gate.
 #[test]
 fn dir_entries_listing_and_err_branch() {
-    let scratch = Path::new(PROJECT_ROOT).join("target/briev_dir_smoke_scratch");
+    let scratch = common::scratch_root("dir_smoke_scratch");
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::write(scratch.join("alpha.txt"), "a").unwrap();

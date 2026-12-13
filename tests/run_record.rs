@@ -20,6 +20,8 @@
 //! 3. **A row never names an empty `what`** — an anonymous row cannot be traced
 //!    to anything, which defeats the register's only purpose.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -105,7 +107,7 @@ fn a_written_row_lands_in_the_named_file() {
     // Exercise the CLI the way the gate does, into a scratch path (the
     // documented BRIEV_RUN_RECORD_PATH override), and prove the row is a table
     // row with this run's identity rather than a free-form line.
-    let scratch = root().join("target/run_record_cli_test.md");
+    let scratch = common::scratch_root("run_record").join("cli_test.md");
     let _ = std::fs::remove_file(&scratch);
     let out = Command::new("python3")
         .arg(root().join("scripts/run_record.py"))
@@ -150,9 +152,9 @@ fn a_sandboxed_gate_run_does_not_enter_the_register() {
     // The first wiring recorded those exercises as runs -- twelve rows on one
     // gate, each naming a /tmp manifest. Only a canonical run (artifacts under
     // target/gate-results) may append.
-    let scratch = root().join("target/run_record_sandbox_test.md");
+    let scratch = common::scratch_root("run_record").join("sandbox_test.md");
     let _ = std::fs::remove_file(&scratch);
-    let sandbox = root().join("target/run_record_sandbox_artifacts");
+    let sandbox = common::scratch_root("run_record").join("sandbox_artifacts");
     let out = Command::new("python3")
         .arg(root().join("scripts/gate.py"))
         .arg("verifier")

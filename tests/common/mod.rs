@@ -55,3 +55,32 @@ pub fn claim_out_dir(out_dir: &std::path::Path) -> DirClaim {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }
+
+// ── Per-process scratch roots (2026-12-13, plan 2026-12-13-scratch-isolation) ──
+//
+// The claim above serialises suites that share ONE fixed directory name. Where a
+// suite has no reason to share a name, a better answer is to not share it at all:
+// the path becomes a fact about this process, so two concurrent gate runs cannot
+// delete each other's files and neither has to wait.
+//
+// It must stay under `target/` and inside the project root — the compiler resolves
+// `lib/std` from the fixture's project root, so a `/tmp` fixture finds none.
+
+/// `target/briev-test/<pid>-<nanos>/<tag>`: this process's scratch root for `tag`.
+///
+/// The pid makes it unique across concurrent runs; the timestamp guards against
+/// pid reuse; `tag` keeps suites from sharing a namespace.
+pub fn scratch_root(tag: &str) -> std::path::PathBuf {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+    let root = ROOT.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/briev-test")
+            .join(format!("{}-{}", std::process::id(), nanos))
+    });
+    root.join(tag)
+}

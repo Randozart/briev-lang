@@ -36,10 +36,6 @@ const KNOWN_SCRATCH: &[&str] = &[
     "target/benchmark_compile",
     "target/briev_checkfree_emission",
     "target/briev_defer_tail_call",
-    "target/briev_dir_smoke",
-    "target/briev_dir_smoke_scratch",
-    "target/briev_endprogram",
-    "target/briev_fs_smoke",
     "target/briev_inferred_output",
     "target/briev_json_split_large",
     "target/briev_js_export_boundary",
@@ -62,13 +58,9 @@ const KNOWN_SCRATCH: &[&str] = &[
     "target/ir_skeleton_tmp",
     "target/memory-failure",
     "target/openvino_gate",
-    "target/run_record_cli_test.md",
-    "target/run_record_sandbox_artifacts",
-    "target/run_record_sandbox_test.md",
     "target/saltpetre-gemm-baseline",
     "target/saltpetre-gemm-baseline.lock",
     "target/simulation-failure",
-    "target/xxhash_parity",
 ];
 
 /// The number of test files this gate expected to scan when it landed. A sweep
@@ -158,10 +150,13 @@ fn no_new_fixed_scratch_paths() {
     );
 
     // Positive floor on the debt itself: the manifest is not empty, so this test
-    // is exercising the comparison rather than comparing two empty sets.
+    // is exercising the comparison rather than comparing two empty sets. The
+    // number SHRINKS as files are converted (nine were converted on 2026-12-13),
+    // so the floor is a loose sanity bound; the bi-directional equality above is
+    // what actually holds the line.
     assert!(
-        !known.is_empty() && found.len() >= 30,
-        "sweep found {} prefixes, expected the known debt (>= 30) — the scanner is broken",
+        !known.is_empty() && found.len() >= 20,
+        "sweep found {} prefixes, expected the known debt (>= 20) — the scanner is broken",
         found.len()
     );
 }

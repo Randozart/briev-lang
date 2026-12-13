@@ -15,6 +15,8 @@
 // mismatch means the pure-Briev mixing/rotate/avalanche drifted from the
 // spec — never "fix" a vector to match a bug.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -56,7 +58,7 @@ const VECTORS: &[(&str, &str, u32)] = &[
 
 fn build_link_run() -> String {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT).join("target/xxhash_parity");
+    let out_dir = common::scratch_root("xxhash_parity");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 

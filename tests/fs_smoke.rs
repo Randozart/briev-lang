@@ -6,6 +6,8 @@
 // byte, and the exit code pins the Result dispatch. The scratch file lives
 // under target/ (unique per test slot — cargo runs tests in parallel).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -13,9 +15,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn build_link_run(name: &str, src: &str, scratch: &str) -> (String, i32) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_fs_smoke")
-        .join(name);
+    let out_dir = common::scratch_root("fs_smoke").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join(format!("{name}.bv"));
@@ -135,7 +135,7 @@ node main [n == 0][n == 1] {
     term;
 };
 "#;
-    let scratch = Path::new(PROJECT_ROOT).join("target/briev_fs_smoke/scratch_roundtrip.txt");
+    let scratch = common::scratch_root("fs_smoke").join("scratch_roundtrip.txt");
     let _ = std::fs::remove_file(&scratch);
     let (out, code) = build_link_run("roundtrip", src, &scratch.to_string_lossy());
     assert_eq!(code, 0, "round-trip program exit code");
@@ -177,7 +177,7 @@ node main [n == 0][n == 1] {
     term;
 };
 "#;
-    let scratch = Path::new(PROJECT_ROOT).join("target/briev_fs_smoke/scratch_trunc.txt");
+    let scratch = common::scratch_root("fs_smoke").join("scratch_trunc.txt");
     let _ = std::fs::remove_file(&scratch);
     let (out, code) = build_link_run("trunc", src, &scratch.to_string_lossy());
     assert_eq!(code, 0, "truncate program exit code");
@@ -217,7 +217,7 @@ node main [n == 0][n == 1] {
     term;
 };
 "#;
-    let scratch = Path::new(PROJECT_ROOT).join("target/briev_fs_smoke/scratch_mkdir");
+    let scratch = common::scratch_root("fs_smoke").join("scratch_mkdir");
     let _ = std::fs::remove_dir_all(&scratch);
     let (out, code) = build_link_run("mkdir", src, &scratch.to_string_lossy());
     assert_eq!(code, 0, "create_dir program exit code");
