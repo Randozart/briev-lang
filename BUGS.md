@@ -1,3 +1,26 @@
+## 2026-12-13 — two pre-existing failures found while sweeping test scratch paths (OPEN, not path-related)
+
+`interpreter_callable_txn` is not in `QUICK_INTEGRATIONS`, so nothing ran it per
+commit. Running it directly (and identically twice):
+
+```
+2 of 22 failed:
+  base64_encode_interpreter, b64_loop_interpreter
+  HeapError("StringData# requires a heap-backed String: a host-bytes value has no
+             data address")
+```
+
+Both call `StringData#` on a String built from host bytes in a `ByteBuf` literal —
+the interpreter refuses the projection rather than materialising a heap buffer.
+Semantic, unrelated to the scratch-path work that found it. Next probe: whether the
+interpreter's String constructor for a host-bytes value should materialise (Rule 5
+says the interpreter is the reference, so the backend's behaviour is the spec here
+— check what native code does with the same program before changing either).
+
+`thread_pin` times out under `timeout 600` on both copies; already recorded in the
+2026-12-10 full-gate baseline entry as an operator-timeout SIGTERM rather than a
+failure.
+
 ## 2026-12-13 — two gate findings from the IEEE-division arc (ONE OPEN, one flake)
 
 **OPEN (minor): `arg_float("--x")` does not preserve a negative zero.** `--denom -0`
