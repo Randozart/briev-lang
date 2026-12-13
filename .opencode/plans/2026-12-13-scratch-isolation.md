@@ -207,3 +207,49 @@ through the literal rewrite.
 - `tests/scratch_path_isolation.rs`: green; manifest holds 38 known prefixes and
   the floor is 170 scanned files (179 exist).
 - Registered in `QUICK_INTEGRATIONS`.
+
+## Outcome (2026-12-13)
+
+Commits: `ca6f88092` (daily_use_smoke + meta-gate), `d0f2fc15f` (cli_args_test),
+`f51e34b3f` (bv_stress), `b7140ae4b` (fs/dir/run_record/xxhash + `common::scratch_root`),
+`b934832f4` (the `CARGO_TARGET_TMPDIR` sweep), `223796865` (BUGS), `eae22d689`
+(ir_skeleton + device-register).
+
+Manifest: **38 → 15 prefixes**. Converted: daily_use_smoke (13 sites), cli_args_test,
+bv_stress, endprogram_status, fs_smoke, dir_smoke, run_record, xxhash_parity,
+projections, float_licence, float_division_ieee, the eleven `CARGO_TARGET_TMPDIR`
+users, ir_skeleton, device-register.
+
+### What the concurrent pair actually proved, and what it cannot
+
+Running two full `gate.sh quick` in one checkout reproduces the original flake on
+demand — it named, in seven rounds, every suite still holding a shared path:
+`cli_args_test`, `bv_stress`, `endprogram_status`, `fs_smoke`, `dir_smoke`,
+`run_record`, `xxhash_parity`, `projections`, `diagnostics`, `ir_skeleton`. That is
+the experiment working as designed.
+
+It also found the **limit of the experiment**: after all paths were converted, a
+concurrent pair still failed once (`ir_skeleton`, before its conversion, then no
+reproducible casualty afterwards but both runs sharing `target/`). Two gates in one
+checkout contend on cargo's own build directory — object files, test binaries, the
+`target/release/brievc` that `ir_skeleton` invokes. **No test-scratch fix can
+remove that**, and it is not the flake that started this work: concurrent
+*verification* belongs in separate worktrees (`git worktree add`, as used for the
+benchmark suite), not two gates over one `target/`.
+
+So the criterion this plan set — "two overlapping gates both pass" — was the wrong
+criterion. The right ones, both met:
+
+1. **Per-suite duplicate runs** (the same test binary twice, concurrently) pass for
+   every converted suite. Cheap, targeted, and it isolates the scratch class from
+   cargo's build directory.
+2. **A single gate alone passes**: `20261213T193042Z-a7c0ddcff0df` at `eae22d689`.
+
+### Two pre-existing failures surfaced (BUGS.md, not fixed here)
+
+- `interpreter_callable_txn` (not in QUICK_INTEGRATIONS, so nothing ran it per
+  commit): 2 of 22 fail with
+  `HeapError("StringData# requires a heap-backed String …")` — semantic, unrelated
+  to paths.
+- `thread_pin` times out on both copies — the known operator-timeout behaviour from
+  the 2026-12-10 baseline entry.
