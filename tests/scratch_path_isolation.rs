@@ -55,7 +55,6 @@ const KNOWN_SCRATCH: &[&str] = &[
     "target/briev_tty_smoke",
     "target/briev_unused_result_free",
     "target/bv_stress_findings",
-    "target/bv_stress_tmp",
     "target/countable_body_foreach",
     "target/device_register_file_ir",
     "target/ir_skeleton_control",

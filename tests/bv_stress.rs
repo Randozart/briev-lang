@@ -35,6 +35,29 @@ use std::path::Path;
 use std::process::Command;
 
 const PROJECT_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"));
+
+/// Root of this PROCESS's scratch tree under `target/`.
+///
+/// 2026-12-13 (plan 2026-12-13-scratch-isolation): the generator wrote into the
+/// constant `target/bv_stress_tmp`. Two concurrent gate runs share it, one
+/// `remove_dir_all`s while the other is compiling, and
+/// `bv_stress_per_commit` fails on a file that vanished. The pid makes the path a
+/// fact about this process; the timestamp guards pid reuse.
+fn scratch_root() -> std::path::PathBuf {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Path::new(PROJECT_ROOT)
+            .join("target/briev-test")
+            .join(format!("{}-{}", std::process::id(), nanos))
+            .join("bv_stress_tmp")
+    })
+    .clone()
+}
 const TIER1_DIR: &str = "tests/tier1";
 
 /// How many generated programs the per-commit gate drives through all three
@@ -347,7 +370,7 @@ struct NativeRun {
 /// oracles; the hot path links from an already-emitted `.ll` that
 /// `check_validate` produced.
 fn native_run(src: &str, name: &str, link_args: &[&str]) -> Result<NativeRun, String> {
-    let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_tmp");
+    let dir = scratch_root();
     std::fs::create_dir_all(&dir).map_err(|e| format!("tmp dir: {e}"))?;
     let bv_path = dir.join(format!("{name}.bv"));
     std::fs::write(&bv_path, src).map_err(|e| format!("write bv: {e}"))?;
@@ -931,7 +954,7 @@ fn bv_stress_per_commit() {
 /// Returns the emitted `.ll` path. A graceful diagnostic refusal is still a
 /// failure here: the generator only emits programs it believes are valid.
 fn check_validate(src: &str, name: &str) -> Result<std::path::PathBuf, String> {
-    let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_tmp");
+    let dir = scratch_root();
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join(format!("{name}_cv.bv"));
     let _ = std::fs::write(&p, src);
@@ -962,7 +985,7 @@ fn check_validate(src: &str, name: &str) -> Result<std::path::PathBuf, String> {
 /// panic in the compiler). A clean diagnostic (rejected/errored but the
 /// compiler returned normally) is correct behavior, not a find.
 fn mutant_check_crashes(src: &str, name: &str) -> bool {
-    let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_tmp");
+    let dir = scratch_root();
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join(format!("{name}_mut.bv"));
     let _ = std::fs::write(&p, src);
