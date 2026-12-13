@@ -15,6 +15,8 @@
 //
 // Exit statuses are observed through the OS, so they are 8-bit: `endprogram
 // 301` exits 45 (301 & 0xFF) and `endprogram 0 - 3` exits 253 (255 - 2).
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -28,19 +30,9 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// binary (observed: both endprogram_status tests failing at the run step while
 /// the other gate passed). The pid makes the path a fact about this process.
 fn scratch_root() -> std::path::PathBuf {
-    use std::sync::OnceLock;
-    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        Path::new(PROJECT_ROOT)
-            .join("target/briev-test")
-            .join(format!("{}-{}", std::process::id(), nanos))
-            .join("endprogram")
-    })
-    .clone()
+    // Delegates to the shared per-process root; the tag keeps this
+    // suite's files apart from the others.
+    common::scratch_root("endprogram")
 }
 
 /// Build `src` with brievc and run it, returning (stdout, exit code).

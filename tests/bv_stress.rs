@@ -31,6 +31,8 @@
 //!   cargo test --test bv_stress            # per-commit gate
 //!   BRIEV_SEED=42 cargo test --test bv_stress
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -44,19 +46,9 @@ const PROJECT_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"));
 /// `bv_stress_per_commit` fails on a file that vanished. The pid makes the path a
 /// fact about this process; the timestamp guards pid reuse.
 fn scratch_root() -> std::path::PathBuf {
-    use std::sync::OnceLock;
-    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        Path::new(PROJECT_ROOT)
-            .join("target/briev-test")
-            .join(format!("{}-{}", std::process::id(), nanos))
-            .join("bv_stress_tmp")
-    })
-    .clone()
+    // Delegates to the shared per-process root; the tag keeps this
+    // suite's files apart from the others.
+    common::scratch_root("bv_stress_tmp")
 }
 const TIER1_DIR: &str = "tests/tier1";
 

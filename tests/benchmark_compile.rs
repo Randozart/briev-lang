@@ -25,6 +25,8 @@
 //! the link line, `-O3 -flto`, and the C baseline. This is the cheap half that
 //! belongs beside the rest of the per-commit checks.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -63,7 +65,7 @@ fn harness_list() -> Vec<String> {
 
 #[test]
 fn every_benchmark_compiles() {
-    let out_dir = root().join("target/benchmark_compile");
+    let out_dir = common::scratch_root("benchmark_compile");
     std::fs::create_dir_all(&out_dir).expect("create target/benchmark_compile");
     let listed = harness_list();
     assert!(

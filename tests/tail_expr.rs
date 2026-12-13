@@ -4,14 +4,15 @@
 // typecheck pins: typechecker::tests::tail_*. These pin the LLVM emission
 // end to end: build + link + run, harness-exact flags.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn out_dir(name: &str) -> PathBuf {
-    let d = Path::new(PROJECT_ROOT)
-        .join("target/briev_tail_expr")
+    let d = common::scratch_root("briev_tail_expr")
         .join(name);
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();

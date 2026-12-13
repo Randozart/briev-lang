@@ -1,3 +1,34 @@
+## 2026-12-13 — two compiler defects surfaced by the scratch-path sweep (OPEN, pre-existing)
+
+Both suites are outside `QUICK_INTEGRATIONS`, so nothing compiled them per commit;
+the sweep ran every test binary and found them. Neither is related to the
+scratch-path change that surfaced them (the failures reproduce on both concurrent
+copies, and the emitted modules are rejected for codegen reasons).
+
+**`learn_briev_examples` — `ch06_string` emits a reference to an undefined global.**
+
+```
+error: the compiler produced invalid IR
+  why:  LLVM rejected the module: use of undefined value '@str.46'
+```
+
+A string global the body references is never defined in the module. Next probe: is
+`@str.46` minted by a path that skips `emit_global` (constant-pool dedup?) while the
+reference goes through the normal path — the symbol name suggests the constant pool,
+where an entry was assigned but its definition dropped.
+
+**`rbv_list_each_wasm` — `list_int_each_wasm` emits a width mismatch.**
+
+```
+why: Briev's emitted-module check rejected the module:
+     line 241: `%t3` is defined as `i64` but this instruction uses it as `i32`
+```
+
+The emitted-module check caught it before LLVM did (Golden Rule 26's width channel
+working as designed). Next probe: which register the `%t3` record says i64 for.
+`.rbv` list-each on a wasm target, so it may be the `.rbv` router path rather than
+the collection itself.
+
 ## 2026-12-13 — two pre-existing failures found while sweeping test scratch paths (OPEN, not path-related)
 
 `interpreter_callable_txn` is not in `QUICK_INTEGRATIONS`, so nothing ran it per

@@ -44,7 +44,7 @@ fn scratch_root() -> &'static Path {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         Path::new(PROJECT_ROOT).join(format!(
-            "target/briev-test/{}-{}",
+            "target/briev-test-{}-{}",
             std::process::id(),
             nanos
         ))

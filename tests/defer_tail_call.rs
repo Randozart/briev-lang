@@ -8,6 +8,8 @@
 //
 // End-to-end: build + harness-exact clang link + run, on the raw stdout bytes.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -48,8 +50,7 @@ fn has(cmd: &str) -> bool {
 
 /// Build `src`, link with the harness flags, run, and return (stdout, ir).
 fn build_link_run(name: &str, src: &str) -> (String, String) {
-    let dir: PathBuf = Path::new(PROJECT_ROOT)
-        .join("target/briev_defer_tail_call")
+    let dir: PathBuf = common::scratch_root("briev_defer_tail_call")
         .join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

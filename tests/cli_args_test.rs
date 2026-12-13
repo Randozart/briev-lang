@@ -10,6 +10,8 @@
 // process's own argc (Rule 5: the interpreter is the reference the backend
 // reproduces; here both engines read the same OS argv).
 
+mod common;
+
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Command;
@@ -26,19 +28,9 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// while the other gate passed. The pid makes the path a fact about this process;
 /// the timestamp guards pid reuse.
 fn scratch_root() -> std::path::PathBuf {
-    use std::sync::OnceLock;
-    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        Path::new(PROJECT_ROOT)
-            .join("target/briev-test")
-            .join(format!("{}-{}", std::process::id(), nanos))
-            .join("cli_args")
-    })
-    .clone()
+    // Delegates to the shared per-process root; the tag keeps this
+    // suite's files apart from the others.
+    common::scratch_root("cli_args")
 }
 
 /// Build + link the given source (written to a scratch .bv) and run it with

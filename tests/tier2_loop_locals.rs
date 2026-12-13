@@ -9,6 +9,8 @@
 // stores target a slot that dominates everything. Tests linked at -O0 (the
 // IR-validity gate).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -16,8 +18,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn build_link_run(name: &str, src: &str) -> (String, i32) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_tier2")
+    let out_dir = common::scratch_root("briev_tier2")
         .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();

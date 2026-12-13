@@ -12,6 +12,8 @@
 // equilibrium and exits — the flush tail is the only thing that can make
 // the output observable.
 
+mod common;
+
 use std::process::Command;
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -30,8 +32,7 @@ fn build_and_run(src: &str, name: &str) -> String {
     let brievc = env!("CARGO_BIN_EXE_brievc");
     // Under target/ (repo-rooted, gitignored): the import resolver walks up
     // from the .bv's directory, so a repo-relative fixture finds lib/std.
-    let out_dir = std::path::Path::new(PROJECT_ROOT)
-        .join("target/briev_stdout_flush_tests")
+    let out_dir = common::scratch_root("briev_stdout_flush_tests")
         .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();

@@ -1,4 +1,6 @@
 // D7h: primitives and a public export must compile with no prelude/stdlib.
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -7,7 +9,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 #[test]
 fn no_prelude_export_boundary_compiles() {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out = Path::new(ROOT).join("target/briev_no_prelude_boundary");
+    let out = common::scratch_root("briev_no_prelude_boundary");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
     let fixture = Path::new(ROOT).join("tests/fixtures/no_prelude_boundary.bv");

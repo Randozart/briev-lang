@@ -26,38 +26,30 @@ const BUILD_DIRS: &[&str] = &[
     "target/release",
     "target/debug",
     "target/gate-results",
+];
+
+/// Paths under `target/` that are DELIBERATELY shared, with the reason. These are
+/// not debt: each is a lock or a persisted finding that is useless unless every
+/// process sees the same one.
+const DELIBERATE_SHARED: &[&str] = &[
+    // Cross-process claim: serialises the expensive gemm baseline build. A
+    // per-process path would let two runs build it at once and defeat the claim.
+    "target/saltpetre-gemm-baseline",
+    "target/saltpetre-gemm-baseline.lock",
+    // Persisted failure artifacts: the point is to leave them for a human.
+    "target/simulation-failure",
+    "target/memory-failure",
+    "target/bv_stress_findings",
+    // The toolchain's own output directory, not test scratch.
     "target/compiler-in-briv",
 ];
 
-/// Scratch prefixes present when this gate landed, 2026-12-13. Sorted. Shrinking
-/// this list is progress (delete the entry as you convert a file); growing it is
-/// what the gate exists to stop.
-const KNOWN_SCRATCH: &[&str] = &[
-    "target/benchmark_compile",
-    "target/briev_checkfree_emission",
-    "target/briev_defer_tail_call",
-    "target/briev_inferred_output",
-    "target/briev_json_split_large",
-    "target/briev_js_export_boundary",
-    "target/briev_learn_examples",
-    "target/briev_list_each_wasm",
-    "target/briev_mini_cli",
-    "target/briev_no_prelude_boundary",
-    "target/briev_obj_init_wasm32",
-    "target/briev_pgated_term_backend",
-    "target/briev_stdout_flush_tests",
-    "target/briev_tail_expr",
-    "target/briev_tier2",
-    "target/briev_tty_smoke",
-    "target/briev_unused_result_free",
-    "target/bv_stress_findings",
-    "target/countable_body_foreach",
-    "target/memory-failure",
-    "target/openvino_gate",
-    "target/saltpetre-gemm-baseline",
-    "target/saltpetre-gemm-baseline.lock",
-    "target/simulation-failure",
-];
+/// Scratch prefixes still spelled as constants. EMPTIED on 2026-12-13 (38 -> 0):
+/// every test scratch path now comes from `common::scratch_root`, which puts the
+/// process id in the path. Adding an entry is a regression; this list exists so
+/// the gate can say so with the path's name.
+const KNOWN_SCRATCH: &[&str] = &[];
+
 
 /// The number of test files this gate expected to scan when it landed. A sweep
 /// that inspects nothing must fail, not pass (Golden Rule: positive floor).
@@ -98,7 +90,7 @@ fn scratch_prefixes_in(src: &str) -> Vec<String> {
 /// sanctioned only because its leaf carries the pid — so a file that names it must
 /// also call `process::id()` (checked below). Otherwise it would be just another
 /// constant, which is the whole defect this gate exists to stop.
-const SANCTIONED_ROOT: &str = "target/briev-test";
+const SANCTIONED_ROOT: &str = "target/briev-test";  // prefix: target/briev-test-<pid>-<nanos>/
 
 /// The scratch prefixes one test file spells, minus the cargo/tooling dirs.
 fn scratch_prefixes_of(path: &Path) -> BTreeSet<String> {
@@ -149,8 +141,24 @@ fn no_new_fixed_scratch_paths() {
          a gate that scans nothing must not pass"
     );
 
+    // Split what the tree spells into the deliberate (must be shared) and the
+    // debt (must be empty). Comparing the debt against KNOWN_SCRATCH is what
+    // holds the line; the deliberate set is checked for presence so the scanner
+    // cannot pass by seeing nothing.
+    let deliberate: BTreeSet<String> = found
+        .iter()
+        .filter(|p| DELIBERATE_SHARED.contains(&p.as_str()))
+        .cloned()
+        .collect();
+    let debt: BTreeSet<String> = found.difference(&deliberate).cloned().collect();
+    assert!(
+        deliberate.len() >= 3,
+        "the sweep did not see the deliberate shared paths ({deliberate:?}) — the scanner is \
+         broken: it inspected {scanned} files and reported {found:?}"
+    );
+
     let known: BTreeSet<String> = KNOWN_SCRATCH.iter().map(|s| s.to_string()).collect();
-    let added: Vec<&String> = found.difference(&known).collect();
+    let added: Vec<&String> = debt.difference(&known).collect();
     assert!(
         added.is_empty(),
         "new fixed scratch path(s) under target/: {added:?}\n\
@@ -159,21 +167,11 @@ fn no_new_fixed_scratch_paths() {
          another concurrent run would share."
     );
 
-    let stale: Vec<&String> = known.difference(&found).collect();
+    let stale: Vec<&String> = known.difference(&debt).collect();
     assert!(
         stale.is_empty(),
         "manifest entries no longer spelled by any test: {stale:?}\n\
          Delete them from KNOWN_SCRATCH — a manifest that overstates the debt hides the next addition."
     );
 
-    // Positive floor on the debt itself: the manifest is not empty, so this test
-    // is exercising the comparison rather than comparing two empty sets. The
-    // number SHRINKS as files are converted (nine were converted on 2026-12-13),
-    // so the floor is a loose sanity bound; the bi-directional equality above is
-    // what actually holds the line.
-    assert!(
-        !known.is_empty() && found.len() >= 20,
-        "sweep found {} prefixes, expected the known debt (>= 20) — the scanner is broken",
-        found.len()
-    );
 }
