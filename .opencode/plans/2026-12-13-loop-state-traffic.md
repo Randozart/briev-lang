@@ -1,125 +1,175 @@
-# State traffic in the loop: 157 loads per iteration
+# State traffic in the loop: the instruction-count gap
 
-**Date:** 2026-12-13
-**Predecessor:** `.opencode/plans/2026-12-13-restore-loop-benchmarks.md` (archaeology,
-H1/H3 refutation, S3 evidence). Commits `53fdab489`, `d25acea8c`.
+> **SUPERSEDED IN PART (2026-12-13, same day).** S1/S2 below were written from a
+> whole-function memory census. The loop body itself is clean — the minimal-state
+> design (`docs/architecture/minimal-state-and-purity.md`, implemented via
+> `analysis/loop_carried.rs` → `destination_model.rs:1009`) already carries the
+> state in phis. The measured gap is **divisions**: `main` has 118 `fdiv` against
+> C's 7, plus 120 unconditional guards that also split basic blocks. See
+> `.opencode/plans/2026-12-13-division-gap-research.md`. L1 below is refuted;
+> keep this file for the method and the S0 experiment discipline, not the ranking.
+
+**Date:** 2026-12-13 (revised the same day: measurement re-ranks the levers)
+**Predecessor:** `.opencode/plans/2026-12-13-restore-loop-benchmarks.md`
+(archaeology; H1/H3 refutation; commits `53fdab489`, `d25acea8c`, plan `75ebb96d6`).
 **Status:** plan. No code changed.
 
 ---
 
-## 1. The measured fact
+## 1. What was measured (read-only, `nbody_newton`, current `main`)
 
-`nbody_newton`'s `@main`, counted over the emitted `.ll`:
+| fact | value | source |
+|---|---|---|
+| Briev `main` machine instructions | **1469** | `objdump -d` |
+| C `main` machine instructions | **648** | `objdump -d` |
+| ratio | **2.27x** | - |
+| measured time ratio | 2.04x | predecessor plan §3a |
+| `phi` in `@main` | 32 | `.ll` |
+| `load` / `store` in `@main` | 157 / 77 | `.ll` |
+| `getelementptr … %state` in `@main` | 109 | `.ll` |
+| division guards (`fcmp oeq` + trap block) | **120** | `.ll` |
+| `%State` size | 204 B (`{i64 x8, float x33, i64}`) | `.ll` |
+| non-load/store uses of `%state` | **3**, all *after* the loop | `.ll` |
 
-| quantity | count |
-|---|---|
-| `phi` | 32 |
-| `store` | 77 |
-| `load` | **157** |
+**The instruction ratio and the time ratio agree (2.27 vs 2.04).** That is the
+headline: this benchmark is not memory-latency bound and not vectorisation bound —
+it simply executes ~2.3x the instructions. The plan is therefore about
+instruction count, and `objdump` is a fast, honest proxy for progress.
 
-The SSA canonical loop already carries 32 values in phis. The state is *still*
-read 157 times and written 77 times **per iteration**, i.e. roughly two reads for
-every write — the loop re-reads slots it has already read in the same iteration.
+## 2. The state pointer is pinned in memory by three calls at the end
 
-Why the optimiser cannot fix it: every access is `load … ptr %state_N`, where the
-base is the `ptr %state` **function parameter**. `mem2reg` promotes allocas, not
-pointer arguments, so these loads survive `-O3 -flto` by construction. The only
-levers are (a) carry more state in phis, (b) stop re-reading within a body, or
-(c) declare less state.
+`%state` is a **204-byte alloca** in `@main`, so `mem2reg`/`SROA` *could* turn it
+into registers. It does not, because an alloca is promotable only when every use
+is a load or a store, and three calls take its address:
 
-## 2. Which lever to try first, and why
+```llvm
+.cm_end_266:                                    ; <- after the loop
+  %t2529 = call i64 @print_float(ptr %state, float %t2532)
+  %t2533 = call i64 @put_char(ptr %state, i64 %t2535)
+  %__flush = call i64 @stdout_flush(ptr %state)
+```
 
-**(b) first.** It is the smallest change, it is local to emission, and the 2:1
-load:store ratio is direct evidence that reads are repeated. A within-body reuse
-of a state slot costs nothing semantically: a load of slot `s` may be reused until
-a store to `s` (or an opaque call that could write state) intervenes. That is a
-classic local value-numbering rule, and the failed outcomes are all visible as
-wrong numbers.
+They all run **after** the loop, yet the escape is function-wide: those three
+uses cost 234 memory operations *per iteration* inside the loop, plus the 109
+GEPs that exist only to address memory.
 
-(a) is the larger and more invasive lever (extend
-`loop_engine/ssa.rs::emit_ssa_canonical_loop_setup`'s carried set), and it must
-not be attempted until (b) is measured — if reuse alone recovers most of the gap,
-the phi work is unnecessary risk.
+## 3. Two levers, ranked by measured weight
 
-(c) is an analysis question with a correctness cost (less in state = fewer
-observable slots) and is out of scope here.
+| lever | instructions in `@main` | share | removal is |
+|---|---|---|---|
+| **L1** state alloca unpromotable (157+77 mem + 109 GEP) | ~343 | **23 %** | an emitter change (remove the escape) |
+| **L2** division guards (120 x `fcmp`+`br`+cold trap) | ~240 | **16 %** | proof consumption (Rule 25) |
+| rest (casts, bounds, edge arithmetic, spill) | ~886 | 60 % | not yet attributed |
 
-## 3. Stages
+Removing both is ~583 instructions, taking `main` from 1469 to ~886 — still
+1.37x C's 648. **A licence to expect ~1.4–1.6x on this benchmark, not parity.**
+Saying that up front is the point: the remaining 886 needs its own investigation,
+and guessing at it now would produce a plan nobody can verify.
 
-### S0 — name the slots (read-only, ~1 h)
+### Why L1 first (and why it replaces the earlier "load reuse" plan)
 
-For `nbody_newton`'s loop body, list which struct offsets are loaded and how many
-times each, and which are *never stored in the loop* (read-only state is the
-cheapest target: it is loop-invariant and LICM should already hoist it if the
-pointer were `noalias`). Two outputs:
+The predecessor plan proposed caching state loads within a body. That is now
+superseded: caching reads leaves the stores, the GEPs, and the anti-optimisation
+barriers in place, while *removing the escape* makes the optimiser promote the
+whole 204-byte object and delete all three at once, with no cache to invalidate.
+Removing an obstacle beats maintaining a workaround for it.
 
-- a histogram `offset → (loads, stores)` for one iteration;
-- the answer to "does LICM already hoist the read-only ones?" — if yes, the
-  repeated loads are read-write slots and reuse must be store-aware.
+## 4. Stages
 
-### S1 — the reuse rule (emitter, gated)
+### S0 - prove the ceiling on the actual IR, before touching Rust (~1 h)
 
-Add a per-body, epoch-scoped map `slot → register` in `FunctionContext`:
+Transform a copy of the emitted `.ll` (never the source), then re-link with the
+harness's exact command:
 
-- a state load records `(slot, epoch) → reg`;
-- a store to a slot drops that slot's entry;
-- an opaque call (one the emitter cannot prove does not write state) clears the
-  map; the existing `body_epoch` already moves at body boundaries and calls.
+1. **E1 (L1):** add `%state_tail = alloca %State` + one `memcpy` before
+   `.cm_end_266` and retarget the three calls to it. Run
+   `opt -passes=mem2reg,sroa,instcombine,licm` and count `load`/`store`/`getelementptr`
+   in `@main`.
+2. **E2 (L2):** delete the 120 division guards (branch straight to the division),
+   and confirm the output is unchanged at a bound that crosses a print boundary.
+3. **E3:** both together, linked with
+   `clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections`,
+   timed interleaved against the current binary (5 runs).
 
-Dropping on store and on opaque calls is what keeps it honest. Reusing a value
-across a write is a wrong-number bug, not a slow-down, so the invalidation lives
-next to the emission that writes, not in a name-keyed table maintained by hand
-(Golden Rule 26: a fact keyed by name needs a lifetime; use the epoch that exists).
+**Decision rule, recorded before measuring:** if E1 does not remove at least half
+of the 234 memory operations, the escape is not the blocker and S1 is abandoned.
+If E2's output differs at any bound, L2 is wrong (a real divide-by-zero is being
+masked) and it is dropped, not tuned.
 
-### S2 — measure, then decide on (a)
+### S1 - remove the escape (L1)
 
-A/B on `nbody_newton` and one non-float benchmark (`hash_ops`, 1.17x), interleaved,
-5 runs, same `BOUND`, `MATCH` at a print boundary. Only if the gain is small does
-the phi-carrying work (a) get planned.
+Two designs, in preference order:
 
-### S3 — the gate
+- **S1a - one tail copy.** Emit `%state_tail` + a single `memcpy` before the
+  first tail use of `%state`, and retarget every tail consumer to it. The three
+  calls share one copy in source order, so their buffer interaction (put_char
+  appends, flush drains) is preserved. The copy is `%State` bytes *once*, against
+  ~234 memory operations *per iteration*.
+- **S1b - move the stdout buffer out of state.** The buffer is runtime state, not
+  program state; if it lived in the runtime, the print path would need no `%state`
+  at all. Cleaner, but it touches the print ABI, the webstack flush records, and
+  every `Print#` caller — a separate workstream, not this one.
 
-A test that pins the property rather than the count: a fixture whose loop reads
-the same state slot twice in one iteration must emit **one** load for two reads,
-and a fixture that stores between the reads must emit **two**. Both arms are
-required — the second is the disproof arm, and without it the test passes by
-coding the bug in.
+Guard for S1a: the escape removal is only sound if nothing *reads* what the tail
+calls wrote. That is checkable at emission (the tail is the program's last use) and
+must be asserted, not assumed.
+
+### S2 - division guards (L2)
+
+The guard exists because Briev traps on divide-by-zero (interpreter parity). The
+language already proves obligations; where the prover discharges `denom != 0` the
+guard must not be emitted (AGENTS Rule 25: a discharged obligation is an
+optimisation input — keep the source, elide the check). Newton's `dsq / dist` is
+guarded by the `dsq > 0` fact already in the program, so a proof exists to
+consume. Where no proof exists, the guard stays.
+
+### S3 - gates (each lands with its disproof)
+
+1. **Escape gate (IR property):** for a fixture whose state consumers are
+   tail-only, `@main` must contain **zero** `load … ptr %state` inside the loop
+   body, and the binary must still print the same bytes.
+   Disproof arm: a fixture that reads state *after* the tail call must keep its
+   loads (the copy must not be used to fake promotion where the value still flows).
+2. **Guard gate (IR property + proof):** a division whose denominator is
+   contract-proven non-zero emits no `fcmp oeq`; one whose denominator is
+   unproven still emits it. Two arms, both required.
+3. **Positive floors:** each gate asserts a minimum count of programs/loops
+   inspected, so an empty sweep cannot pass.
 
 ## Invariants
 
-1. **Reuse never crosses a write.** A store to slot `s`, or a call the emitter
-   cannot prove is state-pure, invalidates `s` (or the whole map). → the S3
-   second arm fails if this is dropped
-2. **Semantics first.** Every stage runs the benchmark's correctness check
-   (`MATCH` at a print boundary) before any timing is recorded. → a stage that
-   changes a number is rejected, not tuned
-3. **One lever at a time.** No phi work until the reuse result is recorded. →
-   the plan's S2 line carries the measured number
-4. **The gate fails when the rule is removed** → disproof: disable the reuse map
-   and the first S3 arm fails while the second stays green
-5. **No timing without same-commit geometry** (AGENTS): one commit, one
-   `BOUND`, both binaries.
+1. **Instruction count is the metric, timing is the verdict.** `objdump` counts
+   guide the work; only the interleaved A/B at one `BOUND` enters a results file.
+2. **Semantics before speed.** Every stage runs `MATCH` at a print boundary before
+   any timing. A stage that changes a digit is rejected.
+3. **The experiment precedes the emitter.** S0's hand-edited `.ll` decides whether
+   a lever is real; a refuted lever blocks its implementation.
+4. **Unproven guards stay.** L2 elides only where a proof is discharged (Rule 25);
+   deleting the source guard is never the optimisation, and is not allowed here.
+5. **No cache where an obstacle can be removed.** L1 replaces the predecessor's
+   load-reuse design; do not implement both.
+6. **Gates fail when the rule is removed** (Rule 27), with a positive floor.
 
 ## Verification
 
-S0: offsets and counts recorded. S1: the reuse map plus a unit test on
-invalidation. S2: interleaved timings + `MATCH`, and `benchmarks/RUNS.md` row.
-S3: the two-arm test, red before green (the fix lands with its gate).
-Per commit: `bash scripts/gate.sh quick --timeout-seconds 3200`,
-`praetor validate --warn --target src/backend/llvm` (17 diagnostics is the
-current baseline for the touched files — no new ones), release `brievc` rebuilt
-before `ir_skeleton` (its freshness guard fails otherwise).
+S0: instruction counts and timings recorded in this file, before/after per variant.
+S1/S2: `objdump` count + interleaved A/B + `MATCH`; `benchmarks/RUNS.md` row.
+S3: both gate arms red before green. Per commit: `bash scripts/gate.sh quick
+--timeout-seconds 3200`; release `brievc` rebuilt before `ir_skeleton` (its
+freshness guard); `praetor validate --warn --target src/backend/llvm` against the
+17-diagnostic baseline for the touched files.
 
 ## Risks
 
 | Risk | Mitigation |
 |---|---|
-| Reuse across a state write silently corrupts values | invalidation at the store site + the disproof arm; `MATCH` before timing |
-| The map becomes another name-keyed struct that outlives its body | key on `(slot, epoch)`, cleared by `begin_function`, no provenance sets |
-| Gains are real only for `nbody_newton` | measure a second, non-float benchmark before claiming a general win |
-| Confounded by the concurrent worktree session | run the gate on a clean commit; never mix another session's in-flight edits into a measurement |
+| The tail copy changes what a program observes (buffer writes discarded) | assert the tail is the program's last state use; S3 disproof arm |
+| `mem2reg` still declines (alloca too large / GEPs non-canonical) | E1 measures it in an hour, before any Rust change |
+| L2 masks a real divide-by-zero | two-arm gate; the unproven case keeps its guard; E2 checks output first |
+| The 2.27x ratio is code shape, not count (different instruction classes) | the E3 timing is the arbiter, not the count |
+| Worktree has another session's in-flight edits | measure only on a clean commit; never mix foreign edits into an A/B |
 
 ## Out of scope
 
-Changing the state ABI (`ptr %state` parameter stays), `arena_bump`/`spsc_ring`
-(classified structural in the predecessor plan), and any GPU/accel loop.
+The 886 unattributed instructions (next plan), the state ABI itself (`ptr %state`
+stays), `arena_bump`/`spsc_ring` (classified structural), and any GPU/accel loop.
