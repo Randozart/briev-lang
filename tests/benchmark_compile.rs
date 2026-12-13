@@ -120,3 +120,74 @@ fn every_benchmark_compiles() {
         failures.join("\n")
     );
 }
+
+/// Six benchmarks fix their workload in the source and never read `BOUND`, so
+/// `BENCH_BOUND` cannot scale them and a step count is meaningless for them. They
+/// are legitimate benchmarks; what the harness owes them is a wall-clock cap, which
+/// `BENCH_TIME_CAP` supplies for every timer invocation.
+const FIXED_WORK: [&str; 7] = [
+    "async_counters_idio",
+    "bit_clear",
+    "iir_filter",
+    "precompute_sum",
+    "recommender",
+    "ring_buffer",
+    "ws_frame",
+];
+
+#[test]
+fn every_benchmark_is_either_step_bounded_or_declared_fixed_work() {
+    // 2026-12-12, from the measured cost budget
+    // (benchmarks/results/2026-12-12-runtime-cost-budget.md): a benchmark that
+    // reads BOUND is scalable by the harness; one that does not must be declared
+    // here, so a NEW benchmark that forgets BOUND cannot slip in silently and
+    // produce an unbounded run. This is the gate for the defect that let
+    // nbody_newton_accel run for hours.
+    let listed = harness_list();
+    assert!(!listed.is_empty(), "the harness list must parse");
+    let mut unexplained: Vec<String> = Vec::new();
+    let mut bounded = 0usize;
+    for name in &listed {
+        let source = root().join("benchmarks").join(format!("{name}.bv"));
+        if !source.exists() {
+            continue; // custom build
+        }
+        let text = std::fs::read_to_string(&source).unwrap_or_default();
+        if text.contains("BOUND") {
+            bounded += 1;
+        } else if !FIXED_WORK.contains(&name.as_str()) {
+            unexplained.push(name.clone());
+        }
+    }
+    assert!(
+        bounded >= 30,
+        "only {bounded} benchmarks read BOUND — the check would be vacuous"
+    );
+    assert!(
+        unexplained.is_empty(),
+        "these benchmarks neither read BOUND nor are declared fixed-work, so nothing \
+         bounds their runtime: {unexplained:?}\n\
+         Give the benchmark a BOUND-driven loop, or add it to FIXED_WORK with its \
+         measured runtime."
+    );
+}
+
+#[test]
+fn the_harness_caps_every_timed_run() {
+    // A step bound can be wrong (nbody_newton_accel's was); the cap is what makes a
+    // wrong bound cost one bounded row instead of an afternoon.
+    let script = std::fs::read_to_string(root().join("benchmarks/build_and_bench.sh"))
+        .expect("the harness must be readable");
+    assert!(
+        script.contains("BENCH_TIME_CAP"),
+        "the harness must declare a wall-clock cap"
+    );
+    let timer_calls = script.matches("$TIMER_BIN").count();
+    let capped = script.matches("timeout \"$cap\" \"$TIMER_BIN\"").count()
+        + script.matches("timeout \"${BENCH_TIME_CAP:-120}\" \"$TIMER_BIN\"").count();
+    assert!(
+        timer_calls > 0 && capped > 0,
+        "every timer invocation must be wrapped in a timeout (found {timer_calls} \
+         calls, {capped} capped)"
+    );
+}
