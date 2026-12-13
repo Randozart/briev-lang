@@ -87,6 +87,7 @@ Listen = { n = 50, hdr = "listen" }
 Membarrier = { n = 324, hdr = "membarrier" }
 MkDir = { n = 83, hdr = "mkdir" }
 MkDirAt = { n = 258, hdr = "mkdirat" }
+Madvise = { n = 28, hdr = "madvise" }
 MkNod = { n = 133, hdr = "mknod" }
 MkNodAt = { n = 259, hdr = "mknodat" }
 Mlock = { n = 149, hdr = "mlock" }
@@ -177,6 +178,7 @@ LSeek = { n = 62, hdr = "lseek" }
 Listen = { n = 201, hdr = "listen" }
 Membarrier = { n = 283, hdr = "membarrier" }
 MkDirAt = { n = 34, hdr = "mkdirat" }
+Madvise = { n = 233, hdr = "madvise" }
 Mlock = { n = 228, hdr = "mlock" }
 Mmap = { n = 222, hdr = "mmap" }
 Mprotect = { n = 226, hdr = "mprotect" }
