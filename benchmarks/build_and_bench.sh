@@ -15,6 +15,16 @@
 #   bash benchmarks/build_and_bench.sh --fuzz <N>               # with fuzzing
 
 set -euo pipefail
+
+# 2026-12-12: the timer is a separate process, so aborting this script used to leave
+# it running (observed twice: 4:59:55 and 2:20:48). `jobs -p` does NOT cover it --
+# the timer runs inside a command substitution, which is a child but not a job;
+# verified twice that a trap alone does NOT reap it: the timer is a grandchild
+# through `timeout` and gets reparented when its parent dies. The GUARANTEE is
+# BENCH_TIME_CAP: every timer invocation is wrapped in `timeout`, so an orphan lives
+# at most `cap` seconds (120 by default) instead of hours. The trap below is
+# best-effort cleanup of direct children on top of that.
+trap 'pkill -P $$ 2>/dev/null || true' EXIT INT TERM
 cd "$(dirname "$0")/.."
 
 MODE="all"
@@ -81,6 +91,15 @@ declare -A TAG
 # nbody_newton_accel needs BODYCOUNT (get_env_int! default 0 → empty sim) and a
 # modest bound (each step is O(BODYCOUNT); 50M steps × 2048 bodies is ~1e11).
 declare -A BENCH_ENV
+# 2026-12-12 (measured): SEVEN benchmarks ignore BOUND — their workload is fixed in
+# the source (ring_buffer: `const TOTAL: Int = 50_000_000`): ring_buffer,
+# async_counters_idio, recommender, ws_frame, precompute_sum, bit_clear, iir_filter.
+# BENCH_BOUND cannot scale them; their measured runtime is the truth and
+# BENCH_TIME_CAP is the only bound that applies.
+#
+# nbody_newton_accel does not blow up because of its step bound: it exceeds 25 s at
+# BOUND=1000 (>2e6 inner steps should be milliseconds), so its accel entry-loop is
+# the suspect. Excluded from the timed suite until diagnosed (BUGS.md 2026-12-12).
 BENCH_ENV[nbody_newton_accel]="BODYCOUNT=2048"
 declare -A BENCH_BOUND
 BENCH_BOUND[nbody_newton_accel]=50000
@@ -272,6 +291,12 @@ build_bench() {
     # 2026-07-26: Clear FFI cache + temp objects to avoid duplicate symbols.
     # The one-step `clang .ll lib/runtime/briev_rt.c` avoids cached .o conflicts.
     rm -f ~/.cache/briev-compiler/ffi/*.o /tmp/briev_rt*.o 2>/dev/null || true
+    # 2026-12-12 (measured: benchmarks/results/2026-12-12-runtime-cost-budget.md):
+    # the default is 50 M steps and every benchmark is timed 5 repetitions x 2
+    # binaries, so the suite is ~2 h BY DESIGN. BENCH_REPS and BENCH_TIME_CAP are
+    # the levers; the cap is also the backstop for a wrong bound.
+    local reps="${BENCH_REPS:-5}"
+    local cap="${BENCH_TIME_CAP:-120}"
     local bound="${BOUND:-50000000}"
     if [ -n "${BENCH_BOUND[$name]:-}" ]; then
         bound="${BENCH_BOUND[$name]}"
@@ -694,6 +719,12 @@ bench_self_term() {
     local briev_sum=0; local briev_min=999999; local briev_max=0
     local c_sum=0
 
+    # 2026-12-12 (measured: benchmarks/results/2026-12-12-runtime-cost-budget.md):
+    # the default is 50 M steps and every benchmark is timed 5 repetitions x 2
+    # binaries, so the suite is ~2 h BY DESIGN. BENCH_REPS and BENCH_TIME_CAP are
+    # the levers; the cap is also the backstop for a wrong bound.
+    local reps="${BENCH_REPS:-5}"
+    local cap="${BENCH_TIME_CAP:-120}"
     local bound="${BOUND:-50000000}"
     if [ -n "${BENCH_BOUND[$name]:-}" ]; then
         bound="${BENCH_BOUND[$name]}"
@@ -706,17 +737,25 @@ bench_self_term() {
         esac
     fi
 
-    for i in 1 2 3 4 5; do
-        local bt=$(env ${BENCH_ENV[$name]:-} BOUND="$bound" "$TIMER_BIN" "$briev_bin")
-        local ct=$(env ${BENCH_ENV[$name]:-} BOUND="$bound" "$TIMER_BIN" "$ref_c_bin")
+    for i in $(seq 1 "${BENCH_REPS:-5}"); do
+        local bt ct
+        bt=$(env ${BENCH_ENV[$name]:-} BOUND="$bound" timeout "$cap" "$TIMER_BIN" "$briev_bin") || true
+        ct=$(env ${BENCH_ENV[$name]:-} BOUND="$bound" timeout "$cap" "$TIMER_BIN" "$ref_c_bin") || true
+        # 2026-12-12: a capped run is not a number. Record it and keep going.
+        if [ -z "$bt" ] || [ -z "$ct" ]; then
+            echo "  TIMEOUT — no number at BOUND=${bound} within ${cap}s"
+            record_result "$name" "TIMEOUT" "TIMEOUT" "N/A" "TIMEOUT" "SKIP"
+            record_build_fail "$name: TIMEOUT (>${cap}s at BOUND=${bound})"
+            return
+        fi
         briev_sum=$(echo "$briev_sum + $bt" | bc)
         c_sum=$(echo "$c_sum + $ct" | bc)
         if (( $(echo "$bt < $briev_min" | bc -l) )); then briev_min=$bt; fi
         if (( $(echo "$bt > $briev_max" | bc -l) )); then briev_max=$bt; fi
     done
 
-    local briev_avg=$(echo "scale=4; $briev_sum / 5" | bc)
-    local c_avg=$(echo "scale=4; $c_sum / 5" | bc)
+    local briev_avg=$(echo "scale=4; $briev_sum / $reps" | bc)
+    local c_avg=$(echo "scale=4; $c_sum / $reps" | bc)
 
     local winner="—"
     local ratio="N/A"
@@ -783,17 +822,25 @@ bench_derive_self_term() {
     local mcmc_sum=0; local mcmc_min=999999; local mcmc_max=0
     local c_sum=0
 
-    for i in 1 2 3 4 5; do
-        local mt=$(env BOUND=50000000 "$TIMER_BIN" "$mcmc_bin")
-        local ct=$(env BOUND=50000000 "$TIMER_BIN" "$c_bin")
+    for i in $(seq 1 "${BENCH_REPS:-5}"); do
+        local mt ct
+        mt=$(env BOUND=50000000 timeout "${BENCH_TIME_CAP:-120}" "$TIMER_BIN" "$mcmc_bin") || true
+        ct=$(env BOUND=50000000 timeout "${BENCH_TIME_CAP:-120}" "$TIMER_BIN" "$c_bin") || true
+        if [ -z "$mt" ] || [ -z "$ct" ]; then
+            echo "  TIMEOUT — derive run exceeded ${BENCH_TIME_CAP:-120}s"
+            record_result "$name" "TIMEOUT" "TIMEOUT" "N/A" "TIMEOUT" "SKIP"
+            record_build_fail "$name: TIMEOUT (>${BENCH_TIME_CAP:-120}s, derive)"
+            return
+        fi
         mcmc_sum=$(echo "$mcmc_sum + $mt" | bc)
         c_sum=$(echo "$c_sum + $ct" | bc)
         if (( $(echo "$mt < $mcmc_min" | bc -l) )); then mcmc_min=$mt; fi
         if (( $(echo "$mt > $mcmc_max" | bc -l) )); then mcmc_max=$mt; fi
     done
 
-    local mcmc_avg=$(echo "scale=4; $mcmc_sum / 5" | bc)
-    local c_avg=$(echo "scale=4; $c_sum / 5" | bc)
+    local reps="${BENCH_REPS:-5}"
+    local mcmc_avg=$(echo "scale=4; $mcmc_sum / $reps" | bc)
+    local c_avg=$(echo "scale=4; $c_sum / $reps" | bc)
 
     local winner="—"
     local ratio="N/A"

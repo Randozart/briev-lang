@@ -23,3 +23,9 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-12T18:42:15+01:00 | 191bcc23d | gate:quick | fail | 4378/4460 tests, runner=nextest | target/gate-results/20261212T171130Z-6d7811476933/manifest.json |
 | 2026-12-12T22:01:06+01:00 | 28a20a467-dirty | gate:quick | fail | 4217/4462 tests, runner=nextest | target/gate-results/20261212T205848Z-b7314dc199ff/manifest.json |
 | 2026-12-12T23:26:42+01:00 | 8d41f4ba0-dirty | gate:quick | fail | 4218/4463 tests, runner=nextest | target/gate-results/20261212T222516Z-2765ebb4ea75/manifest.json |
+| 2026-12-13T09:13:05+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:13:12+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:14:15+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:15:06+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:15:56+01:00 | f31b210d0-dirty | bench:build_and_bench | fail | rows=1 failures=1 | benchmarks/results/ |
+| 2026-12-13T09:17:39+01:00 | f31b210d0-dirty | bench:build_and_bench | fail | rows=1 failures=1 | benchmarks/results/ |
