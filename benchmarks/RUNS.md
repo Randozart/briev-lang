@@ -29,3 +29,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-13T09:15:06+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
 | 2026-12-13T09:15:56+01:00 | f31b210d0-dirty | bench:build_and_bench | fail | rows=1 failures=1 | benchmarks/results/ |
 | 2026-12-13T09:17:39+01:00 | f31b210d0-dirty | bench:build_and_bench | fail | rows=1 failures=1 | benchmarks/results/ |
+| 2026-12-13T09:31:45+01:00 | f72ce9704 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
