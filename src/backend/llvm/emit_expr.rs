@@ -1138,8 +1138,10 @@ impl LlvmBackend {
                 // branch to @llvm.trap) to match the interpreter. 2026-12-13
                 // (plan float-division-ieee): float division by zero is IEEE
                 // (±inf / NaN), the interpreter now agrees, and the check cost
-                // 3.2x — the compare pins the divisor, so `x / (0.5*x)` could not
-                // be simplified. Integer division keeps its own path below.
+                // 3.2x: a compare + branch + trap block between every division is
+                // a branch target, so the loop never vectorised (118 scalar
+                // divisions in 1464 instructions vs 22 scalar + 25 four-lane in
+                // 669). Integer division keeps its own path below.
                 self.emit_normalized_binary_op(out, (&v, indent), op, (&conv_l, &conv_r))
             }
             _ => return None,

@@ -133,6 +133,54 @@ be simplified") was about to enter the SPEC.
 - **C3 Gate**: `tests/benchmark_compile.rs` compiles it; a pinned regression test
   in `tests/` with the reduced repro.
 
+## Stage C — result: diagnosed and pinned, not fixed (deliberately)
+
+`nbody_newton_soa` is the last corpus program that fails to compile. The failure
+has CHANGED shape since BUGS.md recorded it, and the recorded form was misleading:
+
+```
+llvm-as: assembly parsed, but does not verify as correct!
+Instruction does not dominate all uses!
+  %t2134 = fadd float %t2030, %t2125
+  %t2181 = call i64 @print_float(ptr %state, float %t2134)
+```
+
+Mechanism, mapped from the emitted module:
+
+- `main` is a counter loop (`.cdb_165` body, `.cdg_165` guard, `.cdl_165` latch);
+- the loop body computes `%t2134 = fadd …` and stores it to a state slot
+  (`store float %t2134, ptr %cms2138`);
+- `.cdg_165` (inside the loop) prints it — legal;
+- `.cde_165`, the post-loop block, prints the SAME register — and `.cde_165` is
+  reached from the header, which never passes through the body's definition. It
+  must instead reload the state slot it just wrote.
+
+That is exactly the class `counter.rs:983` already names ("the post-hoist (.cde_
+block) reads body let-locals … whose SSA registers live in .cdb_ and do NOT
+dominate .cde_"), and its existing remedy is `pending_post_hoist` +
+`collect_swan_song_locals` (`counter.rs:1654`), which allocates ENTRY-block
+allocas for identifiers the post-hoist mentions. It does not catch this program:
+the post-hoist references a computed float expression, not an identifier, so the
+collector finds nothing to route through an alloca.
+
+**Discriminator run first (Golden Rule 27 discipline — is this mine?):** the SOA
+program fails identically with the new integer guard commented out, so it is
+pre-existing and unrelated to Stage A.
+
+**Why it is not fixed here.** The fix belongs in the post-hoist/swan-song region —
+the area that has already needed two targeted dominance repairs (2026-09-07
+`.cde_` locals, 2026-09-23 PerFieldPhi). A general rule ("a post-hoist expression
+whose operands were emitted in the body must be re-emitted or reloaded from its
+state slot") needs the post-hoist to carry provenance of which region produced
+each operand, which is a design change, not a patch. Doing it correctly is its own
+workstream; doing it quickly here risks Stage D's suite, whose numbers depend on
+this very loop family.
+
+Recorded in BUGS.md with the verifier output, the mechanism, and the next probe
+(what the `.cde_` emitter knows about the register's defining region). No red gate
+is added: `nbody_newton_soa` is outside the harness list, and a gate that arrives
+red trains people to ignore gates.
+
 ## Stage D — suite rerun + README
 
 - **D1** Clean tree (the other session's `coll_scaffold.rs` /

@@ -1,3 +1,38 @@
+## 2026-12-13 — `nbody_newton_soa` emits IR that fails the verifier: the post-loop block uses a body-local register (OPEN)
+
+Supersedes the "PHI node entries do not match predecessors" note in the 2026-12-12
+entry: the current failure is a DOMINANCE violation.
+
+```
+$ ./target/release/brievc build benchmarks/nbody_newton_soa.bv --out /tmp/soa --stdlib-path lib/std
+error: the compiler produced invalid IR
+$ llvm-as /tmp/soa/nbody_newton_soa.ll -o /dev/null
+Instruction does not dominate all uses!
+  %t2134 = fadd float %t2030, %t2125
+  %t2181 = call i64 @print_float(ptr %state, float %t2134)
+```
+
+Mechanism: `main` is a counter loop. The body (`.cdb_165`) computes `%t2134` and
+stores it to a state slot; `.cdg_165` prints it inside the loop (legal);
+`.cde_165`, the post-loop block, prints the same SSA register, but `.cde_165` is
+reached from the header and never passes the definition. It must reload the state
+slot instead.
+
+This is the class `loop_engine/counter.rs:983` documents. The existing remedy is
+`pending_post_hoist` + `collect_swan_song_locals` (`counter.rs:1654`), which routes
+post-hoist *identifiers* through entry-block allocas. This program's post-hoist
+references a computed float expression, so the collector matches nothing.
+
+Not caused by the 2026-12-13 integer division guard: the program fails identically
+with the guard disabled (checked).
+
+Next probe: instrument the `.cde_` emission to report, for each register it
+references, which region defined it (the emitter has `cur_block`). If the region is
+the loop body, the correct general rule is "re-emit the expression in the exit
+block, or reload from the state slot the body wrote" — a provenance change in the
+post-hoist, not another special case. Outside the harness benchmark list, so it
+blocks no timing run.
+
 ## 2026-12-13 — native integer `/ 0` exits 0 with junk output; the interpreter raises (OPEN)
 
 Found while gating the float-division change (`2026-12-13-float-division-ieee-plan.md`).

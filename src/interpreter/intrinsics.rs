@@ -1250,10 +1250,11 @@ fn exec_div(args: &[Value]) -> Result<Value, RuntimeError> {
             // float division by zero — `±inf` or `NaN` — so it is not an error.
             // Trapping here borrowed the INTEGER guarantee for a domain where the
             // quotient is well-defined, and Rule 5 then forced the backend to emit
-            // a compare + branch per division: measured 3.2x on nbody_newton, and
-            // worse, the compare pins the divisor so the arithmetic cannot be
-            // simplified. Integer division still raises (below) — there the
-            // quotient really is undefined.
+            // a compare + branch per division: measured 3.2x on nbody_newton. The
+            // branch block also kept the loop from vectorising at all (118 scalar
+            // and 1 vector division in 1464 instructions, against 22 scalar and 25
+            // four-lane in 669 without it). Integer division still raises (below)
+            // — there the quotient really is undefined.
             return Ok(Value::float32(fa / fb));
         }
     }

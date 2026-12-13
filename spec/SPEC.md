@@ -133,9 +133,11 @@ different guarantees, because their quotients are different objects:
   natively). The quotient is undefined, and the hardware raises for free.
 - **Float** division by zero yields IEEE-754's defined results: `±infinity` for a
   nonzero dividend and `NaN` for `0.0 / 0.0`. It is not an error and there is no
-  runtime check. The check is not merely costly — an observed divisor cannot be
-  simplified algebraically, so a per-division test suppresses the arithmetic a
-  float loop is made of.
+  runtime check. The check is not merely a few instructions: a compare, branch
+  and trap block between every division is a branch target inside the loop body,
+  which keeps the loop from being vectorised at all. Measured on `nbody_newton`:
+  with the check, 118 scalar and 1 vector division in 1464 instructions; without
+  it, 22 scalar and 25 vector (four-lane) divisions in 669.
 
 A program that requires a finite result says so: `IsFinite#` / `IsNaN#` test the
 value, and a contract asserting finiteness is a fact the compiler may consume
