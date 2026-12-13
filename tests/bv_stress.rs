@@ -532,6 +532,21 @@ fn manifest_exists_with_line(manifest: &Path, line: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A manifest this test owns, for testing the promotion predicate itself.
+///
+/// `tests/bv_stress_findings.txt` is gitignored (`.gitignore` line 24: `tests/*`),
+/// so a fresh checkout has none — and the positive control below used to require
+/// one, which made it pass only on a machine where a stress run had already
+/// written the file. The subject of that test is `manifest_exists_with_line`,
+/// not the ambient contents of a local ledger.
+fn scratch_manifest(tag: &str, lines: &[&str]) -> std::path::PathBuf {
+    let dir = scratch_root();
+    std::fs::create_dir_all(&dir).expect("create bv_stress scratch");
+    let path = dir.join(format!("manifest-{tag}.txt"));
+    std::fs::write(&path, lines.join("")).expect("write scratch manifest");
+    path
+}
+
 /// Append a line to the manifest (create if missing).
 fn append_manifest_line(manifest: &Path, line: &str) {
     if let Ok(cur) = std::fs::read_to_string(manifest) {
@@ -1054,11 +1069,11 @@ fn bv_stress_shrinker_never_grows() {
 #[test]
 fn bv_stress_promotion_loop_blocks_on_new_finding() {
     // A finding NOT in the manifest is new -> the gate must fail.
-    let manifest = Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt");
     let fake_line = "999 99 fake-note\n";
+    let manifest = scratch_manifest("new", &["42 2 diff-exit interp=70 native=-1\n"]);
     assert!(
         !manifest_exists_with_line(&manifest, fake_line),
-        "the fake finding must not be in the manifest (precondition)"
+        "an unlisted line must not be found by the promotion predicate"
     );
     let finding = Finding {
         seed: 999,
@@ -1087,15 +1102,12 @@ fn bv_stress_promotion_loop_blocks_on_new_finding() {
 /// passes (no panic). This proves the gate doesn't re-block on known bugs.
 #[test]
 fn bv_stress_promotion_loop_passes_on_known_finding() {
-    let manifest = Path::new(PROJECT_ROOT).join("tests/bv_ststress_findings.txt");
-    // Use a line that IS in the manifest (seed 42, idx 2, from the real findings)
+    // The precondition is about the PREDICATE, not about a local ledger file.
     let known_line = "42 2 diff-exit interp=70 native=-1\n";
+    let manifest = scratch_manifest("known", &[known_line]);
     assert!(
-        manifest_exists_with_line(
-            &Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt"),
-            known_line
-        ),
-        "the known finding must be in the manifest (precondition)"
+        manifest_exists_with_line(&manifest, known_line),
+        "a line written to a manifest must be found by the promotion predicate"
     );
     let finding = Finding {
         seed: 42,
