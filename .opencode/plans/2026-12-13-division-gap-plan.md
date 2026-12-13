@@ -150,6 +150,47 @@ Recommendation: **B**, and add `nsz` only if the 2x2 shows it buys something
 measurable. `fast` (the whole set) is not proposed: it claims `nnan ninf`, which
 no `approx` author has agreed to.
 
+## 6a-RESULT. §6a was implemented and measured — and it refuted its own premise
+
+Built as designed (check buffer, per-statement whitelist, one branch per run,
+`debug_assert` at body boundaries), compiled `nbody_newton`, measured:
+
+| build | guard branches in `main` | `fcmp` in `main` | `div` in `main` | insns | runs (ms) |
+|---|---|---|---|---|---|
+| before | 120 | 120 | 118 | 1464 | 2174 / 2331 / 2227 |
+| **deferral** | **22** | 120 | 110 | 1448 | 2183 / 2153 / 2174 |
+| variant B (no checks at all) | 0 | 0 | 22 | 669 | 713 / 674 / 705 |
+
+**Deferral bought ~3% — noise — while removing 98 of 120 branches.** The output
+stayed byte-identical (`-0.169145525`).
+
+### The premise was wrong: the barrier is the `fcmp`, not the branch
+
+§6a assumed the *branch* pinned the divisor. It does not: a `fcmp oeq %den, 0.0`
+**observes `%den` by itself**, so `x / (0.5*x)` cannot be collapsed no matter
+where the branch goes. Variant B's 3.2x came from deleting the compare too.
+
+### Consequence for the plan
+
+1. **Deferral is not worth its risk.** ~3% against a new cross-statement
+   invariant in a trap path. The change was implemented, measured and reverted
+   (`src/backend/llvm/{context,emit_expr,loop_engine/counter}.rs` back to
+   pristine; build clean).
+2. **The only measured path to the win is eliminating the compare** — which
+   requires a proof (§6b), because the interpreter is the reference and an
+   unproven elision would print `NaN` where it raises `DivisionByZero`.
+3. **A third option is now visible and untested**: check a *base* divisor once
+   instead of each derived one. In `nbody`, all of a pair's Newton divisors are
+   functions of `dsq`; one `fcmp oeq dsq, 0.0` per pair (10 instead of 120)
+   would leave `0.5*dsq` unobserved, so the fold could proceed — but it needs a
+   proof that `dsq != 0 ⇒ every derived divisor != 0` (true for normal values,
+   false for subnormals where `0.5*dsq` may underflow to zero). That is a
+   proof-shaped question, and it belongs in §6b's producer, not in this section.
+
+**Status of the arc:** the mechanism is understood and measured; the lever that
+works (no compare) needs a proof, which `nbody_newton` does not supply on its
+own. That is the honest end state of the experiment.
+
 ## 6a. Stage 1 (NEW, replaces §4/§5) — defer the trap check, keep the trap
 
 The guard is emitted per division at `emit_expr.rs:1135-1160` (HIR) and ~2182
@@ -212,7 +253,68 @@ per iteration, so expect a large but smaller win — **measure it, do not quote
 B's number**. If deferral lands within a few percent of B, the compares are free
 and the trap guarantee costs nothing at runtime.
 
-## 6b. Stage 2 — division checks that a proof makes redundant (still worth doing)
+## 6b. Stage 2 — resolve at compile time where a proof exists (now concrete)
+
+The question "should the guard not be resolved at compile time?" has a yes, a no,
+and a mechanism. The mechanism is already wired for guards:
+
+- the **producer** is the typechecker's own inference walk: for
+  `when !(cond) { trap; }` it calls `prove_with_constants(inner, ctx)` against
+  `ctx.known_facts` and records `(fn, guard_ordinal, cond)` in `PROVEN_GUARDS`
+  (`src/typechecker/mod.rs:5744-5762`);
+- the **consumer** is a post-check rewrite, `eliminate_proven_guards` (l. 8924),
+  which deletes those guards before either emitter sees them;
+- **`BRIEV_PROOF_LEDGER`** prints `family=guard proven/lowered/unconsumed`, so a
+  proof no site consumes is visible;
+- **`ctx.known_facts`** is populated from guards (`facts_of(cond)`), which is
+  exactly how bounds-checked reads are already discharged.
+
+Note for the next reader: `audit_guard_condition` (l. 4975) is **not** the
+producer — it is `BRIEV_AUDIT_GUARDS`-gated and only prints. The real insert is
+in `infer_statement`.
+
+### Design: a second family, same shape
+
+- **Producer**: in the `Expr::BinaryOp(Div, l, r)` inference arm, when both sides
+  are float-typed, call `prove_with_constants(ne(r, 0), ctx)`. On `Proven`,
+  record the site. (Integers are out of scope: the hardware faults and the
+  interpreter's rule differ; floats need the explicit check.)
+- **Consumer**: a post-check rewrite mirroring `lower_guards`, turning a proven
+  division into the **disclosed intrinsic call** `Div#(l, r)` — the `#` marks
+  special treatment (Rule 3), and `template_for_op("Div", …)` already emits a
+  bare `fdiv` with no guard. Rewriting the AST (not the IR) means **both emitter
+  arms agree by construction** — no second decision site, so the HIR/AST
+  byte-identity gate stays green.
+- **Safety of the rewrite**: `/` widens operands (`conv_l`/`conv_r`) before
+  `fdiv`; `Div#` emits `fdiv` at the operands' own type. So the rewrite is
+  restricted to sites whose operands already carry the divided type, and an
+  A/B byte-identity test on a fixture proves `Div#` == `/` minus the guard. If
+  the intrinsic cannot be parsed in source position, that is checked first — it
+  decides between the `Div#` rewrite and a HIR `NodeId` marker (`src/hir/expr.rs:31`
+  gives HIR expressions stable ids; the AST opt-out suite would then keep its
+  guards, recorded as a known divergence).
+- **Census**: `family=division` in `BRIEV_PROOF_LEDGER`, plus a row in
+  `docs/plans/2026-10-26-proof-consumption-ledger.md`.
+- **Gates**: (1) a divisor under a proven `x > 0` emits no `fcmp oeq` and no
+  `llvm.trap`; (2) an unproven divisor still emits both; (3) the floor counts
+  one fixture of each, so an empty sweep cannot pass.
+
+### What this does *not* fix
+
+`nbody_newton` has no proof available: `dsq = dx²+dy²+dz²` may be zero when two
+bodies coincide, and IEEE then gives `0/0 = NaN` while the interpreter raises
+`DivisionByZero`. Eliding that check would make the native binary diverge from
+the reference. So for this benchmark the compile-time route is closed until the
+author states the invariant (a contract); the **3.2x comes from §6a's deferral**,
+which keeps the check and only moves the branch.
+
+### Order of work
+
+1. §6a deferral — measured, proof-free, helps every program with divisions.
+2. §6b producer + rewrite — helps only where a proof exists, but then removes the
+   check *and* unblocks the arithmetic (a guard is what licenses the fold).
+
+
 
 Independent of the licence, and worth having on its own (it helps every program
 with an explicit guard, which nbody does not have):
