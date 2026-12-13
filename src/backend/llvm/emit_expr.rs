@@ -12715,6 +12715,13 @@ impl LlvmBackend {
                 ty: Type::bool_(),
             })
         } else {
+            // SPEC 2.4: the integer arms of `/` and `%` carry a zero-divisor
+            // guard; the float arms do not (IEEE defines their result). The
+            // template path is where most scalar arithmetic lands, so the guard
+            // belongs here as well as in the AST arms.
+            if matches!(kind, BinaryOpKind::Div | BinaryOpKind::Mod) && llvm_ty.starts_with('i') {
+                self.emit_int_div_guard(out, indent, &llvm_ty, &r.name);
+            }
             // 2026-07-30: Preserve Ptr type for pointer arithmetic so downstream
             // Deref can detect it needs inttoptr before load/store. Ptr values are
             // stored as i64 internally (ptrtoint at function entry), but the type
@@ -12752,6 +12759,53 @@ impl LlvmBackend {
     /// construction. Undo: restore the And/Or/Not arms to direct
     /// `llvm_type(&l.ty)` emission (re-opens the class; the IR regression
     /// test catches it).
+    /// True when an emitted operand is an integer literal this compiler wrote
+    /// itself and which cannot be zero. Such a divisor needs no guard, and
+    /// emitting one would block the strength reduction LLVM applies to a
+    /// constant divisor (SPEC 2.4).
+    fn is_nonzero_int_literal(operand: &str) -> bool {
+        let t = operand.trim();
+        let digits = t.strip_prefix('-').unwrap_or(t);
+        !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.bytes().any(|b| b != b'0')
+    }
+
+    /// Emit the integer division-by-zero guard (SPEC 2.4, 2026-12-13).
+    ///
+    /// Integer division by zero has no defined quotient and LLVM's `sdiv`/`srem`
+    /// at a zero divisor is POISON, not a trap: the optimiser may fold the whole
+    /// division to an arbitrary value (measured: a program computing `1 / 0`
+    /// exited 0 having printed one junk byte). A literal zero divisor is rejected
+    /// in the typechecker; this guards the dynamic case. Float division is IEEE
+    /// (`±inf`/`NaN`) and never reaches here.
+    ///
+    /// The compare is on the DIVISOR only. Integer division has no algebraic
+    /// rewrite that an observed divisor could block, so the guard costs one
+    /// predictable branch — unlike the float guard removed in `b447109bf`.
+    pub(super) fn emit_int_div_guard(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        ty: &str,
+        den: &str,
+    ) {
+        if Self::is_nonzero_int_literal(den) {
+            return;
+        }
+        let is_zero = self.fun.gen_reg();
+        let trap = self.fun.next_label("divzero");
+        let cont = self.fun.next_label("divcont");
+        writeln!(out, "{indent}{is_zero} = icmp eq {ty} {den}, 0").ok();
+        writeln!(out, "{indent}br i1 {is_zero}, label %{trap}, label %{cont}").ok();
+        // Labels are `name:` at the start of a line — never `%name:` (that is
+        // the value-name form, and the parser rejects it for a label).
+        writeln!(out, "{indent}{trap}:").ok();
+        writeln!(out, "{indent}  call void @llvm.trap()").ok();
+        writeln!(out, "{indent}  unreachable").ok();
+        writeln!(out, "{indent}{cont}:").ok();
+    }
+
     pub(super) fn coerce_to_i8_bool(
         &mut self,
         out: &mut String,
@@ -13141,6 +13195,9 @@ impl LlvmBackend {
                 } else {
                     // 2026-07-25: Use binop_int_type() so narrowing pass controls width.
                     let op_bits = self.binop_int_type();
+                    // SPEC 2.4: `sdiv` at a zero divisor is poison, so the guard
+                    // is the only thing that makes the trap real.
+                    self.emit_int_div_guard(out, indent, &op_bits.to_string(), &r.name);
                     writeln!(
                         out,
                         "{}{} = sdiv {} {}, {}",
@@ -13156,6 +13213,8 @@ impl LlvmBackend {
             crate::ast::BinaryOpKind::Mod => {
                 // 2026-07-25: Use binop_int_type() so narrowing pass controls width.
                 let op_bits = self.binop_int_type();
+                // `srem` is poison at a zero divisor for the same reason as `sdiv`.
+                self.emit_int_div_guard(out, indent, &op_bits.to_string(), &r.name);
                 writeln!(
                     out,
                     "{}{} = srem {} {}, {}",
