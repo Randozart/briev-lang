@@ -183,6 +183,17 @@ Two other [dotted profiles](spec/SPEC.md#32-dotted-profiles) keep the base synta
 
 ![Bare-metal Briev writing a string directly to a RISC-V UART](assets/screenshots/bare-uart.png)
 
+## Benchmarks
+
+Measured against the equivalent C program on the same machine, same geometry, via
+`bash benchmarks/build_and_bench.sh --runtime`. Every row is a real run — losses
+included — and the table is generated from the results file, never edited by hand.
+
+<!-- BENCH:START -->
+(no run recorded yet — `python3 scripts/readme_benchmarks.py` fills this from
+`benchmarks/results/<date>-runtime-suite.md`)
+<!-- BENCH:END -->
+
 ## Where the project stands
 
 I’m currently working on getting native Briev (`.bv`) and Rendered Briev (`.rbv`) stable. The [native release checklist](docs/plans/2026-11-29-124349-native-linux-release-qualification.md) records what works from the unpacked compiler and what still needs fixing. The [web readiness report](docs/plans/2026-11-29-114936-native-web-readiness-and-artifacts.md) covers the browser checks.
