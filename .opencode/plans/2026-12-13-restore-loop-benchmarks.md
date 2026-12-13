@@ -176,6 +176,32 @@ the C reference is per-iteration memory work, not instruction selection.
 3. Drop the attribute half of the original plan: it is implemented and measured
    neutral. Keep the gate, which now pins the licence.
 
+### Result 4 - the loop carries 32 phis and still does 234 memory ops per iteration
+
+`nbody_newton`, `@main` (whole loop body, `awk` over the emitted `.ll`):
+
+| quantity | count |
+|---|---|
+| `phi` | 32 |
+| `store` | 77 |
+| `load` | **157** |
+
+So the SSA canonical loop *is* doing its job for the carried fields - and the
+state is *still* re-read 157 times and re-written 77 times per iteration. The
+ratio (~2 loads per store) says the loop reads the same state slots repeatedly
+instead of keeping them in registers.
+
+Why memory cannot be avoided by the optimiser: every state access goes through
+the `ptr %state` **function parameter**. LLVM promotes *allocas*, not pointer
+arguments, so no amount of `-O3` turns those loads into registers. The only way
+to win them back is to carry more of the loop's state in phis (the machinery
+`loop_engine/ssa.rs::emit_ssa_canonical_loop_setup` already builds) or to shrink
+the per-iteration working set so fewer slots are touched.
+
+This is the concrete S3 target: **157 loads per iteration is the benchmark gap**,
+and it is a property of the state model's ABI, not of instruction selection or
+fast-math.
+
 ## Invariants
 
 1. **A refuted hypothesis blocks its fix.** If S2's variants recover <30 % of the
