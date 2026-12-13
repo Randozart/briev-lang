@@ -12,6 +12,8 @@
 //!
 //! Refresh: `UPDATE_SKELETONS=1 cargo test --test ir_skeleton`
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -142,9 +144,11 @@ fn normalize_blocks(line: &str) -> String {
 /// then, after a refresh that changed only 14, still "failed" 6. One directory
 /// per fixture, never removed globally, makes the two tests independent.
 fn compile_to_ir(name: &str) -> Result<String, String> {
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/ir_skeleton_tmp")
-        .join(name);
+    // 2026-12-13 (plan 2026-12-13-scratch-isolation): per-process root. Two
+    // concurrent gate runs shared `target/ir_skeleton_tmp` and one wiped the
+    // other's per-fixture directory between writing the `.ll` and reading it —
+    // "failed to read IR: No such file or directory" on 4 fixtures.
+    let out_dir = common::scratch_root("ir_skeleton_tmp").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
@@ -328,7 +332,7 @@ fn ir_skeleton_sweep() {
 /// Control test: a planted wrong opcode must fail the skeleton comparison.
 #[test]
 fn ir_skeleton_detects_drift() {
-    let dir = Path::new(PROJECT_ROOT).join("target/ir_skeleton_control");
+    let dir = common::scratch_root("ir_skeleton_control");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -345,7 +349,7 @@ node main [done == false][done == true] {
 "#;
     std::fs::write(dir.join("control.bv"), bv).unwrap();
 
-    let out_dir = Path::new(PROJECT_ROOT).join("target/ir_skeleton_control_tmp");
+    let out_dir = common::scratch_root("ir_skeleton_control_tmp");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
