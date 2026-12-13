@@ -84,6 +84,10 @@ QUICK_INTEGRATIONS = (
     # 2026-12-10 (type-facts plan S2): `::StorageClass` — compile-time constant,
     # NotMaterialized is a real answer, and a declared coll may report it.
     "storage_class_reflection",
+    # 2026-12-13: the `approx` numeric licence reaches CPU codegen (SPEC §2.4).
+    # Three arms in ~5s: `approx` emits `reassoc contract`, the precise default
+    # and `exact` emit nothing, both with positive floors.
+    "float_licence",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",

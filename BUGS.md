@@ -1,3 +1,38 @@
+## 2026-12-13 — `approx` declared a licence no CPU consumer implemented (FIXED)
+
+SPEC §2.4 makes float arithmetic **precise by default** and lets `approx` license
+reassociation/contraction; `exact` asserts the default. The parser recorded the
+pair, the GPU planner consumed `approx_declared` (cooperative float reduce), and
+**the CPU/LLVM emitter consumed neither**: every `fadd`/`fmul` in every emitted
+program was bare, so `-ffast-math` at link time could not relax it and no program
+could express the licence it declared. Measured before the fix on
+`benchmarks/nbody_newton.bv`: **1592** float operations, **0** carrying any
+fast-math flag.
+
+This is the expressiveness-closure failure rather than a wrong number: a
+declared, normative fact with no consumer. It also explains a recurring
+diagnosis trap — a float reduction never vectorised no matter what the source
+said, and no keyword could fix it.
+
+**Fix:** `FloatLicence` (`src/backend/llvm/context.rs`) is set per body from the
+callable's modifiers at every body boundary (`emit_definition`,
+`emit_transaction`, `emit_callable_txn`, `emit_pre_function`, `emit_async_body`,
+the internal fold, and the SSA main-loop body emitters in `loop_engine/ssa.rs`),
+and consumed at the four arithmetic sites plus `template_for_op`. SPEC §2.4
+precedence is honoured: `seq` and `exact` both outrank `approx`. The precise
+default emits byte-identical IR to before, so the nineteen pinned skeletons did
+not move. Gate: `tests/float_licence.rs` (three arms — `approx` flags,
+`exact`/default do not, with positive floors on both sides).
+
+**Performance result (recorded, not claimed):** the licence is intent, not
+speed. On `nbody_newton` it changes the instruction mix not at all (103 vector /
+488 scalar-fp either way) and times +2%; on a synthetic float fold it *does*
+vectorise (0 → 12 vector ops) and is 25% **slower**, because the fold's loop
+body round-trips the accumulator through memory (`store float`/`load float`)
+so the loop is not arithmetic-bound. The per-iteration memory round-trip is the
+real benchmark gap and is tracked by
+`.opencode/plans/2026-12-13-restore-loop-benchmarks.md` (S3).
+
 ## 2026-12-12 — `nbody_newton_accel` runs unbounded; `BENCH_BOUND` is a step count, not a time budget (OPEN)
 
 The runtime suite stalls on `nbody_newton_accel`. Observed timers: **4:59:55** and

@@ -12733,7 +12733,7 @@ impl LlvmBackend {
             .and_then(|u| l.ty.universe_key().and_then(|k| u.get(k)))
             .map(|rt| rt.bytes)
             .unwrap_or(8u64);
-        let tmpl = template_for_op(op_name, &llvm_ty, bytes)?;
+        let tmpl = template_for_op(op_name, &llvm_ty, bytes, self.fun.float_licence)?;
         let is_cmp = matches!(
             kind,
             BinaryOpKind::Eq
@@ -13075,10 +13075,17 @@ impl LlvmBackend {
                     .ok();
                     ret_ty = r.ty.clone();
                 } else if is_float {
+                    // SPEC §2.4: bare arithmetic under the precise default;
+                    // `approx` licenses `reassoc contract` here.
                     writeln!(
                         out,
-                        "{}{} = fadd {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}{} = fadd{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
@@ -13100,8 +13107,13 @@ impl LlvmBackend {
                 if is_float {
                     writeln!(
                         out,
-                        "{}{} = fsub {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}{} = fsub{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
@@ -13125,8 +13137,13 @@ impl LlvmBackend {
                 if is_float {
                     writeln!(
                         out,
-                        "{}{} = fmul {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}{} = fmul{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
@@ -13172,8 +13189,13 @@ impl LlvmBackend {
                     writeln!(out, "%{}:", cont).ok();
                     writeln!(
                         out,
-                        "{}  {} = fdiv {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}  {} = fdiv{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {

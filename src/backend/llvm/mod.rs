@@ -8813,6 +8813,11 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "  entry:").ok();
         self.fun.txn_name = name.to_string();
+        // SPEC §2.4: the internal fold re-emits this txn's body, so it carries
+        // the txn's numeric licence (a folded `approx` sum must stay licensed).
+        self.fun.float_licence = crate::backend::llvm::context::FloatLicence::from_names(
+            txn.modifiers.iter().map(|m| m.name.as_str()),
+        );
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         self.fun.ssa_old_int_regs.clear();
         self.fun.ssa_old_float_regs.clear();

@@ -566,6 +566,12 @@ impl LlvmBackend {
                     // 2026-08-06 (beginprogram plan): the precondition may read the
                     // node's `@briev_begin_<name>` entry flag — bind the txn name.
                     self.fun.txn_name = name.clone();
+                    // SPEC §2.4: the body is emitted inline here, so the node's
+                    // own `approx` is the licence its float ops run under.
+                    self.fun.float_licence =
+                        crate::backend::llvm::context::FloatLicence::from_names(
+                            txn.modifiers.iter().map(|m| m.name.as_str()),
+                        );
                     // 2026-10-16 (term-semantics plan §1): the body's bare `term;`
                     // is P-gated against THIS txn's postcondition.
                     self.fun.item_post = Some(txn.contract.post_condition.clone());
