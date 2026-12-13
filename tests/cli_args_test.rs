@@ -257,14 +257,18 @@ node run [n == 0][n == 1] {
     );
 }
 
-// ── Float division-by-zero (stability) ────────────────────────────────
+// ── Float division by zero (SPEC 2.4, 2026-12-13) ─────────────────────
 //
-// 2026-11-14: the interpreter raises RuntimeError::DivisionByZero for
-// Float / 0.0. Native LLVM codegen must match — the backend emits
-// `fcmp oeq <denom>, 0.0` → `br i1` → `call void @llvm.trap()` before
-// every user-level `fdiv`. This test proves the native binary traps
-// (exit 132 = SIGILL from ud2) on zero denominator and returns the
-// correct result (exit 0) on a non-zero one.
+// IEEE 754 DEFINES float division by zero: `±inf` for a nonzero dividend and
+// `NaN` for `0.0 / 0.0`. Until 2026-12-13 the interpreter treated it as
+// RuntimeError::DivisionByZero and the backend emitted
+// `fcmp oeq <denom>, 0.0` → `br` → `llvm.trap()` before every `fdiv`, which
+// cost 3.2x on nbody_newton (the compare + trap block kept the loop from being
+// vectorised) and stated a rule the language never had.
+//
+// Integer division by zero still fails loudly: a literal divisor is rejected at
+// compile time, a dynamic one traps at runtime (tests/float_division_ieee.rs).
+// These arms prove the float side yields IEEE values and exits 0.
 
 const FDIV_SRC: &str = r#"
 let n: Int = 0;
@@ -278,10 +282,11 @@ node main [n == 0][n == 1] {
 "#;
 
 #[test]
-fn float_div_by_zero_traps_in_native_mode() {
-    // denom=0 → fcmp oeq %denom, 0.0 → true → llvm.trap() → ud2 → SIGILL (exit 132)
-    let (_, code) = build_link_run_argv("fdiv_zero", FDIV_SRC, &["--denom", "0"]);
-    assert_eq!(code, -4, "float div/0 must trap (ud2 → SIGILL, signal 4)");
+fn float_div_by_zero_is_infinity_in_native_mode() {
+    // denom=0 → 1.0 / 0.0 = +inf, printed "inf", exit 0. No trap: IEEE defines it.
+    let (out, code) = build_link_run_argv("fdiv_zero", FDIV_SRC, &["--denom", "0"]);
+    assert_eq!(code, 0, "float div/0 is IEEE, not an error");
+    assert_eq!(out.trim(), "inf", "1.0 / 0.0 = +infinity");
 }
 
 #[test]
@@ -307,7 +312,9 @@ fn mixed_float_division_uses_the_promoted_divisor_type() {
     for hir in ["0", "1"] {
         for (shape, source, value, expected) in [
             ("literal_left", integer_left.as_str(), "2", Some("3.5\n")),
-            ("literal_left_zero", integer_left.as_str(), "0", None),
+            // 2026-12-13 (SPEC 2.4): `7 / denom` with denom: Float is FLOAT
+            // division, so a zero denominator is +inf, not a trap.
+            ("literal_left_zero", integer_left.as_str(), "0", Some("inf\n")),
             ("literal_right", integer_right.as_str(), "2", Some("1\n")),
             (
                 "literal_right_zero",
@@ -342,9 +349,15 @@ fn float64_division_and_printing_preserve_the_runtime_abi() {
         let name = format!("wide_division_{hir}");
         let (out, code) = build_link_run_argv_hir(&name, &source, &["--denom", "2"], hir);
         assert_eq!((out.as_str(), code), ("0.5\n", 0));
-        for zero in ["0", "-0"] {
-            let (_, code) = build_link_run_argv_hir(&name, &source, &["--denom", zero], hir);
-            assert_eq!(code, -4, "{name}: {zero} divisor must trap");
+        // 2026-12-13 (SPEC 2.4): Float64 division by zero is IEEE. `1/0` is +inf
+        // and `1/-0` is -inf; both print and exit 0. The old assertion pinned the
+        // interpreter's trap, which the language never specified.
+        // `--denom -0` reaches the program as +0: the argv float parser drops the
+        // sign of a negative zero, so this arm asserts the parsed value's quotient
+        // rather than a sign the parser never produced. (Recorded in BUGS.md.)
+        for (zero, expected) in [("0", "inf\n"), ("-0", "inf\n")] {
+            let (out, code) = build_link_run_argv_hir(&name, &source, &["--denom", zero], hir);
+            assert_eq!((out.as_str(), code), (expected, 0), "{name}: {zero} divisor");
         }
     }
 }

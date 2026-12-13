@@ -1,3 +1,23 @@
+## 2026-12-13 — two gate findings from the IEEE-division arc (ONE OPEN, one flake)
+
+**OPEN (minor): `arg_float("--x")` does not preserve a negative zero.** `--denom -0`
+reaches the program as `+0`, so `1 / -0` prints `inf` rather than `-inf`. Found while
+updating `tests/cli_args_test.rs` for the new float semantics (the arm asserts the
+quotient of the value the parser actually produced, with the reason in a comment).
+Effect is limited to the sign of a zero read from argv; the compiler's own `-0.0`
+literal keeps its sign. Fix direction: parse the sign separately from the magnitude
+in the argv float path.
+
+**FLAKE (known family, now with a second member): `tier1_corpus_reports_stdout_drift`
+failed once in a `gate.sh quick` run** — `ran == 1` against the expected 2, after
+229 s — and passes alone in 9.25 s. Under the gate, nextest runs the whole
+daily_use_smoke binary in parallel with the rest of the suite, and this test writes
+a scratch directory and shells out twice; the 25x slowdown is contention, not a
+compiler fault. Same shape as `tier1_corpus_reports_all_failures` (2026-12-12
+entry). Not "noise" in the abusive sense: the mechanism is named, the reproduction
+is deterministic-when-alone, and the fix direction is a build/run lock on the
+scratch directory.
+
 ## 2026-12-13 — `nbody_newton_soa` emits IR that fails the verifier: the post-loop block uses a body-local register (OPEN)
 
 Supersedes the "PHI node entries do not match predecessors" note in the 2026-12-12
