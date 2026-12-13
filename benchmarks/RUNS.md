@@ -39,3 +39,8 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-13T14:48:08+01:00 | c8cfe6176-dirty | gate:quick | interrupted | 4223/4476 tests, runner=nextest | target/gate-results/20261213T132843Z-f33f445d4430/manifest.json |
 | 2026-12-13T15:43:33+01:00 | b901da4e8 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
 | 2026-12-13T15:55:18+01:00 | b901da4e8-dirty | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
+| 2026-12-13T16:31:38+01:00 | 80d3432b1-dirty | gate:quick | fail | 4392/4476 tests, runner=nextest | target/gate-results/20261213T150840Z-0441a63d8f85/manifest.json |
+| 2026-12-13T16:44:33+01:00 | 80d3432b1-dirty | gate:quick | fail | 4392/4476 tests, runner=nextest | target/gate-results/20261213T151635Z-eb91409bff75/manifest.json |
+| 2026-12-13T16:45:04+01:00 | 80d3432b1-dirty | gate:quick | fail | 4391/4476 tests, runner=nextest | target/gate-results/20261213T153428Z-8df3d0f3ffea/manifest.json |
+| 2026-12-13T17:05:30+01:00 | 65166507c-dirty | gate:quick | pass | 4476/4476 tests, runner=nextest | target/gate-results/20261213T154855Z-04b23f08a262/manifest.json |
+| 2026-12-13T17:08:10+01:00 | 65166507c-dirty | gate:quick | pass | 4476/4476 tests, runner=nextest | target/gate-results/20261213T155150Z-9532e845eb6c/manifest.json |
