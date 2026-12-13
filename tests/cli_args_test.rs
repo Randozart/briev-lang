@@ -16,6 +16,31 @@ use std::process::Command;
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+/// Root of this PROCESS's scratch tree under `target/`.
+///
+/// 2026-12-13 (plan 2026-12-13-scratch-isolation): the build directory was
+/// `target/briev_cli_args/<name>`, a constant. Two gate runs on the same
+/// checkout `remove_dir_all` the same directory and the slower run loses its
+/// `.bv`/`.ll`/binary mid-flight — observed as
+/// `mixed_float_division_uses_the_promoted_divisor_type` failing at the run step
+/// while the other gate passed. The pid makes the path a fact about this process;
+/// the timestamp guards pid reuse.
+fn scratch_root() -> std::path::PathBuf {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Path::new(PROJECT_ROOT)
+            .join("target/briev-test")
+            .join(format!("{}-{}", std::process::id(), nanos))
+            .join("cli_args")
+    })
+    .clone()
+}
+
 /// Build + link the given source (written to a scratch .bv) and run it with
 /// `argv`. Returns (stdout, exit_code).
 fn build_link_run_argv(name: &str, src: &str, argv: &[&str]) -> (String, i32) {
@@ -26,9 +51,7 @@ fn build_link_run_argv(name: &str, src: &str, argv: &[&str]) -> (String, i32) {
 /// Exercise a selected emission path without changing process-global environment.
 fn build_link_run_argv_hir(name: &str, src: &str, argv: &[&str], hir: &str) -> (String, i32) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_cli_args")
-        .join(name);
+    let out_dir = scratch_root().join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join(format!("{name}.bv"));

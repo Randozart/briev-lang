@@ -35,7 +35,6 @@ const BUILD_DIRS: &[&str] = &[
 const KNOWN_SCRATCH: &[&str] = &[
     "target/benchmark_compile",
     "target/briev_checkfree_emission",
-    "target/briev_cli_args",
     "target/briev_defer_tail_call",
     "target/briev_dir_smoke",
     "target/briev_dir_smoke_scratch",
@@ -94,12 +93,30 @@ fn scratch_prefixes_in(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// The one root tests are ALLOWED to spell: the per-process isolation root. It is
+/// sanctioned only because its leaf carries the pid — so a file that names it must
+/// also call `process::id()` (checked below). Otherwise it would be just another
+/// constant, which is the whole defect this gate exists to stop.
+const SANCTIONED_ROOT: &str = "target/briev-test";
+
 /// The scratch prefixes one test file spells, minus the cargo/tooling dirs.
 fn scratch_prefixes_of(path: &Path) -> BTreeSet<String> {
     let src = std::fs::read_to_string(path).expect("read test source");
     scratch_prefixes_in(&src)
         .into_iter()
         .filter(|prefix| !BUILD_DIRS.contains(&prefix.as_str()))
+        .filter(|prefix| {
+            if prefix != SANCTIONED_ROOT {
+                return true;
+            }
+            assert!(
+                src.contains("process::id()"),
+                "{}: spells `{SANCTIONED_ROOT}` but never puts the process id in the path — \
+                 that root is only sanctioned when its leaf is per-process",
+                path.display()
+            );
+            false
+        })
         .collect()
 }
 
