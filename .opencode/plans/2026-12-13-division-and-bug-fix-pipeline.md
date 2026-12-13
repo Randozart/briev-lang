@@ -81,6 +81,48 @@ Owner confirmed all four stages in scope (2026-12-13). Order A → B → C → D
   before D (a benchmark number from an unsound transform is not a number).
 - **B3 Gate**: the experiment's commands and outputs recorded in this plan.
 
+## Stage B — result: the SPEC sentence stands, and two earlier claims were wrong
+
+Commands (all on the hand-edited `/scratch/nbo2/{A,B}.ll`, `B` = A with the float
+zero-checks deleted, byte-identical output at BOUND=10M):
+
+```
+opt -passes='default<O3>' -S B.ll -o B_o3.ll   #  240 -> 100 "= fdiv" lines
+opt -passes='default<O2>' -S B.ll -o B_o2.ll   #  240 -> 100
+opt -passes='default<O3>' -print-changed=quiet -filter-print-funcs=main ...
+   # lane-weighted equivalents per dump: 120 -> ... -> 123 (SLPVectorizerPass
+   # packs 4 lanes; no pass ever REMOVES a division)
+objdump -d main:  A = 118 divss + 1 divps ; B = 22 divss + 25 divps (=122 lanes)
+```
+
+Findings, in order of how wrong my earlier reasoning was:
+
+1. **No pass folds `x / (0.5*x)`.** Counting `divss|divsd` alone made 218
+   divisions look removed. They are still there: `B`'s 25 `divps` are four-lane
+   vector divisions, i.e. ~122 equivalent divisions against `A`'s 119. The work is
+   identical; the *shape* is not.
+2. **The 3.2× came from vectorisation and instruction count, not from deleting
+   maths.** `A` emits 1464 instructions for `main`, `B` emits 669, and `A` never
+   vectorises (one 4-lane op in 119). A compare+branch+`llvm.trap` block between
+   every division breaks the straight-line region SLP needs, and the trap block
+   is a branch target inside the loop body.
+3. **So the earlier statement "an observed divisor cannot be algebraically
+   simplified" (`b447109bf`, `163da1660`) is wrong** and is corrected here: what
+   the guard blocks is vectorisation of the surrounding loop, not an algebraic
+   fold. It is still a decisive argument against the guard — SLP licenses nothing
+   about IEEE, it simply requires the region to be branch-free — but it is a
+   different argument, and the honest one.
+4. **SPEC §2.4 line 1635 is CORRECT as written** and is not changed: `B` and
+   `B_nofast` (linked with and without `-ffast-math`) produce identical code (22
+   scalar + 25 vector divisions in both), so the flag does not relax emitted IR
+   that carries no fast-math flags. The sentence "so the precise default holds"
+   survives because the transforms observed are IEEE-preserving (lane-wise
+   vectorisation is semantics-preserving; no reassociation occurs).
+
+Stage B therefore **changes no source**. The value is the disproof of my own
+Stage-0 hypothesis — recorded because the wrong explanation ("the divisor cannot
+be simplified") was about to enter the SPEC.
+
 ## Stage C — `nbody_newton_soa` invalid IR
 
 - **C1** Reproduce: compile the fixture, capture the rejected module and the PHI
