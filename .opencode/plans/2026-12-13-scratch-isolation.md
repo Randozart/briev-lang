@@ -253,3 +253,30 @@ criterion. The right ones, both met:
   to paths.
 - `thread_pin` times out on both copies — the known operator-timeout behaviour from
   the 2026-12-10 baseline entry.
+
+## Postscript: the pins had absorbed a foreign edit (and the manifest is empty)
+
+Two findings from finishing the job:
+
+**The debt list is empty.** All 38 fixed scratch prefixes are converted; what
+remains is `DELIBERATE_SHARED` with a reason each — the saltpetre gemm claim, three
+persisted failure/findings directories, and the toolchain's `target/compiler-in-briv`.
+The gate splits deliberate from debt, fails on any debt, and asserts it still SEES
+the deliberate ones so an empty report cannot pass.
+
+**A depth lesson.** Putting the per-process root two segments under `target/` broke
+three suites that build fixtures there and depend on relative resolution
+(`learn_briev_examples`, `rbv_list_each_wasm`, `release_package`). The leaf is now
+ONE segment under `target/` (`target/briev-test-<pid>-<nanos>/`), the same depth as
+the `target/briev_*` constants it replaces.
+
+**Pin regeneration is a measurement.** `ir_skeleton` went red for 21 fixtures
+because I regenerated the pins in a tree that also carried another session's
+uncommitted compiler edit. Rebuilt in a dedicated worktree at the same commit, the
+pins matched and the sweep is green. Same rule as the benchmark suite: a number
+taken over someone else's working tree is not a number about this commit.
+
+Two compiler defects surfaced by running suites that QUICK does not include, both
+recorded in BUGS.md and both independent of this work (identical on two concurrent
+copies): `ch06_string` emits `@str.46` undefined, and `list_int_each_wasm` uses
+`%t3` as i32 having defined it i64.
