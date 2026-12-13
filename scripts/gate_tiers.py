@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+# ===----------------------------------------------------------------------=== #
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+# ===----------------------------------------------------------------------=== #
+"""Tier-1 test selection: every suite the quick gate does NOT run.
+
+WHY THIS EXISTS (2026-12-13): `gate_selection.py` names 49 suites; `tests/` holds
+180. The other 131 were run by nothing — no per-commit gate, no CI job — and that
+is where every "pre-existing failure nobody noticed" of this week lived
+(`interpreter_callable_txn`, `ch06_string`, `list_int_each_wasm`, and six suites
+whose scratch paths only collided under concurrency). A suite nobody runs is not a
+test, and it decays silently.
+
+This script computes the complement from the two sources of truth rather than
+keeping a third list: `QUICK_INTEGRATIONS` (script source) and the test binaries
+present on disk. `tests/gate_census.rs` asserts the two agree, so the selection
+cannot drift from what is actually compiled.
+
+    scripts/gate_tiers.py --list            # one suite name per line (T1)
+    scripts/gate_tiers.py --tier 1 --run    # run them all via cargo nextest
+"""
+
+import argparse
+import pathlib
+import re
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SELECTION = ROOT / "scripts" / "gate_selection.py"
+
+
+def quick_suites() -> set:
+    """Every `--test` suite the per-commit gate selects."""
+    text = SELECTION.read_text()
+    start = text.index("QUICK_INTEGRATIONS = (")
+    # Comments inside the tuple contain parentheses; the terminator is a `)` that
+    # starts a line.
+    end = text.index("\n)", start)
+    # Comment lines inside the tuple are prose, and prose contains quoted words
+    # ("Exit" is one). Only the entries themselves are names.
+    entries = "\n".join(
+        line for line in text[start:end].splitlines() if not line.strip().startswith("#")
+    )
+    return set(re.findall(r'"([A-Za-z0-9_]+)"', entries))
+
+
+def all_suites() -> set:
+    """Every integration-test binary the package actually has."""
+    return {p.stem for p in (ROOT / "tests").glob("*.rs")}
+
+
+def tier1_suites() -> list:
+    return sorted(all_suites() - quick_suites())
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--list", action="store_true", help="print the T1 suite names")
+    ap.add_argument("--tier", type=int, default=1)
+    ap.add_argument("--run", action="store_true", help="run the T1 selection")
+    args = ap.parse_args()
+
+    if args.tier != 1:
+        print(
+            f"gate_tiers: only tier 1 is defined (asked for {args.tier})",
+            file=sys.stderr,
+        )
+        return 2
+
+    suites = tier1_suites()
+    if args.list or not args.run:
+        print("\n".join(suites))
+        return 0
+
+    if not suites:
+        print(
+            "gate_tiers: T1 selection is empty — refusing to report success",
+            file=sys.stderr,
+        )
+        return 1
+
+    failed = []
+    for name in suites:
+        cmd = [
+            "cargo",
+            "nextest",
+            "run",
+            "-p",
+            "briev-compiler",
+            "--test",
+            name,
+            "--no-fail-fast",
+        ]
+        print(f"--- T1: {name}", flush=True)
+        if subprocess.run(cmd, cwd=ROOT).returncode != 0:
+            failed.append(name)
+
+    print(f"\ngate_tiers: T1 ran {len(suites)} suites, {len(failed)} red")
+    for name in failed:
+        print(f"  RED: {name}")
+    record = [
+        "python3",
+        str(ROOT / "scripts" / "run_record.py"),
+        "--what",
+        "gate:tier1",
+        "--outcome",
+        "pass" if not failed else "fail",
+        "--detail",
+        f"suites={len(suites)} red={len(failed)}",
+    ]
+    subprocess.run(record, cwd=ROOT, check=False)
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -94,6 +94,9 @@ QUICK_INTEGRATIONS = (
     # 2026-12-13: ratchet on fixed test scratch paths under target/ (a constant
     # path is shared by every concurrent gate run).
     "scratch_path_isolation",
+    # 2026-12-13: the census itself, so an unrun suite cannot go unnoticed — a
+    # census that nothing runs is the thing it exists to prevent.
+    "gate_census",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",
