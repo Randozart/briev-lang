@@ -2,7 +2,17 @@
 
 **Date:** 2026-12-12
 **Predecessor:** `BUGS.md` 2026-12-12 "`nbody_newton_accel` runs unbounded".
-**Status:** S1 and S2 landed 2026-12-12 (`benchmarks/results/2026-12-12-runtime-cost-budget.md`
+**Status:** ALL STAGES LANDED 2026-12-12/13. S1 (`benchmarks/results/2026-12-12-runtime-cost-budget.md`),
+S2 (the harness change set), S3 (`tests/benchmark_compile.rs`: bounded-or-declared),
+S4 (`benchmarks/results/2026-12-13-runtime-suite.md` + the generated README block).
+
+**S4 result — the plan's payoff, and the cap proving itself.** A complete runtime run
+at `BENCH_REPS=1` finished in ~26 min with **44 measured rows: 24 Briev-faster, 20
+C-faster**, losses included (`nbody_newton` 2.04x, `sparse_dispatch` 1.75x). And
+`nbody_newton_accel` hit `TIMEOUT (>120s at BOUND=50000)` while the suite
+**completed** — the exact failure that used to cost hours, now one recorded row.
+
+**Era note:** earlier S1/S2 text follows. 2026-12-12 (`benchmarks/results/2026-12-12-runtime-cost-budget.md`
 and the harness change set). S3/S4 remain.
 
 **What the measurement changed (see the results file).** The suite's ~2 h is
