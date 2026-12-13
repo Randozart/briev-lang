@@ -37,3 +37,5 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-13T12:17:05+01:00 | 75ebb96d6-dirty | gate:quick | interrupted | 4221/4470 tests, runner=nextest | target/gate-results/20261213T105727Z-c375db6ac75f/manifest.json |
 | 2026-12-13T14:09:24+01:00 | b447109bf-dirty | gate:quick | fail | 4220/4476 tests, runner=nextest | target/gate-results/20261213T130401Z-aa8408717a7a/manifest.json |
 | 2026-12-13T14:48:08+01:00 | c8cfe6176-dirty | gate:quick | interrupted | 4223/4476 tests, runner=nextest | target/gate-results/20261213T132843Z-f33f445d4430/manifest.json |
+| 2026-12-13T15:43:33+01:00 | b901da4e8 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
+| 2026-12-13T15:55:18+01:00 | b901da4e8-dirty | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
