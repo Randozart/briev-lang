@@ -18,13 +18,15 @@
 //! allocation source), not a value, and inferring it would reject every program
 //! that allocates.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
 /// Fixtures must live inside the repo tree: the splice resolves `std/...`
 /// against the nearest project root of the main file.
 fn fixture_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = common::scratch_root("nested_call_argument_checked").join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

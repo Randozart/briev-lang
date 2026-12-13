@@ -15,12 +15,14 @@
 //! in LLVM, so without a guard the optimiser deletes the division (measured: a
 //! program computing `1 / 0` exited 0 having printed one junk byte).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 /// The directory every arm builds into.
 fn root() -> PathBuf {
-    let p = Path::new("target/float_division_ieee").to_path_buf();
+    let p = common::scratch_root("float_division_ieee");
     std::fs::create_dir_all(&p).expect("create target/float_division_ieee");
     p
 }

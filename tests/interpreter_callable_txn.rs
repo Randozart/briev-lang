@@ -6,6 +6,8 @@
 //! is what `base64_encode -> b64_loop` relies on. The reference interpreter
 //! must agree with the backend (Rule 5).
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -14,7 +16,7 @@ use briev_compiler::interpreter::{Interpreter, Value};
 use briev_compiler::reactor::Reactor;
 
 fn run(src: &str, name: &str) -> Result<Value, String> {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = common::scratch_root("interpreter_callable_txn").join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.bv");

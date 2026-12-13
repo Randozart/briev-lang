@@ -73,14 +73,28 @@ const MIN_FILES_SCANNED: usize = 170;
 /// slice and re-`find`ed from its start, which is quadratic on a file with many
 /// matches.
 fn scratch_prefixes_in(src: &str) -> Vec<String> {
-    let needle = "join(\"target/";
-    src.match_indices(needle)
+    // Two spellings, both seen in the tree (and the second is what let
+    // `projections` slip past the first version of this gate):
+    //   Path::new(PROJECT_ROOT).join("target/<x>")   — absolute, joined
+    //   a bare relative `Path::new("target/…")`       — resolved against the CWD
+    let joined = src
+        .match_indices("join(\"target/")
         .filter_map(|(at, matched)| {
             let after = &src[at + matched.len()..];
             let end = after.find('"')?;
-            let head = after[..end].split('/').next().unwrap_or("");
-            Some(format!("target/{head}"))
-        })
+            Some(after[..end].split('/').next().unwrap_or("").to_string())
+        });
+    let relative = src
+        .match_indices("Path::new(\"target/")
+        .filter_map(|(at, matched)| {
+            let after = &src[at + matched.len()..];
+            let end = after.find('"')?;
+            Some(after[..end].split('/').next().unwrap_or("").to_string())
+        });
+    joined
+        .chain(relative)
+        .filter(|head| !head.is_empty())
+        .map(|head| format!("target/{head}"))
         .collect()
 }
 
@@ -93,6 +107,13 @@ const SANCTIONED_ROOT: &str = "target/briev-test";
 /// The scratch prefixes one test file spells, minus the cargo/tooling dirs.
 fn scratch_prefixes_of(path: &Path) -> BTreeSet<String> {
     let src = std::fs::read_to_string(path).expect("read test source");
+    // Comment lines are documentation, not paths: this gate's own rustdoc names
+    // both spellings, and a scanner that reads them flags itself.
+    let src = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
     scratch_prefixes_in(&src)
         .into_iter()
         .filter(|prefix| !BUILD_DIRS.contains(&prefix.as_str()))

@@ -6,6 +6,8 @@
 // node fired + exit 0 (+ byte-equal stdout when a .golden exists); a
 // violated postcondition exits nonzero → FAIL; any failure → runner exit 1.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -13,7 +15,7 @@ use std::process::Command;
 #[test]
 fn test_runner_pass_fail_golden() {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let suite = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tier2_test_suite");
+    let suite = common::scratch_root("tier2_test_runner").join("tier2_test_suite");
     let _ = fs::remove_dir_all(&suite);
     fs::create_dir_all(&suite).unwrap();
 

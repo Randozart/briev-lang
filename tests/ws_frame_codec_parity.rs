@@ -10,6 +10,8 @@
 //! round-trip. Each scenario ORs a marker bit into the exit value; the
 //! expected total is exact.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -329,7 +331,7 @@ node entry [beginprogram][true] {
 
 #[test]
 fn interpreter_shift_or_chain() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ws_shift_probe");
+    let dir = common::scratch_root("ws_frame_codec_parity").join("ws_shift_probe");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.bv");
@@ -341,7 +343,7 @@ fn interpreter_shift_or_chain() {
 
 #[test]
 fn interpreter_ws_codec_all_scenarios() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ws_codec_parity");
+    let dir = common::scratch_root("ws_frame_codec_parity").join("ws_codec_parity");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let main_path = dir.join("main.bv");

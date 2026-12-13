@@ -15,13 +15,16 @@
 //! fails on its floor assertion while the precise arm stays green — the gate
 //! distinguishes the licence rather than counting float ops in general.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Build `src` and return the emitted LLVM IR text.
 fn ir_of(tag: &str, src: &str) -> String {
-    let root = Path::new("target/float_licence");
-    std::fs::create_dir_all(root).expect("create target/float_licence");
+    let root_buf = common::scratch_root("float_licence");
+    let root = root_buf.as_path();
+    std::fs::create_dir_all(root).expect("create the scratch root");
     let source: PathBuf = root.join(format!("{tag}.bv"));
     std::fs::write(&source, src).expect("write program");
     let out = Command::new(env!("CARGO_BIN_EXE_brievc"))

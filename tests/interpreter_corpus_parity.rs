@@ -6,6 +6,8 @@
 //! compares observable results without capturing stdout (the interpreter
 //! prints through `print!`).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -222,7 +224,7 @@ fn run_native(dir: &Path, src_path: &Path, name: &str) -> Result<i32, String> {
 
 #[test]
 fn interpreter_and_native_agree_on_corpus_results() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("interpreter_corpus");
+    let dir = common::scratch_root("interpreter_corpus_parity").join("interpreter_corpus");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for case in CASES {

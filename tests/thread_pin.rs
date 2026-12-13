@@ -11,6 +11,8 @@
 //   3. The linked program produces the same output as an unpinned build — the
 //      pin changes where nodes fire, never what the program computes.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -52,7 +54,7 @@ fn function_body<'a>(ll: &'a str, header: &str) -> &'a str {
 
 #[test]
 fn pinned_program_emits_per_worker_ticks() {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("thread_pin_ir");
+    let out = common::scratch_root("thread_pin").join("thread_pin_ir");
     let ll = emit_ir("thread_pin_smoke.bv", &out);
 
     // One tick per worker; worker 0 keeps the canonical name.
@@ -92,7 +94,7 @@ fn pinned_program_emits_per_worker_ticks() {
 
 #[test]
 fn threaded_main_starts_once_and_balances_the_barriers() {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("thread_pin_main");
+    let out = common::scratch_root("thread_pin").join("thread_pin_main");
     let ll = emit_ir("thread_pin_smoke.bv", &out);
     let main = function_body(&ll, "define i32 @main(");
 
@@ -135,7 +137,7 @@ fn threaded_main_starts_once_and_balances_the_barriers() {
 
 #[test]
 fn pinned_program_runs_and_matches_the_unpinned_result() {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("thread_pin_run");
+    let out = common::scratch_root("thread_pin").join("thread_pin_run");
     let ll = emit_ir("thread_pin_smoke.bv", &out);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let runtime = root.join("lib/runtime/briev_rt.c");
@@ -191,7 +193,7 @@ fn pinned_program_runs_and_matches_the_unpinned_result() {
 /// non-constant `bounded_pre`), so before the fix it took the async-phase arm.
 #[test]
 fn pinned_non_lightweight_async_uses_the_threaded_arm() {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("thread_pin_async");
+    let out = common::scratch_root("thread_pin").join("thread_pin_async");
     let ll = emit_ir("thread_pin_async_guard.bv", &out);
     let main = function_body(&ll, "define i32 @main(");
 
@@ -250,7 +252,7 @@ fn pinned_non_lightweight_async_uses_the_threaded_arm() {
 /// exactly the last three, and main initialises all six once (the reservation).
 #[test]
 fn two_pinned_workers_may_both_allocate() {
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("thread_pin_alloc");
+    let out = common::scratch_root("thread_pin").join("thread_pin_alloc");
     let ll = emit_ir("thread_pin_alloc.bv", &out);
 
     assert!(

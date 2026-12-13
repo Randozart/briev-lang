@@ -20,6 +20,29 @@ use std::process::Command;
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+/// Root of this PROCESS's scratch tree under `target/`.
+///
+/// 2026-12-13 (plan 2026-12-13-scratch-isolation): the build directory was the
+/// constant `target/briev_endprogram/<name>`; two concurrent gate runs
+/// `remove_dir_all` the same directory and the slower one loses its `.bv` and
+/// binary (observed: both endprogram_status tests failing at the run step while
+/// the other gate passed). The pid makes the path a fact about this process.
+fn scratch_root() -> std::path::PathBuf {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<std::path::PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Path::new(PROJECT_ROOT)
+            .join("target/briev-test")
+            .join(format!("{}-{}", std::process::id(), nanos))
+            .join("endprogram")
+    })
+    .clone()
+}
+
 /// Build `src` with brievc and run it, returning (stdout, exit code).
 ///
 /// `brievc build` links a runnable program on its own (the cli_args helper
@@ -28,9 +51,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// keeps the test about exit status rather than about linking.
 fn build_and_run(name: &str, src: &str) -> (String, i32) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_endprogram")
-        .join(name);
+    let out_dir = scratch_root().join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join(format!("{name}.bv"));

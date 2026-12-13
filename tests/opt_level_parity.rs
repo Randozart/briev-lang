@@ -8,6 +8,8 @@
 //! tier1 fixture. Library-surface fixtures (export defns, no entry) are
 //! skipped by construction, not by a list.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -169,7 +171,7 @@ fn program_fixtures() -> Vec<String> {
 #[test]
 fn optimization_levels_agree() {
     let brievc = PathBuf::from(env!("CARGO_BIN_EXE_brievc"));
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("opt_level_parity");
+    let scratch = common::scratch_root("opt_level_parity").join("opt_level_parity");
     let full = std::env::var("OPT_MATRIX_FULL").is_ok();
     let names: Vec<String> = if full {
         program_fixtures()
