@@ -238,3 +238,39 @@ Two measurement lessons, both recorded because they nearly produced a false clai
 2. **`readme_benchmarks.py` requires a markdown table**, not the harness's
    box-drawing output: it reported "only 0 table rows, floor 8" for the raw table,
    which is exactly the positive-floor behaviour that gate is supposed to have.
+
+## Outcome
+
+| commit | what |
+|---|---|
+| `8838e8bfe` | integer division guard (runtime) + literal-zero rejection (compile time) + 4 gate arms + disproofs |
+| `c8cfe6176` | Stage B disproof: the float guard blocked vectorisation, not a fold; SPEC stands |
+| `1e0b09c46` | corrected mechanism in SPEC/emitter/interpreter; Stage C diagnosis in BUGS.md |
+| `b901da4e8` | the guard moves `cur_block` — `hash_ops` emitted invalid IR until it did |
+| `8b0ced007` | benchmark showcase from the clean-worktree run |
+| `80d3432b1` | Stage D record |
+| `65166507c` | float-division expectations in `cli_args_test` (main had been red since `b447109bf`) |
+
+Final `bash scripts/gate.sh quick --timeout-seconds 3200`: **pass, 4476/4476, 0
+failed, 3 excluded**. Suite: 46/46 benchmarks build, `nbody_newton` 0.64x of C.
+
+Three things this arc found that were not the work it set out to do, and are worth
+more than the feature:
+
+1. **Main was red.** `tests/cli_args_test.rs` still asserted SIGILL for float
+   division by zero after `b447109bf` changed the rule. The per-commit checklist
+   had been run on the *targeted* suites, which is exactly how a red test survives
+   a "green" commit — the gate is the thing that catches it, and the gate must be
+   run on the shared tree, not only on a clean worktree.
+2. **A gate run is not valid over another session's tree.** The first quick-gate
+   attempt died on `ENOSPC` (`/scratch` 100% full) and the suite's first run
+   reported a concurrent `cargo build` as a 3.3x compiler regression. Both are
+   measurements of the machine, not of the code.
+3. **The guard had to move `cur_block`.** A helper that opens a basic block owes
+   the emitter the fact that it did. This is Golden Rule 26 applied to control
+   flow, and the suite's build step found it before any showcase published a
+   number.
+
+Open, recorded, not fixed here: `nbody_newton_soa`'s post-loop dominance bug
+(BUGS.md, with the mechanism and next probe); `arg_float` dropping the sign of
+`-0`; the `tier1_corpus_reports_stdout_drift` parallel flake.
