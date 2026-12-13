@@ -202,3 +202,39 @@ red trains people to ignore gates.
 | `division_semantics_tests::*` (interpreter unit tests) | Invariant 1 (interpreter) |
 | `benchmark_compile` | Stage C |
 | `readme_benchmarks` + `run_record` | Invariant 5 |
+
+## Stage D — result
+
+Run in a dedicated worktree (`git worktree add --detach /scratch/briev-builds/bench-d
+<sha>`) because the shared worktree had another session's edits in
+`src/backend/llvm/coll_scaffold.rs` and `benchmarks/RUNS.md`; a suite measured over
+foreign edits is not a measurement of this commit.
+
+`BENCH_REPS=1 bash benchmarks/build_and_bench.sh --runtime`, machine otherwise
+idle:
+
+| | Briev | C | ratio |
+|---|---|---|---|
+| `nbody_newton` | 3.5717 s | 5.5519 s | **0.64x (Briev ahead)** |
+| `float_math` | 0.0440 s | 0.0422 s | 1.04x |
+| `nbody_sqrt` | 1.9563 s | 2.4258 s | 0.81x |
+| `kalman_filter_runtime` | 0.4035 s | 0.1909 s | 2.11x |
+| `matrix_pipeline` | 0.2507 s | 0.4730 s | 0.53x |
+
+All 46 benchmarks build (0 build failures — the first run had 5 link failures from
+a shared FFI-cache race with a concurrent build, and one real failure: `hash_ops`
+emitted invalid IR until the guard learned to move `cur_block`). The only failure
+is `nbody_newton_accel` timing out at the 120 s cap, the known open bug.
+
+Success criterion met: `nbody_newton` is at 0.64x of C, i.e. **faster than C**, not
+merely "improved" — and this is the harness's own measurement, not an ad-hoc one.
+
+Two measurement lessons, both recorded because they nearly produced a false claim:
+
+1. **A concurrent `cargo build` inflated the first run's Briev times by 3.3x**
+   (11.55 s for a binary that measures 3.57 s alone), turning a win into "2.04x
+   slower". The results file for that run is kept unedited as the pre-change
+   record; the published file is separate and states the machine was quiet.
+2. **`readme_benchmarks.py` requires a markdown table**, not the harness's
+   box-drawing output: it reported "only 0 table rows, floor 8" for the raw table,
+   which is exactly the positive-floor behaviour that gate is supposed to have.
