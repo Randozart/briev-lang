@@ -186,7 +186,7 @@ def nextest_command(suites, operation):
         return command + ["--message-format", "json"]
     return command + [
         "-j",
-        "4",
+        "8",
         "--retries",
         "0",
         "--no-fail-fast",

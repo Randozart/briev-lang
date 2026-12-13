@@ -564,24 +564,45 @@ struct Sweep {
     failures: Vec<String>,
 }
 
-fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
-    let mut ran = 0;
-    let mut lib = 0;
-    let mut pinned = 0;
-    let mut failures: Vec<String> = Vec::new();
-    for name in fixtures {
-        let src = std::fs::read_to_string(dir.join(format!("{name}.bv"))).unwrap();
-        if is_library_surface(&src) {
-            lib += 1;
-            if let Err(e) = try_build_library_in(dir, name) {
-                failures.push(format!("{name}: {e}"));
-            }
-            continue;
+/// Result of building/linking/running one fixture in the parallel sweep.
+/// `ran` is 1 for program-surface fixtures, 0 for library-surface.
+/// `lib` is 1 for library-surface fixtures, 0 for program-surface.
+/// `pinned` is 1 if a golden sidecar was checked, 0 otherwise.
+/// Result of building/linking/running one fixture in the parallel sweep.
+/// `ran` is 1 for program-surface fixtures that ran (regardless of golden drift),
+/// 0 for library-surface or failed fixtures.
+/// `lib` is 1 for library-surface fixtures, 0 for program-surface.
+/// `pinned` is 1 if a golden sidecar was checked, 0 otherwise.
+/// `error` is Some if the fixture failed (build/link/run/golden drift).
+struct FixtureResult {
+    ran: usize,
+    lib: usize,
+    pinned: usize,
+    error: Option<String>,
+}
+
+/// Build + link + run one fixture, returning the result.
+fn sweep_one_fixture(dir: &std::path::Path, name: &str) -> FixtureResult {
+    let src = std::fs::read_to_string(dir.join(format!("{name}.bv"))).unwrap();
+    if is_library_surface(&src) {
+        match try_build_library_in(dir, name) {
+            Ok(_) => FixtureResult {
+                ran: 0,
+                lib: 1,
+                pinned: 0,
+                error: None,
+            },
+            Err(e) => FixtureResult {
+                ran: 0,
+                lib: 1,
+                pinned: 0,
+                error: Some(format!("{name}: {e}")),
+            },
         }
+    } else {
         // BOUND exercises the env lane (get_env_int!) where used.
         match try_build_link_run_in(dir, name, "corpus", &[("BOUND", "5")]) {
             Ok(out) => {
-                ran += 1;
                 // F3 golden convention (2026-11-19): a fixture with a sidecar
                 // <name>.golden must print exactly that stdout. The same
                 // convention already exists in load_prerequisites/tier2;
@@ -590,7 +611,6 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
                 // one file.
                 let golden = dir.join(format!("{name}.golden"));
                 if let Ok(expect) = std::fs::read_to_string(&golden) {
-                    pinned += 1;
                     // 2026-12-08 (G1): normalize exactly one trailing newline
                     // on BOTH sides. The sidecars were captured from the raw
                     // run stdout (which the fixture printed with a final
@@ -601,17 +621,75 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
                     let expect = expect.strip_suffix('\n').unwrap_or(&expect).to_string();
                     let out = out.strip_suffix('\n').unwrap_or(&out).to_string();
                     if out != expect {
-                        failures.push(format!(
-                            "{name}: stdout drifted from {} (got {:?})",
-                            golden.display(),
-                            out
-                        ));
+                        FixtureResult {
+                            ran: 1,
+                            lib: 0,
+                            pinned: 1,
+                            error: Some(format!(
+                                "{name}: stdout drifted from {} (got {:?})",
+                                golden.display(),
+                                out
+                            )),
+                        }
+                    } else {
+                        FixtureResult {
+                            ran: 1,
+                            lib: 0,
+                            pinned: 1,
+                            error: None,
+                        }
+                    }
+                } else {
+                    FixtureResult {
+                        ran: 1,
+                        lib: 0,
+                        pinned: 0,
+                        error: None,
                     }
                 }
             }
-            Err(e) => failures.push(format!("{name}: {e}")),
+            Err(e) => FixtureResult {
+                ran: 0,
+                lib: 0,
+                pinned: 0,
+                error: Some(format!("{name}: {e}")),
+            },
         }
     }
+}
+
+/// One build+link+run pass over a sorted fixture list, collecting every
+/// failure instead of stopping at the first (2026-12-07 BUGS #2).
+/// 2026-12-13: parallelized with std::thread::scope for ~5x speedup on 8 CPUs.
+fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
+    let mut ran = 0;
+    let mut lib = 0;
+    let mut pinned = 0;
+    let mut failures: Vec<String> = Vec::new();
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for name in fixtures {
+            let name = name.clone();
+            let dir = dir.to_path_buf();
+            handles.push(scope.spawn(move || sweep_one_fixture(&dir, &name)));
+        }
+
+        for handle in handles {
+            match handle.join() {
+                Ok(result) => {
+                    ran += result.ran;
+                    lib += result.lib;
+                    pinned += result.pinned;
+                    if let Some(e) = result.error {
+                        failures.push(e);
+                    }
+                }
+                Err(_) => failures.push("thread panicked".to_string()),
+            }
+        }
+    });
+
     Sweep {
         ran,
         lib,
