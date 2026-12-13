@@ -91,6 +91,9 @@ QUICK_INTEGRATIONS = (
     # 2026-12-13: float division is IEEE (no zero-check), integer still raises;
     # interpreter + emitter arms of the SPEC 2.4 numeric-domain split.
     "float_division_ieee",
+    # 2026-12-13: ratchet on fixed test scratch paths under target/ (a constant
+    # path is shared by every concurrent gate run).
+    "scratch_path_isolation",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",

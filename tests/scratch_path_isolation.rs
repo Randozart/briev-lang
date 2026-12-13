@@ -1,0 +1,151 @@
+// Scratch-path isolation ratchet (plan `.opencode/plans/2026-12-13-scratch-isolation.md`).
+//
+// WHY: a test scratch path is a fact about ONE run, but the harness spelled 41 of
+// them as constants under `target/`. Two gate runs on the same checkout then
+// delete each other's files: `tier1_corpus_reports_stdout_drift` failed inside
+// `gate.sh quick` with `ran == 1` of 2 and the message "thread panicked", while
+// passing alone in 9 s. `tests/daily_use_smoke.rs` now derives its paths from a
+// per-process root.
+//
+// WHAT THIS GATE DOES: holds the line. It reads every `tests/*.rs`, collects the
+// `target/<literal>` scratch prefixes they spell, and fails on any addition to the
+// known set. Converting the remaining files is a separate, incremental job (each
+// needs its own concurrency argument); this gate only makes sure the set cannot
+// grow while that happens.
+//
+// HONEST SCOPE: passing does NOT prove the paths are isolated — it proves the
+// known-list is unchanged. The isolation itself is pinned by
+// `daily_use_smoke::scratch_root_is_private_to_this_process` and by the fact that
+// `daily_use_smoke` no longer appears in this manifest at all.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+/// Prefixes that belong to cargo/tooling rather than test scratch space.
+const BUILD_DIRS: &[&str] = &[
+    "target/release",
+    "target/debug",
+    "target/gate-results",
+    "target/compiler-in-briv",
+];
+
+/// Scratch prefixes present when this gate landed, 2026-12-13. Sorted. Shrinking
+/// this list is progress (delete the entry as you convert a file); growing it is
+/// what the gate exists to stop.
+const KNOWN_SCRATCH: &[&str] = &[
+    "target/benchmark_compile",
+    "target/briev_checkfree_emission",
+    "target/briev_cli_args",
+    "target/briev_defer_tail_call",
+    "target/briev_dir_smoke",
+    "target/briev_dir_smoke_scratch",
+    "target/briev_endprogram",
+    "target/briev_fs_smoke",
+    "target/briev_inferred_output",
+    "target/briev_json_split_large",
+    "target/briev_js_export_boundary",
+    "target/briev_learn_examples",
+    "target/briev_list_each_wasm",
+    "target/briev_mini_cli",
+    "target/briev_no_prelude_boundary",
+    "target/briev_obj_init_wasm32",
+    "target/briev_pgated_term_backend",
+    "target/briev_stdout_flush_tests",
+    "target/briev_tail_expr",
+    "target/briev_tier2",
+    "target/briev_tty_smoke",
+    "target/briev_unused_result_free",
+    "target/bv_stress_findings",
+    "target/bv_stress_tmp",
+    "target/countable_body_foreach",
+    "target/device_register_file_ir",
+    "target/ir_skeleton_control",
+    "target/ir_skeleton_control_tmp",
+    "target/ir_skeleton_tmp",
+    "target/memory-failure",
+    "target/openvino_gate",
+    "target/run_record_cli_test.md",
+    "target/run_record_sandbox_artifacts",
+    "target/run_record_sandbox_test.md",
+    "target/saltpetre-gemm-baseline",
+    "target/saltpetre-gemm-baseline.lock",
+    "target/simulation-failure",
+    "target/xxhash_parity",
+];
+
+/// The number of test files this gate expected to scan when it landed. A sweep
+/// that inspects nothing must fail, not pass (Golden Rule: positive floor).
+const MIN_FILES_SCANNED: usize = 170;
+
+/// Every `target/<literal>` prefix spelled by a test source.
+///
+/// One linear pass over `match_indices`: an earlier version moved a shrinking
+/// slice and re-`find`ed from its start, which is quadratic on a file with many
+/// matches.
+fn scratch_prefixes_in(src: &str) -> Vec<String> {
+    let needle = "join(\"target/";
+    src.match_indices(needle)
+        .filter_map(|(at, matched)| {
+            let after = &src[at + matched.len()..];
+            let end = after.find('"')?;
+            let head = after[..end].split('/').next().unwrap_or("");
+            Some(format!("target/{head}"))
+        })
+        .collect()
+}
+
+/// The scratch prefixes one test file spells, minus the cargo/tooling dirs.
+fn scratch_prefixes_of(path: &Path) -> BTreeSet<String> {
+    let src = std::fs::read_to_string(path).expect("read test source");
+    scratch_prefixes_in(&src)
+        .into_iter()
+        .filter(|prefix| !BUILD_DIRS.contains(&prefix.as_str()))
+        .collect()
+}
+
+/// Fail on any fixed scratch prefix that is not in the manifest, and on a stale
+/// manifest entry whose file no longer spells it.
+#[test]
+fn no_new_fixed_scratch_paths() {
+    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut scanned = 0usize;
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for entry in std::fs::read_dir(&tests_dir).expect("read tests/") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        scanned += 1;
+        found.extend(scratch_prefixes_of(&path));
+    }
+    assert!(
+        scanned >= MIN_FILES_SCANNED,
+        "scratch-path sweep inspected {scanned} test files, floor is {MIN_FILES_SCANNED} — \
+         a gate that scans nothing must not pass"
+    );
+
+    let known: BTreeSet<String> = KNOWN_SCRATCH.iter().map(|s| s.to_string()).collect();
+    let added: Vec<&String> = found.difference(&known).collect();
+    assert!(
+        added.is_empty(),
+        "new fixed scratch path(s) under target/: {added:?}\n\
+         A scratch path is a fact about one run — derive it from a per-process root \
+         (see `scratch_root` in tests/daily_use_smoke.rs) instead of spelling a constant \
+         another concurrent run would share."
+    );
+
+    let stale: Vec<&String> = known.difference(&found).collect();
+    assert!(
+        stale.is_empty(),
+        "manifest entries no longer spelled by any test: {stale:?}\n\
+         Delete them from KNOWN_SCRATCH — a manifest that overstates the debt hides the next addition."
+    );
+
+    // Positive floor on the debt itself: the manifest is not empty, so this test
+    // is exercising the comparison rather than comparing two empty sets.
+    assert!(
+        !known.is_empty() && found.len() >= 30,
+        "sweep found {} prefixes, expected the known debt (>= 30) — the scanner is broken",
+        found.len()
+    );
+}
