@@ -274,3 +274,18 @@ more than the feature:
 Open, recorded, not fixed here: `nbody_newton_soa`'s post-loop dominance bug
 (BUGS.md, with the mechanism and next probe); `arg_float` dropping the sign of
 `-0`; the `tier1_corpus_reports_stdout_drift` parallel flake.
+
+## Postscript: a stale failure report, checked rather than believed
+
+A background suite job finished (exit 124, timeout-killed) reporting six
+benchmarks that "no longer build": `nbody_sqrt_idio`, `sweep_sparse`, `sweep_arr`,
+`hash_ops`, `hash_ops_idio`, `ws_frame`. All six build at HEAD (`8e6ea65db`),
+re-checked individually. The report is from the window before `b901da4e8` — when
+`hash_ops` really did emit invalid IR — overlapping the period when `/scratch` was
+100 % full and any link step could fail for want of disk. Its log is not in
+`benchmarks/RUNS.md` for that run, which is itself the lesson: a job that is killed
+by a timeout reports whatever it had reached, and the run register is the only
+place where "this failed" means "this failure was adjudicated".
+
+Nothing to fix. Recorded so the next reader does not chase six benchmarks that
+build.
