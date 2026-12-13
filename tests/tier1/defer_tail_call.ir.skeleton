@@ -3,10 +3,12 @@
 %HashMap = type { ptr, ptr, ptr, i64, i64 }
 %List = type { { ptr }, i64, i64 }
 %ListBuffer = type { ptr }
+%Mapping = type { ptr, i64 }
 %PiggyBank = type { i64 }
 %RingBuffer = type { [256 x i64], i64, i64 }
 %Slice = type { ptr, i64 }
 %Stack = type { i64, i64 }
+%View = type { ptr, i64 }
 
 declare void @llvm.assume(i1) #1
 declare void @llvm.trap() noreturn
@@ -171,9 +173,23 @@ declare i64 @cpu_count() #135
 declare i64 @pagesize() #136
 @STR_READFILE_ERR = private unnamed_addr constant [15 x i8] c"file not found\00"
 @stdout = external dso_local global ptr
+@AT_FDCWD = constant i64 -100
+@AT_REMOVEDIR = constant i64 512
 @I64_MAX = constant i64 9223372036854775807
 @I64_MIN = constant i64 -9223372036854775808
+@MADV_DONTNEED = constant i64 4
+@MADV_NORMAL = constant i64 0
+@MADV_RANDOM = constant i64 1
+@MADV_WILLNEED = constant i64 3
+@MAP_PRIVATE = constant i64 2
+@MODE_0644 = constant i64 420
+@MODE_0755 = constant i64 493
+@O_CREAT = constant i64 64
+@O_RDONLY = alias i64, i64* @MADV_NORMAL
+@O_TRUNC = alias i64, i64* @AT_REMOVEDIR
+@O_WRONLY = alias i64, i64* @MADV_RANDOM
 @PAGE_SIZE = constant i64 4096
+@PROT_READ = alias i64, i64* @MADV_RANDOM
 @STDOUT_CAP = constant i64 65536
 
 @coll_arena_active = global i64 0
@@ -190,44 +206,54 @@ declare i64 @pagesize() #136
 
 @str.0 = private unnamed_addr constant <{ i64, [1 x i8] }> <{ i64 0, [1 x i8] c"\00" }>, align 8
 @str.1 = private unnamed_addr constant <{ i64, [141 x i8] }> <{ i64 140, [141 x i8] c"a PiggyBank is opaque \e2\80\94 individual elements cannot be read out. Smash it to extract everything at once: `let all: List<K>; all ~<- piggy;`\00" }>, align 8
-@str.2 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"true\00" }>, align 8
-@str.3 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"false\00" }>, align 8
+@str.2 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"Openat\00" }>, align 8
+@str.3 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Read\00" }>, align 8
 @str.4 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Write\00" }>, align 8
-@str.5 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Exit\00" }>, align 8
-@str.6 = private unnamed_addr constant <{ i64, [13 x i8] }> <{ i64 12, [13 x i8] c"ClockGetTime\00" }>, align 8
-@str.7 = private unnamed_addr constant <{ i64, [32 x i8] }> <{ i64 31, [32 x i8] c"briev: required watchdog fired\0a\00" }>, align 8
-@str.8 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"GetCwd\00" }>, align 8
-@str.9 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"ChDir\00" }>, align 8
-@str.10 = private unnamed_addr constant <{ i64, [11 x i8] }> <{ i64 10, [11 x i8] c"SchedYield\00" }>, align 8
-@str.11 = private unnamed_addr constant <{ i64, [82 x i8] }> <{ i64 81, [82 x i8] c"briev: read of an unready event port outside a task - gate the read with ::Ready\0a\00" }>, align 8
-@str.12 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"0\00" }>, align 8
-@str.13 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"1\00" }>, align 8
-@str.14 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"2\00" }>, align 8
-@str.15 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"3\00" }>, align 8
-@str.16 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"4\00" }>, align 8
-@str.17 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"5\00" }>, align 8
-@str.18 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"6\00" }>, align 8
-@str.19 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"7\00" }>, align 8
-@str.20 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"8\00" }>, align 8
-@str.21 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"9\00" }>, align 8
-@str.22 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c".\00" }>, align 8
-@str.23 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"-\00" }>, align 8
-@str.24 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"e\00" }>, align 8
-@str.25 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"-0\00" }>, align 8
-@str.26 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"+0\00" }>, align 8
-@str.27 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"+\00" }>, align 8
-@str.28 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"0.\00" }>, align 8
-@str.29 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"-inf\00" }>, align 8
-@str.30 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"inf\00" }>, align 8
-@str.31 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"nan\00" }>, align 8
-@str.32 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"Prefetch\00" }>, align 8
-@str.33 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Rdtsc\00" }>, align 8
-@str.34 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"inner \00" }>, align 8
-@str.35 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"enterA \00" }>, align 8
-@str.36 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"[deferA]\00" }>, align 8
-@str.37 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"enterB \00" }>, align 8
-@str.38 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"[deferB]\00" }>, align 8
-@str.39 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"|\00" }>, align 8
+@str.5 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Close\00" }>, align 8
+@str.6 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"UnlinkAt\00" }>, align 8
+@str.7 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"MkDirAt\00" }>, align 8
+@str.8 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"FStat\00" }>, align 8
+@str.9 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Mmap\00" }>, align 8
+@str.10 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"Munmap\00" }>, align 8
+@str.11 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"Madvise\00" }>, align 8
+@str.12 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"PRead\00" }>, align 8
+@str.13 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"true\00" }>, align 8
+@str.14 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"false\00" }>, align 8
+@str.15 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Exit\00" }>, align 8
+@str.16 = private unnamed_addr constant <{ i64, [13 x i8] }> <{ i64 12, [13 x i8] c"ClockGetTime\00" }>, align 8
+@str.17 = private unnamed_addr constant <{ i64, [32 x i8] }> <{ i64 31, [32 x i8] c"briev: required watchdog fired\0a\00" }>, align 8
+@str.18 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"GetCwd\00" }>, align 8
+@str.19 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"ChDir\00" }>, align 8
+@str.20 = private unnamed_addr constant <{ i64, [11 x i8] }> <{ i64 10, [11 x i8] c"SchedYield\00" }>, align 8
+@str.21 = private unnamed_addr constant <{ i64, [82 x i8] }> <{ i64 81, [82 x i8] c"briev: read of an unready event port outside a task - gate the read with ::Ready\0a\00" }>, align 8
+@str.22 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"0\00" }>, align 8
+@str.23 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"1\00" }>, align 8
+@str.24 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"2\00" }>, align 8
+@str.25 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"3\00" }>, align 8
+@str.26 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"4\00" }>, align 8
+@str.27 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"5\00" }>, align 8
+@str.28 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"6\00" }>, align 8
+@str.29 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"7\00" }>, align 8
+@str.30 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"8\00" }>, align 8
+@str.31 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"9\00" }>, align 8
+@str.32 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c".\00" }>, align 8
+@str.33 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"-\00" }>, align 8
+@str.34 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"e\00" }>, align 8
+@str.35 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"-0\00" }>, align 8
+@str.36 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"+0\00" }>, align 8
+@str.37 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"+\00" }>, align 8
+@str.38 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"0.\00" }>, align 8
+@str.39 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"-inf\00" }>, align 8
+@str.40 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"inf\00" }>, align 8
+@str.41 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"nan\00" }>, align 8
+@str.42 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"Prefetch\00" }>, align 8
+@str.43 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Rdtsc\00" }>, align 8
+@str.44 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"inner \00" }>, align 8
+@str.45 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"enterA \00" }>, align 8
+@str.46 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"[deferA]\00" }>, align 8
+@str.47 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"enterB \00" }>, align 8
+@str.48 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"[deferB]\00" }>, align 8
+@str.49 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"|\00" }>, align 8
 
 
 define i64 @str_len_bytes(ptr %arg0) local_unnamed_addr #137 {
@@ -957,7 +983,7 @@ define i64 @rt_free(i64 %arg0) local_unnamed_addr #153 {
 
 define i64 @inner() local_unnamed_addr #154 {
   entry:
-  %t897 = bitcast <{ i64, [7 x i8] }>* @str.34 to ptr
+  %t897 = bitcast <{ i64, [7 x i8] }>* @str.44 to ptr
   %t898 = call i64 @print_str(ptr %t899)
   %t900 = add i64 0, 0
   ret i64 %t901
@@ -965,20 +991,20 @@ define i64 @inner() local_unnamed_addr #154 {
 
 define i64 @outer_tail() local_unnamed_addr #155 {
   entry:
-  %t902 = bitcast <{ i64, [8 x i8] }>* @str.35 to ptr
+  %t902 = bitcast <{ i64, [8 x i8] }>* @str.45 to ptr
   %t903 = call i64 @print_str(ptr %t904)
   %t905 = call i64 @inner()
-  %t906 = bitcast <{ i64, [9 x i8] }>* @str.36 to ptr
+  %t906 = bitcast <{ i64, [9 x i8] }>* @str.46 to ptr
   %t907 = call i64 @print_str(ptr %t908)
   ret i64 %t909
 }
 
 define i64 @outer_bind() local_unnamed_addr #156 {
   entry:
-  %t910 = bitcast <{ i64, [8 x i8] }>* @str.37 to ptr
+  %t910 = bitcast <{ i64, [8 x i8] }>* @str.47 to ptr
   %t911 = call i64 @print_str(ptr %t912)
   %t913 = call i64 @inner()
-  %t914 = bitcast <{ i64, [9 x i8] }>* @str.38 to ptr
+  %t914 = bitcast <{ i64, [9 x i8] }>* @str.48 to ptr
   %t915 = call i64 @print_str(ptr %t916)
   ret i64 %t917
 }
@@ -995,7 +1021,7 @@ define void @txn_entry(ptr noundef dereferenceable(8) noalias nocapture align 8 
   ps14:
   call void @llvm.assume(i1 %pi12)
   %t922 = call i64 @outer_tail()
-  %t923 = bitcast <{ i64, [2 x i8] }>* @str.39 to ptr
+  %t923 = bitcast <{ i64, [2 x i8] }>* @str.49 to ptr
   %t924 = call i64 @print_str(ptr %t925)
   %t926 = call i64 @outer_bind()
   %t927 = add i64 0, 0
@@ -1050,7 +1076,7 @@ entry:
 .ssb_entry:
   store i64 1, ptr %any_active_2
   %t939 = call i64 @outer_tail()
-  %t940 = bitcast <{ i64, [2 x i8] }>* @str.39 to ptr
+  %t940 = bitcast <{ i64, [2 x i8] }>* @str.49 to ptr
   %t941 = call i64 @print_str(ptr %t942)
   %t943 = call i64 @outer_bind()
   %t944 = add i64 0, 0
@@ -1125,20 +1151,23 @@ attributes #174 = { nounwind memory(readwrite) }
 !20 = !{!"Int8", !0}
 !21 = !{!"List", !0}
 !22 = !{!"ListBuffer", !0}
-!23 = !{!"PiggyBank", !0}
-!24 = !{!"RingBuffer", !0}
-!25 = !{!"Slice", !0}
-!26 = !{!"Stack", !0}
-!27 = !{!"String", !0}
-!28 = !{!"UInt", !0}
-!29 = !{!"UInt128", !0}
-!30 = !{!"UInt16", !0}
-!31 = !{!"UInt32", !0}
-!32 = !{!"UInt64", !0}
-!33 = !{!"UInt8", !0}
-!34 = !{!"Void", !0}
-!35 = !{!"X86_FP80", !0}
-!36 = distinct !{} ; StateAliasScope
+!23 = !{!"Mapping", !0}
+!24 = !{!"PiggyBank", !0}
+!25 = !{!"Result", !0}
+!26 = !{!"RingBuffer", !0}
+!27 = !{!"Slice", !0}
+!28 = !{!"Stack", !0}
+!29 = !{!"String", !0}
+!30 = !{!"UInt", !0}
+!31 = !{!"UInt128", !0}
+!32 = !{!"UInt16", !0}
+!33 = !{!"UInt32", !0}
+!34 = !{!"UInt64", !0}
+!35 = !{!"UInt8", !0}
+!36 = !{!"View", !0}
+!37 = !{!"Void", !0}
+!38 = !{!"X86_FP80", !0}
+!39 = distinct !{} ; StateAliasScope
 attributes #175 = {
     mustprogress  norecurse  nounwind
 }
