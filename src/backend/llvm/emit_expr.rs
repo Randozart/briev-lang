@@ -12806,6 +12806,13 @@ impl LlvmBackend {
         writeln!(out, "{indent}  call void @llvm.trap()").ok();
         writeln!(out, "{indent}  unreachable").ok();
         writeln!(out, "{indent}{cont}:").ok();
+        // The guard SPLITS the block: from here on the emitter is emitting into
+        // `cont`, not the block it entered. Loop folds read `cur_block` to name
+        // the predecessor they branch from (counter.rs `body_final`/`guard_pred`,
+        // 2026-08-01), so leaving it stale made the latch phi cite a block that
+        // no longer terminates the body — hash_ops emitted "PHI node entries do
+        // not match predecessors" citing `%divcont_43`.
+        self.fun.cur_block = Some(cont);
     }
 
     pub(super) fn coerce_to_i8_bool(
