@@ -1,3 +1,33 @@
+## 2026-12-13 — native integer `/ 0` exits 0 with junk output; the interpreter raises (OPEN)
+
+Found while gating the float-division change (`2026-12-13-float-division-ieee-plan.md`).
+A program that divides an Int by zero and prints the result:
+
+```
+node main [beginprogram][true] {
+    let a: Int = 1; let b: Int = 0;
+    let d: Int = a / b;
+    Print#(d as String);
+    endprogram 0;
+};
+```
+
+builds, runs, **exits 0**, and writes a single NUL byte to stdout. The interpreter
+raises `RuntimeError::DivisionByZero` for the same program. Native `sdiv` by zero
+is UB in LLVM, so the optimiser is free to fold the division to any value — there is
+no guard on the integer path (the backend never had one; the 2026-11-14 guard that
+this session removed covered *float* division only).
+
+Impact: Rule 5 divergence between the reference interpreter and every native build,
+on integer division only. Float division now has a declared, documented answer
+(IEEE `±inf`/`NaN`, SPEC §2.4) and is no longer a divergence.
+
+Fix direction: emit `icmp eq <ty> %den, 0` + a branch to `@llvm.trap` for integer
+`Div`/`Rem` whose divisor is not a known non-zero constant. Cheap — integer
+division is not in an arithmetic hot path that algebraic simplification depends on,
+and the compare cannot block any float transform. A test arm already exists as a
+comment in `tests/float_division_ieee.rs`; enabling it is the gate.
+
 ## 2026-12-13 — `approx` declared a licence no CPU consumer implemented (FIXED)
 
 SPEC §2.4 makes float arithmetic **precise by default** and lets `approx` license

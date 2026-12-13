@@ -1134,30 +1134,12 @@ impl LlvmBackend {
                 // interpreter raises RuntimeError::DivisionByZero; native
                 // codegen must match via @llvm.trap(). Without this, the HIR
                 // and AST emission paths diverge (A/B byte-identity failure).
-                if matches!(op, crate::ast::BinaryOpKind::Div)
-                    && self.float_category_bits(&conv_r.ty).is_some()
-                {
-                    let ty_str = self.llvm_type(&conv_r.ty);
-                    let cmp = self.fun.next_label("cmp");
-                    let divzero = self.fun.next_label("divzero");
-                    let cont = self.fun.next_label("divcont");
-                    writeln!(
-                        out,
-                        "{}  %{} = fcmp oeq {} {}, 0.0",
-                        indent, cmp, ty_str, conv_r.name
-                    )
-                    .ok();
-                    writeln!(
-                        out,
-                        "{}  br i1 %{}, label %{}, label %{}",
-                        indent, cmp, divzero, cont
-                    )
-                    .ok();
-                    writeln!(out, "{}{}:", indent, divzero).ok();
-                    writeln!(out, "{}  call void @llvm.trap()", indent).ok();
-                    writeln!(out, "{}  br label %{}", indent, cont).ok();
-                    writeln!(out, "{}{}:", indent, cont).ok();
-                }
+                // 2026-11-14 added a float div/0 zero-check here (compare +
+                // branch to @llvm.trap) to match the interpreter. 2026-12-13
+                // (plan float-division-ieee): float division by zero is IEEE
+                // (±inf / NaN), the interpreter now agrees, and the check cost
+                // 3.2x — the compare pins the divisor, so `x / (0.5*x)` could not
+                // be simplified. Integer division keeps its own path below.
                 self.emit_normalized_binary_op(out, (&v, indent), op, (&conv_l, &conv_r))
             }
             _ => return None,
@@ -2389,33 +2371,10 @@ impl LlvmBackend {
                     let (l, r) = self
                         .adapt_mixed_float_operands(out, indent, &l, &r)
                         .unwrap_or((l, r));
-                    if matches!(kind, crate::ast::BinaryOpKind::Div)
-                        && self.float_category_bits(&r.ty).is_some()
-                    {
-                        // 2026-11-14 (stability): user-level float div zero-check.
-                        // The interpreter raises RuntimeError::DivisionByZero;
-                        // native codegen must match via @llvm.trap().
-                        let ty_str = self.llvm_type(&r.ty);
-                        let cmp = self.fun.next_label("cmp");
-                        let divzero = self.fun.next_label("divzero");
-                        let cont = self.fun.next_label("divcont");
-                        writeln!(
-                            out,
-                            "{}  %{} = fcmp oeq {} {}, 0.0",
-                            indent, cmp, ty_str, r.name
-                        )
-                        .ok();
-                        writeln!(
-                            out,
-                            "{}  br i1 %{}, label %{}, label %{}",
-                            indent, cmp, divzero, cont
-                        )
-                        .ok();
-                        writeln!(out, "{}{}:", indent, divzero).ok();
-                        writeln!(out, "{}  call void @llvm.trap()", indent).ok();
-                        writeln!(out, "{}  br label %{}", indent, cont).ok();
-                        writeln!(out, "{}{}:", indent, cont).ok();
-                    }
+                    // 2026-12-13 (plan float-division-ieee): no float zero-check.
+                    // IEEE defines the result (±inf / NaN) and the interpreter
+                    // matches; the compare would pin the divisor and block the
+                    // algebra. Integer division keeps its handling elsewhere.
                     self.emit_normalized_binary_op(out, (v, indent), kind, (&l, &r))
                 }
             }
@@ -13163,30 +13122,11 @@ impl LlvmBackend {
             }
             crate::ast::BinaryOpKind::Div => {
                 if is_float {
-                    // 2026-11-14 (stability): interpreter raises RuntimeError::DivisionByZero.
-                    // LLVM must match. Zero-check: fcmp oeq %denom, 0.0 → branch to
-                    // @llvm.trap() (cold, no C dependency). Fresh block labels via
-                    // self.fun.next_label() (bare ids, used as %id in IR).
-                    let cmp = self.fun.next_label("cmp");
-                    let divzero = self.fun.next_label("divzero");
-                    let cont = self.fun.next_label("divcont");
-                    // %cmp = fcmp oeq %denom, 0.0; br i1 %cmp, label %divzero, label %divcont
-                    writeln!(
-                        out,
-                        "{}  {} = fcmp oeq {} {}, 0.0",
-                        indent, cmp, ty_str, r.name
-                    )
-                    .ok();
-                    writeln!(
-                        out,
-                        "{}  br i1 {}, label %{}, label %{}",
-                        indent, cmp, divzero, cont
-                    )
-                    .ok();
-                    writeln!(out, "%{}:", divzero).ok();
-                    writeln!(out, "{}  call void @llvm.trap()", indent).ok();
-                    writeln!(out, "{}  br label %{}", indent, cont).ok();
-                    writeln!(out, "%{}:", cont).ok();
+                    // 2026-11-14 emitted a compare + trap here for parity with
+                    // the interpreter's RuntimeError::DivisionByZero. 2026-12-13
+                    // (plan float-division-ieee): IEEE defines float division by
+                    // zero as ±inf / NaN, the interpreter now agrees, and the
+                    // check cost 3.2x by pinning the divisor. Emit the bare fdiv.
                     writeln!(
                         out,
                         "{}  {} = fdiv{} {} {}, {}",

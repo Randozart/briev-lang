@@ -88,6 +88,9 @@ QUICK_INTEGRATIONS = (
     # Three arms in ~5s: `approx` emits `reassoc contract`, the precise default
     # and `exact` emit nothing, both with positive floors.
     "float_licence",
+    # 2026-12-13: float division is IEEE (no zero-check), integer still raises;
+    # interpreter + emitter arms of the SPEC 2.4 numeric-domain split.
+    "float_division_ieee",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",
