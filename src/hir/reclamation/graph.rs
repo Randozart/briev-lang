@@ -207,9 +207,7 @@ impl Graph {
         self.publication
             .resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
         let constraints = std::mem::take(&mut self.constraints);
-        let mut previous = vec![None; constraints.len()];
-        let mut epoch = 0;
-        while self.propagate_once(&constraints, &mut previous, &mut epoch) {}
+        super::worklist::Worklist::solve(self, &constraints);
         for constraint in &constraints {
             match constraint {
                 Constraint::Syscall(number, args) => {
@@ -248,42 +246,13 @@ impl Graph {
         self.constraints = constraints;
     }
 
-    fn propagate_once(
+    pub(super) fn apply(
         &mut self,
-        constraints: &[Constraint],
-        previous: &mut [Option<(usize, usize, u64)>],
-        epoch: &mut u64,
+        constraint: &Constraint,
+        after: Option<u64>,
+        next_epoch: u64,
+        mut notify: impl FnMut(Node),
     ) -> bool {
-        let mut changed = false;
-        for (constraint, last) in constraints.iter().zip(previous) {
-            let inputs = constraint.inputs(
-                &self.points,
-                &self.constants,
-                &self.inexact_constants,
-                *epoch,
-            );
-            if inputs.is_some() && inputs == *last {
-                continue;
-            }
-            let after = match (*last, inputs) {
-                (Some((a, b, stamp)), Some((x, y, _))) if a == x && b == y => Some(stamp),
-                _ => None,
-            };
-            *last = inputs;
-            if self.apply(constraint, after, *epoch + 1) {
-                changed = true;
-                if matches!(
-                    constraint,
-                    Constraint::Store(..) | Constraint::FieldStore(..) | Constraint::CopyMemory(..)
-                ) {
-                    *epoch += 1;
-                }
-            }
-        }
-        changed
-    }
-
-    fn apply(&mut self, constraint: &Constraint, after: Option<u64>, next_epoch: u64) -> bool {
         match *constraint {
             Constraint::Bitwise(operator, left, right, result) => {
                 self.bitwise_facts(operator, left, right, result)
@@ -305,15 +274,22 @@ impl Graph {
                 refs.subtract(&self.container_storage);
                 self.points[result].union_with(&refs) | self.inexact_constants.insert(result)
             }
-            Constraint::Store(base, value) => storage::store_at(
+            Constraint::Store(base, value) => storage::store_and_notify(
                 &self.points[base],
                 &mut self.memory,
                 &self.points[value],
                 next_epoch,
+                notify,
             ),
             Constraint::CopyMemory(source, target) => {
                 let refs = storage::contents_since(&self.points[source], &self.memory, None, after);
-                storage::store_at(&self.points[target], &mut self.memory, &refs, next_epoch)
+                storage::store_and_notify(
+                    &self.points[target],
+                    &mut self.memory,
+                    &refs,
+                    next_epoch,
+                    notify,
+                )
             }
             Constraint::Syscall(..) => false,
             Constraint::BorrowingSyscall { .. } => false,
@@ -329,6 +305,7 @@ impl Graph {
                     let slot = &mut self.memory[root];
                     if slot.store_field(field, &self.points[value]) {
                         slot.modified = next_epoch;
+                        notify(root);
                         changed = true;
                     }
                 }
