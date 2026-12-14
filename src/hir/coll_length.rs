@@ -47,12 +47,7 @@ impl Track {
 }
 
 pub fn analyze(program: &HirProgram) -> HashSet<(String, String)> {
-    let coll_obj: HashSet<String> = program
-        .type_defs
-        .iter()
-        .filter(|t| t.is_coll)
-        .map(|t| t.name.clone())
-        .collect();
+    let coll_obj = scaffolded_bases(program);
     if coll_obj.is_empty() {
         return HashSet::new();
     }
@@ -62,12 +57,7 @@ pub fn analyze(program: &HirProgram) -> HashSet<(String, String)> {
 }
 
 pub fn analyze_pregrow(program: &HirProgram) -> HashMap<(String, String), i64> {
-    let coll_obj: HashSet<String> = program
-        .type_defs
-        .iter()
-        .filter(|t| t.is_coll)
-        .map(|t| t.name.clone())
-        .collect();
+    let coll_obj = scaffolded_bases(program);
     if coll_obj.is_empty() {
         return HashMap::new();
     }
@@ -91,6 +81,19 @@ fn txns(program: &HirProgram) -> impl Iterator<Item = &super::program::HirCallab
     program.callables.iter().filter(|c| {
         matches!(c.kind, HirCallableKind::Transaction) && c.owner.is_none() && !c.exported
     })
+}
+
+// 2026-12-14: custom arrows need their own length-effect proofs. Until
+// those exist, neither pre-growth nor guard removal can use scaffold deltas.
+fn scaffolded_bases(program: &HirProgram) -> HashSet<String> {
+    program
+        .type_defs
+        .iter()
+        .filter(|t| t.is_coll && !t.op_bindings.iter().any(|b| {
+            matches!(b.as_str(), "ExtractFrom" | "CopyFrom" | "InsertAt")
+        }))
+        .map(|t| t.name.clone())
+        .collect()
 }
 
 fn declared_grow_bases(program: &HirProgram) -> HashSet<String> {
@@ -315,12 +318,22 @@ fn prove_txn(
     let entry: HashMap<String, i64> = tracks.iter().map(|(k, t)| (k.clone(), t.len)).collect();
     walk_body(body, &mut tracks, coll_obj);
 
+    // 2026-12-14: emission keys guard removal by type. Until it keys
+    // by receiver, an unproved sibling must veto the entire type.
+    let mut blocked: HashSet<&str> = state_inits
+        .iter()
+        .filter(|(name, _)| !tracks.contains_key(*name))
+        .map(|(_, (base, _))| base.as_str())
+        .collect();
     let mut out = Vec::new();
     for (name, t) in &tracks {
         if t.known && provably_safe(t, name, body, &entry) {
             out.push((name.clone(), t.base.clone()));
+        } else {
+            blocked.insert(t.base.as_str());
         }
     }
+    out.retain(|(_, base)| !blocked.contains(base.as_str()));
     out
 }
 
@@ -417,7 +430,7 @@ fn walk_stmt(stmt: &HirStmt, tracks: &mut HashMap<String, Track>, coll_obj: &Has
                 }
             }
         }
-        HirStmtKind::ArrowAssign { target, value, .. } => {
+        HirStmtKind::ArrowAssign { target, value, consume } => {
             let lhs_coll = target
                 .as_ref()
                 .and_then(|t| coll_name_of(t))
@@ -432,11 +445,14 @@ fn walk_stmt(stmt: &HirStmt, tracks: &mut HashMap<String, Track>, coll_obj: &Has
                         tr.push();
                     }
                 }
-                (None, Some(v)) => {
+                // 2026-12-14: only direct destructive extraction guarantees a
+                // decrease. A copy or projection cannot license a later push.
+                (None, Some(v)) if *consume && matches!(&value.kind, HirExprKind::Identifier(_)) => {
                     if let Some(tr) = tracks.get_mut(&v) {
                         tr.pop();
                     }
                 }
+                (None, Some(_)) => {}
                 (Some(_), Some(_)) => {
                     for t in tracks.values_mut() {
                         t.fail();

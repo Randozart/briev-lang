@@ -343,7 +343,9 @@ fn synth_init(seq_expr: &str, elem_ty: crate::ast::Type) -> Definition {
     }
 }
 
-/// A synthesized `defn pop() -> T { term data[len-1]; }` member — ExtractFrom.
+/// 2026-12-14: scaffolded ExtractFrom must commit the shorter length before
+/// Term exits. Otherwise balanced drains overrun their proven capacity.
+/// Retire with synthesis when declarations supply the same checked operation.
 /// No auto-shrink (2026-08-15 drain fix): a shrink-when-sparse guard resizes
 /// on every pop in a drain pattern — see `strategy_action`. Shrink stays
 /// explicit (`TrimCap#`, a declared `op Shrink` binding).
@@ -355,14 +357,28 @@ fn synth_pop(seq_expr: &str, elem_ty: crate::ast::Type) -> Definition {
         output_type: Some(OutputType::single(elem_ty.clone())),
         outputs: vec![elem_ty.clone()],
         contract: default_coll_contract(),
-        body: vec![Statement::Term(Some(Expr::Index(
-            Box::new(seq_access(seq_expr)),
-            Box::new(Expr::BinaryOp(
-                crate::ast::BinaryOpKind::Sub,
-                Box::new(Expr::Identifier("len".to_string())),
-                Box::new(Expr::Decimal(1)),
-            )),
-        )))],
+        body: vec![
+            Statement::Guarded(
+                Expr::BinaryOp(
+                    crate::ast::BinaryOpKind::Le,
+                    Box::new(Expr::Identifier("len".into())),
+                    Box::new(Expr::Decimal(0)),
+                ),
+                vec![Statement::Trap],
+            ),
+            Statement::Assign(
+                Expr::Identifier("len".into()),
+                Expr::BinaryOp(
+                    crate::ast::BinaryOpKind::Sub,
+                    Box::new(Expr::Identifier("len".into())),
+                    Box::new(Expr::Decimal(1)),
+                ),
+            ),
+            Statement::Term(Some(Expr::Index(
+                Box::new(seq_access(seq_expr)),
+                Box::new(Expr::Identifier("len".into())),
+            ))),
+        ],
         metadata: Default::default(),
         derivation: None,
         modifiers: vec![],

@@ -51,3 +51,16 @@ Malloc pointer images and tracked remaining lengths use target width. The
 allocator call alone widens its size argument to the allocation ABI. Inline
 generic member bindings preserve the operand representation when the element
 parameter remains abstract, avoiding conversions to an unresolved fallback.
+
+## Extraction and subsequent writes
+
+2026-12-14. Growable collections with synthesized extraction check for an
+empty sequence, decrease the logical count, then read the former last slot.
+Discarding the result preserves the count change. Fixed sequences retain
+their declared extent.
+
+The AST and HIR length analyses credit a direct destructive extraction
+only for scaffolded arrows. User bindings require independent effect
+proofs. Growth guard removal is currently keyed by transaction and base
+type, so an unproved sibling of that type vetoes the shared fact. A
+receiver-specific proof could lift that restriction.

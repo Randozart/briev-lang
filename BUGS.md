@@ -19839,3 +19839,14 @@ declared i8 ABI and check the argument count before reading fastcall slots.
 Go rejects direct conversion of bool to C.int8_t. The Go adapter now
 maps false and true to 0 and 1 before calling the exported function.
 The round trip exercises both inputs against the linked archive.
+
+## 2026-12-14 — collection drain heap corruption and false benchmark wins
+
+Synthesized extraction read the last element without reducing the count.
+A balanced drain omitted the growth guard, writing past the 16-slot buffer
+on iteration 16. Check empty extraction, commit the count before returning,
+and exclude unproved reads, custom arrows and unsafe siblings from the proof.
+
+The old timer accepted crashes as fast runs after an empty five-step check.
+Check both bounds, both subprocess exits and diagnostics, and withhold the
+ratio on failure. The harness returns failure after reporting all rows.

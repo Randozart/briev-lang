@@ -27,6 +27,7 @@ set -euo pipefail
 trap 'pkill -P $$ 2>/dev/null || true' EXIT INT TERM
 cd "$(dirname "$0")/.."
 
+[[ ${BENCH_REPS:-5} =~ ^[1-9][0-9]*$ ]] || { echo "BENCH_REPS must be positive" >&2; exit 1; }
 MODE="all"
 SELECTED_BENCH=""
 FUZZ_N=""
@@ -65,6 +66,10 @@ build_failed() {
     return 1
 }
 record_result() {
+    case "$6" in
+        MATCH|PASS) ;;
+        *) build_failed "$1" || record_build_fail "$1: $6" ;;
+    esac
     RESULTS+=("$1|$2|$3|$4|$5|$6")
 }
 
@@ -295,8 +300,6 @@ build_bench() {
     # the default is 50 M steps and every benchmark is timed 5 repetitions x 2
     # binaries, so the suite is ~2 h BY DESIGN. BENCH_REPS and BENCH_TIME_CAP are
     # the levers; the cap is also the backstop for a wrong bound.
-    local reps="${BENCH_REPS:-5}"
-    local cap="${BENCH_TIME_CAP:-120}"
     local bound="${BOUND:-50000000}"
     if [ -n "${BENCH_BOUND[$name]:-}" ]; then
         bound="${BENCH_BOUND[$name]}"
@@ -312,7 +315,7 @@ build_bench() {
     # ${BENCH_ENV[$name]} -> "BODYCOUNT=2048") is treated by bash as a command
     # name, not an env assignment, so the direct `BOUND=.. $EXP cmd` form
     # fails with "BODYCOUNT=2048: command not found". `env` handles it.
-    env BOUND="$bound" ${BENCH_ENV[$name]:-} ./target/release/brievc build "benchmarks/${name}.bv" \
+    env BOUND="$bound" ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} ./target/release/brievc build "benchmarks/${name}.bv" \
         --out benchmarks --optimize-budget "$budget" $gpu_flag 2>&1 \
         || return 1
 
@@ -407,39 +410,51 @@ build_c() {
 
 # ── TIMING HARNESS ────────────────────────────────────────────────────
 
-TIMER_BIN="/tmp/briev_bench_timer"
-TIMER_SRC="/tmp/briev_bench_timer.c"
-if [ ! -f "$TIMER_BIN" ]; then
-    cat > "$TIMER_SRC" << 'CEOF'
+# 2026-12-14: use a fresh timer in a private directory. Never reuse
+# unchecked binaries or fall back to cleaning the shared temporary root.
+work=$(mktemp -d)
+trap 'pkill -P $$ 2>/dev/null || true; rm -rf -- "$work"' EXIT
+TIMER_BIN="$work/timer"
+cat > "$work/timer.c" << 'CEOF'
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <time.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
 #include <unistd.h>
-int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "usage: %s <cmd...>\n", argv[0]); return 1; }
-    // 2026-07-21: Measure child CPU time (not wall clock) to exclude
-    // fork+exec startup noise. Uses wait4() to get per-child rusage.
-    // Combined with warmup run to preheat cache + dynamic linker.
-    int ws, status; struct rusage wu, mu;
-    // Warmup — fork+exec once, discard timing
-    pid_t wup = fork();
-    if (wup == 0) { freopen("/dev/null", "w", stdout); execvp(argv[1], &argv[1]); _exit(127); }
-    wait4(wup, &ws, 0, &wu);
-    // Measurement — fork+exec again, capture child CPU time
+
+// 2026-07-21: wait4 measures child user CPU only, excluding parent
+// fork/wait. The warmup preheats the dynamic linker and cache.
+static int run(char **argv, struct rusage *usage) {
     pid_t pid = fork();
-    if (pid == 0) { freopen("/dev/null", "w", stdout); execvp(argv[1], &argv[1]); _exit(127); }
-    wait4(pid, &status, 0, &mu);
-    // Report measurement child's user CPU time (excludes warmup, fork, wait)
-    double elapsed = mu.ru_utime.tv_sec + mu.ru_utime.tv_usec / 1e6;
-    printf("%.6f\n", elapsed); fflush(stdout);
+    if (pid < 0) { perror("fork"); return 1; }
+    if (pid == 0) {
+        if (!freopen("/dev/null", "w", stdout)) _exit(126);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int status;
+    pid_t result;
+    do { result = wait4(pid, &status, 0, usage); } while (result < 0 && errno == EINTR);
+    if (result != pid) { perror("wait4"); return 1; }
+    if (WIFSIGNALED(status)) {
+        fprintf(stderr, "%s died from signal %d\n", argv[0], WTERMSIG(status));
+        return 1;
+    }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 1;
+    struct rusage usage;
+    if (run(argv + 1, &usage)) { fputs("warmup failed\n", stderr); return 1; }
+    if (run(argv + 1, &usage)) { fputs("measurement failed\n", stderr); return 1; }
+    printf("%.6f\n", usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6);
+    return 0;
+}
 CEOF
-    gcc -O2 -o "$TIMER_BIN" "$TIMER_SRC" 2>/dev/null
-fi
+gcc -O2 -o "$TIMER_BIN" "$work/timer.c"
+
 
 # ── SIZE-GATED PRECOMPUTE DETECTION ──────────────────────────────────
 
@@ -449,7 +464,7 @@ fi
 is_precompute_ok() {
     local name="$1"
     local briev_bin="benchmarks/${name}"
-    local c_bin="benchmarks/${name}_c"
+    local c_bin="benchmarks/${BRIEV_CROSS_REF[$name]:-$name}_c"
 
     # Optimizer-tagged benchmarks are always precompute_ok
     if [ "${TAG[$name]}" = "optimizer" ]; then
@@ -491,127 +506,92 @@ BRIEV_CROSS_REF["queue_drain_idio"]="queue_drain_sym"
 
 LAST_CORRECTNESS=""
 
-check_correctness() {
-    local name="$1"
-    local briev_bin="benchmarks/${name}"
-
-    local c_bin="benchmarks/${name}_c"
-    local ref_name="${BRIEV_CROSS_REF[$name]:-$name}"
-    local ref_c_bin="benchmarks/${ref_name}_c"
-
-    if [ ! -f "$briev_bin" ]; then
-        echo "  correctness: SKIP (briev binary missing)"
-        LAST_CORRECTNESS="SKIP"
-        return
+# 2026-12-14: share validation and timing across native and derive paths.
+# Check the smoke case and actual geometry. Only compare successful children.
+check_pair() {
+    local name=$1 bin=$2 ref=$3 bound=$4 cap=$5 rc
+    LAST_CORRECTNESS=FAIL
+    echo "  checking BOUND=$bound"
+    # 2026-08-09 (Bug 5): diagnostics must never match as output. Since
+    # 2026-09-30 device timestamps are legitimate Briev stderr telemetry.
+    if ! env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "$cap" "$bin" >"$work/briev" 2>"$work/err"; then
+        echo "  Briev failed or timed out"
+        head -c 200 "$work/err" >&2
+        return 1
     fi
-
-    if [ "$name" != "$ref_name" ] && [ -f "$ref_c_bin" ]; then
-        # Cross-benchmark comparison: compare against another benchmark's C ref
-        :
-    elif [ ! -f "$c_bin" ]; then
-        echo "  correctness: SKIP (binary missing)"
-        LAST_CORRECTNESS="SKIP"
-        return
+    telemetry_only "$work/err" || return 1
+    if ! env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "$cap" "$ref" >"$work/c" 2>"$work/err" || [[ -s "$work/err" ]]; then
+        echo "  C reference failed or timed out"
+        head -c 200 "$work/err" >&2
+        return 1
     fi
-
-    local briev_out c_out briev_err c_err briev_rc c_rc
-    local tdir
-    tdir=$(mktemp -d) || tdir=/tmp
-    # 2026-08-09 (Bug 5): capture STDOUT and STDERR separately. A runtime
-    # error (divide-by-zero, undefined global, ...) prints diagnostics to
-    # stderr; merging it into the compared output let a crashing program
-    # "match" the C reference (deep_recursion printed a divide-by-zero and
-    # reported MATCH). A non-empty stderr / non-zero exit is now FAIL, never
-    # MATCH.
-    #
-    # 2026-09-30: the device runtime emits performance TELEMETRY on stderr
-    # with the `# ` line prefix (`# gpu_time: …`, per-launch Vulkan
-    # timestamps) — that is data for the timing sessions, not an error.
-    # Crash diagnostics never use the `# ` prefix (`briev: dispatch
-    # failed`, driver `[briev_accel/…]` messages, panics), so filtering
-    # `^# ` keeps Bug 5's guarantee while GPU-engaged benchmarks (e.g.
-    # nbody_newton_accel, which started dispatching Vulkan kernels after
-    # the image-aware driver select) no longer false-FAIL on telemetry.
-    env ${BENCH_ENV[$name]:-} BOUND=5 timeout 10 "$briev_bin" >"$tdir/briev.out" 2>"$tdir/briev.err"
-    briev_rc=$?
-    briev_out=$(cat "$tdir/briev.out" 2>/dev/null)
-    # `|| true`: grep exits 1 when stderr is telemetry-only — under
-    # pipefail that must not abort the harness (empty err = PASS path).
-    briev_err=$(grep -v '^# ' "$tdir/briev.err" 2>/dev/null | head -c 200 || true)
-    if [ "$name" != "$ref_name" ] && [ -f "$ref_c_bin" ]; then
-        env ${BENCH_ENV[$name]:-} BOUND=5 timeout 10 "$ref_c_bin" >"$tdir/c.out" 2>"$tdir/c.err"
+    if python3 benchmarks/compare_output.py "$work/briev" "$work/c"; then
+        LAST_CORRECTNESS=MATCH
+        return 0
     else
-        env ${BENCH_ENV[$name]:-} BOUND=5 timeout 10 "$c_bin" >"$tdir/c.out" 2>"$tdir/c.err"
+        rc=$?
+        if (( rc == 2 )); then LAST_CORRECTNESS=MISMATCH; fi
+        return 1
     fi
-    c_rc=$?
-    c_out=$(cat "$tdir/c.out" 2>/dev/null)
-    c_err=$(cat "$tdir/c.err" 2>/dev/null)
-    rm -rf "$tdir"
+}
 
-    # A runtime error on either side is a hard FAIL — never a silent MATCH.
-    if [ "$briev_rc" != "0" ] || [ -n "$briev_err" ]; then
-        echo "  correctness: FAIL (briev runtime error, rc=$briev_rc stderr: \"${briev_err:0:80}\")"
-        LAST_CORRECTNESS="FAIL"
-        return
-    fi
-    if [ "$c_rc" != "0" ] || [ -n "$c_err" ]; then
-        echo "  correctness: FAIL (C reference error, rc=$c_rc stderr: \"${c_err:0:80}\")"
-        LAST_CORRECTNESS="FAIL"
-        return
-    fi
+telemetry_only() {
+    awk '!/^# gpu_time: / {print substr($0,1,200) > "/dev/stderr"; exit 1}' "$1"
+}
 
-    if [ "$briev_out" = "$c_out" ]; then
-        echo "  correctness: MATCH (output: \"${briev_out:0:40}\")"
-        LAST_CORRECTNESS="MATCH"
-        return
-    fi
+time_sample() {
+    local name=$1 bound=$2 bin=$3 side=$4 elapsed
+    elapsed=$(env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "${BENCH_TIME_CAP:-120}" "$TIMER_BIN" "$bin" 2>"$work/err") || {
+        head -c 200 "$work/err" >&2
+        return 1
+    }
+    if [[ $side == C && -s "$work/err" ]]; then return 1; fi
+    telemetry_only "$work/err" || return 1
+    [[ $elapsed =~ ^[0-9]+[.][0-9]+$ ]] || return 1
+    echo "$elapsed"
+}
 
-    # 2026-07-03: Epsilon-based float comparison. C auto-vectorizes,
-    # changing f32 association order. Strict string compare produces
-    # false MISMATCH for values differing by ~1e-7.
-    # Compare each line numerically if all lines are floats.
-    local briev_lines c_lines
-    mapfile -t briev_lines <<< "$briev_out"
-    mapfile -t c_lines <<< "$c_out"
-    local n_briev=${#briev_lines[@]}
-    local n_c=${#c_lines[@]}
-    if [ "$n_briev" -ne "$n_c" ]; then
-        echo "  correctness: MISMATCH (line count $n_briev vs $n_c)"
-        LAST_CORRECTNESS="MISMATCH"
+run_pair() {
+    local name=$1 bin=$2 ref=$3 label=$4 bound=$5
+    local reps=${BENCH_REPS:-5} cap=${BENCH_TIME_CAP:-120}
+    if ! check_pair "$name" "$bin" "$ref" 5 10 ||
+       ! check_pair "$name" "$bin" "$ref" "$bound" "$cap"; then
+        echo "  correctness: $LAST_CORRECTNESS"
+        record_result "$name" "" "" "" "" "$LAST_CORRECTNESS"
         return
     fi
-    local all_float=true
-    local i
-    local re='^-?[0-9]+\.[0-9]+$'
-    for ((i=0; i<n_briev; i++)); do
-        if ! [[ "${briev_lines[$i]}" =~ $re ]] || ! [[ "${c_lines[$i]}" =~ $re ]]; then
-            all_float=false
-            break
-        fi
-    done
-    if [ "$all_float" = false ]; then
-        echo "  correctness: MISMATCH"
-        echo "    briev: \"${briev_out:0:60}\""
-        echo "    c:     \"${c_out:0:60}\""
-        LAST_CORRECTNESS="MISMATCH"
+    if [[ $label == precomputed ]]; then
+        record_result "$name" precomputed "" "" "" MATCH
         return
     fi
-    # All lines are floats — compare with epsilon
-    local eps=0.00001
-    for ((i=0; i<n_briev; i++)); do
-        local diff
-        diff=$(LC_ALL=C python3 -c "b=${briev_lines[$i]}; c=${c_lines[$i]}; print('{:.15e}'.format(abs(b - c)))" 2>/dev/null)
-        in_range=$(LC_ALL=C python3 -c "d=${diff}; print('yes' if d < $eps else 'no')" 2>/dev/null)
-        if [ -z "$diff" ] || [ "$in_range" != "yes" ]; then
-            echo "  correctness: MISMATCH (float diff $diff > $eps)"
-            echo "    briev: \"${briev_out:0:60}\""
-            echo "    c:     \"${c_out:0:60}\""
-            LAST_CORRECTNESS="MISMATCH"
+    if [[ $CORRECTNESS_ONLY == true ]]; then
+        record_result "$name" "" "" "" "" MATCH
+        return
+    fi
+    local i bt ct sum=0 csum=0
+    for ((i=0;i<reps;i++)); do
+        if ! bt=$(time_sample "$name" "$bound" "$bin" "$label") ||
+           ! ct=$(time_sample "$name" "$bound" "$ref" C); then
+            echo "  timing failed at BOUND=$bound, pair $((i+1))"
+            record_result "$name" "" "" "" "" FAIL
             return
         fi
+        sum=$(bc <<<"$sum + $bt")
+        csum=$(bc <<<"$csum + $ct")
     done
-    echo "  correctness: MATCH (output: \"${briev_out:0:40}\")"
-    LAST_CORRECTNESS="MATCH"
+    local avg cavg ratio winner
+    avg=$(bc <<<"scale=6; $sum / $reps")
+    cavg=$(bc <<<"scale=6; $csum / $reps")
+    if (( $(bc <<<"$sum == 0 || $csum == 0") )); then
+        record_result "$name" "${avg}s" "${cavg}s" N/A "" UNRESOLVED
+        return
+    fi
+    ratio=$(bc <<<"scale=4; $sum / $csum")
+    winner="~tie"
+    if (( $(bc <<<"$sum < $csum") )); then winner=$label; fi
+    if (( $(bc <<<"$sum > $csum") )); then winner=C; fi
+    echo "  $label: ${avg}s  C: ${cavg}s  Ratio: ${ratio}x"
+    record_result "$name" "${avg}s" "${cavg}s" "${ratio}x" "$winner" MATCH
 }
 
 # ── BENCHMARK RUNNER ─────────────────────────────────────────────────
@@ -619,7 +599,6 @@ check_correctness() {
 bench_self_term() {
     local name="$1"
     local briev_bin="benchmarks/${name}"
-    local c_bin="benchmarks/${name}_c"
     # 2026-07-27: Cross-reference C binary — for benchmarks like queue_drain_idio
     # that compare against a different benchmark's C reference (queue_drain_sym_c).
     local ref_name="${BRIEV_CROSS_REF[$name]:-$name}"
@@ -650,80 +629,32 @@ bench_self_term() {
     # 2026-07-24: Multi-language bridge benchmark
     if [ "$name" = "bridge_multi" ]; then
         echo "  Python ctypes + protocol, Node.js koffi + protocol, shell protocol"
+        local verdict=PASS
         local multi_dir="benchmarks/multi_lang"
         if [ -d "$multi_dir" ] && [ -x "$(command -v python3)" ]; then
-            python3 "$multi_dir/bench_multi_lang.py" 2>&1 | sed 's/^/    /'
+            python3 "$multi_dir/bench_multi_lang.py" 2>&1 | sed 's/^/    /' || verdict=FAIL
         else
             echo "  SKIP — no Python"
+            verdict=FAIL
         fi
         if [ -d "$multi_dir" ] && [ -x "$(command -v node)" ]; then
             # 2026-08-01: Guard against node bench failure (missing koffi) —
             # under `set -e` a failing node bench aborted the whole suite before
             # the summary table. A broken benchmark must not kill the run.
-            node "$multi_dir/bench_node.mjs" 2>&1 | sed 's/^/    /' || echo "    SKIP — node bench failed (missing koffi?)"
+            node "$multi_dir/bench_node.mjs" 2>&1 | sed 's/^/    /' || verdict=FAIL
         else
             echo "  SKIP — no Node.js"
+            verdict=FAIL
         fi
         if [ -d "$multi_dir" ] && [ -x "$(command -v bash)" ] && [ -x "$multi_dir/bench_shell.sh" ]; then
-            bash "$multi_dir/bench_shell.sh" 2>&1 | sed 's/^/    /'
+            bash "$multi_dir/bench_shell.sh" 2>&1 | sed 's/^/    /' || verdict=FAIL
+        else
+            verdict=FAIL
         fi
-        record_result "$name" "done" "" "" "" "PASS"
+        record_result "$name" "done" "" "" "" "$verdict"
         return
     fi
 
-    # Check for precomputed
-    if is_precompute_ok "$name"; then
-        local briev_text=0
-        local c_text=1
-    if command -v size &>/dev/null; then
-        if [ -f "$briev_bin" ]; then
-            briev_text=$(size "$briev_bin" 2>/dev/null | tail -1 | awk '{print $1}')
-        fi
-        if [ -f "$ref_c_bin" ]; then
-            c_text=$(size "$ref_c_bin" 2>/dev/null | tail -1 | awk '{print $1}')
-        fi
-    fi
-    if [ -f "$briev_bin" ]; then
-        echo "  briev binary: ${briev_text:-0}B  (precompute_ok — skip runtime)"
-    else
-        echo "  briev binary: (no binary — linking issue)"
-    fi
-    echo "  c binary:     ${c_text:-0}B"
-        check_correctness "$name"
-        record_result "$name" "precomputed" "" "" "" "$LAST_CORRECTNESS"
-        return
-    fi
-
-    if [ ! -f "$briev_bin" ]; then
-        echo "  SKIP — no briev binary (linking issue)"
-        record_result "$name" "SKIP" "" "" "" "SKIP"
-        return
-    fi
-    # 2026-07-18: Cross-benchmark reference check
-    if [ "$name" != "$ref_name" ] && [ -f "$ref_c_bin" ]; then
-        # Cross-benchmark: C ref exists under a different name
-        :
-    elif [ ! -f "$c_bin" ]; then
-        echo "  SKIP — no C binary"
-        record_result "$name" "SKIP" "" "" "" "SKIP"
-        return
-    fi
-
-    if [ "$CORRECTNESS_ONLY" = true ]; then
-        check_correctness "$name"
-        record_result "$name" "" "" "" "" "$LAST_CORRECTNESS"
-        return
-    fi
-
-    local briev_sum=0; local briev_min=999999; local briev_max=0
-    local c_sum=0
-
-    # 2026-12-12 (measured: benchmarks/results/2026-12-12-runtime-cost-budget.md):
-    # the default is 50 M steps and every benchmark is timed 5 repetitions x 2
-    # binaries, so the suite is ~2 h BY DESIGN. BENCH_REPS and BENCH_TIME_CAP are
-    # the levers; the cap is also the backstop for a wrong bound.
-    local reps="${BENCH_REPS:-5}"
-    local cap="${BENCH_TIME_CAP:-120}"
     local bound="${BOUND:-50000000}"
     if [ -n "${BENCH_BOUND[$name]:-}" ]; then
         bound="${BENCH_BOUND[$name]}"
@@ -736,48 +667,13 @@ bench_self_term() {
         esac
     fi
 
-    for i in $(seq 1 "${BENCH_REPS:-5}"); do
-        local bt ct
-        bt=$(env ${BENCH_ENV[$name]:-} BOUND="$bound" timeout "$cap" "$TIMER_BIN" "$briev_bin") || true
-        ct=$(env ${BENCH_ENV[$name]:-} BOUND="$bound" timeout "$cap" "$TIMER_BIN" "$ref_c_bin") || true
-        # 2026-12-12: a capped run is not a number. Record it and keep going.
-        if [ -z "$bt" ] || [ -z "$ct" ]; then
-            echo "  TIMEOUT — no number at BOUND=${bound} within ${cap}s"
-            record_result "$name" "TIMEOUT" "TIMEOUT" "N/A" "TIMEOUT" "SKIP"
-            record_build_fail "$name: TIMEOUT (>${cap}s at BOUND=${bound})"
-            return
-        fi
-        briev_sum=$(echo "$briev_sum + $bt" | bc)
-        c_sum=$(echo "$c_sum + $ct" | bc)
-        if (( $(echo "$bt < $briev_min" | bc -l) )); then briev_min=$bt; fi
-        if (( $(echo "$bt > $briev_max" | bc -l) )); then briev_max=$bt; fi
-    done
-
-    local briev_avg=$(echo "scale=4; $briev_sum / $reps" | bc)
-    local c_avg=$(echo "scale=4; $c_sum / $reps" | bc)
-
-    local winner="—"
-    local ratio="N/A"
-    if [ "$c_avg" != "0.0000" ] && [ "$briev_avg" != "0.0000" ]; then
-        ratio=$(echo "scale=2; $briev_avg / $c_avg" | bc)
-        if (( $(echo "$ratio < 1.0" | bc -l) )); then
-            winner="Briev"
-        elif (( $(echo "$ratio > 1.0" | bc -l) )); then
-            winner="C"
-        else
-            winner="~tie"
-        fi
-    elif [ "$briev_avg" = "0.0000" ] && [ "$c_avg" != "0.0000" ]; then
-        ratio="Briev wins (O(1) fold)"
-        winner="Briev"
+    local label=Briev
+    if build_failed "$ref_name"; then
+        record_result "$name" "" "" "" "" FAIL
+        return
     fi
-
-    echo "  Briev: ${briev_avg}s  (min ${briev_min}s, max ${briev_max}s)"
-    echo "  C:     ${c_avg}s"
-    echo "  Ratio: ${ratio}x  →  ${winner} wins"
-
-    check_correctness "$name"
-    record_result "$name" "${briev_avg}s" "${c_avg}s" "${ratio}x" "$winner" "$LAST_CORRECTNESS"
+    if is_precompute_ok "$name"; then label=precomputed; fi
+    run_pair "$name" "$briev_bin" "$ref_c_bin" "$label" "$bound"
 }
 
 # ── DERIVE BENCHMARK TIMING ───────────────────────────────────────────
@@ -803,77 +699,7 @@ bench_derive_self_term() {
         return
     fi
 
-    if [ "$CORRECTNESS_ONLY" = true ]; then
-        # Check MCMC output against C reference
-        local mcmc_out c_out
-        mcmc_out=$(BOUND=5 timeout 10 "$mcmc_bin" 2>&1 || echo "__FAIL__")
-        c_out=$(BOUND=5 timeout 10 "$c_bin" 2>&1 || echo "__FAIL__")
-        if [ "$mcmc_out" = "$c_out" ]; then
-            echo "  correctness: MATCH"
-            record_result "$name" "" "" "" "" "MATCH"
-        else
-            echo "  correctness: MISMATCH (mcmc='${mcmc_out:0:40}' c='${c_out:0:40}')"
-            record_result "$name" "" "" "" "" "MISMATCH"
-        fi
-        return
-    fi
-
-    local mcmc_sum=0; local mcmc_min=999999; local mcmc_max=0
-    local c_sum=0
-
-    for i in $(seq 1 "${BENCH_REPS:-5}"); do
-        local mt ct
-        mt=$(env BOUND=50000000 timeout "${BENCH_TIME_CAP:-120}" "$TIMER_BIN" "$mcmc_bin") || true
-        ct=$(env BOUND=50000000 timeout "${BENCH_TIME_CAP:-120}" "$TIMER_BIN" "$c_bin") || true
-        if [ -z "$mt" ] || [ -z "$ct" ]; then
-            echo "  TIMEOUT — derive run exceeded ${BENCH_TIME_CAP:-120}s"
-            record_result "$name" "TIMEOUT" "TIMEOUT" "N/A" "TIMEOUT" "SKIP"
-            record_build_fail "$name: TIMEOUT (>${BENCH_TIME_CAP:-120}s, derive)"
-            return
-        fi
-        mcmc_sum=$(echo "$mcmc_sum + $mt" | bc)
-        c_sum=$(echo "$c_sum + $ct" | bc)
-        if (( $(echo "$mt < $mcmc_min" | bc -l) )); then mcmc_min=$mt; fi
-        if (( $(echo "$mt > $mcmc_max" | bc -l) )); then mcmc_max=$mt; fi
-    done
-
-    local reps="${BENCH_REPS:-5}"
-    local mcmc_avg=$(echo "scale=4; $mcmc_sum / $reps" | bc)
-    local c_avg=$(echo "scale=4; $c_sum / $reps" | bc)
-
-    local winner="—"
-    local ratio="N/A"
-    if [ "$c_avg" != "0.0000" ] && [ "$mcmc_avg" != "0.0000" ]; then
-        ratio=$(echo "scale=2; $mcmc_avg / $c_avg" | bc)
-        if (( $(echo "$ratio < 1.0" | bc -l) )); then
-            winner="MCMC"
-        elif (( $(echo "$ratio > 1.0" | bc -l) )); then
-            winner="C"
-        else
-            winner="~tie"
-        fi
-    elif [ "$mcmc_avg" = "0.0000" ] && [ "$c_avg" != "0.0000" ]; then
-        ratio="MCMC wins (O(1) fold)"
-        winner="MCMC"
-    fi
-
-    echo "  MCMC: ${mcmc_avg}s  (min ${mcmc_min}s, max ${mcmc_max}s)"
-    echo "  C:    ${c_avg}s"
-    echo "  Ratio: ${ratio}x  →  ${winner} wins"
-
-    # Check correctness
-    local mcmc_out c_out
-    mcmc_out=$(BOUND=5 timeout 10 "$mcmc_bin" 2>&1 || echo "__FAIL__")
-    c_out=$(BOUND=5 timeout 10 "$c_bin" 2>&1 || echo "__FAIL__")
-    if [ "$mcmc_out" = "$c_out" ]; then
-        echo "  correctness: MATCH"
-        record_result "$name" "${mcmc_avg}s" "${c_avg}s" "${ratio}x" "$winner" "MATCH"
-    else
-        echo "  correctness: MISMATCH"
-        echo "    mcmc: '${mcmc_out:0:60}'"
-        echo "    c:    '${c_out:0:60}'"
-        record_result "$name" "${mcmc_avg}s" "${c_avg}s" "${ratio}x" "$winner" "MISMATCH"
-    fi
+    run_pair "$name" "$mcmc_bin" "$c_bin" MCMC 50000000
 }
 
 # ── FILTER ────────────────────────────────────────────────────────────
@@ -936,7 +762,10 @@ for name in "${BENCHMARKS[@]}"; do
             echo "  BUILD-FAIL: bridge_multi make (recorded — suite continues)"
         fi
     else
-        if ! build_c "$name"; then
+        ref_name="${BRIEV_CROSS_REF[$name]:-$name}"
+        if [[ $MODE == single && $ref_name != "$name" ]]; then
+            build_c "$ref_name" || record_build_fail "$name:C"
+        elif ! build_c "$name"; then
             # C reference missing/stale must never feed a Briev-vs-C ratio.
             record_build_fail "$name:C"
             echo "  BUILD-FAIL: ${name}_c (C reference — comparison skipped)"
@@ -1008,13 +837,15 @@ echo ""
 echo "================================================"
 echo "  SUMMARY"
 echo "================================================"
-echo "  5 iterations per benchmark, avg wall clock via CLOCK_MONOTONIC."
-echo "  BOUND=${bound:-50000000}. Nanosecond-precision fork+exec timing harness."
+echo "  ${BENCH_REPS:-5} samples per timed benchmark, mean child user CPU via wait4."
+echo "  Default BOUND=${BOUND:-50000000}, validated per row."
 echo "  Tags: runtime=FFI in hot loop, optimizer=precompute_ok."
 echo "================================================"
 
 if [ ${#RESULTS[@]} -gt 0 ]; then
     print_summary_table
+else
+    record_build_fail "no benchmark selected"
 fi
 
 # 2026-12-12: one line per benchmark run in benchmarks/RUNS.md, so a number can
@@ -1033,11 +864,11 @@ python3 "$(dirname "$0")/../scripts/run_record.py" \
 if [ ${#BUILD_FAILURES[@]} -gt 0 ]; then
     echo ""
     echo "================================================"
-    echo "  BUILD FAILURES (${#BUILD_FAILURES[@]})"
+    echo "  BENCHMARK FAILURES (${#BUILD_FAILURES[@]})"
     echo "================================================"
     for e in "${BUILD_FAILURES[@]}"; do
         echo "  - $e"
     done
-    echo "  (runs skipped for failed builds; suite still completed.)"
+    echo "  (failed rows have no winner.)"
     exit 1
 fi

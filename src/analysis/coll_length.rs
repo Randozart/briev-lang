@@ -77,13 +77,7 @@ impl Track {
 /// Compute the set of `(txn, coll_obj_type)` pairs whose grow-on-full guard is
 /// provably dead. `items` is the full AST (TypeDefs, state fields, txns).
 pub fn analyze(items: &[TopLevel]) -> HashSet<(String, String)> {
-    let coll_obj: HashSet<String> = items
-        .iter()
-        .filter_map(|it| match it {
-            TopLevel::TypeDef(t) if t.coll => Some(t.name.clone()),
-            _ => None,
-        })
-        .collect();
+    let coll_obj = scaffolded_bases(items);
     if coll_obj.is_empty() {
         return HashSet::new();
     }
@@ -108,13 +102,7 @@ pub fn analyze(items: &[TopLevel]) -> HashSet<(String, String)> {
 /// `max` is an upper bound over all paths (rule: anything unknown fails the
 /// track), so `cap = max >= peak` on every path.
 pub fn analyze_pregrow(items: &[TopLevel]) -> HashMap<(String, String), i64> {
-    let coll_obj: HashSet<String> = items
-        .iter()
-        .filter_map(|it| match it {
-            TopLevel::TypeDef(t) if t.coll => Some(t.name.clone()),
-            _ => None,
-        })
-        .collect();
+    let coll_obj = scaffolded_bases(items);
     if coll_obj.is_empty() {
         return HashMap::new();
     }
@@ -134,6 +122,20 @@ pub fn analyze_pregrow(items: &[TopLevel]) -> HashMap<(String, String), i64> {
         }
     }
     pre_grow
+}
+
+// 2026-12-14: custom arrows need their own length-effect proofs. Until
+// those exist, neither pre-growth nor guard removal can use scaffold deltas.
+fn scaffolded_bases(items: &[TopLevel]) -> HashSet<String> {
+    items
+        .iter()
+        .filter_map(|it| match it {
+            TopLevel::TypeDef(t) if t.coll && !t.body.op_bindings.iter().any(|b| {
+                matches!(b.name.as_str(), "ExtractFrom" | "CopyFrom" | "InsertAt")
+            }) => Some(t.name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Coll bases declaring a custom `op Grow` — pre-grow must not bypass the
@@ -390,12 +392,22 @@ fn prove_txn(
     let entry: HashMap<String, i64> = tracks.iter().map(|(k, t)| (k.clone(), t.len)).collect();
     walk_body(body, &mut tracks, coll_obj);
 
+    // 2026-12-14: emission keys guard removal by type. Until it keys
+    // by receiver, an unproved sibling must veto the entire type.
+    let mut blocked: HashSet<&str> = state_inits
+        .iter()
+        .filter(|(name, _)| !tracks.contains_key(*name))
+        .map(|(_, (base, _))| base.as_str())
+        .collect();
     let mut out = Vec::new();
     for (name, t) in &tracks {
         if t.known && provably_safe(t, name, body, &entry) {
             out.push((name.clone(), t.base.clone()));
+        } else {
+            blocked.insert(t.base.as_str());
         }
     }
+    out.retain(|(_, base)| !blocked.contains(base.as_str()));
     out
 }
 
@@ -510,7 +522,7 @@ fn walk_stmt(stmt: &Statement, tracks: &mut HashMap<String, Track>, coll_obj: &H
                 }
             }
         }
-        Statement::ArrowAssign { target, value, .. } => {
+        Statement::ArrowAssign { target, value, consume } => {
             // Only identifiers that are TRACKED colls count as collection
             // operands — `count` in `queue <- count` is a plain value.
             let lhs_coll = target
@@ -527,12 +539,14 @@ fn walk_stmt(stmt: &Statement, tracks: &mut HashMap<String, Track>, coll_obj: &H
                         tr.push();
                     }
                 }
-                (None, Some(v)) => {
-                    // `<- q` — a discard/extract on q.
+                // 2026-12-14: only direct destructive extraction guarantees a
+                // decrease. A copy or projection cannot license a later push.
+                (None, Some(v)) if *consume && matches!(value.as_ref(), Expr::Identifier(_)) => {
                     if let Some(tr) = tracks.get_mut(&v) {
                         tr.pop();
                     }
                 }
+                (None, Some(_)) => {}
                 (Some(_), Some(_)) => {
                     // coll-to-coll copy (`a <- b`) — unknown length growth.
                     for t in tracks.values_mut() {
@@ -791,7 +805,7 @@ mod tests {
              let q: Q = [0];\n\
              let count: Int = 0;\n\
              node work [count < N][count == N] {\n\
-               <- q;\n\
+               ~<- q;\n\
                q <- count;\n\
                count = count + 1;\n\
                term;\n\
@@ -833,7 +847,7 @@ mod tests {
              let q: Q = [0];\n\
              let count: Int = 0;\n\
              node work [count < N][count == N] {\n\
-               <- q;\n\
+               ~<- q;\n\
                q <- count;\n\
                count = count + 1;\n\
                when count % 100 == 0 { Resize#(q, 64); };\n\
@@ -856,7 +870,7 @@ mod tests {
              let count: Int = 0;\n\
              let done: Int = 0;\n\
              node work [count < N][count == N] {\n\
-               <- q;\n\
+               ~<- q;\n\
                q <- count;\n\
                count = count + 1;\n\
                term;\n\

@@ -11049,7 +11049,7 @@ coll obj Q { data: Ptr<Int>; };
 let q: Q = [0];
 let count: Int = 0;
 node work [count < N][count == N] {
-    <- q;
+    ~<- q;
     q.push(count);
     count = count + 1;
     term;

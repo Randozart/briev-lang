@@ -54,7 +54,7 @@ fn curated_coll_length_parity() {
                let q: Q = [0];\n\
                let count: Int = 0;\n\
                node work [count < N][count == N] {\n\
-                 <- q;\n\
+                 ~<- q;\n\
                  q <- count;\n\
                  count = count + 1;\n\
                  term;\n\
@@ -109,4 +109,90 @@ fn corpus_coll_length_parity() {
         "HIR coll-length mismatches:\n{}",
         mismatches.join("\n")
     );
+}
+
+// 2026-12-14: exercise length and returned values beyond the initial
+// capacity. Keep until both emission routes share native execution tests.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn native_destructive_extraction_updates_length_before_return() {
+    use std::process::Command;
+    let root = Path::new(PROJECT_ROOT);
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("drain.bv");
+    let source = r#"
+import { List } from "std/collections.bv";
+let q: List<Int> = [42];
+let got: Int = 0;
+let count: Int = 0;
+node work [count < 33][count == 33] {
+    got ~<- q;
+    when count == 0 { println!(got); println!(q.Count#()); };
+    q <- count;
+    count = count + 1;
+    when count == 33 { println!(got); println!(q.Count#()); };
+    term;
+};
+"#;
+    for hir in ["0", "1"] {
+        for empty in [false, true] {
+            let input = if empty {
+                source.replace("[42]", "[]")
+            } else {
+                source.to_owned()
+            };
+            std::fs::write(&fixture, input).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+                .current_dir(root)
+                .env("BRIEV_HOME", root)
+                .env("BRIEV_HIR_EMIT", hir)
+                .arg("build")
+                .arg(&fixture)
+                .args(["--stdlib-path", "lib", "--config-dir", "config", "--out"])
+                .arg(work.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let result = Command::new("timeout")
+                .arg("10")
+                .arg(work.path().join("drain"))
+                .output()
+                .unwrap();
+            if empty {
+                use std::os::unix::process::ExitStatusExt;
+                assert_eq!(result.status.signal(), Some(4), "{result:?}");
+            } else {
+                assert!(result.status.success(), "{result:?}");
+                assert_eq!(result.stdout, b"42\n0\n31\n1\n");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_proven_extractions_can_balance_a_push() {
+    for (binding, arrow, extra, expected) in [
+        ("", "~<-", "", true),
+        ("", "<-", "", false),
+        ("op ExtractFrom: peek(#Rh);", "~<-", "", false),
+        ("", "~<-", "r <- 2;", false),
+    ] {
+        let sibling = if extra.is_empty() { "" } else { "let r: Q = [1];" };
+        let src = format!(
+            "coll obj Q {{ data: Ptr<Int>; {binding} }};
+             let q: Q = [0];
+             {sibling}
+             node work [true][true] {{
+                 {arrow} q;
+                 q <- 1;
+                 {extra}
+                 term;
+             }};"
+        );
+        let items = parse(&src);
+        let ast = ast_analyze(&items);
+        let hir = hir_analyze(&lower_program(&items));
+        assert_eq!(ast, hir, "{src}");
+        assert_eq!(ast.contains(&("work".into(), "Q".into())), expected, "{src}");
+    }
 }
