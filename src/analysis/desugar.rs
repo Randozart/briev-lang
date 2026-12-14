@@ -756,6 +756,20 @@ fn collect_enum_variants(
     }
 }
 
+// 2026-12-14 (#239): impl methods need the same post-import resolution as
+// free functions. Retire when all callable bodies share one AST visitor.
+fn rewrite_enum_body(
+    contract: &mut crate::ast::Contract,
+    body: &mut [Statement],
+    enums: &HashMap<String, std::collections::HashSet<String>>,
+) {
+    rewrite_enum_expr(&mut contract.pre_condition, enums);
+    rewrite_enum_expr(&mut contract.post_condition, enums);
+    for stmt in body {
+        rewrite_enum_stmt(stmt, enums);
+    }
+}
+
 fn rewrite_enum_item(
     item: &mut TopLevel,
     enums: &HashMap<String, std::collections::HashSet<String>>,
@@ -763,18 +777,15 @@ fn rewrite_enum_item(
     match item {
         TopLevel::Statement(s) => rewrite_enum_stmt(s, enums),
         TopLevel::Definition(d) | TopLevel::TypeDefOperator(d) => {
-            rewrite_enum_expr(&mut d.contract.pre_condition, enums);
-            rewrite_enum_expr(&mut d.contract.post_condition, enums);
-            for s in d.body.iter_mut() {
-                rewrite_enum_stmt(s, enums);
+            rewrite_enum_body(&mut d.contract, &mut d.body, enums);
+        }
+        TopLevel::Impl(i) => {
+            for method in &mut i.functions {
+                rewrite_enum_body(&mut method.contract, &mut method.body, enums);
             }
         }
         TopLevel::Transaction(t) => {
-            rewrite_enum_expr(&mut t.contract.pre_condition, enums);
-            rewrite_enum_expr(&mut t.contract.post_condition, enums);
-            for s in t.body.iter_mut() {
-                rewrite_enum_stmt(s, enums);
-            }
+            rewrite_enum_body(&mut t.contract, &mut t.body, enums);
         }
         TopLevel::Constant(c) => rewrite_enum_expr(&mut c.expr, enums),
         TopLevel::TypeDef(td) => {
@@ -1187,6 +1198,28 @@ mod tests {
         let mut prog = parse("let v: Float[16];\nasync node go [false][false] { v[1, 2] = 3.0; };");
         let err = rewrite_multi_index(&mut prog).unwrap_err();
         assert!(err.contains("does not carry a shape"), "got: {err}");
+    }
+
+    #[test]
+    fn imported_enum_constructors_in_impl_methods() {
+        let mut items = parse(
+            "type X {}; impl X {
+                defn go(me: X) -> Choice { term Choice.Value(7); };
+                defn empty(me: X) -> Choice { term Choice.Empty; };
+            };",
+        );
+        items.extend(parse("enum Choice { Value(Int), Empty };"));
+        rewrite_enum_variant_access(&mut items).unwrap();
+        let TopLevel::Impl(block) = &items[1] else {
+            panic!("expected impl");
+        };
+        let calls: Vec<_> = block.functions.iter().map(|method| {
+            let Statement::Term(Some(Expr::Call(name, args, _))) = &method.body[0] else {
+                panic!("expected resolved constructor");
+            };
+            (name.as_str(), args.len())
+        }).collect();
+        assert_eq!(calls, [("Choice::Value", 1), ("Choice::Empty", 0)]);
     }
 
     #[test]
