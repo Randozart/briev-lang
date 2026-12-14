@@ -1,0 +1,217 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+obj Monitor {
+    sample: Int;
+    reading: Int;
+    limit: Int;
+    alarm: Bool;
+    playing: Bool;
+
+    txn advance [true][sample >= 0 && sample <= 2] {
+        sample = match sample { 0 => 1, 1 => 2, _ => 0 };
+        reading = match sample { 1 => 82, 2 => 68, _ => 61 };
+        when reading >= limit {
+            alarm = true;
+        }
+        term;
+    }
+
+    txn set_limit(value: Int) [value >= 55 && value <= 90][limit == value] {
+        limit = value;
+        when reading >= limit {
+            alarm = true;
+        }
+        term;
+    }
+
+    txn start_replay [!playing][playing] {
+        playing = true;
+        term;
+    }
+
+    txn stop_replay [playing][!playing] {
+        playing = false;
+        term;
+    }
+
+    txn acknowledge [alarm && reading < limit][!alarm] {
+        alarm = false;
+        term;
+    }
+}
+
+render Monitor {
+    <section class="monitor" aria-labelledby="monitor-title">
+        <header class="monitor-header">
+            <div>
+                <p class="eyebrow"><span class="signal-dot"></span> SENSOR REPLAY</p>
+                <h1 id="monitor-title">Thermal monitor</h1>
+            </div>
+        </header>
+
+        <section class="readout" aria-label="Current temperature">
+            <div>
+                <p class="label">Temperature</p>
+                <div class="temperature"><span id="temperature" b-text="reading"></span><span class="unit">&deg;C</span></div>
+            </div>
+            <div class="status" role="status">
+                <span id="alarm" b-show="alarm">ALARM LATCHED</span>
+                <span class="normal" id="normal" b-show="alarm == false">NO ALARM</span>
+            </div>
+        </section>
+
+        <section class="chart" aria-label="Recent temperature and threshold">
+            <div class="chart-header">
+                <strong>Recent samples</strong>
+                <div class="key"><span class="reading-key">Reading</span><span class="limit-key">Threshold</span></div>
+            </div>
+            <div class="plot">
+                <div class="ticks" aria-hidden="true"><span>95</span><span>70</span><span>45</span></div>
+                <svg viewBox="0 0 100 50" preserveAspectRatio="none" role="img" aria-label="Temperature trace">
+                    <path class="grid" d="M0 0H100 M0 12.5H100 M0 25H100 M0 37.5H100 M0 50H100 M0 0V50 M20 0V50 M40 0V50 M60 0V50 M80 0V50 M100 0V50"></path>
+                    <path class="guide" d="M0 40H100" b-show="limit == 55"></path>
+                    <path class="guide" d="M0 35H100" b-show="limit == 60"></path>
+                    <path class="guide" d="M0 30H100" b-show="limit == 65"></path>
+                    <path class="guide" d="M0 25H100" b-show="limit == 70"></path>
+                    <path class="guide" d="M0 20H100" b-show="limit == 75"></path>
+                    <path class="guide" d="M0 15H100" b-show="limit == 80"></path>
+                    <path class="guide" d="M0 10H100" b-show="limit == 85"></path>
+                    <path class="guide" d="M0 5H100" b-show="limit == 90"></path>
+                    <polyline class="trace" b-show="sample == 0"
+                        points="0,45 8,44 16,42 24,43 32,39 40,40 48,34 56,35 64,31 72,34 80,32 88,35 100,34"></polyline>
+                    <polyline class="trace" b-show="sample == 1"
+                        points="0,44 8,42 16,43 24,39 32,40 40,34 48,35 56,31 64,34 72,26 80,28 88,22 100,13"></polyline>
+                    <polyline class="trace" b-show="sample == 2"
+                        points="0,43 8,39 16,40 24,34 32,35 40,31 48,34 56,26 64,28 72,22 80,13 88,21 100,27"></polyline>
+                </svg>
+            </div>
+            <div class="axis"><span>Older</span><span>Latest</span></div>
+        </section>
+
+        <div class="threshold">
+            <label for="threshold">Alarm threshold</label>
+            <span class="threshold-value"><span id="limit" b-text="limit"></span> &deg;C</span>
+            <input id="threshold" type="range" min="55" max="90" step="5" value="75" b-bind:value="limit" />
+        </div>
+
+        <div class="controls">
+            <button id="ack" b-trigger:click="acknowledge">
+                Acknowledge
+            </button>
+            <button type="button" id="step" b-trigger:click="advance">Next sample</button>
+            <button type="button" id="play" b-show="playing == false" b-trigger:click="start_replay">Play replay</button>
+            <button type="button" id="pause" b-show="playing" b-trigger:click="stop_replay">Pause</button>
+        </div>
+        <span class="clock" aria-hidden="true" b-show="playing" b-trigger:animationiteration="advance"></span>
+    </section>
+}
+
+let chamber: Monitor = Monitor {
+    sample: 0, reading: 61, limit: 75, alarm: false, playing: false,
+};
+
+<view>
+    <main>
+        <chamber />
+    </main>
+</view>
+
+<style>
+    :root {
+        color-scheme: dark;
+        font-family: system-ui, sans-serif;
+        color: #e7f2ef;
+        background: #0c1519;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main {
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 28px;
+        background: radial-gradient(ellipse at 75% 0%, #173537, transparent 70%);
+    }
+    .monitor {
+        width: min(100%, 630px);
+        padding: 30px;
+        border: 1px solid #2c474a;
+        border-radius: 22px;
+        background: #142226;
+        box-shadow: 0 24px 70px #070d1166;
+    }
+    .monitor-header, .readout, .chart-header, .key, .controls {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+    }
+    h1 { margin: 4px 0 0; font-size: clamp(24px, 5vw, 36px); letter-spacing: -.05em; }
+    .eyebrow {
+        color: #8edace;
+        font: 650 12px/1.1 ui-monospace, monospace;
+        letter-spacing: .13em;
+    }
+    .eyebrow { margin: 0; }
+    .signal-dot {
+        display: inline-block;
+        vertical-align: 1px;
+        width: 7px;
+        height: 7px;
+        margin-right: 5px;
+        border-radius: 50%;
+        background: #5aead8;
+        box-shadow: 0 0 14px #5aead8;
+    }
+    .readout { min-height: 121px; margin: 17px 0 15px; }
+    .label { margin: 0; color: #a4b9b9; font-size: 15px; }
+    .temperature { font-size: clamp(51px, 10vw, 72px); font-weight: 650; letter-spacing: -.08em; line-height: 1; }
+    .unit { font-size: .34em; letter-spacing: -.02em; color: #a4b9b9; margin-left: 9px; vertical-align: .9em; }
+    .status span {
+        padding: 8px 10px;
+        border: 1px solid;
+        border-radius: 7px;
+        font: 700 12px ui-monospace, monospace;
+        letter-spacing: .035em;
+    }
+    #alarm { color: #ff9a8b; background: #47272b; }
+    .normal { color: #abe1cb; background: #1c3733; }
+    .chart { padding: 17px 16px 13px; border: 1px solid #294144; border-radius: 12px; background: #0d191d; }
+    .chart-header { margin-bottom: 15px; font-size: 14px; flex-wrap: wrap; }
+    .key { font-size: 12px; color: #a4b9b9; }
+    .key span::before { content: ""; display: inline-block; vertical-align: 3px; width: 13px; margin-right: 5px; border-top: 2px solid; }
+    .reading-key::before { color: #5aead8; }
+    .limit-key::before { color: #ff9a8b; border-top-style: dashed; }
+    .plot { position: relative; margin-left: 28px; }
+    .ticks { position: absolute; inset: -6px auto -6px -28px; display: flex; flex-direction: column; justify-content: space-between; }
+    .ticks, .axis { font: 12px ui-monospace, monospace; color: #91a8a8; }
+    svg { display: block; width: 100%; height: clamp(130px, 28vh, 214px); overflow: visible; }
+    .grid { fill: none; stroke: #284146; stroke-width: 1; vector-effect: non-scaling-stroke; }
+    .guide { fill: none; stroke: #ff9a8b; stroke-width: 1.5; stroke-dasharray: 4 5; vector-effect: non-scaling-stroke; }
+    .trace { fill: none; stroke: #5aead8; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+    .axis { display: flex; justify-content: space-between; margin: 10px 0 0 28px; }
+    .threshold { margin: 24px 0 21px; display: grid; grid-template-columns: 1fr auto; gap: 10px; font-size: 14px; }
+    .threshold-value { color: #ffad9e; font: 650 14px ui-monospace, monospace; }
+    .threshold input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: #ff9a8b; cursor: pointer; }
+    .controls { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
+    button {
+        border: 1px solid #3c5559;
+        border-radius: 8px;
+        background: #213337;
+        color: #e7f2ef;
+        padding: 9px 11px;
+        font: 650 13px system-ui, sans-serif;
+        cursor: pointer;
+    }
+    button:hover { filter: brightness(1.2); }
+    #ack { background: #47272b; border-color: #9c5751; color: #ffb1a3; }
+    button:focus-visible, input:focus-visible { outline: 2px solid #5aead8; outline-offset: 3px; }
+    .clock { position: absolute; animation: sample-clock 1.6s linear infinite; }
+    @keyframes sample-clock { from { opacity: 0; } to { opacity: 0; } }
+    @media (max-width: 500px) {
+        main { padding: 12px; }
+        .monitor { padding: 18px; }
+    }
+</style>
