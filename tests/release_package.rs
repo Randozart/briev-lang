@@ -4,6 +4,8 @@
 //! Exercise the real packager against a small resource tree and build fixture.
 #![cfg(unix)]
 
+mod common;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

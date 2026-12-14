@@ -17,6 +17,7 @@ pub(crate) mod kernel;
 mod logical;
 pub mod loop_engine;
 pub mod normalizer;
+mod overwrite_loop;
 mod reclamation;
 pub mod strategy;
 mod tuple_values;
@@ -1173,6 +1174,23 @@ fn collect_strings_expr(
                 out.push(s_str);
             }
         }
+        // 2026-12-13 (D4): a const string concatenation ("a" + "b") is folded
+        // to its literal at collection time so the interned @str.N exists for
+        // the constant-global emitter to reference. Without this the emitter
+        // falls through to the default "0" → `@S = constant ptr inttoptr(i64 0
+        // to ptr)` → null → segfault on first read.
+        Expr::BinaryOp(BinaryOpKind::Concat, l, r) => {
+            let lit = fold_string_concat(l, r);
+            if let Some(s_str) = lit {
+                if !seen.contains(&s_str) {
+                    seen.insert(s_str.clone());
+                    out.push(s_str);
+                }
+            } else {
+                collect_strings_expr(l, seen, out);
+                collect_strings_expr(r, seen, out);
+            }
+        }
         Expr::BinaryOp(_, l, r) => {
             collect_strings_expr(l, seen, out);
             collect_strings_expr(r, seen, out);
@@ -1301,6 +1319,25 @@ fn collect_strings_expr(
         }
         Expr::UnitLiteral { .. } => {}
     }
+}
+
+/// 2026-12-13 (D4): Fold a string-concat chain of literals to its literal text.
+/// Returns the concatenated string, or None if either side is not a literal.
+/// Handles chains: "a" + "b" + "c" → "abc".
+fn fold_string_concat(l: &Expr, r: &Expr) -> Option<String> {
+    let l_lit = match l {
+        Expr::Quoted(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        Expr::TaggedQuotedLiteral(bytes, _) => String::from_utf8_lossy(bytes).into_owned(),
+        Expr::BinaryOp(BinaryOpKind::Concat, a, b) => fold_string_concat(a, b)?,
+        _ => return None,
+    };
+    let r_lit = match r {
+        Expr::Quoted(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+        Expr::TaggedQuotedLiteral(bytes, _) => String::from_utf8_lossy(bytes).into_owned(),
+        Expr::BinaryOp(BinaryOpKind::Concat, a, b) => fold_string_concat(a, b)?,
+        _ => return None,
+    };
+    Some(format!("{}{}", l_lit, r_lit))
 }
 
 /// LLVM IR backend — the definitive compiler from Briev AST to `.ll`.
@@ -4260,6 +4297,7 @@ impl LlvmBackend {
         // is the frontend proof; this intersection is the backend's
         // emission-fact guard, so a plan/lowering disagreement falls back to
         // the ordinary region handling instead of an unscoped frame.
+        self.ctx.overwrite_loops = analysis.overwrite_loops.clone();
         self.ctx.iteration_regions = analysis
             .reclamation
             .iteration_regions
@@ -5666,6 +5704,14 @@ impl LlvmBackend {
                 // one canonical global + aliases), matching the interned
                 // string-table identity.
                 Expr::Quoted(s) => format!("{}:str:{}", llvm_ty, String::from_utf8_lossy(s)),
+                // 2026-12-13 (D4): a const string concat is deduped by its
+                // folded literal text so identical concats share one @str.N.
+                Expr::BinaryOp(crate::ast::BinaryOpKind::Concat, l, r) => {
+                    match fold_string_concat(l, r) {
+                        Some(s) => format!("{}:str:{}", llvm_ty, s),
+                        None => format!("{}:unresolved:{}", llvm_ty, name),
+                    }
+                }
                 _ => format!("{}:unresolved:{}", llvm_ty, name),
             };
             if let Some(canonical) = dedup_map.get(&key) {
@@ -5743,6 +5789,33 @@ impl LlvmBackend {
                         .position(|c| *c == lit)
                         .unwrap_or(0);
                     format!("@str.{}", si)
+                }
+                // 2026-12-13 (D4): a const string concatenation ("a" + "b") is
+                // folded to its literal at compile time, then interned as a
+                // single @str.N. Without this the match falls through to the
+                // default "0" → `@S = constant ptr inttoptr(i64 0 to ptr)` →
+                // null → segfault on first read. The folded literal is already
+                // in string_constants (collect_strings_expr folds it too).
+                Expr::BinaryOp(crate::ast::BinaryOpKind::Concat, l, r) => {
+                    let lit = fold_string_concat(l, r);
+                    match lit {
+                        Some(s) => {
+                            let si = self
+                                .ctx
+                                .string_constants
+                                .iter()
+                                .position(|c| *c == s)
+                                .unwrap_or(0);
+                            format!("@str.{}", si)
+                        }
+                        None => {
+                            if *ty == Type::float() {
+                                "0.0".to_string()
+                            } else {
+                                "0".to_string()
+                            }
+                        }
+                    }
                 }
                 _ => {
                     if *ty == Type::float() {
@@ -8811,6 +8884,11 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "  entry:").ok();
         self.fun.txn_name = name.to_string();
+        // SPEC §2.4: the internal fold re-emits this txn's body, so it carries
+        // the txn's numeric licence (a folded `approx` sum must stay licensed).
+        self.fun.float_licence = crate::backend::llvm::context::FloatLicence::from_names(
+            txn.modifiers.iter().map(|m| m.name.as_str()),
+        );
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         self.fun.ssa_old_int_regs.clear();
         self.fun.ssa_old_float_regs.clear();

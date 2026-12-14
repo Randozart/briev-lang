@@ -241,12 +241,19 @@ fn resolve_print(name: &str, args: &[Expr]) -> Result<Option<Expr>, String> {
         // Rust-style format string: value arguments follow the literal.
         let (mut parts, used) = expand_format(fmt, &args[1..])?;
         let supplied = args.len() - 1;
+        // 2026-12-12 (D3): an argument the format string does not use is an
+        // ERROR, not a stderr warning plus silent truncation. Rust's
+        // `format_args!` refuses the same call ("argument never used"), and the
+        // failure mode here was indistinguishable from "printed nothing":
+        // `println!("head ", s)` printed `head ` and dropped `s`.
         if supplied > used {
-            eprintln!(
-                "print plugin: warning: {} format-string argument(s) unused in {:?}",
+            return Err(format!(
+                "print! has {} argument(s) the format string does not use: {:?}. \
+                 Add a placeholder for each value ({{}} or {{0}}), or drop the \
+                 extra argument — nothing is printed for an unused value.",
                 supplied - used,
                 String::from_utf8_lossy(fmt)
-            );
+            ));
         }
         stmts.append(&mut parts);
     } else {
@@ -281,6 +288,28 @@ mod tests {
         crate::parser::Parser::new(tokens, source)
             .parse_program()
             .expect("print fixture syntax")
+    }
+
+    /// D3 (2026-12-12): an argument the format string does not use is an
+    /// error, not a stderr warning plus silent truncation. Rust's
+    /// `format_args!` refuses the same call, and the old failure mode was
+    /// indistinguishable from "printed nothing".
+    #[test]
+    fn unused_format_argument_is_an_error() {
+        let mut program = parsed(
+            r#"
+            defn f() { let s: String = "x"; println!("head ", s); };
+        "#,
+        );
+        let err = resolve_prints(&mut program).expect_err("unused argument must be refused");
+        assert!(
+            err.contains("does not use"),
+            "the message must name the problem; got: {err}"
+        );
+        assert!(
+            err.contains("placeholder"),
+            "the message must name the fix; got: {err}"
+        );
     }
 
     #[test]

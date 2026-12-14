@@ -1,0 +1,31 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+obj Reading {
+    sensor: Int;
+    celsius: Int;
+};
+
+defn record(readings: List<Reading>, sensor: Int, celsius: Int)
+    -> List<Reading>
+{
+    let reading = Reading { sensor: sensor, celsius: celsius };
+    readings <- reading;
+    term readings;
+};
+
+node main [beginprogram][true] {
+    let readings: List<Reading> = [];
+    readings = record(readings, 7, 23);
+    let first = readings[0];
+    println!("Sensor {}: {} C", first.sensor, first.celsius);
+    endprogram 0;
+};
+
+test readings_survive_the_call {
+    let readings: List<Reading> = [];
+    readings = record(readings, 7, 23);
+    expect readings[0].sensor == 7;
+    expect readings[0].celsius == 23;
+};

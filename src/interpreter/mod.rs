@@ -2449,8 +2449,12 @@ mod json_interpreter_tests {
     /// and a defn without `term` returned the initial `Int(0)`.
     #[test]
     fn json_arrays_parse_in_the_reference_interpreter() {
+        // 2026-12-12: json.bv's decoder calls `utf8_encode`, which lives in the
+        // cast lane. The compiler's prelude supplies it; this harness builds its
+        // own world from the import list, so the NATIVE lane is named here --
+        // deliberately not in json.bv, which must stay lane-neutral.
         let mut interp = interp_with(
-            "import \"std/collections.bv\";\nimport \"std/iterator.bv\";\nimport \"std/json\";",
+            "import \"std/cast_lanes.bv\";\nimport \"std/collections.bv\";\nimport \"std/iterator.bv\";\nimport \"std/json\";",
         );
         let s = Value::bits(b"[1,2,3]".to_vec());
         let Ok(Value::Sum { name, payload }) = interp.call_function("json_parse", &[s]) else {

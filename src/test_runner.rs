@@ -3,9 +3,8 @@
 // `brievc test` — the Briev-level test runner (tier2 phase 3,
 // docs/plans/2026-10-14-daily-driver-tier2.md).
 //
-// Each `*.bv` file under the path is one test: compile (the same `brievc
-// build --llvm` path users run, via the running executable), link with
-// lib/runtime/briev_rt.c (the benchmark harness's exact clang line), run.
+// Each runnable `*.bv` file is built with `brievc build`, which resolves
+// its native link inputs, and the resulting executable is run.
 // PASS = exit 0, plus a byte-equal stdout match when a sibling `<name>.golden`
 // file exists (the daily_use_smoke golden convention, generalized).
 //
@@ -54,17 +53,18 @@ fn spawn_build(
     exe: &Path,
     bv: &Path,
     scratch: &Path,
-    extra: &[String],
+    dirs: &Directives,
 ) -> Result<BuildOutcome, String> {
-    let out = Command::new(exe)
-        .args([
-            "build",
-            &bv.to_string_lossy(),
-            "--llvm",
-            "--out",
-            &scratch.to_string_lossy(),
-        ])
-        .args(extra)
+    let mut cmd = Command::new(exe);
+    cmd.arg("build").arg(bv).arg("--out").arg(scratch);
+    if !dirs.expect_errors.is_empty() {
+        // Only compiler diagnostics may satisfy EXPECT-ERROR.
+        cmd.arg("--llvm");
+    }
+    // A runnable fixture needs an executable even if its RUN line requests
+    // LLVM output. The native build also leaves the .ll file in scratch.
+    let out = cmd
+        .args(dirs.run_args.iter().filter(|arg| *arg != "--llvm"))
         .output()
         .map_err(|e| format!("spawn brievc build: {e}"))?;
     let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -121,33 +121,8 @@ fn apply_directive(line: &str, d: &mut Directives, stdout: &mut String) {
     }
 }
 
-fn link_and_run(scratch: &Path, name: &str) -> Result<(String, i32), String> {
-    let ll = scratch.join(format!("{name}.ll"));
-    let bin = scratch.join(name);
-    let rt = briev_compiler::resource_root().join("lib/runtime/briev_rt.c");
-    let link = Command::new("clang")
-        .args([
-            "-O3",
-            "-flto",
-            "-march=native",
-            "-ffast-math",
-            "-fdata-sections",
-            "-ffunction-sections",
-            "-Wl,--gc-sections",
-            &ll.to_string_lossy(),
-            &rt.to_string_lossy(),
-            "-o",
-            &bin.to_string_lossy(),
-        ])
-        .output()
-        .map_err(|e| format!("spawn clang: {e}"))?;
-    if !link.status.success() {
-        return Err(format!(
-            "link failed:\n{}",
-            String::from_utf8_lossy(&link.stderr)
-        ));
-    }
-    let run = Command::new(&bin)
+fn run_executable(scratch: &Path, name: &str) -> Result<(String, i32), String> {
+    let run = Command::new(scratch.join(name))
         .output()
         .map_err(|e| format!("run {name}: {e}"))?;
     Ok((
@@ -253,7 +228,7 @@ fn run_program_file(
     dirs: &Directives,
     scratch: &Path,
 ) -> TestOutcome {
-    let build = match spawn_build(exe, bv, scratch, &dirs.run_args) {
+    let build = match spawn_build(exe, bv, scratch, dirs) {
         Ok(b) => b,
         Err(e) => return TestOutcome::new(name, false, e),
     };
@@ -294,10 +269,10 @@ fn check_compile_fail(name: String, dirs: &Directives, build: &BuildOutcome) -> 
     TestOutcome::new(name, true, String::new())
 }
 
-/// A run-pass case: link, run, then check exit code and stdout (inline
+/// A run-pass case: run the executable and check exit code and stdout (inline
 /// directive or sibling `.golden`).
 fn run_program(name: String, bv: &Path, dirs: &Directives, scratch: &Path) -> TestOutcome {
-    let (stdout, code) = match link_and_run(scratch, &name) {
+    let (stdout, code) = match run_executable(scratch, &name) {
         Ok(r) => r,
         Err(e) => return TestOutcome::new(name, false, e),
     };

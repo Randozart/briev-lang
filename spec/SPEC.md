@@ -126,6 +126,24 @@ The compiler reads the whole program — the reactive node DAG, the contracts, t
 
 The **numeric ambiguity pair** `approx` / `exact` (node/txn prefix modifiers, and per-fold statement modifiers `approx foreach` / `exact foreach`) is the second canonical class. Floating-point addition and multiplication are not associative: reassociating a reduction changes its rounding versus source-order evaluation. The default is therefore **precise**: float operations evaluate in source order, and a fold is not reassociated. `approx` declares that the node's numeric result may deviate within floating-point rounding — the fold may be reassociated (a parallel reduction lane). `exact` asserts that the precise sequential result is required: the node's floats are neither reassociated nor contracted, and the parallel fold lane is suppressed. The two contradict and cannot appear together. `exact` is an assertion, not a requirement — the default is already precise. A per-fold declaration overrides the node-level pair for that fold; precedence is `seq` > `exact foreach` > `approx foreach` > node `exact` > node `approx` > precise default (same-level `approx`+`exact` is a contradiction error, at either level). Both are disclosed in diagnostics; neither is a speed keyword, and neither weakens a contract. A float fold is licensed without either keyword only when the compiler *proves* reassociation exact (e.g. bounding facts keep every partial sum representable). *Staged:* the category and its resolution machinery are normative; individual ambiguity keywords are admitted through the process below.
 
+**Float division by zero is IEEE (2026-12-13).** The two numeric domains carry
+different guarantees, because their quotients are different objects:
+
+- **Integer** division and remainder by zero raise `DivisionByZero` (and trap
+  natively). The quotient is undefined, and the hardware raises for free.
+- **Float** division by zero yields IEEE-754's defined results: `±infinity` for a
+  nonzero dividend and `NaN` for `0.0 / 0.0`. It is not an error and there is no
+  runtime check. The check is not merely a few instructions: a compare, branch
+  and trap block between every division is a branch target inside the loop body,
+  which keeps the loop from being vectorised at all. Measured on `nbody_newton`:
+  with the check, 118 scalar and 1 vector division in 1464 instructions; without
+  it, 22 scalar and 25 vector (four-lane) divisions in 669.
+
+A program that requires a finite result says so: `IsFinite#` / `IsNaN#` test the
+value, and a contract asserting finiteness is a fact the compiler may consume
+when optimising. A float result that becomes `NaN` is a value to be checked where
+the author cares, never a trap inside every division.
+
 **The `seq` contract (2026-11-08).** `seq` asserts that the **declared order is part of the observable semantics**:
 
 - On a **declaration** (`seq struct`, `seq let` array): the layout follows declaration order — struct fields in written order; an array laid out sequentially (element `i` at offset `i · sizeof(elem)`), with the compiler's layout optimizations (16-byte array alignment, vec4/pair retyping) disabled for it. Layout pinning is an assertion the compiler checks and honors; it exists because layout is observable across FFI/raw-storage boundaries.
@@ -1610,15 +1628,26 @@ like every other declared trust site.
 > commutativity can be *proven* rather than trusted; the axiom facility stays
 > for the FFI-boundary cases where no body exists to discharge.
 >
-> **Numeric reassociation (2026-11-08).** The float-fold reassociation right
-> is declared at the site by the `approx` ambiguity keyword (§2.4); `exact`
-> asserts precise source-order evaluation. The older `associative` /
-> `fp_math` metadata keys are retired from language use: numeric intent is the
-> `approx`/`exact` keyword pair, never metadata (see
+> **Numeric reassociation (2026-11-08, emission 2026-12-13).** The float-fold
+> reassociation right is declared at the site by the `approx` ambiguity keyword
+> (§2.4); `exact` asserts precise source-order evaluation. The older
+> `associative` / `fp_math` metadata keys are retired from language use: numeric
+> intent is the `approx`/`exact` keyword pair, never metadata (see
 > `docs/architecture/optimization-hints.md`). A D/B
 > A/B (2026-11-08) confirmed the link-time `-ffast-math` flag does not relax
 > emitted IR that lacks instruction fast-math flags, so the precise default
 > holds without either declaration.
+>
+> **Emission (2026-12-13).** The decline above is now implemented rather than
+> implied: a callable declaring `approx` emits its float arithmetic with the
+> `reassoc`/`contract` instruction flags, and every other body (including an
+> `exact` or `seq` one) emits bare operations. Before this, `approx` reached
+> only the GPU planner, so a declared CPU licence had no consumer and no
+> program could express it — measured: **779** flagged float operations under
+> `approx node` versus **0** without, on `nbody_newton`. The licence is a
+> statement of intent, not a speed guarantee: where the loop is not
+> arithmetic-bound it is measurably neutral-to-slower, and the emitter does not
+> trade precision without the author asking.
 
 Inherent implementations may appear only in the target declaration's module. Explicit trait implementations obey ownership coherence: either the trait or target must be locally owned.
 

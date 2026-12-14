@@ -5,6 +5,8 @@
 // behavioural contract: an UNMET post at the term site continues the body
 // (the tail prints); a MET post stops the firing (the tail never runs).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -12,8 +14,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn build_link_run(name: &str, src: &str) -> (String, i32) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_pgated_term_backend")
+    let out_dir = common::scratch_root("briev_pgated_term_backend")
         .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();

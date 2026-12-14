@@ -143,6 +143,7 @@ static cu_stream_create p_cuStreamCreate = NULL;
 static int cu_prepared_context_requested;
 static cu_memcpy_htod_async cu_batch_upload;
 static uint64_t *cu_batch_scalars;
+static unsigned long cu_sync_count;
 
 void briev_cuda_request_prepared_context(int enabled) {
     cu_prepared_context_requested = enabled;
@@ -150,6 +151,18 @@ void briev_cuda_request_prepared_context(int enabled) {
 
 int briev_cuda_can_batch(void) {
     return cu_batch_scalars != NULL;
+}
+
+/// Synchronize the CUDA stream and count the waits that reach the driver.
+///
+/// The count is diagnostic: the runtime prints it on shutdown when verbose,
+/// so an async run can be distinguished from the synchronous control without
+/// a profiler. It is deliberately centralized: every completion boundary must
+/// remain visible and counted, while launch-time waits become conditional.
+static int cuda_sync_stream(void) {
+    if (!p_cuStreamSynchronize || !cu_stream) return 0;
+    cu_sync_count++;
+    return p_cuStreamSynchronize(cu_stream) == CUDA_SUCCESS;
 }
 
 /// One compiled PTX kernel + its device resources.
@@ -296,6 +309,7 @@ static int cuda_open_prepared_context(void) {
 
 static int briev_dev_cuda_init(void) {
     int verbose = g_verbose;
+    cu_sync_count = 0;
     if (!cu_resolve()) {
         return 0;
     }
@@ -484,18 +498,18 @@ static int cuda_enqueue_grid(BrievCudaKernel* k, size_t nx, size_t ny,
 static int cuda_launch_grid(BrievCudaKernel* k, size_t nx, size_t ny,
                             size_t shared_bytes, int sync) {
     if (!cuda_enqueue_grid(k, nx, ny, shared_bytes)) return 0;
-    int rc = p_cuStreamSynchronize(cu_stream);
     if (!sync) {
         // 2026-09-14 (gpu_schedule Phase 2): async submit — the stream
         // orders the kernels; no host wait. The sync happens at download.
         return 1;
     }
-    if (rc != CUDA_SUCCESS && g_verbose) {
-        const char* estr = "?";
-        if (p_cuGetErrorString) p_cuGetErrorString(rc, &estr);
-        fprintf(stderr, "[briev_accel/cuda] cuStreamSynchronize failed: %s (rc %d)\n", estr, rc);
+    if (!cuda_sync_stream()) {
+        if (g_verbose) {
+            fprintf(stderr, "[briev_accel/cuda] cuStreamSynchronize failed\n");
+        }
+        return 0;
     }
-    return rc == CUDA_SUCCESS;
+    return 1;
 }
 
 int briev_cuda_prepare(void *handle, size_t proj_bytes) {
@@ -534,7 +548,7 @@ int briev_cuda_prepare(void *handle, size_t proj_bytes) {
 int briev_cuda_prepared_io(void *handle, size_t offset, void *data, size_t bytes, int upload) {
     BrievCudaKernel *k = handle;
     if (offset > k->bytes || bytes > k->bytes - offset) return 0;
-    if (p_cuStreamSynchronize(cu_stream) != CUDA_SUCCESS) return 0;
+    if (!cuda_sync_stream()) return 0;
     return (upload ? p_cuMemcpyHtoD(k->dev + offset, data, bytes)
                    : p_cuMemcpyDtoH(data, k->dev + offset, bytes)) == CUDA_SUCCESS;
 }
@@ -574,7 +588,7 @@ int briev_cuda_submit_batch(void *owner, const BrievPreparedCommand *commands, s
     while (i < count && cuda_enqueue_prepared(owner, commands + i, cu_batch_scalars + i)) ++i;
     // A failed enqueue may leave a prefix in flight. Drain it before the
     // session can release or reuse the pinned staging slots.
-    return p_cuStreamSynchronize(cu_stream) == CUDA_SUCCESS && i == count;
+    return cuda_sync_stream() && i == count;
 }
 
 typedef struct CUgraph_st *CUgraph;
@@ -639,8 +653,7 @@ void *briev_cuda_record_batch(void *owner, const BrievPreparedCommand *commands,
 int briev_cuda_replay_batch(void *handle) {
     CudaPreparedRecording *recording = handle;
     int launched = recording->launch(recording->executable, cu_stream);
-    int completed = p_cuStreamSynchronize(cu_stream);
-    return launched == CUDA_SUCCESS && completed == CUDA_SUCCESS;
+    return launched == CUDA_SUCCESS && cuda_sync_stream();
 }
 
 void briev_cuda_drop_batch(void *handle) {
@@ -809,9 +822,7 @@ static int briev_dev_cuda_upload_ranges(void* handle, const size_t* dirty,
     if (!k || k->dev == 0 || k->mapped_host == NULL || k->bytes == 0) {
         return 0;
     }
-    if (p_cuStreamSynchronize && cu_stream) {
-        p_cuStreamSynchronize(cu_stream);
-    }
+    if (!cuda_sync_stream()) return 0;
     for (uint32_t r = 0; r < n_dirty; r++) {
         size_t off = dirty[2 * r];
         size_t sz = dirty[2 * r + 1];
@@ -835,9 +846,7 @@ static int briev_dev_cuda_download_dev(void* handle) {
     }
     // 2026-09-14 (gpu_schedule Phase 2): async launches submit without a
     // host wait — drain the stream before reading the results back.
-    if (p_cuStreamSynchronize && cu_stream) {
-        p_cuStreamSynchronize(cu_stream);
-    }
+    if (!cuda_sync_stream()) return 0;
     return p_cuMemcpyDtoH(k->mapped_host, k->dev, k->bytes) == CUDA_SUCCESS;
 }
 
@@ -857,7 +866,7 @@ static int briev_dev_cuda_download_ranges(void* handle,
             return -1;
         }
     }
-    if (p_cuStreamSynchronize(cu_stream) != CUDA_SUCCESS) {
+    if (!cuda_sync_stream()) {
         return -1;
     }
     for (uint32_t i = 0; i < count; i++) {
@@ -885,7 +894,10 @@ static void briev_dev_cuda_destroy_kernel(void* handle) {
 
 static void briev_dev_cuda_shutdown(void) {
     if (cu_stream && p_cuStreamSynchronize) {
-        p_cuStreamSynchronize(cu_stream);
+        cuda_sync_stream();
+        if (g_verbose) {
+            fprintf(stderr, "[briev_accel/cuda] stream synchronizations=%lu\n", cu_sync_count);
+        }
     }
     if (cu_batch_scalars) p_cuMemFreeHost(cu_batch_scalars);
     cu_batch_scalars = NULL;

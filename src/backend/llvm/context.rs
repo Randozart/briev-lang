@@ -155,6 +155,8 @@ pub struct CompilerContext {
     /// the owned-storage pass. Also widens `tail_loop_enabled` to owned-carrying
     /// defns that the carrier-only gate used to exclude.
     pub owned_tail_params: crate::hir::owned_storage::OwnedTailLoopPlan,
+    /// One-output iteration proofs indexed by entry-node name and statement position.
+    pub(crate) overwrite_loops: crate::analysis::reclamation::overwrite_loop::Plan,
     /// 2026-12-05 (#223): the subset of the reclamation plan's
     /// `iteration_regions` that this compilation actually loop-lowered. Those
     /// defns enter/leave the region frame at the loop head/backedge; every
@@ -720,6 +722,7 @@ impl CompilerContext {
             tail_recursive: std::collections::HashSet::new(),
             tail_loop: crate::analysis::tail_recursion::TailLoopPlan::default(),
             owned_tail_params: crate::hir::owned_storage::OwnedTailLoopPlan::new(),
+            overwrite_loops: Default::default(),
             iteration_regions: std::collections::BTreeSet::new(),
             closed_iteration_regions: std::collections::BTreeSet::new(),
             enum_lowering: crate::backend::llvm::enum_lowering::EnumLoweringPlan::default(),
@@ -1237,6 +1240,62 @@ impl WidthChannel {
     }
 }
 
+/// SPEC §2.4 (`approx`/`exact`, the numeric ambiguity pair): the default is
+/// PRECISE — float operations evaluate in source order, so the CPU emitter
+/// writes bare `fadd`/`fmul` and the optimiser may neither reassociate nor
+/// contract them. `approx` on the enclosing node/txn/defn licenses both for
+/// its own float arithmetic.
+///
+/// 2026-12-13: the declaration existed in the spec and the parser, and the GPU
+/// planner consumed it (cooperative float reduce), but the CPU backend had no
+/// consumer at all — so an author who wrote `approx` got strictly-ordered
+/// scalar code with no way to express the licence they had declared. This is
+/// that consumer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FloatLicence {
+    /// Source-order IEEE arithmetic (the default).
+    #[default]
+    Precise,
+    /// `approx`: reassociation and FMA contraction are licensed.
+    Approx,
+}
+
+impl FloatLicence {
+    /// The LLVM instruction flags for a float arithmetic op. Empty for the
+    /// precise default, so the emitted text is unchanged there.
+    pub fn flags(self) -> &'static str {
+        match self {
+            FloatLicence::Precise => "",
+            FloatLicence::Approx => " reassoc contract",
+        }
+    }
+
+    /// The licence a callable's declared modifier names carry. `exact` and the
+    /// absent case are both precise (SPEC §2.4: `exact` is an assertion), and
+    /// `seq` outranks `approx` — it pins the order of effects, so its float
+    /// accumulation stays source-ordered even beside a declared `approx`.
+    pub fn from_names<I, S>(names: I) -> FloatLicence
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut approx = false;
+        for name in names {
+            match name.as_ref() {
+                "approx" => approx = true,
+                // SPEC §2.4 precedence: seq > exact > approx > precise.
+                "exact" | "seq" => return FloatLicence::Precise,
+                _ => {}
+            }
+        }
+        if approx {
+            FloatLicence::Approx
+        } else {
+            FloatLicence::Precise
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FunctionContext {
     // SSA register counters. `txn_counter` is rewound to 0 by every body boundary
@@ -1404,6 +1463,11 @@ pub struct FunctionContext {
     /// 2026-07-27: Name of the transaction/function being compiled.
     /// Used as key for CompilerContext.needs_arena lookup.
     pub txn_name: String,
+    /// SPEC §2.4 numeric ambiguity: `approx` on the enclosing callable is the
+    /// only licence that reaches CPU codegen. `begin_function` resets it to
+    /// the precise default, so a body boundary nobody wired emits bare
+    /// arithmetic (the status quo) instead of silently licensing rounding.
+    pub float_licence: FloatLicence,
     pub returns_i64: bool,
     pub fn_ret_ty: String,
     pub main_body: bool,
@@ -1865,6 +1929,9 @@ impl FunctionContext {
     pub fn begin_function(&mut self) {
         self.txn_counter = 0;
         self.within_counter = 0;
+        // SPEC §2.4: the precise default licenses nothing. A callable that
+        // declares `approx` re-licenses its own float arithmetic below.
+        self.float_licence = FloatLicence::Precise;
         self.value_llvm_ty.clear();
         self.begin_epoch();
     }
@@ -1986,6 +2053,7 @@ impl FunctionContext {
             terminated: false,
             is_task_segment: false,
             txn_name: String::new(),
+            float_licence: FloatLicence::Precise,
             returns_i64: false,
             fn_ret_ty: "void".to_string(),
             main_body: false,

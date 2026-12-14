@@ -13,6 +13,8 @@
 //! header and the chapter links to it. Add a companion when a chapter gains
 //! runnable surface; this test scales by directory, not by list.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -31,8 +33,7 @@ fn has(tool: &str) -> bool {
 /// compare stdout against its sidecar `.golden` (byte-exact).
 fn build_link_run_pin(name: &str) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_learn_examples")
+    let out_dir = common::scratch_root("briev_learn_examples")
         .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();

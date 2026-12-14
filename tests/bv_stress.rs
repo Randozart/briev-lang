@@ -31,10 +31,25 @@
 //!   cargo test --test bv_stress            # per-commit gate
 //!   BRIEV_SEED=42 cargo test --test bv_stress
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
 const PROJECT_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"));
+
+/// Root of this PROCESS's scratch tree under `target/`.
+///
+/// 2026-12-13 (plan 2026-12-13-scratch-isolation): the generator wrote into the
+/// constant `target/bv_stress_tmp`. Two concurrent gate runs share it, one
+/// `remove_dir_all`s while the other is compiling, and
+/// `bv_stress_per_commit` fails on a file that vanished. The pid makes the path a
+/// fact about this process; the timestamp guards pid reuse.
+fn scratch_root() -> std::path::PathBuf {
+    // Delegates to the shared per-process root; the tag keeps this
+    // suite's files apart from the others.
+    common::scratch_root("bv_stress_tmp")
+}
 const TIER1_DIR: &str = "tests/tier1";
 
 /// How many generated programs the per-commit gate drives through all three
@@ -347,7 +362,7 @@ struct NativeRun {
 /// oracles; the hot path links from an already-emitted `.ll` that
 /// `check_validate` produced.
 fn native_run(src: &str, name: &str, link_args: &[&str]) -> Result<NativeRun, String> {
-    let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_tmp");
+    let dir = scratch_root();
     std::fs::create_dir_all(&dir).map_err(|e| format!("tmp dir: {e}"))?;
     let bv_path = dir.join(format!("{name}.bv"));
     std::fs::write(&bv_path, src).map_err(|e| format!("write bv: {e}"))?;
@@ -515,6 +530,21 @@ fn manifest_exists_with_line(manifest: &Path, line: &str) -> bool {
     std::fs::read_to_string(manifest)
         .map(|cur| cur.contains(line))
         .unwrap_or(false)
+}
+
+/// A manifest this test owns, for testing the promotion predicate itself.
+///
+/// `tests/bv_stress_findings.txt` is gitignored (`.gitignore` line 24: `tests/*`),
+/// so a fresh checkout has none — and the positive control below used to require
+/// one, which made it pass only on a machine where a stress run had already
+/// written the file. The subject of that test is `manifest_exists_with_line`,
+/// not the ambient contents of a local ledger.
+fn scratch_manifest(tag: &str, lines: &[&str]) -> std::path::PathBuf {
+    let dir = scratch_root();
+    std::fs::create_dir_all(&dir).expect("create bv_stress scratch");
+    let path = dir.join(format!("manifest-{tag}.txt"));
+    std::fs::write(&path, lines.join("")).expect("write scratch manifest");
+    path
 }
 
 /// Append a line to the manifest (create if missing).
@@ -931,7 +961,7 @@ fn bv_stress_per_commit() {
 /// Returns the emitted `.ll` path. A graceful diagnostic refusal is still a
 /// failure here: the generator only emits programs it believes are valid.
 fn check_validate(src: &str, name: &str) -> Result<std::path::PathBuf, String> {
-    let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_tmp");
+    let dir = scratch_root();
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join(format!("{name}_cv.bv"));
     let _ = std::fs::write(&p, src);
@@ -962,7 +992,7 @@ fn check_validate(src: &str, name: &str) -> Result<std::path::PathBuf, String> {
 /// panic in the compiler). A clean diagnostic (rejected/errored but the
 /// compiler returned normally) is correct behavior, not a find.
 fn mutant_check_crashes(src: &str, name: &str) -> bool {
-    let dir = Path::new(PROJECT_ROOT).join("target/bv_stress_tmp");
+    let dir = scratch_root();
     let _ = std::fs::create_dir_all(&dir);
     let p = dir.join(format!("{name}_mut.bv"));
     let _ = std::fs::write(&p, src);
@@ -1039,11 +1069,11 @@ fn bv_stress_shrinker_never_grows() {
 #[test]
 fn bv_stress_promotion_loop_blocks_on_new_finding() {
     // A finding NOT in the manifest is new -> the gate must fail.
-    let manifest = Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt");
     let fake_line = "999 99 fake-note\n";
+    let manifest = scratch_manifest("new", &["42 2 diff-exit interp=70 native=-1\n"]);
     assert!(
         !manifest_exists_with_line(&manifest, fake_line),
-        "the fake finding must not be in the manifest (precondition)"
+        "an unlisted line must not be found by the promotion predicate"
     );
     let finding = Finding {
         seed: 999,
@@ -1072,15 +1102,12 @@ fn bv_stress_promotion_loop_blocks_on_new_finding() {
 /// passes (no panic). This proves the gate doesn't re-block on known bugs.
 #[test]
 fn bv_stress_promotion_loop_passes_on_known_finding() {
-    let manifest = Path::new(PROJECT_ROOT).join("tests/bv_ststress_findings.txt");
-    // Use a line that IS in the manifest (seed 42, idx 2, from the real findings)
+    // The precondition is about the PREDICATE, not about a local ledger file.
     let known_line = "42 2 diff-exit interp=70 native=-1\n";
+    let manifest = scratch_manifest("known", &[known_line]);
     assert!(
-        manifest_exists_with_line(
-            &Path::new(PROJECT_ROOT).join("tests/bv_stress_findings.txt"),
-            known_line
-        ),
-        "the known finding must be in the manifest (precondition)"
+        manifest_exists_with_line(&manifest, known_line),
+        "a line written to a manifest must be found by the promotion predicate"
     );
     let finding = Finding {
         seed: 42,

@@ -1,4 +1,6 @@
 // D7h: the Node bridge must export, compile, load, and call Briev exports.
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -15,7 +17,7 @@ fn node_export_boundary_runs() {
         return;
     }
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out = Path::new(ROOT).join("target/briev_js_export_boundary");
+    let out = common::scratch_root("briev_js_export_boundary");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
     let bridge = Path::new(ROOT).join("examples/glue-host/bench.bv");

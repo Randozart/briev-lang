@@ -25,6 +25,7 @@
             if (address && size == 0 && !resized) --live;
             return resized;
         }
+        extern void __briev_region_transfer(void *);
         extern void __briev_region_finish(void);
         extern void __briev_region_enter(void *);
         extern void __briev_region_enter_closed(void *, void *);
@@ -83,8 +84,60 @@
             __briev_region_free(unowned);
             return live != 0;
         }
+        static int returned_storage(void) {
+            void *owner[3], *caller[3], *callee[3];
+            __briev_region_enter(owner);
+            void *borrowed = __briev_region_malloc(8);
+            __briev_region_enter(caller);
+            __briev_region_enter(callee);
+            void *fresh = __briev_region_malloc(8);
+            __briev_region_transfer(borrowed);
+            __briev_region_transfer(fresh);
+            __briev_region_leave(callee);
+            if (live != 4) return 30;
+            __briev_region_leave(caller);
+            if (live != 2) return 31;
+            __briev_region_leave(owner);
+            return live != 0;
+        }
+        extern void __briev_region_replace(void *, void *, void *);
+        extern void __briev_region_commit(void *);
+        static int replace_generations(void) {
+            void *parent[3], *kept[3], *batch[3];
+            __briev_region_enter(parent);
+            char *borrowed = __briev_region_malloc(8);
+            __briev_region_enter(kept);
+            __briev_region_enter(batch);
+            char *old = __briev_region_malloc(8);
+            old[1] = 41;
+            __briev_region_replace(kept, batch, old);
+            __briev_region_enter(batch);
+            __briev_region_malloc(8);
+            __briev_region_replace(kept, batch, borrowed);
+            if (old[1] != 41 || live != 6) return 20;
+            __briev_region_enter(batch);
+            char *inner = __briev_region_malloc(8);
+            inner[1] = 42;
+            __briev_region_replace(kept, batch, inner + 1);
+            if (old[1] != 41 || inner[1] != 42 || live != 8) return 21;
+            __briev_region_enter(batch);
+            char *child = __briev_region_malloc(8);
+            child[0] = 43;
+            char **next = __briev_region_malloc(sizeof(*next));
+            *next = child;
+            __briev_region_replace(kept, batch, next);
+            if (live != 6 || **next != 43) return 22;
+            __briev_region_commit(kept);
+            if (live != 6 || **next != 43) return 23;
+            __briev_region_leave(parent);
+            return live != 0;
+        }
         int main(void) {
             void *outer[3], *inner[3], *nested[3];
+            int transfer = returned_storage();
+            if (transfer) return transfer;
+            int generations = replace_generations();
+            if (generations) return generations;
             char *borrowed = __briev_region_malloc(32);
             borrowed[0] = 42;
             __briev_region_enter(outer);

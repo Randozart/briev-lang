@@ -1134,30 +1134,14 @@ impl LlvmBackend {
                 // interpreter raises RuntimeError::DivisionByZero; native
                 // codegen must match via @llvm.trap(). Without this, the HIR
                 // and AST emission paths diverge (A/B byte-identity failure).
-                if matches!(op, crate::ast::BinaryOpKind::Div)
-                    && self.float_category_bits(&conv_r.ty).is_some()
-                {
-                    let ty_str = self.llvm_type(&conv_r.ty);
-                    let cmp = self.fun.next_label("cmp");
-                    let divzero = self.fun.next_label("divzero");
-                    let cont = self.fun.next_label("divcont");
-                    writeln!(
-                        out,
-                        "{}  %{} = fcmp oeq {} {}, 0.0",
-                        indent, cmp, ty_str, conv_r.name
-                    )
-                    .ok();
-                    writeln!(
-                        out,
-                        "{}  br i1 %{}, label %{}, label %{}",
-                        indent, cmp, divzero, cont
-                    )
-                    .ok();
-                    writeln!(out, "{}{}:", indent, divzero).ok();
-                    writeln!(out, "{}  call void @llvm.trap()", indent).ok();
-                    writeln!(out, "{}  br label %{}", indent, cont).ok();
-                    writeln!(out, "{}{}:", indent, cont).ok();
-                }
+                // 2026-11-14 added a float div/0 zero-check here (compare +
+                // branch to @llvm.trap) to match the interpreter. 2026-12-13
+                // (plan float-division-ieee): float division by zero is IEEE
+                // (±inf / NaN), the interpreter now agrees, and the check cost
+                // 3.2x: a compare + branch + trap block between every division is
+                // a branch target, so the loop never vectorised (118 scalar
+                // divisions in 1464 instructions vs 22 scalar + 25 four-lane in
+                // 669). Integer division keeps its own path below.
                 self.emit_normalized_binary_op(out, (&v, indent), op, (&conv_l, &conv_r))
             }
             _ => return None,
@@ -2389,33 +2373,10 @@ impl LlvmBackend {
                     let (l, r) = self
                         .adapt_mixed_float_operands(out, indent, &l, &r)
                         .unwrap_or((l, r));
-                    if matches!(kind, crate::ast::BinaryOpKind::Div)
-                        && self.float_category_bits(&r.ty).is_some()
-                    {
-                        // 2026-11-14 (stability): user-level float div zero-check.
-                        // The interpreter raises RuntimeError::DivisionByZero;
-                        // native codegen must match via @llvm.trap().
-                        let ty_str = self.llvm_type(&r.ty);
-                        let cmp = self.fun.next_label("cmp");
-                        let divzero = self.fun.next_label("divzero");
-                        let cont = self.fun.next_label("divcont");
-                        writeln!(
-                            out,
-                            "{}  %{} = fcmp oeq {} {}, 0.0",
-                            indent, cmp, ty_str, r.name
-                        )
-                        .ok();
-                        writeln!(
-                            out,
-                            "{}  br i1 %{}, label %{}, label %{}",
-                            indent, cmp, divzero, cont
-                        )
-                        .ok();
-                        writeln!(out, "{}{}:", indent, divzero).ok();
-                        writeln!(out, "{}  call void @llvm.trap()", indent).ok();
-                        writeln!(out, "{}  br label %{}", indent, cont).ok();
-                        writeln!(out, "{}{}:", indent, cont).ok();
-                    }
+                    // 2026-12-13 (plan float-division-ieee): no float zero-check.
+                    // IEEE defines the result (±inf / NaN) and the interpreter
+                    // matches; the compare would pin the divisor and block the
+                    // algebra. Integer division keeps its handling elsewhere.
                     self.emit_normalized_binary_op(out, (v, indent), kind, (&l, &r))
                 }
             }
@@ -3641,6 +3602,27 @@ impl LlvmBackend {
         array_reg
     }
 
+    /// The storage address to GEP through when indexing.
+    ///
+    /// A local aggregate binding's operand register holds the loaded VALUE (a
+    /// `load [N x T]`), and a GEP base must be a pointer. Globals already
+    /// carry their address, and state fields are handled by the state-GEP
+    /// branches above, so only a caller-scoped local aggregate needs the slot
+    /// substituted (2026-12-12, D2: local arrays emitted invalid IR).
+    pub(crate) fn index_base_address(&self, obj: &Expr, obj_reg: &TypedRegister) -> String {
+        let value = obj_reg.name.clone();
+        let Expr::Identifier(name) = obj else {
+            return value;
+        };
+        if self.ctx.field_index_map.contains_key(name) {
+            return value; // a %State field: its own branch already ran
+        }
+        if !matches!(self.fun.let_binding_types.get(name), Some(Type::Vector(..))) {
+            return value; // scalar / non-aggregate binding
+        }
+        self.fun.let_bindings.get(name).cloned().unwrap_or(value)
+    }
+
     pub(crate) fn emit_index_with_obj(
         &mut self,
         out: &mut String,
@@ -3887,12 +3869,18 @@ impl LlvmBackend {
                 let agg_ty = self
                     .vector_array_llvm_type(&obj_reg.ty)
                     .unwrap_or_else(|| "i64".to_string());
+                // 2026-12-12 (D2): a LOCAL fixed array's operand register
+                // holds the loaded aggregate VALUE, and a GEP base must be a
+                // pointer. Globals carry their address already, which is why
+                // only local arrays emitted invalid IR. Index through the
+                // binding slot for locals.
+                let base = self.index_base_address(obj, &obj_reg);
                 let elem = self.fun.gen_reg();
                 let gep_idx = self.gep_index(out, indent, &idx_clone);
                 writeln!(
                     out,
                     "{}{} = getelementptr {}, ptr {}, i64 0, i64 {}",
-                    indent, elem, agg_ty, obj_reg.name, gep_idx
+                    indent, elem, agg_ty, base, gep_idx
                 )
                 .ok();
                 if dims.len() == 1 {
@@ -7309,8 +7297,7 @@ impl LlvmBackend {
                 use crate::analysis::coll_storage::{Ownership, StorageClassArm};
                 let owns_heap = match &recv_reg.ty {
                     Type::Custom(n) | Type::Applied(n, _) | Type::Generic(n, _) => {
-                        primordial_ownership(n) == Some(Ownership::Owned)
-                            || self.is_heap_coll(n)
+                        primordial_ownership(n) == Some(Ownership::Owned) || self.is_heap_coll(n)
                     }
                     _ => false,
                 };
@@ -7862,7 +7849,7 @@ impl LlvmBackend {
     /// Get the fields of a struct type from the type universe or struct_types.
     /// 2026-07-24: Falls back to struct_types (registration pass) when the
     /// type universe is unavailable (common in test environments).
-    fn get_struct_fields(&self, type_name: &str) -> Option<&[(String, Type)]> {
+    pub(super) fn get_struct_fields(&self, type_name: &str) -> Option<&[(String, Type)]> {
         // 2026-08-12 (slice 4, wasm32 maze): a MONO key (`ListBuffer<Int>`)
         // must prefer the SUBSTITUTED struct_types — the universe holds the
         // generic base fields (`Ptr<T>`), which leak the raw type param into
@@ -12707,7 +12694,7 @@ impl LlvmBackend {
             .and_then(|u| l.ty.universe_key().and_then(|k| u.get(k)))
             .map(|rt| rt.bytes)
             .unwrap_or(8u64);
-        let tmpl = template_for_op(op_name, &llvm_ty, bytes)?;
+        let tmpl = template_for_op(op_name, &llvm_ty, bytes, self.fun.float_licence)?;
         let is_cmp = matches!(
             kind,
             BinaryOpKind::Eq
@@ -12730,6 +12717,13 @@ impl LlvmBackend {
                 ty: Type::bool_(),
             })
         } else {
+            // SPEC 2.4: the integer arms of `/` and `%` carry a zero-divisor
+            // guard; the float arms do not (IEEE defines their result). The
+            // template path is where most scalar arithmetic lands, so the guard
+            // belongs here as well as in the AST arms.
+            if matches!(kind, BinaryOpKind::Div | BinaryOpKind::Mod) && llvm_ty.starts_with('i') {
+                self.emit_int_div_guard(out, indent, &llvm_ty, &r.name);
+            }
             // 2026-07-30: Preserve Ptr type for pointer arithmetic so downstream
             // Deref can detect it needs inttoptr before load/store. Ptr values are
             // stored as i64 internally (ptrtoint at function entry), but the type
@@ -12767,6 +12761,60 @@ impl LlvmBackend {
     /// construction. Undo: restore the And/Or/Not arms to direct
     /// `llvm_type(&l.ty)` emission (re-opens the class; the IR regression
     /// test catches it).
+    /// True when an emitted operand is an integer literal this compiler wrote
+    /// itself and which cannot be zero. Such a divisor needs no guard, and
+    /// emitting one would block the strength reduction LLVM applies to a
+    /// constant divisor (SPEC 2.4).
+    fn is_nonzero_int_literal(operand: &str) -> bool {
+        let t = operand.trim();
+        let digits = t.strip_prefix('-').unwrap_or(t);
+        !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.bytes().any(|b| b != b'0')
+    }
+
+    /// Emit the integer division-by-zero guard (SPEC 2.4, 2026-12-13).
+    ///
+    /// Integer division by zero has no defined quotient and LLVM's `sdiv`/`srem`
+    /// at a zero divisor is POISON, not a trap: the optimiser may fold the whole
+    /// division to an arbitrary value (measured: a program computing `1 / 0`
+    /// exited 0 having printed one junk byte). A literal zero divisor is rejected
+    /// in the typechecker; this guards the dynamic case. Float division is IEEE
+    /// (`±inf`/`NaN`) and never reaches here.
+    ///
+    /// The compare is on the DIVISOR only. Integer division has no algebraic
+    /// rewrite that an observed divisor could block, so the guard costs one
+    /// predictable branch — unlike the float guard removed in `b447109bf`.
+    pub(super) fn emit_int_div_guard(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        ty: &str,
+        den: &str,
+    ) {
+        if Self::is_nonzero_int_literal(den) {
+            return;
+        }
+        let is_zero = self.fun.gen_reg();
+        let trap = self.fun.next_label("divzero");
+        let cont = self.fun.next_label("divcont");
+        writeln!(out, "{indent}{is_zero} = icmp eq {ty} {den}, 0").ok();
+        writeln!(out, "{indent}br i1 {is_zero}, label %{trap}, label %{cont}").ok();
+        // Labels are `name:` at the start of a line — never `%name:` (that is
+        // the value-name form, and the parser rejects it for a label).
+        writeln!(out, "{indent}{trap}:").ok();
+        writeln!(out, "{indent}  call void @llvm.trap()").ok();
+        writeln!(out, "{indent}  unreachable").ok();
+        writeln!(out, "{indent}{cont}:").ok();
+        // The guard SPLITS the block: from here on the emitter is emitting into
+        // `cont`, not the block it entered. Loop folds read `cur_block` to name
+        // the predecessor they branch from (counter.rs `body_final`/`guard_pred`,
+        // 2026-08-01), so leaving it stale made the latch phi cite a block that
+        // no longer terminates the body — hash_ops emitted "PHI node entries do
+        // not match predecessors" citing `%divcont_43`.
+        self.fun.cur_block = Some(cont);
+    }
+
     pub(super) fn coerce_to_i8_bool(
         &mut self,
         out: &mut String,
@@ -13049,10 +13097,17 @@ impl LlvmBackend {
                     .ok();
                     ret_ty = r.ty.clone();
                 } else if is_float {
+                    // SPEC §2.4: bare arithmetic under the precise default;
+                    // `approx` licenses `reassoc contract` here.
                     writeln!(
                         out,
-                        "{}{} = fadd {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}{} = fadd{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
@@ -13074,8 +13129,13 @@ impl LlvmBackend {
                 if is_float {
                     writeln!(
                         out,
-                        "{}{} = fsub {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}{} = fsub{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
@@ -13099,8 +13159,13 @@ impl LlvmBackend {
                 if is_float {
                     writeln!(
                         out,
-                        "{}{} = fmul {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}{} = fmul{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
@@ -13120,39 +13185,28 @@ impl LlvmBackend {
             }
             crate::ast::BinaryOpKind::Div => {
                 if is_float {
-                    // 2026-11-14 (stability): interpreter raises RuntimeError::DivisionByZero.
-                    // LLVM must match. Zero-check: fcmp oeq %denom, 0.0 → branch to
-                    // @llvm.trap() (cold, no C dependency). Fresh block labels via
-                    // self.fun.next_label() (bare ids, used as %id in IR).
-                    let cmp = self.fun.next_label("cmp");
-                    let divzero = self.fun.next_label("divzero");
-                    let cont = self.fun.next_label("divcont");
-                    // %cmp = fcmp oeq %denom, 0.0; br i1 %cmp, label %divzero, label %divcont
+                    // 2026-11-14 emitted a compare + trap here for parity with
+                    // the interpreter's RuntimeError::DivisionByZero. 2026-12-13
+                    // (plan float-division-ieee): IEEE defines float division by
+                    // zero as ±inf / NaN, the interpreter now agrees, and the
+                    // check cost 3.2x by pinning the divisor. Emit the bare fdiv.
                     writeln!(
                         out,
-                        "{}  {} = fcmp oeq {} {}, 0.0",
-                        indent, cmp, ty_str, r.name
-                    )
-                    .ok();
-                    writeln!(
-                        out,
-                        "{}  br i1 {}, label %{}, label %{}",
-                        indent, cmp, divzero, cont
-                    )
-                    .ok();
-                    writeln!(out, "%{}:", divzero).ok();
-                    writeln!(out, "{}  call void @llvm.trap()", indent).ok();
-                    writeln!(out, "{}  br label %{}", indent, cont).ok();
-                    writeln!(out, "%{}:", cont).ok();
-                    writeln!(
-                        out,
-                        "{}  {} = fdiv {} {}, {}",
-                        indent, v, ty_str, l.name, r.name
+                        "{}  {} = fdiv{} {} {}, {}",
+                        indent,
+                        v,
+                        self.fun.float_licence.flags(),
+                        ty_str,
+                        l.name,
+                        r.name
                     )
                     .ok();
                 } else {
                     // 2026-07-25: Use binop_int_type() so narrowing pass controls width.
                     let op_bits = self.binop_int_type();
+                    // SPEC 2.4: `sdiv` at a zero divisor is poison, so the guard
+                    // is the only thing that makes the trap real.
+                    self.emit_int_div_guard(out, indent, &op_bits.to_string(), &r.name);
                     writeln!(
                         out,
                         "{}{} = sdiv {} {}, {}",
@@ -13168,6 +13222,8 @@ impl LlvmBackend {
             crate::ast::BinaryOpKind::Mod => {
                 // 2026-07-25: Use binop_int_type() so narrowing pass controls width.
                 let op_bits = self.binop_int_type();
+                // `srem` is poison at a zero divisor for the same reason as `sdiv`.
+                self.emit_int_div_guard(out, indent, &op_bits.to_string(), &r.name);
                 writeln!(
                     out,
                     "{}{} = srem {} {}, {}",

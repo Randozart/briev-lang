@@ -14,12 +14,15 @@
 //! IR legitimately differs. What must match is the byte a program observes —
 //! compared here by running both forms and diffing stdout.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Build and run one program, returning its stdout.
 fn stdout_of(tag: &str, src: &str) -> String {
-    let root = Path::new("target/projections");
+    let root_buf = common::scratch_root("projections");
+    let root = root_buf.as_path();
     std::fs::create_dir_all(root).expect("create target/projections");
     let source: PathBuf = root.join(format!("{tag}.bv"));
     std::fs::write(&source, src).expect("write program");

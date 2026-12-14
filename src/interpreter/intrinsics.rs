@@ -1246,16 +1246,20 @@ fn exec_div(args: &[Value]) -> Result<Value, RuntimeError> {
                 .map(|n| n as f32)
         });
         if let (Some(fa), Some(fb)) = (fa, fb) {
-            if fb == 0.0 {
-                return Err(RuntimeError::DivisionByZero);
-            }
+            // 2026-12-13 (plan 2026-12-13-float-division-ieee): IEEE 754 DEFINES
+            // float division by zero — `±inf` or `NaN` — so it is not an error.
+            // Trapping here borrowed the INTEGER guarantee for a domain where the
+            // quotient is well-defined, and Rule 5 then forced the backend to emit
+            // a compare + branch per division: measured 3.2x on nbody_newton. The
+            // branch block also kept the loop from vectorising at all (118 scalar
+            // and 1 vector division in 1464 instructions, against 22 scalar and 25
+            // four-lane in 669 without it). Integer division still raises (below)
+            // — there the quotient really is undefined.
             return Ok(Value::float32(fa / fb));
         }
     }
     if let (Ok(a), Ok(b)) = (arg_as_f64(args, 0), arg_as_f64(args, 1)) {
-        if b == 0.0 {
-            return Err(RuntimeError::DivisionByZero);
-        }
+        // Same ruling as the f32 arm above: IEEE semantics, no error.
         return Ok(f64_to_bits(a / b));
     }
     let a = arg_as_i64(args, 0)?;
@@ -1872,5 +1876,35 @@ mod tests {
             matches!(trimmed, Value::Void),
             "TrimCap# is a no-op on a product"
         );
+    }
+}
+
+#[cfg(test)]
+mod division_semantics_tests {
+    //! SPEC: float division by zero is IEEE; integer division by zero is an
+    //! error. 2026-12-13 (plan float-division-ieee). These arms are the
+    //! interpreter half of the gate — the emitter half lives in
+    //! `tests/float_division_ieee.rs`.
+    use super::*;
+
+    #[test]
+    fn float_division_by_zero_is_ieee_not_an_error() {
+        let inf = exec_div(&[Value::float(1.0), Value::float(0.0)]).expect("IEEE: 1.0/0.0 is not an error");
+        let inf = inf.as_f64().expect("float result");
+        assert!(inf.is_infinite() && inf > 0.0, "1.0/0.0 must be +inf, got {inf}");
+
+        let nan = exec_div(&[Value::float(0.0), Value::float(0.0)]).expect("IEEE: 0.0/0.0 is NaN");
+        let nan = nan.as_f64().expect("float result");
+        assert!(nan.is_nan(), "0.0/0.0 must be NaN, got {nan}");
+    }
+
+    #[test]
+    fn integer_division_by_zero_still_raises() {
+        // RuntimeError carries no PartialEq (it holds formatted payloads), so
+        // match on the variant the caller is meant to see.
+        assert!(matches!(
+            exec_div(&[Value::int(1), Value::int(0)]),
+            Err(RuntimeError::DivisionByZero)
+        ));
     }
 }

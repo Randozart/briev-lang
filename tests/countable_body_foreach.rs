@@ -12,6 +12,8 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -23,7 +25,7 @@ fn folded_counted_node_keeps_nested_foreach() {
     let fixture = root.join("tests/fixtures/load/countable_body_foreach.bv");
     assert!(fixture.exists(), "missing fixture {}", fixture.display());
 
-    let out_dir = root.join("target/countable_body_foreach");
+    let out_dir = common::scratch_root("countable_body_foreach");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).expect("create out dir");
 

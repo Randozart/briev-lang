@@ -1,3 +1,306 @@
+## 2026-12-13 — two compiler defects surfaced by the scratch-path sweep (OPEN, pre-existing)
+
+Both suites are outside `QUICK_INTEGRATIONS`, so nothing compiled them per commit;
+the sweep ran every test binary and found them. Neither is related to the
+scratch-path change that surfaced them (the failures reproduce on both concurrent
+copies, and the emitted modules are rejected for codegen reasons).
+
+**`learn_briev_examples` — `ch06_string` emits a reference to an undefined global.**
+
+```
+error: the compiler produced invalid IR
+  why:  LLVM rejected the module: use of undefined value '@str.46'
+```
+
+A string global the body references is never defined in the module. Next probe: is
+`@str.46` minted by a path that skips `emit_global` (constant-pool dedup?) while the
+reference goes through the normal path — the symbol name suggests the constant pool,
+where an entry was assigned but its definition dropped.
+
+**`rbv_list_each_wasm` — `list_int_each_wasm` emits a width mismatch.**
+
+```
+why: Briev's emitted-module check rejected the module:
+     line 241: `%t3` is defined as `i64` but this instruction uses it as `i32`
+```
+
+The emitted-module check caught it before LLVM did (Golden Rule 26's width channel
+working as designed). Next probe: which register the `%t3` record says i64 for.
+`.rbv` list-each on a wasm target, so it may be the `.rbv` router path rather than
+the collection itself.
+
+## 2026-12-13 — two pre-existing failures found while sweeping test scratch paths (OPEN, not path-related)
+
+`interpreter_callable_txn` is not in `QUICK_INTEGRATIONS`, so nothing ran it per
+commit. Running it directly (and identically twice):
+
+```
+2 of 22 failed:
+  base64_encode_interpreter, b64_loop_interpreter
+  HeapError("StringData# requires a heap-backed String: a host-bytes value has no
+             data address")
+```
+
+Both call `StringData#` on a String built from host bytes in a `ByteBuf` literal —
+the interpreter refuses the projection rather than materialising a heap buffer.
+Semantic, unrelated to the scratch-path work that found it. Next probe: whether the
+interpreter's String constructor for a host-bytes value should materialise (Rule 5
+says the interpreter is the reference, so the backend's behaviour is the spec here
+— check what native code does with the same program before changing either).
+
+`thread_pin` times out under `timeout 600` on both copies; already recorded in the
+2026-12-10 full-gate baseline entry as an operator-timeout SIGTERM rather than a
+failure.
+
+## 2026-12-13 — two gate findings from the IEEE-division arc (ONE OPEN, one flake)
+
+**OPEN (minor): `arg_float("--x")` does not preserve a negative zero.** `--denom -0`
+reaches the program as `+0`, so `1 / -0` prints `inf` rather than `-inf`. Found while
+updating `tests/cli_args_test.rs` for the new float semantics (the arm asserts the
+quotient of the value the parser actually produced, with the reason in a comment).
+Effect is limited to the sign of a zero read from argv; the compiler's own `-0.0`
+literal keeps its sign. Fix direction: parse the sign separately from the magnitude
+in the argv float path.
+
+**FLAKE (known family, now with a second member): `tier1_corpus_reports_stdout_drift`
+failed once in a `gate.sh quick` run** — `ran == 1` against the expected 2, after
+229 s — and passes alone in 9.25 s. Under the gate, nextest runs the whole
+daily_use_smoke binary in parallel with the rest of the suite, and this test writes
+a scratch directory and shells out twice; the 25x slowdown is contention, not a
+compiler fault. Same shape as `tier1_corpus_reports_all_failures` (2026-12-12
+entry). Not "noise" in the abusive sense: the mechanism is named, the reproduction
+is deterministic-when-alone, and the fix direction is a build/run lock on the
+scratch directory.
+
+## 2026-12-13 — `nbody_newton_soa` emits IR that fails the verifier: the post-loop block uses a body-local register (OPEN)
+
+Supersedes the "PHI node entries do not match predecessors" note in the 2026-12-12
+entry: the current failure is a DOMINANCE violation.
+
+```
+$ ./target/release/brievc build benchmarks/nbody_newton_soa.bv --out /tmp/soa --stdlib-path lib/std
+error: the compiler produced invalid IR
+$ llvm-as /tmp/soa/nbody_newton_soa.ll -o /dev/null
+Instruction does not dominate all uses!
+  %t2134 = fadd float %t2030, %t2125
+  %t2181 = call i64 @print_float(ptr %state, float %t2134)
+```
+
+Mechanism: `main` is a counter loop. The body (`.cdb_165`) computes `%t2134` and
+stores it to a state slot; `.cdg_165` prints it inside the loop (legal);
+`.cde_165`, the post-loop block, prints the same SSA register, but `.cde_165` is
+reached from the header and never passes the definition. It must reload the state
+slot instead.
+
+This is the class `loop_engine/counter.rs:983` documents. The existing remedy is
+`pending_post_hoist` + `collect_swan_song_locals` (`counter.rs:1654`), which routes
+post-hoist *identifiers* through entry-block allocas. This program's post-hoist
+references a computed float expression, so the collector matches nothing.
+
+Not caused by the 2026-12-13 integer division guard: the program fails identically
+with the guard disabled (checked).
+
+Next probe: instrument the `.cde_` emission to report, for each register it
+references, which region defined it (the emitter has `cur_block`). If the region is
+the loop body, the correct general rule is "re-emit the expression in the exit
+block, or reload from the state slot the body wrote" — a provenance change in the
+post-hoist, not another special case. Outside the harness benchmark list, so it
+blocks no timing run.
+
+## 2026-12-13 — native integer `/ 0` exits 0 with junk output; the interpreter raises (OPEN)
+
+Found while gating the float-division change (`2026-12-13-float-division-ieee-plan.md`).
+A program that divides an Int by zero and prints the result:
+
+```
+node main [beginprogram][true] {
+    let a: Int = 1; let b: Int = 0;
+    let d: Int = a / b;
+    Print#(d as String);
+    endprogram 0;
+};
+```
+
+builds, runs, **exits 0**, and writes a single NUL byte to stdout. The interpreter
+raises `RuntimeError::DivisionByZero` for the same program. Native `sdiv` by zero
+is UB in LLVM, so the optimiser is free to fold the division to any value — there is
+no guard on the integer path (the backend never had one; the 2026-11-14 guard that
+this session removed covered *float* division only).
+
+Impact: Rule 5 divergence between the reference interpreter and every native build,
+on integer division only. Float division now has a declared, documented answer
+(IEEE `±inf`/`NaN`, SPEC §2.4) and is no longer a divergence.
+
+Fix direction: emit `icmp eq <ty> %den, 0` + a branch to `@llvm.trap` for integer
+`Div`/`Rem` whose divisor is not a known non-zero constant. Cheap — integer
+division is not in an arithmetic hot path that algebraic simplification depends on,
+and the compare cannot block any float transform. A test arm already exists as a
+comment in `tests/float_division_ieee.rs`; enabling it is the gate.
+
+## 2026-12-13 — `approx` declared a licence no CPU consumer implemented (FIXED)
+
+SPEC §2.4 makes float arithmetic **precise by default** and lets `approx` license
+reassociation/contraction; `exact` asserts the default. The parser recorded the
+pair, the GPU planner consumed `approx_declared` (cooperative float reduce), and
+**the CPU/LLVM emitter consumed neither**: every `fadd`/`fmul` in every emitted
+program was bare, so `-ffast-math` at link time could not relax it and no program
+could express the licence it declared. Measured before the fix on
+`benchmarks/nbody_newton.bv`: **1592** float operations, **0** carrying any
+fast-math flag.
+
+This is the expressiveness-closure failure rather than a wrong number: a
+declared, normative fact with no consumer. It also explains a recurring
+diagnosis trap — a float reduction never vectorised no matter what the source
+said, and no keyword could fix it.
+
+**Fix:** `FloatLicence` (`src/backend/llvm/context.rs`) is set per body from the
+callable's modifiers at every body boundary (`emit_definition`,
+`emit_transaction`, `emit_callable_txn`, `emit_pre_function`, `emit_async_body`,
+the internal fold, and the SSA main-loop body emitters in `loop_engine/ssa.rs`),
+and consumed at the four arithmetic sites plus `template_for_op`. SPEC §2.4
+precedence is honoured: `seq` and `exact` both outrank `approx`. The precise
+default emits byte-identical IR to before, so the nineteen pinned skeletons did
+not move. Gate: `tests/float_licence.rs` (three arms — `approx` flags,
+`exact`/default do not, with positive floors on both sides).
+
+**Performance result (recorded, not claimed):** the licence is intent, not
+speed. On `nbody_newton` it changes the instruction mix not at all (103 vector /
+488 scalar-fp either way) and times +2%; on a synthetic float fold it *does*
+vectorise (0 → 12 vector ops) and is 25% **slower**, because the fold's loop
+body round-trips the accumulator through memory (`store float`/`load float`)
+so the loop is not arithmetic-bound. The per-iteration memory round-trip is the
+real benchmark gap and is tracked by
+`.opencode/plans/2026-12-13-restore-loop-benchmarks.md` (S3).
+
+## 2026-12-12 — `nbody_newton_accel` runs unbounded; `BENCH_BOUND` is a step count, not a time budget (OPEN)
+
+The runtime suite stalls on `nbody_newton_accel`. Observed timers: **4:59:55** and
+**2:20:48**; the second was orphaned by an earlier aborted harness run and had been
+consuming a core for the rest of the session.
+
+Mechanism: `BENCH_ENV[nbody_newton_accel]="BODYCOUNT=2048"` with
+`BENCH_BOUND[nbody_newton_accel]=50000` (`benchmarks/build_and_bench.sh:84,86`), and
+the harness's own comment states each step is O(BODYCOUNT) — 50 000 × 2 048 ≈ 1e11
+operations. A step bound is not a time budget, so the benchmark cannot finish and
+nothing warns. Because the timer is a separate process, aborting the script leaves
+it running.
+
+Consequence: the runtime suite has **no complete numbers table** yet. It did build 44
+of 48 with **zero build failures** (the `rt_free` fix holds under the harness) and
+reported `correctness: MATCH` wherever it got that far.
+
+Fix direction: add a wall-clock ceiling beside the step bound (the harness already
+times with `/usr/bin/time`), refuse to start a benchmark whose estimated cost
+exceeds it, and reap the timer with a `trap` on exit.
+
+## 2026-12-12 — 7 of 68 benchmarks no longer compile (OPEN, found by a new sweep)
+
+`tests/benchmark_compile.rs` (added this commit) compiles every `benchmarks/*.bv`
+with `brievc build --llvm`. Nothing in the per-commit gates compiled a benchmark
+before, because the timing harness takes ~40 minutes and is run by hand; the sweep
+takes ~16 minutes and found seven failures on the first run.
+
+| benchmark | failure |
+|---|---|
+| `ring_buffer`, `global_lifetime`, `hash_ops` | `call i64 @rt_free(ptr %state, ptr %t109)` in `@main`'s flush path, while `rt_free` is defined with ONE parameter (`out defn rt_free(p: Int)`, `lib/std/cast_lanes.bv:1367`) |
+| `nbody_newton_soa` | the compiler produced invalid IR (module rejected) |
+| `meld-bridge` | `cannot read 'lib/meld_bridge.c'` — a companion source the custom build provides; the sweep should use the harness's benchmark list rather than every `*.bv` |
+| `popcount_derive`, `popcount_derive.derive` | `derivation assertion: popcount example 1: postcondition violated (result=Atom(Int(0)))` |
+
+### The `rt_free` ABI mismatch — mechanism
+
+`LlvmContext::defn_takes_state` (`src/backend/llvm/context.rs:616`) is:
+
+```rust
+self.defn_params.contains_key(name)
+    && self.defn_needs_state.get(name).copied().unwrap_or(true)
+```
+
+`defn_params` knows `rt_free` (so the flush helper at `helpers.rs:1254-1275` emits a
+call), but `defn_needs_state` — computed once by
+`analysis::export_abi::compute_defn_needs_state_with_arena` — has no row for it in
+these three programs, and the `unwrap_or(true)` default turns a missing fact into
+"takes state". The definition is emitted stateless, so the call site passes an
+argument the callee never declared. That is Golden Rule 26's shape exactly: an ABI
+fact with two sources, one of them absent, plus a default that guesses.
+
+The emitted-module check catches this correctly — after the fact.
+
+**Investigated (2026-12-12) and where the next probe goes.** Filling
+`defn_needs_state` with `false` for every `TopLevel::Definition` in `items` at the
+registry site (`mod.rs:3927`) does NOT fix it: `rt_free` is absent from `items`
+there, because `defn_params` is populated later from a resolved list
+(`mod.rs:4476/4537`) that includes imported stdlib defns. So the two maps are
+built from DIFFERENT lists at DIFFERENT times — the registry site sees fewer names
+than the call site. The next step is a probe, not a guess: make
+`defn_takes_state` report, once per missing row, which maps contain the name, and
+compile `benchmarks/ring_buffer.bv`. That names the list the fill must use
+(or the layering fix: compute the registry from the same resolved list that
+`defn_params` is built from). A default cannot
+be safe here in either direction (`true` passes an extra argument, `false` omits a
+required one), so the fix is to make the registry TOTAL over `defn_params` and let a
+missing row be a reported compiler defect, not a default.
+
+### Scope correction (2026-12-12, after the sweep used the harness's list)
+
+Two of the seven are **outside the harness's contract**, which lists 48 benchmarks in
+`BENCHMARKS=(…)` (`benchmarks/build_and_bench.sh:157`): `nbody_newton_soa` and the
+`popcount_derive` pair are not in it (`popcount_derive` is in `DERIVE_BENCHMARKS=`
+and is a derivation example, not a timed benchmark). The compile sweep now parses
+that list, so it reports 46 compiled and **0 failing** — the three `rt_free`
+benchmarks are fixed (the emitter asked the ABI predicate instead of hardcoding the
+stateful call shape; `__briev_free` is `void @(ptr)`, so the old line was wrong for
+both symbols).
+
+`nbody_newton_soa` still emits invalid IR ("PHI node entries do not match
+predecessors"), which is a real codegen defect regardless of whether the harness
+times it — kept OPEN below, deprioritised because no shipped benchmark exercises it.
+
+### Disposition
+
+The benchmark suite cannot be used for the README showcase until these are
+triaged — a table of results from a suite where 7 programs do not build would be a
+showcase of the wrong thing. `tests/benchmark_compile.rs` is NOT registered in
+`QUICK_INTEGRATIONS` yet: it is red by design until the seven are fixed, and a gate
+that is red on arrival trains people to ignore it.
+
+## 2026-12-12 — native tests lost declared link inputs (#237)
+
+`brievc test` compiled runnable fixtures to LLVM IR and linked them with a
+separate clang command. A fixture calling a function from `#Link<crypto>`
+built normally but failed to link under the test runner. Runnable tests now
+use the native build driver, including its resolved libraries and objects.
+Compile-fail tests still stop before linking so their diagnostics come from
+the compiler. The runner regression calls a function in a private archive
+and checks its return value.
+ (Use the native build driver to link runnable test fixtures)
+
+## 2026-12-12 — `tier1_corpus_reports_all_failures` flakes under a parallel corpus run (OPEN)
+
+`tests/daily_use_smoke.rs:628` sweeps two fixtures — a deliberately broken
+`00_broken.bv` and a copy of `daily_use_smoke.bv` as `zz_good.bv` — and asserts an
+**exact** failure count of 1.
+
+Observed twice while the 67-way `tier1_corpus_compiles_links_and_runs` was
+compiling in the same test binary: the negative control failed after 14.3 s and
+16.2 s. Alone, it passes in 13.9 s; alongside the corpus test on a third attempt it
+passed too. So the trigger is machine saturation, not content.
+
+Mechanism (inferred, not yet proven): the good fixture is a full prelude program,
+and under a saturated machine its build can exceed the sweep's per-fixture budget,
+which the sweep then counts as a failure — making the count 2 instead of 1.
+
+Two ways to close it, neither taken during a merge (changing an unrelated gate
+mid-merge is how regressions slip in):
+
+1. assert on the NAMED failure (`00_broken` reported once, nothing else reported
+   *except* a timeout) instead of a bare count;
+2. give the sweep a larger per-fixture budget when it is handed a two-file
+   directory.
+
+Until then: a red here on a loaded machine is not evidence about the code
+compiled. Re-run it alone before believing it.
+
 ## 2026-12-11 — the IR pins were validated by a STALE release binary (FIXED)
 
 `tests/ir_skeleton.rs` compiles its fixtures with `target/release/brievc`, and
@@ -199,6 +502,16 @@ conservative for locals, never wrong-by-claiming.
 Recorded rather than rushed: a per-value provenance channel is the same fix Rule
 26 prescribes for `reg_type_cache` and friends, and it should be built once, not
 per accessor.
+## 2026-12-11 — allocating globals suppressed entry-node reclamation (#232)
+
+A module-level list disabled reclamation for the entire native process driver.
+In the JSON field-update reproducer this lost 325,996 bytes directly and
+461,508 indirectly after 500 updates. The entry-node proof now takes effect
+after global initialization. A counted loop with one proven write-only output
+also releases the previous batch once it publishes a fresh replacement. The
+native regression checks the surviving field under a 32 MiB address-space cap
+at 50,000 updates and runs Memcheck at 500 updates when installed.
+
 ## 2026-12-10 — eleven stdlib String builders freed the header they returned (FIXED, latent)
 
 `lib/std` carried eleven copies of the same eight-line shape:
@@ -2547,13 +2860,21 @@ image failure is unconfirmed. The local reproduction bundle includes
 the portable fixture, the executor and the failure log. See the
 [prepared reactor experiment](docs/plans/2026-11-30-110454-prepared-reactor-stdlib-residency.md).
 
-## 2026-11-30 — the CUDA async launch branch still waits for its stream (open)
+## 2026-11-30 — the CUDA async launch branch still waits for its stream (code fixed 2026-12-12)
 
-`cuda_launch_grid` calls `cuStreamSynchronize` before it checks the async
-flag. The async branch then ignores the wait result. The benchmark keeps
+`cuda_launch_grid` called `cuStreamSynchronize` before it checked the async
+flag. The async branch then ignored the wait result. The benchmark kept
 that path as a current-runtime control and measures a separate stream
 reference with one completion wait after all three kernels and readback.
-See the [replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+[Replay plan](docs/plans/2026-11-30-101451-vulkan-replay-cuda-graph.md).
+
+The launch path now synchronizes only when the caller requests it. Download,
+range-readback, prepared-I/O, and shutdown boundaries still synchronize. The
+driver counts synchronizations and reports the count on verbose shutdown so a
+sync run and an async run are distinguishable without a profiler. The C
+translation unit and focused accelerator tests pass. GPU timing qualification
+is pending because the current environment has no reachable NVIDIA device.
+[Accelerated Briev plan](docs/plans/2026-12-12-133148-accelerated-briev-opportunities.md).
 
 ## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
 

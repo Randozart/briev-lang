@@ -1,0 +1,26 @@
+import "std/json.bv";
+import "std/cli.bv";
+obj Reply {
+    field: String;
+    defn set_field(value: String) [true][field == value] { field = value; };
+};
+defn update(reply: Reply, text: String) [true][is_err(term) || is_ok(term)] -> Result<String,String> {
+    let parsed = json_parse(text);
+    when is_err(parsed) { term Err(unwrap_err(parsed)); };
+    let value = json_get(unwrap(parsed), "message");
+    when is_err(value) { term Err(unwrap_err(value)); };
+    reply.set_field(unwrap(value));
+    term value;
+};
+let samples: List<String> = ["{\"message\":\"done\",\"unused\":[1,2]}"];
+node entry [beginprogram][true] {
+    when arg_count() != 2 { endprogram 2; };
+    let n: Int = arg(1) as Int;
+    let reply = Reply { field: "" };
+    foreach i in 0..n {
+        let v = update(reply, samples[0]);
+        when is_err(v) { endprogram 1; };
+    };
+    println!(reply.field);
+    endprogram 0;
+};

@@ -32,6 +32,13 @@ pub fn rewrite_plus_concat(items: &mut [TopLevel], universe: &TypeUniverse) {
                     rewrite_body(&mut d.body, &mut env, universe);
                 }
             }
+            // 2026-12-13 (D4): a const string concatenation ("a" + "b") must
+            // be rewritten to Concat so the constant-global emitter can fold
+            // it to its literal. Without this the Add stays Add, the emitter
+            // falls through to the default "0" → null → segfault.
+            TopLevel::Constant(c) => {
+                rewrite_expr(&mut c.expr, &mut std::collections::HashMap::new(), universe);
+            }
             _ => {}
         }
     }

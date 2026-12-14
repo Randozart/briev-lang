@@ -955,7 +955,7 @@ pub fn emit_intrinsic_call(
     // 2026-07-20: Simple hardcoded template dispatch for standard ops.
     // Replaces the old TOML config lookup. Phase 3 will replace this with
     // proper hashword category dispatch from op signatures.
-    if let Some(template) = template_for_op(op_name, &llvm_ty, bytes) {
+    if let Some(template) = template_for_op(op_name, &llvm_ty, bytes, backend.fun.float_licence) {
         let ir = template
             .replace("%v", v)
             .replace(
@@ -1095,7 +1095,12 @@ fn is_operation_identity(name: &str) -> bool {
 /// Produces the same IR templates that config/llvm-ops.toml provided, but
 /// driven by the type's llvm_type rather than CTD metadata.
 /// Phase 3 will replace this with proper hashword category dispatch.
-pub(crate) fn template_for_op(op_name: &str, llvm_ty: &str, bytes: u64) -> Option<String> {
+pub(crate) fn template_for_op(
+    op_name: &str,
+    llvm_ty: &str,
+    bytes: u64,
+    licence: crate::backend::llvm::context::FloatLicence,
+) -> Option<String> {
     let is_float = matches!(llvm_ty, "float" | "double" | "half" | "bfloat" | "fp128");
     // 2026-09-02 (plan fundamental-parent-membership): each float width
     // templates at its own spelling — half folded to float before (invalid
@@ -1119,11 +1124,12 @@ pub(crate) fn template_for_op(op_name: &str, llvm_ty: &str, bytes: u64) -> Optio
         format!("i{}", bytes * 8)
     };
 
+    let ff = licence.flags();
     match (op_name, is_float) {
-        ("Add", true) => Some(format!("%v = fadd {} %a, %b", float_llvm)),
-        ("Sub", true) => Some(format!("%v = fsub {} %a, %b", float_llvm)),
-        ("Mul", true) => Some(format!("%v = fmul {} %a, %b", float_llvm)),
-        ("Div", true) => Some(format!("%v = fdiv {} %a, %b", float_llvm)),
+        ("Add", true) => Some(format!("%v = fadd{} {} %a, %b", ff, float_llvm)),
+        ("Sub", true) => Some(format!("%v = fsub{} {} %a, %b", ff, float_llvm)),
+        ("Mul", true) => Some(format!("%v = fmul{} {} %a, %b", ff, float_llvm)),
+        ("Div", true) => Some(format!("%v = fdiv{} {} %a, %b", ff, float_llvm)),
         ("Rem", true) => Some(format!("%v = frem {} %a, %b", float_llvm)),
         ("Eq", true) => Some(format!("%v = fcmp oeq {} %a, %b", float_llvm)),
         ("Neq", true) => Some(format!("%v = fcmp une {} %a, %b", float_llvm)),

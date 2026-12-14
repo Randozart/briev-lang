@@ -3,12 +3,14 @@
 //! `tests/compile_fail/` declares the substrings its diagnostic must contain;
 //! `tests/directives/` proves the inline stdout/exit directives.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
 fn run_suite(dir: &str, out: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(out);
+    let out_dir = common::scratch_root("diagnostics").join(out);
     let _ = std::fs::remove_dir_all(&out_dir);
     let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
         .args([

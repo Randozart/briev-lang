@@ -4140,6 +4140,26 @@ fn infer_binary_op(
         check_shift_count(kind, &lhs_ty, &rhs_ty, rhs, ctx)?;
     }
 
+    // SPEC 2.4 (2026-12-13): an INTEGER divisor of literal zero has no defined
+    // quotient, and LLVM's `sdiv … 0` is poison rather than a trap — the
+    // optimiser is free to delete the division (measured: a program computing
+    // `1 / 0` exited 0 having printed one junk byte). A runtime guard cannot
+    // recover a constant, so the program is rejected here. Float division by
+    // zero is IEEE and stays legal; the LHS test keeps that case away from this
+    // diagnostic.
+    if matches!(kind, BinaryOpKind::Div | BinaryOpKind::Mod)
+        && matches!(rhs, Expr::Decimal(0))
+        && ctx.operand_implements_protocol(&lhs_ty, "Int")
+    {
+        return Err(TypeError::InvalidOperation {
+            operation: format!("'{}'", kind),
+            type_name: "the divisor is the literal 0 — integer division by zero \
+                        has no defined quotient. Guard the divisor, or make it a \
+                        float: float / 0 is ±inf (IEEE)"
+                .to_string(),
+        });
+    }
+
     // Check type compatibility
     let lhs_str = format!("{}", lhs_ty);
     let rhs_str = format!("{}", rhs_ty);
@@ -10547,7 +10567,10 @@ pub(crate) fn substitute_stmt_types(stmt: &mut Statement, subst: &HashMap<String
             }
         }
         Statement::Tail(e) => substitute_expr_types(e, subst),
-        Statement::Check(e) | Statement::Gate(e) | Statement::Wait(e) | Statement::Expression(e) => {
+        Statement::Check(e)
+        | Statement::Gate(e)
+        | Statement::Wait(e)
+        | Statement::Expression(e) => {
             substitute_expr_types(e, subst);
         }
         Statement::Guarded(c, body) => {

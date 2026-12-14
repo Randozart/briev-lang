@@ -16,6 +16,8 @@
 //! into member bodies and every statement form. These tests pin that via the
 //! real check pipeline (`compile::check_source`).
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -24,7 +26,7 @@ use std::path::PathBuf;
 // /tmp has no `lib/` and the prelude import fails before the closure even
 // runs. CARGO_TARGET_TMPDIR is `target/tmp/`, inside the repo.
 fn fixture_dir(name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir = common::scratch_root("import_splice_closure").join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir

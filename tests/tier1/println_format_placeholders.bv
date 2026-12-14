@@ -1,0 +1,9 @@
+// spec: 8.4
+// D3 positive control: the format form with a placeholder for every value.
+// `println!("head ", s)` (no placeholder) is now a compile error instead of
+// printing "head " and dropping `s`.
+defn main() [true][term >= 0] -> Int {
+    let s: String = "tail";
+    println!("head {} end", s);
+    endprogram 0;
+};

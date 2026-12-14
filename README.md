@@ -28,32 +28,25 @@ There was another design question from the beginning: could I make a language so
 
 ## What does that look like?
 
-Suppose I want a counter to print the numbers one through three. I know what the state looks like when I start, when another increment makes sense, and where I want to end up. In Briev I can write those things down directly.
+Suppose I want a counter to print the numbers one through three and report when it’s done. I know where it starts, when another increment makes sense, and where it should stop. In Briev I can write those things down directly. [Full source](examples/readme/counter.bv)
 
-```briev
-let count: Int = 0;
+![Briev counter with a configurable limit, a guarded increment node, and a finish node that prints the final count and exits](assets/screenshots/readme-counter.png)
 
-node increment [count < 3][count == 3] {
-    count = count + 1;
-    println!(count);
-    term;
-};
-```
+The first pair of brackets on `increment` gives its guard. The second gives its goal. After the first firing, `count` is one. That is a perfectly good intermediate state. `term;` ends the firing, and the guard lets the node fire again. When the count reaches the limit, `finish` prints the total and exits.
 
-The first pair of brackets says when the node can fire. The second gives its goal. After the first increment, `count` is one. That is a perfectly good intermediate state. `term;` ends that firing, and the node is eligible to fire again. At three, the goal holds and the guard is false.
-
-That distinction matters to me. A contract like `[count == 3]` would be wrong if it meant “every increment produces three.” Here it tells you where the work is going. For the details of what the compiler can prove today, see the [language specification](spec/SPEC.md). For why I wanted to write programs this way in the first place, see [Topology over Timing](PRAXIS.md).
+That distinction matters to me. The goal tells you where the work is going, even when getting there takes several firings. [Language specification](spec/SPEC.md) · [Topology over Timing](PRAXIS.md)
 
 ## Try it
 
 The commands below were tested on Linux. For a fresh checkout, the [CI setup](.github/actions/compiler-tools/action.yml) lists the Rust, LLVM and solver tools used to build and test the compiler.
 
-Save the first counter example as `counter.bv` in the repository root, then run it.
+Build and run the native counter from the repository root. It counts to three by default. Set `BRIEV_COUNT` to choose a different limit at runtime.
 
 ```sh
 cargo build --release --bin brievc
-./target/release/brievc build counter.bv --out target/demo/native
+./target/release/brievc build examples/readme/counter.bv --out target/demo/native
 ./target/demo/native/counter
+BRIEV_COUNT=5 ./target/demo/native/counter
 ```
 
 For the web version, try the counter already in the repository. Its state starts at five, and the buttons call transactions on the counter object. The markup and the transactions live in the [same source file](examples/counter.rbv).
@@ -74,10 +67,10 @@ The [Accelerated Briev guide](docs/guides/running-abv.md) shows how to reuse the
 
 ### Draw the reactor
 
-Use the native counter saved above to generate a Mermaid diagram.
+Use the native counter to generate a Mermaid diagram.
 
 ```sh
-./target/release/brievc mermaid counter.bv > counter.mmd
+./target/release/brievc mermaid examples/readme/counter.bv > counter.mmd
 ```
 
 The diagram shows top-level reactive nodes, their guards and goals, triggers, and
@@ -92,6 +85,38 @@ scalar state. The report can show quiescent exit, an unreachable node, a
 repeatable cycle, or a concrete state where multiple guards are true and
 their nodes touch the same state. Inconclusive cases print `unknown`.
 See the [reactor proof model](docs/architecture/reactor-flow-proofs.md) for the scope.
+
+## Writing Briev
+
+### Braces or indentation
+
+This command parser uses a slice to read the one-byte command prefix and `match` to interpret it. The `test` block checks valid and invalid commands. In `.f.bv`, indentation marks the blocks and statement semicolons disappear. Both files run the same program and check the same cases. [Brace source](examples/readme/command.bv) · [Indented source](examples/readme/command.f.bv)
+
+![Command parser and test block in brace-delimited Briev](assets/screenshots/command-braces.png)
+
+![The same command parser and test block in indented Briev](assets/screenshots/command-indented.png)
+
+In brace-delimited Briev, the semicolon after a function’s closing brace is optional. Both spellings mean the same thing. Use whichever feels natural or matches your muscle memory.
+
+```briev
+defn twice(n: Int) -> Int {
+    term n + n;
+};
+```
+
+```briev
+defn twice(n: Int) -> Int {
+    term n + n;
+}
+```
+
+### A value outlives a call
+
+`record` creates a sensor reading and appends it with `<-`. The caller reads the entry from the returned list after `record` has finished and prints `Sensor 7: 23 C`. The reading’s lifetime follows the list that carries it. [Runnable source](examples/readme/readings.bv)
+
+![The record function appending a local reading to a list, and its caller reading that entry after record returns](assets/screenshots/reading-lifetime.png)
+
+The compiler rejects an explicit free of an allocation it can prove is being returned to the caller. The regression test checks that the diagnostic names the allocation, explains where it goes, and tells the reader to remove the free. [Compiler diagnostic test](tests/escape_free_ownership.rs#L51) · [Memory rules](spec/SPEC.md#143-free-and-keep)
 
 ## Ecosystem
 
@@ -115,10 +140,6 @@ The family portraits above are the logos. These are the little symbols you’ll 
 `$defn` defines a compile-time composite. Here, `aligned_size!(4)` expands where it’s called and gives the node a value. [`.bv` source](examples/syntax/meta/val-composite.bv#L8-L18)
 
 ![Native Briev with a highlighted compile-time composite declaration and expansion](assets/screenshots/native-composite.png)
-
-If you prefer indentation, `.f.bv` gives you the same language with indented blocks and no statement semicolons. Brackets still hold the node’s guard and goal. [`.f.bv` source](.smoke/smoke-formatted.f.bv#L4-L16)
-
-![Formatted Briev with an indented match and reactor node](assets/screenshots/formatted-node.png)
 
 The counter’s markup binds its text to `count` and its buttons to transactions on the same object. [`.rbv` source](examples/counter.rbv#L24-L31)
 
@@ -161,6 +182,63 @@ Two other [dotted profiles](spec/SPEC.md#32-dotted-profiles) keep the base synta
 ![Strict Briev example with a guarded node and pointer operations](assets/screenshots/strict-node.png)
 
 ![Bare-metal Briev writing a string directly to a RISC-V UART](assets/screenshots/bare-uart.png)
+
+## Benchmarks
+
+Measured against the equivalent C program on the same machine, same geometry, via
+`bash benchmarks/build_and_bench.sh --runtime`. Every row is a real run — losses
+included — and the table is generated from the results file, never edited by hand.
+
+<!-- BENCH:START -->
+| Benchmark | Briev | C | Ratio | Reproduced by |
+|---|---|---|---|---|
+| ring_buffer | 0.0648s | 0.0469s | 1.38x | C | MATCH |
+| float_math | 0.0440s | 0.0422s | 1.04x | C | MATCH |
+| float_math_nonzero | 0.1464s | 0.1471s | 1.00x | ~tie | MATCH |
+| sparse_dispatch | 0.0772s | 0.0458s | 1.69x | C | MATCH |
+| print_loop | 0.0251s | 0.0544s | 0.46x | Briev | MATCH |
+| nbody_newton | 3.5717s | 5.5519s | 0.64x | Briev | MATCH |
+| nbody_newton_accel | TIMEOUT | TIMEOUT | N/A | TIMEOUT | SKIP |
+| nbody_sqrt | 1.9563s | 2.4258s | 0.81x | Briev | MATCH |
+| nbody_sqrt_idio | 2.1754s | 2.6439s | 0.82x | Briev | MATCH |
+| fasta | 0.2300s | 0.2610s | 0.88x | Briev | MATCH |
+| fannkuch_redux | 0.0542s | 0.0639s | 0.85x | Briev | MATCH |
+| mandelbrot | 0.6726s | 0.6356s | 1.06x | C | MATCH |
+| kalman_filter_runtime | 0.4035s | 0.1909s | 2.11x | C | MATCH |
+| knucleotide | 0.1879s | 0.1940s | 0.97x | Briev | MATCH |
+| cancel_math | 0.0730s | 0.0577s | 1.27x | C | MATCH |
+| bit_clear | 0.0005s | 0.0004s | 1.25x | C | MATCH |
+| queue_drain | 0.0355s | 0.0400s | 0.89x | Briev | MATCH |
+| queue_drain_sym | 0.0259s | 0.0515s | 0.50x | Briev | MATCH |
+| queue_drain_idio | 0.0000s | 0.0663s | Briev wins (O(1) fold)x | Briev | MATCH |
+| stack_push_pop | 0.0231s | 0.0459s | 0.50x | Briev | MATCH |
+| interval_step | 0.0501s | 0.0594s | 0.84x | Briev | MATCH |
+| telemetry_stream | 0.1263s | 0.1404s | 0.90x | Briev | MATCH |
+| pid_control | 0.3122s | 0.3051s | 1.02x | C | MATCH |
+| matrix_pipeline | 0.2507s | 0.4730s | 0.53x | Briev | MATCH |
+| accumulator_flush | 0.1052s | 0.1227s | 0.86x | Briev | MATCH |
+| sweep_sparse | 0.1518s | 0.1328s | 1.14x | C | MATCH |
+| sweep_mid | 0.1458s | 0.2772s | 0.53x | Briev | MATCH |
+| sweep_dense | 0.3018s | 0.3531s | 0.85x | Briev | MATCH |
+| sweep_arr | 0.3018s | 0.3559s | 0.85x | Briev | MATCH |
+| series_converge | 0.0000s | 0.0000s | N/Ax | — | MATCH |
+| global_lifetime | 0.0263s | 0.1059s | 0.25x | Briev | MATCH |
+| deep_recursion | 0.0000s | 0.0005s | Briev wins (O(1) fold)x | Briev | MATCH |
+| arena_churn | 0.0533s | 0.0849s | 0.63x | Briev | MATCH |
+| linked_list | 0.9474s | 1.7022s | 0.56x | Briev | MATCH |
+| hash_ops | 0.8835s | 0.6996s | 1.26x | C | MATCH |
+| hash_ops_idio | 1.9921s | 0.7885s | 2.53x | C | MATCH |
+| enemy_swarm | 0.0866s | 0.1339s | 0.65x | Briev | MATCH |
+| recommender | 0.0092s | 0.0127s | 0.72x | Briev | MATCH |
+| ws_frame | 0.0142s | 0.0139s | 1.02x | C | MATCH |
+| fsm_dispatch | 0.1336s | 0.1637s | 0.82x | Briev | MATCH |
+| arena_bump | 0.5438s | 0.0478s | 11.38x | C | MATCH |
+| spsc_ring | 0.1762s | 0.0669s | 2.63x | C | MATCH |
+| bridge_glue | done |  |  |  | MATCH |
+| bridge_multi | done |  |  |  | PASS |
+
+Run: 2026-12-13T16:05:00+01:00 at commit `b901da4e8` on Intel(R) Xeon(R) CPU E5-1620 v4 @ 3.50GHz; 1 (`BENCH_REPS=1`) repetitions, `BOUND=50000000 (the harness default); `nbody_newton_accel` at 50000`. Method and the full table: `benchmarks/results/2026-12-13b-runtime-suite.md`. Generated by `scripts/readme_benchmarks.py` — do not edit by hand.
+<!-- BENCH:END -->
 
 ## Where the project stands
 

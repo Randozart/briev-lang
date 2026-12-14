@@ -1,0 +1,22 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+defn describe(line: String) -> String
+    when line::Length < 2
+        term "Expected +name or -name"
+    term match line[:1]
+        "+" => "Enable " + line[1:]
+        "-" => "Disable " + line[1:]
+        _   => "Expected +name or -name"
+
+test describes_commands
+    expect describe("+lights") == "Enable lights"
+    expect describe("-lights") == "Disable lights"
+    expect describe("?lights") == "Expected +name or -name"
+    expect describe("") == "Expected +name or -name"
+
+node main [beginprogram][true]
+    println!(describe("+lights"))
+    println!(describe("-lights"))
+    endprogram 0

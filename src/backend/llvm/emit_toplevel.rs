@@ -1,4 +1,5 @@
 use crate::ast::{BinaryOpKind, Expr, OutputType, Statement, TopLevel, Type};
+use crate::backend::llvm::context::FloatLicence;
 use crate::backend::llvm::emit_stmt::emit_statement;
 use crate::backend::llvm::helpers::{WordImageCopy, is_float_llvm_type};
 use crate::backend::llvm::{
@@ -5254,6 +5255,10 @@ impl LlvmBackend {
         // (bit_string_roundtrip_wasm).
         self.fun.begin_epoch_public();
         let d: &crate::ast::Definition = spec.definition;
+        // SPEC §2.4: a defn's own `approx` licenses its float arithmetic; the
+        // precise default stands for every other body.
+        self.fun.float_licence =
+            FloatLicence::from_names(d.modifiers.iter().map(|m| m.name.as_str()));
         let needs_state = spec.needs_state;
         // 2026-11-12 (H5 phase A): the caller supplies the callable's HIR
         // body (unique top-level defns only — duplicates get None and fall
@@ -6524,6 +6529,9 @@ impl LlvmBackend {
         }
         // 2026-07-27: Set txn_name for per-function arena gating.
         self.fun.txn_name = name.to_string();
+        // SPEC §2.4: `approx` on the reactive node licenses its float ops.
+        self.fun.float_licence =
+            FloatLicence::from_names(txn.modifiers.iter().map(|m| m.name.as_str()));
         self.fun.destination_owner = Some(format!("txn:{name}"));
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         self.fun.pending_cleanup.clear();
@@ -8380,6 +8388,9 @@ impl LlvmBackend {
         self.fun.reset_register_names();
         // 2026-07-27: Set txn_name for per-function arena gating.
         self.fun.txn_name = name.to_string();
+        // SPEC §2.4: `approx` on the callable licenses its own float ops.
+        self.fun.float_licence =
+            FloatLicence::from_names(txn.modifiers.iter().map(|m| m.name.as_str()));
         self.fun.destination_owner = Some(format!("txn:{name}"));
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         self.fun.pending_cleanup.clear();
@@ -8950,6 +8961,10 @@ impl LlvmBackend {
         // `@briev_begin_<name>` entry flag — set the txn name so
         // `Expr::BeginProgram` resolves it.
         self.fun.txn_name = name.to_string();
+        // SPEC §2.4: a pre_ function evaluates the node's own precondition, so
+        // it carries the node's numeric licence.
+        self.fun.float_licence =
+            FloatLicence::from_names(txn.modifiers.iter().map(|m| m.name.as_str()));
         self.fun.destination_owner = Some(format!("txn:{name}"));
         // 2026-07-04: Use #7 (memory(readonly)) for @pre_* functions.
         // Precondition expressions never write to %State — they only read
@@ -9026,6 +9041,10 @@ impl LlvmBackend {
         // `@briev_begin_<name>` entry flag — bind the txn name for the body's
         // precondition check.
         self.fun.txn_name = name.to_string();
+        // SPEC §2.4: the async body is the node's body, so it inherits the
+        // node's numeric licence.
+        self.fun.float_licence =
+            FloatLicence::from_names(txn.modifiers.iter().map(|m| m.name.as_str()));
         self.fun.destination_owner = Some(format!("txn:{name}"));
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         let async_name = format!("async_body_{}", name);

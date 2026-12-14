@@ -7,6 +7,8 @@
 // are real: now_ns is non-decreasing (monotonic), and a sleep_ms(30)
 // measures >= 25 ms of wall time.
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -15,7 +17,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 #[test]
 fn time_clock_monotonic_and_sleep_measures_real() {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT).join("target/briev_tier2/time");
+    let out_dir = common::scratch_root("tier2_time");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join("time.bv");

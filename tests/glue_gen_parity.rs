@@ -15,6 +15,8 @@
 // Demanding byte-identity across *that* difference would ask the emitter to be
 // invariant under program restructuring, which it neither owes nor should.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,7 +49,7 @@ fn emit_ir(fixture: &str, dir: &Path) -> String {
 
 #[test]
 fn generated_and_handwritten_protocols_emit_identical_ir() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("glue_gen_parity");
+    let dir = common::scratch_root("glue_gen_parity").join("glue_gen_parity");
     let generated = emit_ir("parity_generated", &dir);
     let handwritten = emit_ir("parity_handwritten", &dir);
     assert!(

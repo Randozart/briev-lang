@@ -5,6 +5,8 @@
 // and the bound variable silently stayed 0). Typecheck pins:
 // typechecker::output_inference::tests. Harness-exact link flags.
 
+mod common;
+
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -12,8 +14,7 @@ use std::process::Command;
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn out_dir(name: &str) -> PathBuf {
-    let d = Path::new(PROJECT_ROOT)
-        .join("target/briev_inferred_output")
+    let d = common::scratch_root("briev_inferred_output")
         .join(name);
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();

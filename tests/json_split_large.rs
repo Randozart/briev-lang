@@ -11,6 +11,8 @@
 // The link command matches the benchmark/daily-use harness exactly
 // (-O3 -flto is the real pipeline).
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -27,8 +29,7 @@ fn has(cmd: &str) -> bool {
 /// under `ulimit -v` + `timeout`. Returns stdout; panics on any failed stage.
 fn build_link_run_bounded(name: &str) -> String {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_json_split_large")
+    let out_dir = common::scratch_root("briev_json_split_large")
         .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();

@@ -1,0 +1,11 @@
+// spec: 8.4
+// D2 negative control: a TOP-LEVEL array always worked (its operand is the
+// global address), so it must stay green when the local path is fixed.
+let g: Int[4];
+defn main() [true][term >= 0] -> Int {
+    foreach k in 0..4 {
+        g[k] = k * k;
+    };
+    println!(g[2] as String);
+    endprogram 0;
+};

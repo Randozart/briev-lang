@@ -943,12 +943,22 @@ impl LlvmBackend {
             // Symbol branches on the defn (prelude world: rt_free; bare unit:
             // the C-fallback name, matching emit_toplevel's conditional
             // declare); the call shape stays the proven stateful one.
-            let fsym = if self.ctx.defn_params.contains_key("rt_free") {
-                "rt_free"
+            // 2026-12-12: ask the ABI predicate, never hardcode the call shape.
+            // `rt_free` is a stateless defn (`out defn rt_free(p: Int)`, body
+            // `term 0;`) and `__briev_free` is declared `void @(ptr)` — so the
+            // old line passed an extra `%state` AND claimed an i64 return for
+            // both. The emitted-module check rejected it in benchmarks
+            // ring_buffer, global_lifetime and hash_ops.
+            if self.ctx.defn_params.contains_key("rt_free") {
+                let st = if self.ctx.defn_takes_state("rt_free") {
+                    "ptr %state, "
+                } else {
+                    ""
+                };
+                writeln!(out, "  call i64 @rt_free({st}ptr {ptr})").ok();
             } else {
-                "__briev_free"
-            };
-            writeln!(out, "  call i64 @{}(ptr %state, ptr {})", fsym, ptr).ok();
+                writeln!(out, "  call void @__briev_free(ptr {ptr})").ok();
+            }
         }
     }
 

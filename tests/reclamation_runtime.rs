@@ -52,6 +52,24 @@ fn native_aliases_borrowed_payloads_and_nested_returns_are_memory_safe() {
     assert_memcheck_if_available(&binary);
 }
 
+/// #232: global initialization builds a list, then the entry node repeatedly
+/// publishes one selected JSON string and drops the rest of the parse tree.
+#[test]
+fn allocating_global_preserves_entry_reclamation() {
+    let (_directory, binary) = build_native_fixture("reclamation_global_entry");
+    // A process frame alone clears Memcheck at exit but retains about 48 MiB
+    // at 10,000 updates. Enforce the live bound while the program is running.
+    let result = Command::new("timeout")
+        .args(["30", "prlimit", "--as=33554432", "--"])
+        .arg(&binary)
+        .arg("50000")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"done\n");
+    assert_memcheck_args_if_available(&binary, &["500"]);
+}
+
 #[test]
 fn repeated_scopes_preserve_bounded_tail_execution() {
     let (_directory, binary) = build_native_fixture("reclamation_bounded");
@@ -183,6 +201,10 @@ fn coll_resize_releases_the_abandoned_backing() {
 }
 
 fn assert_memcheck_if_available(binary: &std::path::Path) {
+    assert_memcheck_args_if_available(binary, &[]);
+}
+
+fn assert_memcheck_args_if_available(binary: &std::path::Path, args: &[&str]) {
     if Command::new("valgrind").arg("--version").output().is_err() {
         return;
     }
@@ -193,6 +215,7 @@ fn assert_memcheck_if_available(binary: &std::path::Path) {
             "--error-exitcode=91",
         ])
         .arg(binary)
+        .args(args)
         .output()
         .unwrap();
     assert!(

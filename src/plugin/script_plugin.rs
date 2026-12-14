@@ -193,8 +193,23 @@ fn take_script_body(program: &mut Vec<TopLevel>, start: usize) -> Vec<Statement>
     body
 }
 
-/// A script-style program: no reactive node/txn, no sync<group>, no non-main
-/// defn, and no explicit entry!.
+/// A script-style program: no reactive node/txn, no sync<group>, and no
+/// explicit entry!.
+///
+/// Two shapes qualify (2026-08-01, plan §4.5):
+///
+///   1. `defn main()` exists. A unit that declares `main` IS a program; any
+///      other definitions in the same unit are its helpers. Requiring a LONE
+///      `main` (the pre-2026-12-12 rule) made every factored program
+///      synthesize no `script_main` node, so liveness had no roots, `main` was
+///      dead, and the binary linked, printed nothing and exited 0.
+///   2. Bare top-level statements, with no reactive node/txn and no non-main
+///      defn. That second clause is what issue #209 (2026-12-05) is about: a
+///      library of exported defns plus file-scope `const`s once synthesized a
+///      `script_main` that then collided with the importing program's own
+///      `node main`. A non-main defn therefore still disqualifies a module
+///      that has no `main` of its own — the exclusion now applies only where
+///      it was needed.
 fn is_script_style(program: &[TopLevel]) -> bool {
     let has_node_or_txn = program.iter().any(|item| {
         matches!(item, TopLevel::Transaction(_))
@@ -203,8 +218,13 @@ fn is_script_style(program: &[TopLevel]) -> bool {
             // treated as a script.
             || matches!(item, TopLevel::SyncGroup { .. })
     });
-    let has_other_defn = program.iter().any(|item| is_non_main_defn(item));
-    !has_node_or_txn && !has_other_defn && !has_explicit_entry(program)
+    if has_node_or_txn || has_explicit_entry(program) {
+        return false;
+    }
+    if has_main_defn(program) {
+        return true;
+    }
+    !program.iter().any(|item| is_non_main_defn(item))
 }
 
 /// Whether `item` is a defn other than `main`, seeing through `export`
@@ -336,6 +356,34 @@ mod tests {
         assert!(
             debug.contains("BinaryOp(Eq, Identifier(\"script_done\"), Bool(false))"),
             "script guard must be script_done == false (not [true]); got:\n{debug}"
+        );
+    }
+
+    /// D1 (2026-12-12): `main` plus another definition is still a program.
+    /// The helper is not evidence of a library; requiring a LONE `main` left
+    /// liveness with no roots, so the binary linked, printed nothing and exited
+    /// 0. The helper here is never called on purpose — mere presence was
+    /// enough to reproduce the defect.
+    #[test]
+    fn defn_main_with_helper_still_synthesizes_opening_node() {
+        let mut program = parse(
+            r#"
+            defn helper(x: Int) [x >= 0][term == x] -> Int { term x; };
+
+            defn main() -> Int {
+                term 0;
+            };
+            "#,
+        );
+        resolve_script(&mut program).unwrap();
+        let debug = format!("{program:?}");
+        assert!(
+            debug.contains("script_main"),
+            "a defn main with a helper must still synthesize script_main (D1); got:\n{debug}"
+        );
+        assert!(
+            debug.contains("Call(\"main\""),
+            "the opening node must call main(); got:\n{debug}"
         );
     }
 

@@ -1,10 +1,155 @@
-// STUB — deliberately unimplemented (22 junk lines
-// removed 2026-10-15, core-usable purge Phase 4). This module is a reserved
-// name in the os family: nothing here compiles into any program (liveness
-// drops empty modules), and importing it yields exactly nothing. Honest
-// header per the core-usable purge decision — the 16 other os stubs got the
-// same one. Fill order + shape: mmap/mprotect/madvise — needs the mmap(2) lane; the allocator-ownership work (briev-native-runtime plan) decides the shape
+// M1 mem lane (2026-12-14): zero-copy file mapping over SysCall#.
+// Replaces the stub (2026-10-15 core-usable purge Phase 4). House idiom: pure
+// .bv, no frgn, contracts on every callable (fs.bv / dir.bv pattern). Raw
+// syscall wrappers take pointer args as Int (the fs.bv shape); public API
+// casts at the boundary.
 //
-// Undo: replace this file with real lanes over the posix/syscall.bv idiom
-// (see fs.bv / dir.bv / rand.bv / temp.bv for the house pattern: pure .bv,
-// no frgn, contracts on every callable).
+// R1: map_ro is zero-copy — mmap(2) the whole file read-only; the kernel
+// pages it in on demand. No read() into a heap buffer.
+// R2: view borrows the mapping — but the borrow machinery does NOT express
+// this (T5 probe 2026-12-14: a view used past unmap is accepted, not
+// rejected). So view returns a View that carries the source region explicitly,
+// making the aliasing visible in the type. The gap is recorded in the
+// allocator-ownership plan.
+// R4: pread_at is the byte-reading lane (header / KV / tensor table into a
+// caller buffer) — the no-mmap fallback and the small-read path.
+// R5: advise clamps an out-of-range range; it never faults.
+// R6: unmap is idempotent — a zero-len mapping is a no-op.
+import "std/os/fs.bv";
+import "std/posix/syscall.bv";
+
+const O_RDONLY: Int = 0;
+const MAP_PRIVATE: Int = 2;
+const PROT_READ: Int = 1;
+const MADV_NORMAL: Int = 0;
+const MADV_RANDOM: Int = 1;
+const MADV_WILLNEED: Int = 3;
+const MADV_DONTNEED: Int = 4;
+
+struct Mapping { ptr: Ptr<Bit<8>>; len: Int; };
+struct View { ptr: Ptr<Bit<8>>; len: Int; };
+
+// ── raw syscall wrappers (pointer args as Int, the fs.bv shape) ──────────
+
+defn mem_open(path: Int) -> Int {
+    term SysCall#("Openat", AT_FDCWD, path, O_RDONLY, 0);
+};
+
+defn mem_fstat(fd: Int, st: Int) -> Int {
+    term SysCall#("FStat", fd, st);
+};
+
+defn mem_mmap(len: Int, fd: Int) -> Int {
+    term SysCall#("Mmap", 0, len, PROT_READ, MAP_PRIVATE, fd, 0);
+};
+
+defn mem_munmap(ptr: Int, len: Int) -> Int {
+    term SysCall#("Munmap", ptr, len);
+};
+
+defn mem_madvise(ptr: Int, len: Int, advice: Int) -> Int {
+    term SysCall#("Madvise", ptr, len, advice);
+};
+
+defn mem_pread(fd: Int, dst: Int, len: Int, off: Int) -> Int {
+    term SysCall#("PRead", fd, dst, len, off);
+};
+
+// ── public API ────────────────────────────────────────────────────────────
+
+// file_size — fstat(2) st_size. Ok(bytes) on success; Err(-errno) when the
+// open fails. The input to map_ro and the R1 no-copy proof.
+export defn file_size(path: String) [true][is_ok(term) || is_err(term)] -> Result<Int, Int> {
+    let cpath: Int = to_c_string(path);
+    let fd: Int = mem_open(cpath);
+    Free#(cpath as Ptr<Bit<8>>);
+    when fd < 0 {
+        term Err(fd);
+    };
+    let st: Ptr<Bit<8>> = Alloc#(256);
+    let rc: Int = mem_fstat(fd, st as Int);
+    SysCall#("Close", fd);
+    when rc < 0 {
+        term Err(rc);
+    };
+    term Ok(Load#(PtrAdd#(st, 48 as Int), 8)); // st_size at offset 48
+};
+
+// map_ro — zero-copy read-only mmap(2) of the whole file. R1: no read() into
+// a heap buffer; the kernel pages on demand. Returns the mapping; Err(-errno)
+// on open/fstat/mmap failure (R7: errors are values, not traps).
+export defn map_ro(path: String) [true][is_ok(term) || is_err(term)] -> Result<Mapping, Int> {
+    let cpath: Int = to_c_string(path);
+    let fd: Int = mem_open(cpath);
+    Free#(cpath as Ptr<Bit<8>>);
+    when fd < 0 {
+        term Err(fd);
+    };
+    let st: Ptr<Bit<8>> = Alloc#(256);
+    let rc: Int = mem_fstat(fd, st as Int);
+    when rc < 0 {
+        SysCall#("Close", fd);
+        term Err(rc);
+    };
+    let len: Int = Load#(PtrAdd#(st, 48 as Int), 8);
+    let p: Int = mem_mmap(len, fd);
+    SysCall#("Close", fd);
+    when p < 0 {
+        term Err(p);
+    };
+    term Ok(Mapping { ptr: p as Ptr<Bit<8>>; len: len });
+};
+
+// unmap — munmap(2). R6: idempotent; a zero-len mapping is a no-op (the kernel
+// returns 0 for a zero-len munmap, so this is safe to call twice).
+export defn unmap(m: Mapping) [true][term == 0] -> Int {
+    when m.len == 0 {
+        term 0;
+    };
+    term mem_munmap(m.ptr as Int, m.len);
+};
+
+// view — a read-only window [off, off+len) over the mapping. R2: borrows m.
+// The borrow machinery does NOT enforce this (T5 probe), so the View carries
+// the region explicitly. Precondition: off+len <= m.len (contract).
+export defn view(m: Mapping, off: Int, len: Int) [off >= 0 && off + len <= m.len][term.len == len] -> View {
+    term View { ptr: PtrAdd#(m.ptr, off); len: len };
+};
+
+// view_aligned — like view but the offset must satisfy align (R3: a contract,
+// not a runtime check). Misaligned use fails the contract at the call site.
+export defn view_aligned(m: Mapping, off: Int, len: Int, align: Int)
+    [off >= 0 && off + len <= m.len && off % align == 0][term.len == len] -> View {
+    term View { ptr: PtrAdd#(m.ptr, off); len: len };
+};
+
+// advise — madvise(2) over [off, off+len) of the mapping. R5: clamps the range
+// to the mapping bounds; never faults on an out-of-range request.
+export defn advise(m: Mapping, off: Int, len: Int, advice: Int) [true][term >= -4096] -> Int {
+    when off >= m.len {
+        term 0;
+    };
+    let clamped: Int = len;
+    when off + clamped > m.len {
+        clamped = m.len - off;
+    };
+    term mem_madvise(PtrAdd#(m.ptr, off) as Int, clamped, advice);
+};
+
+// pread_at — pread(2): read `len` bytes at file offset `off` into `dst`. R4:
+// the byte-reading lane for header / KV / tensor table. Ok(bytes) on success;
+// Err(-errno) on failure.
+export defn pread_at(path: String, dst: Ptr<Bit<8>>, len: Int, off: Int) [true][is_ok(term) || is_err(term)] -> Result<Int, Int> {
+    let cpath: Int = to_c_string(path);
+    let fd: Int = mem_open(cpath);
+    Free#(cpath as Ptr<Bit<8>>);
+    when fd < 0 {
+        term Err(fd);
+    };
+    let rc: Int = mem_pread(fd, dst as Int, len, off);
+    SysCall#("Close", fd);
+    when rc < 0 {
+        term Err(rc);
+    };
+    term Ok(rc);
+};

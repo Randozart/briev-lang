@@ -1,0 +1,46 @@
+# Run register
+
+One row per gate or benchmark run, appended automatically by
+`scripts/run_record.py` (wired into `scripts/gate.py` and
+`benchmarks/build_and_bench.sh`). **Never edit a row**: a timestamped record is
+historical, and the numbers belong to the commit and tree named beside them.
+
+Columns, in order: `when` (ISO-8601 local time at the END of the run), `commit`
+(short hash, with a `-dirty` suffix when the worktree had uncommitted tracked
+changes -- a dirty run says nothing about the commit alone), `what`
+(`gate:<mode>`, `bench:<suite>`, or a caller-supplied label), `outcome`, `detail`
+(counts and numbers, one line), `evidence` (the manifest or results path the row
+summarises).
+
+This is the only table in the file: anything added here must stay parseable by
+`tests/run_record.rs`, so keep prose as prose.
+
+| when | commit | what | outcome | detail | evidence |
+|---|---|---|---|---|---|
+| 2026-12-12T14:09:27+01:00 | 8341131da | gate:quick | fail | 4213/4456 tests, runner=nextest | target/gate-results/20261212T130403Z-6166e73f7c51/manifest.json |
+| 2026-12-12T15:03:11+01:00 | fd88ec3bd-dirty | gate:quick | fail | 4374/4456 tests, runner=nextest | target/gate-results/20261212T133015Z-57efb9bc183a/manifest.json |
+| 2026-12-12T15:59:32+01:00 | 82ff60f39 | gate:quick | pass | 4457/4457 tests, runner=nextest | target/gate-results/20261212T141831Z-b025258c02be/manifest.json |
+| 2026-12-12T18:42:15+01:00 | 191bcc23d | gate:quick | fail | 4378/4460 tests, runner=nextest | target/gate-results/20261212T171130Z-6d7811476933/manifest.json |
+| 2026-12-12T22:01:06+01:00 | 28a20a467-dirty | gate:quick | fail | 4217/4462 tests, runner=nextest | target/gate-results/20261212T205848Z-b7314dc199ff/manifest.json |
+| 2026-12-12T23:26:42+01:00 | 8d41f4ba0-dirty | gate:quick | fail | 4218/4463 tests, runner=nextest | target/gate-results/20261212T222516Z-2765ebb4ea75/manifest.json |
+| 2026-12-13T09:13:05+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:13:12+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:14:15+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:15:06+01:00 | f31b210d0-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-13T09:15:56+01:00 | f31b210d0-dirty | bench:build_and_bench | fail | rows=1 failures=1 | benchmarks/results/ |
+| 2026-12-13T09:17:39+01:00 | f31b210d0-dirty | bench:build_and_bench | fail | rows=1 failures=1 | benchmarks/results/ |
+| 2026-12-13T09:31:45+01:00 | f72ce9704 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
+| 2026-12-13T10:19:51+01:00 | d2ef8cc58-dirty | gate:quick | interrupted | 4219/4465 tests, runner=nextest | target/gate-results/20261213T090512Z-5d50c8c5abed/manifest.json |
+| 2026-12-13T10:34:59+01:00 | d2ef8cc58-dirty | gate:quick | interrupted | 4219/4465 tests, runner=nextest | target/gate-results/20261213T091959Z-c672d1143661/manifest.json |
+| 2026-12-13T11:26:53+01:00 | 9fa9a73f6-dirty | gate:quick | fail | 4381/4470 tests, runner=nextest | target/gate-results/20261213T101322Z-842dcee49f36/manifest.json |
+| 2026-12-13T11:42:09+01:00 | 9fa9a73f6-dirty | gate:quick | fail | 4388/4470 tests, runner=nextest | target/gate-results/20261213T101322Z-ab2ede254ee0/manifest.json |
+| 2026-12-13T12:17:05+01:00 | 75ebb96d6-dirty | gate:quick | interrupted | 4221/4470 tests, runner=nextest | target/gate-results/20261213T105727Z-c375db6ac75f/manifest.json |
+| 2026-12-13T14:09:24+01:00 | b447109bf-dirty | gate:quick | fail | 4220/4476 tests, runner=nextest | target/gate-results/20261213T130401Z-aa8408717a7a/manifest.json |
+| 2026-12-13T14:48:08+01:00 | c8cfe6176-dirty | gate:quick | interrupted | 4223/4476 tests, runner=nextest | target/gate-results/20261213T132843Z-f33f445d4430/manifest.json |
+| 2026-12-13T15:43:33+01:00 | b901da4e8 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
+| 2026-12-13T15:55:18+01:00 | b901da4e8-dirty | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
+| 2026-12-13T16:31:38+01:00 | 80d3432b1-dirty | gate:quick | fail | 4392/4476 tests, runner=nextest | target/gate-results/20261213T150840Z-0441a63d8f85/manifest.json |
+| 2026-12-13T16:44:33+01:00 | 80d3432b1-dirty | gate:quick | fail | 4392/4476 tests, runner=nextest | target/gate-results/20261213T151635Z-eb91409bff75/manifest.json |
+| 2026-12-13T16:45:04+01:00 | 80d3432b1-dirty | gate:quick | fail | 4391/4476 tests, runner=nextest | target/gate-results/20261213T153428Z-8df3d0f3ffea/manifest.json |
+| 2026-12-13T17:05:30+01:00 | 65166507c-dirty | gate:quick | pass | 4476/4476 tests, runner=nextest | target/gate-results/20261213T154855Z-04b23f08a262/manifest.json |
+| 2026-12-13T17:08:10+01:00 | 65166507c-dirty | gate:quick | pass | 4476/4476 tests, runner=nextest | target/gate-results/20261213T155150Z-9532e845eb6c/manifest.json |

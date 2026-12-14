@@ -1,0 +1,40 @@
+// spec: 16.3
+// Recorded streams store many lines of UTF-8 SSE inside one JSON string.
+import "std/json.bv";
+import "std/string_builder.bv";
+
+defn recording_error(text: String) -> String {
+    term match json_parse(text) { Ok(_) => "accepted", Err(reason) => reason };
+};
+
+let done: Bool = false;
+node run [!done][done] {
+    let source = append_char(new_builder(), '"');
+    let expected = new_builder();
+    foreach idx in 0..6000 {
+        source = append_str(source, "data: α\\\"\\\\\\n\\uD83D\\uDE00\\u0000");
+        expected = append_str(expected, "data: α\"\\\n😀\u{0000}");
+    };
+    let encoded = into_string(append_char(source, '"'));
+    let want = into_string(expected);
+    let parsed = json_parse(encoded);
+    let matches_input: Bool = false;
+    when is_ok(parsed) {
+        let value = resolve_str_val(unwrap(parsed));
+        when is_ok(value) {
+            let got = unwrap(value);
+            matches_input = got::Length == want::Length && got == want;
+        };
+    };
+    let errors: Bool = recording_error("\"x\\") == "unexpected_end" &&
+        recording_error("\"x\\n") == "unexpected_end" &&
+        recording_error("\"x\\q") == "invalid_escape" &&
+        recording_error("\"x\\u004") == "invalid_escape" &&
+        recording_error("\"x\\uDE00\"") == "invalid_escape" &&
+        recording_error("\"x\\uD83D\\u0041\"") == "invalid_escape" &&
+        recording_error("\"x\\n\u{0001}\"") == "invalid_escape";
+    println!("recording matches_input={} errors={}", matches_input,errors);
+    when !matches_input || !errors { endprogram 1; };
+    done = true;
+    endprogram;
+};

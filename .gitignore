@@ -471,3 +471,6 @@ examples/multi_page_b.html
 # the worktree permanently dirty.
 __pycache__/
 *.pyc
+
+# 2026-12-12: the run register's flock sidecar (scripts/run_record.py).
+benchmarks/RUNS.md.lock

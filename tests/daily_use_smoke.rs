@@ -15,10 +15,74 @@
 // -O3 -flto is the real pipeline; -O0 stays the IR-validity companion in
 // backend unit tests, not here).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+/// Root of this PROCESS's scratch tree under `target/`.
+///
+/// 2026-12-13 (plan 2026-12-13-scratch-isolation): every build output and every
+/// synthetic fixture directory used to be a fixed constant, so two gate runs on
+/// the same checkout deleted each other's files mid-sweep — a worker then
+/// panicked reading a vanished fixture and the sweep reported `ran == 1` with
+/// "thread panicked" instead of naming it. A scratch path is a fact about ONE
+/// run: the pid makes it unique across processes, the timestamp guards against
+/// pid reuse. `OnceLock` so the builder and the artifact-inspection assertions
+/// resolve the SAME root — that coupling is why this cannot be a per-call temp
+/// directory.
+///
+/// It must stay under `target/` (inside the project root): the compiler
+/// resolves `lib/std` from the fixture's project root, so a `/tmp` fixture finds
+/// no project root.
+fn scratch_root() -> &'static Path {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        Path::new(PROJECT_ROOT).join(format!(
+            "target/briev-test-{}-{}",
+            std::process::id(),
+            nanos
+        ))
+    })
+}
+
+/// This process's scratch directory for `role` (e.g. `foo__corpus`, `dirs/drift`).
+fn scratch_dir(role: &str) -> PathBuf {
+    scratch_root().join(role)
+}
+
+/// The build-output scope of a fixture directory, as a path segment.
+///
+/// Two sweeps can run at the same time IN ONE PROCESS (nextest runs tests in
+/// threads, and the corpus sweep itself spawns a thread per fixture): a path keyed
+/// only by `name__slot` then collides with itself, which a first version of this
+/// fix did — `two_concurrent_sweeps_both_see_every_fixture` caught it with
+/// "zz_two: worker panicked" (two threads `remove_dir_all`-ing one directory).
+/// The scope makes the output path a function of WHICH corpus is being swept, so
+/// distinct corpora are distinct directories by construction.
+///
+/// The real corpus is `tests/tier1` → `tests-tier1`, which is what the
+/// artifact-inspection assertions name.
+fn scope_of(fixture_dir: &Path) -> String {
+    let rel = fixture_dir
+        .strip_prefix(PROJECT_ROOT)
+        .unwrap_or(fixture_dir);
+    let joined = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join("-");
+    if joined.is_empty() {
+        "root".to_string()
+    } else {
+        joined
+    }
+}
 
 fn has(cmd: &str) -> bool {
     Command::new(cmd).arg("--version").output().is_ok()
@@ -131,9 +195,7 @@ fn try_build_link_run_profile_in(
     profile: LinkProfile,
 ) -> Result<String, String> {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_daily_use_smoke")
-        .join(format!("{name}__{slot}"));
+    let out_dir = scratch_dir(&format!("{}/{name}__{slot}", scope_of(fixture_dir)));
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
@@ -245,9 +307,7 @@ fn try_build_library(name: &str) -> Result<(), String> {
 
 fn try_build_library_in(fixture_dir: &Path, name: &str) -> Result<(), String> {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_daily_use_smoke")
-        .join(format!("{name}_lib"));
+    let out_dir = scratch_dir(&format!("{}/{name}_lib", scope_of(fixture_dir)));
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let fixture = fixture_dir.join(format!("{name}.bv"));
@@ -286,8 +346,7 @@ fn float_bit_reinterpret_reinterprets_not_converts() {
         out, "3.14159274\n",
         "Data→Float must reinterpret the 32-bit pattern: {out:?}"
     );
-    let out_dir =
-        Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/float_bit_reinterpret__bitcast");
+    let out_dir = scratch_dir("tests-tier1/float_bit_reinterpret__bitcast");
     let ir =
         std::fs::read_to_string(out_dir.join("float_bit_reinterpret.ll")).expect("read emitted IR");
     assert!(
@@ -316,8 +375,7 @@ fn owned_tail_transfer_frees_at_every_backedge() {
     }
     let out = build_link_run("owned_tail_transfer", "ownedtail", &[]);
     assert_eq!(out, "0\n", "peel must reduce to an empty string: {out:?}");
-    let out_dir =
-        Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/owned_tail_transfer__ownedtail");
+    let out_dir = scratch_dir("tests-tier1/owned_tail_transfer__ownedtail");
     let ir =
         std::fs::read_to_string(out_dir.join("owned_tail_transfer.ll")).expect("read emitted IR");
     let peel = function_text(&ir, "@peel(");
@@ -346,7 +404,7 @@ fn owned_tail_transfer_frees_at_every_backedge() {
 #[test]
 fn divergent_cycle_defns_lack_willreturn() {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/divergent_loop_attrs");
+    let out_dir = scratch_dir("tests-tier1/divergent_loop_attrs");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let fixture = Path::new(PROJECT_ROOT).join("tests/tier1/divergent_loop_attrs.bv");
@@ -530,7 +588,7 @@ fn tier1_corpus_reports_stdout_drift() {
         eprintln!("SKIP: clang not available");
         return;
     }
-    let dir = Path::new(PROJECT_ROOT).join("target/briev_sweep_drift_test");
+    let dir = scratch_dir("dirs/drift");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The broken fixture prints "wrong" but its golden pins "right".
@@ -564,24 +622,60 @@ struct Sweep {
     failures: Vec<String>,
 }
 
-fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
-    let mut ran = 0;
-    let mut lib = 0;
-    let mut pinned = 0;
-    let mut failures: Vec<String> = Vec::new();
-    for name in fixtures {
-        let src = std::fs::read_to_string(dir.join(format!("{name}.bv"))).unwrap();
-        if is_library_surface(&src) {
-            lib += 1;
-            if let Err(e) = try_build_library_in(dir, name) {
-                failures.push(format!("{name}: {e}"));
-            }
-            continue;
+/// Result of building/linking/running one fixture in the parallel sweep.
+/// `ran` is 1 for program-surface fixtures, 0 for library-surface.
+/// `lib` is 1 for library-surface fixtures, 0 for program-surface.
+/// `pinned` is 1 if a golden sidecar was checked, 0 otherwise.
+/// Result of building/linking/running one fixture in the parallel sweep.
+/// `ran` is 1 for program-surface fixtures that ran (regardless of golden drift),
+/// 0 for library-surface or failed fixtures.
+/// `lib` is 1 for library-surface fixtures, 0 for program-surface.
+/// `pinned` is 1 if a golden sidecar was checked, 0 otherwise.
+/// `error` is Some if the fixture failed (build/link/run/golden drift).
+struct FixtureResult {
+    ran: usize,
+    lib: usize,
+    pinned: usize,
+    error: Option<String>,
+}
+
+/// Build + link + run one fixture, returning the result.
+fn sweep_one_fixture(dir: &std::path::Path, name: &str) -> FixtureResult {
+    // 2026-12-13 (plan 2026-12-13-scratch-isolation): an unreadable fixture must
+    // be a NAMED failure, not a panic. When this was `.unwrap()` a vanished file
+    // (another run's cleanup, or a corpus deleted under a slow worker) panicked
+    // the thread and `sweep_fixtures` could only report "thread panicked" — the
+    // fixture's identity, which is the only actionable part, was lost.
+    let src = match std::fs::read_to_string(dir.join(format!("{name}.bv"))) {
+        Ok(src) => src,
+        Err(e) => {
+            return FixtureResult {
+                ran: 0,
+                lib: 0,
+                pinned: 0,
+                error: Some(format!("{name}: cannot read fixture: {e}")),
+            };
         }
+    };
+    if is_library_surface(&src) {
+        match try_build_library_in(dir, name) {
+            Ok(_) => FixtureResult {
+                ran: 0,
+                lib: 1,
+                pinned: 0,
+                error: None,
+            },
+            Err(e) => FixtureResult {
+                ran: 0,
+                lib: 1,
+                pinned: 0,
+                error: Some(format!("{name}: {e}")),
+            },
+        }
+    } else {
         // BOUND exercises the env lane (get_env_int!) where used.
         match try_build_link_run_in(dir, name, "corpus", &[("BOUND", "5")]) {
             Ok(out) => {
-                ran += 1;
                 // F3 golden convention (2026-11-19): a fixture with a sidecar
                 // <name>.golden must print exactly that stdout. The same
                 // convention already exists in load_prerequisites/tier2;
@@ -590,7 +684,6 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
                 // one file.
                 let golden = dir.join(format!("{name}.golden"));
                 if let Ok(expect) = std::fs::read_to_string(&golden) {
-                    pinned += 1;
                     // 2026-12-08 (G1): normalize exactly one trailing newline
                     // on BOTH sides. The sidecars were captured from the raw
                     // run stdout (which the fixture printed with a final
@@ -601,17 +694,81 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
                     let expect = expect.strip_suffix('\n').unwrap_or(&expect).to_string();
                     let out = out.strip_suffix('\n').unwrap_or(&out).to_string();
                     if out != expect {
-                        failures.push(format!(
-                            "{name}: stdout drifted from {} (got {:?})",
-                            golden.display(),
-                            out
-                        ));
+                        FixtureResult {
+                            ran: 1,
+                            lib: 0,
+                            pinned: 1,
+                            error: Some(format!(
+                                "{name}: stdout drifted from {} (got {:?})",
+                                golden.display(),
+                                out
+                            )),
+                        }
+                    } else {
+                        FixtureResult {
+                            ran: 1,
+                            lib: 0,
+                            pinned: 1,
+                            error: None,
+                        }
+                    }
+                } else {
+                    FixtureResult {
+                        ran: 1,
+                        lib: 0,
+                        pinned: 0,
+                        error: None,
                     }
                 }
             }
-            Err(e) => failures.push(format!("{name}: {e}")),
+            Err(e) => FixtureResult {
+                ran: 0,
+                lib: 0,
+                pinned: 0,
+                error: Some(format!("{name}: {e}")),
+            },
         }
     }
+}
+
+/// One build+link+run pass over a sorted fixture list, collecting every
+/// failure instead of stopping at the first (2026-12-07 BUGS #2).
+/// 2026-12-13: parallelized with std::thread::scope for ~5x speedup on 8 CPUs.
+fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
+    let mut ran = 0;
+    let mut lib = 0;
+    let mut pinned = 0;
+    let mut failures: Vec<String> = Vec::new();
+
+    std::thread::scope(|scope| {
+        // The name travels WITH the handle: a panicked worker must still be
+        // reported by fixture, not as an anonymous "thread panicked".
+        let mut handles = Vec::new();
+        for name in fixtures {
+            let name = name.clone();
+            let dir = dir.to_path_buf();
+            let worker_name = name.clone();
+            handles.push((
+                name,
+                scope.spawn(move || sweep_one_fixture(&dir, &worker_name)),
+            ));
+        }
+
+        for (name, handle) in handles {
+            match handle.join() {
+                Ok(result) => {
+                    ran += result.ran;
+                    lib += result.lib;
+                    pinned += result.pinned;
+                    if let Some(e) = result.error {
+                        failures.push(e);
+                    }
+                }
+                Err(_) => failures.push(format!("{name}: worker panicked")),
+            }
+        }
+    });
+
     Sweep {
         ran,
         lib,
@@ -632,7 +789,7 @@ fn tier1_corpus_reports_all_failures() {
     }
     // Under the repo target/ so the fixture's stdlib imports resolve the
     // same way as the real corpus (a /tmp fixture finds no project root).
-    let dir = Path::new(PROJECT_ROOT).join("target/briev_sweep_collect_test");
+    let dir = scratch_dir("dirs/collect");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // "00_broken" sorts first; an unparseable line fails the build.
@@ -660,6 +817,121 @@ fn tier1_corpus_reports_all_failures() {
         "the later fixture must still run (no fail-fast)"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 2026-12-13 (plan 2026-12-13-scratch-isolation, invariant 1): the scratch root
+/// is a fact about THIS process.
+///
+/// The gate exists because the root used to be a constant
+/// (`target/briev_daily_use_smoke`), so two gate runs on one checkout deleted
+/// each other's artefacts mid-sweep. What is checkable from inside one process is
+/// the shape of the path: it names the pid and it lives under `target/` (the
+/// compiler resolves `lib/std` from the fixture's project root, so it cannot
+/// escape the repo). The cross-process half of the property is pinned by
+/// `tests/scratch_path_isolation.rs`, which fails if a fixed literal reappears
+/// anywhere in `tests/`.
+#[test]
+fn scratch_root_is_private_to_this_process() {
+    let root = scratch_root();
+    let root_str = root.to_string_lossy().to_string();
+    assert!(
+        root_str.contains(&std::process::id().to_string()),
+        "the scratch root must name the process id, got {root_str}"
+    );
+    assert!(
+        root.starts_with(Path::new(PROJECT_ROOT).join("target")),
+        "the scratch root must stay under target/ (stdlib resolution), got {root_str}"
+    );
+    // Two roles under one root are distinct siblings — this is what lets the
+    // builder and the artifact-inspection assertions agree on a path without two
+    // fixtures sharing one directory.
+    assert_ne!(scratch_dir("a"), scratch_dir("b"));
+    assert_eq!(scratch_dir("a").parent(), Some(root));
+}
+
+/// 2026-12-13 (invariant 3): a fixture that vanishes between listing and sweep is
+/// reported BY NAME, and its neighbour still runs.
+///
+/// Before this change `sweep_one_fixture` unwrapped the read: the worker panicked
+/// and `sweep_fixtures` recorded the anonymous "thread panicked", losing the one
+/// piece of information that identifies the problem. The positive floor matters:
+/// the surviving fixture must still run, so the test cannot pass by the sweep
+/// having done nothing.
+#[test]
+fn missing_fixture_is_reported_by_name() {
+    if !has("clang") {
+        eprintln!("SKIP: clang not available");
+        return;
+    }
+    let dir = scratch_dir("dirs/missing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let good =
+        std::fs::read_to_string(Path::new(PROJECT_ROOT).join("tests/tier1/daily_use_smoke.bv"))
+            .unwrap();
+    std::fs::write(dir.join("zz_good.bv"), &good).unwrap();
+    // Listed but never written: the reader must report it, not panic.
+    let fixtures: Vec<String> = vec!["00_vanished".to_string(), "zz_good".to_string()];
+    let sweep = sweep_fixtures(&dir, &fixtures);
+    assert_eq!(sweep.failures.len(), 1, "{}", sweep.failures.join("\n"));
+    assert!(
+        sweep.failures[0].contains("00_vanished"),
+        "the failure must name the vanished fixture: {}",
+        sweep.failures[0]
+    );
+    assert!(
+        !sweep.failures[0].contains("thread panicked"),
+        "a missing file is a failure, not a panic: {}",
+        sweep.failures[0]
+    );
+    assert_eq!(sweep.ran, 1, "the surviving fixture must still run");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 2026-12-13 (invariant 2): two sweeps running at the same time in two distinct
+/// roots both see every fixture.
+///
+/// This is the concurrency shape the gate now relies on: the corpus sweep spawns a
+/// thread per fixture, and a gate run may overlap another gate run. Distinct roots
+/// per process make the two independent; this test proves the worker/join path
+/// itself has no shared state that a second concurrent sweep would corrupt.
+#[test]
+fn two_concurrent_sweeps_both_see_every_fixture() {
+    if !has("clang") {
+        eprintln!("SKIP: clang not available");
+        return;
+    }
+    let good =
+        std::fs::read_to_string(Path::new(PROJECT_ROOT).join("tests/tier1/daily_use_smoke.bv"))
+            .unwrap();
+    let mut dirs = Vec::new();
+    for role in ["dirs/conc-a", "dirs/conc-b"] {
+        let dir = scratch_dir(role);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("aa_one.bv"), &good).unwrap();
+        std::fs::write(dir.join("zz_two.bv"), &good).unwrap();
+        dirs.push(dir);
+    }
+    let fixtures: Vec<String> = vec!["aa_one".to_string(), "zz_two".to_string()];
+    let results: Vec<Sweep> = std::thread::scope(|scope| {
+        let (a, b) = (&dirs[0], &dirs[1]);
+        let (fx, fy) = (fixtures.clone(), fixtures.clone());
+        let ha = scope.spawn(move || sweep_fixtures(a, &fx));
+        let hb = scope.spawn(move || sweep_fixtures(b, &fy));
+        vec![ha.join().expect("sweep a"), hb.join().expect("sweep b")]
+    });
+    for (i, sweep) in results.iter().enumerate() {
+        assert_eq!(
+            sweep.ran, 2,
+            "sweep {i} must see both fixtures, failures: {:?}",
+            sweep.failures
+        );
+        assert!(sweep.failures.is_empty(), "sweep {i}: {:?}", sweep.failures);
+    }
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[test]
@@ -835,8 +1107,7 @@ fn arena_folded_loop_uses_arena() {
     }
     let out = build_link_run("arena_folded_loop", "arena", &[]);
     assert_eq!(out, "499500\n", "arena sum drifted: {out:?}");
-    let out_dir =
-        Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/arena_folded_loop__arena");
+    let out_dir = scratch_dir("tests-tier1/arena_folded_loop__arena");
     let ir =
         std::fs::read_to_string(out_dir.join("arena_folded_loop.ll")).expect("read emitted IR");
     assert!(
@@ -876,11 +1147,10 @@ fn arena_scope_reset_gate() {
         rejected_out, "12499997500000\n",
         "rejected-path sum drifted: {rejected_out:?}"
     );
+    // The builder writes under the corpus SCOPE (`tests-tier1`), so the reader
+    // must name the same scope — the two are one path expression, split in two.
     let dir = |name: &str, slot: &str| {
-        Path::new(PROJECT_ROOT)
-            .join("target/briev_daily_use_smoke")
-            .join(format!("{name}__{slot}"))
-            .join(format!("{name}.ll"))
+        scratch_dir(&format!("tests-tier1/{name}__{slot}")).join(format!("{name}.ll"))
     };
     let safe_ir = std::fs::read_to_string(dir("arena_scope_reset", "safe")).expect("safe ir");
     assert!(
@@ -906,8 +1176,7 @@ fn arena_free_through_cast_is_noop() {
     }
     let out = build_link_run("arena_free_cast", "freecast", &[]);
     assert_eq!(out, "7", "arena_free_cast output drifted: {out:?}");
-    let out_dir =
-        Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/arena_free_cast__freecast");
+    let out_dir = scratch_dir("tests-tier1/arena_free_cast__freecast");
     let ir = std::fs::read_to_string(out_dir.join("arena_free_cast.ll")).expect("read emitted IR");
     let main = function_text(&ir, "@main(");
     assert!(
@@ -1292,8 +1561,7 @@ fn constants_gate_golden_output() {
 #[test]
 fn accel_declaration_is_never_dropped_silently() {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir =
-        Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/accel_lane_report__gate");
+    let out_dir = scratch_dir("tests-tier1/accel_lane_report__gate");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let fixture = Path::new(PROJECT_ROOT).join("tests/tier1/accel_lane_report.bv");
@@ -1373,9 +1641,7 @@ fn float16_stores_narrow_instead_of_aliasing() {
         "Float16 must round-trip 1.5 exactly (150 then 15): {out:?}"
     );
     let ir = std::fs::read_to_string(
-        Path::new(PROJECT_ROOT)
-            .join("target/briev_daily_use_smoke/float16_roundtrip__f16")
-            .join("float16_roundtrip.ll"),
+        scratch_dir("tests-tier1/float16_roundtrip__f16").join("float16_roundtrip.ll"),
     )
     .expect("read emitted IR");
     assert!(
@@ -1407,7 +1673,7 @@ fn composite_float_accumulator_keeps_its_declared_type() {
         return;
     }
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT).join("target/briev_daily_use_smoke/defn_composite__facc");
+    let out_dir = scratch_dir("tests-tier1/defn_composite__facc");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let fixture = Path::new(PROJECT_ROOT).join("examples/syntax/meta/defn-composite.bv");

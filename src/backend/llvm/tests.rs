@@ -8,24 +8,70 @@ fn empty_program() -> Vec<TopLevel> {
 }
 
 #[test]
+fn float_licence_is_the_spec_numeric_pair() {
+    use crate::backend::llvm::context::FloatLicence;
+    // SPEC §2.4: the precise default licenses nothing; `exact` is an
+    // assertion of that same default; only `approx` licenses.
+    assert_eq!(
+        FloatLicence::from_names(Vec::<&str>::new()),
+        FloatLicence::Precise
+    );
+    assert_eq!(FloatLicence::from_names(["exact"]), FloatLicence::Precise);
+    assert_eq!(FloatLicence::from_names(["approx"]), FloatLicence::Approx);
+    // SPEC §2.4 precedence: `exact` and `seq` both outrank `approx`.
+    assert_eq!(
+        FloatLicence::from_names(["approx", "exact"]),
+        FloatLicence::Precise
+    );
+    assert_eq!(
+        FloatLicence::from_names(["seq", "approx"]),
+        FloatLicence::Precise
+    );
+    assert_eq!(FloatLicence::Precise.flags(), "");
+    assert_eq!(FloatLicence::Approx.flags(), " reassoc contract");
+}
+
+#[test]
+fn float_templates_carry_flags_only_under_approx() {
+    use super::intrinsics::template_for_op;
+    use crate::backend::llvm::context::FloatLicence;
+    // The two arms of the same template: the flag text is the ONLY difference,
+    // so a licence that silently stopped reaching the emitter fails here.
+    assert_eq!(
+        template_for_op("Mul", "double", 8, FloatLicence::Precise),
+        Some("%v = fmul double %a, %b".to_string())
+    );
+    assert_eq!(
+        template_for_op("Mul", "double", 8, FloatLicence::Approx),
+        Some("%v = fmul reassoc contract double %a, %b".to_string())
+    );
+    // Integer ops never carry float flags under either licence.
+    assert_eq!(
+        template_for_op("Mul", "i64", 8, FloatLicence::Approx),
+        Some("%v = mul i64 %a, %b".to_string())
+    );
+}
+
+#[test]
 fn integer_arithmetic_templates_preserve_wrapping_at_each_width() {
     for bits in [8, 16, 32, 64] {
         let ty = format!("i{bits}");
         use super::intrinsics::template_for_op;
+        use crate::backend::llvm::context::FloatLicence;
         assert_eq!(
-            template_for_op("Add", &ty, bits / 8),
+            template_for_op("Add", &ty, bits / 8, FloatLicence::Precise),
             Some(format!("%v = add {ty} %a, %b"))
         );
         assert_eq!(
-            template_for_op("Sub", &ty, bits / 8),
+            template_for_op("Sub", &ty, bits / 8, FloatLicence::Precise),
             Some(format!("%v = sub {ty} %a, %b"))
         );
         assert_eq!(
-            template_for_op("Mul", &ty, bits / 8),
+            template_for_op("Mul", &ty, bits / 8, FloatLicence::Precise),
             Some(format!("%v = mul {ty} %a, %b"))
         );
         assert_eq!(
-            template_for_op("Neg", &ty, bits / 8),
+            template_for_op("Neg", &ty, bits / 8, FloatLicence::Precise),
             Some(format!("%v = sub {ty} 0, %a"))
         );
     }
@@ -11702,14 +11748,14 @@ node life [sum < N][sum == N] {
     let mut backend = LlvmBackend::new();
     let ir = backend.generate(&items, None);
     assert!(
-        ir.contains("call i64 @__briev_free(ptr %state"),
+        ir.contains("call void @__briev_free("),
         "the scheduler must free the heap buffer after the loop; got:\n{ir}"
     );
     // The free must be in a terminal block (after the loop) — find its
     // position and ensure it precedes a `ret`.
     let free_line = ir
         .lines()
-        .position(|l| l.contains("call i64 @__briev_free"))
+        .position(|l| l.contains("call void @__briev_free"))
         .expect("free call line");
     let tail: Vec<&str> = ir.lines().skip(free_line).take(6).collect();
     assert!(

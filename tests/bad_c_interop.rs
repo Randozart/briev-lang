@@ -5,6 +5,8 @@
 //!
 //! SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+mod common;
+
 use std::process::Command;
 
 const SUM8: &str = r#"
@@ -41,7 +43,7 @@ int main(void) {
 #[test]
 fn eight_arg_export_sums_via_stack_for_c_caller() {
     let exe = env!("CARGO_BIN_EXE_brievc");
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+    let dir = common::scratch_root("bad_c_interop")
         .join(format!("bad_c_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // cc (and the assembler) stage their own temporaries in $TMPDIR —

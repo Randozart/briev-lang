@@ -8,6 +8,8 @@
 //
 // This test pins the target-width ABI: obj handles and pointer members use
 // `ctx.int_bits`, and the fixture must compile through `llc` to wasm32.
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -27,7 +29,7 @@ fn wasm32_obj_init_uses_pointer_width_handles() {
     }
     let brievc = env!("CARGO_BIN_EXE_brievc");
     let fixture = Path::new(PROJECT_ROOT).join("tests/fixtures/obj_init.rbv");
-    let out = Path::new(PROJECT_ROOT).join("target/briev_obj_init_wasm32");
+    let out = common::scratch_root("briev_obj_init_wasm32");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
 

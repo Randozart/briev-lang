@@ -968,24 +968,50 @@ fn pattern_bindings(patterns: &[crate::hir::pattern::HirPattern]) -> HashSet<Str
     out
 }
 
-/// Callables that always hand back ONE OF their parameters (any index):
-/// `ints_or(items, fallback)` style. The result aliases caller storage, so
-/// it is never fresh — callers record a Borrow, not an undecided owner.
-fn borrow_result_summaries(program: &HirProgram) -> HashSet<String> {
-    let mut out = HashSet::new();
+/// Where a borrow-returning callable's result comes from.
+///
+/// 2026-12-12 (plan `2026-12-12-borrowed-returns-source-and-escape.md` S1): the
+/// summary used to be a bare set — "returns one of its parameters" — which is
+/// enough to refuse a release but not to say WHICH input the caller must keep
+/// alive. The source is now carried, and the distinction is load-bearing: a body
+/// that hands back `a` on one path and `b` on another knows no single source, and
+/// claiming one would be a guess wearing a better name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BorrowSource {
+    /// Every return names the SAME parameter: the borrow's source is known.
+    Single(usize),
+    /// Returns name different parameters on different paths. Still a borrow for
+    /// the alias rule; no single source can be promised.
+    AnyParam,
+}
+
+/// Callables that always hand back one of their parameters:
+/// `ints_or(items, fallback)` style. The result aliases caller storage, so it is
+/// never fresh — callers record a Borrow, not an undecided owner.
+fn borrow_result_summaries(program: &HirProgram) -> HashMap<String, BorrowSource> {
+    let mut out = HashMap::new();
     for c in &program.callables {
         let mut returns = Vec::new();
         collect_returns(&c.body.statements, &mut returns);
         if returns.is_empty() {
             continue;
         }
-        let all_params = returns.iter().all(|e| match &e.kind {
-            HirExprKind::Identifier(n) => c.params.iter().any(|p| &p.name == n),
-            _ => false,
-        });
-        if all_params {
-            out.insert(c.name.clone());
-        }
+        let indices: Option<Vec<usize>> = returns
+            .iter()
+            .map(|e| match &e.kind {
+                HirExprKind::Identifier(n) => c.params.iter().position(|p| &p.name == n),
+                _ => None,
+            })
+            .collect();
+        let Some(indices) = indices else {
+            continue;
+        };
+        let source = if indices.iter().all(|index| *index == indices[0]) {
+            BorrowSource::Single(indices[0])
+        } else {
+            BorrowSource::AnyParam
+        };
+        out.insert(c.name.clone(), source);
     }
     out
 }
@@ -2091,7 +2117,7 @@ struct Pass<'a> {
     consumed: &'a HashMap<String, HashSet<usize>>,
     param_return: &'a HashMap<String, Vec<usize>>,
     ok_fresh: &'a HashSet<String>,
-    borrow_returns: &'a HashSet<String>,
+    borrow_returns: &'a HashMap<String, BorrowSource>,
     freed_map: &'a HashMap<String, HashSet<String>>,
     /// Locals of the CURRENT callable that still denote one of its parameters
     /// (param `i` reachable through `let` copies and push-mutated collec-
@@ -2373,7 +2399,7 @@ fn rewrite_list(
                         // storage (x.dims, list[i], *p) — an alias, not an
                         // undecided owner.
                         let borrow_call = matches!(&e.kind, HirExprKind::Call { callee, .. }
-                            if ctx.borrow_returns.contains(callee))
+                            if ctx.borrow_returns.contains_key(callee))
                             || call_aliases_caller_param(e, ctx);
                         if borrow_call
                             || matches!(
@@ -5109,6 +5135,60 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
                 "an owned coll is pointer-backed, i.e. one handle slot"
             );
         }
+    }
+
+    // ── S1 of the borrowed-returns plan (2026-12-12) ────────────────────
+    // The summary now carries the SOURCE, not just the fact. The distinction is
+    // load-bearing: a body that hands back `a` on one path and `b` on another
+    // knows no single source, and claiming one would be a guess.
+    #[test]
+    fn a_single_source_borrow_names_its_parameter() {
+        let program = annotated(
+            r#"
+            defn pick(xs: List<Int>, fallback: List<Int>) -> List<Int> {
+                term xs;
+            };
+        "#,
+        );
+        let summary = borrow_result_summaries(&program);
+        assert_eq!(
+            summary.get("pick"),
+            Some(&BorrowSource::Single(0)),
+            "one source, and it is the first parameter"
+        );
+    }
+
+    #[test]
+    fn a_multi_source_borrow_is_any_param_not_single() {
+        let program = annotated(
+            r#"
+            defn either(a: List<Int>, b: List<Int>) -> List<Int> {
+                when a::Length > 0 { term a; };
+                term b;
+            };
+        "#,
+        );
+        let summary = borrow_result_summaries(&program);
+        assert_eq!(
+            summary.get("either"),
+            Some(&BorrowSource::AnyParam),
+            "two different sources must not be claimed as one"
+        );
+    }
+
+    #[test]
+    fn a_fresh_return_is_not_a_borrow() {
+        let program = annotated(
+            r#"
+            defn make() -> List<Int> {
+                term [1];
+            };
+        "#,
+        );
+        assert!(
+            borrow_result_summaries(&program).get("make").is_none(),
+            "an allocating return borrows nothing"
+        );
     }
 
     #[test]

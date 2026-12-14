@@ -30,6 +30,8 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
 use std::io::{Read, Write};
 use std::os::unix::io::FromRawFd;
 use std::path::{Path, PathBuf};
@@ -75,8 +77,7 @@ b=66\r\n";
 /// and link it against the runtime, returning the executable path.
 fn build_program(name: &str, src: &str) -> PathBuf {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = Path::new(PROJECT_ROOT)
-        .join("target/briev_tty_smoke")
+    let out_dir = common::scratch_root("briev_tty_smoke")
         .join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();

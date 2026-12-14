@@ -5,6 +5,8 @@
 // the monomorphized collection registry (obj_members/operator_defs are keyed
 // by the base name "List" today); that limitation is documented in the plan,
 // not hidden by an app workaround.
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -65,7 +67,7 @@ fn per_instantiation_list_each_builds_for_wasm() {
         return;
     }
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out = Path::new(ROOT).join("target/briev_list_each_wasm");
+    let out = common::scratch_root("briev_list_each_wasm");
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
 

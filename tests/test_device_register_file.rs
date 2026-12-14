@@ -13,6 +13,8 @@
 //! (2baf857ef). MMIO is verified by inspecting the emitted IR, which is what this
 //! test does.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -29,7 +31,7 @@ fn device_register_file_compiles() {
     // `cargo build --release` inside a `cargo test`, i.e. a nested build that
     // blocked the outer one and silently used a possibly stale binary.
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir: PathBuf = Path::new(PROJECT_ROOT).join("target/device_register_file_ir");
+    let out_dir: PathBuf = common::scratch_root("device_register_file_ir");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).expect("create IR output dir");
 

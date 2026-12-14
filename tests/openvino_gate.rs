@@ -20,6 +20,8 @@
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
 
+mod common;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -122,7 +124,7 @@ fn openvino_gpu_matmul_ffi_gate() {
     let weights = root.join("tests/fixtures/load/openvino_mm.bin");
     assert!(model.exists(), "missing fixture {}", model.display());
 
-    let out_dir = root.join("target/openvino_gate");
+    let out_dir = common::scratch_root("openvino_gate");
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).expect("create out dir");
 

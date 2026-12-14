@@ -1,0 +1,14 @@
+// spec: 8.4
+// D2 (2026-12-12): a LOCAL fixed-size array indexed by a constant emitted
+// `load [N x T]` and then GEP'd the loaded aggregate — invalid IR, because a
+// GEP base must be a pointer. Globals were fine (their operand is already an
+// address), which is what hid this: only locals crashed.
+defn main() [true][term >= 0] -> Int {
+    let x: Int[4];
+    x[0] = 7;
+    x[1] = 8;
+    x[2] = 9;
+    x[3] = 10;
+    println!(x[2] as String);
+    endprogram 0;
+};
