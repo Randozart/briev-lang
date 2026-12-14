@@ -163,6 +163,17 @@ class WorkflowControls(unittest.TestCase):
         names = needs[0].split(":", 1)[1].strip().strip("[]").split(",")
         self.assertEqual({name.strip() for name in names}, required)
 
+    def test_workspace_checks_freshness_after_local_build(self):
+        workflow = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  workspace:\n", 1)[1].split("\n  native:", 1)[0]
+        restore = job.index("uses: ./.github/actions/use-ci-compiler")
+        build = job.index("cargo build --release --bin brievc")
+        check = job.index("target/release/brievc freshness")
+        tests = job.index("cargo nextest run --all")
+        self.assertLess(restore, build)
+        self.assertLess(build, check)
+        self.assertLess(check, tests)
+
     def test_nightly_ast_job_has_the_compiler_before_tests(self):
         """The AST opt-out suite spawns target/release/brievc (the saltpetre
         timing probes refuse a debug binary), so the job must depend on a

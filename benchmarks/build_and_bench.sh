@@ -288,9 +288,9 @@ build_bench() {
     # Without this, benchmarks using getenv_int#("BOUND") get N=0 and all loops
     # are dead code (zero iterations → output "0" instead of correct checksum).
     # 2026-07-14: --llvm removed — compiler now produces binary by default.
-    # 2026-07-26: Clear FFI cache + temp objects to avoid duplicate symbols.
-    # The one-step `clang .ll lib/runtime/briev_rt.c` avoids cached .o conflicts.
-    rm -f ~/.cache/briev-compiler/ffi/*.o /tmp/briev_rt*.o 2>/dev/null || true
+    # 2026-12-14: the one-step fallback names its runtime explicitly.
+    # Deleting shared objects here breaks concurrent links. Any future
+    # cleanup must be confined to artifacts owned by this invocation.
     # 2026-12-12 (measured: benchmarks/results/2026-12-12-runtime-cost-budget.md):
     # the default is 50 M steps and every benchmark is timed 5 repetitions x 2
     # binaries, so the suite is ~2 h BY DESIGN. BENCH_REPS and BENCH_TIME_CAP are
@@ -357,7 +357,6 @@ build_derive_bench() {
 
     # Step 2: Build the .opt.bv into a binary
     echo "  Building MCMC-optimized binary..."
-    rm -f ~/.cache/briev-compiler/ffi/*.o /tmp/briev_rt*.o 2>/dev/null || true
     BOUND=50000000 ./target/release/brievc build "$derive_opt" --out benchmarks 2>&1 | sed 's/^/    /'
 
     local bin="benchmarks/${name}_mcmc"

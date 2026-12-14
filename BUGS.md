@@ -19814,3 +19814,22 @@ accept either Int (raw number) or String (op name) for the first arg.
 is designed to catch — valid IR on x86_64, wrong behavior on aarch64. The G2
 gate will fail when it runs the aarch64 binary and detects the hang/mismatch.
 
+
+## 2026-12-14 — macOS interpreter syscall number (#4)
+
+Apple Silicon cargo check rejected a c_long argument to the fixed c_int
+parameter of libc::syscall (E0308). Infer the parameter from the target
+declaration. The variadic arguments retain their explicit word widths.
+
+## 2026-12-14 — cross-output coverage and shared benchmark objects
+
+The native CI job lacked the AArch64 linker and emulator. The ten-file
+sample yielded four runnable programs against a floor of five. Compare
+the documented sample and require a completed target result for every
+native reference, including the former generic-layout failure. During
+benchmarking a concurrent link lost its runtime object to global cache
+cleanup. The harness now cleans only its own named build outputs.
+
+The Python native shim lacked Bool templates and called the exported
+function with an undeclared parameter. Marshal Python bool through the
+declared i8 ABI and check the argument count before reading fastcall slots.

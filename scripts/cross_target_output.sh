@@ -35,7 +35,7 @@ BRIEVC="${BRIEVC:-./target/release/brievc}"
 NATIVE="${NATIVE_TRIPLE:-x86_64-unknown-linux-gnu}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 TIMEOUT="${TIMEOUT:-10}"
-MAX_PROGS="${MAX_PROGS:-10}"
+MAX_PROGS="${MAX_PROGS:-50}"
 TRIPLES=("$@")
 if [ "${#TRIPLES[@]}" -eq 0 ]; then TRIPLES=(aarch64-unknown-linux-gnu); fi
 
@@ -90,6 +90,12 @@ if [ "$total" -le "$MAX_PROGS" ]; then
     corpus_files=$(printf '%s\n' "${corpus_all[@]}")
 else
     corpus_files=$(printf '%s\n' "${corpus_all[@]:0:$MAX_PROGS}")
+fi
+# 2026-12-14 (#196): require the former generic layout failure even
+# when the alphabetical sample stops in examples/.
+regression=tests/tier1/generic_struct_match.bv
+if ! grep -Fxq "$regression" <<<"$corpus_files"; then
+    corpus_files+=$'\n'"$regression"
 fi
 limited=$(printf '%s\n' "$corpus_files" | wc -l)
 echo "Selected: $limited programs"
@@ -189,16 +195,10 @@ echo "Native OK: $native_ok programs (skipped $skipped that did not terminate cl
 # Positive floor: at least 5 programs must actually run and compare
 POSITIVE_FLOOR=5
 
-# Declared cross-target failures: known COMPILER bugs, each tied to a BUGS.md id.
-# The declaration is not an amnesty. The gate fails on any failure NOT listed
-# here (so a new portability bug cannot be laundered into a green tick), and it
-# also fails when a listed program passes on every target (so the entry must be
-# deleted rather than quietly outliving the bug). Key = slugged program path.
-declare -A DECLARED_FAILURES=(
-    [tests_tier1_generic_struct_match_bv]="BUGS.md: generic-param struct layout (mono key does not reach the constructor)"
-)
-DECLARED_SEEN="$(mktemp)"
-trap 'rm -f "$DECLARED_SEEN"' EXIT
+if ! grep -Fxq "$(slug "$regression")" "$native_dir/manifest.txt"; then
+    echo "Missing native reference for $regression" >&2
+    exit 1
+fi
 if [ $native_ok -lt $POSITIVE_FLOOR ]; then
     echo "cross-target-output: only $native_ok programs ran natively (floor: $POSITIVE_FLOOR)" >&2
     exit 1
@@ -209,7 +209,8 @@ for triple in "${TRIPLES[@]}"; do
     echo "=== Sweeping $triple (parallel) ==="
     
     # Clear previous results
-    rm -f "$native_dir/target_failures.txt"
+    : > "$native_dir/compared.txt"
+    : > "$native_dir/target_details.txt"
     : > "$native_dir/target_failures.txt"
     
     run_one_target() {
@@ -272,6 +273,8 @@ for triple in "${TRIPLES[@]}"; do
             echo "$label: MISMATCH rc target=$target_rc native=$native_rc" >> "$native_dir/target_failures.txt"
         elif [ "$target_out_clean" != "$native_out_clean" ]; then
             echo "$label: MISMATCH stdout differs" >> "$native_dir/target_failures.txt"
+        else
+            echo "$label" >> "$native_dir/compared.txt"
         fi
         return 0
     }
@@ -287,50 +290,26 @@ for triple in "${TRIPLES[@]}"; do
     elif [[ "$triple" == aarch64-* ]]; then
         SYSROOT_PATH="/usr/aarch64-linux-gnu"
     fi
+    # Ubuntu installs its cross libc linker script with absolute paths
+    # already rooted at /usr/<triplet>. A second sysroot prefixes them twice.
+    if grep -Fqs "$SYSROOT_PATH/lib/" "$SYSROOT_PATH/lib/libc.so"; then
+        SYSROOT_PATH=""
+    fi
     export CROSS_LD_PATH QEMU_BIN_PATH QEMU_LD_PREFIX_PATH SYSROOT_PATH
     
     printf '%s' "$corpus_files" | xargs -P "$JOBS" -I {} bash -c 'run_one_target "$@"' _ {} 2>/dev/null || true
     
-    failures=$(wc -l < "$native_dir/target_failures.txt")
-    if [ "$failures" -gt 0 ]; then
-        new_failures=""
-        declared_here=""
-        while IFS= read -r line; do
-            label_only="${line%%:*}"
-            if [ -n "${DECLARED_FAILURES[$label_only]+x}" ]; then
-                declared_here+="$line"$'\n'
-                echo "$label_only" >> "$DECLARED_SEEN"
-            else
-                new_failures+="$line"$'\n'
-            fi
-        done < "$native_dir/target_failures.txt"
-
-        if [ -n "$declared_here" ]; then
-            echo "=== $triple DECLARED FAILURES (known compiler bugs, not regressions) ===" >&2
-            printf '%s' "$declared_here" >&2
-        fi
-        if [ -n "$new_failures" ]; then
-            echo "=== $triple NEW FAILURES ===" >&2
-            printf '%s' "$new_failures" >&2
-            if [ -s "$native_dir/target_details.txt" ]; then
-                echo "--- details ---" >&2
-                cat "$native_dir/target_details.txt" >&2
-            fi
-            exit 1
-        fi
-    fi
-    echo "$triple: PASS ($native_ok programs compared)"
-done
-
-# Ratchet. A declared failure that passes everywhere means the bug is fixed; the
-# entry must go, or the gate is carrying a lie forward.
-for label in "${!DECLARED_FAILURES[@]}"; do
-    if ! grep -qx "$label" "$DECLARED_SEEN"; then
-        echo "RATCHET: '$label' is declared as a cross-target failure but passed on every target." >&2
-        echo "  Remove it from DECLARED_FAILURES in scripts/cross_target_output.sh and close:" >&2
-        echo "  ${DECLARED_FAILURES[$label]}" >&2
+    if [[ -s "$native_dir/target_failures.txt" ]]; then
+        cat "$native_dir/target_failures.txt" "$native_dir/target_details.txt" >&2
         exit 1
     fi
+    # 2026-12-14: a lost xargs worker used to count as a comparison.
+    # Require the same multiset of successful labels as the native manifest.
+    if ! diff -u <(sort "$native_dir/manifest.txt") <(sort "$native_dir/compared.txt"); then
+        echo "$triple: incomplete output comparison" >&2
+        exit 1
+    fi
+    echo "$triple: PASS ($native_ok programs compared)"
 done
 
 echo "=== cross-target-output: PASS ==="

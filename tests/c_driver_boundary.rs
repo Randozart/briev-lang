@@ -76,6 +76,7 @@ fn boundary_types_roundtrip() {
         header
     );
 
+    assert!(header.contains("int8_t negate(int8_t flag)"), "{header}");
     let driver_c = out_dir.join("driver.c");
     std::fs::write(
         &driver_c,
@@ -88,6 +89,7 @@ int main(void) {
     int64_t echoed = echo((int64_t)"hello");
     int64_t greeted = greet((int64_t)"hello");
     int64_t joined = join((int64_t)"foo", (int64_t)"bar");
+    if (negate(0) != 1 || negate(1) != 0) return 2;
     double d = identity(3.14);
     printf("echo:%s\n", (char*)(uintptr_t)echoed);
     printf("greet:%s\n", (char*)(uintptr_t)greeted);
@@ -106,8 +108,7 @@ int main(void) {
         .current_dir(&out_dir)
         .args(["-o", driver.to_str().unwrap(), driver_c.to_str().unwrap()])
         .arg(format!("-I{}", header_dir.display()))
-        .arg(format!("-L{}", out_dir.display()))
-        .arg("-lboundary")
+        .arg(out_dir.join("libboundary.a"))
         .output()
         .expect("failed cc");
     assert!(

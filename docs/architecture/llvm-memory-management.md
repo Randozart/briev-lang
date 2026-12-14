@@ -1590,3 +1590,17 @@ stack. For a barrier function already proven eligible for explicit tail
 loop lowering, suspend once before the loop and restore on return. The
 backedge stays inside that scope. A barrier alone never proves tail
 position or permits an unsafe loop-carried slot.
+
+### Ownership analysis across roots
+
+Each owner starts with an independent graph. The ordered reducer consumes
+results in declaration-key order. Typed HIR groups mutually recursive
+callees within each root and interns the resolved components only when
+reducing the results. An identically named specialized call in another
+root can have different outgoing edges.
+
+The HIR worklist subscribes reads to storage roots as aliases become known.
+Writes wake subscribers only on growth. A reader can skip older writes
+only while its aliases are unchanged. The AST solver shares the write
+operation and its modification epoch. Release HIR emission still requests
+the AST overwrite-loop proof even when full AST comparison is disabled.

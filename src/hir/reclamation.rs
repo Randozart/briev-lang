@@ -113,6 +113,44 @@ fn dump_constraints(index: &graph::Graph) -> std::collections::BTreeMap<String, 
     dumped
 }
 
+type OwnerFacts = RootFacts<(call_graph::RootDependencies, std::collections::BTreeSet<String>)>;
+
+fn solve_owner(
+    index: &graph::Graph,
+    owner: &str,
+) -> (OwnerFacts, crate::analysis::reclamation::ReclamationPlan) {
+    let mut graph = index.clone();
+    graph
+        .inexact_constants
+        .extend(graph.callables[owner].params.iter().copied());
+    graph.seed_incoming_storage(owner);
+    walk::build_owner(&mut graph, owner);
+    graph.solve();
+    let calls = call_graph::RootCalls::new(&graph);
+    let plan = graph.plan(&calls);
+    if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
+        eprintln!(
+            "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
+            plan.barriers,
+            plan.escape_barriers,
+            graph.unsupported,
+            graph.incoming_store_owners
+        );
+    }
+    // 2026-12-14 (#236, #250): carry only the resolved components
+    // and built names to the ordered reducer. Keep IDs root-local
+    // until the reducer interns components across independent roots.
+    let dependencies = (calls.dependencies(), graph.built);
+    let facts = RootFacts {
+        allocating: graph.owner_allocations.into_keys().collect(),
+        dependencies,
+        default_encoding_targets: graph.default_encoding_targets,
+        publish_exports: graph.publish_exports,
+        publish_uncovered: graph.publish_uncovered,
+    };
+    (facts, plan)
+}
+
 /// HIR mirror of `analysis::reclamation::analyze`: register, build each body
 /// owner on a fresh graph clone, solve, absorb into one plan.
 pub fn analyze(
@@ -147,38 +185,7 @@ pub fn analyze(
     let mut accumulator = Accumulator::default();
     crate::analysis::reclamation::owner_jobs::for_each_ordered(
         &owners,
-        |owner| {
-            let mut graph = index.clone();
-            graph
-                .inexact_constants
-                .extend(graph.callables[owner].params.iter().copied());
-            graph.seed_incoming_storage(owner);
-            walk::build_owner(&mut graph, owner);
-            graph.solve();
-            let calls = call_graph::RootCalls::new(&graph);
-            let plan = graph.plan(&calls);
-            if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
-                eprintln!(
-                    "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
-                    plan.barriers,
-                    plan.escape_barriers,
-                    graph.unsupported,
-                    graph.incoming_store_owners
-                );
-            }
-            // 2026-12-14 (#236, #250): carry only the resolved components
-            // and built names to the ordered reducer. Keep IDs root-local
-            // until the reducer interns components across independent roots.
-            let dependencies = (calls.dependencies(), graph.built);
-            let facts = RootFacts {
-                allocating: graph.owner_allocations.into_keys().collect(),
-                dependencies,
-                default_encoding_targets: graph.default_encoding_targets,
-                publish_exports: graph.publish_exports,
-                publish_uncovered: graph.publish_uncovered,
-            };
-            (facts, plan)
-        },
+        |owner| solve_owner(&index, owner),
         |owner, (facts, plan)| {
             accumulator.absorb(owner, facts, plan, &mut result);
         },
@@ -250,7 +257,7 @@ impl Accumulator {
     fn absorb(
         &mut self,
         owner: &str,
-        facts: RootFacts<(call_graph::RootDependencies, std::collections::BTreeSet<String>)>,
+        facts: OwnerFacts,
         plan: crate::analysis::reclamation::ReclamationPlan,
         result: &mut crate::analysis::reclamation::ReclamationPlan,
     ) {

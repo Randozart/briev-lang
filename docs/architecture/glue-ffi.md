@@ -419,3 +419,15 @@ interleaved rounds, medians. Committed as an opt-in regression canary:
 The gate asserts (generous canaries): every present host's Briev `feature_hash`
 < 1.6× native; Python/Lua/Node win by > 1.7×; Python's `METH_FASTCALL` dispatch
 stays < 2×. See `docs/plans/2026-08-04-zero-friction-ffi-gate.md`.
+
+### C archive boundary
+
+The C driver in `tests/c_driver_boundary.rs` links `libboundary.a` directly
+and includes the generated `briev_types.h`. Its exported Bool uses an
+`int8_t` ABI with values 0 and 1. The string example uses an explicit
+`CStr` boundary and converts to String inside Briev. These ABI choices
+do not constrain internal storage.
+
+The native Python adapter accepts Python bool values for Bool parameters
+and returns Python bool objects. Incorrect argument counts and non-boolean
+inputs produce TypeError before the exported function runs.

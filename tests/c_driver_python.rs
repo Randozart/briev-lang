@@ -52,6 +52,14 @@ fn python_native_extension_roundtrip() {
         &py,
         r#"
 import boundary
+assert boundary.negate(True) is False
+assert boundary.negate(False) is True
+for args in [(), (True, False), (1,), ("false",)]:
+    try:
+        boundary.negate(*args)
+    except TypeError:
+        continue
+    raise AssertionError(args)
 assert boundary.echo("hello") == "hello"
 assert boundary.greet("world") == "world"
 assert boundary.identity(3.5) == 3.5
