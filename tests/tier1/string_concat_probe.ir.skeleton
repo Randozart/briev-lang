@@ -247,7 +247,7 @@ define i64 @byte_raw(ptr %arg0, i64 %arg1) local_unnamed_addr #138 {
   %t8 = ptrtoint ptr %t9 to i64
   %t10 = add i64 %t11, %arg1
   %t12 = inttoptr i64 %t13 to ptr
-  %t14 = load i8, ptr %t15
+  %t14 = load i8, ptr %t15, align 1
   %t16 = zext i8 %t17 to i64
   ret i64 %t18
 }
@@ -327,7 +327,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #141 {
   %t97 = inttoptr i64 %ac0 to ptr
   %t98 = call i64 @str_len_bytes(ptr %t99)
   %t100 = inttoptr i64 %arg1 to ptr
-  %t101 = load i64, ptr %t102
+  %t101 = load i64, ptr %t102, align 1
   %t103 = add i64 0, 0
   %t104 = icmp slt i64 %t105, %t106
   %t107 = zext i1 %t108 to i8
@@ -354,7 +354,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #141 {
   %t141 = add i64 0, 1
   %t142 = add i64 %t143, %t144
   %t145 = inttoptr i64 %arg1 to ptr
-  store i64 %t146, ptr %t147
+  store i64 %t146, ptr %t147, align 1
   %t148 = add i64 0, 0
   ret i64 %t149
   guard.end36:
@@ -376,7 +376,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #141 {
   %t177 = call i64 @decode_width(ptr %t178, i64 %t179, i64 %t180, i64 %t181)
   %t182 = add i64 %t183, %t184
   %t185 = inttoptr i64 %arg1 to ptr
-  store i64 %t186, ptr %t187
+  store i64 %t186, ptr %t187, align 1
   %t188 = add i64 0, 0
   ret i64 %t189
   guard.end53:
@@ -398,7 +398,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #141 {
   %t217 = call i64 @decode_width(ptr %t218, i64 %t219, i64 %t220, i64 %t221)
   %t222 = add i64 %t223, %t224
   %t225 = inttoptr i64 %arg1 to ptr
-  store i64 %t226, ptr %t227
+  store i64 %t226, ptr %t227, align 1
   %t228 = add i64 0, 0
   ret i64 %t229
   guard.end84:
@@ -420,14 +420,14 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #141 {
   %t257 = call i64 @decode_width(ptr %t258, i64 %t259, i64 %t260, i64 %t261)
   %t262 = add i64 %t263, %t264
   %t265 = inttoptr i64 %arg1 to ptr
-  store i64 %t266, ptr %t267
+  store i64 %t266, ptr %t267, align 1
   %t268 = add i64 0, 0
   ret i64 %t269
   guard.end115:
   %t270 = add i64 0, 1
   %t271 = add i64 %t272, %t273
   %t274 = inttoptr i64 %arg1 to ptr
-  store i64 %t275, ptr %t276
+  store i64 %t275, ptr %t276, align 1
   %t277 = add i64 0, 0
   ret i64 %t278
 }
@@ -578,7 +578,7 @@ define i64 @stdout_byte(i64 %arg0) local_unnamed_addr #145 {
   %t449 = add i64 %t450, %t451
   %t452 = inttoptr i64 %t453 to ptr
   %t454 = trunc i64 %arg0 to i8
-  store i8 %t455, ptr %t456
+  store i8 %t455, ptr %t456, align 1
   %t457 = add i64 0, 0
   %t458 = load i64, ptr @stdout_fill, align 8
   %t459 = add i64 0, 1
@@ -606,7 +606,7 @@ define i64 @write_all(i64 %arg0, ptr %arg1) local_unnamed_addr #146 {
   %t478 = ptrtoint ptr %t479 to i64
   %t480 = bitcast i64 %t481 to i64
   %t482 = inttoptr i64 %t483 to ptr
-  %t484 = load i64, ptr %t485
+  %t484 = load i64, ptr %t485, align 1
   %t486 = add i64 0, 0
   %t487 = icmp sle i64 %t488, %t489
   %t490 = zext i1 %t491 to i8
@@ -635,7 +635,7 @@ define i64 @write_all(i64 %arg0, ptr %arg1) local_unnamed_addr #146 {
   %t516 = add i64 %t517, %t518
   %t519 = add i64 %t520, %t521
   %t522 = inttoptr i64 %t523 to ptr
-  %t524 = load i8, ptr %t525
+  %t524 = load i8, ptr %t525, align 1
   %t526 = zext i8 %t527 to i64
   %t528 = call i64 @stdout_byte(i64 %t529)
   %t530 = add i64 %t531, 1
@@ -825,15 +825,15 @@ define i64 @coll_resize(i64 %arg0, i64 %arg1) local_unnamed_addr #151 {
   ret i64 %t739
   guard.end4:
   %t740 = inttoptr i64 %arg0 to ptr
-  %t741 = load i64, ptr %t742
+  %t741 = load i64, ptr %t742, align 1
   %t743 = add i64 0, 8
   %t744 = add i64 %arg0, %t745
   %t746 = inttoptr i64 %t747 to ptr
-  %t748 = load i64, ptr %t749
+  %t748 = load i64, ptr %t749, align 1
   %t750 = add i64 0, 16
   %t751 = add i64 %arg0, %t752
   %t753 = inttoptr i64 %t754 to ptr
-  %t755 = load i64, ptr %t756
+  %t755 = load i64, ptr %t756, align 1
   %t757 = add i64 0, 0
   %t758 = icmp eq i64 %arg1, %t759
   %t760 = zext i1 %t761 to i8
@@ -869,13 +869,13 @@ logical.end.t34:
   guard.end43:
   %t795 = add i64 0, 0
   %t796 = inttoptr i64 %arg0 to ptr
-  store i64 %t797, ptr %t798
+  store i64 %t797, ptr %t798, align 1
   %t799 = add i64 0, 0
   %t800 = add i64 0, 8
   %t801 = add i64 %arg0, %t802
   %t803 = add i64 0, 0
   %t804 = inttoptr i64 %t805 to ptr
-  store i64 %t806, ptr %t807
+  store i64 %t806, ptr %t807, align 1
   %t808 = add i64 0, 0
   %t809 = add i64 0, 0
   ret i64 %t810
@@ -926,12 +926,12 @@ logical.end.t91:
   br label %guard.end100
   guard.end100:
   %t869 = inttoptr i64 %arg0 to ptr
-  store i64 %t870, ptr %t871
+  store i64 %t870, ptr %t871, align 1
   %t872 = add i64 0, 0
   %t873 = add i64 0, 8
   %t874 = add i64 %arg0, %t875
   %t876 = inttoptr i64 %t877 to ptr
-  store i64 %arg1, ptr %t878
+  store i64 %arg1, ptr %t878, align 1
   %t879 = add i64 0, 0
   %t880 = add i64 0, 0
   ret i64 %t881

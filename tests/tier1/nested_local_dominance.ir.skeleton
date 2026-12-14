@@ -259,7 +259,7 @@ logical.end.t10:
   %t33 = add i64 %t34, %t35
   %t36 = add i64 %t37, %arg1
   %t38 = inttoptr i64 %t39 to ptr
-  %t40 = load i8, ptr %t41
+  %t40 = load i8, ptr %t41, align 1
   %t42 = zext i8 %t43 to i64
   ret i64 %t44
 }
@@ -286,14 +286,14 @@ define ptr @int_to_str(i64 %arg0) local_unnamed_addr #138 {
   %t70 = ptrtoint ptr %t71_p to i64
    %t72 = add i64 %t73, 0
   %t74 = inttoptr i64 %t75 to ptr
-  store i64 %t76, ptr %t77
+  store i64 %t76, ptr %t77, align 1
   %t78 = add i64 0, 0
   %t79 = add i64 0, 8
   %t80 = add i64 %t81, %t82
   %t83 = add i64 0, 45
   %t84 = inttoptr i64 %t85 to ptr
   %t86 = trunc i64 %t87 to i8
-  store i8 %t88, ptr %t89
+  store i8 %t88, ptr %t89, align 1
   %t90 = add i64 0, 0
   %t91 = add i64 0, 8
   %t92 = add i64 %t93, %t94
@@ -319,7 +319,7 @@ define ptr @int_to_str(i64 %arg0) local_unnamed_addr #138 {
   %t126 = ptrtoint ptr %t127_p to i64
    %t128 = add i64 %t129, 0
   %t130 = inttoptr i64 %t131 to ptr
-  store i64 %t132, ptr %t133
+  store i64 %t132, ptr %t133, align 1
   %t134 = add i64 0, 0
   %t135 = add i64 0, 8
   %t136 = add i64 %t137, %t138
@@ -412,7 +412,7 @@ define i64 @fill_pos(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_a
   %t231 = add i64 %t232, %arg0
   %t233 = inttoptr i64 %t234 to ptr
   %t235 = trunc i64 %t236 to i8
-  store i8 %t237, ptr %t238
+  store i8 %t237, ptr %t238, align 1
   %t239 = add i64 0, 0
   ret i64 %arg3
   guard.end13:
@@ -431,7 +431,7 @@ define i64 @fill_pos(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_a
   %t252 = add i64 %t253, %t254
   %t255 = inttoptr i64 %t256 to ptr
   %t257 = trunc i64 %t258 to i8
-  store i8 %t259, ptr %t260
+  store i8 %t259, ptr %t260, align 1
   %t261 = add i64 0, 0
   %t262 = add i64 0, 10
   %t263 = icmp eq i64 %t264, 0
@@ -471,7 +471,7 @@ define i64 @fill_neg(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_a
   %t299 = sub i64 %t300, %arg0
   %t301 = inttoptr i64 %t302 to ptr
   %t303 = trunc i64 %t304 to i8
-  store i8 %t305, ptr %t306
+  store i8 %t305, ptr %t306, align 1
   %t307 = add i64 0, 0
   ret i64 %arg3
   guard.end14:
@@ -490,7 +490,7 @@ define i64 @fill_neg(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_a
   %t320 = sub i64 %t321, %t322
   %t323 = inttoptr i64 %t324 to ptr
   %t325 = trunc i64 %t326 to i8
-  store i8 %t327, ptr %t328
+  store i8 %t327, ptr %t328, align 1
   %t329 = add i64 0, 0
   %t330 = add i64 0, 10
   %t331 = icmp eq i64 %t332, 0
@@ -567,10 +567,10 @@ define ptr @char_to_str(i64 %arg0) local_unnamed_addr #146 {
   %t385 = add i64 0, 0
   %t386 = inttoptr i64 %t387 to ptr
   %t388 = trunc i64 %t389 to i8
-  store i8 %t390, ptr %t391
+  store i8 %t390, ptr %t391, align 1
   %t392 = add i64 0, 0
   %t393 = inttoptr i64 %t394 to ptr
-  store i64 %t395, ptr %t396
+  store i64 %t395, ptr %t396, align 1
   %t397 = add i64 0, 0
   %t398 = bitcast i64 %t399 to i64
   %t400 = inttoptr i64 %t401 to ptr
@@ -591,7 +591,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   guard.then4:
   %t416 = inttoptr i64 %arg0 to ptr
   %t417 = trunc i64 %arg1 to i8
-  store i8 %t418, ptr %t419
+  store i8 %t418, ptr %t419, align 1
   %t420 = add i64 0, 0
   %t421 = add i64 0, 1
   ret i64 %t422
@@ -610,7 +610,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t436 = or i64 %t437, %t438
   %t439 = inttoptr i64 %arg0 to ptr
   %t440 = trunc i64 %t441 to i8
-  store i8 %t442, ptr %t443
+  store i8 %t442, ptr %t443, align 1
   %t444 = add i64 0, 0
   %t445 = add i64 0, 1
   %t446 = add i64 %arg0, %t447
@@ -620,7 +620,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t452 = or i64 %t453, %t454
   %t455 = inttoptr i64 %t456 to ptr
   %t457 = trunc i64 %t458 to i8
-  store i8 %t459, ptr %t460
+  store i8 %t459, ptr %t460, align 1
   %t461 = add i64 0, 0
   %t462 = add i64 0, 2
   ret i64 %t463
@@ -639,7 +639,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t477 = or i64 %t478, %t479
   %t480 = inttoptr i64 %arg0 to ptr
   %t481 = trunc i64 %t482 to i8
-  store i8 %t483, ptr %t484
+  store i8 %t483, ptr %t484, align 1
   %t485 = add i64 0, 0
   %t486 = add i64 0, 1
   %t487 = add i64 %arg0, %t488
@@ -653,7 +653,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t498 = or i64 %t499, %t500
   %t501 = inttoptr i64 %t502 to ptr
   %t503 = trunc i64 %t504 to i8
-  store i8 %t505, ptr %t506
+  store i8 %t505, ptr %t506, align 1
   %t507 = add i64 0, 0
   %t508 = add i64 0, 2
   %t509 = add i64 %arg0, %t510
@@ -663,7 +663,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t515 = or i64 %t516, %t517
   %t518 = inttoptr i64 %t519 to ptr
   %t520 = trunc i64 %t521 to i8
-  store i8 %t522, ptr %t523
+  store i8 %t522, ptr %t523, align 1
   %t524 = add i64 0, 0
   %t525 = add i64 0, 3
   ret i64 %t526
@@ -676,7 +676,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t532 = or i64 %t533, %t534
   %t535 = inttoptr i64 %arg0 to ptr
   %t536 = trunc i64 %t537 to i8
-  store i8 %t538, ptr %t539
+  store i8 %t538, ptr %t539, align 1
   %t540 = add i64 0, 0
   %t541 = add i64 0, 1
   %t542 = add i64 %arg0, %t543
@@ -690,7 +690,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t553 = or i64 %t554, %t555
   %t556 = inttoptr i64 %t557 to ptr
   %t558 = trunc i64 %t559 to i8
-  store i8 %t560, ptr %t561
+  store i8 %t560, ptr %t561, align 1
   %t562 = add i64 0, 0
   %t563 = add i64 0, 2
   %t564 = add i64 %arg0, %t565
@@ -704,7 +704,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t575 = or i64 %t576, %t577
   %t578 = inttoptr i64 %t579 to ptr
   %t580 = trunc i64 %t581 to i8
-  store i8 %t582, ptr %t583
+  store i8 %t582, ptr %t583, align 1
   %t584 = add i64 0, 0
   %t585 = add i64 0, 3
   %t586 = add i64 %arg0, %t587
@@ -714,7 +714,7 @@ define i64 @utf8_encode(i64 %arg0, i64 %arg1) local_unnamed_addr #147 {
   %t592 = or i64 %t593, %t594
   %t595 = inttoptr i64 %t596 to ptr
   %t597 = trunc i64 %t598 to i8
-  store i8 %t599, ptr %t600
+  store i8 %t599, ptr %t600, align 1
   %t601 = add i64 0, 0
   %t602 = add i64 0, 4
   ret i64 %t603
@@ -892,7 +892,7 @@ define i64 @byte_raw(ptr %arg0, i64 %arg1) local_unnamed_addr #152 {
   %t822 = ptrtoint ptr %t823 to i64
   %t824 = add i64 %t825, %arg1
   %t826 = inttoptr i64 %t827 to ptr
-  %t828 = load i8, ptr %t829
+  %t828 = load i8, ptr %t829, align 1
   %t830 = zext i8 %t831 to i64
   ret i64 %t832
 }
@@ -972,7 +972,7 @@ define ptr @briev_str_substr(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr
   %t907 = ptrtoint ptr %t908 to i64
   %t909 = bitcast i64 %t910 to i64
   %t911 = inttoptr i64 %t912 to ptr
-  %t913 = load i64, ptr %t914
+  %t913 = load i64, ptr %t914, align 1
   %t915 = call i64 @when_raw(i64 %arg1, i64 %t916)
   %t917 = call i64 @clamp_hi(i64 %arg2, i64 %t918, i64 %t919)
   %t920 = sub i64 %t921, %t922
@@ -982,7 +982,7 @@ define ptr @briev_str_substr(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr
   %t929 = ptrtoint ptr %t930_p to i64
    %t931 = add i64 %t932, 0
   %t933 = inttoptr i64 %t934 to ptr
-  store i64 %t935, ptr %t936
+  store i64 %t935, ptr %t936, align 1
   %t937 = add i64 0, 0
   %t938 = add i64 0, 0
   %t939 = icmp sgt i64 %t940, %t941
@@ -1007,7 +1007,7 @@ define ptr @briev_str_substr(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr
   %t973 = add i64 0, 0
   %t974 = inttoptr i64 %t975 to ptr
   %t976 = trunc i64 %t977 to i8
-  store i8 %t978, ptr %t979
+  store i8 %t978, ptr %t979, align 1
   %t980 = add i64 0, 0
   %t981 = bitcast i64 %t982 to i64
   %t983 = inttoptr i64 %t984 to ptr
@@ -1100,7 +1100,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #159 {
   %t1057 = inttoptr i64 %ac0 to ptr
   %t1058 = call i64 @str_len_bytes(ptr %t1059)
   %t1060 = inttoptr i64 %arg1 to ptr
-  %t1061 = load i64, ptr %t1062
+  %t1061 = load i64, ptr %t1062, align 1
   %t1063 = add i64 0, 0
   %t1064 = icmp slt i64 %t1065, %t1066
   %t1067 = zext i1 %t1068 to i8
@@ -1127,7 +1127,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #159 {
   %t1101 = add i64 0, 1
   %t1102 = add i64 %t1103, %t1104
   %t1105 = inttoptr i64 %arg1 to ptr
-  store i64 %t1106, ptr %t1107
+  store i64 %t1106, ptr %t1107, align 1
   %t1108 = add i64 0, 0
   ret i64 %t1109
   guard.end36:
@@ -1149,7 +1149,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #159 {
   %t1137 = call i64 @decode_width(ptr %t1138, i64 %t1139, i64 %t1140, i64 %t1141)
   %t1142 = add i64 %t1143, %t1144
   %t1145 = inttoptr i64 %arg1 to ptr
-  store i64 %t1146, ptr %t1147
+  store i64 %t1146, ptr %t1147, align 1
   %t1148 = add i64 0, 0
   ret i64 %t1149
   guard.end53:
@@ -1171,7 +1171,7 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #159 {
   %t1177 = call i64 @decode_width(ptr %t1178, i64 %t1179, i64 %t1180, i64 %t1181)
   %t1182 = add i64 %t1183, %t1184
   %t1185 = inttoptr i64 %arg1 to ptr
-  store i64 %t1186, ptr %t1187
+  store i64 %t1186, ptr %t1187, align 1
   %t1188 = add i64 0, 0
   ret i64 %t1189
   guard.end84:
@@ -1193,14 +1193,14 @@ define i64 @briev_str_next_char(ptr %arg0, i64 %arg1) local_unnamed_addr #159 {
   %t1217 = call i64 @decode_width(ptr %t1218, i64 %t1219, i64 %t1220, i64 %t1221)
   %t1222 = add i64 %t1223, %t1224
   %t1225 = inttoptr i64 %arg1 to ptr
-  store i64 %t1226, ptr %t1227
+  store i64 %t1226, ptr %t1227, align 1
   %t1228 = add i64 0, 0
   ret i64 %t1229
   guard.end115:
   %t1230 = add i64 0, 1
   %t1231 = add i64 %t1232, %t1233
   %t1234 = inttoptr i64 %arg1 to ptr
-  store i64 %t1235, ptr %t1236
+  store i64 %t1235, ptr %t1236, align 1
   %t1237 = add i64 0, 0
   ret i64 %t1238
 }
@@ -1398,7 +1398,7 @@ define i64 @stdout_byte(i64 %arg0) local_unnamed_addr #165 {
   %t1463 = add i64 %t1464, %t1465
   %t1466 = inttoptr i64 %t1467 to ptr
   %t1468 = trunc i64 %arg0 to i8
-  store i8 %t1469, ptr %t1470
+  store i8 %t1469, ptr %t1470, align 1
   %t1471 = add i64 0, 0
   %t1472 = load i64, ptr @stdout_fill, align 8
   %t1473 = add i64 0, 1
@@ -1426,7 +1426,7 @@ define i64 @write_all(i64 %arg0, ptr %arg1) local_unnamed_addr #166 {
   %t1492 = ptrtoint ptr %t1493 to i64
   %t1494 = bitcast i64 %t1495 to i64
   %t1496 = inttoptr i64 %t1497 to ptr
-  %t1498 = load i64, ptr %t1499
+  %t1498 = load i64, ptr %t1499, align 1
   %t1500 = add i64 0, 0
   %t1501 = icmp sle i64 %t1502, %t1503
   %t1504 = zext i1 %t1505 to i8
@@ -1455,7 +1455,7 @@ define i64 @write_all(i64 %arg0, ptr %arg1) local_unnamed_addr #166 {
   %t1530 = add i64 %t1531, %t1532
   %t1533 = add i64 %t1534, %t1535
   %t1536 = inttoptr i64 %t1537 to ptr
-  %t1538 = load i8, ptr %t1539
+  %t1538 = load i8, ptr %t1539, align 1
   %t1540 = zext i8 %t1541 to i64
   %t1542 = call i64 @stdout_byte(i64 %t1543)
   %t1544 = add i64 %t1545, 1
@@ -1561,7 +1561,7 @@ define i64 @coll_count_true_i64(i64 %arg0, i64 %arg1) local_unnamed_addr #173 {
   %t1623 = mul i64 %t1624, %t1625
   %t1626 = add i64 %arg0, %t1627
   %t1628 = inttoptr i64 %t1629 to ptr
-  %t1630 = load i64, ptr %t1631
+  %t1630 = load i64, ptr %t1631, align 1
   %t1632 = add i64 0, 0
   %t1633 = icmp ne i64 %t1634, %t1635
   %t1636 = zext i1 %t1637 to i8
@@ -1614,7 +1614,7 @@ define i64 @coll_min(i64 %arg0, i64 %arg1) local_unnamed_addr #174 {
 define i64 @briev_mask_select(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #175 {
   entry:
   %t1683 = inttoptr i64 %arg0 to ptr
-  %t1684 = load i64, ptr %t1685
+  %t1684 = load i64, ptr %t1685, align 1
   %t1686 = call i64 @coll_min(i64 %arg2, i64 %t1687)
   %t1688 = call i64 @coll_count_true_i64(i64 %arg1, i64 %t1689)
   %t1690 = add i64 0, 8
@@ -1623,7 +1623,7 @@ define i64 @briev_mask_select(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_add
   %t1696 = ptrtoint ptr %t1697_p to i64
    %t1698 = add i64 %t1699, 0
   %t1700 = inttoptr i64 %t1701 to ptr
-  store i64 %t1702, ptr %t1703
+  store i64 %t1702, ptr %t1703, align 1
   %t1704 = add i64 0, 0
   %t1705 = add i64 0, 0
   %t1706 = add i64 0, 0
@@ -1644,7 +1644,7 @@ define i64 @gather_bytes(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, 
   %t1720 = mul i64 %t1721, %arg4
   %t1722 = add i64 %arg1, %t1723
   %t1724 = inttoptr i64 %t1725 to ptr
-  %t1726 = load i64, ptr %t1727
+  %t1726 = load i64, ptr %t1727, align 1
   %t1728 = add i64 0, 0
   %t1729 = icmp ne i64 %t1730, %t1731
   %t1732 = zext i1 %t1733 to i8
@@ -1655,14 +1655,14 @@ define i64 @gather_bytes(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, 
   %t1738 = add i64 %arg0, %t1739
   %t1740 = add i64 %t1741, %arg4
   %t1742 = inttoptr i64 %t1743 to ptr
-  %t1744 = load i8, ptr %t1745
+  %t1744 = load i8, ptr %t1745, align 1
   %t1746 = zext i8 %t1747 to i64
   %t1748 = add i64 0, 8
   %t1749 = add i64 %arg2, %t1750
   %t1751 = add i64 %t1752, %arg5
   %t1753 = inttoptr i64 %t1754 to ptr
   %t1755 = trunc i64 %t1756 to i8
-  store i8 %t1757, ptr %t1758
+  store i8 %t1757, ptr %t1758, align 1
   %t1759 = add i64 0, 0
   %t1760 = add i64 0, 1
   %t1761 = add i64 %arg4, %t1762
@@ -1689,7 +1689,7 @@ define i64 @briev_mask_select64(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) loca
   %t1789 = ptrtoint ptr %t1790_p to i64
    %t1791 = add i64 %t1792, 0
   %t1793 = inttoptr i64 %t1794 to ptr
-  store i64 %t1795, ptr %t1796
+  store i64 %t1795, ptr %t1796, align 1
   %t1797 = add i64 0, 0
   %t1798 = add i64 0, 0
   %t1799 = add i64 0, 1
@@ -1710,7 +1710,7 @@ define i64 @gather_i64(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, i6
   %t1813 = mul i64 %t1814, %arg4
   %t1815 = add i64 %arg1, %t1816
   %t1817 = inttoptr i64 %t1818 to ptr
-  %t1819 = load i64, ptr %t1820
+  %t1819 = load i64, ptr %t1820, align 1
   %t1821 = add i64 0, 0
   %t1822 = icmp ne i64 %t1823, %t1824
   %t1825 = zext i1 %t1826 to i8
@@ -1721,12 +1721,12 @@ define i64 @gather_i64(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, i6
   %t1831 = mul i64 %t1832, %arg4
   %t1833 = add i64 %arg0, %t1834
   %t1835 = inttoptr i64 %t1836 to ptr
-  %t1837 = load i64, ptr %t1838
+  %t1837 = load i64, ptr %t1838, align 1
   %t1839 = add i64 0, 8
   %t1840 = mul i64 %t1841, %arg5
   %t1842 = add i64 %arg2, %t1843
   %t1844 = inttoptr i64 %t1845 to ptr
-  store i64 %t1846, ptr %t1847
+  store i64 %t1846, ptr %t1847, align 1
   %t1848 = add i64 0, 0
   %t1849 = add i64 0, 1
   %t1850 = add i64 %arg4, %t1851
@@ -1754,7 +1754,7 @@ define i64 @gather_f32(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, i6
   %t1872 = mul i64 %t1873, %arg4
   %t1874 = add i64 %arg1, %t1875
   %t1876 = inttoptr i64 %t1877 to ptr
-  %t1878 = load i64, ptr %t1879
+  %t1878 = load i64, ptr %t1879, align 1
   %t1880 = add i64 0, 0
   %t1881 = icmp ne i64 %t1882, %t1883
   %t1884 = zext i1 %t1885 to i8
@@ -1765,13 +1765,13 @@ define i64 @gather_f32(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4, i6
   %t1890 = mul i64 %t1891, %arg4
   %t1892 = add i64 %arg0, %t1893
   %t1894 = inttoptr i64 %t1895 to ptr
-  %t1896 = load i32, ptr %t1897
+  %t1896 = load i32, ptr %t1897, align 1
   %t1898 = zext i32 %t1899 to i64
   %t1900 = add i64 0, 8
   %t1901 = mul i64 %t1902, %arg5
   %t1903 = add i64 %arg2, %t1904
   %t1905 = inttoptr i64 %t1906 to ptr
-  store i64 %t1907, ptr %t1908
+  store i64 %t1907, ptr %t1908, align 1
   %t1909 = add i64 0, 0
   %t1910 = add i64 0, 1
   %t1911 = add i64 %arg4, %t1912
@@ -1797,7 +1797,7 @@ define i64 @gather_i64_i8(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4,
   guard.end4:
   %t1932 = add i64 %arg1, %arg4
   %t1933 = inttoptr i64 %t1934 to ptr
-  %t1935 = load i8, ptr %t1936
+  %t1935 = load i8, ptr %t1936, align 1
   %t1937 = zext i8 %t1938 to i64
   %t1939 = add i64 0, 0
   %t1940 = icmp ne i64 %t1941, %t1942
@@ -1809,12 +1809,12 @@ define i64 @gather_i64_i8(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4,
   %t1949 = mul i64 %t1950, %arg4
   %t1951 = add i64 %arg0, %t1952
   %t1953 = inttoptr i64 %t1954 to ptr
-  %t1955 = load i64, ptr %t1956
+  %t1955 = load i64, ptr %t1956, align 1
   %t1957 = add i64 0, 8
   %t1958 = mul i64 %t1959, %arg5
   %t1960 = add i64 %arg2, %t1961
   %t1962 = inttoptr i64 %t1963 to ptr
-  store i64 %t1964, ptr %t1965
+  store i64 %t1964, ptr %t1965, align 1
   %t1966 = add i64 0, 0
   %t1967 = add i64 0, 1
   %t1968 = add i64 %arg4, %t1969
@@ -1840,7 +1840,7 @@ define i64 @gather_f32_i8(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4,
   guard.end4:
   %t1989 = add i64 %arg1, %arg4
   %t1990 = inttoptr i64 %t1991 to ptr
-  %t1992 = load i8, ptr %t1993
+  %t1992 = load i8, ptr %t1993, align 1
   %t1994 = zext i8 %t1995 to i64
   %t1996 = add i64 0, 0
   %t1997 = icmp ne i64 %t1998, %t1999
@@ -1852,13 +1852,13 @@ define i64 @gather_f32_i8(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4,
   %t2006 = mul i64 %t2007, %arg4
   %t2008 = add i64 %arg0, %t2009
   %t2010 = inttoptr i64 %t2011 to ptr
-  %t2012 = load i32, ptr %t2013
+  %t2012 = load i32, ptr %t2013, align 1
   %t2014 = zext i32 %t2015 to i64
   %t2016 = add i64 0, 8
   %t2017 = mul i64 %t2018, %arg5
   %t2019 = add i64 %arg2, %t2020
   %t2021 = inttoptr i64 %t2022 to ptr
-  store i64 %t2023, ptr %t2024
+  store i64 %t2023, ptr %t2024, align 1
   %t2025 = add i64 0, 0
   %t2026 = add i64 0, 1
   %t2027 = add i64 %arg4, %t2028
@@ -1888,7 +1888,7 @@ define i64 @coll_count_true_i8(i64 %arg0, i64 %arg1) local_unnamed_addr #182 {
   %t2053 = sub i64 %arg1, %t2054
   %t2055 = add i64 %arg0, %t2056
   %t2057 = inttoptr i64 %t2058 to ptr
-  %t2059 = load i8, ptr %t2060
+  %t2059 = load i8, ptr %t2060, align 1
   %t2061 = zext i8 %t2062 to i64
   %t2063 = add i64 0, 0
   %t2064 = icmp ne i64 %t2065, %t2066
@@ -1921,7 +1921,7 @@ define i64 @briev_mask_select64_i8mask(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg
   %t2101 = ptrtoint ptr %t2102_p to i64
    %t2103 = add i64 %t2104, 0
   %t2105 = inttoptr i64 %t2106 to ptr
-  store i64 %t2107, ptr %t2108
+  store i64 %t2107, ptr %t2108, align 1
   %t2109 = add i64 0, 0
   %t2110 = add i64 0, 0
   %t2111 = add i64 0, 1
@@ -1941,7 +1941,7 @@ define i64 @briev_mask_select_f32_i8mask(i64 %arg0, i64 %arg1, i64 %arg2, i64 %a
   %t2131 = ptrtoint ptr %t2132_p to i64
    %t2133 = add i64 %t2134, 0
   %t2135 = inttoptr i64 %t2136 to ptr
-  store i64 %t2137, ptr %t2138
+  store i64 %t2137, ptr %t2138, align 1
   %t2139 = add i64 0, 0
   %t2140 = add i64 0, 0
   %t2141 = add i64 0, 1
@@ -1961,7 +1961,7 @@ define i64 @briev_mask_select_f32(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) lo
   %t2161 = ptrtoint ptr %t2162_p to i64
    %t2163 = add i64 %t2164, 0
   %t2165 = inttoptr i64 %t2166 to ptr
-  store i64 %t2167, ptr %t2168
+  store i64 %t2167, ptr %t2168, align 1
   %t2169 = add i64 0, 0
   %t2170 = add i64 0, 0
   %t2171 = add i64 0, 1
@@ -1983,7 +1983,7 @@ define i64 @briev_slice_range64(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) loca
   %t2196 = ptrtoint ptr %t2197_p to i64
    %t2198 = add i64 %t2199, 0
   %t2200 = inttoptr i64 %t2201 to ptr
-  store i64 %t2202, ptr %t2203
+  store i64 %t2202, ptr %t2203, align 1
   %t2204 = add i64 0, 0
   %t2205 = add i64 0, 0
   %t2206 = icmp sgt i64 %t2207, %t2208
@@ -2042,7 +2042,7 @@ define i64 @briev_slice_range_f32(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) lo
   %t2271 = ptrtoint ptr %t2272_p to i64
    %t2273 = add i64 %t2274, 0
   %t2275 = inttoptr i64 %t2276 to ptr
-  store i64 %t2277, ptr %t2278
+  store i64 %t2277, ptr %t2278, align 1
   %t2279 = add i64 0, 0
   %t2280 = add i64 0, 0
   %t2281 = call i64 @slice_f32_copy(i64 %arg0, i64 %t2282, i64 %t2283, i64 %t2284, i64 %t2285)
@@ -2063,7 +2063,7 @@ define i64 @slice_f32_copy(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4
   %t2295 = mul i64 %t2296, %t2297
   %t2298 = add i64 %arg0, %t2299
   %t2300 = inttoptr i64 %t2301 to ptr
-  %t2302 = load i32, ptr %t2303
+  %t2302 = load i32, ptr %t2303, align 1
   %t2304 = zext i32 %t2305 to i64
   %t2306 = add i64 0, 8
   %t2307 = add i64 0, 1
@@ -2071,7 +2071,7 @@ define i64 @slice_f32_copy(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4
   %t2310 = mul i64 %t2311, %t2312
   %t2313 = add i64 %arg1, %t2314
   %t2315 = inttoptr i64 %t2316 to ptr
-  store i64 %t2317, ptr %t2318
+  store i64 %t2317, ptr %t2318, align 1
   %t2319 = add i64 0, 0
   %t2320 = add i64 0, 1
   %t2321 = add i64 %arg4, %t2322
@@ -2213,7 +2213,7 @@ define ptr @fresh_string(ptr %arg0) local_unnamed_addr #192 {
   %t2487 = ptrtoint ptr %t2488_p to i64
    %t2489 = add i64 %t2490, 0
   %t2491 = inttoptr i64 %t2492 to ptr
-  store i64 %t2493, ptr %t2494
+  store i64 %t2493, ptr %t2494, align 1
   %t2495 = add i64 0, 0
   %t2496 = add i64 0, 8
   %t2497 = add i64 %t2498, %t2499
@@ -2247,15 +2247,15 @@ define i64 @coll_resize(i64 %arg0, i64 %arg1) local_unnamed_addr #193 {
   ret i64 %t2536
   guard.end4:
   %t2537 = inttoptr i64 %arg0 to ptr
-  %t2538 = load i64, ptr %t2539
+  %t2538 = load i64, ptr %t2539, align 1
   %t2540 = add i64 0, 8
   %t2541 = add i64 %arg0, %t2542
   %t2543 = inttoptr i64 %t2544 to ptr
-  %t2545 = load i64, ptr %t2546
+  %t2545 = load i64, ptr %t2546, align 1
   %t2547 = add i64 0, 16
   %t2548 = add i64 %arg0, %t2549
   %t2550 = inttoptr i64 %t2551 to ptr
-  %t2552 = load i64, ptr %t2553
+  %t2552 = load i64, ptr %t2553, align 1
   %t2554 = add i64 0, 0
   %t2555 = icmp eq i64 %arg1, %t2556
   %t2557 = zext i1 %t2558 to i8
@@ -2291,13 +2291,13 @@ logical.end.t34:
   guard.end43:
   %t2592 = add i64 0, 0
   %t2593 = inttoptr i64 %arg0 to ptr
-  store i64 %t2594, ptr %t2595
+  store i64 %t2594, ptr %t2595, align 1
   %t2596 = add i64 0, 0
   %t2597 = add i64 0, 8
   %t2598 = add i64 %arg0, %t2599
   %t2600 = add i64 0, 0
   %t2601 = inttoptr i64 %t2602 to ptr
-  store i64 %t2603, ptr %t2604
+  store i64 %t2603, ptr %t2604, align 1
   %t2605 = add i64 0, 0
   %t2606 = add i64 0, 0
   ret i64 %t2607
@@ -2348,12 +2348,12 @@ logical.end.t91:
   br label %guard.end100
   guard.end100:
   %t2666 = inttoptr i64 %arg0 to ptr
-  store i64 %t2667, ptr %t2668
+  store i64 %t2667, ptr %t2668, align 1
   %t2669 = add i64 0, 0
   %t2670 = add i64 0, 8
   %t2671 = add i64 %arg0, %t2672
   %t2673 = inttoptr i64 %t2674 to ptr
-  store i64 %arg1, ptr %t2675
+  store i64 %arg1, ptr %t2675, align 1
   %t2676 = add i64 0, 0
   %t2677 = add i64 0, 0
   ret i64 %t2678
