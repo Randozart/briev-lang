@@ -176,20 +176,37 @@ fn every_benchmark_is_either_step_bounded_or_declared_fixed_work() {
 
 #[test]
 fn the_harness_caps_every_timed_run() {
-    // A step bound can be wrong (nbody_newton_accel's was); the cap is what makes a
-    // wrong bound cost one bounded row instead of an afternoon.
+    // A step bound can be wrong (nbody_newton_accel's was). Require the wall
+    // clock cap on every timer reference except the compiler's output path.
+    // Unknown reference forms fail closed so a new runner needs explicit review.
     let script = std::fs::read_to_string(root().join("benchmarks/build_and_bench.sh"))
         .expect("the harness must be readable");
+    let build = regex::Regex::new(r#"^gcc\s+\S+\s+-o\s+"\$TIMER_BIN"\s+"[^"]+"$"#).unwrap();
+    let timed = regex::Regex::new(
+        r#"^elapsed=\$\(env .+ BOUND="\$bound" timeout -k [1-9][0-9]* "\$BENCH_TIME_CAP" "\$TIMER_BIN" "\$bin" 2>"[^"]+"\) \|\| \{$"#,
+    )
+    .unwrap();
+    let mut builds = 0;
+    let mut calls = 0;
+    for line in script.lines().map(str::trim) {
+        if line.starts_with('#') || !line.contains("TIMER_BIN") {
+            continue;
+        }
+        if line == r#"TIMER_BIN="$work/timer""# {
+            continue;
+        }
+        if build.is_match(line) {
+            builds += 1;
+            continue;
+        }
+        assert!(
+            timed.is_match(line) && line.matches("TIMER_BIN").count() == 1,
+            "timer reference must run under a positive wall-clock cap: {line}"
+        );
+        calls += 1;
+    }
     assert!(
-        script.contains("BENCH_TIME_CAP"),
-        "the harness must declare a wall-clock cap"
-    );
-    let timer_calls = script.matches("$TIMER_BIN").count();
-    let capped = script.matches("timeout \"$cap\" \"$TIMER_BIN\"").count()
-        + script.matches("timeout \"${BENCH_TIME_CAP:-120}\" \"$TIMER_BIN\"").count();
-    assert!(
-        timer_calls > 0 && capped > 0,
-        "every timer invocation must be wrapped in a timeout (found {timer_calls} \
-         calls, {capped} capped)"
+        builds > 0 && calls > 0,
+        "timer build and invocation must both be observed"
     );
 }

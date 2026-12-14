@@ -109,8 +109,15 @@ IR or binary for evidence of an observable loop:
 ## Correctness Verification
 
 Every benchmark, regardless of category, must produce the same output as
-its C reference when given the same input. The harness runs both with
-`BOUND=5` and compares stdout.
+its C reference when given the same input. The harness compares stdout at
+`BOUND=5` and again at the actual timed bound. A mismatch or failed process
+withholds the timing ratio.
+
+C references use `-O3 -march=native -ffp-contract=off` to preserve the
+default floating-point rounding and operation order. Label older fast-math
+measurements separately. Use the same output formatting on both sides
+(`%.9g` for the default Float32 printer) so that equivalent values compare
+consistently, including when a value prints in scientific notation.
 
 ## New Benchmarks
 

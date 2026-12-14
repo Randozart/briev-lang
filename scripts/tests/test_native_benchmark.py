@@ -11,7 +11,7 @@ import unittest
 
 
 class NativeBenchmark(unittest.TestCase):
-    def run_pair(self, body, reference="echo ok", name="ring_buffer", timed=False):
+    def run_pair(self, body, reference="echo ok", name="ring_buffer", timed=False, cap="1"):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             bench = root / "benchmarks"
@@ -37,7 +37,7 @@ class NativeBenchmark(unittest.TestCase):
                     command.write_text(f"#!/bin/bash\n(echo '#!/bin/bash'; cat {dest}{suffix}) >{dest}\nchmod +x {dest}\n")
                     command.chmod(0o700)
                 args.remove("--correctness")
-            env = dict(os.environ, BOUND="50", BENCH_REPS="1", BENCH_TIME_CAP="1",
+            env = dict(os.environ, BOUND="50", BENCH_REPS="1", BENCH_TIME_CAP=cap,
                        PATH=f"{root}/target/release:{os.environ['PATH']}")
             return subprocess.run(args, cwd=root, env=env, capture_output=True, text=True, timeout=20)
 
@@ -58,6 +58,14 @@ class NativeBenchmark(unittest.TestCase):
                 result = self.run_pair(body, ref)
                 self.assertEqual(result.returncode, int(expected != "MATCH"), result)
                 self.assertIn(f"║ {expected}", result.stdout)
+
+    def test_zero_disables_coreutils_timeout_and_is_rejected(self):
+        for cap in ("0", "0.0"):
+            with self.subTest(cap=cap):
+                result = self.run_pair("echo ok", cap=cap)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn("BENCH_TIME_CAP must be a positive number of seconds", result.stderr)
+                self.assertNotIn("checking BOUND=", result.stdout)
 
     def test_no_rows(self):
         result = self.run_pair("echo ok", name="unknown_fixture")

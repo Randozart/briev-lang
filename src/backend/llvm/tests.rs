@@ -10712,12 +10712,9 @@ node go [done == false][done == true] {
 }
 
 /// 2026-08-18 (Phase D, PiggyBank): the arrow's CONSUME flag selects the
-/// value-side op — `dest <- src` (read) resolves `op CopyFrom`, `dest ~<- src`
-/// (destructive) resolves `op ExtractFrom` (extract_op_order in the
-/// typechecker, find_extract_strategy_for_arrow in codegen). Only a
-/// ZERO-PARAM member is a valid arrow target (the arrow supplies no args — the
-/// coll scaffold's `get(i)` CopyFrom can never read). q holds [1,2,3]: pop → 3,
-/// front (no pop) → 1, pop → 2.
+/// value-side op. `~<- q` selects `ExtractFrom`; plain `<- q` falls back to
+/// it because the scaffold's `CopyFrom` is `get(i)` and the arrow supplies
+/// no argument. Consecutive pops from [1, 2, 3] therefore yield 3 and 2.
 #[test]
 fn test_arrow_consume_selects_copyfrom_vs_extractfrom() {
     let src = r#"
@@ -10801,10 +10798,8 @@ node go [done == false][done == true] {
     );
     assert_eq!(
         stdout.trim(),
-        "3\n3",
-        "`~<- q` and `<- q` must both POP (the scaffold's CopyFrom `get(i)` is \
-         parameterized, so a plain `<-` falls back to ExtractFrom pop, the \
-         pre-Phase-D behavior); got:\n{stdout}\n---\n{ir}"
+        "3\n2",
+        "explicit and fallback extraction must both pop; got:\n{stdout}\n---\n{ir}"
     );
 }
 

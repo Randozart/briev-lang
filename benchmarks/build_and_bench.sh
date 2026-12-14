@@ -28,6 +28,11 @@ trap 'pkill -P $$ 2>/dev/null || true' EXIT INT TERM
 cd "$(dirname "$0")/.."
 
 [[ ${BENCH_REPS:-5} =~ ^[1-9][0-9]*$ ]] || { echo "BENCH_REPS must be positive" >&2; exit 1; }
+BENCH_TIME_CAP=${BENCH_TIME_CAP:-120}
+[[ $BENCH_TIME_CAP =~ ^([0-9]*[1-9][0-9]*([.][0-9]+)?|0*[.][0-9]*[1-9][0-9]*)$ ]] || {
+    echo "BENCH_TIME_CAP must be a positive number of seconds" >&2
+    exit 1
+}
 MODE="all"
 SELECTED_BENCH=""
 FUZZ_N=""
@@ -323,7 +328,7 @@ build_bench() {
         # 2026-07-26: One-step link with briev_rt.c (no pre-compiled .o files).
         # This avoids duplicate symbol conflicts between FFI cache objects
         # and the harness's separate briev_rt.o.
-        clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections \
+        clang -O3 -flto -march=native -ffp-contract=off -fdata-sections -ffunction-sections \
             -Wl,--gc-sections "benchmarks/${name}.ll" "lib/runtime/briev_rt.c" \
             -o "$bin" -lm 2>&1 \
             || return 1
@@ -364,7 +369,7 @@ build_derive_bench() {
 
     local bin="benchmarks/${name}_mcmc"
     if [ -f "benchmarks/${name}.ll" ]; then
-        clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections \
+        clang -O3 -flto -march=native -ffp-contract=off -fdata-sections -ffunction-sections \
             -Wl,--gc-sections "benchmarks/${name}.ll" "lib/runtime/briev_rt.c" \
             -o "$bin" -lm 2>&1 | sed 's/^/    /'
     fi
@@ -399,10 +404,11 @@ build_c() {
         return 1
     fi
 
-    # Build C reference with -O3 -ffast-math
+    # 2026-12-14: use the same floating-point contract as Briev's default.
+    # Fast math changed the Kalman and sweep results at the timed bound.
+    # Keep target optimization while preserving source order and rounding.
     echo "  Building C reference..."
-    extra_flags=${extra_flags:-""}
-    if ! clang -O3 -march=native -ffast-math -o "benchmarks/${name}_c" "$src" ${extra_flags} 2>&1; then
+    if ! clang -O3 -march=native -o "benchmarks/${name}_c" "$src" ${extra_flags:-} -fno-fast-math -ffp-contract=off -lm 2>&1; then
         return 1
     fi
     echo "  C binary ready."
@@ -541,7 +547,7 @@ telemetry_only() {
 
 time_sample() {
     local name=$1 bound=$2 bin=$3 side=$4 elapsed
-    elapsed=$(env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "${BENCH_TIME_CAP:-120}" "$TIMER_BIN" "$bin" 2>"$work/err") || {
+    elapsed=$(env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "$BENCH_TIME_CAP" "$TIMER_BIN" "$bin" 2>"$work/err") || {
         head -c 200 "$work/err" >&2
         return 1
     }
@@ -553,7 +559,7 @@ time_sample() {
 
 run_pair() {
     local name=$1 bin=$2 ref=$3 label=$4 bound=$5
-    local reps=${BENCH_REPS:-5} cap=${BENCH_TIME_CAP:-120}
+    local reps=${BENCH_REPS:-5} cap=$BENCH_TIME_CAP
     if ! check_pair "$name" "$bin" "$ref" 5 10 ||
        ! check_pair "$name" "$bin" "$ref" "$bound" "$cap"; then
         echo "  correctness: $LAST_CORRECTNESS"
@@ -839,6 +845,7 @@ echo "  SUMMARY"
 echo "================================================"
 echo "  ${BENCH_REPS:-5} samples per timed benchmark, mean child user CPU via wait4."
 echo "  Default BOUND=${BOUND:-50000000}, validated per row."
+echo "  C reference: -O3 -march=native -ffp-contract=off."
 echo "  Tags: runtime=FFI in hot loop, optimizer=precompute_ok."
 echo "================================================"
 

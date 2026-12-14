@@ -16,7 +16,7 @@ int main(void) {
         n++;
         count++;
         if (count % 100000 == 0) {
-            printf("%lld %g %g\n", (long long)n, (double)sum, (double)sumsq);
+            printf("%lld %.9g %.9g\n", (long long)n, (double)sum, (double)sumsq);
             sum = 0.0f;
             sumsq = 0.0f;
             n = 0;
