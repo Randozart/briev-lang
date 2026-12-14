@@ -138,6 +138,36 @@ pub(crate) enum Constraint {
     FieldStore(Node, String, Node),
 }
 
+// Facts grow monotonically during a solve. An unchanged cardinality therefore
+// identifies the same set. Memory reads also depend on writes through aliases.
+impl Constraint {
+    pub(crate) fn inputs(
+        &self,
+        points: &[NodeSet],
+        constants: &[BTreeSet<i64>],
+        inexact: &BTreeSet<Node>,
+        memory_epoch: u64,
+    ) -> Option<(usize, usize, u64)> {
+        match *self {
+            Self::Copy(source, _) => Some((
+                points[source].len(),
+                constants[source].len(),
+                inexact.contains(&source) as u64,
+            )),
+            Self::Store(base, value) | Self::FieldStore(base, _, value) => {
+                Some((points[base].len(), points[value].len(), 0))
+            }
+            Self::Load(base, _) | Self::FieldLoad(base, _, _) => {
+                Some((points[base].len(), 0, memory_epoch))
+            }
+            Self::CopyMemory(source, target) => {
+                Some((points[source].len(), points[target].len(), memory_epoch))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Graph {
     universe: crate::type_universe::TypeUniverse,

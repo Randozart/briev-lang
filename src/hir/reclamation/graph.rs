@@ -189,11 +189,12 @@ impl Graph {
     pub(super) fn solve(&mut self) {
         self.publication
             .resolve(&mut self.incoming_store_owners, &mut self.publish_call_args);
-        while self.propagate_once() {}
-        for constraint in self.constraints.clone() {
+        let constraints = std::mem::take(&mut self.constraints);
+        super::worklist::Worklist::solve(self, &constraints);
+        for constraint in &constraints {
             match constraint {
                 Constraint::Syscall(number, args) => {
-                    self.syscall(number, &args);
+                    self.syscall(*number, args);
                 }
                 // 2026-12-11: a borrowing syscall retains nothing.
                 Constraint::BorrowingSyscall {
@@ -212,31 +213,30 @@ impl Graph {
                     });
                     if !proved {
                         let mut refs = crate::analysis::reclamation::node_set::NodeSet::new();
-                        for argument in &args {
+                        for argument in args {
                             refs.union_with(&self.points[*argument]);
                         }
                         extend(&mut self.escaped, refs.iter());
                     }
                 }
                 Constraint::EscapeContents(value) => {
-                    let refs = self.contents(value);
+                    let refs = self.contents(*value);
                     self.escaped.extend(refs.iter());
                 }
                 _ => {}
             }
         }
+        self.constraints = constraints;
     }
 
-    fn propagate_once(&mut self) -> bool {
-        let mut changed = false;
-        for constraint in self.constraints.clone() {
-            changed |= self.apply(constraint);
-        }
-        changed
-    }
-
-    fn apply(&mut self, constraint: Constraint) -> bool {
-        match constraint {
+    pub(super) fn apply(
+        &mut self,
+        constraint: &Constraint,
+        after: Option<u64>,
+        next_epoch: u64,
+        mut notify: impl FnMut(Node),
+    ) -> bool {
+        match *constraint {
             Constraint::Bitwise(operator, left, right, result) => {
                 self.bitwise_facts(operator, left, right, result)
             }
@@ -250,22 +250,47 @@ impl Graph {
                     | inexact
             }
             Constraint::Load(base, result) => {
-                let refs = self.load_contents(base);
+                let mut refs =
+                    storage::contents_since(&self.points[base], &self.memory, None, after);
+                // A raw element load sees stored values. The container's
+                // backing storage stays reachable through the container.
+                refs.subtract(&self.container_storage);
                 self.points[result].union_with(&refs) | self.inexact_constants.insert(result)
             }
-            Constraint::Store(base, value) => self.store(base, self.points[value].clone()),
-            Constraint::CopyMemory(source, target) => self.store(target, self.contents(source)),
+            Constraint::Store(base, value) => storage::store_and_notify(
+                &self.points[base],
+                &mut self.memory,
+                &self.points[value],
+                next_epoch,
+                notify,
+            ),
+            Constraint::CopyMemory(source, target) => {
+                let refs = storage::contents_since(&self.points[source], &self.memory, None, after);
+                storage::store_and_notify(
+                    &self.points[target],
+                    &mut self.memory,
+                    &refs,
+                    next_epoch,
+                    notify,
+                )
+            }
             Constraint::Syscall(..) => false,
             Constraint::BorrowingSyscall { .. } => false,
             Constraint::EscapeContents(_) => false,
-            Constraint::FieldLoad(base, field, target) => {
-                let refs = self.field_contents(base, &field);
+            Constraint::FieldLoad(base, ref field, target) => {
+                let refs =
+                    storage::contents_since(&self.points[base], &self.memory, Some(field), after);
                 self.points[target].union_with(&refs) | self.inexact_constants.insert(target)
             }
-            Constraint::FieldStore(base, field, value) => {
+            Constraint::FieldStore(base, ref field, value) => {
                 let mut changed = false;
                 for root in self.points[base].iter() {
-                    changed |= self.memory[root].store_field(&field, &self.points[value]);
+                    let slot = &mut self.memory[root];
+                    if slot.store_field(field, &self.points[value]) {
+                        slot.modified = next_epoch;
+                        notify(root);
+                        changed = true;
+                    }
                 }
                 changed
             }
@@ -274,20 +299,6 @@ impl Graph {
 
     fn contents(&self, base: Node) -> NodeSet {
         storage::contents(&self.points[base], &self.memory, None)
-    }
-
-    fn load_contents(&self, base: Node) -> NodeSet {
-        let mut refs = self.contents(base);
-        refs.subtract(&self.container_storage);
-        refs
-    }
-
-    fn field_contents(&self, base: Node, field: &str) -> NodeSet {
-        storage::contents(&self.points[base], &self.memory, Some(field))
-    }
-
-    fn store(&mut self, base: Node, refs: NodeSet) -> bool {
-        storage::store(&self.points[base], &mut self.memory, &refs)
     }
 
     fn syscall(&mut self, number: Node, args: &[Node]) -> bool {

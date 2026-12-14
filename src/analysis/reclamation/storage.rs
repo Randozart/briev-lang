@@ -34,10 +34,12 @@ impl Facts for NodeSet {
 /// stores and their particular field. All writes are monotone, so updating
 /// the union at the same time as the precise slot keeps raw loads exact.
 #[derive(Clone, Default)]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) struct RootMemory<S> {
     pub(super) raw: S,
     pub(super) fields: BTreeMap<String, S>,
     all: S,
+    pub(crate) modified: u64,
 }
 
 impl<S: Facts> RootMemory<S> {
@@ -65,9 +67,23 @@ pub(crate) fn seed_external<S: Facts>(memory: &mut [RootMemory<S>], root: Node) 
 }
 
 pub(crate) fn contents<S: Facts>(points: &S, memory: &[RootMemory<S>], field: Option<&str>) -> S {
+    contents_since(points, memory, field, None)
+}
+
+// Earlier facts already reached the destination. A read may skip an older
+// slot only while both its source and destination alias sets are unchanged.
+pub(crate) fn contents_since<S: Facts>(
+    points: &S,
+    memory: &[RootMemory<S>],
+    field: Option<&str>,
+    after: Option<u64>,
+) -> S {
     let mut refs = S::empty();
     for root in points.iter() {
         let slot = &memory[root];
+        if after.is_some_and(|epoch| slot.modified <= epoch) {
+            continue;
+        }
         if let Some(field) = field {
             refs.union_with(&slot.raw);
             if let Some(values) = slot.fields.get(field) {
@@ -81,11 +97,23 @@ pub(crate) fn contents<S: Facts>(points: &S, memory: &[RootMemory<S>], field: Op
 }
 
 pub(crate) fn store<S: Facts>(points: &S, memory: &mut [RootMemory<S>], refs: &S) -> bool {
+    store_and_notify(points, memory, refs, 0, |_| {})
+}
+
+pub(crate) fn store_and_notify<S: Facts>(
+    points: &S,
+    memory: &mut [RootMemory<S>],
+    refs: &S,
+    epoch: u64,
+    mut notify: impl FnMut(Node),
+) -> bool {
     let mut changed = false;
     for root in points.iter() {
         let slot = &mut memory[root];
         if slot.raw.union_with(refs) {
             slot.all.union_with(refs);
+            slot.modified = epoch;
+            notify(root);
             changed = true;
         }
     }
@@ -162,6 +190,44 @@ mod proofs {
         }
     }
 
+    fn store_at<S: Facts>(points: &S, memory: &mut [RootMemory<S>], refs: &S, epoch: u64) -> bool {
+        store_and_notify(points, memory, refs, epoch, |_| {})
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn subscribers_wake_exactly_for_changed_storage_roots() {
+        let mut memory = [RootMemory::<WordFacts>::default(), RootMemory::default()];
+        let old = [kani::any::<u64>(), kani::any::<u64>()];
+        for (root, bits) in old.iter().enumerate() {
+            store_at(&WordFacts(1 << root), &mut memory, &WordFacts(*bits), 1);
+        }
+        let targets = WordFacts(kani::any::<u64>() & 3);
+        let value = WordFacts(kani::any());
+        let mut woken = WordFacts(0);
+        let changed = store_and_notify(&targets, &mut memory, &value, 2, |root| woken.insert(root));
+        assert_eq!(changed, woken.0 != 0);
+        for (root, before) in old.iter().enumerate() {
+            let expected = targets.0 & (1 << root) != 0 && value.0 & !before != 0;
+            assert_eq!(woken.0 & (1 << root) != 0, expected);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn unchanged_aliases_can_read_only_storage_modified_since_their_last_visit() {
+        let address = WordFacts(1);
+        let mut memory = [RootMemory::<WordFacts>::default()];
+        let first = WordFacts(kani::any());
+        let next = WordFacts(kani::any());
+        store_at(&address, &mut memory, &first, 1);
+        let mut accumulated = contents(&address, &memory, None);
+        store_at(&address, &mut memory, &next, 2);
+        let updates = contents_since(&address, &memory, None, Some(1));
+        accumulated.union_with(&updates);
+        assert_eq!(accumulated.0, first.0 | next.0);
+    }
+
     #[kani::proof]
     // Two roots, one bitset word, and no named fields need only short loops.
     // Unwinding assertions remain enabled: an insufficient bound is a failure.
@@ -179,7 +245,7 @@ mod proofs {
         let address = contents(&member, &memory, None);
         let mut payload = WordFacts::empty();
         payload.insert(1);
-        store(&address, &mut memory, &payload);
+        store_at(&address, &mut memory, &payload, 1);
         assert!(memory[0].contents().iter().any(|root| root == 1));
     }
 }
