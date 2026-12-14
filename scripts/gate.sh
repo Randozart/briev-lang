@@ -16,6 +16,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 mode=${1:-quick}
+# 2026-12-14 (#243): ir_skeleton checks this exact release compiler for
+# freshness. Retire this build when the suite obtains its own verified binary.
+if [[ "$mode" == "quick" || "$mode" == "full" ]]; then
+  cargo build --release --bin brievc --target-dir "$PWD/target"
+fi
 case "$mode" in
   quick|verifier)
     # 2026-11-18 (W5): compile the BIN target's test cfg before running suites.

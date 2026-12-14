@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,38 @@ def encode(events):
 
 
 class SelectionControls(unittest.TestCase):
+    def test_release_compiler_precedes_skeleton_suites(self):
+        wrapper = Path(__file__).resolve().parents[1] / "gate.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cargo = root / "cargo"
+            cargo.write_text("""#!/bin/sh
+echo "$@" >> "$TRACE"
+if [ "$1" = build ]; then exit "$BUILD_RC"; fi
+exit 42
+""")
+            cargo.chmod(0o755)
+            trace = root / "calls"
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                       TRACE=str(trace), CARGO_TARGET_DIR=str(root / "custom"))
+            for mode in ("quick", "full", "verifier"):
+                self.check_preparation(wrapper, mode, trace, env, 0)
+                self.check_preparation(wrapper, mode, trace, env, 17)
+
+    def check_preparation(self, wrapper, mode, trace, env, build_rc):
+        trace.write_text("")
+        result = subprocess.run(["bash", wrapper, mode], capture_output=True,
+                                env=dict(env, BUILD_RC=str(build_rc)))
+        calls = trace.read_text().splitlines()
+        self.assertTrue(calls, result.stderr)
+        if mode == "verifier":
+            self.assertTrue(calls[0].startswith("check "))
+            return
+        self.assertEqual(calls[0], f"build --release --bin brievc --target-dir {wrapper.parents[1]}/target")
+        self.assertEqual(len(calls), 1 if build_rc else 2)
+        if build_rc:
+            self.assertEqual(result.returncode, build_rc)
+
     def test_both_runners_select_every_required_binary_and_solver_case(self):
         groups = phases("quick")
         names = {suite.name for group in groups for suite in group}
