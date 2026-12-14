@@ -404,9 +404,10 @@ mod tests {
             post_init_entry_region: true,
             ..Default::default()
         };
-        let mut index = Graph::default();
-        walk::register(&mut index, &items, &Default::default());
-        !analyze(&items, &index, &plan).is_empty()
+        let live = Default::default();
+        !AstAnalysis::new(&items, &live, None)
+            .overwrite_loops(&plan)
+            .is_empty()
     }
 
     #[test]
