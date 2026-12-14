@@ -8,6 +8,7 @@
 
 use super::program::HirProgram;
 
+mod call_graph;
 mod graph;
 mod walk;
 
@@ -150,7 +151,11 @@ pub fn analyze(
         graph.seed_incoming_storage(&owner);
         walk::build_owner(&mut graph, &owner);
         graph.solve();
-        let plan = graph.plan();
+        let calls = call_graph::RootCalls::new(&graph);
+        let plan = graph.plan(&calls);
+        accumulator
+            .dependencies
+            .absorb(calls.dependencies(), &graph.built);
 
         accumulator.absorb(&owner, &graph, &plan, &mut result);
     }
@@ -200,7 +205,7 @@ pub fn analyze(
 
 #[derive(Default)]
 struct Accumulator {
-    dependencies: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    dependencies: call_graph::Dependencies,
     allocating: std::collections::BTreeSet<String>,
     publish_only: std::collections::BTreeSet<String>,
     escape_barriers: std::collections::BTreeSet<String>,
@@ -233,12 +238,6 @@ impl Accumulator {
         }
         self.allocating
             .extend(graph.allocation_owner.values().cloned());
-        for built in &graph.built {
-            self.dependencies
-                .entry(built.clone())
-                .or_default()
-                .extend(graph.call_closure(built, &std::collections::BTreeSet::new()));
-        }
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
@@ -305,12 +304,7 @@ impl Accumulator {
         let mut allocating = self.allocating;
         allocating.extend(result.regions.iter().cloned());
         allocating.extend(result.barriers.iter().cloned());
-        result.mutating = self
-            .dependencies
-            .into_iter()
-            .filter(|(_, calls)| !calls.is_disjoint(&allocating))
-            .map(|(owner, _)| owner)
-            .collect();
+        result.mutating = self.dependencies.mutating(&allocating);
     }
 }
 
