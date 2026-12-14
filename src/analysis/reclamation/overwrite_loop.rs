@@ -2,7 +2,7 @@
 //! #232: prove an iteration can publish only by replacing one field of a
 //! private receiver. The previous field is an independent symbolic input.
 //! If its value is read, the next batch could contain a link to the old one.
-use super::{Callable, Constraint, Graph, Node, ReclamationPlan, walk};
+use super::{AstAnalysis, Callable, Constraint, Graph, Node, ReclamationPlan, walk};
 use crate::ast::{Expr, Statement, TopLevel, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,7 +26,11 @@ pub(crate) struct Output {
 
 pub(crate) type Plan = BTreeMap<(String, usize), Output>;
 
-pub(super) fn analyze(items: &[TopLevel], index: &Graph, plan: &ReclamationPlan) -> Plan {
+pub(super) fn analyze(
+    items: &[TopLevel],
+    analysis: &AstAnalysis<'_>,
+    plan: &ReclamationPlan,
+) -> Plan {
     let mut loops = Plan::new();
     if !(plan.entry_region || plan.post_init_entry_region) {
         return loops;
@@ -34,14 +38,14 @@ pub(super) fn analyze(items: &[TopLevel], index: &Graph, plan: &ReclamationPlan)
     for item in items {
         if let TopLevel::Transaction(txn) = item {
             if txn.is_reactive && txn.contract.pre_condition == Expr::BeginProgram {
-                collect_loops(txn, index, &mut loops);
+                collect_loops(txn, analysis, &mut loops);
             }
         }
     }
     loops
 }
 
-fn collect_loops(txn: &crate::ast::Transaction, index: &Graph, loops: &mut Plan) {
+fn collect_loops(txn: &crate::ast::Transaction, analysis: &AstAnalysis<'_>, loops: &mut Plan) {
     for (i, pair) in txn.body.windows(2).enumerate() {
         let Some(output) = candidate(
             pair,
@@ -51,7 +55,7 @@ fn collect_loops(txn: &crate::ast::Transaction, index: &Graph, loops: &mut Plan)
         ) else {
             continue;
         };
-        if independent(index, &output) {
+        if independent(analysis.index(), &output) {
             loops.insert((txn.name.clone(), i + 1), output);
         }
     }
@@ -249,7 +253,7 @@ fn build_body(g: &mut Graph, out: &Output, item: &str, body: &[Statement], roots
     );
     g.bodies.insert(
         owner.into(),
-        std::rc::Rc::new((
+        std::sync::Arc::new((
             vec![
                 (out.receiver.clone(), Type::Custom(out.ty.clone())),
                 (item.to_string(), Type::int()),
@@ -400,9 +404,27 @@ mod tests {
             post_init_entry_region: true,
             ..Default::default()
         };
-        let mut index = Graph::default();
-        walk::register(&mut index, &items, &Default::default());
-        !analyze(&items, &index, &plan).is_empty()
+        let live = Default::default();
+        let analysis = AstAnalysis::new(&items, &live, None);
+        assert!(
+            analysis
+                .overwrite_loops(&ReclamationPlan::default())
+                .is_empty()
+        );
+        assert!(analysis.index.get().is_none());
+        !analysis.overwrite_loops(&plan).is_empty()
+    }
+
+    #[test]
+    fn entry_without_a_candidate_skips_the_declaration_index() {
+        let live = Default::default();
+        let analysis = AstAnalysis::new(&[], &live, None);
+        let entry = ReclamationPlan {
+            entry_region: true,
+            ..Default::default()
+        };
+        assert!(analysis.overwrite_loops(&entry).is_empty());
+        assert!(analysis.index.get().is_none());
     }
 
     #[test]

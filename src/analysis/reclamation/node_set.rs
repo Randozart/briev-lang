@@ -56,12 +56,21 @@ impl NodeSet {
     }
 
     pub(crate) fn union_with(&mut self, other: &Self) -> bool {
+        if self.len == 0 {
+            self.clone_from(other);
+            return self.len != 0;
+        }
         let mut added = 0;
         let mut cursor = 0;
         for (index, source) in &other.pages {
             let slot = self.page_slot(*index, cursor);
             cursor = slot + 1;
             let page = &mut self.pages[slot].1;
+            // Alias sets frequently share whole pages. Matching pages add no
+            // facts and need no per-word population counts.
+            if page == source {
+                continue;
+            }
             for (target, bits) in page.iter_mut().zip(source) {
                 added += merge_word(target, *bits);
             }

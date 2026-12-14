@@ -673,21 +673,28 @@ pub fn analyze_program(
             &|_| None,
         )
     };
-    let (ast, overwrite_loops) =
-        crate::analysis::reclamation::analyze_with_loops(items, &defn_liveness.live, type_universe);
+    let ast_analysis =
+        crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
     let reclamation = if hir_emit_enabled() {
+        let check_ast = cfg!(debug_assertions)
+            || std::env::var_os("BRIEV_DRIFT_DIR").is_some()
+            || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
+        let ast = check_ast.then(|| ast_analysis.reclamation());
         let h = crate::hir::reclamation::analyze(&hir, items, type_universe);
-        if h != ast {
-            if let Ok(dir) = std::env::var("BRIEV_DRIFT_DIR") {
-                let _ = std::fs::write(format!("{dir}/left.json"), format!("{h:#?}"));
-                let _ = std::fs::write(format!("{dir}/right.json"), format!("{ast:#?}"));
+        if let Some(ast) = ast {
+            if h != ast {
+                if let Ok(dir) = std::env::var("BRIEV_DRIFT_DIR") {
+                    let _ = std::fs::write(format!("{dir}/left.json"), format!("{h:#?}"));
+                    let _ = std::fs::write(format!("{dir}/right.json"), format!("{ast:#?}"));
+                }
+                debug_assert_eq!(h, ast, "HIR/AST reclamation-plan drift");
             }
-            debug_assert_eq!(h, ast, "HIR/AST reclamation-plan drift");
         }
         h
     } else {
-        ast
+        ast_analysis.reclamation()
     };
+    let overwrite_loops = ast_analysis.overwrite_loops(&reclamation);
     let mut owned_tail_params = crate::hir::owned_storage::OwnedTailLoopPlan::new();
     let mut static_returns = crate::hir::owned_storage::StaticReturnSummary::new();
     // 2026-11-14 (A/B byte-identity, recommender): owned-storage releases are

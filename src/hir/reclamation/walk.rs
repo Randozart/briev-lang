@@ -167,7 +167,7 @@ fn register_free(graph: &mut Graph, callable: &HirCallable) {
             if !callable.type_params.is_empty() {
                 graph
                     .generics
-                    .insert(callable.name.clone(), callable.clone());
+                    .insert(callable.name.clone(), std::sync::Arc::new(callable.clone()));
                 return;
             }
             register_definition(graph, callable);
@@ -186,7 +186,7 @@ fn register_definition(graph: &mut Graph, callable: &HirCallable) {
         .collect();
     graph.bodies.insert(
         callable.name.clone(),
-        std::rc::Rc::new((params, callable.body.statements.clone())),
+        std::sync::Arc::new((params, callable.body.statements.clone())),
     );
     register_result(graph, &callable.name, callable.outputs.as_ref(), false);
 }
@@ -205,7 +205,7 @@ fn register_transaction(graph: &mut Graph, callable: &HirCallable) {
         .collect();
     graph
         .bodies
-        .insert(callable.name.clone(), std::rc::Rc::new((params, body)));
+        .insert(callable.name.clone(), std::sync::Arc::new((params, body)));
     register_result(
         graph,
         &callable.name,
@@ -236,7 +236,9 @@ fn register_result(graph: &mut Graph, name: &str, output: Option<&HirOutput>, vo
         _ => false,
     };
     if let Some(ty) = ty {
-        graph.return_types.insert(name.into(), ty);
+        graph
+            .return_types
+            .insert(name.into(), std::sync::Arc::new(ty.into()));
     }
     if scalar {
         return;
@@ -288,7 +290,9 @@ fn register_defaults(graph: &mut Graph, program: &HirProgram) {
         }
         let mut generic = callable.clone();
         generic.type_params = vec!["Self".into()];
-        graph.generics.insert(callable.name.clone(), generic);
+        graph
+            .generics
+            .insert(callable.name.clone(), std::sync::Arc::new(generic));
     }
 }
 
@@ -1210,7 +1214,7 @@ impl Builder<'_> {
                     self.graph
                         .return_types
                         .get(&target)
-                        .cloned()
+                        .map(|result| result.ty.clone())
                         .or_else(|| self.generic_result(&target, &arguments))
                 }
             }
@@ -1221,11 +1225,11 @@ impl Builder<'_> {
         self.graph
             .return_types
             .get(callee)
-            .cloned()
+            .map(|result| result.ty.clone())
             .or_else(|| self.generic_result(callee, args))
             .or_else(|| {
                 let target = self.free_member_target(callee, args)?;
-                self.graph.return_types.get(&target).cloned()
+                self.graph.return_types.get(&target).map(|result| result.ty.clone())
             })
             .or_else(|| {
                 use crate::intrinsic_signatures::ReturnKind;
