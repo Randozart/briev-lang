@@ -176,3 +176,43 @@ landing as a quiet regression of its own purpose.
   concurrent verification needs separate worktrees.
 - **Issue #4 (macOS)** needs a hardware decision, not a code plan; excluded until
   the owner says otherwise.
+
+## Phase 2 executed: the census, and what the tier found
+
+**Landed.** `tests/gate_census.rs` (6bf3df712) + `scripts/gate_tiers.py`, with the
+census registered in `QUICK_INTEGRATIONS` — a census nothing runs is the failure
+mode it exists to prevent. Numbers at landing: **181 suites, 29 in T0, 152 in T1**.
+
+The census fails on four things, each with a disproof run:
+1. a suite in neither tier (silence);
+2. a T0 name with no test binary — planting `"not_a_real_suite"` in
+   `QUICK_INTEGRATIONS` fails it with `names suite(s) with no test binary`;
+3. the census and the runner disagreeing about T1;
+4. T1 shrinking below a recorded floor (152).
+
+**First T1 run: 152 suites, 14 red**, filed as issue #242 with the first failing
+test per suite and a note for the six already in BUGS.md. That number is the answer
+to "how healthy is the test estate", and it could not be asked before today.
+
+**Deviation from this plan, stated:** the plan said "one issue per red suite". I
+filed **one tracking issue** instead. Fourteen issues would duplicate the six
+existing BUGS entries and leave eight orphans nobody owns; a checklist with
+evidence makes each visible, which was the requirement. #242 is the running record
+for the tier.
+
+**Runner defects the first run exposed** (fixed in 5c9726504):
+- no per-suite time bound — `thread_pin` blocks by design and the run sat at
+  139/152 for twenty minutes. `GATE_TIER1_TIMEOUT` (default 900 s) per suite now,
+  with timeouts reported as their own class;
+- the summary referenced `timed_out` before initialising it, so a *completed*
+  152-suite run died at the finish line with `NameError`;
+- killing the runner does not kill the test process tree: orphaned `thread_pin`
+  binaries from a killed run survived six hours and made the next run hang. Clear
+  them by name — `pkill -f thread_pin` matches the invoking shell (it killed this
+  session's shell twice today).
+
+**Next T1 work**, in the order the issue lists: the four never-recorded failures
+(`hir_emit_plumbing`, `interpreter_data_cast`, `reactor_proof_cli`,
+`cross_target_baseline`), then the three known codegen ones already in BUGS.md
+(`@str.46`, `list_int_each_wasm`, `StringData#`), then the environment-dependent
+rows that need a recorded baseline rather than a fix.
