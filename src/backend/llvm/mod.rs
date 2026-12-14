@@ -5943,46 +5943,9 @@ impl LlvmBackend {
         .ok();
         writeln!(out).ok();
 
-        // Emit string constants in C-compatible format: [i64 length][chars\0]
-        // The handle points to the start, so handle[0] is the length.
-        for (si, s) in self.ctx.string_constants.iter().enumerate() {
-            let escaped = escape_llvm_string(s);
-            let len = s.len();
-            writeln!(out, "@str.{} = private unnamed_addr constant <{{ i64, [{} x i8] }}> <{{ i64 {}, [{} x i8] c\"{}\\00\" }}>, align 8",
-                si, len + 1, len, len + 1, escaped).ok();
-        }
-        if !self.ctx.string_constants.is_empty() {
-            writeln!(out).ok();
-        }
-        // 2026-08-06 (Phase 7): raw-bytes Data literals (`#b"..."`) — exact
-        // bytes via `\xHH`, no NUL terminator, no lossy re-encoding.
-        for (si, bytes) in self.ctx.byte_constants.iter().enumerate() {
-            // Explicit i8 array — avoids all C-string escape ambiguity.
-            let elems: Vec<String> = bytes.iter().map(|b| format!("i8 {}", *b as i8)).collect();
-            writeln!(out, "@bstr.{} = private unnamed_addr constant <{{ i64, [{} x i8] }}> <{{ i64 {}, [{} x i8] [{}] }}>, align 8",
-                si, bytes.len(), bytes.len(), bytes.len(), elems.join(", ")).ok();
-        }
-        if !self.ctx.byte_constants.is_empty() {
-            writeln!(out).ok();
-        }
-
-        // 2026-08-07 (Phase 7): Boolean mask constants for `data[mask]` —
-        // i64 slots (0/1), matching the uniform %State slot width of
-        // Bool-vector state fields and the runtime helper's ABI.
-        for (mi, mask) in self.ctx.mask_constants.iter().enumerate() {
-            let elems: Vec<String> = mask.iter().map(|b| format!("i64 {}", *b as i64)).collect();
-            writeln!(
-                out,
-                "@bmask.{} = private unnamed_addr constant [{} x i64] [{}]",
-                mi,
-                mask.len(),
-                elems.join(", ")
-            )
-            .ok();
-        }
-        if !self.ctx.mask_constants.is_empty() {
-            writeln!(out).ok();
-        }
+        // Preserve the module's globals section while bodies and deferred
+        // closures finish interning literals into the three pools below.
+        let literal_globals_offset = out.len();
 
         // 2026-08-15 (coll plan §3.3 #4): @ll_empty_list DELETED — a shared
         // sentinel aliases across every `[]` user (a `<-` push on one list
@@ -7852,6 +7815,11 @@ impl LlvmBackend {
         self.emit_pending_closures(&mut out);
         // 2026-12-02 (#202 re-disposition): defn-name → fn-value bridges.
         self.emit_pending_defn_bridges(&mut out);
+        // 2026-12-14: expression lowering can intern literals absent from the
+        // initial AST walk (including the operands of a folded concatenation).
+        // Serialize the completed pools once, in their original section.
+        out.insert_str(literal_globals_offset, &self.literal_globals());
+
         // 2026-10-22: late closures and web materializers can allocate nodes
         // too. Flush once after every function family has emitted its body.
         if !self.ctx.pending_metadata.is_empty() {
@@ -8090,6 +8058,52 @@ impl LlvmBackend {
                 return reclamation::lower(out, &analysis.reclamation, &self.ctx.iteration_regions);
             }
         }
+        out
+    }
+
+    fn literal_globals(&self) -> String {
+        let mut out = String::new();
+        // Emit string constants in C-compatible format: [i64 length][chars\0]
+        // The handle points to the start, so handle[0] is the length.
+        for (si, s) in self.ctx.string_constants.iter().enumerate() {
+            let escaped = escape_llvm_string(s);
+            let len = s.len();
+            writeln!(out, "@str.{} = private unnamed_addr constant <{{ i64, [{} x i8] }}> <{{ i64 {}, [{} x i8] c\"{}\\00\" }}>, align 8",
+                si, len + 1, len, len + 1, escaped).ok();
+        }
+        if !self.ctx.string_constants.is_empty() {
+            writeln!(out).ok();
+        }
+        // 2026-08-06 (Phase 7): raw-bytes Data literals (`#b"..."`) — exact
+        // bytes via `\xHH`, no NUL terminator, no lossy re-encoding.
+        for (si, bytes) in self.ctx.byte_constants.iter().enumerate() {
+            // Explicit i8 array — avoids all C-string escape ambiguity.
+            let elems: Vec<String> = bytes.iter().map(|b| format!("i8 {}", *b as i8)).collect();
+            writeln!(out, "@bstr.{} = private unnamed_addr constant <{{ i64, [{} x i8] }}> <{{ i64 {}, [{} x i8] [{}] }}>, align 8",
+                si, bytes.len(), bytes.len(), bytes.len(), elems.join(", ")).ok();
+        }
+        if !self.ctx.byte_constants.is_empty() {
+            writeln!(out).ok();
+        }
+
+        // 2026-08-07 (Phase 7): Boolean mask constants for `data[mask]` —
+        // i64 slots (0/1), matching the uniform %State slot width of
+        // Bool-vector state fields and the runtime helper's ABI.
+        for (mi, mask) in self.ctx.mask_constants.iter().enumerate() {
+            let elems: Vec<String> = mask.iter().map(|b| format!("i64 {}", *b as i64)).collect();
+            writeln!(
+                out,
+                "@bmask.{} = private unnamed_addr constant [{} x i64] [{}]",
+                mi,
+                mask.len(),
+                elems.join(", ")
+            )
+            .ok();
+        }
+        if !self.ctx.mask_constants.is_empty() {
+            writeln!(out).ok();
+        }
+
         out
     }
 
