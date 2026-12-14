@@ -121,25 +121,3 @@ fn indexed_user_operations_remain_conservative() {
     assert!(plan.barriers.contains("inspect"), "{plan:?}");
     assert!(!plan.regions.contains("inspect"));
 }
-
-#[test]
-fn overwrite_proof_indexes_only_candidates_in_an_active_entry_region() {
-    let source = include_str!("../../../tests/fixtures/load/reclamation_global_entry.bv");
-    let (items, universe) =
-        crate::library::parse_and_check("scratch/overwrite.bv", source).unwrap();
-    let live = crate::analysis::defn_liveness::DefnLiveness::build(&items);
-    let ast = AstAnalysis::new(&items, &live.live, Some(&universe));
-    let mut entry = ReclamationPlan::default();
-    assert!(ast.overwrite_loops(&entry).is_empty());
-    assert!(ast.index.get().is_none());
-
-    entry.post_init_entry_region = true;
-    let loops = ast.overwrite_loops(&entry);
-    assert_eq!(loops.len(), 1);
-    let output = &loops[&("entry".to_owned(), 3)];
-    assert_eq!((&*output.receiver, &*output.field), ("reply", "field"));
-
-    let empty = AstAnalysis::new(&[], &live.live, Some(&universe));
-    assert!(empty.overwrite_loops(&entry).is_empty());
-    assert!(empty.index.get().is_none());
-}

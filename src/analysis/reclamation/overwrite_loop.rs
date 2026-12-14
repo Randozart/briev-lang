@@ -405,9 +405,26 @@ mod tests {
             ..Default::default()
         };
         let live = Default::default();
-        !AstAnalysis::new(&items, &live, None)
-            .overwrite_loops(&plan)
-            .is_empty()
+        let analysis = AstAnalysis::new(&items, &live, None);
+        assert!(
+            analysis
+                .overwrite_loops(&ReclamationPlan::default())
+                .is_empty()
+        );
+        assert!(analysis.index.get().is_none());
+        !analysis.overwrite_loops(&plan).is_empty()
+    }
+
+    #[test]
+    fn entry_without_a_candidate_skips_the_declaration_index() {
+        let live = Default::default();
+        let analysis = AstAnalysis::new(&[], &live, None);
+        let entry = ReclamationPlan {
+            entry_region: true,
+            ..Default::default()
+        };
+        assert!(analysis.overwrite_loops(&entry).is_empty());
+        assert!(analysis.index.get().is_none());
     }
 
     #[test]
