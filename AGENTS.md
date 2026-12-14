@@ -289,6 +289,14 @@ clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections \
   consumer (Rule 26). Use a compatible representation or convert it before
   use. Never impose a type-wide layout to repair a local mismatch.
   See [SPEC §2.1](spec/SPEC.md#21-types-have-no-canonical-layout).
+- **Derive reclamation from ownership and last use.** Reclaim proven
+  process-private storage at managed exit when its lifetime reaches shutdown.
+  If ownership depends on intent unavailable to the compiler, diagnose the
+  boundary and request the applicable strategy or ambiguity declaration.
+  For example, a foreign call may need a contract stating whether it borrows
+  or retains a pointer. A missed proof for ordinary private Briev storage is
+  a compiler defect. See the [keyword taxonomy](docs/architecture/keyword-taxonomy.md#51-the-memory-ownership-error-arm-as-landed-2026-12-09-w2)
+  and [issue #254](https://github.com/Randozart/briev-lang/issues/254).
 - **Types are protocol + metadata.** Nothing else: no cached LLVM type, no
   precomputed layout, no name-based lookup.
   `type Int32: Int { spec Bits: 32; };` is the complete definition (plain
