@@ -104,6 +104,7 @@ import (
 )
 
 func main() {
+    if b.Negate(true) || !b.Negate(false) { panic("negate") }
     if b.Echo("hello") != "hello" { panic("echo") }
     if b.Greet("world") != "world" { panic("greet") }
     if b.Identity(3.5) != 3.5 { panic("identity") }

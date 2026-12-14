@@ -431,3 +431,6 @@ do not constrain internal storage.
 The native Python adapter accepts Python bool values for Bool parameters
 and returns Python bool objects. Incorrect argument counts and non-boolean
 inputs produce TypeError before the exported function runs.
+
+The Go adapter maps false to 0 and true to 1 at the C boundary. It reads
+a nonzero return byte as true. Go forbids direct bool-to-integer casts.

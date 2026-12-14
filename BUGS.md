@@ -19833,3 +19833,9 @@ cleanup. The harness now cleans only its own named build outputs.
 The Python native shim lacked Bool templates and called the exported
 function with an undeclared parameter. Marshal Python bool through the
 declared i8 ABI and check the argument count before reading fastcall slots.
+
+## 2026-12-14 — cgo Bool input (#2)
+
+Go rejects direct conversion of bool to C.int8_t. The Go adapter now
+maps false and true to 0 and 1 before calling the exported function.
+The round trip exercises both inputs against the linked archive.
