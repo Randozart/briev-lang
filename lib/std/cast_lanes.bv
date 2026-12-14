@@ -841,9 +841,11 @@ out defn put_char(c: Int) [c >= 0][term >= 0] -> Int {
 
 out defn exit_prog(code: Int) [true][term >= 0] -> Int {
     // Flush the stdout buffer before exit — nothing runs after the
-    // process ends.
+    // process ends. 2026-12-14: Exit only terminates one Linux thread;
+    // use ExitGroup here and on fatal paths while workers may be live.
+    // Retire when program termination is provided by the target runtime.
     let f: Int = stdout_flush();
-    term SysCall#("Exit", code, 0, 0, 0, 0, 0);
+    term SysCall#("ExitGroup", code, 0, 0, 0, 0, 0);
 };
 
 // str_first_char — the first UTF8 codepoint (0 when empty). Mirror of C
@@ -1338,7 +1340,7 @@ out defn rt_now_ns() [true][term >= 0] -> Int {
 // Briev-native equivalent.)
 out defn watchdog_fail() [true][term >= 0] -> Int {
     let _m: Int = write_all(2, "briev: required watchdog fired\n");
-    SysCall#("Exit", 1, 0, 0, 0, 0, 0);
+    SysCall#("ExitGroup", 1, 0, 0, 0, 0, 0);
     term 0;
 };
 
@@ -1750,6 +1752,6 @@ out defn briev_event_fire_impl(events: Int, slot: Int, payload: Int)
 // message to stderr, exit(1).
 out defn event_strict_trap() [true][term >= 0] -> Int {
     let _m: Int = write_all(2, "briev: read of an unready event port outside a task - gate the read with ::Ready\n");
-    SysCall#("Exit", 1, 0, 0, 0, 0, 0);
+    SysCall#("ExitGroup", 1, 0, 0, 0, 0, 0);
     term 0;
 };

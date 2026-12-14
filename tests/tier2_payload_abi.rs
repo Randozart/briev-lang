@@ -113,7 +113,7 @@ fn tier2_list_payload_result_through_let() {
 import { List } from "std/collections.bv";
 import { Result, Ok, is_ok, unwrap } from "std/result.bv";
 
-defn make() -> Result<List<Int>, Int> [true][term.Count#() == 2] {
+defn make() -> Result<List<Int>, Int> [true][match term { Ok(xs) => xs.Count#() == 2, Err(_) => false, }] {
     let xs: List<Int>;
     xs <- 1;
     xs <- 2;

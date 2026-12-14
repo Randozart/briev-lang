@@ -193,7 +193,7 @@ declare i64 @pagesize() #136
 @str.2 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"true\00" }>, align 8
 @str.3 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"false\00" }>, align 8
 @str.4 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Write\00" }>, align 8
-@str.5 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Exit\00" }>, align 8
+@str.5 = private unnamed_addr constant <{ i64, [10 x i8] }> <{ i64 9, [10 x i8] c"ExitGroup\00" }>, align 8
 @str.6 = private unnamed_addr constant <{ i64, [13 x i8] }> <{ i64 12, [13 x i8] c"ClockGetTime\00" }>, align 8
 @str.7 = private unnamed_addr constant <{ i64, [32 x i8] }> <{ i64 31, [32 x i8] c"briev: required watchdog fired\0a\00" }>, align 8
 @str.8 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"GetCwd\00" }>, align 8
@@ -1553,7 +1553,7 @@ define i64 @exit_prog(i64 %arg0) local_unnamed_addr #173 {
   %t1612 = add i64 0, 0
   %t1613 = add i64 0, 0
   %t1614 = add i64 0, 0
-  %t1615 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 60, i64 %arg0, i64 %t1616, i64 %t1617, i64 %t1618, i64 %t1619, i64 %t1620
+  %t1615 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 231, i64 %arg0, i64 %t1616, i64 %t1617, i64 %t1618, i64 %t1619, i64 %t1620
     )
   ret i64 %t1621
 }

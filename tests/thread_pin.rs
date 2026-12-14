@@ -14,7 +14,26 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+
+/// 2026-12-14: a parked worker can outlive a successful print. Keep a
+/// deadline until the harness itself bounds each linked subprocess.
+fn run_pinned(binary: &Path) -> Output {
+    let run = Command::new("timeout")
+        .args(["-k", "2", "15"])
+        .arg(binary)
+        .output()
+        .expect("start pinned program with timeout");
+    assert_ne!(
+        run.status.code(),
+        Some(124),
+        "{} did not terminate in 15s; check worker shutdown. stdout: {} stderr: {}",
+        binary.display(),
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+    run
+}
 
 /// Build the fixture to LLVM IR and return the module text.
 fn emit_ir(name: &str, out_dir: &Path) -> String {
@@ -165,9 +184,7 @@ fn pinned_program_runs_and_matches_the_unpinned_result() {
     );
     assert!(!ll.is_empty());
 
-    let run = Command::new(&binary)
-        .output()
-        .expect("run the pinned binary");
+    let run = run_pinned(&binary);
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
         run.status.success(),
@@ -227,7 +244,7 @@ fn pinned_non_lightweight_async_uses_the_threaded_arm() {
         "link failed:\n{}",
         String::from_utf8_lossy(&link.stderr)
     );
-    let run = Command::new(&binary).output().expect("run pinned async binary");
+    let run = run_pinned(&binary);
     assert!(
         run.status.success(),
         "pinned async program failed: stderr={}",
@@ -335,7 +352,7 @@ fn two_pinned_workers_may_both_allocate() {
         "link failed:\n{}",
         String::from_utf8_lossy(&link.stderr)
     );
-    let run = Command::new(&binary).output().expect("run allocating binary");
+    let run = run_pinned(&binary);
     assert!(
         run.status.success(),
         "allocating pinned program failed: stderr={}",

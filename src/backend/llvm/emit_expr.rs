@@ -930,7 +930,7 @@ impl LlvmBackend {
                 // 2026-11-13 (H5 phase C): HIR-native field emission; the
                 // image allocation and store tail are shared with the AST
                 // path.
-                self.emit_hir_struct_literal(out, type_name, fields, indent)
+                self.emit_hir_struct_literal(out, type_name.as_str().into(), fields, indent)
             }
             HirExprKind::Tuple(items) => {
                 // 2026-11-13 (H5 phase C): elements emit through the operand
@@ -4552,13 +4552,24 @@ impl LlvmBackend {
     pub(crate) fn emit_struct_literal(
         &mut self,
         out: &mut String,
-        v: &str,
+        _v: &str,
         type_name: &str,
         fields: &[(String, Expr)],
         indent: &str,
     ) -> TypedRegister {
+        self.emit_struct_literal_image(out, type_name.into(), fields, indent)
+    }
+
+    pub(super) fn emit_struct_literal_image(
+        &mut self,
+        out: &mut String,
+        key: StructImageKey<'_>,
+        fields: &[(String, Expr)],
+        indent: &str,
+    ) -> TypedRegister {
         let const_fields = fields.iter().all(|(_, expr)| is_compile_time_const(expr));
-        let alloca_reg = self.open_struct_image(out, indent, type_name, const_fields);
+        let type_name = key.layout;
+        let alloca_reg = self.open_struct_image(out, indent, key, const_fields);
 
         self.emit_struct_literal_fields(
             out,
@@ -4577,17 +4588,18 @@ impl LlvmBackend {
     /// lifetime prologue and the field store tail are shared with the AST
     /// path; only the field-value emission differs (operand recursion instead
     /// of a reconstructed AST leaf).
-    pub(crate) fn emit_hir_struct_literal(
+    pub(super) fn emit_hir_struct_literal(
         &mut self,
         out: &mut String,
-        type_name: &str,
+        key: StructImageKey<'_>,
         fields: &[(String, crate::hir::expr::HirExpr)],
         indent: &str,
     ) -> TypedRegister {
         let const_fields = fields
             .iter()
             .all(|(_, expr)| is_hir_compile_time_const(expr));
-        let alloca_reg = self.open_struct_image(out, indent, type_name, const_fields);
+        let type_name = key.layout;
+        let alloca_reg = self.open_struct_image(out, indent, key, const_fields);
         for (field_name, field_expr) in fields {
             self.emit_hir_struct_field_store(
                 out,
@@ -4626,9 +4638,10 @@ impl LlvmBackend {
         &mut self,
         out: &mut String,
         indent: &str,
-        type_name: &str,
+        key: StructImageKey<'_>,
         const_fields: bool,
     ) -> String {
+        let type_name = key.layout;
         let total_size = self.struct_type_size(type_name);
         let object_out_type = self
             .fun
@@ -4636,7 +4649,10 @@ impl LlvmBackend {
             .as_ref()
             .and_then(|ty| ty.universe_key());
         let object_out = self.fun.object_return_context && object_out_type == Some(type_name);
-        let stack_object = !object_out && self.object_literal_can_stack(type_name);
+        // 2026-12-14 (#196): lifetime is proved for the source literal,
+        // not its substituted image key. Keep the two separate until the
+        // destination plan identifies each construction by value.
+        let stack_object = !object_out && self.object_literal_can_stack(key.source);
         let alloca_reg = if object_out {
             self.fun
                 .object_out_slot
@@ -9931,6 +9947,20 @@ impl LlvmBackend {
         ))
     }
 
+    /// 2026-12-14 (#231): let initializers and call arguments compute inputs,
+    /// not the enclosing return. Keep the boxed-return lifetime policy and
+    /// let explicit nested terms establish their own destination. Retire when
+    /// destinations travel explicitly with the result-producing operand.
+    pub(super) fn with_enum_input<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let returning = self.fun.enum_return_context;
+        if self.fun.enum_out_slot.is_some() {
+            self.fun.enum_return_context = false;
+        }
+        let value = emit(self);
+        self.fun.enum_return_context = returning;
+        value
+    }
+
     /// 2026-11-05 (H4 slice D): the user-call path, dual-fueled. `hir_args`
     /// (with the same-length `args` reconstruction) lets argument leaves emit
     /// natively via `emit_hir_operand`; `None` is the pure-AST path. Returns
@@ -10046,11 +10076,16 @@ impl LlvmBackend {
                             self.fun.expected_enum_type = Some(pt.clone());
                         }
                     }
-                    let emitted = match hir_args {
-                        Some(h) => self.emit_hir_operand(out, &h[i], indent)?,
-                        None => self.emit_expr(out, a, indent),
-                    };
+                    // The call's own preallocated image is also unavailable
+                    // to its arguments. Restore it even on a declined HIR path.
+                    let destination = self.fun.sret_call_slot.take();
+                    let emitted = self.with_enum_input(|backend| match hir_args {
+                        Some(h) => backend.emit_hir_operand(out, &h[i], indent),
+                        None => Some(backend.emit_expr(out, a, indent)),
+                    });
+                    self.fun.sret_call_slot = destination;
                     self.fun.expected_enum_type = saved_expected;
+                    let emitted = emitted?;
                     // 2026-08-22 (Phase 3b): a member flowing into a
                     // structural-sum parameter is boxed into the tagged
                     // union representation at the boundary.
@@ -10375,6 +10410,41 @@ impl LlvmBackend {
             .expect("AST argument emission is infallible")
     }
 
+    fn resolve_sret_destination(&mut self, name: &str, out: &mut String, indent: &str) -> String {
+        // 2026-11-23 (#157): the BOUND let's own slot wins. A
+        // tail-recursive body's hoisted `%hsret{i}` belongs to its
+        // SELF-call; using it for a different sret callee made two
+        // `let a = f(..)` / `let b = f(..)` bindings write the same
+        // slot, so the second result overwrote the first (both
+        // unwraps read the later value). The per-let slot is exact.
+        if let Some(slot) = &self.fun.sret_call_slot {
+            return slot.clone();
+        }
+        if let Some(slot) = self.fun.hoisted_sret_params.get(name) {
+            return slot.clone();
+        }
+        // 2026-12-14 (#231): a payload call cannot overwrite the constructor
+        // already filling the caller image. Retire with explicit destinations.
+        if self.fun.enum_return_context && !self.fun.enum_out_busy {
+            if let Some(slot) = &self.fun.enum_out_slot {
+                return slot.clone();
+            }
+        }
+        let slot = self.fun.next_reg_with_prefix("esrt");
+        let words = self.enum_image_words_for_defn(name);
+        // 2026-10-25: a BOXED enum-returning function that returns
+        // an sret callee must return a heap box, not a pointer into
+        // its own frame. The slot becomes the returned handle; an
+        // alloca here dangled after return (JSON parse_number via
+        // json_value_depth). Sret functions use %enum_out above.
+        if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
+            writeln!(out, "{indent}{slot} = call ptr @malloc(i64 {})", words * 8).ok();
+        } else {
+            writeln!(out, "{indent}{slot} = alloca i64, i64 {words}").ok();
+        }
+        slot
+    }
+
     fn finish_user_call(
         &mut self,
         out: &mut String,
@@ -10504,40 +10574,7 @@ impl LlvmBackend {
                 call_args.push(format!("ptr {}", slot));
             }
             if takes_sret {
-                // 2026-11-23 (#157): the BOUND let's own slot wins. A
-                // tail-recursive body's hoisted `%hsret{i}` belongs to its
-                // SELF-call; using it for a different sret callee made two
-                // `let a = f(..)` / `let b = f(..)` bindings write the same
-                // slot, so the second result overwrote the first (both
-                // unwraps read the later value). The per-let slot is exact.
-                let slot = self
-                    .fun
-                    .sret_call_slot
-                    .clone()
-                    .or_else(|| self.fun.hoisted_sret_params.get(name).cloned())
-                    .or_else(|| {
-                        if self.fun.enum_return_context {
-                            self.fun.enum_out_slot.clone()
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_else(|| {
-                        let s = self.fun.next_reg_with_prefix("esrt");
-                        let words = self.enum_image_words_for_defn(name);
-                        // 2026-10-25: a BOXED enum-returning function that returns
-                        // an sret callee must return a heap box, not a pointer into
-                        // its own frame. The slot becomes the returned handle; an
-                        // alloca here dangled after return (JSON parse_number via
-                        // json_value_depth). Sret functions use %enum_out above.
-                        if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
-                            writeln!(out, "{}{} = call ptr @malloc(i64 {})", indent, s, words * 8)
-                                .ok();
-                        } else {
-                            writeln!(out, "{}{} = alloca i64, i64 {}", indent, s, words).ok();
-                        }
-                        s
-                    });
+                let slot = self.resolve_sret_destination(name, out, indent);
                 call_args.push(format!("ptr {}", slot));
             }
             let param_tys = defn_param_tys.as_ref().unwrap();
@@ -14833,6 +14870,19 @@ impl LlvmBackend {
                 .ok();
             }
         }
+    }
+}
+
+/// The lifetime proof names the literal; allocation and stores use its chosen layout.
+#[derive(Clone, Copy)]
+pub(super) struct StructImageKey<'a> {
+    pub(super) source: &'a str,
+    pub(super) layout: &'a str,
+}
+
+impl<'a> From<&'a str> for StructImageKey<'a> {
+    fn from(name: &'a str) -> Self {
+        Self { source: name, layout: name }
     }
 }
 

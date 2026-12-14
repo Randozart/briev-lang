@@ -1,0 +1,62 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// #231: independent live results, direct forwarding, inline nested result and error.
+import "std/result.bv";
+enum Source { Number(Int), Empty };
+enum Item { Empty, Value(Int) };
+
+defn read_number(n: Int) -> Result<Int, String> {
+    when n < 0 { term Err("negative"); };
+    term Ok(n);
+};
+
+defn wrap_item(src: Source) -> Result<Item, String> {
+    term match src {
+        Source.Number(n) => {
+            let r: Result<Int, String> = read_number(n);
+            when is_err(r) { term Err(unwrap_err(r)); };
+            term Ok(Item.Value(unwrap(r)));
+        },
+        Source.Empty => Ok(Item.Empty),
+    };
+};
+
+defn wrap_sum(src: Source) -> Result<Int, String> {
+    term match src {
+        Source.Number(n) => {
+            let r: Result<Int, String> = read_number(n);
+            when is_err(r) { term Err(unwrap_err(r)); };
+            let s: Result<Int, String> = read_number(5);
+            term Ok(unwrap(r) + unwrap(s));
+        },
+        Source.Empty => Ok(0),
+    };
+};
+
+defn forward(n: Int) -> Result<Int, String> {
+    term read_number(n);
+};
+defn nested(n: Int) -> Result<Result<Int, String>, String> {
+    term Ok(read_number(n));
+};
+defn combine(a: Result<Int, String>, b: Result<Int, String>) -> Result<Int, String> {
+    term Ok(unwrap(a) + unwrap(b));
+};
+defn via_args(n: Int) -> Result<Int, String> {
+    term combine(read_number(n), read_number(5));
+};
+node entry [beginprogram][true] {
+    let v: Item = unwrap(wrap_item(Source.Number(37)));
+    let n: Int = match v { Item.Value(x) => x, Item.Empty => 0 };
+    println!(n);
+    println!(unwrap(wrap_sum(Source.Number(37))));
+    println!(unwrap(forward(19)));
+    println!(unwrap(via_args(37)));
+    let inner: Result<Int, String> = unwrap(nested(23));
+    println!(unwrap(inner));
+    let bad: Result<Int, String> = wrap_sum(Source.Number(-1));
+    when is_ok(bad) { endprogram 1; };
+    println!(unwrap_err(bad));
+    endprogram 0;
+};

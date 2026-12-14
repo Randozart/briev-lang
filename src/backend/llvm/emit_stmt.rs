@@ -9,7 +9,7 @@ use crate::ast::top::StmtMatchArm;
 use crate::ast::{Expr, Statement, Type};
 use crate::backend::llvm::{
     LlvmBackend, TypedRegister,
-    emit_expr::{ArgsView, ExprView, member_briev_name},
+    emit_expr::{ArgsView, ExprView, StructImageKey, member_briev_name},
 };
 use std::fmt::Write;
 
@@ -4143,12 +4143,11 @@ fn emit_let_value(
     e: &Expr,
     value: &LetValue<'_>,
 ) -> TypedRegister {
-    if let LetValue::Hir(Some(h), _) = value {
-        if crate::backend::hir_emit_enabled() {
-            if let Some(reg) = backend.emit_hir_operand(out, h, indent) {
-                return reg;
-            }
-        }
+    if let LetValue::Hir(Some(h), _) = value
+        && crate::backend::hir_emit_enabled()
+        && let Some(reg) = backend.emit_hir_operand(out, h, indent)
+    {
+        return reg;
     }
     backend.emit_expr(out, e, indent)
 }
@@ -4166,7 +4165,31 @@ fn emit_let_value_at(
     declared: Option<&Type>,
 ) -> TypedRegister {
     backend.prime_float_literal_width(declared, e);
-    let reg = emit_let_value(backend, out, indent, e, value);
+    // 2026-12-14 (#196): pass this literal's applied key directly to both
+    // image writers. The base may store a handle where this instance projects
+    // an inline field. Retire when the operand carries its own layout key.
+    let reg = backend.with_enum_input(|backend| {
+        let (Some(Type::Applied(base, args)), Expr::StructLiteral { type_name, fields, .. }) =
+            (declared, e)
+        else {
+            return emit_let_value(backend, out, indent, e, value);
+        };
+        if base != type_name || args.is_empty() {
+            return emit_let_value(backend, out, indent, e, value);
+        }
+        let layout = backend.ensure_mono(base, args);
+        let key = StructImageKey {
+            source: base,
+            layout: &layout,
+        };
+        if let LetValue::Hir(Some(h), _) = value
+            && crate::backend::hir_emit_enabled()
+            && let crate::hir::expr::HirExprKind::StructLiteral { fields, .. } = &h.kind
+        {
+            return backend.emit_hir_struct_literal(out, key, fields, indent);
+        }
+        backend.emit_struct_literal_image(out, key, fields, indent)
+    });
     // Defensive: only a literal leaf consumes the prime, so clear whatever
     // survived (a declined HIR operand path can skip the leaf entirely).
     backend.fun.pending_float_width = None;

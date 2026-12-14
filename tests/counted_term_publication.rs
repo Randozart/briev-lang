@@ -115,3 +115,18 @@ fn conditional_term_publishes_all_carriers_and_skips_only_successful_tail() {
         );
     }
 }
+
+#[test]
+fn countdown_exit_observes_the_final_carried_value() {
+    check_shape(
+        "tests/fixtures/countdown_exit.bv",
+        "auto",
+        &[
+            ("-1", b""),
+            ("0", b""),
+            ("1", b"1\n"),
+            ("3", b"3\n3\n"),
+            ("4", b"3\n4\n"),
+        ],
+    );
+}

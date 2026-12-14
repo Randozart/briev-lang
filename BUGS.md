@@ -1,3 +1,19 @@
+## 2026-12-14 — countdown exit used a body register and fired on empty loops
+
+LLVM rejected nbody_newton_soa and the reduced countdown_exit fixture. The exit store used the header phi, but the following print resolved a pending iteration value that did not dominate the exit. End iteration facts at the exit. The reduced fixture also printed 0 when the entry condition was false. Guard post-loop effects separately from unconditional cleanup.
+
+## 2026-12-14 — typed generic literal and projection disagreed (#196)
+
+Both emission modes allocated 16 bytes, stored n at byte 8 and loaded at byte 16. The normal link happened to print 7. Standalone builds at -O0, -O2 and -O3 did not. Select the applied key at this construction site, without imposing one layout on all instances.
+
+## 2026-12-14 — pinned processes printed results but never terminated
+
+The full run had 4,936 passes and 14 failures, including three pinned programs stopped after over an hour. Each printed its expected value but Exit left other workers alive. Changing only exit_prog to ExitGroup in the emitted code restored successful termination (6, 42, 9). Use the target-resolved process exit for endprogram and fatal paths, and bound the linked fixture executions.
+
+## 2026-12-14 — live enum inputs overwritten by return construction (#231)
+
+Match-arm locals and sibling call arguments borrowed the enclosing return image. The second call replaced 37 with 5, yielding 10 rather than 42. A nested payload call could also overwrite an in-progress constructor. Scope forwarding to exclude these inputs, retaining direct return forwarding. Regression: tests/fixtures/enum_live.bv in both emission modes.
+
 ## 2026-12-14 — imported enum methods (#239) and GPU validation roots (#240)
 
 Qualified imported constructors in impl methods reached native method dispatch and panicked. Resolve method contracts and bodies after imports, as for free definitions.

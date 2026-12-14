@@ -347,7 +347,7 @@ async node copy [i < 8][i == 8] {
         ("input[4 * i - 1]", "outside its 32 elements"),
         ("input[i * i]", "needs a static affine read index"),
         ("output[7 - i]", "index writable array 'output' directly"),
-        ("input[i] >> 64", "constant count from 0 through 63"),
+        ("input[i] >> 64", "valid counts are 0..64"),
         ("input[i] >> i", "constant count from 0 through 63"),
     ] {
         std::fs::write(&path, source.replace("input[31 - 4 * i] >> 63", expr)).unwrap();

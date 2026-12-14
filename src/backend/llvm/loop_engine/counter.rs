@@ -1570,6 +1570,9 @@ impl LlvmBackend {
             self.fun.reg_float_cache.clear();
             self.fun.last_val_temps.clear();
             self.fun.last_val_types.clear();
+            // 2026-12-14: body updates cannot dominate the countdown exit.
+            // End their scope before post-loop reads until block-local facts replace this map.
+            self.fun.pending_phi_backedge.clear();
             // Store final phi values so a post-loop hoist can read them from
             // %State. 2026-10-20 (Local class): loop-local fields are unobservable
             // after the loop — leaving them register/SSA lets LLVM collapse
@@ -1590,13 +1593,7 @@ impl LlvmBackend {
                     self.emit_state_store_i64_by_idx(out, "  ", idx, &val);
                 }
             }
-            let pending: Vec<Vec<Statement>> = self.fun.pending_post_hoist.clone();
-            if !pending.is_empty() {
-                for group in &pending {
-                    let mut empty3 = Vec::new();
-                    self.emit_countable_body(out, group, &HashSet::new(), &mut empty3);
-                }
-            }
+            self.emit_countdown_effects(out, c0, &counter_ty, &c_counter, &init_name);
             // 2026-08-01 (D2): garbage scheduling — emit the `Free#` for each
             // heap-backed state field whose reactor-ordered last consumer is this
             // countdown transaction. The free fires exactly once, after the whole
@@ -1625,6 +1622,39 @@ impl LlvmBackend {
         self.flush_pending_struct_allocas(real_out);
         real_out.push_str(&cd_buf);
         let _ = txn_name;
+    }
+
+    // 2026-12-14: a zero-trip countdown never fired the node. Guard
+    // its hoisted effects until the frontend proves a positive trip
+    // count. Cleanup below must still run on both paths.
+    fn emit_countdown_effects(
+        &mut self,
+        out: &mut String,
+        c0: usize,
+        counter_ty: &str,
+        c_counter: &str,
+        init_name: &str,
+    ) {
+        if self.fun.pending_post_hoist.is_empty() {
+            return;
+        }
+        let ran = self.fun.gen_reg();
+        let effects = format!(".cd_effects_{c0}");
+        let cleanup = format!(".cd_cleanup_{c0}");
+        writeln!(out, "  {ran} = icmp ne {counter_ty} {c_counter}, {init_name}").ok();
+        writeln!(out, "  br i1 {ran}, label %{effects}, label %{cleanup}").ok();
+        writeln!(out, "{effects}:").ok();
+        self.fun.cur_block = Some(effects);
+        self.fun.terminated = false;
+        for group in &self.fun.pending_post_hoist.clone() {
+            self.emit_countable_body(out, group, &HashSet::new(), &mut Vec::new());
+        }
+        if !self.fun.terminated {
+            writeln!(out, "  br label %{cleanup}").ok();
+        }
+        writeln!(out, "{cleanup}:").ok();
+        self.fun.cur_block = Some(cleanup);
+        self.fun.terminated = false;
     }
 
     // ── Version-DAG Emission ─────────────────────────────────────────

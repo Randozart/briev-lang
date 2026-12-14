@@ -1,0 +1,23 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+let bound: Int = get_env_int!("BOUND");
+let count: Int = 0;
+
+let last_energy: Float32 = 0.0;
+
+node simulate [
+    count < bound
+][count == bound] {
+    count = count + 1;
+    let energy: Float32 = last_energy + 1.0;
+    last_energy = energy;
+
+    when count % 3 == 0 {
+        let __periodic = println!(energy);
+    };
+    when count == bound {
+        endprogram println!(last_energy);
+    };
+    term;
+};
