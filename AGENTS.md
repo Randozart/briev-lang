@@ -279,6 +279,16 @@ clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections \
 
 ## Architecture Pillars
 
+- **Preserve observable behavior. Briev has no canonical storage or layout.**
+  Values of the same type may differ in representation. The compiler may
+  even eliminate storage entirely when no observation or explicit constraint
+  requires it. Honor exactly the properties pinned by strategy keywords,
+  metadata and ABI contracts. Frame accessors report the properties they
+  expose. Asking for `::StorageClass` must never force materialization.
+  When fixing a layout mismatch, trace the actual value from producer to
+  consumer (Rule 26). Use a compatible representation or convert it before
+  use. Never impose a type-wide layout to repair a local mismatch.
+  See [SPEC §2.1](spec/SPEC.md#21-types-have-no-canonical-layout).
 - **Types are protocol + metadata.** Nothing else: no cached LLVM type, no
   precomputed layout, no name-based lookup.
   `type Int32: Int { spec Bits: 32; };` is the complete definition (plain

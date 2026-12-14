@@ -24,6 +24,19 @@ A section marked **Staged** is normative design that may not yet be implemented.
 
 A Briev type denotes semantic behavior, logical fields, invariants, metadata, and operation bindings. It does not own one physical representation.
 
+Two values of the same type may have different storage and layout, even in
+one function. The compiler may change a value's representation during its
+lifetime or eliminate its storage entirely if it preserves observable behavior
+and honors all explicit constraints. For example, it may compute a field's
+printed value without ever constructing the enclosing record.
+
+For raw data, use frame accessors (§17) to inspect the properties the value
+exposes. Asking for `::StorageClass` does not force storage into existence.
+When correctness requires a particular layout, pin the required properties
+explicitly (§8.2). Each strategy keyword constrains only what it specifies.
+For example, `seq struct` preserves field order and containment but leaves
+padding to the target unless separately constrained.
+
 Physical representation is selected from:
 
 - operations performed on values;

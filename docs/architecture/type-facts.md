@@ -14,6 +14,19 @@ different kinds of thing.
 | **Derived structure** | a consequence of the declaration | `coll` + `Ptr<T>` ⇒ growable heap block; `coll` + `T[N]` ⇒ inline array | derived, once — `src/analysis/coll_storage.rs` |
 | **Observed (frozen)** | may be *asked*, never assumed | `::Bytes`, `::Bits`, `::Alignment`, `::Endian`, `::StorageClass` | the frame accessor, SPEC §17.2 |
 
+## Representation follows the value
+
+Two values of the same type can have different layouts. At each use, the
+consumer must understand the representation the producer supplied or convert
+it before use. This applies across calls, control-flow joins and changes of
+storage within a function. See [SPEC §2.1](../../spec/SPEC.md#21-types-have-no-canonical-layout).
+
+For example, one record may store a field inline while another holds a
+reference to it. A projection must use the offsets and indirection of the
+record it receives. If only the field's value is observable, the compiler
+may pass that value directly and omit the record altogether. Any required
+effects of constructing the record must still occur.
+
 ## The three rules
 
 **R1 — Layout is asked, never assumed.** User code may not do layout arithmetic.
