@@ -229,8 +229,8 @@ fn try_infer_item(
     for (lname, lty) in locals {
         ctx.bindings.insert(lname, lty);
     }
-    ctx.defined_fns = defined_fns.clone();
-    ctx.fn_return_types = returns.clone();
+    ctx.program_fns = Some(defined_fns);
+    ctx.fn_return_types = std::borrow::Cow::Borrowed(returns);
     infer_type_only(expr, &mut ctx)
         .ok()
         .map(|ty| (name.clone(), ty))
