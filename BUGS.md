@@ -1,3 +1,7 @@
+## 2026-12-14 — implicit file mapping imports broke standalone stdlib checks
+
+After the memory stub gained filesystem dependencies, both preludes pulled Result.unwrap into option.bv and syscall constants back into syscall.bv. Require an explicit memory module import instead. The active-source conformance sweep checks both affected modules.
+
 ## 2026-12-14 — Rendered Briev loses component node dispatch (OPEN)
 
 Found while building the [README thermal monitor](examples/readme/thermal-monitor.rbv).

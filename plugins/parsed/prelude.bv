@@ -3,6 +3,8 @@
 // Inserts all stdlib imports before the first user import in the file.
 // Runs at $(Parsed) with highest priority so imports are available
 // before type checking.
+// 2026-12-14: Keep std/os/mem.bv opt-in like fs. Its transitive Result and
+// syscall exports collide in the shared root until imports are isolated.
 
 $(Parsed @ highest) {
     let anchor = Tag$("import").First$();
@@ -24,7 +26,6 @@ $(Parsed @ highest) {
             Import$("std/os/ipc.bv"),
             Import$("std/os/thread.bv"),
             Import$("std/os/user.bv"),
-            Import$("std/os/mem.bv"),
             Import$("std/os/atomic.bv"),
             Import$("std/env.bv"),
             Import$("std/io.bv"),
@@ -59,7 +60,6 @@ $(Parsed @ highest) {
                 Import$("std/os/ipc.bv"),
                 Import$("std/os/thread.bv"),
                 Import$("std/os/user.bv"),
-                Import$("std/os/mem.bv"),
                 Import$("std/os/atomic.bv"),
                 Import$("std/env.bv"),
                 Import$("std/io.bv"),
@@ -80,7 +80,6 @@ $(Parsed @ highest) {
                     Import$("std/os/ipc.bv"),
                     Import$("std/os/thread.bv"),
                     Import$("std/os/user.bv"),
-                    Import$("std/os/mem.bv"),
                     Import$("std/os/atomic.bv"),
                     Import$("std/env.bv"),
                     Import$("std/io.bv"),

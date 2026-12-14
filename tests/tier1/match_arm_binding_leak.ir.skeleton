@@ -3,12 +3,10 @@
 %HashMap = type { ptr, ptr, ptr, i64, i64 }
 %List = type { { ptr }, i64, i64 }
 %ListBuffer = type { ptr }
-%Mapping = type { ptr, i64 }
 %PiggyBank = type { i64 }
 %RingBuffer = type { [256 x i64], i64, i64 }
 %Slice = type { ptr, i64 }
 %Stack = type { i64, i64 }
-%View = type { ptr, i64 }
 
 declare void @llvm.assume(i1) #1
 declare void @llvm.trap() noreturn
@@ -173,23 +171,9 @@ declare i64 @cpu_count() #135
 declare i64 @pagesize() #136
 @STR_READFILE_ERR = private unnamed_addr constant [15 x i8] c"file not found\00"
 @stdout = external dso_local global ptr
-@AT_FDCWD = constant i64 -100
-@AT_REMOVEDIR = constant i64 512
 @I64_MAX = constant i64 9223372036854775807
 @I64_MIN = constant i64 -9223372036854775808
-@MADV_DONTNEED = constant i64 4
-@MADV_NORMAL = constant i64 0
-@MADV_RANDOM = constant i64 1
-@MADV_WILLNEED = constant i64 3
-@MAP_PRIVATE = constant i64 2
-@MODE_0644 = constant i64 420
-@MODE_0755 = constant i64 493
-@O_CREAT = constant i64 64
-@O_RDONLY = alias i64, i64* @MADV_NORMAL
-@O_TRUNC = alias i64, i64* @AT_REMOVEDIR
-@O_WRONLY = alias i64, i64* @MADV_RANDOM
 @PAGE_SIZE = constant i64 4096
-@PROT_READ = alias i64, i64* @MADV_RANDOM
 @STDOUT_CAP = constant i64 65536
 
 @coll_arena_active = global i64 0
@@ -206,49 +190,39 @@ declare i64 @pagesize() #136
 
 @str.0 = private unnamed_addr constant <{ i64, [1 x i8] }> <{ i64 0, [1 x i8] c"\00" }>, align 8
 @str.1 = private unnamed_addr constant <{ i64, [141 x i8] }> <{ i64 140, [141 x i8] c"a PiggyBank is opaque \e2\80\94 individual elements cannot be read out. Smash it to extract everything at once: `let all: List<K>; all ~<- piggy;`\00" }>, align 8
-@str.2 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"Openat\00" }>, align 8
-@str.3 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Read\00" }>, align 8
+@str.2 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"true\00" }>, align 8
+@str.3 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"false\00" }>, align 8
 @str.4 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Write\00" }>, align 8
-@str.5 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Close\00" }>, align 8
-@str.6 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"UnlinkAt\00" }>, align 8
-@str.7 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"MkDirAt\00" }>, align 8
-@str.8 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"FStat\00" }>, align 8
-@str.9 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Mmap\00" }>, align 8
-@str.10 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"Munmap\00" }>, align 8
-@str.11 = private unnamed_addr constant <{ i64, [8 x i8] }> <{ i64 7, [8 x i8] c"Madvise\00" }>, align 8
-@str.12 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"PRead\00" }>, align 8
-@str.13 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"true\00" }>, align 8
-@str.14 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"false\00" }>, align 8
-@str.15 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Exit\00" }>, align 8
-@str.16 = private unnamed_addr constant <{ i64, [13 x i8] }> <{ i64 12, [13 x i8] c"ClockGetTime\00" }>, align 8
-@str.17 = private unnamed_addr constant <{ i64, [32 x i8] }> <{ i64 31, [32 x i8] c"briev: required watchdog fired\0a\00" }>, align 8
-@str.18 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"GetCwd\00" }>, align 8
-@str.19 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"ChDir\00" }>, align 8
-@str.20 = private unnamed_addr constant <{ i64, [11 x i8] }> <{ i64 10, [11 x i8] c"SchedYield\00" }>, align 8
-@str.21 = private unnamed_addr constant <{ i64, [82 x i8] }> <{ i64 81, [82 x i8] c"briev: read of an unready event port outside a task - gate the read with ::Ready\0a\00" }>, align 8
-@str.22 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"0\00" }>, align 8
-@str.23 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"1\00" }>, align 8
-@str.24 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"2\00" }>, align 8
-@str.25 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"3\00" }>, align 8
-@str.26 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"4\00" }>, align 8
-@str.27 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"5\00" }>, align 8
-@str.28 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"6\00" }>, align 8
-@str.29 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"7\00" }>, align 8
-@str.30 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"8\00" }>, align 8
-@str.31 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"9\00" }>, align 8
-@str.32 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c".\00" }>, align 8
-@str.33 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"-\00" }>, align 8
-@str.34 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"e\00" }>, align 8
-@str.35 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"-0\00" }>, align 8
-@str.36 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"+0\00" }>, align 8
-@str.37 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"+\00" }>, align 8
-@str.38 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"0.\00" }>, align 8
-@str.39 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"-inf\00" }>, align 8
-@str.40 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"inf\00" }>, align 8
-@str.41 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"nan\00" }>, align 8
-@str.42 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"Prefetch\00" }>, align 8
-@str.43 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Rdtsc\00" }>, align 8
-@str.44 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"r=\00" }>, align 8
+@str.5 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"Exit\00" }>, align 8
+@str.6 = private unnamed_addr constant <{ i64, [13 x i8] }> <{ i64 12, [13 x i8] c"ClockGetTime\00" }>, align 8
+@str.7 = private unnamed_addr constant <{ i64, [32 x i8] }> <{ i64 31, [32 x i8] c"briev: required watchdog fired\0a\00" }>, align 8
+@str.8 = private unnamed_addr constant <{ i64, [7 x i8] }> <{ i64 6, [7 x i8] c"GetCwd\00" }>, align 8
+@str.9 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"ChDir\00" }>, align 8
+@str.10 = private unnamed_addr constant <{ i64, [11 x i8] }> <{ i64 10, [11 x i8] c"SchedYield\00" }>, align 8
+@str.11 = private unnamed_addr constant <{ i64, [82 x i8] }> <{ i64 81, [82 x i8] c"briev: read of an unready event port outside a task - gate the read with ::Ready\0a\00" }>, align 8
+@str.12 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"0\00" }>, align 8
+@str.13 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"1\00" }>, align 8
+@str.14 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"2\00" }>, align 8
+@str.15 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"3\00" }>, align 8
+@str.16 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"4\00" }>, align 8
+@str.17 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"5\00" }>, align 8
+@str.18 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"6\00" }>, align 8
+@str.19 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"7\00" }>, align 8
+@str.20 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"8\00" }>, align 8
+@str.21 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"9\00" }>, align 8
+@str.22 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c".\00" }>, align 8
+@str.23 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"-\00" }>, align 8
+@str.24 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"e\00" }>, align 8
+@str.25 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"-0\00" }>, align 8
+@str.26 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"+0\00" }>, align 8
+@str.27 = private unnamed_addr constant <{ i64, [2 x i8] }> <{ i64 1, [2 x i8] c"+\00" }>, align 8
+@str.28 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"0.\00" }>, align 8
+@str.29 = private unnamed_addr constant <{ i64, [5 x i8] }> <{ i64 4, [5 x i8] c"-inf\00" }>, align 8
+@str.30 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"inf\00" }>, align 8
+@str.31 = private unnamed_addr constant <{ i64, [4 x i8] }> <{ i64 3, [4 x i8] c"nan\00" }>, align 8
+@str.32 = private unnamed_addr constant <{ i64, [9 x i8] }> <{ i64 8, [9 x i8] c"Prefetch\00" }>, align 8
+@str.33 = private unnamed_addr constant <{ i64, [6 x i8] }> <{ i64 5, [6 x i8] c"Rdtsc\00" }>, align 8
+@str.34 = private unnamed_addr constant <{ i64, [3 x i8] }> <{ i64 2, [3 x i8] c"r=\00" }>, align 8
 
 
 define i64 @byte_at(ptr %arg0, i64 %arg1) local_unnamed_addr #137 {
@@ -553,12 +527,12 @@ define ptr @bool_to_str(i64 %arg0) local_unnamed_addr #144 {
   %t351 = trunc i8 %t352 to i1
   br i1 %t353, label %guard.then4, label %guard.end4
   guard.then4:
-  %t354 = bitcast <{ i64, [5 x i8] }>* @str.13 to ptr
+  %t354 = bitcast <{ i64, [5 x i8] }>* @str.2 to ptr
   call void @__briev_region_transfer(ptr %t355)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t356
   guard.end4:
-  %t357 = bitcast <{ i64, [6 x i8] }>* @str.14 to ptr
+  %t357 = bitcast <{ i64, [6 x i8] }>* @str.3 to ptr
   call void @__briev_region_transfer(ptr %t358)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t359
@@ -2425,7 +2399,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2705 = trunc i8 %t2706 to i1
   br i1 %t2707, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2708 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
+  %t2708 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
   %t2709 = call ptr @fresh_string(ptr %t2710)
   call void @__briev_region_transfer(ptr %t2711)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2437,7 +2411,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2718 = trunc i8 %t2719 to i1
   br i1 %t2720, label %guard.then15, label %guard.end15
   guard.then15:
-  %t2721 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
+  %t2721 = bitcast <{ i64, [2 x i8] }>* @str.13 to ptr
   %t2722 = call ptr @fresh_string(ptr %t2723)
   call void @__briev_region_transfer(ptr %t2724)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2449,7 +2423,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2731 = trunc i8 %t2732 to i1
   br i1 %t2733, label %guard.then26, label %guard.end26
   guard.then26:
-  %t2734 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
+  %t2734 = bitcast <{ i64, [2 x i8] }>* @str.14 to ptr
   %t2735 = call ptr @fresh_string(ptr %t2736)
   call void @__briev_region_transfer(ptr %t2737)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2461,7 +2435,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2744 = trunc i8 %t2745 to i1
   br i1 %t2746, label %guard.then37, label %guard.end37
   guard.then37:
-  %t2747 = bitcast <{ i64, [2 x i8] }>* @str.25 to ptr
+  %t2747 = bitcast <{ i64, [2 x i8] }>* @str.15 to ptr
   %t2748 = call ptr @fresh_string(ptr %t2749)
   call void @__briev_region_transfer(ptr %t2750)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2473,7 +2447,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2757 = trunc i8 %t2758 to i1
   br i1 %t2759, label %guard.then48, label %guard.end48
   guard.then48:
-  %t2760 = bitcast <{ i64, [2 x i8] }>* @str.26 to ptr
+  %t2760 = bitcast <{ i64, [2 x i8] }>* @str.16 to ptr
   %t2761 = call ptr @fresh_string(ptr %t2762)
   call void @__briev_region_transfer(ptr %t2763)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2485,7 +2459,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2770 = trunc i8 %t2771 to i1
   br i1 %t2772, label %guard.then59, label %guard.end59
   guard.then59:
-  %t2773 = bitcast <{ i64, [2 x i8] }>* @str.27 to ptr
+  %t2773 = bitcast <{ i64, [2 x i8] }>* @str.17 to ptr
   %t2774 = call ptr @fresh_string(ptr %t2775)
   call void @__briev_region_transfer(ptr %t2776)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2497,7 +2471,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2783 = trunc i8 %t2784 to i1
   br i1 %t2785, label %guard.then70, label %guard.end70
   guard.then70:
-  %t2786 = bitcast <{ i64, [2 x i8] }>* @str.28 to ptr
+  %t2786 = bitcast <{ i64, [2 x i8] }>* @str.18 to ptr
   %t2787 = call ptr @fresh_string(ptr %t2788)
   call void @__briev_region_transfer(ptr %t2789)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2509,7 +2483,7 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2796 = trunc i8 %t2797 to i1
   br i1 %t2798, label %guard.then81, label %guard.end81
   guard.then81:
-  %t2799 = bitcast <{ i64, [2 x i8] }>* @str.29 to ptr
+  %t2799 = bitcast <{ i64, [2 x i8] }>* @str.19 to ptr
   %t2800 = call ptr @fresh_string(ptr %t2801)
   call void @__briev_region_transfer(ptr %t2802)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -2521,13 +2495,13 @@ define ptr @digit_char(i64 %arg0) local_unnamed_addr #197 {
   %t2809 = trunc i8 %t2810 to i1
   br i1 %t2811, label %guard.then92, label %guard.end92
   guard.then92:
-  %t2812 = bitcast <{ i64, [2 x i8] }>* @str.30 to ptr
+  %t2812 = bitcast <{ i64, [2 x i8] }>* @str.20 to ptr
   %t2813 = call ptr @fresh_string(ptr %t2814)
   call void @__briev_region_transfer(ptr %t2815)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t2816
   guard.end92:
-  %t2817 = bitcast <{ i64, [2 x i8] }>* @str.31 to ptr
+  %t2817 = bitcast <{ i64, [2 x i8] }>* @str.21 to ptr
   %t2818 = call ptr @fresh_string(ptr %t2819)
   call void @__briev_region_transfer(ptr %t2820)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -3169,7 +3143,7 @@ define ptr @zeros(i64 %arg0) local_unnamed_addr #207 {
   %t3537 = bitcast <{ i64, [1 x i8] }>* @str.0 to ptr
   ret ptr %t3538
   guard.end4:
-  %t3539 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
+  %t3539 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
   %t3540 = add i64 0, 1
   %t3541 = sub i64 %arg0, %t3542
   %t3543 = call ptr @zeros(i64 %t3544)
@@ -3498,7 +3472,7 @@ define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #213 {
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t3847
   guard.end24:
-  %t3848 = bitcast <{ i64, [2 x i8] }>* @str.32 to ptr
+  %t3848 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
   %t3849 = ptrtoint ptr %t3850 to i64
   %t3851 = ptrtoint ptr %t3852 to i64
   %cam43 = and i64 %t3853, -4
@@ -3615,7 +3589,7 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %t3893 = trunc i8 %t3894 to i1
   br i1 %t3895, label %guard.then4, label %guard.end4
   guard.then4:
-  %t3896 = bitcast <{ i64, [2 x i8] }>* @str.33 to ptr
+  %t3896 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
   %t3897 = inttoptr i64 %ac0 to ptr
   %t3898 = ptrtoint ptr %t3899 to i64
   %t3900 = ptrtoint ptr %t3901 to i64
@@ -3666,7 +3640,7 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   br label %af_b_47
   af_b_47:
   %t3914 = bitcast ptr %crp29 to ptr
-  %t3915 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t3915 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
   %t3916 = ptrtoint ptr %t3917 to i64
   %t3918 = ptrtoint ptr %t3919 to i64
   %cam54 = and i64 %t3920, -4
@@ -3771,7 +3745,7 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   ret ptr %t3952
   guard.end4:
   %t3953 = inttoptr i64 %ac0 to ptr
-  %t3954 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t3954 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
   %t3955 = ptrtoint ptr %t3956 to i64
   %t3957 = ptrtoint ptr %t3958 to i64
   %cam138 = and i64 %t3959, -4
@@ -3894,7 +3868,7 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #215 {
   %t4009 = trunc i8 %t4010 to i1
   br i1 %t4011, label %guard.then13, label %guard.end13
   guard.then13:
-  %t4012 = bitcast <{ i64, [3 x i8] }>* @str.35 to ptr
+  %t4012 = bitcast <{ i64, [3 x i8] }>* @str.25 to ptr
   %t4013 = call ptr @digit_char(i64 %t4014)
   %t4015 = ptrtoint ptr %t4016 to i64
   %t4017 = ptrtoint ptr %t4018 to i64
@@ -3949,7 +3923,7 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #215 {
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4033
   guard.end13:
-  %t4034 = bitcast <{ i64, [2 x i8] }>* @str.33 to ptr
+  %t4034 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
   %t4035 = call ptr @digits_of_int(i64 %t4036)
   %t4037 = ptrtoint ptr %t4038 to i64
   %t4039 = ptrtoint ptr %t4040 to i64
@@ -4010,7 +3984,7 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #215 {
   %t4061 = trunc i8 %t4062 to i1
   br i1 %t4063, label %guard.then107, label %guard.end107
   guard.then107:
-  %t4064 = bitcast <{ i64, [3 x i8] }>* @str.36 to ptr
+  %t4064 = bitcast <{ i64, [3 x i8] }>* @str.26 to ptr
   %t4065 = call ptr @digit_char(i64 %arg0)
   %t4066 = ptrtoint ptr %t4067 to i64
   %t4068 = ptrtoint ptr %t4069 to i64
@@ -4065,7 +4039,7 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #215 {
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4084
   guard.end107:
-  %t4085 = bitcast <{ i64, [2 x i8] }>* @str.37 to ptr
+  %t4085 = bitcast <{ i64, [2 x i8] }>* @str.27 to ptr
   %t4086 = call ptr @digits_of_int(i64 %arg0)
   %t4087 = ptrtoint ptr %t4088 to i64
   %t4089 = ptrtoint ptr %t4090 to i64
@@ -4131,7 +4105,7 @@ define ptr @fixed_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #216
   %t4109 = add i64 0, 1
   %t4110 = icmp eq i64 %arg2, %t4111
   %t4112 = zext i1 %t4113 to i8
-  %t4114 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
+  %t4114 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
   %t4115 = call i64 @briev_str_eq(ptr %t4116, ptr %t4117)
   %t4118 = icmp eq i64 %t4119, 0
   %t4120 = zext i1 %t4121 to i8
@@ -4142,7 +4116,7 @@ define ptr @fixed_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #216
   %t4131 = trunc i8 %t4132 to i1
   br i1 %t4133, label %guard.then19, label %guard.end19
   guard.then19:
-  %t4134 = bitcast <{ i64, [2 x i8] }>* @str.33 to ptr
+  %t4134 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
   %t4135 = ptrtoint ptr %t4136 to i64
   %t4137 = ptrtoint ptr %t4138 to i64
   %cam27 = and i64 %t4139, -4
@@ -4220,7 +4194,7 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #217 {
   %t4171 = sub i64 %t4172, %t4173
   %t4174 = inttoptr i64 %ac0 to ptr
   %t4175 = call ptr @strip_frac_zeros(ptr %t4176)
-  %t4177 = bitcast <{ i64, [3 x i8] }>* @str.38 to ptr
+  %t4177 = bitcast <{ i64, [3 x i8] }>* @str.28 to ptr
   %t4178 = call ptr @zeros(i64 %t4179)
   %t4180 = ptrtoint ptr %t4181 to i64
   %t4182 = ptrtoint ptr %t4183 to i64
@@ -4411,7 +4385,7 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #217 {
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4287
   guard.end178:
-  %t4288 = bitcast <{ i64, [2 x i8] }>* @str.32 to ptr
+  %t4288 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
   %t4289 = ptrtoint ptr %t4290 to i64
   %t4291 = ptrtoint ptr %t4292 to i64
   %cam194 = and i64 %t4293, -4
@@ -4554,17 +4528,17 @@ define ptr @float_format(float %arg0, i64 %arg1) local_unnamed_addr #218 {
   %t4372 = trunc i8 %t4373 to i1
   br i1 %t4374, label %guard.then35, label %guard.end35
   guard.then35:
-  %t4375 = bitcast <{ i64, [5 x i8] }>* @str.39 to ptr
+  %t4375 = bitcast <{ i64, [5 x i8] }>* @str.29 to ptr
   call void @__briev_region_transfer(ptr %t4376)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4377
   guard.end35:
-  %t4378 = bitcast <{ i64, [4 x i8] }>* @str.40 to ptr
+  %t4378 = bitcast <{ i64, [4 x i8] }>* @str.30 to ptr
   call void @__briev_region_transfer(ptr %t4379)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4380
   guard.end29:
-  %t4381 = bitcast <{ i64, [4 x i8] }>* @str.41 to ptr
+  %t4381 = bitcast <{ i64, [4 x i8] }>* @str.31 to ptr
   call void @__briev_region_transfer(ptr %t4382)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4383
@@ -4588,12 +4562,12 @@ define ptr @float_format(float %arg0, i64 %arg1) local_unnamed_addr #218 {
   %t4414 = trunc i8 %t4415 to i1
   br i1 %t4416, label %guard.then68, label %guard.end68
   guard.then68:
-  %t4417 = bitcast <{ i64, [3 x i8] }>* @str.35 to ptr
+  %t4417 = bitcast <{ i64, [3 x i8] }>* @str.25 to ptr
   call void @__briev_region_transfer(ptr %t4418)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t4419
   guard.end68:
-  %t4420 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
+  %t4420 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
   %t4421 = call ptr @fresh_string(ptr %t4422)
   call void @__briev_region_transfer(ptr %t4423)
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -4923,7 +4897,7 @@ entry:
 member.exit.t19:
   %t4829 = add i64 0, 3
   %t4830 = call i64 @probe2(ptr %state, i64 %t4831, i64 %t4832)
-  %t4833 = bitcast <{ i64, [3 x i8] }>* @str.44 to ptr
+  %t4833 = bitcast <{ i64, [3 x i8] }>* @str.34 to ptr
   %t4834 = call ptr @int_to_str(i64 %t4835)
   %t4836 = ptrtoint ptr %t4837 to i64
   %t4838 = ptrtoint ptr %t4839 to i64
@@ -5051,23 +5025,20 @@ attributes #239 = { nounwind memory(readwrite) }
 !21 = !{!"Int8", !0}
 !22 = !{!"List", !0}
 !23 = !{!"ListBuffer", !0}
-!24 = !{!"Mapping", !0}
-!25 = !{!"PiggyBank", !0}
-!26 = !{!"Result", !0}
-!27 = !{!"RingBuffer", !0}
-!28 = !{!"Slice", !0}
-!29 = !{!"Stack", !0}
-!30 = !{!"String", !0}
-!31 = !{!"UInt", !0}
-!32 = !{!"UInt128", !0}
-!33 = !{!"UInt16", !0}
-!34 = !{!"UInt32", !0}
-!35 = !{!"UInt64", !0}
-!36 = !{!"UInt8", !0}
-!37 = !{!"View", !0}
-!38 = !{!"Void", !0}
-!39 = !{!"X86_FP80", !0}
-!40 = distinct !{} ; StateAliasScope
+!24 = !{!"PiggyBank", !0}
+!25 = !{!"RingBuffer", !0}
+!26 = !{!"Slice", !0}
+!27 = !{!"Stack", !0}
+!28 = !{!"String", !0}
+!29 = !{!"UInt", !0}
+!30 = !{!"UInt128", !0}
+!31 = !{!"UInt16", !0}
+!32 = !{!"UInt32", !0}
+!33 = !{!"UInt64", !0}
+!34 = !{!"UInt8", !0}
+!35 = !{!"Void", !0}
+!36 = !{!"X86_FP80", !0}
+!37 = distinct !{} ; StateAliasScope
 attributes #240 = {
     mustprogress  norecurse  nounwind
 }

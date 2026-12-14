@@ -304,18 +304,18 @@ briev build file.bv --emit-beast all
 
 ### Prelude — Insert standard library imports
 
+Import `std/os/mem.bv` explicitly for file mapping. Like `std/os/fs.bv`, it brings in names that do not belong in every program.
+
 ```briev
 $(Parsed) @ highest {
     let anchor = Tag$("import").First$();
     anchor.Before$().Insert$(
         Import$("std/types/bootstrap.bv"),
-        Import$("std/os/fs.bv"),
         Import$("std/os/net.bv"),
         Import$("std/os/signal.bv"),
         Import$("std/os/ipc.bv"),
         Import$("std/os/thread.bv"),
         Import$("std/os/user.bv"),
-        Import$("std/os/mem.bv"),
         Import$("std/os/atomic.bv"),
         Import$("std/core/ptr.bv"),
         Import$("std/core/string_builder.bv"),
