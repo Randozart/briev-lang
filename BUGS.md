@@ -1,3 +1,12 @@
+## 2026-12-14 — raw memory width and fixed-array parameters (#252, #253)
+
+A runtime raw access width silently became eight bytes in LLVM. Keep direct
+literal-width accesses and dispatch runtime widths to the exact access before
+touching memory. Validate the same width range in the checker and interpreter.
+Fixed-array parameters arrived by value but indexing treated the incoming
+operand as a pointer. Bind their values in the existing typed local slots so
+indexing and forwarding each consume the correct representation.
+
 ## 2026-12-14 — native recursion and accelerator runner (#226, #248)
 
 Restoring a region after a self-call prevented tail elimination and exhausted

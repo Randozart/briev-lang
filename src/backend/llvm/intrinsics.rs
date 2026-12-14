@@ -2057,6 +2057,91 @@ fn emit_string_data(
     }
 }
 
+// 2026-12-14 (#252): use a single constant-sized LLVM access on the
+// selected edge. Bytes adjacent to the requested range may be inaccessible.
+pub(super) fn emit_raw_access_helpers(out: &mut String) {
+    emit_raw_access_helper(out, "__briev_load_bytes", "i64", "", emit_raw_load_case);
+    emit_raw_access_helper(
+        out,
+        "__briev_store_bytes",
+        "void",
+        ", i64 %value",
+        emit_raw_store_case,
+    );
+}
+
+fn emit_raw_access_helper(
+    out: &mut String,
+    name: &str,
+    result: &str,
+    value: &str,
+    emit_case: fn(&mut String, i64),
+) {
+    use crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES;
+    if !out.contains(&format!("call {result} @{name}(")) {
+        return;
+    }
+    writeln!(
+        out,
+        "define internal {result} @{name}(ptr %address, i64 %width{value}) alwaysinline {{"
+    )
+    .ok();
+    writeln!(out, "entry:\n  switch i64 %width, label %invalid [").ok();
+    for bytes in 1..=RAW_ACCESS_MAX_BYTES {
+        writeln!(out, "    i64 {bytes}, label %bytes{bytes}").ok();
+    }
+    writeln!(
+        out,
+        "  ]\ninvalid:\n  call void @llvm.trap()\n  unreachable"
+    )
+    .ok();
+    for bytes in 1..=RAW_ACCESS_MAX_BYTES {
+        writeln!(out, "bytes{bytes}:").ok();
+        emit_case(out, bytes * 8);
+    }
+    writeln!(out, "}}").ok();
+}
+
+fn emit_raw_load_case(out: &mut String, bits: i64) {
+    writeln!(out, "  %read{bits} = load i{bits}, ptr %address, align 1").ok();
+    if bits < 64 {
+        writeln!(
+            out,
+            "  %wide{bits} = zext i{bits} %read{bits} to i64\n  ret i64 %wide{bits}"
+        )
+        .ok();
+    } else {
+        writeln!(out, "  ret i64 %read{bits}").ok();
+    }
+}
+
+fn emit_raw_store_case(out: &mut String, bits: i64) {
+    let stored = if bits < 64 {
+        writeln!(out, "  %narrow{bits} = trunc i64 %value to i{bits}").ok();
+        format!("%narrow{bits}")
+    } else {
+        "%value".to_string()
+    };
+    writeln!(
+        out,
+        "  store i{bits} {stored}, ptr %address, align 1\n  ret void"
+    )
+    .ok();
+}
+
+fn raw_width_word(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    expr: &Expr,
+    indent: &str,
+) -> String {
+    let width = backend.emit_expr(out, expr, indent);
+    let source = backend.emitted_operand_width(out, &width);
+    backend
+        .convert_int_width(out, indent, &width.name, &source, "i64")
+        .unwrap_or(width.name)
+}
+
 fn emit_load(
     backend: &mut LlvmBackend,
     out: &mut String,
@@ -2072,17 +2157,35 @@ fn emit_load(
     // address SSA value.
     let addr_op = adapt_to_ptr_width(backend, out, &addr_reg, indent);
     let ptr = backend.canonical_ptr(out, indent, &addr_op);
-    let bytes = args
-        .get(1)
-        .and_then(|a| {
-            if let Expr::Decimal(n) = a {
-                Some(*n as usize)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(8);
-    writeln!(out, "{}{} = load i{}, ptr {}", indent, v, bytes * 8, ptr).ok();
+    let bytes = match args.get(1) {
+        None => crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES,
+        Some(Expr::Decimal(bytes))
+            if (1..=crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES).contains(bytes) =>
+        {
+            *bytes
+        }
+        Some(width) => {
+            let width = raw_width_word(backend, out, width, indent);
+            writeln!(
+                out,
+                "{indent}{v} = call i64 @__briev_load_bytes(ptr {ptr}, i64 {width})"
+            )
+            .ok();
+            return BTypedRegister {
+                name: narrow_int_result(backend, out, v, indent),
+                ty: Type::int(),
+            };
+        }
+    } as usize;
+    writeln!(
+        out,
+        "{}{} = load i{}, ptr {}, align 1",
+        indent,
+        v,
+        bytes * 8,
+        ptr
+    )
+    .ok();
     // 2026-10-06 (wasm32): Load# declares `-> Int`, and Int is i{int_bits}
     // (i32 on wasm32) — but the loaded slot width is ABI-fixed (the String
     // `[len]` header is 8 bytes everywhere). Adapt the loaded value to the
@@ -2139,16 +2242,35 @@ fn emit_store(
     // address SSA value.
     let addr_op = adapt_to_ptr_width(backend, out, &addr_reg, indent);
     let ptr = backend.canonical_ptr(out, indent, &addr_op);
-    let bytes = args
-        .get(2)
-        .and_then(|a| {
-            if let Expr::Decimal(n) = a {
-                Some(*n as usize)
+    let bytes = match args.get(2) {
+        None => crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES,
+        Some(Expr::Decimal(bytes))
+            if (1..=crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES).contains(bytes) =>
+        {
+            *bytes
+        }
+        Some(width) => {
+            let width = raw_width_word(backend, out, width, indent);
+            let source = backend.emitted_operand_width(out, &val);
+            let value = if source == "i64" {
+                val.name
             } else {
-                None
-            }
-        })
-        .unwrap_or(8);
+                let wide = backend.fun.gen_reg();
+                writeln!(out, "{indent}{wide} = sext {source} {} to i64", val.name).ok();
+                wide
+            };
+            writeln!(
+                out,
+                "{indent}call void @__briev_store_bytes(ptr {ptr}, i64 {width}, i64 {value})"
+            )
+            .ok();
+            writeln!(out, "{indent}{v} = add i64 0, 0").ok();
+            return BTypedRegister {
+                name: v.to_string(),
+                ty: Type::void(),
+            };
+        }
+    } as usize;
     // 2026-09-09 (Family A): narrow stores must TRUNC the i64 value first —
     // `store i8 <i64 reg>` is invalid IR. (VolatileStore# already
     // width-adapts; plain Store# never hit a sub-word width until the
@@ -2158,7 +2280,7 @@ fn emit_store(
     // width — Int is i32 on wasm32, so an 8-byte slot (the String `[len]`
     // ABI) needs a WIDENING of the Int value, and the source type is the
     // register's actual LLVM type, never a hardcoded i64.
-    let val_ty = backend.llvm_type(&val.ty);
+    let val_ty = backend.emitted_operand_width(out, &val);
     let val_w = val_ty
         .strip_prefix('i')
         .and_then(|n| n.parse::<usize>().ok())
@@ -2187,7 +2309,12 @@ fn emit_store(
     } else {
         val.name.clone()
     };
-    writeln!(out, "{}store i{} {}, ptr {}", indent, slot_w, stored, ptr).ok();
+    writeln!(
+        out,
+        "{}store i{} {}, ptr {}, align 1",
+        indent, slot_w, stored, ptr
+    )
+    .ok();
     writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
     BTypedRegister {
         name: v.to_string(),

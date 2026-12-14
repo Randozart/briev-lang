@@ -1575,6 +1575,18 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "Backtrace#",
 ];
 
+/// Maximum declared width of a raw integer memory access, in bytes.
+pub(crate) const RAW_ACCESS_MAX_BYTES: i64 = 8;
+
+/// Position of the optional byte width in a raw memory intrinsic.
+pub(crate) fn raw_access_width_arg(name: &str) -> Option<usize> {
+    match name {
+        "Load#" => Some(1),
+        "Store#" => Some(2),
+        _ => None,
+    }
+}
+
 /// Declared MINIMUM arity for intrinsics the registry declares with no
 /// parameters (`parameters: vec![]` = "type-inferred", which also skips the
 /// arity check). The LLVM emitters index `args[i]` directly, so a call with

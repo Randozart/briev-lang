@@ -497,16 +497,7 @@ pub fn execute_intrinsic(
         }
         "Load#" => {
             let addr = arg_as_i64(args, 0)? as u64;
-            let bytes = args
-                .get(1)
-                .and_then(|a| {
-                    if let Value::Atom(Atom::Int(n)) = a {
-                        Some(*n as usize)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(8);
+            let bytes = raw_access_bytes(args, 1)?;
             let data = heap
                 .read(addr, bytes)
                 .ok_or_else(|| RuntimeError::HeapError("Load# read failed".into()))?;
@@ -520,16 +511,7 @@ pub fn execute_intrinsic(
         "Store#" => {
             let addr = arg_as_i64(args, 0)? as u64;
             let val = arg_as_i64(args, 1)?;
-            let bytes = args
-                .get(2)
-                .and_then(|a| {
-                    if let Value::Atom(Atom::Int(n)) = a {
-                        Some(*n as usize)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(8);
+            let bytes = raw_access_bytes(args, 2)?;
             let data = val.to_le_bytes()[..bytes].to_vec();
             heap.write(addr, &data)
                 .map_err(|_| RuntimeError::HeapError("Store# write failed".into()))?;
@@ -1258,6 +1240,20 @@ fn exec_rem(args: &[Value]) -> Result<Value, RuntimeError> {
 }
 
 // ── Argument extraction helpers ────────────────────────────────────────
+
+fn raw_access_bytes(args: &[Value], index: usize) -> Result<usize, RuntimeError> {
+    use crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES;
+    if args.get(index).is_none() {
+        return Ok(RAW_ACCESS_MAX_BYTES as usize);
+    }
+    let bytes = arg_as_i64(args, index)?;
+    if (1..=RAW_ACCESS_MAX_BYTES).contains(&bytes) {
+        return Ok(bytes as usize);
+    }
+    Err(RuntimeError::HeapError(format!(
+        "raw memory access requires a byte width from 1 to {RAW_ACCESS_MAX_BYTES}, got {bytes}"
+    )))
+}
 
 fn arg_as_i64(args: &[Value], index: usize) -> Result<i64, RuntimeError> {
     args.get(index)

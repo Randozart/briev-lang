@@ -4513,6 +4513,13 @@ address to project). A lane that cannot lower one must reject the
 call with a remedy naming the alternative — never silently accept it, and never emit a
 call to a symbol nothing defines.
 
+`Load#(address[, width])` reads an unsigned integer from 1 to 8 bytes and
+returns it at the target's `Int` width. `Store#(address, value[, width])`
+writes that many low bytes. The optional `Int` width defaults to 8 and
+may be computed at runtime. Unsupported literal widths are compile errors.
+An unsupported runtime width fails before accessing memory. The address
+may be unaligned.
+
 | Family | Intrinsics | Semantics |
 |---|---|---|
 | Operator identities (the `op` dispatch forms) | `Add#` `Sub#` `Mul#` `Div#` `Rem#` `Neg#` `Abs#` `Eq#` `Neq#` `Lt#` `Gt#` `Le#` `Ge#` `BitAnd#` `BitOr#` `BitXor#` `BitNot#` `Shl#` `Shr#` `Not#` | one per operator; lower through the operand's declared `op`, so the semantics are the type's |

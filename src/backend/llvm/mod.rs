@@ -8031,6 +8031,8 @@ impl LlvmBackend {
             }
         }
 
+        intrinsics::emit_raw_access_helpers(&mut out);
+
         // ── Frame-limit check (2026-10-16, absolute-limit addendum part 1) ──
         // The one a-priori-computable absolute: every alloca's byte size is
         // known from the emitted type string, so Σ(frame bytes) per function
