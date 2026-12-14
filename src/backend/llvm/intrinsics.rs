@@ -2059,13 +2059,22 @@ fn emit_string_data(
 
 // 2026-12-14 (#252): use a single constant-sized LLVM access on the
 // selected edge. Bytes adjacent to the requested range may be inaccessible.
+// The helper ABI carries all eight bytes even when target Int is 32 bits.
+const RAW_ACCESS_WORD: &str = BOXED_WORD;
+
 pub(super) fn emit_raw_access_helpers(out: &mut String) {
-    emit_raw_access_helper(out, "__briev_load_bytes", "i64", "", emit_raw_load_case);
+    emit_raw_access_helper(
+        out,
+        "__briev_load_bytes",
+        RAW_ACCESS_WORD,
+        "",
+        emit_raw_load_case,
+    );
     emit_raw_access_helper(
         out,
         "__briev_store_bytes",
         "void",
-        ", i64 %value",
+        &format!(", {RAW_ACCESS_WORD} %value"),
         emit_raw_store_case,
     );
 }
@@ -2075,7 +2084,7 @@ fn emit_raw_access_helper(
     name: &str,
     result: &str,
     value: &str,
-    emit_case: fn(&mut String, i64),
+    emit_case: fn(&mut String, usize),
 ) {
     use crate::intrinsic_signatures::RAW_ACCESS_MAX_BYTES;
     if !out.contains(&format!("call {result} @{name}(")) {
@@ -2083,12 +2092,12 @@ fn emit_raw_access_helper(
     }
     writeln!(
         out,
-        "define internal {result} @{name}(ptr %address, i64 %width{value}) alwaysinline {{"
+        "define internal {result} @{name}(ptr %address, {RAW_ACCESS_WORD} %width{value}) alwaysinline {{"
     )
     .ok();
-    writeln!(out, "entry:\n  switch i64 %width, label %invalid [").ok();
+    writeln!(out, "entry:\n  switch {RAW_ACCESS_WORD} %width, label %invalid [").ok();
     for bytes in 1..=RAW_ACCESS_MAX_BYTES {
-        writeln!(out, "    i64 {bytes}, label %bytes{bytes}").ok();
+        writeln!(out, "    {RAW_ACCESS_WORD} {bytes}, label %bytes{bytes}").ok();
     }
     writeln!(
         out,
@@ -2097,27 +2106,27 @@ fn emit_raw_access_helper(
     .ok();
     for bytes in 1..=RAW_ACCESS_MAX_BYTES {
         writeln!(out, "bytes{bytes}:").ok();
-        emit_case(out, bytes * 8);
+        emit_case(out, bytes as usize * 8);
     }
     writeln!(out, "}}").ok();
 }
 
-fn emit_raw_load_case(out: &mut String, bits: i64) {
+fn emit_raw_load_case(out: &mut String, bits: usize) {
     writeln!(out, "  %read{bits} = load i{bits}, ptr %address, align 1").ok();
     if bits < 64 {
         writeln!(
             out,
-            "  %wide{bits} = zext i{bits} %read{bits} to i64\n  ret i64 %wide{bits}"
+            "  %wide{bits} = zext i{bits} %read{bits} to {RAW_ACCESS_WORD}\n  ret {RAW_ACCESS_WORD} %wide{bits}"
         )
         .ok();
     } else {
-        writeln!(out, "  ret i64 %read{bits}").ok();
+        writeln!(out, "  ret {RAW_ACCESS_WORD} %read{bits}").ok();
     }
 }
 
-fn emit_raw_store_case(out: &mut String, bits: i64) {
+fn emit_raw_store_case(out: &mut String, bits: usize) {
     let stored = if bits < 64 {
-        writeln!(out, "  %narrow{bits} = trunc i64 %value to i{bits}").ok();
+        writeln!(out, "  %narrow{bits} = trunc {RAW_ACCESS_WORD} %value to i{bits}").ok();
         format!("%narrow{bits}")
     } else {
         "%value".to_string()
@@ -2138,7 +2147,7 @@ fn raw_width_word(
     let width = backend.emit_expr(out, expr, indent);
     let source = backend.emitted_operand_width(out, &width);
     backend
-        .convert_int_width(out, indent, &width.name, &source, "i64")
+        .convert_int_width(out, indent, &width.name, &source, RAW_ACCESS_WORD)
         .unwrap_or(width.name)
 }
 
@@ -2168,7 +2177,7 @@ fn emit_load(
             let width = raw_width_word(backend, out, width, indent);
             writeln!(
                 out,
-                "{indent}{v} = call i64 @__briev_load_bytes(ptr {ptr}, i64 {width})"
+                "{indent}{v} = call {RAW_ACCESS_WORD} @__briev_load_bytes(ptr {ptr}, {RAW_ACCESS_WORD} {width})"
             )
             .ok();
             return BTypedRegister {
@@ -2252,19 +2261,19 @@ fn emit_store(
         Some(width) => {
             let width = raw_width_word(backend, out, width, indent);
             let source = backend.emitted_operand_width(out, &val);
-            let value = if source == "i64" {
+            let value = if source == RAW_ACCESS_WORD {
                 val.name
             } else {
                 let wide = backend.fun.gen_reg();
-                writeln!(out, "{indent}{wide} = sext {source} {} to i64", val.name).ok();
+                writeln!(out, "{indent}{wide} = sext {source} {} to {RAW_ACCESS_WORD}", val.name).ok();
                 wide
             };
             writeln!(
                 out,
-                "{indent}call void @__briev_store_bytes(ptr {ptr}, i64 {width}, i64 {value})"
+                "{indent}call void @__briev_store_bytes(ptr {ptr}, {RAW_ACCESS_WORD} {width}, {RAW_ACCESS_WORD} {value})"
             )
             .ok();
-            writeln!(out, "{indent}{v} = add i64 0, 0").ok();
+            writeln!(out, "{indent}{v} = add {RAW_ACCESS_WORD} 0, 0").ok();
             return BTypedRegister {
                 name: v.to_string(),
                 ty: Type::void(),
