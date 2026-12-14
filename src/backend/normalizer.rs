@@ -55,6 +55,16 @@ pub fn collect_intrinsic_calls(items: &[TopLevel]) -> Vec<IntrinsicCall> {
 /// emitted whether or not a textual call site exists), closed over
 /// transitively-called defns.
 pub fn validate_intrinsics<'a>(items: &'a [TopLevel], supported: &HashSet<String>) -> Vec<String> {
+    validate_intrinsics_from(items, items, supported)
+}
+
+/// 2026-12-14 (#240): seed only emitted roots but resolve their calls in
+/// the whole unit. Merge back when selection also projects all callees.
+pub(crate) fn validate_intrinsics_from<'a>(
+    items: &'a [TopLevel],
+    roots: &'a [TopLevel],
+    supported: &HashSet<String>,
+) -> Vec<String> {
     // Definitions by name for call-graph expansion. Every definition
     // STRUCTURALLY present in the unit is registered — member methods and
     // impl functions are reachable through dispatch by name (UFCS and op
@@ -68,7 +78,7 @@ pub fn validate_intrinsics<'a>(items: &'a [TopLevel], supported: &HashSet<String
     let mut pending: Vec<Seed<'a>> = Vec::new();
 
     // Seed with the program surface (see the reachability note above).
-    for item in items {
+    for item in roots {
         seed_toplevel(item, &mut pending);
     }
 
@@ -598,6 +608,21 @@ mod tests {
         let items = parse(src);
         let set: HashSet<String> = supported.iter().map(|s| s.to_string()).collect();
         validate_intrinsics(&items, &set)
+    }
+
+    #[test]
+    fn selected_roots_exclude_host_code_but_follow_kernel_calls() {
+        let items = parse(
+            "defn helper(n: Int) -> Int { term Popcount#(n); };
+             node host [true][true] { let n = Count#(a); term; };
+             node device_work [true][true] { let n = helper(5); term; };",
+        );
+        let supported = HashSet::new();
+        let all = validate_intrinsics(&items, &supported);
+        assert!(all.iter().any(|e| e.contains("Count#")));
+        let errors = validate_intrinsics_from(&items, &items[2..], &supported);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("Popcount#"));
     }
 
     /// 2026-10-05 (three-surfaces plan Phase 0.3, intrinsic-coverage audit):

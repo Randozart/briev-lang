@@ -1,3 +1,9 @@
+## 2026-12-14 — imported enum methods (#239) and GPU validation roots (#240)
+
+Qualified imported constructors in impl methods reached native method dispatch and panicked. Resolve method contracts and bodies after imports, as for free definitions.
+
+The GPU driver rejected host-only prelude calls before kernel selection. Validate from the same roots as the device capability check, retaining transitive calls. This does not add device lowering for Count#.
+
 ## 2026-12-14 — implicit file mapping imports broke standalone stdlib checks
 
 After the memory stub gained filesystem dependencies, both preludes pulled Result.unwrap into option.bv and syscall constants back into syscall.bv. Require an explicit memory module import instead. The active-source conformance sweep checks both affected modules.

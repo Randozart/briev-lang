@@ -20,6 +20,30 @@ pub fn normalize(
     universe: &mut TypeUniverse,
     int_bits: u64,
 ) -> Result<(), String> {
+    prepare(items, universe, int_bits)?;
+    validate_selected(items, items)
+}
+
+/// Validate the same projection as the device capability gate. Host-only
+/// helpers are not device operations; calls from selected kernels still count.
+pub fn validate_selected(items: &[TopLevel], roots: &[TopLevel]) -> Result<(), String> {
+    // 2026-07-15: Validate operators against standard op set
+    let supported = build_supported_ops();
+    let errors = normalizer::validate_intrinsics_from(items, roots, &supported);
+    if !errors.is_empty() {
+        return Err(format!("SPIR-V normalizer:\n  {}", errors.join("\n  ")));
+    }
+
+    Ok(())
+}
+
+/// 2026-12-14 (#240): register types before acceleration analysis. Defer
+/// validation until selection unless the caller supplies an entire kernel unit.
+pub fn prepare(
+    items: &mut [TopLevel],
+    universe: &mut TypeUniverse,
+    int_bits: u64,
+) -> Result<(), String> {
     // 2026-08-10: shared type registration — uniform universe population.
     register_typedefs(items, universe, int_bits)?;
 
@@ -31,13 +55,6 @@ pub fn normalize(
                     .insert("is_kernel".into(), PropertyValue::Bool(true));
             }
         }
-    }
-
-    // 2026-07-15: Validate operators against standard op set
-    let supported = build_supported_ops();
-    let errors = normalizer::validate_intrinsics(items, &supported);
-    if !errors.is_empty() {
-        return Err(format!("SPIR-V normalizer:\n  {}", errors.join("\n  ")));
     }
 
     // 2026-08-31 (plan abv-gpu-by-default): the universe-property STRIP that

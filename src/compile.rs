@@ -827,21 +827,10 @@ fn compile_program(
                 32,
             )?;
         }
-        BackendKind::Spirv => {
-            briev_compiler::backend::spirv::normalizer::normalize(
-                &mut items,
-                &mut universe,
-                int_bits,
-            )?;
-        }
-        BackendKind::Ptx => {
+        BackendKind::Spirv | BackendKind::Ptx => {
             // The PTX tier reuses the SPIR-V normalizer + accel analysis:
             // same frontend-driven kernel selection, different emitter.
-            briev_compiler::backend::spirv::normalizer::normalize(
-                &mut items,
-                &mut universe,
-                int_bits,
-            )?;
+            briev_compiler::backend::spirv::normalizer::prepare(&mut items, &mut universe, int_bits)?;
         }
         BackendKind::Vm => {
             // 2026-08-10: VM is untyped but the universe must be populated
@@ -2688,6 +2677,7 @@ fn codegen(
                     _ => None,
                 })
                 .collect();
+            briev_compiler::backend::spirv::normalizer::validate_selected(items, &kernel_items)?;
             briev_compiler::backend::capabilities::validate_program(&kernel_items, &caps)
         } else {
             briev_compiler::backend::capabilities::validate_program(items, &caps)

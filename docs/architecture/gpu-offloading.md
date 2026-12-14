@@ -9,6 +9,8 @@ removed `#gpu` pragma family.
 
 ## Model
 
+The PTX and SPIR-V drivers register types before acceleration analysis, then check device intrinsics from the selected kernel bodies. Calls from kernels still resolve against the full program. A host-only helper does not require device support for its intrinsics. Selecting PTX does not turn a host-only `main` into a kernel.
+
 GPU offloading is requested with the **`accel` keyword** on a `node`/`txn`
 (`accel node name [i < N][i == N] { ... }`) or the module shortcut
 built with `--accel=try-all`. The work-item counter `i` is a REAL state field
