@@ -35,7 +35,7 @@ pub fn marshal_value(v: &Value) -> Marshalled {
         Value::Atom(Atom::Float32(f)) => Marshalled::Float(*f as f64),
         Value::Atom(Atom::Bool(b)) => Marshalled::Bool(*b),
         Value::Atom(Atom::Char(c)) => Marshalled::Int(*c as i64),
-        Value::Bits(bytes) => Marshalled::Bytes(bytes.clone()),
+        Value::Bits(bytes) => Marshalled::Bytes(bytes.to_vec()),
         // 2026-08-22 (Phase 5b): a dyn value crosses FFI as its payload.
         Value::Dyn { inner, .. } => marshal_value(inner),
         // 2026-08-22 (Phase 7b): ports marshal their current payload;

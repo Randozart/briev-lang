@@ -103,11 +103,7 @@ node entry [beginprogram][true] {
 
 #[test]
 fn base64_encode_interpreter() {
-    // NOTE: the input is a Malloc'd byte buffer, not a String view. The
-    // interpreter represents Strings as Value::Bits with NO heap address, so
-    // `String as Data as Int` (the backend's pointer idiom) is unrepresentable
-    // there — BUGS.md 2026-10-20 interpreter limitation. ByteBuf inputs built
-    // from real addresses exercise the same codec path.
+    // Exercise the codec with a raw ByteBuf, as callers receiving network data do.
     let v = run(
         r#"
 import { ByteBuf } from "std/net/bytes";

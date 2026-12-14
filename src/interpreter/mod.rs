@@ -35,7 +35,7 @@ pub use ffi::*;
 pub use intrinsics::*;
 
 use crate::ast::*;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 /// FFI files import RuntimeError from crate::interpreter.
@@ -720,13 +720,56 @@ pub struct EventSlot {
     pub waiters: Vec<u64>,
 }
 
+/// Binding and argument copies share byte storage and keep the same identity
+/// when a program asks for the native String address.
+#[derive(Clone)]
+pub struct InlineBytes {
+    bytes: std::rc::Rc<[u8]>,
+    origin: ByteOrigin,
+}
+
+#[derive(Clone, Copy)]
+enum ByteOrigin {
+    Literal,
+    Host(u64),
+}
+
+impl std::ops::Deref for InlineBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl std::fmt::Debug for InlineBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.bytes.fmt(f)
+    }
+}
+
+impl PartialEq for InlineBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl InlineBytes {
+    fn new(bytes: Vec<u8>, origin: ByteOrigin) -> Self {
+        Self {
+            bytes: bytes.into(),
+            origin,
+        }
+    }
+}
+
 /// 2026-08-06 (Slice D): struct literals produce a product carrying its
 /// declared field names (`names: Some(...)`); field access resolves the
 /// index from that map. Tuples and list literals stay unnamed (`names: None`).
 #[derive(Debug, Clone)]
 pub enum Value {
     /// Variable-width byte storage for inline strings and opaque program data.
-    Bits(Vec<u8>),
+    Bits(InlineBytes),
 
     /// 2026-11-19: raw Data word, distinct from its numeric interpretation.
     /// Carry the category through bindings, calls and aggregates so Data→String
@@ -1039,7 +1082,15 @@ impl Value {
     }
 
     pub fn bits(data: Vec<u8>) -> Self {
-        Value::Bits(data)
+        // Values are thread-local, as is the interpreter. Clones carry the
+        // same identity even when evaluated in separate heap snapshots.
+        thread_local! { static NEXT_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+        let identity = NEXT_BYTES.with(|next| {
+            let id = next.get();
+            next.set(id + 1);
+            id
+        });
+        Value::Bits(InlineBytes::new(data, ByteOrigin::Host(identity)))
     }
 
     pub fn product(fields: Vec<Value>) -> Self {
@@ -1154,7 +1205,10 @@ impl Value {
     /// encoding is ever removed, drop the `Atom::Int` arm and keep the Bits arm.
     pub fn string_bytes(&self, heap: &VirtualHeap) -> Option<Vec<u8>> {
         match self {
-            Value::Bits(bytes) => Some(bytes.clone()),
+            Value::Bits(bytes) => match heap.byte_address(bytes) {
+                Some(address) => heap.string_payload(address).map(<[u8]>::to_vec),
+                None => Some(bytes.to_vec()),
+            },
             Value::Atom(Atom::Int(addr)) if *addr > 0 => {
                 // 2026-08-01 (B1): i64_to_bits(n) produces an Int atom, so an
                 // Int atom is ambiguous between a real int and a heap string
@@ -1192,7 +1246,7 @@ pub fn bool_to_bits(b: bool) -> Value {
 
 /// Create a zero-filled Bits value of the given byte size.
 pub fn zero_bits(size: usize) -> Value {
-    Value::Bits(vec![0u8; size])
+    Value::bits(vec![0u8; size])
 }
 
 /// 2026-07-28: Phase B.0 — Compare two values within relative tolerance.
@@ -1214,90 +1268,147 @@ pub fn values_within_tolerance(actual: &Value, expected: &Value, tol: f64) -> bo
 /// 2026-07-12: Phase 3.0 — Bounds-checked read/write.
 #[derive(Debug, Clone)]
 pub struct VirtualHeap {
-    allocations: HashMap<u64, Vec<u8>>,
+    allocations: BTreeMap<u64, HeapBlock>,
+    literal_strings: HashMap<Vec<u8>, u64>,
+    host_strings: HashMap<u64, u64>,
     next_address: u64,
+}
+
+#[derive(Debug, Clone)]
+struct HeapBlock {
+    bytes: Vec<u8>,
+    read_only: bool,
 }
 
 impl VirtualHeap {
     pub fn new() -> Self {
         VirtualHeap {
-            allocations: HashMap::new(),
+            allocations: BTreeMap::new(),
+            literal_strings: HashMap::new(),
+            host_strings: HashMap::new(),
             next_address: 0x1000, // start at page-aligned address
         }
+    }
+
+    fn byte_address(&self, bytes: &InlineBytes) -> Option<u64> {
+        match bytes.origin {
+            ByteOrigin::Literal => self.literal_strings.get(&**bytes).copied(),
+            ByteOrigin::Host(id) => self.host_strings.get(&id).copied(),
+        }
+    }
+
+    /// Reload an addressed String when code has modified its header or bytes
+    /// through a raw pointer. Unaddressed values need no heap read.
+    fn refresh_bytes(&self, value: &mut Value) -> Result<(), crate::errors::RuntimeError> {
+        if let Value::Bits(bytes) = value
+            && let ByteOrigin::Host(id) = bytes.origin
+            && let Some(&address) = self.host_strings.get(&id)
+        {
+            let payload = self.string_payload(address).ok_or_else(|| {
+                crate::errors::RuntimeError::HeapError("invalid String backing storage".into())
+            })?;
+            if **bytes != *payload {
+                bytes.bytes = payload.into();
+            }
+        }
+        Ok(())
+    }
+
+    /// The native String ABI is an i64 byte length, the unmodified payload
+    /// and a trailing zero. Both raw-word casts and projection refer to it.
+    fn string_address(&mut self, bytes: &InlineBytes) -> u64 {
+        if let Some(address) = self.byte_address(bytes) {
+            return address;
+        }
+        let mut block = Vec::with_capacity(8 + bytes.len() + 1);
+        block.extend_from_slice(&(bytes.len() as i64).to_le_bytes());
+        block.extend_from_slice(bytes);
+        block.push(0);
+        let address = self.insert_block(block, matches!(bytes.origin, ByteOrigin::Literal));
+        match bytes.origin {
+            ByteOrigin::Literal => {
+                self.literal_strings.insert(bytes.to_vec(), address);
+            }
+            ByteOrigin::Host(id) => {
+                self.host_strings.insert(id, address);
+            }
+        }
+        address
+    }
+
+    fn string_payload(&self, address: u64) -> Option<&[u8]> {
+        let header = self.read(address, 8)?.try_into().ok()?;
+        let length = usize::try_from(i64::from_le_bytes(header)).ok()?;
+        self.read(address + 8, length)
     }
 
     /// Allocate a block of the given size. Returns virtual address.
     /// The allocation is zero-filled.
     pub fn allocate(&mut self, size: usize) -> u64 {
+        self.insert_block(vec![0u8; size], false)
+    }
+
+    fn insert_block(&mut self, block: Vec<u8>, read_only: bool) -> u64 {
         let addr = self.next_address;
-        self.allocations.insert(addr, vec![0u8; size]);
-        self.next_address += size as u64 + 16; // small gap between allocations
+        self.next_address = (addr + block.len() as u64 + 16).next_multiple_of(8);
+        self.allocations.insert(
+            addr,
+            HeapBlock {
+                bytes: block,
+                read_only,
+            },
+        );
         addr
     }
 
     /// Read bytes from the given address. Returns None if address not found
     /// or the read would go out of bounds.
     pub fn read(&self, addr: u64, size: usize) -> Option<&[u8]> {
-        let (base, data) = self.find_block(addr)?;
-        let offset = (addr - base) as usize;
-        if offset + size > data.len() {
-            return None;
-        }
-        Some(&data[offset..offset + size])
+        let (&base, block) = self.allocations.range(..=addr).next_back()?;
+        let offset = usize::try_from(addr - base).ok()?;
+        block.bytes.get(offset..offset.checked_add(size)?)
     }
 
-    /// Write bytes at the given address. Returns error if address not found
-    /// or the write would go out of bounds.
+    /// Write bytes inside one live, writable allocation.
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), String> {
-        let (base, block) = self
-            .find_block_mut(addr)
+        let (&base, block) = self
+            .allocations
+            .range_mut(..=addr)
+            .next_back()
             .ok_or("heap: address not allocated")?;
-        let offset = (addr - base) as usize;
-        if offset + data.len() > block.len() {
-            return Err("heap: write out of bounds".into());
+        let offset = usize::try_from(addr - base).map_err(|_| "heap: write out of bounds")?;
+        let end = offset
+            .checked_add(data.len())
+            .ok_or("heap: write out of bounds")?;
+        let target = block
+            .bytes
+            .get_mut(offset..end)
+            .ok_or("heap: write out of bounds")?;
+        if block.read_only {
+            return Err("heap: cannot write to a String literal".into());
         }
-        block[offset..offset + data.len()].copy_from_slice(data);
+        target.copy_from_slice(data);
         Ok(())
     }
 
     /// Free a previously allocated block. Returns error if not found.
     pub fn free(&mut self, addr: u64) -> Result<(), String> {
-        // Find the block that contains this address
-        let base = self
+        let (&base, block) = self
             .allocations
-            .keys()
-            .filter(|k| **k <= addr)
-            .max()
-            .copied()
+            .range(..=addr)
+            .next_back()
+            .filter(|(base, block)| **base == addr || addr - **base < block.bytes.len() as u64)
             .ok_or("heap: address not found")?;
-        self.allocations
-            .remove(&base)
-            .ok_or("heap: address not found")?;
+        if block.read_only {
+            return Err("heap: cannot free a String literal".into());
+        }
+        self.allocations.remove(&base);
         Ok(())
     }
 
     /// Check if an address is allocated.
     pub fn contains(&self, addr: u64) -> bool {
-        self.allocations.keys().any(|k| *k <= addr)
-    }
-
-    /// Find the block base and data for an address (read).
-    fn find_block(&self, addr: u64) -> Option<(u64, &Vec<u8>)> {
-        self.allocations
-            .iter()
-            .filter(|(k, v)| **k <= addr && addr < **k + v.len() as u64)
-            .map(|(k, v)| (*k, v))
-            .next()
-    }
-
-    /// Find the block base and data for an address (write).
-    fn find_block_mut(&mut self, addr: u64) -> Option<(u64, &mut Vec<u8>)> {
-        for (k, v) in &mut self.allocations {
-            if *k <= addr && addr < *k + v.len() as u64 {
-                return Some((*k, v));
-            }
-        }
-        None
+        self.allocations.contains_key(&addr) || self.read(addr, 1).is_some()
     }
 }
 

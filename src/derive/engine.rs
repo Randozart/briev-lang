@@ -122,7 +122,7 @@ pub fn evaluate_synthesized(
     match expr {
         Expr::Decimal(n) => Ok(Value::Atom(Atom::Int(*n))),
         Expr::Float(f) => Ok(Value::Atom(Atom::Float(*f))),
-        Expr::Bool(b) => Ok(Value::Bits(vec![if *b { 1u8 } else { 0u8 }])),
+        Expr::Bool(b) => Ok(Value::bits(vec![if *b { 1u8 } else { 0u8 }])),
         Expr::Identifier(name) => ctx
             .bindings
             .get(name)
@@ -154,7 +154,7 @@ pub fn evaluate_synthesized(
             } else if let Some(e) = else_ {
                 evaluate_synthesized(e, ctx)
             } else {
-                Ok(Value::Bits(vec![0]))
+                Ok(Value::bits(vec![0]))
             }
         }
         Expr::Call(name, args, _) => {
@@ -252,7 +252,7 @@ fn eval_unary(kind: &UnaryOpKind, val: Value) -> Result<Value, SynthesisEvalErro
             )),
         },
         UnaryOpKind::Not => match val {
-            Value::Bits(ref bytes) => Ok(Value::Bits(vec![if bytes.iter().all(|b| *b == 0) {
+            Value::Bits(ref bytes) => Ok(Value::bits(vec![if bytes.iter().all(|b| *b == 0) {
                 1
             } else {
                 0
@@ -279,8 +279,8 @@ fn eval_binary(kind: &BinaryOpKind, l: Value, r: Value) -> Result<Value, Synthes
             eval_binary_float(kind, a, b as f64)
         }
         _ => match kind {
-            BinaryOpKind::Eq => Ok(Value::Bits(vec![0])),
-            BinaryOpKind::Neq => Ok(Value::Bits(vec![1])),
+            BinaryOpKind::Eq => Ok(Value::bits(vec![0])),
+            BinaryOpKind::Neq => Ok(Value::bits(vec![1])),
             _ => Err(SynthesisEvalError::TypeMismatch(
                 "incompatible types for binary op".into(),
             )),
@@ -305,12 +305,12 @@ fn eval_binary_int(kind: &BinaryOpKind, a: i64, b: i64) -> Result<Value, Synthes
             }
             Ok(Value::Atom(Atom::Int(a.wrapping_rem(b))))
         }
-        BinaryOpKind::Eq => Ok(Value::Bits(vec![if a == b { 1 } else { 0 }])),
-        BinaryOpKind::Neq => Ok(Value::Bits(vec![if a != b { 1 } else { 0 }])),
-        BinaryOpKind::Lt => Ok(Value::Bits(vec![if a < b { 1 } else { 0 }])),
-        BinaryOpKind::Gt => Ok(Value::Bits(vec![if a > b { 1 } else { 0 }])),
-        BinaryOpKind::Le => Ok(Value::Bits(vec![if a <= b { 1 } else { 0 }])),
-        BinaryOpKind::Ge => Ok(Value::Bits(vec![if a >= b { 1 } else { 0 }])),
+        BinaryOpKind::Eq => Ok(Value::bits(vec![if a == b { 1 } else { 0 }])),
+        BinaryOpKind::Neq => Ok(Value::bits(vec![if a != b { 1 } else { 0 }])),
+        BinaryOpKind::Lt => Ok(Value::bits(vec![if a < b { 1 } else { 0 }])),
+        BinaryOpKind::Gt => Ok(Value::bits(vec![if a > b { 1 } else { 0 }])),
+        BinaryOpKind::Le => Ok(Value::bits(vec![if a <= b { 1 } else { 0 }])),
+        BinaryOpKind::Ge => Ok(Value::bits(vec![if a >= b { 1 } else { 0 }])),
         BinaryOpKind::And => Ok(Value::Atom(Atom::Int(if a != 0 && b != 0 { 1 } else { 0 }))),
         BinaryOpKind::Or => Ok(Value::Atom(Atom::Int(if a != 0 || b != 0 { 1 } else { 0 }))),
         BinaryOpKind::BitXor => Ok(Value::Atom(Atom::Int(a ^ b))),
@@ -331,12 +331,12 @@ fn eval_binary_float(kind: &BinaryOpKind, a: f64, b: f64) -> Result<Value, Synth
         BinaryOpKind::Mul => Ok(Value::Atom(Atom::Float(a * b))),
         BinaryOpKind::Div => Ok(Value::Atom(Atom::Float(a / b))),
         BinaryOpKind::Mod => Ok(Value::Atom(Atom::Float(a % b))),
-        BinaryOpKind::Eq => Ok(Value::Bits(vec![if a == b { 1 } else { 0 }])),
-        BinaryOpKind::Neq => Ok(Value::Bits(vec![if a != b { 1 } else { 0 }])),
-        BinaryOpKind::Lt => Ok(Value::Bits(vec![if a < b { 1 } else { 0 }])),
-        BinaryOpKind::Gt => Ok(Value::Bits(vec![if a > b { 1 } else { 0 }])),
-        BinaryOpKind::Le => Ok(Value::Bits(vec![if a <= b { 1 } else { 0 }])),
-        BinaryOpKind::Ge => Ok(Value::Bits(vec![if a >= b { 1 } else { 0 }])),
+        BinaryOpKind::Eq => Ok(Value::bits(vec![if a == b { 1 } else { 0 }])),
+        BinaryOpKind::Neq => Ok(Value::bits(vec![if a != b { 1 } else { 0 }])),
+        BinaryOpKind::Lt => Ok(Value::bits(vec![if a < b { 1 } else { 0 }])),
+        BinaryOpKind::Gt => Ok(Value::bits(vec![if a > b { 1 } else { 0 }])),
+        BinaryOpKind::Le => Ok(Value::bits(vec![if a <= b { 1 } else { 0 }])),
+        BinaryOpKind::Ge => Ok(Value::bits(vec![if a >= b { 1 } else { 0 }])),
         BinaryOpKind::And
         | BinaryOpKind::Or
         | BinaryOpKind::BitAnd
@@ -1646,7 +1646,7 @@ fn expr_to_value(expr: &Expr) -> Value {
     match expr {
         Expr::Decimal(n) => Value::Atom(Atom::Int(*n)),
         Expr::Float(f) => Value::Atom(Atom::Float(*f)),
-        Expr::Bool(b) => Value::Bits(vec![if *b { 1 } else { 0 }]),
+        Expr::Bool(b) => Value::bits(vec![if *b { 1 } else { 0 }]),
         Expr::UnaryOp(UnaryOpKind::Neg, inner) => match expr_to_value(inner) {
             Value::Atom(Atom::Int(n)) => Value::Atom(Atom::Int(-n)),
             Value::Atom(Atom::Float(f)) => Value::Atom(Atom::Float(-f)),
