@@ -1,3 +1,68 @@
+## 2026-12-14 — Rendered Briev loses component node dispatch (OPEN)
+
+Found while building the [README thermal monitor](examples/readme/thermal-monitor.rbv).
+[SPEC §21.4](spec/SPEC.md#214-directives) describes reactive component nodes as
+participating in the same concurrency rules as view event handlers.
+
+Save this as `sensor-node.rbv` and run
+`./target/debug/brievc build sensor-node.rbv --out /tmp/briev-sensor-node`.
+
+```briev
+obj Sensor {
+    reading: Int;
+    alarm: Bool;
+
+    txn advance [reading < 75][reading == 82] {
+        reading = 82;
+        term;
+    }
+
+    node latch [reading >= 75 && !alarm][alarm] {
+        alarm = true;
+        term;
+    }
+}
+
+render Sensor {
+    <p b-text="reading"></p>
+    <output b-show="alarm">Latched</output>
+    <button b-trigger:click="advance">Next sample</button>
+}
+
+let station: Sensor = Sensor { reading: 61, alarm: false };
+<view><station /></view>
+```
+
+Open `/tmp/briev-sensor-node/sensor-node.html` in Chromium and click **Next sample**.
+The reading changes from 61 to 82. The `latch` guard is then true, so the node
+should fire and display **Latched**. On the local `07ad74167` baseline build,
+the badge stayed hidden after the click and a 500 ms wait. The build succeeded
+with this warning:
+
+```text
+warning: transaction 'latch_station' is never dispatched — plain top-level txns do not fire in the tick loop.
+```
+
+**Related code-generation failure.** Move `latch` outside `obj Sensor`, after
+the declaration of `station`, and qualify its field accesses:
+
+```briev
+node latch [station.reading >= 75 && !station.alarm][station.alarm] {
+    station.alarm = true;
+    term;
+}
+```
+
+Building that variation exits 101 and reports
+`field access '.reading' on non-struct type 'Int' reached codegen`. The two
+variants share a reproducer. Their underlying causes have yet to be established.
+
+A regression check should click **Next sample** and observe both 82 and the
+visible latch for the member-node case. The top-level case needs a separate
+check for qualified field reads and writes through the mounted instance.
+The README example currently latches the alarm in the transactions that
+update the reading and threshold.
+
 ## 2026-12-13 — two compiler defects surfaced by the scratch-path sweep (OPEN, pre-existing)
 
 Both suites are outside `QUICK_INTEGRATIONS`, so nothing compiled them per commit;
