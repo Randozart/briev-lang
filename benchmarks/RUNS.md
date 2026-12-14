@@ -44,3 +44,16 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-13T16:45:04+01:00 | 80d3432b1-dirty | gate:quick | fail | 4391/4476 tests, runner=nextest | target/gate-results/20261213T153428Z-8df3d0f3ffea/manifest.json |
 | 2026-12-13T17:05:30+01:00 | 65166507c-dirty | gate:quick | pass | 4476/4476 tests, runner=nextest | target/gate-results/20261213T154855Z-04b23f08a262/manifest.json |
 | 2026-12-13T17:08:10+01:00 | 65166507c-dirty | gate:quick | pass | 4476/4476 tests, runner=nextest | target/gate-results/20261213T155150Z-9532e845eb6c/manifest.json |
+| 2026-12-13T18:27:51+01:00 | ca6f88092-dirty | gate:quick | fail | 4398/4480 tests, runner=nextest | target/gate-results/20261213T170811Z-b4b01aded13e/manifest.json |
+| 2026-12-13T18:27:54+01:00 | ca6f88092-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T170815Z-50130daf78a6/manifest.json |
+| 2026-12-13T18:50:54+01:00 | d0f2fc15f-dirty | gate:quick | fail | 4398/4480 tests, runner=nextest | target/gate-results/20261213T173107Z-dc8986058fba/manifest.json |
+| 2026-12-13T18:51:00+01:00 | d0f2fc15f-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T173111Z-fde12f6b5538/manifest.json |
+| 2026-12-13T19:13:34+01:00 | f51e34b3f-dirty | gate:quick | fail | 4396/4480 tests, runner=nextest | target/gate-results/20261213T175359Z-ffd825b85e31/manifest.json |
+| 2026-12-13T19:13:39+01:00 | f51e34b3f-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T175403Z-518f5eb1b5a8/manifest.json |
+| 2026-12-13T19:47:10+01:00 | b7140ae4b-dirty | gate:quick | fail | 4397/4480 tests, runner=nextest | target/gate-results/20261213T182503Z-dcc23586e9df/manifest.json |
+| 2026-12-13T19:47:16+01:00 | b7140ae4b-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T182507Z-bceacdb0da0e/manifest.json |
+| 2026-12-13T20:29:23+01:00 | 223796865-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T190757Z-4dacfac92157/manifest.json |
+| 2026-12-13T20:29:24+01:00 | 223796865-dirty | gate:quick | fail | 4398/4480 tests, runner=nextest | target/gate-results/20261213T190755Z-6e978aa76b8e/manifest.json |
+| 2026-12-13T20:42:31+01:00 | eae22d689-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T193042Z-a7c0ddcff0df/manifest.json |
+| 2026-12-13T21:39:05+01:00 | 6093150bd-dirty | gate:quick | fail | 4398/4480 tests, runner=nextest | target/gate-results/20261213T202543Z-f5a17e33d6c9/manifest.json |
+| 2026-12-13T22:12:31+01:00 | c790c2d16-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T205930Z-4c3f90bf54d6/manifest.json |
