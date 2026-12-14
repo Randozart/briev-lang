@@ -216,3 +216,9 @@ for the tier.
 `cross_target_baseline`), then the three known codegen ones already in BUGS.md
 (`@str.46`, `list_int_each_wasm`, `StringData#`), then the environment-dependent
 rows that need a recorded baseline rather than a fix.
+
+**Successor.** This plan is a record of what landed. The outstanding work it left
+behind — including the T1 rows above, the `analyze_with_loops` split that unblocks
+#236, the orphan defects in BUGS.md, and the decision-blocked issues — is
+registered with evidence, first steps and closing gates in
+`2026-12-14-followups.md`. Add new rows there, not here.
