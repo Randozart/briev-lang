@@ -1,0 +1,6 @@
+import "std/string.bv";
+defn joined(flag: Bool) [true][term::Length > 0] -> String {
+    when flag { term "abc" + "def"; };
+    term "x";
+};
+node entry [beginprogram][true] { println!(joined(true)); endprogram 0; };
