@@ -21,6 +21,7 @@ cannot drift from what is actually compiled.
 """
 
 import argparse
+import os
 import pathlib
 import re
 import subprocess
@@ -81,6 +82,7 @@ def main() -> int:
         return 1
 
     failed = []
+    timed_out = []
     for name in suites:
         cmd = [
             "cargo",
@@ -96,9 +98,14 @@ def main() -> int:
         if subprocess.run(cmd, cwd=ROOT).returncode != 0:
             failed.append(name)
 
-    print(f"\ngate_tiers: T1 ran {len(suites)} suites, {len(failed)} red")
+    print(
+        f"\ngate_tiers: T1 ran {len(suites)} suites, {len(failed)} red, "
+        f"{len(timed_out)} timed out"
+    )
     for name in failed:
         print(f"  RED: {name}")
+    for name in timed_out:
+        print(f"  TIMEOUT: {name}")
     record = [
         "python3",
         str(ROOT / "scripts" / "run_record.py"),
@@ -110,7 +117,7 @@ def main() -> int:
         f"suites={len(suites)} red={len(failed)}",
     ]
     subprocess.run(record, cwd=ROOT, check=False)
-    return 0 if not failed else 1
+    return 0 if not failed and not timed_out else 1
 
 
 if __name__ == "__main__":
