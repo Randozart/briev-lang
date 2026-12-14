@@ -36,6 +36,14 @@ The first pair of brackets on `increment` gives its guard. The second gives its 
 
 That distinction matters to me. The goal tells you where the work is going, even when getting there takes several firings. [Language specification](spec/SPEC.md) · [Topology over Timing](PRAXIS.md)
 
+### A thermal monitor in the browser
+
+The replay hits 82 °C against a 75 °C threshold. The next sample cools down, but the alarm stays latched until you acknowledge it. The Briev source holds the alarm rule and binds the badge and button to the same state.
+
+[![Aetherskiff-highlighted Briev source next to the running thermal monitor, showing an 82 °C reading above the 75 °C threshold and a latched alarm](assets/screenshots/thermal-monitor.png)](examples/readme/thermal-monitor.rbv)
+
+[View the full source, including the replay, markup, and CSS](examples/readme/thermal-monitor.rbv).
+
 ## Try it
 
 The commands below were tested on Linux. For a fresh checkout, the [CI setup](.github/actions/compiler-tools/action.yml) lists the Rust, LLVM and solver tools used to build and test the compiler.
@@ -56,6 +64,12 @@ For the web version, try the counter already in the repository. Its state starts
 ```
 
 Open `target/demo/web/counter.html` in a browser. The first **+** should take the seeded counter from five to six. There’s a second counter on the page so you can see what happens to the other instance when you click.
+
+To try the thermal monitor, build it and open `target/demo/web/thermal-monitor.html` in a browser. Select **Next sample** twice to cross the threshold and cool back down, then select **Acknowledge** to clear the alarm. You can also move the threshold or play the replay continuously.
+
+```sh
+./target/release/brievc build examples/readme/thermal-monitor.rbv --out target/demo/web
+```
 
 For a GPU example, try two nodes with opposing guards. One fills its array while the other stays quiet.
 
