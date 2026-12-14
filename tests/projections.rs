@@ -16,7 +16,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Build and run one program, returning its stdout.
@@ -88,4 +88,48 @@ node main [beginprogram][true] {
     // Non-vacuous: the byte was actually read (65 == 'A'), so the comparison
     // cannot pass on two empty outputs.
     assert_eq!(projected.trim(), "65", "the first byte of \"AB\" is 'A'");
+}
+
+#[test]
+fn string_projection_agrees_in_interpreted_and_native_execution() {
+    let name = "string_projection_abi";
+    let source = r#"
+defn literal_layout(s: String) -> Bool {
+    let p: Int = StringData#(s) as Int;
+    let header: Int = (s as Data) as Int;
+    term p - header == 8 && StringData#(s) as Int - p == 0 &&
+        Load#(header, 8) == 3 && Load#(p, 1) == 65 &&
+        Load#(p + 1, 1) == 195 && Load#(p + 2, 1) == 169 && Load#(p + 3, 1) == 0;
+};
+defn heap_layout() -> Bool {
+    let header: Int = Alloc#(10) as Int;
+    Store#(header, 1, 8);
+    Store#(header + 8, 65, 1);
+    Store#(header + 9, 0, 1);
+    let s: String = (header as Data) as String;
+    let second: String = (header as Data) as String;
+    let p: Int = StringData#(s) as Int;
+    Store#(p, 66, 1);
+    term p - ((s as Data) as Int) == 8 && Load#(header + 8, 1) == 65 &&
+        Load#(StringData#(second) as Int, 1) == 65 && s == "B";
+};
+defn layout() -> Bool {
+    term literal_layout("Aé") && heap_layout() && Load#(StringData#("") as Int, 1) == 0;
+};
+test string_layout { expect layout(); };
+node main [beginprogram][true] { Print#(layout()); endprogram 0; };
+"#;
+    assert_eq!(stdout_of(name, source).trim(), "true");
+    let file = common::scratch_root("projections").join(format!("{name}.bv"));
+    let result = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("test")
+        .arg(file)
+        .output()
+        .expect("run interpreter tests");
+    assert!(
+        result.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
 }

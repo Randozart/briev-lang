@@ -61,7 +61,7 @@ fn expr_to_value(expr: &Expr) -> Value {
     match expr {
         Expr::Decimal(n) => Value::Atom(Atom::Int(*n)),
         Expr::Float(f) => Value::Atom(Atom::Float(*f)),
-        Expr::Bool(b) => Value::Bits(vec![if *b { 1 } else { 0 }]),
+        Expr::Bool(b) => Value::bits(vec![if *b { 1 } else { 0 }]),
         Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => match expr_to_value(inner) {
             Value::Atom(Atom::Int(n)) => Value::Atom(Atom::Int(-n)),
             Value::Atom(Atom::Float(f)) => Value::Atom(Atom::Float(-f)),

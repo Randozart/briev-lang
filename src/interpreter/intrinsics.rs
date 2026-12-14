@@ -57,25 +57,17 @@ pub fn execute_intrinsic(
             let chars = bytes.iter().filter(|b| (**b & 0xC0) != 0x80).count();
             Ok(Value::int(chars as i64))
         }
-        // 2026-12-11: `StringData#(s)` — the bytes after the length prefix.
-        // The interpreter's heap-backed String uses the SAME [len: i64][bytes]
-        // layout as codegen, so the projection is the address + 8 and the two
-        // lanes agree by construction. A host-bytes value has no address;
-        // materializing one would invent storage the program never allocated,
-        // so it is refused rather than answered with an address that aliases
-        // nothing.
         "StringData#" => {
-            let s = args.first().ok_or_else(|| {
-                crate::errors::RuntimeError::HeapError("StringData# takes one argument".into())
-            })?;
-            match s {
-                Value::Atom(Atom::Int(addr)) if *addr > 0 => Ok(Value::Data((*addr as u64) + 8)),
-                _ => Err(crate::errors::RuntimeError::HeapError(
-                    "StringData# requires a heap-backed String: a host-bytes value has no \
-                     data address"
-                        .into(),
-                )),
-            }
+            let address = match args.first() {
+                Some(Value::Bits(bytes)) => heap.string_address(bytes),
+                Some(Value::Atom(Atom::Int(addr))) if *addr > 0 => *addr as u64,
+                _ => {
+                    return Err(RuntimeError::HeapError(
+                        "StringData# requires a String".into(),
+                    ));
+                }
+            };
+            Ok(Value::Data(address + 8))
         }
         // 2026-08-14 (UOL §6b): the collection-op intrinsic forms — value
         // parity with the codegen's op-member dispatch. A collection is a
@@ -1534,6 +1526,37 @@ mod tests {
     }
 
     #[test]
+    fn string_data_preserves_literal_and_heap_storage() {
+        use crate::ast::Expr;
+        let mut heap = VirtualHeap::new();
+        let data = b"A\0B".to_vec();
+        let mut bindings = std::collections::HashMap::new();
+        let functions = std::collections::HashMap::new();
+        let mut project = |expr| {
+            let value =
+                crate::interpreter::eval_expr(&expr, &mut heap, &mut bindings, &functions).unwrap();
+            execute_intrinsic("StringData#", &[value], &mut heap)
+                .unwrap()
+                .as_i64()
+                .unwrap() as u64
+        };
+        let plain = project(Expr::Quoted(data.clone()));
+        let tagged = project(Expr::TaggedQuotedLiteral(data, "str".into()));
+        assert_eq!(plain, tagged);
+        assert_eq!(plain % 8, 0);
+        assert_eq!(heap.read(plain, 4), Some(b"A\0B\0".as_slice()));
+        assert!(heap.write(plain, b"X").is_err());
+        assert!(heap.free(plain - 8).is_err());
+
+        let header = heap.allocate(10);
+        let handle = Value::int(header as i64);
+        let pointer = execute_intrinsic("StringData#", &[handle], &mut heap).unwrap();
+        assert_eq!(pointer.as_i64(), Some(header as i64 + 8));
+        heap.free(header).unwrap();
+        assert!(heap.read(header + 8, 1).is_none());
+    }
+
+    #[test]
     fn test_string_content_eq_heap_handles() {
         // 2026-08-01 (B1): two equal-content strings at DIFFERENT heap
         // addresses must compare equal (the acceptance case for B1 — address
@@ -1641,7 +1664,7 @@ mod tests {
                 Box::new(Expr::Quoted(b.as_bytes().to_vec())),
             );
             match eval_expr(&expr, &mut heap, &mut bindings, &HashMap::new()).unwrap() {
-                Value::Bits(bytes) => bytes,
+                Value::Bits(bytes) => bytes.to_vec(),
                 other => panic!("expected Bits, got {other:?}"),
             }
         };
@@ -1658,7 +1681,7 @@ mod tests {
         // ~ on content bytes (unary)
         let un = Expr::UnaryOp(UnaryOpKind::BitNot, Box::new(Expr::Quoted(b"a".to_vec())));
         match eval_expr(&un, &mut heap, &mut bindings, &HashMap::new()).unwrap() {
-            Value::Bits(bytes) => assert_eq!(bytes, vec![0x9E]), // ~0x61 = 0x9E
+            Value::Bits(bytes) => assert_eq!(&*bytes, &[0x9E]), // ~0x61 = 0x9E
             other => panic!("expected Bits, got {other:?}"),
         }
     }

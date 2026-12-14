@@ -27,7 +27,7 @@ pub fn eval_expr(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
-    match expr {
+    let mut value = match expr {
         // ── Literals ────────────────────────────────────────────
         Expr::Decimal(n) => Ok(i64_to_bits(*n)),
         Expr::TaggedLiteral(n, _) => Ok(i64_to_bits(*n)),
@@ -39,7 +39,10 @@ pub fn eval_expr(
         Expr::Bool(b) => Ok(Value::Atom(Atom::Bool(*b))),
         Expr::BeginProgram => Ok(Value::Atom(Atom::Bool(true))),
         Expr::Char(c) => Ok(Value::Atom(Atom::Char(*c))),
-        Expr::Quoted(bytes) | Expr::TaggedQuotedLiteral(bytes, _) => Ok(Value::bits(bytes.clone())),
+        Expr::TaggedQuotedLiteral(bytes, tag) if tag == "b" => Ok(Value::bits(bytes.clone())),
+        Expr::Quoted(bytes) | Expr::TaggedQuotedLiteral(bytes, _) => Ok(Value::Bits(
+            super::InlineBytes::new(bytes.clone(), super::ByteOrigin::Literal),
+        )),
         // 2026-09-28 (E3): the `[*]` selector is an electronics-only leaf,
         // eagerly expanded in analysis — never an interpreter value.
         Expr::Wildcard => Err(RuntimeError::TypeError {
@@ -141,76 +144,23 @@ pub fn eval_expr(
             }
             let category = target_protocol_category(ty);
             let cast_result = match category.as_str() {
-                // 2026-11-14 (#96): the String→Data door exposes a real
-                // [length][bytes][NUL] block. Bits are inline interpreter
-                // strings, not pointer bits; fresh_string copies n+1 bytes.
-                // 2026-11-19 (ptr_trickery regression): `Data`-category covers
-                // Ptr too — the casting graph resolves `Ptr<Int>` under the Data
-                // protocol (a pointer IS raw data), and `type_to_protocol`
-                // deliberately declines to special-case Ptr (see its 2026-07-30
-                // comment). A pointer cast must stay a scalar holding the
-                // address: `Value::Data` here made `UART_DR + 4` compare
-                // `Data(..) != Atom(Int(..))` and broke pointer arithmetic in
-                // the reference engine. `Blob` keeps the raw-word door.
-                "Blob" => match &v {
-                    Value::Bits(bytes) => {
-                        // 2026-11-19 (regression follow-up): the block a Data
-                        // word addresses is `[i64 len][bytes][NUL]` — that is
-                        // the layout every consumer assumes (`fresh_string`
-                        // reads `(word as Int) + 8`, the backend stores an i64
-                        // header). This door used to allocate a 1-byte length
-                        // prefix, so `fresh_string("")`'s `Copy#` read at
-                        // offset 8 fell off a 2-byte block. Match the ABI.
-                        let mut data = 0_i64.to_le_bytes().to_vec();
-                        data.extend_from_slice(bytes);
-                        data.push(0);
-                        let addr = heap.allocate(data.len());
-                        heap.write(addr, &data).map_err(|_| {
-                            RuntimeError::HeapError("String→Data storage write failed".into())
-                        })?;
-                        Ok(Value::Data(addr))
+                // Raw-word doors expose the String header. Ptr spellings keep
+                // the scalar path below so ordinary pointer arithmetic works.
+                "Blob" | "Data"
+                    if category == "Blob" || matches!(ty, Type::Custom(n) if n == "Data") =>
+                {
+                    match &v {
+                        Value::Bits(bytes) => Ok(Value::Data(heap.string_address(bytes))),
+                        // 2026-11-19 (issue #137): a binary32-stored float's
+                        // raw word IS the binary32 bit pattern, zero-extended to
+                        // the i64 carrier (the native store-f32/load-i64 ABI);
+                        // binary64 keeps its full pattern.
+                        Value::Atom(Atom::Float32(f)) => Ok(Value::Data(f.to_bits() as u64)),
+                        Value::Atom(Atom::Float(number)) => Ok(Value::Data(number.to_bits())),
+                        Value::Atom(_) => Ok(Value::Data(v.as_i64().unwrap_or(0) as u64)),
+                        _ => Ok(v),
                     }
-                    // 2026-11-19 (issue #137): a binary32-stored float's
-                    // raw word IS the binary32 bit pattern, zero-extended to
-                    // the i64 carrier (the native store-f32/load-i64 ABI);
-                    // binary64 keeps its full pattern.
-                    Value::Atom(Atom::Float32(f)) => Ok(Value::Data(f.to_bits() as u64)),
-                    Value::Atom(Atom::Float(number)) => Ok(Value::Data(number.to_bits())),
-                    Value::Atom(_) => Ok(Value::Data(v.as_i64().unwrap_or(0) as u64)),
-                    _ => Ok(v),
-                },
-                // `Data` ITSELF (`x as Data`) stays the raw-word door — it is
-                // the type the 142 fixture rounds through (`address as Data`,
-                // `number as Data`) and what `fresh_string` depends on:
-                // `(text as Data) as Int` must yield the heap address of the
-                // [i64 len][bytes][NUL] block, because the caller Copy#s from
-                // word+8. A Bits source therefore allocates the block exactly
-                // like the Blob arm (61 -> block at addr, NOT word 61: the old
-                // identity made `as Int` read the CHAR CODE as an address and
-                // every fresh_string after the 142 merge died in Copy#). Only
-                // Ptr spellings keep identity, because the casting graph
-                // resolves Ptr under the Data protocol while the value is
-                // still just an address.
-                "Data" if matches!(ty, Type::Custom(n) if n == "Data") => match &v {
-                    Value::Bits(bytes) => {
-                        let mut data = 0_i64.to_le_bytes().to_vec();
-                        data.extend_from_slice(bytes);
-                        data.push(0);
-                        let addr = heap.allocate(data.len());
-                        heap.write(addr, &data).map_err(|_| {
-                            RuntimeError::HeapError("String→Data storage write failed".into())
-                        })?;
-                        Ok(Value::Data(addr))
-                    }
-                    // 2026-11-19 (issue #137): a binary32-stored float's
-                    // raw word IS the binary32 bit pattern, zero-extended to
-                    // the i64 carrier (the native store-f32/load-i64 ABI);
-                    // binary64 keeps its full pattern.
-                    Value::Atom(Atom::Float32(f)) => Ok(Value::Data(f.to_bits() as u64)),
-                    Value::Atom(Atom::Float(number)) => Ok(Value::Data(number.to_bits())),
-                    Value::Atom(_) => Ok(Value::Data(v.as_i64().unwrap_or(0) as u64)),
-                    _ => Ok(v),
-                },
+                }
                 "Data"
                     if matches!(ty, Type::Applied(base, _) if base == "Ptr")
                         || matches!(ty, Type::Ptr(_) | Type::PtrConst(_)) =>
@@ -639,7 +589,9 @@ pub fn eval_expr(
                 *value, unit,
             )))
         }
-    }
+    }?;
+    heap.refresh_bytes(&mut value)?;
+    Ok(value)
 }
 
 /// 2026-08-09 (Phase 10): `spawn defn(args)` — a TASK spawn evaluated inline.
@@ -948,39 +900,15 @@ fn call_user_fn(
     })
 }
 
-/// 2026-10-20 (interpreter parity trio): the Blob→String door —
-/// `(addr as Data) as String` views a `[len: i64][bytes]` heap buffer (the
-/// String representation) as a String value. The backend reinterprets the
-/// pointer; the interpreter reads the bytes into a Value::Bits, which is
-/// observably equivalent for the reference engine. A non-address or
-/// unreadable location yields the empty string (the backend's null-view
-/// behavior).
-fn door_string_from_addr(v: &Value, heap: &crate::interpreter::VirtualHeap) -> Value {
+/// Native briev_bits_to_str copies the length-prefixed payload into a fresh
+/// owned String. Its address is independent of the source buffer.
+fn door_string_from_addr(v: &Value, heap: &VirtualHeap) -> Value {
     let Value::Atom(Atom::Int(addr)) = v else {
         return v.clone();
     };
-    if *addr < 0 {
-        return Value::bits(Vec::new());
-    }
-    let addr = *addr as u64;
-    let Some(len_bytes) = heap.read(addr, 8) else {
-        return Value::bits(Vec::new());
-    };
-    let len = i64::from_le_bytes([
-        len_bytes[0],
-        len_bytes[1],
-        len_bytes[2],
-        len_bytes[3],
-        len_bytes[4],
-        len_bytes[5],
-        len_bytes[6],
-        len_bytes[7],
-    ]);
-    if len < 0 {
-        return Value::bits(Vec::new());
-    }
-    match heap.read(addr + 8, len as usize) {
-        Some(bytes) => Value::bits(Vec::from(bytes)),
+    let address = *addr as u64;
+    match heap.string_payload(address) {
+        Some(bytes) => Value::bits(bytes.to_vec()),
         None => Value::bits(Vec::new()),
     }
 }
@@ -1247,7 +1175,7 @@ fn default_for_type(ty: &crate::ast::Type) -> Value {
             "Float" | "Float32" => Value::Atom(Atom::Float(0.0)),
             _ => Value::Atom(Atom::Int(0)),
         },
-        Type::Bits(_) => Value::Bits(vec![0; ((ty.bit_width() as usize) + 7) / 8]),
+        Type::Bits(_) => Value::bits(vec![0; ((ty.bit_width() as usize) + 7) / 8]),
         _ => Value::Atom(Atom::Int(0)),
     }
 }
@@ -2110,7 +2038,7 @@ fn print_value(value: &Value, heap: &mut VirtualHeap) -> Result<(), RuntimeError
             print!("{}", c);
         }
         Value::Bits(bytes) => {
-            execute_intrinsic("Print#", &[Value::bits(bytes.clone())], heap)?;
+            execute_intrinsic("Print#", &[Value::Bits(bytes.clone())], heap)?;
         }
         _ => {}
     }
@@ -4729,7 +4657,7 @@ defn go() -> Int {
 
     fn sliced_bytes(r: Value) -> Vec<u8> {
         match r {
-            Value::Bits(b) => b,
+            Value::Bits(b) => b.to_vec(),
             other => panic!("expected Bits, got {other:?}"),
         }
     }

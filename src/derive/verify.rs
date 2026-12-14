@@ -261,7 +261,7 @@ fn val_to_expr_output(val: &crate::interpreter::Value) -> Expr {
 fn expr_to_decimal(expr: &Expr) -> crate::interpreter::Value {
     match expr {
         Expr::Decimal(n) => crate::interpreter::Value::Atom(Atom::Int(*n)),
-        Expr::Bool(b) => crate::interpreter::Value::Bits(vec![if *b { 1 } else { 0 }]),
+        Expr::Bool(b) => crate::interpreter::Value::bits(vec![if *b { 1 } else { 0 }]),
         _ => crate::interpreter::Value::Atom(Atom::Int(0)),
     }
 }

@@ -52,11 +52,11 @@ pub fn eval_cast(val: Value, target: &Type) -> Result<Value, RuntimeError> {
         }
         (_, Some("Int" | "UInt" | "Bool")) => {
             let bytes = val.bits_to_vec(8);
-            Ok(Value::Bits(bytes))
+            Ok(Value::bits(bytes))
         }
         (_, Some("String")) => {
             let s = bits_to_string(&val);
-            Ok(Value::Bits(s.into_bytes()))
+            Ok(Value::bits(s.into_bytes()))
         }
         // 2026-09-11 (Phase A4): the Bit cast target is retired; casting to
         // Bits yields the bytes unchanged (the backend's ptrtoint content-view
@@ -65,7 +65,7 @@ pub fn eval_cast(val: Value, target: &Type) -> Result<Value, RuntimeError> {
         (_, Some("Char")) => {
             let code = val.as_i64().unwrap_or(0) as u32;
             let ch = char::from_u32(code).unwrap_or('\0');
-            Ok(Value::Bits((ch as u32).to_le_bytes().to_vec()))
+            Ok(Value::bits((ch as u32).to_le_bytes().to_vec()))
         }
         _ => Ok(val),
     }
@@ -77,14 +77,14 @@ pub fn eval_like(lhs: &Value, rhs: &Value) -> Result<Value, RuntimeError> {
         (Value::Bits(a), Value::Bits(b)) => a == b,
         _ => false,
     };
-    Ok(Value::Bits(vec![if result { 1u8 } else { 0u8 }]))
+    Ok(Value::bits(vec![if result { 1u8 } else { 0u8 }]))
 }
 
 /// Convert value to Vec<u8> of given minimum size (padding with zeros).
 fn value_bits_to_vec(v: &Value, min_len: usize) -> Vec<u8> {
     match v {
         Value::Bits(bytes) => {
-            let mut result = bytes.clone();
+            let mut result = bytes.to_vec();
             while result.len() < min_len {
                 result.push(0);
             }

@@ -374,7 +374,7 @@ fn expr_to_value(expr: &Expr) -> crate::interpreter::Value {
     match expr {
         Expr::Decimal(n) => crate::interpreter::Value::Atom(Atom::Int(*n)),
         Expr::Float(f) => crate::interpreter::Value::Atom(Atom::Float(*f)),
-        Expr::Bool(b) => crate::interpreter::Value::Bits(vec![if *b { 1 } else { 0 }]),
+        Expr::Bool(b) => crate::interpreter::Value::bits(vec![if *b { 1 } else { 0 }]),
         Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => match expr_to_value(inner) {
             crate::interpreter::Value::Atom(Atom::Int(n)) => {
                 crate::interpreter::Value::Atom(Atom::Int(-n))

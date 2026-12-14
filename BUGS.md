@@ -29,7 +29,7 @@ working as designed). Next probe: which register the `%t3` record says i64 for.
 `.rbv` list-each on a wasm target, so it may be the `.rbv` router path rather than
 the collection itself.
 
-## 2026-12-13 — two pre-existing failures found while sweeping test scratch paths (OPEN, not path-related)
+## 2026-12-13 — two pre-existing failures found while sweeping test scratch paths (String projection fixed, timeout recorded)
 
 `interpreter_callable_txn` is not in `QUICK_INTEGRATIONS`, so nothing ran it per
 commit. Running it directly (and identically twice):
@@ -41,12 +41,10 @@ commit. Running it directly (and identically twice):
              data address")
 ```
 
-Both call `StringData#` on a String built from host bytes in a `ByteBuf` literal —
-the interpreter refuses the projection rather than materialising a heap buffer.
-Semantic, unrelated to the scratch-path work that found it. Next probe: whether the
-interpreter's String constructor for a host-bytes value should materialise (Rule 5
-says the interpreter is the reference, so the backend's behaviour is the spec here
-— check what native code does with the same program before changing either).
+**Closed (#246).** Native projection of a literal returns its payload address.
+The interpreter now materialises the same length-prefixed storage and shares it
+with the String→Data cast. Independently constructed Strings keep independent
+storage. The interpreted and native projection fixture checks both cases.
 
 `thread_pin` times out under `timeout 600` on both copies; already recorded in the
 2026-12-10 full-gate baseline entry as an operator-timeout SIGTERM rather than a
