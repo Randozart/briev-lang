@@ -9,6 +9,7 @@
 use super::program::HirProgram;
 use crate::analysis::reclamation::owner_jobs::RootFacts;
 
+mod call_graph;
 mod graph;
 mod walk;
 mod worklist;
@@ -154,7 +155,8 @@ pub fn analyze(
             graph.seed_incoming_storage(owner);
             walk::build_owner(&mut graph, owner);
             graph.solve();
-            let plan = graph.plan();
+            let calls = call_graph::RootCalls::new(&graph);
+            let plan = graph.plan(&calls);
             if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
                 eprintln!(
                     "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
@@ -164,11 +166,10 @@ pub fn analyze(
                     graph.incoming_store_owners
                 );
             }
-            let dependencies = graph
-                .built
-                .iter()
-                .map(|name| (name.clone(), graph.call_closure(name, &Default::default())))
-                .collect();
+            // 2026-12-14 (#236, #250): carry only the resolved components
+            // and built names to the ordered reducer. Keep IDs root-local
+            // until the reducer interns components across independent roots.
+            let dependencies = (calls.dependencies(), graph.built);
             let facts = RootFacts {
                 allocating: graph.owner_allocations.into_keys().collect(),
                 dependencies,
@@ -228,7 +229,7 @@ pub fn analyze(
 
 #[derive(Default)]
 struct Accumulator {
-    dependencies: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    dependencies: call_graph::Dependencies,
     allocating: std::collections::BTreeSet<String>,
     publish_only: std::collections::BTreeSet<String>,
     escape_barriers: std::collections::BTreeSet<String>,
@@ -249,14 +250,13 @@ impl Accumulator {
     fn absorb(
         &mut self,
         owner: &str,
-        facts: RootFacts,
+        facts: RootFacts<(call_graph::RootDependencies, std::collections::BTreeSet<String>)>,
         plan: crate::analysis::reclamation::ReclamationPlan,
         result: &mut crate::analysis::reclamation::ReclamationPlan,
     ) {
         self.allocating.extend(facts.allocating);
-        for (name, calls) in facts.dependencies {
-            self.dependencies.entry(name).or_default().extend(calls);
-        }
+        let (dependencies, built) = facts.dependencies;
+        self.dependencies.absorb(dependencies, &built);
         if plan.regions.contains(owner) {
             result.regions.insert(owner.to_string());
         }
@@ -319,12 +319,7 @@ impl Accumulator {
         let mut allocating = self.allocating;
         allocating.extend(result.regions.iter().cloned());
         allocating.extend(result.barriers.iter().cloned());
-        result.mutating = self
-            .dependencies
-            .into_iter()
-            .filter(|(_, calls)| !calls.is_disjoint(&allocating))
-            .map(|(owner, _)| owner)
-            .collect();
+        result.mutating = self.dependencies.mutating(&allocating);
     }
 }
 

@@ -6,9 +6,9 @@ use std::{sync::mpsc, thread};
 
 /// Only these graph facts survive a root. Drop its working graph on the
 /// worker that allocated it before publishing the result to the reducer.
-pub(crate) struct RootFacts {
+pub(crate) struct RootFacts<D = Vec<(String, BTreeSet<String>)>> {
     pub allocating: Vec<String>,
-    pub dependencies: Vec<(String, BTreeSet<String>)>,
+    pub dependencies: D,
     pub default_encoding_targets: BTreeSet<String>,
     pub publish_exports: BTreeMap<String, BTreeSet<usize>>,
     pub publish_uncovered: BTreeSet<String>,

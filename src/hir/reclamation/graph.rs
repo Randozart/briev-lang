@@ -343,7 +343,7 @@ impl Graph {
         storage::reachable(&self.memory, roots)
     }
 
-    pub(super) fn plan(&self) -> ReclamationPlan {
+    pub(super) fn plan(&self, calls: &super::call_graph::RootCalls<'_>) -> ReclamationPlan {
         let global_roots = self
             .globals
             .values()
@@ -388,7 +388,7 @@ impl Graph {
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
         for (name, callable) in &self.callables {
-            self.classify(name, callable, &mut plan);
+            self.classify(name, callable, calls.reach(name, self), &mut plan);
         }
         plan.publish_sites = self.publish_safety(&escaped);
         plan.closed_regions = self.closed_regions(&plan, &escaped);
@@ -478,14 +478,15 @@ impl Graph {
         name: &str,
         callable: &Callable,
         barriers: &BTreeSet<String>,
+        reach: super::call_graph::Reach,
     ) -> bool {
         if !self.returns_pointer(name) {
             return false;
         }
-        if !self
-            .call_closure(name, &BTreeSet::new())
-            .is_disjoint(&self.unsupported)
-        {
+        if reach.unsupported {
+            return false;
+        }
+        if !reach.allocates {
             return false;
         }
         let owners = self.call_closure(name, barriers);
@@ -515,19 +516,18 @@ impl Graph {
         name: &str,
         callable: &Callable,
         barriers: &BTreeSet<String>,
+        reach: super::call_graph::Reach,
     ) -> bool {
         if !self.self_tail.contains(name) {
             return false;
         }
-        if callable.calls.iter().any(|callee| {
-            callee != name && self.call_closure(callee, &BTreeSet::new()).contains(name)
-        }) {
+        if reach.mutual {
             return false;
         }
-        if !self
-            .call_closure(name, &BTreeSet::new())
-            .is_disjoint(&self.unsupported)
-        {
+        if reach.unsupported {
+            return false;
+        }
+        if !reach.allocates {
             return false;
         }
         let owners = self.call_closure(name, barriers);
@@ -546,17 +546,19 @@ impl Graph {
         self.reachable(incoming).is_disjoint(&allocations)
     }
 
-    fn classify(&self, name: &str, callable: &Callable, plan: &mut ReclamationPlan) {
+    fn classify(
+        &self,
+        name: &str,
+        callable: &Callable,
+        reach: super::call_graph::Reach,
+        plan: &mut ReclamationPlan,
+    ) {
         if plan.barriers.contains(name) {
             return;
         }
-        if callable
-            .calls
-            .iter()
-            .any(|callee| self.call_closure(callee, &BTreeSet::new()).contains(name))
-        {
+        if reach.recursive {
             // 2026-12-05 (#223): mirror of the AST iteration-region branch.
-            if self.iteration_candidate(name, callable, &plan.barriers) {
+            if self.iteration_candidate(name, callable, &plan.barriers, reach) {
                 plan.regions.insert(name.into());
                 plan.iteration_regions.insert(name.into());
                 return;
@@ -569,7 +571,7 @@ impl Graph {
         }
         if self.handle_returns.contains(name) {
             // 2026-12-04 (#221/#220): mirror of the AST transfer branch.
-            if self.transfer_candidate(name, callable, &plan.barriers) {
+            if self.transfer_candidate(name, callable, &plan.barriers, reach) {
                 plan.regions.insert(name.into());
                 plan.transfer_returns.insert(name.into());
                 return;
@@ -580,12 +582,12 @@ impl Graph {
             );
             return;
         }
-        if !self
-            .call_closure(name, &BTreeSet::new())
-            .is_disjoint(&self.unsupported)
-        {
+        if reach.unsupported {
             plan.reasons
                 .insert(name.into(), "callee effects are not classified".into());
+            return;
+        }
+        if !reach.allocates {
             return;
         }
         let owners = self.call_closure(name, &plan.barriers);

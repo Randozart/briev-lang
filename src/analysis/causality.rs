@@ -182,9 +182,9 @@ fn check_cycles(g: &mut CausalGraph) {
     }
 }
 
-/// Tarjan SCC (recursive — node counts are reactive txns per program,
-/// dozens at most). Returns components.
-fn tarjan_scc(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+/// Tarjan components in callee-first order. Use an explicit DFS stack because
+/// ownership graphs can contain long paths of ordinary function calls.
+pub(crate) fn tarjan_scc(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     struct State {
         index: Vec<usize>,
         low: Vec<usize>,
@@ -216,21 +216,34 @@ fn tarjan_scc(n: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
         }
     }
 
-    fn dfs(v: usize, adj: &[Vec<usize>], st: &mut State) {
+    fn discover(v: usize, st: &mut State) {
         st.index[v] = st.counter;
         st.low[v] = st.counter;
         st.counter += 1;
         st.stack.push(v);
         st.on_stack[v] = true;
-        for &w in &adj[v] {
-            if st.index[w] == UNSET {
-                dfs(w, adj, st);
-                st.low[v] = st.low[v].min(st.low[w]);
+    }
+
+    fn dfs(start: usize, adj: &[Vec<usize>], st: &mut State) {
+        discover(start, st);
+        let mut frames = vec![(start, 0)];
+        while let Some(&mut (v, ref mut next)) = frames.last_mut() {
+            if let Some(&w) = adj[v].get(*next) {
+                *next += 1;
+                if st.index[w] == UNSET {
+                    discover(w, st);
+                    frames.push((w, 0));
+                } else {
+                    relax(v, w, st);
+                }
             } else {
-                relax(v, w, st);
+                finalize_component(v, st);
+                frames.pop();
+                if let Some(&(parent, _)) = frames.last() {
+                    st.low[parent] = st.low[parent].min(st.low[v]);
+                }
             }
         }
-        finalize_component(v, st);
     }
 
     let mut st = State {

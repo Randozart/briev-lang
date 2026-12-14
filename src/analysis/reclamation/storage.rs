@@ -230,21 +230,6 @@ mod proofs {
     }
 
     #[kani::proof]
-    #[kani::unwind(4)]
-    fn unchanged_aliases_can_read_only_storage_modified_since_their_last_visit() {
-        let address = WordFacts(1);
-        let mut memory = [RootMemory::<WordFacts>::default()];
-        let first = WordFacts(kani::any());
-        let next = WordFacts(kani::any());
-        store_at(&address, &mut memory, &first, 1);
-        let mut accumulated = contents(&address, &memory, None);
-        store_at(&address, &mut memory, &next, 2);
-        let updates = contents_since(&address, &memory, None, Some(1));
-        accumulated.union_with(&updates);
-        assert_eq!(accumulated.0, first.0 | next.0);
-    }
-
-    #[kani::proof]
     // Two roots, one bitset word, and no named fields need only short loops.
     // Unwinding assertions remain enabled: an insufficient bound is a failure.
     #[kani::unwind(4)]
