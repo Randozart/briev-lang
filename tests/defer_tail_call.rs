@@ -142,3 +142,34 @@ fn tail_call_ir_flushes_defer_after_the_callee() {
         "the defer print must follow the boundary call in @outer_tail:\n{body}"
     );
 }
+
+// 2026-12-14 (#226): a region restore after the self-call defeated LLVM
+// tail elimination. Exercise both the return value and the receiver write.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn publisher_tail_recursion_preserves_receiver_and_finishes() {
+    let source = r#"
+obj P {
+    line: String;
+    defn set_line(v: String) { line = v; };
+};
+
+defn scan(p: P, i: Int, n: Int)
+    [i >= 0]
+    [term >= i]
+    -> Int
+{
+    when i >= n { p.set_line("done"); term i; };
+    term scan(p, i + 1, n);
+};
+
+node main [beginprogram][true] {
+    let p: P = P { line: "" };
+    println!("r " + (scan(p, 0, 3000000) as String));
+    println!(p.line);
+    endprogram 0;
+};
+"#;
+    let (stdout, _) = build_link_run("publisher_tail", source);
+    assert_eq!(stdout, "r 3000000\ndone\n");
+}

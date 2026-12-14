@@ -2,7 +2,7 @@
 //
 // Usage: node benchmarks/rbv_gate.mjs <built.wasm>
 // Exits 0 on pass, 1 on any failure. Instantiated with the browser host
-// imports stubbed (location/navigate/malloc/__web_flush_state) so the router
+// imports stubbed (location/navigate/__web_flush_state) so the router
 // fixture's state + navigation can be observed without a DOM.
 //
 // 2026-10-07 (plan 2026-10-07-web-surface-completion.md, W1): guards the
@@ -18,25 +18,17 @@ if (!wasmPath) {
 }
 const bytes = fs.readFileSync(wasmPath);
 let instance = null;
-let bump = 0;
 let navCalls = [];
 let maxFlushCount = -1;
 
-// Heap grows UPWARD from the end of the initial image (the stack lives in
-// the image and grows down) — every allocation lands in fresh pages.
-function malloc(n) {
-  const need = (Number(n) + 7) & ~7;
-  const mem = instance.exports.memory;
-  if (bump + need > mem.buffer.byteLength) {
-    mem.grow(Math.ceil((bump + need - mem.buffer.byteLength) / 65536) + 1);
-  }
-  const p = bump;
-  bump += need;
-  return p;
-}
+// 2026-12-14: exercise the browser allocator including frees. The runtime
+// grows above the initial image, preserving the module stack and globals.
+const source = fs.readFileSync(new URL('../src/glue/web_heap.js', import.meta.url), 'utf8');
+const { createWebHeap } = await import('data:text/javascript;base64,' + Buffer.from(source + '\nexport { createWebHeap };').toString('base64'));
+const heap = createWebHeap(() => instance.exports.memory);
 function writeStr(s) {
   const enc = new TextEncoder().encode(s);
-  const ptr = malloc(8 + enc.length);
+  const ptr = heap.malloc(8 + enc.length);
   const dv = new DataView(instance.exports.memory.buffer);
   dv.setBigUint64(ptr, BigInt(enc.length), true);
   new Uint8Array(instance.exports.memory.buffer, ptr + 8, enc.length).set(enc);
@@ -55,18 +47,13 @@ const { instance: inst } = await WebAssembly.instantiate(bytes, {
     // (updatesPtr, count) — count only; the gate asserts commits happened,
     // the DOM decode itself is exercised by the shim's own tests.
     __web_flush_state: (updatesPtr, count) => { maxFlushCount = Math.max(maxFlushCount, Number(count)); },
-    malloc: (n) => malloc(n),
-    // WebHeap/LLVM may lower copies and fills to the libc-style imports.
-    memcpy: (dst, src, n) => { new Uint8Array(instance.exports.memory.buffer).copyWithin(Number(dst), Number(src), Number(src) + Number(n)); return dst; },
-    memmove: (dst, src, n) => { new Uint8Array(instance.exports.memory.buffer).copyWithin(Number(dst), Number(src), Number(src) + Number(n)); return dst; },
-    memset: (dst, value, n) => { new Uint8Array(instance.exports.memory.buffer).fill(Number(value), Number(dst), Number(dst) + Number(n)); return dst; },
+    ...heap,
     location: () => writeStr('/'),
     // The browser host import from the router's host module — recorded.
     navigate: (p) => { navCalls.push(readStr(p)); },
   },
 });
 instance = inst;
-bump = instance.exports.memory.buffer.byteLength;
 const ex = instance.exports;
 
 let failures = 0;

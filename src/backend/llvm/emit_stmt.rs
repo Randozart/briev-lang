@@ -3119,7 +3119,7 @@ pub(crate) fn emit_assign_statement(
                     let llvm_ty = backend.llvm_type(&field_ty);
                     let rhs_reg = backend.emit_expr(out, rhs, indent);
                     let ptr = backend.fun.gen_reg();
-                    writeln!(out, "{}{} = inttoptr i64 {} to ptr", indent, ptr, addr).ok();
+                    backend.inttoptr_word(out, indent, &ptr, &addr.to_string());
                     writeln!(
                         out,
                         "{}store volatile {} {}, ptr {}",

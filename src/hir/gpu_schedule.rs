@@ -28,12 +28,16 @@ use crate::hir::expr::{HirExpr, HirExprKind, HirLiteral};
 use crate::hir::program::{HirCallable, HirCallableKind, HirProgram};
 use crate::hir::stmt::{HirStmt, HirStmtKind};
 
-/// The transaction callables the AST schedule sees: bare, non-exported,
+/// The reactive nodes the AST schedule sees: bare, non-exported,
 /// non-sync-wrapped `TopLevel::Transaction` items (sync groups and exports
 /// are separate top-level forms the AST walker does not visit).
 fn schedule_callables(program: &HirProgram) -> impl Iterator<Item = &HirCallable> {
     program.callables.iter().filter(|c| {
-        c.kind == HirCallableKind::Transaction && !c.exported && c.sync_domains.is_empty()
+        c.kind == HirCallableKind::Transaction
+            && c.is_reactive
+            && c.owner.is_none()
+            && !c.exported
+            && c.sync_domains.is_empty()
     })
 }
 

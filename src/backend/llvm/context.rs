@@ -150,6 +150,8 @@ pub struct CompilerContext {
     /// 2026-10-23 (direct tail-loop lowering): defns lowered to an explicit
     /// loop instead of a recursive self-call.
     pub tail_loop: crate::analysis::tail_recursion::TailLoopPlan,
+    /// Direct tail calls whose region restore would otherwise follow the call.
+    pub barrier_loops: std::collections::BTreeSet<String>,
     /// 2026-11-16 (M2 tail-loop owned destruction): per-defn owned (String/
     /// List) loop-carried parameter slots the loop lowering must destroy, from
     /// the owned-storage pass. Also widens `tail_loop_enabled` to owned-carrying
@@ -723,6 +725,7 @@ impl CompilerContext {
             tail_loop: crate::analysis::tail_recursion::TailLoopPlan::default(),
             owned_tail_params: crate::hir::owned_storage::OwnedTailLoopPlan::new(),
             overwrite_loops: Default::default(),
+            barrier_loops: std::collections::BTreeSet::new(),
             iteration_regions: std::collections::BTreeSet::new(),
             closed_iteration_regions: std::collections::BTreeSet::new(),
             enum_lowering: crate::backend::llvm::enum_lowering::EnumLoweringPlan::default(),

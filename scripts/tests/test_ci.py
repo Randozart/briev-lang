@@ -141,8 +141,27 @@ class CompilerArtifactControls(unittest.TestCase):
         self.archive.write_bytes(output.getvalue())
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+class WorkflowControls(unittest.TestCase):
+    def test_default_gates_aggregate_required_jobs(self):
+        """A nested aggregate previously left the workflow with no runnable jobs."""
+        workflow = (SCRIPTS.parent / ".github/workflows/ci.yml").read_text()
+        jobs = workflow.split("\njobs:\n", 1)[1]
+        blocks = {}
+        for line in jobs.splitlines():
+            if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+                current = line.strip()[:-1]
+                self.assertNotIn(current, blocks)
+                blocks[current] = []
+            elif line.startswith("    "):
+                blocks[current].append(line.strip())
+        self.assertIn("gates", blocks)
+        self.assertIn("if: always()", blocks["gates"])
+        needs = [line for line in blocks["gates"] if line.startswith("needs:")]
+        self.assertEqual(len(needs), 1)
+        required = set(blocks) - {"quarantine", "gates"}
+        self.assertTrue({"compiler", "workspace", "counsel"} <= required)
+        names = needs[0].split(":", 1)[1].strip().strip("[]").split(",")
+        self.assertEqual({name.strip() for name in names}, required)
 
     def test_nightly_ast_job_has_the_compiler_before_tests(self):
         """The AST opt-out suite spawns target/release/brievc (the saltpetre
@@ -162,3 +181,7 @@ if __name__ == "__main__":
             wf.index("cargo nextest run --all"),
             "the compiler artifact must be restored before nextest runs",
         )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

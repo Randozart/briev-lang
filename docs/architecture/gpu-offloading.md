@@ -315,3 +315,10 @@ the candidate is discarded and the observed-batch path can learn
 the real sequence. Capture failure also leaves the observed-batch
 path available. Transfers continue to use the prepared port operations.
 [Native usage](../guides/running-abv.md#prepare-once-from-native-briev)
+
+### Host runner roots (#248)
+
+The accelerator schedule and host runner enumerate bare reactive nodes.
+A callable transaction requires a caller to bind its arguments. Importing
+one does not schedule its precondition or body as a separate firing.
+This distinction applies to both AST and typed HIR schedules.

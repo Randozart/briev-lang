@@ -211,10 +211,19 @@ UnlinkAt = { n = 35, hdr = "unlinkat" }
 Wait4 = { n = 260, hdr = "wait4" }
 Write = { n = 64, hdr = "write" }
 
-# Triple prefix -> section. A prefix absent here (e.g. wasm32) has no inline
+# 2026-12-14: the wasm host import observes process termination using
+# exit_group's x86_64 number (tests/wasm32_parity.rs). This is a host
+# protocol, not WASI. Retire when termination has a dedicated import.
+[wasm-host]
+# The single-threaded host has one termination operation for both spellings.
+Exit = { n = 231, hdr = "exit_group" }
+ExitGroup = { n = 231, hdr = "exit_group" }
+
+# Triple prefix -> section. A prefix absent here has no inline
 # syscall ABI: the caller emits an ordinary runtime value, pairing with the
 # `@briev_syscall` C fallback.
 [lookup]
 x86_64 = "x86_64"
 aarch64 = "asm-generic"
 riscv64 = "asm-generic"
+wasm32 = "wasm-host"

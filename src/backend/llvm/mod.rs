@@ -4287,6 +4287,13 @@ impl LlvmBackend {
                 crate::analysis::tail_recursion::build_tail_loop_plan(&reordered_items),
             )
         };
+        // 2026-12-14 (#226): a barrier restore after a recursive call blocks
+        // LLVM tail elimination. Keep one suspension around the proven loop
+        // until the backend can represent cleanup on a tail edge directly.
+        self.ctx.barrier_loops = analysis.reclamation.barriers
+            .intersection(&tail_loop.defns)
+            .cloned()
+            .collect();
         self.ctx.tail_loop = tail_loop;
         // 2026-11-16 (M2): owned loop-carried slots, from the owned-storage
         // pass. Sorted BTreeMap; consumed by `tail_loop_enabled` and the
@@ -8068,7 +8075,7 @@ impl LlvmBackend {
         for (si, s) in self.ctx.string_constants.iter().enumerate() {
             let escaped = escape_llvm_string(s);
             let len = s.len();
-            writeln!(out, "@str.{} = private unnamed_addr constant <{{ i64, [{} x i8] }}> <{{ i64 {}, [{} x i8] c\"{}\\00\" }}>, align 8",
+            writeln!(out, "@str.{} = private unnamed_addr constant <{{ {BOXED_WORD}, [{} x i8] }}> <{{ {BOXED_WORD} {}, [{} x i8] c\"{}\\00\" }}>, align 8",
                 si, len + 1, len, len + 1, escaped).ok();
         }
         if !self.ctx.string_constants.is_empty() {
@@ -8079,7 +8086,7 @@ impl LlvmBackend {
         for (si, bytes) in self.ctx.byte_constants.iter().enumerate() {
             // Explicit i8 array — avoids all C-string escape ambiguity.
             let elems: Vec<String> = bytes.iter().map(|b| format!("i8 {}", *b as i8)).collect();
-            writeln!(out, "@bstr.{} = private unnamed_addr constant <{{ i64, [{} x i8] }}> <{{ i64 {}, [{} x i8] [{}] }}>, align 8",
+            writeln!(out, "@bstr.{} = private unnamed_addr constant <{{ {BOXED_WORD}, [{} x i8] }}> <{{ {BOXED_WORD} {}, [{} x i8] [{}] }}>, align 8",
                 si, bytes.len(), bytes.len(), bytes.len(), elems.join(", ")).ok();
         }
         if !self.ctx.byte_constants.is_empty() {
@@ -8090,10 +8097,10 @@ impl LlvmBackend {
         // i64 slots (0/1), matching the uniform %State slot width of
         // Bool-vector state fields and the runtime helper's ABI.
         for (mi, mask) in self.ctx.mask_constants.iter().enumerate() {
-            let elems: Vec<String> = mask.iter().map(|b| format!("i64 {}", *b as i64)).collect();
+            let elems: Vec<String> = mask.iter().map(|b| format!("{BOXED_WORD} {b}")).collect();
             writeln!(
                 out,
-                "@bmask.{} = private unnamed_addr constant [{} x i64] [{}]",
+                "@bmask.{} = private unnamed_addr constant [{} x {BOXED_WORD}] [{}]",
                 mi,
                 mask.len(),
                 elems.join(", ")
@@ -8298,13 +8305,13 @@ impl LlvmBackend {
         reg: &crate::backend::llvm::TypedRegister,
     ) -> String {
         let llvm_ty = self.llvm_type(&reg.ty);
-        if llvm_ty == "i64" {
+        if llvm_ty == BOXED_WORD {
             return reg.name.clone();
         }
         let r = self.fun.gen_reg();
         match llvm_ty.as_str() {
             "ptr" => {
-                writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, r, reg.name).ok();
+                writeln!(out, "{}{} = ptrtoint ptr {} to {BOXED_WORD}", indent, r, reg.name).ok();
             }
             "float" => {
                 let bits = self.fun.gen_reg();
@@ -8314,15 +8321,15 @@ impl LlvmBackend {
                     indent, bits, reg.name
                 )
                 .ok();
-                writeln!(out, "{}{} = zext i32 {} to i64", indent, r, bits).ok();
+                writeln!(out, "{}{} = zext i32 {} to {BOXED_WORD}", indent, r, bits).ok();
             }
             "double" => {
-                writeln!(out, "{}{} = bitcast double {} to i64", indent, r, reg.name).ok();
+                writeln!(out, "{}{} = bitcast double {} to {BOXED_WORD}", indent, r, reg.name).ok();
             }
             _ => {
                 writeln!(
                     out,
-                    "{}{} = sext {} {} to i64",
+                    "{}{} = sext {} {} to {BOXED_WORD}",
                     indent, r, llvm_ty, reg.name
                 )
                 .ok();

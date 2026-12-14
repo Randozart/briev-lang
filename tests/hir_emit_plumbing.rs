@@ -20,7 +20,11 @@ fn parse(src: &str) -> Vec<TopLevel> {
 // filter — the PR gate covers the HIR path.
 #[test]
 fn analysis_carries_hir() {
-    let src = "obj A { x: Int; };\n\
+    // 2026-12-14: this parser bypasses stdlib loading. Supply the collection
+    // shape so ownership can be derived until this fixture loads the prelude.
+    let src = "struct ListBuffer<T> { data: Ptr<T>; };\n\
+               coll obj List<T> { inner: ListBuffer<T>; };\n\
+               obj A { x: Int; };\n\
                let done: Bool = false;\n\
                node main [done == false][done] {\n\
                  let a: List<A> = [A { x: 1 }];\n\

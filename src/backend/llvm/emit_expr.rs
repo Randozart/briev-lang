@@ -5269,9 +5269,10 @@ impl LlvmBackend {
             if let Some(dev) = self.devices.get(dev_name) {
                 if let Some(f) = dev.fields.iter().find(|f| f.name == *field) {
                     let addr = dev.base_address + f.offset as u64;
-                    let llvm_ty = self.llvm_type(&f.ty);
+                    let field_ty = f.ty.clone();
+                    let llvm_ty = self.llvm_type(&field_ty);
                     let ptr = self.fun.gen_reg();
-                    writeln!(out, "{}{} = inttoptr i64 {} to ptr", indent, ptr, addr).ok();
+                    self.inttoptr_word(out, indent, &ptr, &addr.to_string());
                     writeln!(
                         out,
                         "{}{} = load volatile {}, ptr {}, align 8",
@@ -5280,7 +5281,7 @@ impl LlvmBackend {
                     .ok();
                     return TypedRegister {
                         name: v.to_string(),
-                        ty: f.ty.clone(),
+                        ty: field_ty,
                     };
                 }
             }
@@ -10438,9 +10439,9 @@ impl LlvmBackend {
         // alloca here dangled after return (JSON parse_number via
         // json_value_depth). Sret functions use %enum_out above.
         if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
-            writeln!(out, "{indent}{slot} = call ptr @malloc(i64 {})", words * 8).ok();
+            writeln!(out, "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})", words * 8).ok();
         } else {
-            writeln!(out, "{indent}{slot} = alloca i64, i64 {words}").ok();
+            writeln!(out, "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}").ok();
         }
         slot
     }

@@ -1564,7 +1564,8 @@ impl LlvmBackend {
         // loop scopes its frame per iteration — the lowering IS the
         // iteration-boundary consumer the recursion guard asks for.
         let iteration = self.ctx.iteration_regions.contains(&d.name);
-        if !carrier_eligible && !plain_wasm && !owned_carrying && !iteration {
+        let barrier = self.ctx.barrier_loops.contains(&d.name);
+        if !carrier_eligible && !plain_wasm && !owned_carrying && !iteration && !barrier {
             return false;
         }
         self.ctx.tail_loop.is_lowerable(&d.name)

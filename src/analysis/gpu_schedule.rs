@@ -317,6 +317,16 @@ pub fn fusion_applies(elem: u64, f16_acc: bool) -> bool {
     elem == 4 || (elem == 2 && f16_acc)
 }
 
+/// 2026-12-14 (#248): only reactor nodes have independent firings.
+/// Callable transactions need caller arguments. Keep the same bare-item
+/// scope as accelerator selection until it supports wrapped kernels.
+pub(crate) fn scheduled_nodes(program: &[TopLevel]) -> impl Iterator<Item = &Transaction> {
+    program.iter().filter_map(|item| match item {
+        TopLevel::Transaction(t) if t.is_reactive => Some(t),
+        _ => None,
+    })
+}
+
 pub fn build_schedule(
     program: &[TopLevel],
     accel: &HashMap<String, AccelEntry>,
@@ -324,14 +334,12 @@ pub fn build_schedule(
     f16_acc: bool,
 ) -> GpuSchedule {
     let mut nodes: Vec<(String, BTreeSet<String>, BTreeSet<String>)> = Vec::new();
-    for item in program {
-        if let TopLevel::Transaction(t) = item {
-            let mut r = BTreeSet::new();
-            let mut w = BTreeSet::new();
-            txn_reads(t, accel, &mut r);
-            txn_writes(t, accel, &mut w);
-            nodes.push((t.name.clone(), r, w));
-        }
+    for t in scheduled_nodes(program) {
+        let mut r = BTreeSet::new();
+        let mut w = BTreeSet::new();
+        txn_reads(t, accel, &mut r);
+        txn_writes(t, accel, &mut w);
+        nodes.push((t.name.clone(), r, w));
     }
 
     let mut sched = GpuSchedule::default();
@@ -845,7 +853,7 @@ mod tests {
             TopLevel::Transaction(Transaction {
                 variadic_param: None,
                 name: name.into(),
-                is_reactive: false,
+                is_reactive: true,
                 is_async: true,
                 type_params: vec![],
                 parameters: vec![],
@@ -956,7 +964,7 @@ mod tests {
             TopLevel::Transaction(Transaction {
                 variadic_param: None,
                 name: name.into(),
-                is_reactive: false,
+                is_reactive: true,
                 is_async: true,
                 type_params: vec![],
                 parameters: vec![],
@@ -1046,7 +1054,7 @@ mod tests {
             TopLevel::Transaction(Transaction {
                 variadic_param: None,
                 name: name.into(),
-                is_reactive: false,
+                is_reactive: true,
                 is_async: true,
                 type_params: vec![],
                 parameters: vec![],
@@ -1217,7 +1225,7 @@ mod tests {
             TopLevel::Transaction(Transaction {
                 variadic_param: None,
                 name: name.into(),
-                is_reactive: false,
+                is_reactive: true,
                 is_async: true,
                 type_params: vec![],
                 parameters: vec![],

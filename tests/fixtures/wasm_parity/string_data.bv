@@ -1,0 +1,13 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// 2026-12-14: exercise an address calculation after the String projection.
+// The second byte is 66 on both targets regardless of pointer width.
+let done: Int = 0;
+defn payload_byte(s: String, offset: Int) -> Int {
+    term Load#(StringData#(s) as Int + offset, 1);
+};
+node entry [done == 0][done == 1] {
+    done = 1;
+    endprogram payload_byte("AB", 1);
+};

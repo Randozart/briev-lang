@@ -1582,3 +1582,11 @@ Measured (codebender TUI probe, 40 turns, frozen fixture, interleaved,
 stays barred by i64 aggregate-handle stores into `%State`; closing it needs
 per-site allocation partitioning (plan:
 `docs/plans/2026-12-06-aggregate-return-escape-partition.md`).
+
+### Tail loops across reclamation barriers (#226)
+
+Restoring the region after a recursive call leaves work on the caller's
+stack. For a barrier function already proven eligible for explicit tail
+loop lowering, suspend once before the loop and restore on return. The
+backedge stays inside that scope. A barrier alone never proves tail
+position or permits an unsafe loop-carried slot.

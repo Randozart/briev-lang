@@ -117,6 +117,7 @@ fn build_supported_ops() -> HashSet<String> {
         "Memset#",
         "Len#",
         "Length#",
+        "StringData#",
         "CharCount#",
         "Count#",
         "At#",

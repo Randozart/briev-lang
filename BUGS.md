@@ -1,3 +1,18 @@
+## 2026-12-14 — native recursion and accelerator runner (#226, #248)
+
+Restoring a region after a self-call prevented tail elimination and exhausted
+a 1 MiB stack at three million steps. Lower eligible barrier functions as
+loops within the suspension. The PTX host runner also evaluated uncalled
+prelude transactions as reactor roots, failing on an unbound list method.
+Restrict the schedule and runner to reactive nodes.
+
+## 2026-12-14 — wasm32 string access and termination
+
+StringData# emitted a 64-bit address consumed by 32-bit pointer arithmetic.
+Use the target pointer width while retaining the string header offset.
+Resolve ExitGroup through the wasm host table so exit sends the host
+operation number instead of a string address.
+
 ## 2026-12-14 — countdown exit used a body register and fired on empty loops
 
 LLVM rejected nbody_newton_soa and the reduced countdown_exit fixture. The exit store used the header phi, but the following print resolved a pending iteration value that did not dominate the exit. End iteration facts at the exit. The reduced fixture also printed 0 when the entry condition was false. Guard post-loop effects separately from unconditional cleanup.

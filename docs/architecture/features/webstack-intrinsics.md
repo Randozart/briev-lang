@@ -61,6 +61,7 @@ Some need linear memory management in the JS shim.
 | `Index#` | `getelementptr` + `load` | Linear memory arithmetic + `i32.load` |
 | `Cast#` | `bitcast` / `ptrtoint` / `inttoptr` | WASM reinterpret or no-op |
 | `AddressOf#` | `ptrtoint` | Compile-time resolved or linear memory address |
+| `StringData#` | Payload pointer after the length prefix | Target-width address in linear memory |
 | `Load#` | `inttoptr` + `load` | Linear memory read |
 | `Store#` | `inttoptr` + `store` | Linear memory write |
 | `Malloc#` | `call @malloc` | Requires WASM import — JS shim provides `malloc` |
@@ -81,21 +82,15 @@ Some need linear memory management in the JS shim.
 
 ### Malloc/Free requirements
 
-The JS shim (`dom-shim.mjs`) must provide `malloc` and `free` as WASM imports.
-Without these, `Malloc#` and `Free#` crash at runtime. The shim can use:
+The browser shim and router test use `createWebHeap` from
+`src/glue/web_heap.js`. It supplies allocation, release, resizing, and byte
+operations against the instance memory. A module that imports `free` needs
+that function at instantiation even if no allocation occurs during boot.
 
-```javascript
-// Minimal bump allocator in _buildImports()
-malloc: (size) => {
-  const ptr = this._heapPtr;
-  this._heapPtr += Number(size);
-  return ptr;
-},
-free: (ptr) => { /* no-op for bump allocator */ },
-```
-
-A production WASM allocator (dlmalloc, wee_alloc) can be compiled separately
-and linked at the WASM level via `wasm-ld` — no JS changes needed.
+The single-threaded wasm32 host maps both `Exit` and the prelude’s
+`ExitGroup` to the same termination operation. The host import
+`briev_syscall` receives operation 231 and the exit status. This mapping
+does not enable direct OS calls in web programs.
 
 ## Tier 3: Browser API — Supported via JS Shim Imports
 
@@ -199,14 +194,8 @@ error: Intrinsic 'SysCall#' is not supported by the webstack/WebAssembly backend
 
 No restriction — all intrinsics work as before.
 
-## Summary Table
+## Supported operations
 
-| Tier | Count | Mechanism | Example |
-|------|-------|-----------|---------|
-| 1 — WASM native | 29 | WASM instruction lowering | `Add#`, `Sqrt#`, `Eq#` |
-| 2 — Runtime | 19 | Linear memory + WASM imports | `Malloc#`, `Copy#`, `AtomicLoad#` |
-| 3 — Browser API | 9 | JS shim import stubs | `PrintInt#`, `Time#`, `CpuCount#` |
-| 4 — Unsupported | 18 | Compile-time error | `SysCall#`, `DlOpen#`, `GetEnv#` |
-
-Total: 75 intrinsic variants across all tiers. All 63 registered intrinsics
-plus 12 unregistered-but-referenced variants are categorized.
+The authoritative supported set is `build_supported_ops` in
+`src/backend/webstack/normalizer.rs`. The tables above describe the lowering
+mechanisms. Unlisted operations require explicit backend support.

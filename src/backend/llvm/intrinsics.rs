@@ -1397,7 +1397,7 @@ fn widen_to_i64(backend: &mut LlvmBackend, out: &mut String, reg: &str, indent: 
     }
     let width = format!("i{}", backend.ctx.int_bits);
     let r = backend.fun.gen_reg();
-    writeln!(out, "{}{} = zext {} {} to i64", indent, r, width, reg).ok();
+    writeln!(out, "{}{} = zext {} {} to {BOXED_WORD}", indent, r, width, reg).ok();
     r
 }
 
@@ -1459,12 +1459,12 @@ pub(crate) fn adapt_to_ptr_width(
         //      an identifier load) or a recorded ptr — an ACTUAL pointer
         //      register: ptrtoint to width.
         let recorded = backend.fun.value_llvm_ty.get(&reg.name).cloned();
-        if recorded.as_deref() == Some("i64") {
-            if ity == "i64" {
+        if recorded.as_deref() == Some(BOXED_WORD) {
+            if ity == BOXED_WORD {
                 return reg.name.clone();
             }
             let t = backend.fun.gen_reg();
-            writeln!(out, "{}{} = trunc i64 {} to {}", indent, t, reg.name, ity).ok();
+            writeln!(out, "{}{} = trunc {BOXED_WORD} {} to {}", indent, t, reg.name, ity).ok();
             return t;
         }
         if recorded.as_deref() != Some("ptr") && matches!(reg.ty, crate::ast::Type::Ptr(_)) {
@@ -2038,18 +2038,19 @@ fn emit_string_data(
     indent: &str,
 ) -> BTypedRegister {
     let handle = backend.emit_expr(out, &args[0], indent);
+    // 2026-12-14: the String ABI fixes the byte offset, while the
+    // projected pointer follows the target. Keep this width on the value
+    // until pointer casts consume typed operands directly.
+    let width = backend.ptr_int_ty();
     let gep = backend.fun.gen_reg();
     writeln!(
         out,
-        "{}{} = getelementptr inbounds i8, ptr {}, i64 8",
-        indent, gep, handle.name
+        "{indent}{gep} = getelementptr inbounds i8, ptr {}, {width} 8",
+        handle.name
     )
     .ok();
-    // The backend stores a Ptr<T> value in an i64 register (ptrtoint at the
-    // boundary; `emit_cast` treats Ptr -> Int as an identity for that reason).
-    // Returning a raw `ptr` here breaks that convention: the caller's `as Int`
-    // would be elided and the pointer would land in an `add i64` — invalid IR.
-    writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, v, gep).ok();
+    writeln!(out, "{indent}{v} = ptrtoint ptr {gep} to {width}").ok();
+    backend.fun.record_value_width(v.to_string(), &width);
     BTypedRegister {
         name: v.to_string(),
         ty: Type::ptr(Type::bits(8)),
@@ -3090,7 +3091,7 @@ pub(crate) fn resolve_syscall_number(op: &str, triple: &str) -> Option<i64> {
 ///
 /// 2026-12-09 (syscall-table-config): the triple→section mapping lives in the
 /// `[lookup]` table of `config/syscall-table.toml`. A triple with no mapping
-/// (e.g. wasm32) returns `None` — the caller treats it as an ordinary
+/// (e.g. an unknown target) returns `None` — the caller treats it as an ordinary
 /// runtime-value argument, which pairs with the `@briev_syscall` C fallback.
 fn syscall_table_section(triple: &str) -> Option<&'static str> {
     static TABLE: std::sync::OnceLock<toml::Value> = std::sync::OnceLock::new();
@@ -5228,9 +5229,11 @@ mod syscall_table_tests {
             resolve_syscall_number("Socket", "x86_64-unknown-linux-gnu"),
             Some(41)
         );
-        // Unknown triple: None (the caller emits an ordinary runtime value
+        // Unmapped operation: None (the caller emits an ordinary runtime value
         // arg, pairing with the @briev_syscall C fallback).
         assert_eq!(resolve_syscall_number("Read", "wasm32-unknown-wasi"), None);
+        assert_eq!(quoted_syscall_op(b"Exit", "wasm32-unknown-wasi"), Some(231));
+        assert_eq!(quoted_syscall_op(b"ExitGroup", "wasm32-unknown-wasi"), Some(231));
     }
 
     /// 2026-12-09 (endprogram segfault): the stdlib spells syscalls by op name
@@ -5373,7 +5376,7 @@ mod syscall_table_tests {
             resolve_syscall_number("Openat", "aarch64-unknown-linux-gnu"),
             Some(56)
         );
-        // In the table but on a triple with no mapping (wasm32).
+        // The wasm host has no Read operation.
         assert_eq!(
             resolve_syscall_number("Read", "wasm32-unknown-unknown"),
             None

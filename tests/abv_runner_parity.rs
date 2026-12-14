@@ -750,3 +750,34 @@ fn prepared_stdlib_chain_reuses_buffers_and_rejects_expired_sessions() {
     let output = successful(run_in(dir, &["run", "host.bv", "--out", "native"]));
     assert_eq!(output.lines().last(), Some("8192"));
 }
+
+// 2026-12-14 (#248): a .bv file also loads callable stdlib transactions.
+// They cannot fire independently. Keep the actual host node in the runner.
+#[test]
+fn ptx_program_with_prelude_builds_both_artifacts() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let source = r#"
+const N: Int = 64;
+let i: Int = 0;
+let a: Int[64];
+let b: Int[64];
+
+async accel node k [beginprogram && i < N][i == N] {
+    b[i] = a[i] * 2;
+    i = i + 1;
+    term;
+};
+
+async node r [i == N][true] { endprogram; };
+"#;
+    std::fs::write(dir.join("kernel.bv"), source).unwrap();
+    successful(run_in(
+        dir,
+        &["build", "kernel.bv", "--backend", "ptx", "--accel=force", "--out", "."],
+    ));
+    assert!(dir.join("kernel.ptx").metadata().unwrap().len() > 0);
+    let runner = std::fs::read_to_string(dir.join("kernel_runner.c")).unwrap();
+    assert!(runner.contains("kernel node 'k'"));
+    assert!(runner.contains("host node 'r'"));
+}

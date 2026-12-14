@@ -1190,24 +1190,13 @@ pub fn emit_runner_artifact(
     // one (fallback: declaration order). The author's `phase` scalars become
     // redundant — the DAG orders the launches and the shared device state
     // carries the array flow.
-    let txn_by_name: std::collections::HashMap<&str, &Transaction> = program
-        .iter()
-        .filter_map(|item| {
-            if let TopLevel::Transaction(t) = item {
-                Some((t.name.as_str(), t))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let nodes = crate::analysis::gpu_schedule::scheduled_nodes(program);
+    let txn_by_name: std::collections::HashMap<&str, &Transaction> =
+        nodes.map(|t| (t.name.as_str(), t)).collect();
     let order: Vec<&str> = match schedule {
         Some(s) if !s.order.is_empty() => s.order.iter().map(|n| n.as_str()).collect(),
-        _ => program
-            .iter()
-            .filter_map(|item| match item {
-                TopLevel::Transaction(t) => Some(t.name.as_str()),
-                _ => None,
-            })
+        _ => crate::analysis::gpu_schedule::scheduled_nodes(program)
+            .map(|t| t.name.as_str())
             .collect(),
     };
     for name in order {
