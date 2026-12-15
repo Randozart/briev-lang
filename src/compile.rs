@@ -2510,10 +2510,13 @@ fn codegen(
     let mut analysis = briev_compiler::backend::analyze_program_with_hir(
         items,
         checked_hir,
-        false,
-        briev_compiler::config_tuning::target_settings_for(&tuning_triple).vector_min_width,
-        Some(&*universe),
-        effective_accel_mode,
+        briev_compiler::backend::AnalysisParams {
+            optimize: false,
+            min_width: briev_compiler::config_tuning::target_settings_for(&tuning_triple)
+                .vector_min_width,
+            type_universe: Some(&*universe),
+            accel_mode: effective_accel_mode,
+        },
     );
     if abv.imported && !analysis.accel.is_empty() {
         return Err(

@@ -267,23 +267,33 @@ fn hir_task_segments(
     Some(out)
 }
 
+/// Options shared by the checked-HIR and re-lowering analysis entry points.
+/// 2026-11-08 (attr plan): `accel_mode` is the `--accel` compiler-mode
+/// override (`None` = keyword-marked bodies, try mode).
+pub struct AnalysisParams<'a> {
+    pub optimize: bool,
+    pub min_width: usize,
+    pub type_universe: Option<&'a crate::type_universe::TypeUniverse>,
+    pub accel_mode: Option<crate::analysis::accel::AccelMode>,
+}
+
 pub fn analyze_program(
     items: &[TopLevel],
     optimize: bool,
     min_width: usize,
     type_universe: Option<&crate::type_universe::TypeUniverse>,
-    // 2026-11-08 (attr plan): `--accel` compiler-mode override (None =
-    // keyword-marked bodies, try mode).
     accel_mode: Option<crate::analysis::accel::AccelMode>,
 ) -> AnalysisResults {
     let hir = build_hir(items, type_universe);
     analyze_program_with_prepared_hir(
         items,
         hir,
-        optimize,
-        min_width,
-        type_universe,
-        accel_mode,
+        AnalysisParams {
+            optimize,
+            min_width,
+            type_universe,
+            accel_mode,
+        },
     )
 }
 
@@ -293,38 +303,31 @@ pub fn analyze_program(
 pub fn analyze_program_with_hir(
     items: &[TopLevel],
     hir: crate::hir::HirProgram,
-    optimize: bool,
-    min_width: usize,
-    type_universe: Option<&crate::type_universe::TypeUniverse>,
-    accel_mode: Option<crate::analysis::accel::AccelMode>,
+    params: AnalysisParams<'_>,
 ) -> AnalysisResults {
     #[cfg(debug_assertions)]
     {
-        let fresh = build_hir(items, type_universe);
+        let fresh = build_hir(items, params.type_universe);
         if hir != fresh {
             panic!(
                 "prebuilt HIR does not match the current AST revision; rebuild it after every AST or universe mutation"
             );
         }
     }
-    analyze_program_with_prepared_hir(
-        items,
-        hir,
-        optimize,
-        min_width,
-        type_universe,
-        accel_mode,
-    )
+    analyze_program_with_prepared_hir(items, hir, params)
 }
 
 fn analyze_program_with_prepared_hir(
     items: &[TopLevel],
     mut hir: crate::hir::HirProgram,
-    optimize: bool,
-    min_width: usize,
-    type_universe: Option<&crate::type_universe::TypeUniverse>,
-    accel_mode: Option<crate::analysis::accel::AccelMode>,
+    params: AnalysisParams<'_>,
 ) -> AnalysisResults {
+    let AnalysisParams {
+        optimize,
+        min_width,
+        type_universe,
+        accel_mode,
+    } = params;
     let transition_graph =
         crate::analysis::transition_graph::ReactorTransitionGraph::build(items, &None, &vec![]);
     let empty_dependency_graph = || crate::analysis::dependency_graph::DependencyGraph {
