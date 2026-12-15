@@ -1,3 +1,11 @@
+## 2026-12-15 — RBV field qualification corrupted click targets (#264)
+
+Replacing field names as substrings turned a transaction named `enlarge`
+into `enpanel.large` when mounting a component with a field named `large`.
+Qualification now reads the original directive tokens, resolves a trigger
+target through the transaction map, and resolves field references through
+the instance's field map.
+
 ## 2026-12-15 — static RBV pages bootstrapped a missing browser shim (#265)
 
 A static view could generate an HTML wrapper that called `createApp` or

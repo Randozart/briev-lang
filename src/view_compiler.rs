@@ -21,6 +21,8 @@
 // or embeds the Work.
 
 use crate::ast::{self, Contract, Expr, TopLevel};
+use crate::lexer::Token;
+use logos::Logos;
 use std::collections::{HashMap, HashSet};
 
 const KNOWN_DIRECTIVES: &[&str] = &[
@@ -264,19 +266,13 @@ impl ViewCompiler {
     /// variants (`go` → `go_router`). A plain top-level obj var has no mount
     /// tag to rewrite through, so the analysis supplies the (orig → variant)
     /// pairs and the view layer applies them to the view itself. This is the
-    /// same `replace_directive_value` pass `apply_mount_spec` uses for a
+    /// same directive rewrite `apply_mount_spec` uses for a
     /// mount's fragment — the plain-var view is the fragment.
     pub fn rewrite_top_level_txn_variants(
         html: &str,
         variants: &std::collections::HashMap<String, String>,
     ) -> String {
-        let mut out = html.to_string();
-        let mut pairs: Vec<(&String, &String)> = variants.iter().collect();
-        pairs.sort();
-        for (orig, variant) in pairs {
-            out = Self::replace_directive_value(&out, orig, variant);
-        }
-        out
+        Self::rewrite_directive_values(html, &HashMap::new(), variants)
     }
 
     /// 2026-08-11 (2b2 slice 2a/2b): apply a mount's rewrite SPEC to the raw
@@ -290,13 +286,8 @@ impl ViewCompiler {
         raw: &str,
         spec: &crate::analysis::component_instances::MountSpec,
     ) -> String {
-        let mut html = raw.to_string();
-        for (field, qualified) in &spec.fields {
-            html = Self::replace_directive_value(&html, field, qualified);
-        }
-        for (orig, variant) in &spec.txn_variants {
-            html = Self::replace_directive_value(&html, orig, variant);
-        }
+        let fields = spec.fields.iter().cloned().collect();
+        let html = Self::rewrite_directive_values(raw, &fields, &spec.txn_variants);
         Self::mark_fragment_root(&html, &spec.marker)
     }
 
@@ -331,26 +322,32 @@ impl ViewCompiler {
         fragment.to_string()
     }
 
-    /// 2026-08-11 (2b2 slice 2a/2b): replace `from` → `to` inside DIRECTIVE
-    /// attribute values only (`b-text="..."`, `b-trigger:click="..."`).
-    /// Non-directive attrs and markup text pass through.
-    fn replace_directive_value(html: &str, from: &str, to: &str) -> String {
+    /// 2026-08-11 (2b2 slice 2a/2b): qualify directive values and preserve
+    /// surrounding markup. 2026-12-15 (#264): select field and transaction
+    /// replacements from the original identifiers so they cannot cascade.
+    fn rewrite_directive_values(
+        html: &str,
+        fields: &HashMap<String, String>,
+        transactions: &HashMap<String, String>,
+    ) -> String {
         let mut out = String::with_capacity(html.len());
         let mut scan = 0;
         while let Some(rel) = html[scan..].find("=\"") {
             let pos = scan + rel;
-            let window_start = pos.saturating_sub(32);
-            let window = &html[window_start..pos];
+            let window = &html[scan..pos];
             let attr_name = &window[window
                 .rfind([' ', '<', '>', '\n', '\t'])
                 .map(|i| i + 1)
                 .unwrap_or(0)..];
-            if attr_name.starts_with("b-") {
+            if KNOWN_DIRECTIVES
+                .iter()
+                .any(|directive| attr_name.starts_with(directive))
+            {
                 out.push_str(&html[scan..pos + 2]);
                 let after = &html[pos + 2..];
                 if let Some(end) = after.find('"') {
-                    let value = &after[..end];
-                    out.push_str(&value.replace(from, to));
+                    let trigger = Self::trigger_scope_and_prefix(attr_name).is_some();
+                    rewrite_binding_names(&after[..end], trigger, fields, transactions, &mut out);
                     out.push('"');
                     scan = pos + 2 + end + 1;
                 } else {
@@ -1832,6 +1829,43 @@ impl ViewCompiler {
     }
 }
 
+/// Qualify source names. The first token in a trigger names its
+/// transaction. Its arguments can still refer to instance fields.
+fn rewrite_binding_names(
+    value: &str,
+    trigger: bool,
+    fields: &HashMap<String, String>,
+    transactions: &HashMap<String, String>,
+    out: &mut String,
+) {
+    let mut copied = 0;
+    for (index, (token, span)) in Token::lexer(value).spanned().enumerate() {
+        if token.is_err() {
+            continue;
+        }
+        if binding_member_suffix(&value[..span.start]) {
+            continue;
+        }
+        let names = if trigger && index == 0 {
+            transactions
+        } else {
+            fields
+        };
+        let Some(replacement) = names.get(&value[span.clone()]) else {
+            continue;
+        };
+        out.push_str(&value[copied..span.start]);
+        out.push_str(replacement);
+        copied = span.end;
+    }
+    out.push_str(&value[copied..]);
+}
+
+fn binding_member_suffix(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    prefix.ends_with('.') || prefix.ends_with("::")
+}
+
 fn after_item_name(s: &str) -> Option<(&str, &str)> {
     let end = s.find(|c: char| !c.is_alphanumeric() && c != '_')?;
     Some((&s[..end], &s[end..]))
@@ -2559,6 +2593,40 @@ mod tests {
     }
 
     // ── 2026-08-11 (Phase 2b, SPEC 21.3): component fragment mounting ──
+
+    #[test]
+    fn component_qualification_resolves_original_binding_identifiers() {
+        let compiler = ViewCompiler::new();
+        let spec = crate::analysis::component_instances::MountSpec {
+            component: "Reader".into(),
+            index: 0,
+            marker: "panel".into(),
+            fields: vec![("large".into(), "panel.large".into())],
+            txn_variants: HashMap::from([
+                ("enlarge".into(), "enlarge_panel".into()),
+                ("large_enough".into(), "large_enough_panel".into()),
+                ("enlargement".into(), "enlargement_panel".into()),
+            ]),
+        };
+        let html = compiler.apply_mount_spec(
+            r#"<section>É<button b-trigger:click="enlarge(large)" title="large">Go</button>
+                <button b-trigger:click="large_enough">Go</button>
+                <button b-trigger:click="enlargement">Go</button>
+                <p b-show="large" b-text="large::Length">large</p></section>"#,
+            &spec,
+        );
+        for expected in [
+            "enlarge_panel(panel.large)",
+            "large_enough_panel",
+            "enlargement_panel",
+            r#"title="large""#,
+            r#"b-show="panel.large""#,
+            "panel.large::Length",
+            ">large</p>",
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+    }
 
     #[test]
     fn component_tag_mounts_render_block() {
