@@ -5101,6 +5101,42 @@ host) is a swappable convenience, NOT load-bearing — the seam works without it
 and an app can route with a plain `<a href>` to a sibling's `<stem>.html`. See
 `docs/architecture/web-routing-boundary.md` for the full derivation.
 
+#### Authored document head
+
+**Planned (#267).** An RBV document may contain one top-level `<head>` block
+alongside its `<view>` and optional `<style>` blocks. The build inserts its
+entries into the initial HTML head in bundled and split output.
+
+```html
+<head>
+    <title>Contracts — Learn Briev</title>
+    <meta name="description" content="Write contracts for reactive nodes.">
+    <link rel="canonical" href="https://briev.randoz.art/learn/contracts.html">
+    <link rel="icon" href="../assets/briev.svg">
+    <meta property="og:image" content="https://briev.randoz.art/assets/contracts-preview.png">
+</head>
+```
+
+The block accepts a text-only `<title>`, descriptive `<meta>` entries with
+`name` or `property` and `content`, and `<link>` entries for canonical URLs
+and icons. The build validates each entry and escapes text and attributes
+when emitting HTML. An authored title takes precedence over the generated
+title. The compiler supplies the charset and default viewport. A second
+head, title, or canonical link, a reserved metadata entry, or an unsupported
+element or attribute produces a source-located error. Repeated icons retain
+source order. Styles belong to `<style>`.
+
+#### Static publication
+
+**Planned (#268).** Projects may opt into static publication in
+`folio.toml`. `[web.pages]` continues to map page identities to input files.
+The publish configuration declares output paths and copies only listed
+assets and explicit downloads. `brievc web <dir>` stages the site,
+checks local page, fragment, and asset references and output collisions,
+then replaces the previous publish directory after validation succeeds.
+External links require no network request. The declared output map supplies
+public paths. Page keys continue to identify pages.
+
 ### 21.2 View attachment
 
 ```briev
@@ -5163,7 +5199,7 @@ stale.
 
 ### 21.4 Directives
 
-The view directives use the `b-` prefix (**binding**): each directive binds a
+Runtime view directives use the `b-` prefix (**binding**): each directive binds a
 signal, event, or transaction to an element. The prefix is a compiler-side
 parsing convention — the `b-*` attributes are legal HTML attribute names and
 are emitted verbatim into the rendered page (inert in the browser; the shim
@@ -5222,9 +5258,35 @@ Reactive component nodes and view-event handlers obey the same no-implicit-concu
 
 The compiler resolves `b-bind:value`'s writer at build time: the target must be written by exactly one transaction (from the transition-graph write sets), and that transaction must take exactly one parameter — the input value is marshalled by that parameter's type. No writer, multiple writers, or a wrong-arity writer is a compile error, never an inert input.
 
+#### Markdown inclusion
+
+**Planned (#269).** `b-markdown` fills an empty view element at build time.
+Its value is a literal local file path relative to the containing RBV
+source, with an optional heading fragment. A fragment selects the heading
+and its section through the next heading of equal or higher rank.
+
+```html
+<section b-markdown="../learn-briev/02-contracts.md"></section>
+```
+
+The build tracks included files as dependencies and reports missing files
+or headings at the referring directive. Rendering preserves Unicode,
+generates stable heading IDs, and supports tables, lists, relative links,
+and fenced code in the initial HTML. The renderer escapes raw HTML and
+preserves code literally. Generated content supplies inert document markup
+and is excluded from directive discovery. Colliding heading IDs produce a
+diagnostic. An explicit prefix can give repeated content distinct IDs.
+
+Relative references inside an include resolve from the Markdown file. A
+standalone build rebases local links to its output document. In publish
+mode, the tool uses the declared destination map and diagnoses local
+references with no published destination. The renderer validates URL
+schemes before emitting links and images. Authored reactive bindings beside
+the included content retain their normal behavior.
+
 ### 21.5 View expressions
 
-Every directive expression is canonical Briev, not a JavaScript-like mini-language. Ternaries and brace object literals are invalid.
+Runtime directive expressions use Briev syntax. Ternaries and brace object literals are invalid.
 
 View expressions are pure/read-only. Mutation, FFI, allocation, and spawning occur only in explicit event handlers or compiler-managed component lifecycle.
 
