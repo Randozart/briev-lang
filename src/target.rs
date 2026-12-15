@@ -502,7 +502,7 @@ plugins = ["prelude-web"]
 [".abv"]
 backend = "spirv"
 defaults = []
-plugins = ["prelude", "execute-many"]
+plugins = ["prelude", "print", "execute-many"]
 
 # 2026-09-21 (bad-dialect plan): .bad — Briev Assembly Dialect.
 [".bad"]

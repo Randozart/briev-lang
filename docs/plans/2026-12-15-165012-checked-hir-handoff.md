@@ -28,8 +28,8 @@ Centralize checked HIR construction (lower, reject frontend gaps, annotate types
 ## Scope and documentation
 
 `src/hir/lower.rs`, `src/hir/mod.rs`, `src/backend/mod.rs`, `src/compile.rs`,
-`src/pipeline.rs`, `src/test_engine.rs`, `tests/plugin_pipeline.rs`,
-`tests/hir_verify_negatives.rs`, `config/targets.dbvl`,
+`src/pipeline.rs`, `src/test_engine.rs`, `src/target.rs`,
+`tests/plugin_pipeline.rs`, `tests/hir_verify_negatives.rs`, `config/targets.dbvl`,
 `docs/architecture/ir-layers-and-naming.md`, `docs/architecture/agent-reference.md`
 and `BUGS.md`.
 
@@ -58,6 +58,8 @@ existing tuple API. Check-mode HIR validation exposed an unexpanded
 `println!` in `examples/gpu/saxpy.abv`: the `.abv` frontend omitted the
 `print` plugin. Enabling print expansion for `.abv` keeps the same checked-HIR
 contract on accelerator sources and fixes default builds of that fixture.
+The frozen targets-TOML parity golden follows the intentional plugin-list
+change.
 
 The final gate manifest, logs, determinism/parity output and Praetor baseline
 comparison are stored under `/tmp/briev-checked-hir.bFTsuM`.
