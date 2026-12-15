@@ -1334,7 +1334,50 @@ pub fn module_plugin_factory(
     })
 }
 
+/// A final typed program together with the checked semantic HIR built from
+/// that exact AST revision. Late AST mutations require a fresh value.
+pub struct CheckedProgram {
+    pub items: Vec<TopLevel>,
+    pub universe: TypeUniverse,
+    pub hir: crate::hir::HirProgram,
+}
+
+impl CheckedProgram {
+    pub fn from_typed(items: Vec<TopLevel>, universe: TypeUniverse) -> Result<Self, String> {
+        let hir = crate::hir::lower_checked_typed(&items, &universe)?;
+        Ok(Self {
+            items,
+            universe,
+            hir,
+        })
+    }
+}
+
 pub fn compile_to_typed(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
+    compile_to_typed_frontend(file_path, source, opts)
+}
+
+/// Test/VM entrypoint: return both the typed AST and the checked semantic HIR
+/// constructed for that exact revision.
+pub fn compile_to_typed_checked(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+) -> Result<CheckedProgram, String> {
+    let (items, universe) = compile_to_typed_frontend(file_path, source, opts)?;
+    CheckedProgram::from_typed(items, universe).map_err(|error| {
+        format!(
+            "cannot build the checked semantic HIR for '{}': {error}",
+            file_path
+        )
+    })
+}
+
+fn compile_to_typed_frontend(
     file_path: &str,
     source: &str,
     opts: &BuildOptions,
@@ -1624,6 +1667,15 @@ fn parse_and_check_with_abv(
     for strand_warning in crate::analysis::strand::analyze(&items) {
         eprintln!("warning: {strand_warning}");
     }
+    // `check` is an acceptance frontend: validate that the exact typed
+    // revision can produce a checked semantic HIR. Do not invent facts here;
+    // this is the same constructor used by build and test.
+    crate::hir::lower_checked_typed(&items, &universe).map_err(|error| {
+        format!(
+            "cannot build the checked semantic HIR for '{}': {error}",
+            file_path
+        )
+    })?;
     Ok((items, universe))
 }
 
@@ -1918,6 +1970,19 @@ mod tests {
         assert_eq!(warnings.len(), 1, "one unclaimed-key warning: {warnings:?}");
         assert!(warnings[0].contains("ghost_key"));
         assert!(!warnings[0].contains("readonly"));
+    }
+
+    #[test]
+    fn abv_frontend_enables_print_macro_expansion() {
+        let opts = BuildOptions {
+            file_path: "kernel.abv".to_string(),
+            ..BuildOptions::default()
+        };
+        let manager = build_plugin_manager("kernel.abv", &opts).expect("plugin manager");
+        assert!(
+            manager.enabled_only().iter().any(|name| name == "print"),
+            "the accelerator frontend must expand print!/println! before checked HIR"
+        );
     }
 
     #[test]

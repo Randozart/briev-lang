@@ -1290,6 +1290,17 @@ fn compile_program(
     let collection_string_iterables = compiled_view.collection_string_iterables.clone();
     let collection_struct_iterables = compiled_view.collection_struct_iterables.clone();
     let view_signals = view_root_signals(&view_bindings);
+    // Every build-time AST mutation (including layout optimization and web
+    // component expansion) has now happened. Build the checked semantic HIR
+    // once for this final revision and hand that exact program to analysis.
+    // A debug analysis re-lowers and rejects a mismatched handoff.
+    let checked_hir =
+        briev_compiler::hir::lower_checked_typed(&items, &universe).map_err(|error| {
+            format!(
+                "cannot build the checked semantic HIR for '{}': {error}",
+                file_path
+            )
+        })?;
 
     // ── Code generation ───────────────────────────────────────────────
     // 2026-07-23: Check if any glue target requests native module init.
@@ -1311,6 +1322,7 @@ fn compile_program(
     let (codegen_output, ext) = codegen(
         &items,
         &mut universe,
+        checked_hir,
         AbvCodegen {
             capture: capture_abv.as_deref_mut(),
             imported: resolver.accelerated_module.is_some(),
@@ -2317,6 +2329,7 @@ impl AbvCodegen<'_> {
 fn codegen(
     items: &[briev_compiler::ast::TopLevel],
     universe: &mut TypeUniverse,
+    checked_hir: briev_compiler::hir::HirProgram,
     abv: AbvCodegen<'_>,
     opts: &BuildOptions,
     alloc_strategies: std::collections::HashMap<
@@ -2494,8 +2507,9 @@ fn codegen(
     let effective_accel_mode = opts
         .accel_mode
         .or_else(|| abv_accel_default(&opts.file_path));
-    let mut analysis = briev_compiler::backend::analyze_program(
+    let mut analysis = briev_compiler::backend::analyze_program_with_hir(
         items,
+        checked_hir,
         false,
         briev_compiler::config_tuning::target_settings_for(&tuning_triple).vector_min_width,
         Some(&*universe),

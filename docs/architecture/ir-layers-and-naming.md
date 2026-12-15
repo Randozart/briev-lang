@@ -134,10 +134,17 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   `$(Typed)` `EmitInfo$` proves live-AST stage execution. See
   `tests/plugin_pipeline.rs`.
 
-The Typed audit and Typed snapshot share one HIR lowering of the final
-checked AST when either diagnostic is enabled. Later AST transformations
-produce a different program revision, so Provenanced snapshots and backend
-analysis lower that revision independently.
+After Typed, a semantic consumer builds HIR through
+`hir::lower_checked_typed`, which rejects unresolved frontend nodes,
+annotates expression types and cast paths, and verifies both structural and
+typed invariants. Build constructs one checked HIR after its last AST
+mutation (including layout optimization and web component expansion) and
+passes that exact program to backend analysis. Check and test validate their
+final revisions through the same constructor. Debug analysis re-lowers and
+rejects a supplied HIR that does not match the current AST revision, so a
+late edit cannot silently leave stale facts in use. The Typed audit and
+snapshot still share one lowering for the Typed revision; the Provenanced
+snapshot remains an explicit labelled snapshot of that point in the build.
 
 ## 6. Emission shape (post-flip)
 

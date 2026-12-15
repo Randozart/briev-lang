@@ -1,3 +1,11 @@
+## 2026-12-15 — accelerator print macros reached codegen unresolved
+
+The `.abv` frontend omitted the `print` plugin even though accelerator host
+nodes use `println!`. Plain check could accept the unresolved intercept,
+while emission would reject one that reached codegen. Enable print expansion
+on the accelerator frontend before checked HIR; `examples/gpu/saxpy.abv` now
+passes both check and default build.
+
 ## 2026-12-15 — Typed edits bypassed software hold
 
 All three frontends accepted a Typed replacement that cleared an indicator

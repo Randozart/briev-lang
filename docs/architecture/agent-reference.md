@@ -629,6 +629,21 @@ fallbacks alone cannot establish that a module emits independently of AST.
 See the [coverage report plan](../plans/2026-12-15-123806-llvm-hir-coverage-report.md)
 for the baseline and controls.
 
+### Checked semantic HIR
+
+`hir::lower_checked_typed` is the single checked-HIR constructor. It lowers
+the AST, rejects unresolved frontend nodes (including surviving plugin
+intercepts), annotates types and cast paths, and verifies the structural and
+typed invariants. A checked `HirProgram` belongs to one AST and universe
+revision; rebuild it after any mutation rather than carrying it forward.
+
+Build calls this constructor once after its final AST mutation and passes the
+result to `backend::analyze_program_with_hir`. Check and test call the same
+constructor on their own final revisions. In debug builds the backend
+re-lowers the AST and rejects a supplied HIR that differs from the current
+revision. Typed audit and snapshot diagnostics are explicitly Typed-revision
+observations; they are not the later backend handoff.
+
 ### Software hold elaboration
 
 The HIR software hold pass consumes the same structural guard and assignment

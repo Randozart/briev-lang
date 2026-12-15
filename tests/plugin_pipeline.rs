@@ -238,6 +238,31 @@ test resolved_call { expect value() == 9; }
 }
 
 #[test]
+fn late_normalized_ast_edit_reaches_the_final_checked_hir() {
+    let source = r#"
+$(Normalized) {
+    Named$("value").ReplaceWith$(Quote$("defn value() -> Int { term 41; }"));
+};
+defn value() -> Int { term 0; }
+node start [beginprogram][true] {
+    when value() == 41 { endprogram 0; }
+    endprogram 1;
+}
+"#;
+    let (ok, log, ir) = compile(source);
+    assert!(ok, "build failed:\n{log}");
+    let body = ir
+        .split_once("define i64 @value(")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body)
+        .expect("normalized value() has an emitted body");
+    assert!(
+        body.contains("add i64 0, 41") || body.contains("ret i64 41"),
+        "normalized edit is missing from the emitted body:\n{body}"
+    );
+}
+
+#[test]
 fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() {
     let dir = tempfile::tempdir().unwrap();
     let plugin = dir.path().join("later.bv");

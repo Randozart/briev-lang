@@ -78,8 +78,8 @@ pub use constructors::{
 pub use facts::{HirFacts, build_facts};
 pub use frontend::lower_program_after_frontend;
 pub use lower::{
-    HirLowerIssue, lower_body_statements, lower_program, lower_program_checked,
-    lower_standalone_expr,
+    HirLowerIssue, lower_body_statements, lower_checked_typed, lower_program,
+    lower_program_checked, lower_standalone_expr,
 };
 pub use needs_state::{
     compute_defn_needs_plain, compute_defn_needs_state, compute_export_needs_state,

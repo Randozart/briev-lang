@@ -276,9 +276,55 @@ pub fn analyze_program(
     // keyword-marked bodies, try mode).
     accel_mode: Option<crate::analysis::accel::AccelMode>,
 ) -> AnalysisResults {
-    // 2026-11-05 (H4.1): one typed-HIR lowering per analysis run. The HIR
-    // consumer flip below and every later family reads this tree.
-    let mut hir = build_hir(items, type_universe);
+    let hir = build_hir(items, type_universe);
+    analyze_program_with_prepared_hir(
+        items,
+        hir,
+        optimize,
+        min_width,
+        type_universe,
+        accel_mode,
+    )
+}
+
+/// Run backend analysis against a checked HIR built for this exact AST
+/// revision. The pipeline uses this after its final AST mutation so the
+/// backend does not lower a duplicate semantic program.
+pub fn analyze_program_with_hir(
+    items: &[TopLevel],
+    hir: crate::hir::HirProgram,
+    optimize: bool,
+    min_width: usize,
+    type_universe: Option<&crate::type_universe::TypeUniverse>,
+    accel_mode: Option<crate::analysis::accel::AccelMode>,
+) -> AnalysisResults {
+    #[cfg(debug_assertions)]
+    {
+        let fresh = build_hir(items, type_universe);
+        if hir != fresh {
+            panic!(
+                "prebuilt HIR does not match the current AST revision; rebuild it after every AST or universe mutation"
+            );
+        }
+    }
+    analyze_program_with_prepared_hir(
+        items,
+        hir,
+        optimize,
+        min_width,
+        type_universe,
+        accel_mode,
+    )
+}
+
+fn analyze_program_with_prepared_hir(
+    items: &[TopLevel],
+    mut hir: crate::hir::HirProgram,
+    optimize: bool,
+    min_width: usize,
+    type_universe: Option<&crate::type_universe::TypeUniverse>,
+    accel_mode: Option<crate::analysis::accel::AccelMode>,
+) -> AnalysisResults {
     let transition_graph =
         crate::analysis::transition_graph::ReactorTransitionGraph::build(items, &None, &vec![]);
     let empty_dependency_graph = || crate::analysis::dependency_graph::DependencyGraph {
@@ -1886,5 +1932,33 @@ node sink() [true][n >= 0] {
             only_ast.is_empty() && only_hir.is_empty(),
             "HIR/AST defn-liveness drift\n  AST only: {only_ast:?}\n  HIR only: {only_hir:?}"
         );
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod checked_hir_revision_tests {
+    use super::*;
+
+    fn parse(src: &str) -> Vec<TopLevel> {
+        let tokens = crate::lexer::tokenize(src).expect("tokenize");
+        let mut parser = crate::parser::Parser::new(tokens, src);
+        parser.parse_program().expect("parse")
+    }
+
+    #[test]
+    fn matching_prebuilt_hir_is_accepted() {
+        let items = parse("defn f(x: Int) -> Int { term x; };");
+        let hir = build_hir(&items, None);
+        let analysis = analyze_program_with_hir(&items, hir, false, 4, None, None);
+        assert!(analysis.hir.callables.iter().any(|c| c.name == "f"));
+    }
+
+    #[test]
+    #[should_panic(expected = "does not match the current AST revision")]
+    fn stale_prebuilt_hir_is_rejected() {
+        let items = parse("defn f(x: Int) -> Int { term x; };");
+        let mut hir = build_hir(&items, None);
+        hir.callables[0].name.push_str("_stale");
+        let _ = analyze_program_with_hir(&items, hir, false, 4, None, None);
     }
 }

@@ -1743,6 +1743,32 @@ pub fn lower_program_checked(items: &[TopLevel]) -> Result<HirProgram, Vec<HirLo
     }
 }
 
+/// Build the checked semantic HIR for one typed AST revision.
+///
+/// This is the single constructor for consumers that need HIR facts: it
+/// rejects unresolved frontend nodes, annotates expression types and cast
+/// paths, and verifies both the structural and typed invariants. A caller must
+/// rebuild rather than reuse the result after mutating the AST or universe.
+pub fn lower_checked_typed(
+    items: &[TopLevel],
+    universe: &crate::type_universe::TypeUniverse,
+) -> Result<HirProgram, String> {
+    let mut program = lower_program_checked(items).map_err(|issues| {
+        let rendered = issues
+            .into_iter()
+            .map(|issue| format!("{} x{}", issue.tag, issue.count))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("unresolved HIR frontend nodes: {rendered}")
+    })?;
+    let graph = crate::casting::graph::CastingGraph::new();
+    super::typing::annotate_types(&mut program, universe, &graph);
+    super::verify::verify(&program).map_err(|error| format!("HIR verification failed: {error}"))?;
+    super::verify::verify_typed(&program, universe, &graph)
+        .map_err(|error| format!("typed HIR verification failed: {error}"))?;
+    Ok(program)
+}
+
 /// Report unresolved forms on an existing frontend HIR revision.
 pub fn frontend_issues(program: &HirProgram) -> Vec<HirLowerIssue> {
     let counts = super::stats::unsupported_counts(program);

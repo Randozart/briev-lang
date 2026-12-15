@@ -5,14 +5,19 @@
 use briev_compiler::casting::graph::CastingGraph;
 use briev_compiler::hir::expr::{HirExpr, HirExprKind};
 use briev_compiler::hir::stmt::{HirStmt, HirStmtKind};
-use briev_compiler::hir::{HirProgram, lower_program, verify, verify_law_markers, verify_typed};
+use briev_compiler::hir::{
+    HirProgram, lower_checked_typed, lower_program, verify, verify_law_markers, verify_typed,
+};
 use briev_compiler::type_universe::TypeUniverse;
 
-fn lower(src: &str) -> HirProgram {
+fn parse_items(src: &str) -> Vec<briev_compiler::ast::TopLevel> {
     let tokens = briev_compiler::lexer::tokenize(src).expect("tokenize");
     let mut parser = briev_compiler::parser::Parser::new(tokens, src);
-    let items = parser.parse_program().expect("parse");
-    lower_program(&items)
+    parser.parse_program().expect("parse")
+}
+
+fn lower(src: &str) -> HirProgram {
+    lower_program(&parse_items(src))
 }
 
 fn annotate(program: &mut HirProgram) {
@@ -149,4 +154,18 @@ fn a_clean_program_passes_both_layers() {
     let universe = TypeUniverse::new();
     let graph = CastingGraph::new();
     verify_typed(&program, &universe, &graph).expect("clean typed program must verify");
+}
+
+#[test]
+fn checked_constructor_rejects_unexpanded_frontend_nodes() {
+    let universe = TypeUniverse::new();
+    let clean = parse_items("defn f(x: Int) -> Int { term x; };");
+    let program = lower_checked_typed(&clean, &universe).expect("clean checked HIR");
+    verify_typed(&program, &universe, &CastingGraph::new())
+        .expect("checked HIR stays verified");
+
+    let unresolved = parse_items("defn f(x: Int) -> Int { term demo!(x); };");
+    let err = lower_checked_typed(&unresolved, &universe)
+        .expect_err("unexpanded plugin intercept must not enter checked HIR");
+    assert!(err.contains("plugin-intercept"), "{err}");
 }
