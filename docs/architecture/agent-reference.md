@@ -603,6 +603,17 @@ benchmarks. The cost of a missed optimization is measured in months.
 
 ---
 
+### Software hold elaboration
+
+The HIR software hold pass consumes the same structural guard and assignment
+nodes used by electronics analysis. Its software rules derive startup values
+and ordered writes before contract checking and effect collection. The
+frontend projects those edits onto the shared program while the interpreter,
+scheduler analyses, and compatibility emitter still consume AST. This lets
+all of them observe the inserted assignments through their existing handling of
+typed reads and writes. The remaining migration work is recorded in the
+[HIR activation plan](../plans/2026-12-15-110926-software-hold-hir-activation.md).
+
 ## 7. Backend Architecture Rules
 
 ### Context stratification (three lifetimes)

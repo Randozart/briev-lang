@@ -1393,6 +1393,9 @@ pub fn compile_to_typed(
     crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
     crate::analysis::desugar::rewrite_multi_index(&mut items)?;
     crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
+    if !file_path.ends_with(".ebv") {
+        crate::hir::software_hold::elaborate(&mut items)?;
+    }
     let mut universe = TypeUniverse::new();
     check_types(
         &mut items,
@@ -1541,6 +1544,9 @@ fn parse_and_check_with_abv(
     crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
     crate::analysis::desugar::rewrite_multi_index(&mut items)?;
     crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
+    if !file_path.ends_with(".ebv") {
+        crate::hir::software_hold::elaborate(&mut items)?;
+    }
 
     let mut universe = TypeUniverse::new();
     // 2026-09-26 (E15): declared typedefs registered before the typecheck —

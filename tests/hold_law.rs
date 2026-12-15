@@ -151,3 +151,111 @@ fn body_hold_is_accepted_on_the_electronics_surface() {
     briev_compiler::typechecker::check_program_with_target(&mut items, &universe, None, true)
         .expect("electronics body facts are legal");
 }
+
+#[test]
+fn software_hold_updates_are_observable_in_both_emitters() {
+    let source = r#"
+        let doorOpen: Bool = true;
+        let indicator: Bool = false;
+        hold doorOpen == true { indicator = true; }
+
+        node update [beginprogram][true] {
+            println!(indicator);
+            doorOpen = false;
+            indicator = false;
+            println!(indicator);
+            doorOpen = get_env_int!("BRIEV_HOLD_OPEN") == 1;
+            println!(indicator);
+            endprogram 0;
+        }
+    "#;
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("hold_updates.bv");
+    std::fs::write(&fixture, source).unwrap();
+    let root = env!("CARGO_MANIFEST_DIR");
+    for emitter in ["0", "1"] {
+        let build = std::process::Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .current_dir(root)
+            .env("BRIEV_HOME", root)
+            .env("BRIEV_HIR_EMIT", emitter)
+            .arg("build")
+            .arg(&fixture)
+            .args(["--stdlib-path", "lib", "--config-dir", "config", "--out"])
+            .arg(work.path())
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "HIR={emitter}: {build:?}");
+        for (value, output) in [("0", "true\nfalse\nfalse\n"), ("1", "true\nfalse\ntrue\n")] {
+            let result = std::process::Command::new("timeout")
+                .arg("10")
+                .arg(work.path().join("hold_updates"))
+                .env("BRIEV_HOLD_OPEN", value)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "HIR={emitter}: {result:?}");
+            assert_eq!(
+                result.stdout,
+                output.as_bytes(),
+                "HIR={emitter}, OPEN={value}"
+            );
+        }
+    }
+}
+
+fn check_software_update(body: &str) -> Result<(), String> {
+    let source = format!(
+        "let doorOpen: Bool = false;\n\
+         let indicator: Bool = false;\n\
+         hold doorOpen {{ indicator = true; }}\n\
+         node update [beginprogram][true] {{ {body} endprogram 0; }}"
+    );
+    briev_compiler::pipeline::check_source("software_hold.bv", &source)
+}
+
+#[test]
+fn software_hold_checks_the_current_reachable_path() {
+    check_software_update("when !doorOpen { indicator = false; }").unwrap();
+    check_software_update(
+        "doorOpen = true; when doorOpen { doorOpen = false; indicator = false; }",
+    )
+    .unwrap();
+    let error = check_software_update("doorOpen = true; indicator = false;").unwrap_err();
+    assert!(error.contains("while its guard holds"), "{error}");
+}
+
+#[test]
+fn software_hold_does_not_keep_stale_facts_across_calls() {
+    let source = r#"
+        let doorOpen: Bool = false;
+        let indicator: Bool = false;
+        hold doorOpen { indicator = true; }
+        defn open_door() { doorOpen = true; };
+        node update [beginprogram][true] {
+            doorOpen = false;
+            open_door();
+            indicator = false;
+            endprogram 0;
+        }
+    "#;
+    let error = briev_compiler::pipeline::check_source("software_hold.bv", source).unwrap_err();
+    assert!(error.contains("while its guard holds"), "{error}");
+}
+
+#[test]
+fn software_hold_reports_overlapping_laws_and_address_exposure() {
+    let source = r#"
+        let doorOpen: Bool = false;
+        let indicator: Bool = false;
+        hold doorOpen { indicator = true; }
+        node update [beginprogram][true] { endprogram 0; }
+    "#;
+    let exclusive = format!("{source}\nhold !doorOpen {{ indicator = false; }}");
+    briev_compiler::pipeline::check_source("software_hold.bv", &exclusive).unwrap();
+    let overlapping = format!("{source}\nhold true {{ indicator = false; }}");
+    let error =
+        briev_compiler::pipeline::check_source("software_hold.bv", &overlapping).unwrap_err();
+    assert!(error.contains("overlapping guards"), "{error}");
+    let exposed = source.replace("endprogram 0;", "let ptr = &indicator; endprogram 0;");
+    let error = briev_compiler::pipeline::check_source("software_hold.bv", &exposed).unwrap_err();
+    assert!(error.contains("raw storage access"), "{error}");
+}

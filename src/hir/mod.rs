@@ -48,6 +48,7 @@ pub mod type_shapes;
 pub mod region;
 pub mod sinks;
 pub mod slp_isomorphism;
+pub mod software_hold;
 pub mod spawn_pool;
 pub mod specialize;
 pub mod stats;

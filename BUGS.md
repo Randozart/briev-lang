@@ -1,3 +1,12 @@
+## 2026-12-15 — software hold omitted startup and activation writes
+
+Opening the door and then reading the indicator in the same node printed
+`false`. A close-then-clear transition was refused because the check
+used the node's entry guard after a write. HIR elaboration establishes
+private Boolean software assignments in the initializer or directly after
+the guard write, before the next observation. It checks explicit writes
+against current path facts and forgets facts at calls with unknown effects.
+
 ## 2026-12-15 — software hold guards must overlap to conflict
 
 The law checker compared individually satisfiable guards and could reject

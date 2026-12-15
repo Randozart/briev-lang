@@ -2129,11 +2129,14 @@ hold in the same state. The compiler applies this rule to each law, including
 when a write agrees with one law and conflicts with another. An unresolved
 proof should identify the guard, the write, and the missing fact.
 
-*Implementation status.* The software checker handles a subset of static
-conflicts. Automatic updates on initialization and activation, and checking
-all writes against the resulting state and observation boundaries, are
-tracked in the [software hold plan](../docs/plans/2026-12-15-103108-software-hold-paths-and-typed-storage.md).
-Existing equality-form facts retain their meaning.
+*Implementation status.* The compiler establishes file-scope software
+assignments to private Boolean globals with literal initializers and a
+constant guard or a guard that tests one such global. Locals in flat scripts
+are outside this subset. It checks sequential writes
+and uses the current values at each guarded path. Parallel observers,
+aliased storage, and chained or instance-local assignment laws require
+additional analysis. See the [HIR activation plan](../docs/plans/2026-12-15-110926-software-hold-hir-activation.md).
+Equality-form facts retain their meaning.
 
 #### 9.4.3 Lifecycle laws (2026-10-15)
 

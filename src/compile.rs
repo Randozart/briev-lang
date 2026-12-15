@@ -562,6 +562,9 @@ fn compile_program(
     // ever see plain per-element statements. Fail closed: a wildcard that
     // cannot lift is a compile error, never a silent miscompile.
     briev_compiler::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
+    if !file_path.ends_with(".ebv") {
+        briev_compiler::hir::software_hold::elaborate(&mut items)?;
+    }
     // H1e pipeline audit: the post-plugin/post-desugar AST must lower to
     // checked HIR. Opt-in only; no backend consumes HIR yet.
     if std::env::var_os("BRIEV_HIR_AUDIT").is_some() {
