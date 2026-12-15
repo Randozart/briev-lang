@@ -5,7 +5,7 @@
 // At top level or in an obj/type body, `hold G { F1; ...; Fn }` declares
 // G ⟹ F1 ∧ … ∧ Fn, and the compiler must make it so. Inside a defn/node/
 // txn, `when` stays the runtime guard (Statement::Guarded, which
-// this pass does not touch). The software obligation: if a member fact
+// this pass reads as a path condition). The software obligation: if a member fact
 // forces a value, no node/txn body assignment or another law may force the
 // same member to a DIFFERENT value under a jointly-satisfiable guard —
 // otherwise the law cannot hold and the compile refuses (X must imply Y;
@@ -16,8 +16,8 @@
 // collects them (per instance for type-body laws, scoped by declaration
 // site), then cross-checks every node/txn body assignment to a law member.
 
-use crate::ast::{Expr, Statement, TopLevel};
-use crate::proof_engine::check_satisfiable;
+use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, UnaryOpKind};
+use crate::proof_engine::{check_satisfiable, split_and};
 use std::collections::BTreeMap;
 
 /// A law fact forcing a member: when `guard` holds, `member` = `value`.
@@ -160,12 +160,8 @@ fn check_one_assignment(
     let Some(laws) = law_members.get(member) else {
         return;
     };
-    if expr_may_equal(value, &laws[0].value) {
-        return; // same value — no contradiction
-    }
     for law in laws {
-        let sat = check_satisfiable(&law.guard, guard);
-        if sat {
+        if !expr_may_equal(value, &law.value) && guards_may_overlap(&law.guard, guard) {
             errors.push(format!(
                 "hold law '{}' forces '{}' to '{}' under its guard, but node '{}' assigns it a \
                  different value in a state where both could hold. The law must hold everywhere — \
@@ -207,8 +203,8 @@ fn expr_may_equal(a: &Expr, b: &Expr) -> bool {
     }
 }
 
-/// Run the software hold-law check. Returns errors naming every law that
-/// could be violated; an empty vec means every law holds.
+/// Check supported software law facts against other laws and node writes.
+/// Diagnostics identify conflicts found by the static checker.
 pub fn run_hold_law_check(items: &[TopLevel]) -> Vec<String> {
     let mut errors = Vec::new();
     let facts = collect_law_facts(items);
@@ -241,37 +237,65 @@ fn check_law_vs_law(law_members: &BTreeMap<String, Vec<&LawFact>>, errors: &mut 
     }
 }
 
-/// One member's laws: if two force DIFFERENT values and each guard is
-/// individually satisfiable, the laws cannot both hold (they may still
-/// conflict pairwise — a value's guards are checked against each other, but
-/// the existence of two distinct possible values is the contradiction).
+/// 2026-12-15: compare pairs in the same state. Two laws can be
+/// individually reachable and still require incompatible values only in
+/// disjoint modes. The write checker uses the same overlap test.
 fn check_member_laws(member: &str, laws: &[&LawFact], errors: &mut Vec<String>) {
-    // Group laws by the value they force; a law whose guard is satisfiable
-    // could be in force. Two distinct in-force values = contradiction.
-    let mut by_value: std::collections::BTreeMap<String, Vec<&LawFact>> =
-        std::collections::BTreeMap::new();
-    for law in laws {
-        let active = check_satisfiable(&law.guard, &Expr::Bool(true));
-        if !active {
-            continue;
+    for (index, left) in laws.iter().enumerate() {
+        for right in &laws[index + 1..] {
+            if expr_may_equal(&left.value, &right.value)
+                || !guards_may_overlap(&left.guard, &right.guard)
+            {
+                continue;
+            }
+            errors.push(format!(
+                "hold laws '{}' and '{}' force '{}' to different values under jointly-\
+                 satisfiable guards — the laws cannot both hold. Make the guards mutually \
+                 exclusive.",
+                left.source, right.source, member
+            ));
         }
-        by_value
-            .entry(format!("{}", law.value))
-            .or_default()
-            .push(law);
     }
-    if by_value.len() < 2 {
-        return;
+}
+
+fn guards_may_overlap(left: &Expr, right: &Expr) -> bool {
+    let facts: Vec<_> = split_and(left)
+        .into_iter()
+        .chain(split_and(right))
+        .collect();
+    facts.iter().enumerate().all(|(index, fact)| {
+        check_satisfiable(fact, &Expr::Bool(true))
+            && facts[index + 1..]
+                .iter()
+                .all(|other| facts_may_overlap(fact, other))
+    })
+}
+
+fn facts_may_overlap(left: &Expr, right: &Expr) -> bool {
+    match (boolean_fact(left), boolean_fact(right)) {
+        (Some((a, av)), Some((b, bv))) if a == b => av == bv,
+        _ => check_satisfiable(left, right),
     }
-    let mut groups = by_value.into_values();
-    let first = groups.next().unwrap();
-    for group in groups {
-        errors.push(format!(
-            "hold laws '{}' and '{}' force '{}' to different values under jointly-\
-             satisfiable guards — the laws cannot both hold. Make the guards mutually \
-             exclusive.",
-            first[0].source, group[0].source, member
-        ));
+}
+
+// 2026-12-15: normalize Boolean tests of one named value so `p`,
+// `!p`, and `p == true` interact inside nested `when` guards.
+fn boolean_fact(expr: &Expr) -> Option<(&str, bool)> {
+    match expr {
+        Expr::Identifier(name) => Some((name, true)),
+        Expr::UnaryOp(UnaryOpKind::Not, inner) => {
+            boolean_fact(inner).map(|(name, value)| (name, !value))
+        }
+        Expr::BinaryOp(op @ (BinaryOpKind::Eq | BinaryOpKind::Neq), left, right) => {
+            match (left.as_ref(), right.as_ref()) {
+                (Expr::Identifier(name), Expr::Bool(value))
+                | (Expr::Bool(value), Expr::Identifier(name)) => {
+                    Some((name, *value == (*op == BinaryOpKind::Eq)))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -357,6 +381,63 @@ mod tests {
             "a type-body law contradicted must refuse: {errors:?}"
         );
         assert!(errors[0].contains("type 'Sensor'"), "{}", errors[0]);
+    }
+
+    #[test]
+    fn exclusive_laws_and_nested_writes_are_accepted() {
+        let src = r#"
+            let doorOpen: Bool = false;
+            let indicator: Bool = false;
+            hold doorOpen == true { indicator = true; }
+            hold !doorOpen { indicator = false; }
+            node n [true] {
+                when doorOpen { indicator = true; };
+                when !doorOpen { indicator = false; };
+            };
+        "#;
+        assert!(check(src).is_empty());
+    }
+
+    #[test]
+    fn exclusive_nested_write_is_accepted() {
+        let src = r#"
+            let doorOpen: Bool = false;
+            let enabled: Bool = false;
+            let indicator: Bool = false;
+            hold doorOpen { indicator = true; }
+            node n [enabled] {
+                when !doorOpen { indicator = false; };
+            };
+        "#;
+        assert!(check(src).is_empty());
+    }
+
+    #[test]
+    fn nested_guard_can_still_overlap_the_hold() {
+        let src = r#"
+            let doorOpen: Bool = false;
+            let enabled: Bool = false;
+            let indicator: Bool = false;
+            hold doorOpen { indicator = true; }
+            node n [enabled] {
+                when doorOpen { indicator = false; };
+            };
+        "#;
+        assert_eq!(check(src).len(), 1);
+    }
+
+    #[test]
+    fn write_must_agree_with_the_law_active_on_its_path() {
+        let src = r#"
+            let mode: Int = 0;
+            let indicator: Bool = false;
+            hold mode == 0 { indicator = false; }
+            hold mode == 1 { indicator = true; }
+            node n [mode == 1] { indicator = false; };
+        "#;
+        let errors = check(src);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("node 'n'"), "{errors:?}");
     }
 
     #[test]

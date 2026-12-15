@@ -30,6 +30,18 @@ lifetime or eliminate its storage entirely if it preserves observable behavior
 and honors all explicit constraints. For example, it may compute a field's
 printed value without ever constructing the enclosing record.
 
+Use typed reads, assignments, field access, and collection operations to
+work with Briev values. A read observes the current value and an assignment
+updates it. The compiler may use memory, registers, or another representation
+that preserves observable behavior and explicit constraints.
+
+Use `Load#` and `Store#` for operations that need a byte address and width,
+such as access to a foreign buffer with a specified layout. For ordinary
+memory, the compiler may forward a stored value to a later read or remove
+an overwritten store when proven address, width, overlap and alias facts
+allow it. Preserve runtime width checks and the separate guarantees of
+volatile and atomic accesses.
+
 For raw data, use frame accessors (§17) to inspect the properties the value
 exposes. Asking for `::StorageClass` does not force storage into existence.
 When correctness requires a particular layout, pin the required properties
@@ -608,9 +620,9 @@ condition holds).
   into the netlist's voltage/current/power proofs for electronics, into
   proof obligations for software) and verifies consistency — anything that
   contradicts an in-force fact under a satisfiable guard is a compile error.
-  If even one satisfiable state escapes, the compiler refuses; it never
-  silently passes a state it cannot enumerate. "Make it so" is propagate +
-  verify, never synthesis — the solver adds no parts to honor the law.
+  Electronics laws propagate and verify facts without adding physical parts.
+  The software assignment form also declares the logical update that
+  establishes the fact (§9.4.2).
   Top-level facts are program-global; obj/type facts are scoped to the
   declaration and inherited per instance.
 
@@ -2086,13 +2098,42 @@ type Regulator { pin in: Power; pin out: Power; pin gnd: Ground;
 
 Electronics law facts are conditional drives: a drive forcing the same net
 to a different voltage under a jointly-satisfiable guard is a shorted
-supply. Software law facts force members: a node/txn body assignment (or
-another law) forcing the same member differently under a jointly-
-satisfiable guard is a refusal. Top-level facts are program-global;
-obj/type facts are scoped to the declaration (type-body laws are inherited
-per instance). Mutually-exclusive guards never conflict — the
-satisfiability probe understands unit literals, pin-access chains, and
-opposite comparisons on the same lhs.
+supply. Top-level facts are program-global. Declarations inside an object
+or type apply to each instance.
+
+**Software assignment laws.** A body assignment supplies both the update
+and the equality it must maintain. For example:
+
+```briev
+let doorOpen: Bool = false;
+let indicator: Bool = false;
+
+hold doorOpen == true {
+    indicator = true;
+}
+```
+
+If the guard holds at initialization or becomes true during a transition,
+the compiler establishes the equality before the new state can be observed.
+It may omit the update when the equality already holds. While the guard
+holds, a write that contradicts the equality on a reachable path is a
+compile error. A path on which the guard cannot hold may write a different
+value. In particular, a transition that closes the door and turns the
+indicator off together is valid when observers see the resulting state as
+one transition. After the guard becomes false the law places no constraint
+on the indicator. If separate observers can see intermediate writes, the
+compiler must preserve the law at those boundaries or diagnose the conflict.
+
+Two laws requiring different values conflict only where both guards can
+hold in the same state. The compiler applies this rule to each law, including
+when a write agrees with one law and conflicts with another. An unresolved
+proof should identify the guard, the write, and the missing fact.
+
+*Implementation status.* The software checker handles a subset of static
+conflicts. Automatic updates on initialization and activation, and checking
+all writes against the resulting state and observation boundaries, are
+tracked in the [software hold plan](../docs/plans/2026-12-15-103108-software-hold-paths-and-typed-storage.md).
+Existing equality-form facts retain their meaning.
 
 #### 9.4.3 Lifecycle laws (2026-10-15)
 
@@ -4082,8 +4123,9 @@ defn byte_raw(s: String, i: Int) [true][term >= 0] -> Int {
 };
 ```
 
-**A cast never reads or writes memory.** Memory is reached only through
-`Load#` / `Store#` (and `VolatileLoad#` / `VolatileStore#` for `Ptr`). If `Data
+**A cast never reads or writes memory.** An explicit access to a byte address
+uses `Load#` / `Store#` (and `VolatileLoad#` / `VolatileStore#` for volatile
+access). If `Data
 as Int` loaded a byte, the `+ 8 + i` above would be meaningless and no
 compiler could type it; a "load disguised as a cast" also has no defined
 address or width. When a raw byte value is wanted, it is spelled as a load.

@@ -1,3 +1,10 @@
+## 2026-12-15 — software hold guards must overlap to conflict
+
+The law checker compared individually satisfiable guards and could reject
+mode-specific rules that never apply together. Nested write guards could
+also hide an exclusion, and a write matching the first law bypassed later
+laws. Compare path facts with each applicable law before issuing a conflict.
+
 ## 2026-12-15 — large hosted reactor state exhausted the process stack (#256)
 
 A runtime loop filled a 16 MiB state array, then read a runtime-selected

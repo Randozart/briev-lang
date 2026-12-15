@@ -289,6 +289,17 @@ clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections \
   consumer (Rule 26). Use a compatible representation or convert it before
   use. Never impose a type-wide layout to repair a local mismatch.
   See [SPEC §2.1](spec/SPEC.md#21-types-have-no-canonical-layout).
+- **Use typed reads and assignments for Briev values.** Use ordinary field
+  and collection operations and let the compiler derive storage. Use
+  `Load#` and `Store#` when an address and byte width are part of the operation.
+  If measured raw code is faster, preserve the useful implementation and
+  investigate the equivalent typed code for a missing optimization. Optimize
+  raw accesses using proven memory effects, widths and alias facts.
+- **Check a software `hold` against the path of a write.** Diagnose a
+  conflicting write when the path can overlap the law's guard. An exclusive
+  path can write a different value. The assignment form declares the value
+  to establish before the active state is observable. See
+  [SPEC §9.4.2](spec/SPEC.md#942-static-hold-laws) for implementation status.
 - **Derive reclamation from ownership and last use.** Reclaim proven
   process-private storage at managed exit when its lifetime reaches shutdown.
   If ownership depends on intent unavailable to the compiler, diagnose the
