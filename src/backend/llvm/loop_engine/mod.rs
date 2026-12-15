@@ -244,10 +244,9 @@ impl LlvmBackend {
         writeln!(out, ".continue:").ok();
     }
 
-    /// Emit the main() function using a memcpy round-trip + reactor_tick.
-    /// Used for multi-txn reactive programs with wake triggers.
-    /// The memcpy round-trip saves/restores all state fields so each
-    /// reactor tick sees a consistent snapshot.
+    /// Emit the main() function around reactor_tick or async dispatch.
+    /// 2026-12-15 (#256): the former state snapshot was written and never read.
+    /// Remove it so unoptimized threaded builds also respect the stack budget.
     pub(crate) fn emit_main(&mut self, out: &mut String, has_wake_triggers: bool) {
         self.emit_main_header(out, "#0", true);
         self.emit_state_base(out);
@@ -284,11 +283,8 @@ impl LlvmBackend {
         writeln!(out, "  br label %.exit_check").ok();
         writeln!(out, ".exit_check:").ok();
         self.emit_exit_check(out);
-        writeln!(out, "  %state_save = alloca %State, align 8").ok();
         writeln!(out, "  br label %.loop").ok();
         writeln!(out, ".loop:").ok();
-        let state_bytes = self.compute_state_size_bytes();
-        self.emit_memcpy(out, "  ", "%state_save", "%state", &state_bytes.to_string());
         // 2026-11-16 (per-worker arena plan, Stage 2a): a pinned program starts
         // its pool before the loop and runs one barrier-balanced tick per
         // iteration — main releases the workers, runs worker 0's tick itself,

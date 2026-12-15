@@ -117,6 +117,8 @@ Hosted executable state above the backend's 1 MiB stack-placement ceiling
 uses private zero-initialized module storage. This protects runtime-indexed
 arrays when LLVM must retain the aggregate. Placement depends on emitted
 state size and the target, and keeps the existing state pointer contract.
+The reactor entry also omits its unused snapshot, keeping unoptimized
+threaded builds from allocating a second state aggregate on the stack.
 
 ## Principle
 

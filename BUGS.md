@@ -5,6 +5,10 @@ element. The optimized executable still retained the aggregate and faulted
 with an 8 MiB stack limit. Place large hosted executable state in a private
 zero-initialized module global. Keep the existing small-state path.
 
+The thread-pinned reactor also emitted an unused snapshot of that state. Its
+stack allocation survived `--safe` builds and faulted at the same stack
+limit. Remove the snapshot and its copy from the shared reactor entry.
+
 ## 2026-12-15 — plain globals reused stale or non-dominating values (#255)
 
 A plain global assignment cached its RHS in the per-statement SSA map even

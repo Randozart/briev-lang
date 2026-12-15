@@ -6,7 +6,7 @@
 use std::fs;
 use std::process::Command;
 
-fn check_native(source: &str, expected: &[u8]) {
+fn check_native(source: &str, expected: &[u8], build_flags: &[&str]) {
     for mode in ["0", "1"] {
         let directory = tempfile::tempdir().unwrap();
         let input = directory.path().join("probe.bv");
@@ -17,6 +17,7 @@ fn check_native(source: &str, expected: &[u8]) {
             .arg(&input)
             .arg("--out")
             .arg(directory.path())
+            .args(build_flags)
             .output()
             .unwrap();
         assert!(compiled.status.success(), "mode {mode}: {compiled:?}");
@@ -52,6 +53,7 @@ defn main() [true][term >= 0] -> Int {
 };
 "#,
         b"7\n10\n10\n",
+        &[],
     );
 }
 
@@ -69,5 +71,29 @@ defn main() [true][term >= 0] -> Int {
 };
 "#,
         b"2097188\n",
+        &[],
+    );
+}
+
+#[test]
+fn threaded_safe_mode_has_no_large_state_snapshot_on_stack() {
+    check_native(
+        r#"
+let cells: Int[2097152];
+let n: Int = get_env_int!("BOUND");
+let index: Int = get_env_int!("INDEX");
+let filled: Bool = false;
+async on thread 0 node write [!filled][filled] {
+    foreach i in 0..n { cells[i] = i + 37; };
+    filled = true;
+    term;
+};
+async on thread 0 node read [filled][true] {
+    println!(cells[index]);
+    endprogram 0;
+};
+"#,
+        b"2097188\n",
+        &["--safe"],
     );
 }
