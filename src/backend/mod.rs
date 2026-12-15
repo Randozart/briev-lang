@@ -1948,11 +1948,20 @@ mod checked_hir_revision_tests {
         parser.parse_program().expect("parse")
     }
 
+    fn params() -> AnalysisParams<'static> {
+        AnalysisParams {
+            optimize: false,
+            min_width: 4,
+            type_universe: None,
+            accel_mode: None,
+        }
+    }
+
     #[test]
     fn matching_prebuilt_hir_is_accepted() {
         let items = parse("defn f(x: Int) -> Int { term x; };");
         let hir = build_hir(&items, None);
-        let analysis = analyze_program_with_hir(&items, hir, false, 4, None, None);
+        let analysis = analyze_program_with_hir(&items, hir, params());
         assert!(analysis.hir.callables.iter().any(|c| c.name == "f"));
     }
 
@@ -1962,6 +1971,6 @@ mod checked_hir_revision_tests {
         let items = parse("defn f(x: Int) -> Int { term x; };");
         let mut hir = build_hir(&items, None);
         hir.callables[0].name.push_str("_stale");
-        let _ = analyze_program_with_hir(&items, hir, false, 4, None, None);
+        let _ = analyze_program_with_hir(&items, hir, params());
     }
 }
