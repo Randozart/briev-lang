@@ -65,6 +65,27 @@ defn main() [true][term >= 0] -> Int {
 }
 
 #[test]
+fn atomic_add_returns_the_old_value() {
+    let source = r#"
+defn main() [true][term >= 0] -> Int {
+    let count: Int = 0;
+    let location = &count;
+    let old = AtomicAdd#(location, 3);
+    println!(old);
+    println!(AtomicLoad#(location));
+    term 0;
+}
+"#;
+    for mode in ["0", "1"] {
+        let (dir, compiled) = build(source, mode);
+        assert!(compiled.status.success(), "{mode}: {compiled:?}");
+        let result = Command::new(dir.path().join("probe")).output().unwrap();
+        assert!(result.status.success(), "{mode}: {result:?}");
+        assert_eq!(result.stdout, b"0\n3\n", "{mode}");
+    }
+}
+
+#[test]
 fn invalid_literal_width_is_diagnosed() {
     for mode in ["0", "1"] {
         for call in ["Load#(p, 0)", "Store#(p, 0, 9)", "Load#(p, -1)"] {

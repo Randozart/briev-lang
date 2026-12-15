@@ -1,3 +1,11 @@
+## 2026-12-15 — the emitted-IR check mistyped atomic results (#263)
+
+Using the value returned by `AtomicAdd#` caused Briev to reject a module
+that LLVM accepted. The emitted-IR check read the operation mnemonic
+`add` as a type. Read the type of the written operand, which is also the
+type of the old value that `atomicrmw` returns. The verifier still reports
+uses of that result at the wrong width.
+
 ## 2026-12-15 — accelerator print macros reached codegen unresolved
 
 The `.abv` frontend omitted the `print` plugin even though accelerator host

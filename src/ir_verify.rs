@@ -995,6 +995,15 @@ fn instruction_result_type(body: &str) -> Option<String> {
             let (_, tail) = after_opcode.split_once(',')?;
             take_type(tail).map(|(ty, _)| ty)
         }
+        // #263: atomicrmw returns the old value at the written operand's
+        // width. The operation mnemonic and pointer precede that operand.
+        "atomicrmw" => {
+            let operands = split_top_level_commas(after_opcode);
+            take_type(operands.get(1)?).map(|(ty, _)| ty)
+        }
+        // cmpxchg returns {old value, i1}; this scanner has no aggregate
+        // result model for it.
+        "cmpxchg" => None,
         // The element type of a vector needs the vector's shape; skip rather than
         // guess (a skipped register is never a false positive).
         "extractelement" | "shufflevector" => None,
@@ -1553,6 +1562,31 @@ mod mistyped_operand_tests {
 
     /// `icmp` puts its predicate before the type, which is a trap for a scanner
     /// that assumes `<op> <ty>`.
+    #[test]
+    fn atomicrmw_result_uses_the_stored_value_type() {
+        let ir = "define i64 @f(ptr %p) {\nentry:\n  %old = atomicrmw add ptr %p, i64 1 seq_cst\n  %used = add i64 %old, 1\n  ret i64 %used\n}\n";
+        assert_eq!(mistyped_operands(ir), None);
+        let wrong_width = ir.replace("add i64 %old", "add i32 %old");
+        let message = mistyped_operands(&wrong_width).expect("wrong-width use must fail");
+        assert!(
+            message.contains("`%old` is defined as `i64`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn atomicrmw_handles_volatile_and_address_space_operands() {
+        let instruction =
+            "atomicrmw volatile fadd ptr addrspace(1) %p, float 1.0 syncscope(\"singlethread\") monotonic";
+        assert_eq!(super::instruction_result_type(instruction).as_deref(), Some("float"));
+    }
+
+    #[test]
+    fn cmpxchg_does_not_record_the_address_type_as_its_result() {
+        let instruction = "cmpxchg ptr %p, i64 0, i64 1 seq_cst monotonic";
+        assert_eq!(super::instruction_result_type(instruction), None);
+    }
+
     #[test]
     fn mistyped_operands_reads_the_icmp_predicate() {
         let ir = "define i1 @f() {\nentry:\n  %t0 = zext i8 1 to i32\n  %t1 = icmp slt i64 %t0, 3\n  ret i1 %t1\n}\n";
