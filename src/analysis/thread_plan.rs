@@ -23,10 +23,10 @@
 
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use crate::analysis::resource_effects::{ResourceEffects, ResourceMap};
-use crate::ast::{Annotation, Expr, TopLevel};
-use crate::proof_engine::check_satisfiable;
+use crate::ast::{Annotation, BinaryOpKind, Expr, Statement, TopLevel, UnaryOpKind};
+use crate::proof_engine::{check_satisfiable, split_and};
 use counsel::post;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most workers a single program may pin. Keeps the emission bounded (a
 /// per-worker reactor function and a runtime thread per worker) and far above
@@ -104,7 +104,12 @@ pub fn run_thread_gate(items: &[TopLevel], resources: &ResourceMap) -> ThreadGat
     for item in items {
         collect_item(item, &mut pinned, &mut any_declared, &mut gate);
     }
-    finish_plan(&mut gate, pinned, any_declared, resources);
+    let stable = if pinned.len() > 1 {
+        stable_guard_inputs(items, resources)
+    } else {
+        BTreeSet::new()
+    };
+    finish_plan(&mut gate, pinned, any_declared, resources, &stable);
     gate
 }
 
@@ -195,6 +200,7 @@ fn finish_plan(
     pinned: Vec<PinnedNode<'_>>,
     any_declared: Vec<String>,
     resources: &ResourceMap,
+    stable: &BTreeSet<String>,
 ) {
     let mut worker_count = 0;
     for node in &pinned {
@@ -213,7 +219,8 @@ fn finish_plan(
     for names in gate.plan.workers.values_mut() {
         names.sort();
     }
-    check_cross_worker(gate, &pinned, resources);
+    gate.errors
+        .extend(conflicting_pairs(&pinned, resources, stable));
     advise_single_worker(gate);
     advise_mixed_any(gate);
 }
@@ -225,59 +232,197 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
     names
 }
 
-/// Prove that two nodes on different workers cannot interfere. They may fire in
-/// the same tick by construction, so their *transitive* effects must be
-/// disjoint, they must not both perform an observable sink, and they must not
-/// both need the shared arena cursor.
+/// Prove that two nodes on different workers cannot interfere. Workers can
+/// evaluate guards concurrently. Their bodies also need disjoint transitive
+/// effects and at most one observable sink unless the guards exclude firing.
 ///
 /// The pairwise shape is inherent, not incidental: soundness is a property of
 /// every *pair* of workers, so no single-pass scan replaces the comparison. The
-/// bound is small by construction — a program may pin at most `MAX_THREADS`
-/// (63) nodes — so this is at most ~2k comparisons at compile time and never
-/// executes at runtime. The pairs are produced in index order, which keeps the
-/// diagnostics deterministic.
-fn check_cross_worker(gate: &mut ThreadGate, pinned: &[PinnedNode<'_>], resources: &ResourceMap) {
-    gate.errors.extend(conflicting_pairs(pinned, resources));
-}
-
-/// Every cross-worker conflict or missing `async` classification, in index
-/// order.
-fn conflicting_pairs(pinned: &[PinnedNode<'_>], resources: &ResourceMap) -> Vec<String> {
+/// work happens at compile time. Pairs are produced in source order for
+/// deterministic diagnostics.
+fn conflicting_pairs(
+    pinned: &[PinnedNode<'_>],
+    resources: &ResourceMap,
+    stable: &BTreeSet<String>,
+) -> Vec<String> {
     (0..pinned.len())
         .flat_map(|i| ((i + 1)..pinned.len()).map(move |j| (i, j)))
         .filter(|(i, j)| pinned[*i].pin != pinned[*j].pin)
-        .filter_map(|(i, j)| cross_worker_conflict(&pinned[i], &pinned[j], resources))
+        .filter_map(|(i, j)| cross_worker_conflict(&pinned[i], &pinned[j], resources, stable))
         .collect()
 }
 
 /// The pairwise cross-worker soundness question for two nodes on different
 /// workers. `None` means safe; `Some` is the diagnostic for the first
-/// interference found (globals first, then shared sinks, then the arena).
+/// interference found (body conflicts, then guard reads, then shared sinks).
 fn cross_worker_conflict(
     a: &PinnedNode<'_>,
     b: &PinnedNode<'_>,
     resources: &ResourceMap,
+    stable: &BTreeSet<String>,
 ) -> Option<String> {
-    if !check_satisfiable(a.pre, b.pre) {
-        // Mutually exclusive guards: the two never fire in the same tick, so
-        // there is no simultaneous access to order.
-        return None;
-    }
     let a_effects = resources.of(a.name);
     let b_effects = resources.of(b.name);
-    if let Some(shared) = a_effects.races_with(&b_effects) {
+    let exclusive = stable_guards_are_exclusive(a.pre, b.pre, stable);
+    if let Some(shared) = a_effects.races_with(&b_effects).filter(|_| !exclusive) {
         return Some(race_message(
             a,
             b,
             shared.name(),
             shared.describe(),
-            "give them disjoint state, or move both nodes to one worker",
+            if resources.is_fixed_array(shared.name()) {
+                "give each worker its own array and gather the results after the workers finish, \
+                 or move both nodes to one worker"
+            } else {
+                "give them disjoint state, or move both nodes to one worker"
+            },
         ));
+    }
+    if let Some(shared) = guard_read_conflict(a.pre, &b_effects.writes)
+        .or_else(|| guard_read_conflict(b.pre, &a_effects.writes))
+    {
+        return Some(guard_race_message(a, b, &shared));
+    }
+    if exclusive {
+        return None;
     }
     if a_effects.both_observe(&b_effects) {
         return Some(sink_message(a, b));
     }
     unclassified_message(a, b)
+}
+
+fn guard_race_message(a: &PinnedNode<'_>, b: &PinnedNode<'_>, shared: &str) -> String {
+    format!(
+        "'{}' (worker {}) and '{}' (worker {}) access '{}' concurrently — one worker \
+         reads it in a guard while the other can write it. Move both nodes to the \
+         same worker or give the guards state that stays stable during dispatch",
+        a.name, a.pin, b.name, b.pin, shared
+    )
+}
+
+/// A guard is read even when the node body does not fire.
+fn guard_read_conflict(pre: &Expr, writes: &BTreeSet<String>) -> Option<String> {
+    let mut shared = None;
+    crate::ast::visit::walk_expr(pre, &mut |expr| {
+        if let Expr::Identifier(name) = expr
+            && shared.is_none()
+            && writes.contains(name)
+        {
+            shared = Some(name.clone());
+        }
+    });
+    shared
+}
+
+/// 2026-12-15 (#261): worker guards sample live state after release. Include
+/// every reactive writer, including those on worker zero. Address-exposed
+/// state can also change through an alias. Retire this restriction only when
+/// dispatch evaluates eligibility against an ordered common snapshot.
+fn stable_guard_inputs(items: &[TopLevel], resources: &ResourceMap) -> BTreeSet<String> {
+    let mut stable = BTreeSet::new();
+    let mut unstable = BTreeSet::new();
+    for item in items {
+        let inner = match item {
+            TopLevel::SyncGroup { item, .. } => item.as_ref(),
+            item => item,
+        };
+        match inner {
+            TopLevel::Transaction(node) => {
+                unstable.extend(resources.of(&node.name).writes);
+                unstable.extend(crate::backend::collect_assigned_identifiers(&node.body));
+            }
+            TopLevel::Definition(defn) => {
+                unstable.extend(resources.of(&defn.name).writes);
+            }
+            TopLevel::Statement(statement) => {
+                if let Statement::Let {
+                    name, modifiers, ..
+                } = statement.as_ref()
+                    && modifiers.is_empty()
+                {
+                    stable.insert(name.clone());
+                }
+            }
+            TopLevel::Constant(constant) => {
+                stable.insert(constant.name.clone());
+            }
+            _ => {}
+        }
+        crate::ast::visit::walk_toplevel(item, &mut |expr| {
+            mark_address_exposure(expr, &mut unstable)
+        });
+    }
+    stable.retain(|name| !unstable.contains(name));
+    stable
+}
+
+fn mark_address_exposure(expr: &Expr, unstable: &mut BTreeSet<String>) {
+    let Expr::AddrOf(target) = expr else { return };
+    crate::ast::visit::walk_expr(target, &mut |part| {
+        if let Expr::Identifier(name) = part {
+            unstable.insert(name.clone());
+        }
+    });
+}
+
+fn stable_guards_are_exclusive(left: &Expr, right: &Expr, stable: &BTreeSet<String>) -> bool {
+    if !plain_guard(left) || !plain_guard(right) {
+        return false;
+    }
+    let left = split_and(left);
+    let right = split_and(right);
+    left.into_iter().any(|a| {
+        stable_guard_fact(a, stable)
+            && right.iter().any(|b| {
+                stable_guard_fact(b, stable)
+                    && (!check_satisfiable(a, b) || opposite_boolean_facts(a, b))
+            })
+    })
+}
+
+/// A separate conjunct may still run even when a contradiction keeps the
+/// body from firing. Only use the shortcut for side-effect-free guard shapes.
+fn plain_guard(expr: &Expr) -> bool {
+    guard_expression_matches(expr, &|_| true)
+}
+
+/// Only facts that refer to plain stable values license body exclusivity.
+/// Calls, pointer reads and hardware fields need separate effect proofs.
+fn stable_guard_fact(expr: &Expr, stable: &BTreeSet<String>) -> bool {
+    guard_expression_matches(expr, &|name| stable.contains(name))
+}
+
+fn guard_expression_matches(expr: &Expr, accepts_name: &impl Fn(&str) -> bool) -> bool {
+    match expr {
+        Expr::Identifier(name) => accepts_name(name),
+        Expr::Bool(_) | Expr::Decimal(_) => true,
+        Expr::UnaryOp(UnaryOpKind::Not, inner) => guard_expression_matches(inner, accepts_name),
+        Expr::BinaryOp(
+            BinaryOpKind::And
+            | BinaryOpKind::Eq
+            | BinaryOpKind::Lt
+            | BinaryOpKind::Le
+            | BinaryOpKind::Gt
+            | BinaryOpKind::Ge,
+            left,
+            right,
+        ) => {
+            guard_expression_matches(left, accepts_name)
+                && guard_expression_matches(right, accepts_name)
+        }
+        _ => false,
+    }
+}
+
+fn opposite_boolean_facts(left: &Expr, right: &Expr) -> bool {
+    match (left, right) {
+        (Expr::Identifier(name), Expr::UnaryOp(UnaryOpKind::Not, other))
+        | (Expr::UnaryOp(UnaryOpKind::Not, other), Expr::Identifier(name)) => {
+            matches!(other.as_ref(), Expr::Identifier(other) if name == other)
+        }
+        _ => false,
+    }
 }
 
 /// Both workers perform an observable sink. A `sync<group>` barrier joins
@@ -317,7 +462,7 @@ fn race_message(
 ) -> String {
     format!(
         "'{}' (worker {}) and '{}' (worker {}) both touch '{}' — {}. \
-         Workers run concurrently, so {} or serialise them with 'sync<group>'",
+         Workers run concurrently, so {}",
         a.name, a.pin, b.name, b.pin, field, what, fix
     )
 }
@@ -420,6 +565,24 @@ mod tests {
     }
 
     #[test]
+    fn shared_array_conflict_suggests_per_worker_arrays_and_gather() {
+        let gate = gate_for(
+            "let acc: Int[16];\n\
+             async on thread 0 node na [acc[0] == 0][acc[0] == 1] {\n\
+                 foreach i in 0..8 { acc[i] = 1; }; term; };\n\
+             async on thread 1 node nb [acc[8] == 0][acc[8] == 2] {\n\
+                 foreach i in 8..16 { acc[i] = 2; }; term; };",
+        );
+        assert_eq!(gate.errors.len(), 1, "{:?}", gate.errors);
+        let error = &gate.errors[0];
+        assert!(error.contains("'acc'"), "{error}");
+        assert!(
+            error.contains("own array and gather the results"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn cross_worker_read_of_other_write_is_a_race() {
         let gate = gate_for(
             "let a: Int = 0;\nlet b: Int = 0;\n\
@@ -450,13 +613,57 @@ mod tests {
     }
 
     #[test]
-    fn mutually_exclusive_guards_are_safe_across_workers() {
+    fn exclusive_bodies_do_not_prevent_guard_reads() {
         let gate = gate_for(
             "let mode: Int = 0;\nlet a: Int = 0;\n\
-             async on thread 0 node na [mode == 0][a == 1] { a = a + 1; term; };\n\
+             async on thread 0 node na [mode == 0 && a < 1][a == 1] { a = a + 1; term; };\n\
              async on thread 1 node nb [mode == 1][a == 2] { a = a + 2; term; };",
         );
+        assert!(
+            gate.errors
+                .iter()
+                .any(|error| error.contains("reads it in a guard"))
+        );
+    }
+
+    #[test]
+    fn stable_conjuncts_can_exclude_shared_body_writes() {
+        let gate = gate_for(
+            "let mode: Int = 0; let a: Int = 0; let left: Bool = true; let right: Bool = true;\n\
+             async on thread 0 node na [mode == 0 && left][a == 1] { a = 1; term; };\n\
+             async on thread 1 node nb [right && mode == 1][a == 2] { a = 2; term; };",
+        );
         assert!(gate.errors.is_empty(), "errors: {:?}", gate.errors);
+        assert_eq!(gate.plan.worker_count, 2);
+    }
+
+    #[test]
+    fn workers_cannot_use_changing_phase_to_exclude_each_other() {
+        let gate = gate_for(
+            "let phase: Int = 0; let shared: Int = 0;\n\
+             async on thread 0 node na [phase == 0][phase == 1] { phase = 1; shared = 1; term; };\n\
+             async on thread 1 node nb [phase == 1][shared == 2] { shared = 2; term; };",
+        );
+        assert!(
+            gate.errors
+                .iter()
+                .any(|error| error.contains("'shared'") || error.contains("reads it in a guard"))
+        );
+    }
+
+    #[test]
+    fn a_third_node_can_invalidate_the_exclusion() {
+        let gate = gate_for(
+            "let mode: Int = 0; let a: Int = 0;\n\
+             async on thread 0 node na [mode == 0][a == 1] { a = 1; term; };\n\
+             async on thread 1 node nb [mode == 1][a == 2] { a = 2; term; };\n\
+             node change [mode == 0][mode == 1] { mode = 1; term; };",
+        );
+        assert!(
+            gate.errors
+                .iter()
+                .any(|error| error.contains("'a'") && error.contains("both write it"))
+        );
     }
 
     #[test]

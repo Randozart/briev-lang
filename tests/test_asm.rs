@@ -18,6 +18,11 @@ defn main() [true][term >= 0] -> Int {
     println!(result);
     term 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}
 "#,
     )
     .unwrap();

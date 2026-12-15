@@ -1,17 +1,7 @@
 // ── Script Plugin — Front Stage ───────────────────────────────────────
-// 2026-08-01 (Phase 4): Flat-scripting — a `.bv` file with a `defn main()`
-// (no entry!/args! marker) or with only bare top-level statements gets a
-// synthesized ONE-SHOT opening node that runs it exactly once.
-//
-// Two cases (plan §4.5):
-//   1. `defn main()` exists (no explicit entry!): synthesize
-//        let script_done: Bool = false;
-//        node script_main [script_done == false][script_done] {
-//            main();
-//            script_done = true;
-//        };
-//   2. Bare top-level statements and no defn/txn/node: synthesize a
-//      one-shot node whose body runs the script statements in order.
+// 2026-12-15 (#259): file-scope executable statements can declare a
+// one-shot script. Function declarations have no entry semantics by name.
+// Declaration-only modules with functions keep their library behavior.
 //
 // Rules:
 //   - `[true]` is never emitted — the guard `script_done == false` is a
@@ -70,25 +60,6 @@ fn expr_has_intercept(expr: &Expr) -> bool {
     }
 }
 
-fn has_main_defn(program: &[TopLevel]) -> bool {
-    program.iter().any(|item| {
-        if let TopLevel::Definition(d) = item {
-            d.name == "main" && d.parameters.is_empty()
-        } else {
-            false
-        }
-    })
-}
-
-/// Count non-import/plugin-injected top-level items that would make a script
-/// (vs a reactor program): statements/lets and constants.
-fn has_script_content(program: &[TopLevel]) -> bool {
-    program.iter().any(|item| match item {
-        TopLevel::Statement(_) | TopLevel::Constant(_) | TopLevel::Init(_) => true,
-        _ => false,
-    })
-}
-
 /// Collect the bare top-level statements (lets) and constants that form the
 /// script body, in order.
 fn collect_script_statements(program: &[TopLevel]) -> Vec<Statement> {
@@ -130,11 +101,8 @@ fn collect_script_statements(program: &[TopLevel]) -> Vec<Statement> {
 }
 
 fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
-    // Only act on script-style programs: no defn/txn/node (other than a defn
-    // main) AND no explicit entry!. If there are reactive nodes, the entry
-    // plugin / reactor owns the program.
     let flat = program.iter().position(is_script_control);
-    if !is_script_style(program) {
+    if !is_script_style(program, flat.is_some()) {
         return Ok(());
     }
     if let Some(name) = reserved_collision(program) {
@@ -145,17 +113,6 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
         ));
     }
 
-    // Case 1: defn main — the node just calls it once.
-    if has_main_defn(program) {
-        let body = vec![
-            Statement::Expression(Expr::Call("main".into(), vec![], None)),
-            Statement::Assign(Expr::Identifier("script_done".into()), Expr::Bool(true)),
-        ];
-        synthesize(program, body)?;
-        return Ok(());
-    }
-
-    // Case 2: bare top-level statements only.
     let mut script_stmts = match flat {
         Some(start) => take_script_body(program, start),
         None => collect_script_statements(program),
@@ -193,53 +150,21 @@ fn take_script_body(program: &mut Vec<TopLevel>, start: usize) -> Vec<Statement>
     body
 }
 
-/// A script-style program: no reactive node/txn, no sync<group>, and no
-/// explicit entry!.
-///
-/// Two shapes qualify (2026-08-01, plan §4.5):
-///
-///   1. `defn main()` exists. A unit that declares `main` IS a program; any
-///      other definitions in the same unit are its helpers. Requiring a LONE
-///      `main` (the pre-2026-12-12 rule) made every factored program
-///      synthesize no `script_main` node, so liveness had no roots, `main` was
-///      dead, and the binary linked, printed nothing and exited 0.
-///   2. Bare top-level statements, with no reactive node/txn and no non-main
-///      defn. That second clause is what issue #209 (2026-12-05) is about: a
-///      library of exported defns plus file-scope `const`s once synthesized a
-///      `script_main` that then collided with the importing program's own
-///      `node main`. A non-main defn therefore still disqualifies a module
-///      that has no `main` of its own — the exclusion now applies only where
-///      it was needed.
-fn is_script_style(program: &[TopLevel]) -> bool {
+/// File-scope control spells a flat script explicitly. Otherwise, a file with
+/// function declarations keeps its initializers at module scope (#209).
+fn is_script_style(program: &[TopLevel], has_control: bool) -> bool {
     let has_node_or_txn = program.iter().any(|item| {
-        matches!(item, TopLevel::Transaction(_))
-            // 2026-08-01 (Phase 4): sync<group> wraps a Transaction in a
-            // TopLevel::SyncGroup — that is a reactive node and must NOT be
-            // treated as a script.
-            || matches!(item, TopLevel::SyncGroup { .. })
+        matches!(item, TopLevel::Transaction(_) | TopLevel::SyncGroup { .. })
     });
-    if has_node_or_txn || has_explicit_entry(program) {
-        return false;
-    }
-    if has_main_defn(program) {
-        return true;
-    }
-    !program.iter().any(|item| is_non_main_defn(item))
+    !has_node_or_txn
+        && !has_explicit_entry(program)
+        && (has_control || !program.iter().any(is_function_declaration))
 }
 
-/// Whether `item` is a defn other than `main`, seeing through `export`
-/// wrappers (2026-12-05, issue #209).
-///
-/// `export defn f` parses as `TopLevel::Export(Export { inner: Definition })`,
-/// so matching only `TopLevel::Definition` made a module whose callables are
-/// all exported look defn-less. Combined with any top-level `const` that
-/// classified the module as a *script*, synthesizing a `script_main` node
-/// that then failed the concurrency gate against an importing program's own
-/// `node main`. `inner` is a `Box<TopLevel>`, so the unwrap recurses.
-fn is_non_main_defn(item: &TopLevel) -> bool {
+fn is_function_declaration(item: &TopLevel) -> bool {
     match item {
-        TopLevel::Definition(d) => d.name != "main",
-        TopLevel::Export(e) => is_non_main_defn(e.inner.as_ref()),
+        TopLevel::Definition(_) => true,
+        TopLevel::Export(export) => is_function_declaration(&export.inner),
         _ => false,
     }
 }
@@ -328,63 +253,29 @@ mod tests {
     }
 
     #[test]
-    fn test_defn_main_synthesizes_opening_node() {
-        let mut program = parse(
-            r#"
-            defn main() -> Int {
-                term 0;
-            };
-            "#,
-        );
-        resolve_script(&mut program).unwrap();
-        let debug = format!("{program:?}");
-        assert!(
-            debug.contains("script_main"),
-            "defn main must synthesize script_main; got:\n{debug}"
-        );
-        assert!(
-            debug.contains("script_done"),
-            "defn main must synthesize script_done; got:\n{debug}"
-        );
-        assert!(
-            debug.contains("Call(\"main\""),
-            "the opening node must call main(); got:\n{debug}"
-        );
-        // [true] never emitted as the guard: the precondition is the real
-        // constraint `script_done == false` (a Bool(true) in the defn's own
-        // contract or the flip is legitimate, so assert on the node's guard).
-        assert!(
-            debug.contains("BinaryOp(Eq, Identifier(\"script_done\"), Bool(false))"),
-            "script guard must be script_done == false (not [true]); got:\n{debug}"
-        );
+    fn function_names_do_not_select_an_entry() {
+        for name in ["main", "helper"] {
+            let mut program = parse(&format!(
+                "let state: Int = 0; defn {name}() -> Int {{ term state; }}"
+            ));
+            resolve_script(&mut program).unwrap();
+            assert!(program.iter().all(|item| !matches!(item, TopLevel::Transaction(_))));
+            assert_eq!(program.len(), 2);
+        }
     }
 
-    /// D1 (2026-12-12): `main` plus another definition is still a program.
-    /// The helper is not evidence of a library; requiring a LONE `main` left
-    /// liveness with no roots, so the binary linked, printed nothing and exited
-    /// 0. The helper here is never called on purpose — mere presence was
-    /// enough to reproduce the defect.
     #[test]
-    fn defn_main_with_helper_still_synthesizes_opening_node() {
-        let mut program = parse(
-            r#"
-            defn helper(x: Int) [x >= 0][term == x] -> Int { term x; };
-
-            defn main() -> Int {
-                term 0;
-            };
-            "#,
-        );
+    fn file_scope_control_can_call_a_function() {
+        let mut program = parse("defn main() -> Int { term 7; } endprogram main();");
         resolve_script(&mut program).unwrap();
-        let debug = format!("{program:?}");
-        assert!(
-            debug.contains("script_main"),
-            "a defn main with a helper must still synthesize script_main (D1); got:\n{debug}"
-        );
-        assert!(
-            debug.contains("Call(\"main\""),
-            "the opening node must call main(); got:\n{debug}"
-        );
+        let Some(TopLevel::Transaction(node)) = program.last() else {
+            panic!("file-scope endprogram must synthesize a one-shot node");
+        };
+        assert!(matches!(
+            node.body.last(),
+            Some(Statement::EndProgram(Some(Expr::Call(name, args, _))))
+                if name == "main" && args.is_empty()
+        ));
     }
 
     #[test]
@@ -433,7 +324,7 @@ mod tests {
         let mut program = parse(
             r#"
             let script_done: Bool = false;
-            defn main() -> Int { term 0; };
+            endprogram 0;
             "#,
         );
         let err = resolve_script(&mut program).unwrap_err();

@@ -1,10 +1,12 @@
-// spec: 8.4
-// D1 companion: the helper is CALLED. Both shapes must run; the failing case
-// in the 2026-12-12 report was the uncalled one, which is what made it look
-// like a call-graph problem rather than a classification problem.
+// The explicit entry reaches main and its transitive helper.
 defn twice(x: Int) [x >= 0][term == x * 2] -> Int { term x * 2; };
 
 defn main() [true][term >= 0] -> Int {
     println!(twice(21) as String);
     endprogram 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}

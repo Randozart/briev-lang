@@ -273,8 +273,9 @@ body. `endprogram` exits immediately. A file with a declared reactor or
 entry places runtime control flow inside that body's braces. Use `hold`
 for static laws.
 
-A script can also use a parameterless `defn main()` as its entry. The
-synthesized node calls it once.
+A function named `main` is an ordinary function. A script can call it from
+a file-scope executable statement. A reactor can call it from a
+`beginprogram` node. Use `endprogram` to set the process exit status.
 
 ---
 

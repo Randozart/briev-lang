@@ -34,7 +34,7 @@
 //! - **Deterministic.** Every collection is ordered; no iteration feeds LLVM IR
 //!   from a `HashMap`.
 
-use crate::ast::TopLevel;
+use crate::ast::{Statement, TopLevel, Type};
 use crate::backend::{collect_assigned_identifiers, collect_read_identifiers};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -116,9 +116,14 @@ impl SharedAccess {
 #[derive(Debug, Clone, Default)]
 pub struct ResourceMap {
     effects: BTreeMap<String, ResourceEffects>,
+    fixed_arrays: BTreeSet<String>,
 }
 
 impl ResourceMap {
+    pub fn is_fixed_array(&self, name: &str) -> bool {
+        self.fixed_arrays.contains(name)
+    }
+
     /// The summary for a callable; empty when the callable is unknown (an
     /// intrinsic, an import, or a name outside this compilation unit).
     pub fn of(&self, name: &str) -> ResourceEffects {
@@ -141,17 +146,23 @@ impl ResourceMap {
 /// `needs_arena` is `analyze_arena_need`'s result — already propagated through
 /// the call graph — so `allocates` is taken rather than recomputed.
 pub fn analyze_resource_effects(items: &[TopLevel], needs_arena: &HashSet<String>) -> ResourceMap {
-    let globals = global_names(items);
+    let globals = global_bindings(items);
+    let global_names = globals.iter().map(|(name, _)| (*name).to_owned()).collect();
     let user_names = user_callable_names(items);
     let mut direct: BTreeMap<String, ResourceEffects> = BTreeMap::new();
     for (name, body) in callable_bodies(items) {
-        let mut effects = direct_effects(body, &globals, &user_names);
+        let mut effects = direct_effects(body, &global_names, &user_names);
         effects.allocates = needs_arena.contains(&name);
         direct.insert(name, effects);
     }
     let graph = build_call_graph(items);
     ResourceMap {
         effects: propagate(direct, &graph),
+        fixed_arrays: globals
+            .into_iter()
+            .filter(|(_, ty)| matches!(ty, Some(Type::Vector(_, _))))
+            .map(|(name, _)| name.to_owned())
+            .collect(),
     }
 }
 
@@ -166,16 +177,17 @@ fn user_callable_names(items: &[TopLevel]) -> HashSet<String> {
 }
 
 /// Top-level `let` names — the only names that can be shared across workers.
-fn global_names(items: &[TopLevel]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for item in items {
-        if let TopLevel::Statement(stmt) = item {
-            if let crate::ast::Statement::Let { name, .. } = stmt.as_ref() {
-                names.insert(name.clone());
-            }
-        }
-    }
-    names
+fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            TopLevel::Statement(stmt) => match stmt.as_ref() {
+                Statement::Let { name, ty, .. } => Some((name.as_str(), ty.as_ref())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every callable name paired with its body, in program order.

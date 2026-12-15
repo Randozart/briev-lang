@@ -13,3 +13,8 @@ defn main() -> Int {
     Print#("Hello, World!");
     term 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}

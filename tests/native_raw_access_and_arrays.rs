@@ -40,6 +40,11 @@ defn main() [true][term >= 0] -> Int {
     Free#(p);
     term 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}
 "#;
     let seed = 0x0102_0304_0506_0708_u64;
     for mode in ["0", "1"] {
@@ -74,6 +79,11 @@ defn main() [true][term >= 0] -> Int {
     println!(old);
     println!(AtomicLoad#(location));
     term 0;
+}
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
 }
 "#;
     for mode in ["0", "1"] {
@@ -123,6 +133,11 @@ defn main() [true][term >= 0] -> Int {
     println!(g[0]);
     term 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}
 "#;
     for mode in ["0", "1"] {
         let (dir, compiled) = build(source, mode);

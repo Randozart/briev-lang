@@ -3019,9 +3019,10 @@ In a flat native `.bv` script, file-scope `when`, `foreach` and `endprogram`
 run in order in a synthesized one-shot node. Leading `let` declarations
 provide program state. After the first such statement, `let` binds a local
 in the script body. A file with these executable statements uses the
-implicit script entry. A separate script form uses a parameterless
-`defn main()` as its entry. The compiler calls that function once using the
-normal Briev function ABI.
+implicit script entry. A function named `main` has the same semantics as
+any other function. Call it from a file-scope script statement, an explicit
+`beginprogram` node, or a CLI entry. `term` returns to the caller.
+`endprogram` ends the process and can supply its exit status.
 
 ### 11.3 `match`
 
@@ -3441,9 +3442,15 @@ on thread any node reporter [done][!done] { report(); term; };
   jointly satisfiable cross-worker pair still needs `async` or `sync<group>` on
   both.
 - Because different workers run concurrently, the compiler refuses a pinned
-  program whose cross-worker pairs are not provably independent: jointly
-  satisfiable guards plus a shared write, or a write read by the other worker, is
-  a race and a hard error. The diagnostic names the shared state and the fix.
+  program when two pinned workers may race on shared state. Each worker
+  evaluates its guard on live state. One worker's guard read can race with
+  another worker's body write even if their bodies are mutually exclusive.
+  To prove that two bodies cannot fire together, the compiler can use
+  contradictory guard conjuncts whose inputs stay stable during dispatch.
+  The diagnostic names the shared state and the fix. For writes into
+  separate ranges of a shared array, the current gate tracks the entire
+  array. Give each worker its own array and gather after worker completion,
+  or put the writers on one worker.
 - Workers are numbered from 0; the maximum is 63. `on`/`thread`/`any` are
   contextual identifiers, and the prefix form composes with the other modifiers
   (`async on thread 1 node`, `sync<g> on thread 2 node`). A pin on a `defn`/`let`
@@ -3454,7 +3461,7 @@ on thread any node reporter [done][!done] { report(); term; };
 > **2026-11-16 (threaded lane landed).** Each declared worker runs on its own
 > OS thread: the compiler emits one reactor tick per worker and the runtime
 > starts a pool of them, balancing a release/done barrier pair per tick so a
-> tick is ordered as a whole without per-tick fences. Mutually exclusive guards,
+> tick is ordered as a whole without per-tick fences. Stable, mutually exclusive guards,
 > distinct state and at most one observable sink keep the result deterministic.
 > Two workers that both allocate remain refused while the arena cursor is a
 > single shared slot; per-worker arenas lift that restriction

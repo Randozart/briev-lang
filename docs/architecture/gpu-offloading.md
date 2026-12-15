@@ -188,6 +188,11 @@ runtime archives staged alongside the source. The runtime loads device
 drivers dynamically. Installed compiler packages include the archives
 under `lib/runtime`.
 
+Standalone host nodes can assign scalar fields. For host-side array writes,
+populate the arrays in a native `.bv` program and pass them through the
+accelerator module's typed `gpu.run` interface. The standalone scheduler
+does not synchronize host array writes with resident device buffers.
+
 Measure host compilation and device initialization as cold-start costs.
 For steady-state measurements, use a linked runner and match the reference's
 input update, dispatch, synchronization and readback boundaries.

@@ -254,11 +254,8 @@ plugins/
   parsed/
     prelude.bv        # Injects stdlib imports
     prelude-hw.bv     # Silicon prelude slot for .sbv (insert dropped — gap E9)
-  typed/
-    auto-main.bv      # Adds [#] entry marker to main
-    entry-check.bv     # Verifies entry mechanism exists
   verified/
-    validate-trg.bv   # Checks dynamic trigger targets
+    README.md         # Verified-stage plugin directory
 ```
 
 Extension-specific plugin selection is configured in `config/targets.toml`:
@@ -298,8 +295,8 @@ They are registered as plugins for their declared stage.
 # Disable a system plugin
 briev build file.bv --disable-plugin prelude
 
-# Enable only specific plugins
-briev build file.bv --enable-plugin auto-main
+# Enable a specific plugin
+briev build file.bv --enable-plugin prelude
 
 # Disable plugin = --no-stdlib (same effect)
 briev build file.bv --no-stdlib
@@ -336,28 +333,11 @@ $(Parsed) @ highest {
 };
 ```
 
-### Auto-main — Set entry marker
+### Program entry
 
-```briev
-$(Typed) @ highest {
-    Tag$("defn").Named$("main").First$()
-        .Descendants$("contract").First$().Set$("entry", true);
-    Tag$("txn").Named$("main").First$()
-        .Descendants$("contract").First$().Set$("entry", true);
-};
-```
-
-### Entry check — Verify program can start
-
-```briev
-$(Typed) {
-    let has_entry = Tag$("contract").WithAttr$("entry", true).Count$();
-    let has_trg = Tag$("trigger").Count$();
-    when has_entry == 0 && has_trg == 0 {
-        EmitError$("no entry point: add [#] to defn main or trg declaration");
-    };
-};
-```
+Declare an entry with a `beginprogram` node or `entry!`. The default script
+plugin also wraps file-scope executable statements. Function names, including
+`main`, carry ordinary declaration semantics. See [SPEC §11.2](../../../spec/SPEC.md#112-when).
 
 ### PrintLn! expansion
 

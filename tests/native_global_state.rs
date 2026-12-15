@@ -51,6 +51,11 @@ defn main() [true][term >= 0] -> Int {
     println!(g);
     term 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}
 "#,
         b"7\n10\n10\n",
         &[],
@@ -69,6 +74,11 @@ defn main() [true][term >= 0] -> Int {
     println!(cells[i]);
     term 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}
 "#,
         b"2097188\n",
         &[],

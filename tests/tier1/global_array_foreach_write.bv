@@ -9,3 +9,8 @@ defn main() [true][term >= 0] -> Int {
     println!(g[2] as String);
     endprogram 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}

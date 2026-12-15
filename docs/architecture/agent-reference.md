@@ -156,10 +156,9 @@ resolved against the value's representation rather than its declared members.
 - `Byte` is defined in `lib/std/types.bv` — import it or use `Int`.
 - The native script plugin synthesizes `script_main` before import
   resolution. With flat executable statements, it moves the ordered body
-  into the node and preserves leading state declarations. With a
-  parameterless `defn main()`, the node calls the Briev function using
-  its ordinary ABI. LLVM emission gives that function a separate symbol
-  from the process entry point.
+  into the node and preserves leading state declarations. A function named
+  `main` is callable through its ordinary ABI. LLVM keeps its emitted
+  symbol distinct from the host process entry point.
 
 ### 1.6 Import / narrowing
 

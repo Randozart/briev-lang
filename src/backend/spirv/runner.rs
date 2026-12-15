@@ -668,6 +668,17 @@ fn field_name_of_expr(e: &Expr) -> Option<&str> {
     }
 }
 
+/// A standalone runner cannot publish host array writes to resident device
+/// buffers. Use the typed import boundary for host-owned inputs.
+fn host_array_write_error(name: &str) -> String {
+    format!(
+        "host node writes array '{name}' in the standalone GPU runner\n  \
+         why:  host array writes are not synchronized with device buffers\n  \
+         fix:  write the array in a native .bv host and pass it to the accelerator via \
+         `import gpu: \"./kernel.abv\"` and its typed `gpu.run` interface"
+    )
+}
+
 fn emit_host_stmt(
     s: &Statement,
     fields: &[RunnerField],
@@ -677,18 +688,20 @@ fn emit_host_stmt(
 ) -> Result<(), String> {
     match s {
         Statement::Assign(lhs, rhs) => {
-            let Some(name) = field_name_of_expr(lhs) else {
-                return Err("assignment to a non-field target".into());
+            let name = match lhs {
+                Expr::Identifier(name) => name,
+                Expr::Index(array, _) => {
+                    return Err(host_array_write_error(
+                        field_name_of_expr(array).unwrap_or("<expression>"),
+                    ));
+                }
+                _ => return Err("assignment to a non-field target".into()),
             };
             let Some(fd) = field_by_name(fields, name) else {
                 return Err(format!("assignment to unknown field '{}'", name));
             };
             if fd.is_array {
-                return Err(format!(
-                    "array '{}' assignment in a host body — arrays are \
-                     kernel-owned in .abv",
-                    name
-                ));
+                return Err(host_array_write_error(name));
             }
             let t = if fd.type_is_float {
                 "double"
@@ -1589,6 +1602,25 @@ mod runner_tests {
         let err = emit_scalar_read(&lt("i", "N2"), &fields, &consts, &mut out)
             .expect_err("unknown const must error");
         assert!(err.contains("N2"), "error must name the const: {err}");
+    }
+
+    #[test]
+    fn indexed_host_assignments_explain_the_native_import_boundary() {
+        let index = Expr::Identifier("i".into());
+        let write = Statement::Assign(
+            Expr::Index(
+                Box::new(Expr::Identifier("a".into())),
+                Box::new(index.clone()),
+            ),
+            index,
+        );
+        let mut output = String::new();
+        let error = emit_host_stmt(&write, &[], &HashMap::new(), &mut output, &mut false)
+            .expect_err("standalone host writes require an explicit transfer boundary");
+        assert!(error.contains("host node writes array 'a'"), "{error}");
+        assert!(error.contains("device buffers"), "{error}");
+        assert!(error.contains("import gpu: \"./kernel.abv\""), "{error}");
+        assert!(output.is_empty(), "rejected write emitted C: {output}");
     }
 }
 

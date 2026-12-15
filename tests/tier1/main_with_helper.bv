@@ -1,14 +1,12 @@
-// spec: 8.4
-// D1 (2026-12-12): a top-level `defn main` makes the unit a program. A second
-// definition in the same file is a helper, not evidence that this is a
-// library — requiring a LONE `main` made every factored program synthesize no
-// `script_main` node, leaving liveness roots empty and `main` dead, so the
-// binary linked, printed nothing, and exited 0.
-//
-// The helper here is deliberately never called: mere presence was enough.
+// A declaration beside an ordinary main does not alter the explicit entry.
 defn helper(x: Int) [x >= 0][term == x] -> Int { term x; };
 
 defn main() [true][term >= 0] -> Int {
     println!("main ran");
     endprogram 0;
 };
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}

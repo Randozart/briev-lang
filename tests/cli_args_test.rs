@@ -439,17 +439,21 @@ endprogram 2;
 }
 
 #[test]
-fn synthesized_main_calls_the_stateful_briev_function() {
+fn explicit_entry_calls_main_and_controls_process_status() {
     let src = r#"
 let calls: Int = 0;
-defn main() {
+defn main() -> Int {
     calls = calls + 1;
-    when calls != 1 { endprogram 1; };
-    endprogram Print#(calls);
+    Print#(calls);
+    term 7;
 };
+node startup [beginprogram][true] {
+    let result = main();
+    endprogram result + 2;
+}
 "#;
-    let (stdout, code) = build_link_run_argv("script_authored_main", src, &[]);
-    assert_eq!((stdout.as_str(), code), ("1", 0));
+    let (stdout, code) = build_link_run_argv("explicit_main_caller", src, &[]);
+    assert_eq!((stdout.as_str(), code), ("1", 9));
 }
 
 #[test]

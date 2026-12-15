@@ -1,3 +1,33 @@
+## 2026-12-15 — thread gate now explains shared array conflicts (#262)
+
+Worker resource summaries track array writes by global binding. When the
+gate rejects competing writes to a fixed array, it now names the array and
+suggests per-worker arrays with a gather step or a single worker. A sync
+group barrier does not sequence writes on separate workers.
+
+## 2026-12-15 — cross-worker guards sampled mutable phase independently (#261)
+
+Two worker nodes could write shared state in one round even when their
+guards contradicted each other for any one state. The guard checks read
+live state independently. The thread gate now checks direct guard reads
+against the other worker's body writes and uses contradictory conjuncts
+to exclude body conflicts only when the relevant inputs are stable.
+
+## 2026-12-15 — standalone GPU runner obscured host array assignments (#260)
+
+An indexed host assignment now names the array and points to the typed
+accelerator import. Standalone resident device buffers have no writeback
+path for host array edits. The native host can populate and pass inputs
+through the accelerator module's typed `gpu.run` interface.
+
+## 2026-12-15 — default script plugin treated main as a process entry (#259)
+
+The script plugin used a parameterless function named `main` to synthesize
+an entry that discarded its return value. Function names now carry ordinary
+declaration semantics. File-scope script control and explicit entry nodes
+select execution. Migrated native fixtures use `endprogram` for process
+termination, while `term` returns to the calling entry.
+
 ## 2026-12-15 — process stdlib reached checked HIR with an environment macro
 
 Standard-library imports skip Parsed plugins to avoid recursive prelude
