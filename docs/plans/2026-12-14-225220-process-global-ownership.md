@@ -40,3 +40,33 @@ Falsification: reject a proof or lowering if it reclaims a borrowed/published al
 ## Change history
 
 - 2026-12-14T22:52:20+01:00 — Plan created before implementation.
+
+### 2026-12-15 — Managed exits and foreign retention
+
+The original `endprogram` fixture and a reactor that converges and
+returns each print `18` and lose 24 direct and 128 indirect bytes in
+both emitters. A source `main` that prints the same value and returns
+normally loses 128 direct bytes with optimized linking. The smaller
+loss is specific to that linked binary. Removing initialization
+suspension in a scratch copy of the original fixture's LLVM IR removed
+both losses and preserved output, demonstrating that the runtime can
+drain the tracked initializer allocations.
+
+A C negative control retains a Briev initializer's `Malloc#` pointer and
+registers an `atexit` callback that reads it after `main` returns. Both
+emitters print `retained=41` with zero Memcheck errors. Forcing a whole
+process frame in the emitted IR makes both variants read freed storage
+in the callback while reporting that all heap blocks were freed. Keep
+this distinct from the private initializer regression. A zero-leak
+count cannot establish sound ownership.
+
+For the next implementation slice, build initializer expressions and
+their stores in the existing frontend graph. Propagate initializer
+identity through consuming roots and check reachability from foreign
+arguments, exported storage, and unknown destinations. An unrelated
+foreign call with no reachable alias is insufficient to refute privacy.
+Carry the resulting provenance to the initializer's emitted allocations,
+including those in an inlined constructor. Release proven records on
+both managed exits after observable uses. Exercise the private and
+retained controls together before changing any default. Shape and
+storage placement remain compiler decisions.
