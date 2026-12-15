@@ -23,6 +23,46 @@ use crate::hir::expr::{HirExpr, HirExprKind};
 use crate::hir::stmt::{HirStmt, HirStmtKind};
 use std::fmt::Write;
 
+/// Counts emission decisions in one LLVM generation round. Paired outcomes,
+/// AST emitter visits, and operand conversions overlap by design.
+#[derive(Debug, Default)]
+pub(crate) struct HirCoverage {
+    paired_native: usize,
+    paired_fallback: usize,
+    missing_body_pairs: usize,
+    rejected_body_pairs: usize,
+    unpaired_slots: usize,
+    pub(super) ast_statement_visits: usize,
+    pub(super) operand_adapter_attempts: usize,
+    inserts_emitted: usize,
+    inserts_skipped: usize,
+    inserts_declined: usize,
+}
+
+impl std::fmt::Display for HirCoverage {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            concat!(
+                "HIR_COVERAGE paired_native={} paired_fallback={}",
+                " missing_body_pairs={} rejected_body_pairs={} unpaired_slots={}",
+                " ast_statement_visits={} operand_adapter_attempts={}",
+                " inserts_emitted={} inserts_skipped={} inserts_declined={}"
+            ),
+            self.paired_native,
+            self.paired_fallback,
+            self.missing_body_pairs,
+            self.rejected_body_pairs,
+            self.unpaired_slots,
+            self.ast_statement_visits,
+            self.operand_adapter_attempts,
+            self.inserts_emitted,
+            self.inserts_skipped,
+            self.inserts_declined,
+        )
+    }
+}
+
 /// True for a pure compiler insert: a statement with no source syntax that
 /// consumes no AST slot in a pair walk. (`TempTransfer` is NOT one — it
 /// replaced a source return statement, so it consumes that slot.)
@@ -36,16 +76,26 @@ pub(crate) fn is_pure_insert(kind: &HirStmtKind) -> bool {
 /// Pair alignment: HIR statements that consume an AST slot (every kind
 /// except pure inserts) must equal the AST body length. A mismatch is
 /// lowering drift — callers emit the plain AST body.
-fn pair_counts_ok(hir_body: &[HirStmt], ast_body: &[Statement]) -> bool {
-    hir_body.iter().filter(|s| !is_pure_insert(&s.kind)).count() == ast_body.len()
+fn pair_counts_ok(backend: &mut LlvmBackend, hir_body: &[HirStmt], ast_body: &[Statement]) -> bool {
+    let aligned = hir_body.iter().filter(|s| !is_pure_insert(&s.kind)).count() == ast_body.len();
+    if let Some(coverage) = &mut backend.hir_coverage {
+        coverage.rejected_body_pairs += usize::from(!aligned);
+    }
+    aligned
 }
 
-/// 2026-11-12 (H5 phase C): validate that (hir_body, ast_body) can emit as a
-/// pair — slot alignment between the HIR walk and the source body. The body
-/// loops then emit HIR natively and splice the SOURCE statement whenever a
-/// native arm declines. Replaces the H4.2 convert-then-substitute seam.
-pub(crate) fn hir_sourced_body(hir_body: &[HirStmt], ast_body: &[Statement]) -> bool {
-    pair_counts_ok(hir_body, ast_body)
+/// Keep the caller's existing fallback when the body has no aligned HIR pair.
+pub(crate) fn hir_sourced_body<'a>(
+    backend: &mut LlvmBackend,
+    hir_body: Option<&'a [HirStmt]>,
+    ast_body: &[Statement],
+) -> Option<&'a [HirStmt]> {
+    if hir_body.is_none() {
+        if let Some(coverage) = &mut backend.hir_coverage {
+            coverage.missing_body_pairs += 1;
+        }
+    }
+    hir_body.filter(|body| pair_counts_ok(backend, body, ast_body))
 }
 
 fn coll_destroy_available(backend: &LlvmBackend) -> bool {
@@ -288,32 +338,30 @@ pub(crate) fn emit_pending_inserts(
 ) -> Option<TypedRegister> {
     let mut emitted = None;
     while let Some(hir_stmt) = hir_body.get(*hi) {
-        match &hir_stmt.kind {
-            HirStmtKind::ReleaseOwned { storage, .. } => {
-                backend.hir_stmts_seen += 1;
-                if *storage == crate::hir::stmt::StorageKind::Coll
-                    && !coll_destroy_available(backend)
-                {
-                    *hi += 1;
-                    continue;
-                }
-                if let Some(reg) = emit_hir_statement(backend, out, hir_stmt, None, indent) {
-                    emitted = Some(reg);
-                }
-                *hi += 1;
+        if !is_pure_insert(&hir_stmt.kind) {
+            break;
+        }
+        *hi += 1;
+        let skip = matches!(
+            hir_stmt.kind,
+            HirStmtKind::ReleaseOwned {
+                storage: crate::hir::stmt::StorageKind::Coll,
+                ..
             }
-            // 2026-11-21 (K3 Phase C): a LetInsert binds an owned selector
-            // candidate so its paired ReleaseOwned can name it. The binding
-            // must land BEFORE the selector call that consumes the candidate
-            // evaluates — the pass emits it as the next statement of the run.
-            HirStmtKind::LetInsert { .. } => {
-                backend.hir_stmts_seen += 1;
-                if let Some(reg) = emit_hir_statement(backend, out, hir_stmt, None, indent) {
-                    emitted = Some(reg);
-                }
-                *hi += 1;
+        ) && !coll_destroy_available(backend);
+        if skip {
+            if let Some(coverage) = &mut backend.hir_coverage {
+                coverage.inserts_skipped += 1;
             }
-            _ => break,
+            continue;
+        }
+        let result = emit_hir_statement(backend, out, hir_stmt, None, indent);
+        if let Some(coverage) = &mut backend.hir_coverage {
+            coverage.inserts_emitted += usize::from(result.is_some());
+            coverage.inserts_declined += usize::from(result.is_none());
+        }
+        if result.is_some() {
+            emitted = result;
         }
     }
     emitted
@@ -334,15 +382,29 @@ pub(crate) fn emit_body_statement(
     indent: &str,
 ) -> Option<TypedRegister> {
     if let Some(hir_stmt) = hir_stmt {
-        backend.hir_stmts_seen += 1;
-        if let Some(reg) = emit_hir_statement(backend, out, hir_stmt, Some(ast), indent) {
-            backend.hir_stmts_native += 1;
+        if let Some(reg) = emit_paired_statement(backend, out, hir_stmt, ast, indent) {
             return Some(reg);
         }
-        backend.hir_stmts_fallback += 1;
+    } else if let Some(coverage) = &mut backend.hir_coverage {
+        coverage.unpaired_slots += 1;
     }
     emit_statement(backend, out, ast, indent);
     None
+}
+
+fn emit_paired_statement(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    hir: &HirStmt,
+    ast: &Statement,
+    indent: &str,
+) -> Option<TypedRegister> {
+    let result = emit_hir_statement(backend, out, hir, Some(ast), indent);
+    if let Some(coverage) = &mut backend.hir_coverage {
+        coverage.paired_native += usize::from(result.is_some());
+        coverage.paired_fallback += usize::from(result.is_none());
+    }
+    result
 }
 
 /// Knobs for one nested pair walk — each scope arm's exact parity contract
@@ -376,7 +438,7 @@ pub(crate) fn emit_children_pair(
         break_on_terminated,
         thread_last,
     } = walk;
-    if !pair_counts_ok(hir_body, ast_body) {
+    if !pair_counts_ok(backend, hir_body, ast_body) {
         return None;
     }
     let mut last = thread_last.then(|| TypedRegister {
@@ -397,14 +459,11 @@ pub(crate) fn emit_children_pair(
         let ast_stmt = &ast_body[ai];
         hi += 1;
         ai += 1;
-        backend.hir_stmts_seen += 1;
-        match emit_hir_statement(backend, out, hir_stmt, Some(ast_stmt), indent) {
+        match emit_paired_statement(backend, out, hir_stmt, ast_stmt, indent) {
             Some(reg) => {
-                backend.hir_stmts_native += 1;
                 last = Some(reg);
             }
             None => {
-                backend.hir_stmts_fallback += 1;
                 let reg = emit_statement(backend, out, ast_stmt, indent);
                 if thread_last {
                     last = Some(reg);
@@ -480,12 +539,10 @@ fn emit_guarded_statement(
     let HirStmtKind::Guarded(cond, body) = &stmt.kind else {
         return None;
     };
-    let Some(cond_reg) = backend.emit_hir_operand(out, cond, indent) else {
-        return None;
-    };
-    if !pair_counts_ok(body, ast_children) {
+    if !pair_counts_ok(backend, body, ast_children) {
         return None;
     }
+    let cond_reg = backend.emit_hir_operand(out, cond, indent)?;
     let saved_lvt = backend.fun.last_val_temps.clone();
     let saved_lvt_types = backend.fun.last_val_types.clone();
     let label_n = backend.fun.txn_counter;
@@ -537,7 +594,7 @@ fn emit_block_children(
     ast_children: &[Statement],
     indent: &str,
 ) -> Option<TypedRegister> {
-    if !pair_counts_ok(children, ast_children) {
+    if !pair_counts_ok(backend, children, ast_children) {
         return None;
     }
     emit_children_pair(
@@ -675,7 +732,7 @@ fn emit_foreach_statement_hir(
         else {
             return None;
         };
-        if !pair_counts_ok(body, ast_body) {
+        if !pair_counts_ok(backend, body, ast_body) {
             return None;
         }
         super::emit_stmt::emit_foreach_statement(
@@ -837,10 +894,13 @@ fn emit_match_statement(
         return None;
     };
     if ast_arms.len() != arms.len() {
+        if let Some(coverage) = &mut backend.hir_coverage {
+            coverage.rejected_body_pairs += 1;
+        }
         return None;
     }
     for (arm, ast_arm) in arms.iter().zip(ast_arms) {
-        if !pair_counts_ok(&arm.body, &ast_arm.body) {
+        if !pair_counts_ok(backend, &arm.body, &ast_arm.body) {
             return None;
         }
     }
@@ -1465,8 +1525,13 @@ defn use(s: String) -> Int {
         // 2026-11-12 (H5 phase C): inserts consume no AST slot, so the pair
         // stays aligned at the top level AND inside the nested scope — the
         // whole reason the old convert-then-substitute seam existed.
-        assert!(hir_sourced_body(&use_fn.body.statements, &ast_body));
-        assert!(super::pair_counts_ok(&guard_hir, &guard_ast_children));
+        let mut backend = LlvmBackend::new();
+        assert!(hir_sourced_body(&mut backend, Some(&use_fn.body.statements), &ast_body).is_some());
+        assert!(pair_counts_ok(
+            &mut backend,
+            &guard_hir,
+            &guard_ast_children
+        ));
         assert_eq!(guard_hir.len() - guard_inserts, guard_ast_children.len());
     }
 
@@ -1486,6 +1551,7 @@ defn use(s: String) -> Int {
         };
         let ast_native = Statement::Expression(crate::ast::Expr::Decimal(1));
         let mut backend = LlvmBackend::new();
+        backend.hir_coverage = Some(HirCoverage::default());
         let mut out = String::new();
         emit_body_statement(
             &mut backend,
@@ -1494,9 +1560,8 @@ defn use(s: String) -> Int {
             &ast_native,
             "  ",
         );
-        assert_eq!(backend.hir_stmts_seen, 1);
-        assert_eq!(backend.hir_stmts_native, 1);
-        assert_eq!(backend.hir_stmts_fallback, 0);
+        assert_eq!(backend.hir_coverage.as_ref().unwrap().paired_native, 1);
+        assert_eq!(backend.hir_coverage.as_ref().unwrap().paired_fallback, 0);
 
         // Fallback: an Other statement splices the source statement.
         let other = HirStmt {
@@ -1505,25 +1570,97 @@ defn use(s: String) -> Int {
             kind: HirStmtKind::Other("plugin_intercept"),
         };
         let mut backend = LlvmBackend::new();
+        backend.hir_coverage = Some(HirCoverage::default());
         let mut out = String::new();
         emit_body_statement(&mut backend, &mut out, Some(&other), &ast_native, "  ");
-        assert_eq!(backend.hir_stmts_seen, 1);
-        assert_eq!(backend.hir_stmts_native, 0);
-        assert_eq!(backend.hir_stmts_fallback, 1);
+        assert_eq!(backend.hir_coverage.as_ref().unwrap().paired_native, 0);
+        assert_eq!(backend.hir_coverage.as_ref().unwrap().paired_fallback, 1);
 
-        // AST-only slot (no HIR pairing): plain emitter, no counting.
+        // The unpaired slot and AST visit have their own counters.
         let mut backend = LlvmBackend::new();
+        backend.hir_coverage = Some(HirCoverage::default());
         let mut out = String::new();
         emit_body_statement(&mut backend, &mut out, None, &ast_native, "  ");
-        assert_eq!(backend.hir_stmts_seen, 0);
-        assert_eq!(backend.hir_stmts_native, 0);
-        assert_eq!(backend.hir_stmts_fallback, 0);
+        let coverage = backend.hir_coverage.as_ref().unwrap();
+        assert_eq!(coverage.paired_native, 0);
+        assert_eq!(coverage.paired_fallback, 0);
+        assert_eq!(coverage.unpaired_slots, 1);
+        assert_eq!(coverage.ast_statement_visits, 1);
+    }
+
+    #[test]
+    fn coverage_keeps_pure_inserts_out_of_paired_outcomes() {
+        use crate::hir::stmt::StorageKind;
+
+        let mut backend = LlvmBackend::new();
+        backend.hir_coverage = Some(HirCoverage::default());
+        let release = HirStmt {
+            id: NodeId(0),
+            span: None,
+            kind: HirStmtKind::ReleaseOwned {
+                storage: StorageKind::Coll,
+                name: "xs".into(),
+            },
+        };
+        let bind = HirStmt {
+            id: NodeId(1),
+            span: None,
+            kind: HirStmtKind::LetInsert {
+                name: "value".into(),
+                ty: Some(crate::ast::Type::int()),
+                expr: Box::new(HirExpr {
+                    id: NodeId(2),
+                    span: None,
+                    ty: None,
+                    kind: HirExprKind::Literal(crate::hir::expr::HirLiteral::Int(1)),
+                }),
+            },
+        };
+        let mut index = 0;
+        let mut out = String::new();
+        assert!(
+            emit_pending_inserts(&mut backend, &mut out, &[release, bind], &mut index, "  ")
+                .is_some()
+        );
+        assert_eq!(index, 2);
+        let coverage = backend.hir_coverage.as_ref().unwrap();
+        assert_eq!(coverage.inserts_skipped, 1);
+        assert_eq!(coverage.inserts_emitted, 1);
+        assert_eq!(coverage.inserts_declined, 0);
+        assert_eq!(coverage.paired_native, 0);
+        assert_eq!(coverage.paired_fallback, 0);
+    }
+
+    #[test]
+    fn rejected_guard_pair_emits_no_condition() {
+        let mut backend = LlvmBackend::new();
+        backend.hir_coverage = Some(HirCoverage::default());
+        let hir = crate::hir::lower::lower_body_statements(&[Statement::Guarded(
+            crate::ast::Expr::Bool(true),
+            vec![],
+        )]);
+        let mut out = String::new();
+        assert!(
+            emit_guarded_statement(&mut backend, &mut out, &hir[0], &[Statement::Break], "  ")
+                .is_none()
+        );
+        assert!(out.is_empty());
+        assert_eq!(
+            backend.hir_coverage.as_ref().unwrap().rejected_body_pairs,
+            1
+        );
     }
 
     #[test]
     fn length_mismatch_falls_back() {
         let hir_body: Vec<HirStmt> = Vec::new();
         let ast_body = vec![Statement::Break];
-        assert!(!hir_sourced_body(&hir_body, &ast_body));
+        let mut backend = LlvmBackend::new();
+        backend.hir_coverage = Some(HirCoverage::default());
+        assert!(hir_sourced_body(&mut backend, Some(&hir_body), &ast_body).is_none());
+        assert!(hir_sourced_body(&mut backend, None, &ast_body).is_none());
+        let coverage = backend.hir_coverage.as_ref().unwrap();
+        assert_eq!(coverage.rejected_body_pairs, 1);
+        assert_eq!(coverage.missing_body_pairs, 1);
     }
 }

@@ -603,6 +603,32 @@ benchmarks. The cost of a missed optimization is measured in months.
 
 ---
 
+### LLVM HIR coverage
+
+Set `BRIEV_HIR_COVERAGE=1` on a build that emits LLVM IR. The compiler
+writes one `HIR_COVERAGE` line to stderr per generated module, summarizing
+the final liveness round. This covers native LLVM, Webstack and LLVM GPU
+host emission. Reporting leaves the IR unchanged.
+
+- `paired_native` and `paired_fallback` count paired statement dispatch
+  outcomes. A successful HIR dispatch may still use an AST shape or operand.
+- `missing_body_pairs` counts definition and transaction entries without
+  an available HIR body. `rejected_body_pairs` counts rejected body or
+  match-arm alignments. `unpaired_slots` counts statement slots emitted
+  through the body seam without a pair.
+- `ast_statement_visits` includes recursive visits to the legacy statement
+  dispatcher, including visits after a paired fallback.
+  `operand_adapter_attempts` counts visits to HIR-to-AST conversion in
+  `emit_hir_operand`, including a conversion that declines. Other operand
+  paths can also use AST.
+- `inserts_emitted`, `inserts_skipped`, and `inserts_declined` record pure
+  compiler inserts that consume no source statement slot.
+
+These counts overlap and describe code generation work. Zero paired
+fallbacks alone cannot establish that a module emits independently of AST.
+See the [coverage report plan](../plans/2026-12-15-123806-llvm-hir-coverage-report.md)
+for the baseline and controls.
+
 ### Software hold elaboration
 
 The HIR software hold pass consumes the same structural guard and assignment

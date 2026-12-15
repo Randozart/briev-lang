@@ -454,6 +454,9 @@ pub fn emit_statement(
     stmt: &Statement,
     indent: &str,
 ) -> TypedRegister {
+    if let Some(coverage) = &mut backend.hir_coverage {
+        coverage.ast_statement_visits += 1;
+    }
     match stmt {
         Statement::Let {
             name,

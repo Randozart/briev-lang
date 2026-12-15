@@ -5278,7 +5278,7 @@ impl LlvmBackend {
         // substring, AST leaked it). The mode now selects expression dispatch
         // only, which is what the A/B tripwire is meant to compare.
         let pair_hir: Option<&[crate::hir::stmt::HirStmt]> =
-            hir_body.filter(|h| super::emit_hir_stmt::hir_sourced_body(h, &d.body));
+            super::emit_hir_stmt::hir_sourced_body(self, hir_body, &d.body);
         // A defn is not a state-machine transaction. Leaving the previous
         // txn's name here made emit_web_flush_batch treat every defn `term`
         // as a commit: a recursive title lookup flushed all 32 bound fields
@@ -6528,7 +6528,7 @@ impl LlvmBackend {
         // 2026-11-14 (A/B byte-identity): pair walk in both modes — see
         // `emit_definition`.
         let pair_hir: Option<&[crate::hir::stmt::HirStmt]> =
-            hir_body.filter(|h| super::emit_hir_stmt::hir_sourced_body(h, &txn.body));
+            super::emit_hir_stmt::hir_sourced_body(self, hir_body, &txn.body);
         let has_output = txn.output_type.is_some() || !txn.outputs.is_empty();
         // 2026-09-14 (machine-entry plan): non-reactive txns are CALLABLES —
         // bare-name emission for ALL of them, not just param/output ones.

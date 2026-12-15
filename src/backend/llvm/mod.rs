@@ -1859,13 +1859,7 @@ pub struct LlvmBackend {
     pub ctx: CompilerContext,
     pub fun: FunctionContext,
 
-    /// 2026-11-12 (H5 phase A): the `hir_stmt_bodies` map is GONE — emitter
-    /// entry points (`emit_definition`/`emit_transaction`) receive the HIR
-    /// body as a parameter from `generate_with_analysis`'s local
-    /// name→body lookup (unique top-level callables only).
-    pub(crate) hir_stmts_seen: usize,
-    pub(crate) hir_stmts_native: usize,
-    pub(crate) hir_stmts_fallback: usize,
+    pub(crate) hir_coverage: Option<emit_hir_stmt::HirCoverage>,
 
     // ── Optimization ───────────────────────────────────────
     pgo_guard_idx: usize,
@@ -2065,9 +2059,7 @@ impl LlvmBackend {
         LlvmBackend {
             ctx: CompilerContext::new(),
             fun: FunctionContext::new(),
-            hir_stmts_seen: 0,
-            hir_stmts_native: 0,
-            hir_stmts_fallback: 0,
+            hir_coverage: None,
             pgo_guard_idx: 0,
             has_async_txns: false,
             has_stdout_flush: false,
@@ -3645,7 +3637,14 @@ impl LlvmBackend {
         // 2026-11-20 (K3): the free dispatcher reads the static-return
         // provenance summary from the (possibly self-computed) analysis.
         self.static_returns = analysis.static_returns.clone();
-        self.generate_with_analysis(items, exit_condition, analysis, entry_warnings)
+        self.hir_coverage = std::env::var_os("BRIEV_HIR_COVERAGE")
+            .is_some()
+            .then(emit_hir_stmt::HirCoverage::default);
+        let ir = self.generate_with_analysis(items, exit_condition, analysis, entry_warnings);
+        if let Some(coverage) = &self.hir_coverage {
+            eprintln!("{coverage}");
+        }
+        ir
     }
 
     /// 2026-10-17 (liveness fixpoint): the emission body, re-entrant by
@@ -3673,9 +3672,9 @@ impl LlvmBackend {
         // defn/txn names qualify; duplicates and unsupported nodes fall back
         // to AST, never a guessed body) and are passed to the emitters as
         // parameters — no backend-wide state.
-        self.hir_stmts_seen = 0;
-        self.hir_stmts_native = 0;
-        self.hir_stmts_fallback = 0;
+        if let Some(coverage) = &mut self.hir_coverage {
+            *coverage = emit_hir_stmt::HirCoverage::default();
+        }
         // 2026-11-14 (A/B byte-identity): built in BOTH modes. The statement
         // walk runs in both modes (it owns the compiler-inserted releases and
         // temp transfers); an empty map here made `BRIEV_HIR_EMIT=0` fall back

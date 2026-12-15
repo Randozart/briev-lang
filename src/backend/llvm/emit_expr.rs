@@ -1172,6 +1172,9 @@ impl LlvmBackend {
                 return Some(reg);
             }
         }
+        if let Some(coverage) = &mut self.hir_coverage {
+            coverage.operand_adapter_attempts += 1;
+        }
         let ast = crate::hir::to_ast::expr(expr)?;
         Some(self.emit_expr(out, &ast, indent))
     }
