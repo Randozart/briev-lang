@@ -1406,139 +1406,140 @@ define i64 @stdout_byte(i64 %arg0) local_unnamed_addr #165 {
   %t1473 = add i64 0, 1
   %t1474 = add i64 %t1475, %t1476
   store i64 %t1477, ptr @stdout_fill, align 8
-  %t1478 = load i64, ptr @STDOUT_CAP
-  %t1479 = icmp eq i64 %t1480, %t1481
-  %t1482 = zext i1 %t1483 to i8
-  %t1484 = trunc i8 %t1485 to i1
-  br i1 %t1486, label %guard.then29, label %guard.end29
-  guard.then29:
-  %t1487 = call i64 @stdout_flush()
+  %t1478 = load i64, ptr @stdout_fill, align 8
+  %t1479 = load i64, ptr @STDOUT_CAP
+  %t1480 = icmp eq i64 %t1481, %t1482
+  %t1483 = zext i1 %t1484 to i8
+  %t1485 = trunc i8 %t1486 to i1
+  br i1 %t1487, label %guard.then30, label %guard.end30
+  guard.then30:
+  %t1488 = call i64 @stdout_flush()
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t1488
-  guard.end29:
-  %t1489 = add i64 0, 0
+  ret i64 %t1489
+  guard.end30:
+  %t1490 = add i64 0, 0
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t1490
+  ret i64 %t1491
 }
 
 define i64 @write_all(i64 %arg0, ptr %arg1) local_unnamed_addr #166 {
   entry:
   %ac1 = ptrtoint ptr %arg1 to i64
-  %t1491 = inttoptr i64 %ac1 to ptr
-  %t1492 = ptrtoint ptr %t1493 to i64
-  %t1494 = bitcast i64 %t1495 to i64
-  %t1496 = inttoptr i64 %t1497 to ptr
-  %t1498 = load i64, ptr %t1499, align 1
-  %t1500 = add i64 0, 0
-  %t1501 = icmp sle i64 %t1502, %t1503
-  %t1504 = zext i1 %t1505 to i8
-  %t1506 = trunc i8 %t1507 to i1
-  br i1 %t1508, label %guard.then11, label %guard.end11
+  %t1492 = inttoptr i64 %ac1 to ptr
+  %t1493 = ptrtoint ptr %t1494 to i64
+  %t1495 = bitcast i64 %t1496 to i64
+  %t1497 = inttoptr i64 %t1498 to ptr
+  %t1499 = load i64, ptr %t1500, align 1
+  %t1501 = add i64 0, 0
+  %t1502 = icmp sle i64 %t1503, %t1504
+  %t1505 = zext i1 %t1506 to i8
+  %t1507 = trunc i8 %t1508 to i1
+  br i1 %t1509, label %guard.then11, label %guard.end11
   guard.then11:
-  %t1509 = add i64 0, 0
-  ret i64 %t1510
+  %t1510 = add i64 0, 0
+  ret i64 %t1511
   guard.end11:
-  %t1511 = add i64 0, 1
-  %t1512 = icmp eq i64 %arg0, %t1513
-  %t1514 = zext i1 %t1515 to i8
-  %t1516 = trunc i8 %t1517 to i1
-  br i1 %t1518, label %guard.then20, label %guard.end20
+  %t1512 = add i64 0, 1
+  %t1513 = icmp eq i64 %arg0, %t1514
+  %t1515 = zext i1 %t1516 to i8
+  %t1517 = trunc i8 %t1518 to i1
+  br i1 %t1519, label %guard.then20, label %guard.end20
   guard.then20:
-  %t1519 = add i64 0, 0
-  %t1520 = alloca i64
-  store i64 %t1521, ptr %t1522
+  %t1520 = add i64 0, 0
+  %t1521 = alloca i64
+  store i64 %t1522, ptr %t1523
   br label %foreach.hdr24
   foreach.hdr24:
-  %t1523 = load i64, ptr %t1524
-  %t1525 = icmp slt i64 %t1526, %t1527
-  br i1 %t1528, label %foreach.body24, label %foreach.end24
+  %t1524 = load i64, ptr %t1525
+  %t1526 = icmp slt i64 %t1527, %t1528
+  br i1 %t1529, label %foreach.body24, label %foreach.end24
   foreach.body24:
-  %t1529 = add i64 0, 8
-  %t1530 = add i64 %t1531, %t1532
-  %t1533 = add i64 %t1534, %t1535
-  %t1536 = inttoptr i64 %t1537 to ptr
-  %t1538 = load i8, ptr %t1539, align 1
-  %t1540 = zext i8 %t1541 to i64
-  %t1542 = call i64 @stdout_byte(i64 %t1543)
-  %t1544 = add i64 %t1545, 1
-  store i64 %t1546, ptr %t1547
+  %t1530 = add i64 0, 8
+  %t1531 = add i64 %t1532, %t1533
+  %t1534 = add i64 %t1535, %t1536
+  %t1537 = inttoptr i64 %t1538 to ptr
+  %t1539 = load i8, ptr %t1540, align 1
+  %t1541 = zext i8 %t1542 to i64
+  %t1543 = call i64 @stdout_byte(i64 %t1544)
+  %t1545 = add i64 %t1546, 1
+  store i64 %t1547, ptr %t1548
   br label %foreach.hdr24
   foreach.end24:
-  ret i64 %t1548
+  ret i64 %t1549
   guard.end20:
-  %t1549 = add i64 0, 8
-  %t1550 = add i64 %t1551, %t1552
-  %t1553 = add i64 0, 0
+  %t1550 = add i64 0, 8
+  %t1551 = add i64 %t1552, %t1553
   %t1554 = add i64 0, 0
   %t1555 = add i64 0, 0
-  %t1556 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 1, i64 %arg0, i64 %t1557, i64 %t1558, i64 %t1559, i64 %t1560, i64 %t1561
+  %t1556 = add i64 0, 0
+  %t1557 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 1, i64 %arg0, i64 %t1558, i64 %t1559, i64 %t1560, i64 %t1561, i64 %t1562
     )
-  ret i64 %t1562
+  ret i64 %t1563
 }
 
 define i64 @print_str(ptr %arg0) local_unnamed_addr #167 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t1563 = add i64 0, 1
-  %t1564 = inttoptr i64 %ac0 to ptr
-  %t1565 = call i64 @write_all(i64 %t1566, ptr %t1567)
-  %t1568 = add i64 0, 0
-  ret i64 %t1569
+  %t1564 = add i64 0, 1
+  %t1565 = inttoptr i64 %ac0 to ptr
+  %t1566 = call i64 @write_all(i64 %t1567, ptr %t1568)
+  %t1569 = add i64 0, 0
+  ret i64 %t1570
 }
 
 define i64 @print_int(i64 %arg0) local_unnamed_addr #168 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-  %t1570 = call ptr @int_to_str(i64 %arg0)
-  %t1571 = add i64 0, 1
-  %t1572 = call i64 @write_all(i64 %t1573, ptr %t1574)
-  %t1575 = ptrtoint ptr %t1576 to i64
-  %t1577 = inttoptr i64 %t1578 to ptr
-  call void @__briev_region_free(ptr %t1579)
-  %t1580 = add i64 0, 0
+  %t1571 = call ptr @int_to_str(i64 %arg0)
+  %t1572 = add i64 0, 1
+  %t1573 = call i64 @write_all(i64 %t1574, ptr %t1575)
+  %t1576 = ptrtoint ptr %t1577 to i64
+  %t1578 = inttoptr i64 %t1579 to ptr
+  call void @__briev_region_free(ptr %t1580)
   %t1581 = add i64 0, 0
+  %t1582 = add i64 0, 0
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret i64 %t1582
+  ret i64 %t1583
 }
 
 define i64 @exit_prog(i64 %arg0) local_unnamed_addr #169 {
   entry:
-  %t1583 = call i64 @stdout_flush()
-  %t1584 = add i64 0, 0
+  %t1584 = call i64 @stdout_flush()
   %t1585 = add i64 0, 0
   %t1586 = add i64 0, 0
   %t1587 = add i64 0, 0
   %t1588 = add i64 0, 0
-  %t1589 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 231, i64 %arg0, i64 %t1590, i64 %t1591, i64 %t1592, i64 %t1593, i64 %t1594
+  %t1589 = add i64 0, 0
+  %t1590 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 231, i64 %arg0, i64 %t1591, i64 %t1592, i64 %t1593, i64 %t1594, i64 %t1595
     )
-  ret i64 %t1595
+  ret i64 %t1596
 }
 
 define i64 @coll_min(i64 %arg0, i64 %arg1) local_unnamed_addr #170 {
   entry:
-  %t1596 = add i64 0, 0
-  %t1597 = icmp slt i64 %arg0, %t1598
-  %t1599 = zext i1 %t1600 to i8
-  %t1601 = trunc i8 %t1602 to i1
-  br i1 %t1603, label %guard.then4, label %guard.end4
+  %t1597 = add i64 0, 0
+  %t1598 = icmp slt i64 %arg0, %t1599
+  %t1600 = zext i1 %t1601 to i8
+  %t1602 = trunc i8 %t1603 to i1
+  br i1 %t1604, label %guard.then4, label %guard.end4
   guard.then4:
-  %t1604 = add i64 0, 0
-  ret i64 %t1605
+  %t1605 = add i64 0, 0
+  ret i64 %t1606
   guard.end4:
-  %t1606 = add i64 0, 0
-  %t1607 = icmp slt i64 %arg1, %t1608
-  %t1609 = zext i1 %t1610 to i8
-  %t1611 = trunc i8 %t1612 to i1
-  br i1 %t1613, label %guard.then13, label %guard.end13
+  %t1607 = add i64 0, 0
+  %t1608 = icmp slt i64 %arg1, %t1609
+  %t1610 = zext i1 %t1611 to i8
+  %t1612 = trunc i8 %t1613 to i1
+  br i1 %t1614, label %guard.then13, label %guard.end13
   guard.then13:
-  %t1614 = add i64 0, 0
-  ret i64 %t1615
+  %t1615 = add i64 0, 0
+  ret i64 %t1616
   guard.end13:
-  %t1616 = icmp sgt i64 %arg0, %arg1
-  %t1617 = zext i1 %t1618 to i8
-  %t1619 = trunc i8 %t1620 to i1
-  br i1 %t1621, label %guard.then22, label %guard.end22
+  %t1617 = icmp sgt i64 %arg0, %arg1
+  %t1618 = zext i1 %t1619 to i8
+  %t1620 = trunc i8 %t1621 to i1
+  br i1 %t1622, label %guard.then22, label %guard.end22
   guard.then22:
   ret i64 %arg1
   guard.end22:
@@ -1547,57 +1548,57 @@ define i64 @coll_min(i64 %arg0, i64 %arg1) local_unnamed_addr #170 {
 
 define i64 @briev_slice_range64(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_addr #171 {
   entry:
-  %t1622 = call i64 @coll_min(i64 %arg2, i64 %arg1)
-  %t1623 = call i64 @coll_min(i64 %arg3, i64 %arg1)
-  %t1624 = call i64 @coll_hi_fix(i64 %t1625, i64 %t1626)
-  %t1627 = sub i64 %t1628, %t1629
-  %t1630 = add i64 0, 8
-  %t1631 = add i64 0, 1
-  %t1632 = add i64 %t1633, %t1634
-  %t1635 = mul i64 %t1636, %t1637
-  %t1638_p = call ptr @__briev_region_malloc(i64 %t1639)
-  %t1640 = ptrtoint ptr %t1641_p to i64
-   %t1642 = add i64 %t1643, 0
-  %t1644 = inttoptr i64 %t1645 to ptr
-  store i64 %t1646, ptr %t1647, align 1
-  %t1648 = add i64 0, 0
+  %t1623 = call i64 @coll_min(i64 %arg2, i64 %arg1)
+  %t1624 = call i64 @coll_min(i64 %arg3, i64 %arg1)
+  %t1625 = call i64 @coll_hi_fix(i64 %t1626, i64 %t1627)
+  %t1628 = sub i64 %t1629, %t1630
+  %t1631 = add i64 0, 8
+  %t1632 = add i64 0, 1
+  %t1633 = add i64 %t1634, %t1635
+  %t1636 = mul i64 %t1637, %t1638
+  %t1639_p = call ptr @__briev_region_malloc(i64 %t1640)
+  %t1641 = ptrtoint ptr %t1642_p to i64
+   %t1643 = add i64 %t1644, 0
+  %t1645 = inttoptr i64 %t1646 to ptr
+  store i64 %t1647, ptr %t1648, align 1
   %t1649 = add i64 0, 0
-  %t1650 = icmp sgt i64 %t1651, %t1652
-  %t1653 = zext i1 %t1654 to i8
-  %t1655 = trunc i8 %t1656 to i1
-  br i1 %t1657, label %guard.then28, label %guard.end28
+  %t1650 = add i64 0, 0
+  %t1651 = icmp sgt i64 %t1652, %t1653
+  %t1654 = zext i1 %t1655 to i8
+  %t1656 = trunc i8 %t1657 to i1
+  br i1 %t1658, label %guard.then28, label %guard.end28
   guard.then28:
-  %t1658 = add i64 0, 8
-  %t1659 = add i64 %t1660, %t1661
-  %t1662 = add i64 0, 8
-  %t1663 = mul i64 %t1664, %t1665
-  %t1666 = add i64 %arg0, %t1667
-  %t1668 = add i64 0, 8
-  %t1669 = mul i64 %t1670, %t1671
-  %t1672 = inttoptr i64 %t1673 to ptr
-  %t1674 = inttoptr i64 %t1675 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %t1676, ptr %t1677, i64 %t1678, i1 false)
-  %t1679 = add i64 0, 0
+  %t1659 = add i64 0, 8
+  %t1660 = add i64 %t1661, %t1662
+  %t1663 = add i64 0, 8
+  %t1664 = mul i64 %t1665, %t1666
+  %t1667 = add i64 %arg0, %t1668
+  %t1669 = add i64 0, 8
+  %t1670 = mul i64 %t1671, %t1672
+  %t1673 = inttoptr i64 %t1674 to ptr
+  %t1675 = inttoptr i64 %t1676 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %t1677, ptr %t1678, i64 %t1679, i1 false)
+  %t1680 = add i64 0, 0
   br label %guard.end28
   guard.end28:
-  ret i64 %t1680
+  ret i64 %t1681
 }
 
 define i64 @coll_hi_fix(i64 %arg0, i64 %arg1) local_unnamed_addr #172 {
   entry:
-  %t1681 = add i64 0, 0
-  %t1682 = icmp slt i64 %arg1, %t1683
-  %t1684 = zext i1 %t1685 to i8
-  %t1686 = trunc i8 %t1687 to i1
-  br i1 %t1688, label %guard.then4, label %guard.end4
+  %t1682 = add i64 0, 0
+  %t1683 = icmp slt i64 %arg1, %t1684
+  %t1685 = zext i1 %t1686 to i8
+  %t1687 = trunc i8 %t1688 to i1
+  br i1 %t1689, label %guard.then4, label %guard.end4
   guard.then4:
-  %t1689 = add i64 0, 0
-  ret i64 %t1690
+  %t1690 = add i64 0, 0
+  ret i64 %t1691
   guard.end4:
-  %t1691 = icmp slt i64 %arg0, %arg1
-  %t1692 = zext i1 %t1693 to i8
-  %t1694 = trunc i8 %t1695 to i1
-  br i1 %t1696, label %guard.then13, label %guard.end13
+  %t1692 = icmp slt i64 %arg0, %arg1
+  %t1693 = zext i1 %t1694 to i8
+  %t1695 = trunc i8 %t1696 to i1
+  br i1 %t1697, label %guard.then13, label %guard.end13
   guard.then13:
   ret i64 %arg1
   guard.end13:
@@ -1606,172 +1607,174 @@ define i64 @coll_hi_fix(i64 %arg0, i64 %arg1) local_unnamed_addr #172 {
 
 define i64 @briev_slice_range_f32(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_addr #173 {
   entry:
-  %t1697 = call i64 @coll_min(i64 %arg2, i64 %arg1)
-  %t1698 = call i64 @coll_min(i64 %arg3, i64 %arg1)
-  %t1699 = call i64 @coll_hi_fix(i64 %t1700, i64 %t1701)
-  %t1702 = sub i64 %t1703, %t1704
-  %t1705 = add i64 0, 8
-  %t1706 = add i64 0, 1
-  %t1707 = add i64 %t1708, %t1709
-  %t1710 = mul i64 %t1711, %t1712
-  %t1713_p = call ptr @__briev_region_malloc(i64 %t1714)
-  %t1715 = ptrtoint ptr %t1716_p to i64
-   %t1717 = add i64 %t1718, 0
-  %t1719 = inttoptr i64 %t1720 to ptr
-  store i64 %t1721, ptr %t1722, align 1
-  %t1723 = add i64 0, 0
+  %t1698 = call i64 @coll_min(i64 %arg2, i64 %arg1)
+  %t1699 = call i64 @coll_min(i64 %arg3, i64 %arg1)
+  %t1700 = call i64 @coll_hi_fix(i64 %t1701, i64 %t1702)
+  %t1703 = sub i64 %t1704, %t1705
+  %t1706 = add i64 0, 8
+  %t1707 = add i64 0, 1
+  %t1708 = add i64 %t1709, %t1710
+  %t1711 = mul i64 %t1712, %t1713
+  %t1714_p = call ptr @__briev_region_malloc(i64 %t1715)
+  %t1716 = ptrtoint ptr %t1717_p to i64
+   %t1718 = add i64 %t1719, 0
+  %t1720 = inttoptr i64 %t1721 to ptr
+  store i64 %t1722, ptr %t1723, align 1
   %t1724 = add i64 0, 0
-  %t1725 = call i64 @slice_f32_copy(i64 %arg0, i64 %t1726, i64 %t1727, i64 %t1728, i64 %t1729)
-  ret i64 %t1730
+  %t1725 = add i64 0, 0
+  %t1726 = call i64 @slice_f32_copy(i64 %arg0, i64 %t1727, i64 %t1728, i64 %t1729, i64 %t1730)
+  ret i64 %t1731
 }
 
 define i64 @slice_f32_copy(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %arg4) local_unnamed_addr #174 {
   entry:
-  %t1731 = icmp sge i64 %arg4, %arg3
-  %t1732 = zext i1 %t1733 to i8
-  %t1734 = trunc i8 %t1735 to i1
-  br i1 %t1736, label %guard.then4, label %guard.end4
+  %t1732 = icmp sge i64 %arg4, %arg3
+  %t1733 = zext i1 %t1734 to i8
+  %t1735 = trunc i8 %t1736 to i1
+  br i1 %t1737, label %guard.then4, label %guard.end4
   guard.then4:
   ret i64 %arg1
   guard.end4:
-  %t1737 = add i64 0, 4
-  %t1738 = add i64 %arg2, %arg4
-  %t1739 = mul i64 %t1740, %t1741
-  %t1742 = add i64 %arg0, %t1743
-  %t1744 = inttoptr i64 %t1745 to ptr
-  %t1746 = load i32, ptr %t1747, align 1
-  %t1748 = zext i32 %t1749 to i64
-  %t1750 = add i64 0, 8
-  %t1751 = add i64 0, 1
-  %t1752 = add i64 %t1753, %arg4
-  %t1754 = mul i64 %t1755, %t1756
-  %t1757 = add i64 %arg1, %t1758
-  %t1759 = inttoptr i64 %t1760 to ptr
-  store i64 %t1761, ptr %t1762, align 1
-  %t1763 = add i64 0, 0
-  %t1764 = add i64 0, 1
-  %t1765 = add i64 %arg4, %t1766
-  %t1767 = call i64 @slice_f32_copy(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %t1768)
-  ret i64 %t1769
+  %t1738 = add i64 0, 4
+  %t1739 = add i64 %arg2, %arg4
+  %t1740 = mul i64 %t1741, %t1742
+  %t1743 = add i64 %arg0, %t1744
+  %t1745 = inttoptr i64 %t1746 to ptr
+  %t1747 = load i32, ptr %t1748, align 1
+  %t1749 = zext i32 %t1750 to i64
+  %t1751 = add i64 0, 8
+  %t1752 = add i64 0, 1
+  %t1753 = add i64 %t1754, %arg4
+  %t1755 = mul i64 %t1756, %t1757
+  %t1758 = add i64 %arg1, %t1759
+  %t1760 = inttoptr i64 %t1761 to ptr
+  store i64 %t1762, ptr %t1763, align 1
+  %t1764 = add i64 0, 0
+  %t1765 = add i64 0, 1
+  %t1766 = add i64 %arg4, %t1767
+  %t1768 = call i64 @slice_f32_copy(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3, i64 %t1769)
+  ret i64 %t1770
 }
 
 define i64 @coll_arena_owns(i64 %arg0) local_unnamed_addr #175 {
   entry:
-  %t1770 = load i64, ptr @coll_arena_active, align 8
-  %t1771 = add i64 0, 0
-  %t1772 = icmp ne i64 %t1773, %t1774
-  %t1775 = zext i1 %t1776 to i8
-  %t1777 = load i64, ptr @coll_arena_base, align 8
-  %t1778 = icmp sge i64 %arg0, %t1779
-  %t1780 = zext i1 %t1781 to i8
-  %t1782 = icmp ne i8 %t1783, 0
-  %t1784 = icmp ne i8 %t1785, 0
-  %t1786 = and i1 %t1787, %t1788
-  %t1789 = zext i1 %t1790 to i8
-  %t1791 = trunc i8 %t1792 to i1
-  br i1 %t1793, label %guard.then15, label %guard.end15
+  %t1771 = load i64, ptr @coll_arena_active, align 8
+  %t1772 = add i64 0, 0
+  %t1773 = icmp ne i64 %t1774, %t1775
+  %t1776 = zext i1 %t1777 to i8
+  %t1778 = load i64, ptr @coll_arena_base, align 8
+  %t1779 = icmp sge i64 %arg0, %t1780
+  %t1781 = zext i1 %t1782 to i8
+  %t1783 = icmp ne i8 %t1784, 0
+  %t1785 = icmp ne i8 %t1786, 0
+  %t1787 = and i1 %t1788, %t1789
+  %t1790 = zext i1 %t1791 to i8
+  %t1792 = trunc i8 %t1793 to i1
+  br i1 %t1794, label %guard.then15, label %guard.end15
   guard.then15:
-  %t1794 = load i64, ptr @coll_arena_base, align 8
-  %t1795 = sub i64 %arg0, %t1796
-  %t1797 = load i64, ptr @coll_arena_high, align 8
-  %t1798 = icmp slt i64 %t1799, %t1800
-  %t1801 = zext i1 %t1802 to i8
-  %t1803 = trunc i8 %t1804 to i1
-  br i1 %t1805, label %guard.then25, label %guard.end25
+  %t1795 = load i64, ptr @coll_arena_base, align 8
+  %t1796 = sub i64 %arg0, %t1797
+  %t1798 = load i64, ptr @coll_arena_high, align 8
+  %t1799 = icmp slt i64 %t1800, %t1801
+  %t1802 = zext i1 %t1803 to i8
+  %t1804 = trunc i8 %t1805 to i1
+  br i1 %t1806, label %guard.then25, label %guard.end25
   guard.then25:
-  %t1806 = add i64 0, 1
-  ret i64 %t1807
+  %t1807 = add i64 0, 1
+  ret i64 %t1808
   guard.end25:
   br label %guard.end15
   guard.end15:
-  %t1808 = add i64 0, 0
-  ret i64 %t1809
+  %t1809 = add i64 0, 0
+  ret i64 %t1810
 }
 
 define i64 @coll_alloc(i64 %arg0) local_unnamed_addr #176 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t1810 = alloca i64, align 8
-  %t1811 = add i64 0, 0
-  store i64 %t1812, ptr %t1813
-  %t1814 = add i64 0, 0
-  %t1815 = icmp sgt i64 %arg0, %t1816
-  %t1817 = zext i1 %t1818 to i8
-  %t1819 = trunc i8 %t1820 to i1
-  br i1 %t1821, label %guard.then6, label %guard.end6
+  %t1811 = alloca i64, align 8
+  %t1812 = add i64 0, 0
+  store i64 %t1813, ptr %t1814
+  %t1815 = add i64 0, 0
+  %t1816 = icmp sgt i64 %arg0, %t1817
+  %t1818 = zext i1 %t1819 to i8
+  %t1820 = trunc i8 %t1821 to i1
+  br i1 %t1822, label %guard.then6, label %guard.end6
   guard.then6:
-  store i64 %arg0, ptr %t1822
+  store i64 %arg0, ptr %t1823
   br label %guard.end6
   guard.end6:
-  %t1823 = load i64, ptr @coll_arena_active, align 8
-  %t1824 = add i64 0, 0
-  %t1825 = icmp ne i64 %t1826, %t1827
-  %t1828 = zext i1 %t1829 to i8
-  %t1830 = trunc i8 %t1831 to i1
-  br i1 %t1832, label %guard.then15, label %guard.end15
+  %t1824 = load i64, ptr @coll_arena_active, align 8
+  %t1825 = add i64 0, 0
+  %t1826 = icmp ne i64 %t1827, %t1828
+  %t1829 = zext i1 %t1830 to i8
+  %t1831 = trunc i8 %t1832 to i1
+  br i1 %t1833, label %guard.then15, label %guard.end15
   guard.then15:
-  %t1833 = add i64 0, 8
-  %t1834 = load i64, ptr @coll_arena_off, align 8
-  %t1835 = add i64 0, 8
-  %t1836 = icmp eq i64 %t1837, 0
-  br i1 %t1838, label %divzero_25, label %divcont_26
+  %t1834 = add i64 0, 8
+  %t1835 = load i64, ptr @coll_arena_off, align 8
+  %t1836 = add i64 0, 8
+  %t1837 = icmp eq i64 %t1838, 0
+  br i1 %t1839, label %divzero_25, label %divcont_26
   divzero_25:
     call void @llvm.trap()
     unreachable
   divcont_26:
-  %t1839 = srem i64 %t1840, %t1841
-  %t1842 = sub i64 %t1843, %t1844
-  %t1845 = add i64 0, 8
-  %t1846 = icmp eq i64 %t1847, 0
-  br i1 %t1848, label %divzero_29, label %divcont_30
+  %t1840 = srem i64 %t1841, %t1842
+  %t1843 = sub i64 %t1844, %t1845
+  %t1846 = add i64 0, 8
+  %t1847 = icmp eq i64 %t1848, 0
+  br i1 %t1849, label %divzero_29, label %divcont_30
   divzero_29:
     call void @llvm.trap()
     unreachable
   divcont_30:
-  %t1849 = srem i64 %t1850, %t1851
-  %t1852 = load i64, ptr @coll_arena_cap, align 8
-  %t1853 = load i64, ptr @coll_arena_off, align 8
-  %t1854 = sub i64 %t1855, %t1856
-  %t1857 = icmp sle i64 %t1858, %t1859
-  %t1860 = zext i1 %t1861 to i8
-  %t1862 = load i64, ptr %t1863, align 8
-  %t1864 = sub i64 %t1865, %t1866
-  %t1867 = icmp sle i64 %t1868, %t1869
-  %t1870 = zext i1 %t1871 to i8
-  %t1872 = icmp ne i8 %t1873, 0
-  %t1874 = icmp ne i8 %t1875, 0
-  %t1876 = and i1 %t1877, %t1878
-  %t1879 = zext i1 %t1880 to i8
-  %t1881 = trunc i8 %t1882 to i1
-  br i1 %t1883, label %guard.then52, label %guard.end52
+  %t1850 = srem i64 %t1851, %t1852
+  %t1853 = load i64, ptr @coll_arena_cap, align 8
+  %t1854 = load i64, ptr @coll_arena_off, align 8
+  %t1855 = sub i64 %t1856, %t1857
+  %t1858 = icmp sle i64 %t1859, %t1860
+  %t1861 = zext i1 %t1862 to i8
+  %t1863 = load i64, ptr %t1864, align 8
+  %t1865 = sub i64 %t1866, %t1867
+  %t1868 = icmp sle i64 %t1869, %t1870
+  %t1871 = zext i1 %t1872 to i8
+  %t1873 = icmp ne i8 %t1874, 0
+  %t1875 = icmp ne i8 %t1876, 0
+  %t1877 = and i1 %t1878, %t1879
+  %t1880 = zext i1 %t1881 to i8
+  %t1882 = trunc i8 %t1883 to i1
+  br i1 %t1884, label %guard.then52, label %guard.end52
   guard.then52:
-  %t1884 = load i64, ptr @coll_arena_off, align 8
-  %t1885 = add i64 %t1886, %t1887
-  %t1888 = load i64, ptr %t1889, align 8
-  %t1890 = add i64 %t1891, %t1892
-  store i64 %t1893, ptr @coll_arena_off, align 8
-  %t1894 = load i64, ptr @coll_arena_high, align 8
-  %t1895 = icmp sgt i64 %t1896, %t1897
-  %t1898 = zext i1 %t1899 to i8
-  %t1900 = trunc i8 %t1901 to i1
-  br i1 %t1902, label %guard.then67, label %guard.end67
-  guard.then67:
-  store i64 %t1903, ptr @coll_arena_high, align 8
-  br label %guard.end67
-  guard.end67:
-  %t1904 = load i64, ptr @coll_arena_base, align 8
-  %t1905 = add i64 %t1906, %t1907
+  %t1885 = load i64, ptr @coll_arena_off, align 8
+  %t1886 = add i64 %t1887, %t1888
+  %t1889 = load i64, ptr %t1890, align 8
+  %t1891 = add i64 %t1892, %t1893
+  store i64 %t1894, ptr @coll_arena_off, align 8
+  %t1895 = load i64, ptr @coll_arena_off, align 8
+  %t1896 = load i64, ptr @coll_arena_high, align 8
+  %t1897 = icmp sgt i64 %t1898, %t1899
+  %t1900 = zext i1 %t1901 to i8
+  %t1902 = trunc i8 %t1903 to i1
+  br i1 %t1904, label %guard.then68, label %guard.end68
+  guard.then68:
+  %t1905 = load i64, ptr @coll_arena_off, align 8
+  store i64 %t1906, ptr @coll_arena_high, align 8
+  br label %guard.end68
+  guard.end68:
+  %t1907 = load i64, ptr @coll_arena_base, align 8
+  %t1908 = add i64 %t1909, %t1910
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t1908
+  ret i64 %t1911
   guard.end52:
   br label %guard.end15
   guard.end15:
-  %t1909 = load i64, ptr %t1910, align 8
-  %t1911_p = call ptr @__briev_region_malloc(i64 %t1912)
-  %t1913 = ptrtoint ptr %t1914_p to i64
-   %t1915 = add i64 %t1916, 0
+  %t1912 = load i64, ptr %t1913, align 8
+  %t1914_p = call ptr @__briev_region_malloc(i64 %t1915)
+  %t1916 = ptrtoint ptr %t1917_p to i64
+   %t1918 = add i64 %t1919, 0
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t1917
+  ret i64 %t1920
 }
 
 define ptr @fresh_string(ptr %arg0) local_unnamed_addr #177 {
@@ -1779,873 +1782,873 @@ define ptr @fresh_string(ptr %arg0) local_unnamed_addr #177 {
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t1918 = inttoptr i64 %ac0 to ptr
-  %t1919 = load i64, ptr %t1920
-  %t1921 = add i64 0, 8
-  %t1922 = add i64 %t1923, %t1924
-  %t1925 = add i64 0, 1
-  %t1926 = add i64 %t1927, %t1928
-  %t1929_p = call ptr @__briev_region_malloc(i64 %t1930)
-  %t1931 = ptrtoint ptr %t1932_p to i64
-   %t1933 = add i64 %t1934, 0
-  %t1935 = inttoptr i64 %t1936 to ptr
-  store i64 %t1937, ptr %t1938, align 1
-  %t1939 = add i64 0, 0
-  %t1940 = add i64 0, 8
-  %t1941 = add i64 %t1942, %t1943
-  %t1944 = inttoptr i64 %ac0 to ptr
-  %t1945 = getelementptr inbounds i8, ptr %t1946, i64 8
-  %t1947 = ptrtoint ptr %t1948 to i64
-  %t1949 = add i64 0, 1
-  %t1950 = add i64 %t1951, %t1952
-  %t1953 = inttoptr i64 %t1954 to ptr
-  %t1955 = inttoptr i64 %t1956 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %t1957, ptr %t1958, i64 %t1959, i1 false)
-  %t1960 = add i64 0, 0
-  %t1961 = bitcast i64 %t1962 to i64
-  %t1963 = inttoptr i64 %t1964 to ptr
-  %t1965.untracked = call ptr @briev_bits_to_str(ptr %t1966)
-  %t1967 = call ptr @__briev_region_adopt(ptr %t1968.untracked)
-  call void @__briev_region_transfer(ptr %t1969)
+  %t1921 = inttoptr i64 %ac0 to ptr
+  %t1922 = load i64, ptr %t1923
+  %t1924 = add i64 0, 8
+  %t1925 = add i64 %t1926, %t1927
+  %t1928 = add i64 0, 1
+  %t1929 = add i64 %t1930, %t1931
+  %t1932_p = call ptr @__briev_region_malloc(i64 %t1933)
+  %t1934 = ptrtoint ptr %t1935_p to i64
+   %t1936 = add i64 %t1937, 0
+  %t1938 = inttoptr i64 %t1939 to ptr
+  store i64 %t1940, ptr %t1941, align 1
+  %t1942 = add i64 0, 0
+  %t1943 = add i64 0, 8
+  %t1944 = add i64 %t1945, %t1946
+  %t1947 = inttoptr i64 %ac0 to ptr
+  %t1948 = getelementptr inbounds i8, ptr %t1949, i64 8
+  %t1950 = ptrtoint ptr %t1951 to i64
+  %t1952 = add i64 0, 1
+  %t1953 = add i64 %t1954, %t1955
+  %t1956 = inttoptr i64 %t1957 to ptr
+  %t1958 = inttoptr i64 %t1959 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %t1960, ptr %t1961, i64 %t1962, i1 false)
+  %t1963 = add i64 0, 0
+  %t1964 = bitcast i64 %t1965 to i64
+  %t1966 = inttoptr i64 %t1967 to ptr
+  %t1968.untracked = call ptr @briev_bits_to_str(ptr %t1969)
+  %t1970 = call ptr @__briev_region_adopt(ptr %t1971.untracked)
+  call void @__briev_region_transfer(ptr %t1972)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t1970
+  ret ptr %t1973
 }
 
 define i64 @coll_resize(i64 %arg0, i64 %arg1) local_unnamed_addr #178 {
   entry:
-  %t1971 = add i64 0, 0
-  %t1972 = icmp slt i64 %arg1, %t1973
-  %t1974 = zext i1 %t1975 to i8
-  %t1976 = trunc i8 %t1977 to i1
-  br i1 %t1978, label %guard.then4, label %guard.end4
+  %t1974 = add i64 0, 0
+  %t1975 = icmp slt i64 %arg1, %t1976
+  %t1977 = zext i1 %t1978 to i8
+  %t1979 = trunc i8 %t1980 to i1
+  br i1 %t1981, label %guard.then4, label %guard.end4
   guard.then4:
-  %t1979 = add i64 0, 1
-  ret i64 %t1980
+  %t1982 = add i64 0, 1
+  ret i64 %t1983
   guard.end4:
-  %t1981 = inttoptr i64 %arg0 to ptr
-  %t1982 = load i64, ptr %t1983, align 1
-  %t1984 = add i64 0, 8
-  %t1985 = add i64 %arg0, %t1986
-  %t1987 = inttoptr i64 %t1988 to ptr
-  %t1989 = load i64, ptr %t1990, align 1
-  %t1991 = add i64 0, 16
-  %t1992 = add i64 %arg0, %t1993
-  %t1994 = inttoptr i64 %t1995 to ptr
-  %t1996 = load i64, ptr %t1997, align 1
-  %t1998 = add i64 0, 0
-  %t1999 = icmp eq i64 %arg1, %t2000
-  %t2001 = zext i1 %t2002 to i8
-  %t2003 = trunc i8 %t2004 to i1
-  br i1 %t2005, label %guard.then26, label %guard.end26
+  %t1984 = inttoptr i64 %arg0 to ptr
+  %t1985 = load i64, ptr %t1986, align 1
+  %t1987 = add i64 0, 8
+  %t1988 = add i64 %arg0, %t1989
+  %t1990 = inttoptr i64 %t1991 to ptr
+  %t1992 = load i64, ptr %t1993, align 1
+  %t1994 = add i64 0, 16
+  %t1995 = add i64 %arg0, %t1996
+  %t1997 = inttoptr i64 %t1998 to ptr
+  %t1999 = load i64, ptr %t2000, align 1
+  %t2001 = add i64 0, 0
+  %t2002 = icmp eq i64 %arg1, %t2003
+  %t2004 = zext i1 %t2005 to i8
+  %t2006 = trunc i8 %t2007 to i1
+  br i1 %t2008, label %guard.then26, label %guard.end26
   guard.then26:
-  %t2006 = add i64 0, 0
-  %t2007 = icmp ne i64 %t2008, %t2009
-  %t2010 = zext i1 %t2011 to i8
-  %t2012 = icmp ne i8 %t2013, 0
-  br i1 %t2014, label %logical.rhs.t34, label %logical.short.t34
+  %t2009 = add i64 0, 0
+  %t2010 = icmp ne i64 %t2011, %t2012
+  %t2013 = zext i1 %t2014 to i8
+  %t2015 = icmp ne i8 %t2016, 0
+  br i1 %t2017, label %logical.rhs.t34, label %logical.short.t34
 logical.short.t34:
   br label %logical.end.t34
 logical.rhs.t34:
-  %t2015 = call i64 @coll_arena_owns(i64 %t2016)
-  %t2017 = add i64 0, 0
-  %t2018 = icmp eq i64 %t2019, %t2020
-  %t2021 = zext i1 %t2022 to i8
-  %t2023 = icmp ne i8 %t2024, 0
-  %t2025 = zext i1 %t2026 to i8
+  %t2018 = call i64 @coll_arena_owns(i64 %t2019)
+  %t2020 = add i64 0, 0
+  %t2021 = icmp eq i64 %t2022, %t2023
+  %t2024 = zext i1 %t2025 to i8
+  %t2026 = icmp ne i8 %t2027, 0
+  %t2028 = zext i1 %t2029 to i8
   br label %logical.value.t34
 logical.value.t34:
   br label %logical.end.t34
 logical.end.t34:
-  %t2027 = phi i8 [ 0, %logical.short.t34 ], [ %t2028, %logical.value.t34 ]
-  %t2029 = trunc i8 %t2030 to i1
-  br i1 %t2031, label %guard.then43, label %guard.end43
+  %t2030 = phi i8 [ 0, %logical.short.t34 ], [ %t2031, %logical.value.t34 ]
+  %t2032 = trunc i8 %t2033 to i1
+  br i1 %t2034, label %guard.then43, label %guard.end43
   guard.then43:
-  %t2032 = inttoptr i64 %t2033 to ptr
-  call void @__briev_region_free(ptr %t2034)
-  %t2035 = add i64 0, 0
+  %t2035 = inttoptr i64 %t2036 to ptr
+  call void @__briev_region_free(ptr %t2037)
+  %t2038 = add i64 0, 0
   br label %guard.end43
   guard.end43:
-  %t2036 = add i64 0, 0
-  %t2037 = inttoptr i64 %arg0 to ptr
-  store i64 %t2038, ptr %t2039, align 1
-  %t2040 = add i64 0, 0
-  %t2041 = add i64 0, 8
-  %t2042 = add i64 %arg0, %t2043
-  %t2044 = add i64 0, 0
-  %t2045 = inttoptr i64 %t2046 to ptr
-  store i64 %t2047, ptr %t2048, align 1
-  %t2049 = add i64 0, 0
-  %t2050 = add i64 0, 0
-  ret i64 %t2051
+  %t2039 = add i64 0, 0
+  %t2040 = inttoptr i64 %arg0 to ptr
+  store i64 %t2041, ptr %t2042, align 1
+  %t2043 = add i64 0, 0
+  %t2044 = add i64 0, 8
+  %t2045 = add i64 %arg0, %t2046
+  %t2047 = add i64 0, 0
+  %t2048 = inttoptr i64 %t2049 to ptr
+  store i64 %t2050, ptr %t2051, align 1
+  %t2052 = add i64 0, 0
+  %t2053 = add i64 0, 0
+  ret i64 %t2054
   guard.end26:
-  %t2052 = add i64 0, 8
-  %t2053 = mul i64 %t2054, %arg1
-  %t2055 = call i64 @coll_alloc(i64 %t2056)
-  %t2057 = call i64 @coll_min(i64 %t2058, i64 %arg1)
-  %t2059 = add i64 0, 0
-  %t2060 = icmp sgt i64 %t2061, %t2062
-  %t2063 = zext i1 %t2064 to i8
-  %t2065 = trunc i8 %t2066 to i1
-  br i1 %t2067, label %guard.then74, label %guard.end74
+  %t2055 = add i64 0, 8
+  %t2056 = mul i64 %t2057, %arg1
+  %t2058 = call i64 @coll_alloc(i64 %t2059)
+  %t2060 = call i64 @coll_min(i64 %t2061, i64 %arg1)
+  %t2062 = add i64 0, 0
+  %t2063 = icmp sgt i64 %t2064, %t2065
+  %t2066 = zext i1 %t2067 to i8
+  %t2068 = trunc i8 %t2069 to i1
+  br i1 %t2070, label %guard.then74, label %guard.end74
   guard.then74:
-  %t2068 = add i64 0, 8
-  %t2069 = mul i64 %t2070, %t2071
-  %t2072 = inttoptr i64 %t2073 to ptr
-  %t2074 = inttoptr i64 %t2075 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %t2076, ptr %t2077, i64 %t2078, i1 false)
-  %t2079 = add i64 0, 0
+  %t2071 = add i64 0, 8
+  %t2072 = mul i64 %t2073, %t2074
+  %t2075 = inttoptr i64 %t2076 to ptr
+  %t2077 = inttoptr i64 %t2078 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %t2079, ptr %t2080, i64 %t2081, i1 false)
+  %t2082 = add i64 0, 0
   br label %guard.end74
   guard.end74:
-  %t2080 = add i64 0, 0
-  %t2081 = icmp ne i64 %t2082, %t2083
-  %t2084 = zext i1 %t2085 to i8
-  %t2086 = icmp ne i8 %t2087, 0
-  br i1 %t2088, label %logical.rhs.t91, label %logical.short.t91
+  %t2083 = add i64 0, 0
+  %t2084 = icmp ne i64 %t2085, %t2086
+  %t2087 = zext i1 %t2088 to i8
+  %t2089 = icmp ne i8 %t2090, 0
+  br i1 %t2091, label %logical.rhs.t91, label %logical.short.t91
 logical.short.t91:
   br label %logical.end.t91
 logical.rhs.t91:
-  %t2089 = call i64 @coll_arena_owns(i64 %t2090)
-  %t2091 = add i64 0, 0
-  %t2092 = icmp eq i64 %t2093, %t2094
-  %t2095 = zext i1 %t2096 to i8
-  %t2097 = icmp ne i8 %t2098, 0
-  %t2099 = zext i1 %t2100 to i8
+  %t2092 = call i64 @coll_arena_owns(i64 %t2093)
+  %t2094 = add i64 0, 0
+  %t2095 = icmp eq i64 %t2096, %t2097
+  %t2098 = zext i1 %t2099 to i8
+  %t2100 = icmp ne i8 %t2101, 0
+  %t2102 = zext i1 %t2103 to i8
   br label %logical.value.t91
 logical.value.t91:
   br label %logical.end.t91
 logical.end.t91:
-  %t2101 = phi i8 [ 0, %logical.short.t91 ], [ %t2102, %logical.value.t91 ]
-  %t2103 = trunc i8 %t2104 to i1
-  br i1 %t2105, label %guard.then100, label %guard.end100
+  %t2104 = phi i8 [ 0, %logical.short.t91 ], [ %t2105, %logical.value.t91 ]
+  %t2106 = trunc i8 %t2107 to i1
+  br i1 %t2108, label %guard.then100, label %guard.end100
   guard.then100:
-  %t2106 = inttoptr i64 %t2107 to ptr
-  call void @__briev_region_free(ptr %t2108)
-  %t2109 = add i64 0, 0
+  %t2109 = inttoptr i64 %t2110 to ptr
+  call void @__briev_region_free(ptr %t2111)
+  %t2112 = add i64 0, 0
   br label %guard.end100
   guard.end100:
-  %t2110 = inttoptr i64 %arg0 to ptr
-  store i64 %t2111, ptr %t2112, align 1
-  %t2113 = add i64 0, 0
-  %t2114 = add i64 0, 8
-  %t2115 = add i64 %arg0, %t2116
-  %t2117 = inttoptr i64 %t2118 to ptr
-  store i64 %arg1, ptr %t2119, align 1
-  %t2120 = add i64 0, 0
-  %t2121 = add i64 0, 0
-  ret i64 %t2122
+  %t2113 = inttoptr i64 %arg0 to ptr
+  store i64 %t2114, ptr %t2115, align 1
+  %t2116 = add i64 0, 0
+  %t2117 = add i64 0, 8
+  %t2118 = add i64 %arg0, %t2119
+  %t2120 = inttoptr i64 %t2121 to ptr
+  store i64 %arg1, ptr %t2122, align 1
+  %t2123 = add i64 0, 0
+  %t2124 = add i64 0, 0
+  ret i64 %t2125
 }
 
 define i64 @rt_free(i64 %arg0) local_unnamed_addr #179 {
   entry:
-  %t2123 = add i64 0, 0
-  ret i64 %t2124
+  %t2126 = add i64 0, 0
+  ret i64 %t2127
 }
 
 define i64 @float_bits(float %arg0) local_unnamed_addr #180 {
   entry:
   %ai0 = bitcast float %arg0 to i32
   %ac0 = zext i32 %ai0 to i64
-  %t2125.f32w = bitcast float %arg0 to i32
-  %t2126 = zext i32 %t2127.f32w to i64
-  %t2128 = bitcast i64 %t2129 to i64
-  ret i64 %t2130
+  %t2128.f32w = bitcast float %arg0 to i32
+  %t2129 = zext i32 %t2130.f32w to i64
+  %t2131 = bitcast i64 %t2132 to i64
+  ret i64 %t2133
 }
 
 define ptr @digit_char(i64 %arg0) local_unnamed_addr #181 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-  %t2131 = add i64 0, 0
-  %t2132 = icmp eq i64 %arg0, %t2133
-  %t2134 = zext i1 %t2135 to i8
-  %t2136 = trunc i8 %t2137 to i1
-  br i1 %t2138, label %guard.then4, label %guard.end4
+  %t2134 = add i64 0, 0
+  %t2135 = icmp eq i64 %arg0, %t2136
+  %t2137 = zext i1 %t2138 to i8
+  %t2139 = trunc i8 %t2140 to i1
+  br i1 %t2141, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2139 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
-  %t2140 = call ptr @fresh_string(ptr %t2141)
-  call void @__briev_region_transfer(ptr %t2142)
+  %t2142 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
+  %t2143 = call ptr @fresh_string(ptr %t2144)
+  call void @__briev_region_transfer(ptr %t2145)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2143
+  ret ptr %t2146
   guard.end4:
-  %t2144 = add i64 0, 1
-  %t2145 = icmp eq i64 %arg0, %t2146
-  %t2147 = zext i1 %t2148 to i8
-  %t2149 = trunc i8 %t2150 to i1
-  br i1 %t2151, label %guard.then15, label %guard.end15
+  %t2147 = add i64 0, 1
+  %t2148 = icmp eq i64 %arg0, %t2149
+  %t2150 = zext i1 %t2151 to i8
+  %t2152 = trunc i8 %t2153 to i1
+  br i1 %t2154, label %guard.then15, label %guard.end15
   guard.then15:
-  %t2152 = bitcast <{ i64, [2 x i8] }>* @str.13 to ptr
-  %t2153 = call ptr @fresh_string(ptr %t2154)
-  call void @__briev_region_transfer(ptr %t2155)
+  %t2155 = bitcast <{ i64, [2 x i8] }>* @str.13 to ptr
+  %t2156 = call ptr @fresh_string(ptr %t2157)
+  call void @__briev_region_transfer(ptr %t2158)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2156
+  ret ptr %t2159
   guard.end15:
-  %t2157 = add i64 0, 2
-  %t2158 = icmp eq i64 %arg0, %t2159
-  %t2160 = zext i1 %t2161 to i8
-  %t2162 = trunc i8 %t2163 to i1
-  br i1 %t2164, label %guard.then26, label %guard.end26
+  %t2160 = add i64 0, 2
+  %t2161 = icmp eq i64 %arg0, %t2162
+  %t2163 = zext i1 %t2164 to i8
+  %t2165 = trunc i8 %t2166 to i1
+  br i1 %t2167, label %guard.then26, label %guard.end26
   guard.then26:
-  %t2165 = bitcast <{ i64, [2 x i8] }>* @str.14 to ptr
-  %t2166 = call ptr @fresh_string(ptr %t2167)
-  call void @__briev_region_transfer(ptr %t2168)
+  %t2168 = bitcast <{ i64, [2 x i8] }>* @str.14 to ptr
+  %t2169 = call ptr @fresh_string(ptr %t2170)
+  call void @__briev_region_transfer(ptr %t2171)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2169
+  ret ptr %t2172
   guard.end26:
-  %t2170 = add i64 0, 3
-  %t2171 = icmp eq i64 %arg0, %t2172
-  %t2173 = zext i1 %t2174 to i8
-  %t2175 = trunc i8 %t2176 to i1
-  br i1 %t2177, label %guard.then37, label %guard.end37
+  %t2173 = add i64 0, 3
+  %t2174 = icmp eq i64 %arg0, %t2175
+  %t2176 = zext i1 %t2177 to i8
+  %t2178 = trunc i8 %t2179 to i1
+  br i1 %t2180, label %guard.then37, label %guard.end37
   guard.then37:
-  %t2178 = bitcast <{ i64, [2 x i8] }>* @str.15 to ptr
-  %t2179 = call ptr @fresh_string(ptr %t2180)
-  call void @__briev_region_transfer(ptr %t2181)
+  %t2181 = bitcast <{ i64, [2 x i8] }>* @str.15 to ptr
+  %t2182 = call ptr @fresh_string(ptr %t2183)
+  call void @__briev_region_transfer(ptr %t2184)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2182
+  ret ptr %t2185
   guard.end37:
-  %t2183 = add i64 0, 4
-  %t2184 = icmp eq i64 %arg0, %t2185
-  %t2186 = zext i1 %t2187 to i8
-  %t2188 = trunc i8 %t2189 to i1
-  br i1 %t2190, label %guard.then48, label %guard.end48
+  %t2186 = add i64 0, 4
+  %t2187 = icmp eq i64 %arg0, %t2188
+  %t2189 = zext i1 %t2190 to i8
+  %t2191 = trunc i8 %t2192 to i1
+  br i1 %t2193, label %guard.then48, label %guard.end48
   guard.then48:
-  %t2191 = bitcast <{ i64, [2 x i8] }>* @str.16 to ptr
-  %t2192 = call ptr @fresh_string(ptr %t2193)
-  call void @__briev_region_transfer(ptr %t2194)
+  %t2194 = bitcast <{ i64, [2 x i8] }>* @str.16 to ptr
+  %t2195 = call ptr @fresh_string(ptr %t2196)
+  call void @__briev_region_transfer(ptr %t2197)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2195
+  ret ptr %t2198
   guard.end48:
-  %t2196 = add i64 0, 5
-  %t2197 = icmp eq i64 %arg0, %t2198
-  %t2199 = zext i1 %t2200 to i8
-  %t2201 = trunc i8 %t2202 to i1
-  br i1 %t2203, label %guard.then59, label %guard.end59
+  %t2199 = add i64 0, 5
+  %t2200 = icmp eq i64 %arg0, %t2201
+  %t2202 = zext i1 %t2203 to i8
+  %t2204 = trunc i8 %t2205 to i1
+  br i1 %t2206, label %guard.then59, label %guard.end59
   guard.then59:
-  %t2204 = bitcast <{ i64, [2 x i8] }>* @str.17 to ptr
-  %t2205 = call ptr @fresh_string(ptr %t2206)
-  call void @__briev_region_transfer(ptr %t2207)
+  %t2207 = bitcast <{ i64, [2 x i8] }>* @str.17 to ptr
+  %t2208 = call ptr @fresh_string(ptr %t2209)
+  call void @__briev_region_transfer(ptr %t2210)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2208
+  ret ptr %t2211
   guard.end59:
-  %t2209 = add i64 0, 6
-  %t2210 = icmp eq i64 %arg0, %t2211
-  %t2212 = zext i1 %t2213 to i8
-  %t2214 = trunc i8 %t2215 to i1
-  br i1 %t2216, label %guard.then70, label %guard.end70
+  %t2212 = add i64 0, 6
+  %t2213 = icmp eq i64 %arg0, %t2214
+  %t2215 = zext i1 %t2216 to i8
+  %t2217 = trunc i8 %t2218 to i1
+  br i1 %t2219, label %guard.then70, label %guard.end70
   guard.then70:
-  %t2217 = bitcast <{ i64, [2 x i8] }>* @str.18 to ptr
-  %t2218 = call ptr @fresh_string(ptr %t2219)
-  call void @__briev_region_transfer(ptr %t2220)
+  %t2220 = bitcast <{ i64, [2 x i8] }>* @str.18 to ptr
+  %t2221 = call ptr @fresh_string(ptr %t2222)
+  call void @__briev_region_transfer(ptr %t2223)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2221
+  ret ptr %t2224
   guard.end70:
-  %t2222 = add i64 0, 7
-  %t2223 = icmp eq i64 %arg0, %t2224
-  %t2225 = zext i1 %t2226 to i8
-  %t2227 = trunc i8 %t2228 to i1
-  br i1 %t2229, label %guard.then81, label %guard.end81
+  %t2225 = add i64 0, 7
+  %t2226 = icmp eq i64 %arg0, %t2227
+  %t2228 = zext i1 %t2229 to i8
+  %t2230 = trunc i8 %t2231 to i1
+  br i1 %t2232, label %guard.then81, label %guard.end81
   guard.then81:
-  %t2230 = bitcast <{ i64, [2 x i8] }>* @str.19 to ptr
-  %t2231 = call ptr @fresh_string(ptr %t2232)
-  call void @__briev_region_transfer(ptr %t2233)
+  %t2233 = bitcast <{ i64, [2 x i8] }>* @str.19 to ptr
+  %t2234 = call ptr @fresh_string(ptr %t2235)
+  call void @__briev_region_transfer(ptr %t2236)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2234
+  ret ptr %t2237
   guard.end81:
-  %t2235 = add i64 0, 8
-  %t2236 = icmp eq i64 %arg0, %t2237
-  %t2238 = zext i1 %t2239 to i8
-  %t2240 = trunc i8 %t2241 to i1
-  br i1 %t2242, label %guard.then92, label %guard.end92
+  %t2238 = add i64 0, 8
+  %t2239 = icmp eq i64 %arg0, %t2240
+  %t2241 = zext i1 %t2242 to i8
+  %t2243 = trunc i8 %t2244 to i1
+  br i1 %t2245, label %guard.then92, label %guard.end92
   guard.then92:
-  %t2243 = bitcast <{ i64, [2 x i8] }>* @str.20 to ptr
-  %t2244 = call ptr @fresh_string(ptr %t2245)
-  call void @__briev_region_transfer(ptr %t2246)
+  %t2246 = bitcast <{ i64, [2 x i8] }>* @str.20 to ptr
+  %t2247 = call ptr @fresh_string(ptr %t2248)
+  call void @__briev_region_transfer(ptr %t2249)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2247
+  ret ptr %t2250
   guard.end92:
-  %t2248 = bitcast <{ i64, [2 x i8] }>* @str.21 to ptr
-  %t2249 = call ptr @fresh_string(ptr %t2250)
-  call void @__briev_region_transfer(ptr %t2251)
+  %t2251 = bitcast <{ i64, [2 x i8] }>* @str.21 to ptr
+  %t2252 = call ptr @fresh_string(ptr %t2253)
+  call void @__briev_region_transfer(ptr %t2254)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t2252
+  ret ptr %t2255
 }
 
 define i64 @trunc(i64 %arg0) local_unnamed_addr #182 {
   entry:
-  %t2253 = add i64 0, 1000000000000000000
-  %t2254 = icmp slt i64 %arg0, %t2255
-  %t2256 = zext i1 %t2257 to i8
-  %t2258 = trunc i8 %t2259 to i1
-  br i1 %t2260, label %guard.then4, label %guard.end4
+  %t2256 = add i64 0, 1000000000000000000
+  %t2257 = icmp slt i64 %arg0, %t2258
+  %t2259 = zext i1 %t2260 to i8
+  %t2261 = trunc i8 %t2262 to i1
+  br i1 %t2263, label %guard.then4, label %guard.end4
   guard.then4:
   ret i64 %arg0
   guard.end4:
-  %t2261 = add i64 0, 10
-  %t2262 = icmp eq i64 %t2263, 0
-  br i1 %t2264, label %divzero_14, label %divcont_15
+  %t2264 = add i64 0, 10
+  %t2265 = icmp eq i64 %t2266, 0
+  br i1 %t2267, label %divzero_14, label %divcont_15
   divzero_14:
     call void @llvm.trap()
     unreachable
   divcont_15:
-  %t2265 = sdiv i64 %arg0, %t2266
-  %t2267 = call i64 @trunc(i64 %t2268)
-  ret i64 %t2269
+  %t2268 = sdiv i64 %arg0, %t2269
+  %t2270 = call i64 @trunc(i64 %t2271)
+  ret i64 %t2272
 }
 
 define i64 @sscale(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #183 {
   entry:
-  %t2270 = add i64 0, 0
-  %t2271 = icmp eq i64 %arg1, %t2272
-  %t2273 = zext i1 %t2274 to i8
-  %t2275 = trunc i8 %t2276 to i1
-  br i1 %t2277, label %guard.then4, label %guard.end4
+  %t2273 = add i64 0, 0
+  %t2274 = icmp eq i64 %arg1, %t2275
+  %t2276 = zext i1 %t2277 to i8
+  %t2278 = trunc i8 %t2279 to i1
+  br i1 %t2280, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2278 = call ptr @__briev_region_malloc(i64 32)
-  %t2279 = bitcast ptr %t2280 to ptr
-  store i64 2, ptr %t2281
-  %t2282 = getelementptr i64, ptr %t2283, i64 1
-  store i64 %arg0, ptr %t2284
-  %t2285 = getelementptr i64, ptr %t2286, i64 2
-  store i64 %arg2, ptr %t2287
-  %t2288 = ptrtoint ptr %t2289 to i64
-  ret i64 %t2290
+  %t2281 = call ptr @__briev_region_malloc(i64 32)
+  %t2282 = bitcast ptr %t2283 to ptr
+  store i64 2, ptr %t2284
+  %t2285 = getelementptr i64, ptr %t2286, i64 1
+  store i64 %arg0, ptr %t2287
+  %t2288 = getelementptr i64, ptr %t2289, i64 2
+  store i64 %arg2, ptr %t2290
+  %t2291 = ptrtoint ptr %t2292 to i64
+  ret i64 %t2293
   guard.end4:
-  %t2291 = add i64 0, 2
-  %t2292 = mul i64 %arg0, %t2293
-  %t2294 = add i64 0, 1000000000000000000
-  %t2295 = icmp slt i64 %t2296, %t2297
-  %t2298 = zext i1 %t2299 to i8
-  %t2300 = trunc i8 %t2301 to i1
-  br i1 %t2302, label %guard.then22, label %guard.end22
+  %t2294 = add i64 0, 2
+  %t2295 = mul i64 %arg0, %t2296
+  %t2297 = add i64 0, 1000000000000000000
+  %t2298 = icmp slt i64 %t2299, %t2300
+  %t2301 = zext i1 %t2302 to i8
+  %t2303 = trunc i8 %t2304 to i1
+  br i1 %t2305, label %guard.then22, label %guard.end22
   guard.then22:
-  %t2303 = add i64 0, 1
-  %t2304 = sub i64 %arg1, %t2305
-  %t2306 = call i64 @sscale(i64 %t2307, i64 %t2308, i64 %arg2)
-  ret i64 %t2309
+  %t2306 = add i64 0, 1
+  %t2307 = sub i64 %arg1, %t2308
+  %t2309 = call i64 @sscale(i64 %t2310, i64 %t2311, i64 %arg2)
+  ret i64 %t2312
   guard.end22:
-  %t2310 = call i64 @trunc(i64 %t2311)
-  %t2312 = add i64 0, 1
-  %t2313 = sub i64 %arg1, %t2314
+  %t2313 = call i64 @trunc(i64 %t2314)
   %t2315 = add i64 0, 1
-  %t2316 = add i64 %arg2, %t2317
-  %t2318 = call i64 @sscale(i64 %t2319, i64 %t2320, i64 %t2321)
-  ret i64 %t2322
+  %t2316 = sub i64 %arg1, %t2317
+  %t2318 = add i64 0, 1
+  %t2319 = add i64 %arg2, %t2320
+  %t2321 = call i64 @sscale(i64 %t2322, i64 %t2323, i64 %t2324)
+  ret i64 %t2325
 }
 
 define i64 @pow2b(i64 %arg0) local_unnamed_addr #184 {
   entry:
-  %t2323 = add i64 0, 0
-  %t2324 = icmp eq i64 %arg0, %t2325
-  %t2326 = zext i1 %t2327 to i8
-  %t2328 = trunc i8 %t2329 to i1
-  br i1 %t2330, label %guard.then4, label %guard.end4
+  %t2326 = add i64 0, 0
+  %t2327 = icmp eq i64 %arg0, %t2328
+  %t2329 = zext i1 %t2330 to i8
+  %t2331 = trunc i8 %t2332 to i1
+  br i1 %t2333, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2331 = add i64 0, 1
-  ret i64 %t2332
+  %t2334 = add i64 0, 1
+  ret i64 %t2335
   guard.end4:
-  %t2333 = add i64 0, 1
-  %t2334 = sub i64 %arg0, %t2335
-  %t2336 = call i64 @pow2b(i64 %t2337)
-  %t2338 = add i64 0, 2
-  %t2339 = mul i64 %t2340, %t2341
-  ret i64 %t2342
+  %t2336 = add i64 0, 1
+  %t2337 = sub i64 %arg0, %t2338
+  %t2339 = call i64 @pow2b(i64 %t2340)
+  %t2341 = add i64 0, 2
+  %t2342 = mul i64 %t2343, %t2344
+  ret i64 %t2345
 }
 
 define i64 @frac_all_digits(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #185 {
   entry:
-  %t2343 = add i64 0, 0
-  %t2344 = icmp sle i64 %arg2, %t2345
-  %t2346 = zext i1 %t2347 to i8
-  %t2348 = trunc i8 %t2349 to i1
-  br i1 %t2350, label %guard.then4, label %guard.end4
+  %t2346 = add i64 0, 0
+  %t2347 = icmp sle i64 %arg2, %t2348
+  %t2349 = zext i1 %t2350 to i8
+  %t2351 = trunc i8 %t2352 to i1
+  br i1 %t2353, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2351 = add i64 0, 0
-  ret i64 %t2352
+  %t2354 = add i64 0, 0
+  ret i64 %t2355
   guard.end4:
-  %t2353 = add i64 0, 0
-  %t2354 = icmp eq i64 %arg0, %t2355
-  %t2356 = zext i1 %t2357 to i8
-  %t2358 = trunc i8 %t2359 to i1
-  br i1 %t2360, label %guard.then13, label %guard.end13
+  %t2356 = add i64 0, 0
+  %t2357 = icmp eq i64 %arg0, %t2358
+  %t2359 = zext i1 %t2360 to i8
+  %t2361 = trunc i8 %t2362 to i1
+  br i1 %t2363, label %guard.then13, label %guard.end13
   guard.then13:
-  %t2361 = add i64 0, 0
-  ret i64 %t2362
+  %t2364 = add i64 0, 0
+  ret i64 %t2365
   guard.end13:
-  %t2363 = add i64 0, 60
-  %t2364 = icmp sgt i64 %arg1, %t2365
-  %t2366 = zext i1 %t2367 to i8
-  %t2368 = trunc i8 %t2369 to i1
-  br i1 %t2370, label %guard.then22, label %guard.end22
+  %t2366 = add i64 0, 60
+  %t2367 = icmp sgt i64 %arg1, %t2368
+  %t2369 = zext i1 %t2370 to i8
+  %t2371 = trunc i8 %t2372 to i1
+  br i1 %t2373, label %guard.then22, label %guard.end22
   guard.then22:
-  %t2371 = add i64 0, 5
-  %t2372 = mul i64 %arg0, %t2373
-  %t2374 = call i64 @trunc(i64 %t2375)
-  %t2376 = add i64 0, 1
-  %t2377 = sub i64 %arg1, %t2378
-  %t2379 = call i64 @frac_all_digits(i64 %t2380, i64 %t2381, i64 %arg2)
-  ret i64 %t2382
+  %t2374 = add i64 0, 5
+  %t2375 = mul i64 %arg0, %t2376
+  %t2377 = call i64 @trunc(i64 %t2378)
+  %t2379 = add i64 0, 1
+  %t2380 = sub i64 %arg1, %t2381
+  %t2382 = call i64 @frac_all_digits(i64 %t2383, i64 %t2384, i64 %arg2)
+  ret i64 %t2385
   guard.end22:
-  %t2383 = add i64 0, 0
-  %t2384 = icmp eq i64 %arg1, %t2385
-  %t2386 = zext i1 %t2387 to i8
-  %t2388 = trunc i8 %t2389 to i1
-  br i1 %t2390, label %guard.then40, label %guard.end40
+  %t2386 = add i64 0, 0
+  %t2387 = icmp eq i64 %arg1, %t2388
+  %t2389 = zext i1 %t2390 to i8
+  %t2391 = trunc i8 %t2392 to i1
+  br i1 %t2393, label %guard.then40, label %guard.end40
   guard.then40:
-  %t2391 = add i64 0, 0
-  %t2392 = call i64 @frac_digit_loop(i64 %arg0, i64 %t2393, i64 %arg2)
-  ret i64 %t2394
+  %t2394 = add i64 0, 0
+  %t2395 = call i64 @frac_digit_loop(i64 %arg0, i64 %t2396, i64 %arg2)
+  ret i64 %t2397
   guard.end40:
-  %t2395 = call i64 @pow2b(i64 %arg1)
-  %t2396 = icmp slt i64 %arg0, %t2397
-  %t2398 = zext i1 %t2399 to i8
-  %t2400 = trunc i8 %t2401 to i1
-  br i1 %t2402, label %guard.then53, label %guard.end53
+  %t2398 = call i64 @pow2b(i64 %arg1)
+  %t2399 = icmp slt i64 %arg0, %t2400
+  %t2401 = zext i1 %t2402 to i8
+  %t2403 = trunc i8 %t2404 to i1
+  br i1 %t2405, label %guard.then53, label %guard.end53
   guard.then53:
-  %t2403 = add i64 0, 5
-  %t2404 = mul i64 %arg0, %t2405
-  %t2406 = call i64 @trunc(i64 %t2407)
-  %t2408 = add i64 0, 1
-  %t2409 = sub i64 %arg1, %t2410
-  %t2411 = call i64 @frac_all_digits(i64 %t2412, i64 %t2413, i64 %arg2)
-  ret i64 %t2414
+  %t2406 = add i64 0, 5
+  %t2407 = mul i64 %arg0, %t2408
+  %t2409 = call i64 @trunc(i64 %t2410)
+  %t2411 = add i64 0, 1
+  %t2412 = sub i64 %arg1, %t2413
+  %t2414 = call i64 @frac_all_digits(i64 %t2415, i64 %t2416, i64 %arg2)
+  ret i64 %t2417
   guard.end53:
-  %t2415 = call i64 @frac_digit_loop(i64 %arg0, i64 %arg1, i64 %arg2)
-  ret i64 %t2416
+  %t2418 = call i64 @frac_digit_loop(i64 %arg0, i64 %arg1, i64 %arg2)
+  ret i64 %t2419
 }
 
 define i64 @frac_digit_loop(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #186 {
   entry:
-  %t2417 = add i64 0, 0
-  %t2418 = icmp sle i64 %arg2, %t2419
-  %t2420 = zext i1 %t2421 to i8
-  %t2422 = trunc i8 %t2423 to i1
-  br i1 %t2424, label %guard.then4, label %guard.end4
+  %t2420 = add i64 0, 0
+  %t2421 = icmp sle i64 %arg2, %t2422
+  %t2423 = zext i1 %t2424 to i8
+  %t2425 = trunc i8 %t2426 to i1
+  br i1 %t2427, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2425 = add i64 0, 0
-  ret i64 %t2426
+  %t2428 = add i64 0, 0
+  ret i64 %t2429
   guard.end4:
-  %t2427 = add i64 0, 10
-  %t2428 = icmp sgt i64 %arg2, %t2429
-  %t2430 = zext i1 %t2431 to i8
-  %t2432 = trunc i8 %t2433 to i1
-  br i1 %t2434, label %guard.then13, label %guard.end13
+  %t2430 = add i64 0, 10
+  %t2431 = icmp sgt i64 %arg2, %t2432
+  %t2433 = zext i1 %t2434 to i8
+  %t2435 = trunc i8 %t2436 to i1
+  br i1 %t2437, label %guard.then13, label %guard.end13
   guard.then13:
-  %t2435 = add i64 0, 0
-  ret i64 %t2436
+  %t2438 = add i64 0, 0
+  ret i64 %t2439
   guard.end13:
-  %t2437 = add i64 0, 0
-  %t2438 = icmp sle i64 %arg0, %t2439
-  %t2440 = zext i1 %t2441 to i8
-  %t2442 = trunc i8 %t2443 to i1
-  br i1 %t2444, label %guard.then22, label %guard.end22
+  %t2440 = add i64 0, 0
+  %t2441 = icmp sle i64 %arg0, %t2442
+  %t2443 = zext i1 %t2444 to i8
+  %t2445 = trunc i8 %t2446 to i1
+  br i1 %t2447, label %guard.then22, label %guard.end22
   guard.then22:
-  %t2445 = add i64 0, 0
-  ret i64 %t2446
+  %t2448 = add i64 0, 0
+  ret i64 %t2449
   guard.end22:
   %shc30 = icmp ult i64 %arg1, 64
   %shk31 = select i1 %shc30, i64 %arg1, i64 63
-  %t2447 = ashr i64 %arg0, %shk31
-  %t2448 = call i64 @pow2b(i64 %arg1)
-  %t2449 = icmp eq i64 %t2450, 0
-  br i1 %t2451, label %divzero_38, label %divcont_39
+  %t2450 = ashr i64 %arg0, %shk31
+  %t2451 = call i64 @pow2b(i64 %arg1)
+  %t2452 = icmp eq i64 %t2453, 0
+  br i1 %t2454, label %divzero_38, label %divcont_39
   divzero_38:
     call void @llvm.trap()
     unreachable
   divcont_39:
-  %t2452 = srem i64 %arg0, %t2453
-  %t2454 = add i64 0, 10
-  %t2455 = icmp sge i64 %t2456, %t2457
-  %t2458 = zext i1 %t2459 to i8
-  %t2460 = trunc i8 %t2461 to i1
-  br i1 %t2462, label %guard.then44, label %guard.end44
+  %t2455 = srem i64 %arg0, %t2456
+  %t2457 = add i64 0, 10
+  %t2458 = icmp sge i64 %t2459, %t2460
+  %t2461 = zext i1 %t2462 to i8
+  %t2463 = trunc i8 %t2464 to i1
+  br i1 %t2465, label %guard.then44, label %guard.end44
   guard.then44:
-  %t2463 = call i64 @int_digit_count(i64 %t2464)
-  %t2465 = icmp sge i64 %t2466, %arg2
-  %t2467 = zext i1 %t2468 to i8
-  %t2469 = trunc i8 %t2470 to i1
-  br i1 %t2471, label %guard.then52, label %guard.end52
+  %t2466 = call i64 @int_digit_count(i64 %t2467)
+  %t2468 = icmp sge i64 %t2469, %arg2
+  %t2470 = zext i1 %t2471 to i8
+  %t2472 = trunc i8 %t2473 to i1
+  br i1 %t2474, label %guard.then52, label %guard.end52
   guard.then52:
-  %t2472 = sub i64 %t2473, %arg2
-  %t2474 = call i64 @pow10(i64 %t2475)
-  %t2476 = icmp eq i64 %t2477, 0
-  br i1 %t2478, label %divzero_61, label %divcont_62
+  %t2475 = sub i64 %t2476, %arg2
+  %t2477 = call i64 @pow10(i64 %t2478)
+  %t2479 = icmp eq i64 %t2480, 0
+  br i1 %t2481, label %divzero_61, label %divcont_62
   divzero_61:
     call void @llvm.trap()
     unreachable
   divcont_62:
-  %t2479 = sdiv i64 %t2480, %t2481
-  ret i64 %t2482
+  %t2482 = sdiv i64 %t2483, %t2484
+  ret i64 %t2485
   guard.end52:
-  %t2483 = add i64 0, 1
-  %t2484 = icmp slt i64 %t2485, %t2486
-  %t2487 = zext i1 %t2488 to i8
-  %t2489 = trunc i8 %t2490 to i1
-  br i1 %t2491, label %guard.then69, label %guard.end69
+  %t2486 = add i64 0, 1
+  %t2487 = icmp slt i64 %t2488, %t2489
+  %t2490 = zext i1 %t2491 to i8
+  %t2492 = trunc i8 %t2493 to i1
+  br i1 %t2494, label %guard.then69, label %guard.end69
   guard.then69:
-  %t2492 = sub i64 %arg2, %t2493
-  %t2494 = call i64 @pow10(i64 %t2495)
-  %t2496 = mul i64 %t2497, %t2498
-  ret i64 %t2499
+  %t2495 = sub i64 %arg2, %t2496
+  %t2497 = call i64 @pow10(i64 %t2498)
+  %t2499 = mul i64 %t2500, %t2501
+  ret i64 %t2502
   guard.end69:
-  %t2500 = add i64 0, 1
-  %t2501 = icmp slt i64 %arg1, %t2502
-  %t2503 = zext i1 %t2504 to i8
-  %t2505 = trunc i8 %t2506 to i1
-  br i1 %t2507, label %guard.then83, label %guard.end83
+  %t2503 = add i64 0, 1
+  %t2504 = icmp slt i64 %arg1, %t2505
+  %t2506 = zext i1 %t2507 to i8
+  %t2508 = trunc i8 %t2509 to i1
+  br i1 %t2510, label %guard.then83, label %guard.end83
   guard.then83:
-  %t2508 = sub i64 %arg2, %t2509
-  %t2510 = call i64 @pow10(i64 %t2511)
-  %t2512 = mul i64 %t2513, %t2514
-  ret i64 %t2515
+  %t2511 = sub i64 %arg2, %t2512
+  %t2513 = call i64 @pow10(i64 %t2514)
+  %t2515 = mul i64 %t2516, %t2517
+  ret i64 %t2518
   guard.end83:
-  %t2516 = add i64 0, 5
-  %t2517 = mul i64 %t2518, %t2519
-  %t2520 = sub i64 %arg2, %t2521
-  %t2522 = sub i64 %arg2, %t2523
-  %t2524 = call i64 @pow10(i64 %t2525)
-  %t2526 = mul i64 %t2527, %t2528
-  %t2529 = add i64 0, 1
-  %t2530 = sub i64 %arg1, %t2531
-  %t2532 = call i64 @frac_digit_loop(i64 %t2533, i64 %t2534, i64 %t2535)
-  %t2536 = add i64 %t2537, %t2538
-  ret i64 %t2539
+  %t2519 = add i64 0, 5
+  %t2520 = mul i64 %t2521, %t2522
+  %t2523 = sub i64 %arg2, %t2524
+  %t2525 = sub i64 %arg2, %t2526
+  %t2527 = call i64 @pow10(i64 %t2528)
+  %t2529 = mul i64 %t2530, %t2531
+  %t2532 = add i64 0, 1
+  %t2533 = sub i64 %arg1, %t2534
+  %t2535 = call i64 @frac_digit_loop(i64 %t2536, i64 %t2537, i64 %t2538)
+  %t2539 = add i64 %t2540, %t2541
+  ret i64 %t2542
   guard.end44:
-  %t2540 = add i64 0, 1
-  %t2541 = icmp slt i64 %t2542, %t2543
-  %t2544 = zext i1 %t2545 to i8
-  %t2546 = trunc i8 %t2547 to i1
-  br i1 %t2548, label %guard.then118, label %guard.end118
+  %t2543 = add i64 0, 1
+  %t2544 = icmp slt i64 %t2545, %t2546
+  %t2547 = zext i1 %t2548 to i8
+  %t2549 = trunc i8 %t2550 to i1
+  br i1 %t2551, label %guard.then118, label %guard.end118
   guard.then118:
-  %t2549 = add i64 0, 1
-  %t2550 = sub i64 %arg2, %t2551
-  %t2552 = call i64 @pow10(i64 %t2553)
-  %t2554 = mul i64 %t2555, %t2556
-  ret i64 %t2557
+  %t2552 = add i64 0, 1
+  %t2553 = sub i64 %arg2, %t2554
+  %t2555 = call i64 @pow10(i64 %t2556)
+  %t2557 = mul i64 %t2558, %t2559
+  ret i64 %t2560
   guard.end118:
-  %t2558 = add i64 0, 1
-  %t2559 = icmp sle i64 %arg2, %t2560
-  %t2561 = zext i1 %t2562 to i8
-  %t2563 = trunc i8 %t2564 to i1
-  br i1 %t2565, label %guard.then132, label %guard.end132
+  %t2561 = add i64 0, 1
+  %t2562 = icmp sle i64 %arg2, %t2563
+  %t2564 = zext i1 %t2565 to i8
+  %t2566 = trunc i8 %t2567 to i1
+  br i1 %t2568, label %guard.then132, label %guard.end132
   guard.then132:
-  ret i64 %t2566
+  ret i64 %t2569
   guard.end132:
-  %t2567 = add i64 0, 1
-  %t2568 = icmp slt i64 %arg1, %t2569
-  %t2570 = zext i1 %t2571 to i8
-  %t2572 = trunc i8 %t2573 to i1
-  br i1 %t2574, label %guard.then141, label %guard.end141
+  %t2570 = add i64 0, 1
+  %t2571 = icmp slt i64 %arg1, %t2572
+  %t2573 = zext i1 %t2574 to i8
+  %t2575 = trunc i8 %t2576 to i1
+  br i1 %t2577, label %guard.then141, label %guard.end141
   guard.then141:
-  ret i64 %t2575
+  ret i64 %t2578
   guard.end141:
-  %t2576 = add i64 0, 5
-  %t2577 = mul i64 %t2578, %t2579
-  %t2580 = add i64 0, 1
-  %t2581 = sub i64 %arg2, %t2582
+  %t2579 = add i64 0, 5
+  %t2580 = mul i64 %t2581, %t2582
   %t2583 = add i64 0, 1
   %t2584 = sub i64 %arg2, %t2585
-  %t2586 = call i64 @pow10(i64 %t2587)
-  %t2588 = mul i64 %t2589, %t2590
-  %t2591 = add i64 0, 1
-  %t2592 = sub i64 %arg1, %t2593
-  %t2594 = call i64 @frac_digit_loop(i64 %t2595, i64 %t2596, i64 %t2597)
-  %t2598 = add i64 %t2599, %t2600
-  ret i64 %t2601
+  %t2586 = add i64 0, 1
+  %t2587 = sub i64 %arg2, %t2588
+  %t2589 = call i64 @pow10(i64 %t2590)
+  %t2591 = mul i64 %t2592, %t2593
+  %t2594 = add i64 0, 1
+  %t2595 = sub i64 %arg1, %t2596
+  %t2597 = call i64 @frac_digit_loop(i64 %t2598, i64 %t2599, i64 %t2600)
+  %t2601 = add i64 %t2602, %t2603
+  ret i64 %t2604
 }
 
 define i64 @frac_exp(i64 %arg0, i64 %arg1) local_unnamed_addr #187 {
   entry:
-  %t2602 = add i64 0, 0
-  %t2603 = icmp eq i64 %arg1, %t2604
-  %t2605 = zext i1 %t2606 to i8
-  %t2607 = trunc i8 %t2608 to i1
-  br i1 %t2609, label %guard.then4, label %guard.end4
+  %t2605 = add i64 0, 0
+  %t2606 = icmp eq i64 %arg1, %t2607
+  %t2608 = zext i1 %t2609 to i8
+  %t2610 = trunc i8 %t2611 to i1
+  br i1 %t2612, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2610 = call i64 @int_digit_count(i64 %arg0)
-  %t2611 = add i64 0, 1
-  %t2612 = sub i64 %t2613, %t2614
-  ret i64 %t2615
+  %t2613 = call i64 @int_digit_count(i64 %arg0)
+  %t2614 = add i64 0, 1
+  %t2615 = sub i64 %t2616, %t2617
+  ret i64 %t2618
   guard.end4:
-  %t2616 = add i64 0, 60
-  %t2617 = icmp sgt i64 %arg1, %t2618
-  %t2619 = zext i1 %t2620 to i8
-  %t2621 = trunc i8 %t2622 to i1
-  br i1 %t2623, label %guard.then16, label %guard.end16
+  %t2619 = add i64 0, 60
+  %t2620 = icmp sgt i64 %arg1, %t2621
+  %t2622 = zext i1 %t2623 to i8
+  %t2624 = trunc i8 %t2625 to i1
+  br i1 %t2626, label %guard.then16, label %guard.end16
   guard.then16:
-  %t2624 = add i64 0, 5
-  %t2625 = mul i64 %arg0, %t2626
-  %t2627 = call i64 @trunc(i64 %t2628)
-  %t2629 = add i64 0, 1
-  %t2630 = sub i64 %arg1, %t2631
-  %t2632 = call i64 @frac_exp(i64 %t2633, i64 %t2634)
-  %t2635 = add i64 0, 1
-  %t2636 = sub i64 %t2637, %t2638
-  ret i64 %t2639
+  %t2627 = add i64 0, 5
+  %t2628 = mul i64 %arg0, %t2629
+  %t2630 = call i64 @trunc(i64 %t2631)
+  %t2632 = add i64 0, 1
+  %t2633 = sub i64 %arg1, %t2634
+  %t2635 = call i64 @frac_exp(i64 %t2636, i64 %t2637)
+  %t2638 = add i64 0, 1
+  %t2639 = sub i64 %t2640, %t2641
+  ret i64 %t2642
   guard.end16:
-  %t2640 = call i64 @pow2b(i64 %arg1)
-  %t2641 = icmp slt i64 %arg0, %t2642
-  %t2643 = zext i1 %t2644 to i8
-  %t2645 = trunc i8 %t2646 to i1
-  br i1 %t2647, label %guard.then36, label %guard.end36
+  %t2643 = call i64 @pow2b(i64 %arg1)
+  %t2644 = icmp slt i64 %arg0, %t2645
+  %t2646 = zext i1 %t2647 to i8
+  %t2648 = trunc i8 %t2649 to i1
+  br i1 %t2650, label %guard.then36, label %guard.end36
   guard.then36:
-  %t2648 = add i64 0, 5
-  %t2649 = mul i64 %arg0, %t2650
-  %t2651 = call i64 @trunc(i64 %t2652)
-  %t2653 = add i64 0, 1
-  %t2654 = sub i64 %arg1, %t2655
-  %t2656 = call i64 @frac_exp(i64 %t2657, i64 %t2658)
-  %t2659 = add i64 0, 1
-  %t2660 = sub i64 %t2661, %t2662
-  ret i64 %t2663
+  %t2651 = add i64 0, 5
+  %t2652 = mul i64 %arg0, %t2653
+  %t2654 = call i64 @trunc(i64 %t2655)
+  %t2656 = add i64 0, 1
+  %t2657 = sub i64 %arg1, %t2658
+  %t2659 = call i64 @frac_exp(i64 %t2660, i64 %t2661)
+  %t2662 = add i64 0, 1
+  %t2663 = sub i64 %t2664, %t2665
+  ret i64 %t2666
   guard.end36:
   %shc56 = icmp ult i64 %arg1, 64
   %shk57 = select i1 %shc56, i64 %arg1, i64 63
-  %t2664 = ashr i64 %arg0, %shk57
-  %t2665 = call i64 @int_digit_count(i64 %t2666)
-  %t2667 = add i64 0, 1
-  %t2668 = sub i64 %t2669, %t2670
-  ret i64 %t2671
+  %t2667 = ashr i64 %arg0, %shk57
+  %t2668 = call i64 @int_digit_count(i64 %t2669)
+  %t2670 = add i64 0, 1
+  %t2671 = sub i64 %t2672, %t2673
+  ret i64 %t2674
 }
 
 define i64 @float_rounded(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #188 {
   entry:
-  %t2672 = add i64 0, 0
-  %t2673 = icmp sge i64 %arg1, %t2674
-  %t2675 = zext i1 %t2676 to i8
-  %t2677 = trunc i8 %t2678 to i1
-  br i1 %t2679, label %guard.then4, label %guard.end4
+  %t2675 = add i64 0, 0
+  %t2676 = icmp sge i64 %arg1, %t2677
+  %t2678 = zext i1 %t2679 to i8
+  %t2680 = trunc i8 %t2681 to i1
+  br i1 %t2682, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2680 = add i64 0, 0
-  %t2681 = call i64 @sscale(i64 %arg0, i64 %arg1, i64 %t2682)
-  %t2683 = inttoptr i64 %t2684 to ptr
-  %t2685 = getelementptr i64, ptr %t2686, i64 1
-  %t2687 = load i64, ptr %t2688
-  %t2689 = inttoptr i64 %t2690 to ptr
-  %t2691 = getelementptr i64, ptr %t2692, i64 2
-  %t2693 = load i64, ptr %t2694
-  %t2695 = call i64 @int_digit_count(i64 %t2696)
-  %t2697 = add i64 0, 1
-  %t2698 = add i64 %arg2, %t2699
-  %t2700 = call i64 @int_leading_int(i64 %t2701, i64 %t2702, i64 %t2703, i64 %t2704)
-  %t2705 = add i64 %t2706, %t2707
-  %t2708 = add i64 0, 1
-  %t2709 = sub i64 %t2710, %t2711
-  %t2712 = call i64 @round_all(i64 %t2713, i64 %arg2, i64 %t2714)
-  ret i64 %t2715
+  %t2683 = add i64 0, 0
+  %t2684 = call i64 @sscale(i64 %arg0, i64 %arg1, i64 %t2685)
+  %t2686 = inttoptr i64 %t2687 to ptr
+  %t2688 = getelementptr i64, ptr %t2689, i64 1
+  %t2690 = load i64, ptr %t2691
+  %t2692 = inttoptr i64 %t2693 to ptr
+  %t2694 = getelementptr i64, ptr %t2695, i64 2
+  %t2696 = load i64, ptr %t2697
+  %t2698 = call i64 @int_digit_count(i64 %t2699)
+  %t2700 = add i64 0, 1
+  %t2701 = add i64 %arg2, %t2702
+  %t2703 = call i64 @int_leading_int(i64 %t2704, i64 %t2705, i64 %t2706, i64 %t2707)
+  %t2708 = add i64 %t2709, %t2710
+  %t2711 = add i64 0, 1
+  %t2712 = sub i64 %t2713, %t2714
+  %t2715 = call i64 @round_all(i64 %t2716, i64 %arg2, i64 %t2717)
+  ret i64 %t2718
   guard.end4:
-  %t2716 = add i64 0, 0
-  %t2717 = sub i64 %t2718, %arg1
-  %t2719 = add i64 0, 1
-  %t2720 = add i64 %arg2, %t2721
-  %t2722 = call i64 @frac_all_digits(i64 %arg0, i64 %t2723, i64 %t2724)
-  %t2725 = add i64 0, 0
-  %t2726 = sub i64 %t2727, %arg1
-  %t2728 = call i64 @frac_exp(i64 %arg0, i64 %t2729)
-  %t2730 = call i64 @round_all(i64 %t2731, i64 %arg2, i64 %t2732)
-  ret i64 %t2733
+  %t2719 = add i64 0, 0
+  %t2720 = sub i64 %t2721, %arg1
+  %t2722 = add i64 0, 1
+  %t2723 = add i64 %arg2, %t2724
+  %t2725 = call i64 @frac_all_digits(i64 %arg0, i64 %t2726, i64 %t2727)
+  %t2728 = add i64 0, 0
+  %t2729 = sub i64 %t2730, %arg1
+  %t2731 = call i64 @frac_exp(i64 %arg0, i64 %t2732)
+  %t2733 = call i64 @round_all(i64 %t2734, i64 %arg2, i64 %t2735)
+  ret i64 %t2736
 }
 
 define i64 @int_digit_count(i64 %arg0) local_unnamed_addr #189 {
   entry:
-  %t2734 = add i64 0, 10
-  %t2735 = icmp slt i64 %arg0, %t2736
-  %t2737 = zext i1 %t2738 to i8
-  %t2739 = trunc i8 %t2740 to i1
-  br i1 %t2741, label %guard.then4, label %guard.end4
+  %t2737 = add i64 0, 10
+  %t2738 = icmp slt i64 %arg0, %t2739
+  %t2740 = zext i1 %t2741 to i8
+  %t2742 = trunc i8 %t2743 to i1
+  br i1 %t2744, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2742 = add i64 0, 1
-  ret i64 %t2743
+  %t2745 = add i64 0, 1
+  ret i64 %t2746
   guard.end4:
-  %t2744 = add i64 0, 100
-  %t2745 = icmp slt i64 %arg0, %t2746
-  %t2747 = zext i1 %t2748 to i8
-  %t2749 = trunc i8 %t2750 to i1
-  br i1 %t2751, label %guard.then13, label %guard.end13
+  %t2747 = add i64 0, 100
+  %t2748 = icmp slt i64 %arg0, %t2749
+  %t2750 = zext i1 %t2751 to i8
+  %t2752 = trunc i8 %t2753 to i1
+  br i1 %t2754, label %guard.then13, label %guard.end13
   guard.then13:
-  %t2752 = add i64 0, 2
-  ret i64 %t2753
+  %t2755 = add i64 0, 2
+  ret i64 %t2756
   guard.end13:
-  %t2754 = add i64 0, 1000
-  %t2755 = icmp slt i64 %arg0, %t2756
-  %t2757 = zext i1 %t2758 to i8
-  %t2759 = trunc i8 %t2760 to i1
-  br i1 %t2761, label %guard.then22, label %guard.end22
+  %t2757 = add i64 0, 1000
+  %t2758 = icmp slt i64 %arg0, %t2759
+  %t2760 = zext i1 %t2761 to i8
+  %t2762 = trunc i8 %t2763 to i1
+  br i1 %t2764, label %guard.then22, label %guard.end22
   guard.then22:
-  %t2762 = add i64 0, 3
-  ret i64 %t2763
+  %t2765 = add i64 0, 3
+  ret i64 %t2766
   guard.end22:
-  %t2764 = add i64 0, 10000
-  %t2765 = icmp slt i64 %arg0, %t2766
-  %t2767 = zext i1 %t2768 to i8
-  %t2769 = trunc i8 %t2770 to i1
-  br i1 %t2771, label %guard.then31, label %guard.end31
+  %t2767 = add i64 0, 10000
+  %t2768 = icmp slt i64 %arg0, %t2769
+  %t2770 = zext i1 %t2771 to i8
+  %t2772 = trunc i8 %t2773 to i1
+  br i1 %t2774, label %guard.then31, label %guard.end31
   guard.then31:
-  %t2772 = add i64 0, 4
-  ret i64 %t2773
+  %t2775 = add i64 0, 4
+  ret i64 %t2776
   guard.end31:
-  %t2774 = add i64 0, 100000
-  %t2775 = icmp slt i64 %arg0, %t2776
-  %t2777 = zext i1 %t2778 to i8
-  %t2779 = trunc i8 %t2780 to i1
-  br i1 %t2781, label %guard.then40, label %guard.end40
+  %t2777 = add i64 0, 100000
+  %t2778 = icmp slt i64 %arg0, %t2779
+  %t2780 = zext i1 %t2781 to i8
+  %t2782 = trunc i8 %t2783 to i1
+  br i1 %t2784, label %guard.then40, label %guard.end40
   guard.then40:
-  %t2782 = add i64 0, 5
-  ret i64 %t2783
+  %t2785 = add i64 0, 5
+  ret i64 %t2786
   guard.end40:
-  %t2784 = add i64 0, 1000000
-  %t2785 = icmp slt i64 %arg0, %t2786
-  %t2787 = zext i1 %t2788 to i8
-  %t2789 = trunc i8 %t2790 to i1
-  br i1 %t2791, label %guard.then49, label %guard.end49
+  %t2787 = add i64 0, 1000000
+  %t2788 = icmp slt i64 %arg0, %t2789
+  %t2790 = zext i1 %t2791 to i8
+  %t2792 = trunc i8 %t2793 to i1
+  br i1 %t2794, label %guard.then49, label %guard.end49
   guard.then49:
-  %t2792 = add i64 0, 6
-  ret i64 %t2793
+  %t2795 = add i64 0, 6
+  ret i64 %t2796
   guard.end49:
-  %t2794 = add i64 0, 10000000
-  %t2795 = icmp slt i64 %arg0, %t2796
-  %t2797 = zext i1 %t2798 to i8
-  %t2799 = trunc i8 %t2800 to i1
-  br i1 %t2801, label %guard.then58, label %guard.end58
+  %t2797 = add i64 0, 10000000
+  %t2798 = icmp slt i64 %arg0, %t2799
+  %t2800 = zext i1 %t2801 to i8
+  %t2802 = trunc i8 %t2803 to i1
+  br i1 %t2804, label %guard.then58, label %guard.end58
   guard.then58:
-  %t2802 = add i64 0, 7
-  ret i64 %t2803
+  %t2805 = add i64 0, 7
+  ret i64 %t2806
   guard.end58:
-  %t2804 = add i64 0, 100000000
-  %t2805 = icmp slt i64 %arg0, %t2806
-  %t2807 = zext i1 %t2808 to i8
-  %t2809 = trunc i8 %t2810 to i1
-  br i1 %t2811, label %guard.then67, label %guard.end67
+  %t2807 = add i64 0, 100000000
+  %t2808 = icmp slt i64 %arg0, %t2809
+  %t2810 = zext i1 %t2811 to i8
+  %t2812 = trunc i8 %t2813 to i1
+  br i1 %t2814, label %guard.then67, label %guard.end67
   guard.then67:
-  %t2812 = add i64 0, 8
-  ret i64 %t2813
+  %t2815 = add i64 0, 8
+  ret i64 %t2816
   guard.end67:
-  %t2814 = add i64 0, 1000000000
-  %t2815 = icmp slt i64 %arg0, %t2816
-  %t2817 = zext i1 %t2818 to i8
-  %t2819 = trunc i8 %t2820 to i1
-  br i1 %t2821, label %guard.then76, label %guard.end76
+  %t2817 = add i64 0, 1000000000
+  %t2818 = icmp slt i64 %arg0, %t2819
+  %t2820 = zext i1 %t2821 to i8
+  %t2822 = trunc i8 %t2823 to i1
+  br i1 %t2824, label %guard.then76, label %guard.end76
   guard.then76:
-  %t2822 = add i64 0, 9
-  ret i64 %t2823
+  %t2825 = add i64 0, 9
+  ret i64 %t2826
   guard.end76:
-  %t2824 = add i64 0, 10000000000
-  %t2825 = icmp slt i64 %arg0, %t2826
-  %t2827 = zext i1 %t2828 to i8
-  %t2829 = trunc i8 %t2830 to i1
-  br i1 %t2831, label %guard.then85, label %guard.end85
+  %t2827 = add i64 0, 10000000000
+  %t2828 = icmp slt i64 %arg0, %t2829
+  %t2830 = zext i1 %t2831 to i8
+  %t2832 = trunc i8 %t2833 to i1
+  br i1 %t2834, label %guard.then85, label %guard.end85
   guard.then85:
-  %t2832 = add i64 0, 10
-  ret i64 %t2833
+  %t2835 = add i64 0, 10
+  ret i64 %t2836
   guard.end85:
-  %t2834 = add i64 0, 100000000000
-  %t2835 = icmp slt i64 %arg0, %t2836
-  %t2837 = zext i1 %t2838 to i8
-  %t2839 = trunc i8 %t2840 to i1
-  br i1 %t2841, label %guard.then94, label %guard.end94
+  %t2837 = add i64 0, 100000000000
+  %t2838 = icmp slt i64 %arg0, %t2839
+  %t2840 = zext i1 %t2841 to i8
+  %t2842 = trunc i8 %t2843 to i1
+  br i1 %t2844, label %guard.then94, label %guard.end94
   guard.then94:
-  %t2842 = add i64 0, 11
-  ret i64 %t2843
+  %t2845 = add i64 0, 11
+  ret i64 %t2846
   guard.end94:
-  %t2844 = add i64 0, 1000000000000
-  %t2845 = icmp slt i64 %arg0, %t2846
-  %t2847 = zext i1 %t2848 to i8
-  %t2849 = trunc i8 %t2850 to i1
-  br i1 %t2851, label %guard.then103, label %guard.end103
+  %t2847 = add i64 0, 1000000000000
+  %t2848 = icmp slt i64 %arg0, %t2849
+  %t2850 = zext i1 %t2851 to i8
+  %t2852 = trunc i8 %t2853 to i1
+  br i1 %t2854, label %guard.then103, label %guard.end103
   guard.then103:
-  %t2852 = add i64 0, 12
-  ret i64 %t2853
+  %t2855 = add i64 0, 12
+  ret i64 %t2856
   guard.end103:
-  %t2854 = add i64 0, 10000000000000
-  %t2855 = icmp slt i64 %arg0, %t2856
-  %t2857 = zext i1 %t2858 to i8
-  %t2859 = trunc i8 %t2860 to i1
-  br i1 %t2861, label %guard.then112, label %guard.end112
+  %t2857 = add i64 0, 10000000000000
+  %t2858 = icmp slt i64 %arg0, %t2859
+  %t2860 = zext i1 %t2861 to i8
+  %t2862 = trunc i8 %t2863 to i1
+  br i1 %t2864, label %guard.then112, label %guard.end112
   guard.then112:
-  %t2862 = add i64 0, 13
-  ret i64 %t2863
+  %t2865 = add i64 0, 13
+  ret i64 %t2866
   guard.end112:
-  %t2864 = add i64 0, 100000000000000
-  %t2865 = icmp slt i64 %arg0, %t2866
-  %t2867 = zext i1 %t2868 to i8
-  %t2869 = trunc i8 %t2870 to i1
-  br i1 %t2871, label %guard.then121, label %guard.end121
+  %t2867 = add i64 0, 100000000000000
+  %t2868 = icmp slt i64 %arg0, %t2869
+  %t2870 = zext i1 %t2871 to i8
+  %t2872 = trunc i8 %t2873 to i1
+  br i1 %t2874, label %guard.then121, label %guard.end121
   guard.then121:
-  %t2872 = add i64 0, 14
-  ret i64 %t2873
+  %t2875 = add i64 0, 14
+  ret i64 %t2876
   guard.end121:
-  %t2874 = add i64 0, 1000000000000000
-  %t2875 = icmp slt i64 %arg0, %t2876
-  %t2877 = zext i1 %t2878 to i8
-  %t2879 = trunc i8 %t2880 to i1
-  br i1 %t2881, label %guard.then130, label %guard.end130
+  %t2877 = add i64 0, 1000000000000000
+  %t2878 = icmp slt i64 %arg0, %t2879
+  %t2880 = zext i1 %t2881 to i8
+  %t2882 = trunc i8 %t2883 to i1
+  br i1 %t2884, label %guard.then130, label %guard.end130
   guard.then130:
-  %t2882 = add i64 0, 15
-  ret i64 %t2883
+  %t2885 = add i64 0, 15
+  ret i64 %t2886
   guard.end130:
-  %t2884 = add i64 0, 10000000000000000
-  %t2885 = icmp slt i64 %arg0, %t2886
-  %t2887 = zext i1 %t2888 to i8
-  %t2889 = trunc i8 %t2890 to i1
-  br i1 %t2891, label %guard.then139, label %guard.end139
+  %t2887 = add i64 0, 10000000000000000
+  %t2888 = icmp slt i64 %arg0, %t2889
+  %t2890 = zext i1 %t2891 to i8
+  %t2892 = trunc i8 %t2893 to i1
+  br i1 %t2894, label %guard.then139, label %guard.end139
   guard.then139:
-  %t2892 = add i64 0, 16
-  ret i64 %t2893
+  %t2895 = add i64 0, 16
+  ret i64 %t2896
   guard.end139:
-  %t2894 = add i64 0, 100000000000000000
-  %t2895 = icmp slt i64 %arg0, %t2896
-  %t2897 = zext i1 %t2898 to i8
-  %t2899 = trunc i8 %t2900 to i1
-  br i1 %t2901, label %guard.then148, label %guard.end148
+  %t2897 = add i64 0, 100000000000000000
+  %t2898 = icmp slt i64 %arg0, %t2899
+  %t2900 = zext i1 %t2901 to i8
+  %t2902 = trunc i8 %t2903 to i1
+  br i1 %t2904, label %guard.then148, label %guard.end148
   guard.then148:
-  %t2902 = add i64 0, 17
-  ret i64 %t2903
+  %t2905 = add i64 0, 17
+  ret i64 %t2906
   guard.end148:
-  %t2904 = add i64 0, 1000000000000000000
-  %t2905 = icmp slt i64 %arg0, %t2906
-  %t2907 = zext i1 %t2908 to i8
-  %t2909 = trunc i8 %t2910 to i1
-  br i1 %t2911, label %guard.then157, label %guard.end157
+  %t2907 = add i64 0, 1000000000000000000
+  %t2908 = icmp slt i64 %arg0, %t2909
+  %t2910 = zext i1 %t2911 to i8
+  %t2912 = trunc i8 %t2913 to i1
+  br i1 %t2914, label %guard.then157, label %guard.end157
   guard.then157:
-  %t2912 = add i64 0, 18
-  ret i64 %t2913
+  %t2915 = add i64 0, 18
+  ret i64 %t2916
   guard.end157:
-  %t2914 = add i64 0, 19
-  ret i64 %t2915
+  %t2917 = add i64 0, 19
+  ret i64 %t2918
 }
 
 define ptr @digits_of_int(i64 %arg0) local_unnamed_addr #190 {
   entry:
-  %t2916 = add i64 0, 10
-  %t2917 = icmp slt i64 %arg0, %t2918
-  %t2919 = zext i1 %t2920 to i8
-  %t2921 = trunc i8 %t2922 to i1
-  br i1 %t2923, label %guard.then4, label %guard.end4
+  %t2919 = add i64 0, 10
+  %t2920 = icmp slt i64 %arg0, %t2921
+  %t2922 = zext i1 %t2923 to i8
+  %t2924 = trunc i8 %t2925 to i1
+  br i1 %t2926, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2924 = call ptr @digit_char(i64 %arg0)
-  ret ptr %t2925
+  %t2927 = call ptr @digit_char(i64 %arg0)
+  ret ptr %t2928
   guard.end4:
-  %t2926 = add i64 0, 10
-  %t2927 = icmp eq i64 %t2928, 0
-  br i1 %t2929, label %divzero_16, label %divcont_17
+  %t2929 = add i64 0, 10
+  %t2930 = icmp eq i64 %t2931, 0
+  br i1 %t2932, label %divzero_16, label %divcont_17
   divzero_16:
     call void @llvm.trap()
     unreachable
   divcont_17:
-  %t2930 = sdiv i64 %arg0, %t2931
-  %t2932 = call ptr @digits_of_int(i64 %t2933)
-  %t2934 = add i64 0, 10
-  %t2935 = icmp eq i64 %t2936, 0
-  br i1 %t2937, label %divzero_23, label %divcont_24
+  %t2933 = sdiv i64 %arg0, %t2934
+  %t2935 = call ptr @digits_of_int(i64 %t2936)
+  %t2937 = add i64 0, 10
+  %t2938 = icmp eq i64 %t2939, 0
+  br i1 %t2940, label %divzero_23, label %divcont_24
   divzero_23:
     call void @llvm.trap()
     unreachable
   divcont_24:
-  %t2938 = srem i64 %arg0, %t2939
-  %t2940 = call ptr @digit_char(i64 %t2941)
-  %t2942 = ptrtoint ptr %t2943 to i64
-  %t2944 = ptrtoint ptr %t2945 to i64
-  %cam27 = and i64 %t2946, -4
-  %cbm28 = and i64 %t2947, -4
+  %t2941 = srem i64 %arg0, %t2942
+  %t2943 = call ptr @digit_char(i64 %t2944)
+  %t2945 = ptrtoint ptr %t2946 to i64
+  %t2947 = ptrtoint ptr %t2948 to i64
+  %cam27 = and i64 %t2949, -4
+  %cbm28 = and i64 %t2950, -4
   %cha29 = inttoptr i64 %cam27 to ptr
   %clp30 = getelementptr i64, ptr %cha29, i64 0
   %cla31 = load i64, ptr %clp30, align 8
@@ -2655,10 +2658,10 @@ define ptr @digits_of_int(i64 %arg0) local_unnamed_addr #190 {
   %ctl35 = add i64 %cla31, %clb34
   %chs36 = add i64 8, %ctl35
   %cas37 = add i64 %chs36, 1
-  %t2948 = call ptr @__briev_region_malloc(i64 %cas37)
-  %t2949 = ptrtoint ptr %t2950 to i64
-  %t2951 = add i64 0, %t2952
-  %crp41 = inttoptr i64 %t2953 to ptr
+  %t2951 = call ptr @__briev_region_malloc(i64 %cas37)
+  %t2952 = ptrtoint ptr %t2953 to i64
+  %t2954 = add i64 0, %t2955
+  %crp41 = inttoptr i64 %t2956 to ptr
   %chp42 = bitcast ptr %crp41 to ptr
   %cls43 = getelementptr i64, ptr %chp42, i64 0
   store i64 %ctl35, ptr %cls43, align 8
@@ -2674,45 +2677,45 @@ define ptr @digits_of_int(i64 %arg0) local_unnamed_addr #190 {
   %no52 = add i64 8, %ctl35
   %cnt51 = getelementptr i8, ptr %crp41, i64 %no52
   store i8 0, ptr %cnt51, align 1
-  %cta53 = and i64 %t2954, 2
+  %cta53 = and i64 %t2957, 2
   %cia54 = icmp ne i64 %cta53, 0
   br i1 %cia54, label %free_a_55, label %af_a_55
   free_a_55:
-  %cccta56 = and i64 %t2955, -4
+  %cccta56 = and i64 %t2958, -4
   call i64 @rt_free(i64 %cccta56)
   br label %af_a_55
   af_a_55:
-  %ctb57 = and i64 %t2956, 2
+  %ctb57 = and i64 %t2959, 2
   %cib58 = icmp ne i64 %ctb57, 0
   br i1 %cib58, label %free_b_59, label %af_b_59
   free_b_59:
-  %ccctb60 = and i64 %t2957, -4
+  %ccctb60 = and i64 %t2960, -4
   call i64 @rt_free(i64 %ccctb60)
   br label %af_b_59
   af_b_59:
-  %t2958 = bitcast ptr %crp41 to ptr
-  ret ptr %t2959
+  %t2961 = bitcast ptr %crp41 to ptr
+  ret ptr %t2962
 }
 
 define ptr @zeros(i64 %arg0) local_unnamed_addr #191 {
   entry:
-  %t2960 = add i64 0, 0
-  %t2961 = icmp eq i64 %arg0, %t2962
-  %t2963 = zext i1 %t2964 to i8
-  %t2965 = trunc i8 %t2966 to i1
-  br i1 %t2967, label %guard.then4, label %guard.end4
+  %t2963 = add i64 0, 0
+  %t2964 = icmp eq i64 %arg0, %t2965
+  %t2966 = zext i1 %t2967 to i8
+  %t2968 = trunc i8 %t2969 to i1
+  br i1 %t2970, label %guard.then4, label %guard.end4
   guard.then4:
-  %t2968 = bitcast <{ i64, [1 x i8] }>* @str.0 to ptr
-  ret ptr %t2969
+  %t2971 = bitcast <{ i64, [1 x i8] }>* @str.0 to ptr
+  ret ptr %t2972
   guard.end4:
-  %t2970 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
-  %t2971 = add i64 0, 1
-  %t2972 = sub i64 %arg0, %t2973
-  %t2974 = call ptr @zeros(i64 %t2975)
-  %t2976 = ptrtoint ptr %t2977 to i64
-  %t2978 = ptrtoint ptr %t2979 to i64
-  %cam19 = and i64 %t2980, -4
-  %cbm20 = and i64 %t2981, -4
+  %t2973 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
+  %t2974 = add i64 0, 1
+  %t2975 = sub i64 %arg0, %t2976
+  %t2977 = call ptr @zeros(i64 %t2978)
+  %t2979 = ptrtoint ptr %t2980 to i64
+  %t2981 = ptrtoint ptr %t2982 to i64
+  %cam19 = and i64 %t2983, -4
+  %cbm20 = and i64 %t2984, -4
   %cha21 = inttoptr i64 %cam19 to ptr
   %clp22 = getelementptr i64, ptr %cha21, i64 0
   %cla23 = load i64, ptr %clp22, align 8
@@ -2722,10 +2725,10 @@ define ptr @zeros(i64 %arg0) local_unnamed_addr #191 {
   %ctl27 = add i64 %cla23, %clb26
   %chs28 = add i64 8, %ctl27
   %cas29 = add i64 %chs28, 1
-  %t2982 = call ptr @__briev_region_malloc(i64 %cas29)
-  %t2983 = ptrtoint ptr %t2984 to i64
-  %t2985 = add i64 0, %t2986
-  %crp33 = inttoptr i64 %t2987 to ptr
+  %t2985 = call ptr @__briev_region_malloc(i64 %cas29)
+  %t2986 = ptrtoint ptr %t2987 to i64
+  %t2988 = add i64 0, %t2989
+  %crp33 = inttoptr i64 %t2990 to ptr
   %chp34 = bitcast ptr %crp33 to ptr
   %cls35 = getelementptr i64, ptr %chp34, i64 0
   store i64 %ctl27, ptr %cls35, align 8
@@ -2741,145 +2744,145 @@ define ptr @zeros(i64 %arg0) local_unnamed_addr #191 {
   %no44 = add i64 8, %ctl27
   %cnt43 = getelementptr i8, ptr %crp33, i64 %no44
   store i8 0, ptr %cnt43, align 1
-  %cta45 = and i64 %t2988, 2
+  %cta45 = and i64 %t2991, 2
   %cia46 = icmp ne i64 %cta45, 0
   br i1 %cia46, label %free_a_47, label %af_a_47
   free_a_47:
-  %cccta48 = and i64 %t2989, -4
+  %cccta48 = and i64 %t2992, -4
   call i64 @rt_free(i64 %cccta48)
   br label %af_a_47
   af_a_47:
-  %ctb49 = and i64 %t2990, 2
+  %ctb49 = and i64 %t2993, 2
   %cib50 = icmp ne i64 %ctb49, 0
   br i1 %cib50, label %free_b_51, label %af_b_51
   free_b_51:
-  %ccctb52 = and i64 %t2991, -4
+  %ccctb52 = and i64 %t2994, -4
   call i64 @rt_free(i64 %ccctb52)
   br label %af_b_51
   af_b_51:
-  %t2992 = bitcast ptr %crp33 to ptr
-  ret ptr %t2993
+  %t2995 = bitcast ptr %crp33 to ptr
+  ret ptr %t2996
 }
 
 define i64 @pow10(i64 %arg0) local_unnamed_addr #192 {
   entry:
-  %t2994 = add i64 0, 0
-  %t2995 = icmp eq i64 %arg0, %t2996
-  %t2997 = zext i1 %t2998 to i8
-  %t2999 = trunc i8 %t3000 to i1
-  br i1 %t3001, label %guard.then4, label %guard.end4
+  %t2997 = add i64 0, 0
+  %t2998 = icmp eq i64 %arg0, %t2999
+  %t3000 = zext i1 %t3001 to i8
+  %t3002 = trunc i8 %t3003 to i1
+  br i1 %t3004, label %guard.then4, label %guard.end4
   guard.then4:
-  %t3002 = add i64 0, 1
-  ret i64 %t3003
+  %t3005 = add i64 0, 1
+  ret i64 %t3006
   guard.end4:
-  %t3004 = add i64 0, 1
-  %t3005 = sub i64 %arg0, %t3006
-  %t3007 = call i64 @pow10(i64 %t3008)
-  %t3009 = add i64 0, 10
-  %t3010 = mul i64 %t3011, %t3012
-  ret i64 %t3013
+  %t3007 = add i64 0, 1
+  %t3008 = sub i64 %arg0, %t3009
+  %t3010 = call i64 @pow10(i64 %t3011)
+  %t3012 = add i64 0, 10
+  %t3013 = mul i64 %t3014, %t3015
+  ret i64 %t3016
 }
 
 define i64 @int_leading_int(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_addr #193 {
   entry:
-  %t3014 = add i64 %arg1, %arg2
-  %t3015 = icmp sle i64 %t3016, %arg3
-  %t3017 = zext i1 %t3018 to i8
-  %t3019 = trunc i8 %t3020 to i1
-  br i1 %t3021, label %guard.then7, label %guard.end7
+  %t3017 = add i64 %arg1, %arg2
+  %t3018 = icmp sle i64 %t3019, %arg3
+  %t3020 = zext i1 %t3021 to i8
+  %t3022 = trunc i8 %t3023 to i1
+  br i1 %t3024, label %guard.then7, label %guard.end7
   guard.then7:
-  %t3022 = sub i64 %arg3, %t3023
-  %t3024 = call i64 @pow10(i64 %t3025)
-  %t3026 = mul i64 %arg0, %t3027
-  ret i64 %t3028
+  %t3025 = sub i64 %arg3, %t3026
+  %t3027 = call i64 @pow10(i64 %t3028)
+  %t3029 = mul i64 %arg0, %t3030
+  ret i64 %t3031
   guard.end7:
-  %t3029 = sub i64 %arg3, %arg1
-  %t3030 = add i64 0, 0
-  %t3031 = icmp sge i64 %t3032, %t3033
-  %t3034 = zext i1 %t3035 to i8
-  %t3036 = trunc i8 %t3037 to i1
-  br i1 %t3038, label %guard.then25, label %guard.end25
+  %t3032 = sub i64 %arg3, %arg1
+  %t3033 = add i64 0, 0
+  %t3034 = icmp sge i64 %t3035, %t3036
+  %t3037 = zext i1 %t3038 to i8
+  %t3039 = trunc i8 %t3040 to i1
+  br i1 %t3041, label %guard.then25, label %guard.end25
   guard.then25:
-  %t3039 = call i64 @pow10(i64 %t3040)
-  %t3041 = mul i64 %arg0, %t3042
-  ret i64 %t3043
+  %t3042 = call i64 @pow10(i64 %t3043)
+  %t3044 = mul i64 %arg0, %t3045
+  ret i64 %t3046
   guard.end25:
-  %t3044 = add i64 0, 0
-  %t3045 = sub i64 %t3046, %t3047
-  %t3048 = call i64 @pow10(i64 %t3049)
-  %t3050 = icmp eq i64 %t3051, 0
-  br i1 %t3052, label %divzero_42, label %divcont_43
+  %t3047 = add i64 0, 0
+  %t3048 = sub i64 %t3049, %t3050
+  %t3051 = call i64 @pow10(i64 %t3052)
+  %t3053 = icmp eq i64 %t3054, 0
+  br i1 %t3055, label %divzero_42, label %divcont_43
   divzero_42:
     call void @llvm.trap()
     unreachable
   divcont_43:
-  %t3053 = sdiv i64 %arg0, %t3054
-  ret i64 %t3055
+  %t3056 = sdiv i64 %arg0, %t3057
+  ret i64 %t3058
 }
 
 define i64 @round_all(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #194 {
   entry:
-  %t3056 = add i64 0, 10
-  %t3057 = icmp eq i64 %t3058, 0
-  br i1 %t3059, label %divzero_4, label %divcont_5
+  %t3059 = add i64 0, 10
+  %t3060 = icmp eq i64 %t3061, 0
+  br i1 %t3062, label %divzero_4, label %divcont_5
   divzero_4:
     call void @llvm.trap()
     unreachable
   divcont_5:
-  %t3060 = sdiv i64 %arg0, %t3061
-  %t3062 = add i64 0, 10
-  %t3063 = icmp eq i64 %t3064, 0
-  br i1 %t3065, label %divzero_10, label %divcont_11
+  %t3063 = sdiv i64 %arg0, %t3064
+  %t3065 = add i64 0, 10
+  %t3066 = icmp eq i64 %t3067, 0
+  br i1 %t3068, label %divzero_10, label %divcont_11
   divzero_10:
     call void @llvm.trap()
     unreachable
   divcont_11:
-  %t3066 = srem i64 %arg0, %t3067
-  %t3068 = add i64 0, 5
-  %t3069 = icmp sge i64 %t3070, %t3071
-  %t3072 = zext i1 %t3073 to i8
-  %t3074 = trunc i8 %t3075 to i1
-  br i1 %t3076, label %guard.then16, label %guard.end16
+  %t3069 = srem i64 %arg0, %t3070
+  %t3071 = add i64 0, 5
+  %t3072 = icmp sge i64 %t3073, %t3074
+  %t3075 = zext i1 %t3076 to i8
+  %t3077 = trunc i8 %t3078 to i1
+  br i1 %t3079, label %guard.then16, label %guard.end16
   guard.then16:
-  %t3077 = add i64 0, 1
-  %t3078 = add i64 %t3079, %t3080
-  %t3081 = call i64 @pow10(i64 %arg1)
-  %t3082 = icmp sge i64 %t3083, %t3084
-  %t3085 = zext i1 %t3086 to i8
-  %t3087 = trunc i8 %t3088 to i1
-  br i1 %t3089, label %guard.then26, label %guard.end26
+  %t3080 = add i64 0, 1
+  %t3081 = add i64 %t3082, %t3083
+  %t3084 = call i64 @pow10(i64 %arg1)
+  %t3085 = icmp sge i64 %t3086, %t3087
+  %t3088 = zext i1 %t3089 to i8
+  %t3090 = trunc i8 %t3091 to i1
+  br i1 %t3092, label %guard.then26, label %guard.end26
   guard.then26:
-  %t3090 = call ptr @__briev_region_malloc(i64 32)
-  %t3091 = bitcast ptr %t3092 to ptr
-  store i64 2, ptr %t3093
-  %t3094 = getelementptr i64, ptr %t3095, i64 1
-  store i64 %t3096, ptr %t3097
-  %t3098 = add i64 0, 1
-  %t3099 = add i64 %arg2, %t3100
-  %t3101 = getelementptr i64, ptr %t3102, i64 2
-  store i64 %t3103, ptr %t3104
-  %t3105 = ptrtoint ptr %t3106 to i64
-  ret i64 %t3107
+  %t3093 = call ptr @__briev_region_malloc(i64 32)
+  %t3094 = bitcast ptr %t3095 to ptr
+  store i64 2, ptr %t3096
+  %t3097 = getelementptr i64, ptr %t3098, i64 1
+  store i64 %t3099, ptr %t3100
+  %t3101 = add i64 0, 1
+  %t3102 = add i64 %arg2, %t3103
+  %t3104 = getelementptr i64, ptr %t3105, i64 2
+  store i64 %t3106, ptr %t3107
+  %t3108 = ptrtoint ptr %t3109 to i64
+  ret i64 %t3110
   guard.end26:
-  %t3108 = call ptr @__briev_region_malloc(i64 32)
-  %t3109 = bitcast ptr %t3110 to ptr
-  store i64 2, ptr %t3111
-  %t3112 = getelementptr i64, ptr %t3113, i64 1
-  store i64 %t3114, ptr %t3115
-  %t3116 = getelementptr i64, ptr %t3117, i64 2
-  store i64 %arg2, ptr %t3118
-  %t3119 = ptrtoint ptr %t3120 to i64
-  ret i64 %t3121
+  %t3111 = call ptr @__briev_region_malloc(i64 32)
+  %t3112 = bitcast ptr %t3113 to ptr
+  store i64 2, ptr %t3114
+  %t3115 = getelementptr i64, ptr %t3116, i64 1
+  store i64 %t3117, ptr %t3118
+  %t3119 = getelementptr i64, ptr %t3120, i64 2
+  store i64 %arg2, ptr %t3121
+  %t3122 = ptrtoint ptr %t3123 to i64
+  ret i64 %t3124
   guard.end16:
-  %t3122 = call ptr @__briev_region_malloc(i64 32)
-  %t3123 = bitcast ptr %t3124 to ptr
-  store i64 2, ptr %t3125
-  %t3126 = getelementptr i64, ptr %t3127, i64 1
-  store i64 %t3128, ptr %t3129
-  %t3130 = getelementptr i64, ptr %t3131, i64 2
-  store i64 %arg2, ptr %t3132
-  %t3133 = ptrtoint ptr %t3134 to i64
-  ret i64 %t3135
+  %t3125 = call ptr @__briev_region_malloc(i64 32)
+  %t3126 = bitcast ptr %t3127 to ptr
+  store i64 2, ptr %t3128
+  %t3129 = getelementptr i64, ptr %t3130, i64 1
+  store i64 %t3131, ptr %t3132
+  %t3133 = getelementptr i64, ptr %t3134, i64 2
+  store i64 %arg2, ptr %t3135
+  %t3136 = ptrtoint ptr %t3137 to i64
+  ret i64 %t3138
 }
 
 define ptr @pad_digits(ptr %arg0, i64 %arg1) local_unnamed_addr #195 {
@@ -2887,27 +2890,27 @@ define ptr @pad_digits(ptr %arg0, i64 %arg1) local_unnamed_addr #195 {
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t3136 = inttoptr i64 %ac0 to ptr
-  %t3137 = load i64, ptr %t3138
-  %t3139 = sub i64 %arg1, %t3140
-  %t3141 = add i64 0, 0
-  %t3142 = icmp eq i64 %t3143, %t3144
-  %t3145 = zext i1 %t3146 to i8
-  %t3147 = trunc i8 %t3148 to i1
-  br i1 %t3149, label %guard.then10, label %guard.end10
+  %t3139 = inttoptr i64 %ac0 to ptr
+  %t3140 = load i64, ptr %t3141
+  %t3142 = sub i64 %arg1, %t3143
+  %t3144 = add i64 0, 0
+  %t3145 = icmp eq i64 %t3146, %t3147
+  %t3148 = zext i1 %t3149 to i8
+  %t3150 = trunc i8 %t3151 to i1
+  br i1 %t3152, label %guard.then10, label %guard.end10
   guard.then10:
-  %t3150 = inttoptr i64 %ac0 to ptr
-  %t3151 = call ptr @fresh_string(ptr %t3152)
-  call void @__briev_region_transfer(ptr %t3153)
+  %t3153 = inttoptr i64 %ac0 to ptr
+  %t3154 = call ptr @fresh_string(ptr %t3155)
+  call void @__briev_region_transfer(ptr %t3156)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3154
+  ret ptr %t3157
   guard.end10:
-  %t3155 = call ptr @zeros(i64 %t3156)
-  %t3157 = inttoptr i64 %ac0 to ptr
-  %t3158 = ptrtoint ptr %t3159 to i64
-  %t3160 = ptrtoint ptr %t3161 to i64
-  %cam24 = and i64 %t3162, -4
-  %cbm25 = and i64 %t3163, -4
+  %t3158 = call ptr @zeros(i64 %t3159)
+  %t3160 = inttoptr i64 %ac0 to ptr
+  %t3161 = ptrtoint ptr %t3162 to i64
+  %t3163 = ptrtoint ptr %t3164 to i64
+  %cam24 = and i64 %t3165, -4
+  %cbm25 = and i64 %t3166, -4
   %cha26 = inttoptr i64 %cam24 to ptr
   %clp27 = getelementptr i64, ptr %cha26, i64 0
   %cla28 = load i64, ptr %clp27, align 8
@@ -2917,10 +2920,10 @@ define ptr @pad_digits(ptr %arg0, i64 %arg1) local_unnamed_addr #195 {
   %ctl32 = add i64 %cla28, %clb31
   %chs33 = add i64 8, %ctl32
   %cas34 = add i64 %chs33, 1
-  %t3164 = call ptr @__briev_region_malloc(i64 %cas34)
-  %t3165 = ptrtoint ptr %t3166 to i64
-  %t3167 = add i64 0, %t3168
-  %crp38 = inttoptr i64 %t3169 to ptr
+  %t3167 = call ptr @__briev_region_malloc(i64 %cas34)
+  %t3168 = ptrtoint ptr %t3169 to i64
+  %t3170 = add i64 0, %t3171
+  %crp38 = inttoptr i64 %t3172 to ptr
   %chp39 = bitcast ptr %crp38 to ptr
   %cls40 = getelementptr i64, ptr %chp39, i64 0
   store i64 %ctl32, ptr %cls40, align 8
@@ -2936,71 +2939,71 @@ define ptr @pad_digits(ptr %arg0, i64 %arg1) local_unnamed_addr #195 {
   %no49 = add i64 8, %ctl32
   %cnt48 = getelementptr i8, ptr %crp38, i64 %no49
   store i8 0, ptr %cnt48, align 1
-  %cta50 = and i64 %t3170, 2
+  %cta50 = and i64 %t3173, 2
   %cia51 = icmp ne i64 %cta50, 0
   br i1 %cia51, label %free_a_52, label %af_a_52
   free_a_52:
-  %cccta53 = and i64 %t3171, -4
+  %cccta53 = and i64 %t3174, -4
   call i64 @rt_free(i64 %cccta53)
   br label %af_a_52
   af_a_52:
-  %ctb54 = and i64 %t3172, 2
+  %ctb54 = and i64 %t3175, 2
   %cib55 = icmp ne i64 %ctb54, 0
   br i1 %cib55, label %free_b_56, label %af_b_56
   free_b_56:
-  %ccctb57 = and i64 %t3173, -4
+  %ccctb57 = and i64 %t3176, -4
   call i64 @rt_free(i64 %ccctb57)
   br label %af_b_56
   af_b_56:
-  %t3174 = bitcast ptr %crp38 to ptr
-  call void @__briev_region_transfer(ptr %t3175)
+  %t3177 = bitcast ptr %crp38 to ptr
+  call void @__briev_region_transfer(ptr %t3178)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3176
+  ret ptr %t3179
 }
 
 define ptr @strip_frac_zeros(ptr %arg0) local_unnamed_addr #196 {
   entry:
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t3177 = inttoptr i64 %ac0 to ptr
-  %t3178 = load i64, ptr %t3179
-  %t3180 = add i64 0, 0
-  %t3181 = icmp eq i64 %t3182, %t3183
-  %t3184 = zext i1 %t3185 to i8
-  %t3186 = trunc i8 %t3187 to i1
-  br i1 %t3188, label %guard.then7, label %guard.end7
+  %t3180 = inttoptr i64 %ac0 to ptr
+  %t3181 = load i64, ptr %t3182
+  %t3183 = add i64 0, 0
+  %t3184 = icmp eq i64 %t3185, %t3186
+  %t3187 = zext i1 %t3188 to i8
+  %t3189 = trunc i8 %t3190 to i1
+  br i1 %t3191, label %guard.then7, label %guard.end7
   guard.then7:
-  %t3189 = inttoptr i64 %ac0 to ptr
-  %t3190 = call ptr @fresh_string(ptr %t3191)
-  ret ptr %t3192
+  %t3192 = inttoptr i64 %ac0 to ptr
+  %t3193 = call ptr @fresh_string(ptr %t3194)
+  ret ptr %t3195
   guard.end7:
-  %t3193 = inttoptr i64 %ac0 to ptr
-  %t3194 = inttoptr i64 %ac0 to ptr
-  %t3195 = load i64, ptr %t3196
-  %t3197 = add i64 0, 1
-  %t3198 = sub i64 %t3199, %t3200
-  %t3201 = inttoptr i64 %ac0 to ptr
-  %t3202 = load i64, ptr %t3203
-  %t3204 = call ptr @briev_str_substr(ptr %t3205, i64 %t3206, i64 %t3207)
-  %t3208 = call i64 @str_to_int(ptr %t3209)
-  %t3210 = add i64 0, 0
-  %t3211 = icmp ne i64 %t3212, %t3213
-  %t3214 = zext i1 %t3215 to i8
-  %t3216 = trunc i8 %t3217 to i1
-  br i1 %t3218, label %guard.then33, label %guard.end33
+  %t3196 = inttoptr i64 %ac0 to ptr
+  %t3197 = inttoptr i64 %ac0 to ptr
+  %t3198 = load i64, ptr %t3199
+  %t3200 = add i64 0, 1
+  %t3201 = sub i64 %t3202, %t3203
+  %t3204 = inttoptr i64 %ac0 to ptr
+  %t3205 = load i64, ptr %t3206
+  %t3207 = call ptr @briev_str_substr(ptr %t3208, i64 %t3209, i64 %t3210)
+  %t3211 = call i64 @str_to_int(ptr %t3212)
+  %t3213 = add i64 0, 0
+  %t3214 = icmp ne i64 %t3215, %t3216
+  %t3217 = zext i1 %t3218 to i8
+  %t3219 = trunc i8 %t3220 to i1
+  br i1 %t3221, label %guard.then33, label %guard.end33
   guard.then33:
-  %t3219 = inttoptr i64 %ac0 to ptr
-  %t3220 = call ptr @fresh_string(ptr %t3221)
-  ret ptr %t3222
+  %t3222 = inttoptr i64 %ac0 to ptr
+  %t3223 = call ptr @fresh_string(ptr %t3224)
+  ret ptr %t3225
   guard.end33:
-  %t3223 = inttoptr i64 %ac0 to ptr
-  %t3224 = add i64 0, 0
-  %t3225 = inttoptr i64 %ac0 to ptr
-  %t3226 = load i64, ptr %t3227
-  %t3228 = add i64 0, 1
-  %t3229 = sub i64 %t3230, %t3231
-  %t3232 = call ptr @briev_str_substr(ptr %t3233, i64 %t3234, i64 %t3235)
-  %t3236 = call ptr @strip_frac_zeros(ptr %t3237)
-  ret ptr %t3238
+  %t3226 = inttoptr i64 %ac0 to ptr
+  %t3227 = add i64 0, 0
+  %t3228 = inttoptr i64 %ac0 to ptr
+  %t3229 = load i64, ptr %t3230
+  %t3231 = add i64 0, 1
+  %t3232 = sub i64 %t3233, %t3234
+  %t3235 = call ptr @briev_str_substr(ptr %t3236, i64 %t3237, i64 %t3238)
+  %t3239 = call ptr @strip_frac_zeros(ptr %t3240)
+  ret ptr %t3241
 }
 
 define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #197 {
@@ -3008,37 +3011,37 @@ define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #197 {
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t3239 = inttoptr i64 %ac0 to ptr
-  %t3240 = add i64 0, 0
-  %t3241 = add i64 0, 1
-  %t3242 = call ptr @briev_str_substr(ptr %t3243, i64 %t3244, i64 %t3245)
-  %t3246 = inttoptr i64 %ac0 to ptr
-  %t3247 = add i64 0, 1
-  %t3248 = inttoptr i64 %ac0 to ptr
-  %t3249 = load i64, ptr %t3250
-  %t3251 = call ptr @briev_str_substr(ptr %t3252, i64 %t3253, i64 %t3254)
-  %t3255 = call ptr @strip_frac_zeros(ptr %t3256)
-  %t3257 = call ptr @exp_digits(i64 %arg1)
-  %t3258 = load i64, ptr %t3259
-  %t3260 = add i64 0, 0
-  %t3261 = icmp eq i64 %t3262, %t3263
-  %t3264 = zext i1 %t3265 to i8
-  %t3266 = trunc i8 %t3267 to i1
-  br i1 %t3268, label %guard.then24, label %guard.end24
+  %t3242 = inttoptr i64 %ac0 to ptr
+  %t3243 = add i64 0, 0
+  %t3244 = add i64 0, 1
+  %t3245 = call ptr @briev_str_substr(ptr %t3246, i64 %t3247, i64 %t3248)
+  %t3249 = inttoptr i64 %ac0 to ptr
+  %t3250 = add i64 0, 1
+  %t3251 = inttoptr i64 %ac0 to ptr
+  %t3252 = load i64, ptr %t3253
+  %t3254 = call ptr @briev_str_substr(ptr %t3255, i64 %t3256, i64 %t3257)
+  %t3258 = call ptr @strip_frac_zeros(ptr %t3259)
+  %t3260 = call ptr @exp_digits(i64 %arg1)
+  %t3261 = load i64, ptr %t3262
+  %t3263 = add i64 0, 0
+  %t3264 = icmp eq i64 %t3265, %t3266
+  %t3267 = zext i1 %t3268 to i8
+  %t3269 = trunc i8 %t3270 to i1
+  br i1 %t3271, label %guard.then24, label %guard.end24
   guard.then24:
-  %t3269 = ptrtoint ptr %t3270 to i64
-  %t3271 = inttoptr i64 %t3272 to ptr
-  call void @__briev_region_free(ptr %t3273)
-  %t3274 = call ptr @exp_style_mant(ptr %t3275, ptr %t3276, i64 %arg2)
-  call void @__briev_region_transfer(ptr %t3277)
+  %t3272 = ptrtoint ptr %t3273 to i64
+  %t3274 = inttoptr i64 %t3275 to ptr
+  call void @__briev_region_free(ptr %t3276)
+  %t3277 = call ptr @exp_style_mant(ptr %t3278, ptr %t3279, i64 %arg2)
+  call void @__briev_region_transfer(ptr %t3280)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3278
+  ret ptr %t3281
   guard.end24:
-  %t3279 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
-  %t3280 = ptrtoint ptr %t3281 to i64
-  %t3282 = ptrtoint ptr %t3283 to i64
-  %cam43 = and i64 %t3284, -4
-  %cbm44 = and i64 %t3285, -4
+  %t3282 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
+  %t3283 = ptrtoint ptr %t3284 to i64
+  %t3285 = ptrtoint ptr %t3286 to i64
+  %cam43 = and i64 %t3287, -4
+  %cbm44 = and i64 %t3288, -4
   %cha45 = inttoptr i64 %cam43 to ptr
   %clp46 = getelementptr i64, ptr %cha45, i64 0
   %cla47 = load i64, ptr %clp46, align 8
@@ -3048,10 +3051,10 @@ define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #197 {
   %ctl51 = add i64 %cla47, %clb50
   %chs52 = add i64 8, %ctl51
   %cas53 = add i64 %chs52, 1
-  %t3286 = call ptr @__briev_region_malloc(i64 %cas53)
-  %t3287 = ptrtoint ptr %t3288 to i64
-  %t3289 = add i64 0, %t3290
-  %crp57 = inttoptr i64 %t3291 to ptr
+  %t3289 = call ptr @__briev_region_malloc(i64 %cas53)
+  %t3290 = ptrtoint ptr %t3291 to i64
+  %t3292 = add i64 0, %t3293
+  %crp57 = inttoptr i64 %t3294 to ptr
   %chp58 = bitcast ptr %crp57 to ptr
   %cls59 = getelementptr i64, ptr %chp58, i64 0
   store i64 %ctl51, ptr %cls59, align 8
@@ -3067,27 +3070,27 @@ define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #197 {
   %no68 = add i64 8, %ctl51
   %cnt67 = getelementptr i8, ptr %crp57, i64 %no68
   store i8 0, ptr %cnt67, align 1
-  %cta69 = and i64 %t3292, 2
+  %cta69 = and i64 %t3295, 2
   %cia70 = icmp ne i64 %cta69, 0
   br i1 %cia70, label %free_a_71, label %af_a_71
   free_a_71:
-  %cccta72 = and i64 %t3293, -4
+  %cccta72 = and i64 %t3296, -4
   call i64 @rt_free(i64 %cccta72)
   br label %af_a_71
   af_a_71:
-  %ctb73 = and i64 %t3294, 2
+  %ctb73 = and i64 %t3297, 2
   %cib74 = icmp ne i64 %ctb73, 0
   br i1 %cib74, label %free_b_75, label %af_b_75
   free_b_75:
-  %ccctb76 = and i64 %t3295, -4
+  %ccctb76 = and i64 %t3298, -4
   call i64 @rt_free(i64 %ccctb76)
   br label %af_b_75
   af_b_75:
-  %t3296 = bitcast ptr %crp57 to ptr
-  %t3297 = ptrtoint ptr %t3298 to i64
-  %t3299 = ptrtoint ptr %t3300 to i64
-  %cam81 = and i64 %t3301, -4
-  %cbm82 = and i64 %t3302, -4
+  %t3299 = bitcast ptr %crp57 to ptr
+  %t3300 = ptrtoint ptr %t3301 to i64
+  %t3302 = ptrtoint ptr %t3303 to i64
+  %cam81 = and i64 %t3304, -4
+  %cbm82 = and i64 %t3305, -4
   %cha83 = inttoptr i64 %cam81 to ptr
   %clp84 = getelementptr i64, ptr %cha83, i64 0
   %cla85 = load i64, ptr %clp84, align 8
@@ -3097,10 +3100,10 @@ define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #197 {
   %ctl89 = add i64 %cla85, %clb88
   %chs90 = add i64 8, %ctl89
   %cas91 = add i64 %chs90, 1
-  %t3303 = call ptr @__briev_region_malloc(i64 %cas91)
-  %t3304 = ptrtoint ptr %t3305 to i64
-  %t3306 = add i64 0, %t3307
-  %crp95 = inttoptr i64 %t3308 to ptr
+  %t3306 = call ptr @__briev_region_malloc(i64 %cas91)
+  %t3307 = ptrtoint ptr %t3308 to i64
+  %t3309 = add i64 0, %t3310
+  %crp95 = inttoptr i64 %t3311 to ptr
   %chp96 = bitcast ptr %crp95 to ptr
   %cls97 = getelementptr i64, ptr %chp96, i64 0
   store i64 %ctl89, ptr %cls97, align 8
@@ -3116,27 +3119,27 @@ define ptr @exp_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #197 {
   %no106 = add i64 8, %ctl89
   %cnt105 = getelementptr i8, ptr %crp95, i64 %no106
   store i8 0, ptr %cnt105, align 1
-  %cta107 = and i64 %t3309, 2
+  %cta107 = and i64 %t3312, 2
   %cia108 = icmp ne i64 %cta107, 0
   br i1 %cia108, label %free_a_109, label %af_a_109
   free_a_109:
-  %cccta110 = and i64 %t3310, -4
+  %cccta110 = and i64 %t3313, -4
   call i64 @rt_free(i64 %cccta110)
   br label %af_a_109
   af_a_109:
-  %ctb111 = and i64 %t3311, 2
+  %ctb111 = and i64 %t3314, 2
   %cib112 = icmp ne i64 %ctb111, 0
   br i1 %cib112, label %free_b_113, label %af_b_113
   free_b_113:
-  %ccctb114 = and i64 %t3312, -4
+  %ccctb114 = and i64 %t3315, -4
   call i64 @rt_free(i64 %ccctb114)
   br label %af_b_113
   af_b_113:
-  %t3313 = bitcast ptr %crp95 to ptr
-  %t3314 = call ptr @exp_style_mant(ptr %t3315, ptr %t3316, i64 %arg2)
-  call void @__briev_region_transfer(ptr %t3317)
+  %t3316 = bitcast ptr %crp95 to ptr
+  %t3317 = call ptr @exp_style_mant(ptr %t3318, ptr %t3319, i64 %arg2)
+  call void @__briev_region_transfer(ptr %t3320)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3318
+  ret ptr %t3321
 }
 
 define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #198 {
@@ -3145,18 +3148,18 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
   %ac1 = ptrtoint ptr %arg1 to i64
-  %t3319 = add i64 0, 1
-  %t3320 = icmp eq i64 %arg2, %t3321
-  %t3322 = zext i1 %t3323 to i8
-  %t3324 = trunc i8 %t3325 to i1
-  br i1 %t3326, label %guard.then4, label %guard.end4
+  %t3322 = add i64 0, 1
+  %t3323 = icmp eq i64 %arg2, %t3324
+  %t3325 = zext i1 %t3326 to i8
+  %t3327 = trunc i8 %t3328 to i1
+  br i1 %t3329, label %guard.then4, label %guard.end4
   guard.then4:
-  %t3327 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
-  %t3328 = inttoptr i64 %ac0 to ptr
-  %t3329 = ptrtoint ptr %t3330 to i64
-  %t3331 = ptrtoint ptr %t3332 to i64
-  %cam15 = and i64 %t3333, -4
-  %cbm16 = and i64 %t3334, -4
+  %t3330 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
+  %t3331 = inttoptr i64 %ac0 to ptr
+  %t3332 = ptrtoint ptr %t3333 to i64
+  %t3334 = ptrtoint ptr %t3335 to i64
+  %cam15 = and i64 %t3336, -4
+  %cbm16 = and i64 %t3337, -4
   %cha17 = inttoptr i64 %cam15 to ptr
   %clp18 = getelementptr i64, ptr %cha17, i64 0
   %cla19 = load i64, ptr %clp18, align 8
@@ -3166,10 +3169,10 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %ctl23 = add i64 %cla19, %clb22
   %chs24 = add i64 8, %ctl23
   %cas25 = add i64 %chs24, 1
-  %t3335 = call ptr @__briev_region_malloc(i64 %cas25)
-  %t3336 = ptrtoint ptr %t3337 to i64
-  %t3338 = add i64 0, %t3339
-  %crp29 = inttoptr i64 %t3340 to ptr
+  %t3338 = call ptr @__briev_region_malloc(i64 %cas25)
+  %t3339 = ptrtoint ptr %t3340 to i64
+  %t3341 = add i64 0, %t3342
+  %crp29 = inttoptr i64 %t3343 to ptr
   %chp30 = bitcast ptr %crp29 to ptr
   %cls31 = getelementptr i64, ptr %chp30, i64 0
   store i64 %ctl23, ptr %cls31, align 8
@@ -3185,28 +3188,28 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %no40 = add i64 8, %ctl23
   %cnt39 = getelementptr i8, ptr %crp29, i64 %no40
   store i8 0, ptr %cnt39, align 1
-  %cta41 = and i64 %t3341, 2
+  %cta41 = and i64 %t3344, 2
   %cia42 = icmp ne i64 %cta41, 0
   br i1 %cia42, label %free_a_43, label %af_a_43
   free_a_43:
-  %cccta44 = and i64 %t3342, -4
+  %cccta44 = and i64 %t3345, -4
   call i64 @rt_free(i64 %cccta44)
   br label %af_a_43
   af_a_43:
-  %ctb45 = and i64 %t3343, 2
+  %ctb45 = and i64 %t3346, 2
   %cib46 = icmp ne i64 %ctb45, 0
   br i1 %cib46, label %free_b_47, label %af_b_47
   free_b_47:
-  %ccctb48 = and i64 %t3344, -4
+  %ccctb48 = and i64 %t3347, -4
   call i64 @rt_free(i64 %ccctb48)
   br label %af_b_47
   af_b_47:
-  %t3345 = bitcast ptr %crp29 to ptr
-  %t3346 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
-  %t3347 = ptrtoint ptr %t3348 to i64
-  %t3349 = ptrtoint ptr %t3350 to i64
-  %cam54 = and i64 %t3351, -4
-  %cbm55 = and i64 %t3352, -4
+  %t3348 = bitcast ptr %crp29 to ptr
+  %t3349 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
+  %t3350 = ptrtoint ptr %t3351 to i64
+  %t3352 = ptrtoint ptr %t3353 to i64
+  %cam54 = and i64 %t3354, -4
+  %cbm55 = and i64 %t3355, -4
   %cha56 = inttoptr i64 %cam54 to ptr
   %clp57 = getelementptr i64, ptr %cha56, i64 0
   %cla58 = load i64, ptr %clp57, align 8
@@ -3216,10 +3219,10 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %ctl62 = add i64 %cla58, %clb61
   %chs63 = add i64 8, %ctl62
   %cas64 = add i64 %chs63, 1
-  %t3353 = call ptr @__briev_region_malloc(i64 %cas64)
-  %t3354 = ptrtoint ptr %t3355 to i64
-  %t3356 = add i64 0, %t3357
-  %crp68 = inttoptr i64 %t3358 to ptr
+  %t3356 = call ptr @__briev_region_malloc(i64 %cas64)
+  %t3357 = ptrtoint ptr %t3358 to i64
+  %t3359 = add i64 0, %t3360
+  %crp68 = inttoptr i64 %t3361 to ptr
   %chp69 = bitcast ptr %crp68 to ptr
   %cls70 = getelementptr i64, ptr %chp69, i64 0
   store i64 %ctl62, ptr %cls70, align 8
@@ -3235,28 +3238,28 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %no79 = add i64 8, %ctl62
   %cnt78 = getelementptr i8, ptr %crp68, i64 %no79
   store i8 0, ptr %cnt78, align 1
-  %cta80 = and i64 %t3359, 2
+  %cta80 = and i64 %t3362, 2
   %cia81 = icmp ne i64 %cta80, 0
   br i1 %cia81, label %free_a_82, label %af_a_82
   free_a_82:
-  %cccta83 = and i64 %t3360, -4
+  %cccta83 = and i64 %t3363, -4
   call i64 @rt_free(i64 %cccta83)
   br label %af_a_82
   af_a_82:
-  %ctb84 = and i64 %t3361, 2
+  %ctb84 = and i64 %t3364, 2
   %cib85 = icmp ne i64 %ctb84, 0
   br i1 %cib85, label %free_b_86, label %af_b_86
   free_b_86:
-  %ccctb87 = and i64 %t3362, -4
+  %ccctb87 = and i64 %t3365, -4
   call i64 @rt_free(i64 %ccctb87)
   br label %af_b_86
   af_b_86:
-  %t3363 = bitcast ptr %crp68 to ptr
-  %t3364 = inttoptr i64 %ac1 to ptr
-  %t3365 = ptrtoint ptr %t3366 to i64
-  %t3367 = ptrtoint ptr %t3368 to i64
-  %cam93 = and i64 %t3369, -4
-  %cbm94 = and i64 %t3370, -4
+  %t3366 = bitcast ptr %crp68 to ptr
+  %t3367 = inttoptr i64 %ac1 to ptr
+  %t3368 = ptrtoint ptr %t3369 to i64
+  %t3370 = ptrtoint ptr %t3371 to i64
+  %cam93 = and i64 %t3372, -4
+  %cbm94 = and i64 %t3373, -4
   %cha95 = inttoptr i64 %cam93 to ptr
   %clp96 = getelementptr i64, ptr %cha95, i64 0
   %cla97 = load i64, ptr %clp96, align 8
@@ -3266,10 +3269,10 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %ctl101 = add i64 %cla97, %clb100
   %chs102 = add i64 8, %ctl101
   %cas103 = add i64 %chs102, 1
-  %t3371 = call ptr @__briev_region_malloc(i64 %cas103)
-  %t3372 = ptrtoint ptr %t3373 to i64
-  %t3374 = add i64 0, %t3375
-  %crp107 = inttoptr i64 %t3376 to ptr
+  %t3374 = call ptr @__briev_region_malloc(i64 %cas103)
+  %t3375 = ptrtoint ptr %t3376 to i64
+  %t3377 = add i64 0, %t3378
+  %crp107 = inttoptr i64 %t3379 to ptr
   %chp108 = bitcast ptr %crp107 to ptr
   %cls109 = getelementptr i64, ptr %chp108, i64 0
   store i64 %ctl101, ptr %cls109, align 8
@@ -3285,33 +3288,33 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %no118 = add i64 8, %ctl101
   %cnt117 = getelementptr i8, ptr %crp107, i64 %no118
   store i8 0, ptr %cnt117, align 1
-  %cta119 = and i64 %t3377, 2
+  %cta119 = and i64 %t3380, 2
   %cia120 = icmp ne i64 %cta119, 0
   br i1 %cia120, label %free_a_121, label %af_a_121
   free_a_121:
-  %cccta122 = and i64 %t3378, -4
+  %cccta122 = and i64 %t3381, -4
   call i64 @rt_free(i64 %cccta122)
   br label %af_a_121
   af_a_121:
-  %ctb123 = and i64 %t3379, 2
+  %ctb123 = and i64 %t3382, 2
   %cib124 = icmp ne i64 %ctb123, 0
   br i1 %cib124, label %free_b_125, label %af_b_125
   free_b_125:
-  %ccctb126 = and i64 %t3380, -4
+  %ccctb126 = and i64 %t3383, -4
   call i64 @rt_free(i64 %ccctb126)
   br label %af_b_125
   af_b_125:
-  %t3381 = bitcast ptr %crp107 to ptr
-  call void @__briev_region_transfer(ptr %t3382)
+  %t3384 = bitcast ptr %crp107 to ptr
+  call void @__briev_region_transfer(ptr %t3385)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3383
+  ret ptr %t3386
   guard.end4:
-  %t3384 = inttoptr i64 %ac0 to ptr
-  %t3385 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
-  %t3386 = ptrtoint ptr %t3387 to i64
-  %t3388 = ptrtoint ptr %t3389 to i64
-  %cam138 = and i64 %t3390, -4
-  %cbm139 = and i64 %t3391, -4
+  %t3387 = inttoptr i64 %ac0 to ptr
+  %t3388 = bitcast <{ i64, [2 x i8] }>* @str.24 to ptr
+  %t3389 = ptrtoint ptr %t3390 to i64
+  %t3391 = ptrtoint ptr %t3392 to i64
+  %cam138 = and i64 %t3393, -4
+  %cbm139 = and i64 %t3394, -4
   %cha140 = inttoptr i64 %cam138 to ptr
   %clp141 = getelementptr i64, ptr %cha140, i64 0
   %cla142 = load i64, ptr %clp141, align 8
@@ -3321,10 +3324,10 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %ctl146 = add i64 %cla142, %clb145
   %chs147 = add i64 8, %ctl146
   %cas148 = add i64 %chs147, 1
-  %t3392 = call ptr @__briev_region_malloc(i64 %cas148)
-  %t3393 = ptrtoint ptr %t3394 to i64
-  %t3395 = add i64 0, %t3396
-  %crp152 = inttoptr i64 %t3397 to ptr
+  %t3395 = call ptr @__briev_region_malloc(i64 %cas148)
+  %t3396 = ptrtoint ptr %t3397 to i64
+  %t3398 = add i64 0, %t3399
+  %crp152 = inttoptr i64 %t3400 to ptr
   %chp153 = bitcast ptr %crp152 to ptr
   %cls154 = getelementptr i64, ptr %chp153, i64 0
   store i64 %ctl146, ptr %cls154, align 8
@@ -3340,28 +3343,28 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %no163 = add i64 8, %ctl146
   %cnt162 = getelementptr i8, ptr %crp152, i64 %no163
   store i8 0, ptr %cnt162, align 1
-  %cta164 = and i64 %t3398, 2
+  %cta164 = and i64 %t3401, 2
   %cia165 = icmp ne i64 %cta164, 0
   br i1 %cia165, label %free_a_166, label %af_a_166
   free_a_166:
-  %cccta167 = and i64 %t3399, -4
+  %cccta167 = and i64 %t3402, -4
   call i64 @rt_free(i64 %cccta167)
   br label %af_a_166
   af_a_166:
-  %ctb168 = and i64 %t3400, 2
+  %ctb168 = and i64 %t3403, 2
   %cib169 = icmp ne i64 %ctb168, 0
   br i1 %cib169, label %free_b_170, label %af_b_170
   free_b_170:
-  %ccctb171 = and i64 %t3401, -4
+  %ccctb171 = and i64 %t3404, -4
   call i64 @rt_free(i64 %ccctb171)
   br label %af_b_170
   af_b_170:
-  %t3402 = bitcast ptr %crp152 to ptr
-  %t3403 = inttoptr i64 %ac1 to ptr
-  %t3404 = ptrtoint ptr %t3405 to i64
-  %t3406 = ptrtoint ptr %t3407 to i64
-  %cam177 = and i64 %t3408, -4
-  %cbm178 = and i64 %t3409, -4
+  %t3405 = bitcast ptr %crp152 to ptr
+  %t3406 = inttoptr i64 %ac1 to ptr
+  %t3407 = ptrtoint ptr %t3408 to i64
+  %t3409 = ptrtoint ptr %t3410 to i64
+  %cam177 = and i64 %t3411, -4
+  %cbm178 = and i64 %t3412, -4
   %cha179 = inttoptr i64 %cam177 to ptr
   %clp180 = getelementptr i64, ptr %cha179, i64 0
   %cla181 = load i64, ptr %clp180, align 8
@@ -3371,10 +3374,10 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %ctl185 = add i64 %cla181, %clb184
   %chs186 = add i64 8, %ctl185
   %cas187 = add i64 %chs186, 1
-  %t3410 = call ptr @__briev_region_malloc(i64 %cas187)
-  %t3411 = ptrtoint ptr %t3412 to i64
-  %t3413 = add i64 0, %t3414
-  %crp191 = inttoptr i64 %t3415 to ptr
+  %t3413 = call ptr @__briev_region_malloc(i64 %cas187)
+  %t3414 = ptrtoint ptr %t3415 to i64
+  %t3416 = add i64 0, %t3417
+  %crp191 = inttoptr i64 %t3418 to ptr
   %chp192 = bitcast ptr %crp191 to ptr
   %cls193 = getelementptr i64, ptr %chp192, i64 0
   store i64 %ctl185, ptr %cls193, align 8
@@ -3390,52 +3393,52 @@ define ptr @exp_style_mant(ptr %arg0, ptr %arg1, i64 %arg2) local_unnamed_addr #
   %no202 = add i64 8, %ctl185
   %cnt201 = getelementptr i8, ptr %crp191, i64 %no202
   store i8 0, ptr %cnt201, align 1
-  %cta203 = and i64 %t3416, 2
+  %cta203 = and i64 %t3419, 2
   %cia204 = icmp ne i64 %cta203, 0
   br i1 %cia204, label %free_a_205, label %af_a_205
   free_a_205:
-  %cccta206 = and i64 %t3417, -4
+  %cccta206 = and i64 %t3420, -4
   call i64 @rt_free(i64 %cccta206)
   br label %af_a_205
   af_a_205:
-  %ctb207 = and i64 %t3418, 2
+  %ctb207 = and i64 %t3421, 2
   %cib208 = icmp ne i64 %ctb207, 0
   br i1 %cib208, label %free_b_209, label %af_b_209
   free_b_209:
-  %ccctb210 = and i64 %t3419, -4
+  %ccctb210 = and i64 %t3422, -4
   call i64 @rt_free(i64 %ccctb210)
   br label %af_b_209
   af_b_209:
-  %t3420 = bitcast ptr %crp191 to ptr
-  call void @__briev_region_transfer(ptr %t3421)
+  %t3423 = bitcast ptr %crp191 to ptr
+  call void @__briev_region_transfer(ptr %t3424)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3422
+  ret ptr %t3425
 }
 
 define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-  %t3423 = add i64 0, 0
-  %t3424 = icmp slt i64 %arg0, %t3425
-  %t3426 = zext i1 %t3427 to i8
-  %t3428 = trunc i8 %t3429 to i1
-  br i1 %t3430, label %guard.then4, label %guard.end4
+  %t3426 = add i64 0, 0
+  %t3427 = icmp slt i64 %arg0, %t3428
+  %t3429 = zext i1 %t3430 to i8
+  %t3431 = trunc i8 %t3432 to i1
+  br i1 %t3433, label %guard.then4, label %guard.end4
   guard.then4:
-  %t3431 = add i64 0, 0
-  %t3432 = sub i64 %t3433, %arg0
-  %t3434 = add i64 0, 10
-  %t3435 = icmp slt i64 %t3436, %t3437
-  %t3438 = zext i1 %t3439 to i8
-  %t3440 = trunc i8 %t3441 to i1
-  br i1 %t3442, label %guard.then13, label %guard.end13
+  %t3434 = add i64 0, 0
+  %t3435 = sub i64 %t3436, %arg0
+  %t3437 = add i64 0, 10
+  %t3438 = icmp slt i64 %t3439, %t3440
+  %t3441 = zext i1 %t3442 to i8
+  %t3443 = trunc i8 %t3444 to i1
+  br i1 %t3445, label %guard.then13, label %guard.end13
   guard.then13:
-  %t3443 = bitcast <{ i64, [3 x i8] }>* @str.25 to ptr
-  %t3444 = call ptr @digit_char(i64 %t3445)
-  %t3446 = ptrtoint ptr %t3447 to i64
-  %t3448 = ptrtoint ptr %t3449 to i64
-  %cam22 = and i64 %t3450, -4
-  %cbm23 = and i64 %t3451, -4
+  %t3446 = bitcast <{ i64, [3 x i8] }>* @str.25 to ptr
+  %t3447 = call ptr @digit_char(i64 %t3448)
+  %t3449 = ptrtoint ptr %t3450 to i64
+  %t3451 = ptrtoint ptr %t3452 to i64
+  %cam22 = and i64 %t3453, -4
+  %cbm23 = and i64 %t3454, -4
   %cha24 = inttoptr i64 %cam22 to ptr
   %clp25 = getelementptr i64, ptr %cha24, i64 0
   %cla26 = load i64, ptr %clp25, align 8
@@ -3445,10 +3448,10 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %ctl30 = add i64 %cla26, %clb29
   %chs31 = add i64 8, %ctl30
   %cas32 = add i64 %chs31, 1
-  %t3452 = call ptr @__briev_region_malloc(i64 %cas32)
-  %t3453 = ptrtoint ptr %t3454 to i64
-  %t3455 = add i64 0, %t3456
-  %crp36 = inttoptr i64 %t3457 to ptr
+  %t3455 = call ptr @__briev_region_malloc(i64 %cas32)
+  %t3456 = ptrtoint ptr %t3457 to i64
+  %t3458 = add i64 0, %t3459
+  %crp36 = inttoptr i64 %t3460 to ptr
   %chp37 = bitcast ptr %crp36 to ptr
   %cls38 = getelementptr i64, ptr %chp37, i64 0
   store i64 %ctl30, ptr %cls38, align 8
@@ -3464,33 +3467,33 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %no47 = add i64 8, %ctl30
   %cnt46 = getelementptr i8, ptr %crp36, i64 %no47
   store i8 0, ptr %cnt46, align 1
-  %cta48 = and i64 %t3458, 2
+  %cta48 = and i64 %t3461, 2
   %cia49 = icmp ne i64 %cta48, 0
   br i1 %cia49, label %free_a_50, label %af_a_50
   free_a_50:
-  %cccta51 = and i64 %t3459, -4
+  %cccta51 = and i64 %t3462, -4
   call i64 @rt_free(i64 %cccta51)
   br label %af_a_50
   af_a_50:
-  %ctb52 = and i64 %t3460, 2
+  %ctb52 = and i64 %t3463, 2
   %cib53 = icmp ne i64 %ctb52, 0
   br i1 %cib53, label %free_b_54, label %af_b_54
   free_b_54:
-  %ccctb55 = and i64 %t3461, -4
+  %ccctb55 = and i64 %t3464, -4
   call i64 @rt_free(i64 %ccctb55)
   br label %af_b_54
   af_b_54:
-  %t3462 = bitcast ptr %crp36 to ptr
-  call void @__briev_region_transfer(ptr %t3463)
+  %t3465 = bitcast ptr %crp36 to ptr
+  call void @__briev_region_transfer(ptr %t3466)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3464
+  ret ptr %t3467
   guard.end13:
-  %t3465 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
-  %t3466 = call ptr @digits_of_int(i64 %t3467)
-  %t3468 = ptrtoint ptr %t3469 to i64
-  %t3470 = ptrtoint ptr %t3471 to i64
-  %cam66 = and i64 %t3472, -4
-  %cbm67 = and i64 %t3473, -4
+  %t3468 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
+  %t3469 = call ptr @digits_of_int(i64 %t3470)
+  %t3471 = ptrtoint ptr %t3472 to i64
+  %t3473 = ptrtoint ptr %t3474 to i64
+  %cam66 = and i64 %t3475, -4
+  %cbm67 = and i64 %t3476, -4
   %cha68 = inttoptr i64 %cam66 to ptr
   %clp69 = getelementptr i64, ptr %cha68, i64 0
   %cla70 = load i64, ptr %clp69, align 8
@@ -3500,10 +3503,10 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %ctl74 = add i64 %cla70, %clb73
   %chs75 = add i64 8, %ctl74
   %cas76 = add i64 %chs75, 1
-  %t3474 = call ptr @__briev_region_malloc(i64 %cas76)
-  %t3475 = ptrtoint ptr %t3476 to i64
-  %t3477 = add i64 0, %t3478
-  %crp80 = inttoptr i64 %t3479 to ptr
+  %t3477 = call ptr @__briev_region_malloc(i64 %cas76)
+  %t3478 = ptrtoint ptr %t3479 to i64
+  %t3480 = add i64 0, %t3481
+  %crp80 = inttoptr i64 %t3482 to ptr
   %chp81 = bitcast ptr %crp80 to ptr
   %cls82 = getelementptr i64, ptr %chp81, i64 0
   store i64 %ctl74, ptr %cls82, align 8
@@ -3519,39 +3522,39 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %no91 = add i64 8, %ctl74
   %cnt90 = getelementptr i8, ptr %crp80, i64 %no91
   store i8 0, ptr %cnt90, align 1
-  %cta92 = and i64 %t3480, 2
+  %cta92 = and i64 %t3483, 2
   %cia93 = icmp ne i64 %cta92, 0
   br i1 %cia93, label %free_a_94, label %af_a_94
   free_a_94:
-  %cccta95 = and i64 %t3481, -4
+  %cccta95 = and i64 %t3484, -4
   call i64 @rt_free(i64 %cccta95)
   br label %af_a_94
   af_a_94:
-  %ctb96 = and i64 %t3482, 2
+  %ctb96 = and i64 %t3485, 2
   %cib97 = icmp ne i64 %ctb96, 0
   br i1 %cib97, label %free_b_98, label %af_b_98
   free_b_98:
-  %ccctb99 = and i64 %t3483, -4
+  %ccctb99 = and i64 %t3486, -4
   call i64 @rt_free(i64 %ccctb99)
   br label %af_b_98
   af_b_98:
-  %t3484 = bitcast ptr %crp80 to ptr
-  call void @__briev_region_transfer(ptr %t3485)
+  %t3487 = bitcast ptr %crp80 to ptr
+  call void @__briev_region_transfer(ptr %t3488)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3486
+  ret ptr %t3489
   guard.end4:
-  %t3487 = add i64 0, 10
-  %t3488 = icmp slt i64 %arg0, %t3489
-  %t3490 = zext i1 %t3491 to i8
-  %t3492 = trunc i8 %t3493 to i1
-  br i1 %t3494, label %guard.then107, label %guard.end107
+  %t3490 = add i64 0, 10
+  %t3491 = icmp slt i64 %arg0, %t3492
+  %t3493 = zext i1 %t3494 to i8
+  %t3495 = trunc i8 %t3496 to i1
+  br i1 %t3497, label %guard.then107, label %guard.end107
   guard.then107:
-  %t3495 = bitcast <{ i64, [3 x i8] }>* @str.26 to ptr
-  %t3496 = call ptr @digit_char(i64 %arg0)
-  %t3497 = ptrtoint ptr %t3498 to i64
-  %t3499 = ptrtoint ptr %t3500 to i64
-  %cam116 = and i64 %t3501, -4
-  %cbm117 = and i64 %t3502, -4
+  %t3498 = bitcast <{ i64, [3 x i8] }>* @str.26 to ptr
+  %t3499 = call ptr @digit_char(i64 %arg0)
+  %t3500 = ptrtoint ptr %t3501 to i64
+  %t3502 = ptrtoint ptr %t3503 to i64
+  %cam116 = and i64 %t3504, -4
+  %cbm117 = and i64 %t3505, -4
   %cha118 = inttoptr i64 %cam116 to ptr
   %clp119 = getelementptr i64, ptr %cha118, i64 0
   %cla120 = load i64, ptr %clp119, align 8
@@ -3561,10 +3564,10 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %ctl124 = add i64 %cla120, %clb123
   %chs125 = add i64 8, %ctl124
   %cas126 = add i64 %chs125, 1
-  %t3503 = call ptr @__briev_region_malloc(i64 %cas126)
-  %t3504 = ptrtoint ptr %t3505 to i64
-  %t3506 = add i64 0, %t3507
-  %crp130 = inttoptr i64 %t3508 to ptr
+  %t3506 = call ptr @__briev_region_malloc(i64 %cas126)
+  %t3507 = ptrtoint ptr %t3508 to i64
+  %t3509 = add i64 0, %t3510
+  %crp130 = inttoptr i64 %t3511 to ptr
   %chp131 = bitcast ptr %crp130 to ptr
   %cls132 = getelementptr i64, ptr %chp131, i64 0
   store i64 %ctl124, ptr %cls132, align 8
@@ -3580,33 +3583,33 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %no141 = add i64 8, %ctl124
   %cnt140 = getelementptr i8, ptr %crp130, i64 %no141
   store i8 0, ptr %cnt140, align 1
-  %cta142 = and i64 %t3509, 2
+  %cta142 = and i64 %t3512, 2
   %cia143 = icmp ne i64 %cta142, 0
   br i1 %cia143, label %free_a_144, label %af_a_144
   free_a_144:
-  %cccta145 = and i64 %t3510, -4
+  %cccta145 = and i64 %t3513, -4
   call i64 @rt_free(i64 %cccta145)
   br label %af_a_144
   af_a_144:
-  %ctb146 = and i64 %t3511, 2
+  %ctb146 = and i64 %t3514, 2
   %cib147 = icmp ne i64 %ctb146, 0
   br i1 %cib147, label %free_b_148, label %af_b_148
   free_b_148:
-  %ccctb149 = and i64 %t3512, -4
+  %ccctb149 = and i64 %t3515, -4
   call i64 @rt_free(i64 %ccctb149)
   br label %af_b_148
   af_b_148:
-  %t3513 = bitcast ptr %crp130 to ptr
-  call void @__briev_region_transfer(ptr %t3514)
+  %t3516 = bitcast ptr %crp130 to ptr
+  call void @__briev_region_transfer(ptr %t3517)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3515
+  ret ptr %t3518
   guard.end107:
-  %t3516 = bitcast <{ i64, [2 x i8] }>* @str.27 to ptr
-  %t3517 = call ptr @digits_of_int(i64 %arg0)
-  %t3518 = ptrtoint ptr %t3519 to i64
-  %t3520 = ptrtoint ptr %t3521 to i64
-  %cam160 = and i64 %t3522, -4
-  %cbm161 = and i64 %t3523, -4
+  %t3519 = bitcast <{ i64, [2 x i8] }>* @str.27 to ptr
+  %t3520 = call ptr @digits_of_int(i64 %arg0)
+  %t3521 = ptrtoint ptr %t3522 to i64
+  %t3523 = ptrtoint ptr %t3524 to i64
+  %cam160 = and i64 %t3525, -4
+  %cbm161 = and i64 %t3526, -4
   %cha162 = inttoptr i64 %cam160 to ptr
   %clp163 = getelementptr i64, ptr %cha162, i64 0
   %cla164 = load i64, ptr %clp163, align 8
@@ -3616,10 +3619,10 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %ctl168 = add i64 %cla164, %clb167
   %chs169 = add i64 8, %ctl168
   %cas170 = add i64 %chs169, 1
-  %t3524 = call ptr @__briev_region_malloc(i64 %cas170)
-  %t3525 = ptrtoint ptr %t3526 to i64
-  %t3527 = add i64 0, %t3528
-  %crp174 = inttoptr i64 %t3529 to ptr
+  %t3527 = call ptr @__briev_region_malloc(i64 %cas170)
+  %t3528 = ptrtoint ptr %t3529 to i64
+  %t3530 = add i64 0, %t3531
+  %crp174 = inttoptr i64 %t3532 to ptr
   %chp175 = bitcast ptr %crp174 to ptr
   %cls176 = getelementptr i64, ptr %chp175, i64 0
   store i64 %ctl168, ptr %cls176, align 8
@@ -3635,26 +3638,26 @@ define ptr @exp_digits(i64 %arg0) local_unnamed_addr #199 {
   %no185 = add i64 8, %ctl168
   %cnt184 = getelementptr i8, ptr %crp174, i64 %no185
   store i8 0, ptr %cnt184, align 1
-  %cta186 = and i64 %t3530, 2
+  %cta186 = and i64 %t3533, 2
   %cia187 = icmp ne i64 %cta186, 0
   br i1 %cia187, label %free_a_188, label %af_a_188
   free_a_188:
-  %cccta189 = and i64 %t3531, -4
+  %cccta189 = and i64 %t3534, -4
   call i64 @rt_free(i64 %cccta189)
   br label %af_a_188
   af_a_188:
-  %ctb190 = and i64 %t3532, 2
+  %ctb190 = and i64 %t3535, 2
   %cib191 = icmp ne i64 %ctb190, 0
   br i1 %cib191, label %free_b_192, label %af_b_192
   free_b_192:
-  %ccctb193 = and i64 %t3533, -4
+  %ccctb193 = and i64 %t3536, -4
   call i64 @rt_free(i64 %ccctb193)
   br label %af_b_192
   af_b_192:
-  %t3534 = bitcast ptr %crp174 to ptr
-  call void @__briev_region_transfer(ptr %t3535)
+  %t3537 = bitcast ptr %crp174 to ptr
+  call void @__briev_region_transfer(ptr %t3538)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3536
+  ret ptr %t3539
 }
 
 define ptr @fixed_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #200 {
@@ -3662,27 +3665,27 @@ define ptr @fixed_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #200
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t3537 = inttoptr i64 %ac0 to ptr
-  %t3538 = call ptr @fixed_body(ptr %t3539, i64 %arg1)
-  %t3540 = add i64 0, 1
-  %t3541 = icmp eq i64 %arg2, %t3542
-  %t3543 = zext i1 %t3544 to i8
-  %t3545 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
-  %t3546 = call i64 @briev_str_eq(ptr %t3547, ptr %t3548)
-  %t3549 = icmp eq i64 %t3550, 0
-  %t3551 = zext i1 %t3552 to i8
-  %t3553 = icmp ne i8 %t3554, 0
-  %t3555 = icmp ne i8 %t3556, 0
-  %t3557 = and i1 %t3558, %t3559
-  %t3560 = zext i1 %t3561 to i8
-  %t3562 = trunc i8 %t3563 to i1
-  br i1 %t3564, label %guard.then19, label %guard.end19
+  %t3540 = inttoptr i64 %ac0 to ptr
+  %t3541 = call ptr @fixed_body(ptr %t3542, i64 %arg1)
+  %t3543 = add i64 0, 1
+  %t3544 = icmp eq i64 %arg2, %t3545
+  %t3546 = zext i1 %t3547 to i8
+  %t3548 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
+  %t3549 = call i64 @briev_str_eq(ptr %t3550, ptr %t3551)
+  %t3552 = icmp eq i64 %t3553, 0
+  %t3554 = zext i1 %t3555 to i8
+  %t3556 = icmp ne i8 %t3557, 0
+  %t3558 = icmp ne i8 %t3559, 0
+  %t3560 = and i1 %t3561, %t3562
+  %t3563 = zext i1 %t3564 to i8
+  %t3565 = trunc i8 %t3566 to i1
+  br i1 %t3567, label %guard.then19, label %guard.end19
   guard.then19:
-  %t3565 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
-  %t3566 = ptrtoint ptr %t3567 to i64
-  %t3568 = ptrtoint ptr %t3569 to i64
-  %cam27 = and i64 %t3570, -4
-  %cbm28 = and i64 %t3571, -4
+  %t3568 = bitcast <{ i64, [2 x i8] }>* @str.23 to ptr
+  %t3569 = ptrtoint ptr %t3570 to i64
+  %t3571 = ptrtoint ptr %t3572 to i64
+  %cam27 = and i64 %t3573, -4
+  %cbm28 = and i64 %t3574, -4
   %cha29 = inttoptr i64 %cam27 to ptr
   %clp30 = getelementptr i64, ptr %cha29, i64 0
   %cla31 = load i64, ptr %clp30, align 8
@@ -3692,10 +3695,10 @@ define ptr @fixed_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #200
   %ctl35 = add i64 %cla31, %clb34
   %chs36 = add i64 8, %ctl35
   %cas37 = add i64 %chs36, 1
-  %t3572 = call ptr @__briev_region_malloc(i64 %cas37)
-  %t3573 = ptrtoint ptr %t3574 to i64
-  %t3575 = add i64 0, %t3576
-  %crp41 = inttoptr i64 %t3577 to ptr
+  %t3575 = call ptr @__briev_region_malloc(i64 %cas37)
+  %t3576 = ptrtoint ptr %t3577 to i64
+  %t3578 = add i64 0, %t3579
+  %crp41 = inttoptr i64 %t3580 to ptr
   %chp42 = bitcast ptr %crp41 to ptr
   %cls43 = getelementptr i64, ptr %chp42, i64 0
   store i64 %ctl35, ptr %cls43, align 8
@@ -3711,30 +3714,30 @@ define ptr @fixed_style(ptr %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #200
   %no52 = add i64 8, %ctl35
   %cnt51 = getelementptr i8, ptr %crp41, i64 %no52
   store i8 0, ptr %cnt51, align 1
-  %cta53 = and i64 %t3578, 2
+  %cta53 = and i64 %t3581, 2
   %cia54 = icmp ne i64 %cta53, 0
   br i1 %cia54, label %free_a_55, label %af_a_55
   free_a_55:
-  %cccta56 = and i64 %t3579, -4
+  %cccta56 = and i64 %t3582, -4
   call i64 @rt_free(i64 %cccta56)
   br label %af_a_55
   af_a_55:
-  %ctb57 = and i64 %t3580, 2
+  %ctb57 = and i64 %t3583, 2
   %cib58 = icmp ne i64 %ctb57, 0
   br i1 %cib58, label %free_b_59, label %af_b_59
   free_b_59:
-  %ccctb60 = and i64 %t3581, -4
+  %ccctb60 = and i64 %t3584, -4
   call i64 @rt_free(i64 %ccctb60)
   br label %af_b_59
   af_b_59:
-  %t3582 = bitcast ptr %crp41 to ptr
-  call void @__briev_region_transfer(ptr %t3583)
+  %t3585 = bitcast ptr %crp41 to ptr
+  call void @__briev_region_transfer(ptr %t3586)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3584
+  ret ptr %t3587
   guard.end19:
-  call void @__briev_region_transfer(ptr %t3585)
+  call void @__briev_region_transfer(ptr %t3588)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3586
+  ret ptr %t3589
 }
 
 define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
@@ -3742,26 +3745,26 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
-  %t3587 = inttoptr i64 %ac0 to ptr
-  %t3588 = load i64, ptr %t3589
-  %t3590 = add i64 0, 0
-  %t3591 = icmp slt i64 %arg1, %t3592
-  %t3593 = zext i1 %t3594 to i8
-  %t3595 = trunc i8 %t3596 to i1
-  br i1 %t3597, label %guard.then8, label %guard.end8
+  %t3590 = inttoptr i64 %ac0 to ptr
+  %t3591 = load i64, ptr %t3592
+  %t3593 = add i64 0, 0
+  %t3594 = icmp slt i64 %arg1, %t3595
+  %t3596 = zext i1 %t3597 to i8
+  %t3598 = trunc i8 %t3599 to i1
+  br i1 %t3600, label %guard.then8, label %guard.end8
   guard.then8:
-  %t3598 = add i64 0, 0
-  %t3599 = sub i64 %t3600, %arg1
-  %t3601 = add i64 0, 1
-  %t3602 = sub i64 %t3603, %t3604
-  %t3605 = inttoptr i64 %ac0 to ptr
-  %t3606 = call ptr @strip_frac_zeros(ptr %t3607)
-  %t3608 = bitcast <{ i64, [3 x i8] }>* @str.28 to ptr
-  %t3609 = call ptr @zeros(i64 %t3610)
-  %t3611 = ptrtoint ptr %t3612 to i64
-  %t3613 = ptrtoint ptr %t3614 to i64
-  %cam26 = and i64 %t3615, -4
-  %cbm27 = and i64 %t3616, -4
+  %t3601 = add i64 0, 0
+  %t3602 = sub i64 %t3603, %arg1
+  %t3604 = add i64 0, 1
+  %t3605 = sub i64 %t3606, %t3607
+  %t3608 = inttoptr i64 %ac0 to ptr
+  %t3609 = call ptr @strip_frac_zeros(ptr %t3610)
+  %t3611 = bitcast <{ i64, [3 x i8] }>* @str.28 to ptr
+  %t3612 = call ptr @zeros(i64 %t3613)
+  %t3614 = ptrtoint ptr %t3615 to i64
+  %t3616 = ptrtoint ptr %t3617 to i64
+  %cam26 = and i64 %t3618, -4
+  %cbm27 = and i64 %t3619, -4
   %cha28 = inttoptr i64 %cam26 to ptr
   %clp29 = getelementptr i64, ptr %cha28, i64 0
   %cla30 = load i64, ptr %clp29, align 8
@@ -3771,10 +3774,10 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %ctl34 = add i64 %cla30, %clb33
   %chs35 = add i64 8, %ctl34
   %cas36 = add i64 %chs35, 1
-  %t3617 = call ptr @__briev_region_malloc(i64 %cas36)
-  %t3618 = ptrtoint ptr %t3619 to i64
-  %t3620 = add i64 0, %t3621
-  %crp40 = inttoptr i64 %t3622 to ptr
+  %t3620 = call ptr @__briev_region_malloc(i64 %cas36)
+  %t3621 = ptrtoint ptr %t3622 to i64
+  %t3623 = add i64 0, %t3624
+  %crp40 = inttoptr i64 %t3625 to ptr
   %chp41 = bitcast ptr %crp40 to ptr
   %cls42 = getelementptr i64, ptr %chp41, i64 0
   store i64 %ctl34, ptr %cls42, align 8
@@ -3790,27 +3793,27 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %no51 = add i64 8, %ctl34
   %cnt50 = getelementptr i8, ptr %crp40, i64 %no51
   store i8 0, ptr %cnt50, align 1
-  %cta52 = and i64 %t3623, 2
+  %cta52 = and i64 %t3626, 2
   %cia53 = icmp ne i64 %cta52, 0
   br i1 %cia53, label %free_a_54, label %af_a_54
   free_a_54:
-  %cccta55 = and i64 %t3624, -4
+  %cccta55 = and i64 %t3627, -4
   call i64 @rt_free(i64 %cccta55)
   br label %af_a_54
   af_a_54:
-  %ctb56 = and i64 %t3625, 2
+  %ctb56 = and i64 %t3628, 2
   %cib57 = icmp ne i64 %ctb56, 0
   br i1 %cib57, label %free_b_58, label %af_b_58
   free_b_58:
-  %ccctb59 = and i64 %t3626, -4
+  %ccctb59 = and i64 %t3629, -4
   call i64 @rt_free(i64 %ccctb59)
   br label %af_b_58
   af_b_58:
-  %t3627 = bitcast ptr %crp40 to ptr
-  %t3628 = ptrtoint ptr %t3629 to i64
-  %t3630 = ptrtoint ptr %t3631 to i64
-  %cam64 = and i64 %t3632, -4
-  %cbm65 = and i64 %t3633, -4
+  %t3630 = bitcast ptr %crp40 to ptr
+  %t3631 = ptrtoint ptr %t3632 to i64
+  %t3633 = ptrtoint ptr %t3634 to i64
+  %cam64 = and i64 %t3635, -4
+  %cbm65 = and i64 %t3636, -4
   %cha66 = inttoptr i64 %cam64 to ptr
   %clp67 = getelementptr i64, ptr %cha66, i64 0
   %cla68 = load i64, ptr %clp67, align 8
@@ -3820,10 +3823,10 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %ctl72 = add i64 %cla68, %clb71
   %chs73 = add i64 8, %ctl72
   %cas74 = add i64 %chs73, 1
-  %t3634 = call ptr @__briev_region_malloc(i64 %cas74)
-  %t3635 = ptrtoint ptr %t3636 to i64
-  %t3637 = add i64 0, %t3638
-  %crp78 = inttoptr i64 %t3639 to ptr
+  %t3637 = call ptr @__briev_region_malloc(i64 %cas74)
+  %t3638 = ptrtoint ptr %t3639 to i64
+  %t3640 = add i64 0, %t3641
+  %crp78 = inttoptr i64 %t3642 to ptr
   %chp79 = bitcast ptr %crp78 to ptr
   %cls80 = getelementptr i64, ptr %chp79, i64 0
   store i64 %ctl72, ptr %cls80, align 8
@@ -3839,41 +3842,41 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %no89 = add i64 8, %ctl72
   %cnt88 = getelementptr i8, ptr %crp78, i64 %no89
   store i8 0, ptr %cnt88, align 1
-  %cta90 = and i64 %t3640, 2
+  %cta90 = and i64 %t3643, 2
   %cia91 = icmp ne i64 %cta90, 0
   br i1 %cia91, label %free_a_92, label %af_a_92
   free_a_92:
-  %cccta93 = and i64 %t3641, -4
+  %cccta93 = and i64 %t3644, -4
   call i64 @rt_free(i64 %cccta93)
   br label %af_a_92
   af_a_92:
-  %ctb94 = and i64 %t3642, 2
+  %ctb94 = and i64 %t3645, 2
   %cib95 = icmp ne i64 %ctb94, 0
   br i1 %cib95, label %free_b_96, label %af_b_96
   free_b_96:
-  %ccctb97 = and i64 %t3643, -4
+  %ccctb97 = and i64 %t3646, -4
   call i64 @rt_free(i64 %ccctb97)
   br label %af_b_96
   af_b_96:
-  %t3644 = bitcast ptr %crp78 to ptr
-  call void @__briev_region_transfer(ptr %t3645)
+  %t3647 = bitcast ptr %crp78 to ptr
+  call void @__briev_region_transfer(ptr %t3648)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3646
+  ret ptr %t3649
   guard.end8:
-  %t3647 = icmp sge i64 %arg1, %t3648
-  %t3649 = zext i1 %t3650 to i8
-  %t3651 = trunc i8 %t3652 to i1
-  br i1 %t3653, label %guard.then105, label %guard.end105
+  %t3650 = icmp sge i64 %arg1, %t3651
+  %t3652 = zext i1 %t3653 to i8
+  %t3654 = trunc i8 %t3655 to i1
+  br i1 %t3656, label %guard.then105, label %guard.end105
   guard.then105:
-  %t3654 = inttoptr i64 %ac0 to ptr
-  %t3655 = add i64 0, 1
-  %t3656 = add i64 %arg1, %t3657
-  %t3658 = sub i64 %t3659, %t3660
-  %t3661 = call ptr @zeros(i64 %t3662)
-  %t3663 = ptrtoint ptr %t3664 to i64
-  %t3665 = ptrtoint ptr %t3666 to i64
-  %cam118 = and i64 %t3667, -4
-  %cbm119 = and i64 %t3668, -4
+  %t3657 = inttoptr i64 %ac0 to ptr
+  %t3658 = add i64 0, 1
+  %t3659 = add i64 %arg1, %t3660
+  %t3661 = sub i64 %t3662, %t3663
+  %t3664 = call ptr @zeros(i64 %t3665)
+  %t3666 = ptrtoint ptr %t3667 to i64
+  %t3668 = ptrtoint ptr %t3669 to i64
+  %cam118 = and i64 %t3670, -4
+  %cbm119 = and i64 %t3671, -4
   %cha120 = inttoptr i64 %cam118 to ptr
   %clp121 = getelementptr i64, ptr %cha120, i64 0
   %cla122 = load i64, ptr %clp121, align 8
@@ -3883,10 +3886,10 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %ctl126 = add i64 %cla122, %clb125
   %chs127 = add i64 8, %ctl126
   %cas128 = add i64 %chs127, 1
-  %t3669 = call ptr @__briev_region_malloc(i64 %cas128)
-  %t3670 = ptrtoint ptr %t3671 to i64
-  %t3672 = add i64 0, %t3673
-  %crp132 = inttoptr i64 %t3674 to ptr
+  %t3672 = call ptr @__briev_region_malloc(i64 %cas128)
+  %t3673 = ptrtoint ptr %t3674 to i64
+  %t3675 = add i64 0, %t3676
+  %crp132 = inttoptr i64 %t3677 to ptr
   %chp133 = bitcast ptr %crp132 to ptr
   %cls134 = getelementptr i64, ptr %chp133, i64 0
   store i64 %ctl126, ptr %cls134, align 8
@@ -3902,56 +3905,56 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %no143 = add i64 8, %ctl126
   %cnt142 = getelementptr i8, ptr %crp132, i64 %no143
   store i8 0, ptr %cnt142, align 1
-  %cta144 = and i64 %t3675, 2
+  %cta144 = and i64 %t3678, 2
   %cia145 = icmp ne i64 %cta144, 0
   br i1 %cia145, label %free_a_146, label %af_a_146
   free_a_146:
-  %cccta147 = and i64 %t3676, -4
+  %cccta147 = and i64 %t3679, -4
   call i64 @rt_free(i64 %cccta147)
   br label %af_a_146
   af_a_146:
-  %ctb148 = and i64 %t3677, 2
+  %ctb148 = and i64 %t3680, 2
   %cib149 = icmp ne i64 %ctb148, 0
   br i1 %cib149, label %free_b_150, label %af_b_150
   free_b_150:
-  %ccctb151 = and i64 %t3678, -4
+  %ccctb151 = and i64 %t3681, -4
   call i64 @rt_free(i64 %ccctb151)
   br label %af_b_150
   af_b_150:
-  %t3679 = bitcast ptr %crp132 to ptr
-  call void @__briev_region_transfer(ptr %t3680)
+  %t3682 = bitcast ptr %crp132 to ptr
+  call void @__briev_region_transfer(ptr %t3683)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3681
+  ret ptr %t3684
   guard.end105:
-  %t3682 = inttoptr i64 %ac0 to ptr
-  %t3683 = add i64 0, 0
-  %t3684 = add i64 0, 1
-  %t3685 = add i64 %arg1, %t3686
-  %t3687 = call ptr @briev_str_substr(ptr %t3688, i64 %t3689, i64 %t3690)
-  %t3691 = inttoptr i64 %ac0 to ptr
-  %t3692 = add i64 0, 1
-  %t3693 = add i64 %arg1, %t3694
-  %t3695 = call ptr @briev_str_substr(ptr %t3696, i64 %t3697, i64 %t3698)
-  %t3699 = call ptr @strip_frac_zeros(ptr %t3700)
-  %t3701 = load i64, ptr %t3702
-  %t3703 = add i64 0, 0
-  %t3704 = icmp eq i64 %t3705, %t3706
-  %t3707 = zext i1 %t3708 to i8
-  %t3709 = trunc i8 %t3710 to i1
-  br i1 %t3711, label %guard.then178, label %guard.end178
+  %t3685 = inttoptr i64 %ac0 to ptr
+  %t3686 = add i64 0, 0
+  %t3687 = add i64 0, 1
+  %t3688 = add i64 %arg1, %t3689
+  %t3690 = call ptr @briev_str_substr(ptr %t3691, i64 %t3692, i64 %t3693)
+  %t3694 = inttoptr i64 %ac0 to ptr
+  %t3695 = add i64 0, 1
+  %t3696 = add i64 %arg1, %t3697
+  %t3698 = call ptr @briev_str_substr(ptr %t3699, i64 %t3700, i64 %t3701)
+  %t3702 = call ptr @strip_frac_zeros(ptr %t3703)
+  %t3704 = load i64, ptr %t3705
+  %t3706 = add i64 0, 0
+  %t3707 = icmp eq i64 %t3708, %t3709
+  %t3710 = zext i1 %t3711 to i8
+  %t3712 = trunc i8 %t3713 to i1
+  br i1 %t3714, label %guard.then178, label %guard.end178
   guard.then178:
-  %t3712 = ptrtoint ptr %t3713 to i64
-  %t3714 = inttoptr i64 %t3715 to ptr
-  call void @__briev_region_free(ptr %t3716)
-  call void @__briev_region_transfer(ptr %t3717)
+  %t3715 = ptrtoint ptr %t3716 to i64
+  %t3717 = inttoptr i64 %t3718 to ptr
+  call void @__briev_region_free(ptr %t3719)
+  call void @__briev_region_transfer(ptr %t3720)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3718
+  ret ptr %t3721
   guard.end178:
-  %t3719 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
-  %t3720 = ptrtoint ptr %t3721 to i64
-  %t3722 = ptrtoint ptr %t3723 to i64
-  %cam194 = and i64 %t3724, -4
-  %cbm195 = and i64 %t3725, -4
+  %t3722 = bitcast <{ i64, [2 x i8] }>* @str.22 to ptr
+  %t3723 = ptrtoint ptr %t3724 to i64
+  %t3725 = ptrtoint ptr %t3726 to i64
+  %cam194 = and i64 %t3727, -4
+  %cbm195 = and i64 %t3728, -4
   %cha196 = inttoptr i64 %cam194 to ptr
   %clp197 = getelementptr i64, ptr %cha196, i64 0
   %cla198 = load i64, ptr %clp197, align 8
@@ -3961,10 +3964,10 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %ctl202 = add i64 %cla198, %clb201
   %chs203 = add i64 8, %ctl202
   %cas204 = add i64 %chs203, 1
-  %t3726 = call ptr @__briev_region_malloc(i64 %cas204)
-  %t3727 = ptrtoint ptr %t3728 to i64
-  %t3729 = add i64 0, %t3730
-  %crp208 = inttoptr i64 %t3731 to ptr
+  %t3729 = call ptr @__briev_region_malloc(i64 %cas204)
+  %t3730 = ptrtoint ptr %t3731 to i64
+  %t3732 = add i64 0, %t3733
+  %crp208 = inttoptr i64 %t3734 to ptr
   %chp209 = bitcast ptr %crp208 to ptr
   %cls210 = getelementptr i64, ptr %chp209, i64 0
   store i64 %ctl202, ptr %cls210, align 8
@@ -3980,27 +3983,27 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %no219 = add i64 8, %ctl202
   %cnt218 = getelementptr i8, ptr %crp208, i64 %no219
   store i8 0, ptr %cnt218, align 1
-  %cta220 = and i64 %t3732, 2
+  %cta220 = and i64 %t3735, 2
   %cia221 = icmp ne i64 %cta220, 0
   br i1 %cia221, label %free_a_222, label %af_a_222
   free_a_222:
-  %cccta223 = and i64 %t3733, -4
+  %cccta223 = and i64 %t3736, -4
   call i64 @rt_free(i64 %cccta223)
   br label %af_a_222
   af_a_222:
-  %ctb224 = and i64 %t3734, 2
+  %ctb224 = and i64 %t3737, 2
   %cib225 = icmp ne i64 %ctb224, 0
   br i1 %cib225, label %free_b_226, label %af_b_226
   free_b_226:
-  %ccctb227 = and i64 %t3735, -4
+  %ccctb227 = and i64 %t3738, -4
   call i64 @rt_free(i64 %ccctb227)
   br label %af_b_226
   af_b_226:
-  %t3736 = bitcast ptr %crp208 to ptr
-  %t3737 = ptrtoint ptr %t3738 to i64
-  %t3739 = ptrtoint ptr %t3740 to i64
-  %cam232 = and i64 %t3741, -4
-  %cbm233 = and i64 %t3742, -4
+  %t3739 = bitcast ptr %crp208 to ptr
+  %t3740 = ptrtoint ptr %t3741 to i64
+  %t3742 = ptrtoint ptr %t3743 to i64
+  %cam232 = and i64 %t3744, -4
+  %cbm233 = and i64 %t3745, -4
   %cha234 = inttoptr i64 %cam232 to ptr
   %clp235 = getelementptr i64, ptr %cha234, i64 0
   %cla236 = load i64, ptr %clp235, align 8
@@ -4010,10 +4013,10 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %ctl240 = add i64 %cla236, %clb239
   %chs241 = add i64 8, %ctl240
   %cas242 = add i64 %chs241, 1
-  %t3743 = call ptr @__briev_region_malloc(i64 %cas242)
-  %t3744 = ptrtoint ptr %t3745 to i64
-  %t3746 = add i64 0, %t3747
-  %crp246 = inttoptr i64 %t3748 to ptr
+  %t3746 = call ptr @__briev_region_malloc(i64 %cas242)
+  %t3747 = ptrtoint ptr %t3748 to i64
+  %t3749 = add i64 0, %t3750
+  %crp246 = inttoptr i64 %t3751 to ptr
   %chp247 = bitcast ptr %crp246 to ptr
   %cls248 = getelementptr i64, ptr %chp247, i64 0
   store i64 %ctl240, ptr %cls248, align 8
@@ -4029,26 +4032,26 @@ define ptr @fixed_body(ptr %arg0, i64 %arg1) local_unnamed_addr #201 {
   %no257 = add i64 8, %ctl240
   %cnt256 = getelementptr i8, ptr %crp246, i64 %no257
   store i8 0, ptr %cnt256, align 1
-  %cta258 = and i64 %t3749, 2
+  %cta258 = and i64 %t3752, 2
   %cia259 = icmp ne i64 %cta258, 0
   br i1 %cia259, label %free_a_260, label %af_a_260
   free_a_260:
-  %cccta261 = and i64 %t3750, -4
+  %cccta261 = and i64 %t3753, -4
   call i64 @rt_free(i64 %cccta261)
   br label %af_a_260
   af_a_260:
-  %ctb262 = and i64 %t3751, 2
+  %ctb262 = and i64 %t3754, 2
   %cib263 = icmp ne i64 %ctb262, 0
   br i1 %cib263, label %free_b_264, label %af_b_264
   free_b_264:
-  %ccctb265 = and i64 %t3752, -4
+  %ccctb265 = and i64 %t3755, -4
   call i64 @rt_free(i64 %ccctb265)
   br label %af_b_264
   af_b_264:
-  %t3753 = bitcast ptr %crp246 to ptr
-  call void @__briev_region_transfer(ptr %t3754)
+  %t3756 = bitcast ptr %crp246 to ptr
+  call void @__briev_region_transfer(ptr %t3757)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3755
+  ret ptr %t3758
 }
 
 define ptr @float_format(float %arg0, i64 %arg1) local_unnamed_addr #202 {
@@ -4057,278 +4060,278 @@ define ptr @float_format(float %arg0, i64 %arg1) local_unnamed_addr #202 {
   call void @__briev_region_enter(ptr %briev.region.frame)
   %ai0 = bitcast float %arg0 to i32
   %ac0 = zext i32 %ai0 to i64
-  %t3756 = call i64 @float_bits(float %arg0)
-  %t3757 = add i64 0, 31
-  %shc6 = icmp ult i64 %t3758, 64
-  %shk7 = select i1 %shc6, i64 %t3759, i64 63
-  %t3760 = ashr i64 %t3761, %shk7
-  %t3762 = add i64 0, 1
-  %t3763 = and i64 %t3764, %t3765
-  %t3766 = add i64 0, 23
-  %shc13 = icmp ult i64 %t3767, 64
-  %shk14 = select i1 %shc13, i64 %t3768, i64 63
-  %t3769 = ashr i64 %t3770, %shk14
-  %t3771 = add i64 0, 255
-  %t3772 = and i64 %t3773, %t3774
-  %t3775 = add i64 0, 8388607
-  %t3776 = and i64 %t3777, %t3778
-  %t3779 = add i64 0, 254
-  %t3780 = icmp sgt i64 %t3781, %t3782
-  %t3783 = zext i1 %t3784 to i8
-  %t3785 = trunc i8 %t3786 to i1
-  br i1 %t3787, label %guard.then23, label %guard.end23
+  %t3759 = call i64 @float_bits(float %arg0)
+  %t3760 = add i64 0, 31
+  %shc6 = icmp ult i64 %t3761, 64
+  %shk7 = select i1 %shc6, i64 %t3762, i64 63
+  %t3763 = ashr i64 %t3764, %shk7
+  %t3765 = add i64 0, 1
+  %t3766 = and i64 %t3767, %t3768
+  %t3769 = add i64 0, 23
+  %shc13 = icmp ult i64 %t3770, 64
+  %shk14 = select i1 %shc13, i64 %t3771, i64 63
+  %t3772 = ashr i64 %t3773, %shk14
+  %t3774 = add i64 0, 255
+  %t3775 = and i64 %t3776, %t3777
+  %t3778 = add i64 0, 8388607
+  %t3779 = and i64 %t3780, %t3781
+  %t3782 = add i64 0, 254
+  %t3783 = icmp sgt i64 %t3784, %t3785
+  %t3786 = zext i1 %t3787 to i8
+  %t3788 = trunc i8 %t3789 to i1
+  br i1 %t3790, label %guard.then23, label %guard.end23
   guard.then23:
-  %t3788 = add i64 0, 0
-  %t3789 = icmp eq i64 %t3790, %t3791
-  %t3792 = zext i1 %t3793 to i8
-  %t3794 = trunc i8 %t3795 to i1
-  br i1 %t3796, label %guard.then29, label %guard.end29
+  %t3791 = add i64 0, 0
+  %t3792 = icmp eq i64 %t3793, %t3794
+  %t3795 = zext i1 %t3796 to i8
+  %t3797 = trunc i8 %t3798 to i1
+  br i1 %t3799, label %guard.then29, label %guard.end29
   guard.then29:
-  %t3797 = add i64 0, 1
-  %t3798 = icmp eq i64 %t3799, %t3800
-  %t3801 = zext i1 %t3802 to i8
-  %t3803 = trunc i8 %t3804 to i1
-  br i1 %t3805, label %guard.then35, label %guard.end35
+  %t3800 = add i64 0, 1
+  %t3801 = icmp eq i64 %t3802, %t3803
+  %t3804 = zext i1 %t3805 to i8
+  %t3806 = trunc i8 %t3807 to i1
+  br i1 %t3808, label %guard.then35, label %guard.end35
   guard.then35:
-  %t3806 = bitcast <{ i64, [5 x i8] }>* @str.29 to ptr
-  call void @__briev_region_transfer(ptr %t3807)
-  call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3808
-  guard.end35:
-  %t3809 = bitcast <{ i64, [4 x i8] }>* @str.30 to ptr
+  %t3809 = bitcast <{ i64, [5 x i8] }>* @str.29 to ptr
   call void @__briev_region_transfer(ptr %t3810)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t3811
-  guard.end29:
-  %t3812 = bitcast <{ i64, [4 x i8] }>* @str.31 to ptr
+  guard.end35:
+  %t3812 = bitcast <{ i64, [4 x i8] }>* @str.30 to ptr
   call void @__briev_region_transfer(ptr %t3813)
   call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t3814
+  guard.end29:
+  %t3815 = bitcast <{ i64, [4 x i8] }>* @str.31 to ptr
+  call void @__briev_region_transfer(ptr %t3816)
+  call void @__briev_region_leave(ptr %briev.region.frame)
+  ret ptr %t3817
   guard.end23:
-  %t3815 = add i64 0, 0
-  %t3816 = icmp eq i64 %t3817, %t3818
-  %t3819 = zext i1 %t3820 to i8
-  %t3821 = add i64 0, 0
-  %t3822 = icmp eq i64 %t3823, %t3824
-  %t3825 = zext i1 %t3826 to i8
-  %t3827 = icmp ne i8 %t3828, 0
-  %t3829 = icmp ne i8 %t3830, 0
-  %t3831 = and i1 %t3832, %t3833
-  %t3834 = zext i1 %t3835 to i8
-  %t3836 = trunc i8 %t3837 to i1
-  br i1 %t3838, label %guard.then62, label %guard.end62
+  %t3818 = add i64 0, 0
+  %t3819 = icmp eq i64 %t3820, %t3821
+  %t3822 = zext i1 %t3823 to i8
+  %t3824 = add i64 0, 0
+  %t3825 = icmp eq i64 %t3826, %t3827
+  %t3828 = zext i1 %t3829 to i8
+  %t3830 = icmp ne i8 %t3831, 0
+  %t3832 = icmp ne i8 %t3833, 0
+  %t3834 = and i1 %t3835, %t3836
+  %t3837 = zext i1 %t3838 to i8
+  %t3839 = trunc i8 %t3840 to i1
+  br i1 %t3841, label %guard.then62, label %guard.end62
   guard.then62:
-  %t3839 = add i64 0, 1
-  %t3840 = icmp eq i64 %t3841, %t3842
-  %t3843 = zext i1 %t3844 to i8
-  %t3845 = trunc i8 %t3846 to i1
-  br i1 %t3847, label %guard.then68, label %guard.end68
+  %t3842 = add i64 0, 1
+  %t3843 = icmp eq i64 %t3844, %t3845
+  %t3846 = zext i1 %t3847 to i8
+  %t3848 = trunc i8 %t3849 to i1
+  br i1 %t3850, label %guard.then68, label %guard.end68
   guard.then68:
-  %t3848 = bitcast <{ i64, [3 x i8] }>* @str.25 to ptr
-  call void @__briev_region_transfer(ptr %t3849)
+  %t3851 = bitcast <{ i64, [3 x i8] }>* @str.25 to ptr
+  call void @__briev_region_transfer(ptr %t3852)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3850
+  ret ptr %t3853
   guard.end68:
-  %t3851 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
-  %t3852 = call ptr @fresh_string(ptr %t3853)
-  call void @__briev_region_transfer(ptr %t3854)
+  %t3854 = bitcast <{ i64, [2 x i8] }>* @str.12 to ptr
+  %t3855 = call ptr @fresh_string(ptr %t3856)
+  call void @__briev_region_transfer(ptr %t3857)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3855
+  ret ptr %t3858
   guard.end62:
-  %t3856 = call i64 @mantissa_val(i64 %t3857, i64 %t3858)
-  %t3859 = call i64 @exponent_val(i64 %t3860)
-  %t3861 = call ptr @binary_body(i64 %t3862, i64 %t3863, i64 %t3864, i64 %arg1)
-  call void @__briev_region_transfer(ptr %t3865)
+  %t3859 = call i64 @mantissa_val(i64 %t3860, i64 %t3861)
+  %t3862 = call i64 @exponent_val(i64 %t3863)
+  %t3864 = call ptr @binary_body(i64 %t3865, i64 %t3866, i64 %t3867, i64 %arg1)
+  call void @__briev_region_transfer(ptr %t3868)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3866
+  ret ptr %t3869
 }
 
 define ptr @binary_body(i64 %arg0, i64 %arg1, i64 %arg2, i64 %arg3) local_unnamed_addr #203 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-  %t3867 = call i64 @float_rounded(i64 %arg0, i64 %arg1, i64 %arg3)
-  %t3868 = inttoptr i64 %t3869 to ptr
-  %t3870 = getelementptr i64, ptr %t3871, i64 1
-  %t3872 = load i64, ptr %t3873
-  %t3874 = inttoptr i64 %t3875 to ptr
-  %t3876 = getelementptr i64, ptr %t3877, i64 2
-  %t3878 = load i64, ptr %t3879
-  %t3880 = call ptr @digits_of_int(i64 %t3881)
-  %t3882 = load i64, ptr %t3883
-  %t3884 = call ptr @pad_digits(ptr %t3885, i64 %t3886)
-  %t3887 = icmp sge i64 %t3888, %arg3
-  %t3889 = zext i1 %t3890 to i8
-  %t3891 = add i64 0, 4
-  %t3892 = sub i64 0, %t3893
-  %t3894 = icmp slt i64 %t3895, %t3896
-  %t3897 = zext i1 %t3898 to i8
-  %t3899 = icmp ne i8 %t3900, 0
-  %t3901 = icmp ne i8 %t3902, 0
-  %t3903 = or i1 %t3904, %t3905
-  %t3906 = zext i1 %t3907 to i8
-  %t3908 = trunc i8 %t3909 to i1
-  br i1 %t3910, label %guard.then32, label %guard.end32
+  %t3870 = call i64 @float_rounded(i64 %arg0, i64 %arg1, i64 %arg3)
+  %t3871 = inttoptr i64 %t3872 to ptr
+  %t3873 = getelementptr i64, ptr %t3874, i64 1
+  %t3875 = load i64, ptr %t3876
+  %t3877 = inttoptr i64 %t3878 to ptr
+  %t3879 = getelementptr i64, ptr %t3880, i64 2
+  %t3881 = load i64, ptr %t3882
+  %t3883 = call ptr @digits_of_int(i64 %t3884)
+  %t3885 = load i64, ptr %t3886
+  %t3887 = call ptr @pad_digits(ptr %t3888, i64 %t3889)
+  %t3890 = icmp sge i64 %t3891, %arg3
+  %t3892 = zext i1 %t3893 to i8
+  %t3894 = add i64 0, 4
+  %t3895 = sub i64 0, %t3896
+  %t3897 = icmp slt i64 %t3898, %t3899
+  %t3900 = zext i1 %t3901 to i8
+  %t3902 = icmp ne i8 %t3903, 0
+  %t3904 = icmp ne i8 %t3905, 0
+  %t3906 = or i1 %t3907, %t3908
+  %t3909 = zext i1 %t3910 to i8
+  %t3911 = trunc i8 %t3912 to i1
+  br i1 %t3913, label %guard.then32, label %guard.end32
   guard.then32:
-  %t3911 = call ptr @exp_style(ptr %t3912, i64 %t3913, i64 %arg2)
-  call void @__briev_region_transfer(ptr %t3914)
+  %t3914 = call ptr @exp_style(ptr %t3915, i64 %t3916, i64 %arg2)
+  call void @__briev_region_transfer(ptr %t3917)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3915
+  ret ptr %t3918
   guard.end32:
-  %t3916 = call ptr @fixed_style(ptr %t3917, i64 %t3918, i64 %arg2)
-  call void @__briev_region_transfer(ptr %t3919)
+  %t3919 = call ptr @fixed_style(ptr %t3920, i64 %t3921, i64 %arg2)
+  call void @__briev_region_transfer(ptr %t3922)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t3920
+  ret ptr %t3923
 }
 
 define i64 @mantissa_val(i64 %arg0, i64 %arg1) local_unnamed_addr #204 {
   entry:
-  %t3921 = add i64 0, 0
-  %t3922 = icmp eq i64 %arg0, %t3923
-  %t3924 = zext i1 %t3925 to i8
-  %t3926 = add i64 0, 0
-  %t3927 = icmp eq i64 %arg1, %t3928
-  %t3929 = zext i1 %t3930 to i8
-  %t3931 = icmp ne i8 %t3932, 0
-  %t3933 = icmp ne i8 %t3934, 0
-  %t3935 = and i1 %t3936, %t3937
-  %t3938 = zext i1 %t3939 to i8
-  %t3940 = trunc i8 %t3941 to i1
-  br i1 %t3942, label %guard.then13, label %guard.end13
+  %t3924 = add i64 0, 0
+  %t3925 = icmp eq i64 %arg0, %t3926
+  %t3927 = zext i1 %t3928 to i8
+  %t3929 = add i64 0, 0
+  %t3930 = icmp eq i64 %arg1, %t3931
+  %t3932 = zext i1 %t3933 to i8
+  %t3934 = icmp ne i8 %t3935, 0
+  %t3936 = icmp ne i8 %t3937, 0
+  %t3938 = and i1 %t3939, %t3940
+  %t3941 = zext i1 %t3942 to i8
+  %t3943 = trunc i8 %t3944 to i1
+  br i1 %t3945, label %guard.then13, label %guard.end13
   guard.then13:
-  %t3943 = add i64 0, 1
-  ret i64 %t3944
+  %t3946 = add i64 0, 1
+  ret i64 %t3947
   guard.end13:
-  %t3945 = add i64 0, 0
-  %t3946 = icmp eq i64 %arg0, %t3947
-  %t3948 = zext i1 %t3949 to i8
-  %t3950 = add i64 0, 0
-  %t3951 = icmp sgt i64 %arg1, %t3952
-  %t3953 = zext i1 %t3954 to i8
-  %t3955 = icmp ne i8 %t3956, 0
-  %t3957 = icmp ne i8 %t3958, 0
-  %t3959 = and i1 %t3960, %t3961
-  %t3962 = zext i1 %t3963 to i8
-  %t3964 = trunc i8 %t3965 to i1
-  br i1 %t3966, label %guard.then31, label %guard.end31
+  %t3948 = add i64 0, 0
+  %t3949 = icmp eq i64 %arg0, %t3950
+  %t3951 = zext i1 %t3952 to i8
+  %t3953 = add i64 0, 0
+  %t3954 = icmp sgt i64 %arg1, %t3955
+  %t3956 = zext i1 %t3957 to i8
+  %t3958 = icmp ne i8 %t3959, 0
+  %t3960 = icmp ne i8 %t3961, 0
+  %t3962 = and i1 %t3963, %t3964
+  %t3965 = zext i1 %t3966 to i8
+  %t3967 = trunc i8 %t3968 to i1
+  br i1 %t3969, label %guard.then31, label %guard.end31
   guard.then31:
   ret i64 %arg1
   guard.end31:
-  %t3967 = add i64 0, 8388608
-  %t3968 = add i64 %arg1, %t3969
-  ret i64 %t3970
+  %t3970 = add i64 0, 8388608
+  %t3971 = add i64 %arg1, %t3972
+  ret i64 %t3973
 }
 
 define i64 @exponent_val(i64 %arg0) local_unnamed_addr #205 {
   entry:
-  %t3971 = add i64 0, 0
-  %t3972 = icmp eq i64 %arg0, %t3973
-  %t3974 = zext i1 %t3975 to i8
-  %t3976 = trunc i8 %t3977 to i1
-  br i1 %t3978, label %guard.then4, label %guard.end4
+  %t3974 = add i64 0, 0
+  %t3975 = icmp eq i64 %arg0, %t3976
+  %t3977 = zext i1 %t3978 to i8
+  %t3979 = trunc i8 %t3980 to i1
+  br i1 %t3981, label %guard.then4, label %guard.end4
   guard.then4:
-  %t3979 = add i64 0, 1
-  %t3980 = add i64 0, 150
-  %t3981 = sub i64 %t3982, %t3983
-  ret i64 %t3984
+  %t3982 = add i64 0, 1
+  %t3983 = add i64 0, 150
+  %t3984 = sub i64 %t3985, %t3986
+  ret i64 %t3987
   guard.end4:
-  %t3985 = add i64 0, 150
-  %t3986 = sub i64 %arg0, %t3987
-  ret i64 %t3988
+  %t3988 = add i64 0, 150
+  %t3989 = sub i64 %arg0, %t3990
+  ret i64 %t3991
 }
 
 define i64 @arena_init(i64 %arg0) local_unnamed_addr #206 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t3989_p = call ptr @__briev_region_malloc(i64 %arg0)
-  %t3990 = ptrtoint ptr %t3991_p to i64
-   %t3992 = add i64 %arg0, 0
-    %t3993 = call ptr @__briev_region_malloc(i64 24)
-    %t3994 = getelementptr i8, ptr %t3995, i64 0
-    %t3996 = inttoptr i64 %t3997 to ptr
-    store ptr %t3998, ptr %t3999
-  %t4000 = add i64 0, 0
-    %t4001 = getelementptr i8, ptr %t4002, i64 8
-    store i64 %t4003, ptr %t4004
-    %t4005 = getelementptr i8, ptr %t4006, i64 16
-    store i64 %arg0, ptr %t4007
-    %t4008 = ptrtoint ptr %t4009 to i64
+  %t3992_p = call ptr @__briev_region_malloc(i64 %arg0)
+  %t3993 = ptrtoint ptr %t3994_p to i64
+   %t3995 = add i64 %arg0, 0
+    %t3996 = call ptr @__briev_region_malloc(i64 24)
+    %t3997 = getelementptr i8, ptr %t3998, i64 0
+    %t3999 = inttoptr i64 %t4000 to ptr
+    store ptr %t4001, ptr %t4002
+  %t4003 = add i64 0, 0
+    %t4004 = getelementptr i8, ptr %t4005, i64 8
+    store i64 %t4006, ptr %t4007
+    %t4008 = getelementptr i8, ptr %t4009, i64 16
+    store i64 %arg0, ptr %t4010
+    %t4011 = ptrtoint ptr %t4012 to i64
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i64 %t4010
+  ret i64 %t4013
 }
 
 define ptr @arena_alloc(i64 %arg0, i64 %arg1) local_unnamed_addr #207 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-    %t4011 = inttoptr i64 %arg0 to ptr
-    %t4012 = getelementptr i8, ptr %t4013, i64 0
-    %t4014 = load ptr, ptr %t4015
-    %t4016 = ptrtoint ptr %t4017 to i64
-    %t4018 = inttoptr i64 %arg0 to ptr
-    %t4019 = getelementptr i8, ptr %t4020, i64 8
-    %t4021 = load i64, ptr %t4022
-  %t4023 = add i64 %t4024, %t4025
-    %t4026 = inttoptr i64 %arg0 to ptr
-    %t4027 = getelementptr i8, ptr %t4028, i64 8
-    %t4029 = load i64, ptr %t4030
-  %t4031 = add i64 %t4032, %arg1
-  %t4033 = inttoptr i64 %arg0 to ptr
-  %t4034 = getelementptr i8, ptr %t4035, i64 8
-  store i64 %t4036, ptr %t4037
-  %t4038 = inttoptr i64 %t4039 to ptr
-  call void @__briev_region_transfer(ptr %t4040)
+    %t4014 = inttoptr i64 %arg0 to ptr
+    %t4015 = getelementptr i8, ptr %t4016, i64 0
+    %t4017 = load ptr, ptr %t4018
+    %t4019 = ptrtoint ptr %t4020 to i64
+    %t4021 = inttoptr i64 %arg0 to ptr
+    %t4022 = getelementptr i8, ptr %t4023, i64 8
+    %t4024 = load i64, ptr %t4025
+  %t4026 = add i64 %t4027, %t4028
+    %t4029 = inttoptr i64 %arg0 to ptr
+    %t4030 = getelementptr i8, ptr %t4031, i64 8
+    %t4032 = load i64, ptr %t4033
+  %t4034 = add i64 %t4035, %arg1
+  %t4036 = inttoptr i64 %arg0 to ptr
+  %t4037 = getelementptr i8, ptr %t4038, i64 8
+  store i64 %t4039, ptr %t4040
+  %t4041 = inttoptr i64 %t4042 to ptr
+  call void @__briev_region_transfer(ptr %t4043)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4041
+  ret ptr %t4044
 }
 
 define ptr @arena_alloc_aligned(i64 %arg0, i64 %arg1, i64 %arg2) local_unnamed_addr #208 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-    %t4042 = inttoptr i64 %arg0 to ptr
-    %t4043 = getelementptr i8, ptr %t4044, i64 8
-    %t4045 = load i64, ptr %t4046
-  %t4047 = icmp eq i64 %arg2, 0
-  br i1 %t4048, label %divzero_8, label %divcont_9
+    %t4045 = inttoptr i64 %arg0 to ptr
+    %t4046 = getelementptr i8, ptr %t4047, i64 8
+    %t4048 = load i64, ptr %t4049
+  %t4050 = icmp eq i64 %arg2, 0
+  br i1 %t4051, label %divzero_8, label %divcont_9
   divzero_8:
     call void @llvm.trap()
     unreachable
   divcont_9:
-  %t4049 = srem i64 %t4050, %arg2
-  %t4051 = sub i64 %arg2, %t4052
-  %t4053 = icmp eq i64 %arg2, 0
-  br i1 %t4054, label %divzero_16, label %divcont_17
+  %t4052 = srem i64 %t4053, %arg2
+  %t4054 = sub i64 %arg2, %t4055
+  %t4056 = icmp eq i64 %arg2, 0
+  br i1 %t4057, label %divzero_16, label %divcont_17
   divzero_16:
     call void @llvm.trap()
     unreachable
   divcont_17:
-  %t4055 = srem i64 %t4056, %arg2
-    %t4057 = inttoptr i64 %arg0 to ptr
-    %t4058 = getelementptr i8, ptr %t4059, i64 8
-    %t4060 = load i64, ptr %t4061
-  %t4062 = add i64 %t4063, %t4064
-    %t4065 = inttoptr i64 %arg0 to ptr
-    %t4066 = getelementptr i8, ptr %t4067, i64 0
-    %t4068 = load ptr, ptr %t4069
-    %t4070 = ptrtoint ptr %t4071 to i64
-  %t4072 = add i64 %t4073, %t4074
-  %t4075 = add i64 %t4076, %arg1
-  %t4077 = inttoptr i64 %arg0 to ptr
-  %t4078 = getelementptr i8, ptr %t4079, i64 8
-  store i64 %t4080, ptr %t4081
-  %t4082 = inttoptr i64 %t4083 to ptr
-  call void @__briev_region_transfer(ptr %t4084)
+  %t4058 = srem i64 %t4059, %arg2
+    %t4060 = inttoptr i64 %arg0 to ptr
+    %t4061 = getelementptr i8, ptr %t4062, i64 8
+    %t4063 = load i64, ptr %t4064
+  %t4065 = add i64 %t4066, %t4067
+    %t4068 = inttoptr i64 %arg0 to ptr
+    %t4069 = getelementptr i8, ptr %t4070, i64 0
+    %t4071 = load ptr, ptr %t4072
+    %t4073 = ptrtoint ptr %t4074 to i64
+  %t4075 = add i64 %t4076, %t4077
+  %t4078 = add i64 %t4079, %arg1
+  %t4080 = inttoptr i64 %arg0 to ptr
+  %t4081 = getelementptr i8, ptr %t4082, i64 8
+  store i64 %t4083, ptr %t4084
+  %t4085 = inttoptr i64 %t4086 to ptr
+  call void @__briev_region_transfer(ptr %t4087)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4085
+  ret ptr %t4088
 }
 
 define void @arena_reset(i64 %arg0) local_unnamed_addr #209 {
   entry:
-  %t4086 = add i64 0, 0
-  %t4087 = inttoptr i64 %arg0 to ptr
-  %t4088 = getelementptr i8, ptr %t4089, i64 8
-  store i64 %t4090, ptr %t4091
+  %t4089 = add i64 0, 0
+  %t4090 = inttoptr i64 %arg0 to ptr
+  %t4091 = getelementptr i8, ptr %t4092, i64 8
+  store i64 %t4093, ptr %t4094
   ret void
 }
 
@@ -4336,139 +4339,139 @@ define ptr @alloc8(i64 %arg0) local_unnamed_addr #210 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-    %t4092 = inttoptr i64 %arg0 to ptr
-    %t4093 = getelementptr i8, ptr %t4094, i64 8
-    %t4095 = load i64, ptr %t4096
-  %t4097 = add i64 0, 8
-  %t4098 = add i64 %t4099, %t4100
-    %t4101 = inttoptr i64 %arg0 to ptr
-    %t4102 = getelementptr i8, ptr %t4103, i64 16
-    %t4104 = load i64, ptr %t4105
-  %t4106 = icmp sgt i64 %t4107, %t4108
-  %t4109 = zext i1 %t4110 to i8
-  %t4111 = trunc i8 %t4112 to i1
-  br i1 %t4113, label %guard.then14, label %guard.end14
+    %t4095 = inttoptr i64 %arg0 to ptr
+    %t4096 = getelementptr i8, ptr %t4097, i64 8
+    %t4098 = load i64, ptr %t4099
+  %t4100 = add i64 0, 8
+  %t4101 = add i64 %t4102, %t4103
+    %t4104 = inttoptr i64 %arg0 to ptr
+    %t4105 = getelementptr i8, ptr %t4106, i64 16
+    %t4107 = load i64, ptr %t4108
+  %t4109 = icmp sgt i64 %t4110, %t4111
+  %t4112 = zext i1 %t4113 to i8
+  %t4114 = trunc i8 %t4115 to i1
+  br i1 %t4116, label %guard.then14, label %guard.end14
   guard.then14:
-  %t4114 = add i64 0, 0
-  %t4115 = inttoptr i64 %t4116 to ptr
-  call void @__briev_region_transfer(ptr %t4117)
+  %t4117 = add i64 0, 0
+  %t4118 = inttoptr i64 %t4119 to ptr
+  call void @__briev_region_transfer(ptr %t4120)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4118
+  ret ptr %t4121
   guard.end14:
-  %t4119 = add i64 0, 8
-  %t4120 = call ptr @arena_alloc(i64 %arg0, i64 %t4121)
-  %t4122 = ptrtoint ptr %t4123 to i64
-  %t4124 = inttoptr i64 %t4125 to ptr
-  call void @__briev_region_transfer(ptr %t4126)
+  %t4122 = add i64 0, 8
+  %t4123 = call ptr @arena_alloc(i64 %arg0, i64 %t4124)
+  %t4125 = ptrtoint ptr %t4126 to i64
+  %t4127 = inttoptr i64 %t4128 to ptr
+  call void @__briev_region_transfer(ptr %t4129)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4127
+  ret ptr %t4130
 }
 
 define ptr @alloc8_aligned16(i64 %arg0) local_unnamed_addr #211 {
   entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
-    %t4128 = inttoptr i64 %arg0 to ptr
-    %t4129 = getelementptr i8, ptr %t4130, i64 8
-    %t4131 = load i64, ptr %t4132
-  %t4133 = add i64 0, 8
-  %t4134 = add i64 %t4135, %t4136
-  %t4137 = add i64 0, 15
-  %t4138 = add i64 %t4139, %t4140
-    %t4141 = inttoptr i64 %arg0 to ptr
-    %t4142 = getelementptr i8, ptr %t4143, i64 16
-    %t4144 = load i64, ptr %t4145
-  %t4146 = icmp sgt i64 %t4147, %t4148
-  %t4149 = zext i1 %t4150 to i8
-  %t4151 = trunc i8 %t4152 to i1
-  br i1 %t4153, label %guard.then16, label %guard.end16
+    %t4131 = inttoptr i64 %arg0 to ptr
+    %t4132 = getelementptr i8, ptr %t4133, i64 8
+    %t4134 = load i64, ptr %t4135
+  %t4136 = add i64 0, 8
+  %t4137 = add i64 %t4138, %t4139
+  %t4140 = add i64 0, 15
+  %t4141 = add i64 %t4142, %t4143
+    %t4144 = inttoptr i64 %arg0 to ptr
+    %t4145 = getelementptr i8, ptr %t4146, i64 16
+    %t4147 = load i64, ptr %t4148
+  %t4149 = icmp sgt i64 %t4150, %t4151
+  %t4152 = zext i1 %t4153 to i8
+  %t4154 = trunc i8 %t4155 to i1
+  br i1 %t4156, label %guard.then16, label %guard.end16
   guard.then16:
-  %t4154 = add i64 0, 0
-  %t4155 = inttoptr i64 %t4156 to ptr
-  call void @__briev_region_transfer(ptr %t4157)
+  %t4157 = add i64 0, 0
+  %t4158 = inttoptr i64 %t4159 to ptr
+  call void @__briev_region_transfer(ptr %t4160)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4158
+  ret ptr %t4161
   guard.end16:
-  %t4159 = add i64 0, 8
-  %t4160 = add i64 0, 16
-  %t4161 = call ptr @arena_alloc_aligned(i64 %arg0, i64 %t4162, i64 %t4163)
-  %t4164 = ptrtoint ptr %t4165 to i64
-  %t4166 = inttoptr i64 %t4167 to ptr
-  call void @__briev_region_transfer(ptr %t4168)
+  %t4162 = add i64 0, 8
+  %t4163 = add i64 0, 16
+  %t4164 = call ptr @arena_alloc_aligned(i64 %arg0, i64 %t4165, i64 %t4166)
+  %t4167 = ptrtoint ptr %t4168 to i64
+  %t4169 = inttoptr i64 %t4170 to ptr
+  call void @__briev_region_transfer(ptr %t4171)
   call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4169
+  ret ptr %t4172
 }
 
 define void @txn_entry(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #212 alwaysinline {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t4170 = load i1, ptr @briev_begin_entry
-  %t4171 = zext i1 %t4172 to i8
-  %pi32 = trunc i8 %t4173 to i1
+  %t4173 = load i1, ptr @briev_begin_entry
+  %t4174 = zext i1 %t4175 to i8
+  %pi32 = trunc i8 %t4176 to i1
   br i1 %pi32, label %ps34, label %pp33
   pp33:
     unreachable
   ps34:
   call void @llvm.assume(i1 %pi32)
-  %t4174 = add i64 0, 64
-  %t4175 = call i64 @arena_init(i64 %t4176)
-  %t4177 = call ptr @alloc8(i64 %t4178)
-  %t4179 = ptrtoint ptr %t4180 to i64
-  %t4181 = call ptr @alloc8(i64 %t4182)
-  %t4183 = ptrtoint ptr %t4184 to i64
-    %t4185 = inttoptr i64 %t4186 to ptr
-    %t4187 = getelementptr i8, ptr %t4188, i64 8
-    %t4189 = load i64, ptr %t4190
-  %t4191 = call i64 @print_int(i64 %t4192)
-  %t4193 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4194 = call i64 @print_str(ptr %t4195)
-  %t4196 = sub i64 %t4197, %t4198
-  %t4199 = call i64 @print_int(i64 %t4200)
-  %t4201 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4202 = call i64 @print_str(ptr %t4203)
-  %t4204 = call ptr @alloc8_aligned16(i64 %t4205)
-  %t4206 = ptrtoint ptr %t4207 to i64
-    %t4208 = inttoptr i64 %t4209 to ptr
-    %t4210 = getelementptr i8, ptr %t4211, i64 8
-    %t4212 = load i64, ptr %t4213
-  %t4214 = call i64 @print_int(i64 %t4215)
-  %t4216 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4217 = call i64 @print_str(ptr %t4218)
-  %t4219 = sub i64 %t4220, %t4221
-  %t4222 = call i64 @print_int(i64 %t4223)
-  %t4224 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4225 = call i64 @print_str(ptr %t4226)
-    %t4227 = inttoptr i64 %t4228 to ptr
-    %t4229 = getelementptr i8, ptr %t4230, i64 16
-    %t4231 = load i64, ptr %t4232
-  %t4233 = add i64 0, 0
-  %t4234 = icmp sge i64 %t4235, %t4236
-  %t4237 = zext i1 %t4238 to i8
-  %t4239 = trunc i8 %t4240 to i1
-  br i1 %t4241, label %guard.then90, label %guard.end90
+  %t4177 = add i64 0, 64
+  %t4178 = call i64 @arena_init(i64 %t4179)
+  %t4180 = call ptr @alloc8(i64 %t4181)
+  %t4182 = ptrtoint ptr %t4183 to i64
+  %t4184 = call ptr @alloc8(i64 %t4185)
+  %t4186 = ptrtoint ptr %t4187 to i64
+    %t4188 = inttoptr i64 %t4189 to ptr
+    %t4190 = getelementptr i8, ptr %t4191, i64 8
+    %t4192 = load i64, ptr %t4193
+  %t4194 = call i64 @print_int(i64 %t4195)
+  %t4196 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4197 = call i64 @print_str(ptr %t4198)
+  %t4199 = sub i64 %t4200, %t4201
+  %t4202 = call i64 @print_int(i64 %t4203)
+  %t4204 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4205 = call i64 @print_str(ptr %t4206)
+  %t4207 = call ptr @alloc8_aligned16(i64 %t4208)
+  %t4209 = ptrtoint ptr %t4210 to i64
+    %t4211 = inttoptr i64 %t4212 to ptr
+    %t4213 = getelementptr i8, ptr %t4214, i64 8
+    %t4215 = load i64, ptr %t4216
+  %t4217 = call i64 @print_int(i64 %t4218)
+  %t4219 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4220 = call i64 @print_str(ptr %t4221)
+  %t4222 = sub i64 %t4223, %t4224
+  %t4225 = call i64 @print_int(i64 %t4226)
+  %t4227 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4228 = call i64 @print_str(ptr %t4229)
+    %t4230 = inttoptr i64 %t4231 to ptr
+    %t4232 = getelementptr i8, ptr %t4233, i64 16
+    %t4234 = load i64, ptr %t4235
+  %t4236 = add i64 0, 0
+  %t4237 = icmp sge i64 %t4238, %t4239
+  %t4240 = zext i1 %t4241 to i8
+  %t4242 = trunc i8 %t4243 to i1
+  br i1 %t4244, label %guard.then90, label %guard.end90
   guard.then90:
-  call void @arena_reset(i64 %t4242)
-  %t4243 = add i64 0, 0
+  call void @arena_reset(i64 %t4245)
+  %t4246 = add i64 0, 0
   br label %guard.end90
   guard.end90:
-    %t4244 = inttoptr i64 %t4245 to ptr
-    %t4246 = getelementptr i8, ptr %t4247, i64 8
-    %t4248 = load i64, ptr %t4249
-  %t4250 = call i64 @print_int(i64 %t4251)
-  %t4252 = add i64 0, 0
+    %t4247 = inttoptr i64 %t4248 to ptr
+    %t4249 = getelementptr i8, ptr %t4250, i64 8
+    %t4251 = load i64, ptr %t4252
+  %t4253 = call i64 @print_int(i64 %t4254)
+  %t4255 = add i64 0, 0
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t4253)
+  call i64 @exit_prog(i64 %t4256)
   unreachable
 }
 
 define internal i8 @pre_entry(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) #213 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t4254 = load i1, ptr @briev_begin_entry
-  %t4255 = zext i1 %t4256 to i8
+  %t4257 = load i1, ptr @briev_begin_entry
+  %t4258 = zext i1 %t4259 to i8
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i8 %t4257
+  ret i8 %t4260
 }
 define void @init_state(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #214 {
   entry:
@@ -4493,74 +4496,74 @@ entry:
   call void @__briev_region_export(ptr %envp_slot2)
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t4258 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 0, ptr %t4259, align 8
+  %t4261 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 0, ptr %t4262, align 8
   %sa1 = alloca i64, align 8
   ; briev.global_init_complete
   %any_active_2 = alloca i64, align 8
   br label %.ss_main_loop
 .ss_main_loop:
   store i64 0, ptr %any_active_2
-  %t4260 = load i1, ptr @briev_begin_entry
-  %t4261 = zext i1 %t4262 to i8
-  %tb5 = trunc i8 %t4263 to i1
+  %t4263 = load i1, ptr @briev_begin_entry
+  %t4264 = zext i1 %t4265 to i8
+  %tb5 = trunc i8 %t4266 to i1
   br i1 %tb5, label %.ssb_entry, label %.ssn_entry
 .ssb_entry:
   store i64 1, ptr %any_active_2
-  %t4264 = add i64 0, 64
-  %t4265 = call i64 @arena_init(i64 %t4266)
-  %t4267 = call ptr @alloc8(i64 %t4268)
-  %t4269 = ptrtoint ptr %t4270 to i64
-  %t4271 = call ptr @alloc8(i64 %t4272)
-  %t4273 = ptrtoint ptr %t4274 to i64
-    %t4275 = inttoptr i64 %t4276 to ptr
-    %t4277 = getelementptr i8, ptr %t4278, i64 8
-    %t4279 = load i64, ptr %t4280
-  %t4281 = call i64 @print_int(i64 %t4282)
-  %t4283 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4284 = call i64 @print_str(ptr %t4285)
-  %t4286 = sub i64 %t4287, %t4288
-  %t4289 = call i64 @print_int(i64 %t4290)
-  %t4291 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4292 = call i64 @print_str(ptr %t4293)
-  %t4294 = call ptr @alloc8_aligned16(i64 %t4295)
-  %t4296 = ptrtoint ptr %t4297 to i64
-    %t4298 = inttoptr i64 %t4299 to ptr
-    %t4300 = getelementptr i8, ptr %t4301, i64 8
-    %t4302 = load i64, ptr %t4303
-  %t4304 = call i64 @print_int(i64 %t4305)
-  %t4306 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4307 = call i64 @print_str(ptr %t4308)
-  %t4309 = sub i64 %t4310, %t4311
-  %t4312 = call i64 @print_int(i64 %t4313)
-  %t4314 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
-  %t4315 = call i64 @print_str(ptr %t4316)
-    %t4317 = inttoptr i64 %t4318 to ptr
-    %t4319 = getelementptr i8, ptr %t4320, i64 16
-    %t4321 = load i64, ptr %t4322
-  %t4323 = add i64 0, 0
-  %t4324 = icmp sge i64 %t4325, %t4326
-  %t4327 = zext i1 %t4328 to i8
-  %t4329 = trunc i8 %t4330 to i1
-  br i1 %t4331, label %guard.then62, label %guard.end62
+  %t4267 = add i64 0, 64
+  %t4268 = call i64 @arena_init(i64 %t4269)
+  %t4270 = call ptr @alloc8(i64 %t4271)
+  %t4272 = ptrtoint ptr %t4273 to i64
+  %t4274 = call ptr @alloc8(i64 %t4275)
+  %t4276 = ptrtoint ptr %t4277 to i64
+    %t4278 = inttoptr i64 %t4279 to ptr
+    %t4280 = getelementptr i8, ptr %t4281, i64 8
+    %t4282 = load i64, ptr %t4283
+  %t4284 = call i64 @print_int(i64 %t4285)
+  %t4286 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4287 = call i64 @print_str(ptr %t4288)
+  %t4289 = sub i64 %t4290, %t4291
+  %t4292 = call i64 @print_int(i64 %t4293)
+  %t4294 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4295 = call i64 @print_str(ptr %t4296)
+  %t4297 = call ptr @alloc8_aligned16(i64 %t4298)
+  %t4299 = ptrtoint ptr %t4300 to i64
+    %t4301 = inttoptr i64 %t4302 to ptr
+    %t4303 = getelementptr i8, ptr %t4304, i64 8
+    %t4305 = load i64, ptr %t4306
+  %t4307 = call i64 @print_int(i64 %t4308)
+  %t4309 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4310 = call i64 @print_str(ptr %t4311)
+  %t4312 = sub i64 %t4313, %t4314
+  %t4315 = call i64 @print_int(i64 %t4316)
+  %t4317 = bitcast <{ i64, [2 x i8] }>* @str.34 to ptr
+  %t4318 = call i64 @print_str(ptr %t4319)
+    %t4320 = inttoptr i64 %t4321 to ptr
+    %t4322 = getelementptr i8, ptr %t4323, i64 16
+    %t4324 = load i64, ptr %t4325
+  %t4326 = add i64 0, 0
+  %t4327 = icmp sge i64 %t4328, %t4329
+  %t4330 = zext i1 %t4331 to i8
+  %t4332 = trunc i8 %t4333 to i1
+  br i1 %t4334, label %guard.then62, label %guard.end62
   guard.then62:
-  call void @arena_reset(i64 %t4332)
-  %t4333 = add i64 0, 0
+  call void @arena_reset(i64 %t4335)
+  %t4336 = add i64 0, 0
   br label %guard.end62
   guard.end62:
-    %t4334 = inttoptr i64 %t4335 to ptr
-    %t4336 = getelementptr i8, ptr %t4337, i64 8
-    %t4338 = load i64, ptr %t4339
-  %t4340 = call i64 @print_int(i64 %t4341)
-  %t4342 = add i64 0, 0
+    %t4337 = inttoptr i64 %t4338 to ptr
+    %t4339 = getelementptr i8, ptr %t4340, i64 8
+    %t4341 = load i64, ptr %t4342
+  %t4343 = call i64 @print_int(i64 %t4344)
+  %t4345 = add i64 0, 0
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t4343)
+  call i64 @exit_prog(i64 %t4346)
   unreachable
 .ssn_entry:
-  %t4344 = load i64, ptr %any_active_2
-  %t4345 = icmp eq i64 %t4346, 0
-  br i1 %t4347, label %.end, label %.ss_main_loop
+  %t4347 = load i64, ptr %any_active_2
+  %t4348 = icmp eq i64 %t4349, 0
+  br i1 %t4350, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   call void @__briev_region_leave(ptr %briev.region.frame)
