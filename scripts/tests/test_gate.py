@@ -53,6 +53,36 @@ def encode(events):
     return "\n".join(json.dumps(event) for event in events)
 
 
+class TierTimeoutControl(unittest.TestCase):
+    def test_timed_out_suite_fails_record_and_allows_later_suite(self):
+        scripts = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "tests").mkdir()
+            for name in ("gate_tiers.py", "gate_selection.py", "gate_evidence.py",
+                         "gate_protocol.py"):
+                (root / "scripts" / name).write_bytes((scripts / name).read_bytes())
+            (root / "scripts" / "run_record.py").write_text(
+                "import sys; print('RECORD', *sys.argv[1:])"
+            )
+            for name in ("a_slow", "b_next"):
+                (root / "tests" / f"{name}.rs").touch()
+            cargo = root / "cargo"
+            cargo.write_text("#!/bin/sh\nif [ \"$6\" = a_slow ]; then exec sleep 4; fi\n")
+            cargo.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GATE_TIER1_TIMEOUT="1")
+            result = subprocess.run(
+                [sys.executable, "-B", str(root / "scripts" / "gate_tiers.py"), "--tier", "1", "--run"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("--- T1: b_next", result.stdout)
+            self.assertIn("T1 ran 2 suites, 0 red, 1 timed out", result.stdout)
+            self.assertIn("TIMEOUT: a_slow", result.stdout)
+            self.assertIn("RECORD --what gate:tier1 --outcome fail", result.stdout)
+
+
 class SelectionControls(unittest.TestCase):
     def test_release_compiler_precedes_skeleton_suites(self):
         wrapper = Path(__file__).resolve().parents[1] / "gate.sh"

@@ -27,6 +27,8 @@ import re
 import subprocess
 import sys
 
+from gate_evidence import stop_group
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SELECTION = ROOT / "scripts" / "gate_selection.py"
 
@@ -81,6 +83,14 @@ def main() -> int:
         )
         return 1
 
+    try:
+        timeout = int(os.environ.get("GATE_TIER1_TIMEOUT", "900"))
+        if timeout <= 0:
+            raise ValueError
+    except ValueError:
+        print("gate_tiers: GATE_TIER1_TIMEOUT must be a positive integer", file=sys.stderr)
+        return 2
+
     failed = []
     timed_out = []
     for name in suites:
@@ -95,8 +105,23 @@ def main() -> int:
             "--no-fail-fast",
         ]
         print(f"--- T1: {name}", flush=True)
-        if subprocess.run(cmd, cwd=ROOT).returncode != 0:
-            failed.append(name)
+        child = subprocess.Popen(cmd, cwd=ROOT, start_new_session=True)
+        try:
+            if child.wait(timeout=timeout) != 0:
+                failed.append(name)
+        except subprocess.TimeoutExpired:
+            # Give nextest a chance to stop tests in their own process groups.
+            child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                stop_group(child)
+            timed_out.append(name)
+        except BaseException:
+            stop_group(child)
+            raise
 
     print(
         f"\ngate_tiers: T1 ran {len(suites)} suites, {len(failed)} red, "
@@ -112,9 +137,9 @@ def main() -> int:
         "--what",
         "gate:tier1",
         "--outcome",
-        "pass" if not failed else "fail",
+        "pass" if not failed and not timed_out else "fail",
         "--detail",
-        f"suites={len(suites)} red={len(failed)}",
+        f"suites={len(suites)} red={len(failed)} timed_out={len(timed_out)}",
     ]
     subprocess.run(record, cwd=ROOT, check=False)
     return 0 if not failed and not timed_out else 1
