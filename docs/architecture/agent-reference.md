@@ -649,11 +649,20 @@ All three entry points obtain the Typed AST through
 preprocessing, parse, module-config extraction, Parsed/Resolved plugins,
 import resolution, syntax expansion and the Typed boundary. Entry-specific
 policy is limited to `FrontendConfig`: package resolve mode, ABV compiler, ISR
-mechanism and the build-only bad-GPU-target guard. Build retains the returned
+mechanism and build-specific target and late-plugin policy. Build retains the returned
 plugin manager, resolver, preprocessed source, diff snapshot and pre-import
 root facts; check and test consume the resulting AST and universe. BEAST
 Parse/Resolve/TypeCheck snapshots are emitted inside this helper when
 requested and preserve their stage ordering.
+
+The late AST stages (`Normalized`, `Verified`, `Allocated`, `Provenanced`)
+can change the live AST. `PluginManager::run_ast_with_edits` tracks
+structural changes from stage blocks and conservatively treats a native
+late callback as an edit. Build rebuilds the type universe, repeats typing
+and target normalization, and refreshes the semantic facts already
+derived at that point. With late AST callbacks scheduled, guard elimination
+waits until their final revision. See the [plugin stage contract](features/plugins.md#pipeline-stages)
+for the software hold editing boundary.
 
 ### Software hold elaboration
 

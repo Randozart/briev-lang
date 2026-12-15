@@ -343,13 +343,26 @@ impl PluginManager {
             .map(|_| ())
     }
 
+    pub(crate) fn has_late_ast_plugins(&self) -> bool {
+        self.active_plugins(None).iter().any(|entry| {
+            entry.plugin.stages().iter().any(|stage| {
+                *stage > StageKind::Typed && stage.is_ast_stage()
+            })
+        })
+    }
+
     pub(crate) fn record_program_edit(&mut self, changed: bool) {
         if let Some(edits) = &mut self.pending_schedule {
             edits.program_changed |= changed;
         }
     }
 
-    pub(crate) fn run_ast_with_edits(
+    /// Run one AST stage and report whether a plugin changed the program.
+    ///
+    /// Typed callbacks report mutation through `on_typed_ast`; StageBlock
+    /// intrinsics record structural edits directly. Callers that run mutable
+    /// stages use the bool to revalidate derived facts before consumption.
+    pub fn run_ast_with_edits(
         &mut self,
         stage: StageKind,
         program: &mut Vec<TopLevel>,
@@ -373,7 +386,13 @@ impl PluginManager {
                     self.record_program_edit(changed);
                     Ok(())
                 }
-                None => plugin.on_ast(program, universe),
+                None => {
+                    plugin.on_ast(program, universe)?;
+                    // Native callbacks can mutate the AST or the universe.
+                    // Neither input has a structural revision counter.
+                    self.record_program_edit(stage > StageKind::Typed);
+                    Ok(())
+                }
             }
         });
         let edits = self
@@ -623,6 +642,41 @@ mod tests {
         let p = TestPlugin::new("test:noop", vec![StageKind::Parsed]);
         mgr.register(Box::new(p));
         assert_eq!(mgr.len(), 1);
+    }
+
+    #[derive(Debug)]
+    struct LateMutator;
+
+    impl Plugin for LateMutator {
+        fn name(&self) -> &str {
+            "test:late-mutator"
+        }
+        fn stages(&self) -> Vec<StageKind> {
+            vec![StageKind::Normalized]
+        }
+        fn on_ast(
+            &self,
+            program: &mut Vec<TopLevel>,
+            _universe: &mut TypeUniverse,
+        ) -> Result<(), String> {
+            program.push(TopLevel::Statement(Box::new(
+                crate::ast::Statement::Expression(crate::ast::Expr::Decimal(1)),
+            )));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn native_late_ast_mutation_is_reported() {
+        let mut mgr = PluginManager::new();
+        mgr.register(Box::new(LateMutator));
+        let (mut program, mut universe) = empty_state();
+        assert!(
+            mgr.run_ast_with_edits(StageKind::Normalized, &mut program, &mut universe)
+                .unwrap(),
+            "a native late-stage mutation must be reported for revalidation"
+        );
+        assert_eq!(program.len(), 1);
     }
 
     #[test]

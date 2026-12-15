@@ -277,6 +277,173 @@ node start [beginprogram][true] {
 }
 
 #[test]
+fn every_late_ast_stage_rejects_an_invalid_edit() {
+    for stage in ["Normalized", "Verified", "Allocated", "Provenanced"] {
+        let source = format!(
+            r#"
+$({stage}) {{
+    Named$("value").ReplaceWith$(Quote$("defn value() -> Int {{ term missing; }}"));
+}};
+defn value() -> Int {{ term 0; }}
+node start [beginprogram][true] {{
+    when value() == 0 {{ endprogram 0; }}
+    endprogram 1;
+}}
+"#
+        );
+        let (ok, log, _) = compile(&source);
+        assert!(!ok, "{stage} accepted an invalid edit:\n{log}");
+        assert!(
+            log.contains(&format!("after {stage} plugin edits")),
+            "{stage} did not identify the edited stage:\n{log}"
+        );
+        assert!(
+            log.contains("undefined variable 'missing'"),
+            "{stage} did not report the edited reference:\n{log}"
+        );
+    }
+}
+
+#[test]
+fn every_late_ast_stage_preserves_a_valid_typed_edit() {
+    for stage in ["Normalized", "Verified", "Allocated", "Provenanced"] {
+        let source = format!(
+            r#"
+$({stage}) {{
+    Named$("value").ReplaceWith$(Quote$("defn value() -> Int {{ term 41; }}"));
+}};
+defn value() -> Int {{ term 0; }}
+node start [beginprogram][true] {{
+    when value() == 41 {{ endprogram 0; }}
+    endprogram 1;
+}}
+"#
+        );
+        let (ok, log, ir) = compile(&source);
+        assert!(ok, "{stage} rejected a valid edit:\n{log}");
+        let body = ir
+            .split_once("define i64 @value(")
+            .and_then(|(_, rest)| rest.split_once("\n}"))
+            .map(|(body, _)| body)
+            .unwrap_or_else(|| panic!("{stage} edit lost value() body:\n{ir}"));
+        assert!(
+            body.contains("add i64 0, 41") || body.contains("ret i64 41"),
+            "{stage} edit is missing from the emitted body:\n{body}"
+        );
+    }
+}
+
+#[test]
+fn late_edit_invalidates_a_previous_guard_proof() {
+    for stage in ["Normalized", "Verified", "Allocated", "Provenanced"] {
+        let source = format!(
+            r#"
+$({stage}) {{
+    Named$("LIMIT").ReplaceWith$(Quote$("const LIMIT: Int = 0;"));
+}};
+const LIMIT: Int = 1;
+defn checked() -> Int {{
+    when !(LIMIT == 1) {{ trap; }};
+    term 42;
+}}
+node start [beginprogram][true] {{ endprogram checked(); }}
+"#
+        );
+        let (ok, log, ir) = compile(&source);
+        assert!(ok, "{stage}: {log}");
+        let body = ir
+            .split_once("define i64 @checked(")
+            .and_then(|(_, rest)| rest.split_once("\n}"))
+            .map(|(body, _)| body)
+            .expect("checked function has an emitted body");
+        assert!(
+            body.contains("call void @llvm.trap()"),
+            "{stage} reused a stale guard proof:\n{body}"
+        );
+    }
+}
+
+#[test]
+fn late_edit_cannot_bypass_software_hold() {
+    let source = r#"
+$(Provenanced) {
+    Named$("clear").ReplaceWith$(Quote$("defn clear() { indicator = false; }"));
+};
+let doorOpen: Bool = false;
+let indicator: Bool = false;
+hold doorOpen { indicator = true; }
+defn clear() {}
+node start [beginprogram][true] {
+    doorOpen = true;
+    clear();
+    endprogram 0;
+}
+"#;
+    let (ok, log, _) = compile(source);
+    assert!(!ok, "Provenanced edit bypassed a software hold:\n{log}");
+    assert!(log.contains("after Provenanced plugin edits"), "{log}");
+    assert!(log.contains("software hold assignments require"), "{log}");
+}
+
+#[test]
+fn verified_edit_rechecks_body_contracts() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+$(Verified) {
+    Named$("value").ReplaceWith$(Quote$("defn value() [true][term == 42] -> Int { term 41; }"));
+};
+defn value() [true][term == 42] -> Int { term 42; }
+node start [beginprogram][true] {
+    when value() == 42 { endprogram 0; }
+    endprogram 1;
+}
+"#;
+    let (ok, log, _) = compile_in(dir.path(), source, &["--verify-bodies"]);
+    assert!(!ok, "Verified edit bypassed body verification:\n{log}");
+    assert!(log.contains("after Verified plugin edits"), "{log}");
+    assert!(log.contains("contradicts the contract"), "{log}");
+}
+
+#[test]
+fn allocated_edit_recomputes_thread_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"
+let shared: Int = 0;
+let left: Int = 0;
+let right: Int = 0;
+$(Allocated) {
+    Named$("a").ReplaceWith$(Quote$("async on thread 0 node a [left < 1][left == 1] { shared = shared + 1; term; }"));
+    Named$("b").ReplaceWith$(Quote$("async on thread 1 node b [right < 1][right == 1] { shared = shared + 2; term; }"));
+};
+async on thread 0 node a [left < 1][left == 1] { left = left + 1; term; };
+async on thread 1 node b [right < 1][right == 1] { right = right + 1; term; };
+"#;
+    let (ok, log, _) = compile_in(dir.path(), source, &[]);
+    assert!(!ok, "Allocated edit bypassed the refreshed thread gate:\n{log}");
+    assert!(log.contains("after Allocated plugin edits"), "{log}");
+    assert!(log.contains("both touch 'shared'"), "{log}");
+}
+
+#[test]
+fn provenanced_edit_rechecks_pointer_lifetimes() {
+    let source = r#"
+let pointer: Ptr<Int> = 0 as Ptr<Int>;
+$(Provenanced) {
+    Named$("start").ReplaceWith$(Quote$("node start [beginprogram][true] {
+        let local: Int[2] = [0, 0];
+        pointer = &local[0];
+        endprogram 0;
+    }"));
+};
+node start [beginprogram][true] { endprogram 0; }
+"#;
+    let (ok, log, _) = compile(source);
+    assert!(!ok, "Provenanced edit let a pointer to a local escape:\n{log}");
+    assert!(log.contains("after Provenanced plugin edits"), "{log}");
+    assert!(log.contains("dangling pointer error"), "{log}");
+}
+
+#[test]
 fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() {
     let dir = tempfile::tempdir().unwrap();
     let plugin = dir.path().join("later.bv");

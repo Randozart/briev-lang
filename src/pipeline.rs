@@ -1457,6 +1457,8 @@ pub struct FrontendConfig {
     pub isr_mechanism: Option<String>,
     /// Build-only: reject `bad<ptx>` units on a non-accelerator backend.
     pub validate_bad_gpu_target: bool,
+    /// Build may run late AST plugins which can invalidate guard proofs.
+    pub runs_late_ast_plugins: bool,
 }
 
 /// Facts that must be captured before import resolution merges modules.
@@ -1479,6 +1481,10 @@ pub struct PreparedFrontend {
     /// Pre-macro AST captured for `--diff`, when requested.
     pub pre_macro_items: Option<Vec<TopLevel>>,
     pub root_facts: RootFacts,
+    /// True if build must prove and lower guards after its last AST stage.
+    pub deferred_guard_lowering: bool,
+    /// Assignment laws have already been projected onto AST by Typed.
+    pub elaborated_software_hold: bool,
 }
 
 fn validate_bad_gpu_target(
@@ -1676,7 +1682,8 @@ fn prepare_typed_boundary(
     isr_mechanism: Option<&str>,
     plugins: &mut PluginManager,
     items: &mut Vec<TopLevel>,
-) -> Result<TypeUniverse, String> {
+    runs_late_ast_plugins: bool,
+) -> Result<(TypeUniverse, TypedBoundaryFacts), String> {
     let mut universe = TypeUniverse::new();
     let boundary = TypedPluginBoundary::new(file_path, isr_mechanism, opts.int_bits);
     let typed = boundary.prepare(items, &mut universe)?;
@@ -1690,7 +1697,7 @@ fn prepare_typed_boundary(
         &universe,
         opts,
     )?;
-    typed.finish(plugins, items, &mut universe)?;
+    let facts = typed.finish_with_policy(plugins, items, &mut universe, runs_late_ast_plugins)?;
     emit_beast_snapshot(
         file_path,
         BeastStage::TypeCheck,
@@ -1699,7 +1706,7 @@ fn prepare_typed_boundary(
         &universe,
         opts,
     )?;
-    Ok(universe)
+    Ok((universe, facts))
 }
 
 /// Run the single frontend preparation sequence from source to the Typed
@@ -1716,6 +1723,7 @@ pub fn prepare_frontend(
         compile_abv,
         isr_mechanism,
         validate_bad_gpu_target: check_bad_gpu_target,
+        runs_late_ast_plugins,
     } = config;
     let mut plugins = prepare_plugin_manager(file_path, opts)?;
     let ParsedFrontend {
@@ -1730,12 +1738,13 @@ pub fn prepare_frontend(
     validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
-    let universe = prepare_typed_boundary(
+    let (universe, facts) = prepare_typed_boundary(
         file_path,
         opts,
         isr_mechanism.as_deref(),
         &mut plugins,
         &mut items,
+        runs_late_ast_plugins,
     )?;
 
     Ok(PreparedFrontend {
@@ -1747,6 +1756,8 @@ pub fn prepare_frontend(
         source: prelexed,
         pre_macro_items,
         root_facts,
+        deferred_guard_lowering: facts.deferred_guard_lowering,
+        elaborated_software_hold: facts.elaborated_software_hold,
     })
 }
 
@@ -1807,6 +1818,7 @@ fn compile_to_typed_frontend(
             compile_abv: None,
             isr_mechanism: effective_isr_mechanism(opts),
             validate_bad_gpu_target: false,
+            runs_late_ast_plugins: false,
         },
     )?;
     Ok((prepared.items, prepared.universe))
@@ -1881,6 +1893,7 @@ fn parse_and_check_with_abv(
             compile_abv,
             isr_mechanism: effective_isr_mechanism(opts),
             validate_bad_gpu_target: false,
+            runs_late_ast_plugins: false,
         },
     )?;
     // 2026-10-14 (fix/sbv-hardware-validator-gate): validate the program
@@ -2217,6 +2230,11 @@ pub struct PreparedTypedPlugins<'a> {
     elaborated: Option<Vec<TopLevel>>,
 }
 
+struct TypedBoundaryFacts {
+    deferred_guard_lowering: bool,
+    elaborated_software_hold: bool,
+}
+
 impl PreparedTypedPlugins<'_> {
     pub fn finish(
         self,
@@ -2224,7 +2242,21 @@ impl PreparedTypedPlugins<'_> {
         items: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
     ) -> Result<(), String> {
+        self.finish_with_policy(plugins, items, universe, false)
+            .map(|_| ())
+    }
+
+    fn finish_with_policy(
+        self,
+        plugins: &mut PluginManager,
+        items: &mut Vec<TopLevel>,
+        universe: &mut TypeUniverse,
+        runs_late_ast_plugins: bool,
+    ) -> Result<TypedBoundaryFacts, String> {
+        let mut elaborated_software_hold = self.elaborated.is_some();
         let guards = if plugins.run_ast_with_edits(StageKind::Typed, items, universe)? {
+            elaborated_software_hold = self.boundary.is_software()
+                && items.iter().any(crate::hir::software_hold::is_assignment_law);
             self.boundary
                 .check_after_edit(items, universe)
                 .map_err(|error| {
@@ -2239,9 +2271,51 @@ impl PreparedTypedPlugins<'_> {
             }
             self.guards
         };
-        guards.lower_guards(items);
-        Ok(())
+        let deferred_guard_lowering = runs_late_ast_plugins && plugins.has_late_ast_plugins();
+        // 2026-12-15: retain guarded bodies if a later callback can edit a
+        // premise. Checking a lowered body cannot recover an erased branch.
+        if !deferred_guard_lowering {
+            guards.lower_guards(items);
+        }
+        Ok(TypedBoundaryFacts {
+            deferred_guard_lowering,
+            elaborated_software_hold,
+        })
     }
+}
+
+/// Keep late callbacks from invalidating software hold writes already
+/// projected onto AST. Typed callbacks can change the authored law and body.
+pub fn validate_late_hold_edits(
+    items: &[TopLevel],
+    file_path: &str,
+    elaborated_software_hold: bool,
+) -> Result<(), String> {
+    if !file_path.ends_with(".ebv")
+        && (elaborated_software_hold
+            || items.iter().any(crate::hir::software_hold::is_assignment_law))
+    {
+        return Err("software hold assignments require program edits at Typed or earlier so maintained writes can be derived again".into());
+    }
+    Ok(())
+}
+
+/// Check the edited live revision while guard elimination is deferred.
+pub fn check_types_before_guard_lowering(
+    items: &mut [TopLevel],
+    universe: &TypeUniverse,
+    isr_mechanism: Option<&str>,
+    surface_electronics: bool,
+) -> Result<(), String> {
+    validate_constraints(items)?;
+    crate::typechecker::check_before_guard_lowering(
+        items,
+        universe,
+        isr_mechanism,
+        surface_electronics,
+    )
+    .map(|_| ())
+    .map_err(render_type_errors)
 }
 
 fn render_type_errors(errors: Vec<crate::errors::TypeError>) -> String {

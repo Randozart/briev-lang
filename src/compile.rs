@@ -10,12 +10,12 @@
 //             from config/targets.dbvl. System plugin discovery from
 //             plugins/{front,mid,post,back}/.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use briev_compiler::abv_import::CompileAbv;
-use briev_compiler::ast::StageKind;
+use briev_compiler::ast::{StageKind, TopLevel};
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::backend::spirv::runner::RunnerArtifact;
 use briev_compiler::target::{BackendKind, get_extension};
@@ -295,6 +295,7 @@ fn compile_program(
                 .and_then(|e| e.target_triple.clone())
                 .and_then(|t| briev_compiler::config_tuning::target_settings_for(&t).isr_mechanism)
         });
+    let late_isr_mechanism = check_isr_mechanism.clone();
     let prepared = briev_compiler::pipeline::prepare_frontend(
         file_path,
         source,
@@ -308,6 +309,7 @@ fn compile_program(
             compile_abv: Some(abv_compiler(opts.clone(), read_only)),
             isr_mechanism: check_isr_mechanism,
             validate_bad_gpu_target: true,
+            runs_late_ast_plugins: true,
         },
     )?;
     let briev_compiler::pipeline::PreparedFrontend {
@@ -319,12 +321,15 @@ fn compile_program(
         source,
         pre_macro_items,
         root_facts,
+        deferred_guard_lowering,
+        elaborated_software_hold,
     } = prepared;
     let mut items = items;
     let mut universe = universe;
     let mut pm = plugins;
     let user_txns = root_facts.user_txns;
     let own_decl_names = root_facts.own_decl_names;
+    let imported_decl_names = resolver.imported_decl_names();
     emit_typed_hir_diagnostics(file_path, &items, opts)?;
 
     // 2026-10-14 (fix/sbv-hardware-validator-gate): the `.sbv` (Silicon)
@@ -334,20 +339,9 @@ fn compile_program(
     briev_compiler::hardware_validator::HardwareValidator::enforce_silicon(
         file_path, &items, &source,
     )?;
-    // 2026-08-04: term termination diagnostics — unreachable code after a
-    // terminating `term <value>`/`term! <value>` and the bare-term-guard
-    // hint. Runs here (typed AST, pre-normalizer) so the backend never sees
-    // a body whose semantics the interpreter would unwind early.
-    {
-        let (term_errors, term_warnings) =
-            briev_compiler::analysis::termination::analyze_all(&items);
-        for w in &term_warnings {
-            eprintln!("warning: {w}");
-        }
-        if !term_errors.is_empty() {
-            return Err(format!("termination errors:\n{}", term_errors.join("\n")));
-        }
-    }
+    let strict_profile =
+        briev_compiler::conformance::is_strict(std::path::Path::new(file_path));
+    validate_termination(&items)?;
     // 2026-08-22 (spec-conformance plan Phase 2): identifier casing advisory
     // (SPEC §4.1 — user-declared violations warn, never error).
     for w in briev_compiler::analysis::casing::analyze_dual(&items) {
@@ -362,161 +356,27 @@ fn compile_program(
     for b in briev_compiler::analysis::purity::analyze_dual(&items) {
         eprintln!("{}", b.render().trim_end());
     }
-    // 2026-08-22 (spec-conformance plan Phase 9, SPEC §3.2): `.s` strict
-    // profile — representation fallbacks become hard errors. The dotted-flag
-    // forms only (`.s.bv`, `.s.rbv`); classify() already rejects compound
-    // `.sbv`/`.srbv`. Proof obligations, trivial contracts, and concurrency
-    // classification are global gates already; strict adds the memory-
-    // decision tier. The trust-boundary report is written when strict passes.
-    let strict_profile = briev_compiler::conformance::is_strict(std::path::Path::new(file_path));
-    if strict_profile {
-        let mc = briev_compiler::macros::memcheck::run_memcheck(&items);
-        briev_compiler::analysis::strict::enforce(&items, &mc)?;
-        let report = briev_compiler::analysis::strict::render_report(&items, &mc);
-        if capture_abv.is_none() {
-            let report_path = std::path::Path::new(file_path).with_extension("report.txt");
-            if let Err(e) = std::fs::write(&report_path, &report) {
-                return Err(format!(
-                    "cannot write the `.s` verification report to {}: {}",
-                    report_path.display(),
-                    e
-                ));
-            }
-            eprintln!("[.s] verification report: {}", report_path.display());
-        }
-    }
-    // 2026-08-22 (spec-conformance plan Phase 8, SPEC §12.2): task-handle
-    // linearity — every spawn handle consumed exactly once; `free` proves a
-    // cancellation point in the spawned body.
-    let task_errors = briev_compiler::analysis::task_linear::analyze(&items);
-    if !task_errors.is_empty() {
-        return Err(format!("task handle errors:\n{}", task_errors.join("\n")));
-    }
-    // 2026-11-20 (evented-net Wave 2): linear-object gate, parity with the
-    // pipeline.rs check path (acceptance must not diverge).
-    let obj_errors = briev_compiler::analysis::obj_linear::analyze(&items);
-    if !obj_errors.is_empty() {
-        return Err(format!("linear object errors:\n{}", obj_errors.join("\n")));
-    }
-    // 2026-08-07 (object instance pools): spawn pools must be predictably
-    // inexhaustible — the spawn-count analysis rejects any spawn whose
-    // multiplicity cannot be statically bounded (Briev has no runtime errors).
-    {
-        let (_, _, spawn_errors, _) = briev_compiler::analysis::spawn_pool::analyze(&items);
-        if !spawn_errors.is_empty() {
-            return Err(format!("spawn pool errors:\n{}", spawn_errors.join("\n")));
-        }
-    }
-    // 2026-08-26 (async Phase C): compiled tasks carry args/results as i64
-    // argv slots — a spawn target outside that ABI must fail at compile time,
-    // never miscompile silently. LLVM-family backends only: the reference
-    // interpreter (and `brievc check`) legitimately support Event<T>
-    // parameters for blocking port reads (async Phase B).
-    if matches!(opts.backend, BackendKind::Llvm | BackendKind::Webstack) {
-        let abi_errors =
-            briev_compiler::analysis::task_segments::collect_task_abi_errors(&items, &universe);
-        if !abi_errors.is_empty() {
-            return Err(format!("task ABI errors:\n{}", abi_errors.join("\n")));
-        }
-    }
-    // 2026-08-03: `+` is string concat for String/Blob operands — rewrite
-    // BinaryOp(Add) → Concat on the typed AST so the backend dispatches the
-    // concat emitter (String operands are boxed to i64 before the binary op).
-    briev_compiler::analysis::string_concat::rewrite_plus_concat(&mut items, &universe);
-    // 2026-08-03: same-category representation casts (`CStr as String`) become
-    // the graph-resolved binding calls (cstr_to_briev / str_to_c) — Briev's
-    // boxing loses the boundary type at codegen, so the marshalling decision
-    // (the casting graph's minimal path) is made on the typed AST.
-    briev_compiler::analysis::boundary_marshalling::rewrite_boundary_marshalling(
-        &mut items, &universe,
-    );
-
-    // ── Concurrency gate (Phase 3c, rule #21: no implicit concurrency) ──
-    // Any pair of reactive txns that can fire together must be classified
-    // (async on both, or sync<group> on both). Runs after typechecking so the
-    // AST is stable; frontend-computed per the frontend-driven-dispatch pillar.
-    // ── Causal DAG (2026-09-12, plan 2026-09-12-dynamics-causal-dag.md) ──
-    // Liveness refusal: cyclic reactive components with no declared
-    // completion. The graph itself rides on the context for the report
-    // and future consumers.
-    let causal = briev_compiler::analysis::causality::run(&items);
-    if opts.explain_causality {
-        for line in briev_compiler::analysis::causality::explain(&causal) {
-            eprintln!("causality: {line}");
-        }
-    }
-    if !causal.refusals.is_empty() {
-        return Err(format!(
-            "reactive liveness:\n  {}",
-            causal.refusals.join("\n  ")
-        ));
-    }
-
-    let gate_errors = briev_compiler::analysis::concurrency_gate::run_concurrency_gate(&items);
-    if !gate_errors.is_empty() {
-        return Err(format!("concurrency gate:\n  {}", gate_errors.join("\n  ")));
-    }
-
-    // ── Static hold-law gate (2026-09-22, Slice C2) ──────────────────────
-    // Software `hold G { F }` at top level / in obj / in type bodies is a
-    // forced fact the compiler must make hold everywhere. A member fact that
-    // any node/txn body or another law contradicts under a jointly-
-    // satisfiable guard is a refusal.
-    let when_errors = briev_compiler::analysis::hold_law::run_hold_law_check(&items);
-    if !when_errors.is_empty() {
-        return Err(format!("hold-law gate:\n  {}", when_errors.join("\n  ")));
-    }
+    let write_strict_report = capture_abv.is_none();
+    validate_strict_profile(file_path, &items, strict_profile, write_strict_report)?;
+    validate_task_ownership_gates(&items, &universe, opts)?;
+    apply_typed_rewrites(&mut items, &universe);
+    validate_reactive_laws(&items, opts, opts.explain_causality)?;
+    let late_validation = LateValidationContext {
+        file_path,
+        source: &source,
+        opts,
+        strict_profile,
+        write_strict_report,
+        elaborated_software_hold,
+        isr_mechanism: late_isr_mechanism.as_deref(),
+        own_decl_names: &own_decl_names,
+        imported_decl_names: &imported_decl_names,
+    };
 
     // ── Normalizer pass ───────────────────────────────────────────────
     // 2026-07-29: Pass int_bits for protocol-driven llvm_type resolution.
     let int_bits = opts.int_bits;
-    match opts.backend {
-        BackendKind::Llvm | BackendKind::Gpu => {
-            briev_compiler::backend::llvm::normalizer::normalize(
-                &mut items,
-                &mut universe,
-                int_bits,
-            )?;
-        }
-        BackendKind::Circt => {
-            briev_compiler::backend::circt::normalizer::normalize(
-                &mut items,
-                &mut universe,
-                int_bits,
-            )?;
-        }
-        BackendKind::Electronics => {
-            // Electronics backend has no normalization pass — AST is consumed directly.
-        }
-        BackendKind::Webstack => {
-            // Webstack is always wasm32 (32-bit pointers)
-            briev_compiler::backend::webstack::normalizer::normalize(
-                &mut items,
-                &mut universe,
-                32,
-            )?;
-        }
-        BackendKind::Spirv | BackendKind::Ptx => {
-            // The PTX tier reuses the SPIR-V normalizer + accel analysis:
-            // same frontend-driven kernel selection, different emitter.
-            briev_compiler::backend::spirv::normalizer::prepare(&mut items, &mut universe, int_bits)?;
-        }
-        BackendKind::Vm => {
-            // 2026-08-10: VM is untyped but the universe must be populated
-            // uniformly — minimal shared registration, nothing backend-specific.
-            briev_compiler::backend::vm::normalizer::normalize(
-                &mut items,
-                &mut universe,
-                int_bits,
-            )?;
-        }
-        BackendKind::Bad => {
-            // 2026-09-21 (bad-dialect plan): .bad never enters the .bv
-            // pipeline — pure assembly, own parser/backend. Compiled via
-            // `brievc bad <file.bad>`; this arm exists only to keep the
-            // BackendKind match exhaustive.
-        }
-    }
+    normalize_for_backend(&mut items, &mut universe, opts.backend, int_bits)?;
 
     emit_beast_snapshot(
         file_path,
@@ -526,7 +386,14 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    pm.run_ast(StageKind::Normalized, &mut items, &mut universe)?;
+    if pm.run_ast_with_edits(StageKind::Normalized, &mut items, &mut universe)? {
+        revalidate_after_late_stage(
+            &late_validation,
+            StageKind::Normalized,
+            &mut items,
+            &mut universe,
+        )?;
+    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Normalize,
@@ -536,187 +403,22 @@ fn compile_program(
         opts,
     )?;
 
-    // ── Build protocol graph from protocol declarations ────────────────
-    // ── Protocol contract enforcement via SMT ──────────────────────────
-    // 2026-07-23: For each protocol declaration with a contract, prove
-    // the invariant holds using the SMT solver. If unprovable, deny.
-    // Also validate that all CastTo/CastFrom have bindings.
-    for item in &items {
-        if let briev_compiler::ast::TopLevel::ProtocolDef(pd) = item {
-            // Validate bindings exist on all CastTo/CastFrom edges
-            for edge in &pd.cast_edges {
-                if edge.binding.is_none() {
-                    return Err(format!(
-                        "protocol '{}': {} must have a binding (e.g., CastTo(#target) = fn(#L))",
-                        pd.name,
-                        match edge.direction {
-                            briev_compiler::ast::top::CastDirection::CastTo => "CastTo",
-                            briev_compiler::ast::top::CastDirection::CastFrom => "CastFrom",
-                        }
-                    ));
-                }
-            }
-            // Validate contract if present
-            if let Some(ref contract) = pd.contract {
-                let pre = &contract.pre_condition;
-                let post = &contract.post_condition;
-                let params = vec![("Self".to_string(), briev_compiler::ast::Type::int())];
-                if let Err(errs) = briev_compiler::proof_engine::prove_contract(
-                    pre,
-                    post,
-                    &params,
-                    contract.explicit,
-                ) {
-                    return Err(format!(
-                        "protocol contract violation in '{}': {:?}",
-                        pd.name, errs
-                    ));
-                }
-            }
-            // 2026-07-23: Round-trip proof — CastFrom(CastTo(x)) == x
-            if let Err(msg) =
-                briev_compiler::analysis::protocol_graph::verify_protocol_roundtrip(pd, &items)
-            {
-                return Err(msg);
-            }
-            // 2026-07-23: Cross-op equivalence proof
-            if let Err(msg) =
-                briev_compiler::analysis::protocol_graph::verify_crossop_equivalence(pd, &items)
-            {
-                return Err(msg);
-            }
-        }
-    }
-
-    // ── frgn? guard safety check ────────────────────────────────────
-    // 2026-07-25: Verify every frgn?/frgn!/frgn?! call is guarded by fn?.
-    briev_compiler::analysis::frgn_guard::check_frgn_guards(&items)
-        .map_err(|e| format!("frgn guard error:\n{}", e))?;
-
-    // ── Tautology check (Phase 4) ─────────────────────────────────────
-    // 2026-07-31: Reject functionally-always-true contracts at proof time.
-    // `[true][true]` and `0 == 0` constrain nothing and provide no
-    // optimization leverage. Parser stays permissive; proof is the gate.
-    for item in &items {
-        let contract: Option<&briev_compiler::ast::Contract> = match item {
-            briev_compiler::ast::TopLevel::Transaction(t) => Some(&t.contract),
-            briev_compiler::ast::TopLevel::Definition(d) => Some(&d.contract),
-            _ => None,
-        };
-        if let Some(c) = contract {
-            if let Some(err) = briev_compiler::proof_engine::detect_tautology(
-                &c.pre_condition,
-                &c.post_condition,
-                c.explicit,
-            ) {
-                let name = match item {
-                    briev_compiler::ast::TopLevel::Transaction(t) => t.name.clone(),
-                    briev_compiler::ast::TopLevel::Definition(d) => d.name.clone(),
-                    _ => "<unknown>".into(),
-                };
-                return Err(format!("tautological contract on '{}': {:?}", name, err));
-            }
-        }
-    }
-
-    // ── Body⇒post verification (--verify-bodies) ───────────────────
-    // 2026-11-11 (verify-bodies plan): prove each txn/defn body satisfies
-    // its own [pre][post] via symbolic execution over the body's paths. This
-    // is opt-in and off by default, so the historical consistency-only
-    // behaviour is unchanged without the flag.
-    // 2026-11-12 (C5): the strict profile proves bodies by default, so new code
-    // gets its contracts discharged without needing to know the flag exists.
+    validate_protocol_definitions(&items)?;
+    validate_frgn_call_guards(&items)?;
+    validate_contract_tautologies(&items)?;
     if opts.verify_bodies || strict_profile {
-        // 2026-11-12 (C6): state which compiler produced these verdicts. A stale
-        // binary behaves like an older prover, which is indistinguishable from a
-        // feature not working — say so rather than let it pass silently.
-        match crate::run_freshness_check() {
-            Ok(()) => eprintln!(
-                "info: --verify-bodies: brievc {} (fresh build)",
-                env!("CARGO_PKG_VERSION")
-            ),
-            Err(stale) => eprintln!("warning: --verify-bodies: {stale}"),
-        }
-        let proof_bits = match opts.backend {
-            BackendKind::Llvm => {
-                configure_llvm_target(opts, LlvmBackend::new().with_int_bits(opts.int_bits))
-                    .ctx
-                    .int_bits
-            }
-            // Other backends do not yet have a refinement to this word model.
-            _ => 0,
-        };
-        let report = briev_compiler::analysis::verify_bodies::verify_bodies_in_universe(
-            &items, &universe, proof_bits,
-        );
-        // 2026-11-17 (skip-origin reporting): the report is emitted once per
-        // declaration **per compilation unit**, and `std/iterator.bv` is
-        // prelude-injected into every native unit. So a corpus total counts 25
-        // prelude declarations ~80 times, and reading it as "unmodelled program
-        // surface" overstated the work by two orders of magnitude. Attribute
-        // every entry to the file or to an import so the numbers can be read
-        // honestly.
-        //
-        // Name-based on purpose: `resolver.item_origins` is indexed against the
-        // resolver's OUTPUT and `items` is mutated five times afterwards, and
-        // `Span` carries no file identity. The root's own names must be captured
-        // before `resolve_imports` — see the capture above.
-        let origin_table = briev_compiler::analysis::verify_bodies::OriginTable::new(
-            own_decl_names,
-            resolver.imported_decl_names(),
-        );
-        // Advisory: supported bodies the prover could not decide. Never a
-        // failure — only concrete counterexamples fail the build.
-        for line in &report.unproven {
-            eprintln!("warning: --verify-bodies could not prove: {line}");
-        }
-        // "Not proved" and "never examined" are different answers; say which.
-        for line in &report.skipped {
-            eprintln!("info: --verify-bodies skipped: {line}");
-        }
-        // Say how much of the above is this file's own surface. The wording is
-        // deliberately `--verify-bodies: … skipped`, NOT `--verify-bodies
-        // skipped:` — the corpus runner counts the per-declaration lines by that
-        // exact prefix, and a summary that silently matched it would double every
-        // downstream count. That is the bug class this reporting change exists to
-        // fix, so it must not introduce one.
-        let (own_proven, _) = origin_table.count(&report.proven);
-        let (own_skipped, _) = origin_table.count(&report.skipped);
-        eprintln!(
-            "info: --verify-bodies: {} proven ({} own), {} skipped ({} own)",
-            report.proven.len(),
-            own_proven,
-            report.skipped.len(),
-            own_skipped
-        );
-        // 2026-11-12 (standalone roadmap C1): a machine-readable report. Written
-        // before the failure return so a violating build still produces one —
-        // that is exactly when a tool needs the detail.
-        if let Some(path) = &opts.verify_report {
-            let json = serde_json::to_string_pretty(&report.to_json_with_origins(&origin_table))
-                .map_err(|e| format!("cannot serialise the verify report: {e}"))?;
-            std::fs::write(path, json)
-                .map_err(|e| format!("cannot write verify report '{path}': {e}"))?;
-        }
-        if !report.violated.is_empty() {
-            return Err(format!("--verify-bodies:\n{}", report.violated.join("\n")));
-        }
+        verify_body_contracts(
+            opts,
+            &items,
+            &universe,
+            BodyVerifyOrigins {
+                own: &own_decl_names,
+                imported: &imported_decl_names,
+            },
+            true,
+        )?;
     }
-
-    // ── Watchdog contract checks (Phase C4) ──────────────────────────
-    // 2026-08-01: wire the trigger->handler watchdog analysis into the
-    // pipeline, and validate the `-> handler(val)` on-fire callback (the
-    // handler must exist and be callable with the last computed value).
-    let watchdog_errors = briev_compiler::analysis::watchdog::analyze_dual(&items);
-    if !watchdog_errors.is_empty() {
-        let msgs: Vec<String> = watchdog_errors.iter().map(|e| e.to_string()).collect();
-        return Err(format!("watchdog errors:\n{}", msgs.join("\n")));
-    }
-    briev_compiler::analysis::watchdog::check_on_fire_handlers_dual(&items)
-        .map_err(|e| format!("watchdog error:\n{}", e))?;
-
-    // ── Protocol round-trip verification ──────────────────────────────
-    briev_compiler::protocol_verify::verify_roundtrips(&items, &universe)?;
+    validate_watchdogs_and_roundtrips(&items, &universe)?;
 
     emit_beast_snapshot(
         file_path,
@@ -726,7 +428,14 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    pm.run_ast(StageKind::Verified, &mut items, &mut universe)?;
+    if pm.run_ast_with_edits(StageKind::Verified, &mut items, &mut universe)? {
+        revalidate_after_late_stage(
+            &late_validation,
+            StageKind::Verified,
+            &mut items,
+            &mut universe,
+        )?;
+    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Verify,
@@ -740,66 +449,9 @@ fn compile_program(
     // 2026-07-26: Convert constant-bounds Expr::Slice to direct array access.
     briev_compiler::analysis::narrow_slice::narrow_slices(&mut items);
 
-    // ── Escape-hatch veto (2026-12-10, W3′) ──────────────────────────────
-    // The ownership scheduler DERIVES which allocations escape. `Free#` is the
-    // disclosed escape from that scheduler, and where it contradicts the
-    // derivation the program has a use-after-free — the taxonomy's error arm
-    // (docs/architecture/keyword-taxonomy.md §5, plan
-    // .opencode/plans/2026-12-10-w3-escape-hatch-veto.md). This runs BEFORE the
-    // strategy pass, which owns the Alloc# stamps.
-    let escape_frees = briev_compiler::analysis::allocation::free_of_escaping_allocs(&mut items);
-    if !escape_frees.is_empty() {
-        let mut detail = String::new();
-        for hit in &escape_frees {
-            detail.push_str(&format!(
-                "\n  {}: `{}` {}",
-                hit.function,
-                hit.value,
-                hit.escape.describe()
-            ));
-        }
-        return Err(format!(
-            "use-after-free: {} allocation(s) are freed after they escape{detail}\n\
-             \n\
-             why: the program returns or stores the value, so the `Free#` hands the \
-             caller a pointer into freed memory\n\
-             fix: remove the `Free#` — the returned/stored value owns that \
-             allocation. If the value really is scratch, copy out of it first \
-             and free that copy instead.",
-            escape_frees.len()
-        ));
-    }
+    validate_escape_frees(&mut items)?;
 
-    // ── Allocation strategy analysis ──────────────────────────────────
-    let alloc_strategies =
-        briev_compiler::analysis::allocation::analyze_alloc_strategies(&mut items);
-    // 2026-07-27: Compute transitive arena need from the same allocation walk.
-    // This determines which functions need the 64KB arena buffer. When empty,
-    // arena fields in %State and all arena init/fini calls are skipped — saving
-    // 64KB malloc and 24 bytes of %State for benchmarks with no Alloc# calls.
-    let needs_arena = briev_compiler::analysis::allocation::analyze_arena_need(&mut items);
-
-    // ── Thread gate (2026-11-15, thread-assignment plan) ──────────────────
-    // `on thread <N>` binds a node to a reactor worker, and different workers
-    // really do run concurrently. The gate therefore reasons about what each
-    // pinned node does *through its callees* (`analyze_resource_effects`), not
-    // just what its own body spells out: the stdlib print lane mutates
-    // `stdout_fill`, which no node body mentions. It runs here, after the
-    // effect summary and arena need exist, so there is exactly one definition
-    // of both.
-    let resources =
-        briev_compiler::analysis::resource_effects::analyze_resource_effects(&items, &needs_arena);
-    let thread_gate = briev_compiler::analysis::thread_plan::run_thread_gate(&items, &resources);
-    if !thread_gate.errors.is_empty() {
-        return Err(format!(
-            "thread gate:\n  {}",
-            thread_gate.errors.join("\n  ")
-        ));
-    }
-    for warning in &thread_gate.warnings {
-        eprintln!("warning: {warning}");
-    }
-    let thread_plan = thread_gate.plan;
+    let mut allocation_facts = analyze_allocation_and_threads(&mut items)?;
 
     emit_beast_snapshot(
         file_path,
@@ -809,7 +461,16 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    pm.run_ast(StageKind::Allocated, &mut items, &mut universe)?;
+    if pm.run_ast_with_edits(StageKind::Allocated, &mut items, &mut universe)? {
+        revalidate_after_late_stage(
+            &late_validation,
+            StageKind::Allocated,
+            &mut items,
+            &mut universe,
+        )?;
+        allocation_facts = analyze_allocation_and_threads(&mut items)
+            .map_err(|error| late_stage_error(StageKind::Allocated, file_path, error))?;
+    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Alloc,
@@ -819,27 +480,7 @@ fn compile_program(
         opts,
     )?;
 
-    // ── Dangling pointer detection ────────────────────────────────────
-    // 2026-07-31: provenance warning → HARD compile error (memory-by-proof,
-    // Phase D). The type system already rejects `&local` → Ptr<Int> escapes
-    // (PtrConst), but this layer is the defense-in-depth: if a provenance gap
-    // appears (a future pointer form that slips past PtrConst inference), the
-    // program is denied at compile time instead of dereferencing a dead stack
-    // address.
-    use briev_compiler::analysis::provenance::{check_dangling_ptrs, collect_local_names};
-    for item in &items {
-        if let briev_compiler::ast::TopLevel::Transaction(txn) = item {
-            let local_names = collect_local_names(&txn.body, &txn.parameters);
-            let warnings = check_dangling_ptrs(&txn.body, &local_names);
-            if !warnings.is_empty() {
-                return Err(format!(
-                    "dangling pointer error in '{}':\n{}",
-                    txn.name,
-                    warnings.join("\n")
-                ));
-            }
-        }
-    }
+    validate_dangling_pointers(&items)?;
 
     emit_beast_snapshot(
         file_path,
@@ -849,7 +490,18 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    pm.run_ast(StageKind::Provenanced, &mut items, &mut universe)?;
+    if pm.run_ast_with_edits(StageKind::Provenanced, &mut items, &mut universe)? {
+        revalidate_after_late_stage(
+            &late_validation,
+            StageKind::Provenanced,
+            &mut items,
+            &mut universe,
+        )?;
+        allocation_facts = analyze_allocation_and_threads(&mut items)
+            .map_err(|error| late_stage_error(StageKind::Provenanced, file_path, error))?;
+        validate_dangling_pointers(&items)
+            .map_err(|error| late_stage_error(StageKind::Provenanced, file_path, error))?;
+    }
     emit_beast_snapshot(
         file_path,
         BeastStage::Provenance,
@@ -858,6 +510,17 @@ fn compile_program(
         &universe,
         opts,
     )?;
+    if deferred_guard_lowering {
+        // Allocation IDs belong to the body that will be emitted. Stamping
+        // them again also covers calls removed by the final guard proof.
+        briev_compiler::pipeline::check_types(
+            &mut items,
+            &universe,
+            late_validation.isr_mechanism,
+            file_path.ends_with(".ebv"),
+        )?;
+        allocation_facts = analyze_allocation_and_threads(&mut items)?;
+    }
     emit_hir_snapshot(file_path, "prov", &items, opts)?;
 
     // 2026-07-16: P4 — Collect extra objects from ForeignBinding FromSpec paths
@@ -1077,9 +740,9 @@ fn compile_program(
             imported: resolver.accelerated_module.is_some(),
         },
         opts,
-        alloc_strategies,
-        needs_arena,
-        thread_plan,
+        allocation_facts.alloc_strategies,
+        allocation_facts.needs_arena,
+        allocation_facts.thread_plan,
         resolved_frgns,
         enable_module_init,
         &mut web_layout,
@@ -1655,21 +1318,495 @@ fn compile_program(
         println!("=== End Expansion Traces ===");
     }
 
+
     Ok(())
 }
 
-/// Type-check only: don't generate code.
+// ── Late-stage validation helpers ────────────────────────────────────────
+// 2026-12-15: late plugin stages can edit typed bodies. Each helper below is
+// shared by the normal pipeline point and by post-edit revalidation so the
+// same rule and diagnostic cannot drift between the two callers.
 
-/// 2026-08-09 (Phase 13, SPEC 22.6): `briev check file.dbv|file.dbvl` — parse a
-/// Data Briev document and validate it against its asserted schemas. A `.dbvl`
-/// file uses the line-oriented parser (offsets tracked); `.dbv` the structured
-/// parser. The document is not a Briev program — it never enters the .bv
-/// pipeline.
+// 2026-08-04: unreachable code after a terminating term must be diagnosed on
+// the typed AST, before the backend sees semantics the interpreter unwinds.
+fn validate_termination(items: &[TopLevel]) -> Result<(), String> {
+    let (errors, warnings) = briev_compiler::analysis::termination::analyze_all(items);
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!("termination errors:\n{}", errors.join("\n")))
+}
 
-/// Build the plugin manager for a given file and opts.
-/// 2026-07-15: Phase 2 — Discovers system plugins, applies per-extension
-/// filtering, and applies CLI overrides. The caller then runs stages at
-/// the appropriate pipeline points.
+// 2026-08-22 (SPEC §3.2): the .s strict profile promotes representation
+// fallbacks to hard errors and writes the trust-boundary report on success.
+fn validate_strict_profile(
+    file_path: &str,
+    items: &[TopLevel],
+    strict_profile: bool,
+    write_report: bool,
+) -> Result<(), String> {
+    if !strict_profile {
+        return Ok(());
+    }
+    let mc = briev_compiler::macros::memcheck::run_memcheck(items);
+    briev_compiler::analysis::strict::enforce(items, &mc)?;
+    if !write_report {
+        return Ok(());
+    }
+    let report = briev_compiler::analysis::strict::render_report(items, &mc);
+    let report_path = std::path::Path::new(file_path).with_extension("report.txt");
+    std::fs::write(&report_path, &report).map_err(|e| {
+        format!(
+            "cannot write the `.s` verification report to {}: {}",
+            report_path.display(),
+            e
+        )
+    })?;
+    eprintln!("[.s] verification report: {}", report_path.display());
+    Ok(())
+}
+
+// Task/object linearity, spawn-pool bounds and the LLVM task ABI are global
+// acceptance gates. Keep them in one helper so a late edit cannot skip them.
+fn validate_task_ownership_gates(
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+    opts: &BuildOptions,
+) -> Result<(), String> {
+    let task_errors = briev_compiler::analysis::task_linear::analyze(items);
+    if !task_errors.is_empty() {
+        return Err(format!("task handle errors:\n{}", task_errors.join("\n")));
+    }
+    let obj_errors = briev_compiler::analysis::obj_linear::analyze(items);
+    if !obj_errors.is_empty() {
+        return Err(format!("linear object errors:\n{}", obj_errors.join("\n")));
+    }
+    let (_, _, spawn_errors, _) = briev_compiler::analysis::spawn_pool::analyze(items);
+    if !spawn_errors.is_empty() {
+        return Err(format!("spawn pool errors:\n{}", spawn_errors.join("\n")));
+    }
+    if !matches!(opts.backend, BackendKind::Llvm | BackendKind::Webstack) {
+        return Ok(());
+    }
+    let abi_errors =
+        briev_compiler::analysis::task_segments::collect_task_abi_errors(items, universe);
+    if abi_errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!("task ABI errors:\n{}", abi_errors.join("\n")))
+}
+
+// These rewrites encode typed source semantics before backend dispatch; a late
+// edit that introduces `+` on strings or a boundary cast must go through them.
+fn apply_typed_rewrites(items: &mut [TopLevel], universe: &TypeUniverse) {
+    // 2026-08-03: `+` is string concat for String/Blob operands — rewrite
+    // BinaryOp(Add) → Concat on the typed AST so the backend dispatches the
+    // concat emitter (String operands are boxed to i64 before the binary op).
+    briev_compiler::analysis::string_concat::rewrite_plus_concat(items, universe);
+    // 2026-08-03: same-category representation casts (`CStr as String`) become
+    // the graph-resolved binding calls (cstr_to_briev / str_to_c) — Briev's
+    // boxing loses the boundary type at codegen, so the marshalling decision
+    // (the casting graph's minimal path) is made on the typed AST.
+    briev_compiler::analysis::boundary_marshalling::rewrite_boundary_marshalling(items, universe);
+}
+
+// Rule #21 (no implicit concurrency), causal liveness, and the static
+// hold-law gate all inspect typed bodies. A late body edit invalidates them.
+fn validate_reactive_laws(
+    items: &[TopLevel],
+    opts: &BuildOptions,
+    explain: bool,
+) -> Result<(), String> {
+    let causal = briev_compiler::analysis::causality::run(items);
+    if explain && opts.explain_causality {
+        for line in briev_compiler::analysis::causality::explain(&causal) {
+            eprintln!("causality: {line}");
+        }
+    }
+    if !causal.refusals.is_empty() {
+        return Err(format!(
+            "reactive liveness:\n  {}",
+            causal.refusals.join("\n  ")
+        ));
+    }
+    let gate_errors = briev_compiler::analysis::concurrency_gate::run_concurrency_gate(items);
+    if !gate_errors.is_empty() {
+        return Err(format!("concurrency gate:\n  {}", gate_errors.join("\n  ")));
+    }
+    let when_errors = briev_compiler::analysis::hold_law::run_hold_law_check(items);
+    if when_errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!("hold-law gate:\n  {}", when_errors.join("\n  ")))
+}
+
+// Protocol declarations must bind every cast edge, prove their contract,
+// and preserve round-trip and cross-op equivalence.
+fn validate_protocol_binding_edges(
+    pd: &briev_compiler::ast::top::ProtocolDef,
+) -> Result<(), String> {
+    for edge in &pd.cast_edges {
+        if edge.binding.is_some() {
+            continue;
+        }
+        return Err(format!(
+            "protocol '{}': {} must have a binding (e.g., CastTo(#target) = fn(#L))",
+            pd.name,
+            match edge.direction {
+                briev_compiler::ast::top::CastDirection::CastTo => "CastTo",
+                briev_compiler::ast::top::CastDirection::CastFrom => "CastFrom",
+            }
+        ));
+    }
+    Ok(())
+}
+
+fn validate_protocol_contract(
+    pd: &briev_compiler::ast::top::ProtocolDef,
+) -> Result<(), String> {
+    let Some(contract) = &pd.contract else {
+        return Ok(());
+    };
+    let params = vec![("Self".to_string(), briev_compiler::ast::Type::int())];
+    briev_compiler::proof_engine::prove_contract(
+        &contract.pre_condition,
+        &contract.post_condition,
+        &params,
+        contract.explicit,
+    )
+    .map_err(|errs| format!("protocol contract violation in '{}': {:?}", pd.name, errs))
+}
+
+// 2026-07-23: every protocol cast edge has a binding, every declared contract
+// is proved, and the graph preserves round-trips and cross-op equivalence.
+fn validate_protocol_definitions(items: &[TopLevel]) -> Result<(), String> {
+    for item in items {
+        let TopLevel::ProtocolDef(pd) = item else {
+            continue;
+        };
+        validate_protocol_binding_edges(pd)?;
+        validate_protocol_contract(pd)?;
+        briev_compiler::analysis::protocol_graph::verify_protocol_roundtrip(pd, items)?;
+        briev_compiler::analysis::protocol_graph::verify_crossop_equivalence(pd, items)?;
+    }
+    Ok(())
+}
+
+// 2026-07-25: every frgn?/frgn!/frgn?! call must sit behind fn?.
+fn validate_frgn_call_guards(items: &[TopLevel]) -> Result<(), String> {
+    briev_compiler::analysis::frgn_guard::check_frgn_guards(items)
+        .map_err(|e| format!("frgn guard error:\n{e}"))
+}
+
+// 2026-07-31: functionally-always-true contracts constrain nothing and are
+// rejected at proof time; the parser stays permissive and the proof gates.
+fn validate_contract_tautologies(items: &[TopLevel]) -> Result<(), String> {
+    for item in items {
+        let (name, contract) = match item {
+            TopLevel::Transaction(t) => (t.name.as_str(), &t.contract),
+            TopLevel::Definition(d) => (d.name.as_str(), &d.contract),
+            _ => continue,
+        };
+        let Some(err) = briev_compiler::proof_engine::detect_tautology(
+            &contract.pre_condition,
+            &contract.post_condition,
+            contract.explicit,
+        ) else {
+            continue;
+        };
+        return Err(format!("tautological contract on '{name}': {err:?}"));
+    }
+    Ok(())
+}
+
+// 2026-11-11: body -> post verification is opt-in and off by default; the
+// strict profile enables it. 2026-11-12: disclose the compiler freshness so a
+// stale binary cannot masquerade as an older prover. 2026-11-17: attribute
+// each verdict to the root file or an import, by name captured before merges.
+struct BodyVerifyOrigins<'a> {
+    own: &'a HashSet<String>,
+    imported: &'a HashSet<String>,
+}
+
+fn verify_body_contracts(
+    opts: &BuildOptions,
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+    origins: BodyVerifyOrigins<'_>,
+    announce: bool,
+) -> Result<(), String> {
+    let proof_bits = match opts.backend {
+        BackendKind::Llvm => configure_llvm_target(opts, LlvmBackend::new().with_int_bits(opts.int_bits))
+            .ctx
+            .int_bits,
+        _ => 0,
+    };
+    let report =
+        briev_compiler::analysis::verify_bodies::verify_bodies_in_universe(items, universe, proof_bits);
+    let origin_table = briev_compiler::analysis::verify_bodies::OriginTable::new(
+        origins.own.clone(),
+        origins.imported.clone(),
+    );
+    if announce {
+        match crate::run_freshness_check() {
+            Ok(()) => eprintln!(
+                "info: --verify-bodies: brievc {} (fresh build)",
+                env!("CARGO_PKG_VERSION")
+            ),
+            Err(stale) => eprintln!("warning: --verify-bodies: {stale}"),
+        }
+        for line in &report.unproven {
+            eprintln!("warning: --verify-bodies could not prove: {line}");
+        }
+        for line in &report.skipped {
+            eprintln!("info: --verify-bodies skipped: {line}");
+        }
+        let (own_proven, _) = origin_table.count(&report.proven);
+        let (own_skipped, _) = origin_table.count(&report.skipped);
+        eprintln!(
+            "info: --verify-bodies: {} proven ({} own), {} skipped ({} own)",
+            report.proven.len(),
+            own_proven,
+            report.skipped.len(),
+            own_skipped
+        );
+    }
+    if let Some(path) = &opts.verify_report {
+        let json = serde_json::to_string_pretty(&report.to_json_with_origins(&origin_table))
+            .map_err(|e| format!("cannot serialise the verify report: {e}"))?;
+        std::fs::write(path, json)
+            .map_err(|e| format!("cannot write verify report '{path}': {e}"))?;
+    }
+    if report.violated.is_empty() {
+        return Ok(());
+    }
+    Err(format!("--verify-bodies:\n{}", report.violated.join("\n")))
+}
+
+// 2026-08-01: watchdog trigger/handler checks and on-fire callbacks run with
+// the protocol round-trip proof, and must see any late AST edit.
+fn validate_watchdogs_and_roundtrips(
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+) -> Result<(), String> {
+    let watchdog_errors = briev_compiler::analysis::watchdog::analyze_dual(items);
+    if !watchdog_errors.is_empty() {
+        let msgs: Vec<String> = watchdog_errors.iter().map(|e| e.to_string()).collect();
+        return Err(format!("watchdog errors:\n{}", msgs.join("\n")));
+    }
+    briev_compiler::analysis::watchdog::check_on_fire_handlers_dual(items)
+        .map_err(|e| format!("watchdog error:\n{e}"))?;
+    briev_compiler::protocol_verify::verify_roundtrips(items, universe)
+}
+
+struct AllocationThreadFacts {
+    alloc_strategies: HashMap<usize, briev_compiler::backend::llvm::AllocStrategy>,
+    needs_arena: HashSet<String>,
+    thread_plan: briev_compiler::analysis::thread_plan::ThreadPlan,
+}
+
+// 2026-07-27: arena need is derived from the same allocation walk. 2026-11-15:
+// thread pins are checked through callees' resource effects, after arena need
+// exists, so there is exactly one definition of both facts.
+fn analyze_allocation_and_threads(
+    items: &mut [TopLevel],
+) -> Result<AllocationThreadFacts, String> {
+    let alloc_strategies = briev_compiler::analysis::allocation::analyze_alloc_strategies(items);
+    let needs_arena = briev_compiler::analysis::allocation::analyze_arena_need(items);
+    let resources =
+        briev_compiler::analysis::resource_effects::analyze_resource_effects(items, &needs_arena);
+    let gate = briev_compiler::analysis::thread_plan::run_thread_gate(items, &resources);
+    if !gate.errors.is_empty() {
+        return Err(format!("thread gate:\n  {}", gate.errors.join("\n  ")));
+    }
+    for warning in &gate.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(AllocationThreadFacts {
+        alloc_strategies,
+        needs_arena,
+        thread_plan: gate.plan,
+    })
+}
+
+// 2026-12-10 (W3'): `Free#` is the disclosed escape from derived ownership.
+// Freeing an allocation that escapes is a use-after-free, never a warning.
+fn validate_escape_frees(items: &mut [TopLevel]) -> Result<(), String> {
+    let escape_frees = briev_compiler::analysis::allocation::free_of_escaping_allocs(items);
+    if escape_frees.is_empty() {
+        return Ok(());
+    }
+    let mut detail = String::new();
+    for hit in &escape_frees {
+        detail.push_str(&format!(
+            "\n  {}: `{}` {}",
+            hit.function,
+            hit.value,
+            hit.escape.describe()
+        ));
+    }
+    Err(format!(
+        "use-after-free: {} allocation(s) are freed after they escape{detail}\n\
+         \n\
+         why: the program returns or stores the value, so the `Free#` hands the \
+         caller a pointer into freed memory\n\
+         fix: remove the `Free#` — the returned/stored value owns that \
+         allocation. If the value really is scratch, copy out of it first \
+         and free that copy instead.",
+        escape_frees.len()
+    ))
+}
+
+// 2026-07-31: provenance gaps are hard errors (defense in depth behind
+// PtrConst): storing &local in state would outlive the stack frame.
+fn validate_dangling_pointers(items: &[TopLevel]) -> Result<(), String> {
+    use briev_compiler::analysis::provenance::{check_dangling_ptrs, collect_local_names};
+    for item in items {
+        let TopLevel::Transaction(txn) = item else {
+            continue;
+        };
+        let local_names = collect_local_names(&txn.body, &txn.parameters);
+        let warnings = check_dangling_ptrs(&txn.body, &local_names);
+        if warnings.is_empty() {
+            continue;
+        }
+        return Err(format!(
+            "dangling pointer error in '{}':\n{}",
+            txn.name,
+            warnings.join("\n")
+        ));
+    }
+    Ok(())
+}
+
+// A late edit can introduce backend operations or change type declarations.
+// Reapply the same target normalization used for the initial revision.
+fn normalize_for_backend(
+    items: &mut Vec<TopLevel>,
+    universe: &mut TypeUniverse,
+    backend: BackendKind,
+    int_bits: u64,
+) -> Result<(), String> {
+    match backend {
+        BackendKind::Llvm | BackendKind::Gpu => {
+            briev_compiler::backend::llvm::normalizer::normalize(items, universe, int_bits)?;
+        }
+        BackendKind::Circt => {
+            briev_compiler::backend::circt::normalizer::normalize(items, universe, int_bits)?;
+        }
+        BackendKind::Electronics => {
+            // Electronics backend has no normalization pass — AST is consumed directly.
+        }
+        BackendKind::Webstack => {
+            // Webstack is always wasm32 (32-bit pointers)
+            briev_compiler::backend::webstack::normalizer::normalize(items, universe, 32)?;
+        }
+        BackendKind::Spirv | BackendKind::Ptx => {
+            // The PTX tier reuses the SPIR-V normalizer + accel analysis:
+            // same frontend-driven kernel selection, different emitter.
+            briev_compiler::backend::spirv::normalizer::prepare(items, universe, int_bits)?;
+        }
+        BackendKind::Vm => {
+            // 2026-08-10: VM is untyped but the universe must be populated
+            // uniformly — minimal shared registration, nothing backend-specific.
+            briev_compiler::backend::vm::normalizer::normalize(items, universe, int_bits)?;
+        }
+        BackendKind::Bad => {
+            // 2026-09-21 (bad-dialect plan): .bad never enters the .bv
+            // pipeline — pure assembly, own parser/backend. Compiled via
+            // `brievc bad <file.bad>`; this arm exists only to keep the
+            // BackendKind match exhaustive.
+        }
+    }
+    Ok(())
+}
+
+struct LateValidationContext<'a> {
+    file_path: &'a str,
+    source: &'a str,
+    opts: &'a BuildOptions,
+    strict_profile: bool,
+    write_strict_report: bool,
+    elaborated_software_hold: bool,
+    isr_mechanism: Option<&'a str>,
+    own_decl_names: &'a HashSet<String>,
+    imported_decl_names: &'a HashSet<String>,
+}
+
+fn late_stage_error(stage: StageKind, file_path: &str, error: String) -> String {
+    format!("after {stage:?} plugin edits in {file_path}:\n{error}")
+}
+
+fn revalidate_after_late_stage(
+    ctx: &LateValidationContext<'_>,
+    stage: StageKind,
+    items: &mut Vec<TopLevel>,
+    universe: &mut TypeUniverse,
+) -> Result<(), String> {
+    revalidate_late_stage_checks(ctx, stage, items, universe)
+        .map_err(|error| late_stage_error(stage, ctx.file_path, error))
+}
+
+fn revalidate_late_stage_checks(
+    ctx: &LateValidationContext<'_>,
+    stage: StageKind,
+    items: &mut Vec<TopLevel>,
+    universe: &mut TypeUniverse,
+) -> Result<(), String> {
+    briev_compiler::pipeline::validate_late_hold_edits(
+        items,
+        ctx.file_path,
+        ctx.elaborated_software_hold,
+    )?;
+    let mut refreshed = TypeUniverse::new();
+    briev_compiler::backend::register_types::register_typedefs(items, &mut refreshed, ctx.opts.int_bits)?;
+    briev_compiler::pipeline::check_types_before_guard_lowering(
+        items,
+        &refreshed,
+        ctx.isr_mechanism,
+        ctx.file_path.ends_with(".ebv"),
+    )?;
+    briev_compiler::hardware_validator::HardwareValidator::enforce_silicon(
+        ctx.file_path, items, ctx.source,
+    )?;
+    validate_termination(items)?;
+    validate_strict_profile(ctx.file_path, items, ctx.strict_profile, ctx.write_strict_report)?;
+    validate_task_ownership_gates(items, &refreshed, ctx.opts)?;
+    apply_typed_rewrites(items, &refreshed);
+    validate_reactive_laws(items, ctx.opts, false)?;
+    normalize_for_backend(items, &mut refreshed, ctx.opts.backend, ctx.opts.int_bits)?;
+    *universe = refreshed;
+    if !matches!(
+        stage,
+        StageKind::Verified | StageKind::Allocated | StageKind::Provenanced
+    ) {
+        return Ok(());
+    }
+    validate_protocol_definitions(items)?;
+    validate_frgn_call_guards(items)?;
+    validate_contract_tautologies(items)?;
+    if ctx.opts.verify_bodies || ctx.strict_profile {
+        verify_body_contracts(
+            ctx.opts,
+            items,
+            universe,
+            BodyVerifyOrigins {
+                own: ctx.own_decl_names,
+                imported: ctx.imported_decl_names,
+            },
+            false,
+        )?;
+    }
+    validate_watchdogs_and_roundtrips(items, universe)?;
+    if matches!(stage, StageKind::Allocated | StageKind::Provenanced) {
+        briev_compiler::analysis::narrow_slice::narrow_slices(items);
+        validate_escape_frees(items)?;
+    }
+    Ok(())
+}
 
 /// Code generation: dispatch to the selected backend, run Post/Back
 /// plugin IR stages, and return (output_text, extension).

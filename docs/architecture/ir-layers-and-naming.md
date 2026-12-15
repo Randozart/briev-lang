@@ -136,6 +136,13 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   Typed. The first check uses an elaborated copy when a law is present.
   Plugins edit the authored bodies and laws, and an edit invalidates the
   copy. The final typecheck sees the regenerated writes.
+- The late AST stages (`Normalized`, `Verified`, `Allocated`, `Provenanced`)
+  can still edit the live AST. Build rebuilds the type universe and repeats
+  typing, normalization and the semantic checks preceding the edited stage.
+  Guard elimination waits until the final editable revision if a late AST
+  callback is scheduled. Edits to programs with software hold assignments
+  belong at Typed or earlier, where the maintained writes can be derived
+  again. See the [plugin stage contract](features/plugins.md#pipeline-stages).
 - Verification: an end-to-end test compiles a program with an inline
   `$(Generated)` `Ir$` rewrite and asserts the emitted `.ll` changed; a
   `$(Typed)` `EmitInfo$` proves live-AST stage execution. See

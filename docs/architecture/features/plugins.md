@@ -65,6 +65,17 @@ Tag$("import") .First$() .Before$() .Insert$(Import$("std/x.bv"))
 | `$(Optimized)` | `plugins/optimized/` | IR text (`Ir$`) | Optimized IR |
 | `$(Linked)` | `plugins/linked/` | Binary path (`Bin$`) | Compiled binary |
 
+A late AST-stage plugin (`Normalized`, `Verified`, `Allocated`, `Provenanced`)
+can edit the live program. An edit triggers type checking and target
+normalization on a rebuilt type universe. Build repeats the semantic checks
+the program has already passed, including body verification when enabled.
+It refreshes allocation, thread and provenance facts before they are used.
+When a late AST callback is scheduled, guard elimination waits for the final
+editable revision so an earlier proof cannot erase a branch that an edit
+makes reachable. Programs with software `hold` assignments must make
+program edits at `Typed` or earlier, where the compiler can rederive the
+maintained writes.
+
 ### Stage Priority
 
 The `@` syntax sets execution priority (lower number = earlier):
