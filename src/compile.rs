@@ -32,7 +32,7 @@ pub use briev_compiler::pipeline::{
     compile_to_typed,
 };
 use briev_compiler::pipeline::{
-    CompiledView, ViewMountSpecs, build_plugin_manager, check_types, compile_view,
+    CompiledView, TypedPluginBoundary, ViewMountSpecs, build_plugin_manager, compile_view,
     effective_view_html, evaluate_pending_comptime, lex_for_path, load_target_config,
     parse_with_warnings, preprocess_source_for_path, resolve_bind_routes, resolve_comptime_refs,
     view_external_roots, view_root_signals,
@@ -544,12 +544,6 @@ fn compile_program(
     // parameters per call-site arity before typecheck (SPEC §9.1).
     // Additive: appends instantiations + retargets call sites.
     briev_compiler::analysis::variadic_specialize::specialize_variadic(&mut items)?;
-    // 2026-10-15 (lifecycle laws): `hold G { endprogram; }` lowers to a
-    // reactive monitor txn before typecheck; reside laws stay for the
-    // termination pass. This pipeline (compile.rs) is the BUILD path the
-    // CLI drives — pipeline.rs::compile_to_typed carries the same lowering
-    // (the three-pipeline divergence discipline this file's stage block
-    // documents).
     // 2026-09-17 (plan 2026-09-17-row-2d-index-desugar): `a[i, j]` markers
     // → 1D row-major arithmetic. MUST run before check_types (the marker is
     // a parse artifact, not a resolvable call) and before every analysis —
@@ -594,16 +588,6 @@ fn compile_program(
         }
     }
     let mut universe = TypeUniverse::new();
-    // 2026-09-26 (E15): register the declared typedefs BEFORE the typecheck —
-    // imports (the electronics stdlib's Volt/Amp/Ohm) were previously absent
-    // from the typechecker's universe, so quantity comparisons against their
-    // fields could not admit numeral literals there. Same registration the
-    // backend normalizers run; idempotent (types.insert overwrite).
-    briev_compiler::backend::register_types::register_typedefs(
-        &items,
-        &mut universe,
-        opts.int_bits,
-    )?;
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).
     let check_isr_mechanism = opts
@@ -626,12 +610,28 @@ fn compile_program(
                 .and_then(|e| e.target_triple.clone())
                 .and_then(|t| briev_compiler::config_tuning::target_settings_for(&t).isr_mechanism)
         });
-    check_types(
-        &mut items,
+    let typed = TypedPluginBoundary::new(file_path, check_isr_mechanism.as_deref(), opts.int_bits)
+        .prepare(&mut items, &mut universe)?;
+    // ── Typed stage: AST transformation (after type check) ────────────
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::TypeCheck,
+        BeastPosition::Before,
+        &items,
         &universe,
-        check_isr_mechanism.as_deref(),
-        file_path.ends_with(".ebv"),
+        opts,
     )?;
+    typed.finish(&mut pm, &mut items, &mut universe)?;
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::TypeCheck,
+        BeastPosition::After,
+        &items,
+        &universe,
+        opts,
+    )?;
+    emit_hir_snapshot(file_path, "typed", &items, opts)?;
+
     // 2026-10-14 (fix/sbv-hardware-validator-gate): the `.sbv` (Silicon)
     // synthesizability gate — mirrors the `check`-path call in
     // src/pipeline.rs `parse_and_check` so acceptance never diverges between
@@ -639,15 +639,6 @@ fn compile_program(
     briev_compiler::hardware_validator::HardwareValidator::enforce_silicon(
         file_path, &items, &source,
     )?;
-    // 2026-10-15 (lifecycle laws): `hold G { endprogram; }` lowers to a
-    // reactive monitor txn; reside laws stay for the termination pass.
-    // AFTER typecheck deliberately: the monitor reuses the law's guard
-    // verbatim (laws are proof-checked), and a synthesized txn would trip
-    // the source-syntax contract requirement (explicit, non-tautological)
-    // that authored txns must satisfy. Both pipeline surfaces (this build
-    // path + pipeline.rs compile_to_typed/check_source_for) carry the same
-    // lowering — the divergence discipline this file's stage block records.
-    briev_compiler::analysis::lifecycle::lower_lifecycle_laws(&mut items);
     // 2026-08-04: term termination diagnostics — unreachable code after a
     // terminating `term <value>`/`term! <value>` and the bare-term-guard
     // hint. Runs here (typed AST, pre-normalizer) so the backend never sees
@@ -780,26 +771,6 @@ fn compile_program(
     if !when_errors.is_empty() {
         return Err(format!("hold-law gate:\n  {}", when_errors.join("\n  ")));
     }
-
-    // ── Typed stage: AST transformation (after type check) ────────────
-    emit_beast_snapshot(
-        file_path,
-        BeastStage::TypeCheck,
-        BeastPosition::Before,
-        &items,
-        &universe,
-        opts,
-    )?;
-    pm.run_ast(StageKind::Typed, &mut items, &mut universe)?;
-    emit_beast_snapshot(
-        file_path,
-        BeastStage::TypeCheck,
-        BeastPosition::After,
-        &items,
-        &universe,
-        opts,
-    )?;
-    emit_hir_snapshot(file_path, "typed", &items, opts)?;
 
     // ── Normalizer pass ───────────────────────────────────────────────
     // 2026-07-29: Pass int_bits for protocol-driven llvm_type resolution.

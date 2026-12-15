@@ -21,14 +21,21 @@
 //! a reside law declares intent. Closed hosted reactors may also exit at
 //! quiescence. This walk only checks for an explicit termination path.
 
-use crate::ast::{Contract, Expr, LifeCycleArm, Statement, TopLevel, Transaction};
+use crate::ast::{Annotation, Contract, Expr, LifeCycleArm, Statement, TopLevel, Transaction};
 use std::collections::HashSet;
 
-/// Lower `hold G { endprogram; }` laws into synthetic reactive monitor
-/// txns (`__briev_lifecycle_N`, `__` = internal-symbol convention). Runs
-/// on BOTH pipeline paths (build + check) before typecheck, so the
-/// monitor typechecks, analyses, and emits exactly like an authored txn.
-/// `Reside` laws are left in place — the termination pass reads them.
+// The space prevents this from being spelled as a source modifier. Like
+// other modifiers it follows the declaration through Typed plugin edits.
+const MONITOR_MODIFIER: &str = "lifecycle monitor";
+
+pub(crate) fn is_monitor(txn: &Transaction) -> bool {
+    txn.modifiers.iter().any(|modifier| modifier.name == MONITOR_MODIFIER)
+}
+
+/// Lower `hold G { endprogram; }` laws into synthetic reactive
+/// transactions before Typed callbacks. Reside laws stay for termination
+/// analysis. A monitor has a generated contract, so an edited program can
+/// recheck its body without requiring authored contract syntax.
 pub fn lower_lifecycle_laws(items: &mut Vec<TopLevel>) {
     let mut monitors: Vec<TopLevel> = Vec::new();
     let mut counter = 0usize;
@@ -57,9 +64,12 @@ pub fn lower_lifecycle_laws(items: &mut Vec<TopLevel>) {
             body: vec![Statement::Guarded(guard, vec![Statement::EndProgram(None)])],
             metadata: std::collections::HashMap::new(),
             derivation: None,
-            modifiers: vec![],
+            modifiers: vec![Annotation {
+                name: MONITOR_MODIFIER.into(),
+                value: None,
+            }],
             variadic_param: None,
-            span: None,
+            span: w.span,
             doc: Some(
                 "2026-10-15 (lifecycle laws): lowered from `hold G { endprogram; }` \
                  — the reactor monitors G and ends the process when it holds."

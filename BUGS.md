@@ -1,3 +1,17 @@
+## 2026-12-15 — Typed plugin edits left unchecked call references
+
+A Typed callback could delete a referenced helper and leave an unresolved
+call. Plain check skipped the callback, test ran it before lifecycle
+lowering, and build could reach emission with stale decisions. All three
+entry points now expose generated lifecycle monitors to Typed callbacks.
+If callbacks edit the program, registration and checking run again before
+later analysis or emission. Guard erasure consumes proofs only after that
+boundary.
+
+A bare lifecycle `endprogram` also exposed a swan-song parity failure.
+The HIR pass removed the terminating guard when the hoisted body was
+empty. It now retains the guard, matching the AST path.
+
 ## 2026-12-15 — software hold omitted startup and activation writes
 
 Opening the door and then reading the indicator in the same node printed

@@ -1397,17 +1397,11 @@ pub fn compile_to_typed(
         crate::hir::software_hold::elaborate(&mut items)?;
     }
     let mut universe = TypeUniverse::new();
-    check_types(
-        &mut items,
-        &universe,
-        effective_isr_mechanism(opts).as_deref(),
-        opts.file_path.ends_with(".ebv"),
-    )?;
-    pm.run_ast(StageKind::Typed, &mut items, &mut universe)?;
-    // 2026-10-15 (lifecycle laws): monitor lowering AFTER typecheck — the
-    // monitor reuses the law's guard verbatim; a synthesized txn would trip
-    // the authored-txn contract requirement (explicit, non-tautological).
-    crate::analysis::lifecycle::lower_lifecycle_laws(&mut items);
+    let isr = effective_isr_mechanism(opts);
+    let boundary = TypedPluginBoundary::new(file_path, isr.as_deref(), opts.int_bits);
+    boundary
+        .prepare(&mut items, &mut universe)?
+        .finish(&mut pm, &mut items, &mut universe)?;
     Ok((items, universe))
 }
 
@@ -1549,25 +1543,14 @@ fn parse_and_check_with_abv(
     }
 
     let mut universe = TypeUniverse::new();
-    // 2026-09-26 (E15): declared typedefs registered before the typecheck —
-    // same as the build path; `check` and `build` must not diverge on
-    // quantity-literal admission (imports like the electronics Volt/Amp).
-    crate::backend::register_types::register_typedefs(&items, &mut universe, opts.int_bits)?;
-    check_types(
-        &mut items,
-        &universe,
-        effective_isr_mechanism(opts).as_deref(),
-        opts.file_path.ends_with(".ebv"),
-    )?;
-    // 2026-10-14 (fix/sbv-hardware-validator-gate): the `.sbv` (Silicon)
-    // synthesizability gate. `check` and `build` must not diverge on
-    // acceptance (the check/build-divergence discipline documented at the top
-    // of this fn), so the mirrored call lives in src/compile.rs `compile_source`.
+    let isr = effective_isr_mechanism(opts);
+    let boundary = TypedPluginBoundary::new(file_path, isr.as_deref(), opts.int_bits);
+    boundary
+        .prepare(&mut items, &mut universe)?
+        .finish(&mut pm, &mut items, &mut universe)?;
+    // 2026-10-14 (fix/sbv-hardware-validator-gate): validate the program
+    // that downstream consumers receive, including any Typed edits.
     crate::hardware_validator::HardwareValidator::enforce_silicon(file_path, &items, &source)?;
-    // 2026-10-15 (lifecycle laws): same post-typecheck monitor lowering as
-    // the build paths (compile.rs + compile_to_typed) — the check/build
-    // divergence discipline documented at the top of this fn.
-    crate::analysis::lifecycle::lower_lifecycle_laws(&mut items);
     // 2026-08-01 (C4): watchdog contract checks also run on the `check` path
     // (parse_and_check) — `brievc check` must catch trigger/handler violations
     // and missing on-fire handlers the same way `brievc build` does.
@@ -1779,6 +1762,95 @@ fn effective_isr_mechanism(opts: &BuildOptions) -> Option<String> {
     profile_triple.and_then(|t| crate::config_tuning::target_settings_for(&t).isr_mechanism)
 }
 
+/// Shared frontend boundary for the live Typed AST and its guard proofs.
+pub struct TypedPluginBoundary<'a> {
+    file_path: &'a str,
+    isr_mechanism: Option<&'a str>,
+    int_bits: u64,
+}
+
+impl<'a> TypedPluginBoundary<'a> {
+    pub fn new(file_path: &'a str, isr_mechanism: Option<&'a str>, int_bits: u64) -> Self {
+        Self {
+            file_path,
+            isr_mechanism,
+            int_bits,
+        }
+    }
+
+    /// Check authored code and expose checked lifecycle monitors to plugins.
+    pub fn prepare(
+        self,
+        items: &mut Vec<TopLevel>,
+        universe: &mut TypeUniverse,
+    ) -> Result<PreparedTypedPlugins<'a>, String> {
+        crate::analysis::lifecycle::lower_lifecycle_laws(items);
+        let guards = self.check(items, universe)?;
+        Ok(PreparedTypedPlugins {
+            boundary: self,
+            guards,
+        })
+    }
+
+    fn check(
+        &self,
+        items: &mut [TopLevel],
+        universe: &mut TypeUniverse,
+    ) -> Result<crate::typechecker::CheckedGuards, String> {
+        // Declared types (including imported quantities) must already be
+        // registered when the checker admits literals and resolves calls.
+        crate::backend::register_types::register_typedefs(items, universe, self.int_bits)?;
+        validate_constraints(items)?;
+        crate::typechecker::check_before_guard_lowering(
+            items,
+            universe,
+            self.isr_mechanism,
+            self.file_path.ends_with(".ebv"),
+        )
+        .map_err(render_type_errors)
+    }
+}
+
+/// A checked program awaiting its Typed callbacks. Build can snapshot
+/// this boundary for BEAST without running the callbacks twice.
+pub struct PreparedTypedPlugins<'a> {
+    boundary: TypedPluginBoundary<'a>,
+    guards: crate::typechecker::CheckedGuards,
+}
+
+impl PreparedTypedPlugins<'_> {
+    pub fn finish(
+        self,
+        plugins: &mut PluginManager,
+        items: &mut Vec<TopLevel>,
+        universe: &mut TypeUniverse,
+    ) -> Result<(), String> {
+        let guards = if plugins.run_ast_with_edits(StageKind::Typed, items, universe)? {
+            let mut refreshed = TypeUniverse::new();
+            let guards = self
+                .boundary
+                .check(items, &mut refreshed)
+                .map_err(|error| {
+                    format!(
+                        "after Typed plugin edits in {}:\n{error}",
+                        self.boundary.file_path
+                    )
+                })?;
+            *universe = refreshed;
+            guards
+        } else {
+            self.guards
+        };
+        guards.lower_guards(items);
+        Ok(())
+    }
+}
+
+fn render_type_errors(errors: Vec<crate::errors::TypeError>) -> String {
+    let messages: Vec<_> = errors.iter().map(ToString::to_string).collect();
+    format!("type errors:\n  {}", messages.join("\n  "))
+}
+
 pub fn check_types(
     items: &mut [crate::ast::TopLevel],
     universe: &TypeUniverse,
@@ -1797,10 +1869,7 @@ pub fn check_types(
         isr_mechanism,
         surface_electronics,
     )
-    .map_err(|errors| {
-        let msgs: Vec<String> = errors.iter().map(|e| format!("{}", e)).collect();
-        format!("type errors:\n  {}", msgs.join("\n  "))
-    })
+    .map_err(render_type_errors)
 }
 
 #[cfg(test)]

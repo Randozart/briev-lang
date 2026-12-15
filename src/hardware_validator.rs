@@ -155,7 +155,9 @@ impl HardwareValidator {
                         ));
                     }
                 }
-                TopLevel::Transaction(txn) => {
+                // The Silicon source gate ran before monitor lowering.
+                // Keep its authored contract rule on source transactions.
+                TopLevel::Transaction(txn) if !crate::analysis::lifecycle::is_monitor(txn) => {
                     // Check total contracts (no [true] defaults)
                     if matches!(txn.contract.pre_condition, Expr::Bool(true)) {
                         diagnostics.push(Diagnostic::new(

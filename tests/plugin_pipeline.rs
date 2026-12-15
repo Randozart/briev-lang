@@ -33,6 +33,102 @@ fn compile_in(dir: &Path, src: &str, flags: &[&str]) -> (bool, String, String) {
     (result.status.success(), format!("{stdout}\n{stderr}"), ll)
 }
 
+fn assert_frontends(source: &str, success: bool, messages: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed_boundary.bv");
+    std::fs::write(&path, source).unwrap();
+    for frontend in ["build", "check", "test"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_brievc"));
+        command.arg(frontend).arg(&path);
+        if frontend == "build" {
+            command.args(["--llvm", "--out"]).arg(dir.path());
+        }
+        let output = command
+            .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("spawn brievc");
+        let log = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert_eq!(output.status.success(), success, "{frontend}: {log}");
+        for message in messages {
+            assert!(
+                log.contains(message),
+                "{frontend}: missing {message:?}\n{log}"
+            );
+        }
+    }
+    assert_eq!(dir.path().join("typed_boundary.ll").exists(), success);
+}
+
+#[test]
+fn typed_deletion_of_referenced_defn_is_rejected_by_all_frontends() {
+    assert_frontends(
+        r#"
+$(Typed) { Named$("helper").Delete$(); };
+defn helper(n: Int) -> Int { term n + 1; }
+defn invoke(n: Int) -> Int { term helper(n); }
+node start [beginprogram][true] { endprogram invoke(1); }
+test frontends { expect invoke(1) == 2; }
+"#,
+        false,
+        &[
+            "after Typed plugin edits",
+            "call to 'helper' in 'invoke'",
+            "is not defined",
+        ],
+    );
+}
+
+#[test]
+fn lifecycle_monitors_are_visible_during_legal_typed_edits() {
+    assert_frontends(
+        r#"
+$(Parsed) { Named$("invalid").Delete$(); };
+$(Typed) {
+    when Named$("__briev_lifecycle_0").Count$() == 1 {
+        Named$("unused").Delete$();
+        EmitInfo$("typed-saw-monitor");
+    };
+};
+defn invalid() -> Int { term undefined_name; }
+defn unused() -> Int { term 42; }
+let done: Bool = false;
+hold done { endprogram; }
+node update [!done][done] { done = true; }
+test frontends { expect true; }
+"#,
+        true,
+        &["typed-saw-monitor"],
+    );
+}
+
+#[test]
+fn typed_edit_invalidates_a_previous_guard_proof() {
+    let source = r#"
+$(Typed) {
+    Named$("LIMIT").ReplaceWith$(Quote$("const LIMIT: Int = 0;"));
+};
+const LIMIT: Int = 1;
+defn checked() -> Int {
+    when !(LIMIT == 1) { trap; };
+    term 42;
+}
+node start [beginprogram][true] { endprogram checked(); }
+"#;
+    let (ok, log, ir) = compile(source);
+    assert!(ok, "build failed:\n{log}");
+    let body = ir
+        .split_once("define i64 @checked(")
+        .and_then(|(_, rest)| rest.split_once("\n}"))
+        .map(|(body, _)| body)
+        .expect("checked function has an emitted body");
+    assert!(body.contains("call void @llvm.trap()"), "{body}");
+}
+
 #[test]
 fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() {
     let dir = tempfile::tempdir().unwrap();

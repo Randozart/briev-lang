@@ -2484,7 +2484,10 @@ fn infer_call(name: &str, args: &[Expr], ctx: &mut TypecheckContext) -> Result<T
     // don't guess Int.
     if !ctx.has_function(name) {
         return Err(TypeError::InvalidOperation {
-            operation: format!("call to '{}'", name),
+            operation: match &ctx.current_fn_name {
+                Some(caller) => format!("call to '{name}' in '{caller}'"),
+                None => format!("call to '{name}'"),
+            },
             type_name: format!(
                 "'{}' is not defined in this program — import the module that defines it \
                  (e.g. `import \"std/…\"`), declare it as a foreign function \
@@ -6078,7 +6081,9 @@ fn collect_contract_checks<'a>(
             // bracket group is the HANDOFF postcondition — optional (a
             // bootstrap may declare no obligation), but when written it must
             // not be the trivial [true].
-            let kind = if t.modifiers.iter().any(|m| m.name == "bootstrap") {
+            let kind = if crate::analysis::lifecycle::is_monitor(t)
+                || t.modifiers.iter().any(|m| m.name == "bootstrap")
+            {
                 ContractKind::Optional
             } else {
                 ContractKind::Required
@@ -7108,6 +7113,28 @@ pub fn check_program_with_target(
     isr_mechanism: Option<&str>,
     surface_electronics: bool,
 ) -> Result<(), Vec<TypeError>> {
+    check_before_guard_lowering(items, universe, isr_mechanism, surface_electronics)?
+        .lower_guards(items);
+    Ok(())
+}
+
+/// Guard proofs are indexed against the checked program. Consume them only
+/// after the last edit or replace them with proofs from a fresh check.
+pub(crate) struct CheckedGuards(std::collections::HashSet<(String, usize, String)>);
+
+impl CheckedGuards {
+    pub(crate) fn lower_guards(self, items: &mut [TopLevel]) {
+        eliminate_proven_guards(items, &self.0);
+        crate::proof_engine::ledger::dump();
+    }
+}
+
+pub(crate) fn check_before_guard_lowering(
+    items: &mut [TopLevel],
+    universe: &TypeUniverse,
+    isr_mechanism: Option<&str>,
+    surface_electronics: bool,
+) -> Result<CheckedGuards, Vec<TypeError>> {
     PROVEN_GUARDS.with(|set| set.borrow_mut().clear());
     crate::proof_engine::ledger::clear();
     // 2026-08-22 (Phase 5, SPEC §8.5): the parser's relationship list is
@@ -8483,10 +8510,7 @@ pub fn check_program_with_target(
         errors.extend(elaborate_ops(items, universe, &env));
     }
     if errors.is_empty() {
-        let proven = PROVEN_GUARDS.with(|set| set.borrow().clone());
-        eliminate_proven_guards(items, &proven);
-        crate::proof_engine::ledger::dump();
-        Ok(())
+        Ok(CheckedGuards(PROVEN_GUARDS.with(|set| set.take())))
     } else {
         Err(errors)
     }

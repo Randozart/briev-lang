@@ -33,9 +33,13 @@ pub fn hoist_swan_song(
     let mut stmts = without_terminators(body);
     let let_to_field = let_to_field_map(body, state_fields);
     let mut hoist: Vec<Vec<HirStmt>> = Vec::new();
-    if let Some(last) = stmts.last() {
-        if is_swan_song_guard(last) {
-            hoist.push(hoisted_guard_body(last, &let_to_field));
+    if let Some(last) = stmts.last().filter(|last| is_swan_song_guard(last)) {
+        let body = hoisted_guard_body(last, &let_to_field);
+        // 2026-12-15: A bare endprogram has no post-loop payload. Keep
+        // its guard in the reactor body, as the AST pass does, so the
+        // lifecycle monitor still terminates when its condition holds.
+        if !body.is_empty() {
+            hoist.push(body);
             stmts.pop();
         }
     }

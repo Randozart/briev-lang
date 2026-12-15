@@ -1146,6 +1146,9 @@ fn eval_nav_call(
                         _ => return Err("Insert$: unsupported position type".into()),
                     };
                     insert_items(program, &pos, nodes, stage)?;
+                    if let Some(pm) = pm {
+                        pm.record_program_edit(count != 0 || matches!(pos, Position::Replace(_)));
+                    }
                     if is_toplevel {
                         if let Some(pm_inner) = pm {
                             for offset in 0..count {
@@ -1164,7 +1167,11 @@ fn eval_nav_call(
                     Ok(NavValue::Void)
                 }
                 NavValue::Selection(sel) => {
-                    insert_before_each(program, &sel, nodes, stage).map(|_| NavValue::Void)
+                    let inserted = insert_before_each(program, &sel, nodes, stage)?;
+                    if let Some(pm) = pm {
+                        pm.record_program_edit(inserted != 0 && count != 0);
+                    }
+                    Ok(NavValue::Void)
                 }
                 _ => Err("Insert$ requires a Position or Selection operand".into()),
             }
@@ -1177,8 +1184,9 @@ fn eval_nav_call(
                     // Removed indices are dropped; remaining tainted indices >= a
                     // deleted index shift down by the number of deletions before them.
                     let indices = collect_toplevel_indices(&sel);
-                    delete_selection(program, &sel)?;
+                    let deleted_count = delete_selection(program, &sel)?;
                     if let Some(pm_inner) = pm {
+                        pm_inner.record_program_edit(deleted_count != 0);
                         let deleted: BTreeSet<usize> = indices.iter().cloned().collect();
                         let shifted: BTreeSet<usize> = pm_inner
                             .tainted_indices
@@ -1223,8 +1231,9 @@ fn eval_nav_call(
                             ));
                         }
                     }
-                    replace_selection(program, &sel, repl_node)?;
+                    let replaced = replace_selection(program, &sel, repl_node)?;
                     if let Some(pm_inner) = pm {
+                        pm_inner.record_program_edit(replaced != 0);
                         for i in &indices {
                             pm_inner.tainted_indices.insert(*i);
                             pm_inner.expansion_traces.insert(*i, desc.clone());
@@ -1242,7 +1251,11 @@ fn eval_nav_call(
             let val = expect_prop_arg(args, 2, "Set$")?;
             match prev {
                 NavValue::Selection(sel) => {
-                    set_metadata(program, &sel, &key, val).map(|_| NavValue::Void)
+                    let changed = set_metadata(program, &sel, &key, val)?;
+                    if let Some(pm) = pm {
+                        pm.record_program_edit(changed != 0);
+                    }
+                    Ok(NavValue::Void)
                 }
                 _ => Err("Set$ requires a Selection operand".into()),
             }
@@ -1252,7 +1265,11 @@ fn eval_nav_call(
             let name = expect_str_arg(args, 1, "Rename$", scope)?;
             match prev {
                 NavValue::Selection(sel) => {
-                    rename_selection(program, &sel, &name).map(|_| NavValue::Void)
+                    let changed = rename_selection(program, &sel, &name)?;
+                    if let Some(pm) = pm {
+                        pm.record_program_edit(changed != 0);
+                    }
+                    Ok(NavValue::Void)
                 }
                 _ => Err("Rename$ requires a Selection operand".into()),
             }

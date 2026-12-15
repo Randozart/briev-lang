@@ -72,6 +72,16 @@ pub trait Plugin: std::fmt::Debug {
         Ok(())
     }
 
+    /// Native Typed callbacks may mutate either input. Assume an edit
+    /// unless the callback can report its changes directly.
+    fn on_typed_ast(
+        &self,
+        program: &mut Vec<TopLevel>,
+        universe: &mut TypeUniverse,
+    ) -> Result<bool, String> {
+        self.on_ast(program, universe).map(|()| true)
+    }
+
     /// Transform the IR text after codegen.
     /// Called for every stage where `stage.is_ir_stage()` is true.
     fn on_ir(&self, _ir: &mut String) -> Result<(), String> {
@@ -102,6 +112,7 @@ struct PluginEntry {
 struct ScheduleEdits {
     additions: Vec<PluginEntry>,
     disables: Vec<String>,
+    program_changed: bool,
 }
 
 /// Manages plugin lifecycle: registration, stage dispatch, and filtering.
@@ -328,6 +339,22 @@ impl PluginManager {
         program: &mut Vec<TopLevel>,
         universe: &mut TypeUniverse,
     ) -> Result<(), String> {
+        self.run_ast_with_edits(stage, program, universe)
+            .map(|_| ())
+    }
+
+    pub(crate) fn record_program_edit(&mut self, changed: bool) {
+        if let Some(edits) = &mut self.pending_schedule {
+            edits.program_changed |= changed;
+        }
+    }
+
+    pub(crate) fn run_ast_with_edits(
+        &mut self,
+        stage: StageKind,
+        program: &mut Vec<TopLevel>,
+        universe: &mut TypeUniverse,
+    ) -> Result<bool, String> {
         let callbacks: Vec<_> = self
             .active_plugins(None)
             .into_iter()
@@ -341,6 +368,11 @@ impl PluginManager {
                 .and_then(|p| p.downcast_ref::<loader::StageBlockPlugin>())
             {
                 Some(block) => block.evaluate_body(program, universe, Some(self)),
+                None if stage == StageKind::Typed => {
+                    let changed = plugin.on_typed_ast(program, universe)?;
+                    self.record_program_edit(changed);
+                    Ok(())
+                }
                 None => plugin.on_ast(program, universe),
             }
         });
@@ -352,8 +384,9 @@ impl PluginManager {
         if stage == StageKind::Parsed && program.iter().any(script_plugin::is_script_control) {
             return Err("top-level `foreach`, `when` and `endprogram` require a flat Briev script. Enable the script plugin and use a script without a declared entry, or move these statements inside a defn or node. Use `hold` to declare a static law.".into());
         }
+        let changed = edits.program_changed;
         self.apply_schedule_edits(edits);
-        Ok(())
+        Ok(changed)
     }
 
     /// Run all active plugins' `on_ir` at the given stage.

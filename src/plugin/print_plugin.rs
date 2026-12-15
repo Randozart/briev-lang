@@ -46,6 +46,14 @@ impl Plugin for PrintPlugin {
         program: &mut Vec<TopLevel>,
         _universe: &mut TypeUniverse,
     ) -> Result<(), String> {
+        resolve_prints(program).map(|_| ())
+    }
+
+    fn on_typed_ast(
+        &self,
+        program: &mut Vec<TopLevel>,
+        _universe: &mut TypeUniverse,
+    ) -> Result<bool, String> {
         resolve_prints(program)
     }
 }
@@ -124,23 +132,25 @@ pub(crate) fn parse_format(fmt: &[u8]) -> Result<Vec<FmtPart>, String> {
 // 2026-10-22: one exhaustive mutable postorder walk replaces partial print
 // walkers. Foreach diagnostics and nested operand/container macros previously
 // escaped expansion. Print# remains the sole typed dispatch authority.
-fn resolve_prints(program: &mut [TopLevel]) -> Result<(), String> {
+fn resolve_prints(program: &mut [TopLevel]) -> Result<bool, String> {
     let mut failure = None;
+    let mut changed = false;
     let mut resolve = |expression: &mut Expr| {
         if failure.is_some() {
             return;
         }
-        if let Err(error) = resolve_print_expr(expression) {
-            failure = Some(error);
+        match resolve_print_expr(expression) {
+            Ok(replaced) => changed |= replaced,
+            Err(error) => failure = Some(error),
         }
     };
     for item in program {
         crate::ast::visit_mut::walk_toplevel(item, &mut resolve);
     }
-    failure.map_or(Ok(()), Err)
+    failure.map_or(Ok(changed), Err)
 }
 
-fn resolve_print_expr(expression: &mut Expr) -> Result<(), String> {
+fn resolve_print_expr(expression: &mut Expr) -> Result<bool, String> {
     let Expr::PluginIntercept {
         name,
         args,
@@ -148,7 +158,7 @@ fn resolve_print_expr(expression: &mut Expr) -> Result<(), String> {
         ..
     } = expression
     else {
-        return Ok(());
+        return Ok(false);
     };
     // 2026-09-16 (Bug A), preserved: receiver precedes explicit arguments.
     // Postorder traversal has already expanded nested receiver/argument macros.
@@ -158,8 +168,9 @@ fn resolve_print_expr(expression: &mut Expr) -> Result<(), String> {
     }
     if let Some(replacement) = resolve_print(name, &full_args)? {
         *expression = replacement;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 fn print_call(value: &Expr) -> Expr {

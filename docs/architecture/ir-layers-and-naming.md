@@ -117,6 +117,11 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   system plugins live in `plugins/<stage>/`; selection is per-extension via
   `config/targets.dbvl`.
 - `.beast` is authoring/debug output only; plugins operate on the live AST.
+- Build, check and test synthesize and typecheck lifecycle monitors before
+  Typed callbacks. AST edits trigger a fresh typecheck and type registration
+  before downstream consumers receive the program. Guard elimination consumes
+  the final check's proofs. An observation-only stage reuses the first check's
+  proofs.
 - Verification: an end-to-end test compiles a program with an inline
   `$(Generated)` `Ir$` rewrite and asserts the emitted `.ll` changed; a
   `$(Typed)` `EmitInfo$` proves live-AST stage execution. See
