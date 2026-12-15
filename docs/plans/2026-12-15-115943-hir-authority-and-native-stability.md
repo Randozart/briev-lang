@@ -128,3 +128,74 @@ deliverable is the AST-dependency inventory and its coverage controls.
 ## Change history
 
 - 2026-12-15T11:59:43+01:00 — Plan created before implementation.
+
+## 2026-12-15 — Initial AST-dependency inventory
+
+Measured at `5b7280a05`. The last compiler source change was `2cc0f95e2`.
+Both compiler binaries passed `brievc freshness`. Build probes used copied
+fixtures, the repository config and standard library, and `BRIEV_HIR_AUDIT=1`.
+The release runs checked artifact generation. Debug runs read the existing
+statement counters after LLVM generation and counted two source locations
+with GDB. Each successful row represents one build. Callables are the
+**pre-typecheck HIR audit count**, including imported helpers. LLVM
+definitions include generated runtime functions. These counts describe
+different stages and cannot be divided to obtain coverage percentages.
+
+| Lane and fixture | Build result | Audit callables | LLVM definitions | Seen / native / paired fallback | Legacy `let` visits / operand-adapter visits |
+| --- | --- | ---: | ---: | --- | --- |
+| Native, `tests/tier1/iter_chain_multi.bv` | LLVM IR | 218 | 106 | 607 / 605 / 0 | 6 / 227 |
+| Native software hold startup and dynamic activation regression | LLVM IR | 218 | 100 | 574 / 572 / 0 | 0 / 198 |
+| wasm32 LLVM, `iter_chain_multi.bv` with `--triple wasm32-unknown-wasi` | LLVM IR | 218 | 90 | 607 / 605 / 0 | 6 / 227 |
+| Webstack, `tests/fixtures/generic_wasm_scan.rbv` | LLVM IR | 162 | 37 | 223 / 223 / 0 | 0 / 164 |
+| LLVM GPU host, `examples/gpu/scale.abv` with `--backend gpu` | LLVM IR | 177 | 42 | 133 / 133 / 0 | 0 / 62 |
+| SPIR-V, `examples/gpu/scale.abv` | SPIR-V and runner | 177 | — | No LLVM statement counters | — |
+| PTX, `examples/gpu/scale.abv` with `--backend ptx` | PTX and runner | 177 | — | No LLVM statement counters | — |
+| CIRCT, `examples/silicon/sensor_die.sbv` | MLIR for one hardware module | 0 | — | No LLVM statement counters | — |
+| Electronics, `examples/electronics/led_blinker.ebv` | KiCad schematic and CSV | 1 | — | No LLVM statement counters | — |
+| VM, `tests/tier1/iter_chain_multi.bv` | Excluded, VM rejected lists and loops | 218 | — | No emitted bytecode | — |
+| VM, scalar `plus_one` with `--no-std` | Excluded, helper references failed typecheck | 13 | — | No emitted bytecode | — |
+
+The probes exercised artifact emission. Device execution and timings were
+outside this inventory. The silicon fixture has ports and no callable
+bodies. It cannot serve as a positive callable floor for a CIRCT migration.
+The `.bad` compiler has its own parser and was outside the Briev HIR
+pipeline probes. Full command output, fixtures, debugger script and binary
+fingerprints are in `/tmp/briev-hir-census.nGHVNZ`.
+
+### Where AST retains authority
+
+| Consumer | Present dependency and removal criterion |
+| --- | --- |
+| Frontend | [Build](../../src/compile.rs), [check and test](../../src/pipeline.rs) separately run syntax expansion and AST typechecking. Build and test invoke Typed plugins at different points relative to lifecycle lowering. Establish a shared boundary with tested phase order and acceptance parity. |
+| Contracts and effects | `check_types` calls the [AST typechecker](../../src/typechecker/mod.rs). Build also runs AST body verification, protocol checks and resource summaries. [Backend analysis](../../src/backend/mod.rs) selects many HIR results but still passes AST into reclamation and derives overwrite loops and destination ownership through AST. Transfer each fact producer together with its consumer. |
+| Plugin edits | [Build](../../src/compile.rs) supplies mutable AST at Typed, Normalized, Verified, Allocated and Provenanced. [Stage validation](../../src/macros/actions.rs) checks certain declaration kinds and annotations. Record the effects of body edits and verify rechecking or invalidation at the phase where each edit is admitted. |
+| Interpreter and hold | [The test engine](../../src/test_engine.rs) loads and executes AST. [Software hold](../../src/hir/software_hold.rs) currently projects the derived writes onto AST before contract checking. Move this feature to the shared validated body once both consumers can read it. |
+| Native LLVM and Webstack | [Callable pairing](../../src/backend/llvm/mod.rs) and [emission](../../src/backend/llvm/emit_hir_stmt.rs) still need source statements. The [operand adapter](../../src/backend/llvm/emit_expr.rs) can convert HIR expressions to AST inside a successful native statement. Port one expression family at a time and measure the actual adapter calls. |
+| Other targets | [Dispatch](../../src/compile.rs) hands CIRCT AST and dependency facts, hands electronics an analyzed netlist, hands GPU package generation AST and analysis, and hands the VM typed AST. Give each lane its own positive work unit before requiring zero legacy consumption. |
+
+### Counter controls and next implementation
+
+`emit_body_statement` and `emit_children_pair` increment fallback when
+a paired HIR statement declines. A missing pair is outside that count,
+and pure inserts affect `seen` without entering the two paired outcomes.
+The debugger's legacy `let` breakpoint counts one matched AST arm. Its
+operand-adapter breakpoint counts visits to conversion, including an
+attempt that might fail. Neither breakpoint counts every use of AST.
+
+The existing three focused emitter tests passed. Their forced `Other`
+statement increments paired fallback from zero to one. The absent-pair
+control emits through AST with all three paired counters zero. The
+length-mismatch control rejects the pair. The generic fixture gives an
+end-to-end control for the coverage blind spot, with zero paired fallback
+and positive legacy and adapter visits. The local VITRIOL worker, reported
+as Lapis Occultus, identified the unpaired and scope-mismatch blind spots.
+The counters, insert accounting and adapter observations above were checked
+independently.
+
+The next implementation slice is an opt-in LLVM coverage report that
+records pair rejection, AST-only entry and operand conversion at their
+decision sites. Keep successful inserts and skipped inserts distinct
+from paired statement outcomes. Require a positive paired-work floor, a
+forced paired fallback, and a forced missing-pair case before treating
+the report as a gate. Start with native LLVM and Webstack. The other
+target lanes need evidence from their own emitter entry points.
