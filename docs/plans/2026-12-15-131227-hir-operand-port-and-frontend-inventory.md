@@ -136,3 +136,76 @@ verify each finding against source and the actual probes, and keep logs
 in a run directory outside the repository. Keep the first operand port
 and the frontend inventory independently reviewable. The larger frontend
 migration can start once the phase matrix and parity fixtures exist.
+
+## 2026-12-15 — First port selected
+
+The first implementation slice admits reflection operands whose receiver
+already has native family coverage. The existing reflection emitter
+accepts either AST or HIR views and retains ownership of layout, type,
+and width decisions. Keep pointer reflection on the compatibility route
+for this slice because it has a separate address-of dispatch. Keep
+receivers without native coverage on the adapter. The larger call family
+still reconstructs AST arguments for dispatch and contextual argument
+lowering. Simply routing calls through its HIR arm would move the conversion.
+
+The trace, tests and frontend probes are stored under
+`/tmp/briev-hir-operands.EHI7mH`. Verify with exact LLVM IR comparisons,
+observable output, focused tests and repository quick and conformance
+gates. The port changes which view reaches the existing emitter. It does
+not introduce a performance optimization or change the language contract.
+
+### Operand baseline by expression kind
+
+The final-round debugger counts reconcile with the existing module report.
+
+| Fixture | Call | Binary | Cast | Reflect | Index | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native generic | 158 | 46 | 16 | 5 | 2 | 227 |
+| Webstack generic | 72 | 15 | 6 | 2 | 1 | 96 |
+| LLVM GPU host | 44 | 11 | 6 | 1 | 0 | 62 |
+
+The largest call sites are `emit_let_value` and `emit_term_value_expr`
+(85 and 72 call operands on the native fixture). Guard and return emission
+account for 43 of the native binary conversions. The native reflection
+conversions appear in let initializers (three), a return (one) and a
+viewed operand (one). These are adapter entry counts, not inferred reasons
+for native decline. Source inspection confirms the old family predicate
+omits reflection even though the reflection arm accepts HIR.
+
+### Frontend phase inventory
+
+| Phase or dependency | Build | Plain check | Test |
+| --- | --- | --- | --- |
+| Parsed and Resolved callbacks, composites, variadics, three desugars | Present | Present | Present |
+| Package resolution policy | Build mode, Check mode for check-only build path | Check mode | Build mode |
+| Software hold elaboration | Before typecheck | Before typecheck | Before typecheck |
+| Target typedef registration before typecheck | Present | Present | No explicit registration at this entry |
+| Silicon gate | After typecheck | After typecheck | No call at this entry |
+| Lifecycle monitor and Typed callbacks | Monitor before Typed callbacks | Monitor, no Typed callback | Typed callbacks before monitor |
+| Watchdog and body checks | Build-specific stage sequence, including watchdog checks and optional body verification | Watchdog and selected frontend checks | Returns typed AST for interpretation |
+| Later mutable plugins | Normalized, Verified, Allocated, Provenanced | No corresponding dispatch | No corresponding dispatch |
+
+A Parsed callback that removes an invalid, unused declaration succeeds
+under all three commands. The Typed lifecycle probe succeeds under all
+three, but build's callback sees `__briev_lifecycle_0`, test's callback
+does not yet see it, and plain check does not execute this callback.
+Deleting a referenced helper at Typed gives a second discriminator.
+Plain check succeeds, build reports invalid emitted IR, and test reports
+an undefined function. The three fixtures and command output are retained
+in the external evidence directory. These behaviors are recorded for
+the next frontend change rather than locked in as required semantics.
+
+First share ordinary preparation through the post-Resolved syntax
+expansion boundary, keeping package resolution policy with the entry
+point. For the checked boundary, settle Typed/lifecycle ordering and use
+the deletion probe to require referential validation after semantic edits.
+Changes to bodies or call edges invalidate contract, effect and liveness
+facts. Edits to declarations can also invalidate type, ABI and layout
+facts. The current HIR build in the backend cannot repair a stale decision
+made before a late plugin. Move validation and fact production together
+before switching authority to one HIR program.
+
+The local VITRIOL worker, reported as Lapis Occultus, flagged the missing
+Typed dispatch and suggested a post-Resolved boundary. It mislabeled
+`compile_to_typed` as build. The table corrects that attribution and the
+CLI probes independently establish the observed differences.

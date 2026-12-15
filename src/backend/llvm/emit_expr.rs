@@ -14964,6 +14964,46 @@ fn object_payload_name(ty: &Type) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hir::expr::{HirExpr, HirExprKind, HirLiteral};
+    use crate::hir::ids::NodeId;
+
+    #[test]
+    fn reflection_operands_preserve_ir_without_an_ast_conversion() {
+        let receiver = HirExpr {
+            id: NodeId(0),
+            span: None,
+            ty: Some(Type::int()),
+            kind: HirExprKind::Literal(HirLiteral::Int(7)),
+        };
+        for (property, expected_conversions) in [("Bytes", 0), ("Type", 0), ("Ptr", 1)] {
+            let expr = HirExpr {
+                id: NodeId(1),
+                span: None,
+                ty: None,
+                kind: HirExprKind::Reflect {
+                    receiver: Box::new(receiver.clone()),
+                    name: property.into(),
+                    kind: ReflectKind::CompileTime,
+                },
+            };
+            let ast = crate::hir::to_ast::expr(&expr).unwrap();
+            let mut backend = LlvmBackend::new();
+            backend.hir_coverage = Some(super::super::emit_hir_stmt::HirCoverage::default());
+            let mut ir = String::new();
+            let result = backend.emit_hir_operand(&mut ir, &expr, "  ").unwrap();
+            assert_eq!(
+                backend.hir_coverage.as_ref().unwrap().operand_adapter_attempts,
+                expected_conversions,
+                "{property}"
+            );
+            let mut expected = String::new();
+            let ast_result = LlvmBackend::new().emit_expr(&mut expected, &ast, "  ");
+            assert!(!ir.is_empty());
+            assert_eq!(ir, expected, "{property}");
+            assert_eq!(result.name, ast_result.name);
+            assert_eq!(result.ty, ast_result.ty);
+        }
+    }
 }
 
 /// 2026-07-31 (A5): the briev name of a member declaration (txn/defn/node).
@@ -15228,6 +15268,12 @@ pub(crate) fn hir_expr_family_covered(expr: &crate::hir::expr::HirExpr) -> bool 
         | K::Cast { inner, .. }
         | K::AddrOf(inner) => hir_expr_family_covered(inner),
         K::Unary { inner, .. } => hir_expr_family_covered(inner),
+        // The reflection emitter reads the receiver through ExprView. Keep
+        // Ptr on the compatibility route because it evaluates an additional
+        // address-of view with its own register-allocation contract.
+        K::Reflect { receiver, name, .. } => {
+            name != "Ptr" && hir_expr_family_covered(receiver)
+        }
         K::Binary { op, left, right }
             if !matches!(
                 op,
