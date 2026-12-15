@@ -39,11 +39,12 @@ fn js_literal(s: &str) -> String {
 /// them. Extracted from `compile.rs` so it is unit-testable (Rule 17).
 ///
 /// `stem` is the output basename (a full path is reduced to its file name).
-/// The CSS link is emitted only when a `<style>` block was compiled.
+/// A compiled stylesheet adds a CSS link. A generated shim adds bootstrap.
 pub fn render_index_html(
     view_html: &str,
     stem: &str,
     has_css: bool,
+    has_shim: bool,
     page_key: Option<&str>,
 ) -> String {
     let stem = basename(stem);
@@ -58,6 +59,17 @@ pub fn render_index_html(
     let body_attr = page_key
         .map(|k| format!(" data-briev-page=\"{k}\""))
         .unwrap_or_default();
+    let bootstrap = if has_shim {
+        format!(
+            "<script type=\"module\">\n\
+             import {{ createApp }} from './{stem}.mjs';\n\
+             fetch('{stem}.wasm').then(r => r.arrayBuffer())\n\
+               .then(bytes => createApp(new Uint8Array(bytes)));\n\
+             </script>\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "<!DOCTYPE html>\n\
          <html lang=\"en\">\n\
@@ -67,12 +79,7 @@ pub fn render_index_html(
          {css_link}</head>\n\
          <body{body_attr}>\n\
          {view_html}\n\
-         <script type=\"module\">\n\
-         import {{ createApp }} from './{stem}.mjs';\n\
-         fetch('{stem}.wasm').then(r => r.arrayBuffer())\n\
-           .then(bytes => createApp(new Uint8Array(bytes)));\n\
-         </script>\n\
-         </body>\n\
+         {bootstrap}</body>\n\
          </html>\n"
     )
 }
@@ -103,7 +110,6 @@ pub fn render_bundle_html(r: &BundleRender) -> String {
         .as_deref()
         .map(|c| format!("<style>\n{c}</style>\n"))
         .unwrap_or_default();
-    let b64 = base64_encode(&r.wasm_bytes);
     // 2026-10-08 (file-based routing, Part 1b): stamp the declared page key on
     // <body> as data-briev-page="<key>" (provenance only).
     let body_attr = r
@@ -112,7 +118,22 @@ pub fn render_bundle_html(r: &BundleRender) -> String {
         .map(|k| format!(" data-briev-page=\"{k}\""))
         .unwrap_or_default();
     let view_html = r.view_html.as_str();
-    let shim_src = r.shim_src.as_str();
+    // 2026-12-15 (#265): the generated shim defines createApp for
+    // bootstrap in both output modes. A static document can have a view and
+    // a compiled module without a browser runtime.
+    let bootstrap = if r.shim_src.is_empty() {
+        String::new()
+    } else {
+        let shim_src = r.shim_src.as_str();
+        let b64 = base64_encode(&r.wasm_bytes);
+        format!(
+            "<script type=\"module\">\n\
+             {shim_src}\n\
+             const __briev_wasm = Uint8Array.from(atob(\"{b64}\"), (c) => c.charCodeAt(0));\n\
+             createApp(__briev_wasm);\n\
+             </script>\n"
+        )
+    };
     format!(
         "<!DOCTYPE html>\n\
          <html lang=\"en\">\n\
@@ -123,12 +144,7 @@ pub fn render_bundle_html(r: &BundleRender) -> String {
          {style}</head>\n\
          <body{body_attr}>\n\
          {view_html}\n\
-         <script type=\"module\">\n\
-         {shim_src}\n\
-         const __briev_wasm = Uint8Array.from(atob(\"{b64}\"), (c) => c.charCodeAt(0));\n\
-         createApp(__briev_wasm);\n\
-         </script>\n\
-         </body>\n\
+         {bootstrap}</body>\n\
          </html>\n"
     )
 }
@@ -1846,7 +1862,7 @@ mod tests {
     /// `app.css` / `dom-shim.mjs`, and never an absolute fetch path.
     #[test]
     fn index_html_references_sibling_artifacts() {
-        let html = render_index_html("<div>x</div>", "counter", true, None);
+        let html = render_index_html("<div>x</div>", "counter", true, true, None);
         assert!(html.contains("href=\"counter.css\""), "{html}");
         assert!(html.contains("from './counter.mjs'"), "{html}");
         assert!(html.contains("fetch('counter.wasm')"), "{html}");
@@ -1856,7 +1872,7 @@ mod tests {
 
     #[test]
     fn index_html_omits_css_link_without_a_style_block() {
-        let html = render_index_html("<div>x</div>", "app", false, None);
+        let html = render_index_html("<div>x</div>", "app", false, true, None);
         assert!(
             !html.contains(".css"),
             "no css link when no <style>: {html}"
@@ -1866,7 +1882,7 @@ mod tests {
 
     #[test]
     fn index_html_reduces_a_path_to_its_basename() {
-        let html = render_index_html("<div>x</div>", "/tmp/out/counter", true, None);
+        let html = render_index_html("<div>x</div>", "/tmp/out/counter", true, true, None);
         assert!(html.contains("fetch('counter.wasm')"), "{html}");
         assert!(!html.contains("/tmp/out/counter.wasm"), "{html}");
     }
@@ -1913,7 +1929,7 @@ mod tests {
             "bundle stamps key: {html}"
         );
 
-        let idx = render_index_html("<div>x</div>", "about", false, Some("about"));
+        let idx = render_index_html("<div>x</div>", "about", false, true, Some("about"));
         assert!(
             idx.contains("<body data-briev-page=\"about\">"),
             "index stamps key: {idx}"
@@ -1931,11 +1947,32 @@ mod tests {
             !html_none.contains("data-briev-page"),
             "no attr when undeclared: {html_none}"
         );
-        let idx_none = render_index_html("<div>x</div>", "counter", false, None);
+        let idx_none = render_index_html("<div>x</div>", "counter", false, true, None);
         assert!(
             !idx_none.contains("data-briev-page"),
             "no attr when undeclared: {idx_none}"
         );
+    }
+
+    #[test]
+    fn static_views_keep_markup_and_style_without_bootstrap() {
+        let view = "<main><p>Hello</p></main>";
+        let split = render_index_html(view, "static", true, false, Some("about"));
+        let bundle = render_bundle_html(&BundleRender {
+            view_html: view.into(),
+            stem: "static".into(),
+            css: Some("main { color: red }".into()),
+            shim_src: String::new(),
+            wasm_bytes: vec![0, 97, 115, 109],
+            page_key: Some("about".into()),
+        });
+        for html in [&split, &bundle] {
+            assert!(html.contains(view), "{html}");
+            assert!(html.contains("data-briev-page=\"about\""), "{html}");
+            assert!(!html.contains("<script"), "{html}");
+        }
+        assert!(split.contains("static.css"), "{split}");
+        assert!(bundle.contains("main { color: red }"), "{bundle}");
     }
 
     #[test]

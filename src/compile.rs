@@ -1065,46 +1065,6 @@ fn compile_program(
             // getElementById(el) calls resolve against the MODIFIED html,
             // never the raw markup.
 
-            // 2026-07-26: Phase 6b — Write index.html from the compiled view.
-            // 2026-10-06 (Phase 3, .rbv servable): the page references its
-            // SIBLING artifacts by BASENAME — the emitter writes
-            // `<stem>.css/.mjs/.wasm` beside the html, and the fetch is
-            // relative so any static server (or file://) resolves them.
-            // (Was: hardcoded `app.css` / `dom-shim.mjs` and an
-            // absolute-path `fetch` — all 404'd.)
-            //
-            // 2026-10-06 (web bundling): only --split writes this sibling-page
-            // html; the default bundle is written after the shim is generated.
-            if opts.split {
-                if let Some(html) = modified_view_html.as_ref() {
-                    let index_path = format!("{}.html", binary_base);
-                    let index_content = briev_compiler::glue::web_generator::render_index_html(
-                        html,
-                        binary_base,
-                        style_css.is_some(),
-                        opts.web_page_key.as_deref(),
-                    );
-                    std::fs::write(&index_path, &index_content)
-                        .map_err(|e| format!("cannot write '{}': {}", index_path, e))?;
-                    println!("wrote {}", index_path);
-
-                    // 2026-07-26: Item 3 — SSR pass. If --ssr is set, replace
-                    // the standard app.html with an SSR-enabled version that
-                    // embeds initial state as JSON and pre-renders the view.
-                    if opts.ssr {
-                        let ssr_out = briev_compiler::ssr::render_ssr(
-                            html,
-                            &items,
-                            style_css.map(|s| s.as_str()),
-                            binary_base,
-                            opts.dev,
-                        );
-                        std::fs::write(&index_path, &ssr_out.full_html)
-                            .map_err(|e| format!("cannot write SSRed '{}': {}", index_path, e))?;
-                        println!("ssr {}", index_path);
-                    }
-                }
-            }
             for w in &view_warnings {
                 eprintln!("warning: {}", w);
             }
@@ -1236,6 +1196,48 @@ fn compile_program(
                     }
                     Err(e) => {
                         return Err(format!("GlueWebGenerator failed: {}", e));
+                    }
+                }
+            }
+
+            // 2026-07-26: Phase 6b — Write index.html from the compiled view.
+            // 2026-10-06 (Phase 3, .rbv servable): the page references its
+            // SIBLING artifacts by BASENAME — the emitter writes
+            // `<stem>.css/.mjs/.wasm` beside the html, and the fetch is
+            // relative so any static server (or file://) resolves them.
+            // (Was: hardcoded `app.css` / `dom-shim.mjs` and an
+            // absolute-path `fetch` — all 404'd.)
+            //
+            // 2026-10-06 (web bundling): only --split writes this sibling-page
+            // html; the default bundle is written after the shim is generated.
+            if opts.split {
+                if let Some(html) = modified_view_html.as_ref() {
+                    let index_path = format!("{}.html", binary_base);
+                    let index_content = briev_compiler::glue::web_generator::render_index_html(
+                        html,
+                        binary_base,
+                        style_css.is_some(),
+                        web_shim_src.is_some(),
+                        opts.web_page_key.as_deref(),
+                    );
+                    std::fs::write(&index_path, &index_content)
+                        .map_err(|e| format!("cannot write '{}': {}", index_path, e))?;
+                    println!("wrote {}", index_path);
+
+                    // 2026-07-26: Item 3 — SSR pass. If --ssr is set, replace
+                    // the standard app.html with an SSR-enabled version that
+                    // embeds initial state as JSON and pre-renders the view.
+                    if opts.ssr && web_shim_src.is_some() {
+                        let ssr_out = briev_compiler::ssr::render_ssr(
+                            html,
+                            &items,
+                            style_css.map(|s| s.as_str()),
+                            binary_base,
+                            opts.dev,
+                        );
+                        std::fs::write(&index_path, &ssr_out.full_html)
+                            .map_err(|e| format!("cannot write SSRed '{}': {}", index_path, e))?;
+                        println!("ssr {}", index_path);
                     }
                 }
             }

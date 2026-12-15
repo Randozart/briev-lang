@@ -103,3 +103,9 @@ compiler never reads the route policy.
 `bash benchmarks/rbv_gate.sh` — step 5 (self-contained bundles + cross-links)
 and step 5b (`brievc web` → nav.json + nav.html + stamped keys). `cargo test
 --lib` green.
+
+## Browser startup
+
+Static views can be served as ordinary HTML in bundled and split output.
+When the build generates a DOM shim for view bindings or browser host
+imports, the page starts the WebAssembly runtime through that shim.

@@ -1,3 +1,10 @@
+## 2026-12-15 — static RBV pages bootstrapped a missing browser shim (#265)
+
+A static view could generate an HTML wrapper that called `createApp` or
+imported a shim the compiler never emitted. The bundled and split wrappers
+now emit the bootstrap only when the build supplies a DOM shim. Chromium
+checks cover the static page and an interactive counter in both modes.
+
 ## 2026-12-15 — thread gate now explains shared array conflicts (#262)
 
 Worker resource summaries track array writes by global binding. When the
