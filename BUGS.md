@@ -1,3 +1,13 @@
+## 2026-12-15 — inferred call results disappeared during operator elaboration (#257)
+
+The checker proved that `home_dir()` returned a nonempty string, but operator
+elaboration treated an ordinary single-name `let` as tuple destructuring and
+lost the length fact. It could no longer prove the precondition of
+`session_dir(home)`, so it skipped the inferred bindings for `dir` and then
+`items`. The foreach range reported `items` as undefined. Elaboration now
+records the callee's postcondition on the whole result of a single-name binding
+and projects components only for destructuring.
+
 ## 2026-12-15 — large hosted reactor state exhausted the process stack (#256)
 
 A runtime loop filled a 16 MiB state array, then read a runtime-selected

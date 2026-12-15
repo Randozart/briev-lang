@@ -57,3 +57,5 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-13T20:42:31+01:00 | eae22d689-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T193042Z-a7c0ddcff0df/manifest.json |
 | 2026-12-13T21:39:05+01:00 | 6093150bd-dirty | gate:quick | fail | 4398/4480 tests, runner=nextest | target/gate-results/20261213T202543Z-f5a17e33d6c9/manifest.json |
 | 2026-12-13T22:12:31+01:00 | c790c2d16-dirty | gate:quick | pass | 4480/4480 tests, runner=nextest | target/gate-results/20261213T205930Z-4c3f90bf54d6/manifest.json |
+| 2026-12-15T10:56:46+02:00 | 816b43ace-dirty | gate:quick | fail | 4204/4491 tests, runner=nextest | target/gate-results/20261215T085253Z-58edc94e2359/manifest.json |
+| 2026-12-15T11:05:53+02:00 | 816b43ace-dirty | gate:quick | pass | 4491/4491 tests, runner=nextest | target/gate-results/20261215T085639Z-3915e02111f5/manifest.json |
