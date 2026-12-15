@@ -19,12 +19,7 @@ pub fn lower_program_after_frontend(
 ) -> Result<HirProgram, String> {
     pm.run_ast(StageKind::Parsed, items, universe)?;
     pm.run_ast(StageKind::Resolved, items, &mut TypeUniverse::new())?;
-    crate::pipeline::resolve_comptime_refs(pm, items)?;
-    crate::plugin::composite::expand_composites(items, pm)?;
-    crate::analysis::variadic_specialize::specialize_variadic(items)?;
-    crate::analysis::desugar::rewrite_enum_variant_access(items)?;
-    crate::analysis::desugar::rewrite_multi_index(items)?;
-    crate::analysis::desugar::rewrite_wildcard_lift(items)?;
+    crate::pipeline::expand_resolved_program(items, pm)?;
     lower_program_checked(items).map_err(format_issues)
 }
 

@@ -478,6 +478,26 @@ pub fn evaluate_pending_comptime(
     Ok(())
 }
 
+/// Expand the resolved program before typing or checked HIR lowering.
+/// Keep the order shared by build, check and test. The entry points own
+/// import policy and snapshots of the Resolved plugin stage.
+pub fn expand_resolved_program(
+    items: &mut Vec<TopLevel>,
+    plugins: &PluginManager,
+) -> Result<(), String> {
+    // Composites consume compile-time references and can introduce calls.
+    resolve_comptime_refs(plugins, items)?;
+    crate::plugin::composite::expand_composites(items, plugins)?;
+    // Specialization appends instances and retargets the expanded calls.
+    crate::analysis::variadic_specialize::specialize_variadic(items)?;
+    // #207: qualified imported variants must be rewritten before typing.
+    crate::analysis::desugar::rewrite_enum_variant_access(items)?;
+    // Multi-index markers become row-major arithmetic. Wildcard selectors
+    // expand in declaration order or fail when the lift is unavailable.
+    crate::analysis::desugar::rewrite_multi_index(items)?;
+    crate::analysis::desugar::rewrite_wildcard_lift(items)
+}
+
 pub fn resolve_comptime_refs(
     pm: &PluginManager,
     program: &mut Vec<TopLevel>,
@@ -1373,26 +1393,8 @@ pub fn compile_to_typed(
         evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
     }
     pm.run_ast(StageKind::Resolved, &mut items, &mut TypeUniverse::new())?;
-    resolve_comptime_refs(&pm, &mut items)?;
-    // 2026-09-20 (Front A, plan metaprogrammed-composites): expand
-    // declared expression-parameterized composites before typecheck —
-    // ONE IR afterwards: typecheck, contracts, accel analysis, and both
-    // backends see the expanded body as if hand-written.
-    crate::plugin::composite::expand_composites(&mut items, &pm)?;
-    // 2026-10-13 (typed variadic defn/txn plan): specialize typed rest
-    // parameters per call-site arity before typecheck (SPEC §9.1).
-    // Additive: appends instantiations + retargets call sites.
-    crate::analysis::variadic_specialize::specialize_variadic(&mut items)?;
-    // 2026-12-05 (issue #207): the SAME pre-typecheck desugars the check and
-    // build paths run. This fn is the `brievc test` compile path and had
-    // never carried them, so a qualified imported-enum construction
-    // (`Color.Red`) was left as ordinary field access and the typechecker
-    // reported "undefined variable 'Color'" — while `brievc check` and
-    // `brievc build` accepted the identical source. check/build/test must
-    // consume one IR.
-    crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
-    crate::analysis::desugar::rewrite_multi_index(&mut items)?;
-    crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
+    expand_resolved_program(&mut items, &pm)?;
+
     let mut universe = TypeUniverse::new();
     let isr = effective_isr_mechanism(opts);
     let boundary = TypedPluginBoundary::new(file_path, isr.as_deref(), opts.int_bits);
@@ -1514,27 +1516,7 @@ fn parse_and_check_with_abv(
     {
         pm.run_ast(StageKind::Resolved, &mut items, &mut TypeUniverse::new())?;
     }
-    resolve_comptime_refs(&pm, &mut items)?;
-    // 2026-09-20 (Front A, plan metaprogrammed-composites): expand
-    // declared composites before typecheck on the check path too —
-    // `brievc check` and the conformance sweep must see the same ONE IR
-    // the build path sees (the divergence class this fn's doc records).
-    crate::plugin::composite::expand_composites(&mut items, &pm)?;
-    // 2026-10-14 (typed variadic defn/txn plan): the check path MUST mirror
-    // the build path's pipeline (the 2026-08-18 divergence discipline at the
-    // top of this fn) — without the specialization here, `brievc check`
-    // typechecked the ORIGINAL rest body (args.Count#() against the ghost
-    // Int param) and rejected every variadic source that `build` accepted
-    // (the conformance sweep caught it when syscall.bv joined the corpus).
-    crate::analysis::variadic_specialize::specialize_variadic(&mut items)?;
-    // 2026-10-05: the pre-typecheck DESUGARS run here too — the check path
-    // had missed them since their introduction (multi-index markers
-    // typechecked as unknown calls; wildcard lifts typechecked as Int),
-    // the exact divergence class this fn's doc records. `brievc check`
-    // and the conformance sweep now see the same IR `build` sees.
-    crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
-    crate::analysis::desugar::rewrite_multi_index(&mut items)?;
-    crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
+    expand_resolved_program(&mut items, &pm)?;
 
     let mut universe = TypeUniverse::new();
     let isr = effective_isr_mechanism(opts);

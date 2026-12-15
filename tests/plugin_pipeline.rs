@@ -214,6 +214,30 @@ test law { expect value() == 42; }
 }
 
 #[test]
+fn resolved_plugin_calls_are_specialized_by_all_frontends() {
+    assert_frontends(
+        r#"
+$(Resolved) {
+    Named$("value").ReplaceWith$(Quote$("defn value() -> Int { term sum(4, 5); }"));
+};
+defn sum(...args: Int[<=8]) -> Int {
+    let total: Int = 0;
+    foreach (arg in args) { total = total + arg; }
+    term total;
+}
+defn value() -> Int { term 0; }
+node start [beginprogram][true] {
+    when value() == 9 { endprogram 0; }
+    endprogram 1;
+}
+test resolved_call { expect value() == 9; }
+"#,
+        true,
+        &[],
+    );
+}
+
+#[test]
 fn file_plugin_registration_obeys_read_permission_and_runs_at_the_later_stage() {
     let dir = tempfile::tempdir().unwrap();
     let plugin = dir.path().join("later.bv");

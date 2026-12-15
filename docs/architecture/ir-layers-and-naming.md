@@ -117,6 +117,9 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   system plugins live in `plugins/<stage>/`; selection is per-extension via
   `config/targets.dbvl`.
 - `.beast` is authoring/debug output only; plugins operate on the live AST.
+- After Resolved callbacks, build, check, test, and checked HIR lowering use
+  one ordered syntax expansion pass sequence. Package resolution and BEAST
+  snapshots belong to the entry points.
 - Build, check and test synthesize and typecheck lifecycle monitors before
   Typed callbacks. AST edits trigger a fresh typecheck and type registration
   before downstream consumers receive the program. Guard elimination consumes

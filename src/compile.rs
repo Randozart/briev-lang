@@ -33,8 +33,8 @@ pub use briev_compiler::pipeline::{
 };
 use briev_compiler::pipeline::{
     CompiledView, TypedPluginBoundary, ViewMountSpecs, build_plugin_manager, compile_view,
-    effective_view_html, evaluate_pending_comptime, lex_for_path, load_target_config,
-    parse_with_warnings, preprocess_source_for_path, resolve_bind_routes, resolve_comptime_refs,
+    effective_view_html, evaluate_pending_comptime, expand_resolved_program, lex_for_path,
+    load_target_config, parse_with_warnings, preprocess_source_for_path, resolve_bind_routes,
     view_external_roots, view_root_signals,
 };
 
@@ -532,30 +532,7 @@ fn compile_program(
     )?;
 
     // ── Type check ────────────────────────────────────────────────────
-    // 2026-07-25: Resolve comptime var references in const initializers
-    // and trg instance expressions before type checking.
-    resolve_comptime_refs(&pm, &mut items)?;
-    // 2026-09-20 (Front A, plan metaprogrammed-composites): expand
-    // declared expression-parameterized composites before the multi-index
-    // desugar and typecheck — ONE IR: every analysis and backend sees the
-    // expanded body as if hand-written.
-    briev_compiler::plugin::composite::expand_composites(&mut items, &pm)?;
-    // 2026-10-13 (typed variadic defn/txn plan): specialize typed rest
-    // parameters per call-site arity before typecheck (SPEC §9.1).
-    // Additive: appends instantiations + retargets call sites.
-    briev_compiler::analysis::variadic_specialize::specialize_variadic(&mut items)?;
-    // 2026-09-17 (plan 2026-09-17-row-2d-index-desugar): `a[i, j]` markers
-    // → 1D row-major arithmetic. MUST run before check_types (the marker is
-    // a parse artifact, not a resolvable call) and before every analysis —
-    // the shape detectors and backends only ever see plain Expr::Index.
-    briev_compiler::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
-    briev_compiler::analysis::desugar::rewrite_multi_index(&mut items)?;
-    // 2026-10-05 (three-surfaces plan Phase 0.6a): `[*]` wildcard element
-    // access → the explicit declaration-order lift (plan-decided default).
-    // MUST run before check_types and every analysis/backend — they only
-    // ever see plain per-element statements. Fail closed: a wildcard that
-    // cannot lift is a compile error, never a silent miscompile.
-    briev_compiler::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
+    expand_resolved_program(&mut items, &pm)?;
     let mut universe = TypeUniverse::new();
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).
