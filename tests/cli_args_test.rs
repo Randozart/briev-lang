@@ -425,6 +425,25 @@ fn a_help_flag_after_the_double_dash_is_not_our_usage() {
 }
 
 #[test]
+fn native_script_prints_a_single_newline() {
+    let (stdout, code) = build_link_run_argv("script_newline", "println!();", &[]);
+    assert_eq!((stdout.as_str(), code), ("\n", 0));
+}
+
+#[test]
+fn native_script_prints_in_order_with_helper_declarations() {
+    let src = r#"
+defn twice(n: Int) -> Int { term n + n; };
+print!("answer");
+let answer = twice(21);
+println!(" = {}", answer);
+println!();
+"#;
+    let (stdout, code) = build_link_run_argv("script_print_order", src, &[]);
+    assert_eq!((stdout.as_str(), code), ("answer = 42\n\n", 0));
+}
+
+#[test]
 fn native_script_runs_foreach_and_guards_in_order() {
     let src = r#"
 let total: Int = 0;

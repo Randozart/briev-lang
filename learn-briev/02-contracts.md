@@ -1,94 +1,46 @@
-# Contracts: Preconditions & Goals
+# Guards, preconditions, and goals
 
-Contracts are the heart of Briev. They're not just documentation — the compiler **verifies** them.
+Suppose a dock can take ten crates. A hauler delivers four at a time. What happens when there are only two spaces left?
 
-## 1. Preconditions `[pre]`
+## Trace an overshoot
 
-The precondition declares **when** a node can fire:
+Starting at zero, repeated additions of four produce 4, 8, 12. A guard of `loaded < 10` admits the third load. A goal of `loaded == 10` describes your intention, yet the assignment still adds four.
+
+To make the last delivery fit, calculate the remaining space and use the smaller of the two quantities.
 
 ```briev
-let balance: Int = 100;
-let amount: Int = 10;
-
-node withdraw [balance >= amount][balance >= 0] {
-    balance = balance - amount;
-    term;
+defn fit(batch: Int, room: Int) -> Int {
+    when batch > room {
+        term room;
+    };
+    term batch;
 };
+
+println!(fit(4, 10));
+println!(fit(4, 6));
+println!(fit(4, 2));
 ```
 
-**This node can ONLY fire when:** `balance >= amount`. If the precondition is false, the node simply doesn't fire.
+The results are 4, 4 and 2. Here `term room;` returns immediately. The final statement runs only when the early return was skipped.
 
-### Common Precondition Patterns
-
-**Range checks:**
-```briev
-[age >= 18]                    // Must be adult
-[index >= 0 && index < len]    // Valid array index
-```
-
-**State checks:**
-```briev
-[done == false]                // Must not be completed yet
-[counter < max]               // Has remaining work
-```
-
-## 2. Goals `[post]`
-
-The goal (postcondition) declares the **termination state**:
+## Put a contract on a function
 
 ```briev
-node count_up [count < 10][count == 10] {
-    count = count + 1;
-    term;
+defn double(x: Int) [x >= 0][term == 2 * x] -> Int {
+    term x + x;
 };
+
+println!(double(21));
 ```
 
-The reactor fires this node repeatedly. Each firing increments `count`. When `count` reaches 10, the goal is satisfied and the node stops firing. The compiler proves this goal is reachable.
+The first bracket states the caller's obligation. The second states the promised result for a successful call. Within the postcondition, `term` names the returned value. Inside the body, `term x + x;` produces that value. Substituting 21 for `x` lets you check both sides of the equality by hand.
 
-### Goal-Based Contracts
+## What changes for a node?
 
-Instead of expressing "what changed" (which requires prior-state reads), express "what the final state looks like":
+A caller chooses the arguments to a function. The reactor evaluates node guards against the current state. The dock's first arrival can finish at four while the overall goal remains ten. To reason about progress, track the distance `capacity - loaded`. Every positive delivery that fits reduces that distance without passing zero.
 
-```briev
-// Old style (removed): [counter == @counter + 1]
-// New style (goal):     [counter == target]
-node process [count < target][count == target] {
-    count = count + 1;
-    term;
-};
-```
+## Exercise
 
-## 3. Contracts on txns
+Which conditions does `fit` need for that progress argument? Try `fit(0, 6)`. Zero fits, yet another identical delivery leaves the dock unchanged. Require a positive batch and positive remaining space whenever a delivery fires. The result should be positive and at most the available space.
 
-Callable transactions also take contracts:
-
-```briev
-txn double_it [val >= 0][term == val * 2] -> Int {
-    term val * 2;
-};
-```
-
-For txns, the postcondition can reference `term` (the return value).
-
-## 4. Contract Verification
-
-The compiler verifies:
-- **Goal reachability**: can the postcondition ever become true?
-- **Contract satisfaction**: does the body satisfy the declared contracts?
-- **Termination**: will the reactive loop eventually stop?
-
-If verification fails, you get a compile error with a diagnostic explaining what couldn't be proven and why.
-
-## 5. Trivial Contracts
-
-A contract that asserts nothing (`[true][true]`) is rejected — it's indistinguishable from having no contract at all. If you don't need a contract on a defn, just omit it (contracts are optional on defns, mandatory on nodes/txns).
-
-Pre-only contracts (`[pre]` with no post) are fine for defns — the post defaults to true.
-
-## 6. Strict Mode
-
-In `.s.bv` files (strict profile), representation fallbacks become hard errors:
-- Unresolved memory lifetimes fail instead of warning
-- Missing proofs are rejected
-
-This lets you opt into full verification as your understanding deepens.
+Use `--verify-bodies` with a build to request body verification. Read the resulting report for which obligations the compiler could establish. [Contract rules](../spec/SPEC.md#101-contracts)

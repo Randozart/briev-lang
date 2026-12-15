@@ -1,73 +1,31 @@
-# Reflection: `::` and `::`
+# Measure a label in bytes, characters and entries
 
-Briev has two reflection operators that read **compiler-known metadata** about
-a value or its type:
-
-| Operator | Kind | Example | Result |
-|----------|------|---------|--------|
-| `expr::Meta` | **Runtime** reflection — value-derived | `s::Len` | a runtime value |
-| `expr::Meta` | **Compile-time** reflection — type-derived | `x::Bytes` | a foldable constant |
-
-The targets are **PascalCase compiler-known identifiers**, explicitly marked by
-the operator (this is the language's no-hidden-magic rule: nothing
-compiler-resolved is unmarked). Using a compile-time-only target after `::`
-(or a runtime-only target after `::`) is an error; an unknown target is an
-error.
-
-> The historical `:>` projection and `<:` derivation lens operators were
-> removed with the hashword-protocol architecture. The `#` glyph remains for
-> protocol hashwords (`op Add(Float)`) and intrinsic names (`Sqrt#`) — it is
-> not a reflection operator.
-
-## 1. Compile-time reflection (`::`)
-
-Type-derived metadata — known at compile time, foldable into `const`
-initializers and contract expressions:
-
-| Target | Meaning |
-|--------|---------|
-| `Size` | fixed-size element count (`Int[8]::Size` → 8) |
-| `Bytes` | storage size of the type |
-| `Alignment` | alignment of the type |
-| `Type` | type identity token |
+A crate printer has a six-byte field. Can it store `café`? What about `東京`? Predict both answers before running the example.
 
 ```briev
-let items: Int[8];
-let n: Int = items::Size;         // 8 — compile-time constant
-let sz: Int = items::Bytes;       // 64 — 8 elements × 8 bytes
-let al: Int = items::Alignment;   // alignment of Int[8]
+let label: String = "café";
+println!(label::Length);
+println!(CharCount#(label));
+let ports: List<String> = ["café", "東京"];
+println!(ports.Count#());
 ```
 
-Because `::` results fold, they are safe in contracts and precomputable code.
+The three results are 5, 4 and 2. Each answers a different question.
 
-## 2. Runtime reflection (`::`)
+| Expression | Question | Calculation |
+| --- | --- | --- |
+| `label::Length` | How many bytes are stored? | 1 + 1 + 1 + 2 |
+| `CharCount#(label)` | How many Unicode scalar values? | c, a, f, é |
+| `ports.Count#()` | How many entries in the list? | Two labels |
 
-Value-derived metadata — a runtime value whose *type* is statically known:
+## Follow the bytes
 
-| Target | Meaning |
-|--------|---------|
-| `Len` | runtime length of a String/List value |
-| `Ptr` | address-of — `&x` is the primary spelling |
+In UTF-8 the bytes for this spelling of `café` are `63 61 66 C3 A9` in hexadecimal. The last two together encode é. Cutting the first four bytes would leave an incomplete character. If the printer allows four bytes, either reject the label or shorten it at a valid boundary. For this label the longest complete prefix that fits is `caf`.
 
-```briev
-let s: String = "hello";
-let n: Int = s::Len;               // 5 — runtime length
-let p: Ptr<Int> = &x;              // address-of (primary form)
-let p2: Ptr<Int> = x::Ptr;         // reflection form of &x
-```
+`::Length` reads stored information from the string's frame. `CharCount#` asks for a computation over the encoded text. A visual glyph can itself consist of several scalar values, for example an e followed by a combining accent. A count of scalars alone cannot tell you the width on a printed label.
 
-## 3. The static/runtime boundary
+## Check the boundary
 
-- `::` is strictly runtime; `::` is strictly compile-time.
-- A compile-time result is usable in `const` and contracts; a runtime result
-  is not (it depends on the value).
-- Runtime introspection beyond these targets uses **method calls**
-  (`s.trim()`, `list.len()`) — never a reflection operator.
+Change `label` to `"東京"`. Each character needs three bytes. Six bytes fit exactly if all six are available for text. Add an ASCII exclamation mark and the result becomes seven. For a device that reserves one byte for a terminator, how much payload fits? Five bytes. The original café fits and 東京 exceeds the limit.
 
-## 4. Bit intrinsics (removed from the operator surface)
-
-The old `:> Popcount` / `:> Absolute` operator projections were removed with
-the lens system. The LLVM bit intrinsics (`ctpop`, `ctlz`, `cttz`, `abs`,
-`bitreverse`) are declared in the backend but have no operator form — they are
-reachable as stdlib/`#` intrinsics. Collection queries (`FILTER`/`GROUP`) and
-regex-DFA captures are planned, method-syntax features.
+[Frame accessors](../spec/SPEC.md#17-frame-accessors) · [Strings and slices](06-string.md)

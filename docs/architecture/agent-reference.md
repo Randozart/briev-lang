@@ -155,7 +155,9 @@ resolved against the value's representation rather than its declared members.
   tuples in optimized builds.
 - `Byte` is defined in `lib/std/types.bv` — import it or use `Int`.
 - The native script plugin synthesizes `script_main` before import
-  resolution. With flat executable statements, it moves the ordered body
+  resolution. Macro calls in statement position enter the script as
+  expression statements, including calls expanded by earlier plugins.
+  With flat executable statements, it moves the ordered body
   into the node and preserves leading state declarations. A function named
   `main` is callable through its ordinary ABI. LLVM keeps its emitted
   symbol distinct from the host process entry point.

@@ -1,3 +1,10 @@
+## 2026-12-15 — Standalone script macro calls
+
+The top-level parser rejected `println!();` before the print and script plugins
+could process it. File-scope macro statements now enter ordinary expression
+parsing. The script pass recognizes the resulting expression statement even
+after expansion, including in files that also declare helper functions.
+
 ## 2026-12-15 — RBV field qualification corrupted click targets (#264)
 
 Replacing field names as substrings turned a transaction named `enlarge`

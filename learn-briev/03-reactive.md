@@ -1,99 +1,58 @@
-# Reactive Nodes
+# Follow the reactor
 
-Reactive nodes fire **automatically** when their precondition becomes true. The compiler proves they can terminate, then optimizes them to loop until termination.
-
-## 1. The `node` Keyword
-
-A `node` fires automatically when its precondition is met:
+Combine the delivery rule with the function from the previous lesson. The dock must also handle an invalid starting count. Decide what to do when the dock is already over capacity before scheduling any deliveries.
 
 ```briev
-let count: Int = 0;
+let loaded: Int = 0;
+let capacity: Int = 10;
+let batch: Int = 4;
 
-// Reactive (fires automatically)
-node auto_count [count < 10][count == 10] {
-    count = count + 1;
-    term;
-};
-```
-
-**How it works:**
-1. Compiler verifies the goal can be satisfied (proves termination)
-2. At runtime, node fires when precondition is true
-3. **Loops until goal is met** (not just once!)
-4. Only stops when `term` is reached and the goal holds
-
-A `txn` is the same shape but callable — it takes parameters and only runs when called.
-
-## 2. Termination Verification
-
-The compiler proves that the goal state is reachable from the precondition. If not, you get a compile error:
-
-```briev
-// ERROR: goal [count == -1] is unreachable from [count >= 0]
-// because count only increases
-node broken [count >= 0][count == -1] {
-    count = count + 1;
-    term;
-};
-```
-
-## 3. Multiple Nodes
-
-Nodes form reactive chains — one node's postcondition enables another's precondition:
-
-```briev
-let data_ready: Bool = false;
-let processed: Bool = false;
-
-node load_data [data_ready == false][data_ready == true] {
-    // Load data...
-    data_ready = true;
-    term;
-};
-
-node process_data [data_ready == true && processed == false]
-    [processed == true]
-{
-    // Process...
-    processed = true;
-    term;
-};
-```
-
-`load_data` fires first, setting `data_ready = true`. This enables `process_data`'s precondition, so it fires next.
-
-## 4. When Guards Inside Nodes
-
-Use `when` for conditional execution inside a node body:
-
-```briev
-node classify [score >= 0][done == true] {
-    when score >= 90 {
-        grade = "A";
+defn fit(amount: Int, room: Int) -> Int {
+    when amount > room {
+        term room;
     };
-    when score >= 80 && score < 90 {
-        grade = "B";
-    };
-    done = true;
+    term amount;
+};
+
+sync<dock> node deliver [loaded < capacity][loaded == capacity] {
+    let space: Int = capacity - loaded;
+    loaded = loaded + fit(batch, space);
+    println!("Loaded {}", loaded);
     term;
 };
-```
 
-For value-based branching, use exhaustive `match`:
+sync<dock> node finish [loaded == capacity][true] {
+    println!("Full");
+    endprogram 0;
+};
 
-```briev
-match status {
-    Ok(v) => Print#(v),
-    Err(msg) => Print#(0 - 1),
+sync<dock> node overflow [loaded > capacity][true] {
+    println!("Over capacity");
+    endprogram 1;
 };
 ```
 
-## 5. Deferred Cleanup
+Save the file as `cargo.bv` and build it with `./target/release/brievc build cargo.bv --out target/learn`. Run `./target/learn/cargo`. You should see loads of 4, 8 and 10 followed by `Full`.
 
-```briev
-defer {
-    Cleanup#();
-};
-```
+## Read the handoff
 
-Deferred bodies run LIFO when the enclosing scope exits (normally or via rollback).
+| Loaded | Remaining | Amount accepted | Next state |
+| --- | --- | --- | --- |
+| 0 | 10 | 4 | 4 |
+| 4 | 6 | 4 | 8 |
+| 8 | 2 | 2 | 10 |
+| 10 | 0 | Finish fires | Exit 0 |
+
+At ten, the delivery guard becomes false and the finish guard becomes true. These three guards partition the possible values of `loaded` relative to `capacity`. Exactly one holds at a time. Their order in the file plays no part in this argument.
+
+## Inspect the graph
+
+Run `./target/release/brievc mermaid cargo.bv`. Find the state written by `deliver` and read by `finish`. Then run `./target/release/brievc reactor-proof cargo.bv` and compare the reported evidence with the table. For this explicitly scheduled example the proof tool reports `unknown`. It needs a wider model. The trace checks one run with a batch of four and gives no guarantee for arbitrary batches.
+
+## Exercise
+
+Set the initial count to 11. The error branch prints `Over capacity` and exits with status 1. In a shell, run `echo $?` immediately afterwards to see it.
+
+What if the batch could be zero? Before running such a version, add a guard requiring a positive batch for delivery and a separate error case for a nonpositive batch while space remains. Otherwise the same state could repeat forever.
+
+[Reactive recipes](../docs/guides/reactive-recipes.md) · [Node semantics](../spec/SPEC.md#94-nodes)

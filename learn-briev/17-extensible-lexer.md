@@ -1,167 +1,63 @@
-# Extensible Lexer — Literal Parsing via `op Parse`
+# Parse a manifest without losing errors
 
-Briev's literal syntax is not hardcoded. The lexer's job is purely mechanical:
-split source text into raw tokens (barewords, numbers, quoted strings) and
-identify prefix/suffix discriminators. It never needs to know what any
-discriminator means — that is delegated to the type's `op Parse(Form, pre: "suffix")`
-declaration.
+A scanner sends short tokens. `P2` means two pallets and `L3` means three loose crates. The operator wants a total and a count of unreadable entries. Silently treating every unfamiliar token as zero would hide a damaged label.
 
-Adding a new literal syntax is one line in a `.bv` file. No compiler changes.
-
----
-
-## 1. The Default Parse Ops
-
-Every primordial type comes with `op Parse(#Category)` — the identity parse:
+## Separate spelling from value
 
 ```briev
-type Int {   // in lib/std/types/bootstrap.bv
-    op Parse(Int);      // 42 → Int (identity, zero-cost)
-    op Parse(Decimal);   // also accepts numeric literals
-};
-
-type String {
-    op Parse(String);     // "hello" → String (identity, zero-cost)
-};
+println!(12);
+println!(0x0C);
 ```
 
-These give every type a default way to be constructed from source text.
+Both lines print 12. The compiler recognizes hexadecimal notation and the decimal spelling as the same integer. In contrast, the scanner supplies text while the program runs. Briev currently exposes no custom literal prefix or suffix bindings. We can make our accepted vocabulary explicit in an ordinary function.
 
----
-
-## 2. Custom Number Bases (Binary, Octal)
-
-Other number bases are defined in the standard library without touching
-the compiler's lexer:
+## Build a small decoder
 
 ```briev
-type Int {
-    op Parse(Decimal, pre: "0b") = parse_binary(#L);  // 0b1010 → 10
-    op Parse(Decimal, pre: "0o") = parse_octal(#L);   // 0o77 → 63
+enum Scan {
+    Valid(Int),
+    Invalid(String),
+};
+
+defn decode(token: String) -> Scan {
+    term match token {
+        "P2" => Valid(2 * 12),
+        "L3" => Valid(3),
+        "L0" => Valid(0),
+        _ => Invalid(token),
+    };
+};
+
+node entry [beginprogram][true] {
+    let labels: List<String> = ["P2", "L0", "?", "L3"];
+    let crates: Int = 0;
+    let errors: Int = 0;
+    seq foreach label in labels {
+        match decode(label) {
+            Valid(n) => { crates = crates + n; },
+            Invalid(bad) => { errors = errors + 1; },
+        };
+    };
+    println!("Crates {} | Errors {}", crates, errors);
+    endprogram 0;
 };
 ```
 
-The lexer sees `0b1010` as a numeric token with discriminator `0b`.
-The typechecker routes it to `op Parse(Decimal, pre: "0b")`.
-The function `parse_binary` runs at compile time and returns the value.
+## Trace the two accumulators
 
----
+| Token | Result | Crates so far | Errors so far |
+| --- | --- | --- | --- |
+| P2 | Valid(24) | 24 | 0 |
+| L0 | Valid(0) | 24 | 0 |
+| ? | Invalid("?") | 24 | 1 |
+| L3 | Valid(3) | 27 | 1 |
 
-## 3. Unit Suffixes (Milliseconds, Pixels)
+The difference between the middle rows is the reason for the enum. A zero shipment is still a successful scan. Replacing `?` with `L0` should change only the error count.
 
-Suffixes attach naturally to numbers and read like natural language:
+## Finish the dock project
 
-```briev
-type Milliseconds {
-    data: Bits<64>;
-    op Parse(Decimal, suf: "ms") = parse_ms(#L);
-};
+Add `B1` for a bundle of six. Put it at the end of the original list. Expect 33 crates and one error. Check `P20` too. The current decoder recognizes exactly the listed strings, so `P20` must fail. Supporting arbitrary counts is a separate change requiring digit validation and a policy for oversized inputs.
 
-type Pixels {
-    data: Bits<32>;
-    op Parse(Decimal, suf: "px") = parse_px(#L);
-};
+Finally, use the capacity rule from [the reactor](03-reactive.md) to decide whether to accept the manifest. Try a dock with 30 spaces. The original 27 crates fit, but the damaged scan means the total is incomplete. Require both a complete manifest and enough space. Test the cases of a clean exact fit, a clean overflow and a damaged manifest with room to spare.
 
-// Usage:
-let timeout = 250ms;       // → Milliseconds{250}
-let width = 1080px;        // → Pixels{1080}
-```
-
-The lexer tokenizes `250ms` as a numeric value `250` with suffix `ms`.
-The typechecker routes it to `Milliseconds.Parse(Decimal, suf: "ms")`.
-
----
-
-## 4. Color Literals via Prefix
-
-Colors can use clean, readable syntax without `#` (which is reserved for
-hashwords):
-
-```briev
-type Color {
-    r: Bits<8>;
-    g: Bits<8>;
-    b: Bits<8>;
-    a: Bits<8>;
-    op Parse(Bare, pre: "rgb") = parse_rgb_color(#L);
-};
-
-// Usage:
-let accent = rgbFF0055;    // → Color{255, 0, 85, 255}
-```
-
-The prefix `rgb` is an alphanumeric identifier — safe, no parser ambiguity.
-The lexer sees `rgbFF0055` and routes it to the `Color` type's Parse op.
-
----
-
-## 5. Regular Expressions as Literals
-
-Raw string-like syntax for regex:
-
-```briev
-type Regex {
-    data: Bits<64>;  // pointer to compiled regex
-    len: Bits<64>;
-    op Parse(Quoted, pre: "r") = compile_regex(#L);
-};
-
-// Usage:
-let email = r"^\\w+@\\w+\\.\\w+$";
-// → Regex compiled at compile time from the raw string
-```
-
-The `r` prefix on a quoted string routes to `Regex.Parse(Quoted, pre: "r")`.
-The regex is compiled at compile time — zero runtime cost.
-
----
-
-## 6. What Is Not Allowed
-
-The `validate_discriminator` function rejects symbols that conflict with
-language operators:
-
-| Symbol | Reason | Example that would fail |
-|---|---|---|
-| `#` | Hashword prefix for categories and intrinsics | `#FF0000` — would be parsed as hashword `#FF0000` |
-| `!` | Terminal bang (`term!`) | `!important` |
-| `@` | Expression escape (`@FF00FF`) | already handled by escape syntax |
-| `&` | Address-of operator | `&value` — already means pointer |
-| `(` `)` `[` `]` `<` `>` | Grouping, indexing, generics | would break parser structure |
-| `"` `'` | String/char delimiters | would break literal boundaries |
-
-Only alphanumeric identifiers (`a-z`, `A-Z`, `0-9`) are allowed as
-discriminator prefixes and suffixes. This keeps the lexer deterministic:
-it never needs to backtrack to figure out whether a token is a discriminator
-or something else.
-
----
-
-## 7. Full Pipeline
-
-```
-Source text:
-  "250ms"            "rgbFF0055"         "0b1010"
-     │                    │                  │
-     ▼                    ▼                  ▼
-  Lexer:               Lexer:              Lexer:
-  Token(250, "ms")     Token("FF0055",     Token(10, "0b")
-                        "rgb")
-     │                    │                  │
-     ▼                    ▼                  ▼
-  Typechecker:          Typechecker:        Typechecker:
-  Routes to             Routes to           Routes to
-  Milliseconds.         Color.              Int.
-  Parse(Decimal,        Parse(Bare,         Parse(Decimal,
-  suf: "ms")            pre: "rgb")         pre: "0b")
-     │                    │                  │
-     ▼                    ▼                  ▼
-  Codegen:              Codegen:            Codegen:
-  i64 250               [8 x i8]            i64 10
-```
-
-The lexer produces raw tokens. The typechecker routes via Parse ops.
-The normalizer resolves layout. LLVM emits the statically known values.
-
-No proc macros, no compiler plugins, no special-cased lexer states.
-A new literal syntax is one line in a `.bv` file.
+[Literal forms](../spec/SPEC.md#16-literals-ranges-and-slicing) · [Regression tests](10-best-practices.md)

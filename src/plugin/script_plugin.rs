@@ -133,7 +133,9 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
 
 pub(super) fn is_script_control(item: &TopLevel) -> bool {
     matches!(item, TopLevel::Statement(stmt) if matches!(
-        stmt.as_ref(), Statement::Foreach { .. } | Statement::Guarded(..) | Statement::EndProgram(_)
+        stmt.as_ref(),
+        // Earlier plugins may already have expanded a macro into a call or block.
+        Statement::Expression(_) | Statement::Foreach { .. } | Statement::Guarded(..) | Statement::EndProgram(_)
     ))
 }
 

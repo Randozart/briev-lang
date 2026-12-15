@@ -402,42 +402,56 @@ impl<'a> Parser<'a> {
                     self.pos += 1; // consume `init` identifier
                     return Ok(TopLevel::Init(self.parse_init_declaration()?));
                 }
-                // 2026-11-16: `#!exit <cond>` was removed. `#` lexes as an
-                // identifier, so without this the author gets "unknown
-                // top-level item '#'" — which says nothing about what to do.
-                // The directive is gone because the exit condition is derived
-                // (node preconditions + reachable termination) or explicit
-                // (`endprogram` in the node that reaches it).
-                if self.peek_identifier_text("#") && self.next_is_exit_directive() {
-                    return Err(SyntaxError::InvalidStatement {
-                        reason: "`#!exit` was removed — a program's exit condition is \
-                                 no longer a source directive. The reactor derives it from \
-                                 the node preconditions, or the node that reaches the end \
-                                 calls `endprogram`. Delete the `#!exit` line; if the \
-                                 program must stop at a specific point, put `endprogram` \
-                                 in the node that gets there."
-                            .to_string(),
-                        span: crate::errors::Span::dummy(),
-                    });
-                }
-                // 2026-08-04 (remove-vestigial-return): Briev has no `return`
-                // statement — give the same helpful error at top level as in
-                // statement bodies (src/parser/statements.rs parse_statement).
-                if self.check_identifier("return") {
-                    self.pos += 1; // consume `return`
-                    return Err(SyntaxError::InvalidStatement {
-                        reason: "Briev has no `return` statement. A defn's value is its trailing \
-                                 expression, or `term <value>` for an early exit; a bare \
-                                 `term;` is the completeness check at that point. \
-                                 `endprogram` closes the program."
-                            .to_string(),
-                        span: crate::errors::Span::dummy(),
-                    });
-                }
-                let name = self.expect_identifier()?;
-                self.error_unknown_item(&name, "top-level item")
+                self.parse_script_macro_or_diagnostic()
             }
         }
+    }
+
+    /// Handle script macros after contextual declarations, retaining migration diagnostics.
+    fn parse_script_macro_or_diagnostic(&mut self) -> Result<TopLevel, SyntaxError> {
+        // 2026-11-16: `#!exit <cond>` was removed. `#` lexes as an
+        // identifier, so without this the author gets "unknown
+        // top-level item '#'" — which says nothing about what to do.
+        // The directive is gone because the exit condition is derived
+        // (node preconditions + reachable termination) or explicit
+        // (`endprogram` in the node that reaches it).
+        if self.peek_identifier_text("#") && self.next_is_exit_directive() {
+            return Err(SyntaxError::InvalidStatement {
+                reason: "`#!exit` was removed — a program's exit condition is \
+                         no longer a source directive. The reactor derives it from \
+                         the node preconditions, or the node that reaches the end \
+                         calls `endprogram`. Delete the `#!exit` line; if the \
+                         program must stop at a specific point, put `endprogram` \
+                         in the node that gets there."
+                    .to_string(),
+                span: crate::errors::Span::dummy(),
+            });
+        }
+        // 2026-08-04 (remove-vestigial-return): Briev has no `return`
+        // statement — give the same helpful error at top level as in
+        // statement bodies (src/parser/statements.rs parse_statement).
+        if self.check_identifier("return") {
+            self.pos += 1; // consume `return`
+            return Err(SyntaxError::InvalidStatement {
+                reason: "Briev has no `return` statement. A defn's value is its trailing \
+                         expression, or `term <value>` for an early exit; a bare \
+                         `term;` is the completeness check at that point. \
+                         `endprogram` closes the program."
+                    .to_string(),
+                span: crate::errors::Span::dummy(),
+            });
+        }
+        // A script may start with a macro call. Keep expansion in the
+        // ordinary expression pipeline, including its argument diagnostics.
+        if matches!(self.peek(), Some(Token::Identifier(_)))
+            && matches!(self.peek_next(), Some(Token::Not))
+        {
+            let expr = self.parse_expression()?;
+            self.expect(Token::Semicolon)?;
+            return Ok(TopLevel::Statement(Box::new(Statement::Expression(expr))));
+        }
+        let name = self.expect_identifier()?;
+        self.error_unknown_item(&name, "top-level item")
     }
 
     /// 2026-07-26: Parse `render struct <name> { <html> }` or `render obj <name> { <html> }`.

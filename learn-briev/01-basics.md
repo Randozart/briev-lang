@@ -1,144 +1,59 @@
-# Briev Basics
+# State, arithmetic, and branches
 
-> **Runnable companion:** `learn-briev/examples/01-basics.bv` compiles, runs, and its output is pinned in CI (`tests/learn_briev_examples.rs`) — the machine-checked face of this chapter.
-
-
-## 1. State Declarations
-
-All state in Briev is declared globally with `let`:
+A carrier charges four credits per crate. The customer has fifteen credits. How many whole crates can they send, and how much credit is left?
 
 ```briev
-let counter: Int = 0;
-let name: String = "Alice";
-let active: Bool = true;
-let score: Float = 95.5;
+let credits: Int = 15;
+let price: Int = 4;
+let crates: Int = credits / price;
+let left: Int = credits - crates * price;
+println!("{} crates, {} credits left", crates, left);
 ```
 
-**Type Inference:**
-```briev
-let x = 42;          // Inferred: Int
-let s = "hello";     // Inferred: String
-let b = true;        // Inferred: Bool
-let f = 1.5e-8;      // Inferred: Float (exponent form, C-style: 1e5 works too)
-```
+The output is `3 crates, 3 credits left`. Both inputs to division are integers. For these positive values, the result counts complete purchases. Multiplication happens before subtraction, so `left` evaluates to `15 - 12`.
 
-**Without Initial Value:**
-```briev
-let counter: Int;    // Defaults to 0
-let name: String;    // Defaults to ""
-let active: Bool;    // Defaults to false
-```
+## Type, name, and value
 
-## 2. Constants
+In `let credits: Int = 15;`, the identifier is `credits`, its type is `Int`, and its initial value is 15. A type tells the compiler which operations apply. The text `"15"` contains two characters. Writing it in quotes changes how you can use it.
 
-Immutable values with `const`:
+If the price is fixed by the program, try `const price: Int = 4;` in place of its declaration. A constant is known during compilation. A value supplied by a customer would need to be read when the program runs.
+
+## Test a condition before acting
+
+Replace the program with a check for a single purchase.
 
 ```briev
-const MAX_SIZE: Int = 100;
-const VERSION: String = "1.0.0";
-```
-
-## 3. Reactive Nodes
-
-State changes happen in `node`s. A reactive node fires whenever its precondition is met and runs until its goal (postcondition) is reached:
-
-```briev
-node increment [count < 100][count == 100] {
-    count = count + 1;
-    term;
+let credits: Int = 4;
+let price: Int = 4;
+when credits >= price {
+    println!("Purchase allowed");
+};
+when credits < price {
+    println!("Insufficient credit");
 };
 ```
 
-**Parts of a node:**
-- `node` — Keyword (reactive: no parameters, no return value)
-- `increment` — Name
-- `[count < 100]` — **Precondition** (when it can run)
-- `[count == 100]` — **Goal** (termination condition)
-- `count = count + 1` — Mutation (plain assignment, no `&`)
-- `term;` — Terminate this firing
+Equality belongs to the first branch. The second guard covers every smaller balance. Set the balance to 3, 4 and 5 in turn. Exactly one message should appear each time.
 
-The reactor fires the node repeatedly until the goal is reached. The compiler proves the goal is reachable.
+## Catch an accidental second action
 
-A callable `txn` may take parameters and return a value, but only runs when called (see chapter 03).
-
-## 4. Scripting Mode (Top-Level Statements)
-
-Top-level statements are wrapped into a one-shot node automatically:
+Two `when` statements evaluate independently. Change the first body to spend the money before the second check.
 
 ```briev
-let message: String = "Hello, Briev!";
-println!(message);
-```
-
-This is equivalent to a node that runs once and exits.
-
-**Rules:**
-- All declarations must come **before** any executable statements
-- Statements execute in order, exactly once, then the program exits
-- `init` seeds a runtime value exactly once and is immutable after seeding
-
-**When to use scripting vs explicit nodes:**
-- **Scripting**: quick scripts, one-shot initialization
-- **Explicit nodes**: programs with loops, state machines, reactive chains
-
-## 5. When Guards (No if/else)
-
-Briev uses `when` guards instead of `if/else` chains:
-
-```briev
-when x > 0 {
-    result = x * 2;
+let credits: Int = 4;
+when credits >= 4 {
+    credits = credits - 4;
+    println!("Purchased");
 };
-when x < 0 {
-    result = x * -1;
+when credits < 4 {
+    println!("Balance below four");
 };
 ```
 
-For branching over values, use exhaustive `match`:
+Both lines appear. The second condition reads zero. To answer whether the **original** balance was enough, save that comparison in a `Bool` before spending anything. To answer whether a **second** purchase is possible, the updated balance is the right input.
 
-```briev
-match status {
-    Ok(v) => Print#(v),
-    Err(msg) => Print#(0 - 1),
-};
-```
+## Exercise
 
-The compiler enforces exhaustiveness — missing cases are errors.
+Predict the shipping result for 20 credits and a price of 6. Check your prediction by changing the first script. Three crates cost 18 credits, leaving two. Before accepting a price supplied at runtime, guard the division against zero.
 
-## 6. Enums and Constructors
-
-```briev
-enum Result<T, E> {
-    Ok(T),
-    Err(E)
-};
-
-defn divide(a: Int, b: Int) -> Result<Int, String> {
-    when b == 0 { term Err("division by zero"); };
-    term Ok(a / b);
-};
-
-defn show(r: Result<Int, String>) -> String {
-    term match r {
-        Ok(v) => "ok",
-        Err(_) => "error",
-    };
-};
-```
-
-Constructors (`Ok(v)`, `Err(e)`) type-check against the enum's declared params. Match arms are checked for exhaustiveness.
-
-## 7. Function Values
-
-Named functions can be passed as arguments to callable-typed parameters:
-
-```briev
-defn apply(f: (Int, Int) -> Bool, a: Int, b: Int) -> Bool {
-    term f(a, b);
-};
-
-defn cmp(a: Int, b: Int) -> Bool { term a == b; };
-
-// Pass cmp directly
-let eq = apply(cmp, 5, 5);
-```
+[More practice with arithmetic and grades](examples/ch01_basics.bv)

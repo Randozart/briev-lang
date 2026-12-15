@@ -1,172 +1,58 @@
-# 14. Process Boundaries and GPU Deferral (`endprogram`, `beginprogram`, `accel`)
+# Who runs the next step?
 
-Three keywords control the program's process boundary and where its work runs.
-
-## `endprogram` — exit the process
-
-`endprogram` completes the process boundary — it genuinely exits, unlike
-`term`, which only ends the current transaction.
+The dock has a batch of four crates and room for three. A helper can report that one crate remains. The process must decide whether to signal failure to its caller.
 
 ```briev
-node report [count == bound][true] {
-    endprogram println!(px[0]);   // print, then exit 0
+defn leftover(batch: Int, room: Int) -> Int {
+    when batch > room {
+        term batch - room;
+    };
+    term 0;
 };
 
-node fail [bad][true] {
-    endprogram 2;                 // exit with code 2
+node entry [beginprogram][true] {
+    let pending: Int = leftover(4, 3);
+    println!("Pending {}", pending);
+    when pending > 0 {
+        endprogram 2;
+    };
+    endprogram 0;
 };
 ```
 
-- `endprogram;` exits 0; `endprogram code;` exits with `code`.
-- Runs `defer` cleanup via the runtime (`__exit` in `briev_rt.c`).
-- A node whose precondition stays true cannot re-fire after `endprogram` —
-  the process is gone. This is why `report [count == bound][true]` above is
-  safe: the first firing exits before the precondition re-checks.
-- `endprogram` replaced `exit program` (2026-08-06), which had been conflated
-  with `term` in every backend — a node with an always-true precondition used
-  to loop forever.
+Save as `dispatch.bv` and build. In a shell run `./target/learn/dispatch` followed immediately by `echo $?`. Expect `Pending 1` and status 2. That 2 is a convention we chose for the caller. The printed number can vary independently.
 
-## `beginprogram` — the program entry (entry loop)
+## Trace the return
 
-`beginprogram` is an optional precondition marker, true exactly once at
-program start. A node `[beginprogram && <state>][<goal>]` is an **entry
-loop**: it is entered once when its state conditions hold, then the body
-loops until the goal. The precondition is evaluated once at entry, never
-re-checked during the loop.
+`beginprogram` admits the entry node at startup. Inside `leftover`, `term` delivers 1 back to the assignment. Execution continues at the print statement. `endprogram` finishes the whole process. Change the batch to three. Now the function reaches `term 0` and the node reaches its last line. The exit status becomes zero.
 
-```briev
-let startingnumber: Int = get_env_int!("env_var");
+## Move a calculation to an accelerator
+
+The [mini accelerator example](../examples/gpu/mini.abv) has a different driver. Read it as a specification of the values to fill.
+
+```text
 let i: Int = 0;
+let dst: Int[64];
 
-node entry [beginprogram && startingnumber == 1][i == 4] {
+async node scale [i < 64][i == 64] {
+    dst[i] = i * 2;
     i = i + 1;
     term;
 };
 ```
 
-The compiler enforces, at compile time:
-- **Goal reachability** — the body must provably progress toward the goal
-  (a counter the body advances, or `[true]` for a single pass). An
-  unreachable goal is a compile error.
-- **Entry conflict** — at most one `beginprogram` node may be eligible at
-  program start; overlapping entry conditions are a compile error.
+At index 0 the destination receives 0. Index 7 receives 14. The last legal index is 63 and receives 126. Advancing from there gives 64, which satisfies the goal and closes the guard. If the assignment to `i` came first, the code would skip index zero and eventually try to write outside the array.
 
-`beginprogram` is scoped to `node`. It replaces the implicit "whichever node
-fires first" entry with an explicit one.
+The generated host runner evaluates guards and dispatches eligible work to the GPU. Distinct indices here write distinct slots. If each calculation instead read the previous slot, the order in which results become available would matter.
 
-## `accel` — defer a counted loop to the GPU
+## Check a dispatch
 
-`accel` marks a native counted loop as a **parallel map over work-items**.
-The work-item index is a real state counter — no virtual variables.
+With a compatible driver and the prerequisites in the [accelerator guide](../docs/guides/running-abv.md), run the guide's two-node experiment.
 
-```briev
-let i: Int = 0;
-accel node force [i < nb][i == nb] {
-    dv[i] = force_on(i);     // per-work-item compute (disjoint affine write)
-    i = i + 1;               // counted-loop advance
-    term;
-};
+```sh
+./target/release/brievc run tests/fixtures/abv_guarded_dispatch.abv --out target/demo/gpu
 ```
 
-- `[i < N]` is the loop bound; `[i == N]` is the goal ("loop until true").
-- The compiler **proves** the map (disjoint per-`i` writes, counter advance,
-  pure, flat types). If the proof fails or the speedup is unverified, a
-  keyword-marked body stays on the CPU path and always emits a one-line
-  compile-time remark naming the reason — never silent. Verbose diagnostics
-  add full per-analysis detail.
-- On a GPU it launches N work-items once and fast-forwards the counter; on
-  CPU the counted loop runs natively (each firing = one work-item).
-- **Verifiable speedup only**: in `try` mode the compiler verifies the GPU
-  path is faster (statically for known N, or via a runtime auto-tuning probe
-  that measures both lanes and checks output equality) before deferring.
-- Policy is the compiler mode: `--accel=try-all` makes every eligible body a
-  candidate; `--accel=force` requires keyword-marked bodies to offload (errors
-  on ineligible); `--accel=try-all-force` combines both. `.abv` files default
-  to `try-all`. See SPEC §9.7.
+The left array should start at 1 and end at 32. The right array stays zero because its guard stays false. Explain why checking only the left output would miss a runner that launched both bodies.
 
-```briev
-// build with --accel=try-all
-
-let i: Int = 0;
-accel node init_bodies [beginprogram && i < nb][i == nb] {
-    px[i] = i as Float * 0.1 + 0.5;
-    i = i + 1;
-    term;
-};
-```
-
-Here `beginprogram` marks the entry, and `accel` offloads the init pass.
-
-## Keeping tiny shapes on the CPU (`--accel-cpu-fallback N`)
-
-```bash
-brievc build app.bv --accel-cpu-fallback 8
-```
-
-Shapes whose work-item count is below `N` run the native CPU counted loop
-instead of dispatching to the GPU. Useful when very small dispatches are
-common: a sub-8-workgroup launch cannot amortize its own cost, and some
-drivers mishandle it. The threshold applies to the `.bv` offload lane
-only — `.abv` files are pure GPU by design and never fall back. Const
-bounds fold the check at compile time; runtime bounds check per call.
-
-The `.abv` portfolio files under `examples/gpu/` show the supported
-kernel shapes end to end (`gemv`, `gemm`, `reduce`, `gather_8`,
-`softmax`, `saxpy`).
-
-## What the GPU compiler builds from your loop (2026-09-01)
-
-You write the loop; the compiler picks the kernel. Three forms exist —
-picked by the proven shape, never by a keyword you write:
-
-**1. Plain work-item kernel** — every eligible body gets at least this:
-one invocation per work-item.
-
-**2. Cooperative row kernel** — for dot-product reductions like GEMV:
-
-```briev
-let acc: Float = 0;
-foreach k in 0..K {
-    acc = acc + a[i * K + k] * x[k];
-}
-y[i] = acc;
-```
-
-Each 32-lane workgroup owns one row; lanes accumulate strided elements
-and one subgroup reduce produces the sum. Requirements: the counter `i`
-appears BARE as the row (no `i / N`, no `i % N` anywhere), `K` is a
-literal multiple of 32, and `a`'s projection offset is 16-byte aligned
-(then loads are wide float4 — `x` joins automatically when IT is aligned
-too; otherwise it stays scalar and the kernel is still exact).
-
-**3. Tiled GEMM** — for a decomposed counter over a matmul body:
-
-```briev
-let m: Int = i / N;
-let n: Int = i % N;
-foreach k in 0..K {
-    acc = acc + a[m * K + k] * b[k * N + n];
-}
-y[i] = acc;
-```
-
-The compiler replaces this with a shared-memory tiled kernel (64×64
-tiles, 16×16 workgroups, 4×4 register tiles per invocation, barriers
-between panels). Requirements: `M`, `N`, `K` all literal multiples of 64
-and the body in exactly the canonical form above. Anything else takes the
-plain kernel — correct, just slower. Measured at 4096³: 25.3ms (5250
-GFLOP/s) vs 6717ms naive.
-
-**Float16 means tensor cores.** Declare your operands
-`Float16[K * M]`-style (or accept the precision) and, on devices with
-`VK_KHR_cooperative_matrix`, the GEMM lowers to tensor-core fragments
-(fp16 in, fp32 accumulate). Float32 operands keep the exact tiled kernel
-— consumer-GPU tensor shapes have no f32×f32 mode, so precision is YOUR
-call, expressed as a type.
-
-**Launch cost matters at small sizes.** A synchronous launch costs ~40µs
-on this class of device regardless of kernel size; a 64-row GEMV compute
-is microseconds. Loop deployments should batch (`launch_resident_batch`):
-K launches in one submission ≈ kernel time per call. The portfolio files
-under `examples/gpu/` show the working shapes (`gemv.abv`, `gemv_m64.abv`,
-`gemm.abv`).
+[Completion](../spec/SPEC.md#115-local-and-process-completion) · [Acceleration](../spec/SPEC.md#97-acceleration-accel)

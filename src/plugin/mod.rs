@@ -401,7 +401,7 @@ impl PluginManager {
             .expect("AST stage owns its edit queue");
         result?;
         if stage == StageKind::Parsed && program.iter().any(script_plugin::is_script_control) {
-            return Err("top-level `foreach`, `when` and `endprogram` require a flat Briev script. Enable the script plugin and use a script without a declared entry, or move these statements inside a defn or node. Use `hold` to declare a static law.".into());
+            return Err("top-level macro statements, `foreach`, `when` and `endprogram` require a flat Briev script. Enable the script plugin and use a script without a declared entry, or move these statements inside a defn or node. Use `hold` to declare a static law.".into());
         }
         let changed = edits.program_changed;
         self.apply_schedule_edits(edits);

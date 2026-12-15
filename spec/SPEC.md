@@ -3015,7 +3015,8 @@ when ready {
 
 A `when` block has no implicit complementary branch.
 
-In a flat native `.bv` script, file-scope `when`, `foreach` and `endprogram`
+In a flat native `.bv` script, file-scope macro statements such as
+`println!("hello");`, plus `when`, `foreach` and `endprogram`,
 run in order in a synthesized one-shot node. Leading `let` declarations
 provide program state. After the first such statement, `let` binds a local
 in the script body. A file with these executable statements uses the
