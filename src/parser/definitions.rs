@@ -2646,6 +2646,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_top_level_hold_law(&mut self) -> Result<TopLevel, SyntaxError> {
+        let span = self
+            .peek_with_span()
+            .map(|(_, range)| self.make_span(range.clone()));
         self.pos += 1; // consume 'hold'
         let guard = self.parse_expression()?;
         let mut facts = self.parse_block()?;
@@ -2665,7 +2668,7 @@ impl<'a> Parser<'a> {
             guard,
             facts,
             lifecycle,
-            span: None,
+            span,
         }))
     }
 
@@ -2756,6 +2759,9 @@ impl<'a> Parser<'a> {
     /// top-level and type/obj-body parse sites. The guard is an expression;
     /// the facts are ordinary body statements (assignments, pin drives).
     fn parse_hold_law(&mut self) -> Result<crate::ast::top::HoldLawDecl, SyntaxError> {
+        let span = self
+            .peek_with_span()
+            .map(|(_, range)| self.make_span(range.clone()));
         self.pos += 1; // consume 'hold'
         let guard = self.parse_expression()?;
         let facts = self.parse_block()?;
@@ -2766,7 +2772,7 @@ impl<'a> Parser<'a> {
             guard,
             facts,
             lifecycle: None,
-            span: None,
+            span,
         })
     }
 

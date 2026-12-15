@@ -591,33 +591,6 @@ fn compile_program(
         opts,
     )?;
     typed.finish(&mut pm, &mut items, &mut universe)?;
-    // Audit the checked, hold-elaborated program that enters analysis.
-    if std::env::var_os("BRIEV_HIR_AUDIT").is_some() {
-        match briev_compiler::hir::lower_program_checked(&items) {
-            Ok(program) => {
-                let facts = briev_compiler::hir::build_facts(&program);
-                let counts = briev_compiler::hir::unsupported_counts(&program);
-                eprintln!(
-                    "HIR_AUDIT ok callables={} types={} values={} sinks={} unsupported={} (protocols={} boundary={})",
-                    program.callables.len(),
-                    program.type_defs.len(),
-                    facts.values.values.len(),
-                    facts.sinks.sinks.len(),
-                    counts.total(),
-                    counts.protocols,
-                    counts.boundary_facts
-                );
-            }
-            Err(issues) => eprintln!(
-                "HIR_AUDIT unresolved: {}",
-                issues
-                    .iter()
-                    .map(|issue| format!("{} x{}", issue.tag, issue.count))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
-    }
     emit_beast_snapshot(
         file_path,
         BeastStage::TypeCheck,
@@ -626,7 +599,7 @@ fn compile_program(
         &universe,
         opts,
     )?;
-    emit_hir_snapshot(file_path, "typed", &items, opts)?;
+    emit_typed_hir_diagnostics(file_path, &items, opts)?;
 
     // 2026-10-14 (fix/sbv-hardware-validator-gate): the `.sbv` (Silicon)
     // synthesizability gate — mirrors the `check`-path call in
@@ -3251,6 +3224,50 @@ fn emit_ir_snapshot(
     Ok(())
 }
 
+/// Use one HIR revision for both opt-in consumers of the Typed program.
+fn emit_typed_hir_diagnostics(
+    file_path: &str,
+    items: &[briev_compiler::ast::TopLevel],
+    opts: &BuildOptions,
+) -> Result<(), String> {
+    let audit = std::env::var_os("BRIEV_HIR_AUDIT").is_some();
+    if !audit && !opts.emit_hir {
+        return Ok(());
+    }
+    let program = briev_compiler::hir::lower_program(items);
+    if audit {
+        audit_typed_hir(&program);
+    }
+    emit_hir_snapshot_for_program(file_path, "typed", &program, opts)
+}
+
+fn audit_typed_hir(program: &briev_compiler::hir::HirProgram) {
+    let issues = briev_compiler::hir::lower::frontend_issues(program);
+    if !issues.is_empty() {
+        eprintln!(
+            "HIR_AUDIT unresolved: {}",
+            issues
+                .iter()
+                .map(|issue| format!("{} x{}", issue.tag, issue.count))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        return;
+    }
+    let facts = briev_compiler::hir::build_facts(program);
+    let counts = briev_compiler::hir::unsupported_counts(program);
+    eprintln!(
+        "HIR_AUDIT ok callables={} types={} values={} sinks={} unsupported={} (protocols={} boundary={})",
+        program.callables.len(),
+        program.type_defs.len(),
+        facts.values.values.len(),
+        facts.sinks.sinks.len(),
+        counts.total(),
+        counts.protocols,
+        counts.boundary_facts
+    );
+}
+
 /// 2026-11-10: canonical HIR text at the Typed and Provenanced stages
 /// (`--emit-hir`). Debug/tooling artifact; never parsed back.
 fn emit_hir_snapshot(
@@ -3263,7 +3280,19 @@ fn emit_hir_snapshot(
         return Ok(());
     }
     let program = briev_compiler::hir::lower_program(items);
-    let text = briev_compiler::hir::render_program(&program);
+    emit_hir_snapshot_for_program(file_path, label, &program, opts)
+}
+
+fn emit_hir_snapshot_for_program(
+    file_path: &str,
+    label: &str,
+    program: &briev_compiler::hir::HirProgram,
+    opts: &BuildOptions,
+) -> Result<(), String> {
+    if !opts.emit_hir {
+        return Ok(());
+    }
+    let text = briev_compiler::hir::render_program(program);
     let path = format!("{}.{}.hir", snapshot_base(file_path), label);
     std::fs::write(&path, &text).map_err(|e| format!("cannot write '{}': {}", path, e))?;
     eprintln!("wrote hir snapshot: {}", path);

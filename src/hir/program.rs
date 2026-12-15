@@ -170,6 +170,7 @@ pub struct HirPinDecl {
 /// conditional voltage drives. Runtime `when` statements stay in bodies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirHoldLaw {
+    pub span: Option<Span>,
     pub guard: HirExpr,
     pub facts: Vec<HirStmt>,
 }

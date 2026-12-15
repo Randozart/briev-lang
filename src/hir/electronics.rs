@@ -1814,6 +1814,7 @@ fn collect_when_fact_drives(
 
 fn qualify_law(law: &HirHoldLaw, instance: &str, td: &HirTypeDef) -> HirHoldLaw {
     HirHoldLaw {
+        span: law.span,
         guard: qualify_pin_refs(&law.guard, instance, td),
         facts: law
             .facts

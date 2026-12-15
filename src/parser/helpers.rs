@@ -971,7 +971,11 @@ impl<'a> Parser<'a> {
     pub fn make_span(&self, range: std::ops::Range<usize>) -> Span {
         let start = range.start;
         let end = range.end;
-        let line = self.source[..start].lines().count();
+        let line = self.source[..start]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count()
+            + 1;
         let column = start - self.source[..start].rfind('\n').map_or(0, |i| i + 1);
         Span::new(start, end, line, column + 1)
     }

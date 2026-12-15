@@ -131,6 +131,11 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   `$(Typed)` `EmitInfo$` proves live-AST stage execution. See
   `tests/plugin_pipeline.rs`.
 
+The Typed audit and Typed snapshot share one HIR lowering of the final
+checked AST when either diagnostic is enabled. Later AST transformations
+produce a different program revision, so Provenanced snapshots and backend
+analysis lower that revision independently.
+
 ## 6. Emission shape (post-flip)
 
 - Default: HIR-driven emission; `BRIEV_HIR_EMIT=0|false|off|no` opts out for

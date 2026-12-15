@@ -3,8 +3,8 @@
 //! See docs/plans/2026-12-15-110926-software-hold-hir-activation.md.
 
 use super::expr::{HirExpr, HirExprKind as E, HirLiteral};
-use super::lower::{lower_body_statements, lower_program};
-use super::program::{HirHoldLaw, HirProgram};
+use super::lower::{lower_body_statements, lower_program_with_callable_origins};
+use super::program::{HirCallable, HirHoldLaw, HirProgram};
 use super::stmt::{HirStmt, HirStmtKind as S};
 use crate::ast::{BinaryOpKind as Op, Expr, Statement, TopLevel, Type, UnaryOpKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Facts = BTreeMap<String, bool>;
 
 struct Law<'a> {
+    span: Option<super::ids::Span>,
     guard: &'a HirExpr,
     operand: Option<(&'a str, bool)>,
     target: &'a str,
@@ -34,7 +35,7 @@ pub fn elaborate(items: &mut Vec<TopLevel>) -> Result<(), String> {
     if !items.iter().any(is_assignment_law) {
         return Ok(());
     }
-    let program = lower_program(items);
+    let (program, origins) = lower_program_with_callable_origins(items);
     let mut laws = Vec::new();
     for law in &program.hold_laws {
         collect_laws(law, &mut laws)?;
@@ -64,8 +65,8 @@ pub fn elaborate(items: &mut Vec<TopLevel>) -> Result<(), String> {
         names: &names,
         shadowed: false,
     };
-    for item in items.iter_mut() {
-        rewrite_item(item, &body, &initial)?;
+    for (item, origin) in items.iter_mut().zip(origins) {
+        rewrite_item(item, &program.callables[origin], &body, &initial)?;
     }
     items.retain(|item| !is_assignment_law(item));
     Ok(())
@@ -101,6 +102,7 @@ fn collect_laws<'a>(law: &'a HirHoldLaw, out: &mut Vec<Law<'a>>) -> Result<(), S
             );
         };
         out.push(Law {
+            span: law.span,
             guard: &law.guard,
             operand,
             target,
@@ -210,7 +212,16 @@ fn is_initializer(item: &TopLevel) -> bool {
     }
 }
 
-fn rewrite_item(item: &mut TopLevel, context: &Body<'_>, initial: &Facts) -> Result<(), String> {
+fn rewrite_item(
+    item: &mut TopLevel,
+    callables: &[HirCallable],
+    context: &Body<'_>,
+    initial: &Facts,
+) -> Result<(), String> {
+    let callable = match callables {
+        [callable] => Some(callable),
+        _ => None,
+    };
     match item {
         TopLevel::Statement(stmt) => {
             if let Statement::Let { name, expr, .. } = stmt.as_mut() {
@@ -224,22 +235,24 @@ fn rewrite_item(item: &mut TopLevel, context: &Body<'_>, initial: &Facts) -> Res
             &txn.parameters,
             &txn.contract.pre_condition,
             &mut txn.body,
+            callable,
         )?,
         TopLevel::Definition(def) | TopLevel::TypeDefOperator(def) => context.rewrite_callable(
             &def.name,
             &def.parameters,
             &Expr::Bool(true),
             &mut def.body,
+            callable,
         )?,
-        TopLevel::Export(export) => rewrite_item(&mut export.inner, context, initial)?,
-        TopLevel::Fuzzed { item, .. } => rewrite_item(item, context, initial)?,
+        TopLevel::Export(export) => rewrite_item(&mut export.inner, callables, context, initial)?,
+        TopLevel::Fuzzed { item, .. } => rewrite_item(item, &[], context, initial)?,
         TopLevel::TypeDef(def) => {
             for member in &def.body.members {
                 reject_mentions(member, context.names)?;
             }
         }
         TopLevel::TestBlock(test) => {
-            context.rewrite_callable(&test.domain, &[], &Expr::Bool(true), &mut test.body)?
+            context.rewrite_callable(&test.domain, &[], &Expr::Bool(true), &mut test.body, None)?
         }
         TopLevel::Cell(_) | TopLevel::Obj(_) | TopLevel::Trait(_) | TopLevel::Impl(_) => {
             reject_mentions(item, context.names)?;
@@ -274,11 +287,24 @@ impl Body<'_> {
         params: &[(String, Type)],
         pre: &Expr,
         body: &mut Vec<Statement>,
+        callable: Option<&HirCallable>,
     ) -> Result<(), String> {
-        let hir = lower_body_statements(body);
-        let pre = lower_body_statements(&[Statement::Expression(pre.clone())]);
-        let S::Expression(pre) = &pre[0].kind else {
-            return Err("could not lower software hold entry guard".into());
+        let fallback_body;
+        let hir = if let Some(callable) = callable {
+            callable.body.statements.as_slice()
+        } else {
+            fallback_body = lower_body_statements(body);
+            &fallback_body
+        };
+        let fallback_pre;
+        let pre = if let Some(contract) = callable
+            .filter(|callable| callable.kind == super::program::HirCallableKind::Transaction)
+            .and_then(|callable| callable.contract.as_ref())
+        {
+            &contract.pre
+        } else {
+            fallback_pre = super::lower::lower_standalone_expr(pre);
+            &fallback_pre
         };
         let mut facts = Facts::new();
         let shadowed = params
@@ -293,7 +319,7 @@ impl Body<'_> {
             assume(pre, true, &mut facts);
         }
         facts.retain(|name, _| self.names.contains(name.as_str()));
-        context.rewrite(body, &hir, &mut facts)
+        context.rewrite(body, hir, &mut facts)
     }
 
     fn rewrite(
@@ -302,6 +328,12 @@ impl Body<'_> {
         hir: &[HirStmt],
         facts: &mut Facts,
     ) -> Result<(), String> {
+        if body.len() != hir.len() {
+            return Err(format!(
+                "compiler error: HIR body does not match the source body of '{}'",
+                self.name
+            ));
+        }
         let mut result = Vec::with_capacity(body.len());
         for (mut stmt, node) in std::mem::take(body).into_iter().zip(hir) {
             let inserts = self.step(&mut stmt, node, facts)?;
@@ -395,8 +427,11 @@ impl Body<'_> {
         }
         for law in self.laws.iter().filter(|law| law.target == name) {
             if next != Some(law.value) && law.active(facts) != Some(false) {
+                let location = law
+                    .span
+                    .map_or_else(String::new, |span| format!(" (hold declaration at {span})"));
                 return Err(format!(
-                    "software hold requires '{name} = {}', but the write in '{}' can disagree while its guard holds. Assign the required value or prove the guard false at this write.",
+                    "software hold requires '{name} = {}'{location}, but the write in '{}' can disagree while its guard holds. Assign the required value or prove the guard false at this write.",
                     law.value, self.name
                 ));
             }

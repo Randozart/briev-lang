@@ -18,6 +18,23 @@ use crate::ast::{
 };
 
 pub fn lower_program(items: &[TopLevel]) -> HirProgram {
+    lower_program_recording(items, None)
+}
+
+/// Pair HIR callables with the top-level item that produced them, scoped to
+/// this AST revision. Member-producing items can have multiple callables.
+pub(crate) fn lower_program_with_callable_origins(
+    items: &[TopLevel],
+) -> (HirProgram, Vec<std::ops::Range<usize>>) {
+    let mut origins = Vec::with_capacity(items.len());
+    let program = lower_program_recording(items, Some(&mut origins));
+    (program, origins)
+}
+
+fn lower_program_recording(
+    items: &[TopLevel],
+    mut origins: Option<&mut Vec<std::ops::Range<usize>>>,
+) -> HirProgram {
     let mut ids = IdSupply::default();
     let mut callables = Vec::new();
     let mut type_defs = Vec::new();
@@ -74,7 +91,11 @@ pub fn lower_program(items: &[TopLevel]) -> HirProgram {
                 export_symbol: None,
                 top_index,
             };
+            let start = out.callables.len();
             lower_item(item, ctx, &mut ids, &mut out);
+            if let Some(origins) = origins.as_mut() {
+                origins.push(start..out.callables.len());
+            }
         }
         has_triggers = out.has_triggers;
     }
@@ -688,7 +709,7 @@ fn lower_electrical_item(item: &TopLevel, ids: &mut IdSupply, out: &mut LowerOut
             instance: d.instance.clone(),
             shortcircuit: true,
         }),
-        TopLevel::HoldLaw(w) => out.hold_laws.push(lower_hold_law(&w.guard, &w.facts, ids)),
+        TopLevel::HoldLaw(w) => out.hold_laws.push(lower_hold_law(w, ids)),
         // 2026-11-12 (electronics full-surface port): constant data tables and
         // source-pin budgets are electrical inputs like the laws above.
         TopLevel::Data(t) => out.data_tables.push(super::program::HirDataTable {
@@ -752,7 +773,7 @@ fn lower_type_hold_laws(
     def.body
         .hold_laws
         .iter()
-        .map(|law| lower_hold_law(&law.guard, &law.facts, ids))
+        .map(|law| lower_hold_law(law, ids))
         .collect()
 }
 
@@ -773,13 +794,13 @@ fn lower_mode_decls(
 }
 
 fn lower_hold_law(
-    guard: &Expr,
-    facts: &[Statement],
+    law: &crate::ast::top::HoldLawDecl,
     ids: &mut IdSupply,
 ) -> super::program::HirHoldLaw {
     super::program::HirHoldLaw {
-        guard: lower_expr(guard, ids),
-        facts: lower_body(facts, ids),
+        span: law.span,
+        guard: lower_expr(&law.guard, ids),
+        facts: lower_body(&law.facts, ids),
     }
 }
 
@@ -1714,7 +1735,17 @@ pub struct HirLowerIssue {
 /// normalization gap. Corpus audits may use unchecked lowering to measure it.
 pub fn lower_program_checked(items: &[TopLevel]) -> Result<HirProgram, Vec<HirLowerIssue>> {
     let program = lower_program(items);
-    let counts = super::stats::unsupported_counts(&program);
+    let issues = frontend_issues(&program);
+    if issues.is_empty() {
+        Ok(program)
+    } else {
+        Err(issues)
+    }
+}
+
+/// Report unresolved forms on an existing frontend HIR revision.
+pub fn frontend_issues(program: &HirProgram) -> Vec<HirLowerIssue> {
+    let counts = super::stats::unsupported_counts(program);
     let mut issues: Vec<HirLowerIssue> = counts
         .expression_tags
         .into_iter()
@@ -1731,7 +1762,7 @@ pub fn lower_program_checked(items: &[TopLevel]) -> Result<HirProgram, Vec<HirLo
     // plugin stages must expand it before any checked consumer (the backend
     // panics on an intercept reaching codegen). Checked lowering therefore
     // rejects it explicitly; unchecked lowering carries the full surface.
-    let intercepts = count_plugin_intercepts(&program);
+    let intercepts = count_plugin_intercepts(program);
     if intercepts > 0 {
         issues.push(HirLowerIssue {
             tag: "plugin-intercept",
@@ -1739,11 +1770,7 @@ pub fn lower_program_checked(items: &[TopLevel]) -> Result<HirProgram, Vec<HirLo
         });
     }
     issues.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.tag.cmp(b.tag)));
-    if issues.is_empty() {
-        Ok(program)
-    } else {
-        Err(issues)
-    }
+    issues
 }
 
 fn count_plugin_intercepts(program: &HirProgram) -> usize {
@@ -1789,6 +1816,28 @@ fn is_intercept(e: &crate::hir::expr::HirExpr) -> bool {
 #[cfg(test)]
 mod protocol_lowering_tests {
     use super::*;
+
+    #[test]
+    fn callable_origins_distinguish_same_named_source_items() {
+        let source = "let flag: Bool = false;
+                      defn writer() { flag = true; }
+                      export defn writer() { flag = false; }";
+        let tokens = crate::lexer::tokenize(source).expect("tokenize");
+        let items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .expect("parse");
+        let (program, origins) = lower_program_with_callable_origins(&items);
+        assert_eq!(program, lower_program(&items));
+        assert_eq!(origins, vec![0..0, 0..1, 1..2]);
+        assert_eq!(program.callables[0].name, program.callables[1].name);
+        for (callable, expected) in program.callables.iter().zip([true, false]) {
+            assert!(matches!(
+                callable.body.statements.as_slice(),
+                [HirStmt { kind: HirStmtKind::Assign(_, rhs), .. }]
+                    if rhs.kind == HirExprKind::Literal(HirLiteral::Bool(expected))
+            ));
+        }
+    }
 
     /// Parse and lower a program with one `proto`.
     fn lower(src: &str) -> crate::hir::HirProgram {

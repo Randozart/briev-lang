@@ -41,6 +41,8 @@ fn lexer_recognizes_hold() {
 fn top_level_hold_declares_a_law() {
     let items = parse("let usb: Bool = true;\nhold usb { usb = true; }\n");
     assert_eq!(top_level_laws(&items), 1);
+    let program = briev_compiler::hir::lower_program(&items);
+    assert_eq!(program.hold_laws[0].span.unwrap().to_string(), "2:1");
 }
 
 #[test]
@@ -221,6 +223,7 @@ fn software_hold_checks_the_current_reachable_path() {
     .unwrap();
     let error = check_software_update("doorOpen = true; indicator = false;").unwrap_err();
     assert!(error.contains("while its guard holds"), "{error}");
+    assert!(error.contains("hold declaration at 3:1"), "{error}");
 }
 
 #[test]

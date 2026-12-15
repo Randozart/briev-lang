@@ -638,7 +638,11 @@ before the callbacks so entry proofs can rely on generated writes.
 After an edit it derives startup values and ordered writes again, then
 rechecks the resulting program before effect collection. The interpreter,
 scheduler analyses, and compatibility emitter consume those projected
-writes through their existing AST interfaces. See the
+writes through their existing AST interfaces. The derivation shares one
+HIR for laws, globals, and writer bodies. It pairs represented bodies by
+ordinal in the current AST revision. Test blocks and other bodies absent
+from the HIR program still use local lowering. A contradiction names the
+writer and includes the hold declaration's line and column. See the
 [HIR activation plan](../plans/2026-12-15-110926-software-hold-hir-activation.md).
 
 ## 7. Backend Architecture Rules
