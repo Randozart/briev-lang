@@ -117,9 +117,16 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   system plugins live in `plugins/<stage>/`; selection is per-extension via
   `config/targets.dbvl`.
 - `.beast` is authoring/debug output only; plugins operate on the live AST.
-- After Resolved callbacks, build, check, test, and checked HIR lowering use
-  one ordered syntax expansion pass sequence. Package resolution and BEAST
-  snapshots belong to the entry points.
+- Build, check and test obtain the Typed AST from
+  `pipeline::prepare_frontend`. That helper owns lockfile handling, source
+  preprocessing/PreLex, parsing, `###` module-config extraction, the
+  Parsed/Resolved plugin stages, import resolution, ordered syntax expansion
+  and the Typed boundary. Entry points supply only policy in
+  `FrontendConfig` (package resolve mode, ABV compiler, ISR mechanism and the
+  build-only accelerator-target guard). Build keeps the returned plugin
+  manager, resolver, preprocessed source and pre-import root facts for later
+  stages. BEAST Parse/Resolve/TypeCheck snapshots bracket the shared stages
+  and are no-ops unless requested.
 - Build, check and test synthesize and typecheck lifecycle monitors before
   Typed callbacks. AST edits trigger a fresh typecheck and type registration
   before downstream consumers receive the program. Guard elimination consumes

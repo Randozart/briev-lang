@@ -238,6 +238,20 @@ test resolved_call { expect value() == 9; }
 }
 
 #[test]
+fn module_config_is_enforced_by_all_frontends() {
+    assert_frontends(
+        r#"
+###
+warn: deny;
+###
+irr node n [i < 1][i == 1] { i = i + 1; term; };
+"#,
+        false,
+        &["`irr` is denied by this module's ### config"],
+    );
+}
+
+#[test]
 fn late_normalized_ast_edit_reaches_the_final_checked_hir() {
     let source = r#"
 $(Normalized) {

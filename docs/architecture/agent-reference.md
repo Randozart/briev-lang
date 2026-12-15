@@ -644,6 +644,17 @@ re-lowers the AST and rejects a supplied HIR that differs from the current
 revision. Typed audit and snapshot diagnostics are explicitly Typed-revision
 observations; they are not the later backend handoff.
 
+All three entry points obtain the Typed AST through
+`pipeline::prepare_frontend`. The helper shares lockfile handling, source
+preprocessing, parse, module-config extraction, Parsed/Resolved plugins,
+import resolution, syntax expansion and the Typed boundary. Entry-specific
+policy is limited to `FrontendConfig`: package resolve mode, ABV compiler, ISR
+mechanism and the build-only bad-GPU-target guard. Build retains the returned
+plugin manager, resolver, preprocessed source, diff snapshot and pre-import
+root facts; check and test consume the resulting AST and universe. BEAST
+Parse/Resolve/TypeCheck snapshots are emitted inside this helper when
+requested and preserve their stage ordering.
+
 ### Software hold elaboration
 
 The HIR software hold pass consumes the same structural guard and assignment

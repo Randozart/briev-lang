@@ -498,6 +498,119 @@ pub fn expand_resolved_program(
     crate::analysis::desugar::rewrite_wildcard_lift(items)
 }
 
+/// Is this (stage, position) pair requested by `--emit-beast`?
+pub fn beast_requested(opts: &BuildOptions, stage: BeastStage, position: BeastPosition) -> bool {
+    opts.emit_beast_stages
+        .iter()
+        .any(|f| f.stage == stage && (f.position.is_none() || f.position == Some(position)))
+}
+
+/// Snapshot stem for a source path (`foo.bv` → `foo`).
+pub fn snapshot_base(file_path: &str) -> &str {
+    file_path.strip_suffix(".bv").unwrap_or(file_path)
+}
+
+/// AST-stage snapshot: `.beast` S-expression text (human/debug artifact).
+pub fn emit_beast_snapshot(
+    file_path: &str,
+    stage: BeastStage,
+    position: BeastPosition,
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+    opts: &BuildOptions,
+) -> Result<(), String> {
+    if !beast_requested(opts, stage, position) {
+        return Ok(());
+    }
+    // 2026-11-10: AST stages only. Codegen/Optimize are IR stages and go
+    // through emit_ir_snapshot — this function used to serialize the AST
+    // into a file labelled `.ir`, which was misleading.
+    let stage_name = match stage {
+        BeastStage::Parse => "parse",
+        BeastStage::Resolve => "resolve",
+        BeastStage::TypeCheck => "types",
+        BeastStage::Normalize => "normal",
+        BeastStage::Verify => "verify",
+        BeastStage::Alloc => "alloc",
+        BeastStage::Provenance => "prov",
+        other => {
+            return Err(format!(
+                "internal: AST snapshot requested for IR stage {other:?}"
+            ));
+        }
+    };
+    let data = crate::beast::to_beast(items, universe);
+    let path = format!(
+        "{}.{}.{:03}.beast",
+        snapshot_base(file_path),
+        stage_name,
+        position.priority()
+    );
+    std::fs::write(&path, &data).map_err(|e| format!("cannot write '{}': {}", path, e))?;
+    eprintln!("wrote beast snapshot: {}", path);
+    Ok(())
+}
+
+/// Apply the `###` module-config block before any downstream pass sees it.
+/// The block is removed from the AST; overrides are applied over the
+/// installed configuration (block > `--config-dir` > built-in) and its
+/// `warn:` policy is enforced module-wide. Errors are never silenceable (D29).
+pub fn enforce_module_config(items: &mut Vec<TopLevel>) -> Result<(), String> {
+    use crate::ast::TopLevel;
+    use crate::config_tuning::{IrrPolicy, apply_module_config};
+    let Some(pos) = items
+        .iter()
+        .position(|i| matches!(i, TopLevel::ModuleConfig(_)))
+    else {
+        return Ok(());
+    };
+    let TopLevel::ModuleConfig(cfg) = items.remove(pos) else {
+        return Ok(());
+    };
+    let applied = apply_module_config(&cfg.source)?;
+    if !applied.keys.is_empty() {
+        eprintln!("note: module config overrides: {}", applied.keys.join(", "));
+    }
+    if applied.irr_policy == IrrPolicy::Allow {
+        return Ok(());
+    }
+    let irr_sites: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            TopLevel::Transaction(t) => t
+                .modifiers
+                .iter()
+                .any(|m| m.name == "irr")
+                .then_some(t.name.as_str()),
+            TopLevel::SyncGroup { item, .. } => match item.as_ref() {
+                TopLevel::Transaction(t) => t
+                    .modifiers
+                    .iter()
+                    .any(|m| m.name == "irr")
+                    .then_some(t.name.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for name in irr_sites {
+        match applied.irr_policy {
+            IrrPolicy::Deny => {
+                return Err(format!(
+                    "node '{name}': `irr` is denied by this module's ### config (`warn: deny;`) — the site must resolve its declared-size warning instead. Fix: align the declared size, or remove `irr`."
+                ));
+            }
+            IrrPolicy::Warn => {
+                eprintln!(
+                    "warning: node '{name}': `irr` silences declared-size warnings here (module policy: warn)"
+                );
+            }
+            IrrPolicy::Allow => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_comptime_refs(
     pm: &PluginManager,
     program: &mut Vec<TopLevel>,
@@ -1334,6 +1447,309 @@ pub fn module_plugin_factory(
     })
 }
 
+/// Entry-specific policy supplied to the shared frontend preparation.
+pub struct FrontendConfig {
+    /// Build mode may write `folio.lock`; check mode is strictly read-only.
+    pub resolve_mode: crate::packages::ResolveMode,
+    /// Imported accelerator reactor compiler, when the entrypoint supports it.
+    pub compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+    /// Effective ISR mechanism for this entrypoint's target policy.
+    pub isr_mechanism: Option<String>,
+    /// Build-only: reject `bad<ptx>` units on a non-accelerator backend.
+    pub validate_bad_gpu_target: bool,
+}
+
+/// Facts that must be captured before import resolution merges modules.
+pub struct RootFacts {
+    /// Root-file transaction names (used by build liveness warnings).
+    pub user_txns: std::collections::HashSet<String>,
+    /// Root-file declaration names (used by build origin reporting).
+    pub own_decl_names: std::collections::HashSet<String>,
+}
+
+/// Shared result of preprocessing, parsing and checking through Typed.
+pub struct PreparedFrontend {
+    pub items: Vec<TopLevel>,
+    pub universe: TypeUniverse,
+    pub plugins: PluginManager,
+    pub resolver: crate::import_resolver::ImportResolver,
+    pub preprocessed: PreprocessedSource,
+    /// Source after PreLex, matching what downstream validation saw before.
+    pub source: String,
+    /// Pre-macro AST captured for `--diff`, when requested.
+    pub pre_macro_items: Option<Vec<TopLevel>>,
+    pub root_facts: RootFacts,
+}
+
+fn validate_bad_gpu_target(
+    items: &[TopLevel],
+    backend: BackendKind,
+    enabled: bool,
+) -> Result<(), String> {
+    if !enabled || matches!(backend, BackendKind::Spirv | BackendKind::Ptx) {
+        return Ok(());
+    }
+    if items
+        .iter()
+        .any(|item| matches!(item, TopLevel::BadFn(unit) if unit.target.is_some()))
+    {
+        return Err("bad<ptx> units require an accelerator reactor; declare the matching node in an .abv module".into());
+    }
+    Ok(())
+}
+
+struct ParsedFrontend {
+    preprocessed: PreprocessedSource,
+    source: String,
+    items: Vec<TopLevel>,
+    pre_macro_items: Option<Vec<TopLevel>>,
+}
+
+fn prepare_plugin_manager(file_path: &str, opts: &BuildOptions) -> Result<PluginManager, String> {
+    // 2026-07-23: --update-lockfile regenerates macro-lock.toml; otherwise
+    // validate the lockfile against loaded plugins before any stage runs.
+    let mut plugins = build_plugin_manager(file_path, opts)?;
+    let project_root =
+        std::env::current_dir().map_err(|e| format!("cannot determine project root: {}", e))?;
+    let project_root_str = project_root.to_string_lossy().to_string();
+    if opts.update_lockfile {
+        let granted = crate::macros::lockfile::cli_granted_set(
+            opts.allow_read,
+            opts.allow_write,
+            opts.allow_run,
+            opts.allow_sys_query,
+            opts.allow_net,
+        );
+        let lock = crate::macros::lockfile::generate_lockfile(&granted, None)?;
+        crate::macros::lockfile::save_lockfile(&project_root_str, &lock)?;
+    } else if let Some(lock) = crate::macros::lockfile::load_lockfile(&project_root_str)? {
+        crate::macros::lockfile::validate_and_apply(&lock, &mut plugins, None)?;
+    }
+    Ok(plugins)
+}
+
+fn prepare_parsed_frontend(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    plugins: &mut PluginManager,
+) -> Result<ParsedFrontend, String> {
+    // 2026-08-11: keep `preprocessed` for later view compilation; PreLex
+    // mutates a separate source buffer whose post-transform form downstream
+    // validation receives.
+    let preprocessed = preprocess_source_for_path(file_path, source)?;
+    let mut prelexed = preprocessed.briev_source.clone();
+    plugins.run_source(StageKind::PreLex, &mut prelexed)?;
+    let tokens = lex_for_path(file_path, &prelexed)?;
+    let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &prelexed)?;
+    for warning in &parse_warnings {
+        eprintln!("warning: {warning}");
+    }
+    // 2026-09-30 (D30): extract and apply the `###` block before any stage
+    // sees it, so build, check and test enforce the same module policy.
+    enforce_module_config(&mut items)?;
+
+    // Extract inline $(Stage) blocks before the Parsed stage runs so they are
+    // plugins rather than runtime code.
+    extract_inline_stage_blocks(&mut items, plugins);
+    // 2026-07-25: Evaluate $let/$const initializers before Parsed runs.
+    {
+        let mut eval_universe = TypeUniverse::new();
+        evaluate_pending_comptime(plugins, &mut items, &mut eval_universe)?;
+    }
+    // 2026-07-23: Snapshot the pre-macro program for --diff.
+    let pre_macro_items = opts.diff_mode.then(|| items.clone());
+    // BEAST Parse Before/After bracket the Parsed plugin stage. These calls
+    // are no-ops unless --emit-beast requested the stage.
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::Parse,
+        BeastPosition::Before,
+        &items,
+        &TypeUniverse::new(),
+        opts,
+    )?;
+    {
+        let mut parsed_universe = TypeUniverse::new();
+        plugins.run_ast(StageKind::Parsed, &mut items, &mut parsed_universe)?;
+    }
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::Parse,
+        BeastPosition::After,
+        &items,
+        &TypeUniverse::new(),
+        opts,
+    )?;
+
+    Ok(ParsedFrontend {
+        preprocessed,
+        source: prelexed,
+        items,
+        pre_macro_items,
+    })
+}
+
+fn capture_root_facts(items: &[TopLevel]) -> RootFacts {
+    // 2026-10-06 (BUGS.md:5698): root-file txn names stay user-facing for
+    // liveness warnings; capture them before imports merge into the program.
+    let user_txns = items
+        .iter()
+        .filter_map(|item| match item {
+            TopLevel::Transaction(t) => Some(t.name.clone()),
+            _ => None,
+        })
+        .collect();
+    // 2026-11-17: root declaration names are captured before the merge so
+    // body-verification output can attribute them to this file rather than
+    // to an imported module with the same name.
+    let own_decl_names = crate::analysis::verify_bodies::declared_names(items);
+    RootFacts {
+        user_txns,
+        own_decl_names,
+    }
+}
+
+fn prepare_import_resolver(
+    file_path: &str,
+    opts: &BuildOptions,
+    resolve_mode: crate::packages::ResolveMode,
+    compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
+) -> Result<crate::import_resolver::ImportResolver, String> {
+    // Resolve imports after entry-specific policy has been applied. The
+    // plugin factory gives imported modules their own dialect prelude, and
+    // ABV modules run their own compiler when the entrypoint supplied one.
+    let mut resolver = crate::import_resolver::ImportResolver::new();
+    if let Some(ref stdlib_path) = opts.stdlib_path {
+        resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
+    }
+    resolver.compile_abv = compile_abv;
+    resolver.plugin_factory = Some(module_plugin_factory(opts, file_path));
+    // 2026-10-06 (package/module v0): dependency roots are searched in source
+    // order; only Build mode may write folio.lock.
+    for root in crate::packages::project_dependency_roots(file_path, resolve_mode)
+        .map_err(|e| e.to_string())?
+    {
+        resolver.add_search_path(root);
+    }
+    Ok(resolver)
+}
+
+fn run_resolved_stages(
+    file_path: &str,
+    opts: &BuildOptions,
+    plugins: &mut PluginManager,
+    items: &mut Vec<TopLevel>,
+) -> Result<(), String> {
+    // Imported modules can introduce inline stages and comptime bindings.
+    extract_inline_stage_blocks(items, plugins);
+    {
+        let mut eval_universe = TypeUniverse::new();
+        evaluate_pending_comptime(plugins, items, &mut eval_universe)?;
+    }
+    // BEAST Resolve Before/After bracket the Resolved plugin stage.
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::Resolve,
+        BeastPosition::Before,
+        items,
+        &TypeUniverse::new(),
+        opts,
+    )?;
+    plugins.run_ast(StageKind::Resolved, items, &mut TypeUniverse::new())?;
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::Resolve,
+        BeastPosition::After,
+        items,
+        &TypeUniverse::new(),
+        opts,
+    )?;
+
+    // All syntax-expanding passes finish before semantic typing and HIR.
+    expand_resolved_program(items, plugins)
+}
+
+fn prepare_typed_boundary(
+    file_path: &str,
+    opts: &BuildOptions,
+    isr_mechanism: Option<&str>,
+    plugins: &mut PluginManager,
+    items: &mut Vec<TopLevel>,
+) -> Result<TypeUniverse, String> {
+    let mut universe = TypeUniverse::new();
+    let boundary = TypedPluginBoundary::new(file_path, isr_mechanism, opts.int_bits);
+    let typed = boundary.prepare(items, &mut universe)?;
+    // The TypeCheck snapshots bracket the Typed plugin stage after the first
+    // successful type registration.
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::TypeCheck,
+        BeastPosition::Before,
+        items,
+        &universe,
+        opts,
+    )?;
+    typed.finish(plugins, items, &mut universe)?;
+    emit_beast_snapshot(
+        file_path,
+        BeastStage::TypeCheck,
+        BeastPosition::After,
+        items,
+        &universe,
+        opts,
+    )?;
+    Ok(universe)
+}
+
+/// Run the single frontend preparation sequence from source to the Typed
+/// boundary. Entrypoints differ only in the policy carried by `config`; later
+/// stages continue with the returned plugin manager, resolver and AST.
+pub fn prepare_frontend(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+    config: FrontendConfig,
+) -> Result<PreparedFrontend, String> {
+    let FrontendConfig {
+        resolve_mode,
+        compile_abv,
+        isr_mechanism,
+        validate_bad_gpu_target: check_bad_gpu_target,
+    } = config;
+    let mut plugins = prepare_plugin_manager(file_path, opts)?;
+    let ParsedFrontend {
+        preprocessed,
+        source: prelexed,
+        mut items,
+        pre_macro_items,
+    } = prepare_parsed_frontend(file_path, source, opts, &mut plugins)?;
+    let root_facts = capture_root_facts(&items);
+    let mut resolver =
+        prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
+    validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
+    items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
+    run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
+    let universe = prepare_typed_boundary(
+        file_path,
+        opts,
+        isr_mechanism.as_deref(),
+        &mut plugins,
+        &mut items,
+    )?;
+
+    Ok(PreparedFrontend {
+        items,
+        universe,
+        plugins,
+        resolver,
+        preprocessed,
+        source: prelexed,
+        pre_macro_items,
+        root_facts,
+    })
+}
+
 /// A final typed program together with the checked semantic HIR built from
 /// that exact AST revision. Late AST mutations require a fresh value.
 pub struct CheckedProgram {
@@ -1382,69 +1798,18 @@ fn compile_to_typed_frontend(
     source: &str,
     opts: &BuildOptions,
 ) -> Result<(Vec<TopLevel>, TypeUniverse), String> {
-    let mut pm = build_plugin_manager(file_path, opts)?;
-    let project_root =
-        std::env::current_dir().map_err(|e| format!("cannot determine project root: {}", e))?;
-    let project_root_str = project_root.to_string_lossy().to_string();
-    if opts.update_lockfile {
-        let granted = crate::macros::lockfile::cli_granted_set(
-            opts.allow_read,
-            opts.allow_write,
-            opts.allow_run,
-            opts.allow_sys_query,
-            opts.allow_net,
-        );
-        let lock = crate::macros::lockfile::generate_lockfile(&granted, None)?;
-        crate::macros::lockfile::save_lockfile(&project_root_str, &lock)?;
-    } else if let Some(lock) = crate::macros::lockfile::load_lockfile(&project_root_str)? {
-        crate::macros::lockfile::validate_and_apply(&lock, &mut pm, None)?;
-    }
-    let preprocessed = preprocess_source_for_path(file_path, source)?;
-    let mut source = preprocessed.briev_source;
-    pm.run_source(StageKind::PreLex, &mut source)?;
-    let tokens = lex_for_path(file_path, &source)?;
-    let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &source)?;
-    for warning in &parse_warnings {
-        eprintln!("warning: {warning}");
-    }
-    extract_inline_stage_blocks(&mut items, &mut pm);
-    {
-        let mut eval_universe = TypeUniverse::new();
-        evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
-    }
-    {
-        let mut parsed_universe = TypeUniverse::new();
-        pm.run_ast(StageKind::Parsed, &mut items, &mut parsed_universe)?;
-    }
-    let mut resolver = crate::import_resolver::ImportResolver::new();
-    if let Some(ref stdlib_path) = opts.stdlib_path {
-        resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
-    }
-    resolver.plugin_factory = Some(module_plugin_factory(opts, file_path));
-    // 2026-10-06 (package/module v0, folio): dependency import roots.
-    // Build mode may write folio.lock (a no-op without git deps).
-    for root in
-        crate::packages::project_dependency_roots(file_path, crate::packages::ResolveMode::Build)
-            .map_err(|e| e.to_string())?
-    {
-        resolver.add_search_path(root);
-    }
-    items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
-    extract_inline_stage_blocks(&mut items, &mut pm);
-    {
-        let mut eval_universe = TypeUniverse::new();
-        evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
-    }
-    pm.run_ast(StageKind::Resolved, &mut items, &mut TypeUniverse::new())?;
-    expand_resolved_program(&mut items, &pm)?;
-
-    let mut universe = TypeUniverse::new();
-    let isr = effective_isr_mechanism(opts);
-    let boundary = TypedPluginBoundary::new(file_path, isr.as_deref(), opts.int_bits);
-    boundary
-        .prepare(&mut items, &mut universe)?
-        .finish(&mut pm, &mut items, &mut universe)?;
-    Ok((items, universe))
+    let prepared = prepare_frontend(
+        file_path,
+        source,
+        opts,
+        FrontendConfig {
+            resolve_mode: crate::packages::ResolveMode::Build,
+            compile_abv: None,
+            isr_mechanism: effective_isr_mechanism(opts),
+            validate_bad_gpu_target: false,
+        },
+    )?;
+    Ok((prepared.items, prepared.universe))
 }
 
 pub fn effective_view_html(
@@ -1502,71 +1867,22 @@ fn parse_and_check_with_abv(
     // imported generic collection scans while `build` was clean (the resolver
     // now walks member OUTPUT types so `import { HashMap }` brings `List`; the
     // divergence class is closed by sharing the pipeline).
-    let preprocessed = preprocess_source_for_path(file_path, source)?;
-    let mut source = preprocessed.briev_source;
-    let mut pm = build_plugin_manager(file_path, opts)?;
-    let project_root =
-        std::env::current_dir().map_err(|e| format!("cannot determine project root: {}", e))?;
-    let project_root_str = project_root.to_string_lossy().to_string();
-    if opts.update_lockfile {
-        let granted = crate::macros::lockfile::cli_granted_set(
-            opts.allow_read,
-            opts.allow_write,
-            opts.allow_run,
-            opts.allow_sys_query,
-            opts.allow_net,
-        );
-        let lock = crate::macros::lockfile::generate_lockfile(&granted, None)?;
-        crate::macros::lockfile::save_lockfile(&project_root_str, &lock)?;
-    } else if let Some(lock) = crate::macros::lockfile::load_lockfile(&project_root_str)? {
-        crate::macros::lockfile::validate_and_apply(&lock, &mut pm, None)?;
-    }
-    pm.run_source(StageKind::PreLex, &mut source)?;
-    let tokens = lex_for_path(file_path, &source)?;
-    let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &source)?;
-    for warning in &parse_warnings {
-        eprintln!("warning: {warning}");
-    }
-    extract_inline_stage_blocks(&mut items, &mut pm);
-    {
-        let mut eval_universe = TypeUniverse::new();
-        evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
-    }
-    {
-        let mut parsed_universe = TypeUniverse::new();
-        pm.run_ast(StageKind::Parsed, &mut items, &mut parsed_universe)?;
-    }
-    let mut resolver = crate::import_resolver::ImportResolver::new();
-    if let Some(ref stdlib_path) = opts.stdlib_path {
-        resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
-    }
-    resolver.compile_abv = compile_abv;
-    resolver.plugin_factory = Some(module_plugin_factory(opts, file_path));
-    // 2026-10-06 (package/module v0, folio): dependency import roots.
-    // Check mode is read-only — it never writes folio.lock.
-    for root in
-        crate::packages::project_dependency_roots(file_path, crate::packages::ResolveMode::Check)
-            .map_err(|e| e.to_string())?
-    {
-        resolver.add_search_path(root);
-    }
-    items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
-    extract_inline_stage_blocks(&mut items, &mut pm);
-    {
-        let mut eval_universe = TypeUniverse::new();
-        evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
-    }
-    {
-        pm.run_ast(StageKind::Resolved, &mut items, &mut TypeUniverse::new())?;
-    }
-    expand_resolved_program(&mut items, &pm)?;
-
-    let mut universe = TypeUniverse::new();
-    let isr = effective_isr_mechanism(opts);
-    let boundary = TypedPluginBoundary::new(file_path, isr.as_deref(), opts.int_bits);
-    boundary
-        .prepare(&mut items, &mut universe)?
-        .finish(&mut pm, &mut items, &mut universe)?;
+    let PreparedFrontend {
+        items,
+        universe,
+        source,
+        ..
+    } = prepare_frontend(
+        file_path,
+        source,
+        opts,
+        FrontendConfig {
+            resolve_mode: crate::packages::ResolveMode::Check,
+            compile_abv,
+            isr_mechanism: effective_isr_mechanism(opts),
+            validate_bad_gpu_target: false,
+        },
+    )?;
     // 2026-10-14 (fix/sbv-hardware-validator-gate): validate the program
     // that downstream consumers receive, including any Typed edits.
     crate::hardware_validator::HardwareValidator::enforce_silicon(file_path, &items, &source)?;

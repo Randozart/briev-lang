@@ -116,3 +116,35 @@ fn emit_beast_ir_stage_requires_the_backend_text() {
         "AST-only snapshot must not emit .ir"
     );
 }
+
+#[test]
+fn beast_parse_snapshots_keep_before_and_after_positions() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("snapshots.bv");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minimal.bv"),
+        &src,
+    )
+    .unwrap();
+    let (ok, log) = build(
+        &src,
+        &dir.path().join("out"),
+        &["--emit-beast", "parse"],
+    );
+    assert!(ok, "build failed:\n{log}");
+    let mut snapshots: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().contains(".parse."))
+        })
+        .collect();
+    snapshots.sort();
+    assert_eq!(
+        snapshots.len(),
+        2,
+        "parse snapshots before/after plugins: {snapshots:?}"
+    );
+}

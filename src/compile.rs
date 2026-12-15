@@ -18,7 +18,6 @@ use briev_compiler::abv_import::CompileAbv;
 use briev_compiler::ast::StageKind;
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::backend::spirv::runner::RunnerArtifact;
-use briev_compiler::plugin::loader::extract_inline_stage_blocks;
 use briev_compiler::target::{BackendKind, get_extension};
 use briev_compiler::type_universe::TypeUniverse;
 
@@ -32,9 +31,8 @@ pub use briev_compiler::pipeline::{
     compile_to_typed,
 };
 use briev_compiler::pipeline::{
-    CompiledView, TypedPluginBoundary, ViewMountSpecs, build_plugin_manager, compile_view,
-    effective_view_html, evaluate_pending_comptime, expand_resolved_program, lex_for_path,
-    load_target_config, parse_with_warnings, preprocess_source_for_path, resolve_bind_routes,
+    CompiledView, ViewMountSpecs, beast_requested, compile_view, effective_view_html,
+    emit_beast_snapshot, load_target_config, resolve_bind_routes, snapshot_base,
     view_external_roots, view_root_signals,
 };
 
@@ -120,71 +118,6 @@ pub fn copy_extern_companions(
         std::fs::copy(&src_path, &dest)
             .map_err(|e| format!("cannot copy '{}': {}", src_path.display(), e))?;
         eprintln!("copied extern source: {}", dest);
-    }
-    Ok(())
-}
-
-/// 2026-08-31 (plan abv-gpu-by-default B3): an Accelerator Briev Volume
-/// 2026-09-30 (gpu-syntax-decision-record D30): apply the `###` module-config
-/// block. The block is extracted from the AST (the item never reaches a
-/// downstream pass), applied over the installed config (block >
-/// `--config-dir` > built-in), its overrides reported on stderr, and its
-/// `warn:` policy enforced module-wide: `deny` refuses any `irr`, `warn`
-/// announces each use, `allow` (the default) is silent. Errors are never
-/// silenceable (D29). To undo: delete this fn and its call in compile_source.
-fn enforce_module_config(items: &mut Vec<briev_compiler::ast::TopLevel>) -> Result<(), String> {
-    use briev_compiler::ast::TopLevel;
-    use briev_compiler::config_tuning::{IrrPolicy, apply_module_config};
-    let Some(pos) = items
-        .iter()
-        .position(|i| matches!(i, TopLevel::ModuleConfig(_)))
-    else {
-        return Ok(());
-    };
-    let TopLevel::ModuleConfig(cfg) = items.remove(pos) else {
-        return Ok(());
-    };
-    let applied = apply_module_config(&cfg.source)?;
-    // D30: the effective config is reported — an override is never silent.
-    if !applied.keys.is_empty() {
-        eprintln!("note: module config overrides: {}", applied.keys.join(", "));
-    }
-    if applied.irr_policy == IrrPolicy::Allow {
-        return Ok(());
-    }
-    let irr_sites: Vec<&str> = items
-        .iter()
-        .filter_map(|item| match item {
-            TopLevel::Transaction(t) => t
-                .modifiers
-                .iter()
-                .any(|m| m.name == "irr")
-                .then_some(t.name.as_str()),
-            TopLevel::SyncGroup { item, .. } => match item.as_ref() {
-                TopLevel::Transaction(t) => t
-                    .modifiers
-                    .iter()
-                    .any(|m| m.name == "irr")
-                    .then_some(t.name.as_str()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    for name in irr_sites {
-        match applied.irr_policy {
-            IrrPolicy::Deny => {
-                return Err(format!(
-                    "node '{name}': `irr` is denied by this module's ### config (`warn: deny;`) — the site must resolve its declared-size warning instead. Fix: align the declared size, or remove `irr`."
-                ));
-            }
-            IrrPolicy::Warn => {
-                eprintln!(
-                    "warning: node '{name}': `irr` silences declared-size warnings here (module policy: warn)"
-                );
-            }
-            IrrPolicy::Allow => {}
-        }
     }
     Ok(())
 }
@@ -333,21 +266,6 @@ pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Res
     compile_program(file_path, source, opts, None, false)
 }
 
-fn validate_bad_gpu_target(
-    items: &[briev_compiler::ast::TopLevel],
-    backend: BackendKind,
-) -> Result<(), String> {
-    if !matches!(backend, BackendKind::Spirv | BackendKind::Ptx)
-        && items.iter().any(|item| {
-            matches!(item,
-            briev_compiler::ast::TopLevel::BadFn(unit) if unit.target.is_some())
-        })
-    {
-        return Err("bad<ptx> units require an accelerator reactor; declare the matching node in an .abv module".into());
-    }
-    Ok(())
-}
-
 fn compile_program(
     file_path: &str,
     source: &str,
@@ -355,185 +273,6 @@ fn compile_program(
     mut capture_abv: Option<&mut Option<RunnerArtifact>>,
     read_only: bool,
 ) -> Result<(), String> {
-    // ── Macro lockfile handling ────────────────────────────────────
-    // 2026-07-23: If --update-lockfile, regenerate macro-lock.toml from
-    // current plugin files and --allow-* flags. Otherwise validate the
-    // lockfile against loaded plugins and apply approved capabilities.
-    let mut pm = build_plugin_manager(file_path, opts)?;
-    let project_root =
-        std::env::current_dir().map_err(|e| format!("cannot determine project root: {}", e))?;
-    let project_root_str = project_root.to_string_lossy().to_string();
-    if opts.update_lockfile {
-        let granted = briev_compiler::macros::lockfile::cli_granted_set(
-            opts.allow_read,
-            opts.allow_write,
-            opts.allow_run,
-            opts.allow_sys_query,
-            opts.allow_net,
-        );
-        let lock = briev_compiler::macros::lockfile::generate_lockfile(&granted, None)?;
-        briev_compiler::macros::lockfile::save_lockfile(&project_root_str, &lock)?;
-    } else {
-        if let Some(lock) = briev_compiler::macros::lockfile::load_lockfile(&project_root_str)? {
-            briev_compiler::macros::lockfile::validate_and_apply(&lock, &mut pm, None)?;
-        }
-    }
-
-    // ── Source normalization + PreLex transformation ─────────────────
-    let preprocessed = preprocess_source_for_path(file_path, source)?;
-    // 2026-08-11: clone — preprocessed (view_html/style_css) is consumed again
-    // by the early view compilation; a partial move would forbid that borrow.
-    let mut source = preprocessed.briev_source.clone();
-    pm.run_source(StageKind::PreLex, &mut source)?;
-
-    // ── Parse ─────────────────────────────────────────────────────────
-    let tokens = lex_for_path(file_path, &source)?;
-    let (mut items, parse_warnings) = parse_with_warnings(file_path, &tokens, &source)?;
-    for warning in &parse_warnings {
-        eprintln!("warning: {warning}");
-    }
-
-    // 2026-09-30 (D30): the `###` module-config block — extracted, applied
-    // with block > --config-dir > built-in precedence (after the CLI's dir
-    // install), reported, and its `warn:` policy enforced. Removed from the
-    // AST immediately: no downstream pass ever sees a config item.
-    enforce_module_config(&mut items)?;
-
-    // ── .abv assumes GPU (2026-08-31, plan abv-gpu-by-default B3) ────
-    // 2026-11-08 (attr plan): the extension IS the accel intent, expressed
-    // as the compiler mode (the old metadata injection is retired).
-
-    // Extract inline $(Stage) blocks from the AST — they are plugins,
-    // not runtime code.
-    extract_inline_stage_blocks(&mut items, &mut pm);
-
-    // 2026-07-25: Evaluate $let/$const initializers before Parsed stage.
-    {
-        let mut eval_universe = TypeUniverse::new();
-        evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
-    }
-
-    // 2026-07-23: Snapshot the program before any macro evaluation for --diff.
-    let pre_macro_items = if opts.diff_mode {
-        Some(items.clone())
-    } else {
-        None
-    };
-
-    // ── Parsed stage: AST transformation (before import resolution) ───
-    {
-        let mut parsed_universe = TypeUniverse::new();
-        emit_beast_snapshot(
-            file_path,
-            BeastStage::Parse,
-            BeastPosition::Before,
-            &items,
-            &TypeUniverse::new(),
-            opts,
-        )?;
-        pm.run_ast(StageKind::Parsed, &mut items, &mut parsed_universe)?;
-    }
-
-    // BEAST snapshot at Parse stage
-    {
-        let snapshot_universe = TypeUniverse::new();
-        emit_beast_snapshot(
-            file_path,
-            BeastStage::Parse,
-            BeastPosition::After,
-            &items,
-            &snapshot_universe,
-            opts,
-        )?;
-    }
-
-    // 2026-08-04 (Phase 4, .ebv heap reframe): the embedded mode backend
-    // emits int_to_str and the other cast-lane symbols directly as LLVM
-    // define functions using the static bump arena (see mod.rs generate fn,
-    // after the embedded_heap global). The compiler provides the runtime.
-    // 2026-09-11 (Part B): bare targets (.b.bv) use the same .bv stdlib —
-    // no separate .ebv stdlib variant remains.
-
-    // 2026-10-06 (BUGS.md:5698): the MAIN file's txn names, captured BEFORE
-    // imports merge — `unfired_txn_warnings` uses this to warn about user txns
-    // liveness drops (never called/fired) without ever warning about stdlib
-    // internals. Must stay before `resolve_imports` below.
-    let user_txns: std::collections::HashSet<String> = items
-        .iter()
-        .filter_map(|item| match item {
-            briev_compiler::ast::TopLevel::Transaction(t) => Some(t.name.clone()),
-            _ => None,
-        })
-        .collect();
-
-    // ── Resolved stage (after import resolution) ──────────────────────
-    let mut resolver = briev_compiler::import_resolver::ImportResolver::new();
-    if let Some(ref stdlib_path) = opts.stdlib_path {
-        resolver = resolver.with_stdlib_path(Some(std::path::PathBuf::from(stdlib_path)));
-    }
-    // Imported reactors run their own full pipeline and keep their
-    // declarations out of the native program's resolved AST.
-    resolver.compile_abv = Some(abv_compiler(opts.clone(), read_only));
-    resolver.plugin_factory = Some(briev_compiler::pipeline::module_plugin_factory(
-        opts, file_path,
-    ));
-    // 2026-10-06 (package/module v0, folio): git/path dependencies declared in
-    // the project's folio.toml become import search roots. Build mode may write
-    // folio.lock (a no-op without git deps).
-    for root in briev_compiler::packages::project_dependency_roots(
-        file_path,
-        if read_only {
-            briev_compiler::packages::ResolveMode::Check
-        } else {
-            briev_compiler::packages::ResolveMode::Build
-        },
-    )
-    .map_err(|e| e.to_string())?
-    {
-        resolver.add_search_path(root);
-    }
-    // 2026-11-17 (skip-origin reporting): capture the root file's own
-    // declaration names BEFORE the merge. After `resolve_imports` this vector is
-    // the whole program — prelude included — and nothing downstream can tell the
-    // file's declarations from its imports (`item_origins` is indexed against
-    // the resolver's output and five later passes mutate the vector; `Span`
-    // carries no file identity). Names are the one thing that survives.
-    let own_decl_names = briev_compiler::analysis::verify_bodies::declared_names(&items);
-    validate_bad_gpu_target(&items, opts.backend)?;
-    items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?; // 2026-07-24: Extract stage blocks from imported files. The first
-    // extract_inline_stage_blocks ran before import resolution, so stage
-    // blocks in imported modules were not captured.
-    extract_inline_stage_blocks(&mut items, &mut pm);
-
-    // 2026-07-25: Evaluate any new $let/$const from imported modules.
-    {
-        let mut eval_universe = TypeUniverse::new();
-        evaluate_pending_comptime(&mut pm, &mut items, &mut eval_universe)?;
-    }
-
-    {
-        emit_beast_snapshot(
-            file_path,
-            BeastStage::Resolve,
-            BeastPosition::Before,
-            &items,
-            &TypeUniverse::new(),
-            opts,
-        )?;
-        pm.run_ast(StageKind::Resolved, &mut items, &mut TypeUniverse::new())?;
-    }
-    emit_beast_snapshot(
-        file_path,
-        BeastStage::Resolve,
-        BeastPosition::After,
-        &items,
-        &TypeUniverse::new(),
-        opts,
-    )?;
-
-    // ── Type check ────────────────────────────────────────────────────
-    expand_resolved_program(&mut items, &pm)?;
-    let mut universe = TypeUniverse::new();
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).
     let check_isr_mechanism = opts
@@ -556,26 +295,36 @@ fn compile_program(
                 .and_then(|e| e.target_triple.clone())
                 .and_then(|t| briev_compiler::config_tuning::target_settings_for(&t).isr_mechanism)
         });
-    let typed = TypedPluginBoundary::new(file_path, check_isr_mechanism.as_deref(), opts.int_bits)
-        .prepare(&mut items, &mut universe)?;
-    // ── Typed stage: AST transformation (after type check) ────────────
-    emit_beast_snapshot(
+    let prepared = briev_compiler::pipeline::prepare_frontend(
         file_path,
-        BeastStage::TypeCheck,
-        BeastPosition::Before,
-        &items,
-        &universe,
+        source,
         opts,
+        briev_compiler::pipeline::FrontendConfig {
+            resolve_mode: if read_only {
+                briev_compiler::packages::ResolveMode::Check
+            } else {
+                briev_compiler::packages::ResolveMode::Build
+            },
+            compile_abv: Some(abv_compiler(opts.clone(), read_only)),
+            isr_mechanism: check_isr_mechanism,
+            validate_bad_gpu_target: true,
+        },
     )?;
-    typed.finish(&mut pm, &mut items, &mut universe)?;
-    emit_beast_snapshot(
-        file_path,
-        BeastStage::TypeCheck,
-        BeastPosition::After,
-        &items,
-        &universe,
-        opts,
-    )?;
+    let briev_compiler::pipeline::PreparedFrontend {
+        items,
+        universe,
+        plugins,
+        resolver,
+        preprocessed,
+        source,
+        pre_macro_items,
+        root_facts,
+    } = prepared;
+    let mut items = items;
+    let mut universe = universe;
+    let mut pm = plugins;
+    let user_txns = root_facts.user_txns;
+    let own_decl_names = root_facts.own_decl_names;
     emit_typed_hir_diagnostics(file_path, &items, opts)?;
 
     // 2026-10-14 (fix/sbv-hardware-validator-gate): the `.sbv` (Silicon)
@@ -3134,59 +2883,6 @@ fn codegen(
     Ok((output, ext))
 }
 
-/// Write a BEAST snapshot at the given pipeline stage and position.
-/// Is this (stage, position) pair requested by `--emit-beast`?
-fn beast_requested(opts: &BuildOptions, stage: BeastStage, position: BeastPosition) -> bool {
-    opts.emit_beast_stages
-        .iter()
-        .any(|f| f.stage == stage && (f.position.is_none() || f.position == Some(position)))
-}
-
-fn snapshot_base(file_path: &str) -> &str {
-    file_path.strip_suffix(".bv").unwrap_or(file_path)
-}
-
-/// AST-stage snapshot: `.beast` S-expression text (human/debug artifact).
-fn emit_beast_snapshot(
-    file_path: &str,
-    stage: BeastStage,
-    position: BeastPosition,
-    items: &[briev_compiler::ast::TopLevel],
-    universe: &TypeUniverse,
-    opts: &BuildOptions,
-) -> Result<(), String> {
-    if !beast_requested(opts, stage, position) {
-        return Ok(());
-    }
-    // 2026-11-10: AST stages only. Codegen/Optimize are IR stages and go
-    // through emit_ir_snapshot — this function used to serialize the AST
-    // into a file labelled `.ir`, which was misleading.
-    let stage_name = match stage {
-        BeastStage::Parse => "parse",
-        BeastStage::Resolve => "resolve",
-        BeastStage::TypeCheck => "types",
-        BeastStage::Normalize => "normal",
-        BeastStage::Verify => "verify",
-        BeastStage::Alloc => "alloc",
-        BeastStage::Provenance => "prov",
-        other => {
-            return Err(format!(
-                "internal: AST snapshot requested for IR stage {other:?}"
-            ));
-        }
-    };
-    let data = briev_compiler::beast::to_beast(items, universe);
-    let path = format!(
-        "{}.{}.{:03}.beast",
-        snapshot_base(file_path),
-        stage_name,
-        position.priority()
-    );
-    std::fs::write(&path, &data).map_err(|e| format!("cannot write '{}': {}", path, e))?;
-    eprintln!("wrote beast snapshot: {}", path);
-    Ok(())
-}
-
 /// IR-stage snapshot: the REAL backend IR text, written as `.ir`.
 fn emit_ir_snapshot(
     file_path: &str,
@@ -4332,7 +4028,7 @@ mod tests {
     }
 
     use super::*;
-    use briev_compiler::pipeline::PreprocessedSource;
+    use briev_compiler::pipeline::{PreprocessedSource, preprocess_source_for_path};
 
     /// 2026-08-31 (plan abv-gpu-by-default B3): `.abv` assumes GPU. The
     /// extension selects the try-all compiler mode without annotations; an
