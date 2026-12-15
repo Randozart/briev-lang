@@ -1,3 +1,18 @@
+## 2026-12-15 — large hosted reactor state exhausted the process stack (#256)
+
+A runtime loop filled a 16 MiB state array, then read a runtime-selected
+element. The optimized executable still retained the aggregate and faulted
+with an 8 MiB stack limit. Place large hosted executable state in a private
+zero-initialized module global. Keep the existing small-state path.
+
+## 2026-12-15 — plain globals reused stale or non-dominating values (#255)
+
+A plain global assignment cached its RHS in the per-statement SSA map even
+after storing it. A loop could read the preheader value on each iteration or
+return an iteration value on the zero-trip edge. Reads of stored plain globals
+now resolve through the same memory boundary as reactor fields. LLVM may
+forward a store when its memory and dominance analysis licenses the rewrite.
+
 ## 2026-12-14 — raw memory width and fixed-array parameters (#252, #253)
 
 A runtime raw access width silently became eight bytes in LLVM. Keep direct

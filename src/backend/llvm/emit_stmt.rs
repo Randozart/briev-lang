@@ -3474,14 +3474,11 @@ pub(crate) fn emit_assign_statement(
                 // longer-lived than the producing frame — own the image.
                 let owned = own_enum_for_state(backend, out, indent, &val.ty.clone(), &val);
                 backend.emit_state_store_i64(out, indent, name, &owned.name.clone());
-                backend
-                    .fun
-                    .last_val_temps
-                    .insert(name.clone(), val.name.clone());
-                backend
-                    .fun
-                    .last_val_types
-                    .insert(name.clone(), val.ty.clone());
+                // 2026-12-15 (#255): as for a reactor field, an emitted
+                // store commits the value to memory. This assignment's SSA
+                // value cannot be forwarded through a loop or conditional
+                // merge. Reintroduce forwarding only with memory and
+                // dominance facts for each use.
                 return TypedRegister {
                     name: val.name,
                     ty: Type::void(),

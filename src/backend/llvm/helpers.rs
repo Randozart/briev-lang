@@ -440,6 +440,20 @@ impl LlvmBackend {
         }
     }
 
+    /// 2026-12-15 (#256): process-scoped hosted state can exceed the
+    /// thread's stack budget when LTO cannot scalarize it. Reserve at most
+    /// 1 MiB of stack for this aggregate; use private zero-fill storage
+    /// above that ceiling. This is a placement decision for this executable,
+    /// independent of the language layout and library state ownership.
+    pub(super) fn large_host_state_uses_static_storage(&self) -> bool {
+        const HOST_STACK_STATE_LIMIT: u64 = 1024 * 1024;
+        self.ctx.state_size_bytes > HOST_STACK_STATE_LIMIT
+            && !self.ctx.is_embedded
+            && !self.ctx.library_mode
+            && !self.ctx.is_shared_lib
+            && !self.ctx.target_triple.starts_with("wasm")
+    }
+
     /// 2026-09-06 (ISR plan): the program's state base — an alloca in the
     /// ordinary case, a zero-GEP alias of the GLOBAL `@__briev_state` when
     /// the program declares ISR handlers. ISR bodies run on the hardware
@@ -448,7 +462,7 @@ impl LlvmBackend {
     /// unchanged (zero-GEP of a global is a valid ptr with the same
     /// provenance; SROA sees an address-taken local either way).
     pub(crate) fn emit_state_base(&mut self, out: &mut String) {
-        if self.ctx.state_is_global {
+        if self.ctx.state_is_global || self.large_host_state_uses_static_storage() {
             writeln!(
                 out,
                 "  %state = getelementptr %State, ptr @__briev_state, i64 0"

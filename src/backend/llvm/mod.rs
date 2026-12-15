@@ -5939,15 +5939,16 @@ impl LlvmBackend {
             writeln!(out, "@__briev_plain_ptr = global ptr null").ok();
             writeln!(out).ok();
         }
-        // %State no longer has a module-level global. Instead, main()
-        // allocates it on the stack as an alloca and passes it to all
-        // internal functions as a noalias nocapture parameter. This
-        // guarantees SROA promotes all fields to scalar registers.
-        writeln!(
-            out,
-            "; %State is allocated on the stack in main() as %state = alloca %State"
-        )
-        .ok();
+        // Explain the chosen lifetime storage in the emitted IR.
+        if self.large_host_state_uses_static_storage() {
+            writeln!(out, "; %State uses static storage").ok();
+        } else {
+            writeln!(
+                out,
+                "; %State is allocated on the stack in main() as %state = alloca %State"
+            )
+            .ok();
+        }
         writeln!(out).ok();
 
         // Preserve the module's globals section while bodies and deferred

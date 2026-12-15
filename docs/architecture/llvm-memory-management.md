@@ -109,6 +109,15 @@ access and load the aggregate again when forwarding it by value. Changes to
 the local slot do not modify the caller's value. LLVM may eliminate the slot
 when its address has no observable uses.
 
+Plain-global assignments commit to their storage slot. They leave no cached
+RHS for later reads across loops, branches, or calls. LLVM can forward the
+stored value when its memory and dominance analysis proves it valid.
+
+Hosted executable state above the backend's 1 MiB stack-placement ceiling
+uses private zero-initialized module storage. This protects runtime-indexed
+arrays when LLVM must retain the aggregate. Placement depends on emitted
+state size and the target, and keeps the existing state pointer contract.
+
 ## Principle
 
 The LLVM backend's memory strategy is: **%State lives on the stack; heap

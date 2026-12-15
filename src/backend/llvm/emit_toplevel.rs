@@ -2358,6 +2358,8 @@ impl LlvmBackend {
         // main's frame; the global is the only state they can share).
         if self.ctx.state_is_global {
             writeln!(out, "@__briev_state = global %State zeroinitializer").ok();
+        } else if self.large_host_state_uses_static_storage() {
+            writeln!(out, "@__briev_state = private global %State zeroinitializer, align 8").ok();
         }
     }
 
