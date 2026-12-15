@@ -475,26 +475,18 @@ pub fn execute_intrinsic(
         // the reference). Args# returns the array base as an address,
         // matching the backend's @__briev_argv global load.
         "Argc#" => Ok(Value::Atom(Atom::Int(std::env::args().len() as i64))),
-        "Args#" => {
-            let argv: Vec<String> = std::env::args().collect();
-            let mut ptrs: Vec<i64> = Vec::with_capacity(argv.len() + 1);
-            for a in &argv {
-                let n = a.len() as u64;
-                let buf = heap.allocate((n + 1) as usize);
-                heap.write(buf, a.as_bytes())
-                    .map_err(|_| RuntimeError::HeapError("Args# write failed".into()))?;
-                heap.write(buf + n, &[0])
-                    .map_err(|_| RuntimeError::HeapError("Args# NUL failed".into()))?;
-                ptrs.push(buf as i64);
-            }
-            ptrs.push(0);
-            let base = heap.allocate(ptrs.len() * 8);
-            for (i, p) in ptrs.iter().enumerate() {
-                heap.write(base + (i as u64) * 8, &p.to_le_bytes())
-                    .map_err(|_| RuntimeError::HeapError("Args# array write failed".into()))?;
-            }
-            Ok(i64_to_bits(base as i64))
-        }
+        "Args#" => c_string_array(std::env::args_os(), heap),
+        // 2026-12-15: the process stdlib calls get_env directly before checked
+        // HIR. Give its existing environment walker the same KEY=VALUE array
+        // in reference execution that the native entry point captures.
+        "Environ#" => c_string_array(
+            std::env::vars_os().map(|(mut key, value)| {
+                key.push("=");
+                key.push(value);
+                key
+            }),
+            heap,
+        ),
         "Load#" => {
             let addr = arg_as_i64(args, 0)? as u64;
             let bytes = raw_access_bytes(args, 1)?;
@@ -1271,6 +1263,26 @@ fn arg_as_f64(args: &[Value], index: usize) -> Result<f64, RuntimeError> {
             expected: "Float".into(),
             found: format!("{:?}", args.get(index)),
         })
+}
+
+/// Materialize the null-terminated string and pointer arrays used by host
+/// entry intrinsics. The shared Briev walkers consume 64-bit addresses.
+fn c_string_array(
+    values: impl IntoIterator<Item = std::ffi::OsString>,
+    heap: &mut VirtualHeap,
+) -> Result<Value, RuntimeError> {
+    let mut pointers = Vec::new();
+    for value in values {
+        let bytes = value.as_encoded_bytes();
+        let address = heap.allocate(bytes.len() + 1);
+        // allocate zero-fills the trailing byte.
+        heap.write(address, bytes).map_err(RuntimeError::HeapError)?;
+        pointers.extend_from_slice(&address.to_le_bytes());
+    }
+    pointers.extend_from_slice(&0u64.to_le_bytes());
+    let base = heap.allocate(pointers.len());
+    heap.write(base, &pointers).map_err(RuntimeError::HeapError)?;
+    Ok(i64_to_bits(base as i64))
 }
 
 /// 2026-11-19: reference semantics for the shell-string process intrinsics.

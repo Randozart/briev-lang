@@ -127,6 +127,9 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   manager, resolver, preprocessed source and pre-import root facts for later
   stages. BEAST Parse/Resolve/TypeCheck snapshots bracket the shared stages
   and are no-ops unless requested.
+- Standard-library imports supply the prelude and skip Parsed plugins to
+  avoid recursively injecting it. Stdlib declarations can call existing
+  functions directly when a macro would require a Parsed callback.
 - Build, check and test synthesize and typecheck lifecycle monitors before
   Typed callbacks. AST edits trigger a fresh typecheck and type registration
   before downstream consumers receive the program. Guard elimination consumes

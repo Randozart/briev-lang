@@ -1,3 +1,10 @@
+## 2026-12-15 — process stdlib reached checked HIR with an environment macro
+
+Standard-library imports skip Parsed plugins to avoid recursive prelude
+insertion. The process module now calls the existing environment function
+directly. The reference interpreter supplies the null-terminated environment
+array that the same Briev lookup walker uses in native execution.
+
 ## 2026-12-15 — the emitted-IR check mistyped atomic results (#263)
 
 Using the value returned by `AtomicAdd#` caused Briev to reject a module

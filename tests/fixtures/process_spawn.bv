@@ -8,6 +8,8 @@ defn capture_byte(value: String, offset: Int) -> Int {
 };
 
 defn process_probe() -> Bool {
+    when env_var("BRIEV_PROCESS_FIXTURE_PRESENT") != "fixture=value" { term false; };
+    when env_var("BRIEV_PROCESS_FIXTURE_ABSENT") != "" { term false; };
     when Spawn#("") != 0 { term false; };
     when run("exit 7") != 7 { term false; };
     when Spawn#("kill -TERM $$") != -1 { term false; };

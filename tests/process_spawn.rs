@@ -7,6 +7,8 @@ use std::{path::Path, process::Command};
 
 fn checked(command: &mut Command) -> Vec<u8> {
     let output = command
+        .env("BRIEV_PROCESS_FIXTURE_PRESENT", "fixture=value")
+        .env_remove("BRIEV_PROCESS_FIXTURE_ABSENT")
         .output()
         .expect("start process intrinsic regression");
     assert!(
@@ -22,9 +24,13 @@ fn checked(command: &mut Command) -> Vec<u8> {
 fn process_intrinsics_match_reference_execution() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let directory = tempfile::tempdir().unwrap();
+    // 2026-12-15: use a fixture environment for the reference run. Cargo
+    // and nextest inject their own variables, which this test does not use.
     let interpreted = checked(
         Command::new(env!("CARGO_BIN_EXE_brievc"))
             .current_dir(root)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("BRIEV_HOME", root)
             .args([
                 "test",
