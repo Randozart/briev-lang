@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-//! Software hold elaboration, before contract checking and effect collection.
+//! Software hold elaboration for the frontend before contracts and effects.
 //! See docs/plans/2026-12-15-110926-software-hold-hir-activation.md.
 
 use super::expr::{HirExpr, HirExprKind as E, HirLiteral};
@@ -71,7 +71,7 @@ pub fn elaborate(items: &mut Vec<TopLevel>) -> Result<(), String> {
     Ok(())
 }
 
-fn is_assignment_law(item: &TopLevel) -> bool {
+pub(crate) fn is_assignment_law(item: &TopLevel) -> bool {
     matches!(item, TopLevel::HoldLaw(law)
         if law.facts.iter().any(|stmt| matches!(stmt, Statement::Assign(..))))
 }

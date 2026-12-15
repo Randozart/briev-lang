@@ -1393,9 +1393,6 @@ pub fn compile_to_typed(
     crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
     crate::analysis::desugar::rewrite_multi_index(&mut items)?;
     crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
-    if !file_path.ends_with(".ebv") {
-        crate::hir::software_hold::elaborate(&mut items)?;
-    }
     let mut universe = TypeUniverse::new();
     let isr = effective_isr_mechanism(opts);
     let boundary = TypedPluginBoundary::new(file_path, isr.as_deref(), opts.int_bits);
@@ -1538,9 +1535,6 @@ fn parse_and_check_with_abv(
     crate::analysis::desugar::rewrite_enum_variant_access(&mut items)?;
     crate::analysis::desugar::rewrite_multi_index(&mut items)?;
     crate::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
-    if !file_path.ends_with(".ebv") {
-        crate::hir::software_hold::elaborate(&mut items)?;
-    }
 
     let mut universe = TypeUniverse::new();
     let isr = effective_isr_mechanism(opts);
@@ -1785,11 +1779,45 @@ impl<'a> TypedPluginBoundary<'a> {
         universe: &mut TypeUniverse,
     ) -> Result<PreparedTypedPlugins<'a>, String> {
         crate::analysis::lifecycle::lower_lifecycle_laws(items);
-        let guards = self.check(items, universe)?;
+        let (guards, elaborated) = if self.is_software()
+            && items
+                .iter()
+                .any(crate::hir::software_hold::is_assignment_law)
+        {
+            // The first proof can depend on generated hold writes. Keep
+            // that checked copy apart from the authored bodies and law
+            // so a Typed edit can be elaborated afresh.
+            let mut elaborated = items.clone();
+            crate::hir::software_hold::elaborate(&mut elaborated)?;
+            let guards = self.check(&mut elaborated, universe)?;
+            expose_inferred_outputs(items, &elaborated);
+            (guards, Some(elaborated))
+        } else {
+            (self.check(items, universe)?, None)
+        };
         Ok(PreparedTypedPlugins {
             boundary: self,
             guards,
+            elaborated,
         })
+    }
+
+    fn is_software(&self) -> bool {
+        !self.file_path.ends_with(".ebv")
+    }
+
+    fn check_after_edit(
+        &self,
+        items: &mut Vec<TopLevel>,
+        universe: &mut TypeUniverse,
+    ) -> Result<crate::typechecker::CheckedGuards, String> {
+        if self.is_software() {
+            crate::hir::software_hold::elaborate(items)?;
+        }
+        let mut refreshed = TypeUniverse::new();
+        let guards = self.check(items, &mut refreshed)?;
+        *universe = refreshed;
+        Ok(guards)
     }
 
     fn check(
@@ -1811,11 +1839,32 @@ impl<'a> TypedPluginBoundary<'a> {
     }
 }
 
+// Hold elaboration removes only the assignment laws from the top-level
+// sequence. Reuse the inferred signature information from the first check
+// for Typed reflection, without exposing generated writes for editing.
+fn expose_inferred_outputs(items: &mut [TopLevel], elaborated: &[TopLevel]) {
+    let authored = items
+        .iter_mut()
+        .filter(|item| !crate::hir::software_hold::is_assignment_law(item));
+    for (item, checked) in authored.zip(elaborated) {
+        match (item, checked) {
+            (TopLevel::Definition(item), TopLevel::Definition(checked)) => {
+                item.output_type.clone_from(&checked.output_type);
+            }
+            (TopLevel::Transaction(item), TopLevel::Transaction(checked)) => {
+                item.output_type.clone_from(&checked.output_type);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// A checked program awaiting its Typed callbacks. Build can snapshot
 /// this boundary for BEAST without running the callbacks twice.
 pub struct PreparedTypedPlugins<'a> {
     boundary: TypedPluginBoundary<'a>,
     guards: crate::typechecker::CheckedGuards,
+    elaborated: Option<Vec<TopLevel>>,
 }
 
 impl PreparedTypedPlugins<'_> {
@@ -1826,19 +1875,18 @@ impl PreparedTypedPlugins<'_> {
         universe: &mut TypeUniverse,
     ) -> Result<(), String> {
         let guards = if plugins.run_ast_with_edits(StageKind::Typed, items, universe)? {
-            let mut refreshed = TypeUniverse::new();
-            let guards = self
-                .boundary
-                .check(items, &mut refreshed)
+            self.boundary
+                .check_after_edit(items, universe)
                 .map_err(|error| {
                     format!(
                         "after Typed plugin edits in {}:\n{error}",
                         self.boundary.file_path
                     )
-                })?;
-            *universe = refreshed;
-            guards
+                })?
         } else {
+            if let Some(elaborated) = self.elaborated {
+                *items = elaborated;
+            }
             self.guards
         };
         guards.lower_guards(items);

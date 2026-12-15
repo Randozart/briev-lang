@@ -40,8 +40,14 @@ fn assert_frontends(source: &str, success: bool, messages: &[&str]) {
     for frontend in ["build", "check", "test"] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_brievc"));
         command.arg(frontend).arg(&path);
-        if frontend == "build" {
-            command.args(["--llvm", "--out"]).arg(dir.path());
+        match frontend {
+            "build" => {
+                command.args(["--llvm", "--out"]).arg(dir.path());
+            }
+            "test" => {
+                command.arg("--out").arg(dir.path().join("test"));
+            }
+            _ => {}
         }
         let output = command
             .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
@@ -127,6 +133,84 @@ node start [beginprogram][true] { endprogram checked(); }
         .map(|(body, _)| body)
         .expect("checked function has an emitted body");
     assert!(body.contains("call void @llvm.trap()"), "{body}");
+}
+
+#[test]
+fn typed_hold_conflicts_follow_the_edited_writers() {
+    let source = r#"
+$(Typed) {
+    Named$("clear").ReplaceWith$(Quote$("defn clear() { WRITE }"));
+};
+let doorOpen: Bool = false;
+let indicator: Bool = false;
+hold doorOpen { indicator = true; }
+defn clear() {}
+node start [beginprogram][true] {
+    doorOpen = true;
+    clear();
+    endprogram 0;
+}
+test law { expect true; }
+"#;
+    assert_frontends(
+        &source.replace("WRITE", "indicator = false;"),
+        false,
+        &[
+            "after Typed plugin edits",
+            "indicator = true",
+            "while its guard holds",
+        ],
+    );
+    assert_frontends(
+        &source.replace("WRITE", "when !doorOpen { indicator = false; }"),
+        true,
+        &[],
+    );
+}
+
+#[test]
+fn typed_inserted_writer_gets_its_hold_update() {
+    let source = r#"
+$(Typed) {
+    Insert$(Named$("anchor").Before$(), Quote$("defn open_door() -> Bool { doorOpen = true; term indicator; }"));
+    Named$("anchor").ReplaceWith$(Quote$("defn anchor() -> Bool { term open_door(); }"));
+};
+let doorOpen: Bool = false;
+let indicator: Bool = false;
+hold doorOpen { indicator = true; }
+defn anchor() -> Bool { term false; }
+node start [beginprogram][true] {
+    let isOn = anchor();
+    when isOn { endprogram 0; }
+    endprogram 1;
+}
+test law { expect anchor(); }
+"#;
+    assert_frontends(source, true, &[]);
+}
+
+#[test]
+fn typed_hold_initial_check_can_prove_the_entry_goal() {
+    assert_frontends(
+        r#"
+$(Typed) {
+    when TypeInfo$(Named$("value"), "output_type") == "Int" {
+        EmitInfo$("typed-inferred-output");
+    };
+};
+let doorOpen: Bool = false;
+let indicator: Bool = false;
+hold doorOpen { indicator = true; }
+defn value() { term 42; }
+node start [beginprogram][indicator == true] {
+    doorOpen = true;
+    endprogram 0;
+}
+test law { expect value() == 42; }
+"#,
+        true,
+        &["typed-inferred-output"],
+    );
 }
 
 #[test]

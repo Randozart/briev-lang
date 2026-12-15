@@ -122,6 +122,10 @@ the IR; `hir::render` is its debug text; BIRD is reserved.**
   before downstream consumers receive the program. Guard elimination consumes
   the final check's proofs. An observation-only stage reuses the first check's
   proofs.
+- Software hold assignments are derived from the program that leaves
+  Typed. The first check uses an elaborated copy when a law is present.
+  Plugins edit the authored bodies and laws, and an edit invalidates the
+  copy. The final typecheck sees the regenerated writes.
 - Verification: an end-to-end test compiles a program with an inline
   `$(Generated)` `Ir$` rewrite and asserts the emitted `.ll` changed; a
   `$(Typed)` `EmitInfo$` proves live-AST stage execution. See

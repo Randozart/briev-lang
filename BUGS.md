@@ -1,3 +1,11 @@
+## 2026-12-15 — Typed edits bypassed software hold
+
+All three frontends accepted a Typed replacement that cleared an indicator
+while its hold guard could be true. They had already consumed the law and
+inserted its writes before the callback. Keep the law and authored writers
+available during Typed, then derive and check the edited bodies. A temporary
+elaborated copy lets the initial check prove goals that depend on the law.
+
 ## 2026-12-15 — Typed plugin edits left unchecked call references
 
 A Typed callback could delete a referenced helper and leave an unresolved

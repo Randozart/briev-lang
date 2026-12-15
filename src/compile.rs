@@ -556,37 +556,6 @@ fn compile_program(
     // ever see plain per-element statements. Fail closed: a wildcard that
     // cannot lift is a compile error, never a silent miscompile.
     briev_compiler::analysis::desugar::rewrite_wildcard_lift(&mut items)?;
-    if !file_path.ends_with(".ebv") {
-        briev_compiler::hir::software_hold::elaborate(&mut items)?;
-    }
-    // H1e pipeline audit: the post-plugin/post-desugar AST must lower to
-    // checked HIR. Opt-in only; no backend consumes HIR yet.
-    if std::env::var_os("BRIEV_HIR_AUDIT").is_some() {
-        match briev_compiler::hir::lower_program_checked(&items) {
-            Ok(program) => {
-                let facts = briev_compiler::hir::build_facts(&program);
-                let counts = briev_compiler::hir::unsupported_counts(&program);
-                eprintln!(
-                    "HIR_AUDIT ok callables={} types={} values={} sinks={} unsupported={} (protocols={} boundary={})",
-                    program.callables.len(),
-                    program.type_defs.len(),
-                    facts.values.values.len(),
-                    facts.sinks.sinks.len(),
-                    counts.total(),
-                    counts.protocols,
-                    counts.boundary_facts
-                );
-            }
-            Err(issues) => eprintln!(
-                "HIR_AUDIT unresolved: {}",
-                issues
-                    .iter()
-                    .map(|issue| format!("{} x{}", issue.tag, issue.count))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
-    }
     let mut universe = TypeUniverse::new();
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).
@@ -622,6 +591,33 @@ fn compile_program(
         opts,
     )?;
     typed.finish(&mut pm, &mut items, &mut universe)?;
+    // Audit the checked, hold-elaborated program that enters analysis.
+    if std::env::var_os("BRIEV_HIR_AUDIT").is_some() {
+        match briev_compiler::hir::lower_program_checked(&items) {
+            Ok(program) => {
+                let facts = briev_compiler::hir::build_facts(&program);
+                let counts = briev_compiler::hir::unsupported_counts(&program);
+                eprintln!(
+                    "HIR_AUDIT ok callables={} types={} values={} sinks={} unsupported={} (protocols={} boundary={})",
+                    program.callables.len(),
+                    program.type_defs.len(),
+                    facts.values.values.len(),
+                    facts.sinks.sinks.len(),
+                    counts.total(),
+                    counts.protocols,
+                    counts.boundary_facts
+                );
+            }
+            Err(issues) => eprintln!(
+                "HIR_AUDIT unresolved: {}",
+                issues
+                    .iter()
+                    .map(|issue| format!("{} x{}", issue.tag, issue.count))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
     emit_beast_snapshot(
         file_path,
         BeastStage::TypeCheck,
