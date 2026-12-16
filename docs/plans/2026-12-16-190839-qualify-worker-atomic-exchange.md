@@ -51,3 +51,5 @@ value operands. Carry that work forward in the
 [checked element plan](2026-12-16-165321-native-element-atomic-qualification.md).
 The GPU and reactor implementation briefs remain independent of this
 qualification. Logs are under `/tmp/briev-open-work/batch/`.
+
+- 2026-12-16T22:18:25+01:00 — At the isolated reactor build based on cf493650c, AtomicCas# returned the previous value on both success and failure and left 42 in the slot in both native emitters. Both emitted cmpxchg with seq_cst success and failure ordering when the marker was omitted. The same fixture with the explicit seq marker failed to parse, despite the SPEC table listing it. Evidence: /tmp/briev-explain-282/atomic/. Before closing #276, qualify the explicit marker across load/store/CAS and preserve ordering restrictions; also check the device ordering limitation recorded in the GPU qualification plan.
