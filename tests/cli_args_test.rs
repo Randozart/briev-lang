@@ -18,6 +18,33 @@ use std::process::Command;
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+#[test]
+fn disjoint_reactor_guards_build_and_run_the_tutorial_examples() {
+    let examples = [
+        (
+            "dock",
+            include_str!("../learn-briev/00a-base-design.md"),
+            "Occupied 1\nOccupied 2\nOccupied 3\nFull\n",
+        ),
+        (
+            "cargo",
+            include_str!("../learn-briev/03-reactive.md"),
+            "Loaded 4\nLoaded 8\nLoaded 10\nFull\n",
+        ),
+    ];
+    for (name, tutorial, expected) in examples {
+        let source = tutorial
+            .split("```briev\n")
+            .skip(1)
+            .filter_map(|block| block.split_once("```").map(|(code, _)| code))
+            .find(|code| code.contains("node ") && code.contains("capacity"))
+            .expect("tutorial must include the complete reactor example");
+        let (stdout, status) = build_link_run_argv(name, source, &[]);
+        assert_eq!(status, 0, "{name}");
+        assert_eq!(stdout, expected, "{name}");
+    }
+}
+
 /// Root of this PROCESS's scratch tree under `target/`.
 ///
 /// 2026-12-13 (plan 2026-12-13-scratch-isolation): the build directory was

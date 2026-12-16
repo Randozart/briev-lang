@@ -20044,3 +20044,15 @@ had unproven indices, debug builds could panic because HIR reported the
 same fields in name order. Order the AST reports by field name and compare
 the raw diagnostic vectors in the parity test. The regression requires
 two reports in the expected order.
+
+## 2026-12-16 — mutually exclusive sampled guards (#291)
+
+The concurrency gate demanded a classification for ordinary scalar
+comparisons such as `loaded < capacity` and `loaded == capacity`.
+It now compares the admitted orderings of the same two sampled operands,
+including when one comparison reverses them. Overlapping relations still
+require classification when their bodies are independent.
+
+The cargo example also exposed a fused-node LLVM width mismatch. Both
+outlined fusion emitters now begin a fresh function context before they
+reuse register names, clearing operand widths from the previous function.

@@ -9213,7 +9213,7 @@ impl LlvmBackend {
         )
         .ok();
         writeln!(out, "  entry:").ok();
-        self.fun.restart_register_names();
+        self.fun.begin_function();
         self.fun.clear_local_bindings();
         self.fun.let_binding_types.clear();
         self.fun.let_original_types.clear();
@@ -9243,7 +9243,7 @@ impl LlvmBackend {
         )
         .ok();
         writeln!(out, "  entry:").ok();
-        self.fun.restart_register_names();
+        self.fun.begin_function();
         self.fun.clear_local_bindings();
         self.fun.let_binding_types.clear();
         self.fun.let_original_types.clear();

@@ -19,11 +19,11 @@
 // are UNSAT (check_satisfiable detects `cmd == "a"` vs `cmd == "b"`) → legal
 // subcommand dispatch.
 
-use crate::ast::{Expr, TopLevel};
+use crate::ast::{BinaryOpKind, Expr, TopLevel};
 use crate::backend::collect_assigned_identifiers;
 use crate::backend::collect_read_identifiers;
 use crate::proof_engine::check_satisfiable;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// A reactive transaction and its classification context.
 struct ReactiveTxn<'a> {
@@ -39,12 +39,13 @@ struct ReactiveTxn<'a> {
 /// (one per unclassified eligible pair), empty when the program is legal.
 pub fn run_concurrency_gate(items: &[TopLevel]) -> Vec<String> {
     let txns = collect_reactive(items);
+    let guard_inputs = super::thread_plan::guard_inputs(items, true);
     let mut errors = Vec::new();
     for i in 0..txns.len() {
         for j in (i + 1)..txns.len() {
             let a = &txns[i];
             let b = &txns[j];
-            if let Some(msg) = check_pair(a, b) {
+            if let Some(msg) = check_pair(a, b, &guard_inputs) {
                 errors.push(msg);
             }
         }
@@ -101,9 +102,12 @@ fn has_bootstrap_modifier(t: &crate::ast::Transaction) -> bool {
 
 /// Check one unordered pair. Returns Some(error) if the pair is eligible to
 /// fire together but unclassified.
-fn check_pair(a: &ReactiveTxn<'_>, b: &ReactiveTxn<'_>) -> Option<String> {
-    let sat = check_satisfiable(a.pre, b.pre);
-    if !sat {
+fn check_pair(
+    a: &ReactiveTxn<'_>,
+    b: &ReactiveTxn<'_>,
+    guard_inputs: &BTreeSet<String>,
+) -> Option<String> {
+    if sampled_relations_exclude(a.pre, b.pre, guard_inputs) || !check_satisfiable(a.pre, b.pre) {
         // Mutually exclusive preconditions → can never both fire.
         return None;
     }
@@ -116,6 +120,50 @@ fn check_pair(a: &ReactiveTxn<'_>, b: &ReactiveTxn<'_>) -> Option<String> {
     let both_async = a.is_async && b.is_async;
     let same_group = a.sync_groups.iter().any(|g| b.sync_groups.contains(g));
     classify_eligible_pair(both_async, same_group, a, b)
+}
+
+/// 2026-12-16 (#291): pairwise reactor eligibility compares the same
+/// sampled operands. Live cross-worker guard reads have separate checks.
+fn sampled_relations_exclude(a: &Expr, b: &Expr, inputs: &BTreeSet<String>) -> bool {
+    let (Expr::BinaryOp(op_a, lhs_a, rhs_a), Expr::BinaryOp(op_b, lhs_b, rhs_b)) = (a, b) else {
+        return false;
+    };
+    let admitted = |expr: &Expr| match expr {
+        Expr::Identifier(name) => inputs.contains(name),
+        Expr::Decimal(_) => true,
+        _ => false,
+    };
+    if !admitted(lhs_a) || !admitted(rhs_a) {
+        return false;
+    }
+    let Some(mask_a) = relation_mask(*op_a) else {
+        return false;
+    };
+    let Some(mask_b) = relation_mask(*op_b) else {
+        return false;
+    };
+    if lhs_a == lhs_b && rhs_a == rhs_b {
+        return mask_a & mask_b == 0;
+    }
+    if lhs_a == rhs_b && rhs_a == lhs_b {
+        let reversed = (mask_b & 0b010) | ((mask_b & 0b001) << 2) | ((mask_b & 0b100) >> 2);
+        return mask_a & reversed == 0;
+    }
+    false
+}
+
+/// Each bit denotes an admissible ordering: less, equal, greater.
+fn relation_mask(op: BinaryOpKind) -> Option<u8> {
+    use BinaryOpKind::*;
+    Some(match op {
+        Lt => 0b001,
+        Eq => 0b010,
+        Gt => 0b100,
+        Le => 0b011,
+        Ge => 0b110,
+        Neq => 0b101,
+        _ => return None,
+    })
 }
 
 /// 2026-08-09 (Phase 10, Slice D): the pure classification decision for an
@@ -212,6 +260,39 @@ mod tests {
             errors.is_empty(),
             "mutually exclusive commands must be legal; got: {errors:?}"
         );
+    }
+
+    #[test]
+    fn sampled_integer_guards_exclude_only_disjoint_relations() {
+        let run = |source: &str, first: &str, second: &str| {
+            let tokens = tokenize(source).unwrap();
+            let mut items = Parser::new(tokens, source).parse_program().unwrap();
+            items.push(txn("left", first, &["term;"]));
+            items.push(txn("right", second, &["term;"]));
+            run_concurrency_gate(&items)
+        };
+        let ordinary = "let x: Int = 0; let capacity: Int = 3;";
+        for (first, second) in [
+            ("x < capacity", "x == capacity"),
+            ("x < capacity", "capacity < x"),
+            ("x == capacity", "x > capacity"),
+            ("x < 3", "3 == x"),
+        ] {
+            assert!(run(ordinary, first, second).is_empty(), "{first}, {second}");
+        }
+        for (first, second) in [
+            ("x <= capacity", "capacity == x"),
+            ("x < capacity", "x == 3"),
+            ("read() < capacity", "read() == capacity"),
+        ] {
+            assert_eq!(run(ordinary, first, second).len(), 1, "{first}, {second}");
+        }
+        for exposed in [
+            "vol let x: Int = 0;",
+            "let x: Int = 0; let addr: Ptr = &x;",
+        ] {
+            assert_eq!(run(exposed, "x < 3", "x == 3").len(), 1, "{exposed}");
+        }
     }
 
     #[test]

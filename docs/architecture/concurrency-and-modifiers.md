@@ -87,6 +87,14 @@ has its own completion boundary at the end of the loop.
 
 ## The concurrency gate (NO IMPLICIT CONCURRENCY)
 
+At one eligibility sample, comparisons of the same ordinary scalar
+operands can exclude each other. For instance, `loaded < capacity` and
+`loaded == capacity` select disjoint states. Reversing the operands also
+reverses the ordering relation. The proof uses plain scalar bindings and
+integer literals. Calls, modified storage, and address-exposed bindings
+are outside this shortcut. Threaded dispatch separately checks guard reads
+against concurrent writes.
+
 The reactor never silently decides whether two reactive nodes may fire
 together. For any pair of reactive nodes A and B:
 

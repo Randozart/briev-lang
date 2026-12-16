@@ -430,7 +430,7 @@ fn stable_guard_inputs(
 }
 
 /// Values the guard can sample without consulting an external writer.
-fn guard_inputs(items: &[TopLevel], scalar_only: bool) -> BTreeSet<String> {
+pub(super) fn guard_inputs(items: &[TopLevel], scalar_only: bool) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let mut exposed = BTreeSet::new();
     for item in items {
