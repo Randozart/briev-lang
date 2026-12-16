@@ -162,3 +162,20 @@ can change during execution. Compare serial, one-worker and many-worker
 outputs. Scheduling policy, mutable filter sampling, and early exits from
 a concurrent loop still need specification. The `async foreach` example
 above illustrates the proposed behavior.
+
+## Derived inlining for leaf accessors
+
+For #277, the default optimizer should decide whether a call is inlined.
+A programmer writes the accessor and its contracts. The compiler derives
+the relevant ownership, effects, and code-size tradeoffs. If an accessor
+is unexpectedly expensive, explain which fact or optimization was missing.
+
+The linked reproducer showed that reclamation treated `PtrAdd#` as a
+fresh allocation. The resulting ownership frame forced a small accessor
+out of line. Pointer arithmetic derives an address from its base, and the
+derived value retains that base's lifetime and escape obligations. Fix
+the ownership model before changing inlining policy. A real region or
+observable effect still constrains the optimizer.
+
+The first delivery for #277 is a proof-based default and a matched
+linked-code comparison. An explicit `inline` spelling remains a proposal.
