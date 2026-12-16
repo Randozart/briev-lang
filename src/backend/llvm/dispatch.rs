@@ -446,7 +446,7 @@ multi-node SSA loop can honor the gate.",
         let mut slices: Vec<Vec<(String, &crate::ast::Transaction)>> =
             (0..workers).map(|_| Vec::new()).collect();
         for (name, txn) in txns {
-            let worker = plan.worker_of(name).unwrap_or(0).min(workers - 1);
+            let worker = plan.effective_worker_of(name);
             slices[worker as usize].push((name.clone(), *txn));
         }
 

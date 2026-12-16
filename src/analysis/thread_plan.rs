@@ -70,6 +70,11 @@ impl ThreadPlan {
     pub fn worker_of(&self, name: &str) -> Option<u32> {
         self.assignments.get(name).copied()
     }
+
+    /// Resolve placement for native dispatch, including nodes with no fixed pin.
+    pub fn effective_worker_of(&self, name: &str) -> u32 {
+        self.worker_of(name).unwrap_or(0)
+    }
 }
 
 /// The gate's verdict: the plan plus the diagnostics that justify it.
@@ -82,8 +87,8 @@ pub struct ThreadGate {
     pub warnings: Vec<String>,
 }
 
-/// One reactive callable carrying a pin.
-struct PinnedNode<'a> {
+/// One reactive callable and the worker that fires it.
+struct WorkerNode<'a> {
     name: &'a str,
     pre: &'a Expr,
     is_async: bool,
@@ -99,43 +104,49 @@ struct PinnedNode<'a> {
 /// node, because `stdout_fill` lives inside the stdlib print lane.
 pub fn run_thread_gate(items: &[TopLevel], resources: &ResourceMap) -> ThreadGate {
     let mut gate = ThreadGate::default();
-    let mut pinned: Vec<PinnedNode<'_>> = Vec::new();
+    let mut pinned = Vec::new();
     let mut any_declared: Vec<String> = Vec::new();
-    for item in items {
-        collect_item(item, &mut pinned, &mut any_declared, &mut gate);
+    let txns: Vec<_> = items.iter().filter_map(thread_transaction).collect();
+    for txn in &txns {
+        record_pin(txn, &mut pinned, &mut any_declared, &mut gate);
     }
-    let stable = if pinned.len() > 1 {
-        stable_guard_inputs(items, resources)
-    } else {
-        BTreeSet::new()
-    };
-    finish_plan(&mut gate, pinned, any_declared, resources, &stable);
+    finish_plan(&mut gate, pinned, any_declared);
+    if gate.plan.worker_count > 1 {
+        // 2026-12-16 (#270): default and explicit-any nodes run on worker
+        // zero. Use the same placement as emission so removing a pin
+        // cannot hide a live-state race.
+        let nodes: Vec<_> = txns
+            .into_iter()
+            .filter(|txn| txn.is_reactive)
+            .map(|txn| WorkerNode {
+                name: &txn.name,
+                pre: &txn.contract.pre_condition,
+                is_async: txn.is_async,
+                pin: gate.plan.effective_worker_of(&txn.name),
+            })
+            .collect();
+        let stable = stable_guard_inputs(items, resources);
+        gate.errors.extend(conflicting_pairs(&nodes, resources, &stable));
+    }
     gate
 }
 
-/// Walk one top-level item, recording pins. `sync<group>`-wrapped nodes carry
-/// their pin on the inner transaction, same as `async`.
-fn collect_item<'a>(
-    item: &'a TopLevel,
-    pinned: &mut Vec<PinnedNode<'a>>,
-    any_declared: &mut Vec<String>,
-    gate: &mut ThreadGate,
-) {
-    match item {
-        TopLevel::Transaction(t) => record_pin(t, pinned, any_declared, gate),
-        TopLevel::SyncGroup { item: inner, .. } => {
-            if let TopLevel::Transaction(t) = inner.as_ref() {
-                record_pin(t, pinned, any_declared, gate);
-            }
-        }
-        _ => {}
+/// A sync group carries the affinity declaration on its inner transaction.
+fn thread_transaction(item: &TopLevel) -> Option<&crate::ast::Transaction> {
+    let inner = match item {
+        TopLevel::SyncGroup { item, .. } => item.as_ref(),
+        item => item,
+    };
+    match inner {
+        TopLevel::Transaction(txn) => Some(txn),
+        _ => None,
     }
 }
 
 /// Record a transaction's pin, if it declared one.
 fn record_pin<'a>(
     t: &'a crate::ast::Transaction,
-    pinned: &mut Vec<PinnedNode<'a>>,
+    pinned: &mut Vec<(&'a str, u32)>,
     any_declared: &mut Vec<String>,
     gate: &mut ThreadGate,
 ) {
@@ -165,12 +176,7 @@ fn record_pin<'a>(
         ));
         return;
     }
-    pinned.push(PinnedNode {
-        name: &t.name,
-        pre: &t.contract.pre_condition,
-        is_async: t.is_async,
-        pin,
-    });
+    pinned.push((&t.name, pin));
 }
 
 /// Is the declared worker index outside the supported range?
@@ -197,30 +203,26 @@ fn read_pin(modifiers: &[Annotation]) -> Option<ThreadPin> {
 /// checks plus the advisory sweeps.
 fn finish_plan(
     gate: &mut ThreadGate,
-    pinned: Vec<PinnedNode<'_>>,
+    pinned: Vec<(&str, u32)>,
     any_declared: Vec<String>,
-    resources: &ResourceMap,
-    stable: &BTreeSet<String>,
 ) {
     let mut worker_count = 0;
-    for node in &pinned {
+    for (name, pin) in pinned {
         gate.plan
             .assignments
-            .insert(node.name.to_string(), node.pin);
+            .insert(name.to_string(), pin);
         gate.plan
             .workers
-            .entry(node.pin)
+            .entry(pin)
             .or_default()
-            .push(node.name.to_string());
-        worker_count = worker_count.max(node.pin + 1);
+            .push(name.to_string());
+        worker_count = worker_count.max(pin + 1);
     }
     gate.plan.worker_count = worker_count;
     gate.plan.explicit_any = sorted(any_declared);
     for names in gate.plan.workers.values_mut() {
         names.sort();
     }
-    gate.errors
-        .extend(conflicting_pairs(&pinned, resources, stable));
     advise_single_worker(gate);
     advise_mixed_any(gate);
 }
@@ -241,14 +243,14 @@ fn sorted(mut names: Vec<String>) -> Vec<String> {
 /// work happens at compile time. Pairs are produced in source order for
 /// deterministic diagnostics.
 fn conflicting_pairs(
-    pinned: &[PinnedNode<'_>],
+    nodes: &[WorkerNode<'_>],
     resources: &ResourceMap,
     stable: &BTreeSet<String>,
 ) -> Vec<String> {
-    (0..pinned.len())
-        .flat_map(|i| ((i + 1)..pinned.len()).map(move |j| (i, j)))
-        .filter(|(i, j)| pinned[*i].pin != pinned[*j].pin)
-        .filter_map(|(i, j)| cross_worker_conflict(&pinned[i], &pinned[j], resources, stable))
+    (0..nodes.len())
+        .flat_map(|i| ((i + 1)..nodes.len()).map(move |j| (i, j)))
+        .filter(|(i, j)| nodes[*i].pin != nodes[*j].pin)
+        .filter_map(|(i, j)| cross_worker_conflict(&nodes[i], &nodes[j], resources, stable))
         .collect()
 }
 
@@ -256,8 +258,8 @@ fn conflicting_pairs(
 /// workers. `None` means safe; `Some` is the diagnostic for the first
 /// interference found (body conflicts, then guard reads, then shared sinks).
 fn cross_worker_conflict(
-    a: &PinnedNode<'_>,
-    b: &PinnedNode<'_>,
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
     resources: &ResourceMap,
     stable: &BTreeSet<String>,
 ) -> Option<String> {
@@ -292,7 +294,7 @@ fn cross_worker_conflict(
     unclassified_message(a, b)
 }
 
-fn guard_race_message(a: &PinnedNode<'_>, b: &PinnedNode<'_>, shared: &str) -> String {
+fn guard_race_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>, shared: &str) -> String {
     format!(
         "'{}' (worker {}) and '{}' (worker {}) access '{}' concurrently — one worker \
          reads it in a guard while the other can write it. Move both nodes to the \
@@ -428,7 +430,7 @@ fn opposite_boolean_facts(left: &Expr, right: &Expr) -> bool {
 /// Both workers perform an observable sink. A `sync<group>` barrier joins
 /// members, it does not sequence them, so the interleaving would still be
 /// observable nondeterminism — the only sound fix is one worker.
-fn sink_message(a: &PinnedNode<'_>, b: &PinnedNode<'_>) -> String {
+fn sink_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>) -> String {
     format!(
         "'{}' (worker {}) and '{}' (worker {}) both perform observable effects \
          (output, FFI, or a state write through a callee). Concurrent workers \
@@ -441,7 +443,7 @@ fn sink_message(a: &PinnedNode<'_>, b: &PinnedNode<'_>) -> String {
 /// A node on its own worker runs truly concurrently, so the pair needs `async`
 /// on both (the explicit simultaneity declaration). The concurrency gate
 /// already demands this; naming it here keeps the diagnostic at the pin.
-fn unclassified_message(a: &PinnedNode<'_>, b: &PinnedNode<'_>) -> Option<String> {
+fn unclassified_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>) -> Option<String> {
     if a.is_async && b.is_async {
         return None;
     }
@@ -454,8 +456,8 @@ fn unclassified_message(a: &PinnedNode<'_>, b: &PinnedNode<'_>) -> Option<String
 
 /// The house-style race diagnostic with the concrete fix.
 fn race_message(
-    a: &PinnedNode<'_>,
-    b: &PinnedNode<'_>,
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
     field: &str,
     what: &str,
     fix: &str,
@@ -488,7 +490,7 @@ fn advise_mixed_any(gate: &mut ThreadGate) {
     if gate.plan.is_pinned() && !gate.plan.explicit_any.is_empty() {
         gate.warnings.push(format!(
             "'on thread any' on {} keeps the reactor's own scheduling while \
-             other nodes are pinned — those nodes may share any worker",
+             other nodes are pinned — this build places them on worker 0",
             gate.plan.explicit_any.join(", ")
         ));
     }
@@ -562,6 +564,22 @@ mod tests {
             "got: {}",
             gate.errors[0]
         );
+    }
+
+    #[test]
+    fn default_and_any_worker_zero_are_checked_like_explicit_pins() {
+        for placement in ["", "on thread any ", "on thread 0 "] {
+            let gate = gate_for(&format!(
+                "let phase: Int = 0;\n\
+                 async {placement}node advance [phase == 0][phase == 1] {{ phase = 1; term; }};\n\
+                 async on thread 1 node finish [phase == 1][phase == 2] {{ phase = 2; term; }};"
+            ));
+            assert_eq!(gate.plan.effective_worker_of("advance"), 0);
+            assert_eq!(gate.errors.len(), 1, "{placement:?}: {:?}", gate.errors);
+            assert!(gate.errors[0].contains("'advance' (worker 0)"));
+            assert!(gate.errors[0].contains("'finish' (worker 1)"));
+            assert!(gate.errors[0].contains("'phase'"));
+        }
     }
 
     #[test]

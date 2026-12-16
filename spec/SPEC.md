@@ -3457,8 +3457,9 @@ on thread any node reporter [done][!done] { report(); term; };
   never *whether* two nodes may fire together — §12.1 keeps that authority, so a
   jointly satisfiable cross-worker pair still needs `async` or `sync<group>` on
   both.
-- Because different workers run concurrently, the compiler refuses a pinned
-  program when two pinned workers may race on shared state. Each worker
+- In native threaded dispatch, nodes without a fixed pin run on worker 0.
+  The compiler checks all nodes assigned to different workers for races on
+  shared state, including nodes assigned to worker 0 by default. Each worker
   evaluates its guard on live state. One worker's guard read can race with
   another worker's body write even if their bodies are mutually exclusive.
   To prove that two bodies cannot fire together, the compiler can use

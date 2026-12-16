@@ -1,3 +1,9 @@
+## 2026-12-16 — Implicit worker-zero placement skipped race checks (#270)
+
+Native dispatch placed nodes without a fixed pin on worker zero. The
+race checker now uses the same placement, so removing a pin or writing
+`on thread any` cannot hide a cross-worker race.
+
 ## 2026-12-16 — Prepared CUDA projection upload ordering (#271)
 
 The prepared CUDA runtime could launch a batch while the initial pageable
