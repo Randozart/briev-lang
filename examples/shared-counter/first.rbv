@@ -1,0 +1,9 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+import { Counter } from "counter.rbv";
+
+let first: Counter = Counter { count: 5 };
+let second: Counter = Counter { count: 2 };
+
+<view><first /><second /></view>

@@ -5292,6 +5292,22 @@ fragment's HTML at that position (each mount gets its own element IDs; nested
 fragments mount recursively). A render cycle (`A` mounts `B` mounts `A`) is a
 compile error.
 
+To share an object and its render fragment across pages, declare both in
+one `.rbv` module and import their shared name in each page:
+
+```briev
+import { Counter } from "counter.rbv";
+let first: Counter = Counter { count: 5 };
+let second: Counter = Counter { count: 2 };
+
+<view><first /><second /></view>
+```
+
+Each page builds independently. The importing page supplies its own
+`<view>` and instance seeds. The
+[shared counter example](../examples/shared-counter/README.md) shows both
+pages and the shared module.
+
 Every instance is created at compile time as a fixed pool of dotted state
 fields; each mount owns its own copy of the fields its fragment references,
 plus per-mount variants of the member transactions that write them —

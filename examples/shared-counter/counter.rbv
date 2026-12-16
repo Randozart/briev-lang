@@ -1,0 +1,16 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+obj Counter {
+    count: Int;
+    txn increment [count < 6][count <= 6] { count += 1; term; }
+    txn reset [count != 0][count == 0] { count = 0; term; }
+}
+
+render Counter {
+    <div>
+        <span b-text="count">0</span>
+        <button b-trigger:click="increment">+</button>
+        <button b-trigger:click="reset">Reset</button>
+    </div>
+}
