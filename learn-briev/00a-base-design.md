@@ -34,8 +34,6 @@ sync<dock> node close [occupied == capacity][true] {
 Save this as `dock.bv`. From the compiler checkout run `./target/release/brievc build dock.bv --out target/learn` followed by `./target/learn/dock`. Compare the output with the script. Both produce the same four lines.
 
 ## Read the two pairs of brackets
-The two nodes share a synchronization group, `sync<dock>`. This tells the compiler to serialize their work even when it cannot prove the guards exclude each other.
-
 The first pair is a **guard**. It answers whether a node is eligible to fire now. The second is a **goal**. It describes the state the work aims to reach. For `arrive`, the first firing leaves the dock at one occupied bay. The guard still holds, so another arrival is possible.
 
 | Before | Eligible node | What changes | Output |
@@ -45,7 +43,11 @@ The first pair is a **guard**. It answers whether a node is eligible to fire now
 | 2 | arrive | 2 becomes 3 | Occupied 3 |
 | 3 | close | Process exits | Full |
 
-Inside this node, `occupied += 1;` means `occupied = occupied + 1;`. It reads the current count, adds one and stores the result. The matching subtraction is `occupied -= 1;`. `term;` ends one firing. The reactor can then evaluate which work is eligible. `endprogram 0;` ends the whole process with a successful exit status.
+Watch the last two rows. At two occupied bays, only `arrive` can fire. When the reactor checks again at three, only `close` can fire. A count cannot be both below capacity and equal to it at the same check.
+
+**Why is `sync<dock>` in the listing?** The compiler currently asks for a concurrency classification even though these guards exclude each other ([issue #291](https://github.com/Randozart/briev-lang/issues/291)). Keep the annotation to run the example. The guards determine the order. A group barrier waits for members that fired together, and here there is never a second member to wait for.
+
+Inside `arrive`, `occupied += 1;` means `occupied = occupied + 1;`. It reads the current count, adds one and stores the result. The matching subtraction is `occupied -= 1;`. `term;` ends one firing. The reactor can then evaluate which work is eligible. `endprogram 0;` ends the whole process with a successful exit status.
 
 ## Change the starting state
 

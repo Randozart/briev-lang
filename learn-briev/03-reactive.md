@@ -45,7 +45,11 @@ Save the file as `cargo.bv` and build it with `./target/release/brievc build car
 
 At ten, the delivery guard becomes false and the finish guard becomes true. These three guards partition the possible values of `loaded` relative to `capacity`. Exactly one holds at a time. Their order in the file plays no part in this argument.
 
+The compiler currently reports that all three pairs could fire together if you remove `sync<dock>` ([issue #291](https://github.com/Randozart/briev-lang/issues/291)). The listing keeps the annotation so it compiles. The dock has no work to join because only one guard can hold at each check.
+
 ## Join work before publishing it
+
+Now imagine two inspectors checking the same delivery. One weighs it and the other counts the crates. Both can start together. The dock needs both results before it can publish a receipt.
 
 A `sync<group>` join waits for the group's members that fired. In a
 two-worker stage, each worker can produce its part of the output and set
