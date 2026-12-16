@@ -40,25 +40,19 @@ defn atomic_fetch_sub(ptr: Ptr<Int>, val: Int) -> Int
 defn atomic_fetch_and(ptr: Ptr<Int>, val: Int) -> Int
     [ptr as Int >= 0][true]
 {
-    let old: Int = AtomicLoad#(ptr);
-    when AtomicCas#(ptr, old, old & val) == 1 { term old; };
-    term atomic_fetch_and(ptr, val);
+    term AtomicAnd#(ptr, val);
 };
 
 defn atomic_fetch_or(ptr: Ptr<Int>, val: Int) -> Int
     [ptr as Int >= 0][true]
 {
-    let old: Int = AtomicLoad#(ptr);
-    when AtomicCas#(ptr, old, old | val) == 1 { term old; };
-    term atomic_fetch_or(ptr, val);
+    term AtomicOr#(ptr, val);
 };
 
 defn atomic_fetch_xor(ptr: Ptr<Int>, val: Int) -> Int
     [ptr as Int >= 0][true]
 {
-    let old: Int = AtomicLoad#(ptr);
-    when AtomicCas#(ptr, old, old ^ val) == 1 { term old; };
-    term atomic_fetch_xor(ptr, val);
+    term AtomicXor#(ptr, val);
 };
 
 // ── SPSC ring (Fixture 2) ───────────────────────────────────────────────

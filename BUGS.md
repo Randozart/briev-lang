@@ -1,3 +1,19 @@
+## 2026-12-16 — Standard atomic bitwise helpers (#276)
+
+The old helpers compared the value returned by `AtomicCas#` with 1
+as if it were a success flag. A successful exchange can return any old
+value. The wrappers now use one existing atomic bitwise RMW and return the
+old value with the same default sequentially consistent order.
+
+## 2026-12-16 — PTX local initializer failures
+
+The generic PTX emitter bound locals even when lowering their initializer
+failed. The resulting kernel could use an undefined register. Local
+lowering now propagates the error, and float remainder reports an
+unsupported operation instead of emitting the nonexistent `fmod.f32`.
+The residue calculation in the #284 striped GEMV uses supported integer
+arithmetic.
+
 ## 2026-12-16 — Vulkan byte types and BAD site contract evidence
 
 The Vulkan SPIR-V builder accepted 8-bit integers without the capabilities

@@ -1188,7 +1188,7 @@ impl<'a> Gen<'a> {
                 // division silently truncates only for power-of-2 divisors
                 // and corrupts the bit pattern for everything else).
                 if let Some(e) = expr {
-                    let (d, b) = self.emit_local(name, e, ty);
+                    let (d, b) = self.emit_local(name, e, ty)?;
                     decl.push_str(&d);
                     body.push_str(&b);
                 }
@@ -2179,7 +2179,6 @@ impl<'a> Gen<'a> {
                     BinaryOpKind::Sub => "sub.f32",
                     BinaryOpKind::Mul => "mul.f32",
                     BinaryOpKind::Div => "div.rn.f32",
-                    BinaryOpKind::Mod => "fmod.f32",
                     _ => {
                         return Err(format!(
                             "ptx general: binary op {:?} outside the elementwise surface",
@@ -2328,7 +2327,7 @@ impl<'a> Gen<'a> {
         name: &str,
         e: &Expr,
         ty: &Option<crate::ast::Type>,
-    ) -> (String, String) {
+    ) -> Result<(String, String), String> {
         let mut d = String::new();
         let mut b = String::new();
         if Self::is_int_ty(ty) {
@@ -2337,19 +2336,19 @@ impl<'a> Gen<'a> {
             if matches!(e, Expr::Call(n, _, _) if n.ends_with('#')) {
                 let f = self.fresh_f();
                 d.push_str(&format!("    .reg .f32 {};\n", f));
-                let _ = self.emit_expr(e, &f, &mut d, &mut b);
+                self.emit_expr(e, &f, &mut d, &mut b)?;
                 b.push_str(&format!("    cvt.rzi.s32.f32 {}, {};\n", reg, f));
             } else {
-                let _ = self.emit_index(e, &reg, &mut d, &mut b);
+                self.emit_index(e, &reg, &mut d, &mut b)?;
             }
             self.regs.insert(name.to_string(), reg);
         } else {
             let reg = self.fresh_f();
             d.push_str(&format!("    .reg .f32 {};\n", reg));
-            let _ = self.emit_expr(e, &reg, &mut d, &mut b);
+            self.emit_expr(e, &reg, &mut d, &mut b)?;
             self.regs.insert(name.to_string(), reg);
         }
-        (d, b)
+        Ok((d, b))
     }
 
     /// 2026-10-01 (plan `2026-10-01-atomic-element-rmw.md` A3): — the element

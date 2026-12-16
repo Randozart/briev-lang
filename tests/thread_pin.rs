@@ -261,6 +261,48 @@ async on thread 0 node finish [phase == 2][true] {
 }
 
 #[test]
+fn standard_atomic_bitwise_operations_return_the_previous_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("atomic-stdlib.bv");
+    std::fs::write(
+        &source,
+        r#"
+import { atomic_fetch_and, atomic_fetch_or, atomic_fetch_xor } from "std/atomic.bv";
+
+let cell: Int = 0;
+async node start [beginprogram][true] {
+    AtomicStore#(&cell, 12);
+    let p = &cell;
+    when p as Int >= 0 {
+        when atomic_fetch_and(p, 10) != 12 || AtomicLoad#(p) != 8 { endprogram 1; };
+        when atomic_fetch_or(p, 3) != 8 || AtomicLoad#(p) != 11 { endprogram 2; };
+        when atomic_fetch_xor(p, 6) != 11 || AtomicLoad#(p) != 13 { endprogram 3; };
+        when AtomicCas#(p, 1, 21) != 13 || AtomicLoad#(p) != 13 { endprogram 4; };
+        when AtomicCas#(p, 13, 21) != 13 || AtomicLoad#(p) != 21 { endprogram 5; };
+        endprogram 0;
+    };
+    endprogram 6;
+}
+"#,
+    )
+    .unwrap();
+    for mode in ["0", "1"] {
+        let out = dir.path().join(mode);
+        let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .arg("build")
+            .arg(&source)
+            .arg("--out")
+            .arg(&out)
+            .env("BRIEV_HIR_EMIT", mode)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "HIR={mode}: {built:?}");
+        let run = run_pinned(&out.join("atomic-stdlib"));
+        assert!(run.status.success(), "HIR={mode}: {run:?}");
+    }
+}
+
+#[test]
 fn pinned_program_runs_the_secondary_worker_to_completion() {
     let out = common::scratch_root("thread_pin").join("thread_pin_run");
     let ll = emit_ir("thread_pin_smoke.bv", &out);

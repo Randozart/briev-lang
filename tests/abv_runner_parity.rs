@@ -485,6 +485,46 @@ async node copy [i < 8][i == 8] {
 }
 
 #[test]
+fn explicit_ptx_build_rejects_unsupported_local_initializers() {
+    let source = r#"
+let i: Int = 0;
+let input: Float[32];
+let output: Float[128];
+async node stripes [i < 128][i == 128] {
+    let lane{annotation} = {lane};
+    output[i] = input[lane];
+    i = i + 1;
+    term;
+}
+"#;
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    for (annotation, diagnostic) in [
+        (": Int", "index arithmetic Mod"),
+        ("", "binary op Mod"),
+    ] {
+        let rejected = source
+            .replace("{annotation}", annotation)
+            .replace("{lane}", "i % 32");
+        std::fs::write(dir.join("stripes.abv"), rejected).unwrap();
+        let result = run_in(dir, &["build", "stripes.abv", "--backend", "ptx", "--out", "."]);
+        assert!(!result.status.success(), "unsupported local reported success");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(diagnostic), "{stderr}");
+        assert!(!dir.join("stripes.ptx").exists());
+    }
+    let supported = source
+        .replace("{annotation}", ": Int")
+        .replace("{lane}", "i - (i / 32) * 32");
+    std::fs::write(dir.join("stripes.abv"), supported).unwrap();
+    successful(run_in(
+        dir,
+        &["build", "stripes.abv", "--backend", "ptx", "--out", "."],
+    ));
+    assert!(dir.join("stripes.ptx").metadata().unwrap().len() > 0);
+}
+
+#[test]
 fn explicit_ptx_build_rejects_unqualified_integer_division() {
     let project = tempfile::tempdir().expect("create project");
     let source = include_str!("fixtures/abv_guarded_dispatch.abv")
