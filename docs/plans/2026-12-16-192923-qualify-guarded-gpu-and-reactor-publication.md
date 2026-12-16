@@ -73,3 +73,5 @@ SequentiallyConsistent memory semantics. Keep this failure distinct from
 the native address qualification and preserve the declared ordering when
 choosing a device lowering. The test inputs, solver outputs and build logs
 are in `/tmp/briev-open-work/batch/`.
+
+- 2026-12-16T21:56:26+01:00 — At cf493650c, both AST and HIR paths emitted SPIR-V and PTX for a kernel storing y[i] and y[i + 1], with i in 0..128 and 129 output slots. Work items 0 and 1 can both write y[1]. The negative result is an emitted-kernel admission defect even without guarded stores. A same-owner control with both statements writing y[i] also emitted as expected. Add this pair to the ownership obligation and retain the same-owner control when testing the checker. Source, emit logs and generated images are under /tmp/briev-next-batch/gpu-pair-probe. No device output claim follows from emission.
