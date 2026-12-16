@@ -603,6 +603,75 @@ fn try_eval_cfloat(
     }
 }
 
+impl LlvmBackend {
+    /// 2026-12-16: preserve Data-to-float casts before the integer shape
+    /// folder can erase them. Keep the integer encoding through emission so
+    /// binary32 signaling NaNs never pass through a host binary64 value.
+    /// Retire this path when typed constant evaluation supplies raw values.
+    fn float_const_bitcast(&self, expr: &Expr, llvm_ty: &str, fuel: usize) -> Option<String> {
+        if fuel == 0 || !matches!(llvm_ty, "float" | "double") {
+            return None;
+        }
+        let Expr::Cast(inner, target) = expr else {
+            let Expr::Identifier(name) = expr else {
+                return None;
+            };
+            let (ty, value) = self.ctx.constants.get(name)?;
+            return (self.llvm_type(ty) == llvm_ty)
+                .then(|| self.float_const_bitcast(value, llvm_ty, fuel - 1))
+                .flatten();
+        };
+        if !self.is_protocol_member(target, "Float") || self.llvm_type(target) != llvm_ty {
+            return None;
+        }
+        let source_ty = match inner.as_ref() {
+            Expr::Cast(_, ty) => ty,
+            Expr::Identifier(name) => &self.ctx.constants.get(name)?.0,
+            _ => return None,
+        };
+        let graph = self.ctx.casting_graph.as_ref()?;
+        let universe = self.ctx.type_universe.as_ref()?;
+        let (source_category, source_variant) = graph.type_to_protocol(universe, source_ty);
+        let (target_category, target_variant) = graph.type_to_protocol(universe, target);
+        if source_category != "Data" || self.llvm_type(source_ty) != "i64" {
+            return None;
+        }
+        let path = graph.find_path(&source_category, &source_variant, &target_category, &target_variant)?;
+        if !matches!(path.as_slice(), [step] if matches!(step.lane, crate::casting::graph::LaneKind::Bitcast)) {
+            return None;
+        }
+        let word = self.const_data_word(inner, fuel - 1)?;
+        Some(match llvm_ty {
+            "float" => format!("bitcast (i32 {} to float)", word as u32),
+            _ => format!("bitcast (i64 {} to double)", word),
+        })
+    }
+
+    fn const_data_word(&self, expr: &Expr, fuel: usize) -> Option<i64> {
+        if fuel == 0 {
+            return None;
+        }
+        match expr {
+            Expr::Cast(inner, ty) if self.is_protocol_member(ty, "Data") => {
+                self.const_data_word(inner, fuel - 1)
+            }
+            Expr::Identifier(name) => {
+                let (ty, value) = self.ctx.constants.get(name)?;
+                if self.is_protocol_member(ty, "Data") {
+                    return self.const_data_word(value, fuel - 1);
+                }
+                self.ctx.const_values.get(name).copied()
+            }
+            Expr::Decimal(value) => Some(*value),
+            Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => {
+                self.const_data_word(inner, fuel - 1).map(i64::wrapping_neg)
+            }
+            Expr::BinaryOp(..) => crate::analysis::gemm_shape::lit(expr, &self.ctx.const_values),
+            _ => None,
+        }
+    }
+}
+
 /// Map an LLVM type string to its byte size. Used by compute_state_size_bytes.
 /// 2026-08-07 (object instance pools): `[N x T]` recurses — the byte size of
 /// an array column/heap buffer is N times the element size (a member-array
@@ -5682,6 +5751,15 @@ impl LlvmBackend {
             )
             .map(Expr::Decimal)
         };
+        let bitcast_constants: HashMap<_, _> = self
+            .ctx
+            .constants
+            .iter()
+            .filter_map(|(name, (ty, expr))| {
+                self.float_const_bitcast(expr, &self.llvm_type(ty), self.ctx.constants.len() + 1)
+                    .map(|value| (name, value))
+            })
+            .collect();
         let mut dedup_map: HashMap<String, String> = HashMap::new(); // key → canonical_name
         let mut alias_map: HashMap<String, String> = HashMap::new(); // name → canonical_name
         // 2026-07-19: Sorted for deterministic IR order.
@@ -5696,6 +5774,10 @@ impl LlvmBackend {
             // on `llvm_type`.
             let llvm_ty = self.llvm_type(ty);
             let key = match expr {
+                _ if bitcast_constants.contains_key(name) => {
+                    let value = &bitcast_constants[name];
+                    format!("{llvm_ty}:{value}")
+                }
                 Expr::Float(f) => format!("{}:{}", llvm_ty, float_to_llvm_str(*f, &llvm_ty)),
                 Expr::Decimal(n) => {
                     format!("{}:{}", llvm_ty, int_literal_as_llvm_const(*n, &llvm_ty))
@@ -5763,6 +5845,10 @@ impl LlvmBackend {
             }
             let llvm_ty = self.llvm_type(ty);
             let val_str = match expr {
+                _ if bitcast_constants.contains_key(name) => {
+                    let value = &bitcast_constants[name];
+                    value.clone()
+                }
                 Expr::Float(f) => float_to_llvm_str(*f, &llvm_ty),
                 Expr::Decimal(n) => int_literal_as_llvm_const(*n, &llvm_ty),
                 Expr::Bool(b) => bool_literal_as_llvm_const(*b).to_string(),

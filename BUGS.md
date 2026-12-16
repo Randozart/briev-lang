@@ -1876,7 +1876,7 @@ itself is unchanged: changing `as` would alter the meaning of existing programs,
 so it needs a deliberate decision (saturate, trap, or keep poison and require
 the saturating intrinsic). Until then, use `ToIntSat#` where the value is not
 proven in range.
-## 2026-12-05 — a `const` Float initializer folds a Data reinterpretation as a value conversion (OPEN, worked around)
+## 2026-12-05 — a `const` Float initializer folded a Data reinterpretation as a value conversion (FIXED for native binary32/binary64)
 
 `const C_INF: Float = (0x7F800000 as Data) as Float;` does **not** produce
 infinity. Reading the constant back as bits gives `1325334528` = `0x4F000000` =
@@ -1902,13 +1902,15 @@ emission path, where the cast IS a bitcast, and clang folds the result at -O3 as
 a const would. `tests/tier1/float_special_values.bv` pins the behaviour on both
 lanes.
 
-### Not yet fixed
+### Native LLVM fix (2026-12-16)
 
-The constant folder needs the same cast model the emitter has (a `Data` cast of
-a literal is a reinterpretation, not a numeric conversion). Until then: do not
-write `const X: Float = (<bits> as Data) as Float`. Largest risk is a future
-author reaching for the natural spelling, so the rule is stated here rather than
-only in the workaround's comment.
+The global emitter preserves supported integer-word Data-to-binary32 and
+Data-to-binary64 casts before the dimension folder erases their types.
+The initializer and deduplication key use the same raw bits. The regression
+checks named Data constants, float aliases, signed zero, a subnormal, and
+signaling NaN payloads alongside a numeric conversion. General typed constant
+evaluation remains a separate compiler concern.
+
 ## 2026-12-05 — `json_parse` rejected integers outside i64 (issue #197 regression, FIXED)
 
 `{"n":9223372036854775808}` parsed to `Err("invalid_number")`. Issue #197 fixed

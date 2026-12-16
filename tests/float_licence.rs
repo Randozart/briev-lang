@@ -147,3 +147,42 @@ node inspect [beginprogram][true] {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "3");
 }
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn float_constants_preserve_reinterpreted_bits() {
+    let source = r#"
+const WORD: Data = 0x7f801234 as Data;
+const PAYLOAD: Float32 = WORD as Float32;
+const COPY: Float32 = PAYLOAD;
+const SUB: Float32 = (1 as Data) as Float32;
+const NEG_ZERO: Float32 = (0x80000000 as Data) as Float32;
+const DOUBLE_WORD: Data = 0x7ff0000000001234 as Data;
+const DOUBLE_PAYLOAD: Float64 = DOUBLE_WORD as Float64;
+const NUMERIC: Float32 = 1 as Float32;
+node inspect [beginprogram][true] {
+    println!((PAYLOAD as Data) as Int64);
+    println!((COPY as Data) as Int64);
+    println!((SUB as Data) as Int64);
+    println!((NEG_ZERO as Data) as Int64);
+    println!((DOUBLE_PAYLOAD as Data) as Int64);
+    println!((NUMERIC as Data) as Int64);
+    endprogram;
+}
+"#;
+    let tag = "const_float_bits";
+    let ir = ir_of(tag, source);
+    assert!(ir.contains("bitcast (i32 2139099700 to float)"), "{ir}");
+    assert!(
+        ir.contains("bitcast (i64 9218868437227409972 to double)"),
+        "{ir}"
+    );
+    let output = Command::new(common::scratch_root("float_licence").join(tag))
+        .output()
+        .expect("run the constant float fixture");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "2139099700\n2139099700\n1\n2147483648\n9218868437227409972\n1065353216\n"
+    );
+}
