@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Keys are data-* suffixes on <html>. Missing or invalid keys use fallback.
+frgn root_data_get(key: String, fallback: String) -> String from "glue/web/controls.js";
+frgn root_data_set(key: String, value: String) -> Bool from "glue/web/controls.js";
+
+// Select existing enabled choices without generating input/change events.
+// Radio groups use a fieldset id and a name. Missing choices leave state intact.
+frgn select_value(id: String, value: String) -> Bool from "glue/web/controls.js";
+frgn radio_value(id: String, name: String, value: String) -> Bool from "glue/web/controls.js";

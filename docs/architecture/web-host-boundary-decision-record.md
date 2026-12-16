@@ -337,3 +337,28 @@ is the one protocol hashword.
 - MDN, JavaScript execution model — https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Execution_model
 - `docs/architecture/glue-ffi.md`, `hash-words.md`, `conditional-ffi.md`
 - `docs/plans/2026-10-06-web-routing-and-bundling.md` (decision #4 superseded)
+
+## 2026-12-16 — Document data and form selection
+
+Import `std/web/controls.bv` in an RBV page. The host implementation is
+`lib/glue/web/controls.js`. It needs no compiler extension. Use
+`b-bind:value` to route user input to a String transaction and the following
+functions to reflect that value into other controls.
+
+| Call | Effect |
+| --- | --- |
+| `root_data_get("view-mode", "list")` | Read `data-view-mode` on the document element. Missing keys return the fallback. Empty strings are preserved. |
+| `root_data_set("view-mode", value)` | Set a data attribute. Keys start with a lowercase ASCII letter and contain only lowercase ASCII letters, digits and hyphens. Invalid keys return false on write and the fallback on read. |
+| `select_value("layout", value)` | Select the first enabled matching option in an enabled single-select by element ID. |
+| `radio_value("layouts", "layout", value)` | Check the first enabled matching radio by name and value inside a fieldset by ID. |
+
+Both selection functions return false without changing the controls if
+no eligible choice exists. Successful calls return true. They never
+dispatch input or change events. Native radio grouping still applies
+across fieldsets in the same form, so use distinct group names for
+independent choices. Values are literal strings. Use
+`b-window:domcontentloaded` for initialization after state setup. Keep
+initialization separate from user preference writes when a page has its
+own default. These calls do not run before the first browser paint.
+
+Run `node tests/web_controls.mjs` to check the host API.
