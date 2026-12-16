@@ -16,7 +16,7 @@ let openings: Int = 0;
 let samples: List<Int> = [0, 1, 1, 0, 1, 0];
 seq foreach sample in samples {
     when previous == 0 && sample == 1 {
-        openings = openings + 1;
+        openings += 1;
     };
     previous = sample;
     println!("{} {}", sample, openings);

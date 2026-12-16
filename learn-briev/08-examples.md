@@ -11,7 +11,7 @@ obj Bay {
     count: Int;
 
     txn arrive [count < 3][count <= 3] {
-        count = count + 1;
+        count += 1;
         term;
     }
 

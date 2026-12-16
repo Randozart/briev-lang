@@ -36,7 +36,7 @@ let dst: Int[64];
 
 async node scale [i < 64][i == 64] {
     dst[i] = i * 2;
-    i = i + 1;
+    i += 1;
     term;
 };
 ```

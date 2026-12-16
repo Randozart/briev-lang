@@ -16,7 +16,7 @@ defn fit(amount: Int, room: Int) -> Int {
 
 sync<dock> node deliver [loaded < capacity][loaded == capacity] {
     let space: Int = capacity - loaded;
-    loaded = loaded + fit(batch, space);
+    loaded += fit(batch, space);
     println!("Loaded {}", loaded);
     term;
 };

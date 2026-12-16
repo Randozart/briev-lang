@@ -6,12 +6,12 @@ obj Counter {
     count: Int;
 
     txn increment [count < 100][true] {
-        count = count + 1;
+        count += 1;
         term;
     };
 
     txn decrement [count > 0][true] {
-        count = count - 1;
+        count -= 1;
         term;
     };
 

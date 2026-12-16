@@ -10,5 +10,5 @@ import "std/types.bv";
 reg let count: UInt<8> = 0;
 
 txn inc [count < 255] [count == count + 1] {
-    count = count + 1;
+    count += 1;
 }

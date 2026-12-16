@@ -42,7 +42,7 @@ Two `when` statements evaluate independently. Change the first body to spend the
 ```briev
 let credits: Int = 4;
 when credits >= 4 {
-    credits = credits - 4;
+    credits -= 4;
     println!("Purchased");
 };
 when credits < 4 {

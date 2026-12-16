@@ -20,7 +20,7 @@ let occupied: Int = 0;
 let capacity: Int = 3;
 
 sync<dock> node arrive [occupied < capacity][occupied == capacity] {
-    occupied = occupied + 1;
+    occupied += 1;
     println!("Occupied {}", occupied);
     term;
 };
@@ -45,7 +45,7 @@ The first pair is a **guard**. It answers whether a node is eligible to fire now
 | 2 | arrive | 2 becomes 3 | Occupied 3 |
 | 3 | close | Process exits | Full |
 
-The assignment reads the old value on the right and stores the result on the left. `term;` ends one firing. The reactor can then evaluate which work is eligible. `endprogram 0;` ends the whole process with a successful exit status.
+Inside this node, `occupied += 1;` means `occupied = occupied + 1;`. It reads the current count, adds one and stores the result. The matching subtraction is `occupied -= 1;`. `term;` ends one firing. The reactor can then evaluate which work is eligible. `endprogram 0;` ends the whole process with a successful exit status.
 
 ## Change the starting state
 

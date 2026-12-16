@@ -11,6 +11,6 @@ let total: Int[8];
 
 async node inc [i < N][i == N] {
     let old: Int = AtomicAddAt#(total, 0, 1);
-    i = i + 1;
+    i += 1;
     term;
 };

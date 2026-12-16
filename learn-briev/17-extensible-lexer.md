@@ -34,8 +34,8 @@ node entry [beginprogram][true] {
     let errors: Int = 0;
     seq foreach label in labels {
         match decode(label) {
-            Valid(n) => { crates = crates + n; },
-            Invalid(bad) => { errors = errors + 1; },
+            Valid(n) => { crates += n; },
+            Invalid(bad) => { errors += 1; },
         };
     };
     println!("Crates {} | Errors {}", crates, errors);

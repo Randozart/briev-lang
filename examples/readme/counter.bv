@@ -14,7 +14,7 @@ let count: Int = 0;
 let limit: Int = count_limit();
 
 node increment [count < limit][count == limit] {
-    count = count + 1;
+    count += 1;
     println!(count);
     term;
 };

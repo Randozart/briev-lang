@@ -14,29 +14,29 @@ obj ShoppingCart {
 
     txn add_laptop [product == 1][true] {
         product = 1;
-        items = items + 1;
-        total = total + 1299;
+        items += 1;
+        total += 1299;
         term; 
     };
 
     txn add_keyboard [product == 2][true] {
         product = 2;
-        items = items + 1;
-        total = total + 149;
+        items += 1;
+        total += 149;
         term; 
     };
 
     txn add_mouse [product == 3][true] {
         product = 3;
-        items = items + 1;
-        total = total + 49;
+        items += 1;
+        total += 49;
         term; 
     };
 
     txn add_monitor [product == 4][true] {
         product = 4;
-        items = items + 1;
-        total = total + 399;
+        items += 1;
+        total += 399;
         term; 
     };
 

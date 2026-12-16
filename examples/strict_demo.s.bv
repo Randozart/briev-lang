@@ -5,6 +5,6 @@ node run [n < 1][n == 1] {
     Store#(buf, 7);
     endprogram Print#(Load#(buf));
   };
-  n = n + 1;
+  n += 1;
   term;
 };
