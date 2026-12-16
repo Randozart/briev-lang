@@ -302,6 +302,10 @@ has completed. Vulkan records a fresh command buffer with transfer and
 compute dependencies. CUDA uses one ordered stream and drains it once per
 batch, with scalar values in pinned staging slots. Drivers without the
 required CUDA context or staging support use the synchronous path.
+In a prepared CUDA context, projection uploads use the pinned host mirror
+on the launch stream. The port operation waits for that transfer before
+returning, so later dispatches see the uploaded bytes and the mirror can
+be reused.
 The scheduler still derives the commands on every execution. After an
 uninterrupted batch repeats, its recording can be reused when all command
 operands match. Equality checks the command order and kinds, scalar offsets,

@@ -1,3 +1,11 @@
+## 2026-12-16 — Prepared CUDA projection upload ordering (#271)
+
+The prepared CUDA runtime could launch a batch while the initial pageable
+projection copy was still reaching device memory. The upload now stages in
+the pinned projection mirror and completes on the same stream used by the
+batch. The hardware regression checks every output element of a 4096-element
+map with a scalar upload and a dispatch in the batch.
+
 ## 2026-12-16 — Unicode in RBV render attachments (#266)
 
 The Briev lexer used to tokenize the contents of render attachments and

@@ -548,6 +548,16 @@ int briev_cuda_prepare(void *handle, size_t proj_bytes) {
 int briev_cuda_prepared_io(void *handle, size_t offset, void *data, size_t bytes, int upload) {
     BrievCudaKernel *k = handle;
     if (offset > k->bytes || bytes > k->bytes - offset) return 0;
+    if (upload && bytes && cu_batch_upload) {
+        // 2026-12-16 (#271): a pageable HtoD copy can return after staging,
+        // leaving its DMA unordered with our nonblocking launch stream.
+        // Use the pinned projection mirror and wait on the launch stream
+        // before letting the caller reuse its data or this staging range.
+        void *staging = (char *)k->mapped_host + offset;
+        memcpy(staging, data, bytes);
+        int rc = cu_batch_upload(k->dev + offset, staging, bytes, cu_stream);
+        return rc == CUDA_SUCCESS && cuda_sync_stream();
+    }
     if (!cuda_sync_stream()) return 0;
     return (upload ? p_cuMemcpyHtoD(k->dev + offset, data, bytes)
                    : p_cuMemcpyDtoH(data, k->dev + offset, bytes)) == CUDA_SUCCESS;

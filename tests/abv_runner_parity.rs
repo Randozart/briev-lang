@@ -246,6 +246,61 @@ fn portable_package_drops_an_incomplete_cuda_lane() {
 }
 
 #[test]
+#[ignore = "requires an NVIDIA CUDA device"]
+fn prepared_cuda_orders_projection_uploads_before_dispatch() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    let gpu = r#"
+const N: Int = 4096;
+let i: Int = 0;
+let a: Float[4096];
+let b: Float[4096];
+async node map [i < N][i == N] {
+    b[i] = a[i] * 2.0 + 1.0;
+    i = i + 1;
+    term;
+};
+"#;
+    let host = r#"
+import gpu: "./map.abv";
+let a: Float32[4096];
+let b: Float32[4096];
+let c: Float32[4096];
+foreach k in 0..4096 { a[k] = (k as Float32) * 0.1 as Float32; };
+let session = gpu.prepare();
+when session <= 0 { endprogram 1; };
+when gpu.upload_a(session, &a) != 0 { endprogram 2; };
+when gpu.execute(session) != 0 { endprogram 3; };
+when gpu.read_b(session, &b) != 0 { endprogram 4; };
+when gpu.close(session) != 0 { endprogram 5; };
+let bad: Int = 0;
+foreach k in 0..4096 {
+    c[k] = a[k] * 2.0 as Float32 + 1.0 as Float32;
+    when b[k] != c[k] { bad = bad + 1; };
+};
+endprogram println!("A4_BAD={}", bad);
+"#;
+    std::fs::write(dir.join("map.abv"), gpu).unwrap();
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    for run in 0..12 {
+        let result = Command::new("timeout")
+            .args(["45", "native/host"])
+            .env("BRIEV_ACCEL_DEVICE", "cuda")
+            .env("BRIEV_ACCEL_VERBOSE", "1")
+            .env("BRIEV_ABV_TRACE_WAITS", "1")
+            .current_dir(dir)
+            .output()
+            .expect("run prepared CUDA host");
+        let trace = String::from_utf8_lossy(&result.stderr);
+        assert!(trace.contains("kernel 'map' compiled on 'cuda'"), "{trace}");
+        assert!(result.status.success(), "run {run}: {:?}\n{trace}", result.status);
+        assert!(trace.contains("completion synchronous execute commands=2\n"), "{trace}");
+        assert_eq!(successful(result).trim(), "A4_BAD=0", "run {run}");
+    }
+}
+
+#[test]
 fn prepared_cuda_scalar_table_tracks_loads_from_its_image() {
     let project = tempfile::tempdir().expect("create project");
     let dir = project.path();
