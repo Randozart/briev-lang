@@ -180,6 +180,13 @@ observable effect still constrains the optimizer.
 The first delivery for #277 is a proof-based default and a matched
 linked-code comparison. An explicit `inline` spelling remains a proposal.
 
+The pointer-provenance correction landed in `b5ce7a663`. With the native
+LTO link, the downstream decoder fixtures `a3r_decode`, `q12_decode2`,
+and `q13_e2e` have no calls to `ld1` or `ld2` in the executable. The
+`q13_e2e` oracle reproduced the expected token sequence. Measurements
+on that workload require a matched baseline and are still outstanding.
+See the [downstream qualification record](../plans/2026-12-16-175604-qualify-derived-inlining-on-inference.md).
+
 ## Explicit script boundary and formatted output
 
 For #292, an optional file-scope `beginprogram;` marks the first point
