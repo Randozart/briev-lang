@@ -76,6 +76,17 @@ pub fn render_ssr(
     wasm_name: &str,
     _dev_mode: bool,
 ) -> SsrOutput {
+    render_ssr_with_head(view_html, items, css_content, wasm_name, None)
+}
+
+pub fn render_ssr_with_head(
+    view_html: &str,
+    items: &[crate::ast::TopLevel],
+    css_content: Option<&str>,
+    wasm_name: &str,
+    head: Option<&crate::rbv::DocumentHead>,
+) -> SsrOutput {
+    let metadata = head.map(|head| head.render(None)).unwrap_or_default();
     let state = extract_initial_state(items);
     let state_json = serde_json::to_string(&state).unwrap_or_else(|_| "{}".to_string());
 
@@ -99,7 +110,7 @@ pub fn render_ssr(
          <head>\n\
          <meta charset=\"UTF-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\
-         {css_link}\
+         {metadata}{css_link}\
          <script type=\"module\" src=\"{shim_module}\"></script>\n\
          </head>\n\
          <body>\n\

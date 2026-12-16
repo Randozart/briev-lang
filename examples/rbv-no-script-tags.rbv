@@ -5,20 +5,25 @@
 // The <style> section is optional; CSS can also be imported via:
 //   import "styles.css";
 //
-// The old <script>-wrapped format still works for backward compatibility.
+// The <head> section declares metadata for the initial HTML.
 
 let count: Int = 0;
-let step: Int = 1;
+const step: Int = 1;
 
-txn increment [count < 100][@count + step == count] {
+txn increment [count < 100][count > 0 && count <= 100] {
     count = count + step;
     term;
 };
 
-txn decrement [count > 0][@count - step == count] {
+txn decrement [count > 0][count >= 0] {
     count = count - step;
     term;
 };
+
+<head>
+<title>Counter example — Briev</title>
+<meta name="description" content="Increment and decrement a counter with RBV.">
+</head>
 
 <view>
 <div>

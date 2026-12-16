@@ -5208,7 +5208,7 @@ and an app can route with a plain `<a href>` to a sibling's `<stem>.html`. See
 
 #### Authored document head
 
-**Planned (#267).** An RBV document may contain one top-level `<head>` block
+An RBV document may contain one top-level `<head>` block
 alongside its `<view>` and optional `<style>` blocks. The build inserts its
 entries into the initial HTML head in bundled and split output.
 
@@ -5229,7 +5229,9 @@ when emitting HTML. An authored title takes precedence over the generated
 title. The compiler supplies the charset and default viewport. A second
 head, title, or canonical link, a reserved metadata entry, or an unsupported
 element or attribute produces a source-located error. Repeated icons retain
-source order. Styles belong to `<style>`.
+source order. Attribute values must be quoted. Use HTTP(S) or relative URLs
+for links. The head recognizes decimal and hexadecimal character references
+and `amp`, `lt`, `gt`, `quot`, `apos`, and `nbsp`. Styles belong to `<style>`.
 
 #### Static publication
 

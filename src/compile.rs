@@ -1213,12 +1213,12 @@ fn compile_program(
             if opts.split {
                 if let Some(html) = modified_view_html.as_ref() {
                     let index_path = format!("{}.html", binary_base);
-                    let index_content = briev_compiler::glue::web_generator::render_index_html(
+                    let index_content = briev_compiler::glue::web_generator::render_index_html_with_head(
                         html,
                         binary_base,
                         style_css.is_some(),
                         web_shim_src.is_some(),
-                        opts.web_page_key.as_deref(),
+                        (opts.web_page_key.as_deref(), preprocessed.head.as_ref()),
                     );
                     std::fs::write(&index_path, &index_content)
                         .map_err(|e| format!("cannot write '{}': {}", index_path, e))?;
@@ -1228,12 +1228,12 @@ fn compile_program(
                     // the standard app.html with an SSR-enabled version that
                     // embeds initial state as JSON and pre-renders the view.
                     if opts.ssr && web_shim_src.is_some() {
-                        let ssr_out = briev_compiler::ssr::render_ssr(
+                        let ssr_out = briev_compiler::ssr::render_ssr_with_head(
                             html,
                             &items,
                             style_css.map(|s| s.as_str()),
                             binary_base,
-                            opts.dev,
+                            preprocessed.head.as_ref(),
                         );
                         std::fs::write(&index_path, &ssr_out.full_html)
                             .map_err(|e| format!("cannot write SSRed '{}': {}", index_path, e))?;
@@ -1250,7 +1250,7 @@ fn compile_program(
                     let wasm_bytes = std::fs::read(&wasm_path)
                         .map_err(|e| format!("cannot read '{}': {}", wasm_path, e))?;
                     let shim_src = web_shim_src.clone().unwrap_or_default();
-                    let bundle = briev_compiler::glue::web_generator::render_bundle_html(
+                    let bundle = briev_compiler::glue::web_generator::render_bundle_html_with_head(
                         &briev_compiler::glue::web_generator::BundleRender {
                             view_html: html.to_string(),
                             stem: binary_base.to_string(),
@@ -1259,6 +1259,7 @@ fn compile_program(
                             wasm_bytes,
                             page_key: opts.web_page_key.clone(),
                         },
+                        preprocessed.head.as_ref(),
                     );
                     let bundle_path = format!("{}.html", binary_base);
                     std::fs::write(&bundle_path, bundle)
@@ -4298,6 +4299,7 @@ node go [done == false][done == true] {
 
     fn preprocessed_with_view(view_html: &str) -> PreprocessedSource {
         PreprocessedSource {
+            head: None,
             briev_source: "".to_string(),
             style_css: None,
             view_html: Some(view_html.to_string()),
@@ -4435,6 +4437,7 @@ node go [done == false][done == true] {
             },
         )];
         let pre = PreprocessedSource {
+            head: None,
             briev_source: "".to_string(),
             style_css: None,
             view_html: None,

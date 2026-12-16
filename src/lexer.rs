@@ -1483,14 +1483,14 @@ pub fn tokenize(source: &str) -> Result<Vec<(Token, std::ops::Range<usize>)>, St
     Ok(tokens)
 }
 
-fn lex_location(source: &str, at: usize, message: &str) -> String {
+pub(crate) fn lex_location(source: &str, at: usize, message: &str) -> String {
     let prefix = &source[..at];
     let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
     let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
     format!("{message} at line {line}, column {column}")
 }
 
-fn render_name_spelling(name: &str) -> bool {
+pub(crate) fn render_name_spelling(name: &str) -> bool {
     let mut bytes = name.bytes();
     name == "$!"
         || (bytes
@@ -1502,7 +1502,7 @@ fn render_name_spelling(name: &str) -> bool {
 /// 2026-12-16 (#266): Briev's quotes and comments have no lexical meaning
 /// inside HTML. Skip HTML comments and tags as units so a brace in a quoted
 /// attribute cannot close the attachment. Balance braces in markup text.
-fn render_markup_end(body: &str) -> Option<usize> {
+pub(crate) fn render_markup_end(body: &str) -> Option<usize> {
     let mut offset = 0;
     let mut depth = 1;
     while let Some(next) = body[offset..].find(['<', '{', '}']) {
@@ -1525,7 +1525,7 @@ fn render_markup_end(body: &str) -> Option<usize> {
     None
 }
 
-fn render_tag_len(markup: &str) -> Option<usize> {
+pub(crate) fn render_tag_len(markup: &str) -> Option<usize> {
     if let Some(comment) = markup.strip_prefix("<!--") {
         return comment.find("-->").map(|end| end + 7);
     }

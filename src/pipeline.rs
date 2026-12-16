@@ -444,6 +444,7 @@ pub struct PreprocessedSource {
     pub briev_source: String,
     pub style_css: Option<String>,
     pub view_html: Option<String>,
+    pub head: Option<crate::rbv::DocumentHead>,
 }
 
 pub fn evaluate_pending_comptime(
@@ -659,34 +660,23 @@ pub fn preprocess_source_for_path(
     file_path: &str,
     source: &str,
 ) -> Result<PreprocessedSource, String> {
-    if get_extension(file_path) != ".rbv" {
-        return Ok(PreprocessedSource {
-            briev_source: source.to_string(),
-            style_css: None,
-            view_html: None,
-        });
+    if get_extension(file_path) == ".rbv" {
+        let document = crate::rbv::RbvFile::parse_document(source)
+            .map_err(|e| format!("{file_path}: rbv parse error: {e}"))?;
+        if let Some(rbv) = document {
+            return Ok(PreprocessedSource {
+                briev_source: rbv.briev_source,
+                style_css: rbv.style_css,
+                view_html: Some(rbv.view_html),
+                head: rbv.head,
+            });
+        }
     }
-
-    // Support logic-only `.rbv` files: if no RBV markup/script tags are
-    // present, treat the file as plain Briev source.
-    let has_rbv_markup = source.contains("<view>")
-        || source.contains("<style>")
-        || source.contains("<script")
-        || source.contains("</script>");
-    if !has_rbv_markup {
-        return Ok(PreprocessedSource {
-            briev_source: source.to_string(),
-            style_css: None,
-            view_html: None,
-        });
-    }
-
-    let rbv = crate::rbv::RbvFile::parse(source)
-        .map_err(|e| format!("{}: rbv parse error: {}", file_path, e))?;
     Ok(PreprocessedSource {
-        briev_source: rbv.briev_source,
-        style_css: rbv.style_css,
-        view_html: Some(rbv.view_html),
+        briev_source: source.to_string(),
+        style_css: None,
+        view_html: None,
+        head: None,
     })
 }
 

@@ -47,6 +47,18 @@ pub fn render_index_html(
     has_shim: bool,
     page_key: Option<&str>,
 ) -> String {
+    render_index_html_with_head(view_html, stem, has_css, has_shim, (page_key, None))
+}
+
+pub fn render_index_html_with_head(
+    view_html: &str,
+    stem: &str,
+    has_css: bool,
+    has_shim: bool,
+    document: (Option<&str>, Option<&crate::rbv::DocumentHead>),
+) -> String {
+    let (page_key, head) = document;
+    let metadata = head.map(|head| head.render(None)).unwrap_or_default();
     let stem = basename(stem);
     let css_link = if has_css {
         format!("<link rel=\"stylesheet\" href=\"{stem}.css\">\n")
@@ -76,7 +88,7 @@ pub fn render_index_html(
          <head>\n\
          <meta charset=\"UTF-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\
-         {css_link}</head>\n\
+         {metadata}{css_link}</head>\n\
          <body{body_attr}>\n\
          {view_html}\n\
          {bootstrap}</body>\n\
@@ -104,7 +116,15 @@ pub struct BundleRender {
 /// external references, so it opens from `file://` and any static host. This is
 /// the default `.rbv` output; `--split` keeps the separate assets.
 pub fn render_bundle_html(r: &BundleRender) -> String {
+    render_bundle_html_with_head(r, None)
+}
+
+pub fn render_bundle_html_with_head(
+    r: &BundleRender,
+    head: Option<&crate::rbv::DocumentHead>,
+) -> String {
     let title = basename(&r.stem);
+    let metadata = head.unwrap_or(&crate::rbv::DocumentHead::default()).render(Some(&title));
     let style = r
         .css
         .as_deref()
@@ -140,8 +160,7 @@ pub fn render_bundle_html(r: &BundleRender) -> String {
          <head>\n\
          <meta charset=\"UTF-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n\
-         <title>{title}</title>\n\
-         {style}</head>\n\
+         {metadata}{style}</head>\n\
          <body{body_attr}>\n\
          {view_html}\n\
          {bootstrap}</body>\n\

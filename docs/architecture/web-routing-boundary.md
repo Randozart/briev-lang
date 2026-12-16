@@ -109,3 +109,13 @@ and step 5b (`brievc web` → nav.json + nav.html + stamped keys). `cargo test
 Static views can be served as ordinary HTML in bundled and split output.
 When the build generates a DOM shim for view bindings or browser host
 imports, the page starts the WebAssembly runtime through that shim.
+
+
+## Authored document metadata
+
+RBV section discovery recognizes one top-level `<head>` using Briev token
+boundaries. It preserves source offsets when removing document sections
+from the code passed to the compiler. Preprocessing carries the parsed
+metadata to the initial HTML renderer. Split, bundled, and server-rendered
+output use the same serializer for title, descriptive and social metadata,
+canonical links, and icons. See [the RBV specification](../../spec/SPEC.md#authored-document-head).
