@@ -1927,7 +1927,32 @@ defn add(left: Int, right: Int) -> Int [true][term == left + right] {
 - `term;` — the BARE term. P-gated by the same rule: P met ⇒ stop (returning void / stopping the firing); P unmet ⇒ continue into the rest of the body. With no enclosing contract it is an unconditional stop.
 - A final bare expression (no `;`) — the **tail** — is a defn body's implicit value, an UNconditional return: `defn double(x: Int) { x * 2 }`. A final `match` is the tail too (the json-shaped body). Tails are defn-only: txn/node convergence bodies spell `term` explicitly, and `when` bodies are execution blocks (a missing `;` there stays a syntax error). A VALUE tail in a `-> Void` body is a type error; a Void tail is fine.
 
-**Arrowless output inference (2026-10-16).** A defn/txn with no `-> T` is not untyped: the body's FIRST value site (`term <e>;` or the tail) gives the callable its output type, recorded at typecheck so call sites and the backend see one effective type. An arrowless body with no value site is void. Nodes are always void.
+**Arrowless output inference (2026-10-16).** When a `defn` or `txn` omits
+`-> T`, its first value site (`term expression;` or a value tail) determines
+the result type. Every reachable return must agree with that type. A body
+with no value site has result type `Void`, and nodes are always void.
+A `defn` contract is optional in either case (§10.1).
+
+```briev
+defn double(x: Int) {
+    x * 2
+}
+
+defn double_with_term(x: Int) {
+    term x * 2;
+}
+
+defn complete(ready: Bool) {
+    when ready {
+        term;
+    }
+}
+```
+
+Both doubling functions infer `Int`. The tail has no semicolon, while
+`term x * 2;` returns the value explicitly. `complete` infers `Void`.
+When `ready` is true, the bare `term;` exits the function without a
+value. Otherwise, reaching the closing brace completes it with no value.
 
 A body-less internal signature uses `defn` with its contracts/effects and is staged until an implementation is supplied. There is no `sig` declaration.
 
@@ -3084,39 +3109,29 @@ A trailing expression without `;` is the block's implicit value.
 Zero-payload variant patterns use `Variant()` (with parens) to distinguish
 from variable binding patterns.
 
-#### `term` is one conditional exit, not two keywords
+#### `term` in callables and reactor bodies
 
-`term` evaluates the enclosing item's **postcondition** at that point. If it
-holds, control leaves the body with the `term` value (or with nothing, for a
-bare `term;`). If it does not hold, execution **continues** to the next
-statement. That is the whole rule; what differs between body kinds is only how
-many times you can arrive at it.
+In a `defn`, reaching `term expression;` returns a value and reaching
+bare `term;` exits a Void body. A written postcondition must hold at the
+return site, and the compiler checks it statically. A `defn` may omit
+its contract.
 
-- **`node` / `txn` (cyclic).** The same `term` is reached on every pass. The
-  reactor evaluates the goal there; unmet means the node fires again on the next
-  cycle. Without a `term` the reactor has no point at which to evaluate the goal
-  and decide whether to continue or converge — which is why it is mandatory in
-  looping bodies.
-- **`defn` (linear).** The body runs once, so a `term` is reached once. The
-  postcondition at that point is a *static* obligation: if any valid input could
-  arrive at a `term` whose postcondition does not hold, the program does not
-  compile. A defn whose postcondition is vacuous (`[true]`, or no contract at
-  all) therefore has an **unconditional** exit at every `term`, and the code
-  after a `when … { term; }` guard can rely on the guard being false.
+In a `node` or `txn` convergence body, `term` is a checkpoint. The
+convergence rules in §9 determine whether execution stops at that point
+or continues.
 
 Two obligations follow, and both are compile-time:
 
-1. **Every path produces a value.** A defn with a return type must reach an exit
-   that produces it — a trailing expression, `term <value>`, `endprogram`, or
-   `trap`. Falling off the end of a value-returning body is an error. A
-   `-> Void` body may fall off its end: that is the only value the type has.
-2. **The value has the declared type.** A tail whose type is not the return type
-   is an error.
+1. **Every path that returns to the caller produces the required value.**
+   A value-returning defn uses a tail or `term <value>;`. Falling off
+   the end of such a body is an error. A Void body may fall off its end
+   or exit through bare `term;`. A path ending in `endprogram` or
+   `trap` leaves the program.
+2. **The value has the declared or inferred type.** A tail or value term must
+   agree with the function's effective result type.
 
-A trailing expression is the body's value; writing it without `;` is the
-idiomatic form. `term` invokes the completeness evaluation, a tail expression
-does not — but in a `defn` with a vacuous postcondition both simply produce the
-value.
+A final expression without `;` is a value tail. In a `defn`, a value
+tail and `term expression;` both return their expression's value.
 
 ### 11.4 Iteration
 
@@ -3153,6 +3168,10 @@ foreach item in items {
 > itself is not load-bearing.
 
 There are no `for`, `while`, or `loop` keywords. Counted iteration uses iterable ranges or reactive/transactional structure.
+
+Use `foreach i in 0..n` to visit the integers from zero up to, but excluding,
+`n`. The proposed integer-bound shorthand `foreach i in n` would have the
+same bounds and proof facts. Use the explicit range in current source.
 
 `foreach` is exhaustive by default. A `break;` inside a `foreach` body exits
 the innermost enclosing `foreach` immediately — the honest form for
@@ -3436,6 +3455,14 @@ If two reactive nodes may fire simultaneously and have no XOR read/write depende
 
 - `async` on both, acknowledging simultaneous firing; or
 - `sync<group>` on both, establishing a group barrier.
+
+At the group barrier, members that fired wait for all other fired members
+of that group. A node whose guard depends on those results can become
+eligible when the scheduler next samples its guard after the join.
+If publication needs results from particular members, its guard states
+that condition, for example `[leftDone && rightDone]`. The native ordered
+worker lowering for `sync<group>` is tracked in
+[#273](https://github.com/Randozart/briev-lang/issues/273).
 
 An unclassified eligible pair is a compile-time error.
 

@@ -17,6 +17,10 @@ seq foreach sample in samples {
 
 Each iteration handles one reading. `seq` makes the order explicit. The alarm starts outside the loop, so the third sample inherits the state left by the second.
 
+Here `sample` is an element of `samples`. When the index itself matters,
+write `foreach i in 0..n` to visit indices from zero up to, but excluding,
+`n`. See [iteration in the SPEC](../spec/SPEC.md#114-iteration).
+
 | Reading | Before | Threshold met | After |
 | --- | --- | --- | --- |
 | 61 | clear | no | clear |

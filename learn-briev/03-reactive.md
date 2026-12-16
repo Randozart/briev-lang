@@ -45,6 +45,17 @@ Save the file as `cargo.bv` and build it with `./target/release/brievc build car
 
 At ten, the delivery guard becomes false and the finish guard becomes true. These three guards partition the possible values of `loaded` relative to `capacity`. Exactly one holds at a time. Their order in the file plays no part in this argument.
 
+## Join work before publishing it
+
+A `sync<group>` join waits for the group's members that fired. In a
+two-worker stage, each worker can produce its part of the output and set
+its own completion flag. The publication node's guard
+`[leftDone && rightDone]` says which results it needs. It can become
+eligible when the scheduler next samples the guard after the join.
+If only one worker fired and reported completion, the guard stays false
+until the other result is ready. Support for this join on pinned native
+workers is tracked in [issue #273](https://github.com/Randozart/briev-lang/issues/273).
+
 ## Inspect the graph
 
 Run `./target/release/brievc mermaid cargo.bv`. Find the state written by `deliver` and read by `finish`. Then run `./target/release/brievc reactor-proof cargo.bv` and compare the reported evidence with the table. For this explicitly scheduled example the proof tool reports `unknown`. It needs a wider model. The trace checks one run with a batch of four and gives no guarantee for arbitrary batches.
