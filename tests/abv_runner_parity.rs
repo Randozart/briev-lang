@@ -42,6 +42,31 @@ fn cuda_candidate(runner: &str) -> &str {
 }
 
 #[test]
+fn vulkan_byte_array_reports_missing_lane_support_before_emission() {
+    let project = tempfile::tempdir().unwrap();
+    let source = r#"
+type UInt8: Int { spec Bits: 8; };
+let i: Int = 0;
+let input: UInt8[33];
+let output: UInt8[33];
+async node transfer [i < 33][i == 33] {
+    output[i] = input[i];
+    i = i + 1;
+    term;
+}
+"#;
+    let dir = project.path();
+    std::fs::write(dir.join("byte-copy.abv"), source).unwrap();
+    let output = run_in(dir, &["build", "byte-copy.abv", "--backend", "spirv"]);
+    assert!(!output.status.success(), "byte copy reported success");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("Vulkan SPIR-V") && error.contains("8-bit"), "{error}");
+    assert!(error.contains("Widen device values to 32 or 64 bits"), "{error}");
+    assert!(!dir.join("byte-copy.spv").exists());
+    assert!(!dir.join("byte-copy_runner.c").exists());
+}
+
+#[test]
 fn rejected_counted_writer_reports_the_kernel_eligibility_reason() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"

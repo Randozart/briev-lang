@@ -1855,6 +1855,37 @@ mod phase_c_tests {
     }
 
     #[test]
+    fn body_contract_checks_the_selected_site_row() {
+        let source =
+            "f: [frame: 0]\n    site\n    nop\n    x86_64 => subq $8, rsp\n    end site\n    ret\n";
+        let err = generate(source, "x86_64").expect_err("raw stack effects are unknown");
+        assert!(
+            err.contains("unproven") && err.contains("unknown register and stack effects"),
+            "{err}"
+        );
+        lower_ok(source, "aarch64");
+
+        let portable = source.replace("    nop", "    sub sp, sp, 16");
+        let err = generate(&portable, "aarch64").expect_err("default row changes the stack");
+        assert!(err.contains("stacks up to 16 bytes"), "{err}");
+        let balanced = portable
+            .replace("[frame: 0]", "[frame: 16]")
+            .replace("    end site\n", "    end site\n    add sp, sp, 16\n");
+        lower_ok(&balanced, "aarch64");
+
+        let validity = source.replace("[frame: 0]", "[r0 valid]");
+        assert!(lower_ok(&validity, "x86_64").contains("[r0 valid] proven"));
+        let preserved = source.replace("[frame: 0]", "[r10 preserved]");
+        let err = generate(&preserved, "x86_64").expect_err("raw register effects are unknown");
+        assert!(err.contains("unproven"), "{err}");
+        let err = generate(&preserved, "aarch64").expect_err("default-site register proof");
+        assert!(
+            err.contains("default site row") && err.contains("unproven"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn frame_contract_demands_call_alignment() {
         let ok = "fn: [frame: 16]\n    push2 r0, r1\n    call other\n    pop2 r1, r0\n    \
                   ret\n\nother:\n    ret\n";

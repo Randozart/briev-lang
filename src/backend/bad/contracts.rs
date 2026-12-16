@@ -42,32 +42,54 @@ pub fn check_label_contracts(
         label: &label.name,
     };
     let preds = label.contracts.iter().flat_map(|c| &c.preds);
-    let instrs: Vec<&BadInstr> = label
-        .body
-        .iter()
-        .filter_map(|item| match item {
-            BadBodyItem::Instr(i) => Some(i),
-            BadBodyItem::Local(_) => None,
-            // 2026-10-01 (bad-site-blocks plan): site rows carry no
-            // contracts (the parser rejects `[` lines inside sites); the
-            // default row's instructions are checked in emit_instr.
-            BadBodyItem::Site(_) => None,
-            BadBodyItem::Let(_)
-            | BadBodyItem::Assign(_)
-            | BadBodyItem::When(_)
-            | BadBodyItem::Loop(_)
-            | BadBodyItem::While(_)
-            | BadBodyItem::Break(_)
-            | BadBodyItem::Continue(_)
-            | BadBodyItem::CallStmt { .. }
-            | BadBodyItem::Return { .. }
-            | BadBodyItem::RawRegion { .. } => None,
-        })
-        .collect();
+    let (instrs, opaque_site, portable_site) = selected_body(label, family);
     for pred in preds {
+        let reason = match pred {
+            BadContractPred::Preserved(_) | BadContractPred::Frame(_) if opaque_site.is_some() => {
+                opaque_site.map(|line| format!("the selected `{family}` site at line {line} has unknown register and stack effects"))
+            }
+            BadContractPred::Preserved(_) => portable_site.map(|line| {
+                format!("register preservation has not been established for the default site row at line {line}")
+            }),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            errors.push(format!(
+                "contract on `{}` is unproven: {reason} - express the checked body without a site or remove the contract",
+                label.name
+            ));
+            continue;
+        }
         check_pred(pred, &instrs, &ctx, errors, &mut proven);
     }
     proven
+}
+
+/// 2026-12-16 (#299): portable site instructions take part in the body
+/// check at their emitted position. Raw target rows have unknown effects.
+fn selected_body<'a>(
+    label: &'a BadLabel,
+    family: &str,
+) -> (Vec<&'a BadInstr>, Option<usize>, Option<usize>) {
+    let mut instrs = Vec::new();
+    let mut portable_site = None;
+    for item in &label.body {
+        match item {
+            BadBodyItem::Instr(instr) => instrs.push(instr),
+            BadBodyItem::Site(site) => match site.selected_row(family) {
+                Some(row) if row.is_default => {
+                    if !row.body.is_empty() {
+                        portable_site.get_or_insert(site.span.line);
+                        instrs.extend(&row.body);
+                    }
+                }
+                Some(_) => return (instrs, Some(site.span.line), portable_site),
+                None => {} // The emitter reports the missing target row.
+            },
+            _ => {}
+        }
+    }
+    (instrs, None, portable_site)
 }
 
 /// Inline `[expr]` before an instruction.

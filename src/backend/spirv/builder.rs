@@ -145,7 +145,11 @@ impl SpirvBuilder {
     /// Vulkan flavor (it is an SSBO variable). For OpenCL it is a function
     /// parameter and must NOT be listed.
     pub fn state_interface(&self, ssbo: Option<Word>) -> Option<Word> {
-        if self.is_opencl() { None } else { ssbo }
+        if self.is_opencl() {
+            None
+        } else {
+            ssbo
+        }
     }
 
     /// 2026-08-26 (§2.4): pipeline injects the NORMALIZED universe so user
@@ -441,10 +445,7 @@ impl SpirvBuilder {
         match ty {
             Type::Void => Ok(self.builder.type_void()),
             Type::Bits(1) => Ok(self.builder.type_bool()),
-            Type::Bits(bytes) => {
-                // Bits(N) unsigned ints; 8 for i8/u8, else full width.
-                Ok(self.builder.type_int(*bytes as u32, 0))
-            }
+            Type::Bits(bits) => self.lower_int_type(*bits as u32, false),
             Type::Ptr(elem) => {
                 let elem_id = self.lower_type(elem)?;
                 Ok(self
@@ -492,9 +493,7 @@ impl SpirvBuilder {
                     self.casting_graph
                         .resolve_spirv_shape(&self.universe, ty, self.int_bits)?;
                 match shape {
-                    SpirvShape::Int { bits, signed } => {
-                        Ok(self.builder.type_int(bits, if signed { 1 } else { 0 }))
-                    }
+                    SpirvShape::Int { bits, signed } => self.lower_int_type(bits, signed),
                     SpirvShape::Float { bits } => Ok(self.builder.type_float(bits)),
                     SpirvShape::Bool => Ok(self.builder.type_bool()),
                 }
@@ -504,6 +503,19 @@ impl SpirvBuilder {
                 other
             )),
         }
+    }
+
+    /// 2026-12-16 (#281): until Vulkan negotiates 8-bit storage and
+    /// arithmetic features, emitting this type can produce an invalid module.
+    fn lower_int_type(&mut self, bits: u32, signed: bool) -> Result<Word, String> {
+        if bits == 8 && !self.is_opencl() {
+            return Err(concat!(
+                "Vulkan SPIR-V cannot lower 8-bit integers on this compiler path. ",
+                "Widen device values to 32 or 64 bits and convert at the host boundary."
+            )
+            .into());
+        }
+        Ok(self.builder.type_int(bits, u32::from(signed)))
     }
 
     /// Cached 32-bit unsigned type (builtins use u32 by spec).
@@ -922,5 +934,27 @@ impl SpirvBuilder {
         self.builder
             .branch_conditional(cond, body, merge, [])
             .expect("branch_conditional");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_width_respects_the_spirv_flavor() {
+        let mut vulkan = SpirvBuilder::new();
+        let error = vulkan.lower_type(&Type::Bits(8)).unwrap_err();
+        assert!(
+            error.contains("Vulkan SPIR-V") && error.contains("8-bit"),
+            "{error}"
+        );
+        assert!(vulkan.lower_type(&Type::Bits(32)).is_ok());
+
+        let mut opencl = SpirvBuilder::new_opencl();
+        assert!(opencl.lower_type(&Type::Bits(8)).is_ok());
+        assert!(opencl.module_ref().capabilities.iter().any(|instruction| {
+            instruction.operands == [Operand::Capability(spirv::Capability::Int8)]
+        }));
     }
 }

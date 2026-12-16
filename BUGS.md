@@ -1,3 +1,14 @@
+## 2026-12-16 — Vulkan byte types and BAD site contract evidence
+
+The Vulkan SPIR-V builder accepted 8-bit integers without the capabilities
+needed by the generated image. It now reports the unsupported width at
+type lowering. OpenCL retains its explicit Int8 capability (#281).
+
+BAD ignored site rows while checking frame and register preservation.
+Selected portable rows now contribute their stack effects. Register
+preservation across a nonempty site and frame checks across raw target
+rows give an unproven diagnostic (#299).
+
 ## 2026-12-16 — Rejected GPU writers reported as host statements (#272)
 
 The standalone GPU runner could report the first local of a rejected counted

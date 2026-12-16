@@ -11,6 +11,11 @@ removed `#gpu` pragma family.
 
 The PTX and SPIR-V drivers register types before acceleration analysis, then check device intrinsics from the selected kernel bodies. Calls from kernels still resolve against the full program. A host-only helper does not require device support for its intrinsics. Selecting PTX does not turn a host-only `main` into a kernel.
 
+The Vulkan SPIR-V path rejects 8-bit integer representations until it can
+negotiate the required device features. Use supported 32-bit or 64-bit
+device values and convert at the host boundary. OpenCL's internal byte
+pointer ABI uses its declared `Int8` capability.
+
 GPU offloading is requested with the **`accel` keyword** on a `node`/`txn`
 (`accel node name [i < N][i == N] { ... }`) or the module shortcut
 built with `--accel=try-all`. The work-item counter `i` is a REAL state field

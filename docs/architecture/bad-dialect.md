@@ -465,6 +465,11 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
   checked; constant folding lands with the comptime pass.
 - `[frame: N]` also tracks direct `sub sp, sp, imm` / `add sp, sp, imm`
   displacement, not only push/pop discipline.
+- A selected portable default site row participates in the frame check.
+  Register preservation across a nonempty default row requires a body
+  effects proof and is currently reported as unproven.
+  A selected raw target row leaves frame and register preservation
+  unproven because its stack and register effects are unknown.
 - Label-level (`name: [c] [c]`) and inline (`[expr]`
   before an instruction) forms. Inline contracts reject `frame:`/
   `pre:`/`post:` keywords — they are plain expressions.
