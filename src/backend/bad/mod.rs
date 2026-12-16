@@ -857,6 +857,50 @@ mod tests {
     }
 
     #[test]
+    fn raw_clobbers_reject_a_visible_undeclared_destination() {
+        let src = "_start:\n    let x = 1\n    raw clobbers r3 {\n        mov r1, 42\n    }\n    \
+                   x += 1\n    r5 = x\n    halt\n";
+        let err = generate(src, "x86_64").expect_err("undeclared destination");
+        assert!(
+            err.contains("writes `r1`") && err.contains("clobbers"),
+            "{err}"
+        );
+
+        let declared = src.replace("clobbers r3", "clobbers rcx");
+        let x86 = lower_ok(&declared, "x86_64");
+        assert!(x86.contains("movq $42, %rcx"), "{x86}");
+    }
+
+    #[test]
+    fn raw_clobbers_exclude_read_only_operands() {
+        let src = "_start:\n    raw clobbers r3 {\n        mov r3, r1\n    }\n    halt\n";
+        let x86 = lower_ok(src, "x86_64");
+        assert!(x86.contains("movq %rcx, %rbx"), "{x86}");
+    }
+
+    #[test]
+    fn raw_clobbers_include_implicit_isa_effects() {
+        let src = "_start:\n    raw clobbers r5 {\n        div r5, r6, 2\n    }\n    halt\n";
+        let err = generate(src, "x86_64").expect_err("implicit register effects");
+        assert!(err.contains("writes `r0`"), "{err}");
+
+        let declared = src.replace("clobbers r5", "clobbers r5, r0, r1, r2");
+        let x86 = lower_ok(&declared, "x86_64");
+        assert!(x86.contains("idivq %rcx"), "{x86}");
+    }
+
+    #[test]
+    fn raw_clobbers_check_the_selected_portable_site_row() {
+        let src = "_start:\n    raw clobbers r3 {\n        site\n        mov r1, 42\n\
+                   x86_64 => nop\n        end site\n    }\n    halt\n";
+        let x86 = lower_ok(src, "x86_64");
+        assert!(x86.contains("nop") && !x86.contains("$42"), "{x86}");
+
+        let err = generate(src, "aarch64").expect_err("undeclared destination in fallback row");
+        assert!(err.contains("writes `r1`"), "{err}");
+    }
+
+    #[test]
     fn boundary_register_must_exist() {
         let err =
             generate("_start:\n    let x = pin r99\n", "x86_64").expect_err("missing register");

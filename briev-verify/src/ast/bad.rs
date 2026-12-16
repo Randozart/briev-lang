@@ -350,6 +350,15 @@ pub struct BadSite {
     pub span: Span,
 }
 
+impl BadSite {
+    pub fn selected_row(&self, family: &str) -> Option<&BadBranch> {
+        self.rows
+            .iter()
+            .find(|row| row.target == family)
+            .or_else(|| self.rows.iter().find(|row| row.is_default))
+    }
+}
+
 /// An operand token. `42` / `-42` are immediates; identifier-shaped
 /// tokens (r0, sp, msg, _start, defn params) are Names resolved at
 /// lowering: params first (defn scope), then the register table, else

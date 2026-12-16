@@ -1,3 +1,10 @@
+## 2026-12-16 — Visible register writes in BAD raw regions (#296)
+
+`raw clobbers` reserves declared registers for the enclosing symbolic body.
+An omitted destination could overwrite an allocator-owned value. The boundary
+now diagnoses omitted portable destinations and ISA-declared implicit writes.
+Opaque assembler effects remain part of the author's declaration.
+
 ## 2026-12-16 — Mutable phase guards in native worker dispatch (#270)
 
 Native CPU workers can take a shared eligibility decision before release

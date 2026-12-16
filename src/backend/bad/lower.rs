@@ -978,12 +978,7 @@ impl<'a> Lowerer<'a> {
     /// Neither = a loud capability error naming the family AND the
     /// available targets. This is the branch-defn row-pick, anonymous.
     fn emit_site(&mut self, site: &crate::ast::bad::BadSite) -> Result<(), String> {
-        let row = site
-            .rows
-            .iter()
-            .find(|r| r.target == self.family)
-            .or_else(|| site.rows.iter().find(|r| r.is_default));
-        let Some(row) = row else {
+        let Some(row) = site.selected_row(&self.family) else {
             let mut targets: Vec<String> = site.rows.iter().map(|r| r.target.clone()).collect();
             targets.sort();
             targets.dedup();
@@ -1509,12 +1504,7 @@ impl<'a> Lowerer<'a> {
         env: &HashMap<String, Bound>,
         depth: usize,
     ) -> Result<(), String> {
-        let row = site
-            .rows
-            .iter()
-            .find(|r| r.target == self.family)
-            .or_else(|| site.rows.iter().find(|r| r.is_default));
-        let Some(row) = row else {
+        let Some(row) = site.selected_row(&self.family) else {
             let mut targets: Vec<String> = site.rows.iter().map(|r| r.target.clone()).collect();
             targets.sort();
             targets.dedup();

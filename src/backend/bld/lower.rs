@@ -1155,7 +1155,7 @@ impl<'a> BldLowerer<'a> {
             BldStmt::Break { .. } => self.st_break(),
             BldStmt::Continue { .. } => self.st_continue(),
             BldStmt::Return { value, .. } => self.st_return(value.as_ref()),
-            BldStmt::Bad { text, .. } => self.st_bad(text, pos),
+            BldStmt::Bad { text, .. } => self.st_bad(text, pos, None),
             BldStmt::Instr(i) => self.st_instr(i),
             BldStmt::Bind { name, register, .. } => self.st_bind(name, register),
             BldStmt::WriteReg {
@@ -1568,11 +1568,49 @@ impl<'a> BldLowerer<'a> {
         clobbers: &[String],
         pos: RecipePos,
     ) -> Result<(), String> {
-        for c in clobbers {
-            let (canon, _) = self.canonical_phys(c)?;
-            self.body.reserved.push(canon);
+        let declared = clobbers
+            .iter()
+            .map(|name| self.canonical_phys(name).map(|(reg, _)| reg))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.st_bad(text, pos, Some(&declared))?;
+        self.body.reserved.extend(declared);
+        Ok(())
+    }
+
+    /// Validate the effects exposed by portable ISA rows. Target assembly
+    /// and other opaque effects still rely on the author's declaration.
+    fn check_raw_clobbers(&self, instr: &BadInstr, declared: &[String]) -> Result<(), String> {
+        let op = &instr.mnemonic;
+        if self.isa.lookup(op, &self.family).is_none() {
+            return Ok(());
         }
-        self.st_bad(text, pos)
+        let destinations = self.isa.roles(op).into_iter().flat_map(|roles| &roles.defs);
+        let explicit = destinations.filter_map(|index| {
+            let BadOperand::Name(name) = instr.operands.get(*index)? else {
+                return None;
+            };
+            if self.regs.resolve(name, &self.family).is_some() {
+                return Some(name.clone());
+            }
+            self.regs
+                .resolve_alias(name, &self.family)
+                .map(|(reg, _)| reg)
+        });
+        let implicit = self
+            .isa
+            .clobbers(op)
+            .iter()
+            .filter(|reg| self.regs.resolve(reg, &self.family).is_some());
+        for reg in explicit.chain(implicit.cloned()) {
+            if !declared.contains(&reg) {
+                return Err(self.fail(
+                    "`raw clobbers` block",
+                    &format!("`{op}` writes `{reg}` according to its instruction effects"),
+                    &format!("add `{reg}` to the clobbers list to protect live symbolic values"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Internal symbolic instruction (from the .bad assembly+ pass).
@@ -1608,7 +1646,12 @@ impl<'a> BldLowerer<'a> {
         self.emit(&i.mnemonic, ops, class)
     }
 
-    fn st_bad(&mut self, text: &str, pos: RecipePos) -> Result<(), String> {
+    fn st_bad(
+        &mut self,
+        text: &str,
+        pos: RecipePos,
+        declared: Option<&[String]>,
+    ) -> Result<(), String> {
         let wrapped = format!("_bldwrap:\n{text}");
         let prog = parse_bad(&wrapped).map_err(|e| {
             self.fail(
@@ -1631,9 +1674,12 @@ impl<'a> BldLowerer<'a> {
             }
             None => {}
         }
-        if !body.is_empty() {
-            self.body.items.extend(body);
+        if let Some(declared) = declared {
+            for item in &body {
+                self.check_raw_item_clobbers(item, declared)?;
+            }
         }
+        self.body.items.extend(body);
         if own.is_empty() {
             return Ok(());
         }
@@ -1651,6 +1697,25 @@ impl<'a> BldLowerer<'a> {
                 "it declares owners (sections, data labels, defns, raw blocks), and a mid-recipe owner would steal the instructions after it",
                 "move it to the first or last statement of the recipe, or keep only instructions inside it",
             )),
+        }
+    }
+
+    fn check_raw_item_clobbers(
+        &self,
+        item: &BadBodyItem,
+        declared: &[String],
+    ) -> Result<(), String> {
+        match item {
+            BadBodyItem::Instr(instr) => self.check_raw_clobbers(instr, declared),
+            BadBodyItem::Site(site) => {
+                let Some(row) = site.selected_row(&self.family).filter(|row| row.is_default) else {
+                    return Ok(());
+                };
+                row.body
+                    .iter()
+                    .try_for_each(|instr| self.check_raw_clobbers(instr, declared))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -2788,7 +2853,11 @@ fn dual(br: &str) -> Option<&'static str> {
 /// The return-register convention of the .bad ABI: r0 (mapped to the
 /// architecture's integer return register — %rax/x0/a0) or f0 for float.
 fn ret_reg(class: VClass) -> &'static str {
-    if class == VClass::Float { "f0" } else { "r0" }
+    if class == VClass::Float {
+        "f0"
+    } else {
+        "r0"
+    }
 }
 
 /// The text form of a float constant — the .bad float pool keys on this

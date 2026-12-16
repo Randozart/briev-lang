@@ -357,8 +357,10 @@ Rules:
   - `let p = pin r5` binds a symbolic name directly to `r5`; assignments
     write the register (no copy).
   - `raw clobbers r3, r4 { … }` splices verbatim physical instructions.
-    The clobber list is reserved for the whole symbolic body; undeclared
-    clobbers are the author's contract. Raw regions cannot reference
+    The clobber list is reserved for the whole symbolic body. The compiler
+    checks register destinations and implicit clobbers exposed by portable
+    instruction metadata. The author declares effects beyond that metadata,
+    including those of target-specific assembly. Raw regions cannot reference
     symbolic values.
   - `declarations { uart: r2; … }` pins a name to a physical register for
     every symbolic body in the file.
