@@ -1,0 +1,39 @@
+// A quote is provisional. Only an accepted quote debits the balance.
+let orders: List<Int> = [2, 4, 1, 3];
+let cursor: Int = 0;
+let balance: Int = 17;
+let quote: Int = 0;
+let accepted: Int = 0;
+let rejected: Int = 0;
+
+defn price(n: Int) -> Int {
+    when n >= 4 { term n * 2; }
+    term n * 3;
+}
+
+// The compiler asks for classification of these compound guards.
+// The offer and reconciliation stages never overlap.
+async node offer [quote == 0 && cursor < 4][quote > 0] {
+    quote = price(orders[cursor]);
+    term;
+}
+
+node pay [quote > 0 && quote <= balance][quote == 0] {
+    balance -= quote;
+    accepted += 1;
+    cursor += 1;
+    quote = 0;
+    term;
+}
+
+node decline [quote > balance][quote == 0] {
+    rejected += 1;
+    cursor += 1;
+    quote = 0;
+    term;
+}
+
+async node reconcile [cursor == 4][true] {
+    println!("Paid {} / Declined {} / Balance {}", accepted, rejected, balance);
+    endprogram 0;
+}

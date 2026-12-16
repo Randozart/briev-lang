@@ -1,0 +1,9 @@
+defn price(n: Int) -> Int {
+    when n >= 4 {
+        term n * 2;
+    };
+    term n * 3;
+};
+
+println!(price(3));
+println!(price(4));

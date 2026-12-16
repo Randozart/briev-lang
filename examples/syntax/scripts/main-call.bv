@@ -1,0 +1,8 @@
+defn main() -> Int {
+    println!("Checking cargo");
+    term 7;
+}
+
+let result: Int = main();
+println!("Result {}", result);
+println!("Still running");

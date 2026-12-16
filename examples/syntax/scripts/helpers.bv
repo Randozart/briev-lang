@@ -1,0 +1,6 @@
+defn twice(n: Int) { n * 2 }
+
+println!(twice(plus_one(3)));
+endprogram 0;
+
+defn plus_one(n: Int) { n + 1 }

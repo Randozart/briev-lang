@@ -1,0 +1,5 @@
+defn cost(n: Int) { n * 3 }
+defn explicit_cost(n: Int) -> Int { term n * 3; }
+
+println!(cost(4));
+println!(explicit_cost(4));

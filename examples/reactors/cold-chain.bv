@@ -1,0 +1,33 @@
+// A warm reading trips the alarm. Cooling to 6 clears it.
+// Read and evaluate alternate so a sample cannot be overwritten.
+let temperatures: List<Int> = [5, 9, 8, 7, 6, 9];
+let index: Int = 0;
+let reading: Int = 0;
+// 0 = sample, 1 = inspect, 2 = finish
+let phase: Int = 0;
+let alarm: Bool = false;
+let incidents: Int = 0;
+
+node sample [phase == 0][phase == 1] {
+    reading = temperatures[index];
+    phase = 1;
+    term;
+}
+
+node inspect [phase == 1][phase != 1] {
+    when reading > 8 && !alarm {
+        alarm = true;
+        incidents += 1;
+    }
+    when reading <= 6 { alarm = false; }
+    println!("{} C / alarm {}", reading, alarm);
+    index += 1;
+    phase = 0;
+    when index == 6 { phase = 2; }
+    term;
+}
+
+node finish [phase == 2][true] {
+    println!("Incidents {}", incidents);
+    endprogram 0;
+}

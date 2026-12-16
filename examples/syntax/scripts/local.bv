@@ -1,0 +1,4 @@
+let crates: Int = 4;
+println!("{} crates", crates);
+let fee: Int = crates * 3;
+println!("{} credits", fee);

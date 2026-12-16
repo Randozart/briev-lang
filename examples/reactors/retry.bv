@@ -1,0 +1,28 @@
+// A link with three attempts per packet. The second packet exhausts its budget.
+let replies: List<Int> = [0, 1, 0, 0, 0, 1];
+let position: Int = 0;
+let attempts: Int = 0;
+let delivered: Int = 0;
+let dropped: Int = 0;
+
+node transmit [position < 6 && attempts < 3][position == 6 || attempts == 3] {
+    attempts += 1;
+    when replies[position] == 1 {
+        println!("Acknowledged on try {}", attempts);
+        delivered += 1;
+        attempts = 0;
+    }
+    position += 1;
+    term;
+}
+
+node expire [attempts == 3][attempts == 0] {
+    dropped += 1;
+    attempts = 0;
+    term;
+}
+
+node summary [position == 6 && attempts < 3][true] {
+    println!("Delivered {} / Dropped {}", delivered, dropped);
+    endprogram 0;
+}

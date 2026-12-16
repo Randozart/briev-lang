@@ -1,0 +1,6 @@
+let period: Int = 10;
+when period != 1 && period != 10 {
+    println!("Invalid period");
+    endprogram 1;
+}
+println!("Sampling every {} frames", period);

@@ -1,0 +1,10 @@
+// Inputs r0 and r1. Return their sum in r0. Only the result is observable.
+// The x86 row uses the target assembler's operand order and syntax.
+section .text
+global sum
+sum:
+    site
+    add r0, r0, r1
+    x86_64 => leaq (r0,r1), r0
+    end site
+    ret

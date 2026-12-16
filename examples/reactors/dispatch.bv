@@ -1,0 +1,41 @@
+// Each turn accepts up to four crates. A full cart must depart before
+// another can be loaded. The final partial load also gets a trip.
+let waiting: Int = 23;
+let onboard: Int = 0;
+let delivered: Int = 0;
+let trips: Int = 0;
+let capacity: Int = 6;
+let phase: Int = 0;
+
+defn smaller(a: Int, b: Int) -> Int {
+    when a < b { term a; }
+    term b;
+}
+
+node load_cart [phase == 0][phase == 1] {
+    let count: Int = smaller(4, smaller(waiting, capacity - onboard));
+    waiting -= count;
+    onboard += count;
+    when onboard == capacity || waiting == 0 { phase = 1; }
+    term;
+}
+
+node depart [phase == 1][phase == 2] {
+    trips += 1;
+    delivered += onboard;
+    println!("Trip {} carries {}", trips, onboard);
+    onboard = 0;
+    phase = 2;
+    term;
+}
+
+node route [phase == 2][phase != 2] {
+    phase = 0;
+    when waiting == 0 { phase = 3; }
+    term;
+}
+
+node close [phase == 3][true] {
+    println!("Delivered {} in {} trips", delivered, trips);
+    endprogram 0;
+}

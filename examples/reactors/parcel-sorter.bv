@@ -1,0 +1,20 @@
+// Each sample is consumed once. A parcel over 10 kg goes to the freight lane.
+let weights: List<Int> = [4, 12, 10, 23, 1];
+let cursor: Int = 0;
+let parcels: Int = 0;
+let freight: Int = 0;
+let total: Int = 0;
+
+node sort [cursor < 5][cursor == 5] {
+    let kg: Int = weights[cursor];
+    when kg <= 10 { parcels += 1; }
+    when kg > 10 { freight += 1; }
+    total += kg;
+    cursor += 1;
+    term;
+}
+
+node report [cursor == 5][true] {
+    println!("Parcel {} / Freight {} / {} kg", parcels, freight, total);
+    endprogram 0;
+}

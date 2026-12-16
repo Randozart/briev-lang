@@ -1,0 +1,11 @@
+// Reserve r1 while a symbolic value is live across a physical operation.
+section .text
+global _start
+_start:
+    let x = 1
+    raw clobbers r1 {
+        mov r1, 42
+    }
+    x += 1
+    r5 = x
+    halt

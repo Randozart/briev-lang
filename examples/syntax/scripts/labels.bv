@@ -1,0 +1,11 @@
+defn label(n: Int) -> String {
+    term match n {
+        0 => "Empty",
+        1 => "One",
+        _ => "Many",
+    };
+}
+
+foreach n in 0..3 {
+    println!(label(n));
+}
