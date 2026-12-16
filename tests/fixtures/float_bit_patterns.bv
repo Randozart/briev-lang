@@ -1,0 +1,30 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+import { f32_bits, f32_from_bits, f64_bits, f64_from_bits } from "std/bits.bv";
+
+defn raw_bits_match(a: Int64, b: Int64) -> Bool {
+    f32_bits(f32_from_bits(a)) == (a & (4294967295 as Int64))
+        && f64_bits(f64_from_bits(b)) == b
+}
+
+defn probe_float_bits() -> Bool {
+    let sign: Int64 = (-9223372036854775807 as Int64) - (1 as Int64);
+    term raw_bits_match(0 as Int64, 0 as Int64)
+        && raw_bits_match(0x80000000 as Int64, sign)
+        && raw_bits_match(1 as Int64, 1 as Int64)
+        && raw_bits_match(0x3f800000 as Int64, 0x3ff0000000000000 as Int64)
+        && raw_bits_match(0x7f800000 as Int64, 0x7ff0000000000000 as Int64)
+        && raw_bits_match(0x7fc01234 as Int64, 0x7ff8000000001234 as Int64)
+        && raw_bits_match(0x7f801234 as Int64, 0x7ff0000000001234 as Int64)
+        && raw_bits_match(-1 as Int64, -1 as Int64)
+        && raw_bits_match(0x100000001 as Int64, 1 as Int64)
+        && f32_bits(1 as Float32) == (0x3f800000 as Int64)
+        && f64_bits(1 as Float64) == (0x3ff0000000000000 as Int64);
+}
+test float_bit_patterns { expect probe_float_bits(); }
+node inspect [beginprogram][true] {
+    when !probe_float_bits() { endprogram 1; }
+    println!("float_bits_ok");
+    endprogram;
+}

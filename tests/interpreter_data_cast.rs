@@ -47,7 +47,11 @@ fn checked(command: &mut Command) -> Vec<u8> {
 fn data_casts_and_json_roundtrip_terminate_and_preserve_values() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = tempfile::tempdir().unwrap();
-    for fixture in ["data_cast_interpreter", "json_roundtrip_interpreter"] {
+    for fixture in [
+        "data_cast_interpreter",
+        "json_roundtrip_interpreter",
+        "float_bit_patterns",
+    ] {
         let interpreted = checked(
             Command::new("timeout")
                 .arg("120")
@@ -64,29 +68,52 @@ fn data_casts_and_json_roundtrip_terminate_and_preserve_values() {
     }
     for hir in ["0", "1"] {
         let destination = output.path().join(hir);
-        checked(
-            Command::new(env!("CARGO_BIN_EXE_brievc"))
-                .current_dir(root)
-                .env("BRIEV_HOME", root)
-                .env("BRIEV_HIR_EMIT", hir)
-                .args([
-                    "build",
-                    "tests/fixtures/data_cast_interpreter.bv",
-                    "--stdlib-path",
-                    "lib",
-                    "--config-dir",
-                    "config",
-                    "--out",
-                ])
-                .arg(&destination),
+        assert_native_fixture(
+            root,
+            &destination,
+            hir,
+            "data_cast_interpreter",
+            b"data_cast_ok\n",
         );
-        assert_eq!(
-            checked(
-                Command::new("timeout")
-                    .arg("20")
-                    .arg(destination.join("data_cast_interpreter"))
-            ),
-            b"data_cast_ok\n"
+        assert_native_fixture(
+            root,
+            &destination,
+            hir,
+            "float_bit_patterns",
+            b"float_bits_ok\n",
         );
     }
+}
+
+fn assert_native_fixture(
+    root: &Path,
+    destination: &Path,
+    hir: &str,
+    fixture: &str,
+    expected: &[u8],
+) {
+    checked(
+        Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .current_dir(root)
+            .env("BRIEV_HOME", root)
+            .env("BRIEV_HIR_EMIT", hir)
+            .args([
+                "build",
+                &format!("tests/fixtures/{fixture}.bv"),
+                "--stdlib-path",
+                "lib",
+                "--config-dir",
+                "config",
+                "--out",
+            ])
+            .arg(destination),
+    );
+    assert_eq!(
+        checked(
+            Command::new("timeout")
+                .arg("20")
+                .arg(destination.join(fixture))
+        ),
+        expected,
+    );
 }

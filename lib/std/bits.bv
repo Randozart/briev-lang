@@ -35,6 +35,24 @@ defn bit_reverse(x: Int) -> Int {
     term BitReverse#(x);
 };
 
+// IEEE representation helpers for bit-exact comparisons and fixtures.
+// Int64 keeps the carrier width independent of the target's default Int.
+defn f32_bits(value: Float32) -> Int64 {
+    (value as Data) as Int64
+}
+
+defn f32_from_bits(bits: Int64) -> Float32 {
+    (bits as Data) as Float32
+}
+
+defn f64_bits(value: Float64) -> Int64 {
+    (value as Data) as Int64
+}
+
+defn f64_from_bits(bits: Int64) -> Float64 {
+    (bits as Data) as Float64
+}
+
 // ===== COMPOSITE BIT OPS =====
 
 defn ffs(x: Int) [true][term >= 0 && term <= 64] -> Int {

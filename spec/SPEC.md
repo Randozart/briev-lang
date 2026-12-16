@@ -4208,6 +4208,15 @@ protocol states "conversion goes through `CastTo(Bits)` / `CastFrom(Bits)`"
 *raw bytes*. So `Int ↔ Bits ↔ String`/`Data` are reinterpretations of one
 word, which is why the handle ABI ships a `String`/`Data` composite as `i64`.
 
+For bit-exact float tests, import `f32_bits`, `f32_from_bits`, `f64_bits`,
+and `f64_from_bits` from `std/bits.bv`. These value calls expose IEEE 754
+encodings, including the sign of zero and NaN payload bits. The binary32
+helpers use the low 32 bits of an `Int64` with zero extension on output. The
+binary64 helpers use all 64 bits, so words with the high bit set have a
+negative signed `Int64` spelling. Compare `f32_bits(a) == f32_bits(b)` when
+the test requires identical binary32 encodings. Use `exact defn` to state
+the precise arithmetic requirement at the callable boundary (§2.4).
+
 The raw-bytes view is what the byte accessors use, and it is the *address*:
 
 ```briev

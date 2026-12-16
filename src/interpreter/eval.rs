@@ -203,7 +203,7 @@ pub fn eval_expr(
                     Value::Bits(bytes) => Ok(Value::float(parse_float_prefix(
                         &String::from_utf8_lossy(&bytes),
                     ))),
-                    Value::Data(bits) => Ok(Value::float(f64::from_bits(bits))),
+                    Value::Data(bits) => Ok(reinterpret_float_word(bits, ty)),
                     Value::Atom(Atom::Bool(b)) => {
                         Ok(Value::Atom(Atom::Float(if b { 1.0 } else { 0.0 })))
                     }
@@ -2109,57 +2109,48 @@ fn target_protocol_category(ty: &Type) -> String {
 /// at the static-width positions: `let` bindings, parameter binding, cast
 /// targets, and returns.
 pub(super) fn coerce_declared_float_width(ty: Option<&Type>, val: Value) -> Value {
-    use std::sync::OnceLock;
-    static UNIVERSE: OnceLock<crate::type_universe::TypeUniverse> = OnceLock::new();
-    let Some(ty) = ty else {
-        return val;
-    };
-    // Only a float-protocol value narrows; integers/bools convert through
-    // their own paths.
-    if !matches!(val, Value::Atom(Atom::Float(_))) {
-        return val;
-    }
-    let universe = UNIVERSE.get_or_init(crate::type_universe::TypeUniverse::new);
-    let Some(key) = ty.universe_key() else {
-        return val;
-    };
-    let Some(row) = universe.get(&key) else {
-        return val;
-    };
-    // Is this type a FLOAT protocol member? The Cast.Float property is the
-    // universe's own answer (matches the backend's is_protocol_member).
-    let is_float = row.properties.get("Cast.Float").is_some();
-    if !is_float {
-        return val;
-    }
-    if row.max_bits <= 32 {
-        match val {
-            Value::Atom(Atom::Float(f)) => Value::float32(f as f32),
-            other => other,
+    match val {
+        Value::Atom(Atom::Float(f))
+            if ty.and_then(declared_float_bits).is_some_and(|bits| bits <= 32) =>
+        {
+            Value::float32(f as f32)
         }
-    } else {
-        val
+        other => other,
     }
+}
+
+fn declared_float_bits(ty: &Type) -> Option<u64> {
+    let (graph, universe) = cast_context();
+    let row = universe.get(ty.universe_key()?)?;
+    row.properties.get("Cast.Float")?;
+    Some(graph.compute_bits(universe, ty).unwrap_or(row.max_bits))
+}
+
+// #285 (2026-12-16): reinterpret at the selected width. Decoding binary32
+// as binary64 before narrowing rounds ordinary words to zero and loses
+// NaN payloads. Retire this helper when typed casts own the raw-word lane.
+fn reinterpret_float_word(bits: u64, ty: &Type) -> Value {
+    if declared_float_bits(ty) == Some(32) {
+        return Value::float32(f32::from_bits(bits as u32));
+    }
+    Value::float(f64::from_bits(bits))
 }
 
 /// Preserve the distinction between a registered Data category and an unknown
 /// type when testing membership; unknown types are only identity-cast fallbacks.
 pub(super) fn known_target_protocol_category(ty: &Type) -> Option<String> {
-    use std::sync::OnceLock;
-    static CTX: OnceLock<(
-        crate::casting::graph::CastingGraph,
-        crate::type_universe::TypeUniverse,
-    )> = OnceLock::new();
-    let (graph, universe) = CTX.get_or_init(|| {
-        (
-            crate::casting::graph::CastingGraph::new(),
-            crate::type_universe::TypeUniverse::new(),
-        )
-    });
+    let (graph, universe) = cast_context();
     if ty.universe_key().is_some_and(|key| !universe.contains(key)) {
         return None;
     }
     Some(graph.type_to_protocol(universe, ty).0)
+}
+
+fn cast_context() -> &'static (crate::casting::graph::CastingGraph, crate::type_universe::TypeUniverse) {
+    use crate::{casting::graph::CastingGraph, type_universe::TypeUniverse};
+    use std::sync::OnceLock;
+    static CTX: OnceLock<(CastingGraph, TypeUniverse)> = OnceLock::new();
+    CTX.get_or_init(|| (CastingGraph::new(), TypeUniverse::new()))
 }
 
 /// Evaluate args[0] and decode it as a string (Bits) for env-var keys.

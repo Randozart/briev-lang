@@ -5,6 +5,12 @@ Clang's executable link installed a process-wide denormal flush mode through
 1.5 produced 0 instead of the expected bit pattern 3. The native linker
 now leaves arithmetic licences on the emitted instructions.
 
+The interpreter separately decoded binary32 Data words as binary64 before
+narrowing, so the bit pattern for `1.0` became zero. The interpreter now
+reinterprets the word at the selected binary32 width before binding or
+returning the value. The constant-initializer defect recorded on 2026-12-05
+is a separate lowering path.
+
 ## 2026-12-16 — Standard atomic bitwise helpers (#276)
 
 The old helpers compared the value returned by `AtomicCas#` with 1
