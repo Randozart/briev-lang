@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Origin-local preferences only. Reads return the fallback on a missing key
+// or blocked storage. Writes and removals report whether the request succeeded.
+frgn local_get(key: String, fallback: String) -> String from "glue/web/storage.js";
+frgn local_set(key: String, value: String) -> Bool from "glue/web/storage.js";
+frgn local_remove(key: String) -> Bool from "glue/web/storage.js";

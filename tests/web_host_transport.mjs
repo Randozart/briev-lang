@@ -149,6 +149,19 @@ assert.equal(host.http_async_body(denied), '{"error":"unauthorized"}');
 assert.deepEqual(asyncNotices, [slow, denied]);
 host.http_async_release(denied);
 
+assert.equal(postInit.credentials, undefined);
+assert.equal(postInit.cache, undefined);
+const publicRead = host.http_async_start('/results', 'GET', '',
+  '{"anonymous":true,"revalidate":true}', 'public_done');
+await new Promise(resolve => setTimeout(resolve, 0));
+assert.equal(postInit.credentials, 'omit');
+assert.equal(postInit.referrerPolicy, 'no-referrer');
+assert.equal(postInit.cache, 'no-cache');
+host.http_async_release(publicRead);
+for (const options of ['{"anonymous":"false"}','{"revalidate":1}']) {
+  assert.equal(host.http_async_start('/results', 'GET', '', options, 'public_done'), -1);
+}
+
 // Stream bounds are enforced before response text is retained.
 globalThis.fetch = async () => ({ status: 200, headers: { get: () => null }, body: new ReadableStream({
   start(controller) { controller.enqueue(new TextEncoder().encode('12345')); controller.close(); }

@@ -4,6 +4,8 @@ frgn fetch(url: String) -> String : fetch_url from "glue/web/web.js";
 frgn http_fetch(url: String, method: String, body: String) -> String : fetch_url_method from "glue/web/web.js";
 frgn last_http_status() -> Int : last_fetch_status from "glue/web/web.js";
 frgn fetch_method(url: String, method: String, body: String, content_type: String) -> String from "glue/web/web.js";
+// Optional JSON flags: anonymous omits credentials and referrer; revalidate
+// requests cache validation. Both are booleans and default to false.
 frgn http_async_start(url: String, method: String, body: String, options_json: String, event_name: String) -> Int from "glue/web/web.js";
 frgn http_async_status(handle: Int) -> Int from "glue/web/web.js";
 frgn http_async_http_status(handle: Int) -> Int from "glue/web/web.js";
