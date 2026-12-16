@@ -264,6 +264,12 @@ the `lemma_properties` vocabulary is removed with the op-lemma feature — see
 - The layout frontend is token-aware and preserves original source spans.
 - `.f` produces the same AST as canonical brace syntax.
 
+For example, the complete formatted script `hello.f.bv` may consist of
+`println!("Hello World")` on one line. The equivalent `hello.bv` statement
+is `println!("Hello World");`. The `.f` modifier changes layout syntax.
+Both forms use the native target's plugin selection and the same script
+entry rules (§11).
+
 #### `.b` — bare profile (legacy, optional)
 
 `.b` was historically the marker for bare-metal (embedded) compilation. Since
@@ -3014,6 +3020,15 @@ when ready {
 ```
 
 A `when` block has no implicit complementary branch.
+
+The default native target in `config/targets.dbvl` selects `prelude-native`
+through the ordinary compiler plugin mechanism. Its implementation in
+`plugins/parsed/prelude-native.bv` runs at `$(Parsed @ highest)` and
+inserts standard library imports, including `std/io.bv`, into the parsed
+program at compile time before type checking. The `print` plugin handles
+print macro expansion. The `script` plugin supplies the implicit entry
+for flat scripts. These roles also apply to formatted native source
+(`.f.bv`, §3).
 
 In a flat native `.bv` script, file-scope macro statements such as
 `println!("hello");`, plus `when`, `foreach` and `endprogram`,

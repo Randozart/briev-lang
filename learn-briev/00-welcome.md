@@ -23,6 +23,41 @@ You should see `Hello from Briev` on its own line. The first command turns the s
 
 A native script can start with executable statements at file scope. The compiler supplies a one-shot entry that executes them in order.
 
+## Try the same greeting without a semicolon
+
+Save this one line as `hello.f.bv`. The extra `.f` selects formatted source.
+
+```text
+println!("Hello World")
+```
+
+```sh
+./target/release/brievc build hello.f.bv --out target/learn
+./target/learn/hello.f
+```
+
+You should see `Hello World`. Now save the same line in `hello.bv`. Predict what will happen when you rebuild it. Ordinary `.bv` expects a semicolon at the end of the statement. Add it and both programs print the same greeting. In `.f.bv` a semicolon is an error. For larger programs, indentation marks the blocks. [Compare both styles in a command parser](12-pragmas.md).
+
+## Where did the imports and entry point come from?
+
+Look at the one-line file again. It contains no imports and declares no node. Three compiler plugins help explain why it works.
+
+- **`prelude-native`** supplies the prelude, a set of standard library imports that includes `std/io.bv`. The compiler runs this ordinary plugin at compile time, before type checking. You can read its Briev source in `plugins/parsed/prelude-native.bv`.
+- **`print`** expands the `println!` macro into operations that write the greeting and a newline when the program runs.
+- **`script`** gives the file-scope statement a one-shot entry called `script_main`.
+
+Both filenames select the same native plugins. The `.f` changes how the compiler reads the punctuation and indentation. The script plugin is what lets you omit an explicit entry in either spelling.
+
+## See what the compiler added
+
+Build the formatted version again with snapshots enabled.
+
+```sh
+./target/release/brievc build hello.f.bv --emit-beast --out target/learn
+```
+
+Open `hello.f.parse.999.beast` and `hello.f.parse.000.beast` beside your source file. Search both for `std/io.bv` and `script_main`. In this example both names appear in the second snapshot. One is an import supplied by the prelude and the other is the entry that runs your code.
+
 ## Predict the line breaks
 
 Replace the entire file with this version. Count the lines before rebuilding.
