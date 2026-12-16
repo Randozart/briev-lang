@@ -20028,3 +20028,11 @@ and exclude unproved reads, custom arrows and unsafe siblings from the proof.
 The old timer accepted crashes as fast runs after an empty five-step check.
 Check both bounds, both subprocess exits and diagnostics, and withhold the
 ratio on failure. The harness returns failure after reporting all rows.
+
+## 2026-12-16 — sync-wrapped node effects (#273)
+
+The native thread gate could accept two coactive writers to the same global
+when their nodes were wrapped by `sync<group>`. Resource analysis now
+summarizes the wrapped bodies and follows their calls. Disjoint wrapped
+workers still pass the resource gate. Native ordered group dispatch remains
+tracked by #273.

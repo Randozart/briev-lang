@@ -198,6 +198,9 @@ fn callable_bodies(items: &[TopLevel]) -> Vec<(String, &[crate::ast::Statement])
             TopLevel::Transaction(t) => out.push((t.name.clone(), t.body.as_slice())),
             TopLevel::Definition(d) => out.push((d.name.clone(), d.body.as_slice())),
             TopLevel::Cell(cell) => out.extend(cell_bodies(cell)),
+            TopLevel::SyncGroup { item, .. } => {
+                out.extend(callable_bodies(std::slice::from_ref(item.as_ref())));
+            }
             _ => {}
         }
     }
@@ -318,22 +321,22 @@ fn terminating_statement(stmt: &crate::ast::Statement) -> bool {
 
 /// Callee edges per callable (transactions and definitions alike).
 fn build_call_graph(items: &[TopLevel]) -> BTreeMap<String, Vec<String>> {
-    let mut graph = crate::analysis::call_graph::CallGraph::new();
-    graph.build_from_program(items);
-    let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, _) in callable_bodies(items) {
-        let mut callees: Vec<String> = Vec::new();
-        if let Some(found) = graph.edges_from(&name) {
-            callees.extend(found.iter().cloned());
-        }
-        if let Some(found) = graph.defn_edges_from(&name) {
-            callees.extend(found.iter().cloned());
-        }
-        callees.sort();
-        callees.dedup();
-        edges.insert(name, callees);
-    }
-    edges
+    callable_bodies(items)
+        .into_iter()
+        .map(|(name, body)| {
+            // 2026-12-16 (#273): walk the same bodies as the direct summary.
+            // A separate top-level scan lost call edges under sync wrappers.
+            let mut callees = Vec::new();
+            crate::ast::visit::walk_stmts(body, &mut |expr| {
+                if let crate::ast::Expr::Call(callee, _, _) = expr {
+                    callees.push(callee.clone());
+                }
+            });
+            callees.sort();
+            callees.dedup();
+            (name, callees)
+        })
+        .collect()
 }
 
 /// Push each callee's effects into its callers until nothing changes — the

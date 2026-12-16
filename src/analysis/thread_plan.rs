@@ -683,6 +683,38 @@ mod tests {
     }
 
     #[test]
+    fn sync_wrapped_workers_still_check_transitive_writes() {
+        let run = |right: &str| {
+            gate_for(&format!(
+                "let a: Int = 0;\nlet b: Int = 0;\n\
+                 defn bump() -> Int {{ a = 1; term 1; }};\n\
+                 sync<work> async on thread 0 node left [true][true] {{ bump(); term; }};\n\
+                 sync<work> async on thread 1 node right [true][true] {{ {right} = 2; term; }};"
+            ))
+        };
+        let overlap = run("a");
+        assert_eq!(overlap.errors.len(), 1, "{:?}", overlap.errors);
+        assert!(
+            overlap.errors[0].contains("both write it"),
+            "{:?}",
+            overlap.errors
+        );
+        let disjoint = run("b");
+        assert_eq!(disjoint.plan.worker_count, 2);
+        assert!(disjoint.errors.is_empty(), "{:?}", disjoint.errors);
+    }
+
+    #[test]
+    fn sync_wrapped_workers_still_check_observable_calls() {
+        let gate = gate_for(
+            "sync<work> async on thread 0 node left [true][true] { Print#(1); term; };\n\
+             sync<work> async on thread 1 node right [true][true] { Print#(2); term; };",
+        );
+        assert_eq!(gate.errors.len(), 1, "{:?}", gate.errors);
+        assert!(gate.errors[0].contains("observable"), "{:?}", gate.errors);
+    }
+
+    #[test]
     fn default_and_any_worker_zero_are_checked_like_explicit_pins() {
         for placement in ["", "on thread any ", "on thread 0 "] {
             let gate = gate_for(&format!(
