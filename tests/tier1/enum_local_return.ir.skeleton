@@ -4602,14 +4602,14 @@ logical.end.t148:
   %t4359 = call i64 @put_char(i64 %t4360)
   %t4361 = xor i8 %t4362, 1
   %t4363 = trunc i8 %t4364 to i1
-  br i1 %t4365, label %guard.then172, label %guard.end172
-  guard.then172:
+  br i1 %t4365, label %guard.then173, label %guard.end173
+  guard.then173:
   %t4366 = add i64 0, 1
   call void @__briev_region_finish()
   ; briev.program_end
   call i64 @exit_prog(i64 %t4367)
   unreachable
-  guard.end172:
+  guard.end173:
   %t4368 = add i64 0, 1
   %t4369 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
   store i64 %t4370, ptr %t4371, align 8
@@ -4846,14 +4846,14 @@ logical.end.t122:
   %t4580 = call i64 @put_char(i64 %t4581)
   %t4582 = xor i8 %t4583, 1
   %t4584 = trunc i8 %t4585 to i1
-  br i1 %t4586, label %guard.then146, label %guard.end146
-  guard.then146:
+  br i1 %t4586, label %guard.then147, label %guard.end147
+  guard.then147:
   %t4587 = add i64 0, 1
   call void @__briev_region_finish()
   ; briev.program_end
   call i64 @exit_prog(i64 %t4588)
   unreachable
-  guard.end146:
+  guard.end147:
   %t4589 = add i64 0, 1
   %t4590 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
   store i64 %t4591, ptr %t4592, align 8

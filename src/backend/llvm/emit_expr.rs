@@ -853,6 +853,9 @@ impl LlvmBackend {
                 };
                 let n = children.len();
                 for (i, child) in children.iter().enumerate() {
+                    if self.fun.terminated {
+                        break;
+                    }
                     if i + 1 == n {
                         if let crate::hir::stmt::HirStmtKind::Expression(
                             e @ crate::hir::expr::HirExpr {
@@ -2398,6 +2401,9 @@ impl LlvmBackend {
                 };
                 let n = stmts.len();
                 for (i, stmt) in stmts.iter().enumerate() {
+                    if self.fun.terminated {
+                        break;
+                    }
                     // 2026-10-05 (json.bv): a block whose VALUE is used and
                     // whose last statement is a `match` must emit the
                     // EXPRESSION match. Routing it to the void statement-match

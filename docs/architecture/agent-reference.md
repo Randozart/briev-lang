@@ -226,6 +226,12 @@ format-string argument insertion and (for `println!`) line termination, not
 printing. The newline is a Char literal `Print#('\n')`. `PrintChar#` was folded
 away.
 
+Formatted calls share placeholder validation between the compiler and
+interpreter. The print plugin binds value arguments in source order before
+emitting the first `Print#` for the format. HIR receives ordinary block
+bindings and typed calls. This preserves nested output and process exits
+when the format reorders or repeats references.
+
 `Char` is a first-class fundamental (`Cast.Char`): char literals are a distinct
 `Expr::Char`, typed `Char`, emitted at their native i32 width (state fields
 and cast results match); the interpreter carries `Value::Char`/`Value::Bool`.

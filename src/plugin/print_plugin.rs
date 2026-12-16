@@ -15,7 +15,7 @@
 //   - print!("literal {0} {1}", a, b) — Rust-style format string with
 //     `{{`/`}}` escapes, `{}` sequential placeholders, and `{n}` positional
 //     placeholders. Out-of-range `{n}` is a compile error; surplus trailing
-//     arguments produce a warning (Rust-compatible).
+//     arguments are rejected (2026-12-12).
 //   - print!(value) / println!(value) — the legacy single-value form,
 //     dispatch derived from the value's protocol category.
 // `println!()` with no arguments prints a newline alone.
@@ -46,7 +46,7 @@ impl Plugin for PrintPlugin {
         program: &mut Vec<TopLevel>,
         _universe: &mut TypeUniverse,
     ) -> Result<(), String> {
-        resolve_prints(program).map(|_| ())
+        resolve_prints(program, "parsed").map(|_| ())
     }
 
     fn on_typed_ast(
@@ -54,71 +54,47 @@ impl Plugin for PrintPlugin {
         program: &mut Vec<TopLevel>,
         _universe: &mut TypeUniverse,
     ) -> Result<bool, String> {
-        resolve_prints(program)
+        resolve_prints(program, "typed")
     }
 }
 
-/// 2026-08-01: One segment of a parsed format string.
-/// `Literal` is raw bytes ({{/}} escapes already unfolded);
-/// `Next` is a sequential `{}` placeholder;
-/// `Position(n)` is a positional `{n}` placeholder.
+/// A literal byte segment or a zero-based argument reference.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FmtPart {
     Literal(Vec<u8>),
-    Next,
-    Position(usize),
+    Argument(usize),
 }
 
-/// 2026-08-01: Parse a Rust-style format string into segments.
-/// `{{` and `}}` are escapes for a literal brace; `{}` is a sequential
-/// placeholder; `{n}` is a positional placeholder. Any other placeholder
-/// body is a compile error. Shared with the interpreter so the reference
-/// evaluator and the codegen path parse identically.
-pub(crate) fn parse_format(fmt: &[u8]) -> Result<Vec<FmtPart>, String> {
+/// Parse escaped braces and resolve positional and sequential placeholders.
+/// Positional placeholders leave the sequential cursor unchanged.
+pub(crate) fn checked_format(fmt: &[u8], supplied: usize) -> Result<Vec<FmtPart>, String> {
     let mut parts = Vec::new();
     let mut literal = Vec::new();
     let mut i = 0;
+    let mut next = 0;
+    let mut used = 0;
     while i < fmt.len() {
-        match fmt[i] {
+        let byte = fmt[i];
+        match byte {
+            b'{' | b'}' if fmt.get(i + 1) == Some(&byte) => {
+                literal.push(byte);
+                i += 2;
+            }
             b'{' => {
-                if i + 1 < fmt.len() && fmt[i + 1] == b'{' {
-                    literal.push(b'{');
-                    i += 2;
-                    continue;
-                }
                 if !literal.is_empty() {
                     parts.push(FmtPart::Literal(std::mem::take(&mut literal)));
                 }
-                let mut j = i + 1;
-                while j < fmt.len() && fmt[j] != b'}' {
-                    j += 1;
-                }
-                if j >= fmt.len() {
-                    return Err("unmatched '{' in format string".to_string());
-                }
-                let inner = &fmt[i + 1..j];
-                i = j + 1;
-                if inner.is_empty() {
-                    parts.push(FmtPart::Next);
-                } else {
-                    let spec = std::str::from_utf8(inner)
-                        .map_err(|_| format!("invalid placeholder in format string"))?;
-                    let idx = spec.parse::<usize>().map_err(|_| {
-                        format!("invalid placeholder '{{{}}}' in format string", spec)
-                    })?;
-                    parts.push(FmtPart::Position(idx));
-                }
+                let body = &fmt[i + 1..];
+                let end = body.iter().position(|&b| b == b'}')
+                    .ok_or_else(|| "unmatched '{' in format string".to_string())?;
+                let index = parse_placeholder(&body[..end], &mut next, supplied)?;
+                parts.push(FmtPart::Argument(index));
+                used = used.max(index + 1);
+                i += end + 2;
             }
-            b'}' => {
-                if i + 1 < fmt.len() && fmt[i + 1] == b'}' {
-                    literal.push(b'}');
-                    i += 2;
-                    continue;
-                }
-                return Err("unmatched '}' in format string".to_string());
-            }
-            c => {
-                literal.push(c);
+            b'}' => return Err("unmatched '}' in format string".to_string()),
+            _ => {
+                literal.push(byte);
                 i += 1;
             }
         }
@@ -126,20 +102,32 @@ pub(crate) fn parse_format(fmt: &[u8]) -> Result<Vec<FmtPart>, String> {
     if !literal.is_empty() {
         parts.push(FmtPart::Literal(literal));
     }
+    // 2026-12-12 (D3): report surplus arguments rather than silently dropping
+    // them. Preserve the accepted positional gaps below the highest reference.
+    if supplied > used {
+        return Err(format!(
+            "print! has {} argument(s) the format string does not use: {:?}. \
+             Add a placeholder for each value ({{}} or {{0}}), or drop the \
+             extra argument — nothing is printed for an unused value.",
+            supplied - used,
+            String::from_utf8_lossy(fmt)
+        ));
+    }
     Ok(parts)
 }
 
 // 2026-10-22: one exhaustive mutable postorder walk replaces partial print
 // walkers. Foreach diagnostics and nested operand/container macros previously
 // escaped expansion. Print# remains the sole typed dispatch authority.
-fn resolve_prints(program: &mut [TopLevel]) -> Result<bool, String> {
+fn resolve_prints(program: &mut [TopLevel], stage: &str) -> Result<bool, String> {
     let mut failure = None;
     let mut changed = false;
+    let mut expansion = 0;
     let mut resolve = |expression: &mut Expr| {
         if failure.is_some() {
             return;
         }
-        match resolve_print_expr(expression) {
+        match resolve_print_expr(expression, stage, &mut expansion) {
             Ok(replaced) => changed |= replaced,
             Err(error) => failure = Some(error),
         }
@@ -150,7 +138,7 @@ fn resolve_prints(program: &mut [TopLevel]) -> Result<bool, String> {
     failure.map_or(Ok(changed), Err)
 }
 
-fn resolve_print_expr(expression: &mut Expr) -> Result<bool, String> {
+fn resolve_print_expr(expression: &mut Expr, stage: &str, expansion: &mut usize) -> Result<bool, String> {
     let Expr::PluginIntercept {
         name,
         args,
@@ -166,8 +154,9 @@ fn resolve_print_expr(expression: &mut Expr) -> Result<bool, String> {
     if let Some(receiver) = receiver {
         full_args.insert(0, (**receiver).clone());
     }
-    if let Some(replacement) = resolve_print(name, &full_args)? {
+    if let Some(replacement) = resolve_print(name, &full_args, stage, *expansion)? {
         *expression = replacement;
+        *expansion += 1;
         return Ok(true);
     }
     Ok(false)
@@ -184,56 +173,62 @@ fn newline_call() -> Expr {
     Expr::Call("Print#".to_string(), vec![Expr::Char('\n')], None)
 }
 
-/// 2026-08-01: Expand a format string against its value arguments into a
-/// sequence of print statements. Returns the statements and how many
-/// arguments were consumed (for the surplus-argument warning).
-fn expand_format(fmt: &[u8], args: &[Expr]) -> Result<(Vec<Statement>, usize), String> {
-    let parts = parse_format(fmt)?;
-    let mut stmts = Vec::new();
-    let mut next = 0usize;
-    let mut max_used = 0usize;
-    for part in &parts {
-        match part {
-            FmtPart::Literal(seg) => {
-                if !seg.is_empty() {
-                    stmts.push(Statement::Expression(Expr::Call(
-                        "Print#".to_string(),
-                        vec![Expr::Quoted(seg.clone())],
-                        None,
-                    )));
-                }
-            }
-            FmtPart::Next => {
-                if next >= args.len() {
-                    return Err(format!(
-                        "format string references argument {} but only {} were supplied",
-                        next,
-                        args.len()
-                    ));
-                }
-                stmts.push(Statement::Expression(print_call(&args[next])));
-                next += 1;
-            }
-            FmtPart::Position(n) => {
-                if *n >= args.len() {
-                    return Err(format!(
-                        "format string argument {{{}}} is out of range ({} were supplied)",
-                        n,
-                        args.len()
-                    ));
-                }
-                stmts.push(Statement::Expression(print_call(&args[*n])));
-                max_used = max_used.max(*n + 1);
-            }
+fn parse_placeholder(inner: &[u8], next: &mut usize, supplied: usize) -> Result<usize, String> {
+    if inner.is_empty() {
+        let index = *next;
+        if index >= supplied {
+            return Err(format!(
+                "format string references argument {index} but only {supplied} were supplied"
+            ));
         }
+        *next += 1;
+        return Ok(index);
     }
-    Ok((stmts, next.max(max_used)))
+    let spec = std::str::from_utf8(inner)
+        .map_err(|_| "invalid placeholder in format string".to_string())?;
+    let index = spec.parse::<usize>()
+        .map_err(|_| format!("invalid placeholder '{{{spec}}}' in format string"))?;
+    if index >= supplied {
+        return Err(format!(
+            "format string argument {{{index}}} is out of range ({supplied} were supplied)"
+        ));
+    }
+    Ok(index)
+}
+
+fn expand_format(fmt: &[u8], args: &[Expr], stage: &str, expansion: usize) -> Result<Vec<Statement>, String> {
+    let parts = checked_format(fmt, args.len())?;
+    // 2026-12-16 (#293): evaluate all arguments before the first outer
+    // Print#. Per-expansion names contain a dot, which source identifiers
+    // cannot contain. Distinct names also keep nested argument blocks apart.
+    let names: Vec<_> = (0..args.len())
+        .map(|index| format!("print.arg.{stage}.{expansion}.{index}"))
+        .collect();
+    let mut stmts: Vec<_> = names
+        .iter()
+        .zip(args)
+        .map(|(name, arg)| Statement::Let {
+            name: name.clone(),
+            names: vec![],
+            ty: None,
+            expr: Some(arg.clone()),
+            modifiers: vec![],
+        })
+        .collect();
+    stmts.extend(parts.into_iter().map(|part| {
+        let value = match part {
+            FmtPart::Literal(bytes) => Expr::Quoted(bytes),
+            FmtPart::Argument(index) => Expr::Identifier(names[index].clone()),
+        };
+        Statement::Expression(print_call(&value))
+    }));
+    Ok(stmts)
 }
 
 /// Resolve a `print!` or `println!` invocation to typed runtime calls.
 /// Returns Ok(None) when `name` is not one of ours (e.g. a PascalCase
 /// legacy name — the typechecker rejects those with a rename hint).
-fn resolve_print(name: &str, args: &[Expr]) -> Result<Option<Expr>, String> {
+fn resolve_print(name: &str, args: &[Expr], stage: &str, expansion: usize) -> Result<Option<Expr>, String> {
     let is_println = name == "println";
     if !is_println && name != "print" {
         return Ok(None);
@@ -250,23 +245,7 @@ fn resolve_print(name: &str, args: &[Expr]) -> Result<Option<Expr>, String> {
     let mut stmts = Vec::new();
     if let Expr::Quoted(fmt) = &args[0] {
         // Rust-style format string: value arguments follow the literal.
-        let (mut parts, used) = expand_format(fmt, &args[1..])?;
-        let supplied = args.len() - 1;
-        // 2026-12-12 (D3): an argument the format string does not use is an
-        // ERROR, not a stderr warning plus silent truncation. Rust's
-        // `format_args!` refuses the same call ("argument never used"), and the
-        // failure mode here was indistinguishable from "printed nothing":
-        // `println!("head ", s)` printed `head ` and dropped `s`.
-        if supplied > used {
-            return Err(format!(
-                "print! has {} argument(s) the format string does not use: {:?}. \
-                 Add a placeholder for each value ({{}} or {{0}}), or drop the \
-                 extra argument — nothing is printed for an unused value.",
-                supplied - used,
-                String::from_utf8_lossy(fmt)
-            ));
-        }
-        stmts.append(&mut parts);
+        stmts = expand_format(fmt, &args[1..], stage, expansion)?;
     } else {
         // Legacy value form: every non-literal argument printed directly.
         // 2026-09-16 (Bug A): all args, not just the first — a chained
@@ -282,10 +261,8 @@ fn resolve_print(name: &str, args: &[Expr]) -> Result<Option<Expr>, String> {
 
     // A lone call stands alone (preserves value/expression semantics);
     // multiple calls form a block.
-    if stmts.len() == 1 {
-        if let Some(Statement::Expression(e)) = stmts.pop() {
-            return Ok(Some(e));
-        }
+    if let [Statement::Expression(expr)] = stmts.as_slice() {
+        return Ok(Some(expr.clone()));
     }
     Ok(Some(Expr::Block(stmts)))
 }
@@ -312,7 +289,7 @@ mod tests {
             defn f() { let s: String = "x"; println!("head ", s); };
         "#,
         );
-        let err = resolve_prints(&mut program).expect_err("unused argument must be refused");
+        let err = resolve_prints(&mut program, "parsed").expect_err("unused argument must be refused");
         assert!(
             err.contains("does not use"),
             "the message must name the problem; got: {err}"
@@ -335,7 +312,7 @@ mod tests {
             obj Console { defn show() { println!("member"); }; };
         "#,
         );
-        resolve_prints(&mut program).expect("expand all statement positions");
+        resolve_prints(&mut program, "parsed").expect("expand all statement positions");
         let mut unresolved = 0;
         let mut calls = 0;
         for item in &program {
@@ -352,7 +329,7 @@ mod tests {
     #[test]
     fn nested_unknown_plugin_arguments_still_expand_prints() {
         let mut program = parsed("defn nested() { custom!(println!(\"nested\")); };");
-        resolve_prints(&mut program).expect("nested argument expansion");
+        resolve_prints(&mut program, "parsed").expect("nested argument expansion");
         let mut names = Vec::new();
         for item in &program {
             crate::ast::visit::walk_toplevel(item, &mut |expression| {
@@ -367,7 +344,7 @@ mod tests {
     #[test]
     fn exported_definition_prints_expand() {
         let mut program = parsed(r#"export defn say() { println!("exported"); };"#);
-        resolve_prints(&mut program).expect("export body expansion");
+        resolve_prints(&mut program, "parsed").expect("export body expansion");
         let mut unresolved = 0;
         for item in &program {
             crate::ast::visit::walk_toplevel(item, &mut |expression| {
@@ -383,14 +360,14 @@ mod tests {
     fn malformed_nested_format_is_an_error() {
         let mut program =
             parsed("defn nested() { foreach item in 0..2 { println!(\"{2}\",item); }; };");
-        let error = resolve_prints(&mut program).expect_err("nested format error");
+        let error = resolve_prints(&mut program, "parsed").expect_err("nested format error");
         assert!(error.contains("out of range"), "{error}");
     }
 
     #[test]
     fn parse_plain_literal() {
         assert_eq!(
-            parse_format(b"hello").unwrap(),
+            checked_format(b"hello", 0).unwrap(),
             vec![FmtPart::Literal(b"hello".to_vec())]
         );
     }
@@ -398,19 +375,19 @@ mod tests {
     #[test]
     fn parse_sequential_placeholder() {
         assert_eq!(
-            parse_format(b"x={}").unwrap(),
-            vec![FmtPart::Literal(b"x=".to_vec()), FmtPart::Next]
+            checked_format(b"x={}", 1).unwrap(),
+            vec![FmtPart::Literal(b"x=".to_vec()), FmtPart::Argument(0)]
         );
     }
 
     #[test]
     fn parse_positional_placeholder() {
         assert_eq!(
-            parse_format(b"{1}:{0}").unwrap(),
+            checked_format(b"{1}:{0}", 2).unwrap(),
             vec![
-                FmtPart::Position(1),
+                FmtPart::Argument(1),
                 FmtPart::Literal(b":".to_vec()),
-                FmtPart::Position(0)
+                FmtPart::Argument(0)
             ]
         );
     }
@@ -418,70 +395,46 @@ mod tests {
     #[test]
     fn parse_escaped_braces() {
         assert_eq!(
-            parse_format(b"a{{b}}c").unwrap(),
+            checked_format(b"a{{b}}c", 0).unwrap(),
             vec![FmtPart::Literal(b"a{b}c".to_vec())]
         );
     }
 
     #[test]
     fn parse_unmatched_brace_errors() {
-        assert!(parse_format(b"oops {").is_err());
-        assert!(parse_format(b"oops }").is_err());
+        assert!(checked_format(b"oops {", 0).is_err());
+        assert!(checked_format(b"oops }", 0).is_err());
     }
 
     #[test]
     fn parse_bad_placeholder_errors() {
-        assert!(parse_format(b"{abc}").is_err());
-        assert!(parse_format(b"{-1}").is_err());
+        assert!(checked_format(b"{abc}", 0).is_err());
+        assert!(checked_format(b"{-1}", 0).is_err());
     }
 
     #[test]
     fn expand_out_of_range_positional_errors() {
-        let err = expand_format(b"{1}", &[]).unwrap_err();
+        let err = checked_format(b"{1}", 0).unwrap_err();
         assert!(err.contains("out of range"), "err was: {err}");
     }
 
     #[test]
     fn expand_too_few_sequential_errors() {
-        let err = expand_format(b"{}", &[]).unwrap_err();
+        let err = checked_format(b"{}", 0).unwrap_err();
         assert!(err.contains("only 0 were supplied"), "err was: {err}");
     }
 
     #[test]
-    fn expand_value_kinds() {
-        let (stmts, used) =
-            expand_format(b"{}, {1}, {0}", &[Expr::Decimal(7), Expr::Float(1.5)]).unwrap();
-        // {} -> Print#(7), ", " -> literal, {1} -> Print#(1.5),
-        // ", " -> literal, {0} -> Print#(1.5).
-        assert_eq!(stmts.len(), 5);
-        assert_eq!(used, 2);
-        match &stmts[0] {
-            Statement::Expression(Expr::Call(name, args, _)) => {
-                assert_eq!(name, "Print#");
-                assert_eq!(args[0], Expr::Decimal(7));
-            }
-            other => panic!("expected call, got {other:?}"),
-        }
-        match &stmts[1] {
-            Statement::Expression(Expr::Call(name, args, _)) => {
-                assert_eq!(name, "Print#");
-                assert_eq!(args[0], Expr::Quoted(b", ".to_vec()));
-            }
-            other => panic!("expected call, got {other:?}"),
-        }
-        match &stmts[2] {
-            Statement::Expression(Expr::Call(name, args, _)) => {
-                assert_eq!(name, "Print#");
-                assert_eq!(args[0], Expr::Float(1.5));
-            }
-            other => panic!("expected call, got {other:?}"),
-        }
-        match &stmts[4] {
-            Statement::Expression(Expr::Call(name, args, _)) => {
-                assert_eq!(name, "Print#");
-                assert_eq!(args[0], Expr::Decimal(7));
-            }
-            other => panic!("expected call, got {other:?}"),
-        }
+    fn checked_format_resolves_mixed_positions() {
+        let parts = checked_format(b"{1} {} {0}", 2).unwrap();
+        let indices: Vec<_> = parts
+            .into_iter()
+            .filter_map(|part| match part {
+                FmtPart::Argument(index) => Some(index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(indices, [1, 0, 0]);
+        assert!(checked_format(b"{1}", 2).is_ok());
     }
 }

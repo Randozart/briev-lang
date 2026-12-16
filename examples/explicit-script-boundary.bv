@@ -1,0 +1,8 @@
+// Expected stdout: 22
+let seed: Int = 20;
+defn offset(value: Int) -> Int { term value + 1; }
+beginprogram;
+let result = offset(seed);
+result = result + 1;
+println!("{}", result);
+endprogram 0;

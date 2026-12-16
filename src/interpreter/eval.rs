@@ -1909,7 +1909,7 @@ fn literal_pattern_value(lit: &Expr) -> Option<Value> {
 /// implementation of the lowercase macros. The build path rewrites these
 /// to stdlib/intrinsic calls at the Parsed stage; this path keeps the
 /// interpreter correct when it runs the raw AST. Format strings parse
-/// identically to codegen via crate::plugin::print_plugin::parse_format.
+/// identically to codegen via crate::plugin::print_plugin::checked_format.
 fn eval_intercept(
     name: &str,
     receiver: Option<&Expr>,
@@ -1983,24 +1983,18 @@ fn eval_print_macro(
     }
 
     if let Expr::Quoted(fmt) = &args[0] {
-        let parts = crate::plugin::print_plugin::parse_format(fmt)
-            .map_err(|msg| RuntimeError::UnsupportedIntrinsic(format!("{msg}")))?;
-        let value_args = &args[1..];
-        let mut next = 0usize;
-        for part in &parts {
+        use crate::plugin::print_plugin::{FmtPart, checked_format};
+
+        let parts = checked_format(fmt, args.len() - 1)
+            .map_err(RuntimeError::UnsupportedIntrinsic)?;
+        let values = args[1..]
+            .iter()
+            .map(|arg| eval_expr(arg, heap, bindings, functions))
+            .collect::<Result<Vec<_>, _>>()?;
+        for part in parts {
             match part {
-                crate::plugin::print_plugin::FmtPart::Literal(seg) => {
-                    print!("{}", String::from_utf8_lossy(seg));
-                }
-                crate::plugin::print_plugin::FmtPart::Next => {
-                    let value = eval_expr(&value_args[next], heap, bindings, functions)?;
-                    print_value(&value, heap)?;
-                    next += 1;
-                }
-                crate::plugin::print_plugin::FmtPart::Position(n) => {
-                    let value = eval_expr(&value_args[*n], heap, bindings, functions)?;
-                    print_value(&value, heap)?;
-                }
+                FmtPart::Literal(segment) => print!("{}", String::from_utf8_lossy(&segment)),
+                FmtPart::Argument(index) => print_value(&values[index], heap)?,
             }
         }
     } else {

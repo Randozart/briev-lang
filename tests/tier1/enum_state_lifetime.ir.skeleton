@@ -4344,14 +4344,14 @@ define void @txn_run(ptr noundef dereferenceable(24) noalias nocapture align 8 %
   %t4091 = call i64 @put_char(i64 %t4092)
   %t4093 = xor i8 %t4094, 1
   %t4095 = trunc i8 %t4096 to i1
-  br i1 %t4097, label %guard.then73, label %guard.end73
-  guard.then73:
+  br i1 %t4097, label %guard.then74, label %guard.end74
+  guard.then74:
   %t4098 = add i64 0, 1
   call void @__briev_region_finish()
   ; briev.program_end
   call i64 @exit_prog(i64 %t4099)
   unreachable
-  guard.end73:
+  guard.end74:
   %t4100 = add i64 0, 1
   %t4101 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
   store i64 %t4102, ptr %t4103, align 8
@@ -4481,14 +4481,14 @@ entry:
   %t4217 = call i64 @put_char(i64 %t4218)
   %t4219 = xor i8 %t4220, 1
   %t4221 = trunc i8 %t4222 to i1
-  br i1 %t4223, label %guard.then70, label %guard.end70
-  guard.then70:
+  br i1 %t4223, label %guard.then71, label %guard.end71
+  guard.then71:
   %t4224 = add i64 0, 1
   call void @__briev_region_finish()
   ; briev.program_end
   call i64 @exit_prog(i64 %t4225)
   unreachable
-  guard.end70:
+  guard.end71:
   %t4226 = add i64 0, 1
   %t4227 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
   store i64 %t4228, ptr %t4229, align 8

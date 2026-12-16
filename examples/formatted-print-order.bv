@@ -1,0 +1,5 @@
+// Expected stdout: first second outer: 8 7 7
+node run [beginprogram][true] {
+    println!("outer: {1} {0} {0}", { print!("first "); 7 }, { print!("second "); 8 });
+    endprogram 0;
+}

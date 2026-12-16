@@ -75,7 +75,7 @@
 "emit_expr.rs" = 435
 "emit_hir_stmt.rs" = 5
 "emit_stmt.rs" = 76
-"emit_toplevel.rs" = 296
+"emit_toplevel.rs" = 295
 "helpers.rs" = 131
 "intrinsics.rs" = 180
 "kernel.rs" = 15

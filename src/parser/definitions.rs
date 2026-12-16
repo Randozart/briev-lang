@@ -797,11 +797,15 @@ impl<'a> Parser<'a> {
     pub fn parse_program(&mut self) -> Result<Vec<TopLevel>, SyntaxError> {
         let mut items = Vec::new();
         let mut errors: Vec<String> = Vec::new();
+        let mut script_boundary = None;
         while !self.is_at_end() {
             // 2026-07-14: Eat semicolons between top-level items (e.g. `defn foo() {};`)
             while self.eat(&Token::Semicolon) {}
             if self.is_at_end() {
                 break;
+            }
+            if self.parse_script_item(&mut items, &mut script_boundary, &mut errors) {
+                continue;
             }
             // 2026-08-23 (F3 error recovery): try parsing a top-level item.
             // On failure, record the error and skip to the next plausible
@@ -849,12 +853,69 @@ impl<'a> Parser<'a> {
                 Err(e) => self.recover_top_level_error(&e, &mut errors),
             }
         }
+        let placement = script_boundary.and_then(|(index, span)| {
+            crate::plugin::script_plugin::explicit_boundary_error(&items, index)
+                .map(|message| format!("{span}: {message}"))
+        });
+        errors.extend(placement);
         if !errors.is_empty() {
             return Err(SyntaxError::ParseErrors(errors));
         }
         // 2026-08-01 (Phase 4): implicit entry wrapping is owned by the script
         // plugin (script_plugin.rs) — it synthesizes the one-shot opening node.
         Ok(items)
+    }
+
+    fn parse_script_item(
+        &mut self,
+        items: &mut Vec<TopLevel>,
+        boundary: &mut Option<(usize, Span)>,
+        errors: &mut Vec<String>,
+    ) -> bool {
+        if self.check(&Token::BeginProgram) {
+            self.parse_script_boundary(items, boundary, errors);
+            return true;
+        }
+        if boundary.is_some() {
+            self.parse_script_body_item(items, errors);
+            return true;
+        }
+        false
+    }
+
+    fn parse_script_boundary(
+        &mut self,
+        items: &mut Vec<TopLevel>,
+        boundary: &mut Option<(usize, Span)>,
+        errors: &mut Vec<String>,
+    ) {
+        let span = self.make_span(self.tokens[self.pos].1.clone());
+        self.advance();
+        if let Err(error) = self.expect(Token::Semicolon) {
+            self.recover_top_level_error(&error, errors);
+            return;
+        }
+        if boundary.is_some() {
+            errors.push(format!("{span}: duplicate `beginprogram`; keep one script boundary"));
+            return;
+        }
+        *boundary = Some((items.len(), span));
+        items.push(TopLevel::Statement(Box::new(Statement::Expression(
+            Expr::BeginProgram,
+        ))));
+    }
+
+    fn parse_script_body_item(&mut self, items: &mut Vec<TopLevel>, errors: &mut Vec<String>) {
+        let start = self.make_span(self.tokens[self.pos].1.clone());
+        match self.parse_statement() {
+            Ok(stmt) => items.push(TopLevel::Statement(Box::new(stmt))),
+            Err(error) => {
+                errors.push(format!(
+                    "{start}: expected a script statement after `beginprogram`. Put module declarations before it."
+                ));
+                self.recover_top_level_error(&error, errors);
+            }
+        }
     }
 
     /// 2026-09-30 (D30): capture the `### … ###` module-config block as raw

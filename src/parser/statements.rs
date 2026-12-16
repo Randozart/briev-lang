@@ -48,6 +48,14 @@ impl<'a> Parser<'a> {
                 }
                 Ok(stmt)
             }
+            Some(Token::BeginProgram) if self.peek_next() == Some(&Token::Semicolon) => {
+                let span = self.make_span(self.tokens[self.pos].1.clone());
+                self.advance();
+                Err(SyntaxError::InvalidStatement {
+                    reason: "a standalone `beginprogram` belongs at file scope. Use `[beginprogram]` as a node's startup guard.".into(),
+                    span,
+                })
+            }
             Some(Token::Term) => self.parse_term_statement(),
             Some(Token::Trap) => {
                 self.pos += 1;

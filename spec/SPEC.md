@@ -3073,6 +3073,21 @@ any other function. Call it from a file-scope script statement, an explicit
 `beginprogram` node, or a CLI entry. `term` returns to the caller.
 `endprogram` ends the process and can supply its exit status.
 
+A flat script may mark the boundary explicitly with `beginprogram;`.
+Put module declarations before the marker and executable statements
+after it. A `let` after the marker is local to the script body, including
+when it is the first statement. The marker appears at most once and must
+precede any executable statements. In `.f.bv` source, write
+`beginprogram` on its own line. Reactor nodes continue to use
+`[beginprogram]` in the guard.
+
+A literal format string in `print!` or `println!` evaluates its value
+arguments exactly once from left to right before emitting outer text.
+Sequential and positional placeholders render those captured values.
+Repeated placeholders reuse a value. Output produced while evaluating an
+argument appears before the outer text. If an argument ends the program,
+the outer output never starts.
+
 ### 11.3 `match`
 
 ```briev

@@ -101,7 +101,16 @@ fn collect_script_statements(program: &[TopLevel]) -> Vec<Statement> {
 }
 
 fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
-    let flat = program.iter().position(is_script_control);
+    let marker = program.iter().position(is_beginprogram_marker);
+    if let Some(index) = marker {
+        if let Some(message) = explicit_boundary_error(program, index) {
+            return Err(message.into());
+        }
+        // 2026-12-16 (#292): consume the explicit boundary here so it remains
+        // visible to source formatting but never becomes executable code.
+        program.remove(index);
+    }
+    let flat = marker.or_else(|| program.iter().position(is_script_control));
     if !is_script_style(program, flat.is_some()) {
         return Ok(());
     }
@@ -117,7 +126,7 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
         Some(start) => take_script_body(program, start),
         None => collect_script_statements(program),
     };
-    if script_stmts.is_empty() {
+    if script_stmts.is_empty() && marker.is_none() {
         return Ok(()); // nothing to wrap
     }
     let mark_done = Statement::Assign(Expr::Identifier("script_done".into()), Expr::Bool(true));
@@ -129,6 +138,24 @@ fn resolve_script(program: &mut Vec<TopLevel>) -> Result<(), String> {
     }
     synthesize(program, script_stmts)?;
     Ok(())
+}
+
+pub(crate) fn is_beginprogram_marker(item: &TopLevel) -> bool {
+    matches!(item, TopLevel::Statement(stmt) if matches!(
+        stmt.as_ref(), Statement::Expression(Expr::BeginProgram)
+    ))
+}
+
+pub(crate) fn explicit_boundary_error(program: &[TopLevel], index: usize) -> Option<&'static str> {
+    if program[..index].iter().any(
+        |item| matches!(item, TopLevel::Statement(stmt) if !matches!(stmt.as_ref(), Statement::Let { .. }))
+    ) {
+        return Some("`beginprogram` must precede the first executable script statement");
+    }
+    if !is_script_style(program, true) {
+        return Some("`beginprogram` requires a flat script. For a reactor, use a node with a `[beginprogram]` guard.");
+    }
+    None
 }
 
 pub(super) fn is_script_control(item: &TopLevel) -> bool {

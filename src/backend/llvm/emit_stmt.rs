@@ -4389,6 +4389,11 @@ pub(crate) fn emit_let_statement(
                 None => emit_let_value_at(backend, out, indent, e, value, ty),
             };
             backend.fun.volatile_read = false;
+            // 2026-12-16 (#293): an initializer can exit from an expression
+            // block. The current edge has no value to convert or store.
+            if backend.fun.terminated {
+                return v;
+            }
             // 2026-10-08 (stabilise-for-use T1, Phase 5c): a `dyn <Trait>`
             // let coerces its concrete RHS into the FAT POINTER
             // `{ i64 data, i64 table }` — `data` is the concrete heap

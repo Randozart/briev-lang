@@ -86,6 +86,17 @@ println!("Loaded {} crates", crates);
 
 The braces mark the position of the argument after the string. Change `3` to `12` and rebuild. To print a second value, add another `{}` and a second argument in the same order.
 
+With a format string, Briev evaluates the arguments from left to right
+before printing the sentence. A numbered placeholder such as `{0}` can
+reuse the first argument. Try the [nested output example](../examples/formatted-print-order.bv)
+and predict which text appears first.
+
+## Mark the start of a script
+
+Put module declarations above `beginprogram;`. Below it, you can start
+with a local `let`, an assignment, or another executable statement.
+In `.f.bv`, put `beginprogram` on its own line. [Run the script boundary example](../examples/explicit-script-boundary.bv).
+
 ## Compiler setup and compatibility
 
 Use the [build instructions](../README.md#try-it) for the native compiler. These one-line scripts require support for file-scope macro statements. An older build may report `unknown top-level item 'println'`. You can run the same call inside an explicit entry on those builds.
