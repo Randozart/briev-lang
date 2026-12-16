@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source = readFileSync(new URL('../lib/glue/web/controls.js', import.meta.url));
-const {root_data_get, root_data_set, select_value, radio_value} =
+const {host_root_data_get, host_root_data_set, select_value, radio_value} =
     await import('data:text/javascript;base64,' + source.toString('base64'));
 const attrs = new Map();
 const choice = {name:'sizes',value:'紫',checked:false,matches:()=>false};
@@ -16,10 +16,10 @@ globalThis.document = {
     documentElement:{getAttribute:k=>attrs.get(k),setAttribute:(k,v)=>attrs.set(k,v)},
     getElementById:id=>({menu,group})[id]
 };
-assert.equal(root_data_get('view-mode','default'),'default');
-assert.equal(root_data_set('view-mode',''),true);
-assert.equal(root_data_get('view-mode','default'),'');
-assert.equal(root_data_set('x" onclick','bad'),false);
+assert.equal(host_root_data_get('view-mode','default'),'default');
+assert.equal(host_root_data_set('view-mode',''),true);
+assert.equal(host_root_data_get('view-mode','default'),'');
+
 assert.deepEqual([...attrs],[['data-view-mode','']]);
 assert.equal(select_value('menu','紫'),true);
 for(const value of ['missing','off','hidden']) assert.equal(select_value('menu',value),false);
@@ -38,4 +38,7 @@ menu.matches=()=>true;
 menu.selectedIndex=0;
 assert.equal(select_value('menu','紫'),false);
 assert.equal(menu.selectedIndex,0);
-assert.equal(root_data_get('invalid key','fallback'),'fallback');
+// The host also tolerates a missing document. Key policy runs in WASM.
+delete globalThis.document;
+assert.equal(host_root_data_get('view-mode','fallback'),'fallback');
+assert.equal(host_root_data_set('view-mode','bad'),false);

@@ -362,3 +362,21 @@ initialization separate from user preference writes when a page has its
 own default. These calls do not run before the first browser paint.
 
 Run `node tests/web_controls.mjs` to check the host API.
+
+## 2026-12-16 — Validate data keys before host calls
+
+`std/web/controls.bv` now owns the ASCII key grammar. Its public
+`root_data_get` and `root_data_set` wrappers validate every byte before
+calling the host. An invalid key returns the fallback or false without
+accessing the document. The `host_root_data_*` imports are low-level
+DOM operations. Application code should use the validated wrappers.
+Option and radio eligibility still use the browser's own disabled state.
+
+To exercise the actual compiled boundary alongside the individual host tests:
+
+```sh
+out=$(mktemp -d)
+target/release/brievc build tests/fixtures/web_controls.rbv --out "$out"
+node tests/web_controls_wasm.mjs "$out/web_controls.html"
+node tests/web_controls.mjs
+```

@@ -1,7 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // Keys are data-* suffixes on <html>. Missing or invalid keys use fallback.
-frgn root_data_get(key: String, fallback: String) -> String from "glue/web/controls.js";
-frgn root_data_set(key: String, value: String) -> Bool from "glue/web/controls.js";
+frgn host_root_data_get(key: String, fallback: String) -> String from "glue/web/controls.js";
+frgn host_root_data_set(key: String, value: String) -> Bool from "glue/web/controls.js";
+
+// A data key starts with an ASCII lowercase letter. Inspect bytes so
+// multi-byte input cannot be truncated to a valid ASCII prefix.
+defn root_data_key_valid(key: String) -> Bool {
+    when key::Length == 0 { term false; };
+    foreach i in 0..key::Length {
+        let c: Int = byte_at(key, i);
+        let letter: Bool = c >= 97 && c <= 122;
+        let extra: Bool = c == 45 || (c >= 48 && c <= 57);
+        when !letter && (i == 0 || !extra) { term false; };
+    };
+    term true;
+};
+
+defn root_data_get(key: String, fallback: String) -> String {
+    when !root_data_key_valid(key) { term fallback; };
+    term host_root_data_get(key, fallback);
+};
+
+defn root_data_set(key: String, value: String) -> Bool {
+    when !root_data_key_valid(key) { term false; };
+    term host_root_data_set(key, value);
+};
 
 // Select existing enabled choices without generating input/change events.
 // Radio groups use a fieldset id and a name. Missing choices leave state intact.

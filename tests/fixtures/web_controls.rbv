@@ -1,0 +1,11 @@
+import "std/web/controls.bv";
+let result: String = "";
+txn probe(key: String) [true][result != ""] {
+    let written: Bool = root_data_set(key, "accepted");
+    result = root_data_get(key, "rejected");
+    term;
+}
+<view>
+    <input id="key" b-bind:value="result" />
+    <span id="result" b-text="result"></span>
+</view>
