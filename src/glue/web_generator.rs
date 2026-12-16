@@ -1860,6 +1860,13 @@ export function createApp(wasmBytes: Uint8Array): Promise<WebAssembly.Exports>;
 }
 
 fn window_trigger_js(event: &str, txn: &str, args: &str) -> String {
+    // 2026-12-16 (#294): HTML attribute names are folded to lowercase,
+    // while the browser dispatches this lifecycle event with mixed case.
+    let event = if event == "domcontentloaded" {
+        "DOMContentLoaded"
+    } else {
+        event
+    };
     if matches!(event, "load" | "DOMContentLoaded") {
         return format!(
             "if (lifecycle) this._bindLifecycle({event:?}, () => this._txn({txn:?})({args}), lifecycle);"
@@ -2775,20 +2782,16 @@ mod tests {
     #[test]
     fn lifecycle_replay_observes_seeded_state_and_installed_listeners() {
         let mut generator = make_empty_generator();
-        generator.bindings = [("load", "load"), ("DOMContentLoaded", "dom"), ("response", "response")]
-            .into_iter()
-            .map(|(event, txn)| crate::view_compiler::Binding {
-                element_id: "root".into(),
-                directive: crate::view_compiler::Directive::Trigger {
-                    event: event.into(),
-                    txn: txn.into(),
-                    params: vec![],
-                    scope: crate::view_compiler::TriggerScope::Window,
-                },
-            })
-            .collect();
+        let (bindings, _, diagnostics) = crate::view_compiler::ViewCompiler::new().compile(
+            r#"<div id="root" b-window:load="load" b-window:DOMContentLoaded="dom" b-window:response="response"></div>"#,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(bindings.len(), 3);
+        generator.bindings = bindings;
         let shim = generator.generate().unwrap().dom_shim;
-        let script = format!("{shim}\n{}", r#"
+        let script = format!(
+            "{shim}\n{}",
+            r#"
 import assert from 'node:assert/strict';
 for (const [ready, duringBoot] of [['loading', false], ['loading', true], ['complete', false]]) {
     globalThis.window = new EventTarget();
@@ -2823,7 +2826,8 @@ for (const [ready, duringBoot] of [['loading', false], ['loading', true], ['comp
     window.dispatchEvent(new Event('DOMContentLoaded'));
     assert.equal(seen.length, 3);
 }
-"#);
+"#
+        );
         let output = std::process::Command::new("node")
             .args(["--input-type=module", "--eval", &script])
             .output()

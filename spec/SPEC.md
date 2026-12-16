@@ -5331,7 +5331,8 @@ The browser shim installs view bindings and event listeners before it
 initializes state. If startup misses `DOMContentLoaded` or `load`, the
 shim replays that event's transaction once after the initial state flush.
 An event that is still pending runs its transaction when the browser
-delivers it.
+delivers it. The HTML spelling `b-window:domcontentloaded` binds to the
+browser's `DOMContentLoaded` event.
 
 `b-window:event` is **global**: there is one `window`, so exactly one listener
 is emitted regardless of where the directive appears. On a `b-each` container
