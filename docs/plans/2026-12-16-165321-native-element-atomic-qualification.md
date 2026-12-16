@@ -36,3 +36,20 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 ## Change history
 
 - 2026-12-16T16:53:21+01:00 — Plan created before implementation.
+
+## 2026-12-16T17:08:44+01:00 — Checked address preconditions
+
+DeepSeek reviewed the interpreter and current native emitter. When both
+operands can have effects, the index is evaluated once, then the update
+value is evaluated, then the binding and bounds are checked. Checking an
+address before the update expression can change the first observable
+failure. Include a negative index with a failing update expression.
+Require verified element alignment in addition to width before native
+atomic emission. Reuse the chosen native layout rather than assuming
+every vector state field is an aligned flat i64 array.
+
+The AST and HIR address-of arms handle identifiers as lvalues. Their
+fallback for an indexed operand emits the value. The native control
+`&cells[1]` compared with the base address advanced by one Int slot
+printed false. Do not express checked element atomics by rewriting the
+operation to `AtomicAdd#(&cells[i], value)` through this fallback.
