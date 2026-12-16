@@ -17,7 +17,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// Build `src` and return the emitted LLVM IR text.
@@ -121,4 +121,29 @@ fn exact_is_an_assertion_of_the_precise_default() {
         bare_float_ops(&ir) >= 2,
         "the `exact` fixture's float arithmetic is missing:\n{ir}"
     );
+}
+
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn optimized_native_link_preserves_subnormals() {
+    let source = r#"
+exact defn keep_subnormal(value: Float) -> Float {
+    value * 1.5
+}
+
+node inspect [beginprogram][true] {
+    let value: Float = (get_env_int!("BRIEV_SUBNORMAL_BITS") as Data) as Float;
+    let result: Int = (keep_subnormal(value) as Data) as Int;
+    println!(result);
+    endprogram;
+}
+"#;
+    let tag = "exact_subnormal";
+    ir_of(tag, source);
+    let output = Command::new(common::scratch_root("float_licence").join(tag))
+        .env("BRIEV_SUBNORMAL_BITS", "2")
+        .output()
+        .expect("run the optimized native fixture");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "3");
 }

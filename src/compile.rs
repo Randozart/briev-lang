@@ -3716,7 +3716,10 @@ fn compile_ll_to_binary(
                 .unwrap_or("x86-64-v3");
             cmd.arg(format!("-march={}", march));
         }
-        cmd.args(["-ffast-math", ll_path]);
+        // 2026-12-16 (#285): let the IR carry each callable's FP licence.
+        // Clang's link-wide fast-math flag can install crtfastmath, which
+        // flushes subnormals even in callables with bare FP instructions.
+        cmd.arg(ll_path);
     }
     // 2026-09-10 (Family F): a program whose IR carries the backend-owned
     // `_start` (module asm) and references no runtime objects is FREESTANDING

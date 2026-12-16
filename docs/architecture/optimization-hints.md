@@ -10,6 +10,10 @@ This document is a human-readable rendering. When adding a new key, update both.
 
 ## Arithmetic Semantics
 
+Native arithmetic licences are carried by LLVM instruction flags. The
+executable linker leaves the startup floating-point environment in place
+for precise operations, including subnormal arithmetic.
+
 | Key | Values | Description | LLVM | Webstack | CIRCT | MCMC |
 |-----|--------|-------------|------|----------|-------|------|
 | `overflow` | wrapping, checked, saturating | Integer overflow behavior | nuw nsw | implicit | comb.add flags | algebraic identities |

@@ -1,3 +1,10 @@
+## 2026-12-16 — Native startup flushed subnormal floats (#285)
+
+Clang's executable link installed a process-wide denormal flush mode through
+`crtfastmath`. A runtime binary32 operand with bit pattern 2 multiplied by
+1.5 produced 0 instead of the expected bit pattern 3. The native linker
+now leaves arithmetic licences on the emitted instructions.
+
 ## 2026-12-16 — Standard atomic bitwise helpers (#276)
 
 The old helpers compared the value returned by `AtomicCas#` with 1

@@ -1672,10 +1672,9 @@ like every other declared trust site.
 > (§2.4); `exact` asserts precise source-order evaluation. The older
 > `associative` / `fp_math` metadata keys are retired from language use: numeric
 > intent is the `approx`/`exact` keyword pair, never metadata (see
-> `docs/architecture/optimization-hints.md`). A D/B
-> A/B (2026-11-08) confirmed the link-time `-ffast-math` flag does not relax
-> emitted IR that lacks instruction fast-math flags, so the precise default
-> holds without either declaration.
+> `docs/architecture/optimization-hints.md`). LLVM instruction flags carry
+> the licence. The native executable link preserves the startup floating-point
+> environment so subnormal values remain available to precise operations.
 >
 > **Emission (2026-12-13).** The decline above is now implemented rather than
 > implied: a callable declaring `approx` emits its float arithmetic with the
