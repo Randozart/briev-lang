@@ -1,3 +1,10 @@
+## 2026-12-16 — Mutable phase guards in native worker dispatch (#270)
+
+Native CPU workers can take a shared eligibility decision before release
+when the compiler proves the guard and body effects permit it. This lets
+different phases exchange state across ticks without sampling guards
+concurrently with the writes that advance the phase.
+
 ## 2026-12-16 — Implicit worker-zero placement skipped race checks (#270)
 
 Native dispatch placed nodes without a fixed pin on worker zero. The

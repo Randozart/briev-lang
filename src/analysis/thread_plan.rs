@@ -57,6 +57,8 @@ pub struct ThreadPlan {
     pub worker_count: u32,
     /// Callables that wrote `on thread any` explicitly, in name order.
     pub explicit_any: Vec<String>,
+    /// Guard indices for a native dispatch that samples before releasing workers.
+    pub ordered_guards: BTreeMap<String, usize>,
 }
 
 impl ThreadPlan {
@@ -125,10 +127,85 @@ pub fn run_thread_gate(items: &[TopLevel], resources: &ResourceMap) -> ThreadGat
                 pin: gate.plan.effective_worker_of(&txn.name),
             })
             .collect();
-        let stable = stable_guard_inputs(items, resources);
-        gate.errors.extend(conflicting_pairs(&nodes, resources, &stable));
+        check_dispatch(&mut gate, &nodes, items, resources);
     }
     gate
+}
+
+fn check_dispatch(
+    gate: &mut ThreadGate,
+    nodes: &[WorkerNode<'_>],
+    items: &[TopLevel],
+    resources: &ResourceMap,
+) {
+    let ordinary = guard_inputs(items, false);
+    let stable = stable_guard_inputs(items, resources, ordinary.clone());
+    let live_errors = conflicting_pairs(nodes, resources, &stable, false);
+    if live_errors.is_empty() {
+        return;
+    }
+
+    // 2026-12-16 (#270): a mutable guard fact licenses exclusivity only
+    // when every worker dispatches from the same pre-release evaluation.
+    let sampled = guard_inputs(items, true);
+    if !ordered_guards_supported(items)
+        || !nodes.iter().all(|node| stable_guard_fact(node.pre, &sampled))
+    {
+        gate.errors.extend(live_errors);
+        return;
+    }
+    let ordered_errors = conflicting_pairs(nodes, resources, &sampled, true);
+    if !ordered_errors.is_empty() {
+        gate.errors.extend(ordered_errors);
+        return;
+    }
+    if let Some(error) = local_guard_conflict(nodes, resources, &sampled) {
+        gate.errors.push(error);
+        return;
+    }
+    gate.plan.ordered_guards = nodes
+        .iter()
+        .filter(|node| !matches!(node.pre, Expr::Bool(true)))
+        .enumerate()
+        .map(|(index, node)| (node.name.to_owned(), index))
+        .collect();
+}
+
+fn ordered_guards_supported(items: &[TopLevel]) -> bool {
+    !items.iter().any(|item| match item {
+        TopLevel::Trigger(_)
+        | TopLevel::TriggerBinding { .. }
+        | TopLevel::IsrHandler(_)
+        | TopLevel::SyncGroup { .. } => true,
+        _ => thread_transaction(item).is_some_and(|txn| {
+            txn.is_reactive
+                && (txn.contract.watchdog.is_some()
+                    || txn.modifiers.iter().any(|modifier| modifier.name == "accel"))
+        }),
+    })
+}
+
+/// A later body may depend on the value that made its guard true. Guard
+/// sampling alone cannot preserve that value across a preceding local body.
+fn local_guard_conflict(
+    nodes: &[WorkerNode<'_>],
+    resources: &ResourceMap,
+    sampled: &BTreeSet<String>,
+) -> Option<String> {
+    nodes.iter().enumerate().find_map(|(index, earlier)| {
+        let writes = resources.of(earlier.name).writes;
+        nodes[index + 1..]
+            .iter()
+            .filter(|later| earlier.pin == later.pin)
+            .filter(|later| !stable_guards_are_exclusive(earlier.pre, later.pre, sampled))
+            .find_map(|later| {
+                let shared = guard_read_conflict(later.pre, &writes)?;
+                Some(format!(
+                    "'{}' can change '{}' before eligible node '{}' runs on worker {}. Give the nodes mutually exclusive guards or move the write to a later phase",
+                    earlier.name, shared, later.name, earlier.pin
+                ))
+            })
+    })
 }
 
 /// A sync group carries the affinity declaration on its inner transaction.
@@ -246,11 +323,12 @@ fn conflicting_pairs(
     nodes: &[WorkerNode<'_>],
     resources: &ResourceMap,
     stable: &BTreeSet<String>,
+    ordered: bool,
 ) -> Vec<String> {
     (0..nodes.len())
         .flat_map(|i| ((i + 1)..nodes.len()).map(move |j| (i, j)))
         .filter(|(i, j)| nodes[*i].pin != nodes[*j].pin)
-        .filter_map(|(i, j)| cross_worker_conflict(&nodes[i], &nodes[j], resources, stable))
+        .filter_map(|(i, j)| cross_worker_conflict(&nodes[i], &nodes[j], resources, stable, ordered))
         .collect()
 }
 
@@ -262,6 +340,7 @@ fn cross_worker_conflict(
     b: &WorkerNode<'_>,
     resources: &ResourceMap,
     stable: &BTreeSet<String>,
+    ordered: bool,
 ) -> Option<String> {
     let a_effects = resources.of(a.name);
     let b_effects = resources.of(b.name);
@@ -280,8 +359,11 @@ fn cross_worker_conflict(
             },
         ));
     }
-    if let Some(shared) = guard_read_conflict(a.pre, &b_effects.writes)
-        .or_else(|| guard_read_conflict(b.pre, &a_effects.writes))
+    // A sampler prevents the read race, but a body may still rely on its
+    // precondition. Coactive writes cannot invalidate that fact.
+    if (!ordered || !exclusive)
+        && let Some(shared) = guard_read_conflict(a.pre, &b_effects.writes)
+            .or_else(|| guard_read_conflict(b.pre, &a_effects.writes))
     {
         return Some(guard_race_message(a, b, &shared));
     }
@@ -321,8 +403,11 @@ fn guard_read_conflict(pre: &Expr, writes: &BTreeSet<String>) -> Option<String> 
 /// every reactive writer, including those on worker zero. Address-exposed
 /// state can also change through an alias. Retire this restriction only when
 /// dispatch evaluates eligibility against an ordered common snapshot.
-fn stable_guard_inputs(items: &[TopLevel], resources: &ResourceMap) -> BTreeSet<String> {
-    let mut stable = BTreeSet::new();
+fn stable_guard_inputs(
+    items: &[TopLevel],
+    resources: &ResourceMap,
+    mut stable: BTreeSet<String>,
+) -> BTreeSet<String> {
     let mut unstable = BTreeSet::new();
     for item in items {
         let inner = match item {
@@ -337,26 +422,42 @@ fn stable_guard_inputs(items: &[TopLevel], resources: &ResourceMap) -> BTreeSet<
             TopLevel::Definition(defn) => {
                 unstable.extend(resources.of(&defn.name).writes);
             }
+            _ => {}
+        }
+    }
+    stable.retain(|name| !unstable.contains(name));
+    stable
+}
+
+/// Values the guard can sample without consulting an external writer.
+fn guard_inputs(items: &[TopLevel], scalar_only: bool) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut exposed = BTreeSet::new();
+    for item in items {
+        match item {
             TopLevel::Statement(statement) => {
-                if let Statement::Let {
-                    name, modifiers, ..
-                } = statement.as_ref()
+                if let Statement::Let { name, ty, modifiers, .. } = statement.as_ref()
                     && modifiers.is_empty()
+                    && (!scalar_only || ty.as_ref().is_some_and(ordered_guard_type))
                 {
-                    stable.insert(name.clone());
+                    names.insert(name.clone());
                 }
             }
-            TopLevel::Constant(constant) => {
-                stable.insert(constant.name.clone());
+            TopLevel::Constant(constant) if !scalar_only || ordered_guard_type(&constant.ty) => {
+                names.insert(constant.name.clone());
             }
             _ => {}
         }
         crate::ast::visit::walk_toplevel(item, &mut |expr| {
-            mark_address_exposure(expr, &mut unstable)
+            mark_address_exposure(expr, &mut exposed);
         });
     }
-    stable.retain(|name| !unstable.contains(name));
-    stable
+    names.retain(|name| !exposed.contains(name));
+    names
+}
+
+fn ordered_guard_type(ty: &crate::ast::Type) -> bool {
+    *ty == crate::ast::Type::int() || *ty == crate::ast::Type::bool_()
 }
 
 fn mark_address_exposure(expr: &Expr, unstable: &mut BTreeSet<String>) {
@@ -378,9 +479,24 @@ fn stable_guards_are_exclusive(left: &Expr, right: &Expr, stable: &BTreeSet<Stri
         stable_guard_fact(a, stable)
             && right.iter().any(|b| {
                 stable_guard_fact(b, stable)
-                    && (!check_satisfiable(a, b) || opposite_boolean_facts(a, b))
+                    && (opposite_boolean_facts(a, b)
+                        || (exact_guard_literals(a)
+                            && exact_guard_literals(b)
+                            && !check_satisfiable(a, b)))
             })
     })
+}
+
+/// The generic comparison fast path converts integer thresholds to f64.
+/// Only feed it literals that retain their exact ordering for this proof.
+fn exact_guard_literals(expr: &Expr) -> bool {
+    let mut exact = true;
+    crate::ast::visit::walk_expr(expr, &mut |part| {
+        if let Expr::Decimal(value) = part {
+            exact &= value.unsigned_abs() <= (1 << 53);
+        }
+    });
+    exact
 }
 
 /// A separate conjunct may still run even when a contradiction keeps the
@@ -572,7 +688,7 @@ mod tests {
             let gate = gate_for(&format!(
                 "let phase: Int = 0;\n\
                  async {placement}node advance [phase == 0][phase == 1] {{ phase = 1; term; }};\n\
-                 async on thread 1 node finish [phase == 1][phase == 2] {{ phase = 2; term; }};"
+                 async on thread 1 node finish [phase < 2][phase == 2] {{ phase = 2; term; }};"
             ));
             assert_eq!(gate.plan.effective_worker_of("advance"), 0);
             assert_eq!(gate.errors.len(), 1, "{placement:?}: {:?}", gate.errors);
@@ -631,17 +747,14 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_bodies_do_not_prevent_guard_reads() {
+    fn exclusive_bodies_that_would_race_with_guard_reads_use_ordered_dispatch() {
         let gate = gate_for(
             "let mode: Int = 0;\nlet a: Int = 0;\n\
              async on thread 0 node na [mode == 0 && a < 1][a == 1] { a = a + 1; term; };\n\
              async on thread 1 node nb [mode == 1][a == 2] { a = a + 2; term; };",
         );
-        assert!(
-            gate.errors
-                .iter()
-                .any(|error| error.contains("reads it in a guard"))
-        );
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+        assert_eq!(gate.plan.ordered_guards.len(), 2);
     }
 
     #[test]
@@ -656,32 +769,50 @@ mod tests {
     }
 
     #[test]
-    fn workers_cannot_use_changing_phase_to_exclude_each_other() {
+    fn ordered_workers_can_use_changing_phase_to_exclude_each_other() {
         let gate = gate_for(
             "let phase: Int = 0; let shared: Int = 0;\n\
              async on thread 0 node na [phase == 0][phase == 1] { phase = 1; shared = 1; term; };\n\
              async on thread 1 node nb [phase == 1][shared == 2] { shared = 2; term; };",
         );
-        assert!(
-            gate.errors
-                .iter()
-                .any(|error| error.contains("'shared'") || error.contains("reads it in a guard"))
-        );
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+        assert_eq!(gate.plan.ordered_guards.get("na"), Some(&0));
+        assert_eq!(gate.plan.ordered_guards.get("nb"), Some(&1));
     }
 
     #[test]
-    fn a_third_node_can_invalidate_the_exclusion() {
+    fn a_third_node_can_require_ordered_sampling() {
         let gate = gate_for(
             "let mode: Int = 0; let a: Int = 0;\n\
              async on thread 0 node na [mode == 0][a == 1] { a = 1; term; };\n\
              async on thread 1 node nb [mode == 1][a == 2] { a = 2; term; };\n\
-             node change [mode == 0][mode == 1] { mode = 1; term; };",
+             async node change [mode == 0][mode == 1] { mode = 1; term; };",
         );
-        assert!(
-            gate.errors
-                .iter()
-                .any(|error| error.contains("'a'") && error.contains("both write it"))
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+        assert_eq!(gate.plan.ordered_guards.len(), 3);
+    }
+
+    #[test]
+    fn an_unproven_guard_cannot_license_ordered_dispatch() {
+        let gate = gate_for(
+            "let phase: Int = 0;\n\
+             defn ready() -> Bool { term true; };\n\
+             async node advance [phase == 0 && ready()][phase == 1] { phase = 1; term; };\n\
+             async on thread 1 node finish [phase == 1][phase == 2] { phase = 2; term; };",
         );
+        assert!(!gate.errors.is_empty());
+        assert!(gate.plan.ordered_guards.is_empty());
+    }
+
+    #[test]
+    fn rounded_thresholds_cannot_prove_worker_exclusivity() {
+        let gate = gate_for(
+            "let phase: Int = 9007199254740993;\n\
+             async node advance [phase > 9007199254740992][true] { phase = 0; term; };\n\
+             async on thread 1 node finish [phase <= 9007199254740993][true] { phase = 1; term; };",
+        );
+        assert!(!gate.errors.is_empty());
+        assert!(gate.plan.ordered_guards.is_empty());
     }
 
     #[test]

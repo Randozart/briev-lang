@@ -3459,8 +3459,9 @@ on thread any node reporter [done][!done] { report(); term; };
   both.
 - In native threaded dispatch, nodes without a fixed pin run on worker 0.
   The compiler checks all nodes assigned to different workers for races on
-  shared state, including nodes assigned to worker 0 by default. Each worker
-  evaluates its guard on live state. One worker's guard read can race with
+  shared state, including nodes assigned to worker 0 by default. In the
+  independent dispatch path each worker evaluates its guard on live state.
+  One worker's guard read can race with
   another worker's body write even if their bodies are mutually exclusive.
   To prove that two bodies cannot fire together, the compiler can use
   contradictory guard conjuncts whose inputs stay stable during dispatch.
@@ -3468,6 +3469,12 @@ on thread any node reporter [done][!done] { report(); term; };
   separate ranges of a shared array, the current gate tracks the entire
   array. Give each worker its own array and gather after worker completion,
   or put the writers on one worker.
+- Hosted native CPU programs can use an ordered dispatch when the compiler
+  can prove that the guards are read-only and can derive the necessary
+  exclusions. The compiler samples eligibility from the same state before
+  any worker starts its body. Workers use those decisions for the current
+  tick. A body may rely on its precondition, so a coactive body still may
+  not invalidate that precondition before or during its use.
 - Workers are numbered from 0; the maximum is 63. `on`/`thread`/`any` are
   contextual identifiers, and the prefix form composes with the other modifiers
   (`async on thread 1 node`, `sync<g> on thread 2 node`). A pin on a `defn`/`let`

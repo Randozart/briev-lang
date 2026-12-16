@@ -4015,7 +4015,10 @@ impl LlvmBackend {
         // If budget is exceeded but no FFI exists, warn and fall through to
         // runtime loop. If FFI exists, warn that compile-time eval is blocked.
 
-        let precomputed_final_values = if analysis
+        let precomputed_final_values = if !analysis.thread_plan.ordered_guards.is_empty() {
+            // #270: the ordered worker schedule is the runtime authority.
+            None
+        } else if analysis
             .region_analyzer
             .is_fully_precomputable(self.ctx.optimize_budget)
         {
@@ -6138,8 +6141,12 @@ impl LlvmBackend {
             if !self.ctx.emit_all_defns && !self.ctx.live_defns.contains(name) {
                 continue;
             }
-            if ssa_dispatch && *name == "main" {
+            if ssa_dispatch && *name == "main" && self.ctx.thread_plan.ordered_guards.is_empty() {
                 continue;
+            }
+            let saved_worker = self.current_worker;
+            if txn.is_reactive && !self.ctx.thread_plan.ordered_guards.is_empty() {
+                self.current_worker = self.ctx.thread_plan.effective_worker_of(name);
             }
             if self.ctx.internal_fold_txns.contains(name) {
                 if let Some(info) = self.internal_fold_info(name, &analysis) {
@@ -6166,6 +6173,7 @@ impl LlvmBackend {
                     &mut range_meta,
                 );
             }
+            self.current_worker = saved_worker;
             writeln!(out).ok();
         }
         // Precondition functions (skip callable txns — no ptr)
@@ -8808,6 +8816,9 @@ impl LlvmBackend {
         name: &str,
         analysis: &crate::backend::AnalysisResults,
     ) -> Option<InternalFoldInfo> {
+        if !self.ctx.thread_plan.ordered_guards.is_empty() {
+            return None;
+        }
         let nodes = &analysis.transition_graph.nodes;
         // 2026-10-17 (reactive-only dispatch): "single-node main fold" means
         // one REACTIVE node — callable `txn`s ride along in the graph but are

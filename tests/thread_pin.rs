@@ -155,6 +155,54 @@ fn threaded_main_starts_once_and_balances_the_barriers() {
 }
 
 #[test]
+fn phased_workers_consume_guards_sampled_before_release() {
+    let out = common::scratch_root("thread_pin").join("ordered");
+    let ll = emit_ir("thread_pin_phases.bv", &out);
+    let main = function_body(&ll, "define i32 @main(");
+    let sample = main.find("call void @__briev_sample_worker_guards(").unwrap();
+    let release = main.find("call void @briev_workers_release()").unwrap();
+    let wait = main.find("call void @briev_workers_wait()").unwrap();
+    assert!(sample < release && release < wait);
+    let sampler = function_body(&ll, "define internal void @__briev_sample_worker_guards(");
+    assert_eq!(sampler.matches("call i8 @pre_").count(), 5);
+    for (tick, node) in [
+        ("reactor_tick", "start"),
+        ("reactor_tick_w1", "finish"),
+        ("reactor_tick_w2", "repeat"),
+    ] {
+        let body = function_body(&ll, &format!("define void @{tick}("));
+        assert!(body.contains("load i1, ptr getelementptr"));
+        assert!(body.contains(&format!("call void @txn_{node}(")));
+        assert!(!body.contains("@pre_"));
+        let txn = function_body(&ll, &format!("define void @txn_{node}("));
+        assert!(!txn.contains("@llvm.assume"));
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let binary = out.join("thread_pin_phases");
+    let linked = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args(["build", "--out"])
+        .arg(&out)
+        .arg(root.join("tests/fixtures/thread_pin_phases.bv"))
+        .output()
+        .unwrap();
+    assert!(
+        linked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&linked.stderr)
+    );
+    for (rounds, expected) in [("1", "3"), ("257", "771")] {
+        let run = Command::new("timeout")
+            .args(["-k", "2", "15"])
+            .env("BRIEV_PHASE_ROUNDS", rounds)
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected);
+    }
+}
+
+#[test]
 fn pinned_program_runs_the_secondary_worker_to_completion() {
     let out = common::scratch_root("thread_pin").join("thread_pin_run");
     let ll = emit_ir("thread_pin_smoke.bv", &out);

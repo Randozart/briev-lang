@@ -2395,6 +2395,21 @@ fn codegen(
     let effective_accel_mode = opts
         .accel_mode
         .or_else(|| abv_accel_default(&opts.file_path));
+    if !thread_plan.ordered_guards.is_empty()
+        && (opts.backend != BackendKind::Llvm
+            || opts.shared
+            || opts.library_mode
+            || !tuning_triple.contains("linux")
+            || briev_compiler::conformance::is_bare(std::path::Path::new(&opts.file_path))
+            || has_bootstrap_entry(items)
+            || matches!(
+                effective_accel_mode,
+                Some(briev_compiler::analysis::accel::AccelMode::TryAll
+                    | briev_compiler::analysis::accel::AccelMode::TryAllForce)
+            ))
+    {
+        return Err("ordered worker guards require a hosted native Linux executable with CPU worker bodies. Build for that target or put the dependent nodes on one worker".into());
+    }
     let mut analysis = briev_compiler::backend::analyze_program_with_hir(
         items,
         checked_hir,

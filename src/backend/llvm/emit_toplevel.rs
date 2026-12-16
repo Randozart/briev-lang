@@ -6558,8 +6558,15 @@ impl LlvmBackend {
         self.fun.let_original_types.clear();
         self.fun.last_val_temps.clear();
         self.fun.last_val_types.clear();
-        self.ctx.range_bounds =
-            Self::extract_ranges_with_constants(&txn.contract.pre_condition, &self.ctx.constants);
+        // 2026-12-16 (#270): the release barrier publishes eligibility, not
+        // guard inputs. A body can use the dispatch decision without
+        // reloading the values that the sampler observed before release.
+        let check_live_precondition = self.ctx.thread_plan.ordered_guards.is_empty();
+        self.ctx.range_bounds = if check_live_precondition {
+            Self::extract_ranges_with_constants(&txn.contract.pre_condition, &self.ctx.constants)
+        } else {
+            Default::default()
+        };
         self.ctx.field_to_meta_idx.clear();
         self.ctx.idx_to_field_name.clear();
         for (name, &idx) in &self.ctx.field_index_map {
@@ -7000,7 +7007,7 @@ impl LlvmBackend {
             // inside the loop produces a distinct inttoptr, and LTO can treat
             // a sibling-defn load/store through those pointers as non-aliasing.
             self.preload_state_ptr_fields(out);
-            if !matches!(txn.contract.pre_condition, Expr::Bool(true)) {
+            if check_live_precondition && !matches!(txn.contract.pre_condition, Expr::Bool(true)) {
                 self.emit_precondition_check(out, &txn.contract.pre_condition, "  ");
             }
             // 2026-07-29: Statement reordering removed — proven counterproductive.
@@ -7369,7 +7376,7 @@ impl LlvmBackend {
             );
             self.preload_state_ptr_fields(out);
             self.emit_arena_init(out, "  ");
-            if !matches!(txn.contract.pre_condition, Expr::Bool(true)) {
+            if check_live_precondition && !matches!(txn.contract.pre_condition, Expr::Bool(true)) {
                 self.emit_precondition_check(out, &txn.contract.pre_condition, "  ");
             }
             // Emission loop with guard substitution

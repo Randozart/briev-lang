@@ -1,0 +1,34 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+let phase: Int = 0;
+let total: Int = 0;
+let bound: Int = 0;
+let rounds: Int = get_env_int!("BRIEV_PHASE_ROUNDS");
+
+async node setup [phase == 0][phase == 1] {
+    bound = rounds * 3;
+    phase = 1;
+    term;
+};
+
+async node start [phase == 1][phase == 2] {
+    total = total + 1;
+    phase = 2;
+    term;
+};
+
+async on thread 1 node finish [phase == 2][phase == 3] {
+    total = total + 2;
+    phase = 3;
+    term;
+};
+
+async on thread 2 node report [phase == 3 && total >= bound][true] {
+    endprogram Print#(total);
+};
+
+async on thread 2 node repeat [phase == 3 && total < bound][phase == 1] {
+    phase = 1;
+    term;
+};

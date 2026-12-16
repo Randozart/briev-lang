@@ -248,7 +248,9 @@ impl LlvmBackend {
     /// 2026-12-15 (#256): the former state snapshot was written and never read.
     /// Remove it so unoptimized threaded builds also respect the stack budget.
     pub(crate) fn emit_main(&mut self, out: &mut String, has_wake_triggers: bool) {
-        self.emit_main_header(out, "#0", true);
+        let ordered = !self.ctx.thread_plan.ordered_guards.is_empty();
+        // The ordered main synchronizes through the runtime barriers.
+        self.emit_main_header(out, if ordered { "" } else { "#0" }, true);
         self.emit_state_base(out);
         self.emit_inline_init_stores(out, "%state");
         // 2026-09-07 (init-block phi predecessor fix): a state field's `op
@@ -298,13 +300,20 @@ impl LlvmBackend {
         // worker N's tick would never run and its nodes would never fire. Only
         // an unpinned program may choose the async-phase shape.
         if threaded {
+            if ordered {
+                writeln!(out, "  call void @__briev_sample_worker_guards(ptr %state)").ok();
+            }
             writeln!(out, "  call void @briev_workers_release()").ok();
             writeln!(
                 out,
-                "  call void @reactor_tick(ptr noalias nocapture %state)"
+                "  call void @reactor_tick(ptr {}%state)",
+                if ordered { "" } else { "noalias nocapture " }
             )
             .ok();
             writeln!(out, "  call void @briev_workers_wait()").ok();
+            if ordered {
+                writeln!(out, "  call void @cell_persistent_ticks(ptr %state)").ok();
+            }
         } else if self.has_async_txns && !self.is_lightweight_async {
             // 2026-07-14: Use async phase for async programs
             self.emit_async_phase(out, "%state");

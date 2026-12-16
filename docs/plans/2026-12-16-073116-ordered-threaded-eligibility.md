@@ -82,3 +82,25 @@ Local Kintsugi independently flagged worker zero, guard effects and proof
 invalidation. Its guard-only mutex would still permit a released worker
 to enter its body while another samples guards. A single eligibility
 pass before the existing release barrier supplies the required ordering.
+
+### 2026-12-16 — Native implementation slice
+
+At a051835fd the explicitly pinned scalar handoff still fails the gate.
+Use the normal release and completion barriers and a private module array
+of eligibility bytes. Keep existing native transaction emission, including
+the checked HIR body path, but omit guard re-reads and guard-derived LLVM
+range assumptions for those transaction entry points. Keep fusion and
+internal folds off the ordered path because they may fire a later node
+without its sampled eligibility. Tick persistent cells once after the
+completion barrier. Guards outside the supported side-effect-free forms
+keep their existing refusal when the new boundary would be required.
+Native library and accelerator dispatch have separate entry contracts.
+Evidence directory is `/tmp/briev-ordered-workers.P4YbiH`.
+
+The checked native slice accepts guards on ordinary, unaliased Int and Bool
+state. It requires the sampled guard to remain valid through entry to each
+coactive body. The Q15 inference reactor still needs a way to publish its
+next phase after all coactive workers finish. Its worker-zero body can change
+the phase even when other workers in that phase are eligible. The compiler
+keeps rejecting that shape. A worker barrier before the next tick does not by
+itself preserve guard facts during the current tick.

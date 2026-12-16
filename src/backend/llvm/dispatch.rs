@@ -431,6 +431,7 @@ multi-node SSA loop can honor the gate.",
         has_wake_triggers: bool,
     ) {
         let plan = self.ctx.thread_plan.clone();
+        let ordered = !plan.ordered_guards.is_empty();
         let workers = plan.worker_count.max(1);
         // 2026-11-16 (thread-lane E4): the partition must be total. If the
         // program needs the arena, every worker must own a triple — a missing
@@ -469,8 +470,15 @@ multi-node SSA loop can honor the gate.",
         // and position in the output.
         for (worker, slice) in slices.iter().enumerate() {
             let fn_name = tick_name(worker);
-            let slice_fusable = slice_fusable_pairs(fusable, slice);
-            self.emit_reactor_named(out, slice, &slice_fusable, &fn_name, worker as u32);
+            if ordered {
+                self.emit_ordered_worker(out, slice, &fn_name);
+            } else {
+                let slice_fusable = slice_fusable_pairs(fusable, slice);
+                self.emit_reactor_named(out, slice, &slice_fusable, &fn_name, worker as u32);
+            }
+        }
+        if ordered {
+            self.emit_ordered_guard_sampler(out);
         }
         self.ctx.has_reactor_tick = true;
         self.emit_worker_table(out, &slices);
@@ -505,6 +513,63 @@ multi-node SSA loop can honor the gate.",
         if has_wake_triggers {
             self.emit_wake_metadata(out);
         }
+    }
+
+    /// Ordered dispatch consumes only the decisions published before release.
+    /// Transactions use the normal body emitter with the measured guard as
+    /// their dispatch authority. In particular, a fused body cannot bypass it.
+    fn emit_ordered_worker(
+        &self,
+        out: &mut String,
+        nodes: &[(String, &crate::ast::Transaction)],
+        tick: &str,
+    ) {
+        writeln!(out, "define void @{tick}(ptr %state) {{").ok();
+        writeln!(out, "entry:").ok();
+        for (index, (name, txn)) in nodes.iter().filter(|(_, txn)| txn.is_reactive).enumerate() {
+            if matches!(txn.contract.pre_condition, Expr::Bool(true)) {
+                writeln!(out, "  call void @txn_{name}(ptr %state)").ok();
+                continue;
+            }
+            let slot = self.ctx.thread_plan.ordered_guards[name];
+            writeln!(
+                out,
+                "  %decision{index} = load i1, ptr {}, align 1",
+                self.ordered_guard_slot(slot)
+            ).ok();
+            writeln!(
+                out,
+                "  br i1 %decision{index}, label %fire{index}, label %next{index}\nfire{index}:\n  call void @txn_{name}(ptr %state)\n  br label %next{index}\nnext{index}:"
+            ).ok();
+        }
+        writeln!(out, "  ret void\n}}\n").ok();
+    }
+
+    fn ordered_guard_slot(&self, slot: usize) -> String {
+        let count = self.ctx.thread_plan.ordered_guards.len();
+        format!("getelementptr inbounds ([{count} x i1], ptr @__briev_worker_guards, i64 0, i64 {slot})")
+    }
+
+    /// The release barrier publishes these bytes to workers. The completion
+    /// barrier precedes the next sample, so no worker can still be reading.
+    fn emit_ordered_guard_sampler(&self, out: &mut String) {
+        let guards = &self.ctx.thread_plan.ordered_guards;
+        let mut order: Vec<_> = guards.iter().collect();
+        order.sort_unstable_by_key(|(_, slot)| **slot);
+        writeln!(
+            out,
+            "@__briev_worker_guards = private global [{} x i1] zeroinitializer",
+            guards.len()
+        ).ok();
+        writeln!(out, "define internal void @__briev_sample_worker_guards(ptr %state) {{\nentry:").ok();
+        for (name, &slot) in order {
+            writeln!(
+                out,
+                "  %raw{slot} = call i8 @pre_{name}(ptr %state)\n  %eligible{slot} = trunc i8 %raw{slot} to i1\n  store i1 %eligible{slot}, ptr {}, align 1",
+                self.ordered_guard_slot(slot)
+            ).ok();
+        }
+        writeln!(out, "  ret void\n}}\n").ok();
     }
 
     /// The emitted function-pointer table the runtime pool indexes.
