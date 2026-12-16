@@ -179,3 +179,19 @@ observable effect still constrains the optimizer.
 
 The first delivery for #277 is a proof-based default and a matched
 linked-code comparison. An explicit `inline` spelling remains a proposal.
+
+## Explicit script boundary and formatted output
+
+For #292, an optional file-scope `beginprogram;` marks the first point
+of a one-shot script. Code before the marker consists of genuine module
+declarations. Executable statements and script-local bindings follow it.
+The existing implicit flat-script form and the reactive `[beginprogram]`
+guard keep their current meanings. The explicit boundary is planned.
+
+For #293, formatted `print!` and `println!` evaluate the supplied
+arguments once, from left to right, before writing the outer format.
+Positional and repeated placeholders use the captured values. A print
+inside an argument retains its observable output and occurs before the
+outer print. If an argument exits the program, the outer print has yet
+to start. This ordering is the decided behavior and still needs compiler
+and interpreter coverage. See the [implementation plan](../plans/2026-12-16-121744-script-entry-and-print-decisions.md).
