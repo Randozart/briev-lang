@@ -4656,6 +4656,8 @@ may be unaligned.
 
 **Atomics** carry a trailing ordering word as part of the call (`relaxed`, `acquire`,
 `release`, `bartered`, `seq`); the ordering is a *semantic* argument, not a tuning knob.
+Relaxed atomics still participate in the atomic location's modification order.
+A relaxed `Fence#` establishes no synchronization.
 `AtomicLoadN#`/`AtomicStoreN#` address a narrower word than the operand type, and the
 `*At#` family (`AtomicAddAt#`, `AtomicSubAt#`, `AtomicXchgAt#`, `AtomicCasAt#`) is
 element-addressed: `(buffer, index, value)`, returning the previous value.

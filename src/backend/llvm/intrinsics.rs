@@ -3798,8 +3798,6 @@ fn emit_sysconf(
 // (= acq_rel)/seq. Default (no trailing arg) is seq_cst — backward
 // compatible. The interpreter ignores ordering (single-threaded check
 // mode); the vocabulary words are consumed as markers, never emitted.
-// All use seq_cst ordering. The interpreter does non-atomic loads/stores
-// (correct for single-threaded check mode).
 
 /// 2026-09-06: extract an ordering keyword from `args[i]` when it is an
 /// identifier naming an ordering. Returns None for any other shape —
@@ -3809,11 +3807,9 @@ fn ordering_arg(args: &[Expr], i: usize) -> Option<&'static str> {
         return None;
     };
     match name.as_str() {
-        "relaxed" => Some("unordered"),
-        "acquire" => Some("acquire"),
-        "release" => Some("release"),
-        "bartered" => Some("acq_rel"),
-        "seq" => Some("seq_cst"),
+        "relaxed" | "acquire" | "release" | "bartered" | "seq" => {
+            Some(super::emit_expr::ordering_to_llvm(name))
+        }
         _ => None,
     }
 }
@@ -4236,7 +4232,11 @@ fn emit_fence(
     indent: &str,
 ) -> BTypedRegister {
     let ord = ordering_arg(args, 0).unwrap_or("seq_cst");
-    writeln!(out, "{}fence {}", indent, ord).ok();
+    // A relaxed fence has no synchronization effect. LLVM fences require
+    // acquire, release, acq_rel, or seq_cst.
+    if ord != "monotonic" {
+        writeln!(out, "{}fence {}", indent, ord).ok();
+    }
     writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
     BTypedRegister {
         name: v.to_string(),

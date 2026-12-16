@@ -8008,7 +8008,7 @@ impl LlvmBackend {
     /// 2026-08-13 (Phase 5): whether a struct field is declared `atomic`.
     /// Keyed `<type>.<field>` (registration populated the map from the
     /// parser's structured `atomic_fields` carrier). Returns the LLVM ordering
-    /// string ("seq_cst", "unordered", "acquire", "release", "acq_rel") if
+    /// string ("seq_cst", "monotonic", "acquire", "release", "acq_rel") if
     /// atomic — resolved eagerly to `&'static str` so callers never hold a
     /// borrow into `self.ctx` across mutation.
     pub(crate) fn atomic_field_ordering(
@@ -15036,7 +15036,7 @@ pub(crate) fn member_briev_name(m: &crate::ast::TopLevel) -> &str {
 #[post(term == 1, "total function: always returns a valid ordering string")]
 pub(crate) fn ordering_to_llvm(ordering: &str) -> &'static str {
     match ordering {
-        "relaxed" => "unordered",
+        "relaxed" => "monotonic",
         "acquire" => "acquire",
         "release" => "release",
         "bartered" => "acq_rel",

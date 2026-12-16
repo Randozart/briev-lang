@@ -19,6 +19,31 @@ use std::process::Command;
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 #[test]
+fn relaxed_atomic_operations_build_and_return_the_previous_value() {
+    let source = r#"
+node report [beginprogram][true] {
+    let address: Ptr<Int> = Malloc#(8) as Ptr<Int>;
+    AtomicStore#(address as Int, 1, relaxed);
+    let old: Int = AtomicAdd#(address as Int, 3, relaxed);
+    Fence#(relaxed);
+    println!(old);
+    println!(AtomicLoad#(address as Int, relaxed));
+    Free#(address as Ptr);
+    endprogram 0;
+}
+"#;
+    let name = "relaxed_atomic";
+    let (stdout, status) = build_link_run_argv(name, source, &[]);
+    assert_eq!(status, 0);
+    assert_eq!(stdout, "1\n4\n");
+    let ir = std::fs::read_to_string(scratch_root().join(name).join("relaxed_atomic.ll")).unwrap();
+    assert!(
+        ir.lines().any(|line| line.contains("atomicrmw add") && line.ends_with(" monotonic")),
+        "relaxed RMW must carry LLVM monotonic ordering"
+    );
+}
+
+#[test]
 fn disjoint_reactor_guards_build_and_run_the_tutorial_examples() {
     let examples = [
         (

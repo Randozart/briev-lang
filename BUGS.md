@@ -20056,3 +20056,9 @@ require classification when their bodies are independent.
 The cargo example also exposed a fused-node LLVM width mismatch. Both
 outlined fusion emitters now begin a fresh function context before they
 reuse register names, clearing operand widths from the previous function.
+
+## 2026-12-16 — relaxed atomic ordering (#276)
+
+Relaxed pointer RMW emitted LLVM `unordered`, which is invalid for that
+instruction. Use `monotonic` for relaxed atomics and omit the LLVM fence
+for a relaxed `Fence#`, which does not synchronize.
