@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import gpu: "./gemv_striped.abv";
+
+let a: Float32[256];
+let x: Float32[64];
+let partial: Float32[128];
+
+foreach index in 0..256 { a[index] = (1 + index) as Float32; };
+foreach col in 0..64 { x[col] = (1 + col) as Float32; };
+when gpu.run(&a, &partial, &x) != 0 { endprogram 1; };
+
+foreach row in 0..4 {
+    let total: Float32 = 0.0 as Float32;
+    foreach lane in 0..32 {
+        let c0 = lane + 1;
+        let c1 = lane + 33;
+        let expected = (row * 64 + c0) * c0 + (row * 64 + c1) * c1;
+        let result = partial[row * 32 + lane];
+        when result != (expected as Float32) { endprogram 2; };
+        total += result;
+    }
+    when total != (row * 64 * 2080 + 89440) as Float32 { endprogram 3; };
+    Print#(total as Int);
+};
+endprogram;

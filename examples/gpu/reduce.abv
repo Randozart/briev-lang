@@ -1,3 +1,5 @@
+// The source describes one logical item per stripe. The backend may
+// distribute its reduction across lanes. See docs/architecture/writing-abv-kernels.md.
 // reduce.abv — two-stage partial-sum reduction: W work items each sum a
 // CHUNK-element stripe of x into part[i]; the host combines the W
 // partials. N = 16.7M f32 elements, W = 8192 stripes of 2048. This is

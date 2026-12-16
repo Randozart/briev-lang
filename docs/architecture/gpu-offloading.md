@@ -9,6 +9,9 @@ removed `#gpu` pragma family.
 
 ## Model
 
+See [Writing an ABV kernel](writing-abv-kernels.md) for a counted work set
+and a striped GEMV with a typed host caller.
+
 The PTX and SPIR-V drivers register types before acceleration analysis, then check device intrinsics from the selected kernel bodies. Calls from kernels still resolve against the full program. A host-only helper does not require device support for its intrinsics. Selecting PTX does not turn a host-only `main` into a kernel.
 
 The Vulkan SPIR-V path rejects 8-bit integer representations until it can

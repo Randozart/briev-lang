@@ -1,3 +1,5 @@
+// The source describes one logical item per row, with the column loop
+// inside that item. See docs/architecture/writing-abv-kernels.md.
 // gemv.abv - matrix-vector product: y[i] = sum_k A[i*K + k] * x[k].
 // M = K = 4096 (16.7M multiply-adds). Pure GPU: .abv native, no host script.
 const M: Int = 4096;
