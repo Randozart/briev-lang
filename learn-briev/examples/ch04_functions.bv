@@ -1,13 +1,23 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-// ch04_functions — companion to learn-briev/04-functions.md: defn with
-// contracts [pre][post], term expressions, and recursion.
+// ch04_functions — companion to learn-briev/04-functions.md: inferred
+// returns, Void completion, and recursive defn with a contract.
 import "std/io.bv";
 
-defn double(x: Int) [x >= 0][term == 2 * x] -> Int {
-    term x + x;
-};
+defn double(x: Int) {
+    x * 2
+}
+
+defn double_with_term(x: Int) {
+    term x * 2;
+}
+
+defn complete(ready: Bool) {
+    when ready {
+        term;
+    }
+}
 
 defn fact(n: Int) [n >= 0 && n <= 12][term >= 1] -> Int {
     when n <= 1 {
@@ -17,6 +27,11 @@ defn fact(n: Int) [n >= 0 && n <= 12][term >= 1] -> Int {
 };
 
 node entry [beginprogram][true] {
+    complete(true);
+    complete(false);
+    when double(21) != double_with_term(21) {
+        endprogram 1;
+    }
     Print#(double(21) as String);
     Print#("|");
     Print#(fact(5) as String);
