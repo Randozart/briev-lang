@@ -1,0 +1,106 @@
+# Briev language decisions for the open-issue roadmap
+
+Recorded 2026-12-16 in Europe/Amsterdam. These decisions guide implementation
+of [the open-issue roadmap](../plans/2026-12-16-093604-open-issue-roadmap.md).
+The [execution plan](../plans/2026-12-16-093816-open-issue-execution.md) tracks
+the evidence required for delivery.
+
+## Reactive joins and phase progression
+
+Use `sync<group>` to join the members of a group that fired in the same
+reactor step. Their writes become visible together. A regular `publish` node
+can become eligible at the next guard sample and advance an ordinary phase
+variable. A guard such as `[leftDone && rightDone]` describes what publication
+requires. A group can finish after only one eligible member runs, so a group
+commit alone does not establish both completion flags. Design the guards and
+updates so completion facts describe the current stage.
+
+The phase protocol uses existing nodes, guards, state and `sync<group>`.
+Native ordered dispatch for sync groups is tracked by
+[#273](https://github.com/Randozart/briev-lang/issues/273). Preserve the
+concurrency classification and write-overlap checks when extending the native
+path. See [concurrency and modifiers](concurrency-and-modifiers.md#syncgroup--the-group-barrier).
+
+## Function results and effects
+
+A `defn` may omit its contract and its result annotation. A value tail or
+a value-bearing `term` contributes to result inference. Both of these infer
+`Int`:
+
+```briev
+defn double(x: Int) { x * 2 }
+defn doubleEarly(x: Int) { term x * 2; }
+```
+
+A body with no value site has result `Void`. A bare `term;` exits early from
+that body. Falling through also completes it.
+
+```briev
+defn finishEarly() { term; }
+defn finish() {}
+```
+
+An explicit `-> Void` rejects a value-producing tail. Value returns must
+agree with the function's result type. A tail expression has no final
+semicolon. A block declaration can use its optional trailing semicolon.
+
+The result type describes returned values. Effect rules apply independently.
+A `defn` cannot mutate state outside the call. Audit the existing rules for
+mutable inputs, distinguishing updates to local values from writes visible
+through a caller alias. Use a `txn` or the owning node for caller-visible
+slice writes in design examples.
+
+An unresolved value result is an inference gap. In particular, the legacy
+disagreement between an `Int` at a call site and a `void` backend signature
+does not define the language. See the [implementation reference](agent-reference.md#arrowless-output-inference-2026-10-16-term-semantics-plan-step-6).
+
+## Integer-bound iteration
+
+The proposed shorthand `foreach i in dst.Count#()` iterates indices from
+zero up to, excluding, the bound. Evaluate the bound once and derive the
+same proof facts and empty-range behavior as `0..bound`. Existing iterable
+loops continue to yield elements. The compiler must lower the integer form
+consistently before it is documented as supported. See the
+[iterable protocol](iterable-protocol.md).
+
+## Slices, layout and memory access
+
+Build the proposed borrowed slice surface from existing `&value`, indexing
+and generic syntax. Carry bounds, provenance, lifetime and a read or write
+footprint through calls. Adjacent writable slices require a disjointness
+proof. A physical guarantee must come from the applicable strategy, metadata
+or ABI contract. Values of the same type can have different representations,
+and storage can disappear when no observation or constraint requires it.
+Frame accessors report the properties they expose. See
+[SPEC §2.1](../../spec/SPEC.md#21-types-have-no-canonical-layout).
+
+Use ordinary typed reads and assignments for Briev values. Use `Load#` and
+`Store#` where an address and access width are part of the operation. Derive
+efficient typed lowering and optimize raw operations from alias, memory
+effect and width proofs. Keep the existing atomic intrinsic names and
+ordering vocabulary. The optional `exact defn` spelling in
+[#285](https://github.com/Randozart/briev-lang/issues/285) remains a proposal.
+
+## Software hold laws
+
+In the assignment form `hold doorOpen = true { indicator = true; }`, establish
+`indicator = true` when the guard becomes true, before that active state
+becomes observable, and preserve it while the guard remains true. Reject a
+contradictory write if its path can overlap the active guard. A write on a
+provably exclusive path may set another value. The assignment form describes
+both establishment and preservation. See
+[SPEC §9.4.2](../../spec/SPEC.md#942-static-hold-laws) for implementation status.
+
+## RBV, GPU and tooling
+
+The RBV publishing design uses an optional authored `<head>`, build-time
+`b-markdown`, and opt-in static output. See the
+[RBV publishing plan](../plans/2026-12-15-231249-rbv-document-publishing.md).
+Use existing import and component mechanisms as the starting point for
+shared RBV components. The browser playground needs its own qualified
+execution boundary.
+
+Prepared GPU execution should reuse the existing session shape. Verify
+resident buffers and transfer counts before extending the API or documenting
+a performance claim. Tooling proposals should fit the existing CLI and
+test-runner surfaces. Neither track requires a new language keyword.

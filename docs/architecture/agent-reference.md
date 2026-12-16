@@ -364,6 +364,10 @@ regex; ambiguity = error. `sql"SELECT"` → `Expr::TaggedQuotedLiteral`;
 
 ### Arrowless output inference (2026-10-16, term-semantics plan step 6)
 
+The [language decision record](language-decisions-2026-12-16.md#function-results-and-effects)
+defines the intended Void and inferred-result behavior. The notes below
+describe the October implementation, including its legacy fallback.
+
 A defn/txn with no `-> T` is not untyped: `infer_arrowless_outputs`
 (`src/typechecker/output_inference.rs`) runs at the top of
 `check_program_with_target`, BEFORE the state / `fn_return_types`

@@ -78,6 +78,9 @@ join point. No member's writes are observable until the whole fired group has
 written. This is distinct from `async` (independent completion) and from plain
 sequential (immediate per-node visibility).
 
+See the [reactive join decision](language-decisions-2026-12-16.md#reactive-joins-and-phase-progression)
+for the ordinary publication node and the native dispatch follow-up.
+
 ## The concurrency gate (NO IMPLICIT CONCURRENCY)
 
 The reactor never silently decides whether two reactive nodes may fire
