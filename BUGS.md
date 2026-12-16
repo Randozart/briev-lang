@@ -1,3 +1,11 @@
+## 2026-12-16 — BAD register preservation required body evidence (#299)
+
+The ABI marks callee-saved registers as a calling convention obligation.
+The old check issued a proof even when the body directly overwrote such
+a register. It also accepted unmatched save order and writes over saved
+slots. The checker now tracks the entry value through the selected
+portable body and refuses effects it cannot establish.
+
 ## 2026-12-16 — Native startup flushed subnormal floats (#285)
 
 Clang's executable link installed a process-wide denormal flush mode through

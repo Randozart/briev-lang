@@ -1390,26 +1390,39 @@ mod tests {
     }
 
     #[test]
-    fn preserved_contract_proven_by_callee_saved_property() {
-        let src = "section .text\nglobal _start\n_start: [r10 preserved]\n    \
-                   mov r10, 5\n    ret\n";
-        let x86 = lower_ok(src, "x86_64");
-        assert!(x86.contains("proven: callee-saved"), "{}", x86);
+    fn preservation_requires_evidence_from_the_body() {
+        let direct = "_start: [r10 preserved]\n    mov r10, 5\n    ret\n";
+        let err = generate(direct, "x86_64").unwrap_err();
+        assert!(err.contains("not restored"), "{err}");
+        let alias = "alias output = r10\n_start: [r10 preserved]\n    mov output, 5\n    ret\n";
+        let err = generate(alias, "x86_64").unwrap_err();
+        assert!(err.contains("not restored"), "{err}");
+        for body in [
+            "nop\n    ret",
+            "push r10\n    mov r10, 5\n    pop r10\n    ret",
+            "push2 r10, r0\n    mov r10, 5\n    pop2 r0, r10\n    ret",
+        ] {
+            let source = format!("_start: [r10 preserved]\n    {body}\n");
+            let asm = lower_ok(&source, "x86_64");
+            assert!(asm.contains("entry value reaches the return"), "{asm}");
+        }
     }
 
     #[test]
-    fn preserved_caller_saved_needs_push_pop_pairing() {
-        let ok = "_start: [r0 preserved]\n    push r0\n    mov r0, 1\n    pop r0\n    \
-                  ret\n";
+    fn preservation_does_not_count_saves_without_checking_effects() {
+        let ok = "_start: [r0 preserved]\n    push r0\n    mov r0, 1\n    pop r0\n    ret\n";
         lower_ok(ok, "x86_64");
-        let bad = "_start: [r0 preserved]\n    mov r0, 1\n    ret\n";
-        let err = generate(bad, "x86_64").unwrap_err();
-        assert!(
-            err.contains("unproven") && err.contains("caller-saved"),
-            "{}",
-            err
-        );
-        assert!(err.contains("push r0"), "error must state the fix: {}", err);
+        for body in [
+            "mov r0, 1\n    ret",
+            "push r0\n    mov r0, 1\n    ret\n    pop r0",
+            "push2 r0, r1\n    mov r0, 1\n    pop2 r0, r1\n    ret",
+            "push r0\n    store r1, sp\n    pop r0\n    ret",
+            "push r0\n    mov r0, 1\n    jmp .done\n    pop r0\n.done:\n    ret",
+        ] {
+            let source = format!("_start: [r0 preserved]\n    {body}\n");
+            let err = generate(&source, "x86_64").unwrap_err();
+            assert!(err.contains("unproven") && err.contains("push r0"), "{err}");
+        }
     }
 
     #[test]
@@ -1727,13 +1740,12 @@ mod appgrade_tests {
     }
 
     #[test]
-    fn callee_saved_fp_detected_on_aarch64() {
-        // f8 is d8 on aarch64 = callee-saved; f0 is caller-saved.
-        let ok = "g: [f8 preserved]\n    fmov f8, f0\n    ret\n";
+    fn floating_register_preservation_requires_body_evidence() {
+        let ok = "g: [f8 preserved]\n    fmov f0, f1\n    ret\n";
         lower_ok(ok, "aarch64");
-        let bad = "g: [f0 preserved]\n    fmov f0, f1\n    ret\n";
+        let bad = "g: [f8 preserved]\n    fmov f8, f0\n    ret\n";
         let err = generate(bad, "aarch64").unwrap_err();
-        assert!(err.contains("caller-saved"), "{}", err);
+        assert!(err.contains("not restored"), "{err}");
     }
 }
 
@@ -1878,11 +1890,10 @@ mod phase_c_tests {
         let preserved = source.replace("[frame: 0]", "[r10 preserved]");
         let err = generate(&preserved, "x86_64").expect_err("raw register effects are unknown");
         assert!(err.contains("unproven"), "{err}");
-        let err = generate(&preserved, "aarch64").expect_err("default-site register proof");
-        assert!(
-            err.contains("default site row") && err.contains("unproven"),
-            "{err}"
-        );
+        let default = lower_ok(&preserved, "aarch64");
+        assert!(default.contains("entry value reaches the return"), "{default}");
+        let destructive = preserved.replace("    nop", "    mov r10, 1");
+        assert!(generate(&destructive, "aarch64").unwrap_err().contains("not restored"));
     }
 
     #[test]

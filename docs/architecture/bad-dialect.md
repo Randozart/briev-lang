@@ -25,7 +25,7 @@ unused. Pins and physical-register bindings are not flagged.
 section .text
 global _start
 
-_start: [r10 preserved]
+_start:
     addr r4, msg               // rsi = buffer address (universal op)
     mov r5, 1                  // rdi = fd
     mov r2, 16                 // rdx = len
@@ -446,11 +446,13 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
 
 ## Contracts
 
-- `[rN preserved]` — **proven** when `rN` is callee-saved on the
-  target (config property), or when the body carries balanced
-  `push rN`/`pop rN` pairs. Caller-saved without pairing is a loud error
-  stating the fix. Proven contracts are emitted as comments into the `.s`
-  — the proof trail rides the artifact.
+- `[rN preserved]` proves that the register's entry value reaches the
+  explicit return. The proof follows known portable instructions and ordered
+  stack saves, including register destinations and implicit ISA writes.
+  An ABI register classification declares a calling convention obligation.
+  A destructive write needs a proven restoration. Branches, calls and
+  potential writes to saved slots currently produce an unproven diagnostic.
+  A successful proof appears as a comment in the emitted assembly.
 - `[rN valid]` — proven when `rN` maps on the target. (Full pointer
   validity proofs deferred.)
 - **Positional groups**: a single bracket group is the postcondition
@@ -465,9 +467,8 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
   checked; constant folding lands with the comptime pass.
 - `[frame: N]` also tracks direct `sub sp, sp, imm` / `add sp, sp, imm`
   displacement, not only push/pop discipline.
-- A selected portable default site row participates in the frame check.
-  Register preservation across a nonempty default row requires a body
-  effects proof and is currently reported as unproven.
+- A selected portable default site row participates in both body checks
+  at its emitted position.
   A selected raw target row leaves frame and register preservation
   unproven because its stack and register effects are unknown.
 - Label-level (`name: [c] [c]`) and inline (`[expr]`

@@ -382,8 +382,7 @@ pub enum BadOperand {
 /// `[r0 valid]` are the special forms.
 #[derive(Debug, Clone)]
 pub enum BadContractPred {
-    /// `[r0 preserved]` — proven via callee-saved status or verified
-    /// push/pop pairing.
+    /// `[r0 preserved]` — the checked body must return the entry value.
     Preserved(String),
     /// `[r0 valid]` — register is mapped on the target (full pointer
     /// proofs deferred; documented in bad-dialect.md).

@@ -931,7 +931,14 @@ impl<'a> Lowerer<'a> {
             })
             .collect();
         self.push_line(&format!("{}:", self.canonical_label(&l.name)));
-        let proven = contracts::check_label_contracts(l, self.regs, &self.family, &mut self.errors);
+        let ctx = contracts::Ctx {
+            regs: self.regs,
+            isa: self.isa,
+            aliases: &self.aliases,
+            family: &self.family,
+            label: &l.name,
+        };
+        let proven = contracts::check_label_contracts(l, &ctx, &mut self.errors);
         for note in &proven {
             self.push_line(&format!(
                 "{} {}",
@@ -1276,7 +1283,14 @@ impl<'a> Lowerer<'a> {
         env: &HashMap<String, Bound>,
         depth: usize,
     ) -> Result<(), String> {
-        contracts::check_inline_contract(instr, self.regs, &self.family, &mut self.errors);
+        let ctx = contracts::Ctx {
+            regs: self.regs,
+            isa: self.isa,
+            aliases: &self.aliases,
+            family: &self.family,
+            label: "",
+        };
+        contracts::check_inline_contract(instr, &ctx, &mut self.errors);
 
         // 0. Mnemonic aliases (`Move` → `mov`): canonicalize once, then
         // every later stage sees the core name.
