@@ -2008,18 +2008,6 @@ fn parse_and_check_with_abv(
     Ok((items, universe))
 }
 
-fn lex(source: &str) -> Result<Vec<(Token, std::ops::Range<usize>)>, String> {
-    use logos::Logos;
-    let mut lexer = Token::lexer(source);
-    let mut tokens = Vec::new();
-    while let Some(result) = lexer.next() {
-        let token = result.map_err(|_| "lex error".to_string())?;
-        let span = lexer.span();
-        tokens.push((token, span));
-    }
-    Ok(tokens)
-}
-
 pub fn lex_for_path(
     file_path: &str,
     source: &str,
@@ -2028,7 +2016,7 @@ pub fn lex_for_path(
         crate::layout::layout_process(source)
             .map_err(|e| format!("{}: formatted-source error: {}", file_path, e))
     } else {
-        lex(source)
+        crate::lexer::tokenize(source).map_err(|error| format!("{file_path}: {error}"))
     }
 }
 

@@ -7643,6 +7643,14 @@ mod tests {
     }
 
     #[test]
+    fn render_body_preserves_unicode_and_html_punctuation() {
+        let markup =
+            r#"<button title="}" class={count > 0} b-trigger:click="go">Go ↗ • Éditor’s choice</button><!-- } -->"#;
+        let rb = parse_render_block(&format!("render Reader {{ {markup} }};"));
+        assert_eq!(rb.view_html, markup);
+    }
+
+    #[test]
     fn test_parse_render_struct() {
         let rb = parse_render_block("render Foo { <div>Hello</div> };");
         assert_eq!(rb.struct_name, "Foo");

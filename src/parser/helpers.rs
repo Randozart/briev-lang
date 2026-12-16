@@ -1053,6 +1053,12 @@ impl<'a> Parser<'a> {
     /// text sliced from the source between `{` and the matching `}`.
     /// Advances the parser position past the closing `}`.
     pub fn read_html_body(&mut self) -> Result<String, SyntaxError> {
+        if let Some((Token::RenderMarkup, span)) = self.peek_with_span() {
+            let raw = self.source[span.clone()].trim().to_string();
+            self.advance();
+            self.expect(Token::RBrace)?;
+            return Ok(raw);
+        }
         // Position of the first token after '{' — this is where HTML starts
         let start = self
             .peek_with_span()

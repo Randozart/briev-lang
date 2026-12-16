@@ -5164,6 +5164,8 @@ render Counter {
 ```
 
 `render Name { ... }` is the sole attachment form. The compiler resolves whether `Name` is a struct, type, obj, or cell and applies the relevant visibility/lifecycle rules.
+The body is UTF-8 markup. Preserve its text, including non-ASCII characters.
+Braces in quoted HTML attributes and HTML comments belong to the markup.
 
 ### 21.3 Components
 

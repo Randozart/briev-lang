@@ -1,3 +1,9 @@
+## 2026-12-16 — Unicode in RBV render attachments (#266)
+
+The Briev lexer used to tokenize the contents of render attachments and
+reject valid Unicode markup. The shared lexer now passes the raw markup
+span to the parser and reports source locations for invalid Briev tokens.
+
 ## 2026-12-15 — Standalone script macro calls
 
 The top-level parser rejected `println!();` before the print and script plugins

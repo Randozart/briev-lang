@@ -263,6 +263,9 @@ pub enum Token {
     #[token("render")]
     Render,
 
+    /// Opaque UTF-8 markup from a brace-delimited render attachment.
+    RenderMarkup,
+
     /// 2026-09-23 (fab plan): the physical-layout section —
     /// `fab { board 30mm x 20mm; place u1 @ (20mm, 10mm); }`.
     #[token("fab")]
@@ -732,6 +735,7 @@ impl std::fmt::Display for Token {
             Token::Obj => write!(f, "obj"),
             Token::Struct => write!(f, "struct"),
             Token::Render => write!(f, "render"),
+            Token::RenderMarkup => write!(f, "render markup"),
             Token::Fab => write!(f, "fab"),
             Token::Enum => write!(f, "enum"),
             Token::Trg => write!(f, "trg"),
@@ -1455,22 +1459,118 @@ fn decode_unicode(chars: &mut std::str::Chars) -> char {
 /// and other programmatic use outside the compile pipeline.
 pub fn tokenize(source: &str) -> Result<Vec<(Token, std::ops::Range<usize>)>, String> {
     let mut lexer = Token::lexer(source);
-    let mut tokens = Vec::new();
+    let mut tokens: Vec<(Token, std::ops::Range<usize>)> = Vec::new();
     while let Some(result) = lexer.next() {
-        let token = result.map_err(|_| {
-            let at = lexer.span().start;
-            let line = source[..at].lines().count();
-            format!("lex error at byte {at} (line {line})")
-        })?;
+        let token = result.map_err(|_| lex_location(source, lexer.span().start, "lex error"))?;
         let span = lexer.span();
+        let render_body = token == Token::LBrace
+            && matches!(tokens.as_slice(), [.., (Token::Render, _), (_, name)]
+                if render_name_spelling(&source[name.clone()]));
+        let body_start = span.end;
         tokens.push((token, span));
+        if render_body {
+            let end = render_markup_end(lexer.remainder()).ok_or_else(|| {
+                lex_location(
+                    source,
+                    body_start - 1,
+                    "unterminated render block, expected '}'",
+                )
+            })?;
+            tokens.push((Token::RenderMarkup, body_start..body_start + end));
+            lexer.bump(end);
+        }
     }
     Ok(tokens)
+}
+
+fn lex_location(source: &str, at: usize, message: &str) -> String {
+    let prefix = &source[..at];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    format!("{message} at line {line}, column {column}")
+}
+
+fn render_name_spelling(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name == "$!"
+        || (bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b"_#$".contains(&b))
+            && bytes.all(|b| b.is_ascii_alphanumeric() || b"_#$".contains(&b)))
+}
+
+/// 2026-12-16 (#266): Briev's quotes and comments have no lexical meaning
+/// inside HTML. Skip HTML comments and tags as units so a brace in a quoted
+/// attribute cannot close the attachment. Balance braces in markup text.
+fn render_markup_end(body: &str) -> Option<usize> {
+    let mut offset = 0;
+    let mut depth = 1;
+    while let Some(next) = body[offset..].find(['<', '{', '}']) {
+        offset += next;
+        match body.as_bytes()[offset] {
+            b'<' => offset += render_tag_len(&body[offset..]).unwrap_or(1),
+            b'{' => {
+                depth += 1;
+                offset += 1;
+            }
+            _ => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(offset);
+                }
+                offset += 1;
+            }
+        }
+    }
+    None
+}
+
+fn render_tag_len(markup: &str) -> Option<usize> {
+    if let Some(comment) = markup.strip_prefix("<!--") {
+        return comment.find("-->").map(|end| end + 7);
+    }
+    let first = *markup.as_bytes().get(1)?;
+    if !first.is_ascii_alphabetic() && !matches!(first, b'/' | b'!') {
+        return None;
+    }
+    let mut quote = None;
+    let mut braces = 0;
+    for (index, byte) in markup.bytes().enumerate().skip(1) {
+        match (quote, byte) {
+            (Some(open), close) if open == close => quote = None,
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (None, b'{') => braces += 1,
+            (None, b'}') if braces > 0 => braces -= 1,
+            (None, b'>') if braces == 0 => return Some(index + 1),
+            (None, b'<') if braces == 0 => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
 mod consumptive_tests {
     use super::*;
+
+    #[test]
+    fn render_markup_does_not_hide_source_errors() {
+        let error = tokenize("render Reader { <p>↗</p> }\nlet n = ↗;").unwrap_err();
+        assert_eq!(error, "lex error at line 2, column 9");
+        let error = tokenize("render Reader { <p>↗</p>").unwrap_err();
+        assert!(error.contains("unterminated render block"), "{error}");
+        assert!(error.contains("line 1, column 15"), "{error}");
+    }
+
+    #[test]
+    fn contextual_render_identifier_keeps_ordinary_expression_tokens() {
+        let tokens = tokenize("defn f(render: Int) -> Int { term render + { 1 }; }").unwrap();
+        assert!(
+            tokens
+                .iter()
+                .all(|(token, _)| *token != Token::RenderMarkup)
+        );
+    }
 
     #[test]
     fn test_consumptive_tokens_lex_longest_match() {
