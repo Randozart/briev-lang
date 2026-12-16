@@ -2649,6 +2649,7 @@ fn codegen(
                 .with_analysis(analysis);
             // 2026-08-11 (view wiring): view-bound fields are observability —
             // the DOM consumes them, so dead-field elimination must keep them.
+            b.ctx.browser_frames = !view_bindings.is_empty();
             b.ctx.view_bound_fields = view_signals.clone();
             b.ctx.collection_iterables = collection_iterables.clone();
             // Apply target config if available

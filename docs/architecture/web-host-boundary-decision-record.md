@@ -394,3 +394,19 @@ Use ASCII delimiters for safe slicing and bound input before scanning.
 `std/web/controls.bv` provides `link_https(id, url)` for existing anchors.
 It rejects credentials and non-HTTPS destinations. Applications still own
 origin and path policy. Build links from a fixed origin and validated fields.
+
+### Mounted nodes and browser frames (2026-12-16)
+
+Mount expansion qualifies the contract and body of each member while
+preserving its firing mode. A top-level node or transaction referring to
+a named mount's field uses the same slot as the view. A field used only
+by the guard still needs storage, even without a DOM binding.
+
+For reactive WebAssembly output, the host calls `render_frame` once per
+animation frame. Each frame samples eligibility and dispatches through
+the individual node functions so each commit flushes its own writes.
+The browser may suspend frames in background tabs. A DOM event invokes
+its handler immediately, and later frames observe the resulting state.
+A transient value overwritten before sampling need not be observed.
+The thermal monitor's CSS animation supplies replay samples independently
+of this reactor clock. No timer or application rule is built into the host.

@@ -1,0 +1,27 @@
+// The first sensor's hidden threshold is used only by the external node.
+obj Sensor {
+    reading: Int;
+    limit: Int;
+    alarm: Bool;
+
+    txn advance [reading < 75][reading == 82] {
+        reading = 82;
+        term;
+    }
+}
+
+render Sensor {
+    <p b-text="reading"></p>
+    <output b-show="alarm">Latched</output>
+    <button b-trigger:click="advance">Next sample</button>
+}
+
+let station: Sensor = Sensor { reading: 61, limit: 75, alarm: false };
+let spare: Sensor = Sensor { reading: 61, limit: 90, alarm: false };
+
+node latch [station.reading >= station.limit && !station.alarm][station.alarm] {
+    station.alarm = true;
+    term;
+}
+
+<view><station /><spare /></view>

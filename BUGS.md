@@ -279,7 +279,7 @@ The GPU driver rejected host-only prelude calls before kernel selection. Validat
 
 After the memory stub gained filesystem dependencies, both preludes pulled Result.unwrap into option.bv and syscall constants back into syscall.bv. Require an explicit memory module import instead. The active-source conformance sweep checks both affected modules.
 
-## 2026-12-14 — Rendered Briev loses component node dispatch (OPEN)
+## 2026-12-14 — Rendered Briev loses component node dispatch (FIXED 2026-12-16)
 
 Found while building the [README thermal monitor](examples/readme/thermal-monitor.rbv).
 [SPEC §21.4](spec/SPEC.md#214-directives) describes reactive component nodes as
@@ -336,13 +336,18 @@ node latch [station.reading >= 75 && !station.alarm][station.alarm] {
 
 Building that variation exits 101 and reports
 `field access '.reading' on non-struct type 'Int' reached codegen`. The two
-variants share a reproducer. Their underlying causes have yet to be established.
+variants share a reproducer. The original observations above describe the failing baseline.
 
 A regression check should click **Next sample** and observe both 82 and the
 visible latch for the member-node case. The top-level case needs a separate
 check for qualified field reads and writes through the mounted instance.
-The README example currently latches the alarm in the transactions that
-update the reading and threshold.
+The mount pass previously rebuilt all members as callable transactions and
+left qualified fields pointing at an already consumed object. The browser
+frame also had no live tick for the emitted reactor. Mounts now retain node
+identity, direct field accesses in top-level transitions use the corresponding
+state slots, and the web backend emits a frame tick that calls the nodes with
+their own commit context. The README monitor uses one latch node.
+Run `cargo test --test rbv_nodes` for the WASM regression cases.
 
 ## 2026-12-13 — two compiler defects surfaced by the scratch-path sweep (OPEN, pre-existing)
 

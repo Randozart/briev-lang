@@ -9,20 +9,21 @@ obj Monitor {
     alarm: Bool;
     playing: Bool;
 
+    // The reactor checks this guard each frame, after either input changes.
+    node latch [reading >= limit && !alarm][alarm] {
+        alarm = true;
+        term;
+    }
+
+    // Next sample and the replay clock both request one new reading.
     txn advance [true][sample >= 0 && sample <= 2] {
         sample = match sample { 0 => 1, 1 => 2, _ => 0 };
         reading = match sample { 1 => 82, 2 => 68, _ => 61 };
-        when reading >= limit {
-            alarm = true;
-        }
         term;
     }
 
     txn set_limit(value: Int) [value >= 55 && value <= 90][limit == value] {
         limit = value;
-        when reading >= limit {
-            alarm = true;
-        }
         term;
     }
 

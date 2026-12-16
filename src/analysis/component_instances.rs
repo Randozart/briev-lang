@@ -133,7 +133,10 @@ pub fn expand_component_instances(
         // A fragment with no state fields is a static view fragment — a single
         // empty spec (the view layer mounts it shared, 2b1 behavior). A static
         // container (`render Root`) needs no obj of its own.
-        if refs.fields.is_empty() && refs.txns.is_empty() {
+        if refs.fields.is_empty()
+            && refs.txns.is_empty()
+            && !obj_defs.get(component).is_some_and(ObjInfo::has_nodes)
+        {
             plan.mounts.insert(
                 component.clone(),
                 vec![MountSpec {
@@ -181,6 +184,43 @@ pub fn expand_component_instances(
     Ok(plan)
 }
 
+/// A consumed instance no longer has a struct address. Resolve its direct
+/// field reads and writes to the same typed slots as the view, including
+/// fields used only by the reactor. Ordinary objects keep field expressions.
+fn resolve_mounted_fields(
+    items: &mut [TopLevel],
+    mounted: &HashMap<&str, &HashMap<String, Type>>,
+) -> HashMap<String, HashSet<String>> {
+    let mut used = HashMap::<String, HashSet<String>>::new();
+    if mounted.is_empty() {
+        return used;
+    }
+    for item in items {
+        let TopLevel::Transaction(txn) = item else {
+            continue;
+        };
+        let locals = crate::analysis::provenance::collect_local_names(&txn.body, &txn.parameters);
+        crate::ast::visit_mut::walk_transaction(txn, &mut |expr| {
+            let Expr::Field(base, field) = expr else {
+                return;
+            };
+            let Expr::Identifier(name) = base.as_ref() else {
+                return;
+            };
+            if locals.contains(name)
+                || !mounted
+                    .get(name.as_str())
+                    .is_some_and(|slots| slots.contains_key(field))
+            {
+                return;
+            }
+            used.entry(name.clone()).or_default().insert(field.clone());
+            *expr = Expr::Identifier(format!("{name}.{field}"));
+        });
+    }
+    used
+}
+
 /// 2026-08-12 (2b3) / 2026-10-07 (member-txn-on-plain-obj-var): apply the
 /// instance specs — a `render`-backed instance routes through its fragment; a
 /// plain top-level obj var (no `render`) routes through the view's bare-name
@@ -198,6 +238,12 @@ fn apply_instance_specs(
     view_html: &str,
     plan: &mut ComponentInstancePlan,
 ) -> Result<(), String> {
+    let mounted = instance_infos
+        .iter()
+        .filter(|(_, component, ..)| render_blocks.contains_key(component))
+        .map(|(name, component, ..)| (name.as_str(), &obj_defs[component].slots))
+        .collect();
+    let external_fields = resolve_mounted_fields(items, &mounted);
     for (var_name, component, literal, init_expr) in instance_infos {
         let Some(obj) = obj_defs.get(component) else {
             continue;
@@ -221,8 +267,10 @@ fn apply_instance_specs(
             build_plain_var_instance(items, obj, &refs, &(var_name, component, literal), plan)?;
             continue;
         };
-        let refs = collect_fragment_refs(fragment_html);
-        if refs.fields.is_empty() && refs.txns.is_empty() {
+        let mut refs = collect_fragment_refs(fragment_html);
+        refs.fields
+            .extend(external_fields.get(var_name).into_iter().flatten().cloned());
+        if refs.fields.is_empty() && refs.txns.is_empty() && !obj.has_nodes() {
             continue;
         }
         build_instance_spec(items, obj, &refs, &(var_name, component, literal), plan)?;
@@ -866,8 +914,8 @@ fn instance_slot_set(
     prefix: &str,
 ) -> HashSet<String> {
     let mut slots: HashSet<String> = refs.fields.clone();
-    for (name, member) in &obj.member_txns {
-        if refs.txns.contains(name) || txn_references_fields(member, &refs.fields) {
+    for member in obj.member_txns.values() {
+        if needs_variant(member, refs) {
             collect_txn_slots(member, &obj.slots, &mut slots);
         }
     }
@@ -887,15 +935,34 @@ fn instance_slot_set(
     slots
 }
 
-/// Add every obj slot an obj member's body/contract references to `out`.
-fn collect_txn_slots(txn: &Transaction, slots: &HashMap<String, Type>, out: &mut HashSet<String>) {
-    let mut hits = HashSet::new();
-    for stmt in &txn.body {
-        stmt_vars(stmt, &mut hits);
+impl ObjInfo {
+    fn has_nodes(&self) -> bool {
+        self.member_txns.values().any(|member| member.is_reactive)
     }
-    expr_vars(&txn.contract.pre_condition, &mut hits);
-    expr_vars(&txn.contract.post_condition, &mut hits);
-    out.extend(hits.into_iter().filter(|f| slots.contains_key(f)));
+}
+
+/// A node can be enabled by other members even when its slots are hidden.
+fn needs_variant(txn: &Transaction, refs: &FragmentRefs) -> bool {
+    if txn.is_reactive || refs.txns.contains(&txn.name) {
+        return true;
+    }
+    let mut referenced = false;
+    crate::ast::visit::walk_transaction(txn, &mut |expr| {
+        if let Expr::Identifier(id) = expr {
+            referenced |= refs.fields.contains(id);
+        }
+    });
+    referenced
+}
+
+fn collect_txn_slots(txn: &Transaction, slots: &HashMap<String, Type>, out: &mut HashSet<String>) {
+    crate::ast::visit::walk_transaction(txn, &mut |expr| {
+        if let Expr::Identifier(id) = expr {
+            if slots.contains_key(id) {
+                out.insert(id.clone());
+            }
+        }
+    });
 }
 
 /// Build per-mount variants of the obj's member txns that write the
@@ -916,7 +983,7 @@ fn build_txn_variants(
     let mut members: Vec<(String, Transaction)> = obj
         .member_txns
         .iter()
-        .filter(|(name, t)| refs.txns.contains(*name) || txn_references_fields(t, &refs.fields))
+        .filter(|(_, t)| needs_variant(t, refs))
         .map(|(name, t)| (name.clone(), t.clone()))
         .collect();
     // 2026-08-23 (bugfix, determinism): member_txns is a HashMap — sort the
@@ -925,288 +992,23 @@ fn build_txn_variants(
     members.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, mut t) in members {
         let variant_name = format!("{}_{}", name, suffix);
-        // for_each keeps the body-rewrite single-level for Praetor.
-        t.body
-            .iter_mut()
-            .for_each(|stmt| rewrite_stmt(stmt, qualifier));
-        let pre = rewrite_expr(&t.contract.pre_condition, qualifier);
-        let post = rewrite_expr(&t.contract.post_condition, qualifier);
-        // 2026-08-12 (2b3): preserve the member's signature — a member with
-        // parameters (b-bind:value route) keeps them on the variant.
-        let new_txn = Transaction {
-            name: variant_name.clone(),
-            is_reactive: false,
-            is_async: false,
-            type_params: t.type_params,
-            parameters: t.parameters,
-            output_type: t.output_type,
-            outputs: t.outputs,
-            contract: crate::ast::Contract {
-                pre_condition: pre,
-                post_condition: post,
-                watchdog: None,
-                explicit: true,
-                post_authority: false,
-                span: None,
-            },
-            body: t.body,
-            metadata: t.metadata,
-            derivation: t.derivation,
-            modifiers: t.modifiers,
-            span: None,
-            variadic_param: t.variadic_param,
-            doc: None,
-        };
-        items.push(TopLevel::Transaction(new_txn));
+        // A mount changes slot addresses and the symbol, never the firing
+        // mode. Keep the original contract, modifiers and source location.
+        let locals = crate::analysis::provenance::collect_local_names(&t.body, &t.parameters);
+        crate::ast::visit_mut::walk_transaction(&mut t, &mut |expr| {
+            if let Expr::Identifier(id) = expr {
+                if !locals.contains(id) {
+                    if let Some(slot) = qualifier(id) {
+                        *id = slot;
+                    }
+                }
+            }
+        });
+        t.name = variant_name.clone();
+        items.push(TopLevel::Transaction(t));
         variants.insert(name, variant_name);
     }
     variants
-}
-
-/// Whether a transaction's body/contract references any of the given fields.
-fn txn_references_fields(t: &Transaction, fields: &std::collections::HashSet<String>) -> bool {
-    let mut hits = std::collections::HashSet::new();
-    for stmt in &t.body {
-        stmt_vars(stmt, &mut hits);
-    }
-    expr_vars(&t.contract.pre_condition, &mut hits);
-    expr_vars(&t.contract.post_condition, &mut hits);
-    fields.iter().any(|f| hits.contains(f))
-}
-
-/// Collect the identifiers a statement references.
-fn stmt_vars(stmt: &Statement, out: &mut std::collections::HashSet<String>) {
-    match stmt {
-        Statement::Let { expr, .. } => {
-            if let Some(e) = expr {
-                expr_vars(e, out);
-            }
-        }
-        Statement::Assign(l, r) => {
-            expr_vars(l, out);
-            expr_vars(r, out);
-        }
-        Statement::ArrowAssign { target, value, .. } => {
-            if let Some(t) = target {
-                expr_vars(t, out);
-            }
-            expr_vars(value, out);
-        }
-        Statement::Guarded(c, b) => {
-            expr_vars(c, out);
-            for s in b.iter() {
-                stmt_vars(s, out);
-            }
-        }
-        Statement::Gate(c) => expr_vars(c, out),
-        Statement::Block(b) => {
-            for s in b.iter() {
-                stmt_vars(s, out);
-            }
-        }
-        Statement::Foreach { body, .. } => {
-            for s in body.iter() {
-                stmt_vars(s, out);
-            }
-        }
-        Statement::Expression(e) => expr_vars(e, out),
-        Statement::Term(Some(e))
-        | Statement::EndProgram(Some(e))
-        | Statement::Rollback(Some(e))
-        | Statement::Tail(e) => expr_vars(e, out),
-        _ => {}
-    }
-}
-
-/// Collect the identifiers an expression references.
-fn expr_vars(e: &Expr, out: &mut std::collections::HashSet<String>) {
-    match e {
-        Expr::Identifier(name) => {
-            out.insert(name.clone());
-        }
-        Expr::BinaryOp(_, l, r) => {
-            expr_vars(l, out);
-            expr_vars(r, out);
-        }
-        Expr::UnaryOp(_, i) => expr_vars(i, out),
-        Expr::Field(o, _) => expr_vars(o, out),
-        Expr::MethodCall(o, _, args, _) => {
-            expr_vars(o, out);
-            for a in args.iter() {
-                expr_vars(a, out);
-            }
-        }
-        Expr::Index(o, i) => {
-            expr_vars(o, out);
-            expr_vars(i, out);
-        }
-        Expr::Call(_, args, _) => {
-            for a in args.iter() {
-                expr_vars(a, out);
-            }
-        }
-        Expr::List(es) | Expr::Tuple(es) => {
-            for x in es.iter() {
-                expr_vars(x, out);
-            }
-        }
-        Expr::AddrOf(i)
-        | Expr::Deref(i)
-        | Expr::Consume(i)
-        | Expr::Await(i)
-        | Expr::Within(i, _) => expr_vars(i, out),
-        Expr::Block(ss) => {
-            for s in ss.iter() {
-                stmt_vars(s, out);
-            }
-        }
-        Expr::If(c, t, f) => {
-            expr_vars(c, out);
-            expr_vars(t, out);
-            if let Some(f) = f {
-                expr_vars(f, out);
-            }
-        }
-        Expr::Match(subject, arms) => {
-            expr_vars(subject, out);
-            for arm in arms.iter() {
-                if let Some(g) = &arm.guard {
-                    expr_vars(g, out);
-                }
-                expr_vars(&arm.body, out);
-            }
-        }
-        Expr::StructLiteral { fields, .. } => {
-            for (_, f) in fields.iter() {
-                expr_vars(f, out);
-            }
-        }
-        Expr::Reflect(recv, _, _) => expr_vars(recv, out),
-        Expr::Cast(e, _) | Expr::IsType(e, _) => expr_vars(e, out),
-        _ => {}
-    }
-}
-
-/// Rewrite a statement's identifiers via the qualifier.
-fn rewrite_stmt(stmt: &mut Statement, qualifier: &dyn Fn(&str) -> Option<String>) {
-    match stmt {
-        Statement::Let { expr, .. } => {
-            if let Some(e) = expr {
-                rewrite_expr_mut(e, qualifier);
-            }
-        }
-        Statement::Assign(lhs, rhs) => {
-            rewrite_expr_mut(lhs, qualifier);
-            rewrite_expr_mut(rhs, qualifier);
-        }
-        Statement::ArrowAssign { target, value, .. } => {
-            if let Some(t) = target {
-                rewrite_expr_mut(t, qualifier);
-            }
-            rewrite_expr_mut(value, qualifier);
-        }
-        Statement::Guarded(cond, body) => {
-            rewrite_expr_mut(cond, qualifier);
-            for s in body.iter_mut() {
-                rewrite_stmt(s, qualifier);
-            }
-        }
-        Statement::Gate(cond) => rewrite_expr_mut(cond, qualifier),
-        Statement::Block(body) => {
-            for s in body.iter_mut() {
-                rewrite_stmt(s, qualifier);
-            }
-        }
-        Statement::Foreach { body, .. } => {
-            for s in body.iter_mut() {
-                rewrite_stmt(s, qualifier);
-            }
-        }
-        Statement::Expression(e) => rewrite_expr_mut(e, qualifier),
-        Statement::Term(Some(e))
-        | Statement::EndProgram(Some(e))
-        | Statement::Rollback(Some(e))
-        | Statement::Tail(e) => rewrite_expr_mut(e, qualifier),
-        _ => {}
-    }
-}
-
-/// Rewrite an expression tree in place (identifiers → qualified).
-fn rewrite_expr_mut(e: &mut Expr, qualifier: &dyn Fn(&str) -> Option<String>) {
-    match e {
-        Expr::Identifier(name) => {
-            if let Some(q) = qualifier(name) {
-                *e = Expr::Identifier(q);
-            }
-        }
-        Expr::BinaryOp(_, l, r) => {
-            rewrite_expr_mut(l, qualifier);
-            rewrite_expr_mut(r, qualifier);
-        }
-        Expr::UnaryOp(_, i) => rewrite_expr_mut(i, qualifier),
-        Expr::Field(o, _) => rewrite_expr_mut(o, qualifier),
-        Expr::MethodCall(o, _, args, _) => {
-            rewrite_expr_mut(o, qualifier);
-            for a in args.iter_mut() {
-                rewrite_expr_mut(a, qualifier);
-            }
-        }
-        Expr::Index(o, i) => {
-            rewrite_expr_mut(o, qualifier);
-            rewrite_expr_mut(i, qualifier);
-        }
-        Expr::Call(_, args, _) => {
-            for a in args.iter_mut() {
-                rewrite_expr_mut(a, qualifier);
-            }
-        }
-        Expr::List(es) | Expr::Tuple(es) => {
-            for x in es.iter_mut() {
-                rewrite_expr_mut(x, qualifier);
-            }
-        }
-        Expr::AddrOf(i)
-        | Expr::Deref(i)
-        | Expr::Consume(i)
-        | Expr::Await(i)
-        | Expr::Within(i, _) => rewrite_expr_mut(i, qualifier),
-        Expr::Block(ss) => {
-            for s in ss.iter_mut() {
-                rewrite_stmt(s, qualifier);
-            }
-        }
-        Expr::If(c, t, f) => {
-            rewrite_expr_mut(c, qualifier);
-            rewrite_expr_mut(t, qualifier);
-            if let Some(f) = f {
-                rewrite_expr_mut(f, qualifier);
-            }
-        }
-        Expr::Match(subject, arms) => {
-            rewrite_expr_mut(subject, qualifier);
-            for arm in arms.iter_mut() {
-                if let Some(g) = &mut arm.guard {
-                    rewrite_expr_mut(g, qualifier);
-                }
-                rewrite_expr_mut(&mut arm.body, qualifier);
-            }
-        }
-        Expr::StructLiteral { fields, .. } => {
-            for (_, f) in fields.iter_mut() {
-                rewrite_expr_mut(f, qualifier);
-            }
-        }
-        Expr::Reflect(recv, _, _) => rewrite_expr_mut(recv, qualifier),
-        Expr::Cast(e, _) | Expr::IsType(e, _) => rewrite_expr_mut(e, qualifier),
-        _ => {}
-    }
-}
-
-/// Rewrite an owned expression (contracts).
-fn rewrite_expr(e: &Expr, qualifier: &dyn Fn(&str) -> Option<String>) -> Expr {
-    let mut cloned = e.clone();
-    rewrite_expr_mut(&mut cloned, qualifier);
-    cloned
 }
 
 /// 2026-10-07 (member-txn-on-plain-obj-var): collect the call names in an

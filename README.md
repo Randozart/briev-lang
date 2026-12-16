@@ -44,7 +44,7 @@ That distinction matters to me. The goal tells you where the work is going, even
 
 ### A thermal monitor in the browser
 
-The replay hits 82 °C against a 75 °C threshold. The next sample cools down, but the alarm stays latched until you acknowledge it. The Briev source holds the alarm rule and binds the badge and button to the same state.
+The replay hits 82 °C against a 75 °C threshold. The next sample cools down, but the alarm stays latched until you acknowledge it. **Next sample** and the replay clock call `txn advance`. Each browser frame checks `node latch`, so lowering the threshold can also trip the alarm. Only `txn acknowledge` clears it once the reading is below the limit.
 
 [![Aetherskiff-highlighted Briev source next to the running thermal monitor, showing an 82 °C reading above the 75 °C threshold and a latched alarm](assets/screenshots/thermal-monitor.png)](examples/readme/thermal-monitor.rbv)
 

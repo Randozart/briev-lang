@@ -118,7 +118,11 @@ multi-node SSA loop can honor the gate.",
             .transition_graph
             .as_ref()
             .map_or(false, |g| !g.has_unguarded_ffi.is_empty());
-        let rct_attr = if has_unguarded { "#2" } else { "#12" };
+        let rct_attr = if has_unguarded || self.ctx.browser_frames {
+            "#2"
+        } else {
+            "#12"
+        };
         writeln!(
             out,
             "define void @{}(ptr noalias nocapture %state) local_unnamed_addr {} {{",
@@ -152,9 +156,10 @@ multi-node SSA loop can honor the gate.",
 
         if dispatch.is_empty() {
             self.emit_arena_fini(out, "  ");
-            writeln!(out, "  call void @cell_persistent_ticks(ptr %state)").ok();
+            self.emit_cell_tick_call(out);
             writeln!(out, "  ret void").ok();
-        } else if fusable.is_empty()
+        } else if !self.ctx.browser_frames
+            && fusable.is_empty()
             && dispatch.len() >= 2
             && crate::analysis::transition_graph::is_uniform_body_group(txns)
         {
@@ -165,23 +170,11 @@ multi-node SSA loop can honor the gate.",
             } else {
                 self.emit_inline_txn_body(out, "  ", txns, &dispatch[0]);
             }
-            writeln!(out, "  call void @cell_persistent_ticks(ptr %state)").ok();
+            self.emit_cell_tick_call(out);
             self.emit_arena_fini(out, "  ");
             writeln!(out, "  ret void").ok();
         } else {
-            let mut pre_regs: Vec<String> = Vec::with_capacity(dispatch.len());
-            for (i, txn_name) in dispatch.iter().enumerate() {
-                let has_pre = self.dispatch_has_pre(txns, txn_name);
-                if has_pre {
-                    let reg = format!("%pr{}", i);
-                    let txn = self.resolve_dispatch_first_txn(txn_name);
-                    writeln!(out, "  {} = call i8 @pre_{}(ptr %state)", reg, txn).ok();
-                    pre_regs.push(reg);
-                } else {
-                    pre_regs.push("true".to_string());
-                }
-            }
-
+            let pre_regs = self.sample_tick_guards(out, txns, &dispatch);
             for (i, txn_name) in dispatch.iter().enumerate() {
                 let b = format!("b{}", i);
                 let c = format!("ck{}", i);
@@ -202,9 +195,11 @@ multi-node SSA loop can honor the gate.",
                 //
                 // Accel kernel nodes always dispatch through their wrapper
                 // (@txn_<name>: runtime init + device gate + launch).
-                if self.accel_kernel_idx.contains_key(txn_name) {
-                    writeln!(out, "  call void @txn_{}(ptr %state)", txn_name).ok();
-                } else if dispatch.len() >= 2 {
+                // RBV needs the node's own commit and DOM flush context.
+                if self.ctx.browser_frames
+                    || self.accel_kernel_idx.contains_key(txn_name)
+                    || dispatch.len() >= 2
+                {
                     writeln!(out, "  call void @txn_{}(ptr %state)", txn_name).ok();
                 } else {
                     self.emit_inline_txn_body(out, "  ", txns, txn_name);
@@ -213,16 +208,42 @@ multi-node SSA loop can honor the gate.",
                 writeln!(out, "{}:", c).ok();
             }
             // Tick persistent cell! instances every reactor cycle.
-            // The @cell_persistent_ticks function is emitted unconditionally
-            // in generate() (see emit_toplevel.rs). Single tick point for
-            // all dispatch paths that use @reactor_tick.
             self.emit_arena_fini(out, "  ");
-            writeln!(out, "  call void @cell_persistent_ticks(ptr %state)").ok();
+            self.emit_cell_tick_call(out);
             writeln!(out, "  ret void").ok();
         }
         writeln!(out, "}}").ok();
         writeln!(out).ok();
         self.current_worker = saved_worker;
+    }
+
+    /// Sample all guards before any firing can change another node's inputs.
+    fn sample_tick_guards(
+        &self,
+        out: &mut String,
+        txns: &[(String, &crate::ast::Transaction)],
+        dispatch: &[String],
+    ) -> Vec<String> {
+        dispatch
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                if !self.dispatch_has_pre(txns, name) {
+                    return "1".to_string();
+                }
+                let reg = format!("%pr{i}");
+                let txn = self.resolve_dispatch_first_txn(name);
+                writeln!(out, "  {reg} = call i8 @pre_{txn}(ptr %state)").ok();
+                reg
+            })
+            .collect()
+    }
+
+    /// Web modules omit the empty cell helper supplied by threaded mains.
+    fn emit_cell_tick_call(&self, out: &mut String) {
+        if !self.ctx.browser_frames || !self.persistent_cell_ticks_absent() {
+            writeln!(out, "  call void @cell_persistent_ticks(ptr %state)").ok();
+        }
     }
 
     // ── RANGE EXTRACTION ──────────────────────────────────────

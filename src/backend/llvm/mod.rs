@@ -6203,7 +6203,7 @@ impl LlvmBackend {
         // folding would starve it.
         self.ctx.internal_fold_txns.clear();
         for (name, _) in &txns {
-            if self.internal_fold_info(name, &analysis).is_some() {
+            if !self.ctx.browser_frames && self.internal_fold_info(name, &analysis).is_some() {
                 self.ctx.internal_fold_txns.insert(name.clone());
             }
         }
@@ -6218,7 +6218,9 @@ impl LlvmBackend {
         // the loop exactly when the SSA branch will fire (mirror of the
         // dispatch condition at ~4802). Callable txns are unaffected. To
         // undo: delete this skip; the double emission returns.
-        let ssa_dispatch = self.async_txn_names.is_empty() && self.ctx.mmio_fields.is_empty();
+        let ssa_dispatch = !self.ctx.browser_frames
+            && self.async_txn_names.is_empty()
+            && self.ctx.mmio_fields.is_empty();
         for (name, txn) in &txns {
             // 2026-09-13 (defn-liveness emission): reactive txns are roots
             // (always live); this skips only unreachable callable txns —
@@ -6526,7 +6528,10 @@ impl LlvmBackend {
             && reactive_txns.len() == 1
             && reactive_nodes[0].bounded_pre.is_some()
             && reactive_nodes[0].increments.is_some();
-        let folded = if foldable {
+        // Browser events can change state between frames. A folded main or
+        // an SSA loop cannot drive the host's one-tick render_frame export.
+        let web_tick = self.ctx.browser_frames && !reactive_txns.is_empty();
+        let folded = if foldable && !web_tick {
             let node = reactive_nodes[0];
             let bp = node.bounded_pre.as_ref().unwrap();
             let inc = node.increments.as_ref().unwrap();
@@ -6639,7 +6644,12 @@ impl LlvmBackend {
             Self::warn_undispatched_txns(items, &txns, &self.ctx.live_defns, &mut self.warnings);
         }
 
-        if !folded {
+        if web_tick {
+            self.fun.begin_function();
+            self.emit_reactor(&mut out, &txns, &[]);
+            self.ctx.has_reactor_tick = true;
+        }
+        if !web_tick && !folded {
             let precomputed = if let Some(ref final_values) = precomputed_final_values {
                 // EmitPureCounterFold: fully precomputed — no runtime loop emitted
                 self.reject_bootstrap_off_ssa("precomputed (fully folded) main");

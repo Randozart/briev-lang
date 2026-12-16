@@ -588,6 +588,9 @@ pub struct CompilerContext {
     // state_layout() for the JS shim. Only active for .rbv compilation
     // with BackendKind::Webstack.
     pub webstack_enabled: bool,
+    /// The DOM runtime supplies a frame clock. Standalone wasm32 output
+    /// keeps its own main loop even when web exports are enabled.
+    pub browser_frames: bool,
 
     /// 2026-08-10: Size of the webstack flush buffer — the largest transaction
     /// write_set. Computed once in generate() from the transition graph (never
@@ -843,6 +846,7 @@ impl CompilerContext {
             operator_defs: HashMap::new(),
             casting_graph: Some(crate::casting::graph::CastingGraph::new()),
             webstack_enabled: false,
+            browser_frames: false,
             web_max_entries: 0,
             dep_graph: DependencyGraph {
                 topo_order: Vec::new(),
