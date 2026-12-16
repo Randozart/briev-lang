@@ -47,3 +47,15 @@ Make the bare command `?` return `Help`. Where should you put that check? Place 
 The grammar assumes an ASCII sign. UTF-8 characters in the name can use several bytes. Keep the name intact or use character-aware operations when you want to split it further. The [accessor lesson](13-projections.md) measures the difference.
 
 [Complete command example with tests](../examples/readme/command.bv) · [String companion](examples/ch06_string.bv)
+
+## Show progress while a program runs
+
+The native standard library buffers stdout. If a long-running program
+prints progress to a pipe or file, call `log_flush_stdout()` after the
+line you want readers to see.
+
+```briev
+import "std/io/logging.bv";
+println!("Loading data");
+log_flush_stdout();
+```

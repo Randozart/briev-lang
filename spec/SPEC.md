@@ -3088,6 +3088,11 @@ Repeated placeholders reuse a value. Output produced while evaluating an
 argument appears before the outer text. If an argument ends the program,
 the outer output never starts.
 
+The native standard library buffers standard output. A newline can stay
+in the buffer until it fills or the program completes. To make progress
+visible while the process is still running, import `std/io/logging.bv`
+and call `log_flush_stdout()` after the output you want to flush.
+
 ### 11.3 `match`
 
 ```briev
