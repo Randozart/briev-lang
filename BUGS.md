@@ -1,3 +1,10 @@
+## 2026-12-16 — Rejected GPU writers reported as host statements (#272)
+
+The standalone GPU runner could report the first local of a rejected counted
+node as an unsupported host statement. When the host path also refuses that
+node, the compiler now reports the existing GPU eligibility reasons. The
+guarded-write disjointness proof remains open.
+
 ## 2026-12-16 — Visible register writes in BAD raw regions (#296)
 
 `raw clobbers` reserves declared registers for the enclosing symbolic body.

@@ -203,6 +203,64 @@ fn phased_workers_consume_guards_sampled_before_release() {
 }
 
 #[test]
+fn phased_workers_can_publish_through_native_pointer_atomics() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("atomic-workers.bv");
+    std::fs::write(
+        &source,
+        r#"
+let phase: Int = 0;
+let payload: Int = 0;
+let ready: Int = 0;
+let received: Int = 0;
+
+async on thread 0 node producer [phase == 0][phase == 1] {
+    AtomicStore#(&payload, 42, relaxed);
+    AtomicStore#(&ready, 1, release);
+    phase = 1;
+    term;
+}
+
+async on thread 1 node consumer [phase == 1][phase == 2] {
+    when AtomicLoad#(&ready, acquire) == 1 {
+        received = AtomicLoad#(&payload, relaxed);
+        phase = 2;
+    };
+    term;
+}
+
+async on thread 0 node finish [phase == 2][true] {
+    Print#(received);
+    endprogram 0;
+}
+"#,
+    )
+    .unwrap();
+    for mode in ["0", "1"] {
+        let out = dir.path().join(mode);
+        let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .arg("build")
+            .arg(&source)
+            .arg("--out")
+            .arg(&out)
+            .env("BRIEV_HIR_EMIT", mode)
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "HIR={mode}: {built:?}");
+        let ir = std::fs::read_to_string(out.join("atomic-workers.ll")).unwrap();
+        assert!(ir
+            .lines()
+            .any(|line| line.contains("store atomic") && line.contains(" release,")));
+        assert!(ir
+            .lines()
+            .any(|line| line.contains("load atomic") && line.contains(" acquire,")));
+        let run = run_pinned(&out.join("atomic-workers"));
+        assert!(run.status.success(), "HIR={mode}: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    }
+}
+
+#[test]
 fn pinned_program_runs_the_secondary_worker_to_completion() {
     let out = common::scratch_root("thread_pin").join("thread_pin_run");
     let ll = emit_ir("thread_pin_smoke.bv", &out);

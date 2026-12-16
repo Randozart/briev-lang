@@ -42,6 +42,52 @@ fn cuda_candidate(runner: &str) -> &str {
 }
 
 #[test]
+fn rejected_counted_writer_reports_the_kernel_eligibility_reason() {
+    let project = tempfile::tempdir().unwrap();
+    let source = r#"
+let i: Int = 0;
+let y: Int[32];
+async node write_rows [i < 1024][i == 1024] {
+    let row: Int = i >> 5;
+    let lane: Int = i & 31;
+    when lane == 0 { y[row] = row + 1; }
+    i = i + 1;
+    term;
+}
+"#;
+    let other_kernel = r#"
+let j: Int = 0;
+let z: Int[64];
+async node write_columns [j < 64][j == 64] {
+    z[j] = j + 1;
+    j = j + 1;
+    term;
+}
+"#;
+    for program in [source.to_owned(), format!("{source}{other_kernel}")] {
+        std::fs::write(project.path().join("rejected.abv"), program).unwrap();
+        let output = run_in(
+            project.path(),
+            &["build", "rejected.abv", "--backend", "spirv"],
+        );
+        assert!(!output.status.success());
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            diagnostic.contains("node 'write_rows' is not GPU-eligible"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("cross-work-item array write: 'y[...]'"),
+            "{diagnostic}"
+        );
+        assert!(
+            !diagnostic.contains("cannot express this host statement"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
 fn cuda_candidate_uses_reactor_order_and_constant_extents() {
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();

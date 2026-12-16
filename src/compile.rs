@@ -2949,12 +2949,12 @@ fn codegen(
             } else {
                 attach_cuda_images(items, universe, opts, &analysis, &mut kernels)?;
             }
-            let runner = briev_compiler::backend::spirv::runner::emit_runner_artifact(
+            let runner = briev_compiler::backend::spirv::runner::emit_runner_with_analysis(
                 items,
                 universe,
                 opts.int_bits,
                 &kernels,
-                Some(&analysis.gpu_schedule),
+                &analysis,
             )?;
             if let Some(target) = abv.capture {
                 *target = Some(runner);

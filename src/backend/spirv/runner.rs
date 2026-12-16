@@ -22,9 +22,9 @@ use crate::analysis::accel::AccelDecision;
 use crate::analysis::accel::AccelEntry;
 use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Transaction, Type, UnaryOpKind};
 use crate::backend::gpu_lowering::GpuLowering;
-use crate::backend::spirv::SpirvBuilder;
 use crate::backend::spirv::gemm;
 use crate::backend::spirv::lower::collect_state_fields;
+use crate::backend::spirv::SpirvBuilder;
 use crate::type_universe::TypeUniverse;
 use std::collections::HashMap;
 
@@ -679,6 +679,26 @@ fn host_array_write_error(name: &str) -> String {
     )
 }
 
+/// Keep the frontend reason when a rejected counted kernel also cannot
+/// execute in the standalone runner's host path (#272, 2026-12-16).
+fn runner_node_error(
+    name: &str,
+    accel: Option<&HashMap<String, AccelEntry>>,
+    host_error: String,
+) -> String {
+    let Some(entry) = accel.and_then(|entries| entries.get(name)) else {
+        return host_error;
+    };
+    let shape = &entry.shape;
+    if shape.eligible || shape.count_expr.is_none() || shape.reasons.is_empty() {
+        return host_error;
+    }
+    format!(
+        "node '{name}' is not GPU-eligible:\n  {}",
+        shape.reasons.join("\n  ")
+    )
+}
+
 fn emit_host_stmt(
     s: &Statement,
     fields: &[RunnerField],
@@ -917,6 +937,50 @@ pub fn emit_runner_artifact(
     kernels: &[RunnerKernel],
     schedule: Option<&crate::analysis::gpu_schedule::GpuSchedule>,
 ) -> Result<RunnerArtifact, String> {
+    emit_runner_with_rejections(
+        program,
+        universe,
+        int_bits,
+        kernels,
+        RunnerAnalysis {
+            schedule,
+            accel: None,
+        },
+    )
+}
+
+pub fn emit_runner_with_analysis(
+    program: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+    kernels: &[RunnerKernel],
+    analysis: &crate::backend::AnalysisResults,
+) -> Result<RunnerArtifact, String> {
+    emit_runner_with_rejections(
+        program,
+        universe,
+        int_bits,
+        kernels,
+        RunnerAnalysis {
+            schedule: Some(&analysis.gpu_schedule),
+            accel: Some(&analysis.accel),
+        },
+    )
+}
+
+struct RunnerAnalysis<'a> {
+    schedule: Option<&'a crate::analysis::gpu_schedule::GpuSchedule>,
+    accel: Option<&'a HashMap<String, AccelEntry>>,
+}
+
+fn emit_runner_with_rejections(
+    program: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+    kernels: &[RunnerKernel],
+    analysis: RunnerAnalysis<'_>,
+) -> Result<RunnerArtifact, String> {
+    let RunnerAnalysis { schedule, accel } = analysis;
     let reuse = gated_reuse_map(schedule);
     let layout = ssbo_layout(
         program,
@@ -1280,7 +1344,8 @@ pub fn emit_runner_artifact(
         let mut body = String::new();
         let mut exited = false;
         for s in &t.body {
-            emit_host_stmt(s, &fields, &consts, &mut body, &mut exited)?;
+            emit_host_stmt(s, &fields, &consts, &mut body, &mut exited)
+                .map_err(|error| runner_node_error(name, accel, error))?;
             if exited {
                 break;
             }
