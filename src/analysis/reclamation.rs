@@ -117,10 +117,34 @@ struct Callable {
     calls: BTreeSet<String>,
 }
 
+/// Keep an allocation's base alive if an interior address can leave
+/// its producer. The runtime transfer takes the exact allocation address.
+pub(crate) fn mark_interior_return_barriers(
+    interior_bases: &NodeSet,
+    owner_allocations: &BTreeMap<String, Vec<Node>>,
+    plan: &mut ReclamationPlan,
+    returned_roots: impl Fn(&str) -> BTreeSet<Node>,
+) {
+    for (name, allocations) in owner_allocations {
+        let interior = || allocations.iter().filter(|root| interior_bases.contains(root));
+        if interior().next().is_none() {
+            continue;
+        }
+        let returned = returned_roots(name);
+        if interior().any(|root| returned.contains(root)) {
+            plan.escape_barriers.insert(name.clone());
+            plan.reasons
+                .entry(name.clone())
+                .or_insert("an allocation can escape through an interior address".into());
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Constraint {
     Bitwise(crate::ast::BinaryOpKind, Node, Node, Node),
     Copy(Node, Node),
+    InteriorAddress(Node, Node),
     Load(Node, Node),
     Store(Node, Node),
     CopyMemory(Node, Node),
@@ -152,6 +176,7 @@ impl Constraint {
         memory_epoch: u64,
     ) -> Option<(usize, usize, u64)> {
         match *self {
+            Self::InteriorAddress(source, _) => Some((points[source].len(), 0, 0)),
             Self::Copy(source, _) => Some((
                 points[source].len(),
                 constants[source].len(),
@@ -210,6 +235,7 @@ struct Graph {
     /// them in `memory` again (the pre-2026-11-12 conflation that made scalar
     /// element reads look like their container escaped).
     container_storage: NodeSet,
+    interior_bases: NodeSet,
     constraints: Vec<Constraint>,
     allocation_owner: BTreeMap<Node, String>,
     owner_allocations: BTreeMap<String, Vec<Node>>,
@@ -292,6 +318,7 @@ impl Default for Graph {
             constants: Vec::new(),
             memory: Vec::new(),
             container_storage: NodeSet::new(),
+            interior_bases: NodeSet::new(),
             inexact_constants: BTreeSet::new(),
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
@@ -495,6 +522,11 @@ impl Graph {
             Constraint::Bitwise(operator, left, right, result) => {
                 self.bitwise_facts(operator, left, right, result)
             }
+            Constraint::InteriorAddress(base, target) => {
+                let roots = self.points[base].clone();
+                self.interior_bases.union_with(&roots);
+                self.points[target].union_with(&roots) | self.inexact_constants.insert(target)
+            }
             Constraint::Copy(source, target) => {
                 let refs = self.points[source].clone();
                 let constants = self.constants[source].clone();
@@ -603,6 +635,10 @@ impl Graph {
                     .or_insert("region-owned allocation escapes the region".into());
             }
         }
+        mark_interior_return_barriers(
+            &self.interior_bases, &self.owner_allocations, &mut plan,
+            |name| self.reachable(self.points[self.callables[name].result].iter()),
+        );
         plan.escape_barriers
             .extend(self.unsupported.iter().cloned());
         for name in self.unsupported.iter() {
@@ -737,7 +773,9 @@ impl Graph {
         !overlap.is_empty()
             && overlap
                 .iter()
-                .all(|root| !self.container_storage.contains(root))
+                .all(|root| {
+                    !self.container_storage.contains(root) && !self.interior_bases.contains(root)
+                })
     }
 
     /// 2026-12-05 (#223): a direct self-tail-recursive callable may own its
@@ -1070,6 +1108,7 @@ fn render_constraint(constraint: &Constraint, names: &mut BTreeMap<Node, usize>)
             node(*right),
             node(*result)
         ),
+        Constraint::InteriorAddress(base, target) => format!("interior-address {} {}", node(*base), node(*target)),
         Constraint::Copy(source, target) => format!("copy {} {}", node(*source), node(*target)),
         Constraint::Load(base, result) => format!("load {} {}", node(*base), node(*result)),
         Constraint::Store(base, value) => format!("store {} {}", node(*base), node(*value)),

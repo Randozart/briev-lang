@@ -369,7 +369,7 @@ fn isolated_field(g: &Graph, receiver: Node, field: &str) -> bool {
             Constraint::Load(base, _) | Constraint::EscapeContents(base) => !aliases(*base),
             Constraint::Syscall(n, args) => !aliases(*n) && args.iter().all(|n| !aliases(*n)),
             Constraint::BorrowingSyscall { args, .. } => args.iter().all(|n| !aliases(*n)),
-            Constraint::Copy(_, _) => true,
+            Constraint::Copy(_, _) | Constraint::InteriorAddress(_, _) => true,
         };
         if !ok {
             return false;

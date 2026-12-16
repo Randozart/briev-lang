@@ -33,6 +33,12 @@ Replace `crates <= 3` with `crates < 3`. Of the four expectations, only `fits(3)
 ./target/release/brievc test learn-briev/examples
 ```
 
+For a native test fixture that may stall, add `// TIMEOUT: 30` to the
+source. The build and executable share the 30-second budget. On expiry,
+`brievc test` reports the phase, elapsed time, and available output tails.
+Test blocks executed by the interpreter use their own evaluation limits.
+
+
 The four companion programs have matching `.golden` files. For example, the data-types program prints `2|12|12`. It counts two shapes and calculates their areas. Its circle uses `3 * r * r` and the rectangle uses `width * height`. Both areas happen to equal 12.
 
 ## Exercise

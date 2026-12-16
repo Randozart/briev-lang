@@ -66,7 +66,7 @@ impl TreeFacts {
 
     fn apply(&mut self, constraint: &Constraint) {
         match constraint {
-            Constraint::Copy(source, target) => {
+            Constraint::Copy(source, target) | Constraint::InteriorAddress(source, target) => {
                 let values = self.points[*source].clone();
                 self.points[*target].extend(values);
             }

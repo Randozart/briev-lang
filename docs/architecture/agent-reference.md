@@ -232,6 +232,12 @@ emitting the first `Print#` for the format. HIR receives ordinary block
 bindings and typed calls. This preserves nested output and process exits
 when the format reorders or repeats references.
 
+Pointer offsets preserve the base allocation's provenance without creating
+storage. Reclamation keeps potential interior results out of the automatic
+return transfer, which identifies the allocation by its original address.
+When a callable can return an interior address into its own allocation,
+the emitter suspends the caller's region around that allocation.
+
 `Char` is a first-class fundamental (`Cast.Char`): char literals are a distinct
 `Expr::Char`, typed `Char`, emitted at their native i32 width (state fields
 and cast results match); the interpreter carries `Value::Char`/`Value::Bool`.

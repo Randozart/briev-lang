@@ -607,6 +607,39 @@ mod tests {
     }
 
     #[test]
+    fn pointer_offsets_preserve_the_base_allocation() {
+        let source = r#"
+defn read_byte(base: Ptr, offset: Int) -> Int {
+    term Load#(PtrAdd#(base, offset), 1);
+}
+defn read_word(base: Int, offset: Int) -> Int {
+    term Load#(PtrSub#(base, offset), 2);
+}
+defn local() -> Int {
+    let base: Ptr = Malloc#(32);
+    let offset = PtrAdd#(base, 8);
+    Store#(offset, 42, 8);
+    term Load#(offset, 8);
+}
+defn escape() -> Ptr {
+    let base: Ptr = Malloc#(32);
+    term PtrAdd#(base, 8);
+}
+"#;
+        plan_parity(source);
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let items = crate::parser::Parser::new(tokens, source).parse_program().unwrap();
+        let plan = analyze(&crate::hir::lower_program(&items), &items, None);
+        for name in ["read_byte", "read_word"] {
+            assert!(plan.known.contains(name), "{plan:#?}");
+            assert!(!plan.regions.contains(name), "{plan:#?}");
+        }
+        assert!(plan.regions.contains("local"), "{plan:#?}");
+        assert!(plan.barriers.contains("escape"), "{plan:#?}");
+        assert!(!plan.transfer_returns.contains("escape"), "{plan:#?}");
+    }
+
+    #[test]
     fn plan_matches_ast_for_scalars_and_allocations() {
         plan_parity(
             "defn scalar() -> Int { let x: Int = 1; term x; };\n\

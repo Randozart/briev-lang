@@ -1768,6 +1768,13 @@ impl Builder<'_> {
                     self.graph.constraints.push(Constraint::Copy(*base, result));
                 }
             }
+            // 2026-12-16 (#277): the address aliases the base allocation
+            // but cannot transfer its record by exact address at return.
+            "PtrAdd#" | "PtrSub#" => {
+                if let Some(base) = args.first() {
+                    self.graph.constraints.push(Constraint::InteriorAddress(*base, result));
+                }
+            }
             "Environ#" => {
                 self.graph.points[result].insert(result);
             }

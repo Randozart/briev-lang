@@ -45,6 +45,7 @@ pub(super) struct Graph {
     /// them in `memory` again (the pre-2026-11-12 conflation that made scalar
     /// element reads look like their container escaped).
     pub(super) container_storage: NodeSet,
+    interior_bases: NodeSet,
     pub(super) constraints: Vec<Constraint>,
     pub(super) allocation_owner: BTreeMap<Node, String>,
     pub(super) owner_allocations: BTreeMap<String, Vec<Node>>,
@@ -96,6 +97,7 @@ impl Default for Graph {
             inexact_constants: BTreeSet::new(),
             memory: Vec::new(),
             container_storage: NodeSet::new(),
+            interior_bases: NodeSet::new(),
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
             owner_allocations: BTreeMap::new(),
@@ -257,6 +259,11 @@ impl Graph {
             Constraint::Bitwise(operator, left, right, result) => {
                 self.bitwise_facts(operator, left, right, result)
             }
+            Constraint::InteriorAddress(base, target) => {
+                let roots = self.points[base].clone();
+                self.interior_bases.union_with(&roots);
+                self.points[target].union_with(&roots) | self.inexact_constants.insert(target)
+            }
             Constraint::Copy(source, target) => {
                 let refs = self.points[source].clone();
                 let constants = self.constants[source].clone();
@@ -368,6 +375,10 @@ impl Graph {
                     .or_insert("region-owned allocation escapes the region".into());
             }
         }
+        crate::analysis::reclamation::mark_interior_return_barriers(
+            &self.interior_bases, &self.owner_allocations, &mut plan,
+            |name| self.reachable(self.points[self.callables[name].result].iter()),
+        );
         plan.escape_barriers
             .extend(self.unsupported.iter().cloned());
         for name in self.unsupported.iter() {
@@ -506,7 +517,9 @@ impl Graph {
         !overlap.is_empty()
             && overlap
                 .iter()
-                .all(|root| !self.container_storage.contains(root))
+                .all(|root| {
+                    !self.container_storage.contains(root) && !self.interior_bases.contains(root)
+                })
     }
 
     /// Mirror of the AST `iteration_candidate` (#223): pure direct

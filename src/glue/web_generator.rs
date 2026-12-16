@@ -562,12 +562,18 @@ export class WasmDomRuntime {{
     this._statePtr = this._instance.exports.__briev_state_ptr
       ? this._instance.exports.__briev_state_ptr()
       : 0;
-    this._loadStateLayout();
+    const lifecycle = {{ ready: false, pending: [] }};
+    this._loadStateLayout(lifecycle);
     // Run init_state into the long-lived @__web_state (and emit the initial
     // flush). EVERY txn export takes `%state` as its first param; the shim
     // passes _statePtr (the exports previously operated on garbage at the wasm
     // heap base when called with no state).
     if (this._instance.exports.__web_boot) this._instance.exports.__web_boot();
+    // 2026-12-16 (#294): a late lifecycle handler can write state or start
+    // an async request. Replay only after the seed flush and every listener
+    // are installed, so boot cannot overwrite its request handle.
+    lifecycle.ready = true;
+    for (const replay of lifecycle.pending.splice(0)) replay();
     this._startRenderLoop();
   }}
 
@@ -585,7 +591,7 @@ export class WasmDomRuntime {{
     }};
   }}
 
-  _loadStateLayout() {{
+  _loadStateLayout(lifecycle = null) {{
     const layoutPtr = this._instance.exports.state_layout();
     const mem = new DataView(this._memory.buffer);
     // state_layout table layout:
@@ -610,6 +616,17 @@ export class WasmDomRuntime {{
       this._bindingTable[handle] = this._makeBinding(handle, fieldOff, fieldSize, typeTag);
     }}
 {bindings_js}
+  }}
+
+  _bindLifecycle(event, run, lifecycle) {{
+    const fire = () => {{
+      if (lifecycle.ready) run();
+      else lifecycle.pending.push(run);
+    }};
+    const ready = document.readyState;
+    const missed = event === "load" ? ready === "complete" : ready !== "loading";
+    if (missed) fire();
+    else window.addEventListener(event, fire, {{ once: true }});
   }}
 
   _makeBinding(handle, fieldOff, fieldSize, typeTag) {{
@@ -1239,18 +1256,7 @@ export async function createApp(wasmBytes) {{
                     args.join(", ")
                 };
                 if *scope == crate::view_compiler::TriggerScope::Window {
-                    // The shim boots asynchronously, so `load`/DOMContentLoaded
-                    // can finish before this listener exists. Fire an already
-                    //-missed document readiness event once after boot.
-                    format!(
-                        "(() => {{\n\
-                         \x20         const fire = () => this._txn({txn:?})({arg_str});\n\
-                         \x20         window.addEventListener({event:?}, fire);\n\
-                         \x20         const ready = document.readyState;\n\
-                         \x20         if (({event:?} === 'load' && ready === 'complete') ||\n\
-                         \x20             ({event:?} === 'DOMContentLoaded' && ready !== 'loading')) fire();\n\
-                         \x20       }})();"
-                    )
+                    window_trigger_js(event, txn, &arg_str)
                 } else {
                     format!(
                         "(() => {{\n\
@@ -1851,6 +1857,15 @@ export function createApp(wasmBytes: Uint8Array): Promise<WebAssembly.Exports>;
 
         out
     }
+}
+
+fn window_trigger_js(event: &str, txn: &str, args: &str) -> String {
+    if matches!(event, "load" | "DOMContentLoaded") {
+        return format!(
+            "if (lifecycle) this._bindLifecycle({event:?}, () => this._txn({txn:?})({args}), lifecycle);"
+        );
+    }
+    format!("window.addEventListener({event:?}, () => this._txn({txn:?})({args}));")
 }
 
 #[cfg(test)]
@@ -2755,6 +2770,69 @@ mod tests {
         fb.inputs = inputs;
         fb.success_output = outputs;
         fb
+    }
+
+    #[test]
+    fn lifecycle_replay_observes_seeded_state_and_installed_listeners() {
+        let mut generator = make_empty_generator();
+        generator.bindings = [("load", "load"), ("DOMContentLoaded", "dom"), ("response", "response")]
+            .into_iter()
+            .map(|(event, txn)| crate::view_compiler::Binding {
+                element_id: "root".into(),
+                directive: crate::view_compiler::Directive::Trigger {
+                    event: event.into(),
+                    txn: txn.into(),
+                    params: vec![],
+                    scope: crate::view_compiler::TriggerScope::Window,
+                },
+            })
+            .collect();
+        let shim = generator.generate().unwrap().dom_shim;
+        let script = format!("{shim}\n{}", r#"
+import assert from 'node:assert/strict';
+for (const [ready, duringBoot] of [['loading', false], ['loading', true], ['complete', false]]) {
+    globalThis.window = new EventTarget();
+    globalThis.document = { readyState: ready };
+    const seen = [];
+    let request = 0;
+    WebAssembly.instantiate = async () => ({ instance: { exports: {
+        memory: new WebAssembly.Memory({ initial: 1 }),
+        state_layout: () => 0,
+        __web_boot: () => {
+            if (duringBoot) window.dispatchEvent(new Event('load'));
+            request = 10;
+        },
+        load: () => {
+            assert.equal(request, 10);
+            request = 42;
+            window.dispatchEvent(new Event('response'));
+            seen.push('load');
+        },
+        dom: () => { assert.notEqual(request, 0); seen.push('dom'); },
+        response: () => { assert.equal(request, 42); seen.push('response'); },
+    } } });
+    await createApp(new Uint8Array());
+    if (ready === 'loading') {
+        assert.deepEqual(seen, duringBoot ? ['response', 'load'] : []);
+        window.dispatchEvent(new Event('DOMContentLoaded'));
+        window.dispatchEvent(new Event('load'));
+    }
+    assert.equal(request, 42);
+    assert.deepEqual([...seen].sort(), ['dom', 'load', 'response']);
+    window.dispatchEvent(new Event('load'));
+    window.dispatchEvent(new Event('DOMContentLoaded'));
+    assert.equal(seen.length, 3);
+}
+"#);
+        let output = std::process::Command::new("node")
+            .args(["--input-type=module", "--eval", &script])
+            .output()
+            .expect("Node is required to exercise the generated browser shim");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]

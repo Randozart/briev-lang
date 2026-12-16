@@ -5327,6 +5327,12 @@ inference: an unknown directive is a warning, a non-existent transaction is a
 compile error (SRBV004/SRBV005), and the transaction's precondition is linted.
 The event name is not validated (the browser owns the event vocabulary).
 
+The browser shim installs view bindings and event listeners before it
+initializes state. If startup misses `DOMContentLoaded` or `load`, the
+shim replays that event's transaction once after the initial state flush.
+An event that is still pending runs its transaction when the browser
+delivers it.
+
 `b-window:event` is **global**: there is one `window`, so exactly one listener
 is emitted regardless of where the directive appears. On a `b-each` container
 (or an inner element) it produces a single Window-scope trigger binding — not

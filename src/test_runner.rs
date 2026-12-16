@@ -17,11 +17,20 @@
 //   // EXPECT-STDOUT: <text>                     inline stdout pin (one line
 //                                               per directive, newline-joined)
 //   // EXPECT-EXIT: <n>                         expected exit code (default 0)
+//   // TIMEOUT: <seconds>                     native build and run deadline
+//   // ENV: KEY=VALUE                          child environment override
 //
 // A compile-fail test never links/runs and cannot also pin stdout.
+// ENV values are literal text after the first '=' (including spaces). The
+// last assignment to a key wins. Only the native program and builds with an
+// explicit RUN directive receive these overrides. Other keys stay inherited.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 pub struct TestOutcome {
     pub name: String,
@@ -54,6 +63,7 @@ fn spawn_build(
     bv: &Path,
     scratch: &Path,
     dirs: &Directives,
+    deadline: Option<Deadline>,
 ) -> Result<BuildOutcome, String> {
     let mut cmd = Command::new(exe);
     cmd.arg("build").arg(bv).arg("--out").arg(scratch);
@@ -63,10 +73,11 @@ fn spawn_build(
     }
     // A runnable fixture needs an executable even if its RUN line requests
     // LLVM output. The native build also leaves the .ll file in scratch.
-    let out = cmd
-        .args(dirs.run_args.iter().filter(|arg| *arg != "--llvm"))
-        .output()
-        .map_err(|e| format!("spawn brievc build: {e}"))?;
+    if let Some(args) = &dirs.run_args {
+        cmd.args(args.iter().filter(|arg| *arg != "--llvm"))
+            .envs(&dirs.env);
+    }
+    let out = fixture_output(&mut cmd, scratch, "build", deadline)?;
     let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
     output.push_str(&String::from_utf8_lossy(&out.stderr));
     Ok(BuildOutcome {
@@ -77,54 +88,196 @@ fn spawn_build(
 
 #[derive(Default)]
 struct Directives {
-    run_args: Vec<String>,
+    run_args: Option<Vec<String>>,
     expect_errors: Vec<String>,
     expect_stdout: Option<String>,
     expect_exit: i32,
+    env: BTreeMap<String, String>,
+    timeout: Option<Duration>,
 }
 
-fn parse_directives(src: &str) -> Directives {
+fn parse_directives(src: &str) -> Result<Directives, String> {
     let mut d = Directives::default();
     let mut stdout = String::new();
-    for line in src.lines() {
-        apply_directive(line, &mut d, &mut stdout);
+    for (index, line) in src.lines().enumerate() {
+        apply_directive(line, &mut d, &mut stdout)
+            .map_err(|error| format!("line {}: {error}", index + 1))?;
     }
     if !stdout.is_empty() {
         d.expect_stdout = Some(stdout);
     }
-    d
+    Ok(d)
 }
 
-fn apply_directive(line: &str, d: &mut Directives, stdout: &mut String) {
+fn apply_directive(
+    line: &str,
+    d: &mut Directives,
+    stdout: &mut String,
+) -> Result<(), &'static str> {
+    // Handle ENV before trimming so the value may end in whitespace.
+    if let Some(assignment) = line
+        .trim_start()
+        .strip_prefix("//")
+        .and_then(|comment| comment.trim_start().strip_prefix("ENV:"))
+    {
+        return apply_env(assignment.trim_start(), &mut d.env);
+    }
     let Some(rest) = line.trim().strip_prefix("//") else {
-        return;
+        return Ok(());
     };
     let rest = rest.trim();
+    if let Some(seconds) = rest.strip_prefix("TIMEOUT:") {
+        if d.timeout.is_some() {
+            return Err("specify TIMEOUT only once");
+        }
+        let seconds = seconds.trim().parse::<u64>().ok()
+            .filter(|&value| value > 0 && value <= u32::MAX.into())
+            .ok_or("TIMEOUT requires a positive whole number of seconds (at most 4294967295)")?;
+        d.timeout = Some(Duration::from_secs(seconds));
+        return Ok(());
+    }
     if let Some(args) = rest.strip_prefix("RUN:") {
         d.run_args
+            .get_or_insert_with(Vec::new)
             .extend(args.split_whitespace().map(str::to_string));
-        return;
+        return Ok(());
     }
     if let Some(needle) = rest.strip_prefix("EXPECT-ERROR:") {
         d.expect_errors.push(needle.trim().to_string());
-        return;
+        return Ok(());
     }
     if let Some(text) = rest.strip_prefix("EXPECT-STDOUT:") {
         stdout.push_str(text.trim_start());
         stdout.push('\n');
-        return;
+        return Ok(());
     }
     if let Some(code) = rest.strip_prefix("EXPECT-EXIT:") {
         if let Ok(code) = code.trim().parse() {
             d.expect_exit = code;
         }
     }
+    Ok(())
 }
 
-fn run_executable(scratch: &Path, name: &str) -> Result<(String, i32), String> {
-    let run = Command::new(scratch.join(name))
-        .output()
-        .map_err(|e| format!("run {name}: {e}"))?;
+fn apply_env(assignment: &str, env: &mut BTreeMap<String, String>) -> Result<(), &'static str> {
+    let (key, value) = assignment.split_once('=').ok_or("ENV requires KEY=VALUE")?;
+    if key.is_empty() || key.chars().any(char::is_whitespace) || assignment.contains('\0') {
+        return Err("ENV requires a nonempty key without whitespace and no NUL bytes");
+    }
+    env.insert(key.to_owned(), value.to_owned());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Deadline {
+    started: Instant,
+    limit: Duration,
+}
+
+fn fixture_output(
+    command: &mut Command,
+    scratch: &Path,
+    phase: &str,
+    deadline: Option<Deadline>,
+) -> Result<Output, String> {
+    let output = match deadline {
+        Some(deadline) => timed_output(command, scratch, phase, deadline),
+        None => command.output().map_err(|error| error.to_string()),
+    };
+    output.map_err(|error| format!("{phase}: {error}"))
+}
+
+fn timed_output(
+    command: &mut Command,
+    scratch: &Path,
+    phase: &str,
+    deadline: Deadline,
+) -> Result<Output, String> {
+    let stdout = scratch.join(format!(".{phase}.stdout"));
+    let stderr = scratch.join(format!(".{phase}.stderr"));
+    let setup_error = |error: std::io::Error| error.to_string();
+    command
+        .stdin(Stdio::null())
+        .stdout(File::create(&stdout).map_err(setup_error)?)
+        .stderr(File::create(&stderr).map_err(setup_error)?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    if deadline.started.elapsed() >= deadline.limit {
+        return Err(timeout_detail(deadline, &stdout, &stderr));
+    }
+    let mut child = command.spawn().map_err(setup_error)?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                terminate_fixture(&mut child);
+                return Err(error.to_string());
+            }
+        }
+        let remaining = deadline.limit.saturating_sub(deadline.started.elapsed());
+        if remaining.is_zero() {
+            terminate_fixture(&mut child);
+            return Err(timeout_detail(deadline, &stdout, &stderr));
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+    };
+    Ok(Output {
+        status,
+        stdout: std::fs::read(stdout).map_err(setup_error)?,
+        stderr: std::fs::read(stderr).map_err(setup_error)?,
+    })
+}
+
+fn terminate_fixture(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        // process_group(0) makes the child PID the group ID. Signal its
+        // linker or other descendants before reaping the child.
+        let group = -(child.id() as libc::pid_t);
+        // SAFETY: kill takes integer arguments. The group is ours and the
+        // child has not been reaped.
+        unsafe { libc::kill(group, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn timeout_detail(deadline: Deadline, stdout: &Path, stderr: &Path) -> String {
+    format!(
+        "timed out after {:.2}s (TIMEOUT: {}s)\nstdout tail:\n{}\nstderr tail:\n{}",
+        deadline.started.elapsed().as_secs_f64(),
+        deadline.limit.as_secs(),
+        output_tail(stdout),
+        output_tail(stderr),
+    )
+}
+
+fn output_tail(path: &Path) -> String {
+    const MAX_TAIL: u64 = 4096;
+    let read = || -> std::io::Result<String> {
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(len.saturating_sub(MAX_TAIL)))?;
+        let mut tail = Vec::new();
+        file.take(MAX_TAIL).read_to_end(&mut tail)?;
+        Ok(String::from_utf8_lossy(&tail).into_owned())
+    };
+    read().unwrap_or_else(|error| format!("output unavailable: {error}"))
+}
+
+fn run_executable(
+    scratch: &Path,
+    name: &str,
+    dirs: &Directives,
+    deadline: Option<Deadline>,
+) -> Result<(String, i32), String> {
+    let mut command = Command::new(scratch.join(name));
+    command.envs(&dirs.env);
+    let run = fixture_output(&mut command, scratch, "run", deadline)?;
     Ok((
         String::from_utf8_lossy(&run.stdout).into_owned(),
         run.status.code().unwrap_or(-1),
@@ -141,11 +294,13 @@ fn run_one(exe: &Path, bv: &Path, root: &Path, args: &TestArgs) -> TestOutcome {
     if let Err(e) = std::fs::create_dir_all(&scratch) {
         return TestOutcome::new(name, false, format!("scratch dir: {e}"));
     }
-    let src = match std::fs::read_to_string(bv) {
-        Ok(s) => s,
-        Err(e) => return TestOutcome::new(name, false, format!("read: {e}")),
+    let source_and_directives = std::fs::read_to_string(bv)
+        .map_err(|e| format!("read: {e}"))
+        .and_then(|src| parse_directives(&src).map(|dirs| (src, dirs)));
+    let (src, dirs) = match source_and_directives {
+        Ok(fixture) => fixture,
+        Err(e) => return TestOutcome::new(name, false, e),
     };
-    let dirs = parse_directives(&src);
 
     // ── SPEC §8.11 test blocks (reference interpreter) ────────────────
     if briev_compiler::test_engine::source_has_tests(&src) {
@@ -228,7 +383,8 @@ fn run_program_file(
     dirs: &Directives,
     scratch: &Path,
 ) -> TestOutcome {
-    let build = match spawn_build(exe, bv, scratch, dirs) {
+    let deadline = dirs.timeout.map(|limit| Deadline { started: Instant::now(), limit });
+    let build = match spawn_build(exe, bv, scratch, dirs, deadline) {
         Ok(b) => b,
         Err(e) => return TestOutcome::new(name, false, e),
     };
@@ -238,7 +394,7 @@ fn run_program_file(
     if !build.success {
         return TestOutcome::new(name, false, format!("build failed:\n{}", build.output));
     }
-    run_program(name, bv, dirs, scratch)
+    run_program(name, bv, dirs, scratch, deadline)
 }
 
 /// A compile-fail case: the build must fail and every expected substring must
@@ -271,8 +427,14 @@ fn check_compile_fail(name: String, dirs: &Directives, build: &BuildOutcome) -> 
 
 /// A run-pass case: run the executable and check exit code and stdout (inline
 /// directive or sibling `.golden`).
-fn run_program(name: String, bv: &Path, dirs: &Directives, scratch: &Path) -> TestOutcome {
-    let (stdout, code) = match run_executable(scratch, &name) {
+fn run_program(
+    name: String,
+    bv: &Path,
+    dirs: &Directives,
+    scratch: &Path,
+    deadline: Option<Deadline>,
+) -> TestOutcome {
+    let (stdout, code) = match run_executable(scratch, &name, dirs, deadline) {
         Ok(r) => r,
         Err(e) => return TestOutcome::new(name, false, e),
     };
@@ -425,5 +587,23 @@ pub fn run_test_mode(args: &[String]) -> Result<(), String> {
         Err(format!("{failed} file(s) failed ({tests_failed} test(s))"))
     } else {
         Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn expired_fixture_reports_the_phase_and_both_output_tails() {
+        let scratch = tempfile::tempdir().unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf started; printf progress >&2; sleep 15 & wait"]);
+        let deadline = Deadline { started: Instant::now(), limit: Duration::from_secs(1) };
+        let error = fixture_output(&mut command, scratch.path(), "build", Some(deadline)).unwrap_err();
+        assert!(error.starts_with("build: timed out"), "{error}");
+        assert!(error.contains("stdout tail:\nstarted"), "{error}");
+        assert!(error.contains("stderr tail:\nprogress"), "{error}");
+        assert!(deadline.started.elapsed() < Duration::from_secs(5));
     }
 }

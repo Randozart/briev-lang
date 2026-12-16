@@ -20076,3 +20076,15 @@ Freeing a task emitted a cancellation call with only the task handle.
 The shared AST and HIR lowering passes the scheduler address and handle,
 matching the runtime definition. The compiled example now exits
 explicitly after the surviving task completes.
+
+## 2026-12-16 — lifecycle replay and pointer provenance
+
+Late browser lifecycle dispatch ran inside layout registration, before
+the initial state flush. A transaction could start a request whose handle
+was subsequently overwritten by boot. The generated shim queues lifecycle
+dispatch until boot and listener installation are complete.
+
+Pointer offset intrinsics were counted as fresh allocation sites. This
+introduced reclamation frames into read-only accessors. The AST and HIR
+walkers now carry base provenance for offsets and refuse exact-address
+ownership transfer for a potentially interior result.

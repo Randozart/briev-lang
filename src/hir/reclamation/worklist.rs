@@ -70,7 +70,7 @@ impl Worklist {
                         queue.consumers[node].push(id);
                     }
                 }
-                Copy(a, _) => queue.consumers[a].push(id),
+                Copy(a, _) | InteriorAddress(a, _) => queue.consumers[a].push(id),
                 Store(a, b) | FieldStore(a, _, b) | CopyMemory(a, b) => {
                     queue.consumers[a].push(id);
                     queue.consumers[b].push(id);

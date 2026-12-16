@@ -9,7 +9,6 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
 
 #[test]
@@ -95,7 +94,7 @@ node main [done == false][done == true] {
 fn test_runner_links_declared_library() {
     // Use a private archive so the fixture cannot pass by finding the symbol
     // in the system runtime or in the compiler's default libraries.
-    let suite = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("tier2_link_suite");
+    let suite = common::scratch_root("tier2_link_suite");
     fs::create_dir_all(&suite).unwrap();
     fs::write(
         suite.join("answer.c"),
@@ -117,19 +116,24 @@ fn test_runner_links_declared_library() {
 
     fs::write(
         suite.join("linked.bv"),
-        r#"// EXPECT-STDOUT: 42
+        format!(
+            r#"// RUN: --backend llvm
+// ENV: LIBRARY_PATH={}
+// EXPECT-STDOUT: 42
 frgn briev_fixture_answer() -> Int from #Link<brievfixture>;
 let done: Bool = false;
-node main [!done][done] {
+node main [!done][done] {{
     println!(briev_fixture_answer());
     done = true;
     term;
-};
+}};
 "#,
+            suite.display()
+        ),
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
-        .env("LIBRARY_PATH", &suite)
+        .env_remove("LIBRARY_PATH")
         .arg("test")
         .arg(suite.join("linked.bv"))
         .arg("--out")
@@ -142,4 +146,79 @@ node main [!done][done] {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn test_runner_fixture_environment_is_local() {
+    let suite = common::scratch_root("tier2_env_suite");
+    fs::create_dir_all(&suite).unwrap();
+    let body = r#"
+node main [beginprogram][true] {
+    let value: String = get_env!("BRIEV_TEST_VALUE");
+    println!("[" + value + "]");
+    term;
+};
+"#;
+    fs::write(
+        suite.join("a_override.bv"),
+        format!(
+            "// ENV: BRIEV_TEST_VALUE=old\n\
+             // ENV: BRIEV_TEST_VALUE= a=b two words \n\
+             // EXPECT-STDOUT: [ a=b two words ]\n{body}"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        suite.join("b_inherited.bv"),
+        format!("// EXPECT-STDOUT: [inherited]\n{body}"),
+    )
+    .unwrap();
+    fs::write(
+        suite.join("c_empty.bv"),
+        format!("// ENV: BRIEV_TEST_VALUE=\n// EXPECT-STDOUT: []\n{body}"),
+    )
+    .unwrap();
+    fs::write(suite.join("d_invalid.bv"), "\n// ENV: BAD KEY=value\n").unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .env("BRIEV_TEST_VALUE", "inherited")
+        .arg("test")
+        .arg(&suite)
+        .arg("--out")
+        .arg(suite.join("out"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("PASS a_override"), "{stdout}");
+    assert!(stdout.contains("PASS b_inherited"), "{stdout}");
+    assert!(stdout.contains("PASS c_empty"), "{stdout}");
+    assert!(
+        stdout.contains("FAIL d_invalid — line 2: ENV requires"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("3/4 passed"), "{stdout}");
+    assert!(!out.status.success());
+}
+
+#[test]
+fn fixture_timeout_directive_controls_native_runs() {
+    let suite = common::scratch_root("tier2_timeout_directives");
+    fs::create_dir_all(&suite).unwrap();
+    let fixture = suite.join("duplicate.bv");
+    fs::write(&fixture, "// TIMEOUT: 30\n// EXPECT-STDOUT: 42\nprintln!(42);\nendprogram 0;\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("test")
+        .arg(&fixture)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    fs::write(&fixture, "// TIMEOUT: 10\n// TIMEOUT: 2\nendprogram 0;\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("test")
+        .arg(fixture)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("line 2: specify TIMEOUT only once"));
 }
