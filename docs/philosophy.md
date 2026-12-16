@@ -23,6 +23,26 @@ That distinction matters across Briev’s dialects. A browser supplies clicks. A
 - **When does the programmer need to choose?** If two plausible choices change observable behavior, make the decision explicit. For example, two eligible operations that share state may need an ordering policy.
 - **What survives the next step?** A change in notation should preserve meaning. Moving from `.bv` to `.f.bv` changes the punctuation and layout rules while leaving the script’s behavior intact.
 
+## Native performance
+
+Briev’s semantic model lets a programmer describe when work may happen while leaving the compiler room to choose how to execute it. That freedom helps a general-purpose language deliver native code that can match or beat equivalent C programs on some workloads.
+
+Consider the dock again. If each arrival adds one to the count until the dock fills, the guard depends on a value the program itself controls. The count can change at runtime even when the compiler knows exactly where to check it. For eligible sequential programs, the native backend can put the guard and update directly in a loop in `main`. LLVM can then keep the count in a register across iterations, avoiding repeated loads and stores.
+
+That [direct loop optimization](architecture/a006-dispatch.md) has limits. For example, a device can change a memory-mapped register independently of the program. The compiler must respect those observations. Briev uses a different execution path for programs with memory-mapped I/O or asynchronous transactions.
+
+### What the measurements show
+
+The [13 December 2026 runtime suite](../benchmarks/results/2026-12-13b-runtime-suite.md) compared Briev and C on the same Intel Xeon E5-1620 v4. These three programs produced matching outputs. Lower times are faster.
+
+| Workload | Briev | C |
+| --- | --- | --- |
+| Floating-point arithmetic (`float_math_nonzero`) | 0.1464 s | 0.1471 s |
+| N-body simulation (`nbody_newton`) | 3.5717 s | 5.5519 s |
+| Ring buffer (`ring_buffer`) | 0.0648 s | 0.0469 s |
+
+The arithmetic times were within 1% of each other. Briev took about 36% less time for the simulation, and C was faster on the ring buffer. The suite recorded one timing per program at commit `b901da4e8`. It shows what those builds achieved on that machine. It cannot tell us how much any one optimization contributed.
+
 ## How Briev came about
 
 The section “How Briev came about” comes from Randy’s original introduction to Briev. For a first program and the current file icons, see the [README](../README.md#language-variants).
