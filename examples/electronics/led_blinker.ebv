@@ -18,7 +18,17 @@
 //   J1.p1 ──── R1.a  R1.b ──── D1.a (anode)
 //   J1.p2 ──── D1.k (cathode)
 
-let j1: Connector = Connector { value: "JST-PH-2"; package: "JST-PH" };
+import { Resistor, Led } from "std/electronics.bv";
+
+// Model a port rated to 5 V for this example.
+type SupplyPort {
+    pin p1 = 1;
+    pin p2 = 2;
+    reference "J";
+    spec Tolerance: 5V;
+};
+
+let j1: SupplyPort = SupplyPort { value: "JST-PH-2"; package: "JST-PH" };
 let r1: Resistor  = Resistor {
     value: "330R";
     package: "0805";
@@ -32,13 +42,11 @@ let d1: Led       = Led {
     spec MaxCurrent: 20mAmp;
 };
 
-// The LED bound is two surfaces (2026-09-25, quantities Phase 4): the
-// ABSOLUTE MAXIMUM is `spec MaxCurrent` on the instance — unconditional,
-// every state; the MINIMUM is the node's postcondition — a proven
-// property of this region, state-scoped by the guard (the LED carries
-// 0 A whenever the board is unpowered, and that is not a violation).
+// The guard defines the powered circuit. The second bracket is a proof goal.
 async node powered
-    [j1.p1.voltage == r1.a.voltage && r1.b.voltage == d1.a.voltage && d1.k.voltage == j1.p2.voltage && j1.p1.voltage == 3.3Volt && j1.p2.voltage == 0.0Volt]
-    [d1.a.current > 0.0]
-{
-}
+    [j1.p1.voltage == r1.a.voltage
+     && r1.b.voltage == d1.a.voltage
+     && d1.k.voltage == j1.p2.voltage
+     && j1.p1.voltage == 3.3V
+     && j1.p2.voltage == 0V]
+    [d1.a.current > 0.0 && d1.a.current <= 20mA];
