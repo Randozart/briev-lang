@@ -135,3 +135,31 @@ this repository.
   independent failures before changing lowering.
 - Tooling B implemented fixture-local `ENV` for #283. Timeout remains
   pending. See the [fixture ENV plan](2026-12-16-094027-test-runner-fixture-env.md).
+
+## 2026-12-16T09:51:05+01:00 — Follow-up probes and work-set design
+
+- #262 reproduces on the current compiler. The native thread gate rejects
+  adjacent `0..8` and `8..16` writes to the same array by name. Start by
+  carrying the existing loop bounds into an access interval proof.
+- #272 has two independent proof gaps. An inline affine write can compile
+  while a write through an equivalent body-local alias is rejected.
+  Inlining the guarded row index still rejects. Debug also exposed an
+  order-only HIR/AST discrepancy in G002 diagnostics. Sort the per-field
+  AST diagnostics and preserve the exact comparison before fixing proofs.
+- #277 linked evidence pins the false ownership region to `PtrAdd#`
+  producing a fictitious allocation in both reclamation walkers. Model
+  pointer derivation with provenance and retain genuine allocation
+  behavior. The scratch A/B preserved the checksum and eliminated the
+  accessor calls.
+- #285 already has `exact defn` and `approx defn`. The native link's
+  global fast-math startup mode flushes subnormals even on the exact
+  path. Relinking without that global mode preserved the subnormal
+  and retained FMA for the approximate control.
+- #280 prepared reduction executes successfully on both RTX 3060s.
+  An Nsight graph-node trace shows 200 kernel invocations across 100
+  checked executions, one 8,672-byte projection upload, 200 eight-byte
+  HtoD copies, and 100 eight-byte readbacks. Measure a representative GEMV
+  and qualify its per-launch timing before calling the issue delivered.
+- Explore runtime-sized, strided and filtered logical work sets after
+  the #262 and #272 proof foundations. Keep physical affinity explicit.
+  [Architecture proposal](../architecture/language-decisions-2026-12-16.md#variable-work-sets-and-worker-affinity)

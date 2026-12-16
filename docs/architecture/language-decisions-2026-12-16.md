@@ -78,8 +78,10 @@ Use ordinary typed reads and assignments for Briev values. Use `Load#` and
 `Store#` where an address and access width are part of the operation. Derive
 efficient typed lowering and optimize raw operations from alias, memory
 effect and width proofs. Keep the existing atomic intrinsic names and
-ordering vocabulary. The optional `exact defn` spelling in
-[#285](https://github.com/Randozart/briev-lang/issues/285) remains a proposal.
+ordering vocabulary. Existing `exact defn` and `approx defn` express
+floating-point treatment. The guarantee in
+[#285](https://github.com/Randozart/briev-lang/issues/285) needs validation
+through the final native link.
 
 ## Software hold laws
 
@@ -104,3 +106,27 @@ Prepared GPU execution should reuse the existing session shape. Verify
 resident buffers and transfer counts before extending the API or documenting
 a performance claim. Tooling proposals should fit the existing CLI and
 test-runner surfaces. Neither track requires a new language keyword.
+
+## Variable work sets and worker affinity
+
+A proposed data-parallel extension should describe a runtime-sized set of
+logical work items. A range or iterable supplies the candidates. A stride
+changes which indices are visited, and a predicate selects which candidates
+run. The compiler and runtime choose how to partition the selected work
+over available workers. Existing `on thread <N>` continues to mean affinity
+to one physical reactor worker. Introduce a separate worker-limit surface
+only if a real resource budget requires it.
+
+An explicitly concurrent work set must carry proofs for the writes of the
+selected items. Reads shared across items are compatible. Strided writes
+need a disjointness proof, and a guard can establish that only one item
+writes each location. A filter that reads mutable state also needs a
+defined sampling point and protection from conflicting writes. A join
+waits for the selected items that ran. A separate publication node should
+express any stronger output-completeness requirement.
+
+First evaluate this design against the disjoint-range work in #262 and
+the local-affine and guarded-writer tests in #272. Cover empty sets,
+strides that leave a tail, overlapping writes and a filter whose inputs
+can change during execution. Compare serial, one-worker and many-worker
+outputs. Syntax and runtime policy remain open.
