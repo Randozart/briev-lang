@@ -394,22 +394,12 @@ fn eval_const_expr(
     }
 }
 
-/// Test-only HIR dump: analyze, then canonicalise diagnostics.
-#[cfg(test)]
-pub(crate) fn diagnostics_for_test(
-    program: &HirProgram,
-    entries: &HashMap<String, AccelEntry>,
-) -> std::collections::BTreeMap<String, String> {
-    crate::analysis::coalescing::canonical_diagnostics(&analyze(program, entries))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analysis::accel::AccelMode;
     use crate::ast::TopLevel;
     use crate::type_universe::TypeUniverse;
-    use std::collections::BTreeMap;
 
     fn parse_lower(src: &str) -> (Vec<TopLevel>, HirProgram) {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");
@@ -419,7 +409,7 @@ mod tests {
         (items, program)
     }
 
-    fn parity(src: &str) -> BTreeMap<String, String> {
+    fn parity(src: &str) -> Vec<Diagnostic> {
         let (items, program) = parse_lower(src);
         let universe = TypeUniverse::new();
         let ast_accel =
@@ -428,8 +418,7 @@ mod tests {
             crate::hir::accel::analyze(&program, Some(&universe), Some(AccelMode::TryAll));
         let ast_consts = crate::backend::ptx::module_expr_consts(&items);
         let ast = crate::analysis::coalescing::analyze_coalescing(&items, &ast_accel, &ast_consts);
-        let ast = crate::analysis::coalescing::canonical_diagnostics(&ast);
-        let hir = diagnostics_for_test(&program, &hir_accel);
+        let hir = analyze(&program, &hir_accel);
         assert_eq!(hir, ast, "HIR/AST coalescing drift:\n{src}");
         ast
     }
@@ -457,8 +446,8 @@ accel node kload [t < 64][t == 64] {
     fn qk_k_load_is_proven_scattered() {
         let dump = parity(QK_SRC);
         assert!(
-            dump.values()
-                .any(|d| d.contains("cross-thread stride of 128")),
+            dump.iter()
+                .any(|d| d.title.contains("cross-thread stride of 128")),
             "expected stride-128 warning: {dump:?}"
         );
     }
@@ -467,7 +456,7 @@ accel node kload [t < 64][t == 64] {
     fn qk_q_load_is_broadcast() {
         let dump = parity(QK_SRC);
         assert!(
-            !dump.values().any(|d| d.contains("reads 'q'")),
+            !dump.iter().any(|d| d.title.contains("reads 'q'")),
             "div-protected q load must not warn: {dump:?}"
         );
     }
@@ -487,10 +476,36 @@ accel node gather [t < 64][t == 64] {
 "#;
         let dump = parity(src);
         assert!(
-            dump.values()
-                .any(|d| d.contains("not provably affine") && d.contains("nested buffer indexing")),
+            dump.iter().any(|d| {
+                d.code == "G002"
+                    && d.explanation.iter().any(|reason| reason.contains("nested buffer indexing"))
+            }),
             "expected G002 nested-index limit: {dump:?}"
         );
+    }
+
+    #[test]
+    fn unproven_fields_keep_the_same_order_in_ast_and_hir() {
+        let src = r#"
+let result: Int[64];
+let second: Int[64];
+let first: Int[64];
+let i: Int = 0;
+accel node gather [i < 64][i == 64] {
+    result[i] = second[i & 31] + first[i & 31];
+    i = i + 1;
+    term;
+};
+"#;
+        let diagnostics = parity(src);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        for (diagnostic, field) in diagnostics.iter().zip(["first", "second"]) {
+            assert_eq!(diagnostic.code, "G002");
+            assert!(
+                diagnostic.title.contains(&format!("field '{field}'")),
+                "{diagnostic:?}"
+            );
+        }
     }
 
     #[test]

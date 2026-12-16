@@ -24,7 +24,7 @@
 use crate::analysis::accel::AccelEntry;
 use crate::ast::{Expr, Statement, TopLevel};
 use crate::errors::{Diagnostic, Severity};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Affine classification of an index expression in the work-item variable.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +75,7 @@ pub fn analyze_coalescing(
         });
         let mut loads: Vec<(String, Expr)> = Vec::new();
         collect_array_loads(&shape.kernel_stmts, &mut loads);
-        let mut unproven: HashMap<String, &'static str> = HashMap::new();
+        let mut unproven: BTreeMap<String, &'static str> = BTreeMap::new();
         for (field, idx) in &loads {
             let elems = match stride_coeff(idx, shape, consts, &locals) {
                 Coeff::Stride(e) => e,
@@ -121,8 +121,8 @@ pub fn analyze_coalescing(
             out.push(d);
         }
         // Flush the limits-of-proof reports for this kernel (G002, Info):
-        // the analysis names what it could NOT prove, per field, with the
-        // defeating construct. Always on — the honest boundary is part of
+        // the analysis reports each defeating construct. Use field-name
+        // order to match HIR. Always on — the honest boundary is part of
         // the output, not a debug mode.
         for (field, why) in &unproven {
             let mut d = Diagnostic::new(
@@ -366,36 +366,6 @@ impl CoeffEnv<'_> {
             _ => Coeff::Unknown("unmodeled expression form"),
         }
     }
-}
-
-/// Test-only deterministic dump: sorted, fully-rendered diagnostics keyed by
-/// their rank so duplicate codes never collide.
-#[cfg(test)]
-pub(crate) fn canonical_diagnostics(
-    diagnostics: &[Diagnostic],
-) -> std::collections::BTreeMap<String, String> {
-    let mut rows: Vec<String> = diagnostics
-        .iter()
-        .map(|d| {
-            format!(
-                "{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
-                d.code,
-                d.severity,
-                d.title,
-                d.span,
-                d.explanation,
-                d.proof_chain,
-                d.examples,
-                d.hints,
-                d.notes
-            )
-        })
-        .collect();
-    rows.sort();
-    rows.into_iter()
-        .enumerate()
-        .map(|(i, row)| (format!("{i:04}"), row))
-        .collect()
 }
 
 #[cfg(test)]

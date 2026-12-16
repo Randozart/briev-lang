@@ -20036,3 +20036,11 @@ when their nodes were wrapped by `sync<group>`. Resource analysis now
 summarizes the wrapped bodies and follows their calls. Disjoint wrapped
 workers still pass the resource gate. Native ordered group dispatch remains
 tracked by #273.
+
+## 2026-12-16 — GPU coalescing diagnostic order (#272)
+
+The AST analyzer emitted G002 reports from a hash map. When two fields
+had unproven indices, debug builds could panic because HIR reported the
+same fields in name order. Order the AST reports by field name and compare
+the raw diagnostic vectors in the parity test. The regression requires
+two reports in the expected order.
