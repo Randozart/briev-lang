@@ -5,6 +5,8 @@
 // + no exception at the use site = loud compile error (capability
 // doctrine, same as asm-lowering.dbvl).
 //
+// Prefix a destructive template with @commute to put a tied input first,
+// or @ordered to reject destructive right overlap. Both take d1,u2,u3.
 // Row shape (quoted mode):
 //   Op: "<arity>"; "target:reg-form|imm-form"; ...; "roles d1,u2,u3"; "clobbers r0, r1";
 //
@@ -57,12 +59,12 @@ addr: "2"; "thumb:ldr $1, =$2"; "x86_64:leaq $2(%rip), $1"; "aarch64:adrp $1, $2
 // imm-form needs the copy since lea's index must be a register.
 add: "3"; "thumb:adds $1, $2, $3|adds $1, $2, $3"; "x86_64:leaq ($2, $3), $1|movq $2, $1; addq $3, $1"; "aarch64:add $1, $2, $3"; "riscv64:add $1, $2, $3|addi $1, $2, $3"; "ptx:add.u64 $1, $2, $3"; "roles d1,u2,u3";
 // x86_64 sub has no lea form — copy-then-op covers reg and imm alike.
-sub: "3"; "thumb:subs $1, $2, $3|subs $1, $2, $3"; "x86_64:movq $2, $1; subq $3, $1"; "aarch64:sub $1, $2, $3"; "riscv64:sub $1, $2, $3|addi $1, $2, -$3"; "ptx:sub.u64 $1, $2, $3"; "roles d1,u2,u3";
+sub: "3"; "thumb:subs $1, $2, $3|subs $1, $2, $3"; "x86_64:@ordered movq $2, $1; subq $3, $1"; "aarch64:sub $1, $2, $3"; "riscv64:sub $1, $2, $3|addi $1, $2, -$3"; "ptx:sub.u64 $1, $2, $3"; "roles d1,u2,u3";
 // mul/div are register-only on aarch64 and riscv64 (no immediate forms in
 // the hardware) — an immediate operand is materialized through the
 // configured scratch (disclosed clobber) before the reg form.
 // x86_64 div clobbers %rax/%rdx (caller-saved); the imm form borrows %rcx.
-mul: "3"; "thumb:muls $1, $2, $3|-"; "x86_64:movq $2, $1; imulq $3, $1"; "aarch64:mul $1, $2, $3|-"; "riscv64:mul $1, $2, $3|-"; "ptx:mul.lo.u64 $1, $2, $3"; "roles d1,u2,u3";
+mul: "3"; "thumb:muls $1, $2, $3|-"; "x86_64:@commute movq $2, $1; imulq $3, $1"; "aarch64:mul $1, $2, $3|-"; "riscv64:mul $1, $2, $3|-"; "ptx:mul.lo.u64 $1, $2, $3"; "roles d1,u2,u3";
 div: "3"; "thumb:sdiv $1, $2, $3|-"; "x86_64:movq $2, %rax; cqto; idivq $3; movq %rax, $1|movq $3, %rcx; movq $2, %rax; cqto; idivq %rcx; movq %rax, $1"; "aarch64:sdiv $1, $2, $3|-"; "riscv64:div $1, $2, $3|-"; "ptx:div.u64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r1, r2";
 
 // ── Memory ───────────────────────────────────────────────────────────
@@ -123,9 +125,9 @@ jhs: "3"; "thumb:cmp $1, $2; bhs $3"; "x86_64:cmpq $2, $1; jae $3"; "aarch64:cmp
 
 // Logic (3-op destinations everywhere; x86 = copy-then-op so `and` keeps
 // its 2-operand encoding without leaking into the portable arity).
-and: "3"; "thumb:ands $1, $2, $3"; "x86_64:movq $2, $1; andq $3, $1"; "aarch64:and $1, $2, $3"; "riscv64:and $1, $2, $3|andi $1, $2, $3"; "ptx:and.u64 $1, $2, $3"; "roles d1,u2,u3";
-or: "3"; "thumb:orrs $1, $2, $3"; "x86_64:movq $2, $1; orq $3, $1"; "aarch64:orr $1, $2, $3"; "riscv64:or $1, $2, $3|ori $1, $2, $3"; "ptx:or.u64 $1, $2, $3"; "roles d1,u2,u3";
-xor: "3"; "thumb:eors $1, $2, $3"; "x86_64:movq $2, $1; xorq $3, $1"; "aarch64:eor $1, $2, $3"; "riscv64:xor $1, $2, $3|xori $1, $2, $3"; "ptx:xor.u64 $1, $2, $3"; "roles d1,u2,u3";
+and: "3"; "thumb:ands $1, $2, $3"; "x86_64:@commute movq $2, $1; andq $3, $1"; "aarch64:and $1, $2, $3"; "riscv64:and $1, $2, $3|andi $1, $2, $3"; "ptx:and.u64 $1, $2, $3"; "roles d1,u2,u3";
+or: "3"; "thumb:orrs $1, $2, $3"; "x86_64:@commute movq $2, $1; orq $3, $1"; "aarch64:orr $1, $2, $3"; "riscv64:or $1, $2, $3|ori $1, $2, $3"; "ptx:or.u64 $1, $2, $3"; "roles d1,u2,u3";
+xor: "3"; "thumb:eors $1, $2, $3"; "x86_64:@commute movq $2, $1; xorq $3, $1"; "aarch64:eor $1, $2, $3"; "riscv64:xor $1, $2, $3|xori $1, $2, $3"; "ptx:xor.u64 $1, $2, $3"; "roles d1,u2,u3";
 // Shifts: x86 variable-count shifts require %cl (= r1's low byte) — the
 // reg-form template discloses the rcx clobber. aarch64 `lsl` takes a
 // register or #imm in one spelling (shared).
@@ -134,6 +136,10 @@ shr: "3"; "thumb:lsrs $1, $2, $3"; "x86_64:movq $2, $1; movq $3, %rcx; shrq %cl,
 sar: "3"; "thumb:asrs $1, $2, $3"; "x86_64:movq $2, $1; movq $3, %rcx; sarq %cl, $1|movq $2, $1; sarq $3, $1"; "aarch64:asr $1, $2, $3"; "riscv64:sra $1, $2, $3|srai $1, $2, $3"; "ptx:shr.s64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r1";
 // Unary (arity 2 everywhere so the portable arity stays uniform; x86
 // copies first because its not/neg are 1-operand encodings).
+zextb: "2"; "thumb:uxtb $1, $2|-"; "x86_64:movzbq $2.w8, $1|-"; "aarch64:uxtb $1.w, $2.w|-"; "riscv64:andi $1, $2, 255|-"; "ptx:and.b64 $1, $2, 255|-"; "roles d1,u2 unary-int";
+sextb: "2"; "thumb:sxtb $1, $2|-"; "x86_64:movsbq $2.w8, $1|-"; "aarch64:sxtb $1, $2.w|-"; "riscv64:slli $1, $2, 56; srai $1, $1, 56|-"; "ptx:shl.b64 $1, $2, 56; shr.s64 $1, $1, 56|-"; "roles d1,u2 unary-int";
+zexth: "2"; "thumb:uxth $1, $2|-"; "x86_64:movzwq $2.w16, $1|-"; "aarch64:uxth $1.w, $2.w|-"; "riscv64:slli $1, $2, 48; srli $1, $1, 48|-"; "ptx:and.b64 $1, $2, 65535|-"; "roles d1,u2 unary-int";
+sexth: "2"; "thumb:sxth $1, $2|-"; "x86_64:movswq $2.w16, $1|-"; "aarch64:sxth $1, $2.w|-"; "riscv64:slli $1, $2, 48; srai $1, $1, 48|-"; "ptx:shl.b64 $1, $2, 48; shr.s64 $1, $1, 48|-"; "roles d1,u2 unary-int";
 not: "2"; "thumb:mvns $1, $2|-"; "x86_64:movq $2, $1; notq $1|-"; "aarch64:mvn $1, $2|-"; "riscv64:xori $1, $2, -1|-"; "roles d1,u2";
 neg: "2"; "thumb:negs $1, $2|-"; "x86_64:movq $2, $1; negq $1|-"; "aarch64:neg $1, $2|-"; "riscv64:neg $1, $2|-"; "roles d1,u2";
 
@@ -146,8 +152,8 @@ mulhi: "3"; "x86_64:movq $2, %rax; imulq $3; movq %rdx, $1"; "aarch64:smulh $1, 
 mulhiu: "3"; "x86_64:movq $2, %rax; mulq $3; movq %rdx, $1"; "aarch64:umulh $1, $2, $3|-"; "riscv64:mulhu $1, $2, $3|-"; "ptx:mul.hi.u64 $1, $2, $3"; "roles d1,u2,u3"; "clobbers r0, r2";
 // Compare-into-register (flags-free on riscv): x86 setcc through %al
 // (rax clobber disclosed), aarch64 cset, riscv slt(u)/slti(u).
-slt: "3"; "x86_64:xorq %rax, %rax; cmpq $3, $2; setl %al; movzbq %al, $1"; "aarch64:cmp $2, $3; cset $1, lt"; "riscv64:slt $1, $2, $3|slti $1, $2, $3"; "ptx:setp.lt.s64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1"; "roles d1,u2,u3"; "clobbers r0";
-sltu: "3"; "x86_64:xorq %rax, %rax; cmpq $3, $2; setb %al; movzbq %al, $1"; "aarch64:cmp $2, $3; cset $1, lo"; "riscv64:sltu $1, $2, $3|sltiu $1, $2, $3"; "ptx:setp.lo.u64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1"; "roles d1,u2,u3"; "clobbers r0";
+slt: "3"; "x86_64:cmpq $3, $2; setl %al; movzbq %al, $1"; "aarch64:cmp $2, $3; cset $1, lt"; "riscv64:slt $1, $2, $3|slti $1, $2, $3"; "ptx:setp.lt.s64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1"; "roles d1,u2,u3"; "clobbers r0";
+sltu: "3"; "x86_64:cmpq $3, $2; setb %al; movzbq %al, $1"; "aarch64:cmp $2, $3; cset $1, lo"; "riscv64:sltu $1, $2, $3|sltiu $1, $2, $3"; "ptx:setp.lo.u64 %p1, $2, $3; selp.u64 $1, 1, 0, %p1"; "roles d1,u2,u3"; "clobbers r0";
 
 // Sub-width loads/stores. Load extensions are sign (ldb/ldh) or zero
 // (ldub/lduh). Stores use the .w8/.w16 width token refs (x86 needs

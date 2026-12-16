@@ -30,7 +30,15 @@ pub enum ImmHandling {
 }
 
 #[derive(Debug, Clone)]
+pub enum InputOrder {
+    Independent,
+    Commute,
+    Ordered,
+}
+
+#[derive(Debug, Clone)]
 pub struct BadIsaLowering {
+    pub order: InputOrder,
     pub target: String,
     pub reg_form: String,
     pub imm: ImmHandling,
@@ -43,6 +51,7 @@ pub struct BadIsaLowering {
 pub struct OpRoles {
     pub defs: Vec<usize>,
     pub uses: Vec<usize>,
+    pub unary_int: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -178,12 +187,18 @@ fn parse_isa_row(
         // Split the target prefix on the FIRST colon; the optional imm
         // form on the LAST `|` (`-` = immediates illegal on this target).
         if let Some((target, forms)) = field.split_once(':') {
+            let (order, forms) = match forms.split_once(' ') {
+                Some(("@commute", tail)) => (InputOrder::Commute, tail),
+                Some(("@ordered", tail)) => (InputOrder::Ordered, tail),
+                _ => (InputOrder::Independent, forms),
+            };
             let (reg_form, imm) = match forms.rsplit_once('|') {
                 Some((r, "-")) => (r.to_string(), ImmHandling::Illegal),
                 Some((r, i)) => (r.to_string(), ImmHandling::Form(i.to_string())),
                 None => (forms.to_string(), ImmHandling::Shared),
             };
             lowerings.push(BadIsaLowering {
+                order,
                 target: target.trim().to_string(),
                 reg_form,
                 imm,
@@ -198,6 +213,10 @@ fn parse_isa_row(
 fn parse_roles(key: &str, rest: &str) -> OpRoles {
     let mut roles = OpRoles::default();
     for tok in split_list(rest) {
+        if tok == "unary-int" {
+            roles.unary_int = true;
+            continue;
+        }
         let (kind, num) = tok.split_at(1);
         let n: usize = num.parse().unwrap_or_else(|_| {
             panic!("config/bad-isa.dbvl `{key}`: bad role `{tok}` (want dN or uN)")
@@ -210,6 +229,12 @@ fn parse_roles(key: &str, rest: &str) -> OpRoles {
             "u" => roles.uses.push(n - 1),
             _ => panic!("config/bad-isa.dbvl `{key}`: role `{tok}` (want dN or uN)"),
         }
+    }
+    if roles.unary_int {
+        assert!(
+            roles.defs == [0] && roles.uses == [1],
+            "{key}: unary-int requires d1,u2"
+        );
     }
     roles
 }

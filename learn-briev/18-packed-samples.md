@@ -1,0 +1,57 @@
+# Unpack a signed sample in portable assembly
+
+A sensor packs its reading into the low 16 bits of a register. The upper bits hold status flags. You receive `0x123480ff`. Is the reading positive or negative?
+
+The sensor uses signed two’s complement. Bit 15 is set, so the reading is negative. Discard the status bits and copy bit 15 into every higher position. That operation is **sign extension**.
+
+## Predict the result
+
+Try all four ways of reading the same register. The suffix chooses a byte (8 bits) or a halfword (16 bits). The prefix chooses zero fill or sign fill.
+
+| Instruction | Bits kept | Decimal result |
+| --- | --- | ---: |
+| `zextb r0, r0` | `0xff` | 255 |
+| `sextb r0, r0` | `0xff` | −1 |
+| `zexth r0, r0` | `0x80ff` | 33023 |
+| `sexth r0, r0` | `0x80ff` | −32513 |
+
+The first operand receives the result. Reusing the source register is legal. The result fills 32 bits on Thumb and 64 on x86-64, AArch64, RV64 and PTX.
+
+## See the machine instructions
+
+Save this as `sample.bad`. The caller supplies the packed word in `r0` and a mask in `r1`.
+
+```bad
+section .text
+global unpack_sample
+unpack_sample:
+    sexth r0, r0
+    and r0, r1, r0
+    ret
+```
+
+From a built Briev checkout, run each command and inspect `sample.s` before the next command replaces it.
+
+```sh
+target/release/brievc bad sample.bad --target x86_64 --emit-asm
+target/release/brievc bad sample.bad --target riscv64 --emit-asm
+```
+
+On x86-64, look for `movswq` followed by `andq`. AND gives the same answer when you exchange its inputs. The compiler can keep the sample in place and skip a copy. Subtraction depends on input order. For `sub r0, r1, r0` on x86-64, choose a separate destination such as `r2` to preserve the right input.
+
+On base RV64, the compiler first shifts left by 48 bits, discarding the status bits. An arithmetic right shift by 48 then replicates the sign bit. The same source expresses both implementations.
+
+## Try it with names
+
+In a separate label you can let the allocator choose registers.
+
+```bad
+read_byte:
+    sextb sample, 255
+    zexth result, sample
+    ret
+```
+
+What is `result`? The first operation makes −1, with every bit set. The next keeps 16 ones and fills the rest with zeros, giving 65535. Change `sextb` to `zextb` and the result becomes 255. This example illustrates intermediate values. It makes no promise about the register holding the result on return.
+
+For the original reading, try a mask of `0xff`. Only the lowest eight bits survive, so the final value is 255. To preserve the negative reading, use a mask with every bit set.

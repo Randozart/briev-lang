@@ -159,12 +159,48 @@ ISA rows — validated like ordinary code); target rows are raw
 Disambiguation is pure token shape — no indentation sensitivity, no block
 tracking. Blank lines are inert. `//` comments (respecting string literals).
 
-## Core ISA (18 ops)
+## Core ISA
 
 `mov add sub mul div mod mulhi mulhiu and or xor shl shr sar not neg
-slt sltu load store ldb ldub ldh lduh stb sth loadoff storeoff cmp
+slt sltu zextb sextb zexth sexth load store ldb ldub ldh lduh stb sth loadoff storeoff cmp
 jmp jz jnz jlt jle jgt jge jlo jls jhi jhs call ret push pop push2
 pop2 nop syscall halt addr`
+
+### Unpack a sample without naming a target
+
+```bad
+sexth r0, r0
+and r0, r1, r0
+```
+
+The low 16 bits of a packed sample hold a signed value. For example,
+`0x80ff` becomes −32513. The second instruction applies a mask from
+`r1`. See [the complete example](../../examples/bad/packed-sample.bad).
+
+| Operation | Input bits | Fill upper bits with | Result for 0x80ff |
+|---|---:|---|---:|
+| zextb | 8 | zero | 255 |
+| sextb | 8 | bit 7 | −1 |
+| zexth | 16 | zero | 33023 |
+| sexth | 16 | bit 15 | −32513 |
+
+Use `op destination, source` with integer registers. In a symbolic
+body, write `sextb sample, 255` followed by `zexth result, sample`.
+The allocator chooses registers for both names. Keep physical operands
+in a separate raw label. The result fills the
+target register (32 bits on Thumb, 64 on the other four families).
+x86-64, AArch64 and Thumb have native extensions. Base RV64 uses shifts
+or a mask. PTX uses shifts for signed extension and masks for unsigned.
+
+On x86-64 the sample becomes `movswq %ax, %rax` then `andq %rcx, %rax`.
+The ISA table's `@commute` annotation permits swapping inputs to keep
+the destination in place for AND, OR, XOR and low multiply. Register
+aliases are resolved first. With three distinct registers the copy is
+still necessary for these templates. For ordered subtraction, writing
+over the right input would lose it. Use a distinct destination or save
+the right input first. Three-address targets can use that overlap directly.
+These rules apply locally to core instructions. They do not analyze
+flags across instructions or rewrite raw assembly.
 
 Floating point (double precision, `f0`-`f15`): `fmov fadd fsub fmul
 fdiv fneg fabs fcmp fload fstore fjz fjnz fjlt fjle fjgt fjge itof

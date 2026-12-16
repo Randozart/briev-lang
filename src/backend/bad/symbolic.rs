@@ -347,7 +347,13 @@ fn instr_has_symbolic(instr: &BadInstr, ctx: &SymCtx<'_>) -> bool {
     if ctx.engine_defns.contains_key(&instr.mnemonic) {
         return true;
     }
-    if !SYMBOLIC_OPS.contains(&instr.mnemonic.as_str()) {
+    // A named destination on a unary value op is sufficient evidence
+    // even when this is the only instruction using a virtual register.
+    let unary_value = ctx
+        .isa
+        .roles(&instr.mnemonic)
+        .is_some_and(|roles| roles.unary_int);
+    if !unary_value && !SYMBOLIC_OPS.contains(&instr.mnemonic.as_str()) {
         return false;
     }
     if ctx.isa.is_sym(&instr.mnemonic) {
@@ -926,6 +932,12 @@ impl Builder<'_, '_> {
         }
         let arity = i.operands.len();
         match (i.mnemonic.as_str(), arity) {
+            (op, 2) if self.ctx.isa.roles(op).is_some_and(|r| r.unary_int) => {
+                let dst = self.dest(&i.operands[0], i.span.line)?;
+                let input = self.operand_expr(&i.operands[1], i.span.line)?;
+                let value = Expr::Call(format!(".bad.{op}"), vec![input], None);
+                self.write_dst(&dst, value, i.span)?;
+            }
             ("mov", 2) => {
                 let dst = self.dest(&i.operands[0], i.span.line)?;
                 let value = self.operand_expr(&i.operands[1], i.span.line)?;

@@ -33,6 +33,7 @@ Save each native program in a separate file. Predict its output before compiling
 - [Make a unit part of the type](15-custom-types.md)
 - [Trace a macro from source to output](16-plugins.md)
 - [Parse a manifest without losing errors](17-extensible-lexer.md)
+- [Unpack a signed sample in portable assembly](18-packed-samples.md)
 
 ## Reference
 

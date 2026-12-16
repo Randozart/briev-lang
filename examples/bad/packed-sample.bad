@@ -1,0 +1,8 @@
+// r0 holds a packed word, r1 a mask. Return the masked signed low
+// halfword in r0. Both operations can reuse the incoming register.
+section .text
+global unpack_sample
+unpack_sample:
+    sexth r0, r0
+    and r0, r1, r0
+    ret

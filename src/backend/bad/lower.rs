@@ -1324,22 +1324,11 @@ impl<'a> Lowerer<'a> {
                 ));
             }
         };
-        let has_imm = instr.operands.iter().any(|o| match o {
-            BadOperand::Int(_) | BadOperand::Float(_) => true,
-            // Const names and defn params bound to immediates resolve
-            // to immediates at substitution — they must pick the imm
-            // form too (aarch64 mul takes no #imm).
-            BadOperand::Name(name) => {
-                self.consts.contains_key(name) || matches!(env.get(name), Some(Bound::Imm(_)))
-            }
-            // An Expr that EVALUATES to a constant (a bare hex literal
-            // `0x40004008`) is an immediate; one that resolves to a label
-            // (`addr + 8`) is not.
-            BadOperand::Expr(e) => self
-                .eval_operand_expr(e, env, instr)
-                .map(|_| true)
-                .unwrap_or(false),
-        });
+        self.select_input_order(instr, env, lowering.order)?;
+        let has_imm = instr
+            .operands
+            .iter()
+            .any(|op| self.operand_is_immediate(op, env, instr));
         let template = match (&lowering.imm, has_imm) {
             (ImmHandling::Form(t), true) => t,
             (ImmHandling::Illegal, true) => {
@@ -1627,6 +1616,41 @@ impl<'a> Lowerer<'a> {
         self.replace_names(name, env)
     }
 
+    /// Resolve aliases before testing a destructive template's input tie.
+    fn select_input_order(
+        &self,
+        instr: &mut BadInstr,
+        env: &HashMap<String, Bound>,
+        order: super::registry::InputOrder,
+    ) -> Result<(), String> {
+        use super::registry::InputOrder;
+        if matches!(order, InputOrder::Independent) || instr.operands.len() != 3 {
+            return Ok(());
+        }
+        let token = |n| {
+            self.operand_text(
+                instr,
+                Ref {
+                    n,
+                    width: None,
+                    bare: false,
+                    named: false,
+                },
+                env,
+                false,
+            )
+        };
+        let dst = token(1)?;
+        if dst == token(2)? || dst != token(3)? {
+            return Ok(());
+        }
+        if matches!(order, InputOrder::Ordered) {
+            return Err(format!("line {}: `{}` on {} would overwrite its right input. Use a distinct destination or copy the right input first.", instr.span.line, instr.mnemonic, self.family));
+        }
+        instr.operands.swap(1, 2);
+        Ok(())
+    }
+
     /// Substitute `$N` operand refs in an ISA template. `allow_symbols`
     /// (branch ops) lets the last operand be a verbatim label/symbol;
     /// elsewhere an unresolvable name is a loud error.
@@ -1743,7 +1767,10 @@ impl<'a> Lowerer<'a> {
         let width = *width;
         let allow_symbols = *allow_symbols;
         let tok = match width {
-            Some(w) => self.regs.resolve_w(name, &self.family, w),
+            Some(w) => {
+                let canonical = self.aliases.get(name).map(String::as_str).unwrap_or(name);
+                self.regs.resolve_w(canonical, &self.family, w)
+            }
             None => self.resolve_register(name),
         };
         if let Some(t) = tok {

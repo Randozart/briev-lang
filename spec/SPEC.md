@@ -5078,6 +5078,14 @@ width tokens (`.w8`/`.w16`/`.w32`). Target-specific optimization is
 expressed as bare `target => ...` exception rows — attached to a single
 instruction, or forming a `defn`'s branch table (`default =>` carries
 the universal core syntax). `defn` bodies are inlined as-is.
+
+`zextb`, `sextb`, `zexth` and `sexth` take a destination and source.
+They zero-extend or sign-extend the low byte (b) or 16-bit halfword (h)
+to register width. In-place extension is valid. For destructive binary
+templates, `@commute` permits exchanging inputs to preserve a shared
+destination. An `@ordered` template rejects destination overlap with
+only the right input. These annotations belong to the ISA table.
+
 Compile-time constants ride `.const NAME expr` and `.struct` layouts
 through the comptime expression evaluator; local labels (`.name:`)
 scope to their enclosing global label; `import "path.bad"` inlines

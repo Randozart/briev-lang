@@ -512,7 +512,8 @@ mod tests {
     /// must be a real cubin.
     #[test]
     fn ptx_unit_with_geometry_compiles_to_cubin() {
-        let k = kernel(".blockthreads 64\nstart:\n    mov r2, 0\n");
+        let k = kernel(".blockthreads 64\nstart:\n    mov r2, 0\n    zextb r3, r2\n    sextb r3, r3\n    zexth r4, r3\n    sexth r4, r4\n");
+        assert!(k.ptx_text.contains("shr.s64 %rd4, %rd4, 48"));
         let ptxas = std::process::Command::new("ptxas")
             .arg("--version")
             .output()
@@ -1454,6 +1455,75 @@ mod appgrade_tests {
         assert!(riscv.contains("andi a0, a1, 15"), "{}", riscv);
         assert!(riscv.contains("slli a3, a3, 4"), "{}", riscv);
         assert!(riscv.contains("xori a6, a7, -1"), "{}", riscv);
+    }
+
+    #[test]
+    fn destructive_templates_preserve_inputs() {
+        for (op, native) in [
+            ("xor", "xorq"),
+            ("and", "andq"),
+            ("or", "orq"),
+            ("mul", "imulq"),
+        ] {
+            let asm = lower_ok(&format!("t:\n    {op} r1, r2, r1\n    ret\n"), "x86_64");
+            assert!(asm.contains(&format!("{native} %rdx, %rcx")), "{asm}");
+            assert!(!asm.contains("movq"), "{asm}");
+        }
+        let alias = lower_ok(
+            "alias out = r1\nt:\n    xor out, r2, r1\n    sextb r0, out\n    ret\n",
+            "x86_64",
+        );
+        assert!(alias.contains("xorq %rdx, %rcx"));
+        assert!(alias.contains("movsbq %cl, %rax"));
+        let src = "t:\n    sub r1, r2, r1\n    ret\n";
+        assert!(generate(src, "x86_64").unwrap_err().contains("right input"));
+        assert!(lower_ok(src, "aarch64").contains("sub x1, x2, x1"));
+        let asm = lower_ok(
+            "t:\n    xor r1, r2, r0\n    and r1, r1, 7\n    sltu r2, r0, r1\n    ret\n",
+            "x86_64",
+        );
+        assert!(asm.contains("movq %rdx, %rcx"));
+        assert!(asm.contains("andq $7, %rcx"));
+        assert!(!asm.contains("xorq %rax, %rax"));
+    }
+
+    #[test]
+    fn extension_width_and_signedness() {
+        let named = lower_ok(
+            "t:\n    sextb sample, 255\n    zexth result, sample\n    ret\n",
+            "x86_64",
+        );
+        assert!(
+            named.contains("movsbq") && named.contains("movzwq"),
+            "{named}"
+        );
+        let mixed = generate("t:\n    sextb sample, r1\n    ret\n", "x86_64").unwrap_err();
+        assert!(mixed.contains("physical register"), "{mixed}");
+        let src =
+            "t:\n    zextb r0, r1\n    sextb r0, r0\n    zexth r0, r1\n    sexth r0, r0\n    ret\n";
+        for (target, parts) in [
+            (
+                "x86_64",
+                ["movzbq %cl", "movsbq %al", "movzwq %cx", "movswq %ax"],
+            ),
+            ("aarch64", ["uxtb w0", "sxtb x0", "uxth w0", "sxth x0"]),
+            ("thumbv7m", ["uxtb r0", "sxtb r0", "uxth r0", "sxth r0"]),
+            (
+                "riscv64",
+                [
+                    "andi a0, a1, 255",
+                    "srai a0, a0, 56",
+                    "srli a0, a0, 48",
+                    "srai a0, a0, 48",
+                ],
+            ),
+        ] {
+            let asm = lower_ok(src, target);
+            assert!(
+                parts.iter().all(|part| asm.contains(part)),
+                "{target}: {asm}"
+            );
+        }
     }
 
     #[test]

@@ -2276,6 +2276,15 @@ impl<'a> BldLowerer<'a> {
         callee: &str,
         args: &[Expr],
     ) -> Result<Option<Lowered>, String> {
+        // Internal BAD expression. Dotted names cannot shadow user functions.
+        if let Some(op) = callee.strip_prefix(".bad.") {
+            if self.isa.roles(op).is_some_and(|r| r.unary_int) {
+                let source = self.check_one_arg(callee, args, "op destination, source")?;
+                let reg = self.fresh_vreg(VClass::Int);
+                self.emit(op, vec![BadOperand::Name(reg.clone()), source], VClass::Int)?;
+                return Ok(Some(Lowered::temp_reg(reg, VClass::Int)));
+            }
+        }
         match callee {
             "addr" => {
                 let label = self.bare_name_arg(args, "addr(label) with a data or code label")?;
