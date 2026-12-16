@@ -80,6 +80,10 @@ sequential (immediate per-node visibility).
 
 See the [reactive join decision](language-decisions-2026-12-16.md#reactive-joins-and-phase-progression)
 for the ordinary publication node and the native dispatch follow-up.
+When a later node requires particular group outputs, its guard names the
+required results. The next eligibility sample can observe writes committed
+by the joined members. The [proposed concurrent loop](language-decisions-2026-12-16.md#completion-and-observation)
+has its own completion boundary at the end of the loop.
 
 ## The concurrency gate (NO IMPLICIT CONCURRENCY)
 

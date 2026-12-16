@@ -121,12 +121,44 @@ An explicitly concurrent work set must carry proofs for the writes of the
 selected items. Reads shared across items are compatible. Strided writes
 need a disjointness proof, and a guard can establish that only one item
 writes each location. A filter that reads mutable state also needs a
-defined sampling point and protection from conflicting writes. A join
-waits for the selected items that ran. A separate publication node should
-express any stronger output-completeness requirement.
+defined sampling point and protection from conflicting writes.
+
+### Strided traversal
+
+Use the existing slice form `values[start:end:stride]` as the iteration
+domain. The stride selects elements. The compiler chooses how to partition
+them across workers. The proposed concurrent form binds the element:
+
+```briev
+async foreach value in values[start:end:stride] {
+    consume(value);
+}
+```
+
+In this example, `consume` stands for an operation whose effects allow
+concurrent calls. How to bind an original index or a writable element
+reference remains open. The slice syntax does not promise a particular
+storage representation.
+
+### Completion and observation
+
+The closing brace of the proposed `async foreach` joins the iterations
+that ran. The next statement can observe all their completed writes. An
+empty work set completes immediately. The compiler may elide physical
+synchronization when it can prove equivalent observable behavior.
+Printing, sending, or otherwise exposing results uses ordinary Briev
+operations. A function named `publish` is an ordinary callable.
+
+Reactive nodes use the existing `sync<group>` join. The fired members'
+writes become visible together. A separate node can observe them at the
+next eligibility sample. It uses a guard such as `[leftDone && rightDone]`
+if it needs both results. The group can complete after just one member
+runs, so the guard remains responsible for that stronger requirement.
 
 First evaluate this design against the disjoint-range work in #262 and
 the local-affine and guarded-writer tests in #272. Cover empty sets,
 strides that leave a tail, overlapping writes and a filter whose inputs
 can change during execution. Compare serial, one-worker and many-worker
-outputs. Syntax and runtime policy remain open.
+outputs. Scheduling policy, mutable filter sampling, and early exits from
+a concurrent loop still need specification. The `async foreach` example
+above illustrates the proposed behavior.

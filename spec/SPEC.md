@@ -696,14 +696,22 @@ literal is the value; the suffix selects the conversion (`mA` divides by
 1000). Bare numerics stay valid everywhere a suffixed form is.
 
 ```briev
-txn powered
-    [j1.p1.voltage == r1.a.voltage && r1.b.voltage == d1.a.voltage && d1.k.voltage == j1.p2.voltage && j1.p1.voltage == 3.3V]
-    [d1.a.current > 0.0 && d1.a.current <= 20mA]
-{ }
+async node powered
+    [j1.p1.voltage == r1.a.voltage
+     && r1.b.voltage == d1.a.voltage
+     && d1.k.voltage == j1.p2.voltage
+     && j1.p1.voltage == 3.3V
+     && j1.p2.voltage == 0V]
+    [d1.a.current > 0.0 && d1.a.current <= 20mA];
 ```
 
-Here 3.3 V is proven within the LED's 3.6 V tolerance, and the 20 mA bound
-is proven from 3.3 V / 330 R = 10 mA — by derivation, not assertion.
+A semicolon ends a bodyless board contract. Read the first bracket as
+three connections and two supply voltages. The second bracket asks the
+solver to check the LED current. The component laws in
+[the complete LED example](../examples/electronics/led_blinker.ebv)
+model a 1.8 V forward drop and 10 Ω dynamic resistance. The powered
+current is (3.3 − 1.8) / (330 + 10) A ≈ 4.4 mA. Lowering the upper
+bound to 1 mA makes the build fail.
 
 **Power ratings.** `spec Rating: 0.25W;` declares the watts a part may
 dissipate (`spec Rating: any;` declares it unrated on purpose). Every
@@ -3172,6 +3180,13 @@ There are no `for`, `while`, or `loop` keywords. Counted iteration uses iterable
 Use `foreach i in 0..n` to visit the integers from zero up to, but excluding,
 `n`. The proposed integer-bound shorthand `foreach i in n` would have the
 same bounds and proof facts. Use the explicit range in current source.
+
+**Proposed parallel iteration.** The
+[work-set design](../docs/architecture/language-decisions-2026-12-16.md#variable-work-sets-and-worker-affinity)
+uses the existing `values[start:end:stride]` slice form as an iteration
+domain. A proposed `async foreach` would join its executed iterations at
+the end of the loop, making their completed writes visible to the following
+statement. Ordinary operations can then consume or expose the results.
 
 `foreach` is exhaustive by default. A `break;` inside a `foreach` body exits
 the innermost enclosing `foreach` immediately — the honest form for
