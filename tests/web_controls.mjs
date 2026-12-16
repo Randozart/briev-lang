@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const source = readFileSync(new URL('../lib/glue/web/controls.js', import.meta.url));
-const {host_root_data_get, host_root_data_set, select_value, radio_value} =
+const {link_https, host_root_data_get, host_root_data_set, select_value, radio_value} =
     await import('data:text/javascript;base64,' + source.toString('base64'));
 const attrs = new Map();
 const choice = {name:'sizes',value:'紫',checked:false,matches:()=>false};
@@ -42,3 +42,14 @@ assert.equal(menu.selectedIndex,0);
 delete globalThis.document;
 assert.equal(host_root_data_get('view-mode','fallback'),'fallback');
 assert.equal(host_root_data_set('view-mode','bad'),false);
+
+const anchor = {tagName:'A',href:'https://example.org/old'};
+globalThis.document = {getElementById:id=>({anchor,menu})[id]};
+for (const url of ['javascript:alert(1)','http://example.org/','//example.org','https://user@example.org','bad']) {
+    assert.equal(link_https('anchor',url),false);
+    assert.equal(anchor.href,'https://example.org/old');
+}
+assert.equal(link_https('menu','https://example.org'),false);
+assert.equal(link_https('missing','https://example.org'),false);
+assert.equal(link_https('anchor','https://example.org/new'),true);
+assert.equal(anchor.href,'https://example.org/new');

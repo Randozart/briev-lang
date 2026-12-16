@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import "std/text_scan.bv";
+
+node main [beginprogram][true] {
+    let source: String = "éx|abc|";
+    Print#(scan_byte(source, 0, source::Length, 124) as String); Print#(" ");
+    Print#(scan_byte(source, 4, 7, 124) as String); Print#(" ");
+    Print#(scan_literal(source, 0, 7, "abc") as String); Print#(" ");
+    Print#(scan_literal(source, 0, 6, "abc") as String); Print#(" ");
+    Print#(scan_literal(source, 8, 8, "") as String); Print#(" ");
+    Print#(scan_literal(source, -1, 8, "") as String); Print#(" ");
+    Print#(scan_literal(source, 0, 9, "a") as String); Print#(" ");
+    Print#(scan_literal(source, 4, 8, "|") as String); Print#(" ");
+    Print#(scan_trim("  紫\t ", 0, 7)); Print#(" ");
+    Print#(scan_trim("  ", 0, 2)); Print#("done\n");
+    endprogram 0;
+};

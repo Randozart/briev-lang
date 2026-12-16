@@ -380,3 +380,17 @@ target/release/brievc build tests/fixtures/web_controls.rbv --out "$out"
 node tests/web_controls_wasm.mjs "$out/web_controls.html"
 node tests/web_controls.mjs
 ```
+
+### Parsing fetched text
+
+Import `std/text_scan.bv` for native and WASM byte offsets. Pass a half-open
+range [start, limit) to `scan_byte` or `scan_literal`. Both return the first
+offset or -1 on invalid ranges or misses. An empty literal matches at start.
+`scan_matches(text, start, token)` tests a prefix at that offset.
+`scan_trim(text, start, limit)` requires UTF-8 character boundaries and strips
+ASCII spaces and tabs. Empty or reversed ranges yield an empty string.
+Use ASCII delimiters for safe slicing and bound input before scanning.
+
+`std/web/controls.bv` provides `link_https(id, url)` for existing anchors.
+It rejects credentials and non-HTTPS destinations. Applications still own
+origin and path policy. Build links from a fixed origin and validated fields.

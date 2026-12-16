@@ -30,3 +30,7 @@ defn root_data_set(key: String, value: String) -> Bool {
 // Radio groups use a fieldset id and a name. Missing choices leave state intact.
 frgn select_value(id: String, value: String) -> Bool from "glue/web/controls.js";
 frgn radio_value(id: String, name: String, value: String) -> Bool from "glue/web/controls.js";
+
+// Assign an absolute HTTPS destination to an existing anchor. The caller
+// chooses trusted origins and validates any application-specific path.
+frgn link_https(id: String, url: String) -> Bool from "glue/web/controls.js";

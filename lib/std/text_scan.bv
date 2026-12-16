@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Half-open byte ranges over UTF-8. Invalid ranges and misses return -1.
+// ASCII delimiters always fall on character boundaries.
+import "std/byte_at.bv";
+
+defn scan_byte(text: String, start: Int, limit: Int, delimiter: Int) -> Int {
+    when start < 0 || limit > text::Length || start >= limit { term -1; };
+    foreach i in start..limit {
+        when byte_at(text, i) == delimiter { term i; };
+    };
+    term -1;
+};
+
+defn scan_matches(text: String, start: Int, token: String) -> Bool {
+    when start < 0 || start > text::Length - token::Length { term false; };
+    foreach i in 0..token::Length {
+        when byte_at(text, start + i) != byte_at(token, i) { term false; };
+    };
+    term true;
+};
+
+// Search for a short literal within a bounded range. An empty token
+// matches at the start of any valid range, including the end of input.
+defn scan_literal(text: String, start: Int, limit: Int, token: String) -> Int {
+    when start < 0 || limit > text::Length || start > limit { term -1; };
+    when token::Length == 0 { term start; };
+    let last: Int = limit - token::Length;
+    when last < start { term -1; };
+    let first: Int = byte_at(token, 0);
+    foreach i in start..(last + 1) {
+        when byte_at(text, i) == first && scan_matches(text, i, token) { term i; };
+    };
+    term -1;
+};
+
+// Trim ASCII space and tab from a field delimited at UTF-8 boundaries.
+defn scan_trim(text: String, start: Int, limit: Int) -> String {
+    when start < 0 || limit > text::Length || start >= limit { term ""; };
+    let first: Int = limit;
+    let last: Int = start;
+    foreach i in start..limit {
+        let c: Int = byte_at(text,i);
+        when c != 32 && c != 9 {
+            when first == limit { first = i; };
+            last = i + 1;
+        };
+    };
+    when first >= last { term ""; };
+    term text[first:last];
+};
