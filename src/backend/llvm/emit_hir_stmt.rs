@@ -1224,33 +1224,7 @@ fn emit_free_hint_statement(
     name: &String,
     indent: &str,
 ) -> Option<TypedRegister> {
-    // 2026-08-26 (async Phase C): a freed TASK HANDLE cancels its
-    // scheduler entry. Ordinary frees keep the Phase 5 path.
-    if backend.fun.task_handle_names.contains(name) {
-        if let Some(h) = backend.fun.let_bindings.get(name).cloned() {
-            let st = if backend.ctx.defn_takes_state("briev_task_cancel_impl") {
-                "ptr %state, "
-            } else {
-                ""
-            };
-            writeln!(out, "{indent}call i64 @briev_task_cancel_impl({st}i64 {h})").ok();
-            let _ = backend.fun.gen_reg();
-            return Some(TypedRegister {
-                name: backend.fun.gen_reg(),
-                ty: crate::ast::Type::void(),
-            });
-        }
-    }
-    super::emit_stmt::emit_destroy_consumed(
-        backend,
-        out,
-        indent,
-        &crate::ast::Expr::Identifier(name.clone()),
-    );
-    Some(TypedRegister {
-        name: backend.fun.gen_reg(),
-        ty: crate::ast::Type::void(),
-    })
+    Some(super::emit_stmt::emit_free_hint(backend, out, indent, name))
 }
 
 /// Terminal helper: SyncBlock/Mutex — a serial section emits inline (a

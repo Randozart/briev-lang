@@ -532,40 +532,7 @@ pub fn emit_statement(
                 reg
             }
         }
-        Statement::FreeHint(name) => {
-            // 2026-08-26 (async Phase C): a freed TASK HANDLE cancels its
-            // scheduler entry — the compiled twin of the interpreter's
-            // runtime cancellation. Ordinary frees keep the Phase 5 path.
-            if backend.fun.task_handle_names.contains(name) {
-                if let Some(h) = backend.fun.let_bindings.get(name).cloned() {
-                    let st = if backend.ctx.defn_takes_state("briev_task_cancel_impl") {
-                        "ptr %state, "
-                    } else {
-                        ""
-                    };
-                    writeln!(out, "{indent}call i64 @briev_task_cancel_impl({st}i64 {h})").ok();
-                    let _ = backend.fun.gen_reg();
-                    return TypedRegister {
-                        name: backend.fun.gen_reg(),
-                        ty: Type::void(),
-                    };
-                }
-            }
-            // 2026-08-01 (Phase 5): `free x;` — emit the strategy-aware free
-            // of x's backing. The field/local must be heap-backed for the free
-            // to be meaningful; emit_destroy_consumed no-ops for inline/arena/
-            // scalar backings.
-            emit_destroy_consumed(
-                backend,
-                out,
-                indent,
-                &crate::ast::Expr::Identifier(name.clone()),
-            );
-            TypedRegister {
-                name: backend.fun.gen_reg(),
-                ty: Type::void(),
-            }
-        }
+        Statement::FreeHint(name) => emit_free_hint(backend, out, indent, name),
         Statement::KeepHint(_) => {
             // 2026-08-01 (Phase 5): `keep x;` is a scheduler directive — no
             // runtime emission (it suppresses the auto-free at analysis time).
@@ -4813,6 +4780,43 @@ pub(crate) fn emit_let_statement(
     }
     TypedRegister {
         name: val.name,
+        ty: Type::void(),
+    }
+}
+
+/// 2026-08-26 (async Phase C): a freed task handle cancels its scheduler
+/// entry, matching the interpreter. Other values keep their strategy-aware
+/// destruction path, which frees heap backings and leaves inline, arena,
+/// and scalar backings alone.
+pub(super) fn emit_free_hint(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    name: &str,
+) -> TypedRegister {
+    if backend.fun.task_handle_names.contains(name)
+        && let Some(handle) = backend.fun.let_bindings.get(name).cloned()
+    {
+        // 2026-12-16 (#298): the runtime takes the scheduler address and
+        // the task handle, the same scheduler argument used by spawn.
+        let scheduler = backend.fun.gen_reg();
+        writeln!(out, "{indent}{scheduler} = ptrtoint ptr @__briev_sched to i64").ok();
+        let state = if backend.ctx.defn_takes_state("briev_task_cancel_impl") {
+            "ptr %state, "
+        } else {
+            ""
+        };
+        writeln!(
+            out,
+            "{indent}call i64 @briev_task_cancel_impl({state}i64 {scheduler}, i64 {handle})"
+        )
+        .ok();
+        let _ = backend.fun.gen_reg();
+    } else {
+        emit_destroy_consumed_name(backend, out, indent, name);
+    }
+    TypedRegister {
+        name: backend.fun.gen_reg(),
         ty: Type::void(),
     }
 }

@@ -19,6 +19,40 @@ use std::process::Command;
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 #[test]
+fn freeing_a_spawned_task_cancels_it_before_await() {
+    let source = include_str!("../examples/async-tasks.bv");
+    for mode in ["0", "1"] {
+        let name = format!("task_cancel_{mode}");
+        let (stdout, status) = build_link_run_argv_hir(&name, source, &[], mode);
+        assert_eq!(status, 0, "HIR mode {mode}");
+        assert_eq!(stdout, "1115", "HIR mode {mode}");
+    }
+
+    let uncancelled = source.replace("free b;", "let rb: Int = await b; Print#(rb);");
+    let (stdout, status) = build_link_run_argv("task_cancel_control", &uncancelled, &[]);
+    assert_eq!(status, 0);
+    assert_eq!(stdout, "21212715");
+}
+
+#[test]
+fn signed_node_guards_preserve_negative_values() {
+    for bound in [-1, 0, 1] {
+        let value = bound - 1;
+        let source = format!(
+            "let n: Int = {value};\n\
+             node finish [n < {bound}][true] {{\n\
+                 println!(n);\n\
+                 endprogram 0;\n\
+             }}"
+        );
+        let name = format!("signed_guard_{}", bound + 1);
+        let (stdout, status) = build_link_run_argv(&name, &source, &[]);
+        assert_eq!(status, 0, "bound {bound}");
+        assert_eq!(stdout, format!("{value}\n"), "bound {bound}");
+    }
+}
+
+#[test]
 fn relaxed_atomic_operations_build_and_return_the_previous_value() {
     let source = r#"
 node report [beginprogram][true] {

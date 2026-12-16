@@ -13188,13 +13188,11 @@ fn test_asm_raw_earlyclobber_constraint() {
 
 #[test]
 fn test_range_metadata_bounds_are_typed() {
-    // A bounded i64 precondition (`[count < 10]`) emits `!range` on the
-    // pre-load. Bounds must be typed (`!{ i64 0, i64 10 }`) — the untyped
-    // legacy form (`!{ 0, 10 }`) is rejected by clang/opt 18+.
+    // Both endpoints are established by the guard on a read-only field.
+    // The metadata must encode those endpoints in the load's type.
     let src = "let count: Int = 0;\n\
-        node n [count < 10][true] {\n\
-            count = count + 1;\n\
-            term;\n\
+        node n [count >= 0 && count < 10][true] {\n\
+            endprogram Print#(count);\n\
         };\n";
     let tokens = crate::lexer::tokenize(src).unwrap();
     let mut p = crate::parser::Parser::new(tokens, src);
@@ -13203,7 +13201,7 @@ fn test_range_metadata_bounds_are_typed() {
     let mut backend = LlvmBackend::new().with_type_universe(tu);
     let ir = backend.generate(&items, None);
     assert!(
-        ir.contains("!range !{ i64 0, i64 10 }"),
+        ir.lines().any(|line| line.ends_with("= !{ i64 0, i64 10 }")),
         "range bounds must be typed i64; got:\n{ir}"
     );
     assert!(

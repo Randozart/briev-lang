@@ -4,7 +4,7 @@
 // interleaves through two yield-split segments driven by ONE await. The
 // freed task never prints — cancellation is real in compiled code too.
 //
-// Expected output (deterministic): 1, 1, 15
+// Expected stdout (deterministic): 1115
 
 defn worker(tag: Int, n: Int) -> Int {
     Print#(tag);
@@ -29,5 +29,5 @@ node run [i < 1][i == 1] {
     let ra: Int = await a;
     Print#(ra);
     i = i + 1;
-    term;
+    endprogram 0;
 };

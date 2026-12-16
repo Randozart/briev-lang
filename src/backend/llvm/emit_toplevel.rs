@@ -6257,7 +6257,7 @@ impl LlvmBackend {
         } else {
             (1i64 << (bits - 1), -(1i64 << (bits - 1)))
         };
-        if hi > max_signed || lo < min_signed {
+        if lo >= hi || hi > max_signed || lo < min_signed {
             return None;
         }
         let mi = super::reserve_metadata_ids(metadata_counter, 1);
@@ -8805,20 +8805,11 @@ impl LlvmBackend {
     //   br...unreachable establishes the contract violation as UB (LLVM can DCE
     //   the entire tick). The assumption/range gives the optimizer a known bound.
     //
-    // WHY !range metadata instead of @llvm.assume:
-    //   @llvm.assume is a control-flow barrier — it prevents LLVM from moving
-    //   instructions across it, which blocks GVN and LICM. !range metadata on a
-    //   load has no such barrier: GVN eliminates the redundant load, LLVM's
-    //   ValueTracking propagates the range, and passes like LICM are not blocked.
-    //   But !range only works for the pattern "x = load before check; check x < N;
-    //   use x" — you need a load to attach the metadata to, hence the re-load.
-    //
-    // WHY only Expr::Lt(x, Integer(N)) gets the fast path:
-    //   !range metadata natively expresses "value in [lo, hi)" — a single
-    //   lt-against-constant maps directly. Any other pattern (le, gt, ge,
-    //   compound and/or) cannot be represented as a single !range entry.
-    //   Complex patterns fall back to @llvm.assume, which is correct (the
-    //   optimizer still gets the info) but slightly slower (barrier cost).
+    // 2026-12-16 (#297): The true edge establishes the emitted predicate
+    // on the sampled value. An upper bound alone does not establish a zero
+    // floor for a reload. The former reload attached [0, bound), producing
+    // an empty range for n < 0 and excluding legitimate negative values.
+    // Keep independently established field ranges at their existing emitter.
     pub(super) fn emit_precondition_check(&mut self, out: &mut String, pre: &Expr, indent: &str) {
         // 2026-11-16 (async-events undefined-value fix): the guard is the first
         // place in a fresh function that resolves field identifiers to SSA
@@ -8860,97 +8851,7 @@ impl LlvmBackend {
         writeln!(out, "{}{}:", indent, panic_l).ok();
         writeln!(out, "{}  unreachable", indent).ok();
         writeln!(out, "{}{}:", indent, safe_l).ok();
-        // Replace @llvm.assume with !range metadata for simple patterns.
-        // Pattern: [x < N] on a state field known to ssa_old_int_regs.
-        // We emit a re-load of x with !range { 0, N } — the extra load is
-        // GVN-eliminated if the bound is already provable by LLVM.
-        match pre {
-            Expr::BinaryOp(BinaryOpKind::Lt, lhs, rhs)
-                if matches!(rhs.as_ref(), Expr::Decimal(_)) =>
-            {
-                // 2026-07-04: Unwrap Cast(Identifier, Int) for Ptr<T> fields.
-                // Ptr<T> fields use "ptr_field as Int" in precondition contracts
-                // (e.g., [ptr as Int >= BASE && ptr as Int < END]). The Cast
-                // wrapper must be unwrapped to find the state field name.
-                let field_name = match lhs.as_ref() {
-                    // 2026-07-31: Phase 3 (§8.4) — cast-to-Int via the canonical
-                    // Type::int() primitive instead of the type-name string.
-                    Expr::Cast(inner, t) if *t == Type::int() => match inner.as_ref() {
-                        Expr::Identifier(n) => Some(n.clone()),
-                        _ => None,
-                    },
-                    Expr::Identifier(name) => Some(name.clone()),
-                    _ => None,
-                };
-                if let Some(ref name) = field_name {
-                    if let Some(&idx) = self.ctx.field_index_map.get(name.as_str()) {
-                        let bound = if let Expr::Decimal(b) = rhs.as_ref() {
-                            *b
-                        } else {
-                            0
-                        };
-                        let gep = format!("%prg{}", self.fun.txn_counter);
-                        self.fun.txn_counter += 1;
-                        let ty = self.ctx.field_types[idx].clone();
-                        // 2026-08-10: range metadata must match the load width —
-                        // flexible Int slots are i{int_bits} (i32 wasm32). The
-                        // old hardcoded `i64` range on an i32 load fails llc's
-                        // verifier. A bound that doesn't fit the width (e.g.
-                        // 300 in i8) is clamped to the width's max (the load
-                        // physically can't exceed it).
-                        // 2026-09-02 (plan fundamental-parent-membership):
-                        // range metadata is INTEGER-only — float storage
-                        // ("half"/"float"/"double") skips the range reload and
-                        // falls back to @llvm.assume (the old unwrap_or(64)
-                        // emitted malformed `!{ half ... }` nodes once Float16
-                        // slots resolved natively).
-                        let bits: Option<u32> = ty.strip_prefix('i').and_then(|s| s.parse().ok());
-                        let Some(bits) = bits else {
-                            writeln!(out, "{}call void @llvm.assume(i1 {})", indent, i1).ok();
-                            return;
-                        };
-                        let max_signed = if bits >= 64 {
-                            i64::MAX
-                        } else {
-                            (1i64 << (bits - 1)) - 1
-                        };
-                        let rhi = bound.min(max_signed);
-                        let idx_val = idx;
-                        let gep = self.emit_state_gep(out, indent, "prg", "%state", idx_val);
-                        let rl = format!("%prl{}", self.fun.txn_counter);
-                        self.fun.txn_counter += 1;
-                        let tn =
-                            crate::backend::llvm::tbaa_node(&ty, self.ctx.type_universe.as_ref());
-                        // LLVM range syntax requires TYPED bounds in every
-                        // width (`!range !{ i64 0, i64 100 }`). The untyped
-                        // `!{ 0, 100 }` short form for i64 was accepted by
-                        // older LLVM but is rejected by clang/opt 18+
-                        // (2026-08-13, found via tests/llvm_compile_test.sh on
-                        // the bounded-counter fixture).
-                        let range = format!("{{ {} {}, {} {} }}", ty, 0i64, ty, rhi);
-                        writeln!(
-                            out,
-                            "{}{} = load {}, ptr {}, align {}, !tbaa !{}, !range !{}",
-                            indent,
-                            rl,
-                            ty,
-                            gep,
-                            self.align_of(&ty),
-                            tn,
-                            range
-                        )
-                        .ok();
-                    } else {
-                        writeln!(out, "{}call void @llvm.assume(i1 {})", indent, i1).ok();
-                    }
-                } else {
-                    writeln!(out, "{}call void @llvm.assume(i1 {})", indent, i1).ok();
-                }
-            }
-            _ => {
-                writeln!(out, "{}call void @llvm.assume(i1 {})", indent, i1).ok();
-            }
-        }
+        writeln!(out, "{}call void @llvm.assume(i1 {})", indent, i1).ok();
     }
 
     //

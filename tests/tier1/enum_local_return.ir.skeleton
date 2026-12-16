@@ -4430,190 +4430,189 @@ define void @txn_run(ptr noundef dereferenceable(16) noalias nocapture align 8 %
   pp37:
     unreachable
   ps38:
-  %t4175 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %prl41 = load i64, ptr %t4176, align 8, !tbaa !1, !range !{ i64 0, i64 1 }
-  %t4177 = add i64 0, 37
-  %esrt44 = alloca i64, i64 2
-  %t4178 = call i64 @forward_again(ptr %esrt44, i64 %t4179)
-  %t4180 = add i64 0, 1
-  %t4181 = sub i64 0, %t4182
+  call void @llvm.assume(i1 %pi36)
+  %t4175 = add i64 0, 37
+  %esrt41 = alloca i64, i64 2
+  %t4176 = call i64 @forward_again(ptr %esrt41, i64 %t4177)
+  %t4178 = add i64 0, 1
+  %t4179 = sub i64 0, %t4180
+  %esrt45 = alloca i64, i64 2
+  %t4181 = call i64 @forward_again(ptr %esrt45, i64 %t4182)
+  %t4183 = add i64 0, 91
   %esrt48 = alloca i64, i64 2
-  %t4183 = call i64 @forward_again(ptr %esrt48, i64 %t4184)
-  %t4185 = add i64 0, 91
-  %esrt51 = alloca i64, i64 2
-  %t4186 = call i64 @forward_again(ptr %esrt51, i64 %t4187)
-  %t4188 = call ptr @__briev_region_malloc(i64 16)
-  %t4189 = bitcast ptr %t4190 to ptr
-  %t4191 = getelementptr i64, ptr %t4192, i64 0
-  store i64 1, ptr %t4193
-  %t4194 = bitcast <{ i64, [9 x i8] }>* @str.35 to ptr
-  %t4195 = ptrtoint ptr %t4196 to i64
-  %t4197 = getelementptr i64, ptr %t4198, i64 1
-  store i64 %t4199, ptr %t4200
-  %t4201 = ptrtoint ptr %t4202 to i64
-  %t4203 = add i64 0, 53
-  %t4204 = call i64 @choose_result(i64 %t4205, i64 %t4206)
-  %t4207 = add i64 0, 1
-  %t4208 = sub i64 0, %t4209
-  %esrt67 = alloca i64, i64 3
-  %t4210 = call i64 @nested_result(ptr %esrt67, i64 %t4211)
-  %t4212 = call i8 @is_ok$Int$String(i64 %t4213)
-  %t4214 = icmp ne i8 %t4215, 0
-  br i1 %t4216, label %logical.rhs.t80, label %logical.short.t80
-logical.short.t80:
-  br label %logical.end.t80
-logical.rhs.t80:
-  %t4217 = call i64 @unwrap$Int$String(i64 %t4218)
-  %t4219 = add i64 0, 37
-  %t4220 = icmp eq i64 %t4221, %t4222
-  %t4223 = zext i1 %t4224 to i8
-  %t4225 = icmp ne i8 %t4226, 0
-  %t4227 = zext i1 %t4228 to i8
-  br label %logical.value.t80
-logical.value.t80:
-  br label %logical.end.t80
-logical.end.t80:
-  %t4229 = phi i8 [ 0, %logical.short.t80 ], [ %t4230, %logical.value.t80 ]
-  %t4231 = icmp ne i8 %t4232, 0
-  br i1 %t4233, label %logical.rhs.t90, label %logical.short.t90
-logical.short.t90:
-  br label %logical.end.t90
-logical.rhs.t90:
-  %t4234 = call i8 @is_err$Int$String(i64 %t4235)
-  %t4236 = icmp ne i8 %t4237, 0
-  %t4238 = zext i1 %t4239 to i8
-  br label %logical.value.t90
-logical.value.t90:
-  br label %logical.end.t90
-logical.end.t90:
-  %t4240 = phi i8 [ 0, %logical.short.t90 ], [ %t4241, %logical.value.t90 ]
-  %t4242 = icmp ne i8 %t4243, 0
-  br i1 %t4244, label %logical.rhs.t97, label %logical.short.t97
-logical.short.t97:
-  br label %logical.end.t97
-logical.rhs.t97:
-  %t4245 = call ptr @unwrap_err$Int$String(i64 %t4246)
-  %t4247 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
-  %t4248 = call i64 @briev_str_eq(ptr %t4249, ptr %t4250)
-  %t4251 = icmp ne i64 %t4252, 0
-  %t4253 = zext i1 %t4254 to i8
-  %t4255 = icmp ne i8 %t4256, 0
-  %t4257 = zext i1 %t4258 to i8
-  br label %logical.value.t97
-logical.value.t97:
-  br label %logical.end.t97
-logical.end.t97:
-  %t4259 = phi i8 [ 0, %logical.short.t97 ], [ %t4260, %logical.value.t97 ]
-  %t4261 = icmp ne i8 %t4262, 0
-  br i1 %t4263, label %logical.rhs.t109, label %logical.short.t109
-logical.short.t109:
-  br label %logical.end.t109
-logical.rhs.t109:
-  %t4264 = call i64 @unwrap$Int$String(i64 %t4265)
-  %t4266 = add i64 0, 91
-  %t4267 = icmp eq i64 %t4268, %t4269
-  %t4270 = zext i1 %t4271 to i8
-  %t4272 = icmp ne i8 %t4273, 0
-  %t4274 = zext i1 %t4275 to i8
-  br label %logical.value.t109
-logical.value.t109:
-  br label %logical.end.t109
-logical.end.t109:
-  %t4276 = phi i8 [ 0, %logical.short.t109 ], [ %t4277, %logical.value.t109 ]
-  %t4278 = icmp ne i8 %t4279, 0
-  br i1 %t4280, label %logical.rhs.t119, label %logical.short.t119
-logical.short.t119:
-  br label %logical.end.t119
-logical.rhs.t119:
-  %t4281 = call i8 @is_ok$Int$String(i64 %t4282)
-  %t4283 = icmp ne i8 %t4284, 0
-  %t4285 = zext i1 %t4286 to i8
-  br label %logical.value.t119
-logical.value.t119:
-  br label %logical.end.t119
-logical.end.t119:
-  %t4287 = phi i8 [ 0, %logical.short.t119 ], [ %t4288, %logical.value.t119 ]
-  %t4289 = icmp ne i8 %t4290, 0
-  br i1 %t4291, label %logical.rhs.t126, label %logical.short.t126
-logical.short.t126:
-  br label %logical.end.t126
-logical.rhs.t126:
-  %t4292 = call i64 @unwrap$Int$String(i64 %t4293)
-  %t4294 = add i64 0, 53
-  %t4295 = icmp eq i64 %t4296, %t4297
-  %t4298 = zext i1 %t4299 to i8
-  %t4300 = icmp ne i8 %t4301, 0
-  %t4302 = zext i1 %t4303 to i8
-  br label %logical.value.t126
-logical.value.t126:
-  br label %logical.end.t126
-logical.end.t126:
-  %t4304 = phi i8 [ 0, %logical.short.t126 ], [ %t4305, %logical.value.t126 ]
-  %t4306 = icmp ne i8 %t4307, 0
-  br i1 %t4308, label %logical.rhs.t136, label %logical.short.t136
-logical.short.t136:
-  br label %logical.end.t136
-logical.rhs.t136:
-  %t4309 = call i8 @is_ok$Result$Int$String$String(i64 %t4310)
-  %t4311 = icmp ne i8 %t4312, 0
-  %t4313 = zext i1 %t4314 to i8
-  br label %logical.value.t136
-logical.value.t136:
-  br label %logical.end.t136
-logical.end.t136:
-  %t4315 = phi i8 [ 0, %logical.short.t136 ], [ %t4316, %logical.value.t136 ]
-  %t4317 = icmp ne i8 %t4318, 0
-  br i1 %t4319, label %logical.rhs.t143, label %logical.short.t143
-logical.short.t143:
-  br label %logical.end.t143
-logical.rhs.t143:
-  %t4320 = call i64 @unwrap$Result$Int$String$String(i64 %t4321)
-  %t4322 = call i8 @is_err$Int$String(i64 %t4323)
-  %t4324 = icmp ne i8 %t4325, 0
-  %t4326 = zext i1 %t4327 to i8
-  br label %logical.value.t143
-logical.value.t143:
-  br label %logical.end.t143
-logical.end.t143:
-  %t4328 = phi i8 [ 0, %logical.short.t143 ], [ %t4329, %logical.value.t143 ]
-  %t4330 = icmp ne i8 %t4331, 0
-  br i1 %t4332, label %logical.rhs.t151, label %logical.short.t151
-logical.short.t151:
-  br label %logical.end.t151
-logical.rhs.t151:
-  %t4333 = call i64 @unwrap$Result$Int$String$String(i64 %t4334)
-  %t4335 = call ptr @unwrap_err$Int$String(i64 %t4336)
-  %t4337 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
-  %t4338 = call i64 @briev_str_eq(ptr %t4339, ptr %t4340)
-  %t4341 = icmp ne i64 %t4342, 0
-  %t4343 = zext i1 %t4344 to i8
-  %t4345 = icmp ne i8 %t4346, 0
-  %t4347 = zext i1 %t4348 to i8
-  br label %logical.value.t151
-logical.value.t151:
-  br label %logical.end.t151
-logical.end.t151:
-  %t4349 = phi i8 [ 0, %logical.short.t151 ], [ %t4350, %logical.value.t151 ]
-  %t4351 = bitcast <{ i64, [23 x i8] }>* @str.36 to ptr
-  %t4352 = call i64 @print_str(ptr %t4353)
-  %t4354 = zext i8 %t4355 to i64
-  %t4356 = call i64 @print_bool(i64 %t4357)
-  %t4358 = add i32 0, 10
-  %t4359 = zext i32 %t4360 to i64
-  %t4361 = call i64 @put_char(i64 %t4362)
-  %t4363 = xor i8 %t4364, 1
-  %t4365 = trunc i8 %t4366 to i1
-  br i1 %t4367, label %guard.then175, label %guard.end175
-  guard.then175:
-  %t4368 = add i64 0, 1
+  %t4184 = call i64 @forward_again(ptr %esrt48, i64 %t4185)
+  %t4186 = call ptr @__briev_region_malloc(i64 16)
+  %t4187 = bitcast ptr %t4188 to ptr
+  %t4189 = getelementptr i64, ptr %t4190, i64 0
+  store i64 1, ptr %t4191
+  %t4192 = bitcast <{ i64, [9 x i8] }>* @str.35 to ptr
+  %t4193 = ptrtoint ptr %t4194 to i64
+  %t4195 = getelementptr i64, ptr %t4196, i64 1
+  store i64 %t4197, ptr %t4198
+  %t4199 = ptrtoint ptr %t4200 to i64
+  %t4201 = add i64 0, 53
+  %t4202 = call i64 @choose_result(i64 %t4203, i64 %t4204)
+  %t4205 = add i64 0, 1
+  %t4206 = sub i64 0, %t4207
+  %esrt64 = alloca i64, i64 3
+  %t4208 = call i64 @nested_result(ptr %esrt64, i64 %t4209)
+  %t4210 = call i8 @is_ok$Int$String(i64 %t4211)
+  %t4212 = icmp ne i8 %t4213, 0
+  br i1 %t4214, label %logical.rhs.t77, label %logical.short.t77
+logical.short.t77:
+  br label %logical.end.t77
+logical.rhs.t77:
+  %t4215 = call i64 @unwrap$Int$String(i64 %t4216)
+  %t4217 = add i64 0, 37
+  %t4218 = icmp eq i64 %t4219, %t4220
+  %t4221 = zext i1 %t4222 to i8
+  %t4223 = icmp ne i8 %t4224, 0
+  %t4225 = zext i1 %t4226 to i8
+  br label %logical.value.t77
+logical.value.t77:
+  br label %logical.end.t77
+logical.end.t77:
+  %t4227 = phi i8 [ 0, %logical.short.t77 ], [ %t4228, %logical.value.t77 ]
+  %t4229 = icmp ne i8 %t4230, 0
+  br i1 %t4231, label %logical.rhs.t87, label %logical.short.t87
+logical.short.t87:
+  br label %logical.end.t87
+logical.rhs.t87:
+  %t4232 = call i8 @is_err$Int$String(i64 %t4233)
+  %t4234 = icmp ne i8 %t4235, 0
+  %t4236 = zext i1 %t4237 to i8
+  br label %logical.value.t87
+logical.value.t87:
+  br label %logical.end.t87
+logical.end.t87:
+  %t4238 = phi i8 [ 0, %logical.short.t87 ], [ %t4239, %logical.value.t87 ]
+  %t4240 = icmp ne i8 %t4241, 0
+  br i1 %t4242, label %logical.rhs.t94, label %logical.short.t94
+logical.short.t94:
+  br label %logical.end.t94
+logical.rhs.t94:
+  %t4243 = call ptr @unwrap_err$Int$String(i64 %t4244)
+  %t4245 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
+  %t4246 = call i64 @briev_str_eq(ptr %t4247, ptr %t4248)
+  %t4249 = icmp ne i64 %t4250, 0
+  %t4251 = zext i1 %t4252 to i8
+  %t4253 = icmp ne i8 %t4254, 0
+  %t4255 = zext i1 %t4256 to i8
+  br label %logical.value.t94
+logical.value.t94:
+  br label %logical.end.t94
+logical.end.t94:
+  %t4257 = phi i8 [ 0, %logical.short.t94 ], [ %t4258, %logical.value.t94 ]
+  %t4259 = icmp ne i8 %t4260, 0
+  br i1 %t4261, label %logical.rhs.t106, label %logical.short.t106
+logical.short.t106:
+  br label %logical.end.t106
+logical.rhs.t106:
+  %t4262 = call i64 @unwrap$Int$String(i64 %t4263)
+  %t4264 = add i64 0, 91
+  %t4265 = icmp eq i64 %t4266, %t4267
+  %t4268 = zext i1 %t4269 to i8
+  %t4270 = icmp ne i8 %t4271, 0
+  %t4272 = zext i1 %t4273 to i8
+  br label %logical.value.t106
+logical.value.t106:
+  br label %logical.end.t106
+logical.end.t106:
+  %t4274 = phi i8 [ 0, %logical.short.t106 ], [ %t4275, %logical.value.t106 ]
+  %t4276 = icmp ne i8 %t4277, 0
+  br i1 %t4278, label %logical.rhs.t116, label %logical.short.t116
+logical.short.t116:
+  br label %logical.end.t116
+logical.rhs.t116:
+  %t4279 = call i8 @is_ok$Int$String(i64 %t4280)
+  %t4281 = icmp ne i8 %t4282, 0
+  %t4283 = zext i1 %t4284 to i8
+  br label %logical.value.t116
+logical.value.t116:
+  br label %logical.end.t116
+logical.end.t116:
+  %t4285 = phi i8 [ 0, %logical.short.t116 ], [ %t4286, %logical.value.t116 ]
+  %t4287 = icmp ne i8 %t4288, 0
+  br i1 %t4289, label %logical.rhs.t123, label %logical.short.t123
+logical.short.t123:
+  br label %logical.end.t123
+logical.rhs.t123:
+  %t4290 = call i64 @unwrap$Int$String(i64 %t4291)
+  %t4292 = add i64 0, 53
+  %t4293 = icmp eq i64 %t4294, %t4295
+  %t4296 = zext i1 %t4297 to i8
+  %t4298 = icmp ne i8 %t4299, 0
+  %t4300 = zext i1 %t4301 to i8
+  br label %logical.value.t123
+logical.value.t123:
+  br label %logical.end.t123
+logical.end.t123:
+  %t4302 = phi i8 [ 0, %logical.short.t123 ], [ %t4303, %logical.value.t123 ]
+  %t4304 = icmp ne i8 %t4305, 0
+  br i1 %t4306, label %logical.rhs.t133, label %logical.short.t133
+logical.short.t133:
+  br label %logical.end.t133
+logical.rhs.t133:
+  %t4307 = call i8 @is_ok$Result$Int$String$String(i64 %t4308)
+  %t4309 = icmp ne i8 %t4310, 0
+  %t4311 = zext i1 %t4312 to i8
+  br label %logical.value.t133
+logical.value.t133:
+  br label %logical.end.t133
+logical.end.t133:
+  %t4313 = phi i8 [ 0, %logical.short.t133 ], [ %t4314, %logical.value.t133 ]
+  %t4315 = icmp ne i8 %t4316, 0
+  br i1 %t4317, label %logical.rhs.t140, label %logical.short.t140
+logical.short.t140:
+  br label %logical.end.t140
+logical.rhs.t140:
+  %t4318 = call i64 @unwrap$Result$Int$String$String(i64 %t4319)
+  %t4320 = call i8 @is_err$Int$String(i64 %t4321)
+  %t4322 = icmp ne i8 %t4323, 0
+  %t4324 = zext i1 %t4325 to i8
+  br label %logical.value.t140
+logical.value.t140:
+  br label %logical.end.t140
+logical.end.t140:
+  %t4326 = phi i8 [ 0, %logical.short.t140 ], [ %t4327, %logical.value.t140 ]
+  %t4328 = icmp ne i8 %t4329, 0
+  br i1 %t4330, label %logical.rhs.t148, label %logical.short.t148
+logical.short.t148:
+  br label %logical.end.t148
+logical.rhs.t148:
+  %t4331 = call i64 @unwrap$Result$Int$String$String(i64 %t4332)
+  %t4333 = call ptr @unwrap_err$Int$String(i64 %t4334)
+  %t4335 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
+  %t4336 = call i64 @briev_str_eq(ptr %t4337, ptr %t4338)
+  %t4339 = icmp ne i64 %t4340, 0
+  %t4341 = zext i1 %t4342 to i8
+  %t4343 = icmp ne i8 %t4344, 0
+  %t4345 = zext i1 %t4346 to i8
+  br label %logical.value.t148
+logical.value.t148:
+  br label %logical.end.t148
+logical.end.t148:
+  %t4347 = phi i8 [ 0, %logical.short.t148 ], [ %t4348, %logical.value.t148 ]
+  %t4349 = bitcast <{ i64, [23 x i8] }>* @str.36 to ptr
+  %t4350 = call i64 @print_str(ptr %t4351)
+  %t4352 = zext i8 %t4353 to i64
+  %t4354 = call i64 @print_bool(i64 %t4355)
+  %t4356 = add i32 0, 10
+  %t4357 = zext i32 %t4358 to i64
+  %t4359 = call i64 @put_char(i64 %t4360)
+  %t4361 = xor i8 %t4362, 1
+  %t4363 = trunc i8 %t4364 to i1
+  br i1 %t4365, label %guard.then172, label %guard.end172
+  guard.then172:
+  %t4366 = add i64 0, 1
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t4369)
+  call i64 @exit_prog(i64 %t4367)
   unreachable
-  guard.end175:
-  %t4370 = add i64 0, 1
-  %t4371 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 %t4372, ptr %t4373, align 8
+  guard.end172:
+  %t4368 = add i64 0, 1
+  %t4369 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 %t4370, ptr %t4371, align 8
   call void @__briev_region_finish()
   ; briev.program_end
   call i64 @exit_prog(i64 0)
@@ -4623,13 +4622,13 @@ logical.end.t151:
 define internal i8 @pre_run(ptr noundef dereferenceable(16) noalias nocapture align 8 %state) #216 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t4374 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %t4375 = load i64, ptr %t4376, align 8
-  %t4377 = add i64 0, 1
-  %t4378 = icmp slt i64 %t4379, %t4380
-  %t4381 = zext i1 %t4382 to i8
+  %t4372 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t4373 = load i64, ptr %t4374, align 8
+  %t4375 = add i64 0, 1
+  %t4376 = icmp slt i64 %t4377, %t4378
+  %t4379 = zext i1 %t4380 to i8
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i8 %t4383
+  ret i8 %t4381
 }
 define void @init_state(ptr noundef dereferenceable(16) noalias nocapture align 8 %state) local_unnamed_addr #217 {
   entry:
@@ -4656,10 +4655,10 @@ entry:
   call void @__briev_region_export(ptr %envp_slot2)
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t4384 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t4382 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 0, ptr %t4383, align 8
+  %t4384 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
   store i64 0, ptr %t4385, align 8
-  %t4386 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
-  store i64 0, ptr %t4387, align 8
   %sa2 = alloca i64, align 8
   %sa3 = alloca i64, align 8
   ; briev.global_init_complete
@@ -4667,205 +4666,205 @@ entry:
   br label %.ss_main_loop
 .ss_main_loop:
   store i64 0, ptr %any_active_4
-  %t4388 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %t4389 = load i64, ptr %t4390, align 8
-  %t4391 = add i64 0, 1
-  %t4392 = icmp slt i64 %t4393, %t4394
-  %t4395 = zext i1 %t4396 to i8
-  %tb11 = trunc i8 %t4397 to i1
+  %t4386 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t4387 = load i64, ptr %t4388, align 8
+  %t4389 = add i64 0, 1
+  %t4390 = icmp slt i64 %t4391, %t4392
+  %t4393 = zext i1 %t4394 to i8
+  %tb11 = trunc i8 %t4395 to i1
   br i1 %tb11, label %.ssb_run, label %.ssn_run
 .ssb_run:
   store i64 1, ptr %any_active_4
-  %t4398 = add i64 0, 37
+  %t4396 = add i64 0, 37
   %esrt15 = alloca i64, i64 2
-  %t4399 = call i64 @forward_again(ptr %esrt15, i64 %t4400)
-  %t4401 = add i64 0, 1
-  %t4402 = sub i64 0, %t4403
+  %t4397 = call i64 @forward_again(ptr %esrt15, i64 %t4398)
+  %t4399 = add i64 0, 1
+  %t4400 = sub i64 0, %t4401
   %esrt19 = alloca i64, i64 2
-  %t4404 = call i64 @forward_again(ptr %esrt19, i64 %t4405)
-  %t4406 = add i64 0, 91
+  %t4402 = call i64 @forward_again(ptr %esrt19, i64 %t4403)
+  %t4404 = add i64 0, 91
   %esrt22 = alloca i64, i64 2
-  %t4407 = call i64 @forward_again(ptr %esrt22, i64 %t4408)
-  %t4409 = call ptr @__briev_region_malloc(i64 16)
-  %t4410 = bitcast ptr %t4411 to ptr
-  %t4412 = getelementptr i64, ptr %t4413, i64 0
-  store i64 1, ptr %t4414
-  %t4415 = bitcast <{ i64, [9 x i8] }>* @str.35 to ptr
-  %t4416 = ptrtoint ptr %t4417 to i64
-  %t4418 = getelementptr i64, ptr %t4419, i64 1
-  store i64 %t4420, ptr %t4421
-  %t4422 = ptrtoint ptr %t4423 to i64
-  %t4424 = add i64 0, 53
-  %t4425 = call i64 @choose_result(i64 %t4426, i64 %t4427)
-  %t4428 = add i64 0, 1
-  %t4429 = sub i64 0, %t4430
+  %t4405 = call i64 @forward_again(ptr %esrt22, i64 %t4406)
+  %t4407 = call ptr @__briev_region_malloc(i64 16)
+  %t4408 = bitcast ptr %t4409 to ptr
+  %t4410 = getelementptr i64, ptr %t4411, i64 0
+  store i64 1, ptr %t4412
+  %t4413 = bitcast <{ i64, [9 x i8] }>* @str.35 to ptr
+  %t4414 = ptrtoint ptr %t4415 to i64
+  %t4416 = getelementptr i64, ptr %t4417, i64 1
+  store i64 %t4418, ptr %t4419
+  %t4420 = ptrtoint ptr %t4421 to i64
+  %t4422 = add i64 0, 53
+  %t4423 = call i64 @choose_result(i64 %t4424, i64 %t4425)
+  %t4426 = add i64 0, 1
+  %t4427 = sub i64 0, %t4428
   %esrt38 = alloca i64, i64 3
-  %t4431 = call i64 @nested_result(ptr %esrt38, i64 %t4432)
-  %t4433 = call i8 @is_ok$Int$String(i64 %t4434)
-  %t4435 = icmp ne i8 %t4436, 0
-  br i1 %t4437, label %logical.rhs.t51, label %logical.short.t51
+  %t4429 = call i64 @nested_result(ptr %esrt38, i64 %t4430)
+  %t4431 = call i8 @is_ok$Int$String(i64 %t4432)
+  %t4433 = icmp ne i8 %t4434, 0
+  br i1 %t4435, label %logical.rhs.t51, label %logical.short.t51
 logical.short.t51:
   br label %logical.end.t51
 logical.rhs.t51:
-  %t4438 = call i64 @unwrap$Int$String(i64 %t4439)
-  %t4440 = add i64 0, 37
-  %t4441 = icmp eq i64 %t4442, %t4443
-  %t4444 = zext i1 %t4445 to i8
-  %t4446 = icmp ne i8 %t4447, 0
-  %t4448 = zext i1 %t4449 to i8
+  %t4436 = call i64 @unwrap$Int$String(i64 %t4437)
+  %t4438 = add i64 0, 37
+  %t4439 = icmp eq i64 %t4440, %t4441
+  %t4442 = zext i1 %t4443 to i8
+  %t4444 = icmp ne i8 %t4445, 0
+  %t4446 = zext i1 %t4447 to i8
   br label %logical.value.t51
 logical.value.t51:
   br label %logical.end.t51
 logical.end.t51:
-  %t4450 = phi i8 [ 0, %logical.short.t51 ], [ %t4451, %logical.value.t51 ]
-  %t4452 = icmp ne i8 %t4453, 0
-  br i1 %t4454, label %logical.rhs.t61, label %logical.short.t61
+  %t4448 = phi i8 [ 0, %logical.short.t51 ], [ %t4449, %logical.value.t51 ]
+  %t4450 = icmp ne i8 %t4451, 0
+  br i1 %t4452, label %logical.rhs.t61, label %logical.short.t61
 logical.short.t61:
   br label %logical.end.t61
 logical.rhs.t61:
-  %t4455 = call i8 @is_err$Int$String(i64 %t4456)
-  %t4457 = icmp ne i8 %t4458, 0
-  %t4459 = zext i1 %t4460 to i8
+  %t4453 = call i8 @is_err$Int$String(i64 %t4454)
+  %t4455 = icmp ne i8 %t4456, 0
+  %t4457 = zext i1 %t4458 to i8
   br label %logical.value.t61
 logical.value.t61:
   br label %logical.end.t61
 logical.end.t61:
-  %t4461 = phi i8 [ 0, %logical.short.t61 ], [ %t4462, %logical.value.t61 ]
-  %t4463 = icmp ne i8 %t4464, 0
-  br i1 %t4465, label %logical.rhs.t68, label %logical.short.t68
+  %t4459 = phi i8 [ 0, %logical.short.t61 ], [ %t4460, %logical.value.t61 ]
+  %t4461 = icmp ne i8 %t4462, 0
+  br i1 %t4463, label %logical.rhs.t68, label %logical.short.t68
 logical.short.t68:
   br label %logical.end.t68
 logical.rhs.t68:
-  %t4466 = call ptr @unwrap_err$Int$String(i64 %t4467)
-  %t4468 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
-  %t4469 = call i64 @briev_str_eq(ptr %t4470, ptr %t4471)
-  %t4472 = icmp ne i64 %t4473, 0
-  %t4474 = zext i1 %t4475 to i8
-  %t4476 = icmp ne i8 %t4477, 0
-  %t4478 = zext i1 %t4479 to i8
+  %t4464 = call ptr @unwrap_err$Int$String(i64 %t4465)
+  %t4466 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
+  %t4467 = call i64 @briev_str_eq(ptr %t4468, ptr %t4469)
+  %t4470 = icmp ne i64 %t4471, 0
+  %t4472 = zext i1 %t4473 to i8
+  %t4474 = icmp ne i8 %t4475, 0
+  %t4476 = zext i1 %t4477 to i8
   br label %logical.value.t68
 logical.value.t68:
   br label %logical.end.t68
 logical.end.t68:
-  %t4480 = phi i8 [ 0, %logical.short.t68 ], [ %t4481, %logical.value.t68 ]
-  %t4482 = icmp ne i8 %t4483, 0
-  br i1 %t4484, label %logical.rhs.t80, label %logical.short.t80
+  %t4478 = phi i8 [ 0, %logical.short.t68 ], [ %t4479, %logical.value.t68 ]
+  %t4480 = icmp ne i8 %t4481, 0
+  br i1 %t4482, label %logical.rhs.t80, label %logical.short.t80
 logical.short.t80:
   br label %logical.end.t80
 logical.rhs.t80:
-  %t4485 = call i64 @unwrap$Int$String(i64 %t4486)
-  %t4487 = add i64 0, 91
-  %t4488 = icmp eq i64 %t4489, %t4490
-  %t4491 = zext i1 %t4492 to i8
-  %t4493 = icmp ne i8 %t4494, 0
-  %t4495 = zext i1 %t4496 to i8
+  %t4483 = call i64 @unwrap$Int$String(i64 %t4484)
+  %t4485 = add i64 0, 91
+  %t4486 = icmp eq i64 %t4487, %t4488
+  %t4489 = zext i1 %t4490 to i8
+  %t4491 = icmp ne i8 %t4492, 0
+  %t4493 = zext i1 %t4494 to i8
   br label %logical.value.t80
 logical.value.t80:
   br label %logical.end.t80
 logical.end.t80:
-  %t4497 = phi i8 [ 0, %logical.short.t80 ], [ %t4498, %logical.value.t80 ]
-  %t4499 = icmp ne i8 %t4500, 0
-  br i1 %t4501, label %logical.rhs.t90, label %logical.short.t90
+  %t4495 = phi i8 [ 0, %logical.short.t80 ], [ %t4496, %logical.value.t80 ]
+  %t4497 = icmp ne i8 %t4498, 0
+  br i1 %t4499, label %logical.rhs.t90, label %logical.short.t90
 logical.short.t90:
   br label %logical.end.t90
 logical.rhs.t90:
-  %t4502 = call i8 @is_ok$Int$String(i64 %t4503)
-  %t4504 = icmp ne i8 %t4505, 0
-  %t4506 = zext i1 %t4507 to i8
+  %t4500 = call i8 @is_ok$Int$String(i64 %t4501)
+  %t4502 = icmp ne i8 %t4503, 0
+  %t4504 = zext i1 %t4505 to i8
   br label %logical.value.t90
 logical.value.t90:
   br label %logical.end.t90
 logical.end.t90:
-  %t4508 = phi i8 [ 0, %logical.short.t90 ], [ %t4509, %logical.value.t90 ]
-  %t4510 = icmp ne i8 %t4511, 0
-  br i1 %t4512, label %logical.rhs.t97, label %logical.short.t97
+  %t4506 = phi i8 [ 0, %logical.short.t90 ], [ %t4507, %logical.value.t90 ]
+  %t4508 = icmp ne i8 %t4509, 0
+  br i1 %t4510, label %logical.rhs.t97, label %logical.short.t97
 logical.short.t97:
   br label %logical.end.t97
 logical.rhs.t97:
-  %t4513 = call i64 @unwrap$Int$String(i64 %t4514)
-  %t4515 = add i64 0, 53
-  %t4516 = icmp eq i64 %t4517, %t4518
-  %t4519 = zext i1 %t4520 to i8
-  %t4521 = icmp ne i8 %t4522, 0
-  %t4523 = zext i1 %t4524 to i8
+  %t4511 = call i64 @unwrap$Int$String(i64 %t4512)
+  %t4513 = add i64 0, 53
+  %t4514 = icmp eq i64 %t4515, %t4516
+  %t4517 = zext i1 %t4518 to i8
+  %t4519 = icmp ne i8 %t4520, 0
+  %t4521 = zext i1 %t4522 to i8
   br label %logical.value.t97
 logical.value.t97:
   br label %logical.end.t97
 logical.end.t97:
-  %t4525 = phi i8 [ 0, %logical.short.t97 ], [ %t4526, %logical.value.t97 ]
-  %t4527 = icmp ne i8 %t4528, 0
-  br i1 %t4529, label %logical.rhs.t107, label %logical.short.t107
+  %t4523 = phi i8 [ 0, %logical.short.t97 ], [ %t4524, %logical.value.t97 ]
+  %t4525 = icmp ne i8 %t4526, 0
+  br i1 %t4527, label %logical.rhs.t107, label %logical.short.t107
 logical.short.t107:
   br label %logical.end.t107
 logical.rhs.t107:
-  %t4530 = call i8 @is_ok$Result$Int$String$String(i64 %t4531)
-  %t4532 = icmp ne i8 %t4533, 0
-  %t4534 = zext i1 %t4535 to i8
+  %t4528 = call i8 @is_ok$Result$Int$String$String(i64 %t4529)
+  %t4530 = icmp ne i8 %t4531, 0
+  %t4532 = zext i1 %t4533 to i8
   br label %logical.value.t107
 logical.value.t107:
   br label %logical.end.t107
 logical.end.t107:
-  %t4536 = phi i8 [ 0, %logical.short.t107 ], [ %t4537, %logical.value.t107 ]
-  %t4538 = icmp ne i8 %t4539, 0
-  br i1 %t4540, label %logical.rhs.t114, label %logical.short.t114
+  %t4534 = phi i8 [ 0, %logical.short.t107 ], [ %t4535, %logical.value.t107 ]
+  %t4536 = icmp ne i8 %t4537, 0
+  br i1 %t4538, label %logical.rhs.t114, label %logical.short.t114
 logical.short.t114:
   br label %logical.end.t114
 logical.rhs.t114:
-  %t4541 = call i64 @unwrap$Result$Int$String$String(i64 %t4542)
-  %t4543 = call i8 @is_err$Int$String(i64 %t4544)
-  %t4545 = icmp ne i8 %t4546, 0
-  %t4547 = zext i1 %t4548 to i8
+  %t4539 = call i64 @unwrap$Result$Int$String$String(i64 %t4540)
+  %t4541 = call i8 @is_err$Int$String(i64 %t4542)
+  %t4543 = icmp ne i8 %t4544, 0
+  %t4545 = zext i1 %t4546 to i8
   br label %logical.value.t114
 logical.value.t114:
   br label %logical.end.t114
 logical.end.t114:
-  %t4549 = phi i8 [ 0, %logical.short.t114 ], [ %t4550, %logical.value.t114 ]
-  %t4551 = icmp ne i8 %t4552, 0
-  br i1 %t4553, label %logical.rhs.t122, label %logical.short.t122
+  %t4547 = phi i8 [ 0, %logical.short.t114 ], [ %t4548, %logical.value.t114 ]
+  %t4549 = icmp ne i8 %t4550, 0
+  br i1 %t4551, label %logical.rhs.t122, label %logical.short.t122
 logical.short.t122:
   br label %logical.end.t122
 logical.rhs.t122:
-  %t4554 = call i64 @unwrap$Result$Int$String$String(i64 %t4555)
-  %t4556 = call ptr @unwrap_err$Int$String(i64 %t4557)
-  %t4558 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
-  %t4559 = call i64 @briev_str_eq(ptr %t4560, ptr %t4561)
-  %t4562 = icmp ne i64 %t4563, 0
-  %t4564 = zext i1 %t4565 to i8
-  %t4566 = icmp ne i8 %t4567, 0
-  %t4568 = zext i1 %t4569 to i8
+  %t4552 = call i64 @unwrap$Result$Int$String$String(i64 %t4553)
+  %t4554 = call ptr @unwrap_err$Int$String(i64 %t4555)
+  %t4556 = bitcast <{ i64, [9 x i8] }>* @str.34 to ptr
+  %t4557 = call i64 @briev_str_eq(ptr %t4558, ptr %t4559)
+  %t4560 = icmp ne i64 %t4561, 0
+  %t4562 = zext i1 %t4563 to i8
+  %t4564 = icmp ne i8 %t4565, 0
+  %t4566 = zext i1 %t4567 to i8
   br label %logical.value.t122
 logical.value.t122:
   br label %logical.end.t122
 logical.end.t122:
-  %t4570 = phi i8 [ 0, %logical.short.t122 ], [ %t4571, %logical.value.t122 ]
-  %t4572 = bitcast <{ i64, [23 x i8] }>* @str.36 to ptr
-  %t4573 = call i64 @print_str(ptr %t4574)
-  %t4575 = zext i8 %t4576 to i64
-  %t4577 = call i64 @print_bool(i64 %t4578)
-  %t4579 = add i32 0, 10
-  %t4580 = zext i32 %t4581 to i64
-  %t4582 = call i64 @put_char(i64 %t4583)
-  %t4584 = xor i8 %t4585, 1
-  %t4586 = trunc i8 %t4587 to i1
-  br i1 %t4588, label %guard.then146, label %guard.end146
+  %t4568 = phi i8 [ 0, %logical.short.t122 ], [ %t4569, %logical.value.t122 ]
+  %t4570 = bitcast <{ i64, [23 x i8] }>* @str.36 to ptr
+  %t4571 = call i64 @print_str(ptr %t4572)
+  %t4573 = zext i8 %t4574 to i64
+  %t4575 = call i64 @print_bool(i64 %t4576)
+  %t4577 = add i32 0, 10
+  %t4578 = zext i32 %t4579 to i64
+  %t4580 = call i64 @put_char(i64 %t4581)
+  %t4582 = xor i8 %t4583, 1
+  %t4584 = trunc i8 %t4585 to i1
+  br i1 %t4586, label %guard.then146, label %guard.end146
   guard.then146:
-  %t4589 = add i64 0, 1
+  %t4587 = add i64 0, 1
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t4590)
+  call i64 @exit_prog(i64 %t4588)
   unreachable
   guard.end146:
-  %t4591 = add i64 0, 1
-  %t4592 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 %t4593, ptr %t4594, align 8
+  %t4589 = add i64 0, 1
+  %t4590 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 %t4591, ptr %t4592, align 8
   call void @__briev_region_finish()
   ; briev.program_end
   call i64 @exit_prog(i64 0)
   unreachable
 .ssn_run:
-  %t4595 = load i64, ptr %any_active_4
-  %t4596 = icmp eq i64 %t4597, 0
-  br i1 %t4598, label %.end, label %.ss_main_loop
+  %t4593 = load i64, ptr %any_active_4
+  %t4594 = icmp eq i64 %t4595, 0
+  br i1 %t4596, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -4874,146 +4873,146 @@ logical.end.t122:
 
 define i64 @unwrap$Result$Int$String$String(i64 %arg0) local_unnamed_addr #219 {
   entry:
-  %t4599 = inttoptr i64 %arg0 to ptr
-  %t4600 = getelementptr i64, ptr %t4601, i64 0
-  %t4602 = load i64, ptr %t4603
-  %t4604 = icmp eq i64 %t4605, 0
-  br i1 %t4606, label %.match_arm_2_0, label %.match_next_2_0
+  %t4597 = inttoptr i64 %arg0 to ptr
+  %t4598 = getelementptr i64, ptr %t4599, i64 0
+  %t4600 = load i64, ptr %t4601
+  %t4602 = icmp eq i64 %t4603, 0
+  br i1 %t4604, label %.match_arm_2_0, label %.match_next_2_0
 .match_next_2_0:
-  %t4607 = inttoptr i64 %arg0 to ptr
-  %t4608 = getelementptr i64, ptr %t4609, i64 0
-  %t4610 = load i64, ptr %t4611
-  %t4612 = icmp eq i64 %t4613, 1
-  br i1 %t4614, label %.match_arm_2_1, label %.match_next_2_1
+  %t4605 = inttoptr i64 %arg0 to ptr
+  %t4606 = getelementptr i64, ptr %t4607, i64 0
+  %t4608 = load i64, ptr %t4609
+  %t4610 = icmp eq i64 %t4611, 1
+  br i1 %t4612, label %.match_arm_2_1, label %.match_next_2_1
 .match_next_2_1:
   br label %.match_end_2
 .match_arm_2_0:
-  %t4615 = inttoptr i64 %arg0 to ptr
-  %t4616 = getelementptr i64, ptr %t4617, i64 1
-  %t4618 = ptrtoint ptr %t4619 to i64
+  %t4613 = inttoptr i64 %arg0 to ptr
+  %t4614 = getelementptr i64, ptr %t4615, i64 1
+  %t4616 = ptrtoint ptr %t4617 to i64
   br label %.match_end_2
 .match_arm_2_1:
   call void @llvm.trap()
   unreachable
 .match_end_2:
-  %t4620 = phi i64 [ 0, %.match_next_2_1 ], [ %t4621, %.match_arm_2_0 ]
-  ret i64 %t4622
+  %t4618 = phi i64 [ 0, %.match_next_2_1 ], [ %t4619, %.match_arm_2_0 ]
+  ret i64 %t4620
 }
 
 define i8 @is_ok$Result$Int$String$String(i64 %arg0) local_unnamed_addr #220 {
   entry:
-  %t4623 = inttoptr i64 %arg0 to ptr
-  %t4624 = getelementptr i64, ptr %t4625, i64 0
-  %t4626 = load i64, ptr %t4627
-  %t4628 = icmp eq i64 %t4629, 0
-  br i1 %t4630, label %.match_arm_2_0, label %.match_next_2_0
+  %t4621 = inttoptr i64 %arg0 to ptr
+  %t4622 = getelementptr i64, ptr %t4623, i64 0
+  %t4624 = load i64, ptr %t4625
+  %t4626 = icmp eq i64 %t4627, 0
+  br i1 %t4628, label %.match_arm_2_0, label %.match_next_2_0
 .match_next_2_0:
-  %t4631 = inttoptr i64 %arg0 to ptr
-  %t4632 = getelementptr i64, ptr %t4633, i64 0
-  %t4634 = load i64, ptr %t4635
-  %t4636 = icmp eq i64 %t4637, 1
-  br i1 %t4638, label %.match_arm_2_1, label %.match_next_2_1
+  %t4629 = inttoptr i64 %arg0 to ptr
+  %t4630 = getelementptr i64, ptr %t4631, i64 0
+  %t4632 = load i64, ptr %t4633
+  %t4634 = icmp eq i64 %t4635, 1
+  br i1 %t4636, label %.match_arm_2_1, label %.match_next_2_1
 .match_next_2_1:
   br label %.match_end_2
 .match_arm_2_0:
-  %t4639 = add i8 0, 1
+  %t4637 = add i8 0, 1
   br label %.match_end_2
 .match_arm_2_1:
-  %t4640 = add i8 0, 0
+  %t4638 = add i8 0, 0
   br label %.match_end_2
 .match_end_2:
-  %t4641 = phi i8 [ 0, %.match_next_2_1 ], [ %t4642, %.match_arm_2_0 ], [ %t4643, %.match_arm_2_1 ]
-  ret i8 %t4644
+  %t4639 = phi i8 [ 0, %.match_next_2_1 ], [ %t4640, %.match_arm_2_0 ], [ %t4641, %.match_arm_2_1 ]
+  ret i8 %t4642
 }
 
 define ptr @unwrap_err$Int$String(i64 %arg0) local_unnamed_addr #221 {
   entry:
-  %t4645 = inttoptr i64 %arg0 to ptr
-  %t4646 = getelementptr i64, ptr %t4647, i64 0
-  %t4648 = load i64, ptr %t4649
-  %t4650 = icmp eq i64 %t4651, 0
-  br i1 %t4652, label %.match_arm_2_0, label %.match_next_2_0
+  %t4643 = inttoptr i64 %arg0 to ptr
+  %t4644 = getelementptr i64, ptr %t4645, i64 0
+  %t4646 = load i64, ptr %t4647
+  %t4648 = icmp eq i64 %t4649, 0
+  br i1 %t4650, label %.match_arm_2_0, label %.match_next_2_0
 .match_next_2_0:
-  %t4653 = inttoptr i64 %arg0 to ptr
-  %t4654 = getelementptr i64, ptr %t4655, i64 0
-  %t4656 = load i64, ptr %t4657
-  %t4658 = icmp eq i64 %t4659, 1
-  br i1 %t4660, label %.match_arm_2_1, label %.match_next_2_1
+  %t4651 = inttoptr i64 %arg0 to ptr
+  %t4652 = getelementptr i64, ptr %t4653, i64 0
+  %t4654 = load i64, ptr %t4655
+  %t4656 = icmp eq i64 %t4657, 1
+  br i1 %t4658, label %.match_arm_2_1, label %.match_next_2_1
 .match_next_2_1:
   br label %.match_end_2
 .match_arm_2_0:
   call void @llvm.trap()
   unreachable
 .match_arm_2_1:
-  %t4661 = inttoptr i64 %arg0 to ptr
-  %t4662 = getelementptr i64, ptr %t4663, i64 1
-  %t4664 = load i64, ptr %t4665
-  %t4666 = inttoptr i64 %t4667 to ptr
+  %t4659 = inttoptr i64 %arg0 to ptr
+  %t4660 = getelementptr i64, ptr %t4661, i64 1
+  %t4662 = load i64, ptr %t4663
+  %t4664 = inttoptr i64 %t4665 to ptr
   br label %.match_end_2
 .match_end_2:
-  %t4668 = phi ptr [ null, %.match_next_2_1 ], [ %t4669, %.match_arm_2_1 ]
-  ret ptr %t4670
+  %t4666 = phi ptr [ null, %.match_next_2_1 ], [ %t4667, %.match_arm_2_1 ]
+  ret ptr %t4668
 }
 
 define i8 @is_err$Int$String(i64 %arg0) local_unnamed_addr #222 {
   entry:
-  %t4671 = call i8 @is_ok$Int$String(i64 %arg0)
-  %t4672 = xor i8 %t4673, 1
-  ret i8 %t4674
+  %t4669 = call i8 @is_ok$Int$String(i64 %arg0)
+  %t4670 = xor i8 %t4671, 1
+  ret i8 %t4672
 }
 
 define i64 @unwrap$Int$String(i64 %arg0) local_unnamed_addr #223 {
   entry:
-  %t4675 = inttoptr i64 %arg0 to ptr
-  %t4676 = getelementptr i64, ptr %t4677, i64 0
-  %t4678 = load i64, ptr %t4679
-  %t4680 = icmp eq i64 %t4681, 0
-  br i1 %t4682, label %.match_arm_2_0, label %.match_next_2_0
+  %t4673 = inttoptr i64 %arg0 to ptr
+  %t4674 = getelementptr i64, ptr %t4675, i64 0
+  %t4676 = load i64, ptr %t4677
+  %t4678 = icmp eq i64 %t4679, 0
+  br i1 %t4680, label %.match_arm_2_0, label %.match_next_2_0
 .match_next_2_0:
-  %t4683 = inttoptr i64 %arg0 to ptr
-  %t4684 = getelementptr i64, ptr %t4685, i64 0
-  %t4686 = load i64, ptr %t4687
-  %t4688 = icmp eq i64 %t4689, 1
-  br i1 %t4690, label %.match_arm_2_1, label %.match_next_2_1
+  %t4681 = inttoptr i64 %arg0 to ptr
+  %t4682 = getelementptr i64, ptr %t4683, i64 0
+  %t4684 = load i64, ptr %t4685
+  %t4686 = icmp eq i64 %t4687, 1
+  br i1 %t4688, label %.match_arm_2_1, label %.match_next_2_1
 .match_next_2_1:
   br label %.match_end_2
 .match_arm_2_0:
-  %t4691 = inttoptr i64 %arg0 to ptr
-  %t4692 = getelementptr i64, ptr %t4693, i64 1
-  %t4694 = load i64, ptr %t4695
+  %t4689 = inttoptr i64 %arg0 to ptr
+  %t4690 = getelementptr i64, ptr %t4691, i64 1
+  %t4692 = load i64, ptr %t4693
   br label %.match_end_2
 .match_arm_2_1:
   call void @llvm.trap()
   unreachable
 .match_end_2:
-  %t4696 = phi i64 [ 0, %.match_next_2_1 ], [ %t4697, %.match_arm_2_0 ]
-  ret i64 %t4698
+  %t4694 = phi i64 [ 0, %.match_next_2_1 ], [ %t4695, %.match_arm_2_0 ]
+  ret i64 %t4696
 }
 
 define i8 @is_ok$Int$String(i64 %arg0) local_unnamed_addr #224 {
   entry:
-  %t4699 = inttoptr i64 %arg0 to ptr
-  %t4700 = getelementptr i64, ptr %t4701, i64 0
-  %t4702 = load i64, ptr %t4703
-  %t4704 = icmp eq i64 %t4705, 0
-  br i1 %t4706, label %.match_arm_2_0, label %.match_next_2_0
+  %t4697 = inttoptr i64 %arg0 to ptr
+  %t4698 = getelementptr i64, ptr %t4699, i64 0
+  %t4700 = load i64, ptr %t4701
+  %t4702 = icmp eq i64 %t4703, 0
+  br i1 %t4704, label %.match_arm_2_0, label %.match_next_2_0
 .match_next_2_0:
-  %t4707 = inttoptr i64 %arg0 to ptr
-  %t4708 = getelementptr i64, ptr %t4709, i64 0
-  %t4710 = load i64, ptr %t4711
-  %t4712 = icmp eq i64 %t4713, 1
-  br i1 %t4714, label %.match_arm_2_1, label %.match_next_2_1
+  %t4705 = inttoptr i64 %arg0 to ptr
+  %t4706 = getelementptr i64, ptr %t4707, i64 0
+  %t4708 = load i64, ptr %t4709
+  %t4710 = icmp eq i64 %t4711, 1
+  br i1 %t4712, label %.match_arm_2_1, label %.match_next_2_1
 .match_next_2_1:
   br label %.match_end_2
 .match_arm_2_0:
-  %t4715 = add i8 0, 1
+  %t4713 = add i8 0, 1
   br label %.match_end_2
 .match_arm_2_1:
-  %t4716 = add i8 0, 0
+  %t4714 = add i8 0, 0
   br label %.match_end_2
 .match_end_2:
-  %t4717 = phi i8 [ 0, %.match_next_2_1 ], [ %t4718, %.match_arm_2_0 ], [ %t4719, %.match_arm_2_1 ]
-  ret i8 %t4720
+  %t4715 = phi i8 [ 0, %.match_next_2_1 ], [ %t4716, %.match_arm_2_0 ], [ %t4717, %.match_arm_2_1 ]
+  ret i8 %t4718
 }
 
 

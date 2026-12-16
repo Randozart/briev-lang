@@ -20062,3 +20062,17 @@ reuse register names, clearing operand widths from the previous function.
 Relaxed pointer RMW emitted LLVM `unordered`, which is invalid for that
 instruction. Use `monotonic` for relaxed atomics and omit the LLVM fence
 for a relaxed `Fence#`, which does not synchronize.
+
+## 2026-12-16 — signed node guard ranges (#297)
+
+A strict upper-bound guard introduced an unjustified zero lower bound
+when reloading a field. At `n < 0` it emitted an empty LLVM range.
+Keep the proved comparison as an assumption on the sampled value and
+reject empty bounds at the independent field-metadata emitter.
+
+## 2026-12-16 — compiled task cancellation ABI (#298)
+
+Freeing a task emitted a cancellation call with only the task handle.
+The shared AST and HIR lowering passes the scheduler address and handle,
+matching the runtime definition. The compiled example now exits
+explicitly after the surviving task completes.
