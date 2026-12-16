@@ -1,8 +1,31 @@
 # Briev: Design Philosophy
 
-The account below comes from Randy’s original introduction to Briev. For a first program and the current file icons, see the [README](../README.md#language-variants).
+## Progressive disclosure of complexity
+
+**A programmer should be able to start with the problem at hand and see how Briev solves it. Ask for an explicit decision when the choice affects correctness or the programmer’s intent.**
+
+Suppose a dock has three loading bays. To print a sign, the entire contents of `sign.f.bv` can be one line.
+
+```text
+println!("Three bays available")
+```
+
+The sign needs no knowledge of scheduling. Briev supplies an entry point and standard imports. If you wonder where they came from, the [first lesson](../learn-briev/00-welcome.md) shows how to inspect the compiler’s work. You can learn what the compiler did without rewriting the program.
+
+Now give the dock operator an Arrive button. What should a fourth click do? The compiler cannot infer the dock’s capacity policy. In the [browser version](../learn-briev/08-examples.md), the guard `count < 3` makes the decision visible beside the operation it controls. In a [native reactor](../learn-briev/00a-base-design.md), a guard can govern arrivals without a button.
+
+That distinction matters across Briev’s dialects. A browser supplies clicks. A circuit designer may need to specify a clock. A systems programmer may need to describe a foreign calling convention. The common questions are what can change, under which conditions, and what must hold afterwards. Each domain supplies its own constraints.
+
+### Questions for a new language feature
+
+- **What can a beginner safely omit?** Give a common case a predictable default. A one-shot script can get a generated entry point.
+- **How can the programmer inspect that default?** Show the generated work and explain where it came from. A diagnostic should point back to the source the programmer wrote.
+- **When does the programmer need to choose?** If two plausible choices change observable behavior, make the decision explicit. For example, two eligible operations that share state may need an ordering policy.
+- **What survives the next step?** A change in notation should preserve meaning. Moving from `.bv` to `.f.bv` changes the punctuation and layout rules while leaving the script’s behavior intact.
 
 ## How Briev came about
+
+The section “How Briev came about” comes from Randy’s original introduction to Briev. For a first program and the current file icons, see the [README](../README.md#language-variants).
 
 The main sources of inspiration are Rust (by Graydon Hoare and the Rust community) and Dialog (by Linus Åkesson). Specifically the fact that both have a very strict compiler, that catches bad code before it ever compiles, simply through smart conventions. Especially the declarative nature is inspired by Dialog, as a direct successor of Prolog, since Dialog showed that setting up a series of predicates could be sufficient to have a compiler figure out a complex runtime capable of simulating a world. And the reactor loop? That was inspired by, well... React. As such, everything in Briev is designed to, in some way, aid in predictable runtime cascades. You set up the first billiard ball, and based on the variables present describing the overall "state", the rest of the balls predictably scatter.
 

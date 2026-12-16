@@ -1,12 +1,16 @@
 # Briev
 
-Briev is a systems language for writing programs as state transitions. When I draw a flowchart, I usually know what has to be true to get from one box to the next. I wanted a way to put that knowledge in the program.
+Briev is a general-purpose programming language built around state transitions and contracts. Its dialects cover scripting, systems programming, web interfaces, GPU computation, electronics and digital logic.
+
+Briev follows a principle of [progressive disclosure](docs/philosophy.md#progressive-disclosure-of-complexity). A script can be one line. When the order of events matters, you can say exactly when a step may run and what it should achieve.
+
+When I draw a flowchart, I usually know what has to be true to get from one box to the next. I wanted a way to put that knowledge in the program.
 
 It’s pronounced *Brief*. That was the original name, but it turns out quite a few people had already had that idea.
 
 ## How Briev came about
 
-The main sources of inspiration were Rust, by Graydon Hoare and the Rust community, and *Dialog*, by Linus Åkesson. I liked how much a strict compiler could catch just through good conventions. Dialog, in the tradition of Prolog, showed me something else: you could describe a world with predicates and give a player room to act in it. I wanted to see how far that idea would go in a systems language.
+The main sources of inspiration were Rust, by Graydon Hoare and the Rust community, and *Dialog*, by Linus Åkesson. I liked how much a strict compiler could catch just through good conventions. Dialog, in the tradition of Prolog, showed me something else: you could describe a world with predicates and give a player room to act in it. I wanted to see how far that idea would go in systems programming.
 
 And the reactor loop? That was inspired by, well... React. You set up the first billiard ball, and based on the variables present describing the overall state, the rest of the balls predictably scatter. In Briev, one node can change the state that makes the next node eligible to fire.
 
