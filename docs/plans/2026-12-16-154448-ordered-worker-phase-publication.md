@@ -59,3 +59,15 @@ assumptions, and the runtime barriers. Update SPEC and the thread
 architecture docs if eligibility or the publication boundary changes.
 The minimal control and downstream validation logs are in
 `/tmp/briev-followups-89c16d3b0/270/`.
+
+### 2026-12-16T15:47:24+01:00 — Existing publication control
+
+Two workers write disjoint results and completion flags. A worker-zero
+publisher is eligible only when both flags were true in the sampled state.
+The native binary printed `42` in 32 runs. The emitted main samples guards
+before release and waits for worker completion before the next iteration.
+Removing the second completion condition makes the publisher coeligible
+with the second worker and the thread gate rejects it. See `next_tick.bv`
+and `premature.bv` in the evidence directory. This establishes a migration
+path using existing syntax while the original downstream bodies remain
+rejected.
