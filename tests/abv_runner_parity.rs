@@ -42,6 +42,30 @@ fn cuda_candidate(runner: &str) -> &str {
 }
 
 #[test]
+fn native_element_atomic_reports_checked_addressing_requirement() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(
+        dir.join("element-atomic.bv"),
+        r#"
+let cells: Int[3];
+async node start [beginprogram][true] {
+    let old = AtomicAddAt#(cells, 1, 7);
+    Print#(old);
+    endprogram;
+}
+"#,
+    )
+    .unwrap();
+    let output = run_in(dir, &["build", "element-atomic.bv", "--out", "."]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("AtomicAddAt#"), "{stderr}");
+    assert!(stderr.contains("checked element addressing is unavailable"), "{stderr}");
+    assert!(!dir.join("element-atomic.ll").exists());
+}
+
+#[test]
 fn vulkan_byte_array_reports_missing_lane_support_before_emission() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"

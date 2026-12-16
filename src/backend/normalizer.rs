@@ -168,6 +168,11 @@ pub fn lane_hint(name: &str) -> Option<&'static str> {
         "Copysign#" => {
             "no device op — build it from Fabs# plus a sign test on the device, or use a host node"
         }
+        // #276 (2026-12-16): the native element emitter is gated until
+        // it can prove the selected representation and check the index.
+        "AtomicAddAt#" | "AtomicSubAt#" | "AtomicXchgAt#" | "AtomicCasAt#" => {
+            "checked element addressing is unavailable on this target. Use an address-based atomic on a valid, aligned Int slot on a native target, or use a device backend that supports element atomics"
+        }
         // Memory tier: the kernel surface has no byte-ranged memory ops.
         "MemMove#" | "MemCmp#" => {
             "no device lowering: the kernel surface has no byte-ranged memory operation — move this step to a host node"
@@ -199,19 +204,15 @@ pub const NO_HINT_BY_DESIGN: &[&str] = &[
     "Asm#",
     "At#",
     "AtomicAdd#",
-    "AtomicAddAt#",
     "AtomicAnd#",
     "AtomicCas#",
-    "AtomicCasAt#",
     "AtomicLoad#",
     "AtomicLoadN#",
     "AtomicOr#",
     "AtomicStore#",
     "AtomicStoreN#",
     "AtomicSub#",
-    "AtomicSubAt#",
     "AtomicXchg#",
-    "AtomicXchgAt#",
     "AtomicXor#",
     "Barrier#",
     "BitAnd#",

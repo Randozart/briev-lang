@@ -1335,6 +1335,7 @@ type Length32: Int {
 > > AtomicLoad#(p, relaxed);                 // default seq_cst when absent
 > > AtomicStore#(p, v, release);
 > > AtomicAdd#(p, v, bartered);
+> > AtomicXchg#(p, v, release);             // publish v and return the old value
 > > AtomicCas#(p, old, new, bartered, relaxed);  // success, failure orderings
 > > AtomicSub#(p, v);  AtomicOr#(p, v);  AtomicAnd#(p, v);  AtomicXor#(p, v);
 > > AtomicLoadN#(p, 4, acquire);    // width-parameterized: 1/2/4/8 bytes
