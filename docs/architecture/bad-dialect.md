@@ -39,10 +39,12 @@ _start: [r10 preserved]
 // row, else the default (leading bare lines; `default =>` is the
 // explicit spelling). No default row = no fallback: an unmatched family
 // is a loud capability error.
+// Both rows return r0 + r1 in r0. This site has a result-only contract.
+// A caller that observes arithmetic flags needs a different row.
 opt_add: [r0 valid]
     site
     add r0, r0, r1
-    x86_64 => lea r0, [r1 + 1]
+    x86_64 => leaq (r0,r1), r0
     end site
     ret
 
