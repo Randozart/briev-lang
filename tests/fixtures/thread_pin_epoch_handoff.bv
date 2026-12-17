@@ -1,0 +1,30 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+let epoch: Int = 0;
+let left_epoch: Int = -1;
+let right_epoch: Int = -1;
+let left: Int = 0;
+let right: Int = 0;
+
+async on thread 0 node work_left [epoch < 4 && left_epoch < epoch][left_epoch == epoch] {
+    left = epoch + 1;
+    left_epoch = epoch;
+    term;
+}
+
+async on thread 1 node work_right [epoch < 4 && right_epoch < epoch][right_epoch == epoch] {
+    right = (epoch + 1) * 41;
+    right_epoch = epoch;
+    term;
+}
+
+async on thread 0 node advance [epoch < 4 && left_epoch == epoch && right_epoch == epoch][true] {
+    println!(left + right);
+    epoch = epoch + 1;
+    term;
+}
+
+async on thread 0 node finish [epoch == 4][true] {
+    endprogram;
+}

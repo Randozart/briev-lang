@@ -95,6 +95,12 @@ integer literals. Calls, modified storage, and address-exposed bindings
 are outside this shortcut. Threaded dispatch separately checks guard reads
 against concurrent writes.
 
+With ordered native sampling, the worker gate can use the same proof across
+conjuncts. A worker guarded by `done_epoch < epoch` and a publisher guarded
+by `done_epoch == epoch` exclude each other. A publisher that reads results
+from two workers needs the completion guard for each. The completion barrier
+separates the worker writes from the next sampling pass.
+
 The reactor never silently decides whether two reactive nodes may fire
 together. For any pair of reactive nodes A and B:
 

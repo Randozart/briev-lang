@@ -203,6 +203,32 @@ fn phased_workers_consume_guards_sampled_before_release() {
 }
 
 #[test]
+fn workers_publish_each_epoch_only_after_both_results_arrive() {
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/thread_pin_epoch_handoff.bv");
+    let output = tempfile::tempdir().unwrap();
+    for mode in ["0", "1"] {
+        let out = output.path().join(mode);
+        let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+            .env("BRIEV_HIR_EMIT", mode)
+            .arg("build")
+            .arg(&source)
+            .arg("--out")
+            .arg(&out)
+            .output()
+            .unwrap();
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let run = run_pinned(&out.join("thread_pin_epoch_handoff"));
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(run.stdout, b"42\n84\n126\n168\n");
+    }
+}
+
+#[test]
 fn phased_workers_can_publish_through_native_pointer_atomics() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("atomic-workers.bv");

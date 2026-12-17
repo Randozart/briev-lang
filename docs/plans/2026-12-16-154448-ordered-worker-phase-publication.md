@@ -71,3 +71,5 @@ with the second worker and the thread gate rejects it. See `next_tick.bv`
 and `premature.bv` in the evidence directory. This establishes a migration
 path using existing syntax while the original downstream bodies remain
 rejected.
+
+- 2026-12-16T21:45:06+01:00 — At aef52521b a repeated epoch handoff with both completion guards rejected a worker and publisher as conflicting because the thread gate lacked a proof for opposite relations over the same sampled operands. Reuse the comparison relation mask already used by the concurrency gate. Only apply it within the existing plain/stable guard conditions and ordered sampling fences. Reject the missing second completion guard; verify four epochs in both linked native emitters. This is post-completion publication coverage; in-body publication and downstream migration remain distinct. Run focused thread tests, quick, complementary conformance, build, and the required full shared-analysis gate before push.

@@ -125,7 +125,7 @@ fn check_pair(
 /// 2026-12-16 (#291): pairwise reactor eligibility compares the same
 /// sampled operands. Live cross-worker guard reads have separate checks.
 fn sampled_relations_exclude(a: &Expr, b: &Expr, inputs: &BTreeSet<String>) -> bool {
-    let (Expr::BinaryOp(op_a, lhs_a, rhs_a), Expr::BinaryOp(op_b, lhs_b, rhs_b)) = (a, b) else {
+    let (Expr::BinaryOp(_, lhs_a, rhs_a), Expr::BinaryOp(_, lhs_b, rhs_b)) = (a, b) else {
         return false;
     };
     let admitted = |expr: &Expr| match expr {
@@ -133,9 +133,15 @@ fn sampled_relations_exclude(a: &Expr, b: &Expr, inputs: &BTreeSet<String>) -> b
         Expr::Decimal(_) => true,
         _ => false,
     };
-    if !admitted(lhs_a) || !admitted(rhs_a) {
+    admitted(lhs_a) && admitted(rhs_a) && comparisons_are_disjoint(a, b)
+}
+
+/// Disjoint orderings over the same pair of sampled operands. Callers must
+/// establish that the guards refer to the same observations.
+pub(super) fn comparisons_are_disjoint(a: &Expr, b: &Expr) -> bool {
+    let (Expr::BinaryOp(op_a, lhs_a, rhs_a), Expr::BinaryOp(op_b, lhs_b, rhs_b)) = (a, b) else {
         return false;
-    }
+    };
     let Some(mask_a) = relation_mask(*op_a) else {
         return false;
     };

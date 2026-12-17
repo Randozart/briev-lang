@@ -480,6 +480,7 @@ fn stable_guards_are_exclusive(left: &Expr, right: &Expr, stable: &BTreeSet<Stri
             && right.iter().any(|b| {
                 stable_guard_fact(b, stable)
                     && (opposite_boolean_facts(a, b)
+                        || super::concurrency_gate::comparisons_are_disjoint(a, b)
                         || (exact_guard_literals(a)
                             && exact_guard_literals(b)
                             && !check_satisfiable(a, b)))
@@ -810,6 +811,39 @@ mod tests {
         assert!(gate.errors.is_empty(), "{:?}", gate.errors);
         assert_eq!(gate.plan.ordered_guards.get("na"), Some(&0));
         assert_eq!(gate.plan.ordered_guards.get("nb"), Some(&1));
+    }
+
+    #[test]
+    fn workers_use_both_completion_epochs_before_publishing() {
+        let source = r#"
+let epoch: Int = 0;
+let left_epoch: Int = -1;
+let right_epoch: Int = -1;
+let left: Int = 0;
+let right: Int = 0;
+async on thread 0 node work_left [epoch < 4 && left_epoch < epoch][left_epoch == epoch] {
+    left = epoch + 1;
+    left_epoch = epoch;
+    term;
+}
+async on thread 1 node work_right [epoch < 4 && right_epoch < epoch][right_epoch == epoch] {
+    right = (epoch + 1) * 41;
+    right_epoch = epoch;
+    term;
+}
+async on thread 0 node publish [epoch < 4 && left_epoch == epoch && right_epoch == epoch][true] {
+    println!(left + right);
+    epoch = epoch + 1;
+    term;
+}
+"#;
+        let gate = gate_for(source);
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+        assert_eq!(gate.plan.ordered_guards.len(), 3);
+
+        let premature = gate_for(&source.replace(" && right_epoch == epoch", ""));
+        assert!(!premature.errors.is_empty());
+        assert!(premature.plan.ordered_guards.is_empty());
     }
 
     #[test]
