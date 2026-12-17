@@ -62,3 +62,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-16T12:36:39+01:00 | 061d5a1b4-dirty | gate:quick | fail | 4453/4535 tests, runner=nextest | target/gate-results/20261216T112310Z-72a2057ded5c/manifest.json |
 | 2026-12-16T12:57:32+01:00 | 061d5a1b4-dirty | gate:quick | fail | 4453/4535 tests, runner=nextest | target/gate-results/20261216T114004Z-e90f4ecd2518/manifest.json |
 | 2026-12-16T13:05:32+01:00 | 061d5a1b4-dirty | bench:build_and_bench | pass | rows=44 failures=0 | benchmarks/results/ |
+| 2026-12-17T16:55:32+01:00 | fb6c5fd3c-dirty | gate:quick | pass | 4562/4562 tests, runner=nextest | target/gate-results/20261217T154651Z-2b7e257232b0/manifest.json |

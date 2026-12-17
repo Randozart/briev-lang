@@ -33,6 +33,27 @@ pub enum SpirvFlavor {
 }
 
 /// Combines rspirv Builder with Briev-type lowering.
+/// One SPIR-V atomic read-modify-write request. Grouping the operands keeps
+/// the builder method small and makes the order/semantics pairing explicit.
+pub struct AtomicRmwRequest {
+    pub result_ty: Word,
+    pub ptr: Word,
+    pub val: Word,
+    pub op: spirv::Op,
+    pub semantics: u32,
+}
+
+/// One SPIR-V compare-exchange request, with separate success and failure
+/// memory semantics (Vulkan requires the failure arm to be read-only).
+pub struct AtomicCasRequest {
+    pub result_ty: Word,
+    pub ptr: Word,
+    pub val: Word,
+    pub cmp: Word,
+    pub success_semantics: u32,
+    pub failure_semantics: u32,
+}
+
 pub struct SpirvBuilder {
     pub builder: Builder,
     /// Dedup map for lowered Briev types (key = canonical debug form).
@@ -145,11 +166,7 @@ impl SpirvBuilder {
     /// Vulkan flavor (it is an SSBO variable). For OpenCL it is a function
     /// parameter and must NOT be listed.
     pub fn state_interface(&self, ssbo: Option<Word>) -> Option<Word> {
-        if self.is_opencl() {
-            None
-        } else {
-            ssbo
-        }
+        if self.is_opencl() { None } else { ssbo }
     }
 
     /// 2026-08-26 (§2.4): pipeline injects the NORMALIZED universe so user
@@ -832,14 +849,35 @@ impl SpirvBuilder {
         self.builder.unreachable().expect("unreachable");
     }
 
-    /// Load from pointer into fresh id of result type.
+    /// Emit a device-scope memory barrier. `semantics` is the SPIR-V
+    /// `MemorySemantics` mask chosen by the caller (see `lower.rs`).
+    pub fn atomic_memory_barrier(&mut self, semantics: u32) {
+        let scope = self.u32_const(1); // Device
+        let semantics = self.u32_const(semantics);
+        self.instr(
+            spirv::Op::MemoryBarrier,
+            None,
+            None,
+            vec![
+                rspirv::dr::Operand::IdRef(scope),
+                rspirv::dr::Operand::IdRef(semantics),
+            ],
+        );
+    }
+
     /// 2026-10-01 (plan `2026-10-01-atomic-element-rmw.md` A4): an
-    /// atomic RMW on a storage-buffer element pointer. GLSL450 memory
-    /// model (the plain kernel path): classic encodings — scope
-    /// `Device` (1), semantics `SequentiallyConsistent` (0x10). The
-    /// VulkanMemoryModel coopmat path re-encodes; atomics there are
-    /// future work and would need the 0x40 constant.
-    pub fn atomic_rmw(&mut self, result_ty: Word, ptr: Word, val: Word, op: spirv::Op) -> Word {
+    /// atomic RMW on a storage-buffer element pointer. The caller supplies the
+    /// target's memory semantics: Vulkan has no sequentially-consistent atomic
+    /// or fence, so `lower.rs` maps `seq` to Device-scope
+    /// `AcquireRelease | UniformMemory` plus a full device barrier (#276).
+    pub fn atomic_rmw(&mut self, request: AtomicRmwRequest) -> Word {
+        let AtomicRmwRequest {
+            result_ty,
+            ptr,
+            val,
+            op,
+            semantics,
+        } = request;
         // 64-bit buffer atomics capability — declared HERE (not in new())
         // so kernels without atomics keep byte-identical modules (the
         // gemm_h byte-identity gate caught the unconditional form). The
@@ -847,12 +885,8 @@ impl SpirvBuilder {
         // probe chain. dr sections serialize capabilities before
         // functions regardless of emission order.
         self.builder.capability(spirv::Capability::Int64Atomics);
-        // scope Device (1), semantics SequentiallyConsistent (0x10,
-        // GLSL450 model — see the doc above). Scope and semantics are
-        // OBJECT operands: 32-bit OpConstants, not literals (spirv-val
-        // caught the literal form: "Operand '1[%void]' cannot be a type").
-        let scope = self.u32_const(1);
-        let semantics = self.u32_const(0x10);
+        let scope = self.u32_const(1); // Device
+        let semantics = self.u32_const(semantics);
         self.instr(
             op,
             Some(result_ty),
@@ -868,13 +902,23 @@ impl SpirvBuilder {
 
     /// 2026-10-01 (plan `2026-10-01-atomic-element-rmw.md`): the
     /// compare-exchange — `OpAtomicCompareExchange <res> <ptr> <scope>
-    /// <equal-sem> <unequal-sem> <value> <comparator>` (value FIRST,
-    /// then the comparator; two semantics operands — both ride the
-    /// requested ordering here, default seq_cst).
-    pub fn atomic_cas(&mut self, result_ty: Word, ptr: Word, val: Word, cmp: Word) -> Word {
+    /// <equal-sem> <unequal-sem> <value> <comparator>` (value FIRST, then the
+    /// comparator). Both orderings are supplied by the caller; the frontend
+    /// validates their pair. The default and `seq` use the target's strongest
+    /// Vulkan semantics.
+    pub fn atomic_cas(&mut self, request: AtomicCasRequest) -> Word {
+        let AtomicCasRequest {
+            result_ty,
+            ptr,
+            val,
+            cmp,
+            success_semantics,
+            failure_semantics,
+        } = request;
         self.builder.capability(spirv::Capability::Int64Atomics);
         let scope = self.u32_const(1);
-        let semantics = self.u32_const(0x10);
+        let success = self.u32_const(success_semantics);
+        let failure = self.u32_const(failure_semantics);
         self.instr(
             spirv::Op::AtomicCompareExchange,
             Some(result_ty),
@@ -882,14 +926,15 @@ impl SpirvBuilder {
             vec![
                 rspirv::dr::Operand::IdRef(ptr),
                 rspirv::dr::Operand::IdRef(scope),
-                rspirv::dr::Operand::IdRef(semantics),
-                rspirv::dr::Operand::IdRef(semantics),
+                rspirv::dr::Operand::IdRef(success),
+                rspirv::dr::Operand::IdRef(failure),
                 rspirv::dr::Operand::IdRef(val),
                 rspirv::dr::Operand::IdRef(cmp),
             ],
         )
     }
 
+    /// Load from pointer into fresh id of result type.
     pub fn load(&mut self, result_ty: Word, ptr: Word) -> Word {
         self.instr(
             spirv::Op::Load,

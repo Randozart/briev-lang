@@ -4149,9 +4149,15 @@ fn emit_atomic_load_n(
         indent, raw, ll_ty, ptr, ord, align
     )
     .ok();
-    writeln!(out, "{}{} = zext {} {} to i64", indent, v, ll_ty, raw).ok();
+    // A full-word load is already i64; an i64-to-i64 zext is invalid IR.
+    let value = if ll_ty == BOXED_WORD {
+        raw
+    } else {
+        writeln!(out, "{}{} = zext {} {} to i64", indent, v, ll_ty, raw).ok();
+        v.to_string()
+    };
     BTypedRegister {
-        name: v.to_string(),
+        name: value,
         ty: Type::int(),
     }
 }

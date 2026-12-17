@@ -42,6 +42,7 @@
 use crate::analysis::accel::KernelShape;
 use crate::ast::{BinaryOpKind, Expr, Statement};
 use crate::backend::spirv::runner::SsboLayout;
+use crate::intrinsic_signatures::AtomicOrder;
 
 // 2026-09-18 (M3 composition debug): BLOCK must match the CUDA driver's
 // default block_threads (64). The old value (256) caused gid = cta*256+tid
@@ -859,6 +860,56 @@ fn collect_operand_loads(e: &Expr) -> Vec<Expr> {
 enum AtomicAtOp {
     Add,
     Exch,
+}
+
+/// Resolve an optional trailing ordering argument. Omitted means the
+/// language default `seq`; the target maps it to its best sequential form.
+fn ptx_atomic_order(args: &[Expr], index: usize, name: &str) -> Result<AtomicOrder, String> {
+    match args.get(index) {
+        Some(expr) => AtomicOrder::from_expr(expr).ok_or_else(|| {
+            format!(
+                "ptx general: ordering of '{name}' must be relaxed, acquire, release, bartered or seq"
+            )
+        }),
+        None => Ok(AtomicOrder::Seq),
+    }
+}
+
+/// Emit one PTX atomic instruction with the target's ordering lowering.
+/// Native `seq_cst` has no `.sc` atom modifier; the LLVM NVPTX backend's
+/// pattern is `fence.sc.sys` plus an acquire/release atom at `.sys` scope.
+/// Other orderings map directly at `.gpu` scope (#276).
+struct PtxAtomic<'a> {
+    order: AtomicOrder,
+    op: &'a str,
+    ty: &'a str,
+    dst: &'a str,
+    addr: &'a str,
+    operands: &'a str,
+}
+
+fn ptx_atomic_instruction(atomic: PtxAtomic<'_>) -> String {
+    let PtxAtomic {
+        order,
+        op,
+        ty,
+        dst,
+        addr,
+        operands,
+    } = atomic;
+    if order == AtomicOrder::Seq {
+        return format!(
+            "    fence.sc.sys;\n    atom.acquire.sys.global.{op}.{ty} {dst}, [{addr}], {operands};\n"
+        );
+    }
+    let semantics = match order {
+        AtomicOrder::Relaxed => "relaxed",
+        AtomicOrder::Acquire => "acquire",
+        AtomicOrder::Release => "release",
+        AtomicOrder::Bartered => "acq_rel",
+        AtomicOrder::Seq => unreachable!("handled above"),
+    };
+    format!("    atom.{semantics}.gpu.global.{op}.{ty} {dst}, [{addr}], {operands};\n")
 }
 
 /// Does the statement mention this identifier anywhere (shallow but sound
@@ -2391,7 +2442,19 @@ impl<'a> Gen<'a> {
     /// ALWAYS returns old.
     fn emit_atomic_cas_at(&mut self, args: &[Expr], out: &str) -> Result<(String, String), String> {
         if args.len() < 4 {
-            return Err("AtomicCasAt# takes (buf, i, cmp, v)".into());
+            return Err("AtomicCasAt# takes (buf, i, cmp, v[, success[, failure]])".into());
+        }
+        if args.len() > 6 {
+            return Err("AtomicCasAt# takes at most (buf, i, cmp, v, success, failure)".into());
+        }
+        let success = ptx_atomic_order(args, 4, "AtomicCasAt#")?;
+        if let Some(failure) = args.get(5) {
+            if AtomicOrder::from_expr(failure).is_none() {
+                return Err(
+                    "ptx general: AtomicCasAt# failure ordering must be relaxed, acquire, release, bartered or seq"
+                        .into(),
+                );
+            }
         }
         let mut d = String::new();
         let mut b = String::new();
@@ -2421,9 +2484,18 @@ impl<'a> Gen<'a> {
         d.push_str(&format!("    .reg .b64 {old};\n"));
         b.push_str(&format!("    cvt.rni.s64.f32 {cmp}, {cmp_f};\n"));
         b.push_str(&format!("    cvt.rni.s64.f32 {val}, {val_f};\n"));
-        b.push_str(&format!(
-            "    atom.acq_rel.gpu.global.cas.b64 {old}, [{addr}], {cmp}, {val};\n"
-        ));
+        // PTX has one ordering qualifier on atom.cas. The frontend guarantees
+        // the failure order is not stronger than success, so using success
+        // never weakens a failed compare-exchange.
+        let operands = format!("{cmp}, {val}");
+        b.push_str(&ptx_atomic_instruction(PtxAtomic {
+            order: success,
+            op: "cas",
+            ty: "b64",
+            dst: &old,
+            addr: &addr,
+            operands: &operands,
+        }));
         b.push_str(&format!("    cvt.rn.f32.s64 {out}, {old};\n"));
         Ok((d, b))
     }
@@ -2469,8 +2541,9 @@ impl<'a> Gen<'a> {
     /// 2026-10-01 (plan `2026-10-01-atomic-element-rmw.md` A3): — the element
     /// address comes from the SAME math as a `buf[i]` access
     /// (`array_addr`: `mul.wide` + `add.u64` off the `%rd1` state base),
-    /// then one true i64 atomic on global memory:
-    /// `atom.acq_rel.gpu.global.add.u64` (seq_cst equivalent; sm_60+).
+    /// then one true i64 atomic on global memory. The ordering is resolved by
+    /// `ptx_atomic_instruction`: `seq` uses the PTX target's fence.sc + acquire
+    /// pattern, while explicit relaxed/acquire/release/bartered map directly.
     /// Values flatten through f32 (the lane's Int convention — exact for
     /// kernel-realistic magnitudes, `cvt.rni` for the round-trip); the
     /// RMW itself never touches an f32 register.
@@ -2482,8 +2555,12 @@ impl<'a> Gen<'a> {
         negate: bool,
     ) -> Result<(String, String), String> {
         if args.len() < 3 {
-            return Err("the At-family atomics take (buf, i, v)".into());
+            return Err("the At-family atomics take (buf, i, v[, ordering])".into());
         }
+        if args.len() > 4 {
+            return Err("the At-family atomics take at most (buf, i, v, ordering)".into());
+        }
+        let order = ptx_atomic_order(args, 3, "element-addressed atomic")?;
         let mut d = String::new();
         let mut b = String::new();
         let buf_name = self.field_of(&args[0])?;
@@ -2493,7 +2570,7 @@ impl<'a> Gen<'a> {
         let elem = self.elem_bytes(&buf_name)?;
         if elem != 8 {
             return Err(format!(
-                "ptx general: AtomicAddAt# is Int-arrays-only - '{buf_name}' has \
+                "ptx general: element-addressed atomic is Int-arrays-only - '{buf_name}' has \
                  {elem}-byte elements (GPU Float arrays are f32 storage; Int is i64)"
             ));
         }
@@ -2513,10 +2590,14 @@ impl<'a> Gen<'a> {
             AtomicAtOp::Add => ("add", "u64"),
             AtomicAtOp::Exch => ("exch", "b64"),
         };
-        b.push_str(&format!(
-            "    atom.acq_rel.gpu.global.{ptx_op}.{ty} {}, [{}], {};\n",
-            old, addr, v64
-        ));
+        b.push_str(&ptx_atomic_instruction(PtxAtomic {
+            order,
+            op: ptx_op,
+            ty,
+            dst: &old,
+            addr: &addr,
+            operands: &v64,
+        }));
         b.push_str(&format!("    cvt.rn.f32.s64 {}, {};\n", out, old));
         Ok((d, b))
     }
@@ -3398,10 +3479,11 @@ mod tests {
     }
 
     /// 2026-10-01 (plan `2026-10-01-atomic-element-rmw.md` A3): the
-    /// element-addressed atomic lowers to the element-address math +
-    /// ONE true i64 `atom.acq_rel.gpu.global.add.u64`. The Int field
-    /// (8-byte elements) is addressed like any buffer; the ptxas smoke
-    /// (when present) proves the instruction syntax.
+    /// element-addressed atomic lowers to the element-address math + one true
+    /// i64 atomic. With the default `seq` ordering that is the NVPTX target
+    /// pattern `fence.sc.sys; atom.acquire.sys.global.add.u64`. The Int field
+    /// (8-byte elements) is addressed like any buffer; the ptxas smoke (when
+    /// present) proves the instruction syntax.
     #[test]
     fn atomic_add_at_lowers_to_true_i64_atomic() {
         use crate::backend::spirv::runner::{RunnerField, SsboLayout};
@@ -3493,8 +3575,8 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("atomic emits: {e}"));
         assert!(
-            ptx.contains("atom.acq_rel.gpu.global.add.u64"),
-            "the true i64 atomic:\n{ptx}"
+            ptx.contains("fence.sc.sys;\n    atom.acquire.sys.global.add.u64"),
+            "the seq true i64 atomic:\n{ptx}"
         );
         assert!(ptx.contains("cvt.rni.s64.f32"), "value flatten:\n{ptx}");
         assert!(ptx.contains("cvt.rn.f32.s64"), "old flatten:\n{ptx}");
@@ -3549,8 +3631,8 @@ mod tests {
         .unwrap_or_else(|e| panic!("sub emits: {e}"));
         assert!(ptx_sub.contains("neg.s64"), "the negation:\n{ptx_sub}");
         assert!(
-            ptx_sub.contains("atom.acq_rel.gpu.global.add.u64"),
-            "the same atomic:\n{ptx_sub}"
+            ptx_sub.contains("fence.sc.sys;\n    atom.acquire.sys.global.add.u64"),
+            "the same seq atomic:\n{ptx_sub}"
         );
         if std::process::Command::new("ptxas")
             .arg("--version")
@@ -3600,7 +3682,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("xchg emits: {e}"));
         assert!(
-            ptx_xchg.contains("atom.acq_rel.gpu.global.exch.b64"),
+            ptx_xchg.contains("fence.sc.sys;\n    atom.acquire.sys.global.exch.b64"),
             "the exchange:\n{ptx_xchg}"
         );
         if std::process::Command::new("ptxas")
@@ -3652,7 +3734,7 @@ mod tests {
         )
         .unwrap_or_else(|e| panic!("cas emits: {e}"));
         assert!(
-            ptx_cas.contains("atom.acq_rel.gpu.global.cas.b64"),
+            ptx_cas.contains("fence.sc.sys;\n    atom.acquire.sys.global.cas.b64"),
             "the compare-exchange:\n{ptx_cas}"
         );
         if std::process::Command::new("ptxas")
@@ -3666,6 +3748,105 @@ mod tests {
                 "ptxas must accept the cas PTX"
             );
         }
+
+        // Explicit orderings map directly to PTX atom semantics; only the
+        // omitted/default `seq` adds the NVPTX sequential fence.
+        let ordered_shape = |order: &str| crate::analysis::accel::KernelShape {
+            kernel_stmts: vec![
+                Statement::Let {
+                    name: "old".into(),
+                    names: vec![],
+                    ty: None,
+                    expr: Some(Expr::Call(
+                        "AtomicAddAt#".into(),
+                        vec![
+                            Expr::Identifier("total".into()),
+                            Expr::Decimal(0),
+                            Expr::Decimal(1),
+                            Expr::Identifier(order.into()),
+                        ],
+                        None,
+                    )),
+                    modifiers: vec![],
+                },
+                Statement::Assign(idx("res", id("i")), id("old")),
+                Statement::Assign(id("i"), bin(Add, id("i"), num(1))),
+            ],
+            ..shape.clone()
+        };
+        for (order, ptx_order) in [
+            ("relaxed", "relaxed"),
+            ("acquire", "acquire"),
+            ("release", "release"),
+            ("bartered", "acq_rel"),
+        ] {
+            let ordered = emit_general_ptx(
+                &ordered_shape(order),
+                1024,
+                &layout2,
+                &consts,
+                &universe,
+                GeneralEmitOpts {
+                    int_bits: 32,
+                    deferred_split: 0,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{order} emits: {e}"));
+            assert!(
+                ordered.contains(&format!("atom.{ptx_order}.gpu.global.add.u64")),
+                "{order} atomic:\n{ordered}"
+            );
+            assert!(
+                !ordered.contains("fence.sc.sys"),
+                "{order} must not add the seq fence:\n{ordered}"
+            );
+            assert_ptx_well_formed(&ordered);
+        }
+        // CAS uses its success ordering and a legal omitted failure order.
+        let cas_ordered_shape = crate::analysis::accel::KernelShape {
+            kernel_stmts: vec![
+                Statement::Let {
+                    name: "old".into(),
+                    names: vec![],
+                    ty: None,
+                    expr: Some(Expr::Call(
+                        "AtomicCasAt#".into(),
+                        vec![
+                            Expr::Identifier("total".into()),
+                            Expr::Decimal(0),
+                            Expr::Decimal(5),
+                            Expr::Decimal(50),
+                            Expr::Identifier("bartered".into()),
+                            Expr::Identifier("relaxed".into()),
+                        ],
+                        None,
+                    )),
+                    modifiers: vec![],
+                },
+                Statement::Assign(idx("res", id("i")), id("old")),
+                Statement::Assign(id("i"), bin(Add, id("i"), num(1))),
+            ],
+            ..shape.clone()
+        };
+        let ptx_cas_ordered = emit_general_ptx(
+            &cas_ordered_shape,
+            1024,
+            &layout2,
+            &consts,
+            &universe,
+            GeneralEmitOpts {
+                int_bits: 32,
+                deferred_split: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("ordered cas emits: {e}"));
+        assert!(
+            ptx_cas_ordered.contains("atom.acq_rel.gpu.global.cas.b64"),
+            "ordered CAS:\n{ptx_cas_ordered}"
+        );
+        assert!(!ptx_cas_ordered.contains("fence.sc.sys"));
     }
 
     /// 2026-10-01 (L1 primitive-coverage audit, gap #4): work-id names

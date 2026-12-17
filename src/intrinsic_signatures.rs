@@ -10,28 +10,161 @@
 
 use crate::ast::{Expr, Type};
 
-/// Atomic ordering arguments follow the value operands. Address-based CAS
-/// additionally accepts a failure order.
-pub(crate) fn is_atomic_ordering_position(name: &str, index: usize) -> bool {
-    let start = match name {
-        "Fence#" => 0,
-        "AtomicLoad#" => 1,
+/// Atomic ordering arguments follow the value operands. Address-based and
+/// element-addressed CAS additionally accept a failure order.
+pub(crate) fn atomic_ordering_start(name: &str) -> Option<usize> {
+    match name {
+        "Fence#" => Some(0),
+        "AtomicLoad#" => Some(1),
         "AtomicLoadN#" | "AtomicStore#" | "AtomicAdd#" | "AtomicSub#" | "AtomicXchg#"
-        | "AtomicAnd#" | "AtomicOr#" | "AtomicXor#" => 2,
-        "AtomicStoreN#" | "AtomicCas#" => 3,
-        _ => return false,
+        | "AtomicAnd#" | "AtomicOr#" | "AtomicXor#" => Some(2),
+        "AtomicStoreN#" | "AtomicCas#" => Some(3),
+        "AtomicAddAt#" | "AtomicSubAt#" | "AtomicXchgAt#" => Some(3),
+        "AtomicCasAt#" => Some(4),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_atomic_ordering_position(name: &str, index: usize) -> bool {
+    let Some(start) = atomic_ordering_start(name) else {
+        return false;
     };
-    index == start || (name == "AtomicCas#" && index == start + 1)
+    index == start || (matches!(name, "AtomicCas#" | "AtomicCasAt#") && index == start + 1)
 }
 
 pub(crate) fn atomic_ordering_word(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::Identifier(word)
-            if matches!(word.as_str(), "relaxed" | "acquire" | "release" | "bartered" | "seq") =>
+            if matches!(
+                word.as_str(),
+                "relaxed" | "acquire" | "release" | "bartered" | "seq"
+            ) =>
         {
             Some(word)
         }
         _ => None,
+    }
+}
+
+/// The front-end spelling of a memory ordering. Backends map these words to
+/// their target's strongest available equivalent; the ordering itself is a
+/// semantic request, never a tuning knob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtomicOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    Bartered,
+    Seq,
+}
+
+impl AtomicOrder {
+    pub(crate) fn from_word(word: &str) -> Option<Self> {
+        match word {
+            "relaxed" => Some(Self::Relaxed),
+            "acquire" => Some(Self::Acquire),
+            "release" => Some(Self::Release),
+            "bartered" => Some(Self::Bartered),
+            "seq" => Some(Self::Seq),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_expr(expr: &Expr) -> Option<Self> {
+        Self::from_word(atomic_ordering_word(expr)?)
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Relaxed => "relaxed",
+            Self::Acquire => "acquire",
+            Self::Release => "release",
+            Self::Bartered => "bartered",
+            Self::Seq => "seq",
+        }
+    }
+}
+
+/// Reject extra arguments and unsupported ordering words on the ordering-bearing
+/// atomics. CAS pairs are checked by [`check_cas_ordering`] immediately after.
+pub(crate) fn validate_atomic_orderings(
+    name: &str,
+    args: &[Expr],
+) -> Result<(), crate::errors::TypeError> {
+    let Some(start) = atomic_ordering_start(name) else {
+        return Ok(());
+    };
+    if matches!(name, "AtomicCas#" | "AtomicCasAt#") {
+        return Ok(());
+    }
+    let max = start + 1;
+    if args.len() > max {
+        return Err(crate::errors::TypeError::TypeMismatch {
+            expected: format!("at most {max} arguments"),
+            found: format!("{} arguments", args.len()),
+            context: format!("call to '{name}'"),
+        });
+    }
+    if let Some(order_expr) = args.get(start) {
+        let Some(order) = AtomicOrder::from_expr(order_expr) else {
+            return Err(crate::errors::TypeError::TypeMismatch {
+                expected: "relaxed, acquire, release, bartered or seq".into(),
+                found: order_expr.to_string(),
+                context: format!("ordering of '{name}'"),
+            });
+        };
+        // A read cannot release and a write cannot acquire. Rejecting these
+        // before codegen prevents invalid native IR rather than leaving the
+        // backend to diagnose an impossible instruction.
+        let read_only = matches!(name, "AtomicLoad#" | "AtomicLoadN#");
+        if read_only && matches!(order, AtomicOrder::Release | AtomicOrder::Bartered) {
+            return Err(crate::errors::TypeError::TypeMismatch {
+                expected: "relaxed, acquire or seq for an atomic load".into(),
+                found: order.word().into(),
+                context: format!("ordering of '{name}'"),
+            });
+        }
+        let write_only = matches!(name, "AtomicStore#" | "AtomicStoreN#");
+        if write_only && matches!(order, AtomicOrder::Acquire | AtomicOrder::Bartered) {
+            return Err(crate::errors::TypeError::TypeMismatch {
+                expected: "relaxed, release or seq for an atomic store".into(),
+                found: order.word().into(),
+                context: format!("ordering of '{name}'"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The width-parameterized atomic load/store require a compile-time width:
+/// LLVM and PTX atomic instructions encode the width in the opcode. Rejecting
+/// a dynamic or unsupported width here keeps a typo from silently becoming an
+/// 8-byte access in the emitter (#276).
+pub(crate) fn validate_atomic_width(
+    name: &str,
+    args: &[Expr],
+) -> Result<(), crate::errors::TypeError> {
+    let (index, label) = match name {
+        "AtomicLoadN#" => (1, "AtomicLoadN#"),
+        "AtomicStoreN#" => (2, "AtomicStoreN#"),
+        _ => return Ok(()),
+    };
+    let Some(width) = args.get(index) else {
+        return Ok(());
+    };
+    const SUPPORTED: &[i64] = &[1, 2, 4, 8];
+    match width {
+        Expr::Decimal(bytes) if SUPPORTED.contains(bytes) => Ok(()),
+        Expr::Decimal(bytes) => Err(crate::errors::TypeError::TypeMismatch {
+            expected: "atomic byte width 1, 2, 4 or 8".into(),
+            found: bytes.to_string(),
+            context: format!("width of '{label}'"),
+        }),
+        other => Err(crate::errors::TypeError::TypeMismatch {
+            expected: "literal atomic byte width 1, 2, 4 or 8".into(),
+            found: other.to_string(),
+            context: format!("width of '{label}'"),
+        }),
     }
 }
 
@@ -45,10 +178,13 @@ pub(crate) fn default_cas_failure_order(success: &str) -> &str {
     }
 }
 
-pub(crate) fn check_cas_ordering(name: &str, args: &[Expr]) -> Result<(), crate::errors::TypeError> {
+pub(crate) fn check_cas_ordering(
+    name: &str,
+    args: &[Expr],
+) -> Result<(), crate::errors::TypeError> {
     let (start, max) = match name {
         "AtomicCas#" => (3, 5),
-        "AtomicCasAt#" => (4, 5),
+        "AtomicCasAt#" => (4, 6),
         _ => return Ok(()),
     };
     if args.len() > max {
@@ -1709,9 +1845,13 @@ pub fn declared_min_arity(name: &str) -> Option<usize> {
         "EnsureCap#" | "Resize#" | "Store#" | "AtomicStore#" | "AtomicXchg#" | "AtomicAdd#"
         | "AtomicSub#" | "AtomicOr#" | "AtomicAnd#" | "AtomicXor#" | "AtomicLoadN#" | "DlOpen#"
         | "DlSym#" => 2,
+        // (buffer, index, value[, ordering]) — element-addressed RMW family.
+        "AtomicAddAt#" | "AtomicSubAt#" | "AtomicXchgAt#" => 3,
         // (dst, src, len) / (addr, expected, desired[, ord]) / (dst, a, b[, count]).
-        "Copy#" | "Fill#" | "MemMove#" | "MemCmp#" | "AtomicCas#" | "AtomicStoreN#" | "SimdAdd#" | "SimdSub#"
-        | "SimdMul#" => 3,
+        "Copy#" | "Fill#" | "MemMove#" | "MemCmp#" | "AtomicCas#" | "AtomicStoreN#"
+        | "SimdAdd#" | "SimdSub#" | "SimdMul#" => 3,
+        // (buffer, index, expected, value[, success[, failure]]).
+        "AtomicCasAt#" => 4,
         // (dst, a, b, c[, count]).
         "SimdFma#" => 4,
         _ => return None,
@@ -1821,6 +1961,31 @@ mod tests {
             let sig = get_intrinsic_signature(name);
             assert!(sig.is_some(), "missing signature for {}", name);
         }
+    }
+
+    #[test]
+    fn atomic_ordering_validation_covers_element_family_and_cas_arity() {
+        let id = |name: &str| Expr::Identifier(name.into());
+        let dec = |n: i64| Expr::Decimal(n);
+
+        assert_eq!(atomic_ordering_start("AtomicAddAt#"), Some(3));
+        assert_eq!(atomic_ordering_start("AtomicCasAt#"), Some(4));
+        assert!(is_atomic_ordering_position("AtomicCasAt#", 5));
+
+        // The six-argument element CAS is legal: (buf, i, cmp, v, success,
+        // failure). A seventh argument must be rejected by the front end.
+        let six = vec![id("cells"), dec(0), dec(1), dec(2), id("seq"), id("seq")];
+        check_cas_ordering("AtomicCasAt#", &six).expect("six-argument CAS");
+        let mut seven = six.clone();
+        seven.push(id("relaxed"));
+        assert!(check_cas_ordering("AtomicCasAt#", &seven).is_err());
+
+        // Seed-to-width is compile-time; unsupported or dynamic widths must
+        // not fall through to the emitter's default 8-byte access.
+        assert!(validate_atomic_width("AtomicLoadN#", &[dec(0), dec(8)]).is_ok());
+        assert!(validate_atomic_width("AtomicLoadN#", &[dec(0), dec(3)]).is_err());
+        assert!(validate_atomic_width("AtomicStoreN#", &[dec(0), dec(0), id("width")]).is_err());
+        assert!(validate_atomic_width("AtomicStoreN#", &[dec(0), dec(0), dec(4)]).is_ok());
     }
 
     #[test]

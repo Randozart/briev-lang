@@ -18,8 +18,9 @@ use rspirv::dr::{Instruction, Operand};
 use rspirv::spirv::{self, StorageClass, Word};
 
 use crate::ast::{Expr, Statement, Type, UnaryOpKind};
-use crate::backend::spirv::builder::SpirvBuilder;
+use crate::backend::spirv::builder::{AtomicCasRequest, AtomicRmwRequest, SpirvBuilder};
 use crate::casting::graph::SpirvShape;
+use crate::intrinsic_signatures::{AtomicOrder, default_cas_failure_order};
 
 /// One program-state field referenced by the kernel body. Collected before
 /// emission so the SSBO layout is stable regardless of use order.
@@ -49,6 +50,66 @@ struct ShiftOperands<'t> {
     lid: Word,
     lty: &'t Type,
     rid: Word,
+}
+
+// Vulkan has no SequentiallyConsistent atomic/fence. A `seq` request maps to
+// the strongest ordering the API exposes: Device-scope acquire-release plus
+// UniformMemory, with a full device barrier before the operation (#276).
+const SPIRV_ACQUIRE: u32 = 0x02;
+const SPIRV_RELEASE: u32 = 0x04;
+const SPIRV_ACQUIRE_RELEASE: u32 = 0x08;
+const SPIRV_UNIFORM_MEMORY: u32 = 0x40;
+
+fn spirv_atomic_semantics(order: AtomicOrder) -> u32 {
+    match order {
+        AtomicOrder::Relaxed => 0,
+        AtomicOrder::Acquire => SPIRV_ACQUIRE | SPIRV_UNIFORM_MEMORY,
+        AtomicOrder::Release => SPIRV_RELEASE | SPIRV_UNIFORM_MEMORY,
+        AtomicOrder::Bartered | AtomicOrder::Seq => SPIRV_ACQUIRE_RELEASE | SPIRV_UNIFORM_MEMORY,
+    }
+}
+
+/// Vulkan forbids Release/AcquireRelease on a compare-exchange failure arm.
+/// `seq` is represented on this target as acquire-release, so its failure arm
+/// takes the strongest legal read order instead: Acquire | UniformMemory.
+fn spirv_atomic_failure_semantics(order: AtomicOrder) -> u32 {
+    match order {
+        AtomicOrder::Relaxed => 0,
+        AtomicOrder::Acquire | AtomicOrder::Seq => SPIRV_ACQUIRE | SPIRV_UNIFORM_MEMORY,
+        // The front end rejects Release/Bartered on the failure arm. If a
+        // future path reaches this helper directly, keep the emitted SPIR-V
+        // legal rather than manufacturing forbidden failure semantics.
+        AtomicOrder::Release | AtomicOrder::Bartered => SPIRV_ACQUIRE | SPIRV_UNIFORM_MEMORY,
+    }
+}
+
+fn spirv_atomic_order(args: &[Expr], index: usize, name: &str) -> Result<AtomicOrder, String> {
+    match args.get(index) {
+        Some(expr) => AtomicOrder::from_expr(expr).ok_or_else(|| {
+            format!(
+                "SPIR-V atomic '{name}': ordering must be relaxed, acquire, release, bartered or seq"
+            )
+        }),
+        None => Ok(AtomicOrder::Seq),
+    }
+}
+
+fn spirv_cas_failure_order(
+    args: &[Expr],
+    index: usize,
+    success: AtomicOrder,
+    name: &str,
+) -> Result<AtomicOrder, String> {
+    match args.get(index) {
+        Some(expr) => AtomicOrder::from_expr(expr).ok_or_else(|| {
+            format!(
+                "SPIR-V atomic '{name}': failure ordering must be relaxed, acquire, release, bartered or seq"
+            )
+        }),
+        None => AtomicOrder::from_word(default_cas_failure_order(success.word())).ok_or_else(|| {
+            format!("SPIR-V atomic '{name}': unsupported compare-exchange ordering pair")
+        }),
+    }
 }
 
 pub struct FnLowerer<'a> {
@@ -1659,16 +1720,14 @@ impl<'a> FnLowerer<'a> {
             // `SpirvBuilder::atomic_rmw`.
             "AtomicAddAt#" | "AtomicSubAt#" | "AtomicXchgAt#" | "AtomicCasAt#" => {
                 if name == "AtomicCasAt#" {
-                    // The compare-exchange: (buf, i, cmp, v[, ordering]).
+                    // The compare-exchange: (buf, i, cmp, v[, success[, failure]]).
                     if args.len() < 4 {
-                        return self.err("AtomicCasAt# takes (buf, i, cmp, v)");
+                        return self
+                            .err("AtomicCasAt# takes (buf, i, cmp, v[, success[, failure]])");
                     }
-                    if args.len() > 4 {
-                        return self.err(
-                            "AtomicCasAt#: non-default ordering is not implemented on \
-                             this lane yet - drop the ordering argument (seq_cst is \
-                             the v1 semantics on every backend)",
-                        );
+                    if args.len() > 6 {
+                        return self
+                            .err("AtomicCasAt# takes at most (buf, i, cmp, v, success, failure)");
                     }
                     let addr_expr =
                         Expr::Index(Box::new(args[0].clone()), Box::new(args[1].clone()));
@@ -1692,35 +1751,46 @@ impl<'a> FnLowerer<'a> {
                         return self
                             .err(format!("AtomicCasAt# value must be Int, got {:?}", val_ty));
                     }
+                    let success = spirv_atomic_order(args, 4, name)?;
+                    let failure = spirv_cas_failure_order(args, 5, success, name)?;
+                    if success == AtomicOrder::Seq {
+                        self.builder
+                            .atomic_memory_barrier(SPIRV_ACQUIRE_RELEASE | SPIRV_UNIFORM_MEMORY);
+                    }
                     let res_ty = self.builder.lower_type(&Type::int())?;
-                    let old = self.builder.atomic_cas(res_ty, ptr, val, cmp);
+                    let old = self.builder.atomic_cas(AtomicCasRequest {
+                        result_ty: res_ty,
+                        ptr,
+                        val,
+                        cmp,
+                        success_semantics: spirv_atomic_semantics(success),
+                        failure_semantics: spirv_atomic_failure_semantics(failure),
+                    });
                     return Ok((old, Type::int()));
                 }
                 if args.len() < 3 {
-                    return self.err("AtomicAddAt# takes (buf, i, v)");
+                    return self.err(format!("{name} takes (buf, i, v[, ordering])"));
                 }
                 if args.len() > 4 {
-                    return self.err("AtomicAddAt# takes at most (buf, i, v, ordering)");
-                }
-                if args.len() == 4 {
-                    return self.err(
-                        "AtomicAddAt#: non-default ordering is not implemented on this \
-                         lane yet - drop the ordering argument (seq_cst is the v1 \
-                         semantics on every backend)",
-                    );
+                    return self.err(format!("{name} takes at most (buf, i, v, ordering)"));
                 }
                 let addr_expr = Expr::Index(Box::new(args[0].clone()), Box::new(args[1].clone()));
                 let (ptr, elem_ty) = self.emit_addr(&addr_expr)?;
                 if elem_ty != Type::int() {
                     return self.err(format!(
-                        "AtomicAddAt# is Int-arrays-only - the target element is \
+                        "{name} is Int-arrays-only - the target element is \
                          {:?} (GPU Float arrays are f32 storage; Int is i64)",
                         elem_ty
                     ));
                 }
                 let (val, val_ty) = self.emit_expr(&args[2])?;
                 if val_ty != Type::int() {
-                    return self.err(format!("AtomicAddAt# value must be Int, got {:?}", val_ty));
+                    return self.err(format!("{name} value must be Int, got {:?}", val_ty));
+                }
+                let order = spirv_atomic_order(args, 3, name)?;
+                if order == AtomicOrder::Seq {
+                    self.builder
+                        .atomic_memory_barrier(SPIRV_ACQUIRE_RELEASE | SPIRV_UNIFORM_MEMORY);
                 }
                 let res_ty = self.builder.lower_type(&Type::int())?;
                 // 2026-10-01: the family expansion — Sub rides the same
@@ -1730,7 +1800,13 @@ impl<'a> FnLowerer<'a> {
                     "AtomicXchgAt#" => spirv::Op::AtomicExchange,
                     _ => spirv::Op::AtomicIAdd,
                 };
-                let old = self.builder.atomic_rmw(res_ty, ptr, val, op);
+                let old = self.builder.atomic_rmw(AtomicRmwRequest {
+                    result_ty: res_ty,
+                    ptr,
+                    val,
+                    op,
+                    semantics: spirv_atomic_semantics(order),
+                });
                 Ok((old, Type::int()))
             }
             other => self.err(format!("unsupported intrinsic '{}'", other)),
@@ -2039,7 +2115,9 @@ impl<'a> FnLowerer<'a> {
         };
         if matches!(kind, Shr) {
             // Arithmetic: `width-1` clamp is the sign fill.
-            let last_c = self.builder.int_const_of(ty_id, bits.saturating_sub(1) as u64);
+            let last_c = self
+                .builder
+                .int_const_of(ty_id, bits.saturating_sub(1) as u64);
             let clamped = self.builder.gen_id();
             self.builder.emit(Instruction::new(
                 spirv::Op::Select,

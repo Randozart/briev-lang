@@ -1,3 +1,25 @@
+## 2026-12-17 — Atomic ordering and width matrix (#276)
+
+The element-addressed CAS arity check capped `AtomicCasAt#` at five arguments,
+so the legal six-argument `(buffer, index, expected, value, success, failure)`
+form was rejected before lowering. It now admits six and rejects a seventh.
+
+The native `AtomicLoadN#` emitter unconditionally emitted `zext i64 ... to i64`
+for an 8-byte load, which LLVM rejected as invalid IR; full-word loads now use
+the loaded value directly. The front end now requires a literal 1/2/4/8-byte
+width so an unsupported or dynamic width cannot silently fall through to an
+8-byte access. It also rejects release/bartered ordering on a load and
+acquire/bartered ordering on a store before codegen.
+
+Vulkan has no sequentially-consistent atomic or fence. `seq` now lowers to
+Device-scope `AcquireRelease | UniformMemory` plus `OpMemoryBarrier`, while an
+explicit ordering maps to its matching Vulkan mask. A failed compare-exchange
+cannot carry Release/AcquireRelease, so a `seq` failure arm uses
+`Acquire | UniformMemory`; this is the strongest legal Vulkan read ordering
+and is documented as a target bound rather than cross-device C++ `seq_cst`.
+PTX keeps its target pattern: `fence.sc.sys` plus an acquire/sys atomic for
+`seq`, with explicit orderings mapped directly at GPU scope.
+
 ## 2026-12-17 — Guarded GPU writers could be rejected or alias (#272)
 
 The counted-kernel proof did not resolve body-local derived indices or use

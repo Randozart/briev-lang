@@ -1043,6 +1043,12 @@ mod tests {
         let binary = builder.build().unwrap();
         let dis = validate_and_disassemble(&binary, "atomic_at");
         assert!(dis.contains("OpAtomicIAdd"), "the atomic:\n{dis}");
+        assert!(
+            dis.lines()
+                .any(|line| line.contains("OpAtomicIAdd") && line.contains("%uint_72")),
+            "seq add must carry AcquireRelease|UniformMemory:\n{dis}"
+        );
+        assert!(dis.contains("OpMemoryBarrier"), "seq barrier:\n{dis}");
         assert!(dis.contains("Int64Atomics"), "capability:\n{dis}");
         // 2026-10-01: the family expansion — Sub emits OpAtomicISub.
         let mut sub_txn = program[3].clone();
@@ -1097,6 +1103,12 @@ mod tests {
             sub_dis.contains("OpAtomicISub"),
             "the sub atomic:\n{sub_dis}"
         );
+        assert!(
+            sub_dis
+                .lines()
+                .any(|line| line.contains("OpAtomicISub") && line.contains("%uint_72")),
+            "seq sub semantics:\n{sub_dis}"
+        );
         // 2026-10-01: Xchg emits OpAtomicExchange.
         let mut xchg_txn = program[3].clone();
         if let TopLevel::Transaction(ref mut tx) = xchg_txn {
@@ -1149,6 +1161,12 @@ mod tests {
         assert!(
             xchg_dis.contains("OpAtomicExchange"),
             "the xchg atomic:\n{xchg_dis}"
+        );
+        assert!(
+            xchg_dis
+                .lines()
+                .any(|line| line.contains("OpAtomicExchange") && line.contains("%uint_72")),
+            "seq exchange semantics:\n{xchg_dis}"
         );
         // 2026-10-01: Cas emits OpAtomicCompareExchange (value first,
         // then the comparator; two semantics operands).
@@ -1205,6 +1223,86 @@ mod tests {
             cas_dis.contains("OpAtomicCompareExchange"),
             "the cas atomic:\n{cas_dis}"
         );
+        assert!(
+            cas_dis.lines().any(|line| {
+                line.contains("OpAtomicCompareExchange") && line.contains("%uint_72 %uint_66")
+            }),
+            "seq CAS success/failure semantics:\n{cas_dis}"
+        );
+        assert!(
+            cas_dis.contains("OpMemoryBarrier"),
+            "seq CAS barrier:\n{cas_dis}"
+        );
+
+        // Explicit orderings map to their legal Vulkan masks. A seq failure
+        // arm cannot use AcquireRelease, so it maps to the strongest legal
+        // read order (Acquire | UniformMemory).
+        let emit_with = |name: &str, args: Vec<Expr>, tag: &str| -> String {
+            let mut custom = program.clone();
+            if let TopLevel::Transaction(ref mut tx) = custom[3] {
+                if let Statement::Let { expr, .. } = &mut tx.body[0] {
+                    *expr = Some(Expr::Call(name.into(), args, None));
+                }
+            }
+            let analysis = analyze(&custom);
+            let shape = eligible_shape(&analysis, "acc").clone();
+            let mut builder = SpirvBuilder::new();
+            emit_kernel(
+                &mut builder,
+                "acc",
+                &shape,
+                &custom,
+                false,
+                &crate::backend::spirv::kernel::KernelSurface::default(),
+            )
+            .unwrap();
+            validate_and_disassemble(&builder.build().unwrap(), tag)
+        };
+        let word = |s: &str| Expr::Identifier(s.into());
+        let total = || Expr::Identifier("total".into());
+        for (order, sem, barrier) in [
+            ("relaxed", "%uint_0", false),
+            ("acquire", "%uint_66", false),
+            ("release", "%uint_68", false),
+            ("bartered", "%uint_72", false),
+            ("seq", "%uint_72", true),
+        ] {
+            let dis = emit_with(
+                "AtomicAddAt#",
+                vec![total(), Expr::Decimal(0), Expr::Decimal(1), word(order)],
+                &format!("atomic_add_{order}"),
+            );
+            assert!(
+                dis.lines()
+                    .any(|line| line.contains("OpAtomicIAdd") && line.contains(sem)),
+                "{order} semantics ({sem}):\n{dis}"
+            );
+            assert_eq!(dis.contains("OpMemoryBarrier"), barrier, "{order}:\n{dis}");
+        }
+        for (success, failure, expected) in [
+            ("bartered", "relaxed", "%uint_72 %uint_0"),
+            ("acquire", "acquire", "%uint_66 %uint_66"),
+            ("seq", "seq", "%uint_72 %uint_66"),
+        ] {
+            let dis = emit_with(
+                "AtomicCasAt#",
+                vec![
+                    total(),
+                    Expr::Decimal(0),
+                    Expr::Decimal(5),
+                    Expr::Decimal(50),
+                    word(success),
+                    word(failure),
+                ],
+                &format!("atomic_cas_{success}_{failure}"),
+            );
+            assert!(
+                dis.lines().any(|line| {
+                    line.contains("OpAtomicCompareExchange") && line.contains(expected)
+                }),
+                "{success}/{failure} semantics ({expected}):\n{dis}"
+            );
+        }
     }
 
     /// §2.5: spirv-val validation — typed-emission refactor closed the

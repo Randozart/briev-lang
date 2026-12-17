@@ -1347,6 +1347,24 @@ type Length32: Int {
 > > values and name nothing at runtime. Check mode ignores ordering
 > > (single-threaded); the words surface as unknown identifiers anywhere
 > > except an atomic intrinsic's ordering positions.
+> >
+> > **2026-12-17 (#276): target lowering and width rules.** The ordering word
+> > is a target-independent request; each backend emits the strongest form
+> > that target actually provides. Native LLVM uses its native memory orders.
+> > PTX has no `.sc` atomic modifier, so `seq` uses NVPTX's sequential
+> > pattern — `fence.sc.sys` followed by an acquire/sys-scope atomic — while
+> > explicit `relaxed`/`acquire`/`release`/`bartered` map directly at GPU
+> > scope. Vulkan/SPIR-V has no sequentially-consistent atomic or fence;
+> > `seq` maps to Device-scope `AcquireRelease | UniformMemory` plus
+> > `OpMemoryBarrier`, the strongest ordering Vulkan exposes. That is a
+> > target bound, not a claim of cross-device C++ `seq_cst` equivalence.
+> > `AtomicLoadN#(ptr, bytes[, order])` and
+> > `AtomicStoreN#(ptr, value, bytes[, order])` require a literal `bytes`
+> > value of 1, 2, 4 or 8; an unsupported or dynamic width is a compile-time
+> > diagnostic, never a silent 8-byte access. A read-only atomic accepts
+> > `relaxed`, `acquire` or `seq`; a write-only atomic accepts `relaxed`,
+> > `release` or `seq`. An invalid read/write ordering or a CAS failure order
+> > that releases is rejected before code generation.
 >
 > **2026-08-13 (`union`).** `union Name { field: Type, … };` is an untagged
 > overlay: all fields share storage at offset 0; size is the largest aligned
@@ -4685,7 +4703,7 @@ may be unaligned.
 | Memory | `Malloc#` `Alloc#` `Free#` `Load#` `Store#` `VolatileLoad#` `VolatileStore#` `Copy#` `Fill#` `MemMove#` `MemCmp#` | `Load`/`Store` are plain access, `Volatile*` is the observable MMIO form; `Copy` is memcpy, `MemMove` the defined overlapping form |
 | Pointers | `Deref#` `Index#` `Ptr#` `PtrAdd#` `PtrSub#` `PtrDiff#` `PtrEq#` `PtrLt#` | typed pointer arithmetic and comparison; `Ptr#` is the int→ptr forge (an airlock, not a safe cast) |
 | Collections and capacity | `Capacity#` `Resize#` `EnsureCap#` `TrimCap#` `Count#` `At#` `Slice#` `Insert#` `InsertAt#` `ExtractFrom#` `CopyFrom#` `Length#` `CharCount#` `StringData#` `Get#` | capacity intrinsics read/write the compiler-owned hidden slot; `Get#`/`Insert#`/`Length#` are `[legacy]` aliases of `At#`/`InsertAt#`/`Count#` |
-| Atomics and fences | `AtomicLoad#` `AtomicStore#` `AtomicCas#` `AtomicXchg#` `AtomicAdd#` `AtomicSub#` `AtomicOr#` `AtomicAnd#` `AtomicXor#` `AtomicLoadN#` `AtomicStoreN#` `AtomicAddAt#` `AtomicSubAt#` `AtomicXchgAt#` `AtomicCasAt#` `Fence#` | a trailing ordering word (`relaxed`/`acquire`/`release`/`bartered`/`seq`) is part of the call; `*N#` is an N-bit access, `*At#` is element-addressed (buffer, index, value) |
+| Atomics and fences | `AtomicLoad#` `AtomicStore#` `AtomicCas#` `AtomicXchg#` `AtomicAdd#` `AtomicSub#` `AtomicOr#` `AtomicAnd#` `AtomicXor#` `AtomicLoadN#` `AtomicStoreN#` `AtomicAddAt#` `AtomicSubAt#` `AtomicXchgAt#` `AtomicCasAt#` `Fence#` | a trailing ordering word (`relaxed`/`acquire`/`release`/`bartered`/`seq`) is part of the call; `*N#` takes a literal 1/2/4/8-byte width; `*At#` is element-addressed (buffer, index, value[, ordering]); element CAS takes `(buffer, index, expected, value[, success[, failure]])` |
 | Portable SIMD | `SimdAdd#` `SimdSub#` `SimdMul#` `SimdFma#` | memory-to-memory element-wise ops over a length — not value operators |
 | GPU / SIMT | `GetGlobalId#` `GetGlobalSize#` `GetLocalId#` `GetGroupId#` `GetNumGroups#` `WorkgroupSize#` `Dims#` `Barrier#` `SubgroupFAdd#` `SubgroupFMax#` `SubgroupFMin#` `SubgroupBallot#` `SubgroupBroadcast#` `ShuffleDown#` `ShuffleXor#` | lane-scoped geometry ids and subgroup collectives; `Barrier#` is a control barrier, not a memory fence |
 | Host, OS, process, environment | `SysCall#` `SysConf#` `SetEnv#` `EnvGet#` `Environ#` `Argc#` `Args#` `GetCwd#` `ChDir#` `Spawn#` `SpawnWithOutput#` `ShellCmd#` `HttpFetch#` `DlOpen#` `DlSym#` `DlClose#` `StrSplit#` `SysQuery#` `TimeNow#` `ClockMonotonicNs#` `Print#` `Asm#` `AddressOf#` `CallPtr#` `TaskCall#` `CancelRequested#` `ClearCancel#` `Backtrace#` | the only family whose result is not a function of its arguments alone; every one is observable |
@@ -4702,9 +4720,15 @@ failure order is omitted, it follows the success order except that
 `release` gives `relaxed` on failure and `bartered` gives `acquire` on
 failure. An explicit failure order must be a read order at most as strong
 as that default.
-`AtomicLoadN#`/`AtomicStoreN#` address a narrower word than the operand type, and the
-`*At#` family (`AtomicAddAt#`, `AtomicSubAt#`, `AtomicXchgAt#`, `AtomicCasAt#`) is
-element-addressed: `(buffer, index, value)`, returning the previous value.
+`AtomicLoadN#`/`AtomicStoreN#` address a narrower word than the operand type
+(1, 2, 4 or 8 bytes, literal in the call), and the `*At#` family
+(`AtomicAddAt#`, `AtomicSubAt#`, `AtomicXchgAt#`, `AtomicCasAt#`) is
+element-addressed: `(buffer, index, value[, ordering])`, returning the previous
+value. The element CAS form is `(buffer, index, expected, value[, success[, failure]])`.
+GPU targets lower a `seq` request to their strongest available ordering (PTX
+uses the NVPTX fence/acquire pattern; Vulkan uses Device-scope
+AcquireRelease|UniformMemory with `OpMemoryBarrier`); this is a per-target
+bound, not a promise of C++ `seq_cst` across devices.
 
 **Portable SIMD** intrinsics are memory-to-memory: `SimdAdd#(dst, a, b, count)` performs
 element-wise arithmetic over `count` elements of the destination and source spans. They are

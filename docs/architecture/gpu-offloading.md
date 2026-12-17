@@ -357,3 +357,24 @@ The accelerator schedule and host runner enumerate bare reactive nodes.
 A callable transaction requires a caller to bind its arguments. Importing
 one does not schedule its precondition or body as a separate firing.
 This distinction applies to both AST and typed HIR schedules.
+
+## Atomic ordering on GPU targets (#276)
+
+The source ordering words are target-independent requests, not tuning knobs.
+The GPU backends lower them to what each target actually provides:
+
+- **PTX / NVPTX** has no `.sc` atom modifier. A `seq` request emits the NVPTX
+  sequential pattern — `fence.sc.sys` followed by the closest acquire/sys
+  atomic — while explicit `relaxed`, `acquire`, `release` and `bartered`
+  (`acq_rel`) map directly at GPU scope. CAS uses its success ordering; the
+  front end guarantees the failure ordering is never stronger than success.
+- **Vulkan / SPIR-V** has no sequentially-consistent atomic or fence. A `seq`
+  request maps to Device-scope `AcquireRelease | UniformMemory` atomics plus
+  `OpMemoryBarrier(AcquireRelease | UniformMemory)`, the strongest ordering
+  Vulkan exposes. Explicit orderings map to their matching masks. On a failed
+  compare-exchange Vulkan forbids Release/AcquireRelease, so a `seq` failure
+  arm uses the strongest legal read order (`Acquire | UniformMemory`).
+
+These are per-target upper bounds. Do not describe the Vulkan lowering as C++
+`seq_cst`: cross-vendor sequential consistency is not available in the Vulkan
+memory model. Native LLVM output keeps native `seq_cst` instructions.
