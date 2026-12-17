@@ -73,6 +73,28 @@ classified are a compile error (Rule 22 — the compiler demands the
 classification, it never guesses). Use `sync<g>` instead when members must
 barrier.
 
+### 4. Publish a native worker phase after each worker completes
+
+On hosted native Linux, when a workload returns to a phase repeatedly,
+give each worker a completion value tied to the current epoch. A worker
+with `done_epoch < epoch` writes its result and records `done_epoch = epoch`.
+A separate node requires `done_epoch == epoch` for every result it consumes.
+It can then gather the results and advance the phase.
+
+For a finite phase machine, separate completion bits also work. Reset them
+before entering that phase, guard each worker on its own bit being zero,
+and require all bits to be one in the publishing node. Put initialization
+under an exclusive phase guard, such as `phase == 0`, when it writes inputs
+that later workers consume.
+
+The native dispatcher can prove these guards disjoint at its eligibility
+sample, which runs before worker release. The next sample can see the writes
+from completed workers. A phase write inside a worker's body can still
+conflict with peers that qualified for the same sample.
+
+The [repeated-epoch fixture](../../tests/fixtures/thread_pin_epoch_handoff.bv)
+runs four successive handoffs and prints the gathered results.
+
 ## The failure modes and their diagnostics
 
 Each of these was hit and reproduced on 2026-10-16; the messages below are
