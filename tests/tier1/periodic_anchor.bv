@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import "std/periodic.bv";
+
+node main [beginprogram][true] {
+    // At 60 frames per second the first rational release lies between
+    // these two integer nanosecond samples.
+    when !(periodic_release_count(16666666, 1000000000, 60) == 0) { endprogram 1; };
+    when !(periodic_release_count(16666667, 1000000000, 60) == 1) { endprogram 1; };
+    when !(periodic_release_count(1000000000, 1000000000, 60) == 60) { endprogram 1; };
+    when !(periodic_release_count(86400000000000, 1000000000, 60) == 5184000) { endprogram 1; };
+
+    // Replay starts with a full period. Resume at 5s establishes a new
+    // origin. When the host wakes at 10s, three releases are due.
+    when !(periodic_release_count(0, 1600000000, 1) == 0) { endprogram 1; };
+    when !(periodic_release_count(1599999999, 1600000000, 1) == 0) { endprogram 1; };
+    when !(periodic_release_count(1600000000, 1600000000, 1) == 1) { endprogram 1; };
+    let due: Int = periodic_release_count(10000000000 - 5000000000, 1600000000, 1);
+    when !(due - 1 == 2) { endprogram 1; };
+    when !(periodic_release_count(11399999999 - 5000000000, 1600000000, 1) == due) { endprogram 1; };
+    when !(periodic_release_count(11400000000 - 5000000000, 1600000000, 1) == due + 1) { endprogram 1; };
+
+    when !(periodic_release_count(-1, 1, 1) == -1) { endprogram 1; };
+    when !(periodic_release_count(0, 0, 1) == -1) { endprogram 1; };
+    when !(periodic_release_count(0, 1, -1) == -1) { endprogram 1; };
+    when !(periodic_release_count(9223372036854775807, 1, 1) == 9223372036854775807) { endprogram 1; };
+    when !(periodic_release_count(9223372036854775807, 1, 2) == -1) { endprogram 1; };
+    when !(periodic_release_count(9223372036854775806, 9223372036854775807, 2) == -1) { endprogram 1; };
+    when !(periodic_release_count(4611686018427387905, 4611686018427387904, 9223372036854775807) == -1) { endprogram 1; };
+    println!("periodic release arithmetic passed");
+    endprogram 0;
+};

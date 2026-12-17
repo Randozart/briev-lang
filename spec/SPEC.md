@@ -3823,6 +3823,47 @@ node timer_tick @ timer_irq [ticks >= 0] { ticks = ticks + 1; };  // board name
   classification (§12.1), and are always live. One vector, one handler — a
   duplicate slot is a compile error.
 
+### 13.3 Periodic temporal anchors (Staged)
+
+A periodic temporal anchor names an origin on a monotonic clock and a
+positive rational period. Release numbers begin at one. Release number
+`k` is due at the origin plus `k` periods. Given elapsed time `e` and
+period `p`, the total number due is `floor(e / p)`. A host with finite
+clock resolution must never deliver a release before it is due. Retain
+the rational period and original phase across delays rather than adding
+a rounded period to each callback's actual delivery time.
+
+A release provides each subscribed node one opportunity to fire. Each
+node still evaluates its guard and follows its ordinary goal and
+synchronization rules. A false guard skips that opportunity. It does
+not queue a deferred firing. Sharing a source does not let one subscriber
+consume another's release.
+
+A scheduler must declare its missed-release policy. Under coalescing,
+a poll with one or more outstanding releases delivers one opportunity
+and reports the number of additional releases it skipped. Advance the
+delivery cursor through all releases due at the poll. Timely delivery
+is a separate guarantee and requires an explicit bound and a capable
+target. A period by itself provides no latency or completion bound.
+
+An explicit restart sets a fresh origin, discards pending releases and
+waits one period. A manual invocation runs independently of the periodic
+schedule. The thermal monitor uses restart on Play and coalescing after
+host suspension.
+
+A duration and a frequency can encode the same rational period after
+conversion. A frame presentation event is distinct from a logical frame
+rate. A cycle count refers to a particular clock domain, and baud counts
+symbols rather than payload bits. Realization of those sources, phase
+bindings, cross-domain transfer, completion deadlines and anchor syntax
+remain open design work. See the [temporal anchor proposal](../docs/architecture/temporal-anchors.md)
+for candidate syntax and hardware examples.
+
+The first implementation provides release arithmetic over a supplied
+elapsed-time value in `std/periodic.bv` on native signed 64-bit `Int`.
+Its documented finite arithmetic range is part of the library interface.
+Anchor declarations and timed subscriptions are staged language features.
+
 ## 14. Ownership, lifetimes, and effects
 
 ### 14.1 Universal ownership algebra

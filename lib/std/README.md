@@ -153,6 +153,23 @@ frgn __map<T, U>(list: List<T>, transform: T -> U) -> Result<List<U>, Collection
 frgn __reduce<T, U>(list: List<T>, initial: U, reducer: (U, T) -> U) -> Result<U, CollectionsError>
 ```
 
+### Periodic release arithmetic (`periodic.bv`)
+
+`periodic_release_count(elapsed_ns, period_num_ns, period_den)` counts
+releases from a supplied monotonic origin. Pass the elapsed time in
+nanoseconds and a period of `period_num_ns / period_den` nanoseconds.
+For example, the period for 60 logical frames per second is
+`1000000000 / 60` nanoseconds. The first release is one period after
+the origin. A release exactly at the observation time is due.
+
+The helper uses native signed 64-bit `Int`. It returns `-1` for negative
+elapsed time, nonpositive period terms or unrepresentable arithmetic.
+Reduce the fraction before calling if large terms would overflow an
+intermediate product. The function samples no clock and keeps no cursor.
+A caller can implement coalescing by subtracting its prior release count,
+delivering one opportunity when that difference is positive and reporting
+the remaining difference as missed releases.
+
 ### Time (`time.bv`)
 **Status:** ✅ 100% native
 

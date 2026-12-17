@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { I64_MAX } from "std/constants.bv";
+
+// Count releases after the origin up to and including elapsed_ns.
+// The period is period_num_ns / period_den nanoseconds. Both are positive.
+// For native signed 64-bit Int, -1 reports invalid input or an arithmetic
+// range error. Nothing reads a host clock or changes the origin.
+defn periodic_release_count(elapsed_ns: Int, period_num_ns: Int, period_den: Int) -> Int {
+    when elapsed_ns < 0 || period_num_ns <= 0 || period_den <= 0 { term -1; };
+    let whole: Int = elapsed_ns / period_num_ns;
+    let remainder: Int = elapsed_ns % period_num_ns;
+    when whole > I64_MAX / period_den || remainder > I64_MAX / period_den { term -1; };
+    let base: Int = whole * period_den;
+    let extra: Int = (remainder * period_den) / period_num_ns;
+    when base > I64_MAX - extra { term -1; };
+    term base + extra;
+};
