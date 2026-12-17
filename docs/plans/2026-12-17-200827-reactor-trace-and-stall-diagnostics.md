@@ -157,6 +157,17 @@ Implemented the opt-in tracing path end to end:
   `src/backend/spirv` likewise report only pre-existing findings.
 - `git diff --check` — clean.
 
+### Final merged qualification (2026-12-17T23:00+01:00)
+
+Merged current main (including #301) at `61984b3a9` with the #278 feature commit
+`fb96d4f32`. The runtime now has a detached monotonic stall monitor that
+distinguishes an idle scheduler from a reactor tick with a fired node in flight;
+a blocking worker-node test covers the latter. Focused tests pass
+(`reactor_trace` 10/10; `parallel_iteration` 7; `thread_pin` 9;
+`tier2_test_runner` 4; `width_literal_ratchet` 3; `cli_args_test` 28). The
+escalated quick gate passed 4574/4574, the conformance sweep passed, and the
+full workspace gate passed 5114/5114 with 21 skipped.
+
 ### Observed baseline defect (outside #278)
 
 During traced-fixture smoke checks, `tests/tier1/float16_roundtrip` exposed a

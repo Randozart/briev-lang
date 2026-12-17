@@ -240,6 +240,24 @@ issue is completed.
   `parallel_accesses`, 336 access-group markers), and Praetor no new
   diagnostics (three pre-existing findings resolved).
 
+### 2026-12-17T23:00:00+01:00 — #278 reactor trace and stall diagnostics implemented
+
+- **#278 — `fb96d4f32` (merged at `61984b3a9`)** — *Add opt-in native reactor
+  tracing and stall diagnostics (#278)*. Adds compile-time `--trace-reactor`,
+  `--reactor-stall-ms=N`, and `--reactor-stall-abort` flags to `brievc
+  run/build/test`; default emitted IR and link inputs are unchanged. The
+  separate opt-in C runtime owns node/tick tracing and a detached monotonic
+  monitor that distinguishes `reactor idle: no node fired` from `reactor
+  stall: worker=...` for a fired node that did not complete, with snapshot
+  output and optional nonzero abort. Ordered workers sample trace operands
+  before release; `brievc test` forwards traced child stderr while preserving
+  stdout goldens.
+- Verification after merging #301: focused reactor/thread/parallel/tooling
+  suites pass (including 10 reactor-trace tests and the active blocking-worker
+  stall test), width-literal ratchet passes, quick gate **4574/4574**,
+  conformance sweep pass, full workspace gate **5114/5114** (21 skipped), and
+  Praetor reports no new or changed diagnostics for touched files.
+
 ## Change history
 
 - 2026-12-17T10:47:50+01:00 — Plan created before implementation.
@@ -247,3 +265,4 @@ issue is completed.
 - 2026-12-17T19:44:24+01:00 — Recorded #276 and #254 implementation and gate verification.
 - 2026-12-17T20:05:35+01:00 — Recorded #270/#273 downstream qualification and closure.
 - 2026-12-17T22:31:24+01:00 — Recorded #301 parallel LLVM lowering and verification.
+- 2026-12-17T23:00:00+01:00 — Recorded #278 reactor trace/stall implementation and merged verification.
