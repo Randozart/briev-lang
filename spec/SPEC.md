@@ -3225,8 +3225,11 @@ foreach item in items {
 There are no `for`, `while`, or `loop` keywords. Counted iteration uses iterable ranges or reactive/transactional structure.
 
 Use `foreach i in 0..n` to visit the integers from zero up to, but excluding,
-`n`. The proposed integer-bound shorthand `foreach i in n` would have the
-same bounds and proof facts. Use the explicit range in current source.
+`n`. The integer-bound shorthand `foreach i in n` (implemented 2026-12-17) has
+the same bounds and proof facts: a bare Int operand desugars at elaboration to
+the half-open range `0..n`. A String, array, or collection operand is not
+Int-typed and is iterated as before (the desugar fires only when the operand's
+element type is Int). Use either form; they are equivalent.
 
 **`parallel` iteration (2026-12-17).** `parallel` is a standalone iteration
 keyword, sibling of `foreach`: `parallel item in items { ... }`. It asserts

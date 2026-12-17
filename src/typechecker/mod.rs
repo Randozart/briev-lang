@@ -3695,6 +3695,22 @@ fn elaborate_foreach(
             return;
         }
     };
+    // 2026-12-17 (integer-bound shorthand, SPEC §11.4): a bare Int operand
+    // desugars to the half-open range `0..N`. Only a bare `Identifier` or
+    // `Decimal` whose type is Int qualifies — a String/array/collection
+    // operand is not Int-typed and is left to normal iteration. The rewrite
+    // must precede `foreach_range_facts` so the synthesized Range yields the
+    // correct loop bounds and proof facts (same as the explicit `0..N`).
+    if list_ty == crate::ast::Type::int() {
+        if let Expr::Identifier(_) | Expr::Decimal(_) = *list {
+            let end = std::mem::replace(list, Expr::Decimal(0));
+            *list = Expr::Range {
+                start: Box::new(Expr::Decimal(0)),
+                end: Box::new(end),
+                inclusive: false,
+            };
+        }
+    }
     let bindings = ctx.bindings.clone();
     let facts = ctx.known_facts.clone();
     ctx.bindings
@@ -11658,6 +11674,98 @@ defn peek(xs: List<Int>, i: Int) -> Int {
              };",
         )
         .expect("the foreach range facts prove the item bounds");
+    }
+
+    // ── 2026-12-17 (integer-bound shorthand, SPEC §11.4) ─────────────────
+
+    /// `foreach i in 4` (bare Int literal) desugars to the half-open range
+    /// `0..4` at elaboration — the AST carries a `Range` with `start=0`.
+    #[test]
+    fn integer_bound_shorthand_literal_desugars_to_zero_range() {
+        let items = checked_items(
+            "defn f() -> Int { let x: Int = 0; foreach i in 4 { x = x + i; }; term x; };",
+        );
+        let crate::ast::TopLevel::Definition(d) = &items[0] else {
+            panic!("expected a defn");
+        };
+        let crate::ast::Statement::Foreach { list, .. } = &d.body[1] else {
+            panic!("expected a Foreach, got {:?}", d.body[1]);
+        };
+        let crate::ast::Expr::Range {
+            start,
+            end,
+            inclusive,
+        } = &**list
+        else {
+            panic!("the shorthand must desugar to a Range, got {:?}", list);
+        };
+        assert!(matches!(&**start, crate::ast::Expr::Decimal(0)));
+        assert!(matches!(&**end, crate::ast::Expr::Decimal(4)));
+        assert!(!inclusive, "the shorthand is half-open (0..4)");
+    }
+
+    /// `foreach i in n` (bare Int identifier, a parameter) desugars to `0..n`.
+    #[test]
+    fn integer_bound_shorthand_identifier_desugars_to_zero_range() {
+        let items = checked_items(
+            "defn f(n: Int) -> Int { let x: Int = 0; foreach i in n { x = x + i; }; term x; };",
+        );
+        let crate::ast::TopLevel::Definition(d) = &items[0] else {
+            panic!("expected a defn");
+        };
+        let crate::ast::Statement::Foreach { list, .. } = &d.body[1] else {
+            panic!("expected a Foreach, got {:?}", d.body[1]);
+        };
+        let crate::ast::Expr::Range { start, end, .. } = &**list else {
+            panic!("the shorthand must desugar to a Range, got {:?}", list);
+        };
+        assert!(matches!(&**start, crate::ast::Expr::Decimal(0)));
+        assert!(matches!(&**end, crate::ast::Expr::Identifier(n) if n == "n"));
+    }
+
+    /// `foreach c in s` on a String is NOT desugared (the operand is not
+    /// Int-typed) — it stays a String iteration via the char decode lane.
+    #[test]
+    fn integer_bound_shorthand_does_not_touch_strings() {
+        let items = checked_items(
+            "defn f() -> Int { let s: String = \"he\"; let x: Int = 0; foreach c in s { x = x + 1; }; term x; };",
+        );
+        let crate::ast::TopLevel::Definition(d) = &items[0] else {
+            panic!("expected a defn");
+        };
+        // The Foreach is the third statement (Let s, Let x, Foreach).
+        let crate::ast::Statement::Foreach { list, .. } = &d.body[2] else {
+            panic!("expected a Foreach, got {:?}", d.body[2]);
+        };
+        assert!(
+            !matches!(&**list, crate::ast::Expr::Range { .. }),
+            "a String foreach must not desugar to a Range, got {:?}",
+            list
+        );
+        assert!(
+            matches!(&**list, crate::ast::Expr::Identifier(n) if n == "s"),
+            "the String operand must stay as the identifier `s`, got {:?}",
+            list
+        );
+    }
+
+    /// An explicit range `foreach i in 2..6` is left unchanged (no desugar).
+    #[test]
+    fn integer_bound_shorthand_leaves_explicit_ranges() {
+        let items = checked_items(
+            "defn f() -> Int { let x: Int = 0; foreach i in 2..6 { x = x + i; }; term x; };",
+        );
+        let crate::ast::TopLevel::Definition(d) = &items[0] else {
+            panic!("expected a defn");
+        };
+        let crate::ast::Statement::Foreach { list, .. } = &d.body[1] else {
+            panic!("expected a Foreach, got {:?}", d.body[1]);
+        };
+        let crate::ast::Expr::Range { start, end, .. } = &**list else {
+            panic!("the explicit range must stay a Range, got {:?}", list);
+        };
+        assert!(matches!(&**start, crate::ast::Expr::Decimal(2)));
+        assert!(matches!(&**end, crate::ast::Expr::Decimal(6)));
     }
 
     /// A zero-initialized counter incremented once per iteration is bounded
