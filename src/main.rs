@@ -305,6 +305,21 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} build <file.bv> --explain=thread         Report worker placement and guard sampling on stderr",
         name
     );
+    let _ = writeln!(
+        out,
+        "  {} run <file.bv> --trace-reactor             Trace every reactor node per tick on stderr",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} run <file.bv> --reactor-stall-ms=N        Dump reactor state after N ms without a fire",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} run <file.bv> --reactor-stall-abort       Exit nonzero after a stall dump (needs --reactor-stall-ms)",
+        name
+    );
     writeln!(
         out,
         "  {} build <file.bv> --accel-cpu-fallback <n>  Min work items for GPU dispatch; below n runs the CPU loop",
@@ -627,6 +642,10 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
     let mut safe_mode = false;
     // 2026-11-18 (W1-B): explicit -march=<cpu> override for the link step.
     let mut march_override: Option<String> = None;
+    // #278: compile-time reactor trace/stall instrumentation (native only).
+    let mut trace_reactor = false;
+    let mut reactor_stall_ms: Option<u64> = None;
+    let mut reactor_stall_abort = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -932,6 +951,33 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         } else if arg == "--explain=accel" {
             explain_accel = true;
             i += 1;
+        } else if arg == "--trace-reactor" {
+            trace_reactor = true;
+            i += 1;
+        } else if arg == "--reactor-stall-abort" {
+            reactor_stall_abort = true;
+            i += 1;
+        } else if arg == "--reactor-stall-ms" || arg.starts_with("--reactor-stall-ms=") {
+            let (raw, consumed) = if let Some(value) = arg.strip_prefix("--reactor-stall-ms=") {
+                (value.to_string(), 1)
+            } else {
+                (
+                    args.get(i + 1)
+                        .ok_or("--reactor-stall-ms requires a positive millisecond value")?
+                        .clone(),
+                    2,
+                )
+            };
+            let ms: u64 = raw
+                .parse()
+                .map_err(|_| format!("invalid --reactor-stall-ms value: '{}'", raw))?;
+            if ms == 0 {
+                return Err(
+                    "--reactor-stall-ms must be a positive whole number of milliseconds".into(),
+                );
+            }
+            reactor_stall_ms = Some(ms);
+            i += consumed;
         } else if arg.starts_with('-') {
             return Err(format!("unknown flag: {}", arg));
         } else if file_path.is_some() {
@@ -949,6 +995,21 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         &file_path,
         config_dir.as_deref(),
     )?;
+    if reactor_stall_abort && reactor_stall_ms.is_none() {
+        return Err("--reactor-stall-abort requires --reactor-stall-ms=N".into());
+    }
+    if (trace_reactor || reactor_stall_ms.is_some())
+        && !matches!(backend, BackendKind::Llvm | BackendKind::Gpu)
+    {
+        return Err(
+            "--trace-reactor and --reactor-stall-ms require the native LLVM backend".into(),
+        );
+    }
+    if (trace_reactor || reactor_stall_ms.is_some()) && (shared || library_mode) {
+        return Err(
+            "reactor tracing/stall diagnostics are only supported for executable builds".into(),
+        );
+    }
 
     Ok(compile::BuildOptions {
         run: run_flag,
@@ -1014,6 +1075,9 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         verify_report,
         safe_mode,
         march_override,
+        reactor_trace: trace_reactor,
+        reactor_stall_ms,
+        reactor_stall_abort,
     })
 }
 
@@ -1416,6 +1480,9 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         verify_report: None,
         safe_mode: false,
         march_override: None,
+        reactor_trace: false,
+        reactor_stall_ms: None,
+        reactor_stall_abort: false,
     };
     let source = std::fs::read_to_string(file_path)
         .map_err(|e| format!("cannot read '{}': {}", file_path, e))?;

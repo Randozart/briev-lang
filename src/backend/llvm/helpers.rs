@@ -649,6 +649,10 @@ impl LlvmBackend {
         &self,
         txns: &[(String, &crate::ast::Transaction)],
     ) -> Vec<(String, String)> {
+        // #278: traced builds keep one observable dispatch per authored node.
+        if self.reactor_trace_active() {
+            return Vec::new();
+        }
         let items: Vec<crate::ast::TopLevel> = txns
             .iter()
             .map(|(_, t)| crate::ast::TopLevel::Transaction((*t).clone()))

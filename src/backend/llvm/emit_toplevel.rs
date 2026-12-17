@@ -1302,6 +1302,7 @@ impl LlvmBackend {
 
     pub(super) fn emit_declares(&self, out: &mut String) {
         writeln!(out).ok();
+        self.emit_trace_runtime_declares(out);
         writeln!(out, "declare void @llvm.assume(i1) #1").ok();
         writeln!(out, "declare void @llvm.trap() noreturn").ok();
         // 2026-09-11 (buffered stdout): NO declare — stdout_flush is a
@@ -9000,6 +9001,7 @@ impl LlvmBackend {
             writeln!(out, "  {} = icmp ne i64 {}, 0", i1, cond).ok();
             i1
         };
+        self.emit_trace_node(out, "  ", Some(&i1), txn);
         let txn_fire_l = format!("txn_fire_{}", self.fun.txn_counter + 1);
         writeln!(
             out,

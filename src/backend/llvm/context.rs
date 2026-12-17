@@ -33,6 +33,23 @@ use crate::target_spec::TargetSpec;
 use crate::type_universe::TypeUniverse;
 use std::collections::{HashMap, HashSet};
 
+/// Compile-time contract for `--trace-reactor` / `--reactor-stall-ms`.
+///
+/// All values are baked into opted-in binaries. Default builds keep this
+/// disabled and emit no trace declarations, globals, or tick-loop calls.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReactorTraceConfig {
+    pub enabled: bool,
+    pub stall_ms: Option<u64>,
+    pub stall_abort: bool,
+}
+
+impl ReactorTraceConfig {
+    pub fn active(self) -> bool {
+        self.enabled || self.stall_ms.is_some()
+    }
+}
+
 // ── CompilerContext ───────────────────────────────────────────────────
 //
 // Global compilation context — immutable once code generation begins.
@@ -121,6 +138,14 @@ pub struct CompilerContext {
     /// loop) — the reactor dispatch calls the txn once per pass instead of
     /// inlining the per-firing body.
     pub internal_fold_txns: std::collections::HashSet<String>,
+    /// #278: native reactor tracing/stall instrumentation, opt-in only.
+    pub reactor_trace: ReactorTraceConfig,
+    /// #278: stable node id per reactive transaction for trace records.
+    pub reactor_trace_node_ids: HashMap<String, super::reactor_trace::TraceWord>,
+    /// #278: number of reactive nodes (trace runtime record count).
+    pub reactor_trace_node_count: super::reactor_trace::TraceWord,
+    /// #278: C-string globals interned only when tracing is active.
+    pub reactor_trace_strings: Vec<String>,
     /// 2026-08-03: Per-export `needs_state` from the export ABI analysis
     /// (src/analysis/export_abi.rs). Pure exports keep a clean C ABI;
     /// exports calling any Briev defn carry `ptr %state` first.
@@ -718,6 +743,10 @@ impl CompilerContext {
             obj_port_wiring: std::collections::HashMap::new(),
             obj_ports_enabled: true,
             internal_fold_txns: std::collections::HashSet::new(),
+            reactor_trace: ReactorTraceConfig::default(),
+            reactor_trace_node_ids: HashMap::new(),
+            reactor_trace_node_count: 0,
+            reactor_trace_strings: Vec::new(),
             export_needs_state: HashMap::new(),
             defn_needs_state: HashMap::new(),
             defn_needs_plain: HashMap::new(),

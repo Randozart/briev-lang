@@ -253,6 +253,7 @@ impl LlvmBackend {
         self.emit_main_header(out, if ordered { "" } else { "#0" }, true);
         self.emit_state_base(out);
         self.emit_inline_init_stores(out, "%state");
+        self.emit_trace_init(out);
         // 2026-09-07 (init-block phi predecessor fix): a state field's `op
         // Init` may emit blocks (HashMap.init's match) — emit_main_header
         // started a fresh function with cur_block = None, so after init the
@@ -287,6 +288,7 @@ impl LlvmBackend {
         self.emit_exit_check(out);
         writeln!(out, "  br label %.loop").ok();
         writeln!(out, ".loop:").ok();
+        self.emit_trace_tick_begin(out);
         // 2026-11-16 (per-worker arena plan, Stage 2a): a pinned program starts
         // its pool before the loop and runs one barrier-balanced tick per
         // iteration — main releases the workers, runs worker 0's tick itself,
@@ -324,6 +326,7 @@ impl LlvmBackend {
             )
             .ok();
         }
+        self.emit_trace_tick_end(out);
         // 2026-07-18: Convergence exit logic.
         // - Wake triggers: check @llvm.wake.any(); exit if none pending.
         // - Exit condition set (natural death): loop back to entry check.

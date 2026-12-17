@@ -159,6 +159,7 @@ multi-node SSA loop can honor the gate.",
             self.emit_cell_tick_call(out);
             writeln!(out, "  ret void").ok();
         } else if !self.ctx.browser_frames
+            && !self.reactor_trace_active()
             && fusable.is_empty()
             && dispatch.len() >= 2
             && crate::analysis::transition_graph::is_uniform_body_group(txns)
@@ -175,12 +176,20 @@ multi-node SSA loop can honor the gate.",
             writeln!(out, "  ret void").ok();
         } else {
             let pre_regs = self.sample_tick_guards(out, txns, &dispatch);
+            // Snapshot every node's decision and operands before any body in
+            // this tick can mutate the state that later guards read.
+            let fire_regs = self.sample_trace_decisions(out, txns, &dispatch, &pre_regs);
             for (i, txn_name) in dispatch.iter().enumerate() {
                 let b = format!("b{}", i);
                 let c = format!("ck{}", i);
                 let pr = &pre_regs[i];
-                let pr_i1 = self.fun.gen_reg();
-                writeln!(out, "  {} = trunc i8 {} to i1", pr_i1, pr).ok();
+                let pr_i1 = if fire_regs.is_empty() {
+                    let reg = self.fun.gen_reg();
+                    writeln!(out, "  {} = trunc i8 {} to i1", reg, pr).ok();
+                    reg
+                } else {
+                    fire_regs[i].clone()
+                };
                 writeln!(out, "  br i1 {}, label %{}, label %{}", pr_i1, b, c).ok();
                 writeln!(out, "{}:", b).ok();
                 // 2026-09-07 (noalias via dispatch): for multi-txn ticks,
@@ -215,6 +224,34 @@ multi-node SSA loop can honor the gate.",
         writeln!(out, "}}").ok();
         writeln!(out).ok();
         self.current_worker = saved_worker;
+    }
+
+    /// Convert sampled guard bytes to i1 and emit one trace record per node
+    /// before any body in this tick can change the sampled state.
+    fn sample_trace_decisions(
+        &mut self,
+        out: &mut String,
+        txns: &[(String, &crate::ast::Transaction)],
+        dispatch: &[String],
+        pre_regs: &[String],
+    ) -> Vec<String> {
+        if !self.reactor_trace_active() {
+            return Vec::new();
+        }
+        let mut fire_regs = Vec::with_capacity(pre_regs.len());
+        for pr in pre_regs {
+            let fire = self.fun.gen_reg();
+            writeln!(out, "  {} = trunc i8 {} to i1", fire, pr).ok();
+            fire_regs.push(fire);
+        }
+        for (i, txn_name) in dispatch.iter().enumerate() {
+            let first = self.resolve_dispatch_first_txn(txn_name);
+            let Some((_, txn)) = txns.iter().find(|(name, _)| name == &first) else {
+                continue;
+            };
+            self.emit_trace_node(out, "  ", Some(&fire_regs[i]), txn);
+        }
+        fire_regs
     }
 
     /// Sample all guards before any firing can change another node's inputs.
@@ -499,7 +536,7 @@ multi-node SSA loop can honor the gate.",
             }
         }
         if ordered {
-            self.emit_ordered_guard_sampler(out);
+            self.emit_ordered_guard_sampler(out, txns);
         }
         self.ctx.has_reactor_tick = true;
         self.emit_worker_table(out, &slices);
@@ -573,8 +610,13 @@ multi-node SSA loop can honor the gate.",
 
     /// The release barrier publishes these bytes to workers. The completion
     /// barrier precedes the next sample, so no worker can still be reading.
-    fn emit_ordered_guard_sampler(&self, out: &mut String) {
-        let guards = &self.ctx.thread_plan.ordered_guards;
+    fn emit_ordered_guard_sampler(
+        &mut self,
+        out: &mut String,
+        txns: &[(String, &crate::ast::Transaction)],
+    ) {
+        let plan = self.ctx.thread_plan.clone();
+        let guards = &plan.ordered_guards;
         let mut order: Vec<_> = guards.iter().collect();
         order.sort_unstable_by_key(|(_, slot)| **slot);
         writeln!(
@@ -583,12 +625,34 @@ multi-node SSA loop can honor the gate.",
             guards.len()
         ).ok();
         writeln!(out, "define internal void @__briev_sample_worker_guards(ptr %state) {{\nentry:").ok();
-        for (name, &slot) in order {
-            writeln!(
-                out,
-                "  %raw{slot} = call i8 @pre_{name}(ptr %state)\n  %eligible{slot} = trunc i8 %raw{slot} to i1\n  store i1 %eligible{slot}, ptr {}, align 1",
-                self.ordered_guard_slot(slot)
-            ).ok();
+        if self.reactor_trace_active() {
+            // #278: ordered guards are sampled before the worker release; the
+            // operand snapshot must happen here too, while the state is still
+            // stable and before any worker body can race with a reload.
+            for (name, txn) in txns.iter().filter(|(_, txn)| txn.is_reactive) {
+                let eligible = guards.get(name).map(|&slot| {
+                    let raw = format!("%raw{slot}");
+                    let eligible = format!("%eligible{slot}");
+                    writeln!(out, "  {raw} = call i8 @pre_{name}(ptr %state)").ok();
+                    writeln!(out, "  {eligible} = trunc i8 {raw} to i1").ok();
+                    writeln!(
+                        out,
+                        "  store i1 {eligible}, ptr {}, align 1",
+                        self.ordered_guard_slot(slot)
+                    ).ok();
+                    eligible
+                });
+                let worker = plan.effective_worker_of(name);
+                self.emit_trace_node(out, "  ", eligible.as_deref(), txn);
+            }
+        } else {
+            for (name, &slot) in order {
+                writeln!(
+                    out,
+                    "  %raw{slot} = call i8 @pre_{name}(ptr %state)\n  %eligible{slot} = trunc i8 %raw{slot} to i1\n  store i1 %eligible{slot}, ptr {}, align 1",
+                    self.ordered_guard_slot(slot)
+                ).ok();
+            }
         }
         writeln!(out, "  ret void\n}}\n").ok();
     }
@@ -729,6 +793,9 @@ multi-node SSA loop can honor the gate.",
                     writeln!(out, "  %pr{} = add i8 0, 1", i).ok();
                 }
             }
+            // #278: snapshot every decision and operand before any body fires.
+            let pre_regs: Vec<String> = (0..n).map(|i| format!("%pr{i}")).collect();
+            let trace_fire = self.sample_trace_decisions(out, txns, &dispatch, &pre_regs);
 
             for i in 0..n {
                 let txn_name = &dispatch[i];
@@ -736,16 +803,15 @@ multi-node SSA loop can honor the gate.",
                 let next_c = format!("ck{}", i + 1);
 
                 if i == 0 {
-                    let pr0_i1 = self.fun.gen_reg();
-                    writeln!(out, "  {} = trunc i8 %pr0 to i1", pr0_i1).ok();
+                    let pr0_i1 = self.parallel_pre_i1(out, "%pr0", trace_fire.first());
                     writeln!(out, "  br i1 {}, label %b0, label %ck1", pr0_i1).ok();
                 } else {
                     let c = format!("ck{}", i);
                     writeln!(out, "{}:", c).ok();
                     let wm = self.txn_write_masks.get(txn_name).copied().unwrap_or(0);
                     if wm == 0 {
-                        let pr_i1 = self.fun.gen_reg();
-                        writeln!(out, "  {} = trunc i8 %pr{} to i1", pr_i1, i).ok();
+                        let pre = format!("%pr{}", i);
+                        let pr_i1 = self.parallel_pre_i1(out, &pre, trace_fire.get(i));
                         writeln!(out, "  br i1 {}, label %{}, label %{}", pr_i1, b, next_c).ok();
                     } else {
                         let fm = format!("%fm{}", i);
@@ -794,6 +860,17 @@ multi-node SSA loop can honor the gate.",
         }
         writeln!(out, "}}").ok();
         writeln!(out).ok();
+    }
+
+    /// Use the already-sampled trace decision when tracing is active, or
+    /// materialize the `trunc i8 %pr -> i1` the default path emits.
+    fn parallel_pre_i1(&mut self, out: &mut String, pre: &str, traced: Option<&String>) -> String {
+        if let Some(reg) = traced {
+            return reg.clone();
+        }
+        let reg = self.fun.gen_reg();
+        writeln!(out, "  {} = trunc i8 {} to i1", reg, pre).ok();
+        reg
     }
 
     // ── INLINE TXN BODY HELPER ──────────────────────────────────

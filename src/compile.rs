@@ -896,6 +896,7 @@ fn compile_program(
             // declarations (frgn .c/.cpp sources are auto-compiled to .o).
             let mut all_objects = opts.extra_objects.clone();
             all_objects.extend(extra_objects);
+            append_reactor_trace_runtime(opts, &mut all_objects)?;
             all_objects.sort();
             all_objects.dedup();
             compile_ll_to_library(&out_path, binary_base, &all_objects)?;
@@ -913,6 +914,7 @@ fn compile_program(
             // .c source (e.g., briev_rt.c), producing identical cached .o paths.
             let mut all_objects = opts.extra_objects.clone();
             all_objects.extend(extra_objects);
+            append_reactor_trace_runtime(opts, &mut all_objects)?;
             // 2026-09-21 (Family K): the accel orchestration is the Rust
             // staticlib (src/accel_rt.rs, built by build.rs alongside the
             // driver archive); --gc-sections drops it when the program has
@@ -2615,6 +2617,11 @@ fn codegen(
                 .with_shared_lib(opts.shared)
                 .with_library_mode(opts.library_mode)
                 .with_force_emit_all(opts.keep_all_defns)
+                .with_reactor_trace(
+                    opts.reactor_trace,
+                    opts.reactor_stall_ms,
+                    opts.reactor_stall_abort,
+                )
                 .with_stack_threshold(opts.stack_threshold)
                 .with_accel_cpu_fallback(opts.accel_cpu_fallback)
                 .with_optimize_budget(opts.optimize_budget)
@@ -2914,6 +2921,11 @@ fn codegen(
                 .with_shared_lib(opts.shared)
                 .with_library_mode(opts.library_mode)
                 .with_force_emit_all(opts.keep_all_defns)
+                .with_reactor_trace(
+                    opts.reactor_trace,
+                    opts.reactor_stall_ms,
+                    opts.reactor_stall_abort,
+                )
                 .with_stack_threshold(opts.stack_threshold)
                 .with_accel_cpu_fallback(opts.accel_cpu_fallback)
                 .with_optimize_budget(opts.optimize_budget)
@@ -3603,6 +3615,22 @@ fn get_ffi_cache_dir() -> PathBuf {
         .join("ffi");
     std::fs::create_dir_all(&base).ok();
     base
+}
+
+/// #278: compile the opt-in reactor trace runtime only for exercised builds.
+/// Keeping it a separate object means default builds link exactly the same
+/// inputs and never pull the helper code into the binary.
+fn append_reactor_trace_runtime(
+    opts: &BuildOptions,
+    objects: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if !opts.reactor_trace_active() {
+        return Ok(());
+    }
+    let source = briev_compiler::resource_root().join("lib/runtime/briev_reactor_trace.c");
+    let object = compile_source_to_object(&source, &get_ffi_cache_dir(), opts.safe_mode)?;
+    objects.push(object);
+    Ok(())
 }
 
 /// 2026-07-16: P4 — Compile a C/C++ source to a .o object file.

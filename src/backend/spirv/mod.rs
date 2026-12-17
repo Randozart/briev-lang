@@ -3052,6 +3052,9 @@ async node fill [i < N][i == N] {
             verify_report: None,
             safe_mode: false,
             march_override: None,
+            reactor_trace: false,
+            reactor_stall_ms: None,
+            reactor_stall_abort: false,
         };
         let (mut items, mut universe) =
             crate::pipeline::compile_to_typed(&path, src, &opts).expect("pipeline");
@@ -3460,6 +3463,9 @@ async node gemm [i < M * N][i == M * N] {
             verify_report: None,
             safe_mode: false,
             march_override: None,
+            reactor_trace: false,
+            reactor_stall_ms: None,
+            reactor_stall_abort: false,
         };
         let (mut items, mut universe) =
             crate::pipeline::compile_to_typed(&path, src, &opts).expect("pipeline");

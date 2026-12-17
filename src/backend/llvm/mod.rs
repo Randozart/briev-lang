@@ -18,6 +18,7 @@ mod logical;
 pub mod loop_engine;
 pub mod normalizer;
 mod overwrite_loop;
+mod reactor_trace;
 mod reclamation;
 pub mod strategy;
 mod tuple_values;
@@ -2573,6 +2574,22 @@ impl LlvmBackend {
         self
     }
 
+    /// Opt-in native reactor tracing / stall diagnostics (#278). All state is
+    /// compile-time; disabled builds emit none of the trace surface.
+    pub fn with_reactor_trace(
+        mut self,
+        enabled: bool,
+        stall_ms: Option<u64>,
+        stall_abort: bool,
+    ) -> Self {
+        self.ctx.reactor_trace = context::ReactorTraceConfig {
+            enabled,
+            stall_ms,
+            stall_abort,
+        };
+        self
+    }
+
     /// 2026-07-18: Build a shared library (.so). When true, no main loop
     /// is emitted; only exported wrappers and reactive convergence entry.
     pub fn with_shared_lib(mut self, v: bool) -> Self {
@@ -4085,7 +4102,10 @@ impl LlvmBackend {
         // If budget is exceeded but no FFI exists, warn and fall through to
         // runtime loop. If FFI exists, warn that compile-time eval is blocked.
 
-        let precomputed_final_values = if !analysis.thread_plan.ordered_guards.is_empty() {
+        let precomputed_final_values = if self.reactor_trace_active() {
+            // #278: a precomputed main has no runtime ticks/nodes to trace.
+            None
+        } else if !analysis.thread_plan.ordered_guards.is_empty() {
             // #270: the ordered worker schedule is the runtime authority.
             None
         } else if analysis
@@ -4520,6 +4540,7 @@ impl LlvmBackend {
         self.ctx.constants.clear();
         self.ctx.inits.clear();
         self.ctx.string_constants = collect_strings(items);
+        self.ctx.reactor_trace_strings.clear();
         self.ctx.byte_constants = collect_byte_literals(items);
         self.ctx.mask_constants = collect_mask_literals(items);
 
@@ -5114,6 +5135,17 @@ impl LlvmBackend {
             }
         }
 
+        // #278: stable dense ids for reactive nodes only (callables and
+        // bootstrap entries are not reactor nodes).
+        self.ctx.reactor_trace_node_ids.clear();
+        for (name, txn) in &txns {
+            if txn.is_reactive {
+                let next = self.ctx.reactor_trace_node_ids.len() as reactor_trace::TraceWord;
+                self.ctx.reactor_trace_node_ids.insert(name.clone(), next);
+            }
+        }
+        self.ctx.reactor_trace_node_count = self.ctx.reactor_trace_node_ids.len() as reactor_trace::TraceWord;
+
         // 2026-10-26: structural `obj`/TypeDef sizes are first cached while
         // their fields are registered in declaration order. A field whose own
         // type is registered later then contributes a provisional size, so the
@@ -5200,13 +5232,19 @@ impl LlvmBackend {
         let has_seq_modifier = txns
             .iter()
             .any(|(_, t)| t.modifiers.iter().any(|m| m.name == "seq"));
-        let dispatch_mode = if has_seq_modifier {
+        let dispatch_mode = if has_seq_modifier
+            || (self.reactor_trace_active() && self.async_txn_names.is_empty())
+        {
             DispatchMode::Sequential
         } else {
             strategy.dispatch_mode
         };
         let has_wake_triggers = strategy.has_wake_triggers;
-        let enumerable = strategy.enumerable;
+        let enumerable = if self.reactor_trace_active() {
+            None
+        } else {
+            strategy.enumerable
+        };
         let enum_keys = strategy.enum_keys;
         let enum_txn_names = strategy.enum_txn_names;
 
@@ -6204,7 +6242,10 @@ impl LlvmBackend {
         // folding would starve it.
         self.ctx.internal_fold_txns.clear();
         for (name, _) in &txns {
-            if !self.ctx.browser_frames && self.internal_fold_info(name, &analysis).is_some() {
+            if !self.reactor_trace_active()
+                && !self.ctx.browser_frames
+                && self.internal_fold_info(name, &analysis).is_some()
+            {
                 self.ctx.internal_fold_txns.insert(name.clone());
             }
         }
@@ -6525,6 +6566,7 @@ impl LlvmBackend {
         let reactive_txns: Vec<&(String, &crate::ast::Transaction)> =
             txns.iter().filter(|(_, t)| t.is_reactive).collect();
         let foldable = reactive_nodes.len() == 1
+            && !self.reactor_trace_active()
             && !graph.has_triggers
             && reactive_txns.len() == 1
             && reactive_nodes[0].bounded_pre.is_some()
@@ -6701,6 +6743,7 @@ impl LlvmBackend {
                 // must run one tick per worker, which the single folded loop
                 // cannot express — fall through to the threaded reactor.
                 let mut multi_foldable = enumerable.is_none()
+                    && !self.reactor_trace_active()
                     && !has_wake_triggers
                     && !self.async_txn_names.is_empty()
                     && !self.ctx.thread_plan.is_pinned();
@@ -8215,6 +8258,20 @@ impl LlvmBackend {
             .ok();
         }
         if !self.ctx.mask_constants.is_empty() {
+            writeln!(out).ok();
+        }
+
+        // #278: C-string globals interned only for opted-in trace builds.
+        for (ti, text) in self.ctx.reactor_trace_strings.iter().enumerate() {
+            let escaped = escape_llvm_string(text);
+            writeln!(
+                out,
+                "@briev.rtrace.str.{ti} = private unnamed_addr constant [{} x i8] c\"{escaped}\\00\"",
+                text.len() + 1
+            )
+            .ok();
+        }
+        if !self.ctx.reactor_trace_strings.is_empty() {
             writeln!(out).ok();
         }
 

@@ -147,3 +147,14 @@ Use `brievc build program.bv --explain=thread` to see each reactive
 node's worker, guard, and whether the compiler samples that guard before
 releasing workers. When the worker gate rejects the program, the report
 shows the placement alongside the existing conflict diagnostic.
+
+For runtime diagnosis, `brievc run --trace-reactor` (and the same flag on
+`brievc test`) emits one stderr line per reactive node per tick with the
+dispatch decision and scalar operand values used by the node. Both modes are
+compile-time opt-ins, so default emitted IR and tick loops are unchanged.
+`--reactor-stall-ms=N` monitors the reactor and distinguishes an idle
+scheduler (`reactor idle: no node fired ...`) from a worker that entered a
+fired node and did not complete (`reactor stall: worker=...`), printing the
+latest node/guard/worker snapshot and continuing; add `--reactor-stall-abort`
+to turn that stall into a non-zero exit. Tracing is limited to native LLVM
+executable builds; stderr diagnostics leave stdout/goldens untouched.

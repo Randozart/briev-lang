@@ -371,6 +371,22 @@ pub struct BuildOptions {
     /// default — the ISA a binary runs on is a deployment-target property,
     /// not a build-host property.
     pub march_override: Option<String>,
+    /// #278: opt-in native reactor trace lines on stderr (`--trace-reactor`).
+    /// Compile-time only; default builds emit no trace instructions.
+    pub reactor_trace: bool,
+    /// #278: dump the latest tick's node/guard/worker snapshot after this
+    /// many milliseconds without a node firing (`--reactor-stall-ms=N`).
+    pub reactor_stall_ms: Option<u64>,
+    /// #278: terminate with a nonzero exit status after a stall snapshot
+    /// (`--reactor-stall-abort`). Requires `reactor_stall_ms`.
+    pub reactor_stall_abort: bool,
+}
+
+impl BuildOptions {
+    /// True when either #278 diagnostic mode needs instrumentation emitted.
+    pub fn reactor_trace_active(&self) -> bool {
+        self.reactor_trace || self.reactor_stall_ms.is_some()
+    }
 }
 
 /// 2026-09-25 (interop Wave 1 C3): the de-facto default option set, lifted
@@ -445,6 +461,9 @@ impl Default for BuildOptions {
             verify_report: None,
             safe_mode: false,
             march_override: None,
+            reactor_trace: false,
+            reactor_stall_ms: None,
+            reactor_stall_abort: false,
         }
     }
 }

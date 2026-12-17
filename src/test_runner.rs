@@ -77,6 +77,15 @@ fn spawn_build(
         cmd.args(args.iter().filter(|arg| *arg != "--llvm"))
             .envs(&dirs.env);
     }
+    if dirs.trace_reactor {
+        cmd.arg("--trace-reactor");
+    }
+    if let Some(ms) = dirs.reactor_stall_ms {
+        cmd.arg(format!("--reactor-stall-ms={ms}"));
+    }
+    if dirs.reactor_stall_abort {
+        cmd.arg("--reactor-stall-abort");
+    }
     let out = fixture_output(&mut cmd, scratch, "build", deadline)?;
     let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
     output.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -94,6 +103,10 @@ struct Directives {
     expect_exit: i32,
     env: BTreeMap<String, String>,
     timeout: Option<Duration>,
+    /// #278 CLI-only diagnostics applied to every fixture in this run.
+    trace_reactor: bool,
+    reactor_stall_ms: Option<u64>,
+    reactor_stall_abort: bool,
 }
 
 fn parse_directives(src: &str) -> Result<Directives, String> {
@@ -278,6 +291,20 @@ fn run_executable(
     let mut command = Command::new(scratch.join(name));
     command.envs(&dirs.env);
     let run = fixture_output(&mut command, scratch, "run", deadline)?;
+    let trace_requested = dirs.trace_reactor
+        || dirs.reactor_stall_ms.is_some()
+        || dirs.run_args.as_ref().is_some_and(|args| {
+            args.iter().any(|arg| {
+                arg == "--trace-reactor"
+                    || arg == "--reactor-stall-abort"
+                    || arg.starts_with("--reactor-stall-ms")
+            })
+        });
+    if trace_requested {
+        // The fixture's trace/stall diagnostics are requested by the caller;
+        // stderr is not part of a stdout golden, so forward it verbatim.
+        eprint!("{}", String::from_utf8_lossy(&run.stderr));
+    }
     Ok((
         String::from_utf8_lossy(&run.stdout).into_owned(),
         run.status.code().unwrap_or(-1),
@@ -297,10 +324,13 @@ fn run_one(exe: &Path, bv: &Path, root: &Path, args: &TestArgs) -> TestOutcome {
     let source_and_directives = std::fs::read_to_string(bv)
         .map_err(|e| format!("read: {e}"))
         .and_then(|src| parse_directives(&src).map(|dirs| (src, dirs)));
-    let (src, dirs) = match source_and_directives {
+    let (src, mut dirs) = match source_and_directives {
         Ok(fixture) => fixture,
         Err(e) => return TestOutcome::new(name, false, e),
     };
+    dirs.trace_reactor = args.trace_reactor;
+    dirs.reactor_stall_ms = args.reactor_stall_ms;
+    dirs.reactor_stall_abort = args.reactor_stall_abort;
 
     // ── SPEC §8.11 test blocks (reference interpreter) ────────────────
     if briev_compiler::test_engine::source_has_tests(&src) {
@@ -483,6 +513,10 @@ struct TestArgs {
     list_tests: bool,
     /// Exact domain filter.
     domain: Option<String>,
+    /// #278: compile-time native reactor diagnostics for this test run.
+    trace_reactor: bool,
+    reactor_stall_ms: Option<u64>,
+    reactor_stall_abort: bool,
 }
 
 fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
@@ -491,6 +525,9 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
     let mut tests_only = false;
     let mut list_tests = false;
     let mut domain = None;
+    let mut trace_reactor = false;
+    let mut reactor_stall_ms = None;
+    let mut reactor_stall_abort = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -499,6 +536,17 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
             }
             "--tests-only" => tests_only = true,
             "--list-tests" => list_tests = true,
+            "--trace-reactor" => trace_reactor = true,
+            "--reactor-stall-abort" => reactor_stall_abort = true,
+            "--reactor-stall-ms" => {
+                let raw = it
+                    .next()
+                    .ok_or("--reactor-stall-ms needs a positive millisecond value")?;
+                reactor_stall_ms = Some(parse_stall_ms(raw)?);
+            }
+            a if a.starts_with("--reactor-stall-ms=") => {
+                reactor_stall_ms = Some(parse_stall_ms(&a["--reactor-stall-ms=".len()..])?);
+            }
             "--domain" => {
                 domain = Some(it.next().ok_or("--domain needs a name")?.clone());
             }
@@ -508,13 +556,29 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
     }
     let target = target
         .ok_or("specify a test file or a directory of *.bv tests — e.g. `brievc test tests/`")?;
+    if reactor_stall_abort && reactor_stall_ms.is_none() {
+        return Err("--reactor-stall-abort requires --reactor-stall-ms=N".into());
+    }
     Ok(TestArgs {
         target,
         out_dir,
         tests_only,
         list_tests,
         domain,
+        trace_reactor,
+        reactor_stall_ms,
+        reactor_stall_abort,
     })
+}
+
+fn parse_stall_ms(raw: &str) -> Result<u64, String> {
+    let ms: u64 = raw
+        .parse()
+        .map_err(|_| format!("invalid --reactor-stall-ms value: '{raw}'"))?;
+    if ms == 0 {
+        return Err("--reactor-stall-ms must be a positive whole number of milliseconds".into());
+    }
+    Ok(ms)
 }
 
 fn collect_test_files(target: &Path) -> Result<Vec<PathBuf>, String> {

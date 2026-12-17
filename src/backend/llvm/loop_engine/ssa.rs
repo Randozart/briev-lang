@@ -395,13 +395,14 @@ impl LlvmBackend {
         // correct body without evaluating K preconditions per iteration.
         let reactive_txns: Vec<&(String, &crate::ast::Transaction)> =
             txns.iter().filter(|(_, t)| t.is_reactive).collect();
-        if self.try_modulo_switch_dispatch(out, &reactive_txns) {
+        if !self.reactor_trace_active() && self.try_modulo_switch_dispatch(out, &reactive_txns) {
             return;
         }
 
         self.emit_main_header(out, "#0", true);
         self.emit_state_base(out);
         self.emit_inline_init_stores(out, "%state");
+        self.emit_trace_init(out);
         // 2026-09-14 (machine-entry plan): the authored bootstrap node runs
         // ONCE here — after the state initializer, before the first dispatch
         // pass. Its typed stores ARE the handoff state its postcondition
@@ -551,6 +552,7 @@ impl LlvmBackend {
             };
             writeln!(out, "  br label %.ss_main_loop").ok();
             writeln!(out, ".ss_main_loop:").ok();
+            self.emit_trace_tick_begin(out);
             // Per-tick arena rewind: arena images are non-escaping (escaping
             // allocations are heap by strategy), so reclaiming them each tick is
             // sound and bounds memory.
@@ -582,6 +584,7 @@ impl LlvmBackend {
                     self.fun.cur_block = Some(".ss_main_loop".to_string());
                     let cond_val = self.emit_expr(out, pre, "  ");
                     let bool_reg = self.as_bool_reg(out, "  ", &cond_val);
+                    self.emit_trace_node(out, "  ", Some(&bool_reg), txn);
                     let body_label = format!(".ssb_{}", name);
                     let next_label = format!(".ssn_{}", name);
                     self.fun.txn_counter += 1;
@@ -671,6 +674,7 @@ impl LlvmBackend {
                     writeln!(out, "{}:", next_label).ok();
                 }
             }
+            self.emit_trace_tick_end(out);
             if let Some(ref slot) = active_slot {
                 // Check if any txn ran this iteration
                 let check_reg = self.fun.gen_reg();
