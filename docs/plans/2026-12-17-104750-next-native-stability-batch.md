@@ -125,6 +125,52 @@ instead of rewriting them.
 Record actual outcomes, commits, affected contracts and evidence links as each
 issue is completed.
 
+### 2026-12-17T14:49:55+01:00 — #272 implemented and qualified
+
+- **Implementation:** `50743c80e2363a892864359ec30c1cd6501112ae` — *Prove GPU
+  write ownership and lower guarded kernels (#272)*.
+- **Shared proof:** `src/analysis/gpu_write_proof.rs` is now the one proof used
+  by both AST and HIR acceleration analysis. It substitutes immutable
+  body-local `let` bindings, derives arithmetic-progression active work-item
+  domains from dominating preconditions and guards, evaluates affine indices,
+  and checks every pair of store sites to the same state array. Unsupported,
+  mutable, cancelling, and nonlinear indices are rejected conservatively with
+  the original source index in the diagnostic.
+- **Soundness fix during qualification:** fixed-`foreach` offsets could make the
+  loop-adjusted rhs interval zero-width while the unadjusted constant still
+  differed. Passing that unadjusted constant let distinct work items collide
+  undetected (for example `4*i+j` with `j = 4` and `2*i+k+1` with `k = 3` both
+  write `y[8]` from items 1 and 2). The exact collision path now uses residual
+  `0`; the regression test is
+  `fixed_foreach_loop_offsets_cannot_hide_cross_work_item_collisions`, with a
+  safe-offset control.
+- **Guarded lowering:** SPIR-V emits structured selection
+  (`OpSelectionMerge` + `OpBranchConditional`); the general PTX emitter emits a
+  predicated skip and now lowers the index bitwise/shift operations needed by
+  row/lane decompositions. The GPU capability table enables `guarded_stmt`.
+  Architecture, SPEC and BUGS records were updated in the same commit.
+- **Verification:** focused accel tests **69 passed**; targeted
+  `abv_runner_parity` eligibility/validation tests **2 passed**; quick gate
+  **4561/4561 passed**; complementary conformance sweep **1 passed**
+  (4284 skipped); full workspace gate **5079 passed, 21 skipped**; Praetor
+  reports **0 findings** in the new module and no new per-function findings in
+  changed files relative to `7556deeed`; `spirv-val --target-env vulkan1.3`
+  returned 0 and `spirv-dis` showed the guard selection around the store; the
+  PTX build produced a ptxas-compiled CUDA ELF cubin. No GPU driver is present
+  (`vulkaninfo` and `nvidia-smi` cannot create a device), so no on-device
+  execution claim is made.
+- **Model contribution:** a DeepSeek 4.1 Flash review through OpenCode Go
+  confirmed the universal store-disjointness obligation, immutable-local
+  substitution, guard-restricted domains, the shared AST/HIR proof, joint site
+  checking, and conservative rejection. The implementation, refactor,
+  regressions and verification were done locally in the repository.
+- **#270 (downstream, still open):** `/home/randozart/Desktop/Projects/briev-infer`
+  commit `daa3b3a` carries the q15–q18 completion-bit publication migration; no
+  remote is configured there. Scratch qualification logs were removed with the
+  interrupted `/tmp` worktree, so rerun q15–q18 qualification before closing
+  #270. Issues #276, #254 and #278 remain the next planned work.
+
 ## Change history
 
 - 2026-12-17T10:47:50+01:00 — Plan created before implementation.
+- 2026-12-17T14:49:55+01:00 — Recorded #272 implementation, soundness fix, guarded lowering and full verification.
