@@ -40,3 +40,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 - 2026-12-17T07:51:28+01:00 — DeepSeek Flash reviewed report placement. Accepted reports use the last analysis after late plugin validation. Rejected reports show worker placement and leave the original conflict diagnostic intact. Baseline CLI rejects the flag. Evidence under /tmp/briev-thread-explain/.
 
 - 2026-12-17T08:04:25+01:00 — Both modes passed the initial focused CLI checks. Integrate with accelerator reporting on 48f7fc050. Re-run focused CLI checks, quick, complementary conformance, cargo build, Praetor and full for the shared analysis change. Keep logs in /tmp/briev-explain-integration/.
+
+- 2026-12-17T10:14:00+01:00 — Merged with the reclamation report and accelerator reporting. Final combined verification passed quick gate, complementary conformance (1 test, 4,281 skipped), 30 focused CLI/report tests, cargo build, and the full workspace gate (5,074 passed, 21 skipped). Praetor tests passed; source warnings matched baseline. Implementation commit 12f7fcdc5.

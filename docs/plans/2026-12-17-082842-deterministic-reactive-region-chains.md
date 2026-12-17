@@ -40,3 +40,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 - 2026-12-17T08:35:20+01:00 — All 17 focused region tests passed, including the two source orders for a branch with equally valid extensions. The real pre-fix q18 failure was observed in debug native build. Check the post-fix debug build before freezing. Logs under /tmp/briev-explain-integration/region-fix/.
 
 - 2026-12-17T08:38:58+01:00 — Freeze after the effective source review. Recheck the focused test inventory and run quick, complementary conformance, cargo build, Praetor in src/analysis and src/hir, and the full gate before pushing shared analysis. Keep the environment cache available so the existing local Git dependency fixtures can run.
+
+- 2026-12-17T10:14:00+01:00 — Merged after combined verification with the explanation reports. Quick, conformance (1 test, 4,281 skipped), cargo build, Praetor source checks (existing warnings only) and full workspace gate (5,074 passed, 21 skipped) passed. Implementation commit bbebb6012.

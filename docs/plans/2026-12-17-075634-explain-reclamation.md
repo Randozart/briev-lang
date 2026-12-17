@@ -38,3 +38,5 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
 - 2026-12-17T07:56:34+01:00 — Plan created before implementation.
 
 - 2026-12-17T08:04:25+01:00 — Both modes passed the initial focused CLI checks. Integrate with accelerator reporting on 48f7fc050. Re-run focused CLI checks, quick, complementary conformance, cargo build, Praetor and full for the shared analysis change. Keep logs in /tmp/briev-explain-integration/.
+
+- 2026-12-17T10:14:00+01:00 — Merged with thread placement and accelerator reporting. Focused reclamation test confirms identical stdout, exit status and LLVM output with and without the report. Final combined verification passed quick, conformance (1 test, 4,281 skipped), cargo build, Praetor tests and full workspace gate (5,074 passed, 21 skipped). Implementation commit 12f7fcdc5.
