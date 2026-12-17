@@ -1,7 +1,7 @@
 .section .text
 .global _start
 _start:
-# [r10 preserved] proven: callee-saved on x86_64
+# [r10 preserved] proven: entry value reaches the return
 pushq %r12
 movq $1, %r12
 addq $2, %r12

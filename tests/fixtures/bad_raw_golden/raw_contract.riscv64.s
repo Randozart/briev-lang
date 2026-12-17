@@ -1,7 +1,7 @@
 .section .text
 .global _start
 _start:
-# [r10 preserved] proven: 1 balanced push/pop pair(s)
+# [r10 preserved] proven: entry value reaches the return
 addi sp, sp, -16
 sd t2, 0(sp)
 li t2, 1
