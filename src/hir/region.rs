@@ -7,7 +7,7 @@
 //! AST crossing is at the result boundary: a composed chain body is lowered
 //! back with `hir::to_ast` because `ComposedChain` (the public result type the
 //! backend re-emits) stores AST statements. Shape/region facts never come from
-//! the AST.
+//! the AST. Both paths use the same graph traversal to choose chain extensions.
 //!
 //! Semantics mirror the AST implementation exactly, including the lossy
 //! substitution rules (only `Guarded` recurses; `Let` drops annotation data;
@@ -404,86 +404,11 @@ impl RegionAnalyzer {
     // ── Phase H: Detect linear transaction chains ───────────────────────
 
     fn detect_linear_chains(&mut self, _program: &HirProgram) {
-        self.linear_chains.clear();
-        let txn_names: Vec<String> = self.txn_reads.keys().cloned().collect();
-        for txn in &txn_names {
-            let writes = self.txn_writes.get(txn).cloned().unwrap_or_default();
-            for written in &writes {
-                if !self.rev_deps.contains_key(written) {
-                    continue;
-                }
-                let downstream = self.downstream_txns(txn, written, &txn_names);
-                if downstream.len() == 1 {
-                    let mut chain = vec![txn.clone(), downstream[0].clone()];
-                    self.extend_chain(&mut chain, &txn_names);
-                    self.linear_chains.push(chain);
-                }
-            }
-        }
-        self.dedupe_chains();
-    }
-
-    fn downstream_txns(&self, txn: &str, written: &str, txn_names: &[String]) -> Vec<String> {
-        txn_names
-            .iter()
-            .filter(|tn| {
-                *tn != txn
-                    && self
-                        .txn_reads
-                        .get(*tn)
-                        .map(|r| r.contains(written))
-                        .unwrap_or(false)
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn extend_chain(&self, chain: &mut Vec<String>, txn_names: &[String]) {
-        loop {
-            let Some(last) = chain.last().cloned() else {
-                break;
-            };
-            let cur_writes = self.txn_writes.get(&last).cloned().unwrap_or_default();
-            let mut extended = false;
-            for cw in &cur_writes {
-                let further: Vec<String> = txn_names
-                    .iter()
-                    .filter(|tn| {
-                        !chain.contains(tn)
-                            && self
-                                .txn_reads
-                                .get(*tn)
-                                .map(|r| r.contains(cw))
-                                .unwrap_or(false)
-                    })
-                    .cloned()
-                    .collect();
-                if further.len() == 1 {
-                    chain.push(further[0].clone());
-                    extended = true;
-                    break;
-                }
-            }
-            if !extended {
-                break;
-            }
-        }
-    }
-
-    fn dedupe_chains(&mut self) {
-        self.linear_chains.sort_by(|a, b| b.len().cmp(&a.len()));
-        let mut deduped: Vec<Vec<String>> = Vec::new();
-        for chain in &self.linear_chains {
-            let chain_set: HashSet<&String> = chain.iter().collect();
-            let covered = deduped.iter().any(|existing| {
-                let existing_set: HashSet<&String> = existing.iter().collect();
-                existing_set.is_superset(&chain_set) && existing.len() > chain.len()
-            });
-            if !covered {
-                deduped.push(chain.clone());
-            }
-        }
-        self.linear_chains = deduped;
+        self.linear_chains = crate::analysis::region::linear_chains(
+            &self.txn_reads,
+            &self.txn_writes,
+            &self.rev_deps,
+        );
     }
 
     // ── Public query API ────────────────────────────────────────────────

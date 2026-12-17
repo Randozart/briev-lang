@@ -249,6 +249,51 @@ fn chained_dependency_is_one_region() {
 }
 
 #[test]
+fn chain_fork_has_a_stable_extension() {
+    for flipped in [false, true] {
+        let mut branch = vec![assign("x", ident("input")), assign("y", ident("input"))];
+        if flipped {
+            branch.reverse();
+        }
+        let mut nodes = vec![
+            txn(
+                "seed",
+                Expr::Bool(true),
+                Expr::Bool(true),
+                vec![assign("input", int(1))],
+            ),
+            txn("branch", Expr::Bool(true), Expr::Bool(true), branch),
+            txn(
+                "take_x",
+                Expr::Bool(true),
+                Expr::Bool(true),
+                vec![assign("out_x", ident("x"))],
+            ),
+            txn(
+                "take_y",
+                Expr::Bool(true),
+                Expr::Bool(true),
+                vec![assign("out_y", ident("y"))],
+            ),
+        ];
+        if flipped {
+            nodes.reverse();
+        }
+        let mut items: Vec<_> = ["input", "x", "y", "out_x", "out_y"]
+            .into_iter()
+            .map(state)
+            .collect();
+        items.extend(nodes);
+        let (ast, hir) = analyze_pair(&items);
+        assert_eq!(ast.linear_chains, hir.linear_chains);
+        assert_eq!(
+            hir.linear_chains,
+            [vec!["seed", "branch", "take_x"], vec!["branch", "take_y"],]
+        );
+    }
+}
+
+#[test]
 fn constant_interval_and_value_set_match() {
     let items = vec![constant("total", 100)];
     let (_ast, hir) = analyze_pair(&items);

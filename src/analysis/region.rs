@@ -5,6 +5,74 @@ use std::collections::{HashMap, HashSet, VecDeque};
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use counsel::{post, pre};
 
+/// 2026-12-17 (#270): the chain graph can offer more than one extension
+/// through different writes. Visit extension variables in lexical order so
+/// HIR and AST select the same tail. The previous hash order made debug parity intermittent.
+pub(crate) fn linear_chains(
+    reads: &HashMap<String, HashSet<String>>,
+    writes: &HashMap<String, HashSet<String>>,
+    reverse: &HashMap<String, HashSet<String>>,
+) -> Vec<Vec<String>> {
+    let mut chains = Vec::new();
+    for txn in reads.keys() {
+        for written in writes.get(txn).into_iter().flatten() {
+            if !reverse.contains_key(written) {
+                continue;
+            }
+            let start = std::slice::from_ref(txn);
+            if let Some(next) = sole_chain_reader(reads, written, start) {
+                let mut chain = vec![txn.clone(), next.clone()];
+                extend_linear_chain(&mut chain, reads, writes);
+                chains.push(chain);
+            }
+        }
+    }
+    chains.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    maximal_linear_chains(chains)
+}
+
+fn extend_linear_chain(
+    chain: &mut Vec<String>,
+    reads: &HashMap<String, HashSet<String>>,
+    writes: &HashMap<String, HashSet<String>>,
+) {
+    while let Some(tail) = chain.last() {
+        let mut outputs: Vec<_> = writes.get(tail).into_iter().flatten().collect();
+        outputs.sort_unstable();
+        let Some(reader) = outputs
+            .into_iter()
+            .find_map(|output| sole_chain_reader(reads, output, chain))
+        else {
+            break;
+        };
+        chain.push(reader.clone());
+    }
+}
+
+fn sole_chain_reader<'a>(
+    reads: &'a HashMap<String, HashSet<String>>,
+    written: &str,
+    chain: &[String],
+) -> Option<&'a String> {
+    let mut candidates = reads
+        .iter()
+        .filter(|(txn, input)| input.contains(written) && !chain.contains(txn));
+    let (reader, _) = candidates.next()?;
+    candidates.next().is_none().then_some(reader)
+}
+
+fn maximal_linear_chains(chains: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    let mut retained: Vec<Vec<String>> = Vec::new();
+    for chain in chains {
+        if !retained.iter().any(|existing| {
+            existing.len() > chain.len() && chain.iter().all(|txn| existing.contains(txn))
+        }) {
+            retained.push(chain);
+        }
+    }
+    retained
+}
+
 /// Classification of a transaction body by computational weight.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ComplexityClass {
@@ -543,85 +611,7 @@ impl RegionAnalyzer {
     // ── Phase H: Detect linear transaction chains ───────────────────────
 
     fn detect_linear_chains(&mut self, _program: &[TopLevel]) {
-        self.linear_chains.clear();
-        let txn_names: Vec<String> = self.txn_reads.keys().cloned().collect();
-
-        for txn in &txn_names {
-            let reads = self.txn_reads.get(txn).cloned().unwrap_or_default();
-            let writes = self.txn_writes.get(txn).cloned().unwrap_or_default();
-
-            // A linear chain starts when a transaction's writes are exclusively
-            // consumed by another single transaction's reads.
-            for written in &writes {
-                if let Some(readers) = self.rev_deps.get(written) {
-                    let downstream_txns: Vec<&String> = txn_names
-                        .iter()
-                        .filter(|tn| {
-                            *tn != txn
-                                && self
-                                    .txn_reads
-                                    .get(*tn)
-                                    .map(|r| r.contains(written))
-                                    .unwrap_or(false)
-                        })
-                        .collect();
-
-                    if downstream_txns.len() == 1 {
-                        let next = downstream_txns[0].clone();
-                        let mut chain = vec![txn.clone(), next.clone()];
-
-                        // Extend the chain: follow reads→writes forward
-                        loop {
-                            let last = match chain.last() {
-                                Some(l) => l.clone(),
-                                None => break,
-                            };
-                            let cur_writes =
-                                self.txn_writes.get(&last).cloned().unwrap_or_default();
-                            let mut extended = false;
-                            for cw in &cur_writes {
-                                let further: Vec<String> = txn_names
-                                    .iter()
-                                    .filter(|tn| {
-                                        !chain.contains(tn)
-                                            && self
-                                                .txn_reads
-                                                .get(*tn)
-                                                .map(|r| r.contains(cw))
-                                                .unwrap_or(false)
-                                    })
-                                    .cloned()
-                                    .collect();
-                                if further.len() == 1 {
-                                    chain.push(further[0].clone());
-                                    extended = true;
-                                    break;
-                                }
-                            }
-                            if !extended {
-                                break;
-                            }
-                        }
-
-                        self.linear_chains.push(chain);
-                    }
-                }
-            }
-        }
-
-        // Deduplicate: keep only maximal chains (supersets of others)
-        self.linear_chains.sort_by(|a, b| b.len().cmp(&a.len()));
-        let mut deduped: Vec<Vec<String>> = Vec::new();
-        for chain in &self.linear_chains {
-            let chain_set: HashSet<&String> = chain.iter().collect();
-            if !deduped.iter().any(|existing| {
-                let existing_set: HashSet<&String> = existing.iter().collect();
-                existing_set.is_superset(&chain_set) && existing.len() > chain.len()
-            }) {
-                deduped.push(chain.clone());
-            }
-        }
-        self.linear_chains = deduped;
+        self.linear_chains = linear_chains(&self.txn_reads, &self.txn_writes, &self.rev_deps);
     }
 
     // ── Public query API ────────────────────────────────────────────────

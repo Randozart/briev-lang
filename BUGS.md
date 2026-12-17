@@ -1,3 +1,12 @@
+## 2026-12-17 — Reactive-region chains picked different tails in debug builds
+
+The migrated four-worker q18 reactor exposed an AST/HIR parity panic.
+Both analyses could extend one chain through more than one written
+variable, and hash order selected different tails. The shared traversal
+now chooses the lexically first eligible write and orders equal-length
+chains by their callable names. Each analysis still extracts its own
+dependency facts.
+
 ## 2026-12-16 — Compare-and-swap failure ordering (#276)
 
 Native `AtomicCas#` copied a lone success order onto the failure path.
