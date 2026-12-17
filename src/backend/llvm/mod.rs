@@ -633,21 +633,20 @@ impl LlvmBackend {
         let universe = self.ctx.type_universe.as_ref()?;
         let (source_category, source_variant) = graph.type_to_protocol(universe, source_ty);
         let (target_category, target_variant) = graph.type_to_protocol(universe, target);
-        if source_category != "Data" || self.llvm_type(source_ty) != "i64" {
+        if source_category != "Data" || int_width(&self.llvm_type(source_ty)) != Some(64) {
             return None;
         }
         let path = graph.find_path(&source_category, &source_variant, &target_category, &target_variant)?;
         if !matches!(path.as_slice(), [step] if matches!(step.lane, crate::casting::graph::LaneKind::Bitcast)) {
             return None;
         }
+        let bits = fp_width(llvm_ty)?;
         let word = self.const_data_word(inner, fuel - 1)?;
-        Some(match llvm_ty {
-            "float" => format!("bitcast (i32 {} to float)", word as u32),
-            _ => format!("bitcast (i64 {} to double)", word),
-        })
+        let word = word & (u64::MAX >> (64 - bits));
+        Some(format!("bitcast (i{bits} {word} to {llvm_ty})"))
     }
 
-    fn const_data_word(&self, expr: &Expr, fuel: usize) -> Option<i64> {
+    fn const_data_word(&self, expr: &Expr, fuel: usize) -> Option<u64> {
         if fuel == 0 {
             return None;
         }
@@ -660,13 +659,15 @@ impl LlvmBackend {
                 if self.is_protocol_member(ty, "Data") {
                     return self.const_data_word(value, fuel - 1);
                 }
-                self.ctx.const_values.get(name).copied()
+                self.ctx.const_values.get(name).map(|&word| word as u64)
             }
-            Expr::Decimal(value) => Some(*value),
+            Expr::Decimal(value) => Some(*value as u64),
             Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => {
-                self.const_data_word(inner, fuel - 1).map(i64::wrapping_neg)
+                self.const_data_word(inner, fuel - 1).map(u64::wrapping_neg)
             }
-            Expr::BinaryOp(..) => crate::analysis::gemm_shape::lit(expr, &self.ctx.const_values),
+            Expr::BinaryOp(..) => {
+                crate::analysis::gemm_shape::lit(expr, &self.ctx.const_values).map(|word| word as u64)
+            }
             _ => None,
         }
     }
