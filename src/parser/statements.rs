@@ -71,6 +71,9 @@ impl<'a> Parser<'a> {
             Some(Token::EndProgram) => self.parse_endprogram_statement(),
             Some(Token::Rollback) => self.parse_rollback_statement(),
             Some(Token::Foreach) => self.parse_foreach_statement(),
+            // 2026-12-17 (parallel-foreach): `parallel item in items { ... }`
+            // is a standalone sibling of `foreach`, not a modifier on it.
+            Some(Token::Parallel) => self.parse_foreach_statement(),
             // 2026-11-08 (seq-loop decision): `seq foreach` — the declared
             // iteration order is part of the observable semantics (no
             // reordering/overlap/parallelization). Scoped statement
@@ -480,8 +483,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// foreach(item in list) { ... }
+    /// foreach(item in list) { ... } and its standalone sibling
+    /// `parallel item in list { ... }`.
     fn parse_foreach_statement(&mut self) -> Result<Statement, SyntaxError> {
+        let parallel = matches!(self.peek(), Some(Token::Parallel));
         self.pos += 1;
         // 2026-08-12 (Iterable protocol): the PARENLESS form `foreach x in
         // expr { ... }` is primary — the `in` keyword IS the binding; the
@@ -514,17 +519,24 @@ impl<'a> Parser<'a> {
         // 2026-08-05 (Phase 2 canonical formatter): consume optional `;`
         // (matches when/match termination).
         self.eat_body_terminator();
+        let mut modifiers = Vec::new();
+        if parallel {
+            modifiers.push(crate::ast::Annotation {
+                name: "parallel".to_string(),
+                value: None,
+            });
+        }
+        if let Some(property) = invariant {
+            modifiers.push(crate::ast::Annotation {
+                name: "invariant".to_string(),
+                value: Some(property),
+            });
+        }
         Ok(Statement::Foreach {
             item,
             list: Box::new(list),
             body,
-            modifiers: match invariant {
-                Some(property) => vec![crate::ast::Annotation {
-                    name: "invariant".to_string(),
-                    value: Some(property),
-                }],
-                None => vec![],
-            },
+            modifiers,
         })
     }
 
@@ -1265,6 +1277,45 @@ mod tests {
         let tokens = tokenize(bad).unwrap();
         let mut p = Parser::new(tokens, bad);
         assert!(p.parse_program().is_err(), "approx+exact must be rejected");
+    }
+
+    #[test]
+    fn parallel_foreach_parses_as_standalone_iteration() {
+        let src = "defn f() -> Int {
+            let acc: Int = 0;
+            parallel k in 0..4 { acc = acc + k; };
+            term acc;
+        };";
+        let tokens = tokenize(src).unwrap();
+        let mut p = Parser::new(tokens, src);
+        let program = p.parse_program().unwrap();
+        let crate::ast::TopLevel::Definition(d) = &program[0] else {
+            panic!("expected defn");
+        };
+        let stmt = d.body.iter().find(|s| matches!(s, Statement::Foreach { .. })).unwrap();
+        let crate::ast::Statement::Foreach { modifiers, .. } = stmt else {
+            unreachable!();
+        };
+        assert!(modifiers.iter().any(|m| m.name == "parallel"));
+        // `parallel` is a standalone keyword, not `parallel foreach`.
+        let rendered = format!("{stmt}");
+        assert!(rendered.contains("parallel(k in 0..4)"), "display: {rendered}");
+        assert!(!rendered.contains("parallel foreach"), "display: {rendered}");
+    }
+
+    #[test]
+    fn parallel_cannot_be_combined_with_foreach_modifiers() {
+        for prefix in ["seq", "exact", "approx"] {
+            let src = format!(
+                "defn f() -> Int {{ let acc: Int = 0; {prefix} parallel k in 0..4 {{ acc = acc + k; }}; term acc; }};"
+            );
+            let tokens = tokenize(&src).unwrap();
+            let mut p = Parser::new(tokens, &src);
+            assert!(
+                p.parse_program().is_err(),
+                "`{prefix} parallel` must be rejected: parallel is standalone"
+            );
+        }
     }
 
     #[test]

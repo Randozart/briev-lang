@@ -141,7 +141,7 @@ impl<'a> Parser<'a> {
             Some(Token::Test) => self.parse_test_block(),
             // Script control flow uses the ordinary statement grammar. A
             // static law still starts with `hold`.
-            Some(Token::When | Token::Foreach | Token::EndProgram) => self
+            Some(Token::When | Token::Foreach | Token::Parallel | Token::EndProgram) => self
                 .parse_statement()
                 .map(|stmt| TopLevel::Statement(Box::new(stmt))),
             Some(Token::Seq | Token::Approx | Token::Exact)

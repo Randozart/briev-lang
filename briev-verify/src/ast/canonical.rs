@@ -706,13 +706,13 @@ fn format_stmt_into(stmt: &Statement, out: &mut String, level: usize) {
             modifiers,
             ..
         } => {
-            let prefix: String = modifiers.iter().map(|m| format!("{} ", m.name)).collect();
-            format_braced(
-                out,
-                level,
-                &format!("{}foreach({} in {}) {{", prefix, item, list),
-                body,
-            );
+            let head = if modifiers.iter().any(|m| m.name == "parallel") {
+                format!("parallel({} in {}) {{", item, list)
+            } else {
+                let prefix: String = modifiers.iter().map(|m| format!("{} ", m.name)).collect();
+                format!("{}foreach({} in {}) {{", prefix, item, list)
+            };
+            format_braced(out, level, &head, body);
         }
         Statement::Block(body) => format_braced(out, level, "{", body),
         Statement::SyncBlock(body) => format_braced(out, level, "sync {", body),

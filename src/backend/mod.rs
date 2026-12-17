@@ -183,6 +183,12 @@ pub struct AnalysisResults {
     /// the PER-COLLECTION tag table — never the global per-trait set.
     pub dyn_collection_info:
         std::collections::HashMap<String, crate::analysis::dyn_concrete_sets::DynCollectionInfo>,
+    /// 2026-12-17 (issue #301): frontend proof for `parallel` foreach loops.
+    /// The LLVM emitter consumes `facts_for` to decide whether the loop's
+    /// state/global memory accesses may be covered by one LLVM access group
+    /// and `llvm.loop.parallel_accesses`. Cloned bodies fall back to
+    /// `inspect_loop` with the same environment.
+    pub parallel_loops: crate::analysis::parallel_loop::ParallelLoopAnalysis,
     /// 2026-11-05 (H4.1): the typed HIR for the post-desugar program. Built
     /// once here; the default path verifies it and (in later H4 slices)
     /// selects the HIR-driven emission family. Inert until then: emission
@@ -766,6 +772,9 @@ fn analyze_program_with_prepared_hir(
         &mut destination_ownership.generalized,
         &loop_shapes,
     );
+    // 2026-12-17 (issue #301): compute once in the frontend; the LLVM emitter
+    // only consumes the result (or the same proof for a cloned body).
+    let parallel_loops = crate::analysis::parallel_loop::analyze(items);
     AnalysisResults {
         overwrite_loops,
         reclamation,
@@ -848,6 +857,7 @@ fn analyze_program_with_prepared_hir(
         },
         defn_liveness,
         dyn_collection_info,
+        parallel_loops,
         hir,
     }
 }

@@ -16,8 +16,8 @@ impl LlvmBackend {
         if self.ctx.overwrite_loops.is_empty() || self.ctx.int_bits != 64 || index == 0 {
             return false;
         }
-        let Statement::Foreach {
-            item, list, body, ..
+        let loop_stmt @ Statement::Foreach {
+            item, list, body, modifiers, ..
         } = &txn.body[index]
         else {
             return false;
@@ -34,12 +34,18 @@ impl LlvmBackend {
         let value = self.emit_expr(out, &Expr::Identifier(p.receiver.clone()), "  ");
         let address = self.fun.gen_reg();
         self.inttoptr_word(out, "  ", &address, &value.name);
+        let mod_names: Vec<String> =
+            modifiers.iter().map(|m| m.name.clone()).collect();
         emit_foreach_statement(
             self,
             out,
             "  ",
-            item,
-            list,
+            super::emit_stmt::ForeachMeta {
+                item,
+                list,
+                stmt: loop_stmt,
+                modifiers: &mod_names,
+            },
             ForeachBody::Overwrite(body, address),
         );
         true

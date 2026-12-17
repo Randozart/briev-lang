@@ -133,6 +133,7 @@ would break every supervisor.
 |---|---|
 | `match` | Pattern match |
 | `foreach` | Iteration — paren form `foreach (x in list)` deprecated (§13) |
+| `parallel` | Standalone iteration licence (`parallel item in list { ... }`): proven independent maps get LLVM loop/access-group metadata; float folds get reassociation |
 | `break` | Exit nearest foreach |
 | `hold` | Static obligation law (`hold G { facts }`); `obj`/`type` bodies and top level; `hold G { … } through Type;` for a conditional mechanism |
 | `test` | Top-level test block: `test domain { … };` (typecheck-only; reference interpreter runs it) |
@@ -511,7 +512,7 @@ variable; v1 Int-only, plan `2026-10-01-atomic-element-rmw.md`):
 
 All ordinary lowercase keywords (no `#`), prefix-position, intent-bearing.
 
-`seq` `approx` `exact` `vol` `pack` `async` `sync<group>` `atomic` `union` `trap` `halt`
+`seq` `parallel` `approx` `exact` `vol` `pack` `async` `sync<group>` `atomic` `union` `trap` `halt`
 
 Supporting markers: `box` `spill` (spawn storage), `mem` `reg` (array-lowering
 pins), `coll` (collection), `out` (liveness root), `accel` (GPU deferral),

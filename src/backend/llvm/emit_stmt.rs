@@ -9,7 +9,9 @@ use crate::ast::top::StmtMatchArm;
 use crate::ast::{Expr, Statement, Type};
 use crate::backend::llvm::{
     LlvmBackend, TypedRegister,
+    context::FloatLicence,
     emit_expr::{ArgsView, ExprView, StructImageKey, member_briev_name},
+    parallel_loop_emit,
 };
 use std::fmt::Write;
 
@@ -847,10 +849,27 @@ pub fn emit_statement(
         // RANGES (`0..n` / `0..=n`) as a counted loop; collections (List /
         // Data / vector fields) are the interpreter reference today and a
         // codegen follow-up (hard error here, no silent wrongness).
-        Statement::Foreach {
-            item, list, body, ..
+        stmt @ Statement::Foreach {
+            item,
+            list,
+            body,
+            modifiers,
+            ..
         } => {
-            emit_foreach_statement(backend, out, indent, item, list, ForeachBody::Ast(body));
+            let mod_names: Vec<String> =
+                modifiers.iter().map(|m| m.name.clone()).collect();
+            emit_foreach_statement(
+                backend,
+                out,
+                indent,
+                ForeachMeta {
+                    item,
+                    list,
+                    stmt,
+                    modifiers: &mod_names,
+                },
+                ForeachBody::Ast(body),
+            );
             TypedRegister {
                 name: backend.fun.gen_reg(),
                 ty: Type::void(),
@@ -2023,14 +2042,65 @@ pub(crate) enum ForeachBody<'a> {
     },
 }
 
+impl<'a> ForeachBody<'a> {
+    fn ast_body(&self) -> &'a [Statement] {
+        match self {
+            ForeachBody::Ast(body) | ForeachBody::Overwrite(body, _) => body,
+            ForeachBody::Hir { ast, .. } => ast,
+        }
+    }
+}
+
+/// Source-level foreach metadata carried beside the emitter's borrowed body.
+/// Grouping these keeps `emit_foreach_statement` within the repository's
+/// six-parameter contract while preserving the existing body witness.
+pub(crate) struct ForeachMeta<'a> {
+    pub item: &'a str,
+    pub list: &'a Expr,
+    pub stmt: &'a Statement,
+    pub modifiers: &'a [String],
+}
+
 pub(crate) fn emit_foreach_statement(
     backend: &mut LlvmBackend,
     out: &mut String,
     indent: &str,
-    item: &str,
-    list: &Expr,
+    meta: ForeachMeta<'_>,
     body: ForeachBody<'_>,
 ) {
+    let ForeachMeta {
+        item,
+        list,
+        stmt: loop_stmt,
+        modifiers,
+    } = meta;
+    // 2026-12-17 (issue #301): a `parallel` loop licenses reassociation of
+    // float arithmetic in its body (implies approx), while `seq`/`exact`
+    // override an enclosing node's approx. A loop with no numeric/scheduling
+    // modifier inherits the enclosing callable's licence, not a transient
+    // outer loop's licence.
+    let saved_licence = backend.fun.float_licence;
+    let has_loop_licence = modifiers
+        .iter()
+        .any(|m| matches!(m.as_str(), "seq" | "exact" | "approx" | "parallel"));
+    let is_parallel = modifiers.iter().any(|m| m == "parallel");
+    let is_seq = modifiers.iter().any(|m| m == "seq");
+    backend.fun.float_licence = if has_loop_licence {
+        FloatLicence::from_names(modifiers.iter())
+    } else {
+        backend.fun.callable_float_licence
+    };
+    let parallel_facts = if is_parallel {
+        parallel_loop_emit::facts_for(
+            &backend.ctx,
+            loop_stmt,
+            item,
+            list,
+            body.ast_body(),
+        )
+    } else {
+        Default::default()
+    };
     // 2026-08-07 (Phase 7): loop-carried locals — a register-bound let
     // (e.g. `acc`) assigned in the body would read its STALE initial
     // register every iteration (the body IR is emitted once; runtime
@@ -2282,6 +2352,7 @@ pub(crate) fn emit_foreach_statement(
         .ok();
     }
     writeln!(out, "{}{}:", indent, body_lbl).ok();
+    let body_start = out.len();
     if publication.is_some() {
         writeln!(out, "{indent}; briev.overwrite.enter {label_n}").ok();
     }
@@ -2547,54 +2618,76 @@ pub(crate) fn emit_foreach_statement(
     backend.fun.let_bindings.remove(item);
     backend.fun.let_binding_types.remove(item);
     backend.fun.let_original_types.remove(item);
+    let loop_metadata = if !backend.fun.terminated && (is_parallel || is_seq) {
+        let access_group = if is_parallel && parallel_facts.memory_parallel {
+            let group = parallel_loop_emit::allocate_access_group(backend);
+            parallel_loop_emit::tag_body_accesses(
+                out,
+                body_start,
+                group,
+                &backend.ctx.parallel_loops.env,
+            );
+            Some(group)
+        } else {
+            None
+        };
+        // `parallel` licenses LLVM vectorization/reordering; `seq` suppresses
+        // it. The access group is present only when the frontend proved the
+        // loop's state/global memory independent across iterations.
+        Some(parallel_loop_emit::allocate_loop_metadata(
+            backend,
+            is_parallel,
+            access_group,
+        ))
+    } else {
+        None
+    };
     if !backend.fun.terminated {
         // 2026-08-14 (String unification): the `String` decode lane
         // advanced the byte-offset slot IN PLACE — re-storing `cur + 1`
         // would clobber the advance (and re-loop forever). Skip the
         // store and branch straight back.
         if matches!(iter, IterKind::String { .. }) {
-            writeln!(out, "{}br label %{}", indent, header).ok();
-            writeln!(out, "{}{}:", indent, end_lbl).ok();
-            backend.fun.terminated = false;
-            return;
-        }
-        if let Some(address) = &publication {
-            writeln!(out, "{indent}; briev.overwrite.advance {label_n} {address}").ok();
-        }
-        let next = if let IterKind::Tier1Cursor { list, .. } = &iter {
-            // 2026-08-12 (Iterable protocol, Tier 1): advance the
-            // cursor via the collection's `op Step(cur)` member.
-            let cur_tmp = "__foreach_cur".to_string();
-            backend
-                .fun
-                .let_bindings
-                .insert(cur_tmp.clone(), cur.clone());
-            backend
-                .fun
-                .let_binding_types
-                .insert(cur_tmp.clone(), Type::int());
-            backend
-                .fun
-                .let_original_types
-                .insert(cur_tmp.clone(), Type::int());
-            let arg = Expr::Identifier(cur_tmp);
-            let out_tmp = backend.fun.gen_reg();
-            let step = backend.emit_method_call(
-                out,
-                &out_tmp,
-                ExprView::Ast(list),
-                "Step",
-                ArgsView::Ast(&[arg]),
-                indent,
-            );
-            step.name
+            write_foreach_backedge(out, indent, &header, loop_metadata);
         } else {
-            let n = backend.fun.gen_reg();
-            writeln!(out, "{}{} = add {} {}, 1", indent, n, slot_ty, cur).ok();
-            n
-        };
-        writeln!(out, "{}store {} {}, ptr {}", indent, slot_ty, next, slot).ok();
-        writeln!(out, "{}br label %{}", indent, header).ok();
+            if let Some(address) = &publication {
+                writeln!(out, "{indent}; briev.overwrite.advance {label_n} {address}").ok();
+            }
+            let next = if let IterKind::Tier1Cursor { list, .. } = &iter {
+                // 2026-08-12 (Iterable protocol, Tier 1): advance the
+                // cursor via the collection's `op Step(cur)` member.
+                let cur_tmp = "__foreach_cur".to_string();
+                backend
+                    .fun
+                    .let_bindings
+                    .insert(cur_tmp.clone(), cur.clone());
+                backend
+                    .fun
+                    .let_binding_types
+                    .insert(cur_tmp.clone(), Type::int());
+                backend
+                    .fun
+                    .let_original_types
+                    .insert(cur_tmp.clone(), Type::int());
+                let arg = Expr::Identifier(cur_tmp);
+                let out_tmp = backend.fun.gen_reg();
+                let step = backend.emit_method_call(
+                    out,
+                    &out_tmp,
+                    ExprView::Ast(list),
+                    "Step",
+                    ArgsView::Ast(&[arg]),
+                    indent,
+                );
+                step.name
+            } else {
+                let n = backend.fun.gen_reg();
+                writeln!(out, "{}{} = add {} {}, 1", indent, n, slot_ty, cur).ok();
+                n
+            };
+            writeln!(out, "{}store {} {}, ptr {}", indent, slot_ty, next, slot).ok();
+            write_foreach_backedge(out, indent, &header, loop_metadata);
+        }
     }
     writeln!(out, "{}{}:", indent, end_lbl).ok();
     if publication.is_some() {
@@ -2611,8 +2704,25 @@ pub(crate) fn emit_foreach_statement(
     // `when`-guard countdown still prints correct sums (the trailing 0
     // from a non-converging `node fin` is pre-existing baseline
     // behavior).
+    backend.fun.float_licence = saved_licence;
     backend.fun.cur_block = Some(end_lbl.clone());
     backend.fun.terminated = false;
+}
+
+fn write_foreach_backedge(
+    out: &mut String,
+    indent: &str,
+    header: &str,
+    loop_metadata: Option<usize>,
+) {
+    match loop_metadata {
+        Some(md) => {
+            writeln!(out, "{indent}br label %{header}, !llvm.loop !{md}").ok();
+        }
+        None => {
+            writeln!(out, "{indent}br label %{header}").ok();
+        }
+    }
 }
 
 /// 2026-11-05 (H4 slice D): the AST Assign arm, extracted verbatim with a

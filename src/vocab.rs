@@ -142,6 +142,10 @@ impl LanguageVocab {
                 kw("approx", VocabStatus::Canonical, KeywordContext::Modifier),
                 kw("exact", VocabStatus::Canonical, KeywordContext::Modifier),
                 kw("seq", VocabStatus::Canonical, KeywordContext::Modifier),
+                // 2026-12-17 (parallel-foreach): `parallel` is a standalone
+                // iteration keyword, sibling of `foreach`, licensing the
+                // compiler to reorder/vectorize/parallelize its iterations.
+                kw("parallel", VocabStatus::Canonical, KeywordContext::Statement),
                 // 2026-08-13 (layout-keywords plan): `pack` — bit-contiguous,
                 // zero-padding struct modifier (`pack struct`). Disclosed, like
                 // `seq`; never a speed win over the default representation.

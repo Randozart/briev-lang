@@ -156,6 +156,12 @@ pub struct ReductionInfo {
     /// The fold's own `exact` declaration (pins this fold's sequential
     /// evaluation; overrides a node-level `approx`).
     pub foreach_exact: bool,
+    /// 2026-12-17 (parallel-foreach): the matched foreach is the standalone
+    /// `parallel` keyword. The author asserts iteration order is not
+    /// observable; for a float fold this implies `approx` (reassociation is
+    /// licensed) and suppresses a `seq` pin. Int folds are already exact in
+    /// any order.
+    pub foreach_parallel: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +239,7 @@ impl ReductionInfo {
             seq: false,
             foreach_approx: false,
             foreach_exact: false,
+            foreach_parallel: false,
         }
     }
 }
@@ -250,11 +257,11 @@ pub struct AccelEntry {
 /// State-field facts extracted from the program.
 pub(crate) struct ProgramInfo {
     /// All state field names (scalar + array).
-    state_fields: HashSet<String>,
+    pub(crate) state_fields: HashSet<String>,
     /// Array state field name → its full `Type::Vector` type.
     pub(crate) array_types: HashMap<String, Type>,
     /// `const Name = expr;` values (compile-time).
-    consts: HashMap<String, Expr>,
+    pub(crate) consts: HashMap<String, Expr>,
     /// `const Name: Type = ...;` declared types.
     const_types: HashMap<String, Type>,
 }
@@ -987,6 +994,7 @@ fn detect_row_softmax(stmts: &[Statement], _index_var: &str) -> Option<Reduction
         seq: false,
         foreach_approx: false,
         foreach_exact: false,
+        foreach_parallel: false,
     })
 }
 
@@ -1270,6 +1278,7 @@ fn detect_reduction(stmts: &[Statement], index_var: &str) -> Option<ReductionInf
         let seq = modifiers.iter().any(|m| m.name == "seq");
         let foreach_approx = modifiers.iter().any(|m| m.name == "approx");
         let foreach_exact = modifiers.iter().any(|m| m.name == "exact");
+        let foreach_parallel = modifiers.iter().any(|m| m.name == "parallel");
         let Expr::Range { end, .. } = list.as_ref() else {
             continue;
         };
@@ -1347,6 +1356,7 @@ fn detect_reduction(stmts: &[Statement], index_var: &str) -> Option<ReductionInf
             seq,
             foreach_approx,
             foreach_exact,
+            foreach_parallel,
         });
     }
     None
@@ -1394,6 +1404,7 @@ fn classify_idiom_fold(stmts: &[Statement]) -> FoldClass {
         let seq = modifiers.iter().any(|m| m.name == "seq");
         let foreach_approx = modifiers.iter().any(|m| m.name == "approx");
         let foreach_exact = modifiers.iter().any(|m| m.name == "exact");
+        let foreach_parallel = modifiers.iter().any(|m| m.name == "parallel");
         let Expr::Range { end, .. } = list.as_ref() else {
             continue;
         };
@@ -1460,6 +1471,7 @@ fn classify_idiom_fold(stmts: &[Statement]) -> FoldClass {
             seq,
             foreach_approx,
             foreach_exact,
+            foreach_parallel,
         });
     }
     FoldClass::NotFold
@@ -1634,26 +1646,36 @@ pub fn fold_idiom_outcome(shape: &KernelShape, items: &[TopLevel]) -> Result<(),
     }
     let is_float = !fold_buffer_is_int(items, &red.row_buf);
     if is_float {
-        // 2026-11-08 precedence (strongest pin first): `seq` (order
-        // observable) > per-fold `exact` > per-fold `approx` > node `exact`
-        // > node `approx` > precise default. A per-fold declaration
-        // overrides the node-level pair for THIS fold.
-        if red.seq {
-            return Err(FoldIdiomBlock::SeqPinned);
-        }
-        if red.foreach_exact {
-            return Err(FoldIdiomBlock::ExactPinned);
-        }
-        let node_licensed = shape.approx_declared && !shape.exact_declared;
-        if !(red.foreach_approx || node_licensed) {
-            return Err(if shape.exact_declared {
-                FoldIdiomBlock::ExactPinned
-            } else {
-                FoldIdiomBlock::FloatUnlicensed
-            });
-        }
+        check_float_fold_license(shape, red)?;
     }
     Ok(())
+}
+
+/// Numeric licence gate for a float fold (SPEC §2.4, §11.4).
+fn check_float_fold_license(
+    shape: &KernelShape,
+    red: &ReductionInfo,
+) -> Result<(), FoldIdiomBlock> {
+    // 2026-11-08 precedence (strongest pin first): `seq` (order observable) >
+    // per-fold `exact` > per-fold `approx` > node `exact` > node `approx` >
+    // precise default. 2026-12-17 (parallel-foreach): `parallel` implies
+    // `approx` and suppresses the `seq` pin; a contradiction with `seq`/`exact`
+    // is already rejected by the parser.
+    if red.seq && !red.foreach_parallel {
+        return Err(FoldIdiomBlock::SeqPinned);
+    }
+    if red.foreach_exact && !red.foreach_parallel {
+        return Err(FoldIdiomBlock::ExactPinned);
+    }
+    let node_licensed = shape.approx_declared && !shape.exact_declared;
+    if red.foreach_approx || red.foreach_parallel || node_licensed {
+        return Ok(());
+    }
+    Err(if shape.exact_declared {
+        FoldIdiomBlock::ExactPinned
+    } else {
+        FoldIdiomBlock::FloatUnlicensed
+    })
 }
 
 /// The full W3/W3.1 lane predicate: structure + geometry + numeric license.
@@ -3647,6 +3669,7 @@ mod fold_idiom_tests {
                 seq: false,
                 foreach_approx: false,
                 foreach_exact: false,
+                foreach_parallel: false,
             }),
             deferred_normalize: None,
             idiom_lane: false,
@@ -3939,6 +3962,38 @@ mod fold_idiom_tests {
             FoldIdiomBlock::FloatUnlicensed,
         ] {
             assert!(!b.describe().is_empty());
+        }
+    }
+
+    /// 2026-12-17 (parallel-foreach): a `parallel` fold is an implicit
+    /// `approx` licence and suppresses the seq pin. Int folds were already
+    /// order-independent; parallel must keep both kinds licensed.
+    #[test]
+    fn parallel_licenses_the_float_fold_lane() {
+        for kind in FOLD_KINDS {
+            let mut shape = fold_shape_flags(kind, Expr::Decimal(1024), false, false);
+            shape.reduction.as_mut().unwrap().foreach_parallel = true;
+            assert!(
+                fold_idiom_lane(&shape, &int_buffer_items(Type::float())),
+                "{kind:?}: parallel float fold must license reassociation"
+            );
+            assert!(fold_idiom_lane(&shape, &int_buffer_items(Type::int())));
+        }
+    }
+
+    #[test]
+    fn parallel_suppresses_the_seq_pin() {
+        for kind in FOLD_KINDS {
+            let mut shape = fold_shape_flags(kind, Expr::Decimal(1024), false, false);
+            {
+                let red = shape.reduction.as_mut().unwrap();
+                red.foreach_parallel = true;
+                red.seq = true;
+            }
+            assert!(
+                fold_idiom_lane(&shape, &int_buffer_items(Type::float())),
+                "{kind:?}: parallel must suppress the seq pin"
+            );
         }
     }
 }

@@ -18,6 +18,7 @@ mod logical;
 pub mod loop_engine;
 pub mod normalizer;
 mod overwrite_loop;
+mod parallel_loop_emit;
 mod reclamation;
 pub mod strategy;
 mod tuple_values;
@@ -3817,6 +3818,9 @@ impl LlvmBackend {
         // overrides: the shim exports plain txns/defns as ABI symbols, so
         // every callable is live there.
         self.ctx.live_defns = analysis.defn_liveness.live.clone();
+        // 2026-12-17 (issue #301): frontend-proven parallel-loop facts for the
+        // LLVM foreach emitter. Cloned bodies fall back to the same env.
+        self.ctx.parallel_loops = analysis.parallel_loops.clone();
         // 2026-10-17 (liveness fixpoint): union the roots derived from
         // PREVIOUS rounds' emitted-but-unrooted calls — round N's emission
         // gates see original ∪ derived.
@@ -9017,8 +9021,10 @@ impl LlvmBackend {
         self.fun.txn_name = name.to_string();
         // SPEC §2.4: the internal fold re-emits this txn's body, so it carries
         // the txn's numeric licence (a folded `approx` sum must stay licensed).
-        self.fun.float_licence = crate::backend::llvm::context::FloatLicence::from_names(
-            txn.modifiers.iter().map(|m| m.name.as_str()),
+        self.fun.set_callable_float_licence(
+            crate::backend::llvm::context::FloatLicence::from_names(
+                txn.modifiers.iter().map(|m| m.name.as_str()),
+            ),
         );
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         self.fun.ssa_old_int_regs.clear();

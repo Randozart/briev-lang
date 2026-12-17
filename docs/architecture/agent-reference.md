@@ -410,6 +410,7 @@ are **prefix** (`async node`; `node async` is rejected). See
 | `seq struct Name` | declared field layout preserved — `apply_field_modes` does not reorder/compact/eliminate |
 | `seq txn foo` / `seq node foo` | sequential dispatch — never the parallel reactor |
 | `seq Int[N]` / `seq foreach` | sequential access — `!llvm.loop.vectorize.enable = false` |
+| `parallel item in ...` | standalone iteration licence (not a modifier): proven independent maps get `llvm.loop.parallel_accesses`; float folds get `reassoc contract` |
 | `vol let x` | every access is `load volatile`/`store volatile` |
 | `out defn foo` / `out node foo` / `out txn foo` | the callable's calls are liveness roots — the compiler must not eliminate them (the stdlib-side twin of the intrinsic `observable: true` flag); the body is still fully optimized, only the call boundary survives. Direct-only: a pure function calling an `out` function is not itself pinned. |
 | `out let x` | the variable's reads/writes are liveness roots (never eliminated); does NOT force volatile memory semantics. `vol` implies `out`; `out vol let x` is legal. |

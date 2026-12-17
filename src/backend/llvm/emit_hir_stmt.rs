@@ -724,9 +724,10 @@ fn emit_foreach_statement_hir(
     // (no reconstruction); the pair check runs BEFORE the helper emits
     // (carrier allocas come first), so None falls back cleanly.
     if let HirStmtKind::Foreach { item, body, .. } = &stmt.kind {
-        let Some(Statement::Foreach {
+        let Some(loop_stmt @ Statement::Foreach {
             list: ast_list,
             body: ast_body,
+            modifiers: ast_modifiers,
             ..
         }) = ast
         else {
@@ -735,12 +736,18 @@ fn emit_foreach_statement_hir(
         if !pair_counts_ok(backend, body, ast_body) {
             return None;
         }
+        let mod_names: Vec<String> =
+            ast_modifiers.iter().map(|m| m.name.clone()).collect();
         super::emit_stmt::emit_foreach_statement(
             backend,
             out,
             indent,
-            item,
-            ast_list,
+            super::emit_stmt::ForeachMeta {
+                item,
+                list: ast_list,
+                stmt: loop_stmt,
+                modifiers: &mod_names,
+            },
             super::emit_stmt::ForeachBody::Hir {
                 hir: body,
                 ast: ast_body,
