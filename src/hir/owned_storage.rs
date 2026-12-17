@@ -2182,6 +2182,53 @@ fn collect_let_names(stmts: &[HirStmt], out: &mut HashSet<String>) {
     }
 }
 
+/// Ownership state after a path that may not execute.
+struct OptionalPathOwnership<'a> {
+    owned: &'a HashMap<String, OwnKind>,
+    fresh: &'a HashMap<String, bool>,
+    sel_results: &'a HashSet<String>,
+    path: &'a str,
+}
+
+/// Merge ownership through a path that may not execute: a `when` with no
+/// `else`, or a `foreach` with zero iterations. Only a name already owned
+/// before the construct and still owned on the body path is definitely owned
+/// after it. A name first owned inside the body is not promoted to an
+/// unconditional release: that would free a static or borrowed value on the
+/// path that skipped the body. Record the conservative leak as an undecided
+/// owner instead.
+fn merge_optional_path_ownership(
+    owned: &mut HashMap<String, OwnKind>,
+    fresh_vars: &mut HashMap<String, bool>,
+    sel_results: &mut HashSet<String>,
+    inner: OptionalPathOwnership<'_>,
+    ctx: &mut Pass<'_>,
+) {
+    for name in inner.owned.keys() {
+        if !owned.contains_key(name) {
+            ctx.events.push(OwnedEvent {
+                function: ctx.function.clone(),
+                name: name.clone(),
+                kind: OwnedEventKind::UndecidedInit(format!(
+                    "value is owned only when {} executes",
+                    inner.path
+                )),
+            });
+        }
+    }
+    // Keep only names owned on both incoming paths. The map already holds
+    // their storage kinds; do not add names that exist only in `inner`.
+    owned.retain(|name, _| inner.owned.contains_key(name));
+    // Freshness must hold on both paths as well. Intersecting with the old
+    // value prevents a conditionally fresh binding from authorising a later
+    // release of the path that still holds static storage.
+    for (name, fresh) in fresh_vars.iter_mut() {
+        let after = inner.fresh.get(name).copied().unwrap_or(false);
+        *fresh = *fresh && after;
+    }
+    sel_results.retain(|name| inner.sel_results.contains(name));
+}
+
 fn rewrite_list(
     stmts: &[HirStmt],
     owned: &mut HashMap<String, OwnKind>,
@@ -2730,7 +2777,6 @@ fn rewrite_list(
             }
             HirStmtKind::Guarded(cond, body) => {
                 uses(cond, owned, ctx);
-                let before: HashSet<String> = owned.keys().cloned().collect();
                 let mut inner = owned.clone();
                 let mut inner_fresh = fresh_vars.clone();
                 let mut inner_sel = sel_results.clone();
@@ -2742,14 +2788,18 @@ fn rewrite_list(
                     ctx,
                     false,
                 );
-                sel_results.extend(inner_sel);
-                for n in before {
-                    if !inner.contains_key(&n) {
-                        owned.remove(&n);
-                    }
-                }
-                owned.extend(inner);
-                *fresh_vars = inner_fresh;
+                merge_optional_path_ownership(
+                    owned,
+                    fresh_vars,
+                    sel_results,
+                    OptionalPathOwnership {
+                        owned: &inner,
+                        fresh: &inner_fresh,
+                        sel_results: &inner_sel,
+                        path: "the guarded branch",
+                    },
+                    ctx,
+                );
                 *body = new_body;
                 out.push(s);
             }
@@ -2782,7 +2832,6 @@ fn rewrite_list(
             }
             HirStmtKind::Foreach { list, body, .. } => {
                 uses(list, owned, ctx);
-                let before: HashSet<String> = owned.keys().cloned().collect();
                 let mut inner = owned.clone();
                 let mut inner_fresh = fresh_vars.clone();
                 let mut inner_sel = sel_results.clone();
@@ -2794,14 +2843,18 @@ fn rewrite_list(
                     ctx,
                     false,
                 );
-                sel_results.extend(inner_sel);
-                for n in before {
-                    if !inner.contains_key(&n) {
-                        owned.remove(&n);
-                    }
-                }
-                owned.extend(inner);
-                *fresh_vars = inner_fresh;
+                merge_optional_path_ownership(
+                    owned,
+                    fresh_vars,
+                    sel_results,
+                    OptionalPathOwnership {
+                        owned: &inner,
+                        fresh: &inner_fresh,
+                        sel_results: &inner_sel,
+                        path: "the loop body",
+                    },
+                    ctx,
+                );
                 *body = new_body;
                 out.push(s);
             }
@@ -5232,6 +5285,67 @@ defn consume(p: Int) [p >= 0][term >= 0] -> Int {
             vec![Type::int()]
         )));
         assert!(!is_string_abi(&Type::int()));
+    }
+
+    #[test]
+    fn conditional_fresh_string_is_not_released_unconditionally() {
+        let program = annotated(
+            r#"
+defn slen(s: String) -> Int { term s::Length; };
+defn check(flag: Bool) -> Int {
+    let text: String = "";
+    when flag { text = (5 + 1) as String; };
+    let n: Int = slen(text);
+    term n;
+};
+"#,
+        );
+        let events = memcheck_owned(&program, &HashMap::new());
+        let mut rewritten = program;
+        insert_releases(&mut rewritten, &HashMap::new());
+        let check = rewritten
+            .callables
+            .iter()
+            .find(|c| c.name == "check")
+            .expect("check");
+        assert!(
+            !has_free(check, "text"),
+            "a conditional owner must not be released after the guard: {check:?}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e.function == "check"
+                    && e.name == "text"
+                    && matches!(e.kind, OwnedEventKind::UndecidedInit(_))
+            }),
+            "the path-dependent owner must stay visible as an undecided event: {events:?}"
+        );
+    }
+
+    #[test]
+    fn loop_body_fresh_string_is_not_released_unconditionally() {
+        let program = annotated(
+            r#"
+defn slen(s: String) -> Int { term s::Length; };
+defn check(xs: List<Int>) -> Int {
+    let text: String = "";
+    foreach x in xs { text = (x + 1) as String; };
+    let n: Int = slen(text);
+    term n;
+};
+"#,
+        );
+        let mut rewritten = program;
+        insert_releases(&mut rewritten, &HashMap::new());
+        let check = rewritten
+            .callables
+            .iter()
+            .find(|c| c.name == "check")
+            .expect("check");
+        assert!(
+            !has_free(check, "text"),
+            "a zero-trip loop must not leave an unconditional release: {check:?}"
+        );
     }
 
     #[test]

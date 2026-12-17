@@ -516,3 +516,58 @@ fn a_coll_refinement_cannot_be_declared() {
         combined(&out)
     );
 }
+
+/// 2026-12-17: a local initialized to static storage and assigned a fresh
+/// String on a guard path may hold either storage at function exit. The
+/// ownership pass must not promote the branch-local owner to an unconditional
+/// release; doing so calls `free` on a `.rodata` pointer when the guard is
+/// false (`WebHeap.free: Invalid allocation pointer` in the browser).
+#[test]
+fn conditional_string_owner_is_not_freed_unconditionally() {
+    let dir = std::env::temp_dir().join(format!(
+        "escape_free_conditional_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    let source = dir.join("conditional_owned.bv");
+    std::fs::write(
+        &source,
+        r#"
+defn slen(s: String) -> Int { term s::Length; };
+defn check(flag: Bool) -> Int {
+    let text: String = "";
+    when flag { text = (5 + 1) as String; };
+    let n: Int = slen(text);
+    term n;
+};
+"#,
+    )
+    .expect("write fixture");
+    let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args([
+            "build",
+            &source.to_string_lossy(),
+            "--llvm",
+            "--keep-all-defns",
+            "--out",
+        ])
+        .arg(&dir)
+        .output()
+        .expect("spawn brievc");
+    assert!(
+        out.status.success(),
+        "conditional-owner fixture failed to compile:\n{}",
+        combined(&out)
+    );
+    let ir = std::fs::read_to_string(dir.join("conditional_owned.ll")).expect("read LLVM IR");
+    let signature = ir.find("@check(").expect("check must be emitted");
+    let start = ir[..signature].rfind("define ").expect("define start");
+    let end = ir[start..].find("\n}").expect("body close") + start;
+    let body = &ir[start..end];
+    assert!(
+        !body.contains("call void @free"),
+        "a conditional String owner must not be freed unconditionally:\n{body}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

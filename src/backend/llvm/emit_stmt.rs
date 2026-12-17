@@ -3549,7 +3549,12 @@ pub(crate) fn emit_assign_statement(
             // site whose `contains_key` gate silently DROPPED the
             // `stdout_buf = Alloc#(...)` seed in the first plain run;
             // R1 in the protocol's risk register).
-            if backend.ctx.plain_lets.contains(name) {
+            // A bound local/parameter shadows a same-named global storage
+            // slot. Read emission already honours that lexical rule; writes
+            // must too, or a pure defn emits a `%state` store without a state
+            // parameter (invalid IR) and a txn silently mutates the wrong slot.
+            let shadowed_by_local = backend.fun.let_bindings.contains_key(name);
+            if !shadowed_by_local && backend.ctx.plain_lets.contains(name) {
                 // 2026-11-03 (Proof 3 condition 2): plain globals are
                 // longer-lived than the producing frame — own the image.
                 let owned = own_enum_for_state(backend, out, indent, &val.ty.clone(), &val);
@@ -3564,7 +3569,7 @@ pub(crate) fn emit_assign_statement(
                     ty: Type::void(),
                 };
             }
-            if backend.ctx.field_index_map.contains_key(name) {
+            if !shadowed_by_local && backend.ctx.field_index_map.contains_key(name) {
                 // 2026-08-22 (Phase 3b): a structural-sum FIELD stores
                 // the tagged handle — box a member value at the seam.
                 let fidx = *backend.ctx.field_index_map.get(name).unwrap();

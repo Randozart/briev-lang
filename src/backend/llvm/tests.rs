@@ -16161,3 +16161,42 @@ fn a_previous_epoch_record_is_invisible_to_a_current_epoch_read() {
         "the any-epoch reader is gone; a name answers only for the body that minted it"
     );
 }
+
+/// 2026-12-17 (CORE-002 regression): a function-local write whose name matches
+/// a root state field must store into the local binding, not `%State`. The old
+/// field-first order emitted a `%state` store inside a stateless defn (invalid
+/// IR) and would have silently mutated the wrong slot inside a stateful one.
+#[test]
+fn test_local_let_write_shadows_state_field() {
+    let src = r#"
+let literal: String = "6";
+let done: Bool = false;
+defn compute() -> Int {
+    let literal: Int = 0;
+    when true { literal = 5; };
+    term literal;
+};
+node go [done == false][done == true] {
+    done = true;
+    let v: Int = compute();
+    term;
+};
+"#;
+    let items = parse_bv_source(src);
+    let mut backend = LlvmBackend::new();
+    let ir = backend.generate(&items, None);
+    let signature = ir.find("@compute(").expect("compute must be emitted");
+    let start = ir[..signature]
+        .rfind("define ")
+        .expect("compute definition start");
+    let end = ir[start..].find("\n}").expect("compute body closes") + start;
+    let body = &ir[start..end];
+    assert!(
+        !body.contains("%State"),
+        "a shadowed local write must never target state storage:\n{body}"
+    );
+    assert!(
+        body.contains("store i32") || body.contains("store i64"),
+        "the local write must still be emitted:\n{body}"
+    );
+}

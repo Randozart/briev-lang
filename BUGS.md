@@ -75,6 +75,28 @@ variable, and hash order selected different tails. The shared traversal
 now chooses the lexically first eligible write and orders equal-length
 chains by their callable names. Each analysis still extracts its own
 dependency facts.
+## 2026-12-17 — conditional ownership promoted to unconditional release
+
+A `when` with no `else` and a zero-trip `foreach` merged body ownership by
+union. A local bound to static storage and reassigned a fresh String inside
+the body was released unconditionally at scope exit; the skipped path called
+`free` on a `.rodata` pointer (`Invalid allocation pointer` in the browser
+`WebHeap.free`). Ownership, freshness and selector merges now intersect with
+the pre-branch state, and a holder first created inside the optional path is
+reported as `UndecidedInit` instead of becoming an unconditional release.
+
+Escape and retention summaries now also traverse `dest <- value`, `foreach`
+and `match`, so a value inserted into a returned container or stored through
+a loop propagates its parameter origins instead of losing them.
+
+## 2026-12-17 — local writes shadowed by root state fields
+
+LLVM assignment emission consulted root state fields before local bindings,
+although reads already honoured lexical shadowing. A local or parameter
+whose name matched a root state field wrote to `%State`; in a stateless
+`defn` that produced invalid IR (`use of undefined value '%state'`). Local
+bindings now take precedence for plain global and structural-sum field
+stores, matching the existing read rule.
 
 ## 2026-12-16 — Compare-and-swap failure ordering (#276)
 

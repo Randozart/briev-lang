@@ -400,6 +400,35 @@ fn note_call(
     }
 }
 
+/// Propagate parameter origins through `dest <- value`: inserting a value
+/// into a container keeps its origins attached to a local destination, while
+/// a state target or an untracked field/index immediately escapes them.
+fn record_arrow_assign(
+    stmt: &Statement,
+    aliases: &mut HashMap<String, HashSet<usize>>,
+    summaries: &HashMap<String, Vec<bool>>,
+    state_fields: &HashSet<String>,
+    escaped: &mut HashSet<usize>,
+) {
+    let Statement::ArrowAssign { target, value, .. } = stmt else {
+        return;
+    };
+    let bits = expr_alias_set(value, aliases, summaries, state_fields, escaped);
+    match target.as_deref() {
+        Some(Expr::Identifier(n)) if state_fields.contains(n) => escaped.extend(bits),
+        Some(Expr::Identifier(n)) => {
+            let mut target_bits = aliases.get(n).cloned().unwrap_or_default();
+            target_bits.extend(bits);
+            add_alias(aliases, n, target_bits);
+        }
+        Some(other) => {
+            let _ = expr_alias_set(other, aliases, summaries, state_fields, escaped);
+            escaped.extend(bits);
+        }
+        None => escaped.extend(bits),
+    }
+}
+
 fn stmt_aliases(
     stmt: &Statement,
     aliases: &mut HashMap<String, HashSet<usize>>,
@@ -429,6 +458,9 @@ fn stmt_aliases(
                 _ => escaped.extend(bits),
             }
         }
+        Statement::ArrowAssign { .. } => {
+            record_arrow_assign(stmt, aliases, summaries, state_fields, escaped);
+        }
         Statement::Term(Some(e)) | Statement::EndProgram(Some(e)) | Statement::Tail(e) => {
             let bits = expr_alias_set(e, aliases, summaries, state_fields, escaped);
             escaped.extend(bits);
@@ -451,6 +483,24 @@ fn stmt_aliases(
         | Statement::Mutex(body) => {
             for s in body {
                 stmt_aliases(s, aliases, summaries, state_fields, escaped);
+            }
+        }
+        Statement::Foreach { list, body, .. } => {
+            let _ = expr_alias_set(list, aliases, summaries, state_fields, escaped);
+            // A loop body may run repeatedly; two passes match Guarded's
+            // small fixpoint for loop-carried aliases.
+            for _ in 0..2 {
+                for s in body {
+                    stmt_aliases(s, aliases, summaries, state_fields, escaped);
+                }
+            }
+        }
+        Statement::Match { expr, arms } => {
+            let _ = expr_alias_set(expr, aliases, summaries, state_fields, escaped);
+            for arm in arms {
+                for s in &arm.body {
+                    stmt_aliases(s, aliases, summaries, state_fields, escaped);
+                }
             }
         }
         _ => {}
@@ -1531,6 +1581,44 @@ node entry [beginprogram][true] { Print#(make(16)); endprogram; };
             assert_eq!(*s, AllocStrategy::Malloc, "defn default → Malloc");
         }
     }
+
+    #[test]
+    fn arrow_assign_propagates_parameter_origin_to_returned_container() {
+        let items = parse_program(
+            r#"
+defn stash(s: Int) -> List<Int> {
+    let xs: List<Int> = [];
+    xs <- s;
+    term xs;
+};
+"#,
+        );
+        let summaries = summarize_escapes(&items);
+        assert_eq!(
+            summaries.get("stash"),
+            Some(&vec![true]),
+            "a value inserted into a returned container must escape: {summaries:?}"
+        );
+    }
+
+    #[test]
+    fn foreach_body_contributes_to_escape_summary() {
+        let items = parse_program(
+            r#"
+let sink: List<Int> = [];
+defn put(s: Int, xs: List<Int>) -> Int {
+    foreach x in xs { sink <- s; };
+    term 0;
+};
+"#,
+        );
+        let summaries = summarize_escapes(&items);
+        assert_eq!(
+            summaries.get("put"),
+            Some(&vec![true, false]),
+            "a state store inside foreach must mark only the stored param: {summaries:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2006,6 +2094,24 @@ fn retain_stmts(
                     _ => {}
                 }
             }
+            Statement::ArrowAssign { target, value, .. } => {
+                let bits = retain_of_expr(value, aliases, retains, state_fields, retained);
+                match target.as_deref() {
+                    Some(Expr::Identifier(n)) if state_fields.contains(n) => {
+                        retained.extend(bits);
+                    }
+                    Some(Expr::Identifier(n)) => {
+                        let mut target_bits = aliases.get(n).cloned().unwrap_or_default();
+                        target_bits.extend(bits);
+                        aliases.insert(n.clone(), target_bits);
+                    }
+                    Some(other) => {
+                        let _ = retain_of_expr(other, aliases, retains, state_fields, retained);
+                        retained.extend(bits);
+                    }
+                    None => retained.extend(bits),
+                }
+            }
             Statement::Guarded(cond, body) => {
                 let _ = retain_of_expr(cond, aliases, retains, state_fields, retained);
                 // Guards can re-fire: two passes reach the small fixpoint.
@@ -2018,6 +2124,16 @@ fn retain_stmts(
             | Statement::SyncBlock(body)
             | Statement::Mutex(body) => {
                 retain_stmts(body, aliases, retains, state_fields, retained);
+            }
+            Statement::Foreach { list, body, .. } => {
+                let _ = retain_of_expr(list, aliases, retains, state_fields, retained);
+                retain_stmts(body, aliases, retains, state_fields, retained);
+            }
+            Statement::Match { expr, arms } => {
+                let _ = retain_of_expr(expr, aliases, retains, state_fields, retained);
+                for arm in arms {
+                    retain_stmts(&arm.body, aliases, retains, state_fields, retained);
+                }
             }
             Statement::Expression(e)
             | Statement::Term(Some(e))

@@ -1,0 +1,32 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// Regression: a String local initialized to static storage and conditionally
+// assigned a fresh allocation must not be freed unconditionally. The false
+// path must leave `.rodata` untouched; the true path must remain usable.
+let results: List<String> = [];
+
+defn slen(s: String) -> Int { term s::Length; };
+
+defn check(flag: Bool) -> Int {
+    let text: String = "";
+    when flag { text = (5 + 1) as String; };
+    let n: Int = slen(text);
+    term n;
+};
+
+txn run_both [results.Count#() == 0][results.Count#() == 2] {
+    let false_value: Int = check(false);
+    let true_value: Int = check(true);
+    let first: String = "f" + (false_value as String);
+    let second: String = "t" + (true_value as String);
+    results <- first;
+    results <- second;
+    term;
+};
+
+<view>
+  <button b-trigger:click="run_both">Run</button>
+  <ul><li b-each:item="results" b-key="item"><span b-text="item"></span></li></ul>
+</view>
+hold true { reside; };
