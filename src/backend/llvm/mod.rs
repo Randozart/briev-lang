@@ -2303,7 +2303,7 @@ impl LlvmBackend {
             _ => false,
         };
         let llvm_ty = if is_static_struct_handle {
-            "i64".to_string()
+            BOXED_WORD.to_string()
         } else if let Some(bits) = self.float_category_bits(ty) {
             Self::float_spelling(bits).to_string()
         } else if let Some(ref universe) = self.ctx.type_universe {

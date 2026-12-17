@@ -4220,15 +4220,16 @@ impl LlvmBackend {
                 // language carrier while this slot is i32 on wasm.
                 // Forward the emitted width to subsequent stores.
                 self.fun.record_value_width(v.to_string(), slot_ty.clone());
-                if self.llvm_ret_abi_type(&index_elem_ty) == "i64" && slot_ty != "i64" {
+                if self.llvm_ret_abi_type(&index_elem_ty) == BOXED_WORD && slot_ty != BOXED_WORD {
                     let widened = self.fun.gen_reg();
                     writeln!(
                         out,
-                        "{}{} = zext {} {} to i64",
-                        indent, widened, slot_ty, v
+                        "{}{} = zext {} {} to {}",
+                        indent, widened, slot_ty, v, BOXED_WORD
                     )
                     .ok();
-                    self.fun.record_value_width(widened.clone(), "i64".to_string());
+                    self.fun
+                        .record_value_width(widened.clone(), BOXED_WORD.to_string());
                     indexed_name = widened;
                 }
             }
