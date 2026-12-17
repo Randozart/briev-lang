@@ -78,10 +78,22 @@ accel node force [i < nb][i == nb] {
 - `i` is a real state counter; every reference is valid runtime state.
 - The precondition `[i < N]` is the loop bound and firing gate; the
   postcondition `[i == N]` is the goal ("loop until true").
-- **Eligibility proof** (`accel.rs`): `i` is a state counter incremented in
-  the body; every write is an array slot affine in `i` (disjoint across
-  work-items); value types are flat (TypeUniverse, never name-matching);
-  kernel statements are pure.
+- **Eligibility proof** (`accel.rs` and `hir/accel.rs`): `i` is a state
+  counter incremented in the body; every state-array write must be
+  non-aliasing across distinct work-items, checked **jointly across every store
+  site** to the same array. The proof resolves immutable body-local `let`
+  bindings and uses dominating preconditions/path guards to restrict the
+  active work-item domain (for example, `(i & 31) == 0` makes `i >> 5`
+  injective). Two individually injective sites such as `y[i]` and `y[i + 1]`
+  are not disjoint across work-items and must be rejected. Unsupported or
+  mutable local indices stay on the CPU path with a diagnostic naming the
+  original source index. Value types are flat (TypeUniverse, never
+  name-matching); kernel statements are pure.
+- **Guarded lowering**: an admitted `when` is preserved in the device kernel
+  rather than dropped or made unconditional. SPIR-V lowers it to structured
+  selection (`OpSelectionMerge` + `OpBranchConditional`); the general PTX
+  emitter lowers integer-index guard conditions to a predicated skip.
+  Unsupported guard forms remain an honest emission error.
 - **Dispatch**: the GPU path launches N work-items once and fast-forwards the
   counter to N (the loop exits after one firing); the CPU path runs the
   counted loop natively.

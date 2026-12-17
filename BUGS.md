@@ -1,3 +1,15 @@
+## 2026-12-17 — Guarded GPU writers could be rejected or alias (#272)
+
+The counted-kernel proof did not resolve body-local derived indices or use
+dominating guards to restrict the active work-item domain, so a valid
+projection such as `when (i & 31) == 0 { y[i >> 5] = ...; }` was classed as
+ineligible and reported as a host statement. A shared proof now substitutes
+immutable locals, derives work-item domains from guards, and requires every
+pair of stores to the same state array to be disjoint across work items.
+Cancelling indices, nonlinear indices, and fixed-`foreach` offset collisions
+are rejected. Eligible guarded writes lower to structured SPIR-V selection
+and predicated PTX skips; both images validate with their respective tools.
+
 ## 2026-12-17 — Reactive-region chains picked different tails in debug builds
 
 The migrated four-worker q18 reactor exposed an AST/HIR parity panic.

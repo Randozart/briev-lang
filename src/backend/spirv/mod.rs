@@ -60,6 +60,9 @@ pub const CAPABILITIES: crate::backend::capabilities::BackendCapabilities =
         if_expr: true,
         match_expr: true,
         let_stmt: true,
+        // 2026-12-17 (#272): guarded GPU writes are proven before lowering;
+        // the kernel emitter lowers `when` to structured OpSelectionMerge.
+        guarded_stmt: true,
         // 2026-12-06 (plan B6): accel lanes keep accepting `reg` unchanged;
         // only the LLVM lane rejects it (no pin surface there).
         reg_memory_space: true,

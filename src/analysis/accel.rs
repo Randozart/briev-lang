@@ -423,50 +423,6 @@ fn const_delta(expr: &Expr) -> Option<i64> {
     }
 }
 
-/// True when `expr` mentions `var` anywhere (used to require array-write
-/// indices to depend on the work-item index).
-fn expr_contains(expr: &Expr, var: &str) -> bool {
-    match expr {
-        Expr::Identifier(name) => name == var,
-        Expr::BinaryOp(_, l, r) => expr_contains(l, var) || expr_contains(r, var),
-        Expr::UnaryOp(_, e) => expr_contains(e, var),
-        Expr::Index(a, i) => expr_contains(a, var) || expr_contains(i, var),
-        Expr::Cast(e, _) => expr_contains(e, var),
-        Expr::Field(o, _) => expr_contains(o, var),
-        Expr::Call(_, args, _) => args.iter().any(|a| expr_contains(a, var)),
-        Expr::Tuple(items) => items.iter().any(|i| expr_contains(i, var)),
-        Expr::List(items) => items.iter().any(|i| expr_contains(i, var)),
-        _ => false,
-    }
-}
-
-/// True when `expr` is linear in `var`: `a*var + b` with constant a/b
-/// (no var*var, no division by var). An identifier is always linear: either
-/// `var` itself (coefficient 1) or a constant. Disjointness additionally
-/// requires the index to CONTAIN `var` (see `stmt_is_kernel`).
-fn is_linear_in(expr: &Expr, var: &str) -> bool {
-    match expr {
-        Expr::Identifier(_) | Expr::Decimal(_) | Expr::Char(_) | Expr::Bool(_) | Expr::Float(_) => {
-            true
-        }
-        Expr::BinaryOp(BinaryOpKind::Add | BinaryOpKind::Sub, l, r) => {
-            is_linear_in(l, var) && is_linear_in(r, var)
-        }
-        Expr::BinaryOp(BinaryOpKind::Mul, l, r) => {
-            // Exactly one side depends on var; the other is constant.
-            (expr_contains(l, var)
-                && !expr_contains(r, var)
-                && is_linear_in(l, var)
-                && is_linear_in(r, var))
-                || (!expr_contains(l, var)
-                    && expr_contains(r, var)
-                    && is_linear_in(l, var)
-                    && is_linear_in(r, var))
-        }
-        _ => false,
-    }
-}
-
 /// Purity: kernel expressions must be pure arithmetic/data. Reject calls,
 /// reflection, pointers, control flow, and any observable/FFI surface.
 fn expr_is_pure(expr: &Expr) -> bool {
@@ -652,9 +608,9 @@ fn assign_is_kernel(
     }
 }
 
-/// Eligibility of one array-slot write. The slot index must depend on the
-/// work-item id (`contains`) and be linear in it (no `i*i`, no `i/j`), so no
-/// two work-items write the same slot.
+/// Eligibility of one array-slot write. Purity and target checks are local;
+/// cross-work-item disjointness is proved jointly after partitioning so every
+/// pair of potentially aliasing stores is checked together.
 fn index_write_is_kernel(arr: &Expr, idx: &Expr, rhs: &Expr, ctx: &mut KernelCtx<'_>) -> bool {
     if !expr_is_pure(rhs) {
         return false;
@@ -668,15 +624,14 @@ fn index_write_is_kernel(arr: &Expr, idx: &Expr, rhs: &Expr, ctx: &mut KernelCtx
             .push(format!("write to non-state array '{}'", arr_name));
         return false;
     }
-    if expr_contains(idx, ctx.index_var) && is_linear_in(idx, ctx.index_var) {
-        true
-    } else {
+    if !expr_is_pure(idx) {
         ctx.reasons.push(format!(
-            "cross-work-item array write: '{}[...]' index must be linear in work-item id '{}'",
-            arr_name, ctx.index_var
+            "cross-work-item array write: '{}[{}]' index is not a pure arithmetic expression",
+            arr_name, idx
         ));
-        false
+        return false;
     }
+    true
 }
 
 /// Prove the whole kernel and collect its buffer contracts.
@@ -773,6 +728,17 @@ fn prove_kernel(
         };
         partition(body, &mut ctx)
     };
+    let write_reasons = crate::analysis::gpu_write_proof::prove_write_disjointness(
+        crate::analysis::gpu_write_proof::WriteProofRequest {
+            body: &kernel,
+            work_var: &index_var,
+            bound: constant_n(&shape.count_expr, &info.consts),
+            consts: &info.consts,
+            state_arrays: &info.state_fields,
+            precondition: Some(&contract.pre_condition),
+        },
+    );
+    reasons.extend(write_reasons);
     shape.kernel_stmts = kernel;
     shape.host_stmts = host;
     if shape.kernel_stmts.is_empty() {

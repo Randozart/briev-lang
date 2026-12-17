@@ -2289,9 +2289,18 @@ accel node force [i < nbodies][i == nbodies] {
   postcondition `[i == N]` is the goal ("loop until true"). Both reference the
   real counter — valid runtime checks, never an undefined variable.
 - The compiler **proves** the counted loop is a parallel map: `i` is the
-  counter (incremented in the body), every write targets a slot affine in `i`
-  (disjoint across work-items), shared reads are permitted, and value types are
-  flat. An unproven body is silently kept on the CPU path with a remark.
+  counter (incremented in the body), and every store site to a state array is
+  non-aliasing with every other store to that array across distinct work-items.
+  The proof is joint over all store sites, resolves immutable body-local
+  bindings, and may use precondition/path-guard facts to restrict the active
+  work-item domain (for example, `(i & 31) == 0` makes `i >> 5` injective).
+  Individually injective sites such as `y[i]` and `y[i + 1]` still collide
+  across work-items and are rejected. Unsupported or mutable local indices are
+  conservatively ineligible, with a diagnostic naming the original source
+  index. Shared reads are permitted, and value types are flat. An admitted
+  `when` guard is preserved in the emitted kernel: work-items for which the
+  guard is false do not perform the store. An unproven body is silently kept
+  on the CPU path with a remark.
 
 **Dispatch.** On the GPU path, one dispatch of N work-items replaces the
 N-firing loop: the runtime launches the kernel (the work-item id is the

@@ -1181,6 +1181,9 @@ impl<'a> Gen<'a> {
     ) -> Result<(), String> {
         match stmt {
             Statement::Assign(lhs, rhs) => self.emit_assign(lhs, rhs, decl, body),
+            Statement::Guarded(condition, guarded_body) => {
+                self.emit_guarded(condition, guarded_body, decl, body)
+            }
             Statement::Let { name, expr, ty, .. } => {
                 // A pure local: lower the initializer into a register of the
                 // DECLARED class — Int locals are u32 with integer ops (the
@@ -1927,6 +1930,109 @@ impl<'a> Gen<'a> {
         Ok(out)
     }
 
+    /// Lower a guarded body (`when cond { ... }`) as a predicated skip.
+    ///
+    /// 2026-12-17 (#272): the frontend can admit a guarded subgroup write, so
+    /// the general PTX emitter needs the matching structured guard. The body
+    /// is emitted once under `@!cond bra end`, preserving Briev's sequential
+    /// semantics; nested guards and loops reuse the same label counter.
+    fn emit_guarded(
+        &mut self,
+        condition: &Expr,
+        guarded_body: &[Statement],
+        decl: &mut String,
+        body: &mut String,
+    ) -> Result<(), String> {
+        let pred = self.fresh_p();
+        decl.push_str(&format!("    .reg .pred {};\n", pred));
+        self.emit_guard_predicate(condition, &pred, decl, body)?;
+        let label = self.label;
+        self.label += 1;
+        let end = format!("L{}_end", label);
+        body.push_str(&format!("    @!{} bra {};\n", pred, end));
+        for statement in guarded_body {
+            self.emit_stmt(statement, decl, body)?;
+        }
+        body.push_str(&format!("{}:\n", end));
+        Ok(())
+    }
+
+    /// Evaluate a Boolean guard into a PTX predicate. The general kernel lane
+    /// has integer index registers and f32 value registers; guarded writes in
+    /// the admitted surface compare integer indices (`lane == 0`, `i < N`).
+    fn emit_guard_predicate(
+        &mut self,
+        expr: &Expr,
+        out: &str,
+        decl: &mut String,
+        body: &mut String,
+    ) -> Result<(), String> {
+        use crate::ast::BinaryOpKind as Op;
+        use crate::ast::UnaryOpKind;
+        match expr {
+            Expr::Bool(value) => {
+                body.push_str(&format!(
+                    "    setp.ne.u32 {}, 0, {};\n",
+                    out,
+                    u8::from(*value)
+                ));
+                Ok(())
+            }
+            Expr::UnaryOp(UnaryOpKind::Not, inner) => {
+                let inner_pred = self.fresh_p();
+                decl.push_str(&format!("    .reg .pred {};\n", inner_pred));
+                self.emit_guard_predicate(inner, &inner_pred, decl, body)?;
+                body.push_str(&format!("    not.pred {}, {};\n", out, inner_pred));
+                Ok(())
+            }
+            Expr::BinaryOp(op @ (Op::And | Op::Or), left, right) => {
+                let left_pred = self.fresh_p();
+                let right_pred = self.fresh_p();
+                decl.push_str(&format!("    .reg .pred {};\n", left_pred));
+                decl.push_str(&format!("    .reg .pred {};\n", right_pred));
+                self.emit_guard_predicate(left, &left_pred, decl, body)?;
+                self.emit_guard_predicate(right, &right_pred, decl, body)?;
+                let opcode = if matches!(op, Op::And) {
+                    "and.pred"
+                } else {
+                    "or.pred"
+                };
+                body.push_str(&format!(
+                    "    {} {}, {}, {};\n",
+                    opcode, out, left_pred, right_pred
+                ));
+                Ok(())
+            }
+            Expr::BinaryOp(
+                op @ (Op::Eq | Op::Neq | Op::Lt | Op::Le | Op::Gt | Op::Ge),
+                left,
+                right,
+            ) => {
+                let lreg = self.fresh_r();
+                let rreg = self.fresh_r();
+                decl.push_str(&format!("    .reg .u32 {};\n", lreg));
+                decl.push_str(&format!("    .reg .u32 {};\n", rreg));
+                self.emit_index(left, &lreg, decl, body)?;
+                self.emit_index(right, &rreg, decl, body)?;
+                let opcode = match op {
+                    Op::Eq => "setp.eq.u32",
+                    Op::Neq => "setp.ne.u32",
+                    Op::Lt => "setp.lt.u32",
+                    Op::Le => "setp.le.u32",
+                    Op::Gt => "setp.gt.u32",
+                    Op::Ge => "setp.ge.u32",
+                    _ => return Err("ptx general: invalid guard comparison".into()),
+                };
+                body.push_str(&format!("    {} {}, {}, {};\n", opcode, out, lreg, rreg));
+                Ok(())
+            }
+            other => Err(format!(
+                "ptx general: guard condition {:?} is outside the elementwise surface; use integer index comparisons or a boolean combination of them",
+                other
+            )),
+        }
+    }
+
     fn emit_assign(
         &mut self,
         lhs: &Expr,
@@ -2090,9 +2196,18 @@ impl<'a> Gen<'a> {
                     // decompositions (h = t / NKV). Unsigned: indices are
                     // non-negative by construction.
                     crate::ast::BinaryOpKind::Div => "div.u32",
+                    // 2026-12-17 (#272): row/lane decompositions use the
+                    // bitwise forms (`i >> 5`, `i & 31`). Work-item and loop
+                    // indices are unsigned by construction, so the logical
+                    // shift is the matching PTX operation.
+                    crate::ast::BinaryOpKind::BitAnd => "and.b32",
+                    crate::ast::BinaryOpKind::BitOr => "or.b32",
+                    crate::ast::BinaryOpKind::BitXor => "xor.b32",
+                    crate::ast::BinaryOpKind::Shl => "shl.b32",
+                    crate::ast::BinaryOpKind::Shr => "shr.u32",
                     other => {
                         return Err(format!(
-                            "ptx general: index arithmetic {:?} outside the supported surface (Add/Sub/Mul/Div)",
+                            "ptx general: index arithmetic {:?} outside the supported surface (Add/Sub/Mul/Div/BitAnd/BitOr/BitXor/Shl/Shr)",
                             other
                         ));
                     }

@@ -34,6 +34,7 @@ pub mod gemm_shape;
 pub mod generic_specialization;
 pub mod global_lifetime;
 pub mod gpu_cost;
+pub mod gpu_write_proof;
 pub mod gpu_schedule;
 pub mod gpu_strategy;
 pub mod hold_law;

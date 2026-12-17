@@ -165,55 +165,6 @@ fn const_delta(expr: &HirExpr) -> Option<i64> {
     }
 }
 
-/// True when `expr` mentions `var` anywhere.
-fn expr_contains(expr: &HirExpr, var: &str) -> bool {
-    match &expr.kind {
-        HirExprKind::Identifier(name) => name == var,
-        HirExprKind::Binary { left, right, .. } => {
-            expr_contains(left, var) || expr_contains(right, var)
-        }
-        HirExprKind::Unary { inner, .. } => expr_contains(inner, var),
-        HirExprKind::Index(a, i) => expr_contains(a, var) || expr_contains(i, var),
-        HirExprKind::Cast { inner, .. } => expr_contains(inner, var),
-        HirExprKind::Field { receiver, .. } => expr_contains(receiver, var),
-        HirExprKind::Call { args, .. } => args.iter().any(|a| expr_contains(a, var)),
-        HirExprKind::Tuple(items) | HirExprKind::List(items) => {
-            items.iter().any(|i| expr_contains(i, var))
-        }
-        _ => false,
-    }
-}
-
-/// `a*var + b` with constant `a`/`b`; identifiers are linear.
-fn is_linear_in(expr: &HirExpr, var: &str) -> bool {
-    match &expr.kind {
-        HirExprKind::Identifier(_) => true,
-        HirExprKind::Literal(
-            HirLiteral::Int(_) | HirLiteral::Char(_) | HirLiteral::Bool(_) | HirLiteral::Float(_),
-        ) => true,
-        HirExprKind::Binary {
-            op: BinaryOpKind::Add | BinaryOpKind::Sub,
-            left,
-            right,
-        } => is_linear_in(left, var) && is_linear_in(right, var),
-        HirExprKind::Binary {
-            op: BinaryOpKind::Mul,
-            left,
-            right,
-        } => {
-            (expr_contains(left, var)
-                && !expr_contains(right, var)
-                && is_linear_in(left, var)
-                && is_linear_in(right, var))
-                || (!expr_contains(left, var)
-                    && expr_contains(right, var)
-                    && is_linear_in(left, var)
-                    && is_linear_in(right, var))
-        }
-        _ => false,
-    }
-}
-
 /// Purity: kernel expressions are pure arithmetic/data. Rejects calls except
 /// the explicit offload-safe intrinsic set, reflection, pointers, control
 /// flow, and observables.
@@ -416,15 +367,17 @@ fn index_write_is_kernel(
             .push(format!("write to non-state array '{}'", arr_name));
         return false;
     }
-    if expr_contains(idx, ctx.index_var) && is_linear_in(idx, ctx.index_var) {
-        true
-    } else {
+    if !expr_is_pure(idx) {
         ctx.reasons.push(format!(
-            "cross-work-item array write: '{}[...]' index must be linear in work-item id '{}'",
-            arr_name, ctx.index_var
+            "cross-work-item array write: '{}[{}]' index is not a pure arithmetic expression",
+            arr_name,
+            super::to_ast::expr(idx)
+                .map(|expr| expr.to_string())
+                .unwrap_or_else(|| "<unprintable>".to_string())
         ));
-        false
+        return false;
     }
+    true
 }
 
 /// HIR-native reduction facts; converted to the public AST payload only at
@@ -665,6 +618,26 @@ fn prove_kernel(
     };
     proof.kernel = kernel;
     proof.host = host;
+    if let Some(ast_kernel) = super::to_ast::stmt_body(&proof.kernel) {
+        let ast_consts: HashMap<String, crate::ast::Expr> = ctx
+            .info
+            .consts
+            .iter()
+            .filter_map(|(name, expr)| Some((name.clone(), super::to_ast::expr(expr)?)))
+            .collect();
+        let ast_pre = contract.and_then(|contract| super::to_ast::expr(&contract.pre));
+        let write_reasons = crate::analysis::gpu_write_proof::prove_write_disjointness(
+            crate::analysis::gpu_write_proof::WriteProofRequest {
+                body: &ast_kernel,
+                work_var: &proof.index_var,
+                bound: proof.bound_n,
+                consts: &ast_consts,
+                state_arrays: &ctx.info.state_fields,
+                precondition: ast_pre.as_ref(),
+            },
+        );
+        proof.reasons.extend(write_reasons);
+    }
     if proof.kernel.is_empty() {
         proof.reasons.push(format!(
             "accel '{}' has no offloadable statements (pure, disjoint, work-item-affine)",
@@ -2168,5 +2141,168 @@ accel node strided_float [i < N][i == N] {
         let map = analyze_src(src);
         assert!(map["strided_int"].shape.eligible);
         assert!(map["strided_float"].shape.eligible);
+    }
+
+    #[test]
+    fn guarded_local_projection_is_injective_and_matches_ast() {
+        let src = r#"
+const N: Int = 1024;
+let x: Float[1024];
+let y: Float[32];
+let i: Int = 0;
+accel node gemv [i < N][i == N] {
+    let row: Int = i >> 5;
+    let sub: Int = i & 31;
+    when sub == 0 { y[row] = x[i]; };
+    i = i + 1;
+    term;
+};
+accel node divided [i < N][i == N] {
+    let row: Int = i / 32;
+    when i % 32 == 0 { y[row] = x[i]; };
+    i = i + 1;
+    term;
+};
+"#;
+        let dump = parity(src);
+        assert_eq!(dump.len(), 2);
+        let map = analyze_src(src);
+        for name in ["gemv", "divided"] {
+            let shape = &map[name].shape;
+            assert!(shape.eligible, "{name} reasons: {:?}", shape.reasons);
+            assert_eq!(shape.write_buffers, vec!["y".to_string()]);
+        }
+    }
+
+    #[test]
+    fn unguarded_projection_cancellation_and_nonlinear_writes_reject() {
+        let src = r#"
+const N: Int = 1024;
+let x: Float[1024];
+let y: Float[32];
+let i: Int = 0;
+accel node projection [i < N][i == N] {
+    let row: Int = i >> 5;
+    y[row] = x[i];
+    i = i + 1;
+    term;
+};
+accel node cancelling [i < N][i == N] {
+    y[i - i] = x[i];
+    i = i + 1;
+    term;
+};
+accel node nonlinear [i < N][i == N] {
+    y[i * i] = x[i];
+    i = i + 1;
+    term;
+};
+"#;
+        parity(src);
+        let map = analyze_src(src);
+        for name in ["projection", "cancelling", "nonlinear"] {
+            let shape = &map[name].shape;
+            assert!(!shape.eligible, "{name} must be rejected");
+            assert!(
+                shape
+                    .reasons
+                    .iter()
+                    .any(|r| { r.contains("cross-work-item") && r.contains("y[") }),
+                "{name} reasons: {:?}",
+                shape.reasons
+            );
+        }
+    }
+
+    #[test]
+    fn all_store_sites_are_checked_jointly_and_match_ast() {
+        let src = r#"
+const N: Int = 1024;
+let y: Float[2048];
+let i: Int = 0;
+accel node parity_safe [i < N][i == N] {
+    y[i * 2] = 1.0;
+    y[i * 2 + 1] = 2.0;
+    i = i + 1;
+    term;
+};
+accel node same_site [i < N][i == N] {
+    y[i] = 1.0;
+    y[i] = 2.0;
+    i = i + 1;
+    term;
+};
+accel node adjusted [i < N][i == N] {
+    y[i] = 1.0;
+    y[i + 1] = 2.0;
+    i = i + 1;
+    term;
+};
+"#;
+        parity(src);
+        let map = analyze_src(src);
+        assert!(
+            map["parity_safe"].shape.eligible,
+            "{:?}",
+            map["parity_safe"].shape.reasons
+        );
+        assert!(
+            map["same_site"].shape.eligible,
+            "{:?}",
+            map["same_site"].shape.reasons
+        );
+        assert!(
+            !map["adjusted"].shape.eligible,
+            "the two store sites collide"
+        );
+        assert!(
+            map["adjusted"].shape.reasons.iter().any(|r| {
+                r.contains("cross-work-item") && r.contains("y[i]") && r.contains("y[(i + 1)]")
+            }),
+            "{:?}",
+            map["adjusted"].shape.reasons
+        );
+    }
+
+    #[test]
+    fn fixed_foreach_loop_offsets_cannot_hide_cross_work_item_collisions() {
+        let src = r#"
+const N: Int = 8;
+let y: Float[64];
+let i: Int = 0;
+accel node loop_collision [i < N][i == N] {
+    foreach j in 4..5 { y[i * 4 + j] = 1.0; };
+    foreach k in 3..4 { y[i * 2 + k + 1] = 2.0; };
+    i = i + 1;
+    term;
+};
+accel node loop_safe [i < N][i == N] {
+    foreach j in 4..5 { y[i * 4 + j] = 1.0; };
+    foreach k in 4..5 { y[i * 4 + k] = 2.0; };
+    i = i + 1;
+    term;
+};
+"#;
+        let dump = parity(src);
+        assert_eq!(dump.len(), 2);
+        let map = analyze_src(src);
+        let shape = &map["loop_collision"].shape;
+        assert!(
+            !shape.eligible,
+            "fixed loop offsets make work items 1 and 2 both write y[8]"
+        );
+        assert!(
+            shape
+                .reasons
+                .iter()
+                .any(|r| r.contains("cross-work-item") && r.contains("y[")),
+            "{:?}",
+            shape.reasons
+        );
+        assert!(
+            map["loop_safe"].shape.eligible,
+            "{:?}",
+            map["loop_safe"].shape.reasons
+        );
     }
 }

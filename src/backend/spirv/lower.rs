@@ -373,6 +373,7 @@ impl<'a> FnLowerer<'a> {
                 self.terminated = true;
                 Ok(())
             }
+            Statement::Guarded(condition, body) => self.emit_guarded_stmt(condition, body),
             // 2026-08-31 (VITRIOL GEMM comparison M1): a bounded foreach
             // lowers to a STRUCTURED loop (OpLoopMerge) over a Function-scope
             // loop variable. The loop var was pre-declared in the entry block
@@ -763,6 +764,43 @@ impl<'a> FnLowerer<'a> {
                 super::stmt_excerpt(other)
             )),
         }
+    }
+
+    /// Lower a guarded body (`when cond { ... }`) to structured selection.
+    ///
+    /// 2026-12-17 (#272): the GPU eligibility proof can now admit a guarded
+    /// subgroup write, so the kernel emitter owes the guard. The true arm is
+    /// a structured branch to a fresh block; both arms join at the merge.
+    /// A terminating true arm skips the merge branch (the false arm still
+    /// reaches the merge, so the selection remains valid SPIR-V).
+    fn emit_guarded_stmt(&mut self, condition: &Expr, body: &[Statement]) -> Result<(), String> {
+        if self.terminated {
+            return Ok(());
+        }
+        let (cond, _) = self.emit_expr(condition)?;
+        let then_bb = self.builder.gen_id();
+        let merge_bb = self.builder.gen_id();
+        self.builder
+            .builder
+            .selection_merge(merge_bb, rspirv::spirv::SelectionControl::NONE);
+        self.builder
+            .builder
+            .branch_conditional(cond, then_bb, merge_bb, [] as [u32; 0]);
+        self.builder.begin_block(Some(then_bb));
+        let prev_terminated = self.terminated;
+        self.terminated = false;
+        for statement in body {
+            if self.terminated {
+                break;
+            }
+            self.emit_stmt(statement)?;
+        }
+        if !self.terminated {
+            self.builder.builder.branch(merge_bb);
+        }
+        self.builder.begin_block(Some(merge_bb));
+        self.terminated = prev_terminated;
+        Ok(())
     }
 
     /// Resolve an assignment target to a storage POINTER id.

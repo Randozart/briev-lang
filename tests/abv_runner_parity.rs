@@ -91,15 +91,14 @@ async node transfer [i < 33][i == 33] {
 }
 
 #[test]
-fn rejected_counted_writer_reports_the_kernel_eligibility_reason() {
+fn colliding_writers_report_the_kernel_eligibility_reason() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"
 let i: Int = 0;
-let y: Int[32];
-async node write_rows [i < 1024][i == 1024] {
-    let row: Int = i >> 5;
-    let lane: Int = i & 31;
-    when lane == 0 { y[row] = row + 1; }
+let y: Int[64];
+async node colliding_writes [i < 8][i == 8] {
+    y[i] = 1;
+    y[i + 1] = 2;
     i = i + 1;
     term;
 }
@@ -122,11 +121,15 @@ async node write_columns [j < 64][j == 64] {
         assert!(!output.status.success());
         let diagnostic = String::from_utf8_lossy(&output.stderr);
         assert!(
-            diagnostic.contains("node 'write_rows' is not GPU-eligible"),
+            diagnostic.contains("node 'colliding_writes' is not GPU-eligible"),
             "{diagnostic}"
         );
         assert!(
-            diagnostic.contains("cross-work-item array write: 'y[...]'"),
+            diagnostic.contains("cross-work-item array write: 'y[i]'"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("can alias across work items"),
             "{diagnostic}"
         );
         assert!(
@@ -134,6 +137,43 @@ async node write_columns [j < 64][j == 64] {
             "{diagnostic}"
         );
     }
+}
+
+#[test]
+fn guarded_projection_is_gpu_eligible_and_validates() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let source = r#"
+let i: Int = 0;
+let x: Float[1024];
+let y: Float[32];
+async node write_rows [i < 1024][i == 1024] {
+    let row: Int = i >> 5;
+    let lane: Int = i & 31;
+    when lane == 0 { y[row] = x[i]; }
+    i = i + 1;
+    term;
+}
+"#;
+    std::fs::write(dir.join("guarded.abv"), source).unwrap();
+    successful(run_in(dir, &["build", "guarded.abv", "--backend", "spirv"]));
+    let image = dir.join("guarded.spv");
+    assert!(image.is_file(), "guarded projection must emit SPIR-V");
+    if let Ok(validation) = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.3"])
+        .arg(&image)
+        .output()
+    {
+        successful(validation);
+    }
+    successful(run_in(
+        dir,
+        &["build", "guarded.abv", "--backend", "ptx", "--out", "ptx"],
+    ));
+    assert!(
+        dir.join("ptx/guarded.ptx").metadata().unwrap().len() > 0,
+        "guarded projection must also emit a PTX image"
+    );
 }
 
 #[test]
