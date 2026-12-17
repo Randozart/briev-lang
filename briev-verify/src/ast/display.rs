@@ -524,10 +524,17 @@ impl fmt::Display for Statement {
             } => {
                 // 2026-11-08: statement modifiers print in declared order
                 // (`seq foreach`); dropping them would lose the semantics.
-                for m in modifiers {
-                    write!(f, "{} ", m.name)?;
+                // 2026-12-17: `parallel` is a standalone keyword sibling of
+                // `foreach`, not a prefix modifier — do not print
+                // `parallel foreach(...)`, which the parser rejects.
+                if modifiers.iter().any(|m| m.name == "parallel") {
+                    write!(f, "parallel({} in {}) {{ ", item, list)?;
+                } else {
+                    for m in modifiers {
+                        write!(f, "{} ", m.name)?;
+                    }
+                    write!(f, "foreach({} in {}) {{ ", item, list)?;
                 }
-                write!(f, "foreach({} in {}) {{ ", item, list)?;
                 for stmt in body {
                     write!(f, "{} ", stmt)?;
                 }

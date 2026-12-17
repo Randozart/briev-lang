@@ -391,6 +391,7 @@ struct HirReduction {
     seq: bool,
     foreach_approx: bool,
     foreach_exact: bool,
+    foreach_parallel: bool,
 }
 
 impl HirReduction {
@@ -404,6 +405,7 @@ impl HirReduction {
             seq: self.seq,
             foreach_approx: self.foreach_approx,
             foreach_exact: self.foreach_exact,
+            foreach_parallel: self.foreach_parallel,
         })
     }
 }
@@ -911,6 +913,7 @@ fn detect_row_softmax(stmts: &[HirStmt], _index_var: &str) -> Option<HirReductio
         seq: false,
         foreach_approx: false,
         foreach_exact: false,
+        foreach_parallel: false,
     })
 }
 
@@ -1067,6 +1070,7 @@ fn dot_foreach(stmt: &HirStmt, index_var: &str) -> Option<HirReduction> {
         seq: modifiers.iter().any(|m| m == "seq"),
         foreach_approx: modifiers.iter().any(|m| m == "approx"),
         foreach_exact: modifiers.iter().any(|m| m == "exact"),
+        foreach_parallel: modifiers.iter().any(|m| m == "parallel"),
     })
 }
 
@@ -1224,6 +1228,7 @@ fn fold_foreach(stmt: &HirStmt) -> Option<FoldClass> {
         seq: modifiers.iter().any(|m| m == "seq"),
         foreach_approx: modifiers.iter().any(|m| m == "approx"),
         foreach_exact: modifiers.iter().any(|m| m == "exact"),
+        foreach_parallel: modifiers.iter().any(|m| m == "parallel"),
     }))
 }
 
@@ -1267,15 +1272,18 @@ fn fold_idiom_outcome_hir(proof: &HirProof, program: &HirProgram) -> Result<(), 
 
 /// Precedence: `seq` > per-fold `exact` > per-fold `approx` > node `exact`
 /// > node `approx` > precise default.
+/// 2026-12-17 (parallel-foreach): a `parallel` fold implies `approx` and
+/// suppresses the `seq` pin for that fold. The parser rejects the
+/// contradictory `parallel` + `seq` / `exact` spellings.
 fn float_fold_license(proof: &HirProof, red: &HirReduction) -> Result<(), FoldIdiomBlock> {
-    if red.seq {
+    if red.seq && !red.foreach_parallel {
         return Err(FoldIdiomBlock::SeqPinned);
     }
-    if red.foreach_exact {
+    if red.foreach_exact && !red.foreach_parallel {
         return Err(FoldIdiomBlock::ExactPinned);
     }
     let node_licensed = proof.approx_declared && !proof.exact_declared;
-    if red.foreach_approx || node_licensed {
+    if red.foreach_approx || red.foreach_parallel || node_licensed {
         return Ok(());
     }
     Err(if proof.exact_declared {

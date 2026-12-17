@@ -170,7 +170,80 @@ issue is completed.
   interrupted `/tmp` worktree, so rerun q15–q18 qualification before closing
   #270. Issues #276, #254 and #278 remain the next planned work.
 
+### 2026-12-17T19:44:24+01:00 — #276 and #254 implemented and qualified
+
+- **#276 — `456c4bbda`** — *Complete atomic width and ordering matrix (#276)*.
+  Atomic ordering validation and `AtomicOrder` mapping now cover the
+  address-based and element-addressed families; `AtomicCasAt#` accepts its
+  legal six-argument form and rejects a seventh; `AtomicLoadN#`/`AtomicStoreN#`
+  require literal widths 1/2/4/8; read-only/write-only ordering constraints are
+  enforced; native 8-byte load no longer emits an invalid `zext i64 -> i64`.
+  PTX lowers `seq` to `fence.sc.sys` plus acquire atomics, and Vulkan maps `seq`
+  to `AcquireRelease | UniformMemory` with a memory barrier (documented target
+  bound, not C++ `seq_cst`). Verification: quick gate 4562/4562, conformance
+  sweep pass, full workspace gate 5082/5082 (21 skipped); no GPU device claim.
+- **#254 — `558a511f3`** — *Complete process-global reclamation and foreign
+  ownership (#254)*. Direct process-global initializer allocations are proven
+  process-private and reclaimed on normal and early managed exits; non-direct
+  and destructured initializers keep the suspended boundary. The proof is
+  implemented in both AST and HIR reclamation and checked by parity tests.
+  `frgn` parameters accept `borrow`/`consume`; unannotated object-pointer
+  parameters reached by initializer storage get a call-site diagnostic naming
+  the parameter and both fixes. Direct/bridge foreign-call emission now uses
+  recorded widths via `canonical_ptr` instead of a mismatched `inttoptr i64`.
+  Verification: focused ownership/reclamation/parity suites pass; width-literal
+  ratchet lowered to 433; quick gate 4564/4564; conformance sweep pass; full
+  workspace gate 5087/5087 (21 skipped); Praetor reports no new or changed
+  diagnostics on touched files. Memcheck was unavailable; leak evidence uses a
+  malloc/free wrapper and an atexit retained-pointer control.
+
+### 2026-12-17T20:05:35+01:00 — #270 and #273 qualified and closed
+
+- `briev-infer` at `daa3b3a567af2154717d9525befa26206d5aee75` was qualified in
+  the real checkout against release `brievc` from `558a511f3` (SHA-256
+  `3c260246…`). `brievc check --validate` passed for `q15_reactor`,
+  `q16_reactor`, `q17_mtp`, and `q18_chat`; all four `build`s linked and emitted
+  the ordered sequence `briev_workers_start(4, …)` -> `briev_workers_release()`
+  -> `briev_workers_wait()` exactly once. Native runs exited 0, wrote empty
+  stderr, and matched the checked-in goldens byte-for-byte (q15 1913 bytes, q16
+  1913, q17 1786, q18 5849). The pre-migration negative control remains
+  rejected with 21 concurrent guard/write diagnostics. Evidence:
+  `/tmp/briev-infer-daa3b3a.cOuuIL`.
+- **#270** closed as resolved by ordered guard sampling and the documented
+  completion-guard publication path. **#273** closed as not planned for new
+  syntax: the user decision is no first-class phase/advance primitive; the
+  sanctioned mechanism is documented in
+  `docs/architecture/concurrency-and-modifiers.md` and covered by
+  `tests/thread_pin.rs`.
+
+### 2026-12-17T22:31:24+01:00 — #301 parallel LLVM lowering implemented
+
+- **#301 — `d0758e06b`** — *Lower parallel iteration into LLVM loop licences
+  (#301)*. Brings the standalone `parallel` keyword through lexer/parser,
+  AST/HIR acceleration analysis, formatter, vocabulary and highlighter;
+  adds `analysis::parallel_loop` with the affine write-disjointness and
+  pure-callee proof; and consumes it in LLVM emission. Proven independent
+  maps receive `llvm.loop.parallel_accesses` plus one `llvm.access.group` on
+  state/global accesses and pure calls; float loops receive the
+  `parallel -> approx` reassociation licence; `seq foreach` emits
+  `llvm.loop.vectorize.enable = false`; plain `foreach` remains
+  metadata-free. Nested loops restore the enclosing callable's numeric
+  licence instead of leaking an outer loop's licence.
+- Unprovable `parallel` bodies conservatively keep vectorization but are not
+  marked memory-parallel; the spec documents this safe fallback rather than
+  silently claiming memory independence. Q18's inner `q_row_dot` folds remain
+  precise because they are separately defined callees; annotating them
+  `parallel`/`approx` is required to reassociate them.
+- Verification: quick gate **4574/4574** (3 excluded), conformance sweep pass,
+  full workspace gate **5104/5104** (21 skipped), focused parallel tests,
+  `opt -passes=verify`/`clang -O3 -flto`, real Q21 IR check (112
+  `parallel_accesses`, 336 access-group markers), and Praetor no new
+  diagnostics (three pre-existing findings resolved).
+
 ## Change history
 
 - 2026-12-17T10:47:50+01:00 — Plan created before implementation.
 - 2026-12-17T14:49:55+01:00 — Recorded #272 implementation, soundness fix, guarded lowering and full verification.
+- 2026-12-17T19:44:24+01:00 — Recorded #276 and #254 implementation and gate verification.
+- 2026-12-17T20:05:35+01:00 — Recorded #270/#273 downstream qualification and closure.
+- 2026-12-17T22:31:24+01:00 — Recorded #301 parallel LLVM lowering and verification.

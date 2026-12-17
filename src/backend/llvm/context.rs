@@ -628,6 +628,9 @@ pub struct CompilerContext {
     // Loaded once from config/meta-vocab.dbv at CompilerContext construction.
     // Each backend has its own registry instance (Webstack/CIRCT load separately).
     pub metadata_registry: crate::backend::metadata::MetadataRegistry,
+    /// 2026-12-17 (issue #301): frontend proof for `parallel` foreach loops;
+    /// the emitter consumes it to attach LLVM access groups and loop metadata.
+    pub parallel_loops: crate::analysis::parallel_loop::ParallelLoopAnalysis,
 }
 
 impl CompilerContext {
@@ -890,6 +893,7 @@ impl CompilerContext {
             // config/meta-vocab.dbv file. The registry maps (key, value) metadata pairs
             // to backend-specific IR attributes (e.g., ("readonly", "*") → "readonly").
             metadata_registry: crate::backend::metadata::MetadataRegistry::load(),
+            parallel_loops: crate::analysis::parallel_loop::ParallelLoopAnalysis::default(),
         }
     }
 }
@@ -1318,7 +1322,10 @@ impl FloatLicence {
         let mut approx = false;
         for name in names {
             match name.as_ref() {
-                "approx" => approx = true,
+                // `parallel` implies `approx` for the loop it annotates
+                // (SPEC §11.4); it is a standalone keyword, not a foreach
+                // modifier, so the parser never combines it with exact/seq.
+                "approx" | "parallel" => approx = true,
                 // SPEC §2.4 precedence: seq > exact > approx > precise.
                 "exact" | "seq" => return FloatLicence::Precise,
                 _ => {}
@@ -1504,6 +1511,11 @@ pub struct FunctionContext {
     /// the precise default, so a body boundary nobody wired emits bare
     /// arithmetic (the status quo) instead of silently licensing rounding.
     pub float_licence: FloatLicence,
+    /// 2026-12-17 (parallel-foreach): the licence declared by the enclosing
+    /// callable (node/txn/defn). Nested `foreach` loops without their own
+    /// numeric modifier restore to this value instead of inheriting a
+    /// transient outer `parallel` loop's licence.
+    pub callable_float_licence: FloatLicence,
     pub returns_i64: bool,
     pub fn_ret_ty: String,
     pub main_body: bool,
@@ -1951,6 +1963,13 @@ impl FunctionContext {
         self.value_llvm_ty.start_epoch();
     }
 
+    /// Install the enclosing callable's numeric licence in both the current
+    /// licence and the inheritance base used by nested foreach loops.
+    pub fn set_callable_float_licence(&mut self, licence: FloatLicence) {
+        self.float_licence = licence;
+        self.callable_float_licence = licence;
+    }
+
     /// Reset function state for a body boundary: the register counter, the
     /// `within` counter, and the body epoch move together.
     ///
@@ -1968,6 +1987,7 @@ impl FunctionContext {
         // SPEC §2.4: the precise default licenses nothing. A callable that
         // declares `approx` re-licenses its own float arithmetic below.
         self.float_licence = FloatLicence::Precise;
+        self.callable_float_licence = FloatLicence::Precise;
         self.value_llvm_ty.clear();
         self.begin_epoch();
     }
@@ -2090,6 +2110,7 @@ impl FunctionContext {
             is_task_segment: false,
             txn_name: String::new(),
             float_licence: FloatLicence::Precise,
+            callable_float_licence: FloatLicence::Precise,
             returns_i64: false,
             fn_ret_ty: "void".to_string(),
             main_body: false,

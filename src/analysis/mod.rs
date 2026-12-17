@@ -52,6 +52,7 @@ pub mod modulo_partition;
 pub mod narrow_slice;
 pub mod needs_state_projection;
 pub mod node_decompose;
+pub mod parallel_loop;
 pub mod pgo;
 pub mod placement;
 pub mod protocol;

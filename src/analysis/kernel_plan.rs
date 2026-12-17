@@ -1070,6 +1070,7 @@ mod tests {
                     seq: false,
                     foreach_approx: false,
                     foreach_exact: false,
+                    foreach_parallel: false,
                 }),
                 deferred_normalize: None,
                 idiom_lane: buf_ty == crate::ast::Type::int()
@@ -1160,6 +1161,7 @@ mod tests {
                     seq: false,
                     foreach_approx: false,
                     foreach_exact: false,
+                    foreach_parallel: false,
                 }),
                 deferred_normalize: None,
                 idiom_lane: false,

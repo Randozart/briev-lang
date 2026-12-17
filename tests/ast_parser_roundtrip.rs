@@ -52,6 +52,7 @@ mod canonical_roundtrip {
         "$let current = 0;\n",
         "defn guarded(x: Int) -> Int [true][x >= 0] {\n  when x > 0 {\n    term x;\n  };\n  term 0;\n};\n",
         "defn looped(items: List<Int>) -> Int [true][true] {\n  let acc: Int = 0;\n  foreach(item in items) {\n    acc = acc + item;\n  };\n  term acc;\n};\n",
+        "defn parallel_looped(items: List<Int>) -> Int [true][true] {\n  let acc: Int = 0;\n  parallel item in items {\n    acc = acc + item;\n  };\n  term acc;\n};\n",
         "defn lifetime(x: Int) -> Int [true][true] {\n  let buf: Ptr<Int> = Malloc#(4);\n  keep buf;\n  term x;\n};\n",
         "defn watchdog(a: Int) -> Int [a >= 0][a >= 0] ?[progress] within 10ms {\n  term a;\n};\n",
         // 2026-11-08 (attr plan): module-level `attr` metadata round-trips.

@@ -91,6 +91,14 @@ pub enum Token {
     #[token("seq")]
     Seq,
 
+    /// 2026-12-17 (parallel-foreach): `parallel` — a standalone iteration
+    /// keyword, sibling of `foreach`. The author asserts that iteration order
+    /// is not observable, licensing reordering, vectorization and
+    /// parallelization of the loop's iterations. It implies `approx` for a
+    /// float fold and is not a modifier on `foreach`.
+    #[token("parallel")]
+    Parallel,
+
     /// 2026-11-08 (P1, plan 2026-11-08-general-workstream-countable-body-and-folds):
     /// `approx` — ambiguity modifier (prefix, node/txn). Declares the node's
     /// numeric result may deviate within FP rounding: licenses float fold
@@ -696,6 +704,7 @@ impl std::fmt::Display for Token {
             Token::Node => write!(f, "node"),
             Token::Async => write!(f, "async"),
             Token::Seq => write!(f, "seq"),
+            Token::Parallel => write!(f, "parallel"),
             Token::Approx => write!(f, "approx"),
             Token::Exact => write!(f, "exact"),
             Token::Pack => write!(f, "pack"),
@@ -864,6 +873,7 @@ mod tests {
             "node",
             "async",
             "seq",
+            "parallel",
             "approx",
             "exact",
             "vol",

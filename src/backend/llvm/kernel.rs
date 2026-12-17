@@ -91,13 +91,13 @@ impl super::LlvmBackend {
                     .as_ref()
                     .map(|r| !crate::analysis::accel::fold_buffer_is_int(items, &r.row_buf))
                     .unwrap_or(false);
-                let foreach_approx = shape
-                    .reduction
-                    .as_ref()
-                    .map(|r| r.foreach_approx)
-                    .unwrap_or(false);
+                let reduction = shape.reduction.as_ref();
+                let foreach_approx = reduction.map(|r| r.foreach_approx).unwrap_or(false);
+                let foreach_parallel = reduction.map(|r| r.foreach_parallel).unwrap_or(false);
                 let license = if !is_float {
                     "int (exact any order)"
+                } else if foreach_parallel {
+                    "float, parallel-declared (rounding may differ from source order)"
                 } else if foreach_approx || shape.approx_declared {
                     "float, approx-declared (rounding may differ from source order)"
                 } else {

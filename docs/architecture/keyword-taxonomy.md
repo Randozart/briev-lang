@@ -307,6 +307,22 @@ effect/iteration order is observable (which also pins float accumulation
 order, so a `seq` float fold is not reassociated). `seq` + `approx` can
 coexist: order pinned across iterations, per-op contraction still permitted.
 
+## `parallel` iteration (2026-12-17)
+
+`parallel item in items { ... }` is a standalone iteration keyword, sibling of
+`foreach` — not a prefix modifier. It asserts that iteration order is not
+observable, licensing LLVM reordering/vectorization and, for a float fold in
+its body, `approx` reassociation.
+
+The compiler gates the memory-parallel licence on its write-surface proof:
+state-array writes must be disjoint over the loop domain, reads of written
+arrays must use the same index, and calls must be read-only. Proven maps get
+`llvm.loop.parallel_accesses` plus one `!llvm.access.group` on state/global
+accesses; non-proven loops keep only the numeric/vectorization licence. A
+carried scalar accumulator is therefore never marked memory-parallel.
+`seq foreach` emits `llvm.loop.vectorize.enable = false`; plain `foreach`
+stays metadata-free and precise.
+
 ## Affinity ambiguity: `on thread <N>` (2026-11-15, Stage 1 landed)
 
 - **Category:** ambiguity keyword, declared at the site of confusion (on the

@@ -3228,12 +3228,35 @@ Use `foreach i in 0..n` to visit the integers from zero up to, but excluding,
 `n`. The proposed integer-bound shorthand `foreach i in n` would have the
 same bounds and proof facts. Use the explicit range in current source.
 
-**Proposed parallel iteration.** The
-[work-set design](../docs/architecture/language-decisions-2026-12-16.md#variable-work-sets-and-worker-affinity)
-uses the existing `values[start:end:stride]` slice form as an iteration
-domain. A proposed `async foreach` would join its executed iterations at
-the end of the loop, making their completed writes visible to the following
-statement. Ordinary operations can then consume or expose the results.
+**`parallel` iteration (2026-12-17).** `parallel` is a standalone iteration
+keyword, sibling of `foreach`: `parallel item in items { ... }`. It asserts
+that iteration order is not observable — an opt-in licence for the compiler
+to reorder, overlap, vectorize, and parallelize the loop's iterations. It is
+not a modifier on `foreach`; the `seq`/`approx`/`exact` modifiers therefore
+cannot combine with it.
+
+- **Memory-parallel licence.** The compiler verifies the loop's write surface
+  before asking LLVM to treat iterations as independent. State-array writes
+  must be provably disjoint over the loop domain (the same affine
+  write-disjointness proof the GPU eligibility path uses), reads of a written
+  array must use the same index expression, and calls must be read-only. When
+  that proof succeeds, the LLVM backend emits `llvm.loop.parallel_accesses`
+  with an access group on the loop's state/global memory and
+  `llvm.loop.vectorize.enable = true`. When it does not, the backend emits
+  only the safe vectorization licence and does not mark the memory
+  independent.
+- **Float-fold licence.** `parallel` implies `approx` for float arithmetic in
+  its body: a float fold may be reassociated (`reassoc contract`) and its
+  loop vectorized. A carried scalar accumulator is not a memory-parallel map,
+  but it still receives this numeric licence. An integer fold is already
+  exact in any order.
+- **`seq` remains distinct.** `seq foreach` emits
+  `llvm.loop.vectorize.enable = false` and never carries a parallel-access
+  licence. A plain `foreach` keeps the precise, sequential default and emits
+  no loop metadata.
+- **Default unchanged.** A program with no `parallel` loops lowers
+  bit-identically to before; the earlier `async foreach` proposal is
+  superseded by this standalone keyword.
 
 `foreach` is exhaustive by default. A `break;` inside a `foreach` body exits
 the innermost enclosing `foreach` immediately — the honest form for
