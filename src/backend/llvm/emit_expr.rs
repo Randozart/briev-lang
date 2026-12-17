@@ -3902,6 +3902,13 @@ impl LlvmBackend {
                 };
             }
         }
+        // 2026-12-18 (#300): a collection slot stores the target-width
+        // handle (i32 on wasm32), while a StaticStruct VALUE is the boxed
+        // i64 word (`llvm_ret_abi_type`). Keep the loaded element on that
+        // value representation so a match phi, a return, or a call boundary
+        // cannot mix i32 and i64 edges. Obj/collection handles remain at the
+        // target word and are unaffected.
+        let mut indexed_name = v.to_string();
         // 2026-08-16 (slice-6 deletion): a bare `(1,2)` TUPLE literal
         // receiver still carries the boxed i64 handle type (Type::int)
         // — recognize it by its AST form so the 2-slot heap path still
@@ -4213,6 +4220,17 @@ impl LlvmBackend {
                 // language carrier while this slot is i32 on wasm.
                 // Forward the emitted width to subsequent stores.
                 self.fun.record_value_width(v.to_string(), slot_ty.clone());
+                if self.llvm_ret_abi_type(&index_elem_ty) == "i64" && slot_ty != "i64" {
+                    let widened = self.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = zext {} {} to i64",
+                        indent, widened, slot_ty, v
+                    )
+                    .ok();
+                    self.fun.record_value_width(widened.clone(), "i64".to_string());
+                    indexed_name = widened;
+                }
             }
         } else if self.is_string_operand(&obj_reg.ty) {
             // 2026-10-05 (json.bv): String indexing `s[i]` — the
@@ -4277,7 +4295,7 @@ impl LlvmBackend {
         // elements.
         let elem_ty = index_elem_ty.clone();
         TypedRegister {
-            name: v.to_string(),
+            name: indexed_name,
             ty: elem_ty,
         }
     }

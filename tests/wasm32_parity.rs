@@ -74,6 +74,20 @@ function memset(dst, v, n) {
   memoryBytes().fill(byte, d, d + len);
   return dst;
 }
+// The [len: i64][bytes] buffer produced by `n as String` must be copied into
+// newly owned [len][bytes] storage, matching the browser heap import. A bare
+// zero stub silently turns every dynamic string into length 0.
+function briev_bits_to_str(pointer) {
+  const p = toNum(pointer);
+  if (p === 0) return 0;
+  const len = Number(new DataView(memory.buffer).getBigInt64(p, true));
+  if (len < 0 || len > 0x3fffffff) return 0;
+  const copy = malloc(len + 9);
+  const bytes = new Uint8Array(memory.buffer);
+  bytes.copyWithin(copy, p, p + 8 + len);
+  bytes[copy + 8 + len] = 0;
+  return copy;
+}
 
 const env = {
   malloc,
@@ -81,7 +95,7 @@ const env = {
   memset,
   free: () => {},
   __web_flush_state: () => { observed.flushes += 1; },
-  briev_bits_to_str: () => 0,
+  briev_bits_to_str,
   briev_syscall: (number, arg1) => {
     if (toNum(number) === 231) {
       observed.code = toNum(arg1) & 0xff;

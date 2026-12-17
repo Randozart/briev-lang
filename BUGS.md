@@ -1,3 +1,20 @@
+## 2026-12-18 — WASM static-struct root state used aggregate size as scalar width (#300)
+
+A `let doc: Document` root state whose static struct has list fields could be
+stored as an `i128` slot when the frontend already supplied the struct's
+`ResolvedType`: `push_field_type` read the aggregate byte size in
+`min_bits`/`max_bits` as an integer width, so calls emitted `load i128` and
+`inttoptr i128` instead of passing the boxed `i64` handle. Static-struct handle
+slots now stay one `i64` word; `obj` and collection handles keep their
+target-word representation.
+
+A `List<Session>` element read on wasm32 loaded the target-width `i32` handle
+while a fresh `Session` literal carried the boxed `i64` value. A mixed struct
+`match` then emitted `phi i64` with an `i32` list-element edge (and direct
+returns from `xs[0]` had the same mismatch). Element reads now widen a
+static-struct handle to its boxed value word at the read boundary before it
+reaches a phi, return, or call seam.
+
 ## 2026-12-17 — Process-global initializer storage and foreign ownership (#254)
 
 A process-global `List<Int>` initializer allocated while the entry frame was

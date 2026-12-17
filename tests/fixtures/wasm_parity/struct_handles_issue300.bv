@@ -1,0 +1,42 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// 2026-12-18 (#300): the struct-handle boundary shapes reported from the RBV
+// frontend must stay valid on wasm32: list element/field reads inside a txn,
+// helper returns consumed directly, a mixed struct match (fresh literal vs
+// list element), and `n as String` stored in a returned struct. All values are
+// primitive inputs to the final exit code so the native/wasm parity gate can
+// compare the observable.
+struct ExecStep { id: String; revision: Int; }
+struct Session { revision: Int; blocks: List<ExecStep>; }
+
+defn fresh(n: Int) -> ExecStep {
+    term ExecStep { id: n as String, revision: n };
+};
+
+defn reset(s: Session) -> Session {
+    term Session { revision: s.revision, blocks: s.blocks };
+};
+
+defn step(flag: Int, xs: List<Session>) -> Session {
+    term match flag {
+        0 => Session { revision: 10, blocks: [] },
+        _ => xs[0]
+    };
+};
+
+let sessions: List<Session> = [reset(Session { revision: 7, blocks: [] })];
+let result: Int = 0;
+let done: Int = 0;
+
+txn advance() [true][done == 1] {
+    done = 1;
+    let s: Session = step(0, sessions);
+    let e: ExecStep = fresh(123);
+    let direct: Int = sessions[0].revision;
+    let returned: Int = reset(sessions[0]).revision;
+    result = s.revision + e.id::Length + direct + returned;
+    endprogram result;
+};
+
+node tick [done == 0][done == 1] { advance(); term; };

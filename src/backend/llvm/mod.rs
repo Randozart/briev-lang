@@ -2288,7 +2288,23 @@ impl LlvmBackend {
         // ladder gave Half a 32-bit float slot) and bare-parent float
         // typedefs resolve through the base chain. Primordial behavior is
         // unchanged (Float → float, Float64/Double → double).
-        let llvm_ty = if let Some(bits) = self.float_category_bits(ty) {
+        // 2026-12-17 (#300): a StaticStruct value is a boxed HANDLE
+        // (`llvm_ret_abi_type` → i64), not an inline aggregate. Its ResolvedType
+        // carries the aggregate byte size in `min_bits`/`max_bits`, so the
+        // exact-width branch below mistook a >8-byte struct (e.g. an imported
+        // Document with List fields) for an i128 scalar slot. Store the handle
+        // as one i64 word, matching struct literals, returns, and call sites.
+        // `obj` and collection handles remain at the target word (i{int_bits});
+        // they are excluded by `!obj_types`.
+        let is_static_struct_handle = match ty {
+            Type::Custom(name) | Type::Applied(name, _) => {
+                self.ctx.struct_types.contains_key(name) && !self.ctx.obj_types.contains(name)
+            }
+            _ => false,
+        };
+        let llvm_ty = if is_static_struct_handle {
+            "i64".to_string()
+        } else if let Some(bits) = self.float_category_bits(ty) {
             Self::float_spelling(bits).to_string()
         } else if let Some(ref universe) = self.ctx.type_universe {
             if let Some(rt) = ty.universe_key().and_then(|k| universe.get(k)) {
