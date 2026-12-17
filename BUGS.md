@@ -1,3 +1,12 @@
+## 2026-12-16 — Compare-and-swap failure ordering (#276)
+
+Native `AtomicCas#` copied a lone success order onto the failure path.
+LLVM rejected the resulting `release release` and `acq_rel acq_rel`
+instructions. Failure only reads the location, so the omitted failure
+order derives `relaxed` from `release` and `acquire` from `bartered`.
+The frontend checks explicit CAS ordering pairs and accepts `seq` in
+atomic ordering positions.
+
 ## 2026-12-16 — BAD register preservation required body evidence (#299)
 
 The ABI marks callee-saved registers as a calling convention obligation.

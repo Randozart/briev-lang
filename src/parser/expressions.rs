@@ -428,26 +428,7 @@ impl<'a> Parser<'a> {
                     inclusive: true,
                 };
             } else if self.eat(&Token::LParen) {
-                // Call: f(args)
-                let mut args = Vec::new();
-                if !self.check(&Token::RParen) {
-                    loop {
-                        args.push(self.parse_expression()?);
-                        if !self.eat(&Token::Comma) {
-                            break;
-                        }
-                    }
-                }
-                self.expect(Token::RParen)?;
-                // Extract function name if primary is an identifier
-                match expr {
-                    Expr::Identifier(name) => {
-                        expr = Expr::Call(name, args, None);
-                    }
-                    _ => {
-                        return self.error_at_current("only named functions can be called");
-                    }
-                }
+                expr = self.parse_named_call(expr)?;
             } else if self.eat(&Token::Dot) {
                 // 2026-11-23 (wave-10): a dot followed by a caret is the retired
                 // reflection spelling, so name the current form instead of the
@@ -825,6 +806,33 @@ impl<'a> Parser<'a> {
             args,
             storage,
         })
+    }
+
+    fn parse_named_call(&mut self, callee: Expr) -> Result<Expr, SyntaxError> {
+        let Expr::Identifier(name) = callee else {
+            return self.error_at_current("only named functions can be called");
+        };
+        let mut args = Vec::new();
+        if self.eat(&Token::RParen) {
+            return Ok(Expr::Call(name, args, None));
+        }
+        loop {
+            // #276: seq is reserved except as an atomic ordering argument.
+            let arg = if self.check(&Token::Seq)
+                && crate::intrinsic_signatures::is_atomic_ordering_position(&name, args.len())
+            {
+                self.advance();
+                Expr::Identifier("seq".into())
+            } else {
+                self.parse_expression()?
+            };
+            args.push(arg);
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        Ok(Expr::Call(name, args, None))
     }
 
     fn parse_primary(&mut self) -> Result<Expr, SyntaxError> {

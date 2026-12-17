@@ -3803,15 +3803,21 @@ fn emit_sysconf(
 /// identifier naming an ordering. Returns None for any other shape —
 /// callers keep seq_cst.
 fn ordering_arg(args: &[Expr], i: usize) -> Option<&'static str> {
-    let Expr::Identifier(name) = args.get(i)? else {
-        return None;
-    };
-    match name.as_str() {
-        "relaxed" | "acquire" | "release" | "bartered" | "seq" => {
-            Some(super::emit_expr::ordering_to_llvm(name))
-        }
-        _ => None,
-    }
+    let word = crate::intrinsic_signatures::atomic_ordering_word(args.get(i)?)?;
+    Some(super::emit_expr::ordering_to_llvm(word))
+}
+
+fn cas_orderings(args: &[Expr], success_index: usize) -> (&'static str, &'static str) {
+    use super::emit_expr::ordering_to_llvm;
+    use crate::intrinsic_signatures::{atomic_ordering_word, default_cas_failure_order};
+
+    let success = args
+        .get(success_index)
+        .and_then(atomic_ordering_word)
+        .unwrap_or("seq");
+    let failure = ordering_arg(args, success_index + 1)
+        .unwrap_or_else(|| ordering_to_llvm(default_cas_failure_order(success)));
+    (ordering_to_llvm(success), failure)
 }
 
 fn emit_atomic_load(
@@ -3887,8 +3893,7 @@ fn emit_atomic_cas(
     args: &[Expr],
     indent: &str,
 ) -> BTypedRegister {
-    let succ_ord = ordering_arg(args, 3).unwrap_or("seq_cst");
-    let fail_ord = ordering_arg(args, 4).unwrap_or(succ_ord);
+    let (succ_ord, fail_ord) = cas_orderings(args, 3);
     let addr = emit_arg(backend, out, &args[0], indent);
     let ptr = backend.fun.gen_reg();
     backend.inttoptr_word(out, indent, &ptr, &addr.to_string());
@@ -3962,7 +3967,7 @@ fn emit_atomic_cas_at(
     args: &[Expr],
     indent: &str,
 ) -> BTypedRegister {
-    let ord = ordering_arg(args, 4).unwrap_or("seq_cst");
+    let (success, failure) = cas_orderings(args, 4);
     let Some(Expr::Identifier(name)) = args.first() else {
         panic!(
             "AtomicCasAt#: the target must be an array variable - element-addressed \
@@ -4003,7 +4008,7 @@ fn emit_atomic_cas_at(
     writeln!(
         out,
         "{}{} = cmpxchg ptr {}, i64 {}, i64 {} {} {}",
-        indent, pair, elem, cmp_i64, val_i64, ord, ord
+        indent, pair, elem, cmp_i64, val_i64, success, failure
     )
     .ok();
     writeln!(

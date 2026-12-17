@@ -4687,6 +4687,12 @@ may be unaligned.
 `release`, `bartered`, `seq`); the ordering is a *semantic* argument, not a tuning knob.
 Relaxed atomics still participate in the atomic location's modification order.
 A relaxed `Fence#` establishes no synchronization.
+`AtomicCas#` returns the value observed before the exchange, whether or
+not the comparison succeeds. The default success order is `seq`. If the
+failure order is omitted, it follows the success order except that
+`release` gives `relaxed` on failure and `bartered` gives `acquire` on
+failure. An explicit failure order must be a read order at most as strong
+as that default.
 `AtomicLoadN#`/`AtomicStoreN#` address a narrower word than the operand type, and the
 `*At#` family (`AtomicAddAt#`, `AtomicSubAt#`, `AtomicXchgAt#`, `AtomicCasAt#`) is
 element-addressed: `(buffer, index, value)`, returning the previous value.

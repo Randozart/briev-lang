@@ -8,7 +8,83 @@
 // integer type" — LLVM maps to i64 { primitive <~ Int, bytes <~ 8 }.
 // Inferred means polymorphic (return matches argument type).
 
-use crate::ast::Type;
+use crate::ast::{Expr, Type};
+
+/// Atomic ordering arguments follow the value operands. Address-based CAS
+/// additionally accepts a failure order.
+pub(crate) fn is_atomic_ordering_position(name: &str, index: usize) -> bool {
+    let start = match name {
+        "Fence#" => 0,
+        "AtomicLoad#" => 1,
+        "AtomicLoadN#" | "AtomicStore#" | "AtomicAdd#" | "AtomicSub#" | "AtomicXchg#"
+        | "AtomicAnd#" | "AtomicOr#" | "AtomicXor#" => 2,
+        "AtomicStoreN#" | "AtomicCas#" => 3,
+        _ => return false,
+    };
+    index == start || (name == "AtomicCas#" && index == start + 1)
+}
+
+pub(crate) fn atomic_ordering_word(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Identifier(word)
+            if matches!(word.as_str(), "relaxed" | "acquire" | "release" | "bartered" | "seq") =>
+        {
+            Some(word)
+        }
+        _ => None,
+    }
+}
+
+/// Failed CAS only reads the location. Derive a legal read order from the
+/// success order when the caller omits failure ordering (#276, 2026-12-16).
+pub(crate) fn default_cas_failure_order(success: &str) -> &str {
+    match success {
+        "release" => "relaxed",
+        "bartered" => "acquire",
+        order => order,
+    }
+}
+
+pub(crate) fn check_cas_ordering(name: &str, args: &[Expr]) -> Result<(), crate::errors::TypeError> {
+    let (start, max) = match name {
+        "AtomicCas#" => (3, 5),
+        "AtomicCasAt#" => (4, 5),
+        _ => return Ok(()),
+    };
+    if args.len() > max {
+        return Err(crate::errors::TypeError::TypeMismatch {
+            expected: format!("at most {max} arguments"),
+            found: format!("{} arguments", args.len()),
+            context: format!("call to '{name}'"),
+        });
+    }
+    let Some(success) = args.get(start) else {
+        return Ok(());
+    };
+    let Some(success) = atomic_ordering_word(success) else {
+        return Err(crate::errors::TypeError::TypeMismatch {
+            expected: "relaxed, acquire, release, bartered or seq".into(),
+            found: success.to_string(),
+            context: format!("success ordering of '{name}'"),
+        });
+    };
+    let Some(failure) = args.get(start + 1) else {
+        return Ok(());
+    };
+    let permitted = match default_cas_failure_order(success) {
+        "seq" => &["relaxed", "acquire", "seq"][..],
+        "acquire" => &["relaxed", "acquire"][..],
+        _ => &["relaxed"][..],
+    };
+    if atomic_ordering_word(failure).is_some_and(|word| permitted.contains(&word)) {
+        return Ok(());
+    }
+    Err(crate::errors::TypeError::TypeMismatch {
+        expected: permitted.join(", "),
+        found: failure.to_string(),
+        context: format!("failure ordering of '{name}' with '{success}' on success"),
+    })
+}
 
 /// How an intrinsic's return type is determined.
 /// 2026-07-15: Backend-agnostic type dispatch.

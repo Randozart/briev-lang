@@ -2855,6 +2855,7 @@ fn infer_intrinsic_call(
         }
     }
     check_raw_access_width(sig.name, args)?;
+    crate::intrinsic_signatures::check_cas_ordering(sig.name, args)?;
     let raw_width = crate::intrinsic_signatures::raw_access_width_arg(sig.name);
     let int = Type::int();
     // 2026-11-18 (issue #133): iterate the ARGUMENTS, not the signature.
