@@ -300,6 +300,11 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} build <file.bv> --accel-cpu-fallback <n>  Min work items for GPU dispatch; below n runs the CPU loop",
         name
     );
+    let _ = writeln!(
+        out,
+        "  {} build <file.abv> --explain=accel         Report GPU kernel eligibility on stderr",
+        name
+    );
     writeln!(
         out,
         "  {} build <file.bv> --sysquery <key=value>    Override a SysQuery$ result (repeatable, highest priority)",
@@ -579,6 +584,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
     let mut enable_plugins = Vec::new();
     let mut trg_unresolved_action = compile::TrgUnresolvedAction::Warn;
     let mut explain_causality = false;
+    let mut explain_accel = false;
     let mut allow_read = false;
     let mut allow_write = false;
     let mut allow_run = false;
@@ -905,6 +911,9 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         } else if arg == "--explain-causality" {
             explain_causality = true;
             i += 1;
+        } else if arg == "--explain=accel" {
+            explain_accel = true;
+            i += 1;
         } else if arg.starts_with('-') {
             return Err(format!("unknown flag: {}", arg));
         } else if file_path.is_some() {
@@ -942,6 +951,7 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         enable_plugins,
         trg_unresolved_action,
         explain_causality,
+        explain_accel,
         extra_objects: vec![],
         shared,
         library_mode,
@@ -1341,6 +1351,7 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         // restricted option set here is hardcoded by design (see the
         // no_stdlib rationale above).
         explain_causality: false,
+        explain_accel: false,
         extra_objects: vec![],
         shared: false,
         library_mode: false,

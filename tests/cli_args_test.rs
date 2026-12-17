@@ -19,6 +19,55 @@ use std::process::Command;
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 #[test]
+fn accelerator_explanation_preserves_the_build_verdict() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("lanes.abv");
+    for (index, expected) in [("i", "eligible"), ("i / 32", "ineligible")] {
+        std::fs::write(
+            &source,
+            format!(
+                "let i: Int = 0;
+                 let y: Float[128];
+                 async node stripes [i < 128][i == 128] {{
+                     y[{index}] = 1.0;
+                     i = i + 1;
+                     term;
+                 }}"
+            ),
+        )
+        .unwrap();
+        let build = |flags: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_brievc"))
+                .arg("build")
+                .arg(&source)
+                .args(["--backend", "spirv", "--out"])
+                .arg(dir.path().join("out"))
+                .args(flags)
+                .env_remove("BRIEV_ACCEL_EXPLAIN")
+                .output()
+                .unwrap()
+        };
+        let plain = build(&[]);
+        let explained = build(&["--explain=accel"]);
+        let stderr = String::from_utf8_lossy(&explained.stderr);
+        assert_eq!(plain.status, explained.status, "{stderr}");
+        assert_eq!(plain.stdout, explained.stdout, "{stderr}");
+        assert_eq!(explained.status.success(), index == "i", "{stderr}");
+        assert!(!String::from_utf8_lossy(&plain.stderr).contains("accel:"));
+        assert!(
+            stderr.contains(&format!("node 'stripes' is {expected} for GPU lowering")),
+            "{stderr}"
+        );
+        if index != "i" {
+            assert!(
+                stderr.contains("index must be linear in work-item id 'i'"),
+                "{stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn freeing_a_spawned_task_cancels_it_before_await() {
     let source = include_str!("../examples/async-tasks.bv");
     for mode in ["0", "1"] {

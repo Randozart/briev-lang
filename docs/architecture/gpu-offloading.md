@@ -14,6 +14,12 @@ and a striped GEMV with a typed host caller.
 
 The PTX and SPIR-V drivers register types before acceleration analysis, then check device intrinsics from the selected kernel bodies. Calls from kernels still resolve against the full program. A host-only helper does not require device support for its intrinsics. Selecting PTX does not turn a host-only `main` into a kernel.
 
+Run `brievc build kernel.abv --explain=accel` to print the eligibility
+verdict and proof reasons for each candidate on standard error. The report
+describes the frontend proof. Target capabilities and the native offload
+policy still determine whether and how the build emits device code.
+The option preserves the build's exit status.
+
 The Vulkan SPIR-V path rejects 8-bit integer representations until it can
 negotiate the required device features. Use supported 32-bit or 64-bit
 device values and convert at the host boundary. OpenCL's internal byte

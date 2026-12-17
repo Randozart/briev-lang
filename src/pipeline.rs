@@ -212,6 +212,8 @@ pub struct BuildOptions {
     /// 2026-09-12 (causal DAG): print the "what fires into what" report
     /// (--explain-causality). Silent by default.
     pub explain_causality: bool,
+    /// Print the accelerator eligibility report (--explain=accel).
+    pub explain_accel: bool,
     /// 2026-07-16: P4 — Pre-compiled .o / .so / .a objects linked into the binary.
     pub extra_objects: Vec<PathBuf>,
     /// 2026-07-18: Build a shared library (.so) instead of an executable.
@@ -393,6 +395,7 @@ impl Default for BuildOptions {
             enable_plugins: vec![],
             trg_unresolved_action: TrgUnresolvedAction::Warn,
             explain_causality: false,
+            explain_accel: false,
             extra_objects: vec![],
             shared: false,
             library_mode: false,

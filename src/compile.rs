@@ -243,6 +243,7 @@ fn abv_compiler(host: BuildOptions, check: bool) -> Box<CompileAbv> {
             stdlib_path: host.stdlib_path.clone(),
             config_dir: host.config_dir.clone(),
             no_stdlib: host.no_stdlib,
+            explain_accel: host.explain_accel,
             disable_plugins: host.disable_plugins.clone(),
             enable_plugins: host.enable_plugins.clone(),
             allow_read: host.allow_read,
@@ -2422,6 +2423,9 @@ fn codegen(
             accel_mode: effective_accel_mode,
         },
     );
+    if opts.explain_accel {
+        explain_accelerator_eligibility(&opts.file_path, &analysis.accel);
+    }
     if abv.imported && !analysis.accel.is_empty() {
         return Err(
             "the native reactor and an imported accelerated module would share the GPU runtime; move the native offload into the imported module".into(),
@@ -3159,6 +3163,29 @@ fn runner_directory(path: &Path) -> &Path {
     path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
+}
+
+/// Report the kernel proof separately from the native offload cost policy.
+fn explain_accelerator_eligibility(
+    file: &str,
+    entries: &std::collections::HashMap<String, briev_compiler::analysis::accel::AccelEntry>,
+) {
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_unstable_by_key(|(name, _)| *name);
+    if entries.is_empty() {
+        eprintln!("accel: {file}: no kernel candidates");
+    }
+    for (name, entry) in entries {
+        let verdict = if entry.shape.eligible {
+            "eligible"
+        } else {
+            "ineligible"
+        };
+        eprintln!("accel: {file}: node '{name}' is {verdict} for GPU lowering");
+        for reason in &entry.shape.reasons {
+            eprintln!("  {reason}");
+        }
+    }
 }
 
 fn accel_runtime_path(name: &str) -> PathBuf {
