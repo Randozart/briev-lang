@@ -661,7 +661,7 @@ fn compile_program(
     if opts.backend == BackendKind::Webstack {
         let view_html = effective_view_html(opts, &preprocessed, &items).unwrap_or_default();
         match briev_compiler::analysis::component_instances::expand_component_instances(
-            &mut items, &view_html,
+            &mut items, &view_html, Path::new(file_path),
         ) {
             Ok(plan) => {
                 component_specs = plan.mounts;
@@ -670,7 +670,7 @@ fn compile_program(
                 top_level_variants = plan.top_level_variants;
                 init_roots = plan.init_roots;
             }
-            Err(msg) => return Err(format!("{}: component instance error: {}", file_path, msg)),
+            Err(msg) => return Err(msg),
         }
     }
     let compiled_view: CompiledView = if opts.backend == BackendKind::Webstack {
@@ -4435,6 +4435,7 @@ node go [done == false][done == true] {
                 struct_name: "Root".to_string(),
                 view_html: r#"<span b-text="count">0</span>"#.to_string(),
                 span: None,
+                source_path: None,
             },
         )];
         let pre = PreprocessedSource {

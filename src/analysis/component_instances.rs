@@ -21,8 +21,11 @@
 //! Scope (slice 2b3): compile-time instance pools for both paths. Dynamic
 //! component counts (`b-each` of components) remain a follow-up.
 
-use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel, Transaction, Type};
+use crate::ast::{BinaryOpKind, Expr, RenderBlock, Statement, TopLevel, Transaction, Type};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+type RenderBlocks = std::collections::BTreeMap<String, RenderBlock>;
 
 /// A single component mount's per-instance view-rewrite decision — the VIEW
 /// layer applies these to the raw fragment (field signals → qualified slots,
@@ -92,6 +95,7 @@ struct ObjInfo {
 pub fn expand_component_instances(
     items: &mut Vec<TopLevel>,
     view_html: &str,
+    source: &Path,
 ) -> Result<ComponentInstancePlan, String> {
     // ── Collect render blocks + obj definitions ──────────────────────
     // 2026-08-23 (bugfix, determinism): BTreeMap — the mount loop below
@@ -99,10 +103,10 @@ pub fn expand_component_instances(
     // compiled AST (and thus emitted IR function order) vary per process
     // seed. Every map iterated for program rewriting must be sorted by key.
     // To undo: revert to HashMap (reintroduces nondeterministic mounts).
-    let render_blocks: std::collections::BTreeMap<String, String> = items
+    let render_blocks: RenderBlocks = items
         .iter()
         .filter_map(|item| match item {
-            TopLevel::RenderBlock(rb) => Some((rb.struct_name.clone(), rb.view_html.clone())),
+            TopLevel::RenderBlock(rb) => Some((rb.struct_name.clone(), rb.clone())),
             _ => None,
         })
         .collect();
@@ -126,10 +130,11 @@ pub fn expand_component_instances(
     // a member txn. The member txn gets emitted as a top-level variant
     // (`@go_<var>`) and the view's bare `b-trigger` is rewritten to it.
     let view_txn_names: std::collections::HashSet<String> = collect_fragment_refs(view_html).txns;
-    let instance_infos = collect_instance_lets(items, &render_blocks, &obj_defs, &view_txn_names)?;
+    let instance_infos = collect_instance_lets(items, &render_blocks, &obj_defs, &view_txn_names)
+        .map_err(|message| component_error(source, None, message))?;
     let mut pending_resets: Vec<(String, HashMap<String, Type>)> = Vec::new();
-    for (component, fragment_html) in &render_blocks {
-        let refs = collect_fragment_refs(fragment_html);
+    for (component, fragment) in &render_blocks {
+        let refs = collect_fragment_refs(&fragment.view_html);
         // A fragment with no state fields is a static view fragment — a single
         // empty spec (the view layer mounts it shared, 2b1 behavior). A static
         // container (`render Root`) needs no obj of its own.
@@ -151,8 +156,10 @@ pub fn expand_component_instances(
         }
         // 2026-08-12 (2b3): components ARE objects — `render Name` requires
         // `obj Name`; the fragment binds ONLY the obj's slots + member txns.
-        let obj = require_component_obj(&obj_defs, component)?;
-        validate_component_refs(obj, component, &refs)?;
+        let fragment_source = fragment.source_path.as_deref().unwrap_or(source);
+        let obj = require_component_obj(&obj_defs, component)
+            .and_then(|obj| validate_component_refs(obj, component, &refs).map(|()| obj))
+            .map_err(|message| component_error(fragment_source, fragment.span, message))?;
         let mount_count = count_component_mounts(view_html, component, &render_blocks);
         let mut per_mount: Vec<MountSpec> = Vec::with_capacity(mount_count);
         // for_each (not a `for`) keeps expand single-level for Praetor.
@@ -169,7 +176,8 @@ pub fn expand_component_instances(
     // defaults, zero) so a b-when unmount starts fresh; the write flows
     // through the reactive machinery (contract + flush).
     for (prefix, slot_types) in pending_resets {
-        emit_reset_txn(items, &prefix, &slot_types, &plan.initializers)?;
+        emit_reset_txn(items, &prefix, &slot_types, &plan.initializers)
+            .map_err(|message| component_error(source, None, message))?;
     }
     // Briev-side instances: their specs (slots + variants, routed to the
     // instance-name prefix) are added to the plan after the pool pass.
@@ -180,8 +188,17 @@ pub fn expand_component_instances(
         &render_blocks,
         view_html,
         &mut plan,
-    )?;
+    )
+    .map_err(|message| component_error(source, None, message))?;
     Ok(plan)
+}
+
+fn component_error(source: &Path, span: Option<crate::errors::Span>, message: String) -> String {
+    let location = match span {
+        Some(span) => format!("{}:{span}", source.display()),
+        None => source.display().to_string(),
+    };
+    format!("{location}: component instance error: {message}")
 }
 
 /// A consumed instance no longer has a struct address. Resolve its direct
@@ -234,7 +251,7 @@ fn apply_instance_specs(
         Option<Box<Expr>>,
     )],
     obj_defs: &HashMap<String, ObjInfo>,
-    render_blocks: &std::collections::BTreeMap<String, String>,
+    render_blocks: &RenderBlocks,
     view_html: &str,
     plan: &mut ComponentInstancePlan,
 ) -> Result<(), String> {
@@ -255,7 +272,7 @@ fn apply_instance_specs(
         if let Some(expr) = init_expr {
             collect_init_call_names(expr, &mut plan.init_roots);
         }
-        let Some(fragment_html) = render_blocks.get(component) else {
+        let Some(fragment) = render_blocks.get(component) else {
             // 2026-10-07 (member-txn-on-plain-obj-var): a plain top-level obj
             // var (no `render` block) whose view references a member txn by
             // bare name. The view is the fragment — no mount tag to splice, so
@@ -267,7 +284,7 @@ fn apply_instance_specs(
             build_plain_var_instance(items, obj, &refs, &(var_name, component, literal), plan)?;
             continue;
         };
-        let mut refs = collect_fragment_refs(fragment_html);
+        let mut refs = collect_fragment_refs(&fragment.view_html);
         refs.fields
             .extend(external_fields.get(var_name).into_iter().flatten().cloned());
         if refs.fields.is_empty() && refs.txns.is_empty() && !obj.has_nodes() {
@@ -655,7 +672,7 @@ const RESERVED_TAG_NAMES: &[&str] = &[
 /// before liveness indexes top-level statements).
 fn collect_instance_lets(
     items: &mut Vec<TopLevel>,
-    render_blocks: &std::collections::BTreeMap<String, String>,
+    render_blocks: &RenderBlocks,
     obj_defs: &HashMap<String, ObjInfo>,
     view_txn_names: &std::collections::HashSet<String>,
 ) -> Result<
@@ -866,15 +883,15 @@ fn strip_quotes(v: &str) -> Option<&str> {
 fn count_component_mounts(
     view_html: &str,
     component: &str,
-    fragments: &std::collections::BTreeMap<String, String>,
+    fragments: &RenderBlocks,
 ) -> usize {
     let mut total = count_mounts_in(view_html, component);
-    for (name, html) in fragments {
+    for (name, fragment) in fragments {
         // Skip the component's OWN fragment (a self-mount is a cycle error,
         // handled elsewhere) and any fragment that IS the view (its mounts are
         // already counted — the view is often the `render Root` block).
-        if name != component && *html != view_html {
-            total += count_mounts_in(html, component);
+        if name != component && fragment.view_html != view_html {
+            total += count_mounts_in(&fragment.view_html, component);
         }
     }
     total
@@ -1127,7 +1144,7 @@ mod tests {
                 _ => None,
             })
             .unwrap_or_default();
-        let plan = expand_component_instances(&mut items, &view)?;
+        let plan = expand_component_instances(&mut items, &view, Path::new("test.rbv"))?;
         Ok((items, plan))
     }
 
@@ -1662,7 +1679,7 @@ let router: Router = Router { path: "/" };
         let mut p = crate::parser::Parser::new(tokens, src);
         let mut items = p.parse_program().unwrap();
         let view_html = "<button b-trigger:click=\"go\">Go</button>".to_string();
-        let plan = expand_component_instances(&mut items, &view_html).unwrap();
+        let plan = expand_component_instances(&mut items, &view_html, Path::new("test.rbv")).unwrap();
         // The `let` is consumed — its state becomes `router.path`.
         assert!(
             !items.iter().any(|i| matches!(i, TopLevel::Statement(s)
@@ -1709,7 +1726,7 @@ let router: Router = Router { path: current_path() };
         let mut p = crate::parser::Parser::new(tokens, src);
         let mut items = p.parse_program().unwrap();
         let view_html = "<button b-trigger:click=\"go\">Go</button>".to_string();
-        let plan = expand_component_instances(&mut items, &view_html).unwrap();
+        let plan = expand_component_instances(&mut items, &view_html, Path::new("test.rbv")).unwrap();
         assert!(
             plan.init_roots.contains("current_path"),
             "current_path must be re-rooted: {:#?}",

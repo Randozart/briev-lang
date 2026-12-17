@@ -502,7 +502,14 @@ impl ImportResolver {
         file_path: &PathBuf,
     ) -> Result<Vec<TopLevel>, String> {
         let root_origins = vec![None; items.len()];
-        let (items, origins) = self.resolve_imports_inner(items, root_origins, file_path)?;
+        let (mut items, origins) = self.resolve_imports_inner(items, root_origins, file_path)?;
+        // #288: carry provenance past later passes that reorder declarations.
+        debug_assert_eq!(items.len(), origins.len());
+        for (item, origin) in items.iter_mut().zip(&origins) {
+            if let (TopLevel::RenderBlock(render), Some(origin)) = (item, origin) {
+                render.source_path = Some(self.modules[*origin as usize].source_path.clone());
+            }
+        }
         self.item_origins = origins;
         Ok(items)
     }

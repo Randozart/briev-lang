@@ -477,6 +477,7 @@ impl<'a> Parser<'a> {
             struct_name,
             view_html,
             span: Some(start_span),
+            source_path: None,
         }))
     }
 

@@ -5304,7 +5304,8 @@ let second: Counter = Counter { count: 2 };
 ```
 
 Each page builds independently. The importing page supplies its own
-`<view>` and instance seeds. The
+`<view>` and instance seeds. An invalid binding in a shared render
+fragment is reported at its declaration in the shared file. The
 [shared counter example](../examples/shared-counter/README.md) shows both
 pages and the shared module.
 

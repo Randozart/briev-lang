@@ -1547,6 +1547,8 @@ pub struct RenderBlock {
     pub struct_name: String,
     pub view_html: String,
     pub span: Option<Span>,
+    /// Resolved source of an imported fragment. Root fragments use the build input.
+    pub source_path: Option<std::path::PathBuf>,
 }
 
 /// 2026-09-23 (fab plan): a part's pinned board placement.
