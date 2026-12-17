@@ -78,8 +78,11 @@ pub fn scratch_root(tag: &str) -> std::path::PathBuf {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("target/briev-test-{}-{}", std::process::id(), nanos))
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "target/briev-test-{}-{}",
+            std::process::id(),
+            nanos
+        ))
     });
     root.join(tag)
 }
