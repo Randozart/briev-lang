@@ -76,6 +76,7 @@ fn register_item(graph: &mut Graph, item: &TopLevel, live: &std::collections::Ha
                 .insert(state.name.clone(), state.ty.clone());
         }
         TopLevel::Statement(statement) => register_global(graph, statement),
+        TopLevel::ForeignBinding(binding) => register_foreign(graph, binding),
         _ => {}
     }
 }
@@ -324,12 +325,69 @@ fn register_callable(graph: &mut Graph, name: &str, count: usize) {
 }
 
 fn register_global(graph: &mut Graph, statement: &Statement) {
-    if let Statement::Let { name, ty, .. } = statement {
+    if let Statement::Let {
+        name,
+        names,
+        ty,
+        expr,
+        ..
+    } = statement
+    {
         graph.global(name);
         if let Some(ty) = ty {
             graph.global_types.insert(name.clone(), ty.clone());
         }
+        if let Some(expr) = expr {
+            if names.len() <= 1 {
+                graph
+                    .initializer_expressions
+                    .push((name.clone(), ty.clone(), expr.clone()));
+            } else {
+                // Destructured top-level bindings do not map a single
+                // allocation provenance to one global; stay conservative.
+                graph.initializer_unprovable = true;
+            }
+        }
     }
+}
+
+/// Register a `frgn` boundary's parameter ownership. The graph keys by the
+/// effective Briev call name (the name expression calls use), not the C symbol.
+fn register_foreign(graph: &mut Graph, binding: &crate::ast::ForeignBinding) {
+    let params = binding
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(index, (name, ty))| {
+            (
+                name.clone(),
+                binding
+                    .param_ownership
+                    .get(index)
+                    .and_then(|ownership| *ownership),
+                ty.clone(),
+            )
+        })
+        .collect();
+    graph
+        .foreign_params
+        .insert(binding.effective_briev_name().to_string(), params);
+}
+
+/// Build the synthetic process-initializer owner used by the #254 privacy
+/// proof. Each top-level `let` is an assignment into its global node so the
+/// ordinary copy/store points graph carries allocation provenance.
+pub(super) fn build_global_initializers(graph: &mut Graph) {
+    if graph.initializer_expressions.is_empty() {
+        return;
+    }
+    let statements: Vec<Statement> = graph
+        .initializer_expressions
+        .iter()
+        .map(|(name, _, expr)| Statement::Assign(Expr::Identifier(name.clone()), expr.clone()))
+        .collect();
+    register_callable(graph, super::GLOBAL_INIT_OWNER, 0);
+    body(graph, super::GLOBAL_INIT_OWNER, &[], &statements);
 }
 
 pub(super) fn build_owner(graph: &mut Graph, owner: &str) {
@@ -1498,6 +1556,9 @@ impl Builder<'_> {
             return result;
         }
         let args: Vec<_> = arguments.iter().map(|arg| self.forwarded_value(arg)).collect();
+        if let Some(params) = self.graph.foreign_params.get(name).cloned() {
+            return self.foreign_call(name, &args, &params);
+        }
         if let Some(generic) = self.graph.generics.get(name).cloned() {
             return self.specialize(&generic, arguments, &args);
         }
@@ -1691,6 +1752,81 @@ impl Builder<'_> {
             return callable.result;
         }
         self.intrinsic_or_unknown(name, &args)
+    }
+
+    /// Model a foreign boundary as declared by the `frgn` signature.
+    ///
+    /// `borrow` means the callee does not retain the argument, so it is not an
+    /// escape. `consume` transfers ownership out of Briev, so the argument is
+    /// captured to the external sink and cannot be reclaimed. An unannotated
+    /// object-pointer parameter keeps the old conservative boundary and, in
+    /// the isolated initializer proof, is recorded so a global initializer
+    /// reaching it is diagnosed with the exact fix.
+    fn foreign_call(
+        &mut self,
+        name: &str,
+        args: &[Node],
+        params: &[(
+            String,
+            Option<crate::ast::ForeignOwnership>,
+            crate::ast::Type,
+        )],
+    ) -> Node {
+        let mut captured = Vec::new();
+        let mut has_unannotated = false;
+        for (index, arg) in args.iter().enumerate() {
+            let (param_name, ownership, ty) = params
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| (format!("arg{index}"), None, crate::ast::Type::int()));
+            match ownership {
+                Some(crate::ast::ForeignOwnership::Borrow) => {}
+                Some(crate::ast::ForeignOwnership::Consume) => captured.push(*arg),
+                None => {
+                    captured.push(*arg);
+                    has_unannotated = true;
+                    if self.type_may_own_storage(&ty) {
+                        self.graph.unannotated_foreign_args.push(
+                            crate::analysis::reclamation::UnannotatedForeignArg {
+                                owner: self.owner.to_string(),
+                                callee: name.to_string(),
+                                param_name,
+                                index,
+                                arg: *arg,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if has_unannotated && !self.graph.initializer_proof {
+            // 2026-11-04 compatibility: an unclassified foreign boundary
+            // suspends the caller's region exactly as before.
+            self.unsupported();
+        } else {
+            self.capture(&captured);
+            if has_unannotated {
+                self.graph.unsupported.insert(self.owner.into());
+            }
+        }
+        self.graph.unknown_value()
+    }
+
+    fn type_may_own_storage(&self, ty: &crate::ast::Type) -> bool {
+        if let Some(category) = crate::type_universe::protocol_category(&self.graph.universe, ty) {
+            return !matches!(
+                category.as_str(),
+                "Int" | "UInt" | "Bool" | "Float" | "Char" | "Bit"
+            );
+        }
+        !match ty {
+            crate::ast::Type::Bits(_) | crate::ast::Type::Void => true,
+            crate::ast::Type::Custom(name) => matches!(
+                name.as_str(),
+                "Int" | "UInt" | "Bool" | "Float" | "Float64" | "Char" | "Bit"
+            ),
+            _ => false,
+        }
     }
 
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {

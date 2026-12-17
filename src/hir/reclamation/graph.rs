@@ -3,9 +3,10 @@
 //! authoritative until a consumer flips; this port keeps the solver and plan
 //! shapes identical so the parity gate compares only Builder output.
 
+use super::super::expr::HirExpr;
 use super::super::program::HirCallable;
 use crate::analysis::reclamation::{
-    Constraint, ReclamationPlan, ReturnType, node_set::NodeSet, storage,
+    Constraint, ReclamationPlan, ReturnType, UnannotatedForeignArg, node_set::NodeSet, storage,
 };
 use crate::ast::{BinaryOpKind, Type};
 use crate::casting::graph::CastingGraph;
@@ -67,6 +68,23 @@ pub(super) struct Graph {
     /// 2026-12-06: mirror of the AST graph field — synthetic callables for
     /// implicit-receiver member defns, mapped to the receiver field names.
     pub(super) implicit_receivers: BTreeMap<String, Vec<String>>,
+    /// 2026-12-17 (#254): mirror of the AST graph's foreign boundary table.
+    /// Each row is `(parameter name, ownership, type)`.
+    pub(super) foreign_params:
+        BTreeMap<String, Vec<(String, Option<crate::ast::ForeignOwnership>, Type)>>,
+    /// 2026-12-17 (#254): top-level `let` initializers used by the
+    /// process-global lifetime proof. Mirrors the AST graph; the HIR proof
+    /// reads `HirProgram.globals` rather than the AST declarations.
+    pub(super) initializer_expressions: Vec<(String, Option<Type>, HirExpr)>,
+    pub(super) initializer_unprovable: bool,
+    /// Calls to unannotated object-pointer foreign parameters. After the
+    /// initializer provenance solve, any argument carrying initializer
+    /// storage becomes a diagnosis at this boundary.
+    pub(super) unannotated_foreign_args: Vec<UnannotatedForeignArg>,
+    /// True only for the isolated initializer-privacy graph: unannotated
+    /// foreign calls do not capture every local binding, so unrelated
+    /// aliases cannot hide a proof or create a false escape.
+    pub(super) initializer_proof: bool,
     /// 2026-12-06: mirror of the AST graph field — parameter indices whose
     /// values are stored into an incoming receiver (entry-export coverage).
     pub(super) publish_exports: BTreeMap<String, BTreeSet<usize>>,
@@ -115,6 +133,11 @@ impl Default for Graph {
             publish_call_args: BTreeMap::new(),
             self_tail: BTreeSet::new(),
             implicit_receivers: BTreeMap::new(),
+            foreign_params: BTreeMap::new(),
+            initializer_expressions: Vec::new(),
+            initializer_unprovable: false,
+            unannotated_foreign_args: Vec::new(),
+            initializer_proof: false,
             publish_exports: BTreeMap::new(),
             publish_uncovered: BTreeSet::new(),
             image_nodes: BTreeSet::new(),

@@ -605,22 +605,15 @@ impl<'a> Parser<'a> {
 
         self.expect(Token::LParen)?;
         let mut inputs = Vec::new();
+        let mut param_ownership = Vec::new();
         let mut is_variadic = false;
         while !self.check(&Token::RParen) {
-            // 2026-08-09 (SPEC §19.4): `variadic args: ForeignArgs` — an
-            // explicit final named variadic parameter. `...` is reserved for
-            // slicing, so the marker is the `variadic` keyword.
-            if self.check_identifier("variadic") {
-                if is_variadic {
-                    return self.error_at_current("only one `variadic` parameter is allowed");
-                }
-                is_variadic = true;
-                self.pos += 1; // consume `variadic`
-            }
+            let ownership = self.parse_frgn_param_prefixes(&mut is_variadic)?;
             let param_name = self.expect_identifier()?;
             self.expect(Token::Colon)?;
             let param_type = self.parse_type()?;
             inputs.push((param_name, param_type));
+            param_ownership.push(ownership);
             if !self.eat(&Token::Comma) {
                 break;
             }
@@ -690,6 +683,7 @@ impl<'a> Parser<'a> {
             from,
             target,
             inputs,
+            param_ownership,
             success_output,
             error_type: "Error".to_string(),
             error_fields: vec![],
@@ -708,6 +702,38 @@ impl<'a> Parser<'a> {
             is_delivery: false,
             is_variadic,
         })
+    }
+
+    /// 2026-12-17 (#254): parse the contextual prefixes on one `frgn`
+    /// parameter. `borrow` and `consume` are the ownership vocabulary
+    /// (SPEC §14.1); `variadic` remains the single allowed final marker.
+    fn parse_frgn_param_prefixes(
+        &mut self,
+        is_variadic: &mut bool,
+    ) -> Result<Option<ForeignOwnership>, SyntaxError> {
+        let mut ownership = None;
+        loop {
+            if *is_variadic && self.check_identifier("variadic") {
+                return self.error_at_current("only one `variadic` parameter is allowed");
+            }
+            if !*is_variadic && self.check_identifier("variadic") {
+                *is_variadic = true;
+                self.pos += 1;
+                continue;
+            }
+            if ownership.is_none() && self.check_identifier("borrow") {
+                ownership = Some(ForeignOwnership::Borrow);
+                self.pos += 1;
+                continue;
+            }
+            if ownership.is_none() && self.check_identifier("consume") {
+                ownership = Some(ForeignOwnership::Consume);
+                self.pos += 1;
+                continue;
+            }
+            break;
+        }
+        Ok(ownership)
     }
 
     /// 2026-07-16: P3 — Parse `from "path"` or `from <name>` after `from` token is consumed.

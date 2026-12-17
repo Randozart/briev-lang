@@ -1663,6 +1663,18 @@ fn explain_thread_placement(
 
 /// Describe the frontend decision. The target still decides whether it can
 /// emit a region, and how to lower an eligible recursive iteration.
+fn reject_unresolved_ownership_errors(
+    plan: &briev_compiler::analysis::reclamation::ReclamationPlan,
+) -> Result<(), String> {
+    if plan.ownership_errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "ownership errors:\n{}",
+        plan.ownership_errors.join("\n")
+    ))
+}
+
 fn explain_reclamation(plan: &briev_compiler::analysis::reclamation::ReclamationPlan) {
     eprintln!("reclaim: frontend ownership analysis");
     for name in &plan.known {
@@ -2480,6 +2492,7 @@ fn codegen(
             accel_mode: effective_accel_mode,
         },
     );
+    reject_unresolved_ownership_errors(&analysis.reclamation)?;
     if opts.explain_reclaim {
         explain_reclamation(&analysis.reclamation);
     }

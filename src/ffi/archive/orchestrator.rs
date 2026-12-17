@@ -238,6 +238,7 @@ use std::path::PathBuf;
     fn test_orchestrator_call_missing_layout() {
         let orch = Orchestrator::new();
         let binding = ForeignBinding {
+            param_ownership: Vec::new(),
             input_layout: None,
             output_layout: None,
             ..ForeignBinding::new("test".into(), None, FromSpec::Literal(PathBuf::from("loc")), ForeignTarget::Native, Fallback::None)

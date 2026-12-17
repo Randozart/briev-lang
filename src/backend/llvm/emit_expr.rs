@@ -8710,17 +8710,20 @@ impl LlvmBackend {
                         let param_is_ptr = matches!(param_ty, Type::Ptr(_))
                             || self.is_string_operand(param_ty)
                             || self.is_blob_operand(param_ty);
-                        if param_is_ptr && arg.ty == Type::int() {
-                            let ptr_reg = self.fun.gen_reg();
-                            writeln!(
-                                out,
-                                "{}  {} = inttoptr i64 {} to ptr",
-                                indent, ptr_reg, arg.name
-                            )
-                            .ok();
-                            TypedRegister {
-                                name: ptr_reg,
-                                ty: Type::Ptr(Box::new(Type::int())),
+                        if param_is_ptr {
+                            // Use the recorded LLVM width, not the Briev stamp:
+                            // a global `Ptr<T>` slot loads as i64 while a
+                            // direct `&value` is already ptr. canonical_ptr
+                            // converts only the boxed-handle shape.
+                            self.harvest_emitted_widths(out);
+                            let ptr_name = self.canonical_ptr(out, indent, &arg.name);
+                            if ptr_name != arg.name {
+                                TypedRegister {
+                                    name: ptr_name,
+                                    ty: Type::Ptr(Box::new(Type::int())),
+                                }
+                            } else {
+                                arg.clone()
                             }
                         } else {
                             arg.clone()
@@ -8909,17 +8912,16 @@ impl LlvmBackend {
             .iter()
             .zip(sig.inputs.iter())
             .map(|(arg, (_, param_ty))| {
-                if matches!(param_ty, Type::Ptr(_)) && arg.ty == Type::int() {
-                    let ptr_reg = self.fun.gen_reg();
-                    writeln!(
-                        out,
-                        "{}  {} = inttoptr i64 {} to ptr",
-                        indent, ptr_reg, arg.name
-                    )
-                    .ok();
-                    TypedRegister {
-                        name: ptr_reg,
-                        ty: Type::Ptr(Box::new(Type::int())),
+                if matches!(param_ty, Type::Ptr(_)) {
+                    self.harvest_emitted_widths(out);
+                    let ptr_name = self.canonical_ptr(out, indent, &arg.name);
+                    if ptr_name != arg.name {
+                        TypedRegister {
+                            name: ptr_name,
+                            ty: Type::Ptr(Box::new(Type::int())),
+                        }
+                    } else {
+                        arg.clone()
                     }
                 } else {
                     arg.clone()

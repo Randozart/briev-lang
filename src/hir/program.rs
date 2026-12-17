@@ -281,6 +281,9 @@ pub struct HirForeign {
     /// boundary destination plan keys foreign boundaries by this symbol.
     pub link_symbol: String,
     pub params: Vec<(String, Type)>,
+    /// Parallel ownership annotations from the `frgn` declaration; `None`
+    /// means the boundary intent is unresolved.
+    pub param_ownership: Vec<Option<crate::ast::ForeignOwnership>>,
     pub ret: Option<Type>,
     /// 2026-11-16 (H2): the boundary facts (from, flags, contracts, discipline).
     pub boundary: HirBoundary,
@@ -343,6 +346,10 @@ pub struct HirGlobal {
     pub node: NodeId,
     pub item: ItemId,
     pub name: String,
+    /// All bound names for a top-level destructuring `let`; single-name
+    /// bindings carry `vec![name]`. Reclamation needs this to stay
+    /// conservative when one initializer populates several globals.
+    pub names: Vec<String>,
     pub ty: Option<Type>,
     /// Initializer (top-level statements are emitted into the init path; their
     /// callees are liveness roots).

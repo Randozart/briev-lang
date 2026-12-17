@@ -996,6 +996,27 @@ impl Default for ForeignSignature {
     }
 }
 
+/// Ownership intent for one parameter of a foreign declaration.
+///
+/// 2026-12-17 (#254, SPEC §14.1): the first implemented slice is the two
+/// boundary categories needed to decide reclamation: `borrow` (the foreign
+/// callee does not retain the value) and `consume` (ownership transfers to the
+/// foreign callee). The other ownership categories remain specified-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeignOwnership {
+    Borrow,
+    Consume,
+}
+
+impl ForeignOwnership {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Borrow => "borrow",
+            Self::Consume => "consume",
+        }
+    }
+}
+
 /// Foreign function binding — a `frgn` declaration that wraps an external function.
 /// 2026-07-22: Treated as an import. `foreign_name` is the C/foreign symbol the
 /// linker looks for. `briev_name` (from `as` clause) is what Briev code calls it.
@@ -1009,6 +1030,10 @@ pub struct ForeignBinding {
     pub from: FromSpec,
     pub target: ForeignTarget,
     pub inputs: Vec<(String, Type)>,
+    /// Parallel to `inputs`; empty or `None` means unresolved intent. A
+    /// process-global initializer reaching an unresolved object-pointer
+    /// parameter is diagnosed at the call site instead of guessing.
+    pub param_ownership: Vec<Option<ForeignOwnership>>,
     pub success_output: Vec<(String, Type)>,
     pub error_type: String,
     pub error_fields: Vec<(String, Type)>,
@@ -1049,6 +1074,7 @@ impl ForeignBinding {
             from,
             target,
             inputs: vec![],
+            param_ownership: vec![],
             success_output: vec![],
             error_type: "Error".to_string(),
             error_fields: vec![],

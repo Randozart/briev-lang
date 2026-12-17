@@ -8,6 +8,9 @@
 
 use super::program::HirProgram;
 use crate::analysis::reclamation::owner_jobs::RootFacts;
+use crate::analysis::reclamation::{
+    GLOBAL_INIT_OWNER, GlobalInitializerAnalysis, initializer_type_is_scalar,
+};
 
 mod call_graph;
 mod graph;
@@ -180,6 +183,7 @@ pub fn analyze(
         .map(|(name, _)| name)
         .collect();
     walk::register(&mut index, program);
+    let initializer = initializer_privacy(&index);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
     let mut accumulator = Accumulator::default();
@@ -216,7 +220,13 @@ pub fn analyze(
     result
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
-    result.classify_entry(&index.entry_nodes, || closed_initializers(program));
+    result.initializer_reclamation_private = initializer.reclaimable;
+    result.ownership_errors = initializer.errors;
+    result.classify_entry(
+        &index.entry_nodes,
+        || closed_initializers(program),
+        initializer.reclaimable,
+    );
     result
         .regions
         .retain(|owner| !index.entry_nodes.contains(owner));
@@ -232,6 +242,147 @@ pub fn analyze(
     accumulator.finish_mutating(&mut result);
     crate::analysis::reclamation::assert_plan_soundness(&result);
     result
+}
+
+/// Prove process-global initializer ownership from the HIR program graph.
+/// This mirrors `analysis::reclamation::initializer_privacy` and is the
+/// authoritative proof for the HIR reclamation plan; the AST plan has its own
+/// copy so both frontends can be compared by the parity gate.
+fn initializer_privacy(index: &graph::Graph) -> GlobalInitializerAnalysis {
+    if index.initializer_unprovable || index.initializer_expressions.is_empty() {
+        return GlobalInitializerAnalysis::default();
+    }
+    if !initializer_expressions_are_provable(index) {
+        return GlobalInitializerAnalysis::default();
+    }
+    let graph = initializer_analysis_graph(index);
+    let allocations = initializer_allocations(&graph);
+    if allocations.is_empty() {
+        return GlobalInitializerAnalysis::default();
+    }
+    let escaped = initializer_escaped(&graph, &allocations);
+    let errors = initializer_foreign_errors(&graph, &allocations);
+    GlobalInitializerAnalysis {
+        reclaimable: !escaped && errors.is_empty(),
+        errors,
+    }
+}
+
+fn initializer_expressions_are_provable(index: &graph::Graph) -> bool {
+    let mut direct_allocation = false;
+    for (_, ty, expr) in &index.initializer_expressions {
+        if initializer_type_is_scalar(ty.as_ref(), &index.universe)
+            || initializer_is_static_literal(expr)
+        {
+            continue;
+        }
+        if !initializer_is_direct_allocation(expr) {
+            // A non-scalar initializer whose provenance is a call, alias, or
+            // destructuring is not yet proven. Leave the historical suspend
+            // boundary in place rather than reclaiming storage that may be
+            // returned from an unmodelled call.
+            return false;
+        }
+        direct_allocation = true;
+    }
+    direct_allocation
+}
+
+fn initializer_analysis_graph(index: &graph::Graph) -> graph::Graph {
+    let mut graph = index.clone();
+    graph.initializer_proof = true;
+    let owners: Vec<_> = index.bodies.keys().cloned().collect();
+    for owner in &owners {
+        graph.seed_incoming_storage(owner);
+    }
+    for owner in &owners {
+        walk::build_owner(&mut graph, owner);
+    }
+    walk::build_global_initializers(&mut graph);
+    graph.solve();
+    graph
+}
+
+fn initializer_allocations(graph: &graph::Graph) -> std::collections::BTreeSet<usize> {
+    graph
+        .owner_allocations
+        .get(GLOBAL_INIT_OWNER)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn initializer_escaped(
+    graph: &graph::Graph,
+    allocations: &std::collections::BTreeSet<usize>,
+) -> bool {
+    let mut external = graph.escaped.clone();
+    if let Some(sink) = graph.globals.get("$external") {
+        external.extend(graph.points[*sink].iter());
+    }
+    allocations
+        .iter()
+        .any(|allocation| external.contains(allocation))
+}
+
+fn initializer_foreign_errors(
+    graph: &graph::Graph,
+    allocations: &std::collections::BTreeSet<usize>,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for usage in &graph.unannotated_foreign_args {
+        if graph.points[usage.arg]
+            .iter()
+            .any(|node| allocations.contains(&node))
+        {
+            errors.push(format!(
+                "frgn '{}' parameter '{}' receives process-global initializer storage in '{}' — declare that parameter `borrow` if the foreign function does not retain it, or `consume` if ownership transfers",
+                usage.callee, usage.param_name, usage.owner
+            ));
+        }
+    }
+    errors.sort();
+    errors.dedup();
+    errors
+}
+
+fn initializer_is_static_literal(expr: &super::expr::HirExpr) -> bool {
+    use super::expr::{HirExprKind, HirLiteral};
+    matches!(
+        &expr.kind,
+        HirExprKind::Literal(
+            HirLiteral::Bytes(_)
+                | HirLiteral::Int(_)
+                | HirLiteral::Char(_)
+                | HirLiteral::TaggedInt(_, _)
+                | HirLiteral::TaggedBytes(_, _)
+                | HirLiteral::Bool(_)
+                | HirLiteral::Float(_)
+        )
+    )
+}
+
+fn initializer_is_direct_allocation(expr: &super::expr::HirExpr) -> bool {
+    use super::expr::HirExprKind;
+    match &expr.kind {
+        HirExprKind::Cast { inner, .. } => initializer_is_direct_allocation(inner),
+        HirExprKind::List(_)
+        | HirExprKind::StructLiteral { .. }
+        | HirExprKind::Tuple(_)
+        | HirExprKind::Slice { .. }
+        | HirExprKind::AddrOf(_) => true,
+        HirExprKind::Call { callee, .. } => matches!(
+            callee.as_str(),
+            "Malloc#"
+                | "Alloc#"
+                | "StringConcat#"
+                | "StringBitAnd#"
+                | "StringBitOr#"
+                | "StringBitXor#"
+        ),
+        _ => false,
+    }
 }
 
 #[derive(Default)]
@@ -566,6 +717,13 @@ mod tests {
         let expected = crate::analysis::reclamation::analyze(&items, &live, None);
         let actual = analyze(&crate::hir::lower_program(&items), &items, None);
         assert_eq!(actual, expected, "plan drift:\n{src}");
+    }
+
+    #[test]
+    fn plan_matches_ast_for_private_global_initializer() {
+        // #254: the HIR-native initializer proof must classify a directly
+        // allocated process-global initializer exactly like the AST proof.
+        plan_parity("let queue: List<Int> = [17];\n");
     }
 
     #[test]

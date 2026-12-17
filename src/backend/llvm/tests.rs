@@ -7681,6 +7681,7 @@ fn test_emit_address_of() {
 fn test_frgn_ptr_declare() {
     let mut backend = LlvmBackend::new();
     let program = vec![TopLevel::ForeignBinding(ForeignBinding {
+        param_ownership: Vec::new(),
         foreign_name: "test_fn".to_string(),
         briev_name: None,
         from: FromSpec::CompilerRegistry("c".to_string()),
@@ -7716,6 +7717,7 @@ fn test_frgn_ptr_declare() {
 fn test_frgn_ptr_return() {
     let mut backend = LlvmBackend::new();
     let program = vec![TopLevel::ForeignBinding(ForeignBinding {
+        param_ownership: Vec::new(),
         foreign_name: "make_ptr".to_string(),
         briev_name: None,
         from: FromSpec::CompilerRegistry("c".to_string()),
@@ -7841,6 +7843,7 @@ fn test_addr_of_struct_literal() {
             span: None,
         }),
         TopLevel::ForeignBinding(ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: "use_ptr".to_string(),
             briev_name: None,
             from: FromSpec::CompilerRegistry("c".to_string()),
@@ -7945,6 +7948,7 @@ fn test_frgn_ptr_param_inttoptr() {
             span: None,
         }),
         TopLevel::ForeignBinding(ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: "use_ptr".to_string(),
             briev_name: None,
             from: FromSpec::CompilerRegistry("c".to_string()),
@@ -8242,6 +8246,7 @@ fn test_struct_array_addr_of_and_frgn_call() {
             span: None,
         }),
         TopLevel::ForeignBinding(ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: "use_methods".to_string(),
             briev_name: None,
             from: FromSpec::CompilerRegistry("c".to_string()),

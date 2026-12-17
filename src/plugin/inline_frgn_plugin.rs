@@ -297,6 +297,7 @@ fn rewrite_stmts(stmts: &mut [crate::ast::Statement], intercept: &Expr, call: &E
 
 fn make_binding(sym: &str, path: &str, inputs: Vec<(String, Type)>, ret: Type) -> ForeignBinding {
     ForeignBinding {
+        param_ownership: Vec::new(),
         foreign_name: sym.to_string(),
         briev_name: None,
         // from "c" (or "#System") = libc — the Protocol path emits -lc and

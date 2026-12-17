@@ -693,6 +693,7 @@ mod stage_guard_tests {
     #[test]
     fn frgn_after_resolved_is_rejected() {
         let node = TopLevel::ForeignBinding(ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: "test_fn".into(),
             briev_name: None,
             from: FromSpec::Linked("libc".into()),

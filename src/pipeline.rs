@@ -1995,6 +1995,7 @@ fn parse_and_check_with_abv(
     for strand_warning in crate::analysis::strand::analyze(&items) {
         eprintln!("warning: {strand_warning}");
     }
+    validate_initializer_ownership(&items, &universe)?;
     // `check` is an acceptance frontend: validate that the exact typed
     // revision can produce a checked semantic HIR. Do not invent facts here;
     // this is the same constructor used by build and test.
@@ -2005,6 +2006,25 @@ fn parse_and_check_with_abv(
         )
     })?;
     Ok((items, universe))
+}
+
+/// #254: process-global initializer storage reaching an unannotated
+/// object-pointer foreign boundary is unresolved ownership intent. Both
+/// `check` and `build` diagnose it at the call site; `consume` disables
+/// reclamation and `borrow` licenses it.
+fn validate_initializer_ownership(
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+) -> Result<(), String> {
+    let initializer_ownership =
+        crate::analysis::reclamation::analyze_global_initializers(items, Some(universe));
+    if initializer_ownership.errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "ownership errors:\n{}",
+        initializer_ownership.errors.join("\n")
+    ))
 }
 
 pub fn lex_for_path(

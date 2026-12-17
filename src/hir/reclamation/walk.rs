@@ -16,12 +16,7 @@ use crate::hir::stmt::{HirStmt, HirStmtKind, HirStmtMatchArm};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(super) fn register(graph: &mut Graph, program: &HirProgram) {
-    for global in &program.globals {
-        graph.global(&global.name);
-        if let Some(ty) = &global.ty {
-            graph.global_types.insert(global.name.clone(), ty.clone());
-        }
-    }
+    register_globals(graph, program);
     for (name, expression) in &program.const_exprs {
         let node = graph.global(name);
         if let HirExprKind::Literal(HirLiteral::Int(value)) = &expression.kind {
@@ -43,7 +38,47 @@ pub(super) fn register(graph: &mut Graph, program: &HirProgram) {
     for callable in &program.callables {
         register_free(graph, callable);
     }
+    for foreign in &program.foreign {
+        let params = foreign
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, (name, ty))| {
+                (
+                    name.clone(),
+                    foreign
+                        .param_ownership
+                        .get(index)
+                        .and_then(|ownership| *ownership),
+                    ty.clone(),
+                )
+            })
+            .collect();
+        graph.foreign_params.insert(foreign.name.clone(), params);
+    }
     register_defaults(graph, program);
+}
+
+fn register_globals(graph: &mut Graph, program: &HirProgram) {
+    for global in &program.globals {
+        graph.global(&global.name);
+        if let Some(ty) = &global.ty {
+            graph.global_types.insert(global.name.clone(), ty.clone());
+        }
+        if let Some(expr) = &global.expr {
+            if global.names.len() <= 1 {
+                graph.initializer_expressions.push((
+                    global.name.clone(),
+                    global.ty.clone(),
+                    expr.clone(),
+                ));
+            } else {
+                // Destructured top-level bindings do not map a single
+                // allocation provenance to one global; stay conservative.
+                graph.initializer_unprovable = true;
+            }
+        }
+    }
 }
 
 fn register_typedef(graph: &mut Graph, definition: &HirTypeDef) {
@@ -316,6 +351,43 @@ pub(super) fn build_owner(graph: &mut Graph, owner: &str) {
     if let Some(declaration) = graph.bodies.get(owner).cloned() {
         body(graph, owner, &declaration.0, &declaration.1);
     }
+}
+
+/// Build the synthetic process-initializer owner used by the #254 privacy
+/// proof. Each top-level `let` is an assignment into its HIR global node so
+/// the ordinary copy/store points graph carries allocation provenance.
+pub(super) fn build_global_initializers(graph: &mut Graph) {
+    if graph.initializer_expressions.is_empty() {
+        return;
+    }
+    let statements: Vec<HirStmt> = graph
+        .initializer_expressions
+        .iter()
+        .map(|(name, ty, expr)| {
+            let target = HirExpr {
+                id: NodeId(0),
+                span: None,
+                ty: ty.clone(),
+                kind: HirExprKind::Identifier(name.clone()),
+            };
+            HirStmt {
+                id: NodeId(0),
+                span: None,
+                kind: HirStmtKind::Assign(target, expr.clone()),
+            }
+        })
+        .collect();
+    register_callable(
+        graph,
+        crate::analysis::reclamation::GLOBAL_INIT_OWNER,
+        0,
+    );
+    body(
+        graph,
+        crate::analysis::reclamation::GLOBAL_INIT_OWNER,
+        &[],
+        &statements,
+    );
 }
 
 fn body(graph: &mut Graph, owner: &str, params: &[(String, Type)], statements: &[HirStmt]) {
@@ -1531,6 +1603,9 @@ impl Builder<'_> {
             return result;
         }
         let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
+        if let Some(params) = self.graph.foreign_params.get(name).cloned() {
+            return self.foreign_call(name, &args, &params);
+        }
         if let Some(generic) = self.graph.generics.get(name).cloned() {
             return self.specialize(&generic, arguments, &args);
         }
@@ -1742,6 +1817,79 @@ impl Builder<'_> {
             return callable.result;
         }
         self.intrinsic_or_unknown(name, args)
+    }
+
+    /// Model a foreign boundary as declared by the `frgn` signature.
+    ///
+    /// `borrow` means the callee does not retain the argument, so it is not an
+    /// escape. `consume` transfers ownership out of Briev, so the argument is
+    /// captured to the external sink and cannot be reclaimed. An unannotated
+    /// object-pointer parameter keeps the old conservative boundary and, in
+    /// the isolated initializer proof, is recorded so a global initializer
+    /// reaching it is diagnosed with the exact fix.
+    fn foreign_call(
+        &mut self,
+        name: &str,
+        args: &[Node],
+        params: &[(String, Option<crate::ast::ForeignOwnership>, Type)],
+    ) -> Node {
+        let mut captured = Vec::new();
+        let mut has_unannotated = false;
+        for (index, arg) in args.iter().enumerate() {
+            let (param_name, ownership, ty) = params
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| (format!("arg{index}"), None, Type::int()));
+            match ownership {
+                Some(crate::ast::ForeignOwnership::Borrow) => {}
+                Some(crate::ast::ForeignOwnership::Consume) => captured.push(*arg),
+                None => {
+                    captured.push(*arg);
+                    has_unannotated = true;
+                    if self.type_may_own_storage(&ty) {
+                        self.graph.unannotated_foreign_args.push(
+                            crate::analysis::reclamation::UnannotatedForeignArg {
+                                owner: self.owner.to_string(),
+                                callee: name.to_string(),
+                                param_name,
+                                index,
+                                arg: *arg,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if has_unannotated && !self.graph.initializer_proof {
+            // 2026-11-04 compatibility: an unclassified foreign boundary
+            // suspends the caller's region exactly as before.
+            self.unsupported();
+        } else {
+            self.capture(&captured);
+            if has_unannotated {
+                self.graph.unsupported.insert(self.owner.into());
+            }
+        }
+        self.graph.unknown_value()
+    }
+
+    fn type_may_own_storage(&self, ty: &Type) -> bool {
+        if let Some(category) =
+            crate::type_universe::protocol_category(&self.graph.universe, ty)
+        {
+            return !matches!(
+                category.as_str(),
+                "Int" | "UInt" | "Bool" | "Float" | "Char" | "Bit"
+            );
+        }
+        !match ty {
+            Type::Bits(_) | Type::Void => true,
+            Type::Custom(name) => matches!(
+                name.as_str(),
+                "Int" | "UInt" | "Bool" | "Float" | "Float64" | "Char" | "Bit"
+            ),
+            _ => false,
+        }
     }
 
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {

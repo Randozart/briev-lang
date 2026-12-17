@@ -3828,17 +3828,23 @@ These five words are **strategy keywords** (§8.1): `borrow`/`consume`/`owned`/
 must compile even with `--no-stdlib` and no configuration; `borrowed<source>` is
 the mechanism form, where `<>` carries the lifetime source input.
 
-> **2026-12-10 — implementation status.** These annotations are **specified, not
-> yet implemented**: there is no parser or AST support for `borrow`, `consume`,
-> `owned` or `borrowed<source>`, and `config/alloc-strategies.dbvl` holds
-> allocation strategies, not ownership categories. Until they land, every return
-> is owned, which is why view-like operations in the standard library return
-> copies. (The `consume` *word* used on `dest ~<- value` is the destructive-extract
-> marker, §11.6 — a different thing that shares the name.) What each
-category permits at a boundary (retain-after-call, who frees, exclusivity
-obligation) resolves through the shared mechanism registry
-(`config/alloc-strategies.dbvl` and per-category rows), the same way allocation
-policy does for owned results and consumed inputs.
+> **2026-12-17 — implementation status (#254).** The first slice is implemented
+> for `frgn` parameters: `borrow` says the foreign callee does not retain the
+> value, and `consume` says ownership transfers to the callee. Process-global
+> initializers whose storage is a direct allocation are kept in the entry
+> region when every reachable foreign boundary is proved `borrow`; `consume`
+> excludes the storage from Briev reclamation. An unannotated object-pointer
+> parameter reached by process-global initializer storage is a compile error at
+> that call site, naming the parameter and both fixes. Non-direct initializers
+> retain the conservative suspended boundary. `owned`, `shared` and
+> `borrowed<source>` remain specified-only, and `config/alloc-strategies.dbvl`
+> still holds allocation strategies rather than ownership categories. (The
+> `consume` *word* used on `dest ~<- value` is the destructive-extract marker,
+> §11.6 — a different thing that shares the name.) What each category permits at
+> a boundary (retain-after-call, who frees, exclusivity obligation) resolves
+> through the shared mechanism registry (`config/alloc-strategies.dbvl` and
+> per-category rows), the same way allocation policy does for owned results and
+> consumed inputs.
 
 ### 14.2 Pointer safety
 

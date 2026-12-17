@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-14T22:52:20+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "done"
 baseline_commit: "3f1b1c7f732ac97a308ea8a01cf7376e3ae65cd9"
 supersedes: []
 superseded_by: []
@@ -70,3 +70,21 @@ including those in an inlined constructor. Release proven records on
 both managed exits after observable uses. Exercise the private and
 retained controls together before changing any default. Shape and
 storage placement remain compiler decisions.
+
+## 2026-12-17 — Implemented slice
+
+Implemented `borrow`/`consume` `frgn` parameter annotations and a shared
+process-global initializer proof. Direct process-global initializer allocations
+are reclaimed on normal and early managed exits when no `consume` or unannotated
+object-pointer foreign boundary can retain them; unannotated boundaries are
+diagnosed at the call site. Non-direct initializers keep the historical
+suspend/restore boundary. The proof is mirrored in both the AST and HIR
+reclamation plans and checked by the parity gate, and the LLVM direct/bridge
+foreign emitters now convert boxed pointer handles using the recorded value
+width instead of an invalid i64-to-ptr call signature.
+
+Evidence: `tests/process_global_ownership.rs` covers direct initializer reclamation
+with a malloc/free leak probe, normal and early exits, `borrow`/`consume` FFI
+controls, and an old-behavior control that fails the leak probe when initializer
+reclamation is disabled. Existing reclamation and parity suites passed, together
+with the #254 owner-review gates.

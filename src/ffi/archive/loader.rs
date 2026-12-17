@@ -220,6 +220,7 @@ fn parse_toml_bindings(content: &str) -> Result<Vec<ForeignBinding>, FfiError> {
         }
 
         let binding = ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: name,
             briev_name: None,
             from: FromSpec::Literal(std::path::PathBuf::from(&location)),

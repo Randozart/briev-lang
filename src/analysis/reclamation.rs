@@ -29,12 +29,34 @@ mod structured_tests;
 
 type Node = usize;
 
+/// A foreign call whose parameter ownership is unresolved and whose type may
+/// own process storage. `arg` is the graph node reached by the argument;
+/// after propagation, a global-initializer allocation in its point set means
+/// the boundary needs an explicit `borrow` or `consume`.
+#[derive(Clone, Debug)]
+pub(crate) struct UnannotatedForeignArg {
+    pub(crate) owner: String,
+    pub(crate) callee: String,
+    pub(crate) param_name: String,
+    pub(crate) index: usize,
+    pub(crate) arg: Node,
+}
+
+pub(crate) const GLOBAL_INIT_OWNER: &str = "$global_init";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReclamationPlan {
     pub entry_region: bool,
     /// The entry body is proven, but allocating initializers must run outside
     /// its frame. Only inline main paths with an explicit boundary activate it.
     pub post_init_entry_region: bool,
+    /// Process-global initializers are proven process-private, so main may
+    /// keep its entry frame active while they run and reclaim them at a
+    /// managed exit. False keeps the historical suspend/restore boundary.
+    pub initializer_reclamation_private: bool,
+    /// Actionable ownership diagnostics for unresolved `frgn` boundaries
+    /// reached by process-global initializer storage.
+    pub ownership_errors: Vec<String>,
     pub default_encoding_targets: BTreeSet<String>,
     pub known: BTreeSet<String>,
     pub mutating: BTreeSet<String>,
@@ -102,9 +124,10 @@ impl ReclamationPlan {
         &mut self,
         nodes: &BTreeSet<String>,
         closed_initializers: impl FnOnce() -> bool,
+        initializers_private: bool,
     ) {
         if nodes.len() == 1 && nodes.is_subset(&self.regions) {
-            self.entry_region = closed_initializers();
+            self.entry_region = closed_initializers() || initializers_private;
             self.post_init_entry_region = !self.entry_region;
         }
     }
@@ -273,6 +296,31 @@ struct Graph {
     /// other cycle back to itself. Set once per `analyze`, before root
     /// classification.
     self_tail: BTreeSet<String>,
+    /// 2026-12-17 (#254): top-level `let` initializers (name, declared type,
+    /// expression) used by the process-global lifetime proof. This is kept
+    /// separate from callable region proofs so a private initializer can be
+    /// reclaimed without pretending every unknown global call is private.
+    initializer_expressions: Vec<(String, Option<crate::ast::Type>, Expr)>,
+    initializer_unprovable: bool,
+    /// 2026-12-17 (#254): `frgn` parameter ownership by effective Briev name.
+    /// Each row is `(parameter name, ownership, type)`; absent ownership is
+    /// unresolved intent, not permission to retain.
+    foreign_params: BTreeMap<
+        String,
+        Vec<(
+            String,
+            Option<crate::ast::ForeignOwnership>,
+            crate::ast::Type,
+        )>,
+    >,
+    /// Calls to unannotated object-pointer foreign parameters. After the
+    /// initializer provenance solve, any argument carrying initializer
+    /// storage becomes a diagnosis at this boundary.
+    unannotated_foreign_args: Vec<UnannotatedForeignArg>,
+    /// True only for the isolated initializer-privacy graph: unannotated
+    /// foreign calls do not capture every local binding, so unrelated
+    /// aliases cannot hide a proof or create a false escape.
+    initializer_proof: bool,
     /// 2026-12-06: synthetic callables for implicit-receiver member defns
     /// (`defn set_event(v) { event = v; }`). The receiver is params[0];
     /// body uses of a declared field name read/store the receiver's field.
@@ -339,6 +387,11 @@ impl Default for Graph {
             growers: BTreeSet::new(),
             self_tail: BTreeSet::new(),
             implicit_receivers: BTreeMap::new(),
+            initializer_expressions: Vec::new(),
+            initializer_unprovable: false,
+            foreign_params: BTreeMap::new(),
+            unannotated_foreign_args: Vec::new(),
+            initializer_proof: false,
             publish_exports: BTreeMap::new(),
             publish_uncovered: BTreeSet::new(),
             image_nodes: BTreeSet::new(),
@@ -1250,6 +1303,198 @@ fn declaration_index(
     index
 }
 
+/// Result of the process-global initializer ownership proof (#254).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GlobalInitializerAnalysis {
+    /// Every direct process-global initializer allocation is proven private
+    /// and can be reclaimed when the entry region ends.
+    pub reclaimable: bool,
+    /// Unresolved `frgn` boundaries reached by initializer storage. These are
+    /// hard diagnostics: the compiler refuses to guess between borrow/consume.
+    pub errors: Vec<String>,
+}
+
+/// Prove process-global initializer ownership from the source declarations.
+/// This is deliberately separate from callable region inference: a private
+/// initializer is a process-lifetime proof, not a per-call escape proof.
+pub fn analyze_global_initializers(
+    items: &[TopLevel],
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) -> GlobalInitializerAnalysis {
+    let index = declaration_index(items, &Default::default(), universe);
+    initializer_privacy(&index)
+}
+
+fn initializer_privacy(index: &Graph) -> GlobalInitializerAnalysis {
+    if index.initializer_unprovable || index.initializer_expressions.is_empty() {
+        return GlobalInitializerAnalysis::default();
+    }
+    if !initializer_expressions_are_provable(index) {
+        return GlobalInitializerAnalysis::default();
+    }
+    let graph = initializer_analysis_graph(index);
+    let allocations = initializer_allocations(&graph);
+    if allocations.is_empty() {
+        return GlobalInitializerAnalysis::default();
+    }
+    let escaped = initializer_escaped(&graph, &allocations);
+    let errors = initializer_foreign_errors(&graph, &allocations);
+    GlobalInitializerAnalysis {
+        reclaimable: !escaped && errors.is_empty(),
+        errors,
+    }
+}
+
+fn initializer_expressions_are_provable(index: &Graph) -> bool {
+    let mut direct_allocation = false;
+    for (_, ty, expr) in &index.initializer_expressions {
+        if initializer_type_is_scalar(ty.as_ref(), &index.universe)
+            || initializer_is_static_literal(expr)
+        {
+            continue;
+        }
+        if !initializer_is_direct_allocation(expr) {
+            // A non-scalar initializer whose provenance is a call, alias, or
+            // destructuring is not yet proven. Leave the historical suspend
+            // boundary in place rather than reclaiming storage that may be
+            // returned from an unmodelled call.
+            return false;
+        }
+        direct_allocation = true;
+    }
+    direct_allocation
+}
+
+fn initializer_analysis_graph(index: &Graph) -> Graph {
+    let mut graph = index.clone();
+    graph.initializer_proof = true;
+    let owners: Vec<_> = index.bodies.keys().cloned().collect();
+    for owner in &owners {
+        graph.seed_incoming_storage(owner);
+    }
+    for owner in &owners {
+        walk::build_owner(&mut graph, owner);
+    }
+    walk::build_global_initializers(&mut graph);
+    graph.solve();
+    graph
+}
+
+fn initializer_allocations(graph: &Graph) -> BTreeSet<Node> {
+    graph
+        .owner_allocations
+        .get(GLOBAL_INIT_OWNER)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+fn initializer_escaped(graph: &Graph, allocations: &BTreeSet<Node>) -> bool {
+    let mut external = graph.escaped.clone();
+    if let Some(sink) = graph.globals.get("$external") {
+        external.extend(graph.points[*sink].iter());
+    }
+    allocations
+        .iter()
+        .any(|allocation| external.contains(allocation))
+}
+
+fn initializer_foreign_errors(graph: &Graph, allocations: &BTreeSet<Node>) -> Vec<String> {
+    let mut errors = Vec::new();
+    for usage in &graph.unannotated_foreign_args {
+        if graph.points[usage.arg]
+            .iter()
+            .any(|node| allocations.contains(&node))
+        {
+            errors.push(format!(
+                "frgn '{}' parameter '{}' receives process-global initializer storage in '{}' — declare that parameter `borrow` if the foreign function does not retain it, or `consume` if ownership transfers",
+                usage.callee, usage.param_name, usage.owner
+            ));
+        }
+    }
+    errors.sort();
+    errors.dedup();
+    errors
+}
+
+fn apply_initializer_entry(
+    items: &[TopLevel],
+    index: &Graph,
+    result: &mut ReclamationPlan,
+) {
+    let initializer = analyze_global_initializers(items, Some(&index.universe));
+    result.initializer_reclamation_private = initializer.reclaimable;
+    result.ownership_errors = initializer.errors;
+    result.classify_entry(
+        &index.entry_nodes,
+        || walk::closed_initializers(items),
+        initializer.reclaimable,
+    );
+}
+
+pub(crate) fn initializer_type_is_scalar(
+    ty: Option<&crate::ast::Type>,
+    universe: &crate::type_universe::TypeUniverse,
+) -> bool {
+    let Some(ty) = ty else {
+        return false;
+    };
+    if let Some(category) = crate::type_universe::protocol_category(universe, ty) {
+        return matches!(
+            category.as_str(),
+            "Int" | "UInt" | "Bool" | "Float" | "Char" | "Bit"
+        );
+    }
+    match ty {
+        crate::ast::Type::Bits(_) | crate::ast::Type::Void => true,
+        crate::ast::Type::Custom(name) => is_scalar_type_name(name),
+        _ => false,
+    }
+}
+
+fn is_scalar_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Int" | "UInt" | "Bool" | "Float" | "Float64" | "Char" | "Bit"
+    )
+}
+
+fn initializer_is_static_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Quoted(_)
+            | Expr::Decimal(_)
+            | Expr::Bool(_)
+            | Expr::Float(_)
+            | Expr::Char(_)
+            | Expr::TaggedLiteral(_, _)
+            | Expr::TaggedQuotedLiteral(_, _)
+    )
+}
+
+fn initializer_is_direct_allocation(expr: &Expr) -> bool {
+    match expr {
+        // `Malloc#(8) as Ptr<Byte>` is the common raw-pointer initializer.
+        Expr::Cast(inner, _) => initializer_is_direct_allocation(inner),
+        Expr::List(_)
+        | Expr::StructLiteral { .. }
+        | Expr::Tuple(_)
+        | Expr::Slice { .. }
+        | Expr::AddrOf(_) => true,
+        Expr::Call(name, _, _) => matches!(
+            name.as_str(),
+            "Malloc#"
+                | "Alloc#"
+                | "StringConcat#"
+                | "StringBitAnd#"
+                | "StringBitOr#"
+                | "StringBitXor#"
+        ),
+        _ => false,
+    }
+}
+
 fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = ReclamationPlan::default();
@@ -1331,7 +1576,7 @@ fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
     result
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
-    result.classify_entry(&index.entry_nodes, || walk::closed_initializers(items));
+    apply_initializer_entry(items, index, &mut result);
     result
         .regions
         .retain(|owner| !index.entry_nodes.contains(owner));
@@ -1537,7 +1782,25 @@ mod tests {
     }
 
     #[test]
-    fn allocating_global_delays_a_proven_entry_region() {
+    fn non_direct_initializer_delays_a_proven_entry_region() {
+        let plan = derive(
+            r#"
+            defn source() -> Ptr { term Malloc#(32); };
+            let retained: Ptr = source();
+            node entry [true][true] {
+                let local: Ptr = Malloc#(32);
+                Store#(local,42,8);
+                endprogram;
+            };
+        "#,
+        );
+        assert!(!plan.entry_region, "{plan:?}");
+        assert!(plan.post_init_entry_region, "{plan:?}");
+        assert!(!plan.initializer_reclamation_private, "{plan:?}");
+    }
+
+    #[test]
+    fn private_direct_global_allocation_keeps_the_entry_region() {
         let plan = derive(
             r#"
             let retained: Ptr = Malloc#(32);
@@ -1548,8 +1811,9 @@ mod tests {
             };
         "#,
         );
-        assert!(!plan.entry_region, "{plan:?}");
-        assert!(plan.post_init_entry_region, "{plan:?}");
+        assert!(plan.entry_region, "{plan:?}");
+        assert!(!plan.post_init_entry_region, "{plan:?}");
+        assert!(plan.initializer_reclamation_private, "{plan:?}");
     }
 
     #[test]

@@ -200,6 +200,24 @@ when the analysis recorded a reason. The report goes to stderr. It describes
 the frontend plan. Region emission still depends on the target, and a
 per-iteration region requires an emitted tail loop.
 
+### 5.4 Foreign ownership annotations (`borrow` / `consume`, 2026-12-17)
+
+The first implemented ownership vocabulary is the `frgn` parameter prefix:
+
+```briev
+frgn view(borrow input: Ptr<Byte>) -> Int from #Link<view>;
+frgn take(consume arena: Arena) from #Link<arena>;
+```
+
+`borrow` promises the foreign callee does not retain the argument, so
+process-global initializer storage reaching it remains Briev-owned and is
+reclaimed at a managed exit. `consume` transfers ownership away from Briev and
+excludes that storage from reclamation. An unannotated object-pointer parameter
+reached by process-global initializer storage is a hard error at the call site:
+the compiler asks for one of those two declarations instead of guessing. The
+remaining ownership categories (`owned`, `shared`, `borrowed<source>`) are not
+implemented yet. Details live in `spec/SPEC.md` §14.1.
+
 ## 6. What this implies for the compiler
 
 - **Everything determinate is derivable.** The only non-derivable thing is

@@ -1370,13 +1370,21 @@ defined as potentially trapping, read/write code; it cannot promise `norecurse`.
 The sole reactive node's proof maps to the compiler-owned process driver,
 independently of its source name. Multiple reactive nodes do not license this
 entry scope. An explicit program-end marker drains active scopes after evaluating
-the exit value. Process-lifetime global allocations remain outside these scopes.
+the exit value.
 
 With closed scalar initializers the entry frame owns from the start of main.
-For other initializers, main suspends its empty frame until state initialization,
-bootstrap, and driver preallocation have finished. The entry proof then applies to
-the reactor body. An early return still balances the frame. A driver without
-an explicit end-of-initialization boundary keeps the frame suspended.
+When a process-global initializer is a direct allocation and the #254 ownership
+proof shows no `consume` or unannotated object-pointer foreign boundary can
+retain it, the entry frame also owns from the start of main and reclaims those
+initializer allocations on the managed exit. Otherwise main suspends its empty
+frame until state initialization, bootstrap, and driver preallocation have
+finished. The entry proof then applies to the reactor body. An early return still
+balances the frame. A driver without an explicit end-of-initialization boundary
+keeps the frame suspended. Unannotated object-pointer foreign parameters reachable
+from process-global initializer storage are diagnosed at the call site rather
+than guessed; `borrow` permits reclamation and `consume` excludes the storage.
+The #254 proof is mirrored in both the AST and HIR reclamation plans and checked
+by the parity gate.
 Reactor pre/postcondition expressions participate in the graph because their
 calls execute in the same driver as the node body. Global binding types come
 from declarations, so ordinary scalar state tests retain their proved effects.

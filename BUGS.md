@@ -1,3 +1,21 @@
+## 2026-12-17 — Process-global initializer storage and foreign ownership (#254)
+
+A process-global `List<Int>` initializer allocated while the entry frame was
+suspended, so the 24-byte header and 128-byte backing store were never reclaimed
+on a managed exit. A process-global proof now carries direct initializer
+allocations into the entry frame when every reachable foreign boundary is proved
+`borrow`; `consume` excludes the storage from reclamation, and an unannotated
+object-pointer foreign parameter reached by that storage is a hard call-site
+diagnostic naming the parameter and both fixes. Non-direct initializers keep the
+conservative suspended boundary, and both AST and HIR reclamation plans carry the
+proof.
+
+The same work uncovered and fixed a foreign-call ABI defect: a global `Ptr<T>`
+load is an i64 handle while a C `Ptr<T>` parameter is an LLVM `ptr`. The direct
+and bridge frgn emitters now use the recorded width channel (`canonical_ptr`),
+converting only boxed handles and passing already-pointer values through. A
+global pointer passed to a foreign function previously produced invalid IR.
+
 ## 2026-12-17 — Atomic ordering and width matrix (#276)
 
 The element-addressed CAS arity check capped `AtomicCasAt#` at five arguments,

@@ -94,6 +94,7 @@ mod tests {
         };
 
         let binding = ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: "read_file".to_string(),
             briev_name: None,
             from: FromSpec::Literal(PathBuf::from("std::fs::read_to_string")),
@@ -115,6 +116,7 @@ mod tests {
         };
 
         let binding2 = ForeignBinding {
+            param_ownership: Vec::new(),
             foreign_name: "write_file".to_string(),
             briev_name: None,
             from: FromSpec::Literal(PathBuf::from("test")),

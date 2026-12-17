@@ -381,6 +381,7 @@ fn lower_global_statement(
 ) {
     let crate::ast::Statement::Let {
         name,
+        names,
         ty,
         expr,
         modifiers,
@@ -398,6 +399,7 @@ fn lower_global_statement(
         node: ids.node(),
         item: ids.item(),
         name: name.clone(),
+        names: names.clone(),
         ty: ty.clone(),
         expr: expr.as_ref().map(|e| lower_expr(e, ids)),
         declared_storage,
@@ -426,6 +428,7 @@ fn lower_global_statement_as_state_decl(
 ) {
     let crate::ast::Statement::Let {
         name,
+        names,
         ty,
         expr,
         modifiers,
@@ -443,6 +446,7 @@ fn lower_global_statement_as_state_decl(
         node: ids.node(),
         item: ids.item(),
         name: name.clone(),
+        names: names.clone(),
         ty: ty.clone(),
         expr: expr.as_ref().map(|e| lower_expr(e, ids)),
         declared_storage,
@@ -656,6 +660,7 @@ fn lower_foreign_item(item: &TopLevel, out: &mut LowerOutputs<'_>) {
                 .unwrap_or_else(|| fb.foreign_name.clone()),
             link_symbol: fb.foreign_name.clone(),
             params: fb.inputs.clone(),
+            param_ownership: fb.param_ownership.clone(),
             ret: fb.success_output.first().map(|(_, t)| t.clone()),
             boundary,
         });
@@ -731,6 +736,7 @@ fn lower_global_item(item: &TopLevel, ids: &mut IdSupply, out: &mut LowerOutputs
             node: ids.node(),
             item: ids.item(),
             name: s.name.clone(),
+            names: vec![s.name.clone()],
             ty: Some(s.ty.clone()),
             expr: None,
             declared_storage: None,
