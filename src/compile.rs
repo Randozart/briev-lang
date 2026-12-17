@@ -452,7 +452,7 @@ fn compile_program(
 
     validate_escape_frees(&mut items)?;
 
-    let mut allocation_facts = analyze_allocation_and_threads(&mut items)?;
+    let mut allocation_facts = analyze_allocation_and_threads(&mut items, opts)?;
 
     emit_beast_snapshot(
         file_path,
@@ -469,7 +469,7 @@ fn compile_program(
             &mut items,
             &mut universe,
         )?;
-        allocation_facts = analyze_allocation_and_threads(&mut items)
+        allocation_facts = analyze_allocation_and_threads(&mut items, opts)
             .map_err(|error| late_stage_error(StageKind::Allocated, file_path, error))?;
     }
     emit_beast_snapshot(
@@ -498,7 +498,7 @@ fn compile_program(
             &mut items,
             &mut universe,
         )?;
-        allocation_facts = analyze_allocation_and_threads(&mut items)
+        allocation_facts = analyze_allocation_and_threads(&mut items, opts)
             .map_err(|error| late_stage_error(StageKind::Provenanced, file_path, error))?;
         validate_dangling_pointers(&items)
             .map_err(|error| late_stage_error(StageKind::Provenanced, file_path, error))?;
@@ -520,7 +520,10 @@ fn compile_program(
             late_validation.isr_mechanism,
             file_path.ends_with(".ebv"),
         )?;
-        allocation_facts = analyze_allocation_and_threads(&mut items)?;
+        allocation_facts = analyze_allocation_and_threads(&mut items, opts)?;
+    }
+    if opts.explain_thread {
+        explain_thread_placement(&items, &allocation_facts.thread_plan);
     }
     emit_hir_snapshot(file_path, "prov", &items, opts)?;
 
@@ -1617,6 +1620,7 @@ struct AllocationThreadFacts {
 // exists, so there is exactly one definition of both facts.
 fn analyze_allocation_and_threads(
     items: &mut [TopLevel],
+    opts: &BuildOptions,
 ) -> Result<AllocationThreadFacts, String> {
     let alloc_strategies = briev_compiler::analysis::allocation::analyze_alloc_strategies(items);
     let needs_arena = briev_compiler::analysis::allocation::analyze_arena_need(items);
@@ -1624,6 +1628,10 @@ fn analyze_allocation_and_threads(
         briev_compiler::analysis::resource_effects::analyze_resource_effects(items, &needs_arena);
     let gate = briev_compiler::analysis::thread_plan::run_thread_gate(items, &resources);
     if !gate.errors.is_empty() {
+        if opts.explain_thread {
+            eprintln!("thread: worker gate rejected the program");
+            explain_thread_placement(items, &gate.plan);
+        }
         return Err(format!("thread gate:\n  {}", gate.errors.join("\n  ")));
     }
     for warning in &gate.warnings {
@@ -1634,6 +1642,55 @@ fn analyze_allocation_and_threads(
         needs_arena,
         thread_plan: gate.plan,
     })
+}
+
+/// Report the gate's effective placement and the guard schedule it proved.
+fn explain_thread_placement(
+    items: &[TopLevel],
+    plan: &briev_compiler::analysis::thread_plan::ThreadPlan,
+) {
+    for node in briev_compiler::analysis::thread_plan::reactive_worker_nodes(items) {
+        let worker = plan.effective_worker_of(&node.name);
+        let guard = &node.contract.pre_condition;
+        let mode = if plan.ordered_guards.contains_key(&node.name) {
+            "sampled before worker release"
+        } else {
+            "no pre-release sample"
+        };
+        eprintln!("thread: node '{}' worker {worker}, guard [{guard}] ({mode})", node.name);
+    }
+}
+
+/// Describe the frontend decision. The target still decides whether it can
+/// emit a region, and how to lower an eligible recursive iteration.
+fn explain_reclamation(plan: &briev_compiler::analysis::reclamation::ReclamationPlan) {
+    eprintln!("reclaim: frontend ownership analysis");
+    for name in &plan.known {
+        let verdict = reclamation_verdict(plan, name);
+        match plan.reasons.get(name) {
+            Some(reason) => eprintln!("reclaim: callable '{name}': {verdict} ({reason})"),
+            None => eprintln!("reclaim: callable '{name}': {verdict}"),
+        }
+    }
+}
+
+fn reclamation_verdict(
+    plan: &briev_compiler::analysis::reclamation::ReclamationPlan,
+    name: &str,
+) -> &'static str {
+    if plan.barriers.contains(name) {
+        return "caller region cannot own allocations across this call";
+    }
+    if plan.iteration_regions.contains(name) {
+        return "eligible for a region per lowered tail-loop iteration";
+    }
+    if plan.transfer_returns.contains(name) {
+        return "eligible for a local region that transfers the returned allocation";
+    }
+    if plan.regions.contains(name) {
+        return "eligible for a local region";
+    }
+    "no separate region derived"
 }
 
 // 2026-12-10 (W3'): `Free#` is the disclosed escape from derived ownership.
@@ -2423,6 +2480,9 @@ fn codegen(
             accel_mode: effective_accel_mode,
         },
     );
+    if opts.explain_reclaim {
+        explain_reclamation(&analysis.reclamation);
+    }
     if opts.explain_accel {
         explain_accelerator_eligibility(&opts.file_path, &analysis.accel);
     }

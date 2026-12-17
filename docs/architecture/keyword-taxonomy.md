@@ -192,6 +192,14 @@ list. It found 11 real sites in `lib/std` on its first run — every one of them
 `.opencode/plans/2026-12-10-w3-escape-hatch-veto.md`; tests:
 `tests/escape_free_ownership.rs`.
 
+### 5.3 Inspecting reclamation decisions
+
+Run `brievc build program.bv --explain=reclaim` to see which analyzed
+callables qualify for a local reclamation region and why a proof was refused
+when the analysis recorded a reason. The report goes to stderr. It describes
+the frontend plan. Region emission still depends on the target, and a
+per-iteration region requires an emitted tail loop.
+
 ## 6. What this implies for the compiler
 
 - **Everything determinate is derivable.** The only non-derivable thing is

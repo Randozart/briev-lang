@@ -208,6 +208,11 @@ fn local_guard_conflict(
     })
 }
 
+/// Reactive transactions in source order, including members of sync groups.
+pub fn reactive_worker_nodes(items: &[TopLevel]) -> impl Iterator<Item = &crate::ast::Transaction> {
+    items.iter().filter_map(thread_transaction).filter(|txn| txn.is_reactive)
+}
+
 /// A sync group carries the affinity declaration on its inner transaction.
 fn thread_transaction(item: &TopLevel) -> Option<&crate::ast::Transaction> {
     let inner = match item {

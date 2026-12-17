@@ -295,6 +295,16 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} build <file.bv> --target <name>           Build for a specific target profile from folio.toml",
         name
     );
+    let _ = writeln!(
+        out,
+        "  {} build <file.bv> --explain=reclaim        Report ownership decisions on stderr",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} build <file.bv> --explain=thread         Report worker placement and guard sampling on stderr",
+        name
+    );
     writeln!(
         out,
         "  {} build <file.bv> --accel-cpu-fallback <n>  Min work items for GPU dispatch; below n runs the CPU loop",
@@ -584,6 +594,8 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
     let mut enable_plugins = Vec::new();
     let mut trg_unresolved_action = compile::TrgUnresolvedAction::Warn;
     let mut explain_causality = false;
+    let mut explain_thread = false;
+    let mut explain_reclaim = false;
     let mut explain_accel = false;
     let mut allow_read = false;
     let mut allow_write = false;
@@ -911,6 +923,12 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         } else if arg == "--explain-causality" {
             explain_causality = true;
             i += 1;
+        } else if arg == "--explain=reclaim" {
+            explain_reclaim = true;
+            i += 1;
+        } else if arg == "--explain=thread" {
+            explain_thread = true;
+            i += 1;
         } else if arg == "--explain=accel" {
             explain_accel = true;
             i += 1;
@@ -951,6 +969,8 @@ fn parse_build_args(args: &[String]) -> Result<compile::BuildOptions, String> {
         enable_plugins,
         trg_unresolved_action,
         explain_causality,
+        explain_thread,
+        explain_reclaim,
         explain_accel,
         extra_objects: vec![],
         shared,
@@ -1351,6 +1371,8 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         // restricted option set here is hardcoded by design (see the
         // no_stdlib rationale above).
         explain_causality: false,
+        explain_thread: false,
+        explain_reclaim: false,
         explain_accel: false,
         extra_objects: vec![],
         shared: false,

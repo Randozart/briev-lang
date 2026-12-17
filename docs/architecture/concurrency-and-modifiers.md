@@ -142,3 +142,8 @@ a classification:
   parallel reactor: a thread join).
 - The never-faster contract is a regression test: the default output is never
   slower than the `seq`/`vol` output.
+
+Use `brievc build program.bv --explain=thread` to see each reactive
+node's worker, guard, and whether the compiler samples that guard before
+releasing workers. When the worker gate rejects the program, the report
+shows the placement alongside the existing conflict diagnostic.
