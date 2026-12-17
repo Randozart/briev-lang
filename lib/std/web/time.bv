@@ -2,3 +2,7 @@
 // Returns milliseconds since page load as Float.
 
 frgn now() -> Float : performance_now from "glue/web/web.js";
+
+// Millisecond ticks modulo 2^31. Consecutive observations must be less
+// than one wrap apart. This keeps the host boundary in wasm32 Int range.
+frgn monotonic_ms() -> Int : performance_ms31 from "glue/web/web.js";

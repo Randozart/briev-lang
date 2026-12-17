@@ -408,5 +408,9 @@ the individual node functions so each commit flushes its own writes.
 The browser may suspend frames in background tabs. A DOM event invokes
 its handler immediately, and later frames observe the resulting state.
 A transient value overwritten before sampling need not be observed.
-The thermal monitor's CSS animation supplies replay samples independently
-of this reactor clock. No timer or application rule is built into the host.
+The thermal monitor schedules one browser wake at a time through
+`std/web/events.bv`. The host supplies monotonic millisecond observations
+through `std/web/time.bv`. Briev keeps the phase, coalesces late releases
+and cancels pending wakes on Pause. The clock wraps after roughly 24.9 days,
+so successive observations during replay must be less than one wrap apart.
+Replay timing and the frame that evaluates the alarm are independent.

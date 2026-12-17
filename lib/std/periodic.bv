@@ -15,3 +15,25 @@ defn periodic_release_count(elapsed_ns: Int, period_num_ns: Int, period_den: Int
     when base > I64_MAX - extra { term -1; };
     term base + extra;
 };
+
+// Whole-millisecond replay on a wrapping nonnegative 31-bit clock.
+// Ordered observations less than one wrap apart preserve elapsed time.
+defn periodic_elapsed_ms(previous: Int, current: Int) -> Int {
+    when current >= previous { term current - previous; };
+    term (2147483647 - previous) + current + 1;
+};
+
+// Carry the remainder from the last observation to preserve phase without
+// a sum that can overflow wasm32. The carry is in [0, period_ms).
+defn periodic_due_ms(elapsed_ms: Int, carry_ms: Int, period_ms: Int) -> Int {
+    let count: Int = elapsed_ms / period_ms;
+    when elapsed_ms % period_ms >= period_ms - carry_ms { term count + 1; };
+    term count;
+};
+
+defn periodic_carry_ms(elapsed_ms: Int, carry_ms: Int, period_ms: Int) -> Int {
+    let remainder: Int = elapsed_ms % period_ms;
+    let left: Int = period_ms - carry_ms;
+    when remainder >= left { term remainder - left; };
+    term carry_ms + remainder;
+};

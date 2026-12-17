@@ -2,12 +2,28 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
 
+import "std/periodic.bv";
+import "std/web/events.bv";
+import "std/web/time.bv";
+
+defn next_sample(sample: Int) -> Int {
+    term match sample { 0 => 1, 1 => 2, _ => 0 };
+}
+
+defn sample_temperature(sample: Int) -> Int {
+    term match sample { 1 => 82, 2 => 68, _ => 61 };
+}
+
 obj Monitor {
     sample: Int;
     reading: Int;
     limit: Int;
     alarm: Bool;
     playing: Bool;
+    wake: Int;
+    last_ms: Int;
+    phase_ms: Int;
+    missed: Int;
 
     // The reactor checks this guard each frame, after either input changes.
     node latch [reading >= limit && !alarm][alarm] {
@@ -15,10 +31,10 @@ obj Monitor {
         term;
     }
 
-    // Next sample and the replay clock both request one new reading.
+    // Manual stepping leaves the replay phase alone.
     txn advance [true][sample >= 0 && sample <= 2] {
-        sample = match sample { 0 => 1, 1 => 2, _ => 0 };
-        reading = match sample { 1 => 82, 2 => 68, _ => 61 };
+        sample = next_sample(sample);
+        reading = sample_temperature(sample);
         term;
     }
 
@@ -28,12 +44,34 @@ obj Monitor {
     }
 
     txn start_replay [!playing][playing] {
+        last_ms = monotonic_ms();
+        phase_ms = 0;
+        missed = 0;
+        wake = event_after("thermal_replay_wake", 1600);
         playing = true;
         term;
     }
 
     txn stop_replay [playing][!playing] {
+        event_cancel(wake);
+        wake = 0;
         playing = false;
+        term;
+    }
+
+    txn replay_tick [playing][playing] {
+        let current: Int = monotonic_ms();
+        let elapsed: Int = periodic_elapsed_ms(last_ms, current);
+        let due: Int = periodic_due_ms(elapsed, phase_ms, 1600);
+        phase_ms = periodic_carry_ms(elapsed, phase_ms, 1600);
+        last_ms = current;
+        when due > 0 {
+            missed = due - 1;
+            sample = next_sample(sample);
+            reading = sample_temperature(sample);
+        }
+        event_cancel(wake);
+        wake = event_after("thermal_replay_wake", 1600 - phase_ms);
         term;
     }
 
@@ -105,12 +143,13 @@ render Monitor {
             <button type="button" id="play" b-show="playing == false" b-trigger:click="start_replay">Play replay</button>
             <button type="button" id="pause" b-show="playing" b-trigger:click="stop_replay">Pause</button>
         </div>
-        <span class="clock" aria-hidden="true" b-show="playing" b-trigger:animationiteration="advance"></span>
+        <p b-window:thermal_replay_wake="replay_tick">Missed in last sample interval <span id="missed" b-text="missed"></span></p>
     </section>
 }
 
 let chamber: Monitor = Monitor {
     sample: 0, reading: 61, limit: 75, alarm: false, playing: false,
+    wake: 0, last_ms: 0, phase_ms: 0, missed: 0,
 };
 
 <view>
@@ -209,8 +248,6 @@ let chamber: Monitor = Monitor {
     button:hover { filter: brightness(1.2); }
     #ack { background: #47272b; border-color: #9c5751; color: #ffb1a3; }
     button:focus-visible, input:focus-visible { outline: 2px solid #5aead8; outline-offset: 3px; }
-    .clock { position: absolute; animation: sample-clock 1.6s linear infinite; }
-    @keyframes sample-clock { from { opacity: 0; } to { opacity: 0; } }
     @media (max-width: 500px) {
         main { padding: 12px; }
         .monitor { padding: 18px; }

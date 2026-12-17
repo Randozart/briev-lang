@@ -11,8 +11,9 @@ makes no claim that the current compiler implements it.
 ## Start with the thermal monitor
 
 The [thermal monitor](../../examples/readme/thermal-monitor.rbv) has two
-clocks today. A CSS animation emits a replay sample every 1.6 seconds.
-The browser's animation frames drive reactive evaluation. A user can also
+clocks. Briev schedules replay samples at 1.6-second intervals using a
+browser wake-up event. The browser's animation frames drive reactive
+evaluation. A user can also
 request one sample while paused. Those are three distinct causes of work.
 
 Suppose the replay could be expressed directly in Briev.

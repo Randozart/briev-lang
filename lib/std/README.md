@@ -170,6 +170,15 @@ A caller can implement coalescing by subtracting its prior release count,
 delivering one opportunity when that difference is positive and reporting
 the remaining difference as missed releases.
 
+For whole-millisecond schedules on wasm32, use
+`periodic_elapsed_ms(previous, current)` on consecutive nonnegative
+clock readings modulo 2³¹. Observations must be less than one wrap apart.
+`periodic_due_ms(elapsed_ms, carry_ms, period_ms)` counts releases and
+`periodic_carry_ms(elapsed_ms, carry_ms, period_ms)` returns the new
+phase. Pass nonnegative elapsed time, a positive period, and a carry
+from zero through period minus one. The delay to the next release is
+the period minus the new carry.
+
 ### Time (`time.bv`)
 **Status:** ✅ 100% native
 
