@@ -134,3 +134,21 @@ Final clean verification at `6918fefd4`:
   — 1 passed.
 - `BRIEVC=$PWD/target/release/brievc cargo test --release --test wasm32_parity -- --nocapture`
   — 9 passed.
+
+### Follow-up exposed by AssemBLOCK workaround cleanup
+
+While removing SAVE-002's primitive transaction snapshots in AssemBLOCK,
+`json_parse` was found to zero the first field of `%State` (`modelCount`) even
+when called with a valid JSON string. The cause was a hidden-parameter ordering
+bug in `finish_user_call`: hoisted tail-recursion sret slots were appended to
+`call_args` before `%state`/`%enum_out`, while `emit_definition` puts
+`%state`, `%plain`, `%enum_out`, `%object_out`, hoisted sret slots and carriers
+first. A non-self call to a tail-recursive sret defn (parse_value ->
+json_parse_core) therefore shifted every argument; the parser wrote its enum
+result through the `%state` pointer.
+
+`finish_user_call` now builds the hidden prefix in signature order
+(state, plain, enum_out, object_out, hoisted sret, carriers, user args).
+Regression:
+`test_non_self_call_to_tail_recursive_sret_keeps_prefix_order` in
+`src/backend/llvm/tests.rs`.

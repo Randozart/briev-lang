@@ -20380,3 +20380,15 @@ return allocates its result slot on the heap first. Bound object-sret
 destinations also keep precedence over pooled slots. Regression:
 `test_boxed_enum_return_delegation_does_not_return_pooled_stack_slot` in
 `src/backend/llvm/tests.rs`; the tier-1 corpus and wasm32 parity suite pass.
+
+## 2026-12-18 — hoisted sret call arguments were ordered before state
+
+The hidden call prefix in `finish_user_call` appended hoisted tail-recursion
+sret slots before `%state` and `%enum_out`, but function signatures put state,
+plain, enum/object out slots, then hoisted sret slots and carriers. A
+non-self call to a tail-recursive sret defn (`parse_value` ->
+`json_parse_core`) shifted every argument and wrote the parser result through
+`%state`, zeroing `modelCount` in embedded programs. The call prefix now
+matches the signature order. Regression:
+`test_non_self_call_to_tail_recursive_sret_keeps_prefix_order` in
+`src/backend/llvm/tests.rs`.

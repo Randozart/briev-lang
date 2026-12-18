@@ -10536,96 +10536,35 @@ impl LlvmBackend {
         let takes_plain = is_defn && self.plain_context_active() && self.ctx.defn_takes_plain(name);
         let takes_sret = is_defn && self.ctx.defn_sret.contains(name);
         let takes_object_sret = is_defn && self.ctx.defn_object_sret.contains(name);
-        // 2026-10-21 (TCO-safe sret): hoisted slots are a separate hidden
-        // prefix and apply even when the recursive defn needs no state/plain/
-        // sret parameter.
-        if let Some(callees) = self.ctx.defn_hoisted_sret.get(name) {
-            let self_call = self.fun.tail_loop_fn.as_deref() == Some(name);
-            for callee in callees {
-                let slot = if self_call {
-                    self.fun
-                        .hoisted_sret_params
-                        .get(callee)
-                        .cloned()
-                        .unwrap_or_else(|| "%hsret0".to_string())
-                } else {
-                    let s = self.fun.next_reg_with_prefix("hsrt");
-                    let words = self.enum_image_words_for_defn(callee);
-                    writeln!(out, "{}{} = alloca i64, i64 {}", indent, s, words).ok();
-                    s
-                };
-                call_args.push(format!("ptr {}", slot));
-            }
-        }
-        // 2026-10-21 (nested carrier slots): loop-carried inline nested state
-        // uses caller/recursive stable storage. At the ownership boundary,
-        // copy the temporary nested image into the carrier; unchanged carrier
-        // args pass the carrier directly.
-        let mut carrier_replace: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
-        let self_call_carrier_replace = self.fun.tail_loop_fn.as_deref() == Some(name);
+        let hoisted = self.ctx.defn_hoisted_sret.get(name).cloned();
         let carriers = self
             .ctx
             .generalized_destination_ownership
             .recursive_carrier_obligations(name);
-        if !carriers.is_empty() {
-            let self_call = self_call_carrier_replace;
-            for carrier in &carriers {
-                let Some(arg) = arg_regs.get(carrier.param_index) else {
-                    continue;
-                };
-                if !self_call {
-                    let words = self
-                        .ctx
-                        .defn_params
-                        .get(name)
-                        .and_then(|tys| tys.get(carrier.param_index))
-                        .map(|ty| self.enum_image_words(Some(ty)))
-                        .unwrap_or(2);
-                    let slot = self.fun.gen_reg();
-                    writeln!(out, "{}{} = alloca i64, i64 {}", indent, slot, words).ok();
-                    call_args.push(format!("ptr {}", slot));
-                    continue;
-                }
-                let Some(hidden) = self.fun.carrier_params.get(&carrier.param_index).cloned()
-                else {
-                    continue;
-                };
-                let original = format!("%arg{}", carrier.param_index);
-                if arg.name == original {
-                    call_args.push(format!("ptr {}", hidden));
-                    carrier_replace.insert(carrier.param_index);
-                    continue;
-                }
-                let words = self
-                    .ctx
-                    .defn_params
-                    .get(name)
-                    .and_then(|tys| tys.get(carrier.param_index))
-                    .map(|ty| self.enum_image_words(Some(ty)))
-                    .unwrap_or(2);
-                let src = self.fun.gen_reg();
-                self.inttoptr_word(out, indent, &src, &arg.name);
-                self.emit_word_image_copy(
-                    out,
-                    indent,
-                    WordImageCopy {
-                        source: &src,
-                        destination: &hidden,
-                        words,
-                    },
-                );
-                call_args.push(format!("ptr {}", hidden));
-                carrier_replace.insert(carrier.param_index);
-            }
-        }
-        if takes_state || takes_plain || takes_sret || takes_object_sret {
+        let mut carrier_replace: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
+        let has_hidden = takes_state
+            || takes_plain
+            || takes_sret
+            || takes_object_sret
+            || hoisted.is_some()
+            || !carriers.is_empty();
+        if has_hidden {
+            // The call prefix must match emit_definition's signature order:
+            // state, plain, enum_out, object_out, hoisted sret slots, carriers,
+            // then the user parameters. Hoisted slots used to be appended
+            // before state, so a non-self call to a tail-recursive sret defn
+            // shifted every argument and wrote its enum result through %state.
             if takes_state {
                 call_args.push("ptr %state".to_string());
             }
             if takes_plain {
                 let p = self.emit_plain_ptr_value(out, indent);
                 call_args.push(format!("ptr {}", p));
+            }
+            if takes_sret {
+                let slot = self.resolve_sret_destination(name, out, indent);
+                call_args.push(format!("ptr {}", slot));
             }
             if takes_object_sret {
                 let slot = self
@@ -10641,9 +10580,81 @@ impl LlvmBackend {
                     });
                 call_args.push(format!("ptr {}", slot));
             }
-            if takes_sret {
-                let slot = self.resolve_sret_destination(name, out, indent);
-                call_args.push(format!("ptr {}", slot));
+            // 2026-10-21 (TCO-safe sret): hoisted slots are a separate hidden
+            // prefix and apply even when the recursive defn needs no
+            // state/plain/sret parameter.
+            if let Some(callees) = hoisted.as_ref() {
+                let self_call = self.fun.tail_loop_fn.as_deref() == Some(name);
+                for callee in callees {
+                    let slot = if self_call {
+                        self.fun
+                            .hoisted_sret_params
+                            .get(callee)
+                            .cloned()
+                            .unwrap_or_else(|| "%hsret0".to_string())
+                    } else {
+                        let s = self.fun.next_reg_with_prefix("hsrt");
+                        let words = self.enum_image_words_for_defn(callee);
+                        writeln!(out, "{}{} = alloca i64, i64 {}", indent, s, words).ok();
+                        s
+                    };
+                    call_args.push(format!("ptr {}", slot));
+                }
+            }
+            // 2026-10-21 (nested carrier slots): loop-carried inline nested
+            // state uses caller/recursive stable storage. At the ownership
+            // boundary, copy the temporary nested image into the carrier;
+            // unchanged carrier args pass the carrier directly.
+            if !carriers.is_empty() {
+                let self_call = self.fun.tail_loop_fn.as_deref() == Some(name);
+                for carrier in &carriers {
+                    let Some(arg) = arg_regs.get(carrier.param_index) else {
+                        continue;
+                    };
+                    if !self_call {
+                        let words = self
+                            .ctx
+                            .defn_params
+                            .get(name)
+                            .and_then(|tys| tys.get(carrier.param_index))
+                            .map(|ty| self.enum_image_words(Some(ty)))
+                            .unwrap_or(2);
+                        let slot = self.fun.gen_reg();
+                        writeln!(out, "{}{} = alloca i64, i64 {}", indent, slot, words).ok();
+                        call_args.push(format!("ptr {}", slot));
+                        continue;
+                    }
+                    let Some(hidden) = self.fun.carrier_params.get(&carrier.param_index).cloned()
+                    else {
+                        continue;
+                    };
+                    let original = format!("%arg{}", carrier.param_index);
+                    if arg.name == original {
+                        call_args.push(format!("ptr {}", hidden));
+                        carrier_replace.insert(carrier.param_index);
+                        continue;
+                    }
+                    let words = self
+                        .ctx
+                        .defn_params
+                        .get(name)
+                        .and_then(|tys| tys.get(carrier.param_index))
+                        .map(|ty| self.enum_image_words(Some(ty)))
+                        .unwrap_or(2);
+                    let src = self.fun.gen_reg();
+                    self.inttoptr_word(out, indent, &src, &arg.name);
+                    self.emit_word_image_copy(
+                        out,
+                        indent,
+                        WordImageCopy {
+                            source: &src,
+                            destination: &hidden,
+                            words,
+                        },
+                    );
+                    call_args.push(format!("ptr {}", hidden));
+                    carrier_replace.insert(carrier.param_index);
+                }
             }
             let param_tys = defn_param_tys.as_ref().unwrap();
             for (i, reg) in arg_regs.iter().enumerate() {

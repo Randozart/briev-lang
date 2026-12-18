@@ -13673,6 +13673,44 @@ node go [tick < 1][tick == 1] { let r: R = consumer(1); tick = 1; term; };
 }
 
 #[test]
+fn test_non_self_call_to_tail_recursive_sret_keeps_prefix_order() {
+    let src = r#"
+enum R { Ok(Int), Err(Int) };
+defn core(n: Int) -> R {
+    when n > 0 { term core(n - 1); };
+    term Ok(0);
+};
+defn wrapper(n: Int) -> R { term core(n); };
+let tick: Int = 0;
+node go [tick < 1][tick == 1] { let r: R = wrapper(1); tick = 1; term; };
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    crate::backend::register_types::register_typedefs(&items, &mut universe, 64).unwrap();
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("define i64 @core(ptr noalias align 8 %enum_out, ptr align 8 %hsret0"),
+        "tail-recursive sret core should receive enum_out then hoisted slot:\n{ir}"
+    );
+    let wrapper = ir
+        .split("define i64 @wrapper")
+        .nth(1)
+        .expect("wrapper definition");
+    let body = wrapper.split("\n}").next().unwrap();
+    let call = body
+        .lines()
+        .find(|line| line.contains("call i64 @core("))
+        .expect("wrapper must call core");
+    assert!(
+        call.contains("call i64 @core(ptr %enum_out, ptr %hsrt"),
+        "non-self call prefix must be state/enum_out/hoisted/args; got:\n{call}"
+    );
+}
+
+#[test]
 fn test_stateless_defn_concat_uses_malloc_when_arena_program() {
     let src = "let n: Int = 0;\n\
                defn shout(s: String) -> String {\n\
