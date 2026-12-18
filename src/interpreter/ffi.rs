@@ -28,7 +28,14 @@ pub enum Marshalled {
 /// form (Char → code point), Bits to raw bytes, Product/Sum to tagged
 /// sequences, Ref to its pointee. Closures and void have no payload form.
 pub fn marshal_value(v: &Value) -> Marshalled {
+    if let Value::Alias(cell) = v {
+        return marshal_value(&cell.borrow());
+    }
     match v {
+        Value::Alias(_) => Marshalled::Void,
+        Value::Pointer { .. } => crate::interpreter::read_pointer(v, 0)
+            .map(|inner| marshal_value(&inner))
+            .unwrap_or(Marshalled::Void),
         Value::Data(bits) => Marshalled::Int(*bits as i64),
         Value::Atom(Atom::Int(n)) => Marshalled::Int(*n),
         Value::Atom(Atom::Float(f)) => Marshalled::Float(*f),

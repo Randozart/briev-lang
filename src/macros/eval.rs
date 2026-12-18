@@ -2584,6 +2584,7 @@ fn resolve_dollar_refs_in_type(ty: &mut Type, scope: &Scope) -> Result<(), Strin
             Ok(())
         }
         Type::Ptr(inner) | Type::PtrConst(inner) => resolve_dollar_refs_in_type(inner, scope),
+        Type::Slice { element, .. } => resolve_dollar_refs_in_type(element, scope),
         Type::Vector(inner, _) | Type::Constrained(inner, _) => {
             resolve_dollar_refs_in_type(inner, scope)
         }

@@ -1,7 +1,7 @@
 # `Ptr<T>` — Typed Memory Addresses
 
 **Date added:** 2026-06-25  
-**Last updated:** 2026-10-20  
+**Last updated:** 2026-12-18
 **Status:** Active (Phases 1-6 complete)
 
 ## Purpose
@@ -46,6 +46,48 @@ the backend). The pointee type only affects which operations are permitted:
 
 A bare `Ptr` without angle brackets is always 8 bytes of pointee (target-pointer
 width on 64-bit targets), consistent with `Int` always being 64 bits.
+
+## Slices and mutable pointer parameters (2026-12-18, #274)
+
+`Slice<T>` is the structural length-bearing view `{ ptr, i64 }` (`Type::Slice`,
+not a name-keyed struct lookup). `&arr` produces a slice over a whole array;
+`&arr[i]` produces `Ptr<T>` to one element. A fixed parameter spelling
+`scratch: &Float[256]` is sugar for a `Slice<Float>` with a compile-time-known
+length of 256. `Ptr<const T>` is read-only: `*p` and `p[i]` reads are accepted,
+while writes are rejected during type checking. `Slice<T>` is mutable by default
+under the same exclusive-provenance rule as `Ptr<T>`.
+
+Typed indexing (`p[i]`, `s[i]`) uses the pointee's derived stride and ABI width
+— no literal byte widths and no hidden runtime bounds check. Bounds are
+contract/guard obligations, matching pointer arithmetic. The interpreter and
+LLVM backend both carry the caller's storage through a pointer/slice parameter
+so callee writes are observed by the caller.
+
+Effects are visible to the gates:
+
+- A write through a pointer/slice whose root is statically known (for example a
+  parameter filled at `&g_scratch`) is attributed to that root and propagates
+  through calls for the thread and concurrency gates. When the caller passes
+  `&g_scratch[base]` and the callee writes `p[base + i]` under a bounded loop,
+  the effect is a finite region `(g_scratch, base, stride, extent)` rather than
+  whole-root access; the thread and concurrency gates compare those regions
+  as arithmetic progressions.
+- An unrooted pointer write is never silently race-safe. Concurrent workers
+  must pass a typed pointer/slice derived from named state, or keep the work
+  serial.
+- Pointers and slices are borrowed views: returning or storing an address of a
+  local frame is a dangling-pointer error, and overlapping mutable aliases
+  without a constant disjoint invariant are rejected.
+- `.len` yields the element count and `.data` the typed base pointer. The
+  fixed-length form records the length statically and lowers the same
+  `{ ptr, i64 }` representation.
+
+Implementation owner: `src/typechecker/{mod.rs,index_assignment.rs}`,
+`src/analysis/{pointer_safety.rs,resource_effects.rs}`, the interpreter's
+`Value::Pointer`/`Value::Alias` storage identity, and the LLVM `Type::Slice`
+read/write/address emitters. Undo: remove the structural `Slice` type and the
+pointer-root effect propagation only together with the language contract in
+SPEC §14.2.
 
 ## Operations
 

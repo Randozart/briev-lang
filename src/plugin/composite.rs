@@ -397,7 +397,7 @@ fn type_category_code(ty: &Type) -> i64 {
         Type::Custom(n) if n == "Bool" || n == "UInt8" || n == "Int8" => 2,
         Type::Custom(n) if n == "Char" || n == "Byte" => 3,
         Type::Custom(n) if n == "String" || matches!(ty, Type::Bits(_)) => 4,
-        Type::Ptr(_) | Type::PtrConst(_) | Type::LayoutPtr(_) => 7,
+        Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. } | Type::LayoutPtr(_) => 7,
         _ => 0,
     }
 }

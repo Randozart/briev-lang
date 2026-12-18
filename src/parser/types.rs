@@ -12,6 +12,14 @@ impl<'a> Parser<'a> {
     /// 2026-07-16: Bits-thesis — all type names are Token::Identifier.
     /// Dispatch on identifier string, not token variant.
     pub fn parse_type(&mut self) -> Result<Type, SyntaxError> {
+        // 2026-12-18 (#274): `&T` is a mutable pointer type; `&T[N]` is a
+        // fixed-length slice sugar over `Slice<T>`. The same `&` already
+        // appears in expression position for address-of, so type position is
+        // the only place this prefix can occur.
+        if self.eat(&Token::Ampersand) {
+            let inner = self.parse_type()?;
+            return Ok(ampersand_type(inner));
+        }
         // 2026-08-22 (Phase 5, SPEC §8.6): `dyn TraitName` — a trait object.
         // `dyn` is contextual (no Token); recognized only in type-prefix
         // position, so identifiers named dyn elsewhere are untouched.
@@ -101,7 +109,8 @@ impl<'a> Parser<'a> {
                     "UInt" => Type::Custom("UInt".into()),
                     _ => Type::bool_(),
                 };
-                return Ok(Type::Constrained(Box::new(base_ty), BitRange::Single(w)));
+                return self
+                    .parse_array_suffix(Type::Constrained(Box::new(base_ty), BitRange::Single(w)));
             }
         }
         // 2026-09-11 (fundamentals doctrine, Phase A): `Float<Posit>` /
@@ -116,7 +125,7 @@ impl<'a> Parser<'a> {
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' after the protocol variant");
                 }
-                return Ok(Type::Applied(
+                return self.parse_array_suffix(Type::Applied(
                     prim_name.to_string(),
                     vec![Type::Custom(variant)],
                 ));
@@ -230,6 +239,56 @@ impl<'a> Parser<'a> {
         Ok(Type::Union(members))
     }
 
+    /// Parse a non-greedy sequence of array suffixes and attach it to `inner`.
+    /// 2026-12-18 (#281): generic element spellings such as `Bit<8>[N]` and
+    /// `Foo<T>[N]` reach this after the inner type has been consumed. Keeping
+    /// one helper also prevents built-in and named element types from drifting.
+    fn parse_array_suffix(&mut self, inner: Type) -> Result<Type, SyntaxError> {
+        let mut dims: Vec<Dimension> = Vec::new();
+        while let Some(dim) = self.try_parse_array_dimension()? {
+            dims.push(dim);
+        }
+        if dims.is_empty() {
+            Ok(inner)
+        } else {
+            Ok(Type::Vector(Box::new(inner), dims))
+        }
+    }
+
+    /// Parse one non-greedy array suffix when the following bracket is an
+    /// integer size or a `[Name]` generic dimension; leave every other `[`
+    /// (a contract/type bracket) for its owning parser.
+    fn try_parse_array_dimension(&mut self) -> Result<Option<Dimension>, SyntaxError> {
+        if !self.check(&Token::LBracket) {
+            return Ok(None);
+        }
+        match self.peek_next() {
+            Some(Token::Integer(_)) => {
+                self.pos += 1;
+                let size = match self.peek() {
+                    Some(&Token::Integer(n)) => {
+                        self.pos += 1;
+                        n as usize
+                    }
+                    _ => return self.error_at_current("expected array size (integer)"),
+                };
+                self.expect(Token::RBracket)?;
+                Ok(Some(Dimension::Anonymous(size)))
+            }
+            Some(Token::Identifier(_)) => {
+                let after_ident = self.tokens.get(self.pos + 2).map(|(t, _)| t);
+                if !matches!(after_ident, Some(Token::RBracket)) {
+                    return Ok(None);
+                }
+                self.pos += 1;
+                let dim = self.expect_identifier()?;
+                self.expect(Token::RBracket)?;
+                Ok(Some(Dimension::Named(dim, 0)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Parse a named type, possibly with generic parameters or pointer prefix.
     fn parse_named_type_body(&mut self, name: &str) -> Result<Type, SyntaxError> {
         // Bit<N> — numeric bit width, no annotation = flexible.
@@ -249,21 +308,38 @@ impl<'a> Parser<'a> {
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' or '>>' in Bit<N>");
                 }
-                return Ok(Type::Bits(bits));
+                return self.parse_array_suffix(Type::Bits(bits));
             }
-            return Ok(Type::Bits(0)); // flexible-width Bit
+            return self.parse_array_suffix(Type::Bits(0)); // flexible-width Bit
         }
 
-        // Ptr<T> handling
+        // Ptr<T> / Ptr<const T> handling. `const` is a contextual token in
+        // type position; consuming it here keeps the read-only pointer
+        // spelling in the type grammar instead of requiring a transaction
+        // or expression to exist.
         if name == "Ptr" {
             if self.eat(&Token::Lt) {
+                let is_const = self.eat(&Token::Const);
                 let inner = self.parse_type()?;
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' or '>>' in Ptr<T>");
                 }
-                return Ok(Type::ptr(inner));
+                return self.parse_array_suffix(if is_const {
+                    Type::ptr_const(inner)
+                } else {
+                    Type::ptr(inner)
+                });
             }
-            return Ok(Type::ptr(Type::bits(8)));
+            return self.parse_array_suffix(Type::ptr(Type::bits(8)));
+        }
+
+        // Slice<T> is a structural compiler type (pointer + element count).
+        if name == "Slice" && self.eat(&Token::Lt) {
+            let element = self.parse_type()?;
+            if !self.eat_type_close() {
+                return self.error_at_current("expected '>' or '>>' in Slice<T>");
+            }
+            return Ok(Type::slice(element));
         }
 
         // Generic type: Foo<T, U>
@@ -290,49 +366,14 @@ impl<'a> Parser<'a> {
             if !self.eat_type_close() {
                 return self.error_at_current("expected '>' or '>>' to close generic type");
             }
-            return Ok(Type::Applied(name.to_string(), args));
+            return self.parse_array_suffix(Type::Applied(name.to_string(), args));
         }
 
-        // 2026-07-25: Array syntax for custom types: MyStruct[1024].
-        // 2026-07-31: Same non-greedy lookahead as keyword types — an integer
-        // size or a `[Name]` generic dimension; otherwise the `[` is a
-        // contract bracket.
-        // 2026-08-07: MULTI-dim — accumulate dims so a generic base gets the
-        // same `T[M][N]` treatment as a keyword base (SPEC §16.6).
-        let mut dims: Vec<Dimension> = Vec::new();
-        while self.check(&Token::LBracket) {
-            if matches!(self.peek_next(), Some(Token::Integer(_))) {
-                self.pos += 1; // consume LBracket
-                let size = match self.peek() {
-                    Some(&Token::Integer(n)) => {
-                        self.pos += 1;
-                        n as usize
-                    }
-                    _ => {
-                        return self.error_at_current("expected array size (integer)");
-                    }
-                };
-                self.expect(Token::RBracket)?;
-                dims.push(Dimension::Anonymous(size));
-            } else if let Some(Token::Identifier(_)) = self.peek_next() {
-                let after_ident = self.tokens.get(self.pos + 2).map(|(t, _)| t);
-                if matches!(after_ident, Some(Token::RBracket)) {
-                    self.pos += 1;
-                    let dim = self.expect_identifier()?;
-                    self.expect(Token::RBracket)?;
-                    dims.push(Dimension::Named(dim, 0));
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        if !dims.is_empty() {
-            return Ok(Type::Vector(Box::new(Type::Custom(name.to_string())), dims));
-        }
-
-        Ok(Type::Custom(name.to_string()))
+        // Plain custom arrays and generic element arrays share one suffix
+        // rule (2026-12-18 #281): `MyStruct[1024]` and `Bit<8>[1024]` both
+        // accumulate the same multi-dimensional suffix, while a following
+        // contract bracket stays untouched by the non-greedy lookahead.
+        self.parse_array_suffix(Type::Custom(name.to_string()))
     }
 
     /// Parse a function/callback type: `fn(Int) -> Int` (or `fn(Int)` → void).
@@ -508,6 +549,20 @@ mod tests {
     }
 
     #[test]
+    fn generic_element_array_type() {
+        // 2026-12-18 (#281): array suffixes must apply after generic element
+        // spellings, not only after bare keyword/custom names.
+        let t = parse_type_str("Bit<8>[33]");
+        match t {
+            Type::Vector(inner, dims) => {
+                assert!(matches!(*inner, Type::Bits(8)));
+                assert!(matches!(dims.as_slice(), [Dimension::Anonymous(33)]));
+            }
+            other => panic!("expected Vector(Bits(8), [33]), got {other:?}"),
+        }
+    }
+
+    #[test]
     fn multi_dim_array_type() {
         // 2026-08-07 (Phase 7): `T[M][N]` accumulates dims into one Vector —
         // the Matrix<T, Rows, Cols> enabler (SPEC §16.6).
@@ -615,5 +670,30 @@ mod index_type_parse_tests {
             let mut p = crate::parser::Parser::new(tokens, src);
             assert!(p.parse_type().is_err(), "`{src}` must be rejected");
         }
+    }
+}
+
+/// Map `&T` / `&T[N]` from type position to the structural pointer/slice type.
+/// Kept free so every parser entry point that parses a type prefix gets the
+/// same desugaring.
+fn ampersand_type(inner: Type) -> Type {
+    match inner {
+        Type::Vector(element, dims) if !dims.is_empty() => {
+            let len = match dims[0] {
+                Dimension::Anonymous(n) => Some(n),
+                Dimension::Named(_, n) if n > 0 => Some(n),
+                Dimension::Named(_, _) => None,
+            };
+            let elem = if dims.len() > 1 {
+                Type::Vector(element, dims[1..].to_vec())
+            } else {
+                *element
+            };
+            Type::Slice {
+                element: Box::new(elem),
+                len,
+            }
+        }
+        other => Type::ptr(other),
     }
 }

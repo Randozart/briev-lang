@@ -257,6 +257,10 @@ fn format_type(t: &Type) -> String {
         Type::TypeVar(v) => format!("'{}", v),
         Type::Ptr(inner) => format!("Ptr<{}>", format_type(inner)),
         Type::PtrConst(inner) => format!("Ptr&lt;const {}&gt;", format_type(inner)),
+        Type::Slice { element, len: Some(n) } => {
+            format!("&amp;{}[{}]", format_type(element), n)
+        }
+        Type::Slice { element, len: None } => format!("Slice&lt;{}&gt;", format_type(element)),
         Type::Function(args, ret) => format!(
             "({}) -> {}",
             args.iter().map(format_type).collect::<Vec<_>>().join(", "),

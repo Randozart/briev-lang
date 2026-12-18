@@ -1,6 +1,7 @@
 pub mod accel;
 pub mod address_space;
 pub mod allocation;
+pub mod array_regions;
 pub mod batch_shape;
 pub mod boundary_marshalling;
 pub mod boundary_ownership;
@@ -57,6 +58,7 @@ pub mod pgo;
 pub mod placement;
 pub mod protocol;
 pub mod protocol_graph;
+pub mod pointer_safety;
 pub mod provenance;
 pub mod purity;
 pub mod range;

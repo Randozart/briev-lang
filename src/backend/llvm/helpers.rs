@@ -2798,6 +2798,26 @@ impl LlvmBackend {
         reg: &TypedRegister,
         param_ty: &Type,
     ) -> Option<TypedRegister> {
+        // 2026-12-18 (#274): a fixed `&T[N]` slice coerces to a typed pointer
+        // at a `Ptr<T>` / `Ptr<T[N]>` parameter boundary by extracting the
+        // data word. The length is proved at the typechecker; the ABI only
+        // needs the address. This also preserves existing buffer-pointer APIs
+        // that took `&array` as `Ptr<T[N]>` before slices landed.
+        if matches!(reg.ty, Type::Slice { .. }) && matches!(param_ty, Type::Ptr(_)) {
+            let ptr = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{indent}{ptr} = extractvalue {} {}, 0",
+                slice_llvm_type(),
+                reg.name
+            )
+            .ok();
+            self.fun.record_value_width(ptr.clone(), "ptr");
+            return Some(TypedRegister {
+                name: ptr,
+                ty: param_ty.clone(),
+            });
+        }
         let param_ll = self.llvm_type(param_ty);
         let param_is_float = param_ll == "float" || param_ll == "double";
         if !param_is_float {
@@ -3095,12 +3115,15 @@ impl LlvmBackend {
     /// the ptr conversion happens at call/index boundaries (P1-2).
     pub(crate) fn plain_global_llvm_type(&self, ty: &Type) -> String {
         if matches!(ty, Type::Ptr(_) | Type::PtrConst(_)) {
-            "i64".to_string()
-        } else if *ty == Type::int() {
-            format!("i{}", self.ctx.int_bits)
-        } else {
-            protocol_llvm_type(ty, self.ctx.type_universe.as_ref())
+            return "i64".to_string();
         }
+        if matches!(ty, Type::Slice { .. }) {
+            return self.llvm_type(ty);
+        }
+        if *ty == Type::int() {
+            return format!("i{}", self.ctx.int_bits);
+        }
+        protocol_llvm_type(ty, self.ctx.type_universe.as_ref())
     }
 
     /// 2026-10-21 (plain-context experiment): when enabled, plain fields are
@@ -3677,6 +3700,33 @@ impl LlvmBackend {
         val: &crate::backend::llvm::TypedRegister,
         want_ty: &Type,
     ) -> crate::backend::llvm::TypedRegister {
+        // 2026-12-18 (#274): slice value -> typed pointer (the same decay as
+        // the call-argument rule, for let/assign coercion). Internal Ptr
+        // representations are i64 handles; the emitter records that width so
+        // the next pointer consumer converts it through the canonical path.
+        if matches!(val.ty, Type::Slice { .. }) && matches!(want_ty, Type::Ptr(_)) {
+            let ptr_word = self.ptr_int_ty();
+            let ptr = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{indent}{ptr} = extractvalue {} {}, 0",
+                slice_llvm_type(),
+                val.name
+            )
+            .ok();
+            self.fun.record_value_width(ptr.clone(), "ptr");
+            let handle = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{indent}{handle} = ptrtoint ptr {ptr} to {ptr_word}"
+            )
+            .ok();
+            self.fun.record_value_width(handle.clone(), ptr_word);
+            return crate::backend::llvm::TypedRegister {
+                name: handle,
+                ty: want_ty.clone(),
+            };
+        }
         // Handle-like declared types: the register IS the value (i64 handle
         // ABI); no conversion exists or is wanted. The test is the STRUCT
         // TABLES (ensure_typed_value's rule), never the bare variant —

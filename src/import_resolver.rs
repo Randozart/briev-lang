@@ -226,6 +226,7 @@ fn referenced_type_names(item: &TopLevel) -> Vec<String> {
                 }
             }
             crate::ast::Type::Ptr(i) | crate::ast::Type::PtrConst(i) => type_names(i, acc),
+            crate::ast::Type::Slice { element, .. } => type_names(element, acc),
             crate::ast::Type::Vector(i, _) => type_names(i, acc),
             crate::ast::Type::Tuple(elems) => {
                 for e in elems {

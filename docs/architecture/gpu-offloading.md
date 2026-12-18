@@ -20,10 +20,11 @@ describes the frontend proof. Target capabilities and the native offload
 policy still determine whether and how the build emits device code.
 The option preserves the build's exit status.
 
-The Vulkan SPIR-V path rejects 8-bit integer representations until it can
-negotiate the required device features. Use supported 32-bit or 64-bit
-device values and convert at the host boundary. OpenCL's internal byte
-pointer ABI uses its declared `Int8` capability.
+The Vulkan SPIR-V path negotiates `storageBuffer8BitAccess` for 8-bit
+state and `shaderInt8` when an image performs 8-bit arithmetic or
+comparison. The device driver refuses an image whose declared capabilities
+were not negotiated. Pure byte copies therefore stay valid on storage-only
+devices; OpenCL's internal byte-pointer ABI already declares `Int8`.
 
 GPU offloading is requested with the **`accel` keyword** on a `node`/`txn`
 (`accel node name [i < N][i == N] { ... }`) or the module shortcut
@@ -267,14 +268,17 @@ failed ranged readback leaves host state untouched. Other drivers use their
 existing staging path. Image downloads use a separate driver callback.
 
 Derived CUDA kernels admit binary16 and binary32 arrays on the floating
-path. The typed integer path admits one-dimensional signed 64-bit arrays
-in flat nodes with a constant work-item count. Each access uses the
-work-item index directly. The operations are literals, loads, stores,
-negation and wrapping addition, subtraction and multiplication. The
-builder resolves the array representation through the casting graph and
-checks the projection extent before emitting PTX. Unqualified cases
-produce a diagnostic in a PTX-only build and use the portable path in a
-dual-image build.
+path and signed/unsigned 8-bit arrays on the general elementwise path.
+Byte reads use `ld.global.u8`/`ld.global.s8` and widen explicitly to the
+float accumulator; byte writes truncate the low eight bits and store with
+`st.global.u8`/`st.global.s8`. The typed integer path admits one-dimensional
+signed 64-bit arrays in flat nodes with a constant work-item count. Each
+access uses the work-item index directly. The operations are literals,
+loads, stores, negation and wrapping addition, subtraction and
+multiplication. The builder resolves every array representation through
+the casting graph and checks the projection extent before emitting PTX.
+Unqualified cases produce a diagnostic in a PTX-only build and use the
+portable path in a dual-image build.
 
 For an unsplit promoted binary32 reduction whose additive accumulator
 update addresses the same cell read by normalization, one warp publishes
@@ -321,7 +325,12 @@ them. Both device images and the host tables use this same layout.
 The generated host scheduler drives both entry points. A prepared execution
 derives an ordered stream of scalar copies and dispatch commands from the
 same guards, extents and per-kernel field tables used for synchronous
-execution. Each scalar command owns the bytes visible when it was enqueued.
+execution. The first execution seeds the projection once; later executions
+reuse resident arrays and restart the host scheduler from its initial scalar
+state, so counted work is re-armed without uploading an array again. Host
+wall time can be measured explicitly with `ClockMonotonicNs#()` around
+`execute` without changing the dispatched work. Each scalar command owns the
+bytes visible when it was enqueued.
 A host observation, a full command buffer, or execution completion drains
 pending work. The host receives a result only after the required device work
 has completed. Vulkan records a fresh command buffer with transfer and

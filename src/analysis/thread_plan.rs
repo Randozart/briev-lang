@@ -22,7 +22,7 @@
 //! which this language refuses rather than tolerates.
 
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
-use crate::analysis::resource_effects::{ResourceEffects, ResourceMap};
+use crate::analysis::resource_effects::{AccessOverlap, AccessRegion, ResourceEffects, ResourceMap};
 use crate::ast::{Annotation, BinaryOpKind, Expr, Statement, TopLevel, UnaryOpKind};
 use crate::proof_engine::{check_satisfiable, split_and};
 use counsel::post;
@@ -193,17 +193,14 @@ fn local_guard_conflict(
     sampled: &BTreeSet<String>,
 ) -> Option<String> {
     nodes.iter().enumerate().find_map(|(index, earlier)| {
-        let writes = resources.of(earlier.name).writes;
+        let effects = resources.of(earlier.name);
         nodes[index + 1..]
             .iter()
             .filter(|later| earlier.pin == later.pin)
             .filter(|later| !stable_guards_are_exclusive(earlier.pre, later.pre, sampled))
             .find_map(|later| {
-                let shared = guard_read_conflict(later.pre, &writes)?;
-                Some(format!(
-                    "'{}' can change '{}' before eligible node '{}' runs on worker {}. Give the nodes mutually exclusive guards or move the write to a later phase",
-                    earlier.name, shared, later.name, earlier.pin
-                ))
+                let conflict = guard_write_conflict(later.pre, &effects, resources)?;
+                Some(local_guard_message(earlier, later, &conflict))
             })
     })
 }
@@ -350,27 +347,23 @@ fn cross_worker_conflict(
     let a_effects = resources.of(a.name);
     let b_effects = resources.of(b.name);
     let exclusive = stable_guards_are_exclusive(a.pre, b.pre, stable);
-    if let Some(shared) = a_effects.races_with(&b_effects).filter(|_| !exclusive) {
-        return Some(race_message(
-            a,
-            b,
-            shared.name(),
-            shared.describe(),
-            if resources.is_fixed_array(shared.name()) {
-                "give each worker its own array and gather the results after the workers finish, \
-                 or move both nodes to one worker"
-            } else {
-                "give them disjoint state, or move both nodes to one worker"
-            },
-        ));
+    if !exclusive
+        && let Some(message) = concurrent_body_conflict(a, b, resources, &a_effects, &b_effects)
+    {
+        return Some(message);
     }
     // A sampler prevents the read race, but a body may still rely on its
     // precondition. Coactive writes cannot invalidate that fact.
-    if (!ordered || !exclusive)
-        && let Some(shared) = guard_read_conflict(a.pre, &b_effects.writes)
-            .or_else(|| guard_read_conflict(b.pre, &a_effects.writes))
-    {
-        return Some(guard_race_message(a, b, &shared));
+    if !ordered || !exclusive {
+        let conflict = guard_write_conflict(a.pre, &b_effects, resources)
+            .map(|conflict| (a, b, conflict))
+            .or_else(|| {
+                guard_write_conflict(b.pre, &a_effects, resources)
+                    .map(|conflict| (b, a, conflict))
+            });
+        if let Some((guard, writer, conflict)) = conflict {
+            return Some(guard_race_message(guard, writer, &conflict));
+        }
     }
     if exclusive {
         return None;
@@ -381,13 +374,191 @@ fn cross_worker_conflict(
     unclassified_message(a, b)
 }
 
-fn guard_race_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>, shared: &str) -> String {
+/// The body-level interference checks shared by every non-exclusive pair.
+fn concurrent_body_conflict(
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
+    resources: &ResourceMap,
+    a_effects: &crate::analysis::resource_effects::ResourceEffects,
+    b_effects: &crate::analysis::resource_effects::ResourceEffects,
+) -> Option<String> {
+    if a_effects.opaque_pointer_writes || b_effects.opaque_pointer_writes {
+        return Some(opaque_pointer_message(a, b, a_effects, b_effects));
+    }
+    let shared = a_effects.races_with(b_effects)?;
+    Some(shared_conflict_message(a, b, &shared, resources))
+}
+
+/// Render a body conflict. Proven range overlaps name each worker's range and
+/// the exact intersection; the legacy whole-root wording remains for an
+/// unproven/whole-root collision so existing conservative guidance is kept.
+fn shared_conflict_message(
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
+    shared: &crate::analysis::resource_effects::SharedAccess,
+    resources: &ResourceMap,
+) -> String {
+    use crate::analysis::resource_effects::SharedAccess;
+    match shared {
+        SharedAccess::BothWrite(_) | SharedAccess::WriteReads(_) => race_message(
+            a,
+            b,
+            shared.name(),
+            shared.describe(),
+            if resources.is_fixed_array(shared.name()) {
+                "give each worker its own array and gather the results after the workers finish, \
+                 give them disjoint ranges of the array, or move both nodes to one worker"
+            } else {
+                "give them disjoint state, or move both nodes to one worker"
+            },
+        ),
+        SharedAccess::BothWriteRegion {
+            root,
+            left,
+            right,
+            overlap,
+        } => format!(
+            "'{}' (worker {}) writes {} and '{}' (worker {}) writes {} — the overlap is {}. \
+             Workers run concurrently, so give each worker a disjoint range of '{}' (or its own \
+             array and gather after completion), use an atomic operation, or move both nodes to one worker",
+            a.name,
+            a.pin,
+            left.describe(),
+            b.name,
+            b.pin,
+            right.describe(),
+            overlap.describe(root),
+            root
+        ),
+        SharedAccess::WriteReadsRegion {
+            root,
+            writer_is_self,
+            writer,
+            reader,
+            overlap,
+        } => {
+            let (writer_node, reader_node) = if *writer_is_self { (a, b) } else { (b, a) };
+            format!(
+                "'{}' (worker {}) writes {} while '{}' (worker {}) reads {} — the overlap is {}. \
+                 Workers run concurrently, so give each worker a disjoint range of '{}' (or keep the \
+                 nodes on one worker)",
+                writer_node.name,
+                writer_node.pin,
+                writer.describe(),
+                reader_node.name,
+                reader_node.pin,
+                reader.describe(),
+                overlap.describe(root),
+                root
+            )
+        }
+    }
+}
+
+struct GuardConflict {
+    root: String,
+    write: Option<AccessRegion>,
+    read: Option<AccessRegion>,
+    overlap: Option<AccessOverlap>,
+}
+
+impl GuardConflict {
+    fn name(root: String) -> Self {
+        Self {
+            root,
+            write: None,
+            read: None,
+            overlap: None,
+        }
+    }
+
+    fn from_pair(write: &AccessRegion, read: &AccessRegion, overlap: AccessOverlap) -> Self {
+        if write.is_range() && read.is_range() {
+            return Self {
+                root: write.root().to_string(),
+                write: Some(write.clone()),
+                read: Some(read.clone()),
+                overlap: Some(overlap),
+            };
+        }
+        Self::name(write.root().to_string())
+    }
+
+    fn ranges(&self) -> Option<(&AccessRegion, &AccessRegion, &AccessOverlap)> {
+        Some((self.write.as_ref()?, self.read.as_ref()?, self.overlap.as_ref()?))
+    }
+}
+
+fn guard_race_message(
+    guard: &WorkerNode<'_>,
+    writer: &WorkerNode<'_>,
+    conflict: &GuardConflict,
+) -> String {
+    if let Some((write, read, overlap)) = conflict.ranges() {
+        return format!(
+            "'{}' (worker {}) reads {} in its guard while '{}' (worker {}) writes {} — the \
+             overlap is {}. Move both nodes to the same worker or give the guard a range \
+             that stays stable during dispatch",
+            guard.name,
+            guard.pin,
+            read.describe(),
+            writer.name,
+            writer.pin,
+            write.describe(),
+            overlap.describe(&conflict.root)
+        );
+    }
     format!(
         "'{}' (worker {}) and '{}' (worker {}) access '{}' concurrently — one worker \
          reads it in a guard while the other can write it. Move both nodes to the \
          same worker or give the guards state that stays stable during dispatch",
-        a.name, a.pin, b.name, b.pin, shared
+        guard.name, guard.pin, writer.name, writer.pin, conflict.root
     )
+}
+
+fn local_guard_message(
+    earlier: &WorkerNode<'_>,
+    later: &WorkerNode<'_>,
+    conflict: &GuardConflict,
+) -> String {
+    if let Some((write, read, overlap)) = conflict.ranges() {
+        return format!(
+            "'{}' writes {} before eligible node '{}' reads {} in its guard — the overlap is {}. \
+             Give the nodes mutually exclusive guards or move the write to a later phase",
+            earlier.name,
+            write.describe(),
+            later.name,
+            read.describe(),
+            overlap.describe(&conflict.root)
+        );
+    }
+    format!(
+        "'{}' can change '{}' before eligible node '{}' runs on worker {}. Give the nodes mutually exclusive guards or move the write to a later phase",
+        earlier.name, conflict.root, later.name, earlier.pin
+    )
+}
+
+/// A guard's array reads are compared with the other worker's proven write
+/// regions when both sides are complete. Falls back to the old name-granular
+/// check for a whole-root/unknown expression.
+fn guard_write_conflict(
+    pre: &Expr,
+    effects: &ResourceEffects,
+    resources: &ResourceMap,
+) -> Option<GuardConflict> {
+    let reads = effects
+        .regions_complete
+        .then(|| resources.guard_read_regions(pre))
+        .flatten();
+    let Some(reads) = reads else {
+        return guard_read_conflict(pre, &effects.writes).map(GuardConflict::name);
+    };
+    reads.iter().find_map(|read| {
+        effects.write_regions.iter().find_map(|write| {
+            let overlap = write.overlap(read)?;
+            Some(GuardConflict::from_pair(write, read, overlap))
+        })
+    })
 }
 
 /// A guard is read even when the node body does not fire.
@@ -559,6 +730,29 @@ fn sink_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>) -> String {
          cannot be ordered, so the interleaving would be visible. Move both \
          nodes to one worker to keep output deterministic",
         a.name, a.pin, b.name, b.pin
+    )
+}
+
+/// Opaque pointer writes cannot be proved disjoint from another worker's
+/// state. Name the offending node and its concrete fix rather than calling an
+/// unrooted address "safe".
+fn opaque_pointer_message(
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
+    a_effects: &ResourceEffects,
+    b_effects: &ResourceEffects,
+) -> String {
+    let (who, pin) = if a_effects.opaque_pointer_writes {
+        (a.name, a.pin)
+    } else {
+        (b.name, b.pin)
+    };
+    format!(
+        "'{}' (worker {}) writes through a pointer whose underlying state root is not statically known, so the thread gate cannot prove it disjoint from '{}' (worker {}). Pass a typed pointer or slice derived from a named state array (for example `&g_scratch`), or move both nodes to one worker",
+        who,
+        pin,
+        if who == a.name { b.name } else { a.name },
+        if who == a.name { b.pin } else { a.pin },
     )
 }
 
@@ -737,11 +931,40 @@ mod tests {
     }
 
     #[test]
-    fn shared_array_conflict_suggests_per_worker_arrays_and_gather() {
+    fn disjoint_foreach_ranges_of_one_array_are_accepted() {
         let gate = gate_for(
             "let acc: Int[16];\n\
              async on thread 0 node na [acc[0] == 0][acc[0] == 1] {\n\
                  foreach i in 0..8 { acc[i] = 1; }; term; };\n\
+             async on thread 1 node nb [acc[8] == 0][acc[8] == 2] {\n\
+                 foreach i in 8..16 { acc[i] = 2; }; term; };",
+        );
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+    }
+
+    #[test]
+    fn overlapping_foreach_ranges_report_each_worker_range_and_overlap() {
+        let gate = gate_for(
+            "let acc: Int[16];\n\
+             async on thread 0 node na [acc[0] == 0][acc[0] == 1] {\n\
+                 foreach i in 0..8 { acc[i] = 1; }; term; };\n\
+             async on thread 1 node nb [acc[4] == 0][acc[4] == 2] {\n\
+                 foreach i in 4..12 { acc[i] = 2; }; term; };",
+        );
+        assert_eq!(gate.errors.len(), 1, "{:?}", gate.errors);
+        let error = &gate.errors[0];
+        assert!(error.contains("acc[0..8)"), "{error}");
+        assert!(error.contains("acc[4..12)"), "{error}");
+        assert!(error.contains("acc[4..8)"), "{error}");
+        assert!(error.contains("overlap"), "{error}");
+    }
+
+    #[test]
+    fn whole_or_non_affine_array_conflict_keeps_the_generic_workaround() {
+        let gate = gate_for(
+            "let acc: Int[16];\n\
+             async on thread 0 node na [acc[0] == 0][acc[0] == 1] {\n\
+                 foreach i in 0..8 { acc[i * i] = 1; }; term; };\n\
              async on thread 1 node nb [acc[8] == 0][acc[8] == 2] {\n\
                  foreach i in 8..16 { acc[i] = 2; }; term; };",
         );
@@ -752,6 +975,94 @@ mod tests {
             error.contains("own array and gather the results"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn strided_disjoint_array_lanes_are_accepted() {
+        let gate = gate_for(
+            "let acc: Int[16];\n\
+             async on thread 0 node na [acc[0] == 0][acc[0] == 1] {\n\
+                 foreach i in 0..4 { acc[i * 4] = 1; }; term; };\n\
+             async on thread 1 node nb [acc[1] == 0][acc[1] == 2] {\n\
+                 foreach i in 0..4 { acc[i * 4 + 1] = 2; }; term; };",
+        );
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+    }
+
+    #[test]
+    fn pointer_callees_propagate_disjoint_regions_across_workers() {
+        let gate = gate_for(
+            "let acc: Int[16];\n\
+             defn fill(p: Ptr<Int>, base: Int, n: Int) {\n\
+                 foreach r in 0..n { p[base + r] = 1; };\n\
+             };\n\
+             async on thread 0 node na [acc[0] == 0][acc[0] == 1] { fill(&acc[0], 0, 8); term; };\n\
+             async on thread 1 node nb [acc[8] == 0][acc[8] == 2] { fill(&acc[8], 0, 8); term; };",
+        );
+        assert!(gate.errors.is_empty(), "{:?}", gate.errors);
+    }
+
+    #[test]
+    fn disjoint_array_reads_are_allowed_and_overlapping_reads_are_rejected() {
+        let source = |read_index: usize| {
+            format!(
+                "let acc: Int[16];\n\
+                 let p0: Int = 0;\n\
+                 let p1: Int = 0;\n\
+                 async on thread 0 node w0 [p0 == 0][p0 == 1] {{\n\
+                     foreach i in 0..8 {{ acc[i] = 1; }}; p0 = 1; term; }};\n\
+                 async on thread 1 node w1 [p1 == 0][p1 == 1] {{\n\
+                     let v: Int = acc[{read_index}]; p1 = 1; term; }};"
+            )
+        };
+        let disjoint = gate_for(&source(8));
+        assert!(disjoint.errors.is_empty(), "{:?}", disjoint.errors);
+        let overlap = gate_for(&source(4));
+        assert_eq!(overlap.errors.len(), 1, "{:?}", overlap.errors);
+        let error = &overlap.errors[0];
+        assert!(error.contains("reads"), "{error}");
+        assert!(error.contains("acc[0..8)"), "{error}");
+        assert!(error.contains("acc[4]"), "{error}");
+    }
+
+    #[test]
+    fn guard_array_reads_are_compared_by_region() {
+        let source = |guard_index: usize| {
+            format!(
+                "let acc: Int[16];\n\
+                 let p0: Int = 0;\n\
+                 let p1: Int = 0;\n\
+                 async on thread 0 node w0 [p0 == 0][p0 == 1] {{\n\
+                     foreach i in 0..8 {{ acc[i] = 1; }}; p0 = 1; term; }};\n\
+                 async on thread 1 node w1 [acc[{guard_index}] == 0][p1 == 1] {{\n\
+                     let v: Int = acc[8]; p1 = 1; term; }};"
+            )
+        };
+        let disjoint = gate_for(&source(8));
+        assert!(disjoint.errors.is_empty(), "{:?}", disjoint.errors);
+        let overlap = gate_for(&source(4));
+        assert_eq!(overlap.errors.len(), 1, "{:?}", overlap.errors);
+        let error = &overlap.errors[0];
+        assert!(error.contains("acc[0..8)"), "{error}");
+        assert!(error.contains("acc[4]"), "{error}");
+        assert!(error.contains("overlap"), "{error}");
+    }
+
+    #[test]
+    fn overlapping_pointer_callee_regions_report_the_intersection() {
+        let gate = gate_for(
+            "let acc: Int[16];\n\
+             defn fill(p: Ptr<Int>, base: Int, n: Int) {\n\
+                 foreach r in 0..n { p[base + r] = 1; };\n\
+             };\n\
+             async on thread 0 node na [true][true] { fill(&acc[0], 0, 8); term; };\n\
+             async on thread 1 node nb [true][true] { fill(&acc[4], 0, 8); term; };",
+        );
+        assert_eq!(gate.errors.len(), 1, "{:?}", gate.errors);
+        let error = &gate.errors[0];
+        assert!(error.contains("acc[0..8)"), "{error}");
+        assert!(error.contains("acc[4..12)"), "{error}");
+        assert!(error.contains("acc[4..8)"), "{error}");
     }
 
     #[test]

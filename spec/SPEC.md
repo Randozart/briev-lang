@@ -982,8 +982,13 @@ A native `.bv` caller invokes the accelerated reactor as
 order. The method takes typed addresses of concrete one-dimensional
 arrays. The element representation and count must match the module's
 interface. Signed 64-bit and 32-bit floating-point elements project to
-`Int` and `Float32`. A buffer used in both directions appears once.
-Accelerator state and nodes stay within the imported reactor.
+`Int` and `Float32`; unsigned 8-bit elements (`UInt8` or `Bit<8>`) project
+to the stdlib `Byte` alias; signed 8-bit elements project to `Int8`. A
+byte-typed accelerator import makes the `Byte` alias available to the host.
+The exact element count and byte length are preserved with no implicit
+padding. A buffer used
+in both directions appears once. Accelerator state and nodes stay within
+the imported reactor.
 
 The call returns `0` on success and an integer status on failure. Each
 call starts with fresh reactor state and publishes output arrays only
@@ -3580,10 +3585,21 @@ on thread any node reporter [done][!done] { report(); term; };
   another worker's body write even if their bodies are mutually exclusive.
   To prove that two bodies cannot fire together, the compiler can use
   contradictory guard conjuncts whose inputs stay stable during dispatch.
-  The diagnostic names the shared state and the fix. For writes into
-  separate ranges of a shared array, the current gate tracks the entire
-  array. Give each worker its own array and gather after worker completion,
-  or put the writers on one worker.
+  The diagnostic names the shared state and the fix.
+
+  **Affine region proofs (2026-12-18, #275).** Accesses to a one-dimensional
+  state array carry a proven region `(root, base, stride, extent)` when the
+  index is affine in compile-time constants and the enclosing `foreach`
+  bounds. A callee's typed pointer/slice parameters are substituted with the
+  caller's named state root and affine offset, so one shared helper can write
+  four disjoint regions of one array. Regions are pairwise compared as finite
+  arithmetic progressions: disjoint ranges are allowed (subject to the normal
+  `async`/`sync<group>` classification), while overlapping ranges, dynamic
+  or non-affine indices, and unknown pointer roots remain rejected. Guard
+  reads are compared by the same regions. A diagnostic for a proven overlap
+  names both ranges and their intersection, for example
+  `acc[0..8)` versus `acc[4..12)` with overlap `acc[4..8)`; an unproven range
+  falls back to the conservative whole-root check and guidance.
 - Hosted native CPU programs can use an ordered dispatch when the compiler
   can prove that the guards are read-only and can derive the necessary
   exclusions. The compiler samples eligibility from the same state before
@@ -3915,14 +3931,44 @@ the mechanism form, where `<>` carries the lifetime source input.
 
 ### 14.2 Pointer safety
 
-- Pointer types are `Ptr` and `Ptr<T>`.
-- `&value` requests addressability and returns a pointer.
-- `*pointer` dereferences.
-- Dangling pointers are hard errors in every profile.
+- Pointer types are `Ptr`, `Ptr<T>`, and `Ptr<const T>`; `Slice<T>` is a
+  length-bearing view (`{ ptr, i64 }`) over contiguous `T` elements. The
+  fixed-length spelling `&T[N]` is sugar for the same representation with a
+  compile-time-known element count. The element layout is derived through the
+  type universe and casting graph, never assumed.
+- `&value` requests addressability and returns a pointer or slice: a scalar
+  place yields its typed pointer, `&arr[i]` yields `Ptr<T>` to that element, and
+  `&arr` yields `Slice<T>` (with the known length when `arr` is fixed-length).
+- `*pointer` dereferences; `p[i]` and `s[i]` read and write the element at
+  index `i` with the same stride and ABI width as the underlying type.
+- `Ptr<const T>` admits `*p` and `p[i]` reads but rejects writes; mutable
+  pointers coerce to `Ptr<const T>`, never the reverse. `Slice<T>` is mutable by
+  default subject to the same exclusive-provenance rule.
+- Bounds are contract and guard proof obligations, not hidden runtime checks.
+  A discharged guard or contract licenses an unchecked element access; an
+  unprovable access remains an obligation at the boundary.
+- Dangling pointers are hard errors in every profile: a pointer or slice to a
+  local may not be returned or stored in state, and mutable aliases to the same
+  storage must be provably disjoint.
+- Pointer and slice mutation is an observable effect. When the root state
+  object and affine offset are statically known, the write is attributed to that
+  root for thread-gate, reclamation, and liveness analysis. An unrooted pointer
+  write is not silently treated as disjoint: a concurrent program must pass a
+  pointer/slice derived from named state, or keep the work serial.
 - Mutable access requires proven exclusive provenance.
 - Intentional shared mutation requires atomic/synchronization behavior or a cell boundary.
 
 There is no `Ptr!` alias and no `::Address` acquisition form.
+
+> **2026-12-18 — implementation status (#274).** `Ptr<T>`, `Ptr<const T>`,
+> `Slice<T>`, fixed `&T[N]` parameters, `&arr`/`&arr[i]`, typed `p[i]`/`s[i]`
+> reads and writes, `.data`/`.len` projections, and pointer/slice call
+> boundaries are implemented in the parser, typechecker, interpreter, and LLVM
+> backend. Whole-array arguments to existing `Ptr<T[N]>` buffer APIs retain
+> their pointer ABI by decays at the call boundary after the fixed length is
+> checked. Pointer-root effects propagate transitively through `defn` calls so
+> the thread gate sees which state array a callee writes; unknown roots are
+> rejected for concurrent workers.
 
 > **2026-09-06 (pointer arithmetic).** Pointer arithmetic exists as
 > compiler-known intrinsics, never as bare operators on `Ptr<T>`:

@@ -339,8 +339,11 @@ stays metadata-free and precise.
 - **What the compiler owes:** the workers run truly concurrently, so a pinned
   program must prove cross-worker independence — jointly satisfiable guards and
   no write/write or write/read overlap between different workers — and each
-  such pair must be `async` on both. Anything less is a data race, and a race
-  is refused, not tolerated. Plan: `docs/plans/2026-11-15-thread-assignment.md`.
+  such pair must be `async` on both. Array accesses are compared at affine
+  region granularity `(root, base, stride, extent)` when proven; an unproven or
+  non-affine index keeps the conservative whole-root check. Anything less is a
+  data race, and a race is refused, not tolerated. Plan:
+  `docs/plans/2026-11-15-thread-assignment.md`.
 - **Not:** a speed keyword (a keyword-beaten default is still a failing
   default), a queue mechanism (`queue` stays a stdlib ring + `sync<group>`),
   or a licence to skip `async`.

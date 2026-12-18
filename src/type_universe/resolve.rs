@@ -41,6 +41,20 @@ pub fn resolve_type(universe: &TypeUniverse, ty: &crate::ast::Type) -> Option<Re
             fields: vec![],
             type_params: vec![],
         }),
+        crate::ast::Type::Slice { element, .. } => Some(ResolvedType {
+            name: "Slice".into(),
+            base: "Data".into(),
+            bytes: 16,
+            min_bits: 128,
+            max_bits: 128,
+            alignment: 8,
+            properties: std::collections::HashMap::new(),
+            fields: vec![
+                ("data".into(), crate::ast::Type::ptr((**element).clone())),
+                ("len".into(), crate::ast::Type::int()),
+            ],
+            type_params: vec![],
+        }),
         crate::ast::Type::Void => Some(ResolvedType {
             name: "Void".into(),
             base: "Data".into(),

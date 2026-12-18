@@ -251,6 +251,7 @@ impl EnumLayoutPlanner {
             | Type::PtrConst(_)
             | Type::LayoutPtr(_)
             | Type::Number(_) => Some(1),
+            Type::Slice { .. } => Some(2),
             Type::Generic(_, _)
             | Type::TypeVar(_)
             | Type::Constrained(_, _)
@@ -454,7 +455,11 @@ fn collect_type_enums(ty: &Type, enums: &HashMap<String, EnumDef>, out: &mut Has
                 collect_type_enums(item, enums, out);
             }
         }
-        Type::Ptr(inner) | Type::PtrConst(inner) | Type::Task(inner) | Type::Dyn(inner) => {
+        Type::Ptr(inner)
+        | Type::PtrConst(inner)
+        | Type::Slice { element: inner, .. }
+        | Type::Task(inner)
+        | Type::Dyn(inner) => {
             collect_type_enums(inner, enums, out);
         }
         Type::Function(params, ret) => {

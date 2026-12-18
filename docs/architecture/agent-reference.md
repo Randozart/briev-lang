@@ -94,9 +94,12 @@ type of InsertAt/ExtractFrom is generic-substituted (`List<Int>` push's `T` →
 
 ### 1.3 `&` — address-of (pointer ref)
 
-`&expr` is genuine address-of (`Ptr<T>`, or `Ptr<const T>` for an immutable
-local). It never appears in arrow syntax — the old `&` fake-pointer marker is
-gone.
+`&expr` is genuine address-of. A scalar place yields `Ptr<T>` (or
+`Ptr<const T>` for an immutable place), `&arr[i]` yields `Ptr<T>`, and `&arr`
+yields the length-bearing `Slice<T>` (`{ ptr, i64 }`). A fixed `&T[N]` type is
+the same slice representation with a compile-time-known length. `Ptr<const T>`
+reads but never writes. It never appears in arrow syntax — the old `&`
+fake-pointer marker is gone.
 
 ### 1.3.1 Consumptive operators (`~op`, Phase 3)
 
@@ -153,7 +156,7 @@ resolved against the value's representation rather than its declared members.
   registry lookup.
 - Tuples are heap-allocated (`(1, 2)` calls `@malloc`); SROA promotes small
   tuples in optimized builds.
-- `Byte` is defined in `lib/std/types.bv` — import it or use `Int`.
+- `Byte` is the unsigned 8-bit alias defined in `lib/std/types.bv` — import it, or use `UInt8`/`Int`. A native accelerated import with a byte port adds that stdlib import to the host automatically.
 - The native script plugin synthesizes `script_main` before import
   resolution. Macro calls in statement position enter the script as
   expression statements, including calls expanded by earlier plugins.

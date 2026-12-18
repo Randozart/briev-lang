@@ -33,7 +33,9 @@ pub fn eval_is_type(val: &Value, target: &Type) -> Result<Value, RuntimeError> {
         Type::Tuple(_) | Type::Applied(_, _) | Type::Generic(_, _) => {
             matches!(val, Value::Product { .. })
         }
-        Type::Ptr(_) | Type::PtrConst(_) => matches!(val, Value::Ref(_)),
+        Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. } => {
+            matches!(val, Value::Ref(_) | Value::Pointer { .. })
+        }
         Type::Void => matches!(val, Value::Void),
         Type::Union(variants) => variants
             .iter()

@@ -2382,6 +2382,10 @@ fn shape_for_type(ty: Option<&Type>) -> ValueShape {
         Type::Ptr(_) | Type::PtrConst(_) | Type::LayoutPtr(_) => {
             shape.kind = ValueShapeKind::Reference;
         }
+        Type::Slice { .. } => {
+            shape.kind = ValueShapeKind::Slice;
+            shape.payload_words = Some(2);
+        }
         Type::Function(_, _) => shape.kind = ValueShapeKind::Closure,
         Type::Vector(_, _) => shape.kind = ValueShapeKind::Collection,
         Type::Dyn(_) => shape.external_abi = true,

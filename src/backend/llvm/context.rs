@@ -1912,6 +1912,25 @@ pub struct FunctionContext {
 /// one place to change.
 pub(crate) const BOXED_WORD: &str = "i64";
 
+/// The fixed two-word `Slice<T>` ABI: an address word followed by the
+/// compiler's fixed boxed length word. This predates `Type::Slice` (the
+/// stdlib `Slice<T>` had `data: Ptr<T>` and `len: Int` lowered through the
+/// same fixed pair), so keep the spelling named once instead of repeating a
+/// target-width literal at each emission site.
+pub(crate) const SLICE_LLVM_OPEN: &str = "{ ptr, ";
+pub(crate) const SLICE_LLVM_CLOSE: &str = " }";
+
+/// Render the fixed `Slice<T>` LLVM aggregate from the one boxed-word spelling.
+pub(crate) fn slice_llvm_type() -> String {
+    format!("{SLICE_LLVM_OPEN}{BOXED_WORD}{SLICE_LLVM_CLOSE}")
+}
+
+/// The LLVM GEP index word used throughout this backend. GEP indices are
+/// carried at a fixed 64-bit index width; the target pointer word is applied
+/// to the address operand, not to the index spelling. Naming it keeps this
+/// distinct from a target-width guess.
+pub(crate) const GEP_INDEX_WORD: &str = BOXED_WORD;
+
 impl FunctionContext {
     /// Generate a unique SSA register name: %tN
     /// Start a new SSA register namespace for a function body.

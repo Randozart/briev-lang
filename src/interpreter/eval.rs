@@ -8,7 +8,9 @@ use crate::errors::RuntimeError;
 use crate::interpreter::{
     Atom, Value, VirtualHeap, bool_to_bits, execute_intrinsic, f64_to_bits, i64_to_bits, zero_bits,
 };
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// 2026-08-06 (fix): the interpreter's scoped bindings + the function registry,
@@ -53,7 +55,7 @@ pub fn eval_expr(
         // ── References ──────────────────────────────────────────
         Expr::Identifier(name) => bindings
             .get(name)
-            .cloned()
+            .map(unwrap_alias_value)
             .ok_or_else(|| RuntimeError::UndefinedVariable { name: name.clone() }),
 
         // ── Calls ───────────────────────────────────────────────
@@ -343,6 +345,7 @@ pub fn eval_expr(
             let val = eval_expr(inner, heap, bindings, functions)?;
             match val {
                 Value::Ref(wrapped) => Ok((*wrapped).clone()),
+                pointer @ Value::Pointer { .. } => read_pointer(&pointer, 0),
                 other => Ok(other),
             }
         }
@@ -423,10 +426,7 @@ pub fn eval_expr(
             }
             Ok(inner_val)
         }
-        Expr::AddrOf(inner) => {
-            let val = eval_expr(inner, heap, bindings, functions)?;
-            Ok(Value::Ref(Box::new(val)))
-        }
+        Expr::AddrOf(inner) => eval_addr_of(inner, heap, bindings, functions),
 
         // ── Field / reflection / method ─────────────────────────
         Expr::Reflect(recv, name, kind) => eval_reflect(
@@ -1036,6 +1036,351 @@ fn eval_atomic_at(
     Ok(Value::int(old))
 }
 
+/// Unwrap an internal alias cell to its current value (ordinary identifier
+/// reads have value semantics; only pointer/slice holders retain the Rc).
+fn unwrap_alias_value(value: &Value) -> Value {
+    match value {
+        Value::Alias(cell) => {
+            let inner = cell.borrow().clone();
+            unwrap_alias_value(&inner)
+        }
+        _ => value.clone(),
+    }
+}
+
+/// Convert a binding to shared storage if it is not already shared, preserving
+/// the value that was there. `&name` then returns a pointer/slice to this
+/// cell; parameter passing clones the Rc, so callee writes reach the caller.
+fn ensure_binding_alias(
+    bindings: &mut HashMap<String, Value>,
+    name: &str,
+) -> Result<Rc<RefCell<Value>>, RuntimeError> {
+    if let Some(Value::Alias(cell)) = bindings.get(name) {
+        return Ok(cell.clone());
+    }
+    let Some(value) = bindings.get(name).cloned() else {
+        return Err(RuntimeError::UndefinedVariable {
+            name: name.to_string(),
+        });
+    };
+    let cell = Rc::new(RefCell::new(unwrap_alias_value(&value)));
+    bindings.insert(name.to_string(), Value::Alias(cell.clone()));
+    Ok(cell)
+}
+
+fn index_from_value(value: Value) -> Result<usize, RuntimeError> {
+    let raw = value.as_i64().ok_or_else(|| RuntimeError::TypeError {
+        expected: "an integer index".into(),
+        found: format!("{}", describe_value(&value)),
+    })?;
+    if raw < 0 {
+        return Err(RuntimeError::TypeError {
+            expected: "a non-negative index".into(),
+            found: format!("negative index {}", raw),
+        });
+    }
+    Ok(raw as usize)
+}
+
+/// Evaluate `&place`: array/whole-value places become length-bearing slices,
+/// element and scalar places become pointers. The returned Pointer keeps the
+/// caller's storage behind an Rc and records the exact index path to the
+/// pointee, which makes nested field/element mutation reach the original.
+fn eval_addr_of(
+    inner: &Expr,
+    heap: &mut VirtualHeap,
+    bindings: &mut HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    match inner {
+        Expr::Identifier(name) => {
+            let cell = ensure_binding_alias(bindings, name)?;
+            let len = match &*cell.borrow() {
+                Value::Product { fields, names } if names.is_none() => Some(fields.len()),
+                _ => None,
+            };
+            Ok(Value::Pointer {
+                cell,
+                indices: Vec::new(),
+                len,
+                readonly: false,
+            })
+        }
+        Expr::Index(base, index_expr) => {
+            let idx_value = eval_expr(index_expr, heap, bindings, functions)?;
+            let extra = index_from_value(idx_value)?;
+            let base_value = eval_expr(base, heap, bindings, functions)?;
+            if let Value::Pointer {
+                cell,
+                indices,
+                len,
+                readonly,
+            } = base_value
+            {
+                return Ok(Value::Pointer {
+                    cell,
+                    indices: indexed_pointer_indices(&indices, len, extra)?,
+                    len: None,
+                    readonly,
+                });
+            }
+            // A value-shaped base (an array/row/struct) is addressed and the
+            // index descends into it. This covers `&arr[i]`, `&arr[i][j]` and
+            // `&arr[i].field` without flattening the path.
+            let base_ptr = eval_addr_of(base, heap, bindings, functions)?;
+            let Value::Pointer {
+                cell,
+                mut indices,
+                readonly,
+                ..
+            } = base_ptr
+            else {
+                unreachable!("eval_addr_of always returns a Pointer");
+            };
+            indices.push(extra);
+            Ok(Value::Pointer {
+                cell,
+                indices,
+                len: None,
+                readonly,
+            })
+        }
+        Expr::Field(base, field) => eval_field_addr(base, field, heap, bindings, functions),
+        Expr::Deref(ptr_expr) => {
+            let value = eval_expr(ptr_expr, heap, bindings, functions)?;
+            match value {
+                pointer @ Value::Pointer { .. } => Ok(pointer),
+                other => Ok(Value::Ref(Box::new(other))),
+            }
+        }
+        other => {
+            let value = eval_expr(other, heap, bindings, functions)?;
+            Ok(Value::Ref(Box::new(value)))
+        }
+    }
+}
+
+/// Address one field of an existing pointer/slice receiver while preserving
+/// the caller's storage and the full nested index path.
+fn eval_field_addr(
+    base: &Expr,
+    field: &str,
+    heap: &mut VirtualHeap,
+    bindings: &mut HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    let base_value = eval_expr(base, heap, bindings, functions)?;
+    let base_ptr = match base_value {
+        pointer @ Value::Pointer { .. } => pointer,
+        _ => eval_addr_of(base, heap, bindings, functions)?,
+    };
+    let Value::Pointer {
+        cell,
+        mut indices,
+        readonly,
+        ..
+    } = base_ptr
+    else {
+        unreachable!("eval_addr_of always returns a Pointer");
+    };
+    let field_idx = {
+        let borrow = cell.borrow();
+        let target = value_at_path(&borrow, &indices)?;
+        product_field_index(target, field)?
+    };
+    let target_is_array = {
+        let borrow = cell.borrow();
+        let target = value_at_path(&borrow, &indices)?;
+        matches!(
+            target,
+            Value::Product { fields, names } if names.is_none() && field_idx < fields.len()
+        )
+    };
+    indices.push(field_idx);
+    let len = if target_is_array {
+        let borrow = cell.borrow();
+        match value_at_path(&borrow, &indices)? {
+            Value::Product { fields, .. } => Some(fields.len()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok(Value::Pointer {
+        cell,
+        indices,
+        len,
+        readonly,
+    })
+}
+
+fn indexed_pointer_indices(
+    indices: &[usize],
+    len: Option<usize>,
+    extra: usize,
+) -> Result<Vec<usize>, RuntimeError> {
+    if let Some(limit) = len {
+        if extra >= limit {
+            return Err(index_oob(extra, limit));
+        }
+        let mut path = indices.to_vec();
+        path.push(extra);
+        return Ok(path);
+    }
+    if indices.is_empty() {
+        if extra == 0 {
+            return Ok(Vec::new());
+        }
+        return Err(index_oob(extra, 1));
+    }
+    let mut path = indices.to_vec();
+    let last = path.last_mut().expect("non-empty pointer path");
+    *last = last.saturating_add(extra);
+    Ok(path)
+}
+
+fn value_at_path<'a>(root: &'a Value, path: &[usize]) -> Result<&'a Value, RuntimeError> {
+    let mut current = root;
+    for &index in path {
+        let Value::Product { fields, .. } = current else {
+            return Err(RuntimeError::TypeError {
+                expected: "an addressable nested product".into(),
+                found: describe_value(current),
+            });
+        };
+        current = fields
+            .get(index)
+            .ok_or_else(|| index_oob(index, fields.len()))?;
+    }
+    Ok(current)
+}
+
+fn value_at_path_mut<'a>(
+    root: &'a mut Value,
+    path: &[usize],
+) -> Result<&'a mut Value, RuntimeError> {
+    let mut current = root;
+    for &index in path {
+        let Value::Product { fields, .. } = current else {
+            return Err(RuntimeError::TypeError {
+                expected: "an addressable nested product".into(),
+                found: describe_value(current),
+            });
+        };
+        let len = fields.len();
+        current = fields.get_mut(index).ok_or_else(|| index_oob(index, len))?;
+    }
+    Ok(current)
+}
+
+fn product_field_index(value: &Value, field: &str) -> Result<usize, RuntimeError> {
+    let Value::Product { fields, names } = value else {
+        return Err(RuntimeError::TypeError {
+            expected: format!("a named product for field '.{}'", field),
+            found: describe_value(value),
+        });
+    };
+    let index = names
+        .as_ref()
+        .and_then(|names| names.iter().position(|name| name == field))
+        .or_else(|| {
+            if names.is_none() {
+                field.parse::<usize>().ok()
+            } else {
+                None
+            }
+        });
+    let Some(index) = index else {
+        return Err(RuntimeError::TypeError {
+            expected: format!("a field named '{}'", field),
+            found: describe_value(value),
+        });
+    };
+    if index >= fields.len() {
+        return Err(index_oob(index, fields.len()));
+    }
+    Ok(index)
+}
+
+pub(crate) fn read_pointer(pointer: &Value, extra: usize) -> Result<Value, RuntimeError> {
+    let Value::Pointer {
+        cell, indices, len, ..
+    } = pointer
+    else {
+        return Err(RuntimeError::TypeError {
+            expected: "a pointer or slice".into(),
+            found: describe_value(pointer),
+        });
+    };
+    let path = indexed_pointer_indices(indices, *len, extra)?;
+    let borrow = cell.borrow();
+    Ok(value_at_path(&borrow, &path)?.clone())
+}
+
+fn write_pointer_at_path(
+    cell: &Rc<RefCell<Value>>,
+    path: &[usize],
+    value: Value,
+) -> Result<(), RuntimeError> {
+    let mut target = cell.borrow_mut();
+    if path.is_empty() {
+        *target = value;
+        return Ok(());
+    }
+    let slot = value_at_path_mut(&mut target, path)?;
+    *slot = value;
+    Ok(())
+}
+
+fn write_pointer(pointer: &Value, extra: usize, value: Value) -> Result<(), RuntimeError> {
+    let Value::Pointer {
+        cell,
+        indices,
+        len,
+        readonly,
+    } = pointer
+    else {
+        return Err(RuntimeError::TypeError {
+            expected: "a writable pointer or slice".into(),
+            found: describe_value(pointer),
+        });
+    };
+    if *readonly {
+        return Err(RuntimeError::TypeError {
+            expected: "a writable pointer or slice".into(),
+            found: "read-only pointer".into(),
+        });
+    }
+    let path = indexed_pointer_indices(indices, *len, extra)?;
+    write_pointer_at_path(cell, &path, value)
+}
+
+/// Descend into a product-valued place (a row or nested object) rather than
+/// applying pointer arithmetic to its last index.
+fn write_pointer_child(pointer: &Value, index: usize, value: Value) -> Result<(), RuntimeError> {
+    let Value::Pointer {
+        cell,
+        indices,
+        readonly,
+        ..
+    } = pointer
+    else {
+        return Err(RuntimeError::TypeError {
+            expected: "a writable nested array".into(),
+            found: describe_value(pointer),
+        });
+    };
+    if *readonly {
+        return Err(RuntimeError::TypeError {
+            expected: "a writable nested array".into(),
+            found: "read-only pointer".into(),
+        });
+    }
+    let mut path = indices.clone();
+    path.push(index);
+    write_pointer_at_path(cell, &path, value)
+}
+
 fn eval_index(
     obj: &Expr,
     index: &Expr,
@@ -1051,17 +1396,21 @@ fn eval_index(
     if let Some(mask) = bool_mask_from_value(&idx_val) {
         return eval_masked_index(obj_val, &mask);
     }
-    let idx = idx_val.as_i64().ok_or_else(|| RuntimeError::TypeError {
-        expected: "an integer index".into(),
-        found: "non-integer index".into(),
-    })?;
-    if idx < 0 {
-        return Err(RuntimeError::TypeError {
-            expected: "a non-negative index".into(),
-            found: format!("negative index {}", idx),
-        });
+    let idx = index_from_value(idx_val)?;
+    if matches!(obj_val, Value::Pointer { .. }) {
+        return read_pointer(&obj_val, idx);
     }
-    let idx = idx as usize;
+    if let Value::Alias(cell) = obj_val {
+        return read_pointer(
+            &Value::Pointer {
+                cell,
+                indices: Vec::new(),
+                len: None,
+                readonly: false,
+            },
+            idx,
+        );
+    }
     match obj_val {
         Value::Product { fields, .. } => fields
             .get(idx)
@@ -1142,10 +1491,7 @@ fn eval_masked_index(obj_val: Value, mask: &[bool]) -> Result<Value, RuntimeErro
 
 /// A user-facing out-of-bounds index error (house style: what's wrong + fix).
 fn index_oob(index: usize, len: usize) -> RuntimeError {
-    RuntimeError::TypeError {
-        expected: format!("an index in 0..{}", len),
-        found: format!("index {} (length {})", index, len),
-    }
+    RuntimeError::HeapError(format!("index {} out of bounds (length {})", index, len))
 }
 
 /// Short value description for error messages (not Debug — stay terse).
@@ -1196,6 +1542,9 @@ fn describe_value(v: &Value) -> String {
         Value::Data(_) => "Data".into(),
         Value::Void => "void".into(),
         Value::Ref(_) => "reference".into(),
+        Value::Alias(_) => "bound value".into(),
+        Value::Pointer { len: Some(_), .. } => "slice".into(),
+        Value::Pointer { len: None, .. } => "pointer".into(),
         Value::Closure { .. } => "closure".into(),
         Value::Sum { .. } => "sum".into(),
         Value::Range { .. } => "range".into(),
@@ -1213,33 +1562,18 @@ fn eval_field(
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
     let recv = eval_expr(obj, heap, bindings, functions)?;
+    let recv = unwrap_alias_value(&recv);
+    if let Value::Pointer {
+        cell,
+        indices,
+        len,
+        readonly,
+    } = recv
+    {
+        return eval_pointer_field(name, cell, indices, len, readonly);
+    }
     match recv {
-        Value::Product { fields, names } => {
-            // 2026-11-10: named products (struct literals) resolve by declared
-            // field name; an UNNAMED product (tuple/list literal) resolves a
-            // numeric projection `.N` positionally (SPEC tuple access). Before
-            // this, `pair.1` on a tuple raised "expected a field named '1'".
-            let index = names
-                .as_ref()
-                .and_then(|ns| ns.iter().position(|n| n == name))
-                .or_else(|| {
-                    if names.is_none() {
-                        name.parse::<usize>().ok()
-                    } else {
-                        None
-                    }
-                });
-            match index {
-                Some(i) => fields
-                    .get(i)
-                    .cloned()
-                    .ok_or_else(|| field_oob(name, fields.len())),
-                None => Err(RuntimeError::TypeError {
-                    expected: format!("a field named '{}'", name),
-                    found: describe_value(&Value::Product { fields, names }),
-                }),
-            }
-        }
+        Value::Product { fields, names } => eval_product_field(fields, names, name),
         // 2026-08-22 (Phase 7b, SPEC §9.5): instance fields — ports yield
         // their SHARED EventQ handle (the wire), slots their current value.
         Value::Instance { fields, .. } => {
@@ -1297,6 +1631,73 @@ fn eval_field(
         other => Err(RuntimeError::TypeError {
             expected: "a struct value".into(),
             found: describe_value(&other),
+        }),
+    }
+}
+
+/// Project one field from a product value. Named products (struct literals)
+/// resolve by declared field name; unnamed products (tuple/list literals)
+/// resolve a numeric projection `.N` positionally (SPEC tuple access).
+fn eval_product_field(
+    fields: Vec<Value>,
+    names: Option<std::sync::Arc<Vec<String>>>,
+    name: &str,
+) -> Result<Value, RuntimeError> {
+    let index = names
+        .as_ref()
+        .and_then(|ns| ns.iter().position(|n| n == name))
+        .or_else(|| {
+            if names.is_none() {
+                name.parse::<usize>().ok()
+            } else {
+                None
+            }
+        });
+    match index {
+        Some(i) => fields
+            .get(i)
+            .cloned()
+            .ok_or_else(|| field_oob(name, fields.len())),
+        None => Err(RuntimeError::TypeError {
+            expected: format!("a field named '{}'", name),
+            found: describe_value(&Value::Product { fields, names }),
+        }),
+    }
+}
+
+/// Field projections on a pointer/slice receiver: `.len` is the element
+/// count and `.data` is the pointer to element zero. Both keep the caller's
+/// storage so writes through `.data[i]` reach the original.
+fn eval_pointer_field(
+    name: &str,
+    cell: std::rc::Rc<std::cell::RefCell<Value>>,
+    mut indices: Vec<usize>,
+    len: Option<usize>,
+    readonly: bool,
+) -> Result<Value, RuntimeError> {
+    match name {
+        "len" => {
+            let n = len.unwrap_or_else(|| {
+                let borrow = cell.borrow();
+                match value_at_path(&borrow, &indices) {
+                    Ok(Value::Product { fields, .. }) => fields.len(),
+                    _ => 0,
+                }
+            });
+            Ok(Value::int(n as i64))
+        }
+        "data" => {
+            indices.push(0);
+            Ok(Value::Pointer {
+                cell,
+                indices,
+                len: None,
+                readonly,
+            })
+        }
+        other => Err(RuntimeError::TypeError {
+            expected: "a slice field '.len' or '.data'".into(),
+            found: format!("'.{}'", other),
         }),
     }
 }
@@ -1664,7 +2065,11 @@ fn eval_reflect(
 /// Codes: Int=0, Float=1, Bool=2, Char=3, Bits=4, Product=5, Sum=6,
 /// Ref=7, Closure=8, Void=9.
 fn reflect_type_code(v: &Value) -> i64 {
+    if let Value::Alias(cell) = v {
+        return reflect_type_code(&cell.borrow());
+    }
     match v {
+        Value::Alias(_) | Value::Pointer { .. } => 7,
         Value::Atom(Atom::Int(_)) => 0,
         Value::Atom(Atom::Float(_)) => 1,
         Value::Atom(Atom::Float32(_)) => 1,
@@ -2886,56 +3291,80 @@ pub fn eval_statement(
             let val = eval_expr(rhs, heap, bindings, functions)?;
             match lhs {
                 Expr::Identifier(name) => {
-                    bindings.insert(name.clone(), val);
+                    if let Some(Value::Alias(cell)) = bindings.get(name) {
+                        *cell.borrow_mut() = val;
+                    } else {
+                        bindings.insert(name.clone(), val);
+                    }
                 }
-                // 2026-08-25 (Plan 3.6): element write `buf[i] = v` —
-                // read-modify-write of the bound product (value semantics:
-                // lanes are copied out, mutated, reinserted). Previously a
-                // silent no-op; now it is either a real write or a real
-                // error. The CIRCT backend lowers the same statement to
-                // per-lane gated muxes (register file).
                 Expr::Index(obj, idx) => {
+                    let idx_val = eval_expr(idx, heap, bindings, functions)?;
+                    let index = index_from_value(idx_val)?;
                     if let Expr::Identifier(name) = obj.as_ref() {
-                        let iv = eval_expr(idx, heap, bindings, functions)?;
-                        let i = match iv {
-                            Value::Atom(Atom::Int(n)) => n,
-                            other => {
-                                return Err(RuntimeError::TypeError {
-                                    expected: "Int index".into(),
-                                    found: format!("{:?}", other),
-                                });
+                        match bindings.get(name).cloned() {
+                            Some(Value::Alias(cell)) => {
+                                let contents = cell.borrow().clone();
+                                if matches!(contents, Value::Pointer { .. }) {
+                                    write_pointer(&contents, index, val)?;
+                                } else {
+                                    write_pointer(
+                                        &Value::Pointer {
+                                            cell,
+                                            indices: Vec::new(),
+                                            len: None,
+                                            readonly: false,
+                                        },
+                                        index,
+                                        val,
+                                    )?;
+                                }
                             }
-                        };
-                        let cur = bindings.get(name).cloned().ok_or_else(|| {
-                            RuntimeError::UndefinedVariable { name: name.clone() }
-                        })?;
-                        let mut fields = match cur {
-                            Value::Product { fields, .. } => fields,
-                            other => {
+                            Some(pointer @ Value::Pointer { .. }) => {
+                                write_pointer(&pointer, index, val)?;
+                            }
+                            Some(Value::Product { mut fields, names }) => {
+                                if index >= fields.len() {
+                                    return Err(index_oob(index, fields.len()));
+                                }
+                                fields[index] = val;
+                                bindings.insert(name.clone(), Value::Product { fields, names });
+                            }
+                            Some(other) => {
                                 return Err(RuntimeError::TypeError {
                                     expected: format!("indexable value for '{}'", name),
-                                    found: format!("{:?}", other),
+                                    found: describe_value(&other),
                                 });
                             }
-                        };
-                        let len = fields.len() as i64;
-                        if i < 0 || i >= len {
-                            return Err(RuntimeError::HeapError(format!(
-                                "index {} out of bounds for '{}' ({} elements)",
-                                i, name, len
-                            )));
+                            None => {
+                                return Err(RuntimeError::UndefinedVariable { name: name.clone() });
+                            }
                         }
-                        fields[i as usize] = val;
-                        bindings.insert(name.clone(), Value::product(fields));
+                    } else {
+                        let obj_val = eval_expr(obj, heap, bindings, functions)?;
+                        if matches!(obj_val, Value::Pointer { .. }) {
+                            write_pointer(&obj_val, index, val)?;
+                        } else if matches!(obj_val, Value::Product { .. }) {
+                            let address = eval_addr_of(obj, heap, bindings, functions)?;
+                            write_pointer_child(&address, index, val)?;
+                        } else {
+                            return Err(RuntimeError::TypeError {
+                                expected: "a writable array, pointer, or slice".into(),
+                                found: describe_value(&obj_val),
+                            });
+                        }
+                    }
+                }
+                Expr::Deref(ptr) => {
+                    let ptr_val = eval_expr(ptr, heap, bindings, functions)?;
+                    if matches!(ptr_val, Value::Pointer { .. }) {
+                        write_pointer(&ptr_val, 0, val)?;
                     } else {
                         return Err(RuntimeError::TypeError {
-                            expected: "identifier[index] assignment target".into(),
-                            found: "compound index target".into(),
+                            expected: "a writable pointer".into(),
+                            found: describe_value(&ptr_val),
                         });
                     }
                 }
-                // 2026-08-25: never silent — an unassignable target is a
-                // runtime error naming the shape (was a dropped value).
                 other => {
                     return Err(RuntimeError::TypeError {
                         expected: "assignable target".into(),

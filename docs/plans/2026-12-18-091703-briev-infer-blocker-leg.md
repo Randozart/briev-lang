@@ -364,10 +364,133 @@ a concrete language problem forces a design decision back to the owner:
 
 ## Results and evidence
 
-Pending implementation. Record exact commits, test counts, gate paths,
-benchmark tables and issue closures here as each workstream completes.
+Pending implementation for #275/#280/#281. Record exact commits, test counts,
+gate paths, benchmark tables and issue closures here as each workstream
+completes.
+
+### 2026-12-18T13:14:08+01:00 — #274 pointer/slice mutation
+
+- **Base:** `44d5d7d99` (`origin/main`); isolated worktree on
+  `fix/issue-274-pointer-slice`. The parent integration owns review, commit
+  and push.
+- **Implementation:**
+  - Added `Type::Slice { element, len }` through parser, AST display, HIR, type
+    universe, casting graph, interpreter and LLVM; `&arr` produces a
+    length-bearing slice, `&arr[i]` and `&h.field` produce typed pointers.
+  - Typechecking accepts `Slice<T>`, `Ptr<T>`, `Ptr<const T>`, `&T` and
+    fixed `&T[N]`, checks fixed-length compatibility, rejects writes through
+    read-only pointers and rejects non-addressable temporaries.
+  - LLVM lowers slices as `{ ptr, i64 }` (including state fields), shares
+    pointer-index/deref store helpers between normal assignment and the
+    convergence-loop emitter, and derives field addresses through the existing
+    field-layout authority. The interpreter pointer value carries the full
+    nested index path so mutations reach the original storage; FFI marshalling
+    reads through the pointer.
+  - `analysis::pointer_safety` distinguishes local/global/param/heap/external
+    roots, propagates pointer taint through aggregates/calls/spawns, and
+    rejects escapes, stored pointer params and overlapping mutable aliases.
+    `analysis::resource_effects` tracks root+offset effects, slice `.data`
+    preservation and transitive parameter effects; `concurrency_gate` and
+    `thread_plan` reject opaque writes unless an XOR/sequential exclusion
+    already separates the pair.
+  - Updated `spec/SPEC.md`, `docs/architecture/features/ptr.md` and
+    `docs/architecture/agent-reference.md`. Refreshed two equivalent IR-shape
+    pins (`match_arm_binding_leak`, `ptr_match_phi`) for instruction reordering
+    introduced by the shared pointer-store path.
+- **Acceptance status:**
+  - Interpreter and native pointer/slice mutation, fixed-length sugar,
+    `Ptr<const T>`, escapes and aliases: covered by the 17-test
+    `pointer_slice_mutation` suite.
+  - Four pinned workers with disjoint `&Float[4]` slices and `Slice<Float>`
+    `.data` writes: accepted; overlapping and opaque variants rejected with
+    root-specific diagnostics (`four_workers_with_disjoint_slices_are_accepted`,
+    `thread_gate_rejects_overlapping_and_opaque_pointer_writes`,
+    `slice_data_projection_preserves_the_state_root_for_the_thread_gate`).
+  - Bounds remain contract/guard obligations (no implicit runtime checks);
+    fixed-length mismatch and out-of-range checks are covered in the suite.
+  - Reclamation/escape and thread/reclamation effect propagation: covered by
+    the escape tests and existing gate suites; docs updated in the same tree.
+  - The dedicated `briev-infer` probe itself was not built here; the
+    four-worker native slice/loop test exercises the same boundary.
+- **Verification (2026-12-18):**
+  - `cargo check --all-targets` — passed (pre-existing warnings only).
+  - `cargo test --test pointer_slice_mutation` — 17/17 passed.
+  - `cargo test -p briev-compiler --lib interpreter::eval::tests` — 97/97;
+    `interpreter::tests` — 37/37; `analysis::resource_effects` — 11/11;
+    `analysis::concurrency_gate` — 8/8.
+  - `cargo test --test benchmark_compile every_benchmark_compiles` — passed,
+    including `recommender`.
+  - `cargo test -p briev-compiler --lib conformance_sweep` — passed.
+  - `cargo test --test ir_skeleton` — 3/3 passed after refreshing the two
+    shape pins.
+  - `bash scripts/gate.sh quick` — passed: 4,587 passed, 0 failed, 3 excluded
+    (`target/gate-results/20261218T120319Z-a8be9017df85/manifest.json`).
+  - `praetor validate --warn --json --target src` and
+    `--target briev-verify/src`: no newly flagged functions or new diagnostics
+    relative to `44d5d7d99`; pre-existing baseline debt remains (39 verifier
+    diagnostics unchanged).
+  - `git diff --check` — clean.
+- **Not yet done:** `bash scripts/gate.sh full`, a clean release benchmark
+  baseline table (no performance claim is made for #274), and integration
+  commit/push.
+
+
+### 2026-12-18T14:45:00+01:00 — #274 and the paired #280/#281 GPU leg integrated
+
+- **#274 — `d93a4b9b2`** — *Implement pointer and slice mutation with typed
+  parameter effects (#274)*. Includes the width-literal ratchet cleanup
+  (`config/width-literals.toml` budgets lowered to 427 / 67 / 294 / 76; new
+  helpers derive pointer widths from `ptr_int_ty()` and name the fixed slice
+  and GEP spellings) after the first full-gate attempt caught that debt.
+- **#280/#281 — `a8745d03d`** — *Implement GPU byte ports and prepared-session
+  reuse (#280, #281)*. Includes exact `Byte`/`Int8` native ports, byte-port
+  SPIR-V/PTX lowering and validation, Vulkan 8-bit feature negotiation and
+  aligned word-rounded transfer handling, plus host-compile and device-gated
+  seed-once/re-arm coverage.
+- **Integration merge — `9d365e85f`** — combined the two branches, resolved the
+  `Parser::parse_type` conflict by preserving both `Ptr<const T>` and generic
+  array-suffix parsing, and dropped gate-generated `benchmarks/RUNS.md` rows.
+- **Combined verification on the integration tree:**
+  - `cargo test --test width_literal_ratchet` — 3/3 passed.
+  - `cargo test --test pointer_slice_mutation` — 17/17 passed.
+  - `cargo test --test abv_runner_parity` — 26 passed, 11 device/linker-guarded
+    ignored.
+  - `bash scripts/gate.sh quick` — **4,591/4,591** (3 excluded); manifest
+    `target/gate-results/20261218T133843Z-ea5b1a156989/manifest.json`.
+  - Complementary conformance sweep — 1 passed / 4,312 skipped.
+  - `bash scripts/gate.sh full` — **5,156/5,156 passed, 22 skipped**.
+- **Environment limitation:** no resident Vulkan ICD or CUDA device is present
+  on this host, so the device-only 100-launch/timing and on-device parity tests
+  remain ignored here. No GPU performance claim is recorded; #280's device
+  acceptance still needs a hardware-qualified run (the host build and guarded
+  test are in tree).
+
+
+### 2026-12-18T16:50:50+01:00 — #275 affine region proofs integrated
+
+- **#275 — `db0c03225`** — *Prove affine state-array regions for worker writes
+  (#275)*. Adds `analysis::array_regions` with context-sensitive finite
+  arithmetic-progression regions `(root, base, stride, extent)` for bounded
+  loops, constants/local affine bindings, pointer/slice argument offsets and
+  exact CRT overlap; `ResourceEffects` carries write/read regions and
+  completeness, and the thread/concurrency gates consume regions only when both
+  summaries are complete while retaining name-granular fallback otherwise.
+  Diagnostics name both worker ranges and the exact overlap. Ordered guard
+  sampling and completion-guard publication are unchanged.
+- **Worker-scoped storage:** deliberately not added. Typed `Ptr<T>`/`Slice<T>`
+  views plus affine region proofs satisfy the shared-array acceptance criteria
+  without a second allocation/initialization/lifetime model; the reason is
+  recorded in the issue 275 plan.
+- **Verification:** `analysis::array_regions` 7/7, `analysis::thread_plan`
+  32/32, `analysis::concurrency_gate` 10/10, `thread_pin` native probe
+  deterministically prints `10 11 20 21 30 31 40 41` from four workers writing
+  one shared array; quick gate **4,607/4,607** (3 excluded), conformance sweep
+  **1 passed / 4,328 skipped**, full workspace gate **5,173/5,173 passed, 22
+  skipped**.
 
 ## Change history
 
 - 2026-12-18T09:17:03+01:00 — Plan created before implementation; covers #274,
   #275 and the paired #280/#281 GPU leg in that order.
+- 2026-12-18T14:45:00+01:00 — Recorded combined integration and full verification for #274, #280/#281.
+- 2026-12-18T16:50:50+01:00 — Recorded #275 region-proof implementation and full verification.
