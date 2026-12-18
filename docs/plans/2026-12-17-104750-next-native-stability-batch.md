@@ -274,6 +274,27 @@ issue is completed.
   conformance sweep pass, and full workspace gate **5115/5115** (21 skipped).
   Praetor reports no new diagnostic class on touched files.
 
+
+### 2026-12-18T08:35:00+01:00 — #302 observable liveness through indexed state writes
+
+- **#302 — `41589edf8`** — *Fix observable liveness through indexed state
+  writes (#302)*. Generalizes AST/HIR transition-graph liveness across all
+  assignment target shapes and lets loop-shape classification consult the
+  global live set, so a field written in one transaction and read by another
+  (including through `seen[1] = h; Print#(seen[1])`) remains loop-carried.
+  Folded-loop exits publish machine-carried fields to `%State` before hoisted
+  post-loop reads clear the phi map. The `float16_roundtrip` golden now prints
+  `15015` instead of `1500`. Added AST/HIR parity regressions and a
+  cross-transaction loop-shape test.
+- Verification: focused transition-graph/parity/Float16 tests pass; quick gate
+  **4587/4587** (3 excluded), conformance sweep pass, and full workspace gate
+  **5128/5128** (21 skipped).
+- Reconciliation: replayed the unique local-main commits onto current
+  `origin/main` — periodic temporal anchors, conditional ownership/local
+  shadowing fix, formatting commit for `tests/common/mod.rs`, and the
+  integer-bound `foreach` shorthand; the superseded local parallel-iteration
+  lineage remains replaced by origin's newer lowering.
+
 ## Change history
 
 - 2026-12-17T10:47:50+01:00 — Plan created before implementation.
@@ -283,3 +304,4 @@ issue is completed.
 - 2026-12-17T22:31:24+01:00 — Recorded #301 parallel LLVM lowering and verification.
 - 2026-12-17T23:00:00+01:00 — Recorded #278 reactor trace/stall implementation and merged verification.
 - 2026-12-18T08:00:00+01:00 — Recorded #300 WASM struct-handle implementation and full verification.
+- 2026-12-18T08:35:00+01:00 — Recorded #302 liveness fix and local/remote reconciliation.

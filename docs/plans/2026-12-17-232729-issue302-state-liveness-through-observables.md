@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-17T23:27:29+01:00"
 timezone: "Europe/Amsterdam"
-status: "in_progress"
+status: "completed"
 baseline_commit: "6d15bb76b26175ceceda4d87466f8a7ddb7c438a"
 supersedes: []
 superseded_by: []
@@ -117,3 +117,15 @@ Pending implementation and verification.
 ## Change history
 
 - 2026-12-17T23:27:29+01:00 — Plan created before implementation.
+- 2026-12-18T08:35:00+01:00 — Final verification on reconciled `origin/main`
+  (including the preserved local commits): quick gate **4587/4587** (3
+  excluded), complementary conformance sweep **1 passed / 4308 skipped**
+  (216s), and full workspace gate **5128/5128 passed, 21 skipped** (765s).
+  `float16_roundtrip` prints `15015`; no language or public contract changed.
+- 2026-12-18T08:35:00+01:00 — Reconciled the diverged local main checkout by
+  replaying its unique, non-superseded commits onto current `origin/main`:
+  periodic temporal anchors, the conditional ownership/local-shadowing fix,
+  the formatting commit for `tests/common/mod.rs`, and the integer-bound
+  `foreach` shorthand. The older local parallel-iteration lineage was left
+  superseded by origin's newer `parallel_loop` lowering.
+- 2026-12-18T08:35:00+01:00 — Recorded full qualification and reconciliation.
