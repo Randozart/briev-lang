@@ -7,9 +7,14 @@
 // source declared its own `import` — a fixture with types but no imports
 // never saw std/electronics.bv, so every class ascription resolved to a
 // "not in scope" class error with default props (can_drive false broke
-// intent completion). The fallback anchors on the first type declaration:
-// class ascriptions only exist inside types, so that anchor always
-// precedes the first use when no import exists.
+// intent completion).
+// 2026-12-18 (#290): an electronics root may contain only component
+// instances (`let r1: Resistor = …;`) with no import and no type
+// declaration. Anchoring only on `typedef` left that root without the
+// prelude, so unknown component types were silently skipped and the board
+// emitted with a header-only BOM and an empty schematic. Anchor on the
+// first top-level item instead; the import then always precedes every use,
+// whether the root starts with an import, a type, or an instance.
 
 $(Parsed @ highest) {
     let anchor = Tag$("import").First$();
@@ -17,14 +22,10 @@ $(Parsed @ highest) {
         anchor.Before$()
             .Insert$(Import$("std/electronics.bv"));
     };
-    // No imports? Anchor on the first type declaration — class
-    // fundamentals must precede every ascription. (Tag "typedef" is the
-    // TopLevel::TypeDef serialization name — the tag vocabulary is the
-    // .beast variant names, not the surface keyword.)
     when anchor.Count$() == 0 {
-        let type_anchor = Tag$("typedef").First$();
-        when type_anchor.Count$() > 0 {
-            type_anchor.Before$()
+        let item_anchor = All$().First$();
+        when item_anchor.Count$() > 0 {
+            item_anchor.Before$()
                 .Insert$(Import$("std/electronics.bv"));
         };
     };

@@ -37,6 +37,9 @@ QUICK_INTEGRATIONS = (
     "diagnostics",
     "hir_snapshots",
     "hold_law",
+    # #290: electronics bodyless proof contracts, BOM/connectivity parity,
+    # and missing-component-definition refusal.
+    "electronics_contracts",
     "publish_reclamation",
     "deterministic_transitions",
     "unit_test_blocks",

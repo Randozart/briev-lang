@@ -696,7 +696,7 @@ literal is the value; the suffix selects the conversion (`mA` divides by
 1000). Bare numerics stay valid everywhere a suffixed form is.
 
 ```briev
-async node powered
+txn powered
     [j1.p1.voltage == r1.a.voltage
      && r1.b.voltage == d1.a.voltage
      && d1.k.voltage == j1.p2.voltage
@@ -705,9 +705,12 @@ async node powered
     [d1.a.current > 0.0 && d1.a.current <= 20mA];
 ```
 
-A semicolon ends a bodyless board contract. Read the first bracket as
-three connections and two supply voltages. The second bracket asks the
-solver to check the LED current. The component laws in
+A semicolon ends a bodyless board contract. On the electronics surface a
+bodyless `txn` is a proof-only declaration: it names the circuit and asks
+the solver to discharge its postcondition without introducing an executable
+body or an unfired-callable warning. Read the first bracket as three
+connections and two supply voltages. The second bracket asks the solver to
+check the LED current. The component laws in
 [the complete LED example](../examples/electronics/led_blinker.ebv)
 model a 1.8 V forward drop and 10 Ω dynamic resistance. The powered
 current is (3.3 − 1.8) / (330 + 10) A ≈ 4.4 mA. Lowering the upper
