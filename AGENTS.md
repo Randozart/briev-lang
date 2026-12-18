@@ -439,6 +439,11 @@ contracts.
 - **Continuous commits** — commit after each logical step; auto-commit when a
   step is complete and tests pass (do not ask). `git add` only intended files;
   never amend; never use `git checkout --`/`git restore`.
+- **Keep formatting changes** — formatting-only edits (for example `cargo fmt`
+  output) are expected to remain in the tree. Do not revert or undo them when
+  touching a file, and do not discard another session's formatting changes;
+  keep them in commits with the surrounding work unless the user explicitly
+  asks otherwise.
 - **Per-commit checklist** — select the checks from the entire change:
   - **Prose only** (README, plans, contributor instructions, other documentation):
     check the diff and affected local links/anchors. Run examples, commands or
