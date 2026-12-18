@@ -20350,3 +20350,16 @@ Regression: `tests/wasm32_parity.rs` covers match-bound struct payload calls,
 match-tail struct returns, a callable txn after a reassigned-local defn, and a
 conditional-only transaction write. `begin_function_clears_every_local_binding_cache`
 pins the reset invariant.
+
+## 2026-12-18 — bound String literal had no owned heap copy
+
+Clearing stale per-function `alloc_strategies` exposed that `let s: String =
+"hello"` never actually materialised the heap copy claimed by SPEC §17.2 and
+`::StorageClass`. The old `HeapGrowable` reflection result came from a
+`Malloc` entry keyed to a reused `%tN` in another function. The emitter now
+copies a bound String literal through `briev_bits_to_str` (recording `Malloc`),
+and the HIR owned-storage pass treats that binding as fresh so its release is
+inserted and emitted normally. Bare literal expressions remain `Static`.
+Regression: `literal_binding_is_heap_materialised` in
+`tests/storage_class_reflection.rs`; `string_concat_probe` pins the emitted
+copy/adopt/free sequence.

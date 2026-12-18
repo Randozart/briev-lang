@@ -113,3 +113,11 @@ guess.**
   `storage_class_table_matches_variants` fails on drift.
 - **New ABI-pinned type**: record the contract in the ABI/representation tier and
   expose access through `::`, never through arithmetic.
+
+**2026-12-18 amendment.** The bound-literal copy described above is now
+actually emitted: `emit_let_statement` calls `briev_bits_to_str` for a
+String-typed local initialised with a quoted literal, records `Malloc`, and
+the HIR owned-storage pass marks that binding fresh so its release is emitted
+at scope exit. A bare literal expression remains static. This also removes the
+former accidental dependence on a stale `alloc_strategies` entry surviving
+across function boundaries.

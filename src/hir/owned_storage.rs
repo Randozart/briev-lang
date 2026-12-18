@@ -1804,7 +1804,8 @@ fn collect_fresh(stmts: &[HirStmt], vars: &mut HashMap<String, bool>, ctx: &Fres
                 ty,
                 ..
             } => {
-                let fresh = is_fresh_rhs(e, vars, ctx);
+                let fresh = is_fresh_rhs(e, vars, ctx)
+                    || is_bound_string_literal(e, ty.as_ref());
                 let own = ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes))
                     || e.ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes));
                 // Result locals are not OWNED (unwrap yields the Ok side),
@@ -1953,6 +1954,15 @@ fn is_fresh(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -> bo
 
 fn is_fresh_rhs(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -> bool {
     !matches!(e.kind, HirExprKind::Identifier(_)) && is_fresh(e, vars, ctx)
+}
+
+/// A String-typed `let s: String = "literal"` is coerced to an owned heap copy
+/// by the emitter (SPEC §17.2), so it is fresh for ownership/release purposes
+/// exactly like `fresh_string("literal")`. A bare Bytes literal remains Static
+/// everywhere else; Blob literals (`b"..."`) are not String owners.
+fn is_bound_string_literal(e: &HirExpr, declared: Option<&Type>) -> bool {
+    matches!(e.kind, HirExprKind::Literal(HirLiteral::Bytes(_)))
+        && (declared.is_some_and(is_string_abi) || e.ty.as_ref().is_some_and(is_string_abi))
 }
 
 fn string_expr(e: &HirExpr, fresh: &HashSet<String>) -> bool {
@@ -2279,7 +2289,7 @@ fn rewrite_list(
                     .or(e.ty.as_ref())
                     .and_then(|t| kind_of(t, ctx.shapes));
                 let fresh = carries
-                    && is_fresh_rhs(
+                    && (is_fresh_rhs(
                         e,
                         fresh_vars,
                         &FreshCtx {
@@ -2289,7 +2299,7 @@ fn rewrite_list(
                             ok: ctx.ok_fresh,
                             freed: &fn_freed,
                         },
-                    );
+                    ) || is_bound_string_literal(e, ty.as_ref()));
                 if carries {
                     fresh_vars.insert(name.clone(), fresh);
                 }
