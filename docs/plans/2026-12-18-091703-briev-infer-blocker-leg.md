@@ -465,8 +465,32 @@ completes.
   acceptance still needs a hardware-qualified run (the host build and guarded
   test are in tree).
 
+
+### 2026-12-18T16:50:50+01:00 — #275 affine region proofs integrated
+
+- **#275 — `db0c03225`** — *Prove affine state-array regions for worker writes
+  (#275)*. Adds `analysis::array_regions` with context-sensitive finite
+  arithmetic-progression regions `(root, base, stride, extent)` for bounded
+  loops, constants/local affine bindings, pointer/slice argument offsets and
+  exact CRT overlap; `ResourceEffects` carries write/read regions and
+  completeness, and the thread/concurrency gates consume regions only when both
+  summaries are complete while retaining name-granular fallback otherwise.
+  Diagnostics name both worker ranges and the exact overlap. Ordered guard
+  sampling and completion-guard publication are unchanged.
+- **Worker-scoped storage:** deliberately not added. Typed `Ptr<T>`/`Slice<T>`
+  views plus affine region proofs satisfy the shared-array acceptance criteria
+  without a second allocation/initialization/lifetime model; the reason is
+  recorded in the issue 275 plan.
+- **Verification:** `analysis::array_regions` 7/7, `analysis::thread_plan`
+  32/32, `analysis::concurrency_gate` 10/10, `thread_pin` native probe
+  deterministically prints `10 11 20 21 30 31 40 41` from four workers writing
+  one shared array; quick gate **4,607/4,607** (3 excluded), conformance sweep
+  **1 passed / 4,328 skipped**, full workspace gate **5,173/5,173 passed, 22
+  skipped**.
+
 ## Change history
 
 - 2026-12-18T09:17:03+01:00 — Plan created before implementation; covers #274,
   #275 and the paired #280/#281 GPU leg in that order.
 - 2026-12-18T14:45:00+01:00 — Recorded combined integration and full verification for #274, #280/#281.
+- 2026-12-18T16:50:50+01:00 — Recorded #275 region-proof implementation and full verification.
