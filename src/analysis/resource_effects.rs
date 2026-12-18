@@ -34,9 +34,244 @@
 //! - **Deterministic.** Every collection is ordered; no iteration feeds LLVM IR
 //!   from a `HashMap`.
 
+use crate::analysis::array_regions;
 use crate::ast::{Expr, Statement, TopLevel, Type};
 use crate::backend::{collect_assigned_identifiers, collect_read_identifiers};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// A proven set of state indices touched by one callable.
+///
+/// `Range` is a finite arithmetic progression over a named one-dimensional
+/// state array: `base + stride * k` for `0 <= k < extent`. `Whole` is a scalar
+/// or an element-independent access, and `Unknown` is a named state root whose
+/// index could not be proven affine (the conservative overlap result).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AccessRegion {
+    Whole(String),
+    Range {
+        root: String,
+        base: i64,
+        stride: u64,
+        extent: u64,
+    },
+    Unknown(String),
+}
+
+/// The exact intersection of two overlapping regions, when it can be stated
+/// as a finite progression. `Whole` is the conservative fallback for an
+/// unknown or whole-root overlap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessOverlap {
+    Whole,
+    Range { base: i64, stride: u64, extent: u64 },
+}
+
+impl AccessRegion {
+    pub fn root(&self) -> &str {
+        match self {
+            AccessRegion::Whole(root)
+            | AccessRegion::Range { root, .. }
+            | AccessRegion::Unknown(root) => root,
+        }
+    }
+
+    pub fn is_range(&self) -> bool {
+        matches!(self, AccessRegion::Range { .. })
+    }
+
+    /// The intersection of two access regions, or `None` when they are
+    /// provably disjoint. Different roots never overlap.
+    pub fn overlap(&self, other: &AccessRegion) -> Option<AccessOverlap> {
+        if self.root() != other.root() {
+            return None;
+        }
+        match (self, other) {
+            (
+                AccessRegion::Range {
+                    base: a_base,
+                    stride: a_stride,
+                    extent: a_extent,
+                    ..
+                },
+                AccessRegion::Range {
+                    base: b_base,
+                    stride: b_stride,
+                    extent: b_extent,
+                    ..
+                },
+            ) => range_overlap(
+                RangeParts::new(*a_base, *a_stride, *a_extent),
+                RangeParts::new(*b_base, *b_stride, *b_extent),
+            ),
+            _ => Some(AccessOverlap::Whole),
+        }
+    }
+
+    /// Render the region for a diagnostic. Uses half-open notation for a
+    /// contiguous progression and an explicit step for a strided one.
+    pub fn describe(&self) -> String {
+        match self {
+            AccessRegion::Whole(root) => format!("'{root}' (whole state)"),
+            AccessRegion::Unknown(root) => format!("'{root}' (unproven index range)"),
+            AccessRegion::Range {
+                root,
+                base,
+                stride,
+                extent,
+            } => format_range(root, *base, *stride, *extent),
+        }
+    }
+}
+
+impl AccessOverlap {
+    pub fn describe(&self, root: &str) -> String {
+        match self {
+            AccessOverlap::Whole => format!("'{root}' (whole range)"),
+            AccessOverlap::Range {
+                base,
+                stride,
+                extent,
+            } => format_range(root, *base, *stride, *extent),
+        }
+    }
+}
+
+fn format_range(root: &str, base: i64, stride: u64, extent: u64) -> String {
+    if extent == 1 {
+        return format!("'{root}[{base}]'");
+    }
+    let last = i128::from(stride.max(1))
+        .checked_mul(i128::from(extent) - 1)
+        .and_then(|span| i128::from(base).checked_add(span));
+    if stride <= 1 {
+        if let Some(end) = i128::from(base).checked_add(i128::from(extent))
+            && let Ok(end) = i64::try_from(end)
+        {
+            return format!("'{root}[{base}..{end})'");
+        }
+        return match last {
+            Some(last) => format!("'{root}[{base}..={last}]'"),
+            None => format!("'{root}' (unrepresentable range)"),
+        };
+    }
+    if let Some(end) = i128::from(stride)
+        .checked_mul(i128::from(extent))
+        .and_then(|span| i128::from(base).checked_add(span))
+        && let Ok(end) = i64::try_from(end)
+    {
+        return format!("'{root}[{base}..{end} step {stride}]'");
+    }
+    match last {
+        Some(last) => format!("'{root}[{base}..={last} step {stride}]'"),
+        None => format!("'{root}' (unrepresentable range)"),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RangeParts {
+    base: i64,
+    stride: u64,
+    extent: u64,
+}
+
+impl RangeParts {
+    fn new(base: i64, stride: u64, extent: u64) -> Self {
+        Self {
+            base,
+            stride: if stride == 0 { 1 } else { stride },
+            extent: if stride == 0 { extent.min(1) } else { extent },
+        }
+    }
+}
+
+fn range_overlap(a: RangeParts, b: RangeParts) -> Option<AccessOverlap> {
+    if a.extent == 0 || b.extent == 0 {
+        return None;
+    }
+    let a_step = i128::from(a.stride.max(1));
+    let b_step = i128::from(b.stride.max(1));
+    let a_base = i128::from(a.base);
+    let b_base = i128::from(b.base);
+    let a_last = a_base.checked_add(a_step.checked_mul(i128::from(a.extent - 1))?)?;
+    let b_last = b_base.checked_add(b_step.checked_mul(i128::from(b.extent - 1))?)?;
+    let lo = a_base.max(b_base);
+    let hi = a_last.min(b_last);
+    if lo > hi {
+        return None;
+    }
+    let g = overlap_gcd(a_step, b_step);
+    let diff = b_base.checked_sub(a_base)?;
+    if diff.rem_euclid(g) != 0 {
+        return None;
+    }
+    let lcm = a_step.checked_div(g)?.checked_mul(b_step)?;
+    let b_reduced = b_step.checked_div(g)?;
+    let k0 = if b_reduced == 1 {
+        0
+    } else {
+        let inverse = mod_inverse((a_step / g).rem_euclid(b_reduced), b_reduced)?;
+        diff.checked_div(g)?
+            .rem_euclid(b_reduced)
+            .checked_mul(inverse)?
+            .rem_euclid(b_reduced)
+    };
+    let x0 = a_base.checked_add(a_step.checked_mul(k0)?)?;
+    let shift = ceil_div(lo.checked_sub(x0)?, lcm)?;
+    let first = x0.checked_add(lcm.checked_mul(shift)?)?;
+    if first > hi {
+        return None;
+    }
+    let count = hi.checked_sub(first)?.checked_div(lcm)?.checked_add(1)?;
+    let (Ok(base), Ok(stride), Ok(extent)) = (
+        i64::try_from(first),
+        u64::try_from(lcm),
+        u64::try_from(count),
+    ) else {
+        return Some(AccessOverlap::Whole);
+    };
+    Some(AccessOverlap::Range {
+        base,
+        stride,
+        extent,
+    })
+}
+
+fn overlap_gcd(mut a: i128, mut b: i128) -> i128 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let next = a % b;
+        a = b;
+        b = next;
+    }
+    a
+}
+
+fn ceil_div(value: i128, divisor: i128) -> Option<i128> {
+    if divisor <= 0 {
+        return None;
+    }
+    Some(value.checked_add(divisor - 1)?.div_euclid(divisor))
+}
+
+fn mod_inverse(value: i128, modulus: i128) -> Option<i128> {
+    if modulus <= 0 {
+        return None;
+    }
+    if modulus == 1 {
+        return Some(0);
+    }
+    let (g, x, _) = extended_gcd(value.rem_euclid(modulus), modulus);
+    (g == 1).then(|| x.rem_euclid(modulus))
+}
+
+fn extended_gcd(a: i128, b: i128) -> (i128, i128, i128) {
+    if b == 0 {
+        return (a, 1, 0);
+    }
+    let (g, x, y) = extended_gcd(b, a.rem_euclid(b));
+    (g, y, x - (a / b) * y)
+}
 
 /// What one callable may do to shared state, transitively.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -67,6 +302,14 @@ pub struct ResourceEffects {
     /// A pointer write whose underlying root is not statically known. The
     /// thread gate refuses to call such a node race-free.
     pub opaque_pointer_writes: bool,
+    /// Whole-root or proven affine regions this callable writes. Meaningful
+    /// only when `regions_complete` is true.
+    pub write_regions: BTreeSet<AccessRegion>,
+    /// Whole-root or proven affine regions this callable reads.
+    pub read_regions: BTreeSet<AccessRegion>,
+    /// True when the region pass accounted for every global access in this
+    /// callable. When false, gates fall back to the conservative name sets.
+    pub regions_complete: bool,
 }
 
 impl ResourceEffects {
@@ -74,6 +317,13 @@ impl ResourceEffects {
     /// concurrent execution racy? Write/write and write/read both qualify;
     /// read/read does not.
     pub fn races_with(&self, other: &ResourceEffects) -> Option<SharedAccess> {
+        if self.regions_complete && other.regions_complete {
+            return self.regions_race_with(other);
+        }
+        self.names_race_with(other)
+    }
+
+    fn names_race_with(&self, other: &ResourceEffects) -> Option<SharedAccess> {
         if let Some(name) = self.writes.intersection(&other.writes).next() {
             return Some(SharedAccess::BothWrite(name.clone()));
         }
@@ -82,6 +332,51 @@ impl ResourceEffects {
         }
         if let Some(name) = other.writes.intersection(&self.reads).next() {
             return Some(SharedAccess::WriteReads(name.clone()));
+        }
+        None
+    }
+
+    fn regions_race_with(&self, other: &ResourceEffects) -> Option<SharedAccess> {
+        let roots: BTreeSet<&str> = self
+            .write_regions
+            .iter()
+            .chain(self.read_regions.iter())
+            .chain(other.write_regions.iter())
+            .chain(other.read_regions.iter())
+            .map(AccessRegion::root)
+            .collect();
+        for root in roots {
+            let self_writes = regions_for(&self.write_regions, root);
+            let self_reads = regions_for(&self.read_regions, root);
+            let other_writes = regions_for(&other.write_regions, root);
+            let other_reads = regions_for(&other.read_regions, root);
+            if let Some((left, right, overlap)) = first_overlap(&self_writes, &other_writes) {
+                return Some(region_shared_access(
+                    root,
+                    left,
+                    right,
+                    overlap,
+                    RegionDirection::BothWrite,
+                ));
+            }
+            if let Some((writer, reader, overlap)) = first_overlap(&self_writes, &other_reads) {
+                return Some(region_shared_access(
+                    root,
+                    writer,
+                    reader,
+                    overlap,
+                    RegionDirection::SelfWrites,
+                ));
+            }
+            if let Some((writer, reader, overlap)) = first_overlap(&other_writes, &self_reads) {
+                return Some(region_shared_access(
+                    root,
+                    writer,
+                    reader,
+                    overlap,
+                    RegionDirection::OtherWrites,
+                ));
+            }
         }
         None
     }
@@ -99,17 +394,37 @@ impl ResourceEffects {
 /// How two summaries collide on one global.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SharedAccess {
-    /// Both callables write the same global.
+    /// Both callables write the same global (name-granular fallback or a
+    /// whole-root/unknown region).
     BothWrite(String),
-    /// One writes what the other reads.
+    /// One writes what the other reads (name-granular fallback or a
+    /// whole-root/unknown region).
     WriteReads(String),
+    /// Two proven ranges of the same array overlap on a write/write pair.
+    BothWriteRegion {
+        root: String,
+        left: AccessRegion,
+        right: AccessRegion,
+        overlap: AccessOverlap,
+    },
+    /// A proven write range overlaps another callable's proven read range.
+    WriteReadsRegion {
+        root: String,
+        writer_is_self: bool,
+        writer: AccessRegion,
+        reader: AccessRegion,
+        overlap: AccessOverlap,
+    },
 }
 
 impl SharedAccess {
     /// The global involved.
     pub fn name(&self) -> &str {
         match self {
-            SharedAccess::BothWrite(name) | SharedAccess::WriteReads(name) => name,
+            SharedAccess::BothWrite(name)
+            | SharedAccess::WriteReads(name)
+            | SharedAccess::BothWriteRegion { root: name, .. }
+            | SharedAccess::WriteReadsRegion { root: name, .. } => name,
         }
     }
 
@@ -118,6 +433,72 @@ impl SharedAccess {
         match self {
             SharedAccess::BothWrite(_) => "both write it",
             SharedAccess::WriteReads(_) => "one writes what the other reads",
+            SharedAccess::BothWriteRegion { .. } => "both write overlapping ranges",
+            SharedAccess::WriteReadsRegion { .. } => "one writes a range the other reads",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RegionDirection {
+    BothWrite,
+    SelfWrites,
+    OtherWrites,
+}
+
+fn regions_for<'a>(regions: &'a BTreeSet<AccessRegion>, root: &str) -> Vec<&'a AccessRegion> {
+    regions
+        .iter()
+        .filter(|region| region.root() == root)
+        .collect()
+}
+
+fn first_overlap<'a>(
+    left: &[&'a AccessRegion],
+    right: &[&'a AccessRegion],
+) -> Option<(&'a AccessRegion, &'a AccessRegion, AccessOverlap)> {
+    for left in left {
+        for right in right {
+            if let Some(overlap) = (*left).overlap(*right) {
+                return Some((*left, *right, overlap));
+            }
+        }
+    }
+    None
+}
+
+fn region_shared_access(
+    root: &str,
+    left: &AccessRegion,
+    right: &AccessRegion,
+    overlap: AccessOverlap,
+    direction: RegionDirection,
+) -> SharedAccess {
+    let precise = left.is_range() && right.is_range();
+    match direction {
+        RegionDirection::BothWrite if precise => SharedAccess::BothWriteRegion {
+            root: root.to_string(),
+            left: left.clone(),
+            right: right.clone(),
+            overlap,
+        },
+        RegionDirection::SelfWrites if precise => SharedAccess::WriteReadsRegion {
+            root: root.to_string(),
+            writer_is_self: true,
+            writer: left.clone(),
+            reader: right.clone(),
+            overlap,
+        },
+        RegionDirection::OtherWrites if precise => SharedAccess::WriteReadsRegion {
+            root: root.to_string(),
+            writer_is_self: false,
+            writer: left.clone(),
+            reader: right.clone(),
+            overlap,
+        },
+        RegionDirection::BothWrite => SharedAccess::BothWrite(root.to_string()),
+        RegionDirection::SelfWrites | RegionDirection::OtherWrites => {
+            SharedAccess::WriteReads(root.to_string())
         }
     }
 }
@@ -127,11 +508,20 @@ impl SharedAccess {
 pub struct ResourceMap {
     effects: BTreeMap<String, ResourceEffects>,
     fixed_arrays: BTreeSet<String>,
+    constants: BTreeMap<String, i64>,
+    global_types: BTreeMap<String, Option<Type>>,
 }
 
 impl ResourceMap {
     pub fn is_fixed_array(&self, name: &str) -> bool {
         self.fixed_arrays.contains(name)
+    }
+
+    /// Read regions of a guard/contract expression. `None` means the
+    /// expression is outside the admitted affine fragment and the caller must
+    /// retain its name-granular check.
+    pub fn guard_read_regions(&self, expr: &Expr) -> Option<Vec<AccessRegion>> {
+        array_regions::read_regions_of_expr(expr, &self.constants, &self.global_types)
     }
 
     /// Parameter indices whose pointee the callable may write through.
@@ -194,19 +584,48 @@ pub fn analyze_resource_effects(items: &[TopLevel], needs_arena: &HashSet<String
         body_by_callable.insert(callable.name.clone(), callable.body);
     }
     let graph = build_call_graph(&callables);
+    let mut effects = propagate(
+        direct,
+        &graph,
+        &body_by_callable,
+        &roots_by_callable,
+        &pointer_scope,
+    );
+    let region_analysis = array_regions::analyze(items);
+    for (name, effect) in &mut effects {
+        let Some(regions) = region_analysis.by_callable.get(name) else {
+            effect.regions_complete = false;
+            continue;
+        };
+        effect.write_regions = regions.writes.clone();
+        effect.read_regions = regions.reads.clone();
+        effect.regions_complete = regions.complete;
+        // A write that the region pass missed is never silently declared
+        // disjoint: fall back to the conservative name set for this callable.
+        if effect.regions_complete {
+            let roots: BTreeSet<&str> = effect
+                .write_regions
+                .iter()
+                .map(AccessRegion::root)
+                .collect();
+            if effect
+                .writes
+                .iter()
+                .any(|name| !roots.contains(name.as_str()))
+            {
+                effect.regions_complete = false;
+            }
+        }
+    }
     ResourceMap {
-        effects: propagate(
-            direct,
-            &graph,
-            &body_by_callable,
-            &roots_by_callable,
-            &pointer_scope,
-        ),
+        effects,
         fixed_arrays: globals
             .into_iter()
             .filter(|(_, ty)| matches!(ty, Some(Type::Vector(_, _))))
             .map(|(name, _)| name.to_owned())
             .collect(),
+        constants: region_analysis.constants,
+        global_types: region_analysis.global_types,
     }
 }
 
@@ -217,7 +636,7 @@ fn user_callable_names(items: &[TopLevel]) -> HashSet<String> {
 }
 
 /// Top-level `let` names — the only names that can be shared across workers.
-fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> {
+pub(crate) fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> {
     items
         .iter()
         .filter_map(|item| match item {
@@ -233,14 +652,14 @@ fn global_bindings(items: &[TopLevel]) -> Vec<(&str, Option<&Type>)> {
 /// One callable's name, declared parameter list, and body. Parameters are
 /// needed to map a pointer write inside the body back to the caller's
 /// argument root.
-struct CallableInfo<'a> {
-    name: String,
-    params: Vec<(String, Type)>,
-    body: &'a [crate::ast::Statement],
+pub(crate) struct CallableInfo<'a> {
+    pub(crate) name: String,
+    pub(crate) params: Vec<(String, Type)>,
+    pub(crate) body: &'a [crate::ast::Statement],
 }
 
 /// Every callable in program order, including cell and sync-wrapped members.
-fn callable_bodies(items: &[TopLevel]) -> Vec<CallableInfo<'_>> {
+pub(crate) fn callable_bodies(items: &[TopLevel]) -> Vec<CallableInfo<'_>> {
     let mut out = Vec::new();
     for item in items {
         match item {
@@ -323,7 +742,7 @@ struct PointerInfo {
     slice: bool,
 }
 
-fn pointer_like_type(ty: &Type) -> bool {
+pub(crate) fn pointer_like_type(ty: &Type) -> bool {
     matches!(ty, Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. })
 }
 

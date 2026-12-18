@@ -95,6 +95,13 @@ integer literals. Calls, modified storage, and address-exposed bindings
 are outside this shortcut. Threaded dispatch separately checks guard reads
 against concurrent writes.
 
+State-array accesses also carry affine regions when their indices are
+provable from compile-time constants and bounded `foreach` variables. Disjoint
+regions of one array are independent; overlapping regions — including guard
+reads against another worker's body write — are races. The region pass is
+context-sensitive across typed pointer/slice parameters, and any non-affine
+index or unmodelled callable falls back to the root-name conservative check.
+
 With ordered native sampling, the worker gate can use the same proof across
 conjuncts. A worker guarded by `done_epoch < epoch` and a publisher guarded
 by `done_epoch == epoch` exclude each other. A publisher that reads results

@@ -1,7 +1,7 @@
 # `Ptr<T>` — Typed Memory Addresses
 
 **Date added:** 2026-06-25  
-**Last updated:** 2026-10-20  
+**Last updated:** 2026-12-18
 **Status:** Active (Phases 1-6 complete)
 
 ## Purpose
@@ -67,7 +67,11 @@ Effects are visible to the gates:
 
 - A write through a pointer/slice whose root is statically known (for example a
   parameter filled at `&g_scratch`) is attributed to that root and propagates
-  through calls for the thread and concurrency gates.
+  through calls for the thread and concurrency gates. When the caller passes
+  `&g_scratch[base]` and the callee writes `p[base + i]` under a bounded loop,
+  the effect is a finite region `(g_scratch, base, stride, extent)` rather than
+  whole-root access; the thread and concurrency gates compare those regions
+  as arithmetic progressions.
 - An unrooted pointer write is never silently race-safe. Concurrent workers
   must pass a typed pointer/slice derived from named state, or keep the work
   serial.

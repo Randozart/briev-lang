@@ -550,3 +550,80 @@ fn two_pinned_workers_may_both_allocate() {
     );
 }
 
+#[test]
+fn pinned_workers_write_disjoint_regions_of_one_shared_array() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("region_thread_probe.bv");
+    std::fs::write(
+        &source,
+        r#"
+let epoch: Int = 0;
+let done0: Int = -1;
+let done1: Int = -1;
+let done2: Int = -1;
+let done3: Int = -1;
+let acc: Int[8];
+
+defn fill_region(p: Ptr<Int>, value: Int) {
+    foreach r in 0..2 { p[r] = value + r; };
+}
+
+async on thread 0 node work0 [epoch < 1 && done0 < epoch][done0 == epoch] {
+    fill_region(&acc[0], 10);
+    done0 = epoch;
+    term;
+}
+async on thread 1 node work1 [epoch < 1 && done1 < epoch][done1 == epoch] {
+    fill_region(&acc[2], 20);
+    done1 = epoch;
+    term;
+}
+async on thread 2 node work2 [epoch < 1 && done2 < epoch][done2 == epoch] {
+    fill_region(&acc[4], 30);
+    done2 = epoch;
+    term;
+}
+async on thread 3 node work3 [epoch < 1 && done3 < epoch][done3 == epoch] {
+    fill_region(&acc[6], 40);
+    done3 = epoch;
+    term;
+}
+async on thread 0 node advance [epoch < 1 && done0 == epoch && done1 == epoch && done2 == epoch && done3 == epoch][true] {
+    epoch = epoch + 1;
+    term;
+}
+async on thread 0 node finish [epoch == 1][true] {
+    foreach i in 0..8 { Print#(acc[i]); Print#(" "); };
+    endprogram;
+}
+"#,
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("build")
+        .arg(&source)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "disjoint region probe failed to build:\n{}\n{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = run_pinned(&out.join("region_thread_probe"));
+    assert!(
+        run.status.success(),
+        "disjoint region probe failed at runtime: {:?}\nstderr: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "10 11 20 21 30 31 40 41",
+        "four workers must fill one shared output array with no gather step"
+    );
+}

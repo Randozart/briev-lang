@@ -3585,10 +3585,21 @@ on thread any node reporter [done][!done] { report(); term; };
   another worker's body write even if their bodies are mutually exclusive.
   To prove that two bodies cannot fire together, the compiler can use
   contradictory guard conjuncts whose inputs stay stable during dispatch.
-  The diagnostic names the shared state and the fix. For writes into
-  separate ranges of a shared array, the current gate tracks the entire
-  array. Give each worker its own array and gather after worker completion,
-  or put the writers on one worker.
+  The diagnostic names the shared state and the fix.
+
+  **Affine region proofs (2026-12-18, #275).** Accesses to a one-dimensional
+  state array carry a proven region `(root, base, stride, extent)` when the
+  index is affine in compile-time constants and the enclosing `foreach`
+  bounds. A callee's typed pointer/slice parameters are substituted with the
+  caller's named state root and affine offset, so one shared helper can write
+  four disjoint regions of one array. Regions are pairwise compared as finite
+  arithmetic progressions: disjoint ranges are allowed (subject to the normal
+  `async`/`sync<group>` classification), while overlapping ranges, dynamic
+  or non-affine indices, and unknown pointer roots remain rejected. Guard
+  reads are compared by the same regions. A diagnostic for a proven overlap
+  names both ranges and their intersection, for example
+  `acc[0..8)` versus `acc[4..12)` with overlap `acc[4..8)`; an unproven range
+  falls back to the conservative whole-root check and guidance.
 - Hosted native CPU programs can use an ordered dispatch when the compiler
   can prove that the guards are read-only and can derive the necessary
   exclusions. The compiler samples eligibility from the same state before

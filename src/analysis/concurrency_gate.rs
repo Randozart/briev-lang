@@ -226,6 +226,13 @@ fn xor_overlap(
     a_effects: &ResourceEffects,
     b_effects: &ResourceEffects,
 ) -> bool {
+    // #275: when both summaries carry complete affine regions, disjoint
+    // ranges of one state array are independent (eligible to fire together)
+    // rather than sequential-by-dependency. Incomplete/pathological cases keep
+    // the old name-granular conservative fallback below.
+    if a_effects.regions_complete && b_effects.regions_complete {
+        return a_effects.races_with(b_effects).is_some();
+    }
     // Union the interprocedural resource roots (which include pointer/slice
     // writes mapped from callee parameters) with the direct identifier sets.
     // The latter keep hand-built transactions and local-variable probes exact.
@@ -460,6 +467,39 @@ mod tests {
             errors.is_empty(),
             "entry_cmd() == \"a\" vs \"b\" must remain UNSAT; got: {errors:?}"
         );
+    }
+
+    fn run_source(source: &str) -> Vec<String> {
+        let tokens = tokenize(source).unwrap();
+        let mut parser = Parser::new(tokens, source);
+        let items = parser.parse_program().unwrap();
+        run_concurrency_gate(&items)
+    }
+
+    #[test]
+    fn disjoint_array_ranges_are_eligible_and_require_classification() {
+        let source = |async_kw: &str| {
+            format!(
+                "let acc: Int[16];\n\
+                 {async_kw}node a [true][true] {{ foreach i in 0..8 {{ acc[i] = 1; }}; term; }};\n\
+                 {async_kw}node b [true][true] {{ foreach i in 8..16 {{ acc[i] = 2; }}; term; }};"
+            )
+        };
+        let errors = run_source(&source(""));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("can fire together"), "{errors:?}");
+        let classified = run_source(&source("async "));
+        assert!(classified.is_empty(), "{classified:?}");
+    }
+
+    #[test]
+    fn overlapping_array_ranges_remain_a_dependency_not_an_eligible_pair() {
+        let errors = run_source(
+            "let acc: Int[16];\n\
+             node a [true][true] { foreach i in 0..8 { acc[i] = 1; }; term; };\n\
+             node b [true][true] { foreach i in 4..12 { acc[i] = 2; }; term; };",
+        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }
 
