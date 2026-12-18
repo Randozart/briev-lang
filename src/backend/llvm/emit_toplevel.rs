@@ -5195,10 +5195,15 @@ impl LlvmBackend {
                 let slot = self.fun.next_reg_with_prefix("esrt");
                 if self.ctx.defn_sret.contains(&callee) {
                     let words = self.enum_image_words_for_defn(&callee);
-                    writeln!(out, "  {} = alloca i64, i64 {}", slot, words).ok();
+                    writeln!(
+                        out,
+                        "  {} = alloca {}, {} {}",
+                        slot, BOXED_WORD, BOXED_WORD, words
+                    )
+                    .ok();
                 } else {
                     let bytes = self.object_image_bytes_for_defn(&callee);
-                    writeln!(out, "  {} = alloca i8, i64 {}", slot, bytes).ok();
+                    writeln!(out, "  {} = alloca i8, {} {}", slot, BOXED_WORD, bytes).ok();
                 }
                 slots.push(slot);
             }
