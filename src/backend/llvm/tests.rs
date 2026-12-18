@@ -13361,7 +13361,7 @@ fn test_expression_match_statement_preserves_arm_guards() {
     let TopLevel::Transaction(txn) = &mut program[0] else {
         panic!("expected transaction");
     };
-    txn.body = vec![Statement::Expression(Box::new(Expr::Match(
+    txn.body = vec![Statement::Expression(Expr::Match(
         Box::new(Expr::Identifier("op".to_string())),
         vec![
             MatchArm {
@@ -13375,7 +13375,7 @@ fn test_expression_match_statement_preserves_arm_guards() {
                 body: Box::new(Expr::Decimal(0)),
             },
         ],
-    )))];
+    ))];
     let mut backend = LlvmBackend::new().with_force_emit_all(true);
     let output = backend.generate(&program, None);
     assert!(
