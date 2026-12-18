@@ -10487,21 +10487,24 @@ impl LlvmBackend {
                 return slot.clone();
             }
         }
+        // 2026-12-18: a BOXED enum-returning function that returns an
+        // sret callee must return a heap box, not a pointer into its own
+        // frame. This escape check must precede entry-slot pooling:
+        // otherwise the pooled alloca becomes the returned handle and
+        // dangles after return (host_ipv4 -> parse_dotted_quad in the HTTP
+        // client). Sret functions use %enum_out above.
+        if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
+            let slot = self.fun.next_reg_with_prefix("esrt");
+            let words = self.enum_image_words_for_defn(name);
+            writeln!(out, "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})", words * 8).ok();
+            return slot;
+        }
         if let Some(slot) = self.take_sret_entry_slot(name) {
             return slot;
         }
         let slot = self.fun.next_reg_with_prefix("esrt");
         let words = self.enum_image_words_for_defn(name);
-        // 2026-10-25: a BOXED enum-returning function that returns
-        // an sret callee must return a heap box, not a pointer into
-        // its own frame. The slot becomes the returned handle; an
-        // alloca here dangled after return (JSON parse_number via
-        // json_value_depth). Sret functions use %enum_out above.
-        if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
-            writeln!(out, "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})", words * 8).ok();
-        } else {
-            writeln!(out, "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}").ok();
-        }
+        writeln!(out, "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}").ok();
         slot
     }
 
@@ -10626,8 +10629,10 @@ impl LlvmBackend {
             }
             if takes_object_sret {
                 let slot = self
-                    .take_sret_entry_slot(name)
-                    .or_else(|| self.fun.object_sret_call_slot.clone())
+                    .fun
+                    .object_sret_call_slot
+                    .clone()
+                    .or_else(|| self.take_sret_entry_slot(name))
                     .unwrap_or_else(|| {
                         let slot = self.fun.next_reg_with_prefix("osrt");
                         let bytes = self.object_image_bytes_for_defn(name);

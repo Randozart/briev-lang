@@ -107,3 +107,21 @@ those bindings fresh. Reassigned mutable literal accumulators keep their
 static initializer so path-dependent ownership stays conservative. The
 `string_concat_probe` skeleton and `storage_class_reflection` suite pin both
 halves.
+
+### Follow-up exposed by the quick gate: escaping sret results stay heap-owned
+
+The first complete quick-gate run after the GAP-08 pooling change hung in
+`daily_use_smoke::tier1_corpus_compiles_links_and_runs`: `http_client_smoke`
+segfaulted after `host_ipv4("127.0.0.1")` returned. `parse_dotted_quad` returns
+`Result<Int, String>` through a hidden sret slot, while `host_ipv4` is boxed
+and returns that call directly. The entry-slot pool was consulted before the
+existing boxed-enum-return escape rule, so `host_ipv4` returned a pointer into
+its own frame and later reads hit a corrupted `Result`.
+
+The destination resolver now keeps the boxed-return heap path ahead of entry
+slot pooling; object-sret bound slots also retain precedence over pooled slots.
+Regression:
+`test_boxed_enum_return_delegation_does_not_return_pooled_stack_slot` in
+`src/backend/llvm/tests.rs` pins that the sret leaf receives heap storage in a
+boxed wrapper. The tier-1 corpus (160 program fixtures, 160 golden pins) and
+`wasm32_parity` (9 tests) pass after the fix.

@@ -20311,10 +20311,11 @@ instructions:
    `hir::tail_calls` now treat explicit `term` exits in the arms (and guards)
    as tail positions without treating a discarded bare arm value as one.
 2. Nested/loop-local sret call result slots were emitted as inline allocas.
-   On wasm that decrements the stack pointer every iteration. All sret call
-   sites now receive entry-block slots shared by the body prologue (defn,
-   callable txn, reactive txn, and fused bodies), so loop iterations reuse
-   fixed storage.
+   On wasm that decrements the stack pointer every iteration. Non-escaping
+   sret call sites now receive entry-block slots shared by the body prologue
+   (defn, callable txn, reactive txn, and fused bodies), so loop iterations
+   reuse fixed storage. Escaping boxed-enum returns stay heap-owned; see the
+   follow-up entry below.
 
 Regression: `tests/wasm32_parity.rs` parses a canonical 512-instruction
 project on webstack, exercises a 50,000-step statement-match tail loop, and
@@ -20365,3 +20366,17 @@ static initializer (the path-dependent ownership tests depend on that).
 Regression: `literal_binding_is_heap_materialised` in
 `tests/storage_class_reflection.rs`; `string_concat_probe` pins the emitted
 copy/adopt/free sequence.
+
+## 2026-12-18 — pooled sret slot escaped a boxed enum return
+
+Entry-slot pooling initially ran before the existing boxed-enum-return escape
+rule. A boxed enum-returning defn that returned an sret callee directly (for
+example `host_ipv4` -> `parse_dotted_quad` in `std/net/http_client.bv`)
+therefore returned a pointer into its own stack frame. Later reads saw a
+corrupted `Result`, and `http_client_smoke` segfaulted.
+
+Entry-slot pooling now applies only to non-escaping results; a boxed enum
+return allocates its result slot on the heap first. Bound object-sret
+destinations also keep precedence over pooled slots. Regression:
+`test_boxed_enum_return_delegation_does_not_return_pooled_stack_slot` in
+`src/backend/llvm/tests.rs`; the tier-1 corpus and wasm32 parity suite pass.
