@@ -132,7 +132,7 @@ would break every supervisor.
 | Keyword | Meaning |
 |---|---|
 | `match` | Pattern match |
-| `foreach` | Iteration — paren form `foreach (x in list)` deprecated (§13) |
+| `foreach` | Iteration — paren form `foreach (x in list)` deprecated (§13); integer-bound shorthand `foreach i in n` desugars to `0..n` at elaboration (SPEC §11.4) |
 | `parallel` | Standalone iteration licence (`parallel item in list { ... }`): proven independent maps get LLVM loop/access-group metadata; float folds get reassociation |
 | `break` | Exit nearest foreach |
 | `hold` | Static obligation law (`hold G { facts }`); `obj`/`type` bodies and top level; `hold G { … } through Type;` for a conditional mechanism |
