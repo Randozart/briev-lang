@@ -125,3 +125,12 @@ Regression:
 `src/backend/llvm/tests.rs` pins that the sret leaf receives heap storage in a
 boxed wrapper. The tier-1 corpus (160 program fixtures, 160 golden pins) and
 `wasm32_parity` (9 tests) pass after the fix.
+
+Final clean verification at `6918fefd4`:
+
+- `bash scripts/gate.sh quick` — pass, 4592/4592 tests; manifest
+  `target/gate-results/20261218T113240Z-d54f6b3356b5/manifest.json`.
+- `cargo nextest run -p briev-compiler --lib -E 'test(~conformance_sweep)' --no-tests fail`
+  — 1 passed.
+- `BRIEVC=$PWD/target/release/brievc cargo test --release --test wasm32_parity -- --nocapture`
+  — 9 passed.
