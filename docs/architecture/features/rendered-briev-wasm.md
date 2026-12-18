@@ -362,10 +362,39 @@ For a `.bv` file `logic.bv` compiled with `--backend webstack`:
 | `LlvmBackend` (wasm32) | WASM binary codegen with pointer width handling | The main codegen path — `.bv`/`.rbv` logic → WASM |
 | `ViewCompiler` | HTML b-* directive parsing → `Vec<Binding>` | Unchanged — feeds binding table to shim generator |
 | `RbvFile::parse()` | .rbv parsing → briev_source + view_html + style_css | Unchanged — entry point for .rbv compilation |
+| `rbv::markdown` (#269) | Build-time `b-markdown` protection, rendering, URL rebasing and heading IDs | Placeholder boundary before `ViewCompiler`; substituted after bindings |
 | `GlueEngine` (src/glue/) | Protocol-based FFI bridge generation | Extended with `[web]` target in `lib/glue.toml` |
 | `Metropipe` (src/ffi/) | Shared memory IPC code generation | Not used — WASM linear memory replaces it for web |
 | `WebstackGenerator` (old) | TS App class emitter | **Replaced** — no longer generates TypeScript |
 | `WebstackOutput` | TS + Rust + JS glue strings | **Replaced** — output is `.wasm` + `.mjs` + `.d.ts` + `.css` |
+
+## Build-Time Markdown Inclusion (#269)
+
+`b-markdown` is an RBV build directive, not a browser runtime feature. The
+implementation lives in `src/rbv/markdown.rs` and follows a placeholder
+boundary:
+
+1. After imports and typing settle, `protect_markdown_views` scans the root
+   `<view>` and every `RenderBlock` (using each fragment's originating
+   `source_path`). It validates that the element is empty, removes the
+   build-only `b-markdown` and `b-markdown-prefix` attributes, and places a
+   unique inert HTML comment in the element.
+2. Component expansion and `ViewCompiler` run over the protected markup. The
+   placeholder is invisible to directive and component scanners, so generated
+   Markdown can never create bindings or mounts.
+3. After `ViewCompiler` has injected authored IDs and extracted bindings,
+   `MarkdownContext::render_pending` renders each include with `pulldown-cmark`
+   events, checks page-wide heading-ID uniqueness, and substitutes the HTML.
+
+The renderer transforms raw-HTML events into escaped text and validates link
+and image destinations before emission. Relative paths resolve from the
+Markdown source and are rebased against the output document's directory.
+Heading fragments use slugified Unicode heading text and respect
+`b-markdown-prefix`; matching same-document links receive the same prefix.
+Build reports carry canonical Markdown paths back to `brievc watch`, which
+rebuilds only pages whose dependency set contains a changed file. `pulldown-cmark`
+supplies CommonMark parsing only; no Markdown parser or generated renderer is
+shipped to the browser.
 
 ## Backward Compatibility
 
@@ -378,6 +407,7 @@ Existing `.rbv` files using the old format (`<script type="briev">` wrapper, vie
 
 - `docs/plans/2026-07-26-rendered-briev-webstack-v2.md` — Implementation plan
 - `src/view_compiler.rs` — View directive parsing (unchanged)
-- `src/rbv.rs` — `.rbv` file parser (unchanged)
+- `src/rbv.rs` — `.rbv` file parser (unchanged entry point)
+- `src/rbv/markdown.rs` — build-time Markdown inclusion (#269)
 - `src/glue/web_generator.rs` — (NEW) JS shim generator
 - `lib/glue.toml` — Target registry, updated with `[web]` entry

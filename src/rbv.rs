@@ -26,6 +26,7 @@ use thiserror::Error;
 use crate::lexer::{Token, lex_location, render_markup_end, render_name_spelling, render_tag_len};
 
 mod head;
+pub mod markdown;
 pub use head::DocumentHead;
 
 #[derive(Error, Debug)]

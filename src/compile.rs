@@ -256,15 +256,111 @@ fn abv_compiler(host: BuildOptions, check: bool) -> Box<CompileAbv> {
         };
         let mut artifact = None;
         briev_compiler::config_tuning::with_module_ir_lowering(|| {
-            compile_program(file_path, &source, &opts, Some(&mut artifact), check)
+            compile_program(file_path, &source, &opts, Some(&mut artifact), check, None)
         })
         .map_err(|e| format!("accelerated module '{}': {e}", path.display()))?;
         artifact.ok_or_else(|| format!("accelerated module '{}' emitted no runner", path.display()))
     })
 }
 
+/// Facts discovered while compiling a page that callers outside the compiler
+/// need for incremental workflows. Markdown dependencies are canonical file
+/// paths read by `b-markdown` during this build.
+#[derive(Debug, Clone, Default)]
+pub struct BuildReport {
+    pub markdown_dependencies: Vec<PathBuf>,
+}
+
+/// Locate the exact source position of one view fragment inside its authored
+/// RBV file. The parser trims section bodies; searching from the containing
+/// declaration preserves the line/column of the first markup byte.
+fn markdown_view_origin(
+    file: &Path,
+    source: &str,
+    view_html: &str,
+    search_from: usize,
+    fallback_line: usize,
+) -> briev_compiler::rbv::markdown::ViewOrigin {
+    let offset = source
+        .get(search_from..)
+        .and_then(|tail| tail.find(view_html))
+        .map(|found| search_from + found)
+        .or_else(|| source.find(view_html))
+        .unwrap_or(0);
+    let line = 1 + source[..offset]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    let column = source[..offset]
+        .rfind('\n')
+        .map(|newline| source[newline + 1..offset].chars().count() + 1)
+        .unwrap_or_else(|| source[..offset].chars().count() + 1);
+    briev_compiler::rbv::markdown::ViewOrigin::new(
+        file,
+        if offset == 0 && !view_html.is_empty() {
+            fallback_line
+        } else {
+            line
+        },
+        column,
+    )
+}
+
+/// Protect every `b-markdown` element in the root view and in render
+/// fragments before component expansion and `ViewCompiler` discovery.
+fn protect_markdown_views(
+    preprocessed: &mut briev_compiler::pipeline::PreprocessedSource,
+    items: &mut [TopLevel],
+    root_file: &str,
+    root_source: &str,
+    context: &mut briev_compiler::rbv::markdown::MarkdownContext,
+) -> Result<(), String> {
+    if let Some(root_view) = preprocessed.view_html.clone() {
+        let origin = markdown_view_origin(Path::new(root_file), root_source, &root_view, 0, 1);
+        preprocessed.view_html = Some(context.protect_html(&root_view, &origin)?);
+    }
+    for item in items.iter_mut() {
+        let TopLevel::RenderBlock(render) = item else {
+            continue;
+        };
+        if !render.view_html.contains("b-markdown") {
+            continue;
+        }
+        let source_path = render
+            .source_path
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(root_file));
+        let source = if source_path == Path::new(root_file) {
+            root_source.to_string()
+        } else {
+            std::fs::read_to_string(&source_path).unwrap_or_default()
+        };
+        let search_from = render.span.map(|span| span.start).unwrap_or(0);
+        let fallback_line = render.span.map(|span| span.line).unwrap_or(1);
+        let origin = markdown_view_origin(
+            &source_path,
+            &source,
+            &render.view_html,
+            search_from,
+            fallback_line,
+        );
+        render.view_html = context.protect_html(&render.view_html, &origin)?;
+    }
+    Ok(())
+}
+
 pub fn compile_source(file_path: &str, source: &str, opts: &BuildOptions) -> Result<(), String> {
-    compile_program(file_path, source, opts, None, false)
+    compile_program(file_path, source, opts, None, false, None)
+}
+
+pub fn compile_source_with_report(
+    file_path: &str,
+    source: &str,
+    opts: &BuildOptions,
+) -> Result<BuildReport, String> {
+    let mut report = BuildReport::default();
+    compile_program(file_path, source, opts, None, false, Some(&mut report))?;
+    Ok(report)
 }
 
 fn compile_program(
@@ -273,6 +369,7 @@ fn compile_program(
     opts: &BuildOptions,
     mut capture_abv: Option<&mut Option<RunnerArtifact>>,
     read_only: bool,
+    mut build_report: Option<&mut BuildReport>,
 ) -> Result<(), String> {
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).
@@ -297,6 +394,9 @@ fn compile_program(
                 .and_then(|t| briev_compiler::config_tuning::target_settings_for(&t).isr_mechanism)
         });
     let late_isr_mechanism = check_isr_mechanism.clone();
+    // Keep the authored root text for view-origin diagnostics; `source` below
+    // is the prelexed Briev-only text with RBV markup masked.
+    let original_source = source.to_string();
     let prepared = briev_compiler::pipeline::prepare_frontend(
         file_path,
         source,
@@ -318,7 +418,7 @@ fn compile_program(
         universe,
         plugins,
         resolver,
-        preprocessed,
+        mut preprocessed,
         source,
         pre_macro_items,
         root_facts,
@@ -662,7 +762,25 @@ fn compile_program(
     let mut top_level_variants: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut init_roots: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut markdown_context: Option<
+        (briev_compiler::rbv::markdown::MarkdownContext, PathBuf),
+    > = None;
     if opts.backend == BackendKind::Webstack {
+        let markdown_output = determine_out_path(file_path, opts.out_dir.as_deref())?;
+        let output_dir = Path::new(&markdown_output)
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let mut context = briev_compiler::rbv::markdown::MarkdownContext::new();
+        protect_markdown_views(
+            &mut preprocessed,
+            &mut items,
+            file_path,
+            &original_source,
+            &mut context,
+        )?;
+        markdown_context = Some((context, output_dir));
         let view_html = effective_view_html(opts, &preprocessed, &items).unwrap_or_default();
         match briev_compiler::analysis::component_instances::expand_component_instances(
             &mut items, &view_html, Path::new(file_path),
@@ -701,7 +819,23 @@ fn compile_program(
     };
     let view_warnings = compiled_view.warnings.clone();
     let view_bindings = compiled_view.bindings.clone();
-    let modified_view_html = compiled_view.modified_html.clone();
+    let mut markdown_dependencies = Vec::new();
+    let rendered_view_html = match (
+        markdown_context.as_ref(),
+        compiled_view.modified_html.as_ref(),
+    ) {
+        (Some((context, output_dir)), Some(html)) => {
+            let rendered = context.render_pending(html, output_dir)?;
+            markdown_dependencies = rendered.dependencies;
+            Some(rendered.html)
+        }
+        _ => None,
+    };
+    if let Some(report) = build_report.as_deref_mut() {
+        report.markdown_dependencies = markdown_dependencies;
+    }
+    let modified_view_html =
+        rendered_view_html.or_else(|| compiled_view.modified_html.clone());
     let collection_iterables = compiled_view.collection_iterables.clone();
     let collection_string_iterables = compiled_view.collection_string_iterables.clone();
     let collection_struct_iterables = compiled_view.collection_struct_iterables.clone();

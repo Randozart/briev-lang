@@ -7,7 +7,7 @@ mod compile;
 mod deps;
 mod test_runner;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -1944,9 +1944,10 @@ fn run_watch(args: &[String]) -> Result<(), String> {
         .collect();
     pages.sort_by(|(k1, _), (k2, _)| k1.cmp(k2));
 
-    // Initial build + nav.
-    let built = built_pages(dir_path, &pages, split)?;
-    write_nav_into(dir_path, &built)?;
+    // Initial build + nav. Markdown inputs become explicit page dependencies
+    // for the watch loop (including files outside the project tree).
+    let built = build_pages_with_deps(dir_path, &pages, split)?;
+    write_nav_into(dir_path, &page_pairs(&built))?;
     println!("built {} page(s)", built.len());
 
     if once {
@@ -1954,17 +1955,30 @@ fn run_watch(args: &[String]) -> Result<(), String> {
     }
 
     // Watch loop: rebuild on change, debounced (300 ms).
-    run_watch_loop(dir_path, &pages, split)
+    run_watch_loop(dir_path, &pages, split, &built)
 }
 
-/// 2026-10-08 (stabilise-for-use T3): build every page in the set (the Part 1
-/// seam) and return the (key, stem) pairs.
-fn built_pages(
+#[derive(Debug, Clone)]
+struct BuiltPage {
+    key: String,
+    stem: String,
+    dependencies: Vec<PathBuf>,
+}
+
+fn page_pairs(pages: &[BuiltPage]) -> Vec<(String, String)> {
+    pages
+        .iter()
+        .map(|page| (page.key.clone(), page.stem.clone()))
+        .collect()
+}
+
+/// Build every page in the set and retain each page's Markdown dependencies.
+fn build_pages_with_deps(
     dir_path: &std::path::Path,
     pages: &[(String, String)],
     split: bool,
-) -> Result<Vec<(String, String)>, String> {
-    let mut built: Vec<(String, String)> = Vec::new();
+) -> Result<Vec<BuiltPage>, String> {
+    let mut built = Vec::new();
     for (key, file) in pages {
         let file_path = dir_path.join(file);
         if !file_path.exists() {
@@ -1980,12 +1994,25 @@ fn built_pages(
             .map_err(|e| format!("page '{}': {}", key, e))?;
         page_opts.split = split;
         page_opts.web_page_key = Some(key.clone());
-        compile::compile_source(&file_path.to_string_lossy(), &source, &page_opts)?;
+        let report = compile::compile_source_with_report(
+            &file_path.to_string_lossy(),
+            &source,
+            &page_opts,
+        )?;
         let stem = std::path::Path::new(file)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| key.clone());
-        built.push((key.clone(), stem));
+        let dependencies = report
+            .markdown_dependencies
+            .into_iter()
+            .map(|path| canonical_or_self(&path))
+            .collect();
+        built.push(BuiltPage {
+            key: key.clone(),
+            stem,
+            dependencies,
+        });
     }
     Ok(built)
 }
@@ -2002,12 +2029,14 @@ fn write_nav_into(dir: &std::path::Path, built: &[(String, String)]) -> Result<(
     Ok(())
 }
 
-/// 2026-10-08 (stabilise-for-use T3): the live watch loop — poll for a changed
-/// `.rbv` / `folio.toml` and rebuild (debounced to 300 ms).
+/// 2026-10-08 (stabilise-for-use T3): the live watch loop — poll for changed
+/// `.rbv` / `folio.toml` and changed Markdown dependencies, rebuilding only
+/// the pages whose inputs changed.
 fn run_watch_loop(
     dir_path: &std::path::Path,
     pages: &[(String, String)],
     split: bool,
+    built: &[BuiltPage],
 ) -> Result<(), String> {
     let manager = briev_compiler::watch::WatchManager::new(300);
     manager
@@ -2016,89 +2045,152 @@ fn run_watch_loop(
     println!("watching {} — press Ctrl-C to stop", dir_path.display());
 
     let nav_html_path = dir_path.join("nav.html");
+    let mut dependency_map = dependency_map(built);
     let mut last_build_time = std::time::SystemTime::now();
     let mut last_build_attempt = std::time::Instant::now();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        if let Some(changed) = find_changed_rbv(dir_path, &last_build_time) {
-            if last_build_attempt.elapsed() >= std::time::Duration::from_millis(300) {
-                rebuild_and_write_nav(dir_path, pages, split, &nav_html_path, &mut last_build_time);
-                last_build_attempt = std::time::Instant::now();
-            }
-            println!("change detected ({})", changed.display());
+        let changed = find_changed_files(dir_path, &dependency_map, &last_build_time);
+        if changed.is_empty() {
+            continue;
         }
+        if last_build_attempt.elapsed() < std::time::Duration::from_millis(300) {
+            continue;
+        }
+        let targets = affected_page_keys(&changed, pages, &dependency_map);
+        for path in &changed {
+            println!("change detected ({})", path.display());
+        }
+        rebuild_selected_pages(
+            dir_path,
+            pages,
+            split,
+            &targets,
+            &mut dependency_map,
+            &nav_html_path,
+        );
+        last_build_time = std::time::SystemTime::now();
+        last_build_attempt = std::time::Instant::now();
     }
 }
 
-/// 2026-10-08 (stabilise-for-use T3): rebuild the page set + rewrite the nav.
-/// The nav.json path is derived from `dir_path` (nav.json lives beside nav.html).
-fn rebuild_and_write_nav(
+fn dependency_map(built: &[BuiltPage]) -> HashMap<String, Vec<PathBuf>> {
+    built
+        .iter()
+        .map(|page| (page.key.clone(), page.dependencies.clone()))
+        .collect()
+}
+
+fn affected_page_keys(
+    changed: &[PathBuf],
+    pages: &[(String, String)],
+    dependencies: &HashMap<String, Vec<PathBuf>>,
+) -> Vec<String> {
+    let full_rebuild = changed.iter().any(|path| {
+        path.extension().and_then(|e| e.to_str()) == Some("rbv")
+            || path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name == "folio.toml")
+    });
+    if full_rebuild {
+        return pages.iter().map(|(key, _)| key.clone()).collect();
+    }
+    let changed: HashSet<_> = changed
+        .iter()
+        .map(|path| canonical_or_self(path))
+        .collect();
+    let mut targets = Vec::new();
+    for (key, _) in pages {
+        if dependencies
+            .get(key)
+            .is_some_and(|deps| deps.iter().any(|dep| changed.contains(dep)))
+        {
+            targets.push(key.clone());
+        }
+    }
+    targets
+}
+
+fn rebuild_selected_pages(
     dir_path: &std::path::Path,
     pages: &[(String, String)],
     split: bool,
+    targets: &[String],
+    dependency_map: &mut HashMap<String, Vec<PathBuf>>,
     nav_html_path: &std::path::Path,
-    last_build_time: &mut std::time::SystemTime,
 ) {
-    let nav_json_path = dir_path.join("nav.json");
-    match built_pages(dir_path, pages, split) {
+    if targets.is_empty() {
+        return;
+    }
+    let wanted: HashSet<_> = targets.iter().cloned().collect();
+    let subset: Vec<(String, String)> = pages
+        .iter()
+        .filter(|(key, _)| wanted.contains(key))
+        .cloned()
+        .collect();
+    match build_pages_with_deps(dir_path, &subset, split) {
         Ok(built) => {
-            let _ = std::fs::write(&nav_json_path, render_nav_json(&built));
-            let _ = std::fs::write(nav_html_path, render_nav_html(&built));
+            for page in &built {
+                dependency_map.insert(page.key.clone(), page.dependencies.clone());
+            }
+            let all_pairs = pages.to_vec();
+            let _ = std::fs::write(dir_path.join("nav.json"), render_nav_json(&all_pairs));
+            let _ = std::fs::write(nav_html_path, render_nav_html(&all_pairs));
             println!("rebuilt {} page(s)", built.len());
         }
-        Err(e) => {
-            eprintln!("rebuild failed: {}", e);
-        }
+        Err(error) => eprintln!("rebuild failed: {}", error),
     }
-    *last_build_time = std::time::SystemTime::now();
 }
 
-/// 2026-10-08 (stabilise-for-use T3): find the most recently modified `.rbv`
-/// (or `folio.toml`) under `dir` that changed after `since`. None if no file
-/// changed. Used by the `brievc watch` loop to detect edits.
-fn find_changed_rbv(
+/// Find changed project inputs (`.rbv`, `.md`, `folio.toml`) and changed
+/// Markdown dependencies outside the project tree. Returns every changed path
+/// in deterministic order.
+fn find_changed_files(
     dir: &std::path::Path,
+    dependencies: &HashMap<String, Vec<PathBuf>>,
     since: &std::time::SystemTime,
-) -> Option<std::path::PathBuf> {
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    walk_rbv(dir, &mut newest);
-    newest.and_then(
-        |(mtime, path)| {
-            if mtime > *since { Some(path) } else { None }
-        },
-    )
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    walk_watchable(dir, &mut candidates);
+    for deps in dependencies.values() {
+        candidates.extend(deps.iter().cloned());
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates
+        .into_iter()
+        .filter(|path| path_modified(path).is_some_and(|mtime| mtime > *since))
+        .collect()
 }
 
-/// 2026-10-08 (stabilise-for-use T3): recursively find `.rbv` + `folio.toml`
-/// files, tracking the one with the newest mtime.
-fn walk_rbv(
-    dir: &std::path::Path,
-    newest: &mut Option<(std::time::SystemTime, std::path::PathBuf)>,
-) {
+/// Recursively find `.rbv`, `.md` and `folio.toml` files.
+fn walk_watchable(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in rd.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            walk_rbv(&path, newest);
+            walk_watchable(&path, out);
             continue;
         }
-        if !is_watchable(&path) {
-            continue;
-        }
-        if let Some(mtime) = path_modified(&path) {
-            if newest.is_none() || mtime > newest.as_ref().unwrap().0 {
-                *newest = Some((mtime, path));
-            }
+        if is_watchable(&path) {
+            out.push(path);
         }
     }
 }
 
-/// 2026-10-08 (stabilise-for-use T3): true for a `.rbv` or `folio.toml` file.
+/// True for an input the project watch loop observes.
 fn is_watchable(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("rbv")
-        || path.file_name().and_then(|n| n.to_str()) == Some("folio.toml")
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("rbv" | "md")
+    ) || path.file_name().and_then(|n| n.to_str()) == Some("folio.toml")
+}
+
+fn canonical_or_self(path: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// 2026-10-08 (stabilise-for-use T3): a file's mtime, if it can be read.
@@ -3201,4 +3293,46 @@ fn run_install_highlighter(args: &[String]) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+
+#[cfg(test)]
+mod markdown_watch_tests {
+    use super::*;
+
+    #[test]
+    fn markdown_change_selects_only_dependent_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared.md");
+        let unrelated = dir.path().join("unrelated.md");
+        std::fs::write(&shared, "# Shared\n").unwrap();
+        std::fs::write(&unrelated, "# Unrelated\n").unwrap();
+        let pages = vec![
+            ("a".to_string(), "a.rbv".to_string()),
+            ("b".to_string(), "b.rbv".to_string()),
+        ];
+        let deps = HashMap::from([
+            ("a".to_string(), vec![canonical_or_self(&shared)]),
+            ("b".to_string(), vec![canonical_or_self(&unrelated)]),
+        ]);
+        let changed = vec![shared];
+        assert_eq!(
+            affected_page_keys(&changed, &pages, &deps),
+            vec!["a".to_string()]
+        );
+    }
+
+    #[test]
+    fn rbv_change_selects_every_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let changed = vec![dir.path().join("a.rbv")];
+        let pages = vec![
+            ("a".to_string(), "a.rbv".to_string()),
+            ("b".to_string(), "b.rbv".to_string()),
+        ];
+        assert_eq!(
+            affected_page_keys(&changed, &pages, &HashMap::new()),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
 }

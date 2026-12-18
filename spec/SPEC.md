@@ -5551,29 +5551,50 @@ The compiler resolves `b-bind:value`'s writer at build time: the target must be 
 
 #### Markdown inclusion
 
-**Planned (#269).** `b-markdown` fills an empty view element at build time.
-Its value is a literal local file path relative to the containing RBV
-source, with an optional heading fragment. A fragment selects the heading
-and its section through the next heading of equal or higher rank.
+`b-markdown` fills an empty view element at build time. Its value is a
+literal local file path relative to the containing RBV source, with an
+optional heading fragment. A fragment selects the heading and its section
+through the next heading of equal or higher rank. Build-only attributes are
+removed from the emitted element; the build inserts the rendered HTML inside
+it. Self-closing elements are filled as paired elements.
 
 ```html
 <section b-markdown="../learn-briev/02-contracts.md"></section>
+<section b-markdown="../learn-briev/02-contracts.md#contracts"
+         b-markdown-prefix="lesson"></section>
 ```
 
-The build tracks included files as dependencies and reports missing files
-or headings at the referring directive. Rendering preserves Unicode,
-generates stable heading IDs, and supports tables, lists, relative links,
-and fenced code in the initial HTML. The renderer escapes raw HTML and
-preserves code literally. Generated content supplies inert document markup
-and is excluded from directive discovery. Colliding heading IDs produce a
-diagnostic. An explicit prefix can give repeated content distinct IDs.
+Markdown is rendered to initial HTML at build time; the page carries no
+browser-side Markdown parser. The build supports CommonMark plus tables,
+strikethrough and task lists. Headings receive stable anchors derived from
+their text (lowercase Unicode letters and digits separated by single
+hyphens). `b-markdown-prefix`, when present, is an explicit identifier prefix
+for every generated anchor in that include. Heading IDs are unique across the
+final page; a collision is an error, and distinct prefixes let repeated
+content coexist.
 
-Relative references inside an include resolve from the Markdown file. A
-standalone build rebases local links to its output document. In publish
-mode, the tool uses the declared destination map and diagnoses local
-references with no published destination. The renderer validates URL
-schemes before emitting links and images. Authored reactive bindings beside
-the included content retain their normal behavior.
+Rendering preserves literal text, Unicode, braces and operators. Raw HTML in
+Markdown is escaped and displayed as text; fenced and inline code are escaped
+literally. Generated content is inert document markup and is excluded from
+RBV directive and component discovery, so Markdown examples that mention
+`b-text`, `b-trigger` or component tags never create bindings. Authored
+reactive bindings beside the included content retain their normal behavior.
+
+Relative links and images inside an include resolve from the Markdown file's
+directory and are rebased to the emitted HTML document for a standalone
+build. Allowed URL schemes are `http`, `https`, `mailto` and `tel`; other
+schemes, including `javascript:` and `data:`, are diagnosed before emission.
+A fragment-only link matching a heading in the same include is rewritten to
+that heading's generated ID, including its explicit prefix. A malformed,
+remote, absolute, missing or unreadable include reports an error at the
+referring RBV file, line and column; an unknown heading fragment reports the
+same location and the missing fragment.
+
+Each successful build records included Markdown files as dependencies.
+`brievc watch` rebuilds the dependent page or pages when a recorded Markdown
+file changes, including files outside the project directory. Static
+publication uses the recorded source origins and its declared destination map
+for local references when publication is enabled.
 
 ### 21.5 View expressions
 
