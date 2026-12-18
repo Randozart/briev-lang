@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-18T08:51:59+01:00"
 timezone: "Europe/Amsterdam"
-status: "active"
+status: "done"
 baseline_commit: "e9b25180893c9f459495f576721776b9a25d1ed3"
 supersedes: []
 superseded_by: []
@@ -152,3 +152,23 @@ result through the `%state` pointer.
 Regression:
 `test_non_self_call_to_tail_recursive_sret_keeps_prefix_order` in
 `src/backend/llvm/tests.rs`.
+
+### Final verification at `ac9c94fb5`
+
+- `cargo build --release --bin brievc` — passed.
+- `BRIEVC=$PWD/target/release/brievc cargo test --release --test wasm32_parity -- --nocapture`
+  — 9 passed.
+- `cargo test --test ir_skeleton -- --nocapture` — 3 passed (21 fixtures).
+- `cargo nextest run -p briev-compiler --lib -E 'test(~conformance_sweep)' --no-tests fail`
+  — 1 passed.
+- `bash scripts/gate.sh quick` — pass, 4593/4593 tests; manifest
+  `target/gate-results/20261218T132425Z-bd632184839e/manifest.json`.
+- `praetor validate --warn --target tests` — passed. `src/backend/llvm` still
+  reports its pre-existing complexity diagnostics (notably `finish_user_call` at
+  `emit_expr.rs:10511`); the new regression test reports no diagnostics.
+- No push performed.
+
+### Change history
+
+- 2026-12-18T08:51:59+01:00 — Plan created before compiler edits.
+- 2026-12-18T14:34:22+01:00 — GAP-07/08/09 and hoisted-sret prefix-order fix verified; plan completed.
