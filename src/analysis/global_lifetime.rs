@@ -87,11 +87,14 @@ pub fn analyze(
     // from SCHEDULING (the user manages them), but they are still checked for
     // the unsound-free error arm (a FreeHint on a non-foldable last consumer
     // is a direct compile error).
-    let all_heap_backed: Vec<String> = field_initializers
+    let mut all_heap_backed: Vec<String> = field_initializers
         .iter()
         .filter(|(_, init)| contains_heap_alloc(init))
         .map(|(name, _)| name.clone())
         .collect();
+    // 2026-12-18: field_initializers is a HashMap; sort before deriving
+    // fallbacks/errors so AST/HIR summaries and diagnostics are deterministic.
+    all_heap_backed.sort();
     let heap_backed: Vec<String> = all_heap_backed
         .iter()
         .filter(|name| !manually_freed.contains(name.as_str()))
@@ -202,10 +205,11 @@ pub fn analyze(
     // 2026-08-01 (Phase 5): redundant-`keep` — a kept field the scheduler
     // does not schedule is a warning (the existing `kept` set above).
     let scheduled: HashSet<String> = free_after.values().flatten().cloned().collect();
-    let redundant_keeps: Vec<String> = kept
+    let mut redundant_keeps: Vec<String> = kept
         .into_iter()
         .filter(|k| !scheduled.contains(k))
         .collect();
+    redundant_keeps.sort();
     GlobalLifetime {
         free_after,
         redundant_keeps,
