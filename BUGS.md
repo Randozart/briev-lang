@@ -20284,3 +20284,69 @@ Pointer offset intrinsics were counted as fresh allocation sites. This
 introduced reclamation frames into read-only accessors. The AST and HIR
 walkers now carry base provenance for offsets and refuse exact-address
 ownership transfer for a potentially interior result.
+
+## 2026-12-18 — webstack String→Int truncates at 32 bits (GAP-07)
+
+`lib/std/cast_portable.bv` clamped decimal parsing against the native
+`I64_MAX`/`I64_MIN` constants. On webstack `Int` is 32 bits, so the constants
+truncated and the digit-limit arithmetic produced `-1` from `"9"` onward.
+The portable lane now derives the target positive `Int` limit by doubling
+until signed wrap reaches the sign bit, and clamps at that target minimum.
+The native `cast_lanes` lane is unchanged (its target is 64-bit), while the
+`.rbv` prelude-web path is covered by `tests/fixtures/webstack/string_to_int_i32.rbv`.
+
+Regression: `webstack_string_to_int_uses_target_width_bounds` in
+`tests/wasm32_parity.rs` verifies `"0"`, `"9"`, multi-digit values, signs,
+`INT32_MAX`, `INT32_MIN`, and saturation.
+
+## 2026-12-18 — wasm JSON parser stack exhaustion and unhoisted sret slots (GAP-08)
+
+Two independent codegen defects combined to trap Chromium near 254 project
+instructions:
+
+1. `match` is lowered as `Statement::Expression(Expr::Match)`. The tail
+   analysis only inspected the final statement of a block, so the JSON core's
+   explicit `term` exits inside a statement-level match were not counted as
+   tail edges and `json_parse_core` was left recursive. AST, HIR, and
+   `hir::tail_calls` now treat explicit `term` exits in the arms (and guards)
+   as tail positions without treating a discarded bare arm value as one.
+2. Nested/loop-local sret call result slots were emitted as inline allocas.
+   On wasm that decrements the stack pointer every iteration. All sret call
+   sites now receive entry-block slots shared by the body prologue (defn,
+   callable txn, reactive txn, and fused bodies), so loop iterations reuse
+   fixed storage.
+
+Regression: `tests/wasm32_parity.rs` parses a canonical 512-instruction
+project on webstack, exercises a 50,000-step statement-match tail loop, and
+calls an sret helper from a 20,000-step tail loop. `json_parse_core` now has
+zero recursive self-calls and all 23 parser result allocas are in its entry
+block.
+
+## 2026-12-18 — wasm transaction/struct ABI boundaries (GAP-09)
+
+Three separate lowered-ABI failures were observed while integrating AssemBLOCK
+SAVE-002:
+
+- Callable txns and fused emitters reset only a subset of per-function caches.
+  In particular `let_binding_allocas` survived into the next function while
+  register numbering restarted at `%t0`, making a call result read through a
+  stale stack-alloca path (`load ptr, ptr %t0`). All function boundaries now
+  use one comprehensive `clear_locals()` reset, including `begin_function`;
+  `let_binding_allocas`, sret slots, inline-enum slots, closure/volatile state,
+  loop maps, and allocator caches cannot leak across bodies.
+- `decode_boxed_payload_word` returned raw i64 struct/enum handles without
+  recording their emitted width, and the stateless call-marshaling branch did
+  not harvest argument widths. A match-bound struct payload was therefore
+  passed to a stateless `defn`'s `ptr` parameter as an i64 register (invalid
+  LLVM). Every decoded payload now records its actual emitted width, and
+  argument widths are harvested once before both stateful and stateless
+  marshaling branches.
+- The remaining shared-root namespace collision for identical non-exported
+  helpers in two imported modules is a scoping limitation, not an ABI bug.
+  It still requires module-qualified internal symbols and is tracked separately
+  from the fixes above; AssemBLOCK keeps its `projectError` rename.
+
+Regression: `tests/wasm32_parity.rs` covers match-bound struct payload calls,
+match-tail struct returns, a callable txn after a reassigned-local defn, and a
+conditional-only transaction write. `begin_function_clears_every_local_binding_cache`
+pins the reset invariant.

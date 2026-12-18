@@ -19,3 +19,15 @@ the signature gate. Reintroduce non-capture only if a future ABI no longer
 returns or otherwise exposes the destination address.
 
 Reference: [LLVM 17 parameter attributes](https://releases.llvm.org/17.0.1/docs/LangRef.html#parameter-attributes).
+
+## 2026-12-18 — entry-block sret slots
+
+The caller-owned result slot is also a stack-discipline fact. Allocating an
+sret call's temporary slot inside a loop emitted an `alloca` in the loop body;
+on wasm that decrements `__stack_pointer` every iteration until the 64 KiB
+stack is exhausted. Every sret call site in a body now receives an entry-block
+slot from the shared body prologue (defn, callable txn, reactive txn, and
+fused bodies), and calls consume those slots in emission order. Payload
+unboxing records the actual emitted width of each result so a boxed i64
+struct/enum handle is marshaled to a `ptr` ABI explicitly rather than relying
+on an unrelated intervening harvest.

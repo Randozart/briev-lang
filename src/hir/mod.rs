@@ -315,6 +315,18 @@ defn f() -> Int { term 1; };
     }
 
     #[test]
+    fn tail_call_facts_count_statement_match_exits() {
+        let program = lower_program(&parse(
+            "enum E { A, B };\n\
+             defn f(n: Int) -> Int { let e: E = B(); match e { A => { term 0; }, B => { term f(n - 1); }, }; };\n",
+        ));
+        let facts = build_tail_call_facts(&program);
+        let callable = &facts.callables[&program.callables[0].id];
+        assert_eq!(callable.calls.len(), 1);
+        assert_eq!(callable.calls[0].args.len(), 1);
+    }
+
+    #[test]
     fn enum_constructors_and_patterns_resolve_to_candidates() {
         let program = lower_program(&parse(
             "enum Maybe { None, Some(Int) }; defn f(x: Int) -> Int { term match Some(x) { Some(n) => n, None => 0 }; };\n",

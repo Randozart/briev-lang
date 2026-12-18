@@ -9419,6 +9419,25 @@ impl LlvmBackend {
         } else {
             raw.to_string()
         };
+        // 2026-12-18 (GAP-09): every decoded payload producer records the
+        // width it ACTUALLY emitted. A static-struct/object/enum payload is a
+        // boxed i64 handle even though llvm_type(struct) is "ptr"; leaving the
+        // channel empty made a immediately-following stateless call marshal
+        // the raw i64 as `ptr`.
+        let width = if self.is_string_operand(member_ty) || self.is_blob_operand(member_ty) {
+            "ptr"
+        } else if llvm_ty == "double" {
+            "double"
+        } else if llvm_ty == "float" {
+            "float"
+        } else if llvm_ty == "i32" || self.is_protocol_member(member_ty, "Char") {
+            "i32"
+        } else if llvm_ty == "i8" || self.is_protocol_member(member_ty, "Bool") {
+            "i8"
+        } else {
+            BOXED_WORD
+        };
+        self.fun.record_value_width(name.clone(), width.to_string());
         TypedRegister {
             name,
             ty: member_ty.clone(),
@@ -10145,6 +10164,13 @@ impl LlvmBackend {
                 })
                 .collect::<Option<Vec<_>>>()?
         };
+        // 2026-12-18 (GAP-09): argument expressions have finished emitting.
+        // Harvest their widths once, before either call-marshaling branch.
+        // The stateful branch used to harvest inside its per-argument loop,
+        // while the stateless branch relied on unrelated intervening statements
+        // to populate the channel; a match-bound struct payload then reached a
+        // stateless call as `call i32 @useS(ptr %t)` with %t defined i64.
+        self.harvest_emitted_widths(out);
         // 2026-10-13 (static trait-constrained generics, SPEC §8.6, S6-M2):
         // a trait-bounded generic defn (`bump_twice<T: Counter>`) is emitted
         // ONCE type-erased, so inside its body `this: T` and a trait call on
@@ -10461,6 +10487,9 @@ impl LlvmBackend {
                 return slot.clone();
             }
         }
+        if let Some(slot) = self.take_sret_entry_slot(name) {
+            return slot;
+        }
         let slot = self.fun.next_reg_with_prefix("esrt");
         let words = self.enum_image_words_for_defn(name);
         // 2026-10-25: a BOXED enum-returning function that returns
@@ -10596,12 +10625,15 @@ impl LlvmBackend {
                 call_args.push(format!("ptr {}", p));
             }
             if takes_object_sret {
-                let slot = self.fun.object_sret_call_slot.clone().unwrap_or_else(|| {
-                    let slot = self.fun.next_reg_with_prefix("osrt");
-                    let bytes = self.object_image_bytes_for_defn(name);
-                    writeln!(out, "{}{} = alloca i8, i64 {}", indent, slot, bytes).ok();
-                    slot
-                });
+                let slot = self
+                    .take_sret_entry_slot(name)
+                    .or_else(|| self.fun.object_sret_call_slot.clone())
+                    .unwrap_or_else(|| {
+                        let slot = self.fun.next_reg_with_prefix("osrt");
+                        let bytes = self.object_image_bytes_for_defn(name);
+                        writeln!(out, "{}{} = alloca i8, i64 {}", indent, slot, bytes).ok();
+                        slot
+                    });
                 call_args.push(format!("ptr {}", slot));
             }
             if takes_sret {
@@ -10773,8 +10805,9 @@ impl LlvmBackend {
                 let actual_ty = self
                     .fun
                     .value_llvm_ty
-                    .get(&reg.name)
+                    .get_current(&reg.name)
                     .cloned()
+                    .or_else(|| self.fun.value_llvm_ty.get(&reg.name).cloned())
                     .unwrap_or_else(|| self.llvm_type(&reg.ty));
                 let expected_ty = defn_param_tys
                     .as_ref()
@@ -10784,7 +10817,7 @@ impl LlvmBackend {
                 let reg_is_ptr = self
                     .fun
                     .value_llvm_ty
-                    .get(&reg.name)
+                    .get_current(&reg.name)
                     .map(|w| w == "ptr")
                     .unwrap_or(false);
                 // 2026-11-22 (issues #153/#154/#155): see the defn-path arm

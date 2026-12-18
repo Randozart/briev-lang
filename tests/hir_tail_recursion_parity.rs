@@ -50,6 +50,19 @@ fn curated_tail_recursion_parity() {
         "defn a(n: Int) -> Int { term b(n); };\ndefn b(n: Int) -> Int { term a(n); };\ndefn c(n: Int) -> Int { term n; };",
         "mutual",
     );
+    // A statement-level match is still a tail position in both IRs.
+    assert_parity(
+        "enum E { A, B };\n\
+         defn f(n: Int) -> Int { when n <= 0 { term 0; }; let e: E = B(); match e { A => { term 99; }, B => { term f(n - 1); }, }; };",
+        "statement-match-tail",
+    );
+    // A guarded match is a tail path too; the final statement is unreachable
+    // only on that path, not at analysis time.
+    assert_parity(
+        "enum E { A, B };\n\
+         defn f(n: Int) -> Int { when n <= 0 { term 0; }; when n > 0 { let e: E = B(); match e { A => { term 99; }, B => { term f(n - 1); }, }; }; term 1; };",
+        "guarded-statement-match-tail",
+    );
     // A tail-recursive defn with a defer is not loop-lowerable.
     assert_parity(
         "defn g(n: Int) -> Int { defer { let x: Int = 1; }; when n <= 0 { term 0; }; term g(n - 1); };",

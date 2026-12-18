@@ -16200,3 +16200,37 @@ node go [done == false][done == true] {
         "the local write must still be emitted:\n{body}"
     );
 }
+
+/// 2026-12-18 (GAP-09): a function boundary must clear every local-binding
+/// cache keyed by reused `%tN` names, not just `let_bindings`. The old
+/// `emit_callable_txn` path left `let_binding_allocas` populated, so a call
+/// result bound to `%t0` was read as a stack slot (`load ptr, ptr %t0`).
+#[test]
+fn begin_function_clears_every_local_binding_cache() {
+    let mut fun = FunctionContext::new();
+    fun.let_bindings.insert("x".into(), "%t0".into());
+    fun.let_binding_allocas.insert("%t0".into());
+    fun.param_slots.insert("p".into(), "%p0".into());
+    fun.reassigned_lets.insert("x".into(), None);
+    fun.sret_call_slots.insert("r".into(), "%esrt0".into());
+    fun.enum_inline_slots.insert("e".into(), "%einl0".into());
+    fun.tail_param_slots.push(("%t0".into(), "i64".into()));
+    fun.volatile_locals.insert("v".into());
+    fun.swan_song_locals.insert("s".into());
+    fun.pending_cleanup.push(Statement::Break);
+    fun.in_callable_txn = true;
+
+    fun.begin_function();
+
+    assert!(fun.let_bindings.is_empty());
+    assert!(fun.let_binding_allocas.is_empty());
+    assert!(fun.param_slots.is_empty());
+    assert!(fun.reassigned_lets.is_empty());
+    assert!(fun.sret_call_slots.is_empty());
+    assert!(fun.enum_inline_slots.is_empty());
+    assert!(fun.tail_param_slots.is_empty());
+    assert!(fun.volatile_locals.is_empty());
+    assert!(fun.swan_song_locals.is_empty());
+    assert!(fun.pending_cleanup.is_empty());
+    assert!(!fun.in_callable_txn);
+}

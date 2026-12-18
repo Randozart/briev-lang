@@ -33,7 +33,7 @@ import "std/float_fmt.bv";
 // from briev_rt.c) — cast_lanes owns the raw byte accessor so string.bv and
 // the lane parsers share one definition.
 import "std/byte_at.bv";
-import { I64_MAX, I64_MIN, PAGE_SIZE } from "std/constants.bv";
+import { PAGE_SIZE } from "std/constants.bv";
 
 
 // ── value → String lanes ─────────────────────────────────────────────────
@@ -169,12 +169,27 @@ defn utf8_encode(addr: Int, c: Int) [true][term >= 1 && term <= 4] -> Int {
 
 // ── String → value lanes ─────────────────────────────────────────────────
 
+// cast_positive_int_limit — the largest signed value of this target's `Int`.
+// Webstack `Int` is 32-bit while native `Int` is 64-bit; using I64_MAX in a
+// portable lane truncates to -1 on wasm32. Doubling until the sign bit is
+// reached derives the bound from the target width itself.
+defn cast_positive_int_limit_from(current: Int) -> Int {
+    let next: Int = current * 2 + 1;
+    when next < current { term current; };
+    term cast_positive_int_limit_from(next);
+};
+
+defn cast_positive_int_limit() -> Int {
+    term cast_positive_int_limit_from(0);
+};
+
 // str_to_int — C strtol semantics (the parse_cases golden): skip ISSPACE,
 // optional sign, digits until non-digit, 0 when no digits, clamp at the
-// i64 bounds. Accumulates NEGATIVE under a minus sign so the exact INT64_MIN
-// text round-trips.
+// target Int bounds. Accumulates NEGATIVE under a minus sign so the exact
+// minimum text round-trips.
 out defn str_to_int(s: String) [true][term == 0 || term != 0] -> Int {
-    term parse_int_ws(s, 0, 0, 1);
+    let limit: Int = cast_positive_int_limit();
+    term parse_int_ws(s, 0, 0, 1, limit);
 };
 
 out defn str_to_uint(s: String) [true][term == 0 || term != 0] -> Int {
@@ -182,25 +197,25 @@ out defn str_to_uint(s: String) [true][term == 0 || term != 0] -> Int {
 };
 
 // parse_int_ws — skip whitespace, then the sign.
-defn parse_int_ws(s: String, i: Int, acc: Int, sign: Int)
+defn parse_int_ws(s: String, i: Int, acc: Int, sign: Int, limit: Int)
     [i >= 0][term == 0 || term != 0]
     -> Int
 {
     let b: Int = byte_at(s, i);
     when b == 32 || (b >= 9 && b <= 13) {
-        term parse_int_ws(s, i + 1, acc, sign);
+        term parse_int_ws(s, i + 1, acc, sign, limit);
     };
     when b == 43 {
-        term parse_int_digits(s, i + 1, acc, sign);
+        term parse_int_digits(s, i + 1, acc, sign, limit);
     };
     when b == 45 {
-        term parse_int_digits(s, i + 1, acc, 0 - sign);
+        term parse_int_digits(s, i + 1, acc, 0 - sign, limit);
     };
-    term parse_int_digits(s, i, acc, sign);
+    term parse_int_digits(s, i, acc, sign, limit);
 };
 
-// parse_int_digits — the digit loop with strtol's clamp.
-defn parse_int_digits(s: String, i: Int, acc: Int, sign: Int)
+// parse_int_digits — the digit loop with strtol's target-Int clamp.
+defn parse_int_digits(s: String, i: Int, acc: Int, sign: Int, limit: Int)
     [i >= 0][term == 0 || term != 0]
     -> Int
 {
@@ -210,17 +225,16 @@ defn parse_int_digits(s: String, i: Int, acc: Int, sign: Int)
     };
     let d: Int = b - 48;
     when sign == 1 {
-        // positive: clamp at INT64_MAX
-        when acc > (I64_MAX - d) / 10 {
-            term I64_MAX;
+        when acc > (limit - d) / 10 {
+            term limit;
         };
-        term parse_int_digits(s, i + 1, acc * 10 + d, sign);
+        term parse_int_digits(s, i + 1, acc * 10 + d, sign, limit);
     };
-    // negative: accumulate negative, clamp at INT64_MIN
-    when acc < (I64_MIN + d) / 10 {
-        term I64_MIN;
+    let minimum: Int = 0 - limit - 1;
+    when acc < (minimum + d) / 10 {
+        term minimum;
     };
-    term parse_int_digits(s, i + 1, acc * 10 - d, sign);
+    term parse_int_digits(s, i + 1, acc * 10 - d, sign, limit);
 };
 
 // str_to_bool — C: non-empty payload that is not exactly "false" → 1.

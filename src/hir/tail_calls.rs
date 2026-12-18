@@ -62,6 +62,31 @@ fn collect_stmt(name: &str, stmt: &HirStmt, out: &mut Vec<HirTailCall>) {
         | HirStmtKind::Defer(body)
         | HirStmtKind::Mutex(body) => collect_body(name, body, out),
         HirStmtKind::Match { arms, .. } => collect_arms(name, arms, out),
+        HirStmtKind::Expression(expr) => collect_statement_expr(name, expr, out),
+        _ => {}
+    }
+}
+
+/// Statement-position match/if: only explicit `term` exits inside arm blocks
+/// are tail calls, not discarded bare arm expressions.
+fn collect_statement_expr(name: &str, expr: &HirExpr, out: &mut Vec<HirTailCall>) {
+    match &expr.kind {
+        HirExprKind::Block(stmts) => collect_body(name, stmts, out),
+        HirExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_statement_expr(name, then_branch, out);
+            if let Some(else_branch) = else_branch {
+                collect_statement_expr(name, else_branch, out);
+            }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_statement_expr(name, &arm.body, out);
+            }
+        }
         _ => {}
     }
 }

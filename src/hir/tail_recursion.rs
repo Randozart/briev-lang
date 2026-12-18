@@ -83,6 +83,9 @@ fn has_cleanup_or_boundary(stmts: &[HirStmt]) -> bool {
         | HirStmtKind::SyncBlock(body)
         | HirStmtKind::Mutex(body)
         | HirStmtKind::Foreach { body, .. } => has_cleanup_or_boundary(body),
+        HirStmtKind::Match { arms, .. } => {
+            arms.iter().any(|arm| has_cleanup_or_boundary(&arm.body))
+        }
         _ => false,
     });
     if bad {
@@ -118,6 +121,14 @@ fn collect_tail_self_calls(body: &[HirStmt], name: &str, out: &mut Vec<Vec<HirEx
             HirStmtKind::Guarded(_, inner) | HirStmtKind::Block(inner) => {
                 collect_tail_self_calls(inner, name, out);
             }
+            HirStmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_tail_self_calls(&arm.body, name, out);
+                }
+            }
+            HirStmtKind::Expression(e) => {
+                collect_tail_self_calls_statement_expr(e, name, out);
+            }
             _ => {}
         }
     }
@@ -131,17 +142,67 @@ fn collect_tail_self_calls_expr(expr: &HirExpr, name: &str, out: &mut Vec<Vec<Hi
                 collect_tail_self_calls_expr(&arm.body, name, out);
             }
         }
-        HirExprKind::Block(stmts) => {
-            for stmt in stmts.iter().rev() {
-                match &stmt.kind {
-                    HirStmtKind::Term(Some(e))
-                    | HirStmtKind::Tail(e)
-                    | HirStmtKind::Expression(e) => {
-                        collect_tail_self_calls_expr(e, name, out);
-                        break;
-                    }
-                    _ => {}
+        HirExprKind::Block(stmts) => collect_tail_self_calls_block(stmts, name, out),
+        _ => {}
+    }
+}
+
+// Every exit path of an expression block is a tail position: guarded
+// `term self(...)` branches, statement-level matches, nested blocks, and the
+// block's final bare expression. Scanning only the last statement missed
+// earlier exit branches (the JSON parser's match arms expose this).
+fn collect_tail_self_calls_block(stmts: &[HirStmt], name: &str, out: &mut Vec<Vec<HirExpr>>) {
+    for (index, stmt) in stmts.iter().enumerate() {
+        match &stmt.kind {
+            HirStmtKind::Term(Some(e)) | HirStmtKind::Tail(e) => {
+                collect_tail_self_calls_expr(e, name, out);
+            }
+            HirStmtKind::TempTransfer { expr, ret, .. }
+                if !matches!(ret, crate::hir::stmt::RetKind::EndProgram) =>
+            {
+                collect_tail_self_calls_expr(expr, name, out);
+            }
+            HirStmtKind::Guarded(_, inner) | HirStmtKind::Block(inner) => {
+                collect_tail_self_calls(inner, name, out);
+            }
+            HirStmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_tail_self_calls(&arm.body, name, out);
                 }
+            }
+            HirStmtKind::Expression(e) if index + 1 == stmts.len() => {
+                collect_tail_self_calls_expr(e, name, out);
+            }
+            HirStmtKind::Expression(e) => {
+                collect_tail_self_calls_statement_expr(e, name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+// A statement-position match/if is a normal `HirStmtKind::Expression`; only
+// explicit `term` exits inside its arm blocks are tail edges.
+fn collect_tail_self_calls_statement_expr(
+    expr: &HirExpr,
+    name: &str,
+    out: &mut Vec<Vec<HirExpr>>,
+) {
+    match &expr.kind {
+        HirExprKind::Block(stmts) => collect_tail_self_calls(stmts, name, out),
+        HirExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            collect_tail_self_calls_statement_expr(then_branch, name, out);
+            if let Some(else_branch) = else_branch {
+                collect_tail_self_calls_statement_expr(else_branch, name, out);
+            }
+        }
+        HirExprKind::Match { arms, .. } => {
+            for arm in arms {
+                collect_tail_self_calls_statement_expr(&arm.body, name, out);
             }
         }
         _ => {}
@@ -165,6 +226,15 @@ fn tail_calls_in_body(body: &[HirStmt], name: &str) -> usize {
             HirStmtKind::Guarded(_, inner) | HirStmtKind::Block(inner) => {
                 total += tail_calls_in_body(inner, name)
             }
+            HirStmtKind::Match { arms, .. } => {
+                total += arms
+                    .iter()
+                    .map(|arm| tail_calls_in_body(&arm.body, name))
+                    .sum::<usize>()
+            }
+            HirStmtKind::Expression(e) => {
+                total += tail_calls_in_statement_expr(e, name);
+            }
             _ => {}
         }
     }
@@ -183,8 +253,12 @@ fn tail_calls_in_expr(expr: &HirExpr, name: &str) -> usize {
 }
 
 fn tail_calls_in_block(stmts: &[HirStmt], name: &str) -> usize {
-    for stmt in stmts.iter().rev() {
+    let mut total = 0;
+    for (index, stmt) in stmts.iter().enumerate() {
         match &stmt.kind {
+            HirStmtKind::Term(Some(e)) | HirStmtKind::Tail(e) => {
+                total += tail_calls_in_expr(e, name);
+            }
             // 2026-11-13 (owned-storage seam): a TempTransfer REPLACED the
             // original tail expression (bind → releases → return the
             // binding). Its wrapped expression occupies the same tail
@@ -193,15 +267,49 @@ fn tail_calls_in_block(stmts: &[HirStmt], name: &str) -> usize {
             HirStmtKind::TempTransfer { expr, ret, .. }
                 if !matches!(ret, crate::hir::stmt::RetKind::EndProgram) =>
             {
-                return tail_calls_in_expr(expr, name);
+                total += tail_calls_in_expr(expr, name);
             }
-            HirStmtKind::Term(Some(e)) | HirStmtKind::Tail(e) | HirStmtKind::Expression(e) => {
-                return tail_calls_in_expr(e, name);
+            HirStmtKind::Guarded(_, inner) | HirStmtKind::Block(inner) => {
+                total += tail_calls_in_body(inner, name);
+            }
+            HirStmtKind::Match { arms, .. } => {
+                total += arms
+                    .iter()
+                    .map(|arm| tail_calls_in_body(&arm.body, name))
+                    .sum::<usize>();
+            }
+            HirStmtKind::Expression(e) if index + 1 == stmts.len() => {
+                total += tail_calls_in_expr(e, name);
+            }
+            HirStmtKind::Expression(e) => {
+                total += tail_calls_in_statement_expr(e, name);
             }
             _ => {}
         }
     }
-    0
+    total
+}
+
+fn tail_calls_in_statement_expr(expr: &HirExpr, name: &str) -> usize {
+    match &expr.kind {
+        HirExprKind::Block(stmts) => tail_calls_in_body(stmts, name),
+        HirExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            tail_calls_in_statement_expr(then_branch, name)
+                + else_branch
+                    .as_ref()
+                    .map(|e| tail_calls_in_statement_expr(e, name))
+                    .unwrap_or(0)
+        }
+        HirExprKind::Match { arms, .. } => arms
+            .iter()
+            .map(|arm| tail_calls_in_statement_expr(&arm.body, name))
+            .sum(),
+        _ => 0,
+    }
 }
 // ── Full expression walk (total self-call count) ────────────────────────
 

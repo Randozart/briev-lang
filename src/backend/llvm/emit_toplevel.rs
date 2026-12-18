@@ -206,8 +206,8 @@ pub(crate) fn llvm_type_bytes(ty: &str, state_size: Option<u64>) -> Option<u64> 
 struct PrologueOpts {
     /// `ssa_old_int_regs`/`ssa_old_float_regs` clears (reactive emitters).
     reset_ssa_caches: bool,
-    /// `clear_locals()` — binding maps, dedup caches, last-value temps
-    /// (reactive emitters; callable txns clear selectively instead).
+    /// `clear_locals()` — binding maps, dedup caches, last-value temps.
+    /// Callable txns do their own full reset before this prologue.
     clear_locals: bool,
     /// `in_callable_txn = false` (reactive emitters; defns stay callable).
     reset_callable_flag: bool,
@@ -420,6 +420,7 @@ impl LlvmBackend {
             self.fun.terminated = false;
         }
         self.predeclare_reassigned_lets(out, body);
+        self.allocate_sret_entry_slots(out, body);
         if opts.reset_callable_flag {
             self.fun.in_callable_txn = false;
         }
@@ -5157,6 +5158,64 @@ impl LlvmBackend {
         out
     }
 
+    /// Count every AST call to a defn that returns through a hidden sret
+    /// slot. Entry allocas are emitted for this many sites per callee and
+    /// consumed in emission order, so a call inside a loop reuses its static
+    /// slot instead of subtracting from the wasm stack pointer each iteration.
+    fn sret_call_site_counts(&self, body: &[crate::ast::Statement]) -> Vec<(String, usize)> {
+        use crate::ast::visit::walk_stmts;
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        walk_stmts(body, &mut |expr| {
+            if let crate::ast::Expr::Call(callee, _, _) = expr {
+                if self.ctx.defn_sret.contains(callee) || self.ctx.defn_object_sret.contains(callee)
+                {
+                    *counts.entry(callee.clone()).or_default() += 1;
+                }
+            }
+        });
+        counts.into_iter().collect()
+    }
+
+    /// Hoist every sret call-site result slot into the entry block. An alloca
+    /// inside a loop lowers to a wasm `global.get 0; i32.const -N; global.set
+    /// 0` per iteration and exhausts the 64 KiB stack (GAP-08); loop-carried
+    /// stack pointers must not ratchet. This is shared by defn, callable-txn,
+    /// reactive-txn, and fused body emitters through `emit_body_prologue`.
+    fn allocate_sret_entry_slots(&mut self, out: &mut String, body: &[crate::ast::Statement]) {
+        for (callee, count) in self.sret_call_site_counts(body) {
+            let mut slots = Vec::with_capacity(count);
+            for _ in 0..count {
+                let slot = self.fun.next_reg_with_prefix("esrt");
+                if self.ctx.defn_sret.contains(&callee) {
+                    let words = self.enum_image_words_for_defn(&callee);
+                    writeln!(out, "  {} = alloca i64, i64 {}", slot, words).ok();
+                } else {
+                    let bytes = self.object_image_bytes_for_defn(&callee);
+                    writeln!(out, "  {} = alloca i8, i64 {}", slot, bytes).ok();
+                }
+                slots.push(slot);
+            }
+            self.fun.sret_entry_slots.insert(callee.clone(), slots);
+            self.fun.sret_entry_next.insert(callee, 0);
+        }
+    }
+
+    /// Take the next preallocated entry-block sret slot for `callee`.
+    pub(super) fn take_sret_entry_slot(&mut self, callee: &str) -> Option<String> {
+        let next = self.fun.sret_entry_next.get(callee).copied().unwrap_or(0);
+        let slot = self
+            .fun
+            .sret_entry_slots
+            .get(callee)
+            .and_then(|slots| slots.get(next))
+            .cloned()?;
+        self.fun
+            .sret_entry_next
+            .insert(callee.to_string(), next + 1);
+        Some(slot)
+    }
+
     /// 2026-10-21 (P2-1 ReturnedSmall): find local `let r = enum_call(...)`
     /// bindings where the callee takes the hidden sret slot and every use of
     /// `r` is a local match/tag/payload consumer.
@@ -6556,11 +6615,7 @@ impl LlvmBackend {
         // (parse_str_chars) — the node referenced a register defined in
         // another function (`use of undefined value '%t295'`). clear_locals
         // clears these; the reactive path must too.
-        self.fun.clear_local_bindings();
-        self.fun.let_binding_types.clear();
-        self.fun.let_original_types.clear();
-        self.fun.last_val_temps.clear();
-        self.fun.last_val_types.clear();
+        self.fun.clear_locals();
         // 2026-12-16 (#270): the release barrier publishes eligibility, not
         // guard inputs. A body can use the dispatch decision without
         // reloading the values that the sampler observed before release.
@@ -8417,28 +8472,11 @@ impl LlvmBackend {
         self.fun.destination_owner = Some(format!("txn:{name}"));
         self.fun.item_post = Some(txn.contract.post_condition.clone());
         self.fun.pending_cleanup.clear();
-        self.fun.clear_local_bindings();
-        self.fun.let_binding_types.clear();
-        self.fun.let_original_types.clear();
-        self.fun.reg_float_cache.clear();
-        self.fun.reg_type_cache.clear();
-        self.fun.expr_dedup_cache.clear();
-        // 2026-10-05 (json.bv): the "just written" caches are PER-FUNCTION too.
-        // A callable txn's parameter (`e`) resolved through a stale
-        // `last_val_temps["e"]` from a PRIOR function's match binding — the
-        // txn referenced a register defined in another function (undefined
-        // IR: `icmp sgt ptr %t256` for an Int param). clear_locals clears
-        // these; this reset must too.
-        self.fun.last_val_temps.clear();
-        self.fun.last_val_types.clear();
-        // A tail-lowered defn leaves its loop header/slots/backedge flag on
-        // the shared FunctionState. A callable txn is a new function: stale
-        // state suppressed body definitions and emitted a comparison against
-        // a bound register that was never defined.
-        self.fun.tail_loop_fn = None;
-        self.fun.tail_loop_header = None;
-        self.fun.tail_param_slots.clear();
-        self.fun.tail_loop_backedge = false;
+        // 2026-12-18 (GAP-09): a callable txn is a new LLVM function. Use the
+        // full local reset so `let_binding_allocas`, the just-written caches,
+        // tail-loop state, and every other per-function map cannot leak from
+        // the previous function's reused `%tN` names.
+        self.fun.clear_locals();
         // 2026-07-18: Detect bounded pre-condition (e.g. x < N) — enables
         // Alloca strategy for stack-allocated temporaries within the loop.
         self.fun.is_static_bound = matches!(&txn.contract.pre_condition,
@@ -8446,16 +8484,15 @@ impl LlvmBackend {
                 crate::ast::BinaryOpKind::Lt | crate::ast::BinaryOpKind::Le
                     | crate::ast::BinaryOpKind::Lt | crate::ast::BinaryOpKind::Ge)
                 && matches!(left.as_ref(), Expr::Identifier(_)));
-        self.fun.param_slots.clear();
-        self.fun.ssa_old_int_regs.clear();
-        self.fun.ssa_old_float_regs.clear();
         // 2026-10-16 (S4, fifth path): callable-txn bodies had the SAME flaw-4
         // shape — no reassigned-let pre-declaration, so `let b = 0;` +
         // `when c { b = …; }` demoted the alloca into the guard block while
         // post-guard reads landed outside its dominance. The prologue runs
         // before the parameter slots bind (:pN_s / let_bindings below), so a
         // body let shadows nothing and params win any collision exactly as
-        // before. Default opts: this driver's selective clears above stand.
+        // before. The full `clear_locals()` above has already reset the
+        // per-function caches, and this prologue only predeclares the
+        // reassigned lets and the entry-block sret result slots.
         // 2026-11-01: Emit this prologue inside entry, below; reassigned lets
         // allocate stack storage and cannot appear between function definitions.
         // Keep it before parameter binding; retire with a unified function builder.
@@ -9122,11 +9159,8 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "  entry:").ok();
         self.fun.begin_function();
-        self.fun.clear_local_bindings();
-        self.fun.let_binding_types.clear();
-        self.fun.let_original_types.clear();
-        self.fun.reg_float_cache.clear();
-        self.fun.reg_type_cache.clear();
+        self.fun.clear_locals();
+        self.allocate_sret_entry_slots(out, &combined);
         self.fun.terminated = false;
         self.fun.returns_i64 = false;
         self.fun.fn_ret_ty = "void".to_string();
@@ -9152,11 +9186,8 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "  entry:").ok();
         self.fun.begin_function();
-        self.fun.clear_local_bindings();
-        self.fun.let_binding_types.clear();
-        self.fun.let_original_types.clear();
-        self.fun.reg_float_cache.clear();
-        self.fun.reg_type_cache.clear();
+        self.fun.clear_locals();
+        self.allocate_sret_entry_slots(out, body);
         self.fun.terminated = false;
         self.fun.returns_i64 = false;
         self.fun.fn_ret_ty = "void".to_string();
@@ -9844,8 +9875,7 @@ impl LlvmBackend {
         // because let_bindings is a shared HashMap. This causes emit_expr to
         // return registers that were defined in a different basic block, producing
         // SSA dominance violations ("Instruction does not dominate all uses").
-        self.fun.clear_local_bindings();
-        self.fun.let_binding_types.clear();
+        self.fun.clear_locals();
         let names: Vec<String> = self
             .ctx
             .cell_defs
