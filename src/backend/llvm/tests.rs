@@ -13355,6 +13355,39 @@ fn test_statement_match_emits_arm_blocks_in_callable_txn() {
     );
 }
 
+#[test]
+fn test_expression_match_statement_preserves_arm_guards() {
+    let mut program = stmt_match_program();
+    let TopLevel::Transaction(txn) = &mut program[0] else {
+        panic!("expected transaction");
+    };
+    txn.body = vec![Statement::Expression(Box::new(Expr::Match(
+        Box::new(Expr::Identifier("op".to_string())),
+        vec![
+            MatchArm {
+                pattern: Pattern::Wildcard,
+                guard: Some(Expr::Bool(false)),
+                body: Box::new(Expr::Decimal(1)),
+            },
+            MatchArm {
+                pattern: Pattern::Wildcard,
+                guard: None,
+                body: Box::new(Expr::Decimal(0)),
+            },
+        ],
+    )))];
+    let mut backend = LlvmBackend::new().with_force_emit_all(true);
+    let output = backend.generate(&program, None);
+    assert!(
+        output.contains(".smt_guard_"),
+        "a statement-position expression match must emit its arm guard block; got:\n{output}"
+    );
+    assert!(
+        output.contains("br i1"),
+        "the guard must branch to the guarded body or the next arm; got:\n{output}"
+    );
+}
+
 /// 2026-09-24 (BUGS.md void-match phi, enemy_swarm): a statement-position
 /// match with valueless arms inside a bounded node must route through the
 /// statement path (.smt_* blocks) from EVERY emitter — including the loop

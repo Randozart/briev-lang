@@ -1,0 +1,28 @@
+// SPEC §11.2/§11.3: first-match condition table and value-dispatch match forms.
+let result: Int = 0;
+let matched: Int = 0;
+let guarded: Int = 0;
+node main [result == 0][result != 0] {
+    when {
+        false => { result = 1; },
+        true => { result = 2; },
+        true => { result = 3; },
+        _ => { result = 4; },
+    };
+    matched = match 5 {
+        0 | 2 => 10,
+        3..=5 => 20,
+        value when value > 10 => 30,
+        _ => 40,
+    };
+    guarded = match 12 {
+        0 | 2 => 10,
+        3..=5 => 20,
+        value when value > 10 => 30,
+        _ => 40,
+    };
+    println!(result);
+    println!(matched);
+    println!(guarded);
+    term;
+};

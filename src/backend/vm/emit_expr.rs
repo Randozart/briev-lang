@@ -171,6 +171,12 @@ impl VmBackend {
             }
 
             Expr::Match(scrutinee, arms) => {
+                if arms.iter().any(|arm| arm.guard.is_some()) {
+                    self.record_unsupported("match-arm guards", &self.current_fn.clone());
+                    self.asm.emit_push_i64(0);
+                    self.asm.emit_trap();
+                    return;
+                }
                 self.emit_expr(scrutinee);
                 let end_label = self.fresh_label("match_end");
                 for arm in arms {

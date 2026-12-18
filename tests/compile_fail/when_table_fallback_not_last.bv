@@ -1,0 +1,10 @@
+// The unguarded `_` arm closes the table and must be last.
+// EXPECT-ERROR: fallback arm must be last
+defn f(x: Int) -> Int {
+    when {
+        x > 0 => { term 1; },
+        _ => { term 0; },
+        x < 0 => { term 2; },
+    };
+    term 0;
+};

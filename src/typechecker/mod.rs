@@ -4622,7 +4622,11 @@ fn infer_match(
         // 2a. Pattern-level checks + coverage contribution.
         match &arm.pattern {
             crate::ast::Pattern::Wildcard | crate::ast::Pattern::Binding(_) => {
-                saw_catchall = true;
+                // A guard makes the catch-all conditional; only an unguarded
+                // wildcard/binding closes exhaustiveness.
+                if arm.guard.is_none() {
+                    saw_catchall = true;
+                }
             }
             crate::ast::Pattern::TypedBinding(name, member) => {
                 if !is_sum_member(&matched_ty, member) {
@@ -4732,6 +4736,10 @@ fn infer_match(
             saved.push((n.clone(), ctx.bindings.get(n).cloned()));
             ctx.bindings.insert(n.clone(), t.clone());
         }
+        let guard_ty = arm
+            .guard
+            .as_ref()
+            .map(|guard| infer_type_only(guard, ctx));
         let ty = infer_type_only(&arm.body, ctx);
         ctx.known_facts.truncate(fact_base);
         for (n, prev) in saved {
@@ -15183,6 +15191,41 @@ defn pick(v: Int | String) -> Int {
 };
 "#;
         check(src).expect("closed sum covered member-for-member must typecheck");
+    }
+
+    #[test]
+    fn match_guard_must_typecheck_as_bool() {
+        let src = r#"
+defn f(x: Int) -> Int {
+    term match x {
+        _ when x => 1,
+        _ => 0,
+    };
+};
+"#;
+        let errs = check(src).expect_err("an Int guard must not be treated as truthiness");
+        let text = format!("{:?}", errs);
+        assert!(
+            text.contains("guard condition") && text.contains("Bool"),
+            "expected a Bool guard diagnostic, got: {text}"
+        );
+    }
+
+    #[test]
+    fn guarded_wildcard_does_not_close_match_coverage() {
+        let src = r#"
+defn f(x: Int) -> Int {
+    term match x {
+        _ when x > 0 => 1,
+    };
+};
+"#;
+        let errs = check(src).expect_err("guarded wildcard cannot be an exhaustive fallback");
+        let text = format!("{:?}", errs);
+        assert!(
+            text.contains("non-exhaustive") && text.contains("trailing `_ =>`"),
+            "expected non-exhaustive diagnostic, got: {text}"
+        );
     }
 
     #[test]

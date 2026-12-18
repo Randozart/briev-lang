@@ -1,0 +1,11 @@
+// Condition-table arms are predicates, not truthiness tests.
+// EXPECT-ERROR: guard condition
+// EXPECT-ERROR: Bool
+defn f(x: Int) -> Int {
+    let result: Int = 0;
+    when {
+        x => { result = 1; },
+        _ => { result = 0; },
+    };
+    term result;
+};

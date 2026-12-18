@@ -450,6 +450,124 @@ fn emit_bare_term_stop(backend: &mut LlvmBackend, out: &mut String, indent: &str
     backend.fun.terminated = true;
 }
 
+/// Lower a statement-position match. Patterns are tested first; once a pattern
+/// matches, the guard (if any) is evaluated after binding the pattern names and
+/// before the arm body. A false guard rejoins the next arm's condition chain.
+fn emit_statement_match(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    scrutinee: &Expr,
+    arms: &[StmtMatchArm],
+    guards: &[Option<Expr>],
+    indent: &str,
+) -> TypedRegister {
+    let scrut = backend.emit_expr(out, scrutinee, indent);
+    let counter = backend.fun.txn_counter;
+    backend.fun.txn_counter += 1;
+    let merge = format!(".smt_end_{}", counter);
+
+    // Phase 1: pattern-condition chain. A matched pattern enters the arm block,
+    // where bindings happen before the guard and body are emitted.
+    for (i, arm) in arms.iter().enumerate() {
+        let next = format!(".smt_next_{}_{}", counter, i);
+        let mut cond: Option<String> = None;
+        for pat in &arm.patterns {
+            if matches!(
+                pat,
+                crate::ast::Pattern::Wildcard | crate::ast::Pattern::Binding(_)
+            ) {
+                cond = Some(format!("{}", backend.fun.gen_reg()));
+                writeln!(
+                    out,
+                    "  {} = icmp eq i64 0, 0",
+                    cond.as_deref().unwrap_or("")
+                )
+                .ok();
+                break;
+            }
+            let c = backend.emit_pattern_condition(pat, &scrut.name, &scrut.ty, out, indent);
+            cond = Some(match cond {
+                None => c,
+                Some(prev) => {
+                    let r = backend.fun.gen_reg();
+                    writeln!(out, "  {} = or i1 {}, {}", r, prev, c).ok();
+                    format!("{}", r)
+                }
+            });
+        }
+        let body_label = format!(".smt_body_{}_{}", counter, i);
+        let cond = cond.unwrap_or_else(|| {
+            // Empty-pattern arm: treat as always-matching.
+            let r = backend.fun.gen_reg();
+            writeln!(out, "  {} = icmp eq i64 0, 0", r).ok();
+            r
+        });
+        writeln!(
+            out,
+            "  br i1 {}, label %{}, label %{}",
+            cond, body_label, next
+        )
+        .ok();
+        writeln!(out, "{}:", next).ok();
+        backend.fun.cur_block = Some(next.clone());
+    }
+    // No arm matched: fall through to the merge.
+    writeln!(out, "  br label %{}", merge).ok();
+
+    let saved_bindings = backend.fun.let_bindings.clone();
+    let saved_bind_types = backend.fun.let_binding_types.clone();
+    let saved_orig_types = backend.fun.let_original_types.clone();
+    let saved_temps = backend.fun.last_val_temps.clone();
+    let saved_temp_types = backend.fun.last_val_types.clone();
+
+    // Phase 2: body blocks.
+    for (i, arm) in arms.iter().enumerate() {
+        let body_label = format!(".smt_body_{}_{}", counter, i);
+        writeln!(out, "{}:", body_label).ok();
+        backend.fun.cur_block = Some(body_label.clone());
+        backend.fun.terminated = false;
+        for p in &arm.patterns {
+            backend.bind_pattern(p, &scrut.name, &scrut.ty, out, indent);
+        }
+        if let Some(Some(guard)) = guards.get(i) {
+            let guard_reg = backend.emit_expr(out, guard, indent);
+            let guard_i1 = guard_cond_i1(backend, out, indent, &guard_reg);
+            let guarded_body = format!(".smt_guard_{}_{}", counter, i);
+            let next = format!(".smt_next_{}_{}", counter, i);
+            writeln!(
+                out,
+                "  br i1 {}, label %{}, label %{}",
+                guard_i1, guarded_body, next
+            )
+            .ok();
+            writeln!(out, "{}:", guarded_body).ok();
+            backend.fun.cur_block = Some(guarded_body);
+        }
+        for statement in &arm.body {
+            if backend.fun.terminated {
+                break;
+            }
+            emit_statement(backend, out, statement, indent);
+        }
+        if !backend.fun.terminated {
+            writeln!(out, "  br label %{}", merge).ok();
+        }
+    }
+
+    backend.fun.let_bindings = saved_bindings;
+    backend.fun.let_binding_types = saved_bind_types;
+    backend.fun.let_original_types = saved_orig_types;
+    backend.fun.last_val_temps = saved_temps;
+    backend.fun.last_val_types = saved_temp_types;
+    writeln!(out, "{}:", merge).ok();
+    backend.fun.terminated = false;
+    backend.fun.cur_block = Some(merge);
+    TypedRegister {
+        name: backend.fun.gen_reg(),
+        ty: Type::void(),
+    }
+}
+
 pub fn emit_statement(
     backend: &mut LlvmBackend,
     out: &mut String,
@@ -504,12 +622,11 @@ pub fn emit_statement(
                     ty: Type::void(),
                 }
             } else if let Expr::Match(scrutinee, arms) = expr {
-                // 2026-09-14 (rv64-finish plan): void-match fix — expression
-                // matches used as statements (e.g. `match x { 7 => f(), _ => {} }`)
-                // must route through the statement-match path (.smt_* blocks), not
-                // the expression-match path (boxing). The boxing path generates IR
-                // referencing undefined values when arms are void txn calls.
-                // Convert MatchArm → StmtMatchArm and re-enter the match handler.
+                // 2026-09-14 (rv64-finish plan): expression matches used as
+                // statements must route through the statement-match path
+                // (.smt_* blocks), not the expression-match path (boxing).
+                // Keep the arm guards alongside the converted statement arms;
+                // dropping them would silently take the first matching pattern.
                 let stmt_arms: Vec<StmtMatchArm> = arms
                     .iter()
                     .map(|arm| StmtMatchArm {
@@ -1007,127 +1124,8 @@ pub fn emit_statement(
                 ty: Type::void(),
             }
         }
-        Statement::Match {
-            expr: scrutinee,
-            arms,
-        } => {
-            // 2026-08-23 (bugfix, BUGS.md "callable-txn bodies silently drop
-            // match"): statement-level match had NO arm here — it fell to the
-            // catch-all and vanished, so lib/tamer/vm.bv's exec_op opcode
-            // dispatch compiled to an empty convergent loop. Emission:
-            // evaluate the scrutinee ONCE; chain per-arm any-of pattern
-            // conditions (emit_pattern_condition, same machinery as the
-            // expression match); each matched arm binds its patterns, runs
-            // its statements, then branches to the merge; no-match falls
-            // through the condition chain into the merge.
-            // To undo: delete this arm (restores the silent drop).
-            let scrut = backend.emit_expr(out, scrutinee, indent);
-            let counter = backend.fun.txn_counter;
-            backend.fun.txn_counter += 1;
-            let merge = format!(".smt_end_{}", counter);
-            for (i, arm) in arms.iter().enumerate() {
-                let next = format!(".smt_next_{}_{}", counter, i);
-                // Any-of semantics: a match arm with several patterns fires
-                // when ANY matches. Wildcard/Binding conditions are the
-                // constant true — short-circuit the rest of the arm's
-                // patterns when one appears.
-                let mut cond: Option<String> = None;
-                for pat in &arm.patterns {
-                    if matches!(
-                        pat,
-                        crate::ast::Pattern::Wildcard | crate::ast::Pattern::Binding(_)
-                    ) {
-                        cond = Some(format!("{}", backend.fun.gen_reg()));
-                        writeln!(
-                            out,
-                            "  {} = icmp eq i64 0, 0",
-                            cond.as_deref().unwrap_or("")
-                        )
-                        .ok();
-                        break;
-                    }
-                    let c =
-                        backend.emit_pattern_condition(pat, &scrut.name, &scrut.ty, out, indent);
-                    cond = Some(match cond {
-                        None => c,
-                        Some(prev) => {
-                            let r = backend.fun.gen_reg();
-                            writeln!(out, "  {} = or i1 {}, {}", r, prev, c).ok();
-                            format!("{}", r)
-                        }
-                    });
-                }
-                let body_label = format!(".smt_body_{}_{}", counter, i);
-                let cond = cond.unwrap_or_else(|| {
-                    // Empty-pattern arm: treat as always-matching.
-                    let r = backend.fun.gen_reg();
-                    writeln!(out, "  {} = icmp eq i64 0, 0", r).ok();
-                    r
-                });
-                writeln!(
-                    out,
-                    "  br i1 {}, label %{}, label %{}",
-                    cond, body_label, next
-                )
-                .ok();
-                writeln!(out, "{}:", next).ok();
-                backend.fun.cur_block = Some(next.clone());
-            }
-            // No arm matched: fall through to the merge.
-            writeln!(out, "  br label %{}", merge).ok();
-            // 2026-12-05 (#224): a pattern binding writes five name-keyed maps
-            // (see `bind_pattern`). Restore them after the arms so a later
-            // `let` sharing a binding's name resolves its own slot instead of
-            // storing through the arm's register (`store i64 %v, ptr %reg` —
-            // invalid IR). Same discipline as `emit_match`.
-            let saved_bindings = backend.fun.let_bindings.clone();
-            let saved_bind_types = backend.fun.let_binding_types.clone();
-            let saved_orig_types = backend.fun.let_original_types.clone();
-            let saved_temps = backend.fun.last_val_temps.clone();
-            let saved_temp_types = backend.fun.last_val_types.clone();
-            for (i, arm) in arms.iter().enumerate() {
-                let body_label = format!(".smt_body_{}_{}", counter, i);
-                writeln!(out, "{}:", body_label).ok();
-                backend.fun.cur_block = Some(body_label.clone());
-                // 2026-08-23: an arm ending in `term` sets fun.terminated —
-                // reset per arm or every later arm inherits it and emits
-                // nothing (same discipline as emit_ssa_main's per-txn reset).
-                backend.fun.terminated = false;
-                for p in &arm.patterns {
-                    backend.bind_pattern(p, &scrut.name, &scrut.ty, out, indent);
-                }
-                for s in &arm.body {
-                    if backend.fun.terminated {
-                        break;
-                    }
-                    emit_statement(backend, out, s, indent);
-                }
-                if !backend.fun.terminated {
-                    writeln!(out, "  br label %{}", merge).ok();
-                }
-            }
-            // 2026-08-23: when EVERY arm terminated (`term`), the merge has
-            // no live predecessors — an EMPTY label pair is invalid LLVM
-            // ('expected instruction opcode'). The condition chain still
-            // branches here, so print the label with an explicit
-            // `unreachable` terminator (dead code, removed by opt); a live
-            // merge stays a normal open block.
-            // 2026-11-05 (#69): the 2026-08-23 empty-label repair consulted
-            // only the LAST arm, discarding earlier continuing arms. The
-            // no-match edge always reaches this merge, as do continuing arms.
-            // Keep it open; LLVM removes impossible condition-chain edges.
-            backend.fun.let_bindings = saved_bindings;
-            backend.fun.let_binding_types = saved_bind_types;
-            backend.fun.let_original_types = saved_orig_types;
-            backend.fun.last_val_temps = saved_temps;
-            backend.fun.last_val_types = saved_temp_types;
-            writeln!(out, "{}:", merge).ok();
-            backend.fun.terminated = false;
-            backend.fun.cur_block = Some(merge);
-            TypedRegister {
-                name: backend.fun.gen_reg(),
-                ty: Type::void(),
-            }
+        Statement::Match { expr, arms } => {
+            emit_statement_match(backend, out, expr, arms, &[], indent)
         }
         // 2026-11-08 (P0 sibling audit): every remaining Statement variant is
         // a deliberate decision here — no silent wildcard. Compile-time /

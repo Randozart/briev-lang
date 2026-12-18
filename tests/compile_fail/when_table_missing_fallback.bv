@@ -1,0 +1,8 @@
+// A multi-branch `when` must state what happens when no condition matches.
+// EXPECT-ERROR: final `_ => ...` fallback
+defn f(x: Int) -> Int {
+    when {
+        x > 0 => { term 1; },
+    };
+    term 0;
+};

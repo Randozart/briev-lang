@@ -4,7 +4,7 @@
 // Handles: let, assign, term, if, guard, foreach, trg, asm, sync, return, escape, metadata.
 
 use super::helpers::Parser;
-use crate::ast::{Expr, PropertyValue, Statement, TopLevel, Type};
+use crate::ast::{Expr, MatchArm, Pattern, PropertyValue, Statement, TopLevel, Type};
 use crate::errors::{Span, SyntaxError};
 use crate::lexer::Token;
 
@@ -627,9 +627,94 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// when condition { body }
+    /// True when the token after `when` begins a multi-branch condition table
+    /// (`when { cond => ... }`) rather than an existing block expression
+    /// condition followed by a body (`when { block } { ... }`).
+    fn when_block_starts_arm_table(&self) -> bool {
+        if !self.check(&Token::LBrace) {
+            return false;
+        }
+        let mut depth: i32 = 0;
+        for i in self.pos..self.tokens.len() {
+            let token = &self.tokens[i].0;
+            match token {
+                Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+                Token::RBrace | Token::RParen | Token::RBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        // A following `{` means the old `when { block } { body }`
+                        // form. Without it, give the table parser the chance to
+                        // diagnose a missing fallback or malformed arm.
+                        return !matches!(
+                            self.tokens.get(i + 1).map(|(token, _)| token),
+                            Some(Token::LBrace)
+                        );
+                    }
+                }
+                Token::FatArrow if depth == 1 => return true,
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Parse `when { cond => expr, ... , _ => expr }` as an ordered first-match
+    /// condition table. It lowers to the existing guarded match expression:
+    /// `match 0 { _ when cond => expr, ..., _ => expr }`, so every analysis
+    /// and backend shares one implementation.
+    fn parse_conditional_when_statement(&mut self) -> Result<Statement, SyntaxError> {
+        self.expect(Token::LBrace)?;
+        let mut arms: Vec<MatchArm> = Vec::new();
+        let mut saw_fallback = false;
+        while !self.check(&Token::RBrace) && !self.is_at_end() {
+            self.charge_parse_step()?;
+            if saw_fallback {
+                return self.error_at_current(
+                    "the `_` fallback arm must be last in a multi-branch `when`"
+                );
+            }
+            let fallback = self.eat(&Token::Underscore);
+            let guard = if fallback {
+                None
+            } else {
+                Some(self.parse_expression()?)
+            };
+            self.expect(Token::FatArrow)?;
+            let body = self.parse_expression()?;
+            self.eat(&Token::Comma);
+            self.eat(&Token::Semicolon);
+            arms.push(MatchArm {
+                pattern: Pattern::Wildcard,
+                guard,
+                body: Box::new(body),
+            });
+            saw_fallback = fallback;
+        }
+        if arms.is_empty() {
+            return self.error_at_current(
+                "a multi-branch `when` needs at least one arm and a final `_` fallback"
+            );
+        }
+        if !saw_fallback {
+            return self.error_at_current(
+                "a multi-branch `when` requires a final `_ => ...` fallback; \
+                 use `_ => {}` for an explicit no-op"
+            );
+        }
+        self.expect(Token::RBrace)?;
+        self.eat_body_terminator();
+        Ok(Statement::Expression(Expr::Match(
+            Box::new(Expr::Decimal(0)),
+            arms,
+        )))
+    }
+
+    /// when condition { body } or when { condition => body, ... }
     fn parse_guard_statement_when(&mut self) -> Result<Statement, SyntaxError> {
         self.pos += 1; // consume 'when'
+        if self.when_block_starts_arm_table() {
+            return self.parse_conditional_when_statement();
+        }
         let cond = self.parse_expression()?;
         let body = self.parse_block()?;
         // 2026-11-09: the mechanism strategy clause belongs to `hold` —
@@ -977,6 +1062,75 @@ fn substitute_binder_ref(idx: &Expr, binders: &[(String, i64)]) -> Expr {
 mod tests {
     use super::*;
     use crate::lexer::tokenize;
+
+    #[test]
+    fn when_condition_table_lowers_to_guarded_match() {
+        let src = "defn choose(x: Int) -> Int { \
+            when { x < 0 => 0 - 1, x == 0 => 0, _ => 1 }; term 0; };";
+        let tokens = tokenize(src).unwrap();
+        let mut p = Parser::new(tokens, src);
+        let program = p.parse_program().unwrap();
+        let crate::ast::TopLevel::Definition(defn) = &program[0] else {
+            panic!("expected definition");
+        };
+        let crate::ast::Statement::Expression(crate::ast::Expr::Match(scrutinee, arms)) =
+            &defn.body[0]
+        else {
+            panic!("when table must lower to an expression match");
+        };
+        assert!(matches!(**scrutinee, crate::ast::Expr::Decimal(0)));
+        assert_eq!(arms.len(), 3);
+        assert_eq!(arms[0].pattern, crate::ast::Pattern::Wildcard);
+        assert!(arms[0].guard.is_some());
+        assert_eq!(arms[1].pattern, crate::ast::Pattern::Wildcard);
+        assert!(arms[1].guard.is_some());
+        assert_eq!(arms[2].pattern, crate::ast::Pattern::Wildcard);
+        assert!(arms[2].guard.is_none(), "final `_` is the unguarded fallback");
+    }
+
+    #[test]
+    fn when_condition_table_separators_match_commas_and_semicolons() {
+        let comma = "defn f(a: Bool, b: Bool) -> Int { when { a => 1, b => 2, _ => 3 }; term 0; };";
+        let semi = "defn f(a: Bool, b: Bool) -> Int { when { a => 1; b => 2; _ => 3; }; term 0; };";
+        let parse = |src: &str| {
+            let tokens = tokenize(src).unwrap();
+            Parser::new(tokens, src).parse_program().unwrap()
+        };
+        assert_eq!(format!("{:?}", parse(comma)), format!("{:?}", parse(semi)));
+    }
+
+    #[test]
+    fn when_block_condition_form_is_not_reinterpreted_as_a_table() {
+        let src = "defn f() -> Int { when { true } { term 1; }; term 0; };";
+        let tokens = tokenize(src).unwrap();
+        let mut p = Parser::new(tokens, src);
+        let program = p.parse_program().unwrap();
+        let crate::ast::TopLevel::Definition(defn) = &program[0] else {
+            panic!("expected definition");
+        };
+        assert!(
+            matches!(defn.body[0], crate::ast::Statement::Guarded(_, _)),
+            "existing block-expression condition must stay a Guarded statement"
+        );
+    }
+
+    #[test]
+    fn when_condition_table_requires_explicit_final_fallback() {
+        for src in [
+            "defn f(x: Int) -> Int { when { x > 0 => 1 }; term 0; };",
+            "defn f(x: Int) -> Int { when { x > 0 => 1, _ => 0, x < 0 => 2 }; term 0; };",
+            "defn f() -> Int { when {}; term 0; };",
+        ] {
+            let tokens = tokenize(src).unwrap();
+            let mut p = Parser::new(tokens, src);
+            let err = p.parse_program().unwrap_err();
+            let msg = format!("{err}");
+            assert!(
+                msg.contains("multi-branch `when`"),
+                "expected when-table diagnostic for `{src}`, got: {msg}"
+            );
+        }
+    }
 
     // 2026-11-08 (chaining plan): `expr into name;` is a real local binding,
     // not a positional chain capture.

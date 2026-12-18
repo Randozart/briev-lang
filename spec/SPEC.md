@@ -3074,9 +3074,11 @@ declaration is not yet reported distinctly from `Unprovable`.
 
 ### 11.1 No `if`/`else`
 
-Briev has no `if` or `else`. Conditional branching uses exhaustive `match`. One-sided guarded execution uses `when` or inline guards.
+Briev has no `if` or `else`. Conditional branching uses exhaustive `match` or a first-match `when` condition table. One-sided guarded execution uses `when` or inline guards.
 
 ### 11.2 `when`
+
+The one-sided guard runs its body when the condition is true:
 
 ```briev
 when ready {
@@ -3085,6 +3087,32 @@ when ready {
 ```
 
 A `when` block has no implicit complementary branch.
+
+A no-subject condition table selects the first true predicate:
+
+```briev
+when {
+    blockedSymbolic == 1 => { notice = "Clear to leave the sample."; },
+    editing && cmd == 46 => { edit(); },
+    _ => {},
+}
+```
+
+- `when {` begins a condition table; it is distinct from the existing
+  `when { block_expression } { body }` guarded form.
+- Conditions are Bool expressions evaluated top-to-bottom with short-circuit
+  control flow. The first true arm runs and no earlier condition is
+  re-evaluated. Arms after it do not run.
+- Arms use `=>`, accept `,` or `;` separators like `match`, and each body is an
+  expression or a `{ statement; ... }` block. Only `match` is an expression;
+  use `match` when a value must be produced.
+- The final arm must be an explicit unguarded `_ => ...` fallback. A missing
+  `_`, an empty table, or an arm after `_` is a syntax error. Use `_ => {}` for
+  an intentional no-op.
+- Every condition must typecheck as `Bool`. Guards are predicates, not
+  truthiness tests.
+- A condition table performs no value-pattern matching. Use `match` for value
+  dispatch; do not encode it as repeated equality tests in `when`.
 
 The default native target in `config/targets.dbvl` selects `prelude-native`
 through the ordinary compiler plugin mechanism. Its implementation in
@@ -3140,9 +3168,10 @@ match value {
   itself is a statement body, so `}` and `};` both close it (§5.3).
   Mixed separators in one `match` are accepted; the canonical formatter
   normalizes to `,`.
-- Guards use `when`, never `if`.
+- Guards use `when`, never `if`. A guard must typecheck as `Bool`.
 - Closed sums and enums require exhaustive coverage.
 - Open or unknown alternatives require `_ =>`.
+- A guarded arm never closes exhaustiveness: only unguarded coverage counts.
 - Unreachable arms are errors.
 - All expression arms must have compatible result types.
 - Patterns include enum variants (qualified `Result.Ok(result)` or bare
@@ -3150,8 +3179,21 @@ match value {
   Briev syntax), tuple patterns
   matching member-wise against a tuple scrutinee (`(true, false) => …`),
   typed sum bindings (`number: Int => …`), literals (integer, string,
-  Bool), ranges, and `_`. Alternatives within one arm use `|`; the first
-  match wins.
+  Bool), half-open ranges (`a..b`), inclusive ranges (`a..=b`), and `_`.
+  Alternatives within one arm use `|`; the first match wins.
+- Use `match` for value dispatch, including guards, ranges and alternatives:
+
+  ```briev
+  match kind {
+      0 | 2 => handle_even(kind),
+      3..=5 => handle_small(kind),
+      value when value > 10 => handle_large(value),
+      _ => handle_other(),
+  }
+  ```
+
+  Use the §11.2 `when { ... }` table when the decision is a set of arbitrary
+  boolean predicates rather than a value pattern.
 
 Arm bodies may use block expressions with statements and a tail value:
 
