@@ -35,7 +35,9 @@ pub use ffi::*;
 pub use intrinsics::*;
 
 use crate::ast::*;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// FFI files import RuntimeError from crate::interpreter.
@@ -819,6 +821,25 @@ pub enum Value {
     Void,
     Ref(Box<Value>),
 
+    /// 2026-12-18 (#274): a binding whose storage has been address-taken.
+    /// Normal identifier reads unwrap the cell (value semantics); `&name`
+    /// clones the Rc so callee pointer/slice parameters mutate the same
+    /// storage the caller observes.
+    Alias(Rc<RefCell<Value>>),
+
+    /// 2026-12-18 (#274): a live typed pointer/slice. `cell` is the backing
+    /// binding storage and `indices` is the exact path to the pointee (empty
+    /// for a whole value or slice container). `len` is present for a slice
+    /// view. Unlike the legacy dead `Ref(Box<Value>)` (kept for old
+    /// interpreter unit shapes), this carries identity and is writable through
+    /// pointer/slice indexing and field/nested-element paths.
+    Pointer {
+        cell: Rc<RefCell<Value>>,
+        indices: Vec<usize>,
+        len: Option<usize>,
+        readonly: bool,
+    },
+
     /// 2026-08-06 (Slice E): a closure — lambda params, body, and the captured
     /// environment snapshot at creation. Application (Expr::Call on a closure
     /// binding) binds params into a fresh env seeded from the captured one;
@@ -1010,6 +1031,24 @@ impl Value {
             (Void, Void) => true,
             (Ref(a), Ref(b)) => a == b,
             (
+                Alias(a),
+                Alias(b),
+            ) => Rc::ptr_eq(a, b),
+            (
+                Pointer {
+                    cell: ca,
+                    indices: ia,
+                    len: la,
+                    readonly: ra,
+                },
+                Pointer {
+                    cell: cb,
+                    indices: ib,
+                    len: lb,
+                    readonly: rb,
+                },
+            ) => Rc::ptr_eq(ca, cb) && ia == ib && la == lb && ra == rb,
+            (
                 Sum {
                     name: na,
                     payload: pa,
@@ -1120,6 +1159,7 @@ impl Value {
     // values (zero_bits(4), zext of 1-byte bool) convert correctly.
     pub fn as_i64(&self) -> Option<i64> {
         match self {
+            Value::Alias(cell) => cell.borrow().as_i64(),
             Value::Data(bits) => Some(*bits as i64),
             Value::Atom(Atom::Int(n)) => Some(*n),
             Value::Atom(Atom::Bool(b)) => Some(if *b { 1 } else { 0 }),
@@ -1137,6 +1177,7 @@ impl Value {
     /// Extract first 8 bytes as f64.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
+            Value::Alias(cell) => cell.borrow().as_f64(),
             Value::Data(bits) => Some(f64::from_bits(*bits)),
             Value::Atom(Atom::Float(f)) => Some(*f),
             Value::Atom(Atom::Float32(f)) => Some(*f as f64),
@@ -1155,16 +1196,20 @@ impl Value {
     /// count — Float32 is a Float with narrower storage, not a different
     /// protocol.
     pub fn is_float(&self) -> bool {
-        matches!(
-            self,
-            Value::Atom(Atom::Float(_)) | Value::Atom(Atom::Float32(_))
-        )
+        match self {
+            Value::Alias(cell) => cell.borrow().is_float(),
+            _ => matches!(
+                self,
+                Value::Atom(Atom::Float(_)) | Value::Atom(Atom::Float32(_))
+            ),
+        }
     }
 
     /// Numeric value in the f64 domain: Floats exactly, integers/bools/chars
     /// widened. Used to compare/combine a Float with an integer operand.
     pub fn as_number_f64(&self) -> Option<f64> {
         match self {
+            Value::Alias(cell) => cell.borrow().as_number_f64(),
             Value::Atom(Atom::Float(f)) => Some(*f),
             Value::Atom(Atom::Float32(f)) => Some(*f as f64),
             Value::Atom(Atom::Int(n)) => Some(*n as f64),
@@ -1181,6 +1226,7 @@ impl Value {
     /// Extract first byte as bool.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
+            Value::Alias(cell) => cell.borrow().as_bool(),
             Value::Atom(Atom::Bool(b)) => Some(*b),
             Value::Atom(Atom::Char(c)) => Some(*c != '\0'),
             Value::Bits(bytes) => bytes.first().map(|b| *b != 0),
@@ -1205,6 +1251,7 @@ impl Value {
     /// encoding is ever removed, drop the `Atom::Int` arm and keep the Bits arm.
     pub fn string_bytes(&self, heap: &VirtualHeap) -> Option<Vec<u8>> {
         match self {
+            Value::Alias(cell) => cell.borrow().string_bytes(heap),
             Value::Bits(bytes) => match heap.byte_address(bytes) {
                 Some(address) => heap.string_payload(address).map(<[u8]>::to_vec),
                 None => Some(bytes.to_vec()),
@@ -1544,16 +1591,27 @@ mod tests {
     }
 
     #[test]
-    fn test_addrof_wraps_in_ref() {
-        // AddrOf wraps the value in a Ref.
+    fn test_addrof_wraps_in_mutable_pointer() {
+        // AddrOf of a place returns a live pointer sharing the binding's cell,
+        // so a callee parameter can mutate the caller's storage.
         let mut heap = VirtualHeap::new();
         let mut bindings = std::collections::HashMap::new();
         bindings.insert("x".to_string(), Value::int(42));
         let expr = Expr::AddrOf(Box::new(Expr::Identifier("x".to_string())));
         let result = eval_expr(&expr, &mut heap, &mut bindings, &HashMap::new()).unwrap();
         match result {
-            Value::Ref(wrapped) => assert_eq!(wrapped.as_i64(), Some(42)),
-            _ => panic!("expected Ref, got {:?}", result),
+            Value::Pointer {
+                cell,
+                indices,
+                len,
+                readonly,
+            } => {
+                assert_eq!(cell.borrow().as_i64(), Some(42));
+                assert!(indices.is_empty());
+                assert_eq!(len, None);
+                assert!(!readonly);
+            }
+            other => panic!("expected Pointer, got {:?}", other),
         }
     }
 

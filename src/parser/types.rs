@@ -12,6 +12,14 @@ impl<'a> Parser<'a> {
     /// 2026-07-16: Bits-thesis — all type names are Token::Identifier.
     /// Dispatch on identifier string, not token variant.
     pub fn parse_type(&mut self) -> Result<Type, SyntaxError> {
+        // 2026-12-18 (#274): `&T` is a mutable pointer type; `&T[N]` is a
+        // fixed-length slice sugar over `Slice<T>`. The same `&` already
+        // appears in expression position for address-of, so type position is
+        // the only place this prefix can occur.
+        if self.eat(&Token::Ampersand) {
+            let inner = self.parse_type()?;
+            return Ok(ampersand_type(inner));
+        }
         // 2026-08-22 (Phase 5, SPEC §8.6): `dyn TraitName` — a trait object.
         // `dyn` is contextual (no Token); recognized only in type-prefix
         // position, so identifiers named dyn elsewhere are untouched.
@@ -254,16 +262,33 @@ impl<'a> Parser<'a> {
             return Ok(Type::Bits(0)); // flexible-width Bit
         }
 
-        // Ptr<T> handling
+        // Ptr<T> / Ptr<const T> handling. `const` is a contextual token in
+        // type position; consuming it here keeps the read-only pointer
+        // spelling in the type grammar instead of requiring a transaction
+        // or expression to exist.
         if name == "Ptr" {
             if self.eat(&Token::Lt) {
+                let is_const = self.eat(&Token::Const);
                 let inner = self.parse_type()?;
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' or '>>' in Ptr<T>");
                 }
-                return Ok(Type::ptr(inner));
+                return Ok(if is_const {
+                    Type::ptr_const(inner)
+                } else {
+                    Type::ptr(inner)
+                });
             }
             return Ok(Type::ptr(Type::bits(8)));
+        }
+
+        // Slice<T> is a structural compiler type (pointer + element count).
+        if name == "Slice" && self.eat(&Token::Lt) {
+            let element = self.parse_type()?;
+            if !self.eat_type_close() {
+                return self.error_at_current("expected '>' or '>>' in Slice<T>");
+            }
+            return Ok(Type::slice(element));
         }
 
         // Generic type: Foo<T, U>
@@ -615,5 +640,30 @@ mod index_type_parse_tests {
             let mut p = crate::parser::Parser::new(tokens, src);
             assert!(p.parse_type().is_err(), "`{src}` must be rejected");
         }
+    }
+}
+
+/// Map `&T` / `&T[N]` from type position to the structural pointer/slice type.
+/// Kept free so every parser entry point that parses a type prefix gets the
+/// same desugaring.
+fn ampersand_type(inner: Type) -> Type {
+    match inner {
+        Type::Vector(element, dims) if !dims.is_empty() => {
+            let len = match dims[0] {
+                Dimension::Anonymous(n) => Some(n),
+                Dimension::Named(_, n) if n > 0 => Some(n),
+                Dimension::Named(_, _) => None,
+            };
+            let elem = if dims.len() > 1 {
+                Type::Vector(element, dims[1..].to_vec())
+            } else {
+                *element
+            };
+            Type::Slice {
+                element: Box::new(elem),
+                len,
+            }
+        }
+        other => Type::ptr(other),
     }
 }

@@ -65,6 +65,10 @@
 #
 # 2026-12-04 (#208): the `Inline` allocation arm stopped writing the null base
 # pointer `add i64 0, 0`, so intrinsics drops 172 -> 171.
+# 2026-12-18 (#274): pointer/slice lowering now derives pointer handles from
+# `ptr_int_ty` and names the fixed slice/GEP spellings; counts dropped
+# emit_expr 433 -> 427, emit_stmt 76 -> 67, emit_toplevel 295 -> 294,
+# loop_engine/counter 84 -> 76 without raising any budget.
 
 [files]
 "builder.rs" = 14
@@ -72,14 +76,14 @@
 "collection_assignment.rs" = 10
 "context.rs" = 9
 "dispatch.rs" = 16
-"emit_expr.rs" = 433
+"emit_expr.rs" = 427
 "emit_hir_stmt.rs" = 5
-"emit_stmt.rs" = 76
-"emit_toplevel.rs" = 295
+"emit_stmt.rs" = 67
+"emit_toplevel.rs" = 294
 "helpers.rs" = 131
 "intrinsics.rs" = 180
 "kernel.rs" = 15
-"loop_engine/counter.rs" = 84
+"loop_engine/counter.rs" = 76
 "loop_engine/mod.rs" = 22
 "loop_engine/ssa.rs" = 37
 "mod.rs" = 185

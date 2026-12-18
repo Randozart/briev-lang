@@ -362,6 +362,7 @@ fn field_type(facts: &TypeFacts, receiver: Option<&Type>, name: &str) -> Option<
 fn index_type(container: Option<&Type>) -> Option<Type> {
     match container? {
         Type::Applied(n, args) if n == "List" || n == "Array" => args.first().cloned(),
+        Type::Slice { element, .. } => Some((**element).clone()),
         Type::Vector(inner, _) => Some((**inner).clone()),
         _ => None,
     }

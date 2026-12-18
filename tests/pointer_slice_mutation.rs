@@ -1,0 +1,702 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+//! #274: typed pointer/slice mutation across a call boundary.
+
+use briev_compiler::analysis::resource_effects::analyze_resource_effects;
+use briev_compiler::analysis::thread_plan::run_thread_gate;
+use briev_compiler::ast::{Expr, TopLevel, Type};
+use briev_compiler::backend::llvm::LlvmBackend;
+use briev_compiler::config_tuning::{
+    install_thread_local_contract_gate_policy, ContractGatePolicy,
+};
+use briev_compiler::interpreter::Interpreter;
+use briev_compiler::lexer::tokenize;
+use briev_compiler::library::parse_and_check;
+use briev_compiler::parser::Parser;
+use std::collections::HashSet;
+use std::process::Command;
+
+fn parse_items(source: &str) -> Vec<TopLevel> {
+    let tokens = tokenize(source).unwrap();
+    Parser::new(tokens, source).parse_program().unwrap()
+}
+
+fn type_error(source: &str) -> String {
+    install_thread_local_contract_gate_policy(Some(ContractGatePolicy::Deny));
+    let result = parse_and_check("pointer_slice_probe.bv", source);
+    install_thread_local_contract_gate_policy(None);
+    match result {
+        Ok(_) => panic!("program must be rejected:\n{source}"),
+        Err(error) => error,
+    }
+}
+
+fn eval_i64(interp: &mut Interpreter, expr: &Expr) -> i64 {
+    interp
+        .eval_expr(expr)
+        .unwrap()
+        .as_i64()
+        .expect("integer value")
+}
+
+fn eval_f64(interp: &mut Interpreter, expr: &Expr) -> f64 {
+    interp
+        .eval_expr(expr)
+        .unwrap()
+        .as_f64()
+        .expect("float value")
+}
+
+fn build_native_output(source: &str, name: &str, hir_mode: Option<&str>) -> String {
+    let project = tempfile::tempdir().expect("temp dir");
+    let source_path = project.path().join(format!("{name}.bv"));
+    std::fs::write(&source_path, source).unwrap();
+    let out_dir = project.path().join("out");
+    let mut build = Command::new(env!("CARGO_BIN_EXE_brievc"));
+    build
+        .args([
+            "build",
+            &source_path.to_string_lossy(),
+            "--out",
+            &out_dir.to_string_lossy(),
+        ])
+        .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"));
+    if let Some(mode) = hir_mode {
+        build.env("BRIEV_HIR_EMIT", mode);
+    }
+    let build = build.output().expect("run brievc build");
+    assert!(
+        build.status.success(),
+        "build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(out_dir.join(name))
+        .output()
+        .expect("run compiled probe");
+    assert!(
+        run.status.success(),
+        "probe failed: {:?}\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8_lossy(&run.stdout).into_owned()
+}
+
+#[test]
+fn parser_roundtrips_pointer_and_slice_type_spellings() {
+    let source = r#"
+defn f(a: Ptr<Float>, b: Ptr<const Float>, c: &Float[4], d: Slice<Float>) { term; };
+"#;
+    let items = parse_items(source);
+    let TopLevel::Definition(def) = &items[0] else {
+        panic!("expected definition");
+    };
+    let types: Vec<Type> = def.parameters.iter().map(|(_, ty)| ty.clone()).collect();
+    assert_eq!(types[0], Type::ptr(Type::float()));
+    assert_eq!(types[1], Type::ptr_const(Type::float()));
+    assert_eq!(types[2], Type::fixed_slice(Type::float(), 4));
+    assert_eq!(types[3], Type::slice(Type::float()));
+    assert_eq!(types[0].to_string(), "Ptr<Float>");
+    assert_eq!(types[1].to_string(), "Ptr<const Float>");
+    assert_eq!(types[2].to_string(), "&Float[4]");
+    assert_eq!(types[3].to_string(), "Slice<Float>");
+}
+
+#[test]
+fn interpreter_pointer_and_slice_mutation_reaches_caller() {
+    let source = r#"
+let scratch: Float[4] = [0.0, 0.0, 0.0, 0.0];
+
+defn fill_ptr(p: Ptr<Float>) {
+    p[0] = 1.0;
+    p[1] = 2.0;
+};
+
+defn fill_fixed(s: &Float[4]) {
+    s[2] = 3.0;
+};
+
+defn fill_runtime(s: Slice<Float>) {
+    s[3] = 4.0;
+};
+"#;
+    let (items, _) = parse_and_check("pointer_slice_interpreter.bv", source).expect("typecheck");
+    let mut interp = Interpreter::new();
+    interp.load_program(&items);
+    for item in &items {
+        if let TopLevel::Statement(stmt) = item {
+            interp.exec_stmt(stmt).expect("seed top-level let");
+        }
+    }
+
+    let ptr = interp
+        .eval_expr(&Expr::AddrOf(Box::new(Expr::Index(
+            Box::new(Expr::Identifier("scratch".into())),
+            Box::new(Expr::Decimal(0)),
+        ))))
+        .expect("&scratch[0]");
+    interp.call_function("fill_ptr", &[ptr]).expect("fill ptr");
+
+    let slice = interp
+        .eval_expr(&Expr::AddrOf(Box::new(Expr::Identifier("scratch".into()))))
+        .expect("&scratch");
+    interp
+        .call_function("fill_fixed", &[slice.clone()])
+        .expect("fill fixed slice");
+    interp
+        .call_function("fill_runtime", &[slice.clone()])
+        .expect("fill runtime slice");
+
+    for (index, expected) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        let read = Expr::Index(
+            Box::new(Expr::Identifier("scratch".into())),
+            Box::new(Expr::Decimal(index as i64)),
+        );
+        assert_eq!(eval_f64(&mut interp, &read), expected);
+    }
+    let len = Expr::Field(
+        Box::new(Expr::AddrOf(Box::new(Expr::Identifier("scratch".into())))),
+        "len".into(),
+    );
+    assert_eq!(eval_i64(&mut interp, &len), 4);
+}
+
+#[test]
+fn interpreter_field_address_mutates_the_original_struct() {
+    let source = r#"
+obj Holder { p: Float; }
+defn bump(x: Ptr<Float>) { *x = *x + 1.0; };
+defn run() -> Float {
+    let h: Holder = Holder { p: 1.0 };
+    bump(&h.p);
+    term h.p;
+};
+"#;
+    let (items, _) = parse_and_check("pointer_slice_field.bv", source).expect("typecheck");
+    let mut interp = Interpreter::new();
+    interp.load_program(&items);
+    let value = interp.call_function("run", &[]).expect("run");
+    assert_eq!(value.as_f64(), Some(2.0));
+}
+
+#[test]
+fn const_pointer_reads_and_writes_are_directional() {
+    let ok = r#"
+let scratch: Float[4];
+defn read_only(p: Ptr<const Float>) -> Float { term p[0]; };
+defn read_deref(p: Ptr<const Float>) -> Float { term *p; };
+defn call() -> Float { term read_only(&scratch[0]) + read_deref(&scratch[0]); };
+"#;
+    parse_and_check("pointer_slice_const_ok.bv", ok).expect("Ptr<T> may coerce to Ptr<const T>");
+
+    let bad = r#"
+defn bad(p: Ptr<const Float>) { p[0] = 1.0; };
+"#;
+    let message = type_error(bad);
+    assert!(message.contains("const pointer"), "{message}");
+}
+
+#[test]
+fn fixed_slice_length_must_match_a_known_caller_length() {
+    let bad = r#"
+let scratch: Float[3];
+defn take(s: &Float[4]) { term; };
+defn call() { take(&scratch); };
+"#;
+    let message = type_error(bad);
+    assert!(message.contains("&Float[4]"), "{message}");
+    assert!(message.contains("&Float[3]"), "{message}");
+}
+
+#[test]
+fn fixed_slice_bounds_are_contract_obligations() {
+    let unproved = r#"
+let arr: Float[4];
+defn fill(s: &Float[4], i: Int) [i >= 0 && i < 4][true] {
+    s[i] = 1.0;
+};
+defn bad() { fill(&arr, 5); };
+"#;
+    let message = type_error(unproved);
+    assert!(message.contains("contract is REFUTED"), "{message}");
+
+    let literal_oob = r#"
+defn bad(s: &Float[4]) { s[4] = 1.0; };
+"#;
+    let message = type_error(literal_oob);
+    assert!(
+        message.contains("outside the fixed slice bound"),
+        "{message}"
+    );
+
+    let guarded = r#"
+let arr: Float[4];
+defn fill(s: &Float[4], i: Int) [i >= 0 && i < 4][true] {
+    s[i] = 1.0;
+};
+defn good() { fill(&arr, 2); };
+"#;
+    install_thread_local_contract_gate_policy(Some(ContractGatePolicy::Deny));
+    let proved = parse_and_check("pointer_slice_bounds_ok.bv", guarded);
+    install_thread_local_contract_gate_policy(None);
+    proved.expect("proved index contract");
+}
+
+#[test]
+fn escaping_local_storage_and_overlapping_aliases_are_rejected() {
+    let escape_return = r#"
+defn bad() -> Ptr<Float> {
+    let local: Float[4];
+    term &local[0];
+};
+"#;
+    let message = type_error(escape_return);
+    assert!(message.contains("dangling pointer error"), "{message}");
+    assert!(message.contains("local"), "{message}");
+
+    let escape_store = r#"
+let pointer: Ptr<Float> = 0 as Ptr<Float>;
+defn bad() {
+    let local: Float[4];
+    pointer = &local[0];
+};
+"#;
+    let message = type_error(escape_store);
+    assert!(message.contains("dangling pointer error"), "{message}");
+
+    let overlap = r#"
+let arr: Float[4];
+defn bad() {
+    let p: Ptr<Float> = &arr[0];
+    let q: Ptr<Float> = &arr[0];
+    p[0] = 1.0;
+    q[0] = 2.0;
+};
+"#;
+    let message = type_error(overlap);
+    assert!(message.contains("overlap"), "{message}");
+
+    let disjoint = r#"
+let arr: Float[4];
+defn okay() {
+    let p: Ptr<Float> = &arr[0];
+    let q: Ptr<Float> = &arr[1];
+    p[0] = 1.0;
+    q[1] = 2.0;
+};
+"#;
+    parse_and_check("pointer_slice_disjoint.bv", disjoint).expect("constant disjoint writes");
+}
+
+#[test]
+fn reassigned_and_aggregate_pointer_escapes_are_rejected() {
+    let reassigned = r#"
+defn bad() -> Ptr<Float> {
+    let local: Float[4];
+    let p: Ptr<Float> = 0 as Ptr<Float>;
+    p = &local[0];
+    term p;
+};
+"#;
+    let message = type_error(reassigned);
+    assert!(message.contains("dangling pointer error"), "{message}");
+    assert!(message.contains("'local'"), "{message}");
+
+    let aggregate = r#"
+obj Holder { p: Ptr<Float>; }
+defn bad() -> Holder {
+    let local: Float[4];
+    let h: Holder = Holder { p: &local[0] };
+    term h;
+};
+"#;
+    let message = type_error(aggregate);
+    assert!(message.contains("dangling pointer error"), "{message}");
+    assert!(message.contains("'local'"), "{message}");
+
+    let returned = r#"
+obj Holder { p: Ptr<Float>; }
+defn make(p: Ptr<Float>) -> Holder { term Holder { p: p }; };
+defn bad() -> Holder {
+    let local: Float[4];
+    term make(&local[0]);
+};
+"#;
+    let message = type_error(returned);
+    assert!(message.contains("dangling pointer error"), "{message}");
+
+    let stored_param = r#"
+let saved: Ptr<Float> = 0 as Ptr<Float>;
+defn stash(p: Ptr<Float>) { saved = p; };
+"#;
+    let message = type_error(stored_param);
+    assert!(message.contains("pointer parameter"), "{message}");
+
+    let safe = r#"
+defn read(p: Ptr<Float>) -> Int { term p[0] as Int; };
+defn good() -> Int {
+    let local: Float[4] = [7.0, 0.0, 0.0, 0.0];
+    let value: Int = read(&local[0]);
+    term value;
+};
+"#;
+    parse_and_check("pointer_slice_safe_read.bv", safe).expect("scalar call result is safe");
+}
+
+#[test]
+fn call_boundaries_require_provably_distinct_pointer_roots() {
+    let same_root = r#"
+let arr: Float[4];
+defn fill(p: Ptr<Float>, q: Ptr<Float>) { p[0] = 1.0; q[0] = 2.0; };
+defn bad() { fill(&arr[0], &arr[1]); };
+"#;
+    let message = type_error(same_root);
+    assert!(message.contains("multiple mutable pointers"), "{message}");
+
+    let self_call = r#"
+defn recurse(p: Ptr<Float>, q: Ptr<Float>) {
+    recurse(p, p);
+    p[0] = 1.0;
+    q[0] = 2.0;
+};
+"#;
+    let message = type_error(self_call);
+    assert!(message.contains("multiple mutable pointers"), "{message}");
+
+    let distinct = r#"
+let left: Float[4];
+let right: Float[4];
+defn fill(p: Ptr<Float>, q: Ptr<Float>) { p[0] = 1.0; q[0] = 2.0; };
+defn good() { fill(&left[0], &right[0]); };
+"#;
+    parse_and_check("pointer_slice_distinct_roots.bv", distinct).expect("distinct roots");
+}
+
+#[test]
+fn address_of_temporaries_is_rejected() {
+    let literal = r#"
+defn bad() {
+    let p: Ptr<Float> = &(1.0 + 2.0);
+};
+"#;
+    let message = type_error(literal);
+    assert!(message.contains("temporary value"), "{message}");
+
+    let call = r#"
+defn make() -> Float { term 1.0; };
+defn bad() {
+    let p: Ptr<Float> = &make();
+};
+"#;
+    let message = type_error(call);
+    assert!(message.contains("temporary value"), "{message}");
+
+    let computed_projection = r#"
+let scratch: Float[4];
+defn bad() {
+    let s: Slice<Float> = &scratch;
+    let p: Ptr<Ptr<Float>> = &s.data;
+};
+"#;
+    let message = type_error(computed_projection);
+    assert!(message.contains("temporary value"), "{message}");
+}
+
+fn gate_errors(source: &str) -> Vec<String> {
+    let items = parse_items(source);
+    let resources = analyze_resource_effects(&items, &HashSet::new());
+    run_thread_gate(&items, &resources).errors
+}
+
+#[test]
+fn four_workers_with_disjoint_slices_are_accepted() {
+    let source = r#"
+let scratch0: Float[4];
+let scratch1: Float[4];
+let scratch2: Float[4];
+let scratch3: Float[4];
+let phase0: Int = 0;
+let phase1: Int = 0;
+let phase2: Int = 0;
+let phase3: Int = 0;
+
+defn decode(s: &Float[4]) { s[0] = 1.0; };
+
+async on thread 0 node w0 [phase0 == 0][true] { decode(&scratch0); phase0 = 1; term; };
+async on thread 1 node w1 [phase1 == 0][true] { decode(&scratch1); phase1 = 1; term; };
+async on thread 2 node w2 [phase2 == 0][true] { decode(&scratch2); phase2 = 1; term; };
+async on thread 3 node w3 [phase3 == 0][true] { decode(&scratch3); phase3 = 1; term; };
+"#;
+    let errors = gate_errors(source);
+    assert!(errors.is_empty(), "disjoint workers rejected: {errors:?}");
+}
+
+#[test]
+fn thread_gate_rejects_overlapping_and_opaque_pointer_writes() {
+    let overlap = r#"
+let scratch: Float[4];
+let phase0: Int = 0;
+let phase1: Int = 0;
+defn decode(s: &Float[4]) { s[0] = 1.0; };
+async on thread 0 node w0 [phase0 == 0][true] { decode(&scratch); phase0 = 1; term; };
+async on thread 1 node w1 [phase1 == 0][true] { decode(&scratch); phase1 = 1; term; };
+"#;
+    let errors = gate_errors(overlap);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains("scratch"), "{errors:?}");
+
+    let opaque = r#"
+let scratch: Float[4];
+let phase0: Int = 0;
+let phase1: Int = 0;
+defn decode(p: Ptr<Float>) { p[0] = 1.0; };
+async on thread 0 node w0 [phase0 == 0][true] {
+    let p: Ptr<Float> = 0 as Ptr<Float>;
+    decode(p);
+    phase0 = 1;
+    term;
+};
+async on thread 1 node w1 [phase1 == 0][true] {
+    decode(&scratch[0]);
+    phase1 = 1;
+    term;
+};
+"#;
+    let errors = gate_errors(opaque);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("underlying state root is not statically known"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn slice_data_projection_preserves_the_state_root_for_the_thread_gate() {
+    let source = r#"
+let scratch0: Float[4];
+let scratch1: Float[4];
+let scratch2: Float[4];
+let scratch3: Float[4];
+let phase0: Int = 0;
+let phase1: Int = 0;
+let phase2: Int = 0;
+let phase3: Int = 0;
+defn decode(s: Slice<Float>) { s.data[0] = 1.0; };
+async on thread 0 node w0 [phase0 == 0][true] { decode(&scratch0); phase0 = 1; term; };
+async on thread 1 node w1 [phase1 == 0][true] { decode(&scratch1); phase1 = 1; term; };
+async on thread 2 node w2 [phase2 == 0][true] { decode(&scratch2); phase2 = 1; term; };
+async on thread 3 node w3 [phase3 == 0][true] { decode(&scratch3); phase3 = 1; term; };
+"#;
+    let errors = gate_errors(source);
+    assert!(
+        errors.is_empty(),
+        "disjoint slice-data workers rejected: {errors:?}"
+    );
+
+    let overlap = source
+        .replace("decode(&scratch1);", "decode(&scratch0);")
+        .replace("decode(&scratch2);", "decode(&scratch0);")
+        .replace("decode(&scratch3);", "decode(&scratch0);");
+    let errors = gate_errors(&overlap);
+    assert!(
+        !errors.is_empty(),
+        "overlapping slice-data writes must fail"
+    );
+    assert!(
+        errors.iter().any(|error| error.contains("scratch0")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn state_pointer_projection_writes_are_opaque_to_the_thread_gate() {
+    let source = r#"
+obj Holder { p: Ptr<Float>; }
+let scratch: Float[4];
+let holder: Holder = Holder { p: &scratch[0] };
+let phase0: Int = 0;
+let phase1: Int = 0;
+async on thread 0 node w0 [phase0 == 0][true] { holder.p[0] = 1.0; phase0 = 1; term; };
+async on thread 1 node w1 [phase1 == 0][true] { holder.p[1] = 2.0; phase1 = 1; term; };
+"#;
+    let errors = gate_errors(source);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("underlying state root is not statically known"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn native_pointer_and_slice_mutations_observe_in_caller() {
+    let source = r#"
+let scratch: Float[4];
+let phase: Int = 0;
+
+defn fill_ptr(p: Ptr<Float>) {
+    p[0] = 1.0;
+    p[1] = 2.0;
+};
+
+defn fill_fixed(s: &Float[4]) {
+    s[2] = 3.0;
+};
+
+defn fill_runtime(s: Slice<Float>) {
+    s[3] = 4.0;
+};
+
+node run [phase == 0][phase == 1] {
+    fill_ptr(&scratch[0]);
+    fill_fixed(&scratch);
+    fill_runtime(&scratch);
+    let view: Slice<Float> = &scratch;
+    Print#(scratch[0]);
+    Print#(" ");
+    Print#(scratch[1]);
+    Print#(" ");
+    Print#(scratch[2]);
+    Print#(" ");
+    Print#(scratch[3]);
+    Print#(" ");
+    Print#(view.len);
+    phase = 1;
+    endprogram 0;
+};
+"#;
+    let project = tempfile::tempdir().expect("temp dir");
+    let source_path = project.path().join("pointer_slice_native.bv");
+    std::fs::write(&source_path, source).unwrap();
+    let out_dir = project.path().join("out");
+    let build = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args([
+            "build",
+            &source_path.to_string_lossy(),
+            "--out",
+            &out_dir.to_string_lossy(),
+        ])
+        .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run brievc build");
+    assert!(
+        build.status.success(),
+        "build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(out_dir.join("pointer_slice_native"))
+        .output()
+        .expect("run compiled probe");
+    assert!(
+        run.status.success(),
+        "probe failed: {:?}\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "1 2 3 4 4");
+}
+
+#[test]
+fn native_state_slices_local_arrays_and_loop_writes_match_in_both_emitters() {
+    let source = r#"
+obj Holder { p: Float; }
+let scratch: Float[4];
+let view: Slice<Float> = &scratch;
+let phase: Int = 0;
+
+defn fill_ptr(p: Ptr<Float>) {
+    *p = 1.0;
+    p[1] = 2.0;
+};
+
+defn fill_fixed(s: &Float[4]) {
+    s[2] = 3.0;
+};
+
+defn fill_runtime(s: Slice<Float>) {
+    s.data[3] = 4.0;
+};
+
+defn pass_view(s: Slice<Float>) -> Slice<Float> {
+    term s;
+};
+
+defn increment(p: Ptr<Float>) {
+    *p = *p + 1.0;
+};
+
+node run [phase == 0][phase == 1] {
+    fill_ptr(&scratch[0]);
+    fill_fixed(&scratch);
+    fill_runtime(view);
+    let returned: Slice<Float> = pass_view(view);
+    view[0] = view[0] + 10.0;
+    let local: Float[4];
+    fill_fixed(&local);
+    let holder: Holder = Holder { p: 5.0 };
+    increment(&holder.p);
+    Print#(scratch[0]);
+    Print#(" ");
+    Print#(scratch[1]);
+    Print#(" ");
+    Print#(scratch[2]);
+    Print#(" ");
+    Print#(scratch[3]);
+    Print#(" ");
+    Print#(returned.len);
+    Print#(" ");
+    Print#(local[2]);
+    Print#(" ");
+    Print#(holder.p);
+    phase = 1;
+    endprogram 0;
+};
+"#;
+    for mode in ["0", "1"] {
+        let output = build_native_output(source, "pointer_slice_state_views", Some(mode));
+        assert_eq!(output, "11 2 3 4 4 3 6", "HIR mode {mode}");
+    }
+}
+
+#[test]
+fn slice_abi_verifies_on_wasm32() {
+    let source = r#"
+let scratch: Float[4];
+let phase: Int = 0;
+defn fill_ptr(p: Ptr<Float>) { p[0] = 1.0; };
+defn fill_fixed(s: &Float[4]) { s[1] = 2.0; };
+defn fill_runtime(s: Slice<Float>) { s[2] = 3.0; };
+node main [phase == 0][phase == 1] {
+    fill_ptr(&scratch[0]);
+    fill_fixed(&scratch);
+    fill_runtime(&scratch);
+    phase = 1;
+    endprogram scratch[0] as Int;
+};
+"#;
+    let (items, universe) = parse_and_check("pointer_slice_wasm.bv", source).expect("typecheck");
+    let ir = LlvmBackend::new()
+        .with_type_universe(universe)
+        .with_int_bits(32)
+        .with_target_triple("wasm32-unknown-unknown")
+        .generate(&items, None);
+    assert!(
+        ir.contains("extractvalue { ptr, i64 }"),
+        "slice ABI must lower as a two-word fat pointer:\n{ir}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pointer_slice_wasm.ll");
+    std::fs::write(&path, &ir).unwrap();
+    let verify = Command::new("opt")
+        .args(["-passes=verify", "-disable-output"])
+        .arg(&path)
+        .output()
+        .expect("spawn opt");
+    assert!(
+        verify.status.success(),
+        "opt rejected wasm32 slice IR:\n{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}

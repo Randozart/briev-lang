@@ -66,6 +66,7 @@ fn loop_storable_type(ty: &crate::ast::Type) -> bool {
     !matches!(
         ty,
         Type::Vector(_, _)
+            | Type::Slice { .. }
             | Type::Dyn(_)
             | Type::Task(_)
             | Type::TypeVar(_)

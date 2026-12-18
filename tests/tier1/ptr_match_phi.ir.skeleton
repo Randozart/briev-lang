@@ -4746,8 +4746,8 @@ entry:
   %t4581 = ptrtoint ptr %t4582_p to i64
    %t4583 = add i64 %t4584, 0
   %t4585 = add i64 0, 42
-  %t4586 = add i64 0, 0
-  %t4587 = inttoptr i64 %t4588 to ptr
+  %t4586 = inttoptr i64 %t4587 to ptr
+  %t4588 = add i64 0, 0
   %t4589 = add i64 %t4590, 0
   %t4591 = getelementptr i64, ptr %t4592, i64 %t4593
   store i64 %t4594, ptr %t4595

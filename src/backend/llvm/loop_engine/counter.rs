@@ -2929,43 +2929,22 @@ impl LlvmBackend {
                                 continue;
                             }
                             let obj_reg = self.emit_expr(out, obj, "  ");
-                            if matches!(obj_reg.ty, Type::Ptr(_)) {
-                                let idx_reg = self.emit_expr(out, idx, "  ");
-                                let ptr = self.fun.gen_reg();
-                                writeln!(out, "  {} = inttoptr i64 {} to ptr", ptr, obj_reg.name)
-                                    .ok();
-                                let gep = self.fun.gen_reg();
-                                let offset = self.fun.gen_reg();
-                                // Only List/tuple literals have a length header at slot 0.
-                                if matches!(obj.as_ref(), Expr::List(_) | Expr::Tuple(_)) {
-                                    writeln!(out, "  {} = add i64 {}, 1", offset, idx_reg.name)
-                                        .ok();
-                                } else {
-                                    writeln!(out, "  {} = add i64 {}, 0", offset, idx_reg.name)
-                                        .ok();
-                                }
-                                writeln!(
-                                    out,
-                                    "  {} = getelementptr i64, ptr {}, i64 {}",
-                                    gep, ptr, offset
-                                )
-                                .ok();
-                                writeln!(out, "  store i64 {}, ptr {}", val.name, gep).ok();
+                            let store = super::emit_stmt::PointerIndexStore {
+                                obj,
+                                obj_reg: &obj_reg,
+                                idx,
+                                val: &val,
+                            };
+                            if super::emit_stmt::emit_pointer_index_store(self, out, "  ", &store) {
+                                i += 1;
+                                continue;
                             }
                         }
                         Expr::Deref(inner) => {
                             let ptr_reg = self.emit_expr(out, inner, "  ");
-                            // 2026-07-30: Ptr values are stored as i64 internally;
-                            // convert back to LLVM ptr before storing through.
-                            let store_ptr = if matches!(ptr_reg.ty, Type::Ptr(_)) {
-                                let p = self.fun.gen_reg();
-                                writeln!(out, "  {} = inttoptr i64 {} to ptr", p, ptr_reg.name)
-                                    .ok();
-                                p.to_string()
-                            } else {
-                                ptr_reg.name.clone()
-                            };
-                            writeln!(out, "  store i64 {}, ptr {}", val.name, store_ptr).ok();
+                            super::emit_stmt::emit_pointer_deref_store(
+                                self, out, "  ", &ptr_reg, &val,
+                            );
                         }
                         _ => {}
                     }

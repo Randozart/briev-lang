@@ -57,6 +57,7 @@ pub mod pgo;
 pub mod placement;
 pub mod protocol;
 pub mod protocol_graph;
+pub mod pointer_safety;
 pub mod provenance;
 pub mod purity;
 pub mod range;

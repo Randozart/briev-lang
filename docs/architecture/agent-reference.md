@@ -94,9 +94,12 @@ type of InsertAt/ExtractFrom is generic-substituted (`List<Int>` push's `T` →
 
 ### 1.3 `&` — address-of (pointer ref)
 
-`&expr` is genuine address-of (`Ptr<T>`, or `Ptr<const T>` for an immutable
-local). It never appears in arrow syntax — the old `&` fake-pointer marker is
-gone.
+`&expr` is genuine address-of. A scalar place yields `Ptr<T>` (or
+`Ptr<const T>` for an immutable place), `&arr[i]` yields `Ptr<T>`, and `&arr`
+yields the length-bearing `Slice<T>` (`{ ptr, i64 }`). A fixed `&T[N]` type is
+the same slice representation with a compile-time-known length. `Ptr<const T>`
+reads but never writes. It never appears in arrow syntax — the old `&`
+fake-pointer marker is gone.
 
 ### 1.3.1 Consumptive operators (`~op`, Phase 3)
 

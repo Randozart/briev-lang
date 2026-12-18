@@ -207,6 +207,8 @@ fn format_type(ty: &Type) -> String {
         Type::LayoutPtr(lc) => format!("Ptr<Bits @/0..{}>", lc.bytes * 8 - 1),
         Type::Ptr(inner) => format!("Ptr<{}>", format_type(inner)),
         Type::PtrConst(inner) => format!("Ptr<const {}>", format_type(inner)),
+        Type::Slice { element, len: Some(n) } => format!("&{}[{}]", format_type(element), n),
+        Type::Slice { element, len: None } => format!("Slice<{}>", format_type(element)),
         Type::Function(params, ret) => {
             let inner: Vec<_> = params.iter().map(format_type).collect();
             format!("({}) -> {}", inner.join(", "), format_type(ret))
@@ -272,6 +274,8 @@ fn estimate_type_size(ty: &Type) -> usize {
         Type::Bits(n) => (*n as usize).div_ceil(8),
         Type::Width(_) => 8,
         Type::Ptr(_) | Type::PtrConst(_) => 8,
+        // A slice is a fat pointer: one pointer word plus an i64 length.
+        Type::Slice { .. } => 16,
         Type::Function(_, _) => 8,
     }
 }

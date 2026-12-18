@@ -54,6 +54,16 @@ pub enum Type {
     /// where the variable is immutable (local let-binding, not state field).
     /// 2026-07-18: Phase 3 — Const inference from context.
     PtrConst(Box<Type>),
+    /// Compiler-owned slice type: a typed data pointer plus an element count.
+    /// `Slice<T>` is the runtime-length form (`len == None`); `&T[N]` is its
+    /// fixed-length sugar (`len == Some(N)`). The representation is the same
+    /// two-word `{ ptr, i64 }` fat pointer either way. Kept structural, like
+    /// `Ptr` and `Vector`, so codegen derives layout rather than looking up a
+    /// type name through the universe.
+    Slice {
+        element: Box<Type>,
+        len: Option<usize>,
+    },
     /// Function type: Function([Int, Int], Box::new(Int))
     Function(Vec<Type>, Box<Type>),
     /// Type-level width: Width(8)
@@ -136,6 +146,35 @@ impl Type {
     }
     pub fn ptr_const(inner: Type) -> Type {
         Type::PtrConst(Box::new(inner))
+    }
+    /// Runtime-length slice over `element`.
+    pub fn slice(element: Type) -> Type {
+        Type::Slice {
+            element: Box::new(element),
+            len: None,
+        }
+    }
+    /// Fixed-length slice sugar (`&T[N]`): same representation, known count.
+    pub fn fixed_slice(element: Type, len: usize) -> Type {
+        Type::Slice {
+            element: Box::new(element),
+            len: Some(len),
+        }
+    }
+    pub fn slice_element(&self) -> Option<&Type> {
+        match self {
+            Type::Slice { element, .. } => Some(element),
+            _ => None,
+        }
+    }
+    pub fn slice_known_len(&self) -> Option<usize> {
+        match self {
+            Type::Slice { len, .. } => *len,
+            _ => None,
+        }
+    }
+    pub fn is_slice(&self) -> bool {
+        matches!(self, Type::Slice { .. })
     }
 }
 

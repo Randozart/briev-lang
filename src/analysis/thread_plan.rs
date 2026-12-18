@@ -350,19 +350,10 @@ fn cross_worker_conflict(
     let a_effects = resources.of(a.name);
     let b_effects = resources.of(b.name);
     let exclusive = stable_guards_are_exclusive(a.pre, b.pre, stable);
-    if let Some(shared) = a_effects.races_with(&b_effects).filter(|_| !exclusive) {
-        return Some(race_message(
-            a,
-            b,
-            shared.name(),
-            shared.describe(),
-            if resources.is_fixed_array(shared.name()) {
-                "give each worker its own array and gather the results after the workers finish, \
-                 or move both nodes to one worker"
-            } else {
-                "give them disjoint state, or move both nodes to one worker"
-            },
-        ));
+    if !exclusive
+        && let Some(message) = concurrent_body_conflict(a, b, resources, &a_effects, &b_effects)
+    {
+        return Some(message);
     }
     // A sampler prevents the read race, but a body may still rely on its
     // precondition. Coactive writes cannot invalidate that fact.
@@ -379,6 +370,32 @@ fn cross_worker_conflict(
         return Some(sink_message(a, b));
     }
     unclassified_message(a, b)
+}
+
+/// The body-level interference checks shared by every non-exclusive pair.
+fn concurrent_body_conflict(
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
+    resources: &ResourceMap,
+    a_effects: &crate::analysis::resource_effects::ResourceEffects,
+    b_effects: &crate::analysis::resource_effects::ResourceEffects,
+) -> Option<String> {
+    if a_effects.opaque_pointer_writes || b_effects.opaque_pointer_writes {
+        return Some(opaque_pointer_message(a, b, a_effects, b_effects));
+    }
+    let shared = a_effects.races_with(b_effects)?;
+    Some(race_message(
+        a,
+        b,
+        shared.name(),
+        shared.describe(),
+        if resources.is_fixed_array(shared.name()) {
+            "give each worker its own array and gather the results after the workers finish, \
+             or move both nodes to one worker"
+        } else {
+            "give them disjoint state, or move both nodes to one worker"
+        },
+    ))
 }
 
 fn guard_race_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>, shared: &str) -> String {
@@ -559,6 +576,29 @@ fn sink_message(a: &WorkerNode<'_>, b: &WorkerNode<'_>) -> String {
          cannot be ordered, so the interleaving would be visible. Move both \
          nodes to one worker to keep output deterministic",
         a.name, a.pin, b.name, b.pin
+    )
+}
+
+/// Opaque pointer writes cannot be proved disjoint from another worker's
+/// state. Name the offending node and its concrete fix rather than calling an
+/// unrooted address "safe".
+fn opaque_pointer_message(
+    a: &WorkerNode<'_>,
+    b: &WorkerNode<'_>,
+    a_effects: &ResourceEffects,
+    b_effects: &ResourceEffects,
+) -> String {
+    let (who, pin) = if a_effects.opaque_pointer_writes {
+        (a.name, a.pin)
+    } else {
+        (b.name, b.pin)
+    };
+    format!(
+        "'{}' (worker {}) writes through a pointer whose underlying state root is not statically known, so the thread gate cannot prove it disjoint from '{}' (worker {}). Pass a typed pointer or slice derived from a named state array (for example `&g_scratch`), or move both nodes to one worker",
+        who,
+        pin,
+        if who == a.name { b.name } else { a.name },
+        if who == a.name { b.pin } else { a.pin },
     )
 }
 

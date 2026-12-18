@@ -182,7 +182,9 @@ fn concrete_type_name(ty: &Type) -> Option<&str> {
 // coll scaffolded ops.
 use crate::backend::llvm::intrinsics::{emit_intrinsic_call, template_for_op};
 use crate::backend::llvm::types;
-use crate::backend::llvm::{BOXED_WORD, LlvmBackend, TypedRegister};
+use crate::backend::llvm::{
+    BOXED_WORD, GEP_INDEX_WORD, LlvmBackend, TypedRegister, slice_llvm_type,
+};
 
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
 use counsel::post;
@@ -436,6 +438,14 @@ impl ArgsView<'_> {
     }
 }
 
+/// Operands for one pointer-index GEP. Grouped to keep the emitter helper
+/// within the repository's parameter budget.
+struct PointerGep<'a> {
+    data: &'a str,
+    elem: &'a Type,
+    index: &'a str,
+}
+
 impl LlvmBackend {
     /// Emit LLVM IR for an expression. Returns the result register and type.
     /// This is the entry point for all expression codegen.
@@ -524,7 +534,7 @@ impl LlvmBackend {
         // through, inttoptr an i64 handle.
         let load_ptr = self.canonical_ptr(out, indent, &ptr_reg.name);
         let pointee_ty = match &ptr_reg.ty {
-            Type::Ptr(inner_ty) => inner_ty.as_ref().clone(),
+            Type::Ptr(inner_ty) | Type::PtrConst(inner_ty) => inner_ty.as_ref().clone(),
             _ => Type::int(), // fallback
         };
         let llvm_ty = self.llvm_type(&pointee_ty);
@@ -599,57 +609,463 @@ impl LlvmBackend {
         indent: &str,
         name: &String,
     ) -> TypedRegister {
+        // 2026-12-18 (#274): `&array` is the address of the first element
+        // packaged with the length: a `Slice<T>` value `{ ptr, i64 }`.
+        // Prefer a local binding over a same-named state field, mirroring
+        // ordinary identifier resolution.
+        if let Some(reg) = self.emit_array_slice_addr(out, indent, name) {
+            return reg;
+        }
         if let Some(&idx) = self.ctx.field_index_map.get(name) {
-            // 2026-07-31 (A7): a struct-typed state field's
-            // slot holds the INSTANCE address — `&b` is that
-            // address, not the %State slot pointer.
-            let is_struct_field = self.ctx.field_briev_types.get(idx).map_or(false, |t| {
-                matches!(t, Type::Custom(n)
-                                    if self.ctx.struct_types.contains_key(n))
-            });
-            if is_struct_field {
-                let (loaded, _) = self.emit_state_load_i64_by_idx(out, indent, idx);
-                return TypedRegister {
-                    name: loaded,
-                    ty: Type::int(),
-                };
-            }
-            let gep = self.emit_state_gep(out, indent, "aof", "%state", idx);
-            let ptr = self.fun.gen_reg();
-            writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, ptr, gep).ok();
-            TypedRegister {
-                name: ptr,
-                ty: Type::int(),
-            }
-        } else if let Some(alloca) = self.fun.struct_literal_allocas.get(name).cloned() {
+            return self.emit_state_field_addr(out, indent, idx);
+        }
+        let ptr_word = self.ptr_int_ty();
+        if let Some(alloca) = self.fun.struct_literal_allocas.get(name).cloned() {
             // 2026-07-24: &struct_literal emits the alloca pointer.
             // Used by PyModule_Create2(&moduledef, ...) in bridge code.
             let ptr = self.fun.gen_reg();
-            writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, ptr, alloca).ok();
-            TypedRegister {
+            writeln!(
+                out,
+                "{}{} = ptrtoint ptr {} to {}",
+                indent, ptr, alloca, ptr_word
+            )
+            .ok();
+            self.fun.record_value_width(ptr.clone(), ptr_word.clone());
+            return TypedRegister {
                 name: ptr,
                 ty: Type::int(),
-            }
-        } else if let Some(reg) = self.get_local(name) {
+            };
+        }
+        if let Some(reg) = self.get_local(name) {
             // 2026-07-24: &let_var — take address of let-bound variable.
             let slot = self.local_storage_slot(out, indent, name, reg);
             let ptr = self.fun.gen_reg();
-            writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, ptr, slot).ok();
-            TypedRegister {
+            writeln!(
+                out,
+                "{}{} = ptrtoint ptr {} to {}",
+                indent, ptr, slot, ptr_word
+            )
+            .ok();
+            self.fun.record_value_width(ptr.clone(), ptr_word.clone());
+            return TypedRegister {
                 name: ptr,
-                ty: Type::int(),
-            }
-        } else {
-            // 2026-07-24: &function_name emits function pointer.
-            // Used by struct literals for method table entries.
-            let ptr = self.fun.gen_reg();
-            let symbol = self.definition_symbol(name);
-            writeln!(out, "{}{} = ptrtoint ptr @{} to i64", indent, ptr, symbol).ok();
-            TypedRegister {
-                name: ptr,
-                ty: Type::int(),
-            }
+                ty: Type::ptr(self.get_local_type(name)),
+            };
         }
+        // 2026-07-24: &function_name emits function pointer.
+        // Used by struct literals for method table entries.
+        let ptr = self.fun.gen_reg();
+        let symbol = self.definition_symbol(name);
+        writeln!(
+            out,
+            "{}{} = ptrtoint ptr @{} to {}",
+            indent, ptr, symbol, ptr_word
+        )
+        .ok();
+        self.fun.record_value_width(ptr.clone(), ptr_word.clone());
+        TypedRegister {
+            name: ptr,
+            ty: Type::int(),
+        }
+    }
+
+    fn emit_array_slice_addr(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        name: &str,
+    ) -> Option<TypedRegister> {
+        let array_ty = self.array_binding_type(name)?;
+        self.emit_array_slice_value(out, indent, name, &array_ty)
+    }
+
+    /// Address one state field without going through a value load. A
+    /// struct-typed field's slot holds the INSTANCE address (2026-07-31 A7),
+    /// so `&field` is that address rather than the `%State` slot pointer.
+    fn emit_state_field_addr(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        idx: usize,
+    ) -> TypedRegister {
+        let is_struct_field = self
+            .ctx
+            .field_briev_types
+            .get(idx)
+            .map_or(false, |t| match t {
+                Type::Custom(n) => self.ctx.struct_types.contains_key(n),
+                _ => false,
+            });
+        if is_struct_field {
+            let (loaded, _) = self.emit_state_load_i64_by_idx(out, indent, idx);
+            return TypedRegister {
+                name: loaded,
+                ty: Type::int(),
+            };
+        }
+        let gep = self.emit_state_gep(out, indent, "aof", "%state", idx);
+        let ptr_word = self.ptr_int_ty();
+        let ptr = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{}{} = ptrtoint ptr {} to {}",
+            indent, ptr, gep, ptr_word
+        )
+        .ok();
+        self.fun.record_value_width(ptr.clone(), ptr_word.clone());
+        let pointee = self
+            .ctx
+            .field_briev_types
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(Type::int);
+        TypedRegister {
+            name: ptr,
+            ty: Type::ptr(pointee),
+        }
+    }
+
+    /// Shared address-of entry for AST and HIR. Supports every place shape
+    /// this language currently admits: identifiers, indexed elements,
+    /// dereferences, and whole arrays.
+    pub(crate) fn emit_addr_of_expr(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        inner: &Expr,
+    ) -> Option<TypedRegister> {
+        match inner {
+            Expr::Identifier(name) => Some(self.emit_addr_of_identifier(out, indent, name)),
+            Expr::Index(base, index) => self.emit_addr_of_index(out, indent, base, index),
+            Expr::Field(base, field) => self.emit_addr_of_field(out, indent, base, field),
+            Expr::Deref(ptr) => {
+                let reg = self.emit_expr(out, ptr, indent);
+                // `&*p` is the pointer value itself; keep the pointee type
+                // when the register carries one so later `(*p).f` matches.
+                let pointee = match &reg.ty {
+                    Type::Ptr(inner) | Type::PtrConst(inner) => (**inner).clone(),
+                    _ => return None,
+                };
+                Some(TypedRegister {
+                    name: reg.name,
+                    ty: Type::ptr(pointee),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Address of a real struct/obj field. The receiver is already an image
+    /// address or a handle to one; GEP by the shared field-layout authority so
+    /// `&h.field` and `h.field = v` address the same slot.
+    fn emit_addr_of_field(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        base: &Expr,
+        field: &str,
+    ) -> Option<TypedRegister> {
+        let recv_reg = self.field_receiver(out, ExprView::Ast(base), indent);
+        let type_name = self.resolve_obj_key(&recv_reg.ty)?;
+        let field_ty = self
+            .get_struct_fields(&type_name)?
+            .iter()
+            .find(|(name, _)| name == field)?
+            .1
+            .clone();
+        if self.packed_field(&type_name, field).is_some() {
+            return None;
+        }
+        let offset = self.lookup_field_offset(&type_name, field);
+        let recv_llvm = self.llvm_type(&recv_reg.ty);
+        let mut recv_hw = if recv_llvm.starts_with('i') || recv_llvm == "ptr" {
+            recv_llvm.clone()
+        } else {
+            self.ptr_int_ty()
+        };
+        self.harvest_emitted_widths(out);
+        recv_hw = self
+            .fun
+            .value_llvm_ty
+            .get(&recv_reg.name)
+            .filter(|w| w.starts_with('i') || w.as_str() == "ptr")
+            .cloned()
+            .unwrap_or(recv_hw);
+        let ptr = self.fun.gen_reg();
+        if recv_hw == "ptr" {
+            writeln!(out, "{indent}{ptr} = bitcast ptr {} to ptr", recv_reg.name).ok();
+        } else {
+            writeln!(
+                out,
+                "{indent}{ptr} = inttoptr {recv_hw} {} to ptr",
+                recv_reg.name
+            )
+            .ok();
+        }
+        let gep = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{gep} = getelementptr i8, ptr {ptr}, {GEP_INDEX_WORD} {offset}"
+        )
+        .ok();
+        let handle = self.fun.gen_reg();
+        let ptr_word = self.ptr_int_ty();
+        writeln!(
+            out,
+            "{indent}{handle} = ptrtoint ptr {gep} to {ptr_word}"
+        )
+        .ok();
+        self.fun.record_value_width(handle.clone(), ptr_word);
+        Some(TypedRegister {
+            name: handle,
+            ty: Type::ptr(field_ty),
+        })
+    }
+
+    fn array_binding_type(&self, name: &str) -> Option<Type> {
+        if self.fun.let_bindings.contains_key(name) {
+            return self
+                .fun
+                .let_original_types
+                .get(name)
+                .or_else(|| self.fun.let_binding_types.get(name))
+                .cloned()
+                .filter(|t| matches!(t, Type::Vector(_, _)));
+        }
+        let idx = *self.ctx.field_index_map.get(name)?;
+        self.ctx
+            .field_briev_types
+            .get(idx)
+            .cloned()
+            .filter(|t| matches!(t, Type::Vector(_, _)))
+    }
+
+    /// Address of the aggregate backing an array place plus its LLVM array
+    /// type. Local arrays spill through `local_storage_slot` so the GEP base
+    /// is always a pointer; state fields GEP directly into `%State`.
+    fn array_base_pointer(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        base: &Expr,
+        array_ty: &Type,
+    ) -> Option<(String, String)> {
+        let agg_ty = self.vector_array_llvm_type(array_ty)?;
+        let Expr::Identifier(name) = base else {
+            return None;
+        };
+        if let Some(reg) = self.get_local(name) {
+            let slot = self.local_storage_slot(out, indent, name, reg);
+            return Some((slot, agg_ty));
+        }
+        let &idx = self.ctx.field_index_map.get(name)?;
+        let field = self.emit_state_gep(out, indent, "aof", "%state", idx);
+        Some((field, agg_ty))
+    }
+
+    fn emit_array_slice_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        name: &str,
+        array_ty: &Type,
+    ) -> Option<TypedRegister> {
+        let Type::Vector(element, dims) = array_ty else {
+            return None;
+        };
+        let ident = Expr::Identifier(name.to_string());
+        let (base, agg_ty) = self.array_base_pointer(out, indent, &ident, array_ty)?;
+        let first = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{first} = getelementptr {agg_ty}, ptr {base}, \
+             {GEP_INDEX_WORD} 0, {GEP_INDEX_WORD} 0"
+        )
+        .ok();
+        let len = match dims.first() {
+            Some(crate::ast::Dimension::Anonymous(n)) => *n,
+            Some(crate::ast::Dimension::Named(_, n)) if *n > 0 => *n,
+            _ => 0,
+        };
+        let with_ptr = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{with_ptr} = insertvalue {} undef, ptr {first}, 0",
+            slice_llvm_type()
+        )
+        .ok();
+        let slice = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{slice} = insertvalue {} {with_ptr}, {BOXED_WORD} {len}, 1",
+            slice_llvm_type()
+        )
+        .ok();
+        let elem = if dims.len() > 1 {
+            Type::Vector(element.clone(), dims[1..].to_vec())
+        } else {
+            (**element).clone()
+        };
+        Some(TypedRegister {
+            name: slice,
+            ty: Type::Slice {
+                element: Box::new(elem),
+                len: Some(len),
+            },
+        })
+    }
+
+    /// Address of one indexed element as a typed pointer handle. The element
+    /// stride comes from the same storage type used by reads and stores.
+    fn emit_addr_of_index(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        base: &Expr,
+        index: &Expr,
+    ) -> Option<TypedRegister> {
+        let idx_reg = self.emit_expr(out, index, indent);
+        let gep_idx = self.gep_index(out, indent, &idx_reg);
+        if let Some(reg) = self.emit_array_index_addr(out, indent, base, &gep_idx) {
+            return Some(reg);
+        }
+        // Pointer/slice/deref base: evaluate once, then GEP through its data
+        // pointer. A row-view base arrives as an LLVM ptr already.
+        let base_reg = self.emit_expr(out, base, indent);
+        self.emit_pointer_index_addr(out, indent, &base_reg, &gep_idx)
+    }
+
+    fn emit_array_index_addr(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        base: &Expr,
+        gep_idx: &str,
+    ) -> Option<TypedRegister> {
+        let Expr::Identifier(name) = base else {
+            return None;
+        };
+        let array_ty = self.array_binding_type(name)?;
+        let Type::Vector(inner, dims) = array_ty.clone() else {
+            return None;
+        };
+        let (base_ptr, agg_ty) = self.array_base_pointer(out, indent, base, &array_ty)?;
+        let gep = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{gep} = getelementptr {agg_ty}, ptr {base_ptr}, \
+             {GEP_INDEX_WORD} 0, {GEP_INDEX_WORD} {gep_idx}"
+        )
+        .ok();
+        if dims.len() == 1 {
+            return Some(self.indexed_handle(out, indent, &gep, (*inner).clone()));
+        }
+        Some(TypedRegister {
+            name: gep,
+            ty: Type::Vector(inner, dims[1..].to_vec()),
+        })
+    }
+
+    fn emit_pointer_index_addr(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        base_reg: &TypedRegister,
+        gep_idx: &str,
+    ) -> Option<TypedRegister> {
+        match &base_reg.ty {
+            Type::Vector(inner, dims) if !dims.is_empty() => {
+                let row_ty = Type::Vector(inner.clone(), dims.clone());
+                let agg_ty = self.vector_array_llvm_type(&row_ty)?;
+                let gep = self.fun.gen_reg();
+                writeln!(
+                    out,
+                    "{indent}{gep} = getelementptr {agg_ty}, ptr {}, \
+                     {GEP_INDEX_WORD} 0, {GEP_INDEX_WORD} {gep_idx}",
+                    base_reg.name
+                )
+                .ok();
+                let elem = (**inner).clone();
+                if dims.len() == 1 {
+                    return Some(self.indexed_handle(out, indent, &gep, elem));
+                }
+                Some(TypedRegister {
+                    name: gep,
+                    ty: Type::Vector(Box::new(elem), dims[1..].to_vec()),
+                })
+            }
+            Type::Ptr(inner) | Type::PtrConst(inner) => {
+                let elem = (**inner).clone();
+                let data = self.canonical_ptr(out, indent, &base_reg.name);
+                Some(self.emit_pointer_gep(
+                    out,
+                    indent,
+                    PointerGep {
+                        data: &data,
+                        elem: &elem,
+                        index: gep_idx,
+                    },
+                ))
+            }
+            Type::Slice { element, .. } => {
+                let data = self.fun.gen_reg();
+                writeln!(
+                    out,
+                    "{indent}{data} = extractvalue {} {}, 0",
+                    slice_llvm_type(),
+                    base_reg.name
+                )
+                .ok();
+                Some(self.emit_pointer_gep(
+                    out,
+                    indent,
+                    PointerGep {
+                        data: &data,
+                        elem: element,
+                        index: gep_idx,
+                    },
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    fn indexed_handle(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        gep: &str,
+        elem: Type,
+    ) -> TypedRegister {
+        let handle = self.fun.gen_reg();
+        let ptr_word = self.ptr_int_ty();
+        writeln!(
+            out,
+            "{indent}{handle} = ptrtoint ptr {gep} to {ptr_word}"
+        )
+        .ok();
+        self.fun.record_value_width(handle.clone(), ptr_word);
+        TypedRegister {
+            name: handle,
+            ty: Type::ptr(elem),
+        }
+    }
+
+    fn emit_pointer_gep(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        gep: PointerGep<'_>,
+    ) -> TypedRegister {
+        let elem_llvm = self.llvm_type(gep.elem);
+        let addr = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{addr} = getelementptr {elem_llvm}, ptr {}, {GEP_INDEX_WORD} {}",
+            gep.data, gep.index
+        )
+        .ok();
+        self.indexed_handle(out, indent, &addr, gep.elem.clone())
     }
 
     /// 2026-11-05 (H4 slice D): native HIR expression emission for the first
@@ -718,19 +1134,30 @@ impl LlvmBackend {
                 }
             },
             HirExprKind::Identifier(name) => self.emit_identifier_load(out, &v, name, indent),
-            HirExprKind::AddrOf(inner) => match &inner.kind {
-                HirExprKind::Identifier(name) => self.emit_addr_of_identifier(out, indent, name),
-                _ => {
-                    let Some(inner_reg) = self.emit_hir_operand(out, inner, indent) else {
-                        return None;
-                    };
-                    writeln!(out, "{}{} = add i64 0, {}", indent, v, inner_reg.name).ok();
-                    TypedRegister {
-                        name: v.clone(),
-                        ty: Type::int(),
+            HirExprKind::AddrOf(inner) => {
+                // Reconstruct the lvalue shape to share ONE address emitter
+                // with the AST path; HIR AddrOf remains lossless for all
+                // supported places (identifier, index, deref, array).
+                if let Some(ast_inner) = crate::hir::to_ast::expr(inner) {
+                    if let Some(reg) = self.emit_addr_of_expr(out, indent, &ast_inner) {
+                        return Some(reg);
                     }
                 }
-            },
+                match &inner.kind {
+                    HirExprKind::Identifier(name) => {
+                        return Some(self.emit_addr_of_identifier(out, indent, name));
+                    }
+                    _ => {
+                        let Some(inner_reg) = self.emit_hir_operand(out, inner, indent) else {
+                            return None;
+                        };
+                        return Some(TypedRegister {
+                            name: inner_reg.name,
+                            ty: inner_reg.ty,
+                        });
+                    }
+                }
+            }
             HirExprKind::Consume(inner) => {
                 let Some(reg) = self.emit_hir_operand(out, inner, indent) else {
                     return None;
@@ -769,13 +1196,13 @@ impl LlvmBackend {
                 let Some(ptr_reg) = self.emit_hir_operand(out, inner, indent) else {
                     return None;
                 };
-                let load_ptr = if matches!(ptr_reg.ty, Type::Ptr(_)) {
+                let load_ptr = if matches!(ptr_reg.ty, Type::Ptr(_) | Type::PtrConst(_)) {
                     self.canonical_ptr(out, indent, &ptr_reg.name)
                 } else {
                     ptr_reg.name.clone()
                 };
                 let pointee_ty = match &ptr_reg.ty {
-                    Type::Ptr(inner_ty) => inner_ty.as_ref().clone(),
+                    Type::Ptr(inner_ty) | Type::PtrConst(inner_ty) => inner_ty.as_ref().clone(),
                     _ => Type::int(),
                 };
                 let llvm_ty = self.llvm_type(&pointee_ty);
@@ -1688,9 +2115,22 @@ impl LlvmBackend {
             if self.fun.param_slots.values().any(|s| s == &reg)
                 || self.fun.let_binding_allocas.contains(&reg)
             {
+                let ty = self.get_local_type(name);
+                // A slice slot stores the whole two-word aggregate; the
+                // default i64 load below is for boxed scalar slots.
+                if matches!(ty, Type::Slice { .. }) {
+                    let slot_ty = self.value_slot_llvm_type(&ty);
+                    let loaded = self.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = load {}, ptr {}, align 8",
+                        indent, loaded, slot_ty, reg
+                    )
+                    .ok();
+                    return TypedRegister { name: loaded, ty };
+                }
                 let loaded = self.fun.gen_reg();
                 writeln!(out, "{}{} = load i64, ptr {}, align 8", indent, loaded, reg).ok();
-                let ty = self.get_local_type(name);
                 // 2026-08-11 (Phase 2a2 fix): a BOXED param slot holds
                 // the boxed i64 machine word (String/Data = address,
                 // Char = native i32, Bool = i8). Unbox at the load —
@@ -2572,17 +3012,23 @@ impl LlvmBackend {
             }
 
             // ── Address-of ────────────────────────────────────────────
-            Expr::AddrOf(inner) => match inner.as_ref() {
-                Expr::Identifier(name) => self.emit_addr_of_identifier(out, indent, name),
-                inner => {
+            Expr::AddrOf(inner) => {
+                if let Some(reg) = self.emit_addr_of_expr(out, indent, inner) {
+                    reg
+                } else if let Expr::Identifier(name) = inner.as_ref() {
+                    self.emit_addr_of_identifier(out, indent, name)
+                } else {
+                    // Non-lvalue operands keep the historical value-handle
+                    // fallback. Every supported place (identifier, index,
+                    // deref, array) was handled above; this path exists for
+                    // foreign/expression forms that already carry an address.
                     let inner_reg = self.emit_expr(out, inner, indent);
-                    writeln!(out, "{}{} = add i64 0, {}", indent, v, inner_reg.name).ok();
                     TypedRegister {
-                        name: v.to_string(),
-                        ty: Type::int(),
+                        name: inner_reg.name,
+                        ty: inner_reg.ty,
                     }
                 }
-            },
+            }
 
             // ── Dereference ───────────────────────────────────────────
             Expr::Deref(inner) => self.emit_deref_load(out, v, inner, indent),
@@ -3736,7 +4182,8 @@ impl LlvmBackend {
         // index returns its ELEMENT type (`List<String>[i]` → String).
         // Computed early so the load path can inttoptr string elements.
         let index_elem_ty = match &obj_reg.ty {
-            Type::Ptr(inner) => (**inner).clone(),
+            Type::Ptr(inner) | Type::PtrConst(inner) => (**inner).clone(),
+            Type::Slice { element, .. } => (**element).clone(),
             Type::Applied(_, args) if !args.is_empty() => args[0].clone(),
             Type::Vector(inner, _) => (**inner).clone(),
             _ => Type::int(),
@@ -3917,7 +4364,11 @@ impl LlvmBackend {
         // through the collection ops, and a bare list reaching codegen
         // is a hard error.
         let is_seq_literal = matches!(obj, Expr::Tuple(_));
-        if matches!(obj_reg.ty, Type::Ptr(_))
+        let is_raw_pointer = matches!(
+            obj_reg.ty,
+            Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. }
+        );
+        if is_raw_pointer
             || matches!(&obj_reg.ty, Type::Applied(n, _) if n == "List")
             || is_seq_literal
         {
@@ -3927,8 +4378,18 @@ impl LlvmBackend {
             // matching store independent provenance, so LTO could
             // hoist the read across the store. Collection handles keep
             // their own carrier conversion below.
-            let ptr = if matches!(obj_reg.ty, Type::Ptr(_)) {
+            let ptr = if matches!(obj_reg.ty, Type::Ptr(_) | Type::PtrConst(_)) {
                 self.canonical_ptr(out, indent, &obj_reg.name)
+            } else if matches!(obj_reg.ty, Type::Slice { .. }) {
+                let p = self.fun.gen_reg();
+                writeln!(
+                    out,
+                    "{indent}{p} = extractvalue {} {}, 0",
+                    slice_llvm_type(),
+                    obj_reg.name
+                )
+                .ok();
+                p
             } else {
                 let p = self.fun.gen_reg();
                 // 2026-08-11 (wasm32 obj-member fix): the Ptr/List receiver
@@ -3966,7 +4427,7 @@ impl LlvmBackend {
             // always 64-bit words. On wasm32 append writes i32 slots;
             // reading with an i64 stride skipped every second entry
             // (HTTP request queue corruption).
-            let slot_ty = if is_list_type || matches!(obj_reg.ty, Type::Ptr(_)) {
+            let slot_ty = if is_list_type || is_raw_pointer {
                 format!("i{}", self.ctx.int_bits)
             } else {
                 "i64".to_string()
@@ -4000,7 +4461,7 @@ impl LlvmBackend {
             // and non-scalar pointees keep the i64-carrier paths
             // below (boxed handles, fat pointers, string boxes).
             let (elem_llvm, scalar_pointee) = match &obj_reg.ty {
-                Type::Ptr(inner) => {
+                Type::Ptr(inner) | Type::PtrConst(inner) => {
                     // 2026-10-25: a boxed tuple handle lowers to i32 on
                     // wasm32, but the canonical Collection slot is an
                     // 8-byte word. Classifying it as a scalar pointee
@@ -4016,10 +4477,24 @@ impl LlvmBackend {
                         }) && !matches!(inner.as_ref(), Type::Tuple(_)));
                     (self.llvm_type(inner), scalar)
                 }
+                Type::Slice { element, .. } => {
+                    let scalar = matches!(element.as_ref(), Type::Bits(_))
+                        || (self.ctx.type_universe.as_ref().map_or(false, |u| {
+                            crate::type_universe::protocol_category(u, element).map_or(
+                                false,
+                                |cat| {
+                                    matches!(
+                                        cat.as_str(),
+                                        "Int" | "UInt" | "Float" | "Bool" | "Char"
+                                    )
+                                },
+                            )
+                        }) && !matches!(element.as_ref(), Type::Tuple(_)));
+                    (self.llvm_type(element), scalar)
+                }
                 _ => ("i64".to_string(), false),
             };
-            let raw_ptr_scalar =
-                matches!(obj_reg.ty, Type::Ptr(_)) && !is_list_type && scalar_pointee;
+            let raw_ptr_scalar = is_raw_pointer && !is_list_type && scalar_pointee;
             if raw_ptr_scalar {
                 writeln!(
                     out,
@@ -5324,6 +5799,68 @@ impl LlvmBackend {
             Some(r) => r,
             None => emit_view_expr(self, out, recv, indent),
         };
+        // 2026-12-18 (#274): Slice is a value aggregate `{ ptr, i64 }`, not a
+        // boxed struct image. Project its two words directly.
+        if let Type::Slice { element, .. } = &obj_reg.ty {
+            match field {
+                "len" => {
+                    let len = self.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = extractvalue {} {}, 1",
+                        indent,
+                        len,
+                        slice_llvm_type(),
+                        obj_reg.name
+                    )
+                    .ok();
+                    let want = self.llvm_type(&Type::int());
+                    if want != BOXED_WORD {
+                        let fit = self.fun.gen_reg();
+                        writeln!(
+                            out,
+                            "{}{} = trunc {BOXED_WORD} {} to {}",
+                            indent, fit, len, want
+                        )
+                        .ok();
+                        return TypedRegister {
+                            name: fit,
+                            ty: Type::int(),
+                        };
+                    }
+                    return TypedRegister {
+                        name: len,
+                        ty: Type::int(),
+                    };
+                }
+                "data" => {
+                    let raw = self.fun.gen_reg();
+                    writeln!(
+                        out,
+                        "{}{} = extractvalue {} {}, 0",
+                        indent,
+                        raw,
+                        slice_llvm_type(),
+                        obj_reg.name
+                    )
+                    .ok();
+                    let handle = self.fun.gen_reg();
+                    let ptr_word = self.ptr_int_ty();
+                    writeln!(
+                        out,
+                        "{}{} = ptrtoint ptr {} to {}",
+                        indent, handle, raw, ptr_word
+                    )
+                    .ok();
+                    self.fun.record_value_width(handle.clone(), ptr_word);
+                    return TypedRegister {
+                        name: handle,
+                        ty: Type::ptr((**element).clone()),
+                    };
+                }
+                _ => {}
+            }
+        }
         // 2026-08-17 (tuple correctness, plan
         // 2026-08-17-hashmap-storage-tuple-correctness.md): a NUMERIC
         // field name on a TUPLE value is a tuple ELEMENT access
@@ -7649,7 +8186,7 @@ impl LlvmBackend {
             }
             Type::Custom(n) if n == "Bool" || n == "UInt8" || n == "Int8" => 2,
             Type::Custom(n) if n == "Char" || n == "Byte" => 3,
-            Type::Ptr(_) | Type::PtrConst(_) | Type::LayoutPtr(_) => 7,
+            Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. } | Type::LayoutPtr(_) => 7,
             Type::Custom(n) if self.ctx.struct_types.contains_key(n) => 5,
             _ => 0,
         }

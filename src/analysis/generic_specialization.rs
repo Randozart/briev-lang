@@ -34,6 +34,9 @@ pub(crate) fn unify_generic_binding(
         (Type::Ptr(dp), Type::Ptr(cp)) | (Type::PtrConst(dp), Type::PtrConst(cp)) => {
             unify_generic_binding(dp, cp, params, subst);
         }
+        (Type::Slice { element: dp, .. }, Type::Slice { element: cp, .. }) => {
+            unify_generic_binding(dp, cp, params, subst);
+        }
         _ => {}
     }
 }

@@ -23,7 +23,7 @@ pub(super) fn validate(
             type_name: ty.to_string(),
         });
     }
-    if matches!(ty, Type::Ptr(_) | Type::Vector(_, _)) {
+    if matches!(ty, Type::Ptr(_) | Type::Vector(_, _) | Type::Slice { .. }) {
         return Ok(());
     }
     let key = ty.universe_key().unwrap_or_default();

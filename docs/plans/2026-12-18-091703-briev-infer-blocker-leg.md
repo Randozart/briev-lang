@@ -364,8 +364,75 @@ a concrete language problem forces a design decision back to the owner:
 
 ## Results and evidence
 
-Pending implementation. Record exact commits, test counts, gate paths,
-benchmark tables and issue closures here as each workstream completes.
+Pending implementation for #275/#280/#281. Record exact commits, test counts,
+gate paths, benchmark tables and issue closures here as each workstream
+completes.
+
+### 2026-12-18T13:14:08+01:00 — #274 pointer/slice mutation
+
+- **Base:** `44d5d7d99` (`origin/main`); isolated worktree on
+  `fix/issue-274-pointer-slice`. The parent integration owns review, commit
+  and push.
+- **Implementation:**
+  - Added `Type::Slice { element, len }` through parser, AST display, HIR, type
+    universe, casting graph, interpreter and LLVM; `&arr` produces a
+    length-bearing slice, `&arr[i]` and `&h.field` produce typed pointers.
+  - Typechecking accepts `Slice<T>`, `Ptr<T>`, `Ptr<const T>`, `&T` and
+    fixed `&T[N]`, checks fixed-length compatibility, rejects writes through
+    read-only pointers and rejects non-addressable temporaries.
+  - LLVM lowers slices as `{ ptr, i64 }` (including state fields), shares
+    pointer-index/deref store helpers between normal assignment and the
+    convergence-loop emitter, and derives field addresses through the existing
+    field-layout authority. The interpreter pointer value carries the full
+    nested index path so mutations reach the original storage; FFI marshalling
+    reads through the pointer.
+  - `analysis::pointer_safety` distinguishes local/global/param/heap/external
+    roots, propagates pointer taint through aggregates/calls/spawns, and
+    rejects escapes, stored pointer params and overlapping mutable aliases.
+    `analysis::resource_effects` tracks root+offset effects, slice `.data`
+    preservation and transitive parameter effects; `concurrency_gate` and
+    `thread_plan` reject opaque writes unless an XOR/sequential exclusion
+    already separates the pair.
+  - Updated `spec/SPEC.md`, `docs/architecture/features/ptr.md` and
+    `docs/architecture/agent-reference.md`. Refreshed two equivalent IR-shape
+    pins (`match_arm_binding_leak`, `ptr_match_phi`) for instruction reordering
+    introduced by the shared pointer-store path.
+- **Acceptance status:**
+  - Interpreter and native pointer/slice mutation, fixed-length sugar,
+    `Ptr<const T>`, escapes and aliases: covered by the 17-test
+    `pointer_slice_mutation` suite.
+  - Four pinned workers with disjoint `&Float[4]` slices and `Slice<Float>`
+    `.data` writes: accepted; overlapping and opaque variants rejected with
+    root-specific diagnostics (`four_workers_with_disjoint_slices_are_accepted`,
+    `thread_gate_rejects_overlapping_and_opaque_pointer_writes`,
+    `slice_data_projection_preserves_the_state_root_for_the_thread_gate`).
+  - Bounds remain contract/guard obligations (no implicit runtime checks);
+    fixed-length mismatch and out-of-range checks are covered in the suite.
+  - Reclamation/escape and thread/reclamation effect propagation: covered by
+    the escape tests and existing gate suites; docs updated in the same tree.
+  - The dedicated `briev-infer` probe itself was not built here; the
+    four-worker native slice/loop test exercises the same boundary.
+- **Verification (2026-12-18):**
+  - `cargo check --all-targets` — passed (pre-existing warnings only).
+  - `cargo test --test pointer_slice_mutation` — 17/17 passed.
+  - `cargo test -p briev-compiler --lib interpreter::eval::tests` — 97/97;
+    `interpreter::tests` — 37/37; `analysis::resource_effects` — 11/11;
+    `analysis::concurrency_gate` — 8/8.
+  - `cargo test --test benchmark_compile every_benchmark_compiles` — passed,
+    including `recommender`.
+  - `cargo test -p briev-compiler --lib conformance_sweep` — passed.
+  - `cargo test --test ir_skeleton` — 3/3 passed after refreshing the two
+    shape pins.
+  - `bash scripts/gate.sh quick` — passed: 4,587 passed, 0 failed, 3 excluded
+    (`target/gate-results/20261218T120319Z-a8be9017df85/manifest.json`).
+  - `praetor validate --warn --json --target src` and
+    `--target briev-verify/src`: no newly flagged functions or new diagnostics
+    relative to `44d5d7d99`; pre-existing baseline debt remains (39 verifier
+    diagnostics unchanged).
+  - `git diff --check` — clean.
+- **Not yet done:** `bash scripts/gate.sh full`, a clean release benchmark
+  baseline table (no performance claim is made for #274), and integration
+  commit/push.
 
 ## Change history
 

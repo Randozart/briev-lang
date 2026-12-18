@@ -8,7 +8,7 @@
 use crate::ast::top::StmtMatchArm;
 use crate::ast::{Expr, Statement, Type};
 use crate::backend::llvm::{
-    LlvmBackend, TypedRegister,
+    GEP_INDEX_WORD, LlvmBackend, TypedRegister, slice_llvm_type,
     context::FloatLicence,
     emit_expr::{ArgsView, ExprView, StructImageKey, member_briev_name},
     parallel_loop_emit,
@@ -3173,6 +3173,237 @@ fn destroy_operand(
     }
 }
 
+/// Write through a typed pointer or slice index. Shared by normal assignment
+/// lowering and the convergence-loop emitter so element stride, ABI width and
+/// provenance stay identical in both paths. Returns false when `obj_reg` is
+/// not a pointer/slice receiver.
+/// Value operands for one typed pointer/slice index store. Grouped so the
+/// normal assignment path and the convergence-loop emitter share one signature.
+pub(crate) struct PointerIndexStore<'a> {
+    pub(crate) obj: &'a Expr,
+    pub(crate) obj_reg: &'a TypedRegister,
+    pub(crate) idx: &'a Expr,
+    pub(crate) val: &'a TypedRegister,
+}
+
+struct PointerStoreTarget {
+    ptr: String,
+    offset: String,
+    pointee: Type,
+    elem_llvm: String,
+    volatile: bool,
+}
+
+/// Write through a typed pointer or slice index. Shared by normal assignment
+/// lowering and the convergence-loop emitter so element stride, ABI width and
+/// provenance stay identical in both paths. Returns false when `obj_reg` is
+/// not a pointer/slice receiver.
+pub(crate) fn emit_pointer_index_store(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    store: &PointerIndexStore<'_>,
+) -> bool {
+    let Some((pointee, ptr)) = pointer_store_dest(backend, out, indent, store.obj_reg) else {
+        return false;
+    };
+    let elem_llvm = backend.llvm_type(&pointee);
+    let volatile = pointer_store_volatile(backend, store.obj);
+    let offset = pointer_index_offset(backend, out, indent, store.obj, store.idx);
+    let target = PointerStoreTarget {
+        ptr,
+        offset,
+        elem_llvm,
+        volatile,
+        pointee,
+    };
+    if scalar_pointee(backend, &target.pointee) {
+        store_scalar_pointer_value(backend, out, indent, &target, store.val);
+    } else {
+        store_word_pointer_value(backend, out, indent, &target, store.val);
+    }
+    true
+}
+
+fn pointer_store_dest(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    obj_reg: &TypedRegister,
+) -> Option<(Type, String)> {
+    match &obj_reg.ty {
+        Type::Ptr(inner) | Type::PtrConst(inner) => Some((
+            (**inner).clone(),
+            backend.canonical_ptr(out, indent, &obj_reg.name),
+        )),
+        Type::Slice { element, .. } => {
+            let p = backend.fun.gen_reg();
+            writeln!(
+                out,
+                "{indent}{p} = extractvalue {} {}, 0",
+                slice_llvm_type(),
+                obj_reg.name
+            )
+            .ok();
+            Some(((**element).clone(), p))
+        }
+        _ => None,
+    }
+}
+
+fn pointer_index_offset(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    obj: &Expr,
+    idx: &Expr,
+) -> String {
+    let idx_reg = backend.emit_expr(out, idx, indent);
+    let gep_idx = backend.gep_index(out, indent, &idx_reg);
+    let offset = backend.fun.gen_reg();
+    let base = if matches!(obj, Expr::List(_) | Expr::Tuple(_)) {
+        1
+    } else {
+        0
+    };
+    writeln!(out, "{indent}{offset} = add {GEP_INDEX_WORD} {gep_idx}, {base}").ok();
+    offset
+}
+
+fn pointer_store_volatile(backend: &LlvmBackend, obj: &Expr) -> bool {
+    let local = match obj {
+        Expr::Identifier(n) => backend.fun.volatile_locals.contains(n),
+        _ => false,
+    };
+    local || backend.fun.volatile_raw_ptr_params
+}
+
+fn scalar_pointee(backend: &LlvmBackend, pointee: &Type) -> bool {
+    matches!(pointee, Type::Bits(_))
+        || (backend.ctx.type_universe.as_ref().map_or(false, |u| {
+            crate::type_universe::protocol_category(u, pointee).map_or(false, |cat| {
+                matches!(cat.as_str(), "Int" | "UInt" | "Float" | "Bool" | "Char")
+            })
+        }) && !matches!(pointee, Type::Tuple(_)))
+}
+
+fn store_scalar_pointer_value(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    target: &PointerStoreTarget,
+    val: &TypedRegister,
+) {
+    let gep = backend.fun.gen_reg();
+    writeln!(
+        out,
+        "{indent}{gep} = getelementptr {}, ptr {}, {GEP_INDEX_WORD} {}",
+        target.elem_llvm, target.ptr, target.offset
+    )
+    .ok();
+    let universe = backend.ctx.type_universe.clone();
+    let store_val = backend.ensure_typed_value(
+        out,
+        indent,
+        &target.elem_llvm,
+        &val.name,
+        Some(val.ty.clone()),
+        universe.as_ref(),
+    );
+    let vol_prefix = if target.volatile { "volatile " } else { "" };
+    writeln!(
+        out,
+        "{indent}store {vol_prefix}{} {store_val}, ptr {gep}",
+        target.elem_llvm
+    )
+    .ok();
+}
+
+fn adapt_word_store_value(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    val: &TypedRegister,
+    slot_ty: &str,
+) -> String {
+    backend.harvest_emitted_widths(out);
+    let actual = backend
+        .fun
+        .value_llvm_ty
+        .get(&val.name)
+        .cloned()
+        .unwrap_or_else(|| backend.llvm_type(&val.ty));
+    if actual == "ptr" {
+        let r = backend.fun.gen_reg();
+        writeln!(out, "{indent}{r} = ptrtoint ptr {} to {slot_ty}", val.name).ok();
+        backend.fun.record_value_width(r.clone(), slot_ty.to_string());
+        return r;
+    }
+    if actual == slot_ty {
+        return val.name.clone();
+    }
+    if actual.starts_with('i') && slot_ty.starts_with('i') {
+        if let Some(converted) =
+            backend.convert_int_width(out, indent, &val.name, &actual, slot_ty)
+        {
+            return converted;
+        }
+    }
+    let universe = backend.ctx.type_universe.clone();
+    backend.ensure_typed_value(
+        out,
+        indent,
+        slot_ty,
+        &val.name,
+        Some(val.ty.clone()),
+        universe.as_ref(),
+    )
+}
+
+fn store_word_pointer_value(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    target: &PointerStoreTarget,
+    val: &TypedRegister,
+) {
+    let slot_ty = format!("i{}", backend.ctx.int_bits);
+    let gep = backend.fun.gen_reg();
+    writeln!(
+        out,
+        "{indent}{gep} = getelementptr {slot_ty}, ptr {}, {GEP_INDEX_WORD} {}",
+        target.ptr, target.offset
+    )
+    .ok();
+    let store_val = adapt_word_store_value(backend, out, indent, val, &slot_ty);
+    let vol_prefix = if target.volatile { "volatile " } else { "" };
+    writeln!(
+        out,
+        "{indent}store {vol_prefix}{slot_ty} {store_val}, ptr {gep}"
+    )
+    .ok();
+}
+
+/// Store through a dereferenced pointer. Shared with the convergence-loop
+/// emitter; the receiver is always an address, so it is canonicalised rather
+/// than assumed to already be LLVM `ptr`.
+pub(crate) fn emit_pointer_deref_store(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    ptr_reg: &TypedRegister,
+    val: &TypedRegister,
+) {
+    let store_ty = backend.llvm_type(&val.ty);
+    let store_ptr = backend.canonical_ptr(out, indent, &ptr_reg.name);
+    writeln!(
+        out,
+        "{}store {} {}, ptr {}",
+        indent, store_ty, val.name, store_ptr
+    )
+    .ok();
+}
+
 pub(crate) fn emit_assign_statement(
     backend: &mut LlvmBackend,
     out: &mut String,
@@ -3728,18 +3959,7 @@ pub(crate) fn emit_assign_statement(
         // pointer-offset arithmetic (buf + N) via GEP in emit_expr.
         Expr::Deref(inner) => {
             let ptr_reg = backend.emit_expr(out, inner, indent);
-            let store_ty = backend.llvm_type(&val.ty);
-            // 2026-11-17 (class C3): same rule as the deref load — an address is
-            // canonicalised, never assumed. `&state_field` yields an i64 handle
-            // stamped `Int`, so the old `matches!(ty, Ptr)` gate skipped the
-            // inttoptr and stored through an i64 (`store i64 %v, ptr %handle`).
-            let store_ptr = backend.canonical_ptr(out, indent, &ptr_reg.name);
-            writeln!(
-                out,
-                "{}store {} {}, ptr {}",
-                indent, store_ty, val.name, store_ptr
-            )
-            .ok();
+            emit_pointer_deref_store(backend, out, indent, &ptr_reg, &val);
         }
         // 2026-07-17: Pointer-indexed store — data[idx] = val.
         // Emits inttoptr + GEP + store for Ptr-typed objects.
@@ -3830,155 +4050,17 @@ pub(crate) fn emit_assign_statement(
                     };
                 }
             }
-            if matches!(obj_reg.ty, Type::Ptr(_)) {
-                let idx_reg = backend.emit_expr(out, idx, indent);
-                // 2026-10-20 (pointer provenance): share the canonical
-                // `ptr` with the matching read so BasicAA relates the
-                // store to every load through the same address value.
-                let ptr = backend.canonical_ptr(out, indent, &obj_reg.name);
-                let gep = backend.fun.gen_reg();
-                let offset = backend.fun.gen_reg();
-                // 2026-08-11 (wasm32 obj-member fix): the index is an
-                // `Int` value at i{int_bits} (i32 on wasm32) — widen it
-                // to the i64 GEP index via gep_index (sext on narrow
-                // targets, a no-op on x86_64) instead of using the raw
-                // register. The old `add i64 {idx}, 0` broke wasm32
-                // (`%t38 defined with type 'i32' but expected 'i64'`).
-                let gep_idx = backend.gep_index(out, indent, &idx_reg);
-                if matches!(obj.as_ref(), Expr::List(_) | Expr::Tuple(_)) {
-                    writeln!(out, "{}{} = add i64 {}, 1", indent, offset, gep_idx).ok();
-                } else {
-                    writeln!(out, "{}{} = add i64 {}, 0", indent, offset, gep_idx).ok();
-                }
-                // 2026-10-18 (fixture campaign, BUGS.md): pointee-aware
-                // store. For SCALAR pointees the GEP element type and
-                // the stored width come from the pointer's POINTEE
-                // (mirroring the read side's 2026-08-01 D3 behavior) —
-                // the hardcoded i64 form emitted INVALID IR for any
-                // byte-pointee store (`store i64 %v` with %v: i8 —
-                // ws_frame's Ptr<Bit<8>> corpus) and an 8-byte stride
-                // for every narrower element. Collection/struct pointees
-                // (ptr / aggregate llvm types) KEEP the i64 carrier —
-                // their slots are i64 handles by design (2026-08-04:
-                // dyn/String elements ptrtoint into list buffers), so
-                // the legacy adapt_to_i64 path stays for them.
-                let elem_llvm = match &obj_reg.ty {
-                    Type::Ptr(inner) => backend.llvm_type(inner),
-                    _ => "i64".to_string(),
+            let store = PointerIndexStore {
+                obj,
+                obj_reg: &obj_reg,
+                idx,
+                val: &val,
+            };
+            if emit_pointer_index_store(backend, out, indent, &store) {
+                return TypedRegister {
+                    name: val.name,
+                    ty: Type::void(),
                 };
-                // Mirror the read side: only genuine scalar pointees
-                // use the native-width element path. A tuple/object/
-                // string pointee is a boxed target-width handle even
-                // when its fallback LLVM type is i64.
-                let scalar_pointee = matches!(
-                    elem_llvm.as_str(),
-                    "i8" | "i16" | "i32" | "i64" | "float" | "double"
-                ) && !matches!(
-                    &obj_reg.ty,
-                    Type::Ptr(inner)
-                        if matches!(
-                            inner.as_ref(),
-                            Type::Tuple(_) | Type::Applied(_, _)
-                                | Type::Dyn(_) | Type::Vector(_, _)
-                        )
-                        || matches!(
-                            inner.as_ref(),
-                            Type::Custom(n)
-                                if (n.len() == 1
-                                    && n.chars().next().is_some_and(|c| c.is_uppercase()))
-                                    || backend.ctx.obj_types.contains(n)
-                                    || backend.ctx.coll_storage.contains_key(n)
-                        )
-                );
-                let vol_obj = match obj.as_ref() {
-                    Expr::Identifier(n) => backend.fun.volatile_locals.contains(n),
-                    _ => false,
-                };
-                let vol_prefix = if vol_obj || backend.fun.volatile_raw_ptr_params {
-                    "volatile "
-                } else {
-                    ""
-                };
-                if scalar_pointee {
-                    writeln!(
-                        out,
-                        "{}{} = getelementptr {}, ptr {}, i64 {}",
-                        indent, gep, elem_llvm, ptr, offset
-                    )
-                    .ok();
-                    let universe = backend.ctx.type_universe.clone();
-                    let store_val = backend.ensure_typed_value(
-                        out,
-                        indent,
-                        &elem_llvm,
-                        &val.name,
-                        Some(val.ty.clone()),
-                        universe.as_ref(),
-                    );
-                    writeln!(
-                        out,
-                        "{}store {}{} {}, ptr {}",
-                        indent, vol_prefix, elem_llvm, store_val, gep
-                    )
-                    .ok();
-                } else {
-                    // 2026-10-27: non-scalar pointer slots carry
-                    // target-width boxed handles (i32 on wasm32).
-                    let slot_ty = format!("i{}", backend.ctx.int_bits);
-                    writeln!(
-                        out,
-                        "{}{} = getelementptr {}, ptr {}, i64 {}",
-                        indent, gep, slot_ty, ptr, offset
-                    )
-                    .ok();
-                    // 2026-11-04: member argument coercion may have
-                    // widened a generic value. Its spelling cannot
-                    // establish physical width (T is not always i32).
-                    // Consume recorded representation or the casting
-                    // graph type; retire with uniformly typed LLVM values.
-                    let actual = backend
-                        .fun
-                        .value_llvm_ty
-                        .get(&val.name)
-                        .cloned()
-                        .unwrap_or_else(|| backend.llvm_type(&val.ty));
-                    let store_val = if actual == "ptr" {
-                        let r = backend.fun.gen_reg();
-                        writeln!(
-                            out,
-                            "{}{} = ptrtoint ptr {} to {}",
-                            indent, r, val.name, slot_ty
-                        )
-                        .ok();
-                        r
-                    } else if actual == slot_ty {
-                        val.name.clone()
-                    } else if actual == "i64" && slot_ty == "i32" {
-                        let r = backend.fun.gen_reg();
-                        writeln!(out, "{}{} = trunc i64 {} to i32", indent, r, val.name).ok();
-                        r
-                    } else if actual == "i32" && slot_ty == "i64" {
-                        let r = backend.fun.gen_reg();
-                        writeln!(out, "{}{} = zext i32 {} to i64", indent, r, val.name).ok();
-                        r
-                    } else {
-                        let universe = backend.ctx.type_universe.clone();
-                        backend.ensure_typed_value(
-                            out,
-                            indent,
-                            &slot_ty,
-                            &val.name,
-                            Some(val.ty.clone()),
-                            universe.as_ref(),
-                        )
-                    };
-                    writeln!(
-                        out,
-                        "{}store {}{} {}, ptr {}",
-                        indent, vol_prefix, slot_ty, store_val, gep
-                    )
-                    .ok();
-                }
             }
         }
         // 2026-08-01 (D3): field store — `obj.name = val`. The receiver

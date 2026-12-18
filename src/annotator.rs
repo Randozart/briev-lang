@@ -350,6 +350,12 @@ impl Annotator {
             Type::LayoutPtr(lc) => format!("Ptr<Bits @/0..{}>", lc.bytes * 8 - 1),
             Type::Ptr(inner) => format!("Ptr<{}>", self.type_to_string(inner)),
             Type::PtrConst(inner) => format!("Ptr<const {}>", self.type_to_string(inner)),
+            Type::Slice { element, len: Some(n) } => {
+                format!("&{}[{}]", self.type_to_string(element), n)
+            }
+            Type::Slice { element, len: None } => {
+                format!("Slice<{}>", self.type_to_string(element))
+            }
             Type::Function(params, ret) => {
                 let params_str: Vec<String> =
                     params.iter().map(|t| self.type_to_string(t)).collect();
