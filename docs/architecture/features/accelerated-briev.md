@@ -22,8 +22,9 @@ typechecker, not the parser:
 - **No `frgn`** — `frgn` declarations are banned. Only well-known GPU
   intrinsics (sin, cos, pow, sqrt, fabs, ceil, floor, get_global_id,
   get_local_id, get_group_id, get_num_groups, barrier) are allowed.
-- **Types** — Only `Int`, `UInt`, `Float`, `Bool`, `Char`, `String`
-  (const-only), and fixed-size arrays `[T; N]` are allowed.
+- **Types** — Only scalar integer/float/bool/char families (including
+  `UInt8`/`Int8`/`Bit<8>` and the unsigned `Byte` spelling), `String`
+  (const-only), and fixed-size arrays `T[N]` are allowed.
 - **Contracts** — Optional, same sugar as `.bv` (`[pre][post]`, `[[post]`,
   `[pre]]`). Missing contracts produce a warning.
 - **Implicit GPU** — No `#gpu` directive needed. All transactions are

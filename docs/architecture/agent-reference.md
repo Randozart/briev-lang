@@ -156,7 +156,7 @@ resolved against the value's representation rather than its declared members.
   registry lookup.
 - Tuples are heap-allocated (`(1, 2)` calls `@malloc`); SROA promotes small
   tuples in optimized builds.
-- `Byte` is defined in `lib/std/types.bv` — import it or use `Int`.
+- `Byte` is the unsigned 8-bit alias defined in `lib/std/types.bv` — import it, or use `UInt8`/`Int`. A native accelerated import with a byte port adds that stdlib import to the host automatically.
 - The native script plugin synthesizes `script_main` before import
   resolution. Macro calls in statement position enter the script as
   expression statements, including calls expanded by earlier plugins.

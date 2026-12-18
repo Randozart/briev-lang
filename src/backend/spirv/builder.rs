@@ -522,17 +522,41 @@ impl SpirvBuilder {
         }
     }
 
-    /// 2026-12-16 (#281): until Vulkan negotiates 8-bit storage and
-    /// arithmetic features, emitting this type can produce an invalid module.
+    /// Declare a module capability at most once. rspirv's typed builder does
+    /// not deduplicate capabilities; capability instructions are section
+    /// declarations, so repeated requests used to emit duplicate OpCapability
+    /// records.
+    fn ensure_capability(&mut self, capability: spirv::Capability) {
+        let present = self
+            .builder
+            .module_ref()
+            .capabilities
+            .iter()
+            .any(|instruction| instruction.operands == [Operand::Capability(capability)]);
+        if !present {
+            self.builder.capability(capability);
+        }
+    }
+
+    /// 2026-12-18 (#281): 8-bit device values are storage-capable via
+    /// VK_KHR_8bit_storage. The Int8 compute capability is requested only by
+    /// operations that need it (`require_int8_compute`), so a pure byte copy
+    /// remains valid on a device that supports storage access but not
+    /// shaderInt8. The device runtime negotiates both features and rejects
+    /// an image whose required capability is unavailable.
     fn lower_int_type(&mut self, bits: u32, signed: bool) -> Result<Word, String> {
         if bits == 8 && !self.is_opencl() {
-            return Err(concat!(
-                "Vulkan SPIR-V cannot lower 8-bit integers on this compiler path. ",
-                "Widen device values to 32 or 64 bits and convert at the host boundary."
-            )
-            .into());
+            self.ensure_capability(spirv::Capability::StorageBuffer8BitAccess);
         }
         Ok(self.builder.type_int(bits, u32::from(signed)))
+    }
+
+    /// Declare the 8-bit arithmetic/comparison capability on demand. OpenCL
+    /// already declares Int8 in its module prologue.
+    pub fn require_int8_compute(&mut self) {
+        if !self.is_opencl() {
+            self.ensure_capability(spirv::Capability::Int8);
+        }
     }
 
     /// Cached 32-bit unsigned type (builtins use u32 by spec).
@@ -578,15 +602,20 @@ impl SpirvBuilder {
     /// at whatever width and SIGNEDNESS the operands are. SPIR-V treats signed
     /// and unsigned integers as distinct types, so a constant built from the
     /// width alone mismatched the operand's `%long` with a `%ulong_0` and
-    /// spirv-val rejected the select. The caller passes the operand's type id.
-    /// Undo by folding a caller back to `u32_const`, only correct for 32-bit
-    /// unsigned operands.
-    pub fn int_const_of(&mut self, ty_id: Word, v: u64) -> Word {
+    /// spirv-val rejected the select. The caller passes the operand's type id
+    /// and width: OpConstant carries one literal word for widths ≤32 and two
+    /// only for widths >32. 2026-12-18 (#281): the former unconditional
+    /// `constant_bit64` made every 8-bit shift constant invalid SPIR-V.
+    pub fn int_const_of(&mut self, ty_id: Word, bits: u32, v: u64) -> Word {
         let key = format!("ic_{}_{}", ty_id, v);
         if let Some(&id) = self.type_keys.get(&key) {
             return id;
         }
-        let id = self.builder.constant_bit64(ty_id, v);
+        let id = if bits <= 32 {
+            self.builder.constant_bit32(ty_id, v as u32)
+        } else {
+            self.builder.constant_bit64(ty_id, v)
+        };
         self.type_keys.insert(key, id);
         id
     }
@@ -988,12 +1017,23 @@ mod tests {
 
     #[test]
     fn integer_width_respects_the_spirv_flavor() {
+        // 2026-12-18 (#281): Vulkan byte storage is valid without requiring
+        // shaderInt8; arithmetic/local-byte operations request Int8 on demand.
         let mut vulkan = SpirvBuilder::new();
-        let error = vulkan.lower_type(&Type::Bits(8)).unwrap_err();
-        assert!(
-            error.contains("Vulkan SPIR-V") && error.contains("8-bit"),
-            "{error}"
-        );
+        assert!(vulkan.lower_type(&Type::Bits(8)).is_ok());
+        assert!(vulkan.module_ref().capabilities.iter().any(|instruction| {
+            instruction.operands
+                == [Operand::Capability(
+                    spirv::Capability::StorageBuffer8BitAccess,
+                )]
+        }));
+        assert!(!vulkan.module_ref().capabilities.iter().any(|instruction| {
+            instruction.operands == [Operand::Capability(spirv::Capability::Int8)]
+        }));
+        vulkan.require_int8_compute();
+        assert!(vulkan.module_ref().capabilities.iter().any(|instruction| {
+            instruction.operands == [Operand::Capability(spirv::Capability::Int8)]
+        }));
         assert!(vulkan.lower_type(&Type::Bits(32)).is_ok());
 
         let mut opencl = SpirvBuilder::new_opencl();

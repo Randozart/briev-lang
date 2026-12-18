@@ -26,6 +26,20 @@ and the [reduction](../../examples/gpu/reduce.abv) one per input stripe.
 Each uses a serial loop in its source body. The CUDA backend can distribute the
 work of an individual reduction across lanes.
 
+## Byte ports for quantized work
+
+Use `UInt8` or `Bit<8>` for raw unsigned byte tensors and `Int8` for signed
+bytes (the `Byte` spelling is the unsigned alias in `std/types.bv`). The
+native import exposes these elements as `Byte` and `Int8` host arrays
+respectively, imports `std/types.bv` when a host uses a byte port, and keeps
+the exact byte counts. A kernel can
+cast a byte element to `Float` for accumulation; the SPIR-V path widens the
+byte before the float conversion, and the CUDA path emits `ld.global.u8` or
+`ld.global.s8`. Keep the loop step contiguous across lanes so each byte load
+is coalesced. For example, `weights[row * K + step * 32 + lane]` lets a warp
+read 32 adjacent bytes per step. The packed `Int[]` representation remains
+available when a kernel needs a wider word.
+
 ## Coalesce the row-major loads
 
 The [striped kernel](../../examples/gpu/gemv_striped.abv) describes four rows

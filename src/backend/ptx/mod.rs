@@ -38,6 +38,7 @@ use crate::ast::{Expr, Statement, TopLevel, Type};
 use crate::backend::gpu_lowering::{GemmNodeCtx, GeneralNodeCtx, GpuLowering};
 use crate::backend::spirv::gemm::GemmPlan;
 use crate::backend::spirv::runner::RunnerKernel;
+use crate::casting::graph::SpirvShape;
 use crate::type_universe::TypeUniverse;
 
 pub mod pipeline;
@@ -406,6 +407,89 @@ fn field_type_map(program: &[TopLevel]) -> std::collections::HashMap<String, Typ
             None
         })
         .collect()
+}
+
+/// 2026-12-18 (#281): element shapes for every declared array. The general
+/// PTX emitter uses this map for byte loads/stores; routing uses the same
+/// casting-graph answer, so no Briev type-name match decides whether a node
+/// reaches the byte-aware path.
+fn array_element_shapes(
+    program: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+) -> std::collections::HashMap<String, SpirvShape> {
+    let mut builder = crate::backend::spirv::SpirvBuilder::new().with_universe(universe, int_bits);
+    field_type_map(program)
+        .into_iter()
+        .filter_map(|(name, ty)| {
+            let elem = match &ty {
+                Type::Vector(inner, _) => inner.as_ref(),
+                Type::Applied(_, args) => args.first()?,
+                _ => return None,
+            };
+            builder.shape_of(elem).ok().map(|shape| (name, shape))
+        })
+        .collect()
+}
+
+fn byte_array_shape(shape: Option<SpirvShape>) -> bool {
+    matches!(shape, Some(SpirvShape::Int { bits: 8, .. }))
+}
+
+fn node_array_shapes(
+    program: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+    shape: &crate::analysis::accel::KernelShape,
+) -> (std::collections::HashMap<String, SpirvShape>, bool) {
+    let shapes: std::collections::HashMap<String, SpirvShape> =
+        array_element_shapes(program, universe, int_bits)
+            .into_iter()
+            .filter(|(name, _)| {
+                shape.read_buffers.contains(name) || shape.write_buffers.contains(name)
+            })
+            .collect();
+    let has_byte_arrays = shapes
+        .values()
+        .any(|shape| byte_array_shape(Some(*shape)));
+    (shapes, has_byte_arrays)
+}
+
+fn shape_touches_byte_array(
+    shape: &crate::analysis::accel::KernelShape,
+    array_shapes: &std::collections::HashMap<String, SpirvShape>,
+) -> bool {
+    shape
+        .read_buffers
+        .iter()
+        .chain(&shape.write_buffers)
+        .any(|field| byte_array_shape(array_shapes.get(field).copied()))
+}
+
+fn cooperative_allowed(
+    shape: &crate::analysis::accel::KernelShape,
+    has_byte_arrays: bool,
+) -> bool {
+    !has_byte_arrays && crate::backend::spirv::kernel::is_cooperative_shape(shape)
+}
+
+/// Specialised PTX lanes assume 32-bit float state. When a node touches an
+/// 8-bit array, it stays on the general byte-aware loop (flat 64-thread
+/// geometry) so no float matcher reinterprets byte storage.
+fn float_specialisation_plan(
+    shape: &crate::analysis::accel::KernelShape,
+    consts: &std::collections::HashMap<String, Expr>,
+    has_byte_arrays: bool,
+) -> (bool, bool, bool) {
+    if has_byte_arrays {
+        return (false, false, false);
+    }
+    let warp_sliced = general::has_warp_slice(&shape.kernel_stmts, consts);
+    let deferred = crate::config_tuning::ir_lowering().ptx_deferred_region
+        && shape.deferred_normalize.is_some()
+        && general::has_deferred_region(&shape.kernel_stmts, &shape.index_var);
+    let lane_reduction = general::has_lane_reduction(&shape.kernel_stmts, consts);
+    (warp_sliced, deferred, lane_reduction)
 }
 
 fn fold_side(e: &Expr, consts: &std::collections::HashMap<String, Expr>) -> Result<i64, String> {
@@ -958,7 +1042,13 @@ pub(crate) fn emit_general_node(
     // = 32x rows, already keyed on is_cooperative_shape). This REPLACES
     // the hand-written cooperative emitters (retired; the verdicts in
     // `benchmarks/results/2026-10-03-emitter-retirement-ab.md`).
-    let cooperative = crate::backend::spirv::kernel::is_cooperative_shape(shape);
+    // Scope the shape map to this node's actual buffers. A module can hold
+    // a byte array and unrelated float reductions; a global "any byte array"
+    // test would demote every float node in the module off its specialised
+    // cooperative/deferred path.
+    let (array_shapes, has_byte_arrays) =
+        node_array_shapes(program, universe, int_bits, shape);
+    let cooperative = cooperative_allowed(shape, has_byte_arrays);
     let shape_owned;
     let shape = if cooperative {
         let consts = module_expr_consts(program);
@@ -1020,15 +1110,13 @@ pub(crate) fn emit_general_node(
     // sliced kernel is a 128-thread block-per-workitem dispatch (4 warp
     // slices + shared-memory merge) — the desc carries the geometry so
     // the runtime dispatches `count` blocks of 128.
-    let warp_sliced = general::has_warp_slice(&shape.kernel_stmts, &consts);
     // 2026-09-20 (M2 deferred normalizer): the deferred-region dispatch
     // is a FRONTEND decision — `deferred_normalize` proves the
     // deferrable-normalize structure in analysis. The backend's detailed
     // matcher only extracts emission parts; without the frontend proof it
     // never takes this path.
-    let deferred = crate::config_tuning::ir_lowering().ptx_deferred_region
-        && shape.deferred_normalize.is_some()
-        && general::has_deferred_region(&shape.kernel_stmts, &shape.index_var);
+    let (warp_sliced, deferred, lane_reduction) =
+        float_specialisation_plan(shape, &consts, has_byte_arrays);
     // 2026-09-30 (general reduction-split, plan
     // 2026-09-30-general-reduction-split.md): split an underfilled
     // deferred region across S CTAs + a combine pass. DEFAULT OFF
@@ -1075,6 +1163,8 @@ pub(crate) fn emit_general_node(
             deferred_region_override: None,
             row_form: cooperative,
             row_index_var: shape.index_var.clone(),
+            array_shapes,
+            has_byte_arrays,
         },
     )?;
     warn_unroll_override(program, name, &mut size_warnings);
@@ -1096,9 +1186,7 @@ pub(crate) fn emit_general_node(
             kdomain,
             blob,
             block_threads,
-            block_per_workitem: deferred
-                || warp_sliced
-                || general::has_lane_reduction(&shape.kernel_stmts, &consts),
+            block_per_workitem: deferred || warp_sliced || lane_reduction,
             def_split,
         },
     ));
@@ -1619,6 +1707,7 @@ pub fn build_ptx_kernels(
         &std::collections::HashMap::new(),
         reuse.as_ref(),
     )?;
+    let array_shapes = array_element_shapes(program, universe, int_bits);
     let mut out = Vec::new();
     // 2026-10-01 (5d, Rule 24 retirement): the fused-attention family is
     // DELETED — the composite + fused online lowering reached decode
@@ -1633,7 +1722,31 @@ pub fn build_ptx_kernels(
         // per node — the D28 size checks consult it.
         let irr_free = !node_irr(program, name);
         let e = &entries[name];
+        if shape_touches_byte_array(&e.shape, &array_shapes) {
+            // 8-bit arrays mix naturally with Float32 accumulators. Send the
+            // node straight to the general emitter: the GEMM/cooperative
+            // float-lane matchers assume 32-bit floating state and must not
+            // reinterpret byte storage as float. The general emitter is also
+            // the only PTX lane that knows how to widen a byte load into its
+            // f32 accumulator.
+            let ctx = GeneralNodeCtx {
+                name: name.clone(),
+                shape: &e.shape,
+                program,
+                layout: &layout,
+                universe,
+                int_bits,
+                irr_free,
+            };
+            let (ks, ws) = emit_general_node(&ctx, None)?;
+            out.extend(ks);
+            size_warnings.extend(ws);
+            continue;
+        }
         if let Some(field) = non_float_array(&e.shape, &layout) {
+            // Any other non-float array keeps the typed integer lane. A node
+            // mixing an unsupported integer shape with Float will fail that
+            // lane honestly rather than being reinterpreted as float.
             let ctx = GeneralNodeCtx {
                 name: name.clone(),
                 shape: &e.shape,

@@ -982,8 +982,13 @@ A native `.bv` caller invokes the accelerated reactor as
 order. The method takes typed addresses of concrete one-dimensional
 arrays. The element representation and count must match the module's
 interface. Signed 64-bit and 32-bit floating-point elements project to
-`Int` and `Float32`. A buffer used in both directions appears once.
-Accelerator state and nodes stay within the imported reactor.
+`Int` and `Float32`; unsigned 8-bit elements (`UInt8` or `Bit<8>`) project
+to the stdlib `Byte` alias; signed 8-bit elements project to `Int8`. A
+byte-typed accelerator import makes the `Byte` alias available to the host.
+The exact element count and byte length are preserved with no implicit
+padding. A buffer used
+in both directions appears once. Accelerator state and nodes stay within
+the imported reactor.
 
 The call returns `0` on success and an integer status on failure. Each
 call starts with fresh reactor state and publishes output arrays only
