@@ -81,3 +81,12 @@
   The `src/backend/llvm` directory still reports its pre-existing complexity
   warnings (including on `push_field_type` and `emit_index_with_obj`); no new
   diagnostic class was introduced.
+
+- 2026-12-18T08:00:00+01:00 — Final integration qualification after both
+  implementation commits (`6c4399ade`, `b34140a37`): focused
+  `issue300_wasm_struct_handles`, `wasm32_parity`, and
+  `width_literal_ratchet` suites passed; `bash scripts/gate.sh quick`
+  **4574/4574** (3 excluded); the complementary conformance-sweep command
+  passed; and the full workspace gate passed **5115/5115** (21 skipped).
+  Praetor reported no new diagnostic class on the touched files. The fix is
+  ready to merge; no language or ABI contract changed.

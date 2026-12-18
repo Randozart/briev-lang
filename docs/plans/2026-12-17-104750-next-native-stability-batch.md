@@ -258,6 +258,22 @@ issue is completed.
   conformance sweep pass, full workspace gate **5114/5114** (21 skipped), and
   Praetor reports no new or changed diagnostics for touched files.
 
+
+### 2026-12-18T08:00:00+01:00 — #300 WASM struct-handle boundaries fixed
+
+- **#300 — `6c4399ade` + `b34140a37`** — *Preserve WASM struct handles across
+  state and lists (#300)*. StaticStruct state slots now use the boxed
+  `BOXED_WORD` (`i64`) carrier instead of deriving an `i128` from aggregate
+  size metadata; collection/array element reads widen StaticStruct handles to
+  that carrier before match joins, returns, and call boundaries. The wasm
+  parity harness's `briev_bits_to_str` stub now preserves dynamic string
+  length. Added `tests/issue300_wasm_struct_handles.rs` and the
+  `struct_handles_issue300.bv` wasm-parity fixture.
+- Verification: focused `issue300_wasm_struct_handles`, `wasm32_parity`, and
+  `width_literal_ratchet` suites pass; quick gate **4574/4574** (3 excluded),
+  conformance sweep pass, and full workspace gate **5115/5115** (21 skipped).
+  Praetor reports no new diagnostic class on touched files.
+
 ## Change history
 
 - 2026-12-17T10:47:50+01:00 — Plan created before implementation.
@@ -266,3 +282,4 @@ issue is completed.
 - 2026-12-17T20:05:35+01:00 — Recorded #270/#273 downstream qualification and closure.
 - 2026-12-17T22:31:24+01:00 — Recorded #301 parallel LLVM lowering and verification.
 - 2026-12-17T23:00:00+01:00 — Recorded #278 reactor trace/stall implementation and merged verification.
+- 2026-12-18T08:00:00+01:00 — Recorded #300 WASM struct-handle implementation and full verification.
