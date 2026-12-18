@@ -4688,7 +4688,10 @@ pub(crate) fn emit_let_statement(
         Some(crate::ast::Expr::TaggedQuotedLiteral(_, prefix)) => prefix != "b",
         _ => false,
     };
-    if string_literal_rhs && backend.is_string_operand(&val.ty) {
+    if string_literal_rhs
+        && backend.is_string_operand(&val.ty)
+        && !backend.fun.reassigned_lets.contains_key(name)
+    {
         let copied = backend.fun.gen_reg();
         writeln!(
             out,

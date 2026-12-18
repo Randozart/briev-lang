@@ -98,10 +98,12 @@ kept under `/tmp/briev-webstack-gaps-evidence` (outside the repository).
 
 ### Follow-up exposed by the reset fix
 
-The comprehensive function-boundary reset exposed that `let s: String =
-"hello"` had never actually emitted the heap copy promised by SPEC §17.2;
-its `HeapGrowable` reflection had been an accidental stale-map hit. The
-emitter now copies bound String literals through `briev_bits_to_str`, records
-`Malloc`, and the HIR owned-storage pass marks those bindings fresh. The
+The comprehensive function-boundary reset exposed that an immutable `let s:
+String = "hello"` had never actually emitted the heap copy promised by SPEC
+§17.2; its `HeapGrowable` reflection had been an accidental stale-map hit. The
+emitter now copies immutable bound String literals through
+`briev_bits_to_str`, records `Malloc`, and the HIR owned-storage pass marks
+those bindings fresh. Reassigned mutable literal accumulators keep their
+static initializer so path-dependent ownership stays conservative. The
 `string_concat_probe` skeleton and `storage_class_reflection` suite pin both
 halves.

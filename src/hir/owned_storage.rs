@@ -407,6 +407,7 @@ fn insert_releases_with_report(
         }
         let mut locals = HashSet::new();
         collect_let_names(&callable.body.statements, &mut locals);
+        let reassigned = assigned_names(&callable.body.statements);
         let mut owned: HashMap<String, OwnKind> = HashMap::new();
         let mut fresh_vars: HashMap<String, bool> = HashMap::new();
         for param in &callable.params {
@@ -427,6 +428,7 @@ fn insert_releases_with_report(
             param_aliases: &param_aliases,
             fixed_tail: &fixed_tail,
             locals: &locals,
+            reassigned: &reassigned,
             next,
             function: callable.name.clone(),
             events: &mut events,
@@ -1804,8 +1806,7 @@ fn collect_fresh(stmts: &[HirStmt], vars: &mut HashMap<String, bool>, ctx: &Fres
                 ty,
                 ..
             } => {
-                let fresh = is_fresh_rhs(e, vars, ctx)
-                    || is_bound_string_literal(e, ty.as_ref());
+                let fresh = is_fresh_rhs(e, vars, ctx);
                 let own = ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes))
                     || e.ty.as_ref().is_some_and(|t| owned_ty(t, ctx.shapes));
                 // Result locals are not OWNED (unwrap yields the Ok side),
@@ -1963,6 +1964,44 @@ fn is_fresh_rhs(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -
 fn is_bound_string_literal(e: &HirExpr, declared: Option<&Type>) -> bool {
     matches!(e.kind, HirExprKind::Literal(HirLiteral::Bytes(_)))
         && (declared.is_some_and(is_string_abi) || e.ty.as_ref().is_some_and(is_string_abi))
+}
+
+/// Every local name written by an assignment anywhere in this callable.
+fn assigned_names(stmts: &[HirStmt]) -> HashSet<String> {
+    fn walk(stmts: &[HirStmt], out: &mut HashSet<String>) {
+        for s in stmts {
+            match &s.kind {
+                HirStmtKind::Assign(lhs, _) => {
+                    if let HirExprKind::Identifier(name) = &lhs.kind {
+                        out.insert(name.clone());
+                    }
+                }
+                HirStmtKind::ArrowAssign {
+                    target: Some(target),
+                    ..
+                } => {
+                    if let HirExprKind::Identifier(name) = &target.kind {
+                        out.insert(name.clone());
+                    }
+                }
+                HirStmtKind::Guarded(_, b)
+                | HirStmtKind::Block(b)
+                | HirStmtKind::SyncBlock(b)
+                | HirStmtKind::Mutex(b)
+                | HirStmtKind::Defer(b) => walk(b, out),
+                HirStmtKind::Foreach { body, .. } => walk(body, out),
+                HirStmtKind::Match { arms, .. } => {
+                    for a in arms {
+                        walk(&a.body, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(stmts, &mut out);
+    out
 }
 
 fn string_expr(e: &HirExpr, fresh: &HashSet<String>) -> bool {
@@ -2141,6 +2180,11 @@ struct Pass<'a> {
     /// still a real leak and keeps its census event.
     fixed_tail: &'a [OwnedTailParam],
     locals: &'a HashSet<String>,
+    /// Names assigned anywhere in this callable. A mutable `let text: String
+    /// = ""` keeps its static literal initializer; an immutable binding is
+    /// coerced to an owned heap copy by the emitter, so only immutable
+    /// initializers are fresh owners.
+    reassigned: &'a HashSet<String>,
     next: u32,
     function: String,
     events: &'a mut Vec<OwnedEvent>,
@@ -2299,7 +2343,8 @@ fn rewrite_list(
                             ok: ctx.ok_fresh,
                             freed: &fn_freed,
                         },
-                    ) || is_bound_string_literal(e, ty.as_ref()));
+                    ) || (!ctx.reassigned.contains(name)
+                        && is_bound_string_literal(e, ty.as_ref())));
                 if carries {
                     fresh_vars.insert(name.clone(), fresh);
                 }
