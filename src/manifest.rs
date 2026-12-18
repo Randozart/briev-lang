@@ -116,12 +116,37 @@ pub struct WebConfig {
     /// Page key -> `.rbv` file path. Defined as a `[web.pages]` section.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub pages: HashMap<String, String>,
+    /// Optional opt-in static publication. Defined by `[web.publish]`.
+    /// Absent preserves the historical in-place `brievc web` outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<WebPublishConfig>,
+}
+
+/// 2026-12-18 (issue #268): opt-in static publication configuration.
+/// `[web.pages]` remains the page-identity map; the maps here declare the
+/// public paths that are actually copied into `dir`. Inputs not named here
+/// (source `.rbv`, compiler intermediates, private files) never enter the
+/// publish directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebPublishConfig {
+    /// Publish directory, relative to the project (manifest) directory.
+    pub dir: String,
+    /// Page key -> public output path. Every `[web.pages]` key must have one.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pages: HashMap<String, String>,
+    /// Public output path -> source path, for shared assets.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub assets: HashMap<String, String>,
+    /// Public output path -> source path, for explicit source downloads.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub downloads: HashMap<String, String>,
 }
 
 impl WebConfig {
-    /// True when no pages are declared (so `[web]` is omitted from the TOML).
+    /// True when no pages or publication config are declared (so `[web]` is
+    /// omitted from serialized TOML).
     pub fn is_empty(&self) -> bool {
-        self.pages.is_empty()
+        self.pages.is_empty() && self.publish.is_none()
     }
 }
 
@@ -470,6 +495,45 @@ about   = "about.rbv"
         assert_eq!(manifest.web.pages.len(), 2);
         assert_eq!(manifest.web.pages.get("counter").unwrap(), "counter.rbv");
         assert_eq!(manifest.web.pages.get("about").unwrap(), "about.rbv");
+    }
+
+    #[test]
+    fn test_parse_web_publish_section() {
+        let content = r#"
+[project]
+name = "site"
+version = "0.1.0"
+entry = "src/home.rbv"
+
+[web.pages]
+home = "src/home.rbv"
+about = "src/about.rbv"
+
+[web.publish]
+dir = "dist"
+
+[web.publish.pages]
+home = "index.html"
+about = "about/index.html"
+
+[web.publish.assets]
+"assets/logo.svg" = "static/logo.svg"
+
+[web.publish.downloads]
+"downloads/home.rbv" = "src/home.rbv"
+"#;
+        let manifest = Manifest::parse(content).unwrap();
+        let publish = manifest.web.publish.as_ref().expect("publish config");
+        assert_eq!(publish.dir, "dist");
+        assert_eq!(publish.pages.get("home").unwrap(), "index.html");
+        assert_eq!(
+            publish.assets.get("assets/logo.svg").unwrap(),
+            "static/logo.svg"
+        );
+        assert_eq!(
+            publish.downloads.get("downloads/home.rbv").unwrap(),
+            "src/home.rbv"
+        );
     }
 
     #[test]

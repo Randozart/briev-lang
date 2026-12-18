@@ -192,6 +192,11 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
     );
     writeln!(
         out,
+        "  {} web <dir> [--split]               Build [web.pages] (and publish when [web.publish] is set)",
+        name
+    );
+    writeln!(
+        out,
         "  {} build <file.bv> --emit-beast [stage]  Emit AST (.beast) / IR (.ir) snapshots",
         name
     );
@@ -1817,6 +1822,25 @@ fn run_build(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// 2026-12-18 (issue #268): compile one page into its private publication
+/// build directory. Keeping output out of the source tree is what guarantees
+/// private sources and compiler intermediates never reach the publish tree.
+fn compile_published_page(
+    page: &briev_compiler::web_publish::PublishPage,
+    build_dir: &Path,
+    split: bool,
+) -> Result<(), String> {
+    let file_path = page.source.to_string_lossy().to_string();
+    let source = std::fs::read_to_string(&page.source)
+        .map_err(|e| format!("cannot read '{}': {}", page.source.display(), e))?;
+    let mut page_opts = parse_build_args(&[file_path.clone()])
+        .map_err(|e| format!("page '{}': {}", page.key, e))?;
+    page_opts.split = split;
+    page_opts.web_page_key = Some(page.key.clone());
+    page_opts.out_dir = Some(build_dir.to_string_lossy().to_string());
+    compile::compile_source(&file_path, &source, &page_opts)
+}
+
 /// 2026-10-08 (file-based routing, Part 2b): `brievc web <dir>` — build every
 /// page in the folio.toml `[web.pages]` set for `<dir>` and generate the shared
 /// nav. Thin orchestration over `run_build` per page — NO new codegen. The
@@ -1844,6 +1868,27 @@ fn run_web(args: &[String]) -> Result<(), String> {
             "folio.toml at '{}' has no [web.pages] section — declare pages as [web.pages] <key> = \"<file>\"",
             manifest_path.display()
         ));
+    }
+
+    // 2026-12-18 (issue #268): opt-in static publication. The payload is a
+    // deterministic directory of declared outputs, not the source tree.
+    // `publish_site` compiles each page in an isolated directory, stages and
+    // validates the full tree, then replaces the previous publication.
+    if manifest.web.publish.is_some() {
+        let project_root = manifest_path.parent().unwrap_or(dir_path);
+        let report = briev_compiler::web_publish::publish_site(
+            project_root,
+            &manifest,
+            split,
+            |page, build_dir| compile_published_page(page, build_dir, split),
+        )?;
+        println!(
+            "published {} page(s) ({} file(s)) to {}",
+            report.pages,
+            report.files,
+            report.publish_dir.display()
+        );
+        return Ok(());
     }
 
     // Deterministic build order: sort by page key (Rule: HashMap iteration must

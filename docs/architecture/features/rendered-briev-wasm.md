@@ -24,9 +24,13 @@ declared by `folio.toml [web.pages]` (page key → `.rbv`). The compiler's seam 
 provenance-only and eternal: it stamps each page's key as
 `data-briev-page="<key>"` on `<body>`, emits a `<stem>.page.json` manifest in
 `--split`, and provides `brievc web <dir>` (thin orchestration → `nav.json` +
-`nav.html`). The compiler never interprets a key as a route. Route *policy* is
-the framework's: `std/web/pages.bv` is a swappable convenience, NOT
-load-bearing. See `docs/architecture/web-routing-boundary.md`.
+`nav.html`). An opt-in `folio.toml [web.publish]` map turns that orchestration
+into a deterministic static publication: pages, explicitly listed assets and
+downloads, and split runtime siblings are staged and link-checked before the
+previous publish directory is replaced. The compiler never interprets a key as
+a route. Route *policy* is the framework's: `std/web/pages.bv` is a swappable
+convenience, NOT load-bearing. See
+`docs/architecture/web-routing-boundary.md`.
 
 ## The `render` Keyword
 

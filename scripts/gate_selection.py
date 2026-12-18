@@ -99,6 +99,9 @@ QUICK_INTEGRATIONS = (
     "gate_census",
     # 2026-12-17: browser-heap regression for conditional String ownership.
     "rbv_owned_storage_wasm",
+    # 2026-12-18 (#268): declared static publication, link validation, and
+    # stale-output replacement for `brievc web`.
+    "web_publish",
 )
 SOLVER_TESTS = (
     "solver_status_is_not_taken_from_model_or_error_text",

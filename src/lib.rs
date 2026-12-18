@@ -66,6 +66,7 @@ pub mod lifetime;
 pub mod linkage;
 pub mod lsp;
 pub mod manifest;
+pub mod web_publish;
 pub mod memory_spec;
 pub mod meta_vocab;
 pub mod normalize_types;
