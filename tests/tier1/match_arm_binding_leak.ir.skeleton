@@ -4789,9 +4789,9 @@ member.exit.t71:
     %t4714 = getelementptr i8, ptr %t4715, i64 0
     %t4716 = load ptr, ptr %t4717
     %t4718 = ptrtoint ptr %t4719 to i64
-  %t4720 = getelementptr i8, ptr %t4721, i64 16
-  %t4722 = load i64, ptr %t4723
-  %t4724 = inttoptr i64 %t4725 to ptr
+  %t4720 = inttoptr i64 %t4721 to ptr
+  %t4722 = getelementptr i8, ptr %t4723, i64 16
+  %t4724 = load i64, ptr %t4725
   %t4726 = add i64 %t4727, 0
   %t4728 = getelementptr i64, ptr %t4729, i64 %t4730
   store i64 %arg1, ptr %t4731
@@ -4888,8 +4888,8 @@ entry:
     %t4811 = getelementptr i8, ptr %t4812, i64 0
     %t4813 = load ptr, ptr %t4814
     %t4815 = ptrtoint ptr %t4816 to i64
-  %t4817 = add i64 0, 0
-  %t4818 = inttoptr i64 %t4819 to ptr
+  %t4817 = inttoptr i64 %t4818 to ptr
+  %t4819 = add i64 0, 0
   %t4820 = add i64 %t4821, 0
   %t4822 = getelementptr i64, ptr %t4823, i64 %t4824
   store i64 %t4825, ptr %t4826

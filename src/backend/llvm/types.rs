@@ -3,6 +3,7 @@
 // Consults the llvm metadata property, falls back to iN based on byte width.
 
 use crate::ast::Type;
+use crate::backend::llvm::slice_llvm_type;
 use crate::type_universe::resolve_type;
 
 /// 2026-07-26: Lower a Briev Type to an LLVM IR type string.
@@ -22,7 +23,8 @@ pub fn lower_type(ty: &Type, universe: Option<&crate::type_universe::TypeUnivers
         Type::Applied(name, _) => lower_custom_type(name, universe),
         Type::Bits(n) => format!("i{}", n),
         Type::Void => "void".into(),
-        Type::Ptr(_) => "ptr".into(),
+        Type::Ptr(_) | Type::PtrConst(_) => "ptr".into(),
+        Type::Slice { .. } => slice_llvm_type(),
         Type::Tuple(types) => {
             let inner: Vec<String> = types.iter().map(|t| lower_type(t, universe)).collect();
             format!("{{ {} }}", inner.join(", "))
@@ -58,8 +60,11 @@ pub fn type_size(ty: &Type, universe: Option<&crate::type_universe::TypeUniverse
     // `Ptr<T>` (bytes=0, no Cast. property) and silently collapse struct
     // layouts containing such fields (List<String>.len collided with
     // inner.cap at offset 8). Pointer width is target-invariant here (8).
-    if matches!(ty, Type::Ptr(_)) {
+    if matches!(ty, Type::Ptr(_) | Type::PtrConst(_)) {
         return 8;
+    }
+    if matches!(ty, Type::Slice { .. }) {
+        return 16;
     }
     // When universe is available, read bytes from ResolvedType.
     if let Some(ref u) = universe {
@@ -97,7 +102,8 @@ pub fn type_size(ty: &Type, universe: Option<&crate::type_universe::TypeUniverse
         // the rounded-up byte count (div_ceil), never the raw width. Sub-byte
         // widths (Bits<4>) round up to one storage byte.
         Type::Bits(n) => n.div_ceil(8),
-        Type::Ptr(_) => 8,
+        Type::Ptr(_) | Type::PtrConst(_) => 8,
+        Type::Slice { .. } => 16,
         Type::Void => 0,
         // 2026-07-25: Fixed-size array: Int[1024] → 1024 * element_size.
         Type::Vector(inner, dims) => {

@@ -20,8 +20,8 @@
 // subcommand dispatch.
 
 use crate::ast::{BinaryOpKind, Expr, TopLevel};
-use crate::backend::collect_assigned_identifiers;
-use crate::backend::collect_read_identifiers;
+use crate::analysis::resource_effects::{analyze_resource_effects, ResourceEffects, ResourceMap};
+use crate::backend::{collect_assigned_identifiers, collect_read_identifiers};
 use crate::proof_engine::check_satisfiable;
 use std::collections::{BTreeSet, HashSet};
 
@@ -38,6 +38,16 @@ struct ReactiveTxn<'a> {
 /// Run the gate over all reactive txns. Returns a list of error messages
 /// (one per unclassified eligible pair), empty when the program is legal.
 pub fn run_concurrency_gate(items: &[TopLevel]) -> Vec<String> {
+    let resources = analyze_resource_effects(items, &HashSet::new());
+    run_concurrency_gate_with_resources(items, &resources)
+}
+
+/// Same pairwise gate using an already-computed interprocedural effect map.
+/// Keeping this entry point avoids recomputing summaries in the compile path.
+pub fn run_concurrency_gate_with_resources(
+    items: &[TopLevel],
+    resources: &ResourceMap,
+) -> Vec<String> {
     let txns = collect_reactive(items);
     let guard_inputs = super::thread_plan::guard_inputs(items, true);
     let mut errors = Vec::new();
@@ -45,7 +55,7 @@ pub fn run_concurrency_gate(items: &[TopLevel]) -> Vec<String> {
         for j in (i + 1)..txns.len() {
             let a = &txns[i];
             let b = &txns[j];
-            if let Some(msg) = check_pair(a, b, &guard_inputs) {
+            if let Some(msg) = check_pair(a, b, &guard_inputs, resources) {
                 errors.push(msg);
             }
         }
@@ -106,15 +116,29 @@ fn check_pair(
     a: &ReactiveTxn<'_>,
     b: &ReactiveTxn<'_>,
     guard_inputs: &BTreeSet<String>,
+    resources: &ResourceMap,
 ) -> Option<String> {
     if sampled_relations_exclude(a.pre, b.pre, guard_inputs) || !check_satisfiable(a.pre, b.pre) {
         // Mutually exclusive preconditions → can never both fire.
         return None;
     }
-    if xor_overlap(a, b) {
+    let a_effects = resources.of(a.name);
+    let b_effects = resources.of(b.name);
+    if xor_overlap(a, b, &a_effects, &b_effects) {
         // Read-write overlap → sequential-by-dependency (one depends on the
         // other's writes), no simultaneous firing.
         return None;
+    }
+    if a_effects.opaque_pointer_writes || b_effects.opaque_pointer_writes {
+        let who = if a_effects.opaque_pointer_writes {
+            a.name
+        } else {
+            b.name
+        };
+        return Some(format!(
+            "nodes '{}' and '{}' can fire together, and '{}' writes through a pointer whose underlying state root is not statically known. Use a typed pointer/slice rooted in a named state field, or keep the nodes on one worker",
+            a.name, b.name, who
+        ));
     }
     // Eligible to fire together — must be classified.
     let both_async = a.is_async && b.is_async;
@@ -196,12 +220,39 @@ fn classify_eligible_pair(
 
 /// XOR read-write overlap: A writes what B reads/writes, or B writes what A
 /// reads. Uses the full body write/read sets (rule: frontend-computed).
-fn xor_overlap(a: &ReactiveTxn<'_>, b: &ReactiveTxn<'_>) -> bool {
-    let a_writes: HashSet<String> = collect_assigned_identifiers(a.body).into_iter().collect();
-    let a_reads = collect_read_identifiers(a.body);
-    let b_writes: HashSet<String> = collect_assigned_identifiers(b.body).into_iter().collect();
-    let b_reads = collect_read_identifiers(b.body);
-
+fn xor_overlap(
+    a: &ReactiveTxn<'_>,
+    b: &ReactiveTxn<'_>,
+    a_effects: &ResourceEffects,
+    b_effects: &ResourceEffects,
+) -> bool {
+    // Union the interprocedural resource roots (which include pointer/slice
+    // writes mapped from callee parameters) with the direct identifier sets.
+    // The latter keep hand-built transactions and local-variable probes exact.
+    let a_writes: HashSet<String> = a_effects
+        .writes
+        .iter()
+        .cloned()
+        .chain(collect_assigned_identifiers(a.body))
+        .collect();
+    let a_reads: HashSet<String> = a_effects
+        .reads
+        .iter()
+        .cloned()
+        .chain(collect_read_identifiers(a.body))
+        .collect();
+    let b_writes: HashSet<String> = b_effects
+        .writes
+        .iter()
+        .cloned()
+        .chain(collect_assigned_identifiers(b.body))
+        .collect();
+    let b_reads: HashSet<String> = b_effects
+        .reads
+        .iter()
+        .cloned()
+        .chain(collect_read_identifiers(b.body))
+        .collect();
     !a_writes.is_disjoint(&b_reads)
         || !a_writes.is_disjoint(&b_writes)
         || !b_writes.is_disjoint(&a_reads)

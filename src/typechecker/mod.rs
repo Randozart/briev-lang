@@ -1292,6 +1292,21 @@ pub fn infer_expression(
         // 2026-07-31: Field access: p.name → the receiver's struct slot type.
         Expr::Field(obj, name) => {
             let (obj_ty, obj_prov) = infer_expression(obj, ctx)?;
+            // 2026-12-18 (#274): Slice is a structural fat pointer, not a
+            // nominal struct: `.len` reads its element count and `.data` its
+            // typed base pointer. Keep this ahead of the universe-tables path
+            // so user definitions cannot shadow the compiler-owned layout.
+            if let Type::Slice { element, .. } = &obj_ty {
+                return match name.as_str() {
+                    "len" => Ok((Type::int(), obj_prov)),
+                    "data" => Ok((Type::ptr((**element).clone()), obj_prov)),
+                    other => Err(TypeError::InvalidOperation {
+                        operation: format!("field access '.{}' on a Slice", other),
+                        type_name: "Slice exposes only '.data' and '.len'; index it for elements"
+                            .into(),
+                    }),
+                };
+            }
             // 2026-10-05 (surface-capability gate): a COMPONENT pin access
             // off the electronics surface is a boundary error with the fix,
             // not a generic missing-member (and never the old codegen
@@ -1348,6 +1363,26 @@ pub fn infer_expression(
             // 2026-07-31 (A4): indexing a Vector resolves the element type
             // (`f[0]` where f: Float[16] is Float, not Int).
             let (obj_ty, obj_prov) = infer_expression(obj, ctx)?;
+            // 2026-12-18 (#274): a fixed `&T[N]` slice has a compile-time
+            // bound. A literal outside 0..N is a refutation, not something to
+            // defer to a runtime check; dynamic indices remain contract/guard
+            // obligations just like pointer arithmetic.
+            if let Type::Slice { len: Some(len), .. } = &obj_ty {
+                if let Some(index) = decimal_value(index) {
+                    if index < 0 || index as usize >= *len {
+                        return Err(TypeError::InvalidOperation {
+                            operation: format!(
+                                "index {} is outside the fixed slice bound {} ({})",
+                                index, len, obj_ty
+                            ),
+                            type_name: format!(
+                                "use an index in 0..{} that a guard or contract proves, or pass a runtime Slice<T>",
+                                len
+                            ),
+                        });
+                    }
+                }
+            }
             let (idx_ty, idx_prov) = infer_expression(index, ctx)?;
             // 2026-08-07 (Phase 7): a Bool-vector index is a MASK —
             // `data[mask]` selects the bytes at the true positions, so the
@@ -1424,6 +1459,7 @@ pub fn infer_expression(
                 }
                 Type::Vector(inner, _) => (**inner).clone(),
                 Type::Ptr(inner) | Type::PtrConst(inner) => (**inner).clone(),
+                Type::Slice { element, .. } => (**element).clone(),
                 Type::Custom(n) if n == "String" => Type::int(),
                 // 2026-08-04 (compiler-in-Briev): indexing a generic returns
                 // its element type param — `List<String>[i]` is String, not
@@ -1513,6 +1549,7 @@ pub fn infer_expression(
                     match t {
                         Type::Custom(n) => params.iter().any(|p| p == n),
                         Type::Ptr(i) | Type::PtrConst(i) => walk(i, params),
+                        Type::Slice { element, .. } => walk(element, params),
                         Type::Vector(i, _) => walk(i, params),
                         Type::Applied(_, args) => args.iter().any(|a| walk(a, params)),
                         Type::Tuple(elems) => elems.iter().any(|e| walk(e, params)),
@@ -1556,7 +1593,59 @@ pub fn infer_expression(
         // (read-only), while &state_field returns Ptr<T> (mutable).
         Expr::AddrOf(inner) => {
             let (inner_ty, inner_prov) = infer_expression(inner, ctx)?;
-            let ptr_ty = if let Expr::Identifier(name) = inner.as_ref() {
+            if !is_addressable_place(inner, ctx) {
+                return Err(TypeError::InvalidOperation {
+                    operation: "cannot take the address of a temporary value".into(),
+                    type_name: format!(
+                        "{} is not an addressable place; bind it to a local/state field first, or index an array, slice, or pointer",
+                        inner_ty
+                    ),
+                });
+            }
+            // Reborrow `&*p` keeps p's constness: `Ptr<T>` stays mutable and
+            // `Ptr<const T>` stays read-only. Without this, an address-of a
+            // const deref would manufacture a mutable pointer.
+            if let Expr::Deref(ptr) = inner.as_ref() {
+                let ptr_ty = infer_type_only(ptr, ctx)?;
+                let reborrow = match ptr_ty {
+                    Type::PtrConst(_) => Type::ptr_const(inner_ty.clone()),
+                    Type::Ptr(_) => Type::ptr(inner_ty.clone()),
+                    _ => Type::ptr(inner_ty.clone()),
+                };
+                return Ok((reborrow, inner_prov));
+            }
+            // 2026-12-18 (#274): address-of an ARRAY yields a length-bearing
+            // Slice<T> (the structural `{ ptr, i64 }` value); an element
+            // address `&arr[i]` yields Ptr<T>. Scalar address-of keeps the
+            // existing Ptr<T>/Ptr<const T> mutability inference.
+            if let Type::Vector(element, dims) = &inner_ty {
+                if !dims.is_empty() && !matches!(inner.as_ref(), Expr::Index(_, _)) {
+                    let len = match dims.first() {
+                        Some(crate::ast::Dimension::Anonymous(n)) => Some(*n),
+                        Some(crate::ast::Dimension::Named(_, n)) if *n > 0 => Some(*n),
+                        _ => None,
+                    };
+                    let elem = if dims.len() > 1 {
+                        Type::Vector(element.clone(), dims[1..].to_vec())
+                    } else {
+                        (**element).clone()
+                    };
+                    return Ok((
+                        Type::Slice {
+                            element: Box::new(elem),
+                            len,
+                        },
+                        inner_prov,
+                    ));
+                }
+            }
+            let ptr_ty = if matches!(inner.as_ref(), Expr::Index(_, _)) {
+                if addr_of_index_is_const(inner, ctx) {
+                    Type::ptr_const(inner_ty)
+                } else {
+                    Type::ptr(inner_ty)
+                }
+            } else if let Expr::Identifier(name) = inner.as_ref() {
                 if ctx.is_mutable_location(name) {
                     Type::ptr(inner_ty)
                 } else {
@@ -1614,7 +1703,7 @@ pub fn infer_expression(
         Expr::Deref(inner) => {
             let (inner_ty, inner_prov) = infer_expression(inner, ctx)?;
             match inner_ty {
-                Type::Ptr(pointee) => {
+                Type::Ptr(pointee) | Type::PtrConst(pointee) => {
                     Ok(((*pointee).clone(), Provenance::Deref(Box::new(inner_prov))))
                 }
                 _ => Err(TypeError::InvalidOperation {
@@ -2147,6 +2236,57 @@ fn type_has_init_op(target_name: &str, ctx: &TypecheckContext) -> bool {
 /// 2026-07-18: Convenience wrapper — infer type without provenance.
 pub fn infer_type_only(expr: &Expr, ctx: &mut TypecheckContext) -> Result<Type, TypeError> {
     infer_expression(expr, ctx).map(|(ty, _)| ty)
+}
+
+/// Read-only provenance of `&base[i]`: a const pointer or an immutable init
+/// propagates through indexing. A local array is mutable storage, so its
+/// element address is a mutable `Ptr<T>` (and the alias checker owns
+/// exclusivity). This is deliberately structural and not type-name based.
+fn addr_of_index_is_const(inner: &Expr, ctx: &TypecheckContext<'_>) -> bool {
+    let mut cur = inner;
+    loop {
+        match cur {
+            Expr::Index(base, _) | Expr::Field(base, _) => cur = base.as_ref(),
+            Expr::Identifier(name) => {
+                if ctx.init_names.contains(name) {
+                    return true;
+                }
+                return matches!(ctx.bindings.get(name), Some(Type::PtrConst(_)));
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether `&expr` has storage whose lifetime the surrounding place owns.
+/// Literals, arithmetic, and calls returning a value are temporaries. A
+/// pointer/slice-returning call may be indexed or dereferenced, because the
+/// resulting element lives in the returned storage rather than in the call
+/// frame.
+fn is_addressable_place(expr: &Expr, ctx: &mut TypecheckContext<'_>) -> bool {
+    match expr {
+        Expr::Identifier(_) | Expr::Deref(_) => true,
+        Expr::Index(base, _) => {
+            is_addressable_place(base, ctx)
+                || matches!(
+                    infer_type_only(base, ctx),
+                    Ok(Type::Ptr(_) | Type::PtrConst(_) | Type::Slice { .. })
+                )
+        }
+        Expr::Field(base, name) => {
+            if matches!(name.as_str(), "data" | "len")
+                && matches!(infer_type_only(base, ctx), Ok(Type::Slice { .. }))
+            {
+                return false;
+            }
+            is_addressable_place(base, ctx)
+                || matches!(
+                    infer_type_only(base, ctx),
+                    Ok(Type::Ptr(_) | Type::PtrConst(_))
+                )
+        }
+        _ => false,
+    }
 }
 
 /// Infer an argument, letting a declared parameter type steer the inference.
@@ -2925,12 +3065,22 @@ fn infer_intrinsic_call(
             });
         };
         let first = infer_type_only(addr, ctx)?;
-        let is_ptr = matches!(first, crate::ast::Type::Ptr(_));
+        let is_const = matches!(first, crate::ast::Type::PtrConst(_));
+        let is_ptr = matches!(
+            first,
+            crate::ast::Type::Ptr(_) | crate::ast::Type::PtrConst(_)
+        );
         if !is_ptr {
             return Err(TypeError::TypeMismatch {
                 expected: "Ptr<T> — cast the address first, e.g. 'addr as Ptr<Byte>'".into(),
                 found: format!("{}", first),
                 context: format!("address argument of '{}'", sig.name),
+            });
+        }
+        if sig.name == "VolatileStore#" && is_const {
+            return Err(TypeError::InvalidOperation {
+                operation: "volatile write through a read-only pointer".into(),
+                type_name: format!("{}", first),
             });
         }
     }
@@ -2999,7 +3149,7 @@ fn infer_intrinsic_call(
             // not the pointer itself.
             if sig.name == "VolatileLoad#" {
                 if let Some(Ok(ty)) = args.first().map(|a| infer_type_only(a, ctx)) {
-                    if let crate::ast::Type::Ptr(inner) = &ty {
+                    if let crate::ast::Type::Ptr(inner) | crate::ast::Type::PtrConst(inner) = &ty {
                         return Ok((**inner).clone());
                     }
                 }
@@ -3120,6 +3270,9 @@ pub(crate) fn types_compatible(declared: &Type, value: &Type, ctx: &TypecheckCon
     if declared == value {
         return true;
     }
+    if let Some(compatible) = pointer_or_slice_compatible(declared, value) {
+        return compatible;
+    }
     // 2026-11-09 (float-formats plan): one format, two spellings.
     let declared_c = ctx.canonical_alias(declared);
     let value_c = ctx.canonical_alias(value);
@@ -3153,6 +3306,58 @@ pub(crate) fn types_compatible(declared: &Type, value: &Type, ctx: &TypecheckCon
         return false;
     }
     false
+}
+
+/// Pointer-direction and slice assignability (§14.2, 2026-12-18 #274).
+///
+/// A runtime-length `Slice<T>` accepts any length; a fixed `&T[N]` requires a
+/// statically equal length. A fixed slice also decays to a typed pointer for
+/// existing buffer boundaries, keeping the array-view ABI. A mutable pointer
+/// coerces to a read-only pointer; the reverse direction is deliberately
+/// absent because const cannot be passed where mutation is permitted.
+/// `None` lets the ordinary alias/union rules decide the pair.
+fn pointer_or_slice_compatible(declared: &Type, value: &Type) -> Option<bool> {
+    if let (Type::PtrConst(inner), Type::Ptr(source)) = (declared, value) {
+        return Some(inner == source);
+    }
+    if let (
+        Type::Slice {
+            element: d_elem,
+            len: d_len,
+        },
+        Type::Slice {
+            element: v_elem,
+            len: v_len,
+        },
+    ) = (declared, value)
+    {
+        if d_elem != v_elem {
+            return Some(false);
+        }
+        return Some(match d_len {
+            None => true,
+            Some(n) => *v_len == Some(*n),
+        });
+    }
+    let Type::Slice { element, len } = value else {
+        return None;
+    };
+    let Type::Ptr(inner) = declared else {
+        return None;
+    };
+    if inner.as_ref() == element.as_ref() {
+        return Some(true);
+    }
+    let Type::Vector(ve, dims) = inner.as_ref() else {
+        return None;
+    };
+    if dims.len() != 1 || ve.as_ref() != element.as_ref() {
+        return None;
+    }
+    let crate::ast::Dimension::Anonymous(n) = dims[0] else {
+        return None;
+    };
+    Some(len == &Some(n))
 }
 
 /// 2026-08-23 (enum-construction plan): type a variant constructor call.
@@ -3444,6 +3649,7 @@ fn collect_generic_names(ty: &Type, out: &mut Vec<String>) {
         Type::Ptr(inner) | Type::Task(inner) | Type::Dyn(inner) => {
             collect_generic_names(inner, out);
         }
+        Type::Slice { element, .. } => collect_generic_names(element, out),
         Type::Tuple(items) | Type::Union(items) => {
             for item in items {
                 collect_generic_names(item, out);
@@ -8389,6 +8595,11 @@ pub(crate) fn check_before_guard_lowering(
         }
     }
 
+    // 2026-12-18 (#274): pointer/slice lifetime and alias-exclusivity
+    // obligations. Kept as a focused post-body pass so every callable's local
+    // set and the interprocedural written-parameter summaries are available.
+    errors.extend(crate::analysis::pointer_safety::check(items));
+
     // 2026-09-06 (Phase 8, plan 2026-09-06-cpp-expressiveness.md): the
     // section(".name") placement proofs. A sectioned defn runs where the
     // default heap may not exist yet (boot code in .init, RAM-copied
@@ -10053,7 +10264,14 @@ fn resolve_method_call(
             .cloned()
             .map(|t| substitute_type(&t, &subst))
             .unwrap_or(Type::int());
-        if arg_ty != param_ty {
+        let pointer_arg_compatible = matches!(
+            (&param_ty, &arg_ty),
+            (
+                Type::Slice { .. } | Type::Ptr(_) | Type::PtrConst(_),
+                Type::Slice { .. } | Type::Ptr(_) | Type::PtrConst(_)
+            )
+        ) && types_compatible(&param_ty, &arg_ty, ctx);
+        if arg_ty != param_ty && !pointer_arg_compatible {
             return Err(TypeError::TypeMismatch {
                 expected: format!("{}", param_ty),
                 found: format!("{}", arg_ty),
@@ -10519,6 +10737,9 @@ fn unify_defn_type(
         }
         (Type::Ptr(p), Type::Ptr(a)) => unify_defn_type(p, a, bindings),
         (Type::PtrConst(p), Type::PtrConst(a)) => unify_defn_type(p, a, bindings),
+        (Type::Slice { element: pe, .. }, Type::Slice { element: ae, .. }) => {
+            unify_defn_type(pe, ae, bindings)
+        }
         (Type::Vector(p, _), Type::Vector(a, _)) => unify_defn_type(p, a, bindings),
         (Type::Tuple(p), Type::Tuple(a)) => {
             p.len() == a.len()
@@ -10566,6 +10787,10 @@ fn substitute_type_params(ty: &Type, params: &[String], args: &[Type]) -> Type {
             .unwrap_or_else(|| ty.clone()),
         Type::Ptr(i) => Type::Ptr(Box::new(substitute_type_params(i, params, args))),
         Type::PtrConst(i) => Type::PtrConst(Box::new(substitute_type_params(i, params, args))),
+        Type::Slice { element, len } => Type::Slice {
+            element: Box::new(substitute_type_params(element, params, args)),
+            len: *len,
+        },
         Type::Vector(i, dims) => Type::Vector(
             Box::new(substitute_type_params(i, params, args)),
             dims.clone(),
@@ -10843,6 +11068,10 @@ pub(crate) fn substitute_type(ty: &Type, subst: &HashMap<String, Type>) -> Type 
         // i32).
         Type::Ptr(inner) => Type::Ptr(Box::new(substitute_type(inner, subst))),
         Type::PtrConst(inner) => Type::PtrConst(Box::new(substitute_type(inner, subst))),
+        Type::Slice { element, len } => Type::Slice {
+            element: Box::new(substitute_type(element, subst)),
+            len: *len,
+        },
         Type::Tuple(elems) => {
             Type::Tuple(elems.iter().map(|e| substitute_type(e, subst)).collect())
         }
@@ -10869,8 +11098,9 @@ fn type_byte_size(ty: &Type) -> u64 {
         Type::Custom(s) if s == "Int16" => 2,
         Type::Custom(s) if s == "Byte" || s == "Bool" || s == "Int8" => 1,
         Type::Custom(s) if s == "Float64" => 8,
-        Type::Ptr(_) => 8,
-        _ => 8, // default for unknown types
+        Type::Ptr(_) | Type::PtrConst(_) => 8,
+        Type::Slice { .. } => 16, // pointer word + i64 element count
+        _ => 8,                   // default for unknown types
     }
 }
 

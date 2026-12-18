@@ -3,8 +3,8 @@ use crate::backend::llvm::context::FloatLicence;
 use crate::backend::llvm::emit_stmt::emit_statement;
 use crate::backend::llvm::helpers::{WordImageCopy, is_float_llvm_type};
 use crate::backend::llvm::{
-    BOXED_WORD, LlvmBackend, TypedRegister, f32_to_f16_hex, float_to_llvm_hex, float64_to_llvm_hex,
-    llvm_type_byte_size, protocol_llvm_type,
+    BOXED_WORD, LlvmBackend, TypedRegister, f32_to_f16_hex, float_to_llvm_hex,
+    float64_to_llvm_hex, llvm_type_byte_size, protocol_llvm_type, slice_llvm_type,
 };
 use crate::type_universe::{ResolvedType, TypeUniverse};
 use crate::typechecker::defn_section_name;
@@ -1625,6 +1625,12 @@ impl LlvmBackend {
         if matches!(ty, Type::Ptr(_)) {
             return "ptr".to_string();
         }
+        // 2026-12-18 (#274): a Slice is a two-word fat pointer. It is a
+        // compiler construct (not a universe lookup), so this must precede
+        // the struct-shape path; every ABI boundary uses the same value form.
+        if matches!(ty, Type::Slice { .. }) {
+            return slice_llvm_type();
+        }
         // 2026-08-03: a fn value (callback param / CallPtr# operand) is a
         // two-word code/env PAIR — `ptr` under opaque pointers points at the
         // pair, not at the code. Dispatch loads word 0 and passes the pair as
@@ -1649,7 +1655,7 @@ impl LlvmBackend {
         // 2026-08-01 (B4): UTF8View removed (legacy type retired).
         if let Type::Custom(name) = ty {
             if name == "Slice" {
-                return "{ ptr, i64 }".to_string();
+                return slice_llvm_type();
             }
         }
         // 2026-07-10: Phase 1 — check for user-defined struct types first.

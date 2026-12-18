@@ -1474,7 +1474,8 @@ impl Builder<'_> {
             return value;
         }
         let encoding_target = target.universe_key().map(str::to_owned);
-        let address_cast = matches!(&source, Type::Ptr(_)) || matches!(target, Type::Ptr(_));
+        let address_cast = matches!(&source, Type::Ptr(_) | Type::PtrConst(_))
+            || matches!(target, Type::Ptr(_) | Type::PtrConst(_));
         let (source, source_variant) = self
             .graph
             .casts

@@ -3915,14 +3915,44 @@ the mechanism form, where `<>` carries the lifetime source input.
 
 ### 14.2 Pointer safety
 
-- Pointer types are `Ptr` and `Ptr<T>`.
-- `&value` requests addressability and returns a pointer.
-- `*pointer` dereferences.
-- Dangling pointers are hard errors in every profile.
+- Pointer types are `Ptr`, `Ptr<T>`, and `Ptr<const T>`; `Slice<T>` is a
+  length-bearing view (`{ ptr, i64 }`) over contiguous `T` elements. The
+  fixed-length spelling `&T[N]` is sugar for the same representation with a
+  compile-time-known element count. The element layout is derived through the
+  type universe and casting graph, never assumed.
+- `&value` requests addressability and returns a pointer or slice: a scalar
+  place yields its typed pointer, `&arr[i]` yields `Ptr<T>` to that element, and
+  `&arr` yields `Slice<T>` (with the known length when `arr` is fixed-length).
+- `*pointer` dereferences; `p[i]` and `s[i]` read and write the element at
+  index `i` with the same stride and ABI width as the underlying type.
+- `Ptr<const T>` admits `*p` and `p[i]` reads but rejects writes; mutable
+  pointers coerce to `Ptr<const T>`, never the reverse. `Slice<T>` is mutable by
+  default subject to the same exclusive-provenance rule.
+- Bounds are contract and guard proof obligations, not hidden runtime checks.
+  A discharged guard or contract licenses an unchecked element access; an
+  unprovable access remains an obligation at the boundary.
+- Dangling pointers are hard errors in every profile: a pointer or slice to a
+  local may not be returned or stored in state, and mutable aliases to the same
+  storage must be provably disjoint.
+- Pointer and slice mutation is an observable effect. When the root state
+  object and affine offset are statically known, the write is attributed to that
+  root for thread-gate, reclamation, and liveness analysis. An unrooted pointer
+  write is not silently treated as disjoint: a concurrent program must pass a
+  pointer/slice derived from named state, or keep the work serial.
 - Mutable access requires proven exclusive provenance.
 - Intentional shared mutation requires atomic/synchronization behavior or a cell boundary.
 
 There is no `Ptr!` alias and no `::Address` acquisition form.
+
+> **2026-12-18 — implementation status (#274).** `Ptr<T>`, `Ptr<const T>`,
+> `Slice<T>`, fixed `&T[N]` parameters, `&arr`/`&arr[i]`, typed `p[i]`/`s[i]`
+> reads and writes, `.data`/`.len` projections, and pointer/slice call
+> boundaries are implemented in the parser, typechecker, interpreter, and LLVM
+> backend. Whole-array arguments to existing `Ptr<T[N]>` buffer APIs retain
+> their pointer ABI by decays at the call boundary after the fixed length is
+> checked. Pointer-root effects propagate transitively through `defn` calls so
+> the thread gate sees which state array a callee writes; unknown roots are
+> rejected for concurrent workers.
 
 > **2026-09-06 (pointer arithmetic).** Pointer arithmetic exists as
 > compiler-known intrinsics, never as bare operators on `Ptr<T>`:

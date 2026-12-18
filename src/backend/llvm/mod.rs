@@ -39,7 +39,7 @@ mod metadata_tests;
 mod tests;
 
 pub use builder::LLVMBuilder;
-pub(crate) use context::BOXED_WORD;
+pub(crate) use context::{BOXED_WORD, GEP_INDEX_WORD, slice_llvm_type};
 pub use context::{CompilerContext, FunctionContext, FunctionGuard};
 pub(crate) use helpers::WatchdogGateLabels;
 // 2026-11-12 (H5 phase A): emitter per-call specs (HIR body passed in, no
@@ -693,6 +693,7 @@ fn llvm_type_byte_size(t: &str) -> i64 {
         "i16" => 2,
         "i32" | "float" => 4,
         "i64" | "double" | "i8*" | "ptr" => 8,
+        t if t == slice_llvm_type() => 16,
         // For aggregate or unknown types, assume max alignment (8 bytes)
         // to err on the side of larger allocation.
         _ => 8,
@@ -1447,6 +1448,9 @@ pub fn protocol_llvm_type(
     ty: &Type,
     universe: Option<&crate::type_universe::TypeUniverse>,
 ) -> String {
+    if matches!(ty, Type::Slice { .. }) {
+        return slice_llvm_type();
+    }
     if matches!(ty, Type::Ptr(_) | Type::Vector(_, _)) {
         return "ptr".to_string();
     }
@@ -2277,6 +2281,11 @@ impl LlvmBackend {
                     return;
                 }
             }
+        }
+        if matches!(ty, Type::Slice { .. }) {
+            self.ctx.field_types.push(self.llvm_type(ty));
+            self.ctx.field_briev_types.push(ty.clone());
+            return;
         }
         // 2026-07-26: Derive %State field type from protocol + maxbits.
         // Float types get native half/float/double. Exact integer types (Int8..Int128)
