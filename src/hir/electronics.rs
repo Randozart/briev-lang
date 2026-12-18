@@ -45,8 +45,14 @@ use std::collections::{BTreeMap, HashSet};
 /// Derive the netlist from typed HIR. Mirrors `analysis::electronics`.
 pub fn derive_netlist(program: &HirProgram) -> ElectronicsNetlist {
     let (type_pins, type_info, class_errors) = collect_type_pins(program);
+    let component_errors = collect_missing_component_errors(program);
     if type_pins.is_empty() {
-        return ElectronicsNetlist::default();
+        return ElectronicsNetlist {
+            is_electronics: !component_errors.is_empty(),
+            component_errors,
+            class_errors,
+            ..ElectronicsNetlist::default()
+        };
     }
     let (mut instance_list, data_errors) = collect_instances(program, &type_pins);
     let instances: BTreeMap<String, &ComponentInstance> =
@@ -187,6 +193,7 @@ pub fn derive_netlist(program: &HirProgram) -> ElectronicsNetlist {
         nets,
         dangling,
         is_electronics: true,
+        component_errors,
         class_errors,
         convention_errors,
         budget_errors,
@@ -400,6 +407,67 @@ fn unit_layout(
         })
         .collect();
     (per_pin, groups)
+}
+
+/// 2026-12-18 (#290): HIR mirror of the missing-component-definition gate.
+/// A top-level struct-literal initializer whose constructor and annotation
+/// name no declared type is a silent netlist drop unless diagnosed here.
+fn collect_missing_component_errors(program: &HirProgram) -> Vec<String> {
+    let mut declared: std::collections::BTreeSet<&str> =
+        std::collections::BTreeSet::new();
+    for td in &program.type_defs {
+        declared.insert(td.name.as_str());
+    }
+    for name in &program.static_struct_names {
+        declared.insert(name.as_str());
+    }
+    for name in &program.cell_names {
+        declared.insert(name.as_str());
+    }
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for global in &program.globals {
+        let Some(HirExpr {
+            kind:
+                HirExprKind::StructLiteral {
+                    type_name, ..
+                },
+            ..
+        }) = global.expr.as_ref()
+        else {
+            continue;
+        };
+        let annotated = global.ty.as_ref().and_then(|t| match t {
+            Type::Custom(n) | Type::Applied(n, _) => Some(n.as_str()),
+            _ => None,
+        });
+        if declared.contains(type_name.as_str())
+            || annotated.is_some_and(|n| declared.contains(n))
+        {
+            continue;
+        }
+        missing
+            .entry(type_name.clone())
+            .or_default()
+            .push(global.name.clone());
+    }
+    missing
+        .into_iter()
+        .map(|(type_name, mut instances)| {
+            instances.sort();
+            instances.dedup();
+            format!(
+                "component instance(s) {} use type '{}', but no such component type is declared \
+                 — the instances cannot enter the netlist. fix: import the module that defines \
+                 '{}' (for the standard catalog, import {} from std/electronics.bv) or declare \
+                 type {} with pins and a reference before instantiating it",
+                instances.join(", "),
+                type_name,
+                type_name,
+                type_name,
+                type_name
+            )
+        })
+        .collect()
 }
 
 pub(crate) fn collect_instances(
@@ -6052,7 +6120,9 @@ fn law_net_draw(
 
 /// A current-bound obligation from a postcondition: `[pin.current <= B]`
 /// (upper) / `[pin.current >= B]` (lower), carrying the node precondition
-/// for mode-state filtering.
+/// for mode-state filtering. 2026-12-18 (#290): component/static `hold`
+/// facts are never consulted here; only transaction postconditions are
+/// proof goals.
 struct CurrentBound {
     transaction: String,
     precondition: HirExpr,
@@ -6450,6 +6520,7 @@ pub(crate) fn canonical_dump(nl: &ElectronicsNetlist) -> BTreeMap<String, String
     out.insert("unpop".into(), dump_set("unpop", &nl.unpop));
     out.insert("shortcircuit".into(), dump_set("short", &nl.shortcircuit));
     for (key, value) in [
+        ("component_errors", &nl.component_errors),
         ("class_errors", &nl.class_errors),
         ("convention_errors", &nl.convention_errors),
         ("budget_errors", &nl.budget_errors),
@@ -6678,6 +6749,17 @@ mod tests {
         assert!(
             diffs.is_empty(),
             "HIR/AST electronics drift on fixtures: {diffs:?}"
+        );
+    }
+
+    #[test]
+    fn missing_component_definition_matches_ast() {
+        let dump = parity(r#"let u1: GhostPart = GhostPart { value: "ghost" };"#);
+        assert!(
+            dump["component_errors"].contains("GhostPart")
+                && dump["component_errors"].contains("u1"),
+            "both derivations must diagnose the missing definition: {:?}",
+            dump["component_errors"]
         );
     }
 

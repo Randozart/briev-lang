@@ -145,10 +145,38 @@ pub fn unfired_txn_warnings(
     user_txns: &HashSet<String>,
     liveness: &DefnLiveness,
 ) -> Vec<String> {
+    unfired_txn_warnings_impl(items, user_txns, liveness, false)
+}
+
+/// 2026-12-18 (#290): the electronics surface uses a bodyless contract
+/// (`txn name [topology && drives] [proof clauses];`) as its named
+/// board-proof declaration. Its body is intentionally empty — the contract
+/// is the entire declaration and the electronics backend emits a schematic,
+/// not runtime code — so the software dead-callable warning would be false
+/// noise. The general warning entry point keeps its existing behavior; only
+/// the electronics build opts out for bodyless declarations.
+pub fn unfired_txn_warnings_without_bodyless_contracts(
+    items: &[TopLevel],
+    user_txns: &HashSet<String>,
+    liveness: &DefnLiveness,
+) -> Vec<String> {
+    unfired_txn_warnings_impl(items, user_txns, liveness, true)
+}
+
+fn unfired_txn_warnings_impl(
+    items: &[TopLevel],
+    user_txns: &HashSet<String>,
+    liveness: &DefnLiveness,
+    skip_bodyless_contracts: bool,
+) -> Vec<String> {
     let mut names: Vec<&str> = items
         .iter()
         .filter_map(|item| match item {
-            TopLevel::Transaction(t) if !t.is_reactive => Some(t.name.as_str()),
+            TopLevel::Transaction(t)
+                if !t.is_reactive && !(skip_bodyless_contracts && t.body.is_empty()) =>
+            {
+                Some(t.name.as_str())
+            }
             _ => None,
         })
         .filter(|name| user_txns.contains(*name) && !liveness.is_live(name))
@@ -1770,6 +1798,28 @@ mod tests {
         let l = DefnLiveness::build(&items);
         assert!(l.is_live("ready"), "precondition callee must be live");
         assert!(l.is_live("settled"), "postcondition callee must be live");
+    }
+
+    #[test]
+    fn electronics_policy_skips_bodyless_contract_but_keeps_dead_body() {
+        let items = vec![
+            txn("proof_contract", false, Vec::new()),
+            txn("dead_body", false, vec![Statement::Term(None)]),
+        ];
+        let l = DefnLiveness::build(&items);
+        let user: HashSet<String> = ["proof_contract", "dead_body"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let warnings = unfired_txn_warnings_without_bodyless_contracts(&items, &user, &l);
+        assert!(
+            !warnings.iter().any(|w| w.contains("proof_contract")),
+            "bodyless explicit contract is declarative, not dead code: {warnings:?}"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("dead_body")),
+            "a dead executable body must still warn: {warnings:?}"
+        );
     }
 
     /// 2026-10-06 (BUGS.md:5698): only USER-declared, NON-REACTIVE, DEAD txns

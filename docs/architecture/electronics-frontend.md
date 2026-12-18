@@ -424,3 +424,40 @@ declarative-intent admission + instance-array base names in the
 typechecker, per-prefix reference designators (duplicate references are
 invalid KiCad), and the present-state (unpop-excluded) decoupling check.
 The demo artifact is `examples/electronics/usb_sensor.ebv`.
+
+---
+
+## 2026-12-18 (#290): bodyless contracts are the named proof surface
+
+**Decision.** An electronics proof is a bodyless transaction contract:
+the precondition is the circuit input (pin equalities build topology,
+voltage equalities drive nets), and the postcondition is the solver's
+obligation. The postcondition may conjoin independent clauses; each
+comparison is collected and proved separately, so one unmet current bound
+never hides another.
+
+```briev
+txn powered
+    [j1.p1.voltage == r1.a.voltage /* topology and drives */]
+    [d1.a.current > 0.0 && d1.a.current <= 20mA];
+```
+
+No empty executable body is needed, and the electronics build does not
+report the software dead-callable warning for a bodyless explicit contract.
+The bodyless form is deliberately preferred over new grammar: it already
+names the circuit, separates inputs from obligations, and uses the existing
+contract/proof pipeline. `hold name [guard] { … }` was not adopted because
+it is syntactically ambiguous with the existing `hold arr[index] { … }`
+guard, and because `hold`'s fact body is a forced-assumption channel, not a
+postcondition channel. Component/static hold facts are never read as
+postconditions.
+
+**Missing definitions.** The electronics prelude now anchors its
+`std/electronics.bv` import on the first top-level item when a `.ebv` has no
+imports and no type declarations (previously an instance-only root got no
+prelude, so every component vanished into an empty schematic). Independently,
+the netlist analysis now records a hard `component_errors` entry for every
+top-level struct-literal instance whose constructor/annotation names no
+declared type; the emission gate refuses that board instead of writing a
+header-only BOM or empty schematic. The AST and HIR derivations carry the
+same field and parity gate.

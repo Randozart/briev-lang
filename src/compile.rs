@@ -913,9 +913,17 @@ fn compile_program(
             &items,
             &extra_roots,
         );
-        for w in briev_compiler::analysis::defn_liveness::unfired_txn_warnings(
-            &items, &user_txns, &liveness,
-        ) {
+        let warnings = if opts.backend == BackendKind::Electronics {
+            use briev_compiler::analysis::defn_liveness as liveness_fn;
+            liveness_fn::unfired_txn_warnings_without_bodyless_contracts(
+                &items, &user_txns, &liveness,
+            )
+        } else {
+            briev_compiler::analysis::defn_liveness::unfired_txn_warnings(
+                &items, &user_txns, &liveness,
+            )
+        };
+        for w in warnings {
             eprintln!("warning: {w}");
         }
     }

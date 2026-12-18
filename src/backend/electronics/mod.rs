@@ -209,6 +209,17 @@ impl ElectronicsBackend {
     /// is what was supposed to complete it), and diagnostics on a board
     /// that will not emit only mislead. None = the sheet may emit.
     fn emission_refusals(netlist: &ElectronicsNetlist) -> Option<Vec<String>> {
+        // 2026-12-18 (#290): a component instance whose type is not declared
+        // would otherwise disappear from the netlist and leave an empty board.
+        // Refuse before every downstream check; an empty board is never a
+        // successful proof.
+        if !netlist.component_errors.is_empty() {
+            let mut errs = vec![
+                "cannot emit schematic: component definitions are missing".to_string(),
+            ];
+            errs.extend(netlist.component_errors.iter().map(|e| format!("  {}", e)));
+            return Some(errs);
+        }
         // 2026-09-21 (E14a): drive-intent failures — an intent that could
         // not complete, or completed ambiguously.
         if !netlist.intent_errors.is_empty() {
