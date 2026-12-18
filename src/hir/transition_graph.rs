@@ -933,11 +933,20 @@ fn compute_live_fields(
     nodes: &[HirReactorNode],
 ) -> HashSet<String> {
     let mut live = seed_live_fields(exit_condition, out_pragmas, nodes);
-    while propagate_live_once(nodes, &mut live) {}
+    loop {
+        let mut changed = false;
+        for node in nodes {
+            propagate_node_liveness(&node.body, &mut live, &mut changed);
+        }
+        if !changed {
+            break;
+        }
+    }
     live
 }
 
-/// Seeds: exit condition, out pragmas, preconditions, FFI args.
+/// Seeds: exit condition, out pragmas, preconditions, and observable call
+/// operands across every statement form.
 fn seed_live_fields(
     exit_condition: Option<&HirExpr>,
     out_pragmas: &[String],
@@ -952,114 +961,127 @@ fn seed_live_fields(
     }
     for node in nodes {
         collect_identifiers(&node.precondition, &mut live);
-    }
-    for node in nodes {
-        scan_node_ffi_args(node, &mut live);
+        seed_observable_call_operands(&node.body, &mut live);
     }
     live
 }
 
-/// FFI-argument identifiers of one node body.
-fn scan_node_ffi_args(node: &HirReactorNode, live: &mut HashSet<String>) {
-    for stmt in &node.body {
-        scan_for_ffi_args(stmt, live);
-    }
-}
-
-/// One liveness fixpoint round over assign/let reaches. Returns whether the
-/// set grew.
-fn propagate_live_once(nodes: &[HirReactorNode], live: &mut HashSet<String>) -> bool {
-    let mut changed = false;
-    for node in nodes {
-        if propagate_node(node, live) {
-            changed = true;
+fn seed_observable_call_operands(stmts: &[HirStmt], live: &mut HashSet<String>) {
+    super::expr_walk::walk_stmts(stmts, &mut |expr| match &expr.kind {
+        HirExprKind::Call { args, .. } | HirExprKind::Spawn { args, .. } => {
+            for arg in args {
+                collect_identifiers(arg, live);
+            }
         }
-    }
-    changed
-}
-
-/// Reaches-back propagation across one node's reachable statements.
-fn propagate_node(node: &HirReactorNode, live: &mut HashSet<String>) -> bool {
-    let mut changed = false;
-    for stmt in reachable_stmts(node) {
-        if propagate_stmt(stmt, live) {
-            changed = true;
+        HirExprKind::MethodCall { receiver, args, .. } => {
+            collect_identifiers(receiver, live);
+            for arg in args {
+                collect_identifiers(arg, live);
+            }
         }
-    }
-    changed
+        HirExprKind::PluginIntercept { args, receiver, .. } => {
+            if let Some(recv) = receiver {
+                collect_identifiers(recv, live);
+            }
+            for arg in args {
+                collect_identifiers(arg, live);
+            }
+        }
+        _ => {}
+    });
 }
 
-/// One reaches-back propagation step for a statement's assigned expression.
-fn propagate_stmt(stmt: &HirStmt, live: &mut HashSet<String>) -> bool {
-    let (target, expr) = match &stmt.kind {
-        HirStmtKind::Assign(lhs, expr) => (expr_name(lhs), expr),
+/// One backward-liveness round across a node body, including every nested
+/// statement scope and indexed/field assignment target.
+fn propagate_node_liveness(stmts: &[HirStmt], live: &mut HashSet<String>, changed: &mut bool) {
+    for stmt in stmts {
+        propagate_stmt_liveness(stmt, live, changed);
+    }
+}
+
+fn propagate_stmt_liveness(stmt: &HirStmt, live: &mut HashSet<String>, changed: &mut bool) {
+    match &stmt.kind {
+        HirStmtKind::Assign(lhs, rhs) => {
+            if assignment_target_is_live(lhs, live) && extend_live_from_expr(rhs, live) {
+                *changed = true;
+            }
+        }
+        HirStmtKind::ArrowAssign {
+            target: Some(target),
+            value,
+            ..
+        } => {
+            if assignment_target_is_live(target, live) && extend_live_from_expr(value, live) {
+                *changed = true;
+            }
+        }
         HirStmtKind::Let {
             name,
-            expr: Some(e),
+            names,
+            expr: Some(expr),
             ..
-        } => (Some(name.clone()), e),
-        _ => return false,
-    };
-    let Some(t) = target else {
-        return false;
-    };
-    if !live.contains(&t) {
-        return false;
-    }
-    let mut changed = false;
-    let mut idents = HashSet::new();
-    collect_identifiers(expr, &mut idents);
-    for ident in idents {
-        if live.insert(ident) {
-            changed = true;
+        } if live.contains(name) || names.iter().any(|n| live.contains(n)) => {
+            if extend_live_from_expr(expr, live) {
+                *changed = true;
+            }
         }
-    }
-    changed
-}
-
-/// The node body plus every statement nested under a guard (transitively).
-fn reachable_stmts(node: &HirReactorNode) -> Vec<&HirStmt> {
-    let mut stmts: Vec<&HirStmt> = node.body.iter().collect();
-    let mut i = 0;
-    while i < stmts.len() {
-        if let HirStmtKind::Guarded(_, statements) = &stmts[i].kind {
-            stmts.extend(statements);
+        HirStmtKind::LetInsert { name, expr, .. }
+        | HirStmtKind::TempTransfer { name, expr, .. }
+            if live.contains(name) =>
+        {
+            if extend_live_from_expr(expr, live) {
+                *changed = true;
+            }
         }
-        i += 1;
-    }
-    stmts
-}
-
-fn scan_for_ffi_args(stmt: &HirStmt, out: &mut HashSet<String>) {
-    match &stmt.kind {
-        HirStmtKind::Expression(expr)
-        | HirStmtKind::Let {
-            expr: Some(expr), ..
-        } => {
-            collect_ffi_identifiers(expr, out);
+        HirStmtKind::Guarded(_, body)
+        | HirStmtKind::Block(body)
+        | HirStmtKind::SyncBlock(body)
+        | HirStmtKind::Defer(body)
+        | HirStmtKind::Mutex(body)
+        | HirStmtKind::Foreach { body, .. } => {
+            propagate_node_liveness(body, live, changed);
         }
-        HirStmtKind::Guarded(_, statements) => {
-            for s in statements {
-                scan_for_ffi_args(s, out);
+        HirStmtKind::Match { arms, .. } => {
+            for arm in arms {
+                propagate_node_liveness(&arm.body, live, changed);
             }
         }
         _ => {}
     }
 }
 
-fn collect_ffi_identifiers(expr: &HirExpr, out: &mut HashSet<String>) {
-    match &expr.kind {
-        HirExprKind::Call { args, .. } => {
-            for arg in args {
-                collect_identifiers(arg, out);
-            }
+/// A write to an aggregate's element/field is observable when any root of the
+/// target is live; index expressions are not themselves liveness inputs.
+fn assignment_target_is_live(target: &HirExpr, live: &HashSet<String>) -> bool {
+    match &target.kind {
+        HirExprKind::Identifier(name) => live.contains(name),
+        HirExprKind::Field { receiver, .. }
+        | HirExprKind::Index(receiver, _)
+        | HirExprKind::Deref(receiver)
+        | HirExprKind::AddrOf(receiver)
+        | HirExprKind::Consume(receiver) => assignment_target_is_live(receiver, live),
+        HirExprKind::Slice { array, .. } => assignment_target_is_live(array, live),
+        HirExprKind::Tuple(items) | HirExprKind::List(items) => items
+            .iter()
+            .any(|item| assignment_target_is_live(item, live)),
+        _ => {
+            let mut idents = HashSet::new();
+            collect_identifiers(target, &mut idents);
+            idents.iter().any(|name| live.contains(name))
         }
-        HirExprKind::Binary { left, right, .. } => {
-            collect_ffi_identifiers(left, out);
-            collect_ffi_identifiers(right, out);
-        }
-        _ => collect_identifiers(expr, out),
     }
+}
+
+fn extend_live_from_expr(expr: &HirExpr, live: &mut HashSet<String>) -> bool {
+    let mut idents = HashSet::new();
+    collect_identifiers(expr, &mut idents);
+    let mut changed = false;
+    for ident in idents {
+        if live.insert(ident) {
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn compute_effectively_pure(node: &mut HirReactorNode, live_fields: &HashSet<String>) {
@@ -1110,18 +1132,19 @@ fn collect_identifiers(expr: &HirExpr, out: &mut HashSet<String>) {
         HirExprKind::Field { receiver, .. } => collect_identifiers(receiver, out),
         HirExprKind::Reflect { receiver, .. } => collect_identifiers(receiver, out),
         HirExprKind::Block(stmts) => {
-            for stmt in stmts {
-                if let HirStmtKind::Expression(e) = &stmt.kind {
-                    collect_identifiers(e, out);
+            super::expr_walk::walk_stmts(stmts, &mut |node| {
+                if let HirExprKind::Identifier(name) = &node.kind {
+                    out.insert(name.clone());
                 }
-            }
+            });
         }
         HirExprKind::Tuple(items) => {
             for item in items {
                 collect_identifiers(item, out);
             }
         }
-        HirExprKind::Match { arms, .. } => {
+        HirExprKind::Match { scrutinee, arms } => {
+            collect_identifiers(scrutinee, out);
             for arm in arms {
                 if let Some(guard) = &arm.guard {
                     collect_identifiers(guard, out);
@@ -1141,7 +1164,11 @@ fn collect_identifiers(expr: &HirExpr, out: &mut HashSet<String>) {
             }
         }
         HirExprKind::Lambda { body, .. } => collect_identifiers(body, out),
-        _ => {}
+        _ => super::expr_walk::walk_expr_pub(expr, &mut |node| {
+            if let HirExprKind::Identifier(name) = &node.kind {
+                out.insert(name.clone());
+            }
+        }),
     }
 }
 

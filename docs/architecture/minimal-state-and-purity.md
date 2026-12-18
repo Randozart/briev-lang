@@ -24,7 +24,7 @@ For each top-level `let` field `f`, analyze its use-def position relative to the
 | **Loop-invariant** | never written in the loop | NOT a phi — hoist to a register before the loop (load from %State once, or fold if constant) |
 | **Loop-carried** | written in iteration N, read in iteration N+k (k≥1) | **phi node** — the value crosses the backedge |
 | **Boundary-only** | written in the loop, read only by a guard / post-condition / post-loop print | phi in the hot loop, materialized to %State **once at the boundary** (inner_exit), not every iteration |
-| **Dead** | written, never read | eliminate (keep only if ABI/observability requires) |
+| **Dead** | written, never read anywhere (including later transactions) | eliminate (keep only if ABI/observability requires) |
 
 Body-local `let`s are always pure registers — computed and consumed within one iteration.
 
@@ -35,7 +35,7 @@ f is a hot-loop state field (phi)  ⟺  (W(f) ∧ R_later(f)) ∨ R_contract(f) 
 f is loop-invariant                ⟺  ¬W(f)                        → hoist
 f is boundary-only                 ⟺  W(f) ∧ (R_guard(f) ∨ R_post(f)) ∧ ¬R_later(f)
                                        → phi + one %State store at boundary
-f is dead                          ⟺  W(f) ∧ ¬R_any(f)             → drop
+f is dead                          ⟺  W(f) ∧ ¬R_global(f)          → drop
 ```
 
 Where:
@@ -43,7 +43,16 @@ Where:
 - `R_later(f)` = f read in a later iteration (the value must survive the backedge)
 - `R_contract(f)` = f read by `[pre]`/`[post]` (the convergence contract)
 - `R_observable(f)` = f read by a side-effecting guard or post-loop print
+- `R_global(f)` = f is live in the reactor transition graph's observable
+  liveness set: it reaches a precondition, exit, `out` pin, FFI/observable call,
+  or another transaction (including transitively through indexed/field writes)
 - `R_guard(f)` / `R_post(f)` = f read only by the guard / post-loop
+
+A field written inside a folded loop is `LoopCarried` when it is live at
+program scope, even if the loop body itself never reads it. The local
+loop-carried pass only supplies within-iteration reads; `loop_shape` composes
+it with `transition_graph.live_fields` so cross-transaction consumers keep the
+producing store.
 
 ## 4. Why This Matters
 
@@ -98,7 +107,8 @@ classify_field(f, body, contract):
 | Class | Emission |
 |---|---|
 | Loop-invariant | hoist to preheader register (single %State load or folded constant) |
-| Loop-carried | phi node in the loop header (existing PerFieldPhi) |
+| Loop-carried (loop-local `Phi`) | phi node in the loop header; no exit store unless a post-loop hoist reads it |
+| Loop-carried (machine `StateCarrier`) | phi in the loop header + final header-phi store to %State at loop exit, before any later transaction runs |
 | Boundary-only | phi in the loop header + **single** %State store in the inner_exit block |
 | Dead | skip (no phi, no store) |
 
@@ -114,6 +124,7 @@ After emission, assert the hot loop body has **no %State load/store** — only p
 | Materializing boundary-only fields every iteration | The store-per-iteration cost adds memory ops to the pure loop |
 | Hoisting a field that is actually read later (missed loop-carried use) | Wrong value — must keep the phi |
 | Dropping a field that is observable (post-loop print) | Missing output — must keep boundary materialization |
+| Treating "not read inside the loop" as globally dead | Later transaction or `Print#` sees the initial value — classify from global liveness and publish `StateCarrier` at exit |
 | Forgetting a field read by `[pre]`/`[post]` | Contract violation — the field must survive to the convergence check |
 
 ## 8. Relationship to Other Design Elements

@@ -1,3 +1,21 @@
+## 2026-12-18 — Folded loop dropped a state field read only through an indexed observable (#302)
+
+`tests/tier1/float16_roundtrip.bv` printed `1500` instead of `15015` on the
+default folded path: the producer of `h` was classified dead because the
+transition graph did not propagate liveness through the indexed state write
+`seen[1] = (h as Float * 10.0) as Int` followed by `Print#(seen[1])`. The same
+defect occurred for an ordinary `Int` field and was not Float16-specific.
+
+Transition-graph liveness now seeds observable call operands through the
+exhaustive AST visitors and propagates backward through field, indexed,
+dereferenced, and slice assignment targets in both AST and HIR. Loop-shape
+field classification consumes the graph's global live set, so a field written
+in one transaction and observed by another stays loop-carried rather than being
+dropped as dead. The folded loop exit also publishes machine-carried fields to
+`%State` before hoisted post-loop reads clear the phi map. Added AST/HIR
+parity regressions and a cross-transaction loop-shape test; `float16_roundtrip`
+now prints `15015`.
+
 ## 2026-12-18 — WASM static-struct root state used aggregate size as scalar width (#300)
 
 A `let doc: Document` root state whose static struct has list fields could be

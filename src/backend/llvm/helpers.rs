@@ -3370,6 +3370,27 @@ impl LlvmBackend {
         )
     }
 
+    /// Whether a folded loop must publish `field` to `%State` at loop exit.
+    ///
+    /// A `Phi` is loop-local: its value is dead once the loop ends, unless a
+    /// post-loop hoist still reads it. A `StateCarrier` is machine state read
+    /// after the loop (another transaction, an observable contract, or an
+    /// `out`/exit sink) and must be materialized. Unknown fields are stored
+    /// conservatively; `Dead` and `LoopInvariant` are not.
+    pub(crate) fn loop_field_needs_exit_store(&self, field: &str) -> bool {
+        if !self.fun.pending_post_hoist.is_empty() {
+            return true;
+        }
+        !matches!(
+            self.current_loop_field(field),
+            Some(
+                crate::analysis::destination_model::LoopFieldRepresentation::Phi
+                    | crate::analysis::destination_model::LoopFieldRepresentation::Dead
+                    | crate::analysis::destination_model::LoopFieldRepresentation::LoopInvariant,
+            )
+        )
+    }
+
     /// Shared word-image copy for stable carriers and inline enum images.
     /// Source and destination are already-resolved LLVM pointers.
     pub(crate) fn emit_word_image_copy(

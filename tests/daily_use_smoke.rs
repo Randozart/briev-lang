@@ -1637,7 +1637,7 @@ fn float16_stores_narrow_instead_of_aliasing() {
     }
     let out = build_link_run("float16_roundtrip", "f16", &[]);
     assert_eq!(
-        out, "1500",
+        out, "15015",
         "Float16 must round-trip 1.5 exactly (150 then 15): {out:?}"
     );
     let ir = std::fs::read_to_string(

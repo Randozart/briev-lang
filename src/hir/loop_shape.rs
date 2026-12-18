@@ -68,7 +68,7 @@ pub fn build_loop_shapes(
         };
         shapes.insert(
             node.name.clone(),
-            build_shape(node, txn, &names, min_width, program),
+            build_shape(node, txn, &names, min_width, program, &graph.live_fields),
         );
     }
     shapes
@@ -132,11 +132,12 @@ fn build_shape(
     names: &ItemNames,
     min_width: usize,
     program: &HirProgram,
+    globally_live: &HashSet<String>,
 ) -> LoopShape {
     let bp = node.bounded_pre.as_ref().unwrap();
     let bound = resolve_bound(bp, names);
     let counter_only_writes = node.write_set.len() == 1 && node.write_set.contains(&bp.var);
-    let field_classes = classify_write_fields(node.write_set.clone(), txn);
+    let field_classes = classify_write_fields(node.write_set.clone(), txn, globally_live);
     let carried_fields = field_classes
         .iter()
         .filter(|(_, class)| **class == FieldClass::LoopCarried)
@@ -393,15 +394,25 @@ fn carried_float_names(carried: &[String], program: &HirProgram) -> HashSet<Stri
 fn classify_write_fields(
     write_set: HashSet<String>,
     txn: &HirCallable,
+    globally_live: &HashSet<String>,
 ) -> BTreeMap<String, FieldClass> {
     let (pre, post) = match &txn.contract {
         Some(ct) => (&ct.pre, &ct.post),
         None => return BTreeMap::new(),
     };
     let observables = collect_observable_bodies(&txn.body.statements);
-    classify_fields(&write_set, &txn.body.statements, &[pre, post], &observables)
-        .into_iter()
-        .collect()
+    let mut classes: BTreeMap<String, FieldClass> =
+        classify_fields(&write_set, &txn.body.statements, &[pre, post], &observables)
+            .into_iter()
+            .collect();
+    // Mirror of the AST composition: the local loop-carried pass cannot see a
+    // later transaction's read, so a globally live written field is carried.
+    for (field, class) in &mut classes {
+        if *class == FieldClass::Dead && globally_live.contains(field) {
+            *class = FieldClass::LoopCarried;
+        }
+    }
+    classes
 }
 
 fn collect_observable_bodies(body: &[HirStmt]) -> Vec<&[HirStmt]> {

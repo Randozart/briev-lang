@@ -849,6 +849,27 @@ impl LlvmBackend {
                 disable_fold,
             );
             writeln!(out, "{}:", exit_label).ok();
+            // Publish machine-carried fields before any hoisted post-loop read
+            // clears the header-phi map. The header phis dominate this exit and
+            // hold the final values after the last backedge; a later reactor
+            // transaction reads them from %State. Loop-local Phis stay in
+            // registers unless a post-loop hoist needs them.
+            let exit_values: Vec<(String, String)> = sorted_fields
+                .iter()
+                .filter(|fname| counter_var.map_or(true, |cv| fname.as_str() != cv))
+                .filter(|fname| self.loop_field_needs_exit_store(fname.as_str()))
+                .filter_map(|fname| {
+                    self.fun
+                        .phi_field_regs
+                        .get(fname.as_str())
+                        .map(|value| ((*fname).clone(), value.clone()))
+                })
+                .collect();
+            for (fname, value) in exit_values {
+                if let Some(&idx) = self.ctx.field_index_map.get(fname.as_str()) {
+                    self.emit_state_store_i64_by_idx(out, "  ", idx, &value);
+                }
+            }
             // 2026-07-17: Emit hoisted post-loop prints (swan song) AFTER the loop
             // closes, so they read the final accumulator values from %State. The
             // guard condition was removed by the frontend swan-song hoist
@@ -1579,8 +1600,7 @@ impl LlvmBackend {
             // independent updates (the C shape) instead of treating every field
             // as an individually live state value.
             for fname in &sorted_fields {
-                if self.loop_field_is_phi(fname.as_str()) && self.fun.pending_post_hoist.is_empty()
-                {
+                if !self.loop_field_needs_exit_store(fname.as_str()) {
                     continue;
                 }
                 let val = self

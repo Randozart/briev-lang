@@ -146,6 +146,15 @@ fn curated_transition_graph_parity() {
          sync<g> txn bump [a < 10] { a = a + 1; term; };",
         "sync-group",
     );
+    assert_graph_parity(
+        "let i: Int = 0;\n\
+         let phase: Int = 0;\n\
+         let h: Int = 0;\n\
+         let seen: Int[2];\n\
+         async node init [phase == 0 && i < 8][i == 8] { h = i; i = i + 1; term; };\n\
+         async node fin [phase == 0 && i == 8][phase == 1] { seen[1] = h; Print#(seen[1]); endprogram; };",
+        "indexed-observable-liveness",
+    );
 }
 
 #[test]

@@ -955,53 +955,138 @@ pub fn compute_live_fields(
     }
     for node in nodes {
         collect_identifiers(&node.precondition, &mut live);
+        seed_observable_call_operands(&node.body, &mut live);
     }
 
-    for node in nodes {
-        for stmt in &node.body {
-            scan_for_ffi_args(stmt, &mut live);
-        }
-    }
+    // Backward may-liveness across all transaction bodies. The traversal is
+    // deliberately flow-insensitive: a value assigned to a live field (or a
+    // live element/field of a state aggregate) is live wherever the producer
+    // is, including when the producer is a different reactor transaction.
     loop {
         let mut changed = false;
         for node in nodes {
-            let mut stmts: Vec<&Statement> = node.body.iter().collect();
-            let mut i = 0;
-            while i < stmts.len() {
-                if let Statement::Guarded(_, statements) = stmts[i] {
-                    stmts.extend(statements);
-                }
-                i += 1;
-            }
-            for stmt in stmts {
-                let (target, expr) = match stmt {
-                    Statement::Assign(lhs, expr) => (expr_name(lhs), expr),
-                    Statement::Let {
-                        name,
-                        expr: Some(e),
-                        ..
-                    } => (Some(name.clone()), e),
-                    _ => continue,
-                };
-                if let Some(ref t) = target {
-                    if live.contains(t) {
-                        let mut idents = HashSet::new();
-                        collect_identifiers(expr, &mut idents);
-                        for ident in idents {
-                            if live.insert(ident) {
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-            }
+            propagate_node_liveness(&node.body, &mut live, &mut changed);
         }
         if !changed {
             break;
         }
     }
-
     live
+}
+
+/// Seed every identifier that reaches an observable call as an operand.
+/// Walk the exhaustive AST visitor so calls nested in assignments, guards,
+/// matches, fors, and terminal expressions are all covered. A call is treated
+/// conservatively as an observable sink here; precondition/exit/type analysis
+/// decide whether its result is otherwise observable.
+fn seed_observable_call_operands(stmts: &[Statement], live: &mut HashSet<String>) {
+    crate::ast::visit::walk_stmts(stmts, &mut |expr| match expr {
+        Expr::Call(_, args, _) | Expr::Spawn { args, .. } => {
+            for arg in args {
+                collect_identifiers(arg, live);
+            }
+        }
+        Expr::MethodCall(recv, _, args, _) => {
+            collect_identifiers(recv, live);
+            for arg in args {
+                collect_identifiers(arg, live);
+            }
+        }
+        Expr::PluginIntercept { args, receiver, .. } => {
+            if let Some(recv) = receiver {
+                collect_identifiers(recv, live);
+            }
+            for arg in args {
+                collect_identifiers(arg, live);
+            }
+        }
+        _ => {}
+    });
+}
+
+/// One backward-liveness round over a node body. Returns through `changed`
+/// whether any identifier was added to `live`.
+fn propagate_node_liveness(body: &[Statement], live: &mut HashSet<String>, changed: &mut bool) {
+    crate::ast::visit::walk_assign_pairs(body, &mut |lhs, rhs| {
+        if assignment_target_is_live(lhs, live) && extend_live_from_expr(rhs, live) {
+            *changed = true;
+        }
+    });
+    propagate_let_bindings(body, live, changed);
+}
+
+/// A write to a state aggregate's element/field is observable when any root
+/// of the target is live. Index/field projections must not make the index
+/// expression itself a liveness input: `seen[i] = h` becomes relevant because
+/// `seen` is observed, not because the loop counter `i` is live.
+fn assignment_target_is_live(target: &Expr, live: &HashSet<String>) -> bool {
+    match target {
+        Expr::Identifier(name) => live.contains(name),
+        Expr::Field(base, _)
+        | Expr::Index(base, _)
+        | Expr::Deref(base)
+        | Expr::AddrOf(base)
+        | Expr::Consume(base) => assignment_target_is_live(base, live),
+        Expr::Slice { array, .. } => assignment_target_is_live(array, live),
+        Expr::Tuple(items) | Expr::List(items) => items
+            .iter()
+            .any(|item| assignment_target_is_live(item, live)),
+        // Conservative fallback for any future lvalue shape.
+        _ => {
+            let mut idents = HashSet::new();
+            collect_identifiers(target, &mut idents);
+            idents.iter().any(|name| live.contains(name))
+        }
+    }
+}
+
+fn expr_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Identifier(n) => Some(n.clone()),
+        _ => None,
+    }
+}
+
+fn extend_live_from_expr(expr: &Expr, live: &mut HashSet<String>) -> bool {
+    let mut idents = HashSet::new();
+    collect_identifiers(expr, &mut idents);
+    let mut changed = false;
+    for ident in idents {
+        if live.insert(ident) {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn propagate_let_bindings(stmts: &[Statement], live: &mut HashSet<String>, changed: &mut bool) {
+    for stmt in stmts {
+        match stmt {
+            Statement::Let {
+                name,
+                names,
+                expr: Some(expr),
+                ..
+            } if live.contains(name) || names.iter().any(|n| live.contains(n)) => {
+                if extend_live_from_expr(expr, live) {
+                    *changed = true;
+                }
+            }
+            Statement::Guarded(_, body)
+            | Statement::Block(body)
+            | Statement::SyncBlock(body)
+            | Statement::Defer(body)
+            | Statement::Mutex(body) => propagate_let_bindings(body, live, changed),
+            Statement::Foreach { body, .. } => propagate_let_bindings(body, live, changed),
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    propagate_let_bindings(&arm.body, live, changed);
+                }
+            }
+            Statement::InlineDefn(def) => propagate_let_bindings(&def.body, live, changed),
+            _ => {}
+        }
+    }
 }
 
 pub fn compute_projection_usage(items: &[TopLevel]) -> HashMap<String, HashSet<String>> {
@@ -1534,45 +1619,6 @@ pub fn assign_field_modes(
     modes
 }
 
-fn scan_for_ffi_args(stmt: &Statement, out: &mut HashSet<String>) {
-    match stmt {
-        Statement::Expression(expr)
-        | Statement::Let {
-            expr: Some(expr), ..
-        } => {
-            collect_ffi_identifiers(expr, out);
-        }
-        Statement::Guarded(_, statements) => {
-            for s in statements {
-                scan_for_ffi_args(s, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_ffi_identifiers(expr: &Expr, out: &mut HashSet<String>) {
-    match expr {
-        Expr::Call(_, args, _) => {
-            for arg in args {
-                collect_identifiers(arg, out);
-            }
-        }
-        Expr::BinaryOp(_, l, r) => {
-            collect_ffi_identifiers(l, out);
-            collect_ffi_identifiers(r, out);
-        }
-        _ => collect_identifiers(expr, out),
-    }
-}
-
-fn expr_name(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Identifier(n) => Some(n.clone()),
-        _ => None,
-    }
-}
-
 fn compute_effectively_pure(node: &mut ReactorNode, live_fields: &HashSet<String>) {
     if node
         .body
@@ -1666,18 +1712,19 @@ fn collect_identifiers(expr: &Expr, out: &mut HashSet<String>) {
             collect_identifiers(recv, out);
         }
         Expr::Block(stmts) => {
-            for stmt in stmts {
-                if let Statement::Expression(e) = stmt {
-                    collect_identifiers(e, out);
+            crate::ast::visit::walk_stmts(stmts, &mut |node| {
+                if let Expr::Identifier(name) = node {
+                    out.insert(name.clone());
                 }
-            }
+            });
         }
         Expr::Tuple(elems) => {
             for elem in elems {
                 collect_identifiers(elem, out);
             }
         }
-        Expr::Match(_, arms) => {
+        Expr::Match(scrutinee, arms) => {
+            collect_identifiers(scrutinee, out);
             for arm in arms {
                 if let Some(ref guard) = arm.guard {
                     collect_identifiers(guard, out);
@@ -1695,10 +1742,17 @@ fn collect_identifiers(expr: &Expr, out: &mut HashSet<String>) {
         Expr::Lambda(_, body) => {
             collect_identifiers(body, out);
         }
-        Expr::Within(inner, _) => {
+        Expr::Within(inner, scope) => {
             collect_identifiers(inner, out);
+            collect_identifiers(scope, out);
         }
-        _ => {}
+        // Future/rare expression forms are covered exhaustively by the AST
+        // visitor rather than silently dropping their reads.
+        _ => crate::ast::visit::walk_expr(expr, &mut |node| {
+            if let Expr::Identifier(name) = node {
+                out.insert(name.clone());
+            }
+        }),
     }
 }
 
@@ -1758,6 +1812,12 @@ fn extract_root_via_provenance(expr: &Expr) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_items(src: &str) -> Vec<TopLevel> {
+        let tokens = crate::lexer::tokenize(src).expect("tokenize");
+        let mut parser = crate::parser::Parser::new(tokens, src);
+        parser.parse_program().expect("parse")
+    }
 
     fn make_state(name: &str, ty: Type) -> TopLevel {
         TopLevel::StateDecl(crate::ast::StateDecl {
@@ -2476,6 +2536,50 @@ mod tests {
             graph.live_fields.contains("i") && graph.live_fields.contains("count"),
             "sync-group node fields must be live: {:?}",
             graph.live_fields
+        );
+    }
+
+    /// 2026-12-17 (issue #302): liveness must propagate from an observable
+    /// call through an indexed state write back to the field that produced it.
+    #[test]
+    fn test_observable_liveness_propagates_through_indexed_state_write() {
+        let items = parse_items(
+            r#"
+            let i: Int = 0;
+            let phase: Int = 0;
+            let h: Int = 0;
+            let seen: Int[2];
+            async node init [phase == 0 && i < 8][i == 8] {
+                h = i;
+                i = i + 1;
+                term;
+            };
+            async node fin [phase == 0 && i == 8][phase == 1] {
+                when i == 8 { seen[1] = h; };
+                Print#(seen[1]);
+                endprogram;
+            };
+            "#,
+        );
+        let graph = ReactorTransitionGraph::build(&items, &None, &[]);
+        assert!(
+            graph.live_fields.contains("seen"),
+            "Print#(seen[1]) must seed the observed state root: {:?}",
+            graph.live_fields
+        );
+        assert!(
+            graph.live_fields.contains("h"),
+            "liveness must flow through seen[1] = h to the producer h: {:?}",
+            graph.live_fields
+        );
+        let init = graph
+            .nodes
+            .iter()
+            .find(|n| n.name == "init")
+            .expect("init node");
+        assert!(
+            !init.is_effectively_pure,
+            "a txn writing a globally live field cannot be treated as counter-only"
         );
     }
 }

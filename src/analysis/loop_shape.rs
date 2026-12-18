@@ -178,7 +178,7 @@ pub fn build_loop_shapes(
         };
         shapes.insert(
             node.name.clone(),
-            build_shape(node, txn, &names, min_width, items),
+            build_shape(node, txn, &names, min_width, items, &graph.live_fields),
         );
     }
     shapes
@@ -261,11 +261,12 @@ fn build_shape(
     names: &ItemNames,
     min_width: usize,
     items: &[TopLevel],
+    globally_live: &HashSet<String>,
 ) -> LoopShape {
     let bp = node.bounded_pre.as_ref().unwrap();
     let bound = resolve_bound(bp, names);
     let counter_only_writes = node.write_set.len() == 1 && node.write_set.contains(&bp.var);
-    let field_classes = classify_write_fields(node.write_set.clone(), txn);
+    let field_classes = classify_write_fields(node.write_set.clone(), txn, globally_live);
     let carried_fields = field_classes
         .iter()
         .filter(|(_, class)| **class == FieldClass::LoopCarried)
@@ -650,17 +651,29 @@ pub fn escaped_effect_cause(
 fn classify_write_fields(
     write_set: HashSet<String>,
     txn: &Transaction,
+    globally_live: &HashSet<String>,
 ) -> std::collections::BTreeMap<String, FieldClass> {
     let contract_exprs = [&txn.contract.pre_condition, &txn.contract.post_condition];
     let observables = collect_observable_bodies(&txn.body);
-    crate::analysis::loop_carried::classify_fields(
-        &write_set,
-        &txn.body,
-        &contract_exprs,
-        &observables,
-    )
-    .into_iter()
-    .collect()
+    let mut classes: std::collections::BTreeMap<String, FieldClass> =
+        crate::analysis::loop_carried::classify_fields(
+            &write_set,
+            &txn.body,
+            &contract_exprs,
+            &observables,
+        )
+        .into_iter()
+        .collect();
+    // The local loop-carried pass sees only this transaction. A field read by
+    // a later transaction (for example through an observable call after an
+    // indexed assignment) is live at program scope and must cross the loop
+    // backedge and exit; only a globally unobservable write is Dead.
+    for (field, class) in &mut classes {
+        if *class == FieldClass::Dead && globally_live.contains(field) {
+            *class = FieldClass::LoopCarried;
+        }
+    }
+    classes
 }
 
 /// Collect all guarded bodies (runtime `when` blocks) from a transaction body.
@@ -800,6 +813,51 @@ mod tests {
         let items = parse_program(src);
         let graph = ReactorTransitionGraph::build(&items, &None, &vec![]);
         (graph, items)
+    }
+
+    #[test]
+    fn test_cross_transaction_observable_read_marks_producer_loop_carried() {
+        let src = r#"
+let i: Int = 0;
+let phase: Int = 0;
+let h: Int = 0;
+let unused: Int = 0;
+let seen: Int[2];
+async node init [phase == 0 && i < 8][i == 8] {
+    h = i;
+    unused = i;
+    i = i + 1;
+    term;
+};
+async node fin [phase == 0 && i == 8][phase == 1] {
+    seen[1] = h;
+    Print#(seen[1]);
+    endprogram;
+};
+"#;
+        let (graph, items) = graph_and_items(src);
+        let shapes = build_loop_shapes(&graph, &items, 4);
+        let shape = shapes.get("init").expect("init shape");
+        assert_eq!(
+            shape.field_classes.get("h"),
+            Some(&FieldClass::LoopCarried),
+            "h reaches Print# through seen[1] and must stay loop-carried: {:?}",
+            shape.field_classes
+        );
+        assert!(
+            shape.carried_fields.contains(&"h".to_string()),
+            "h must be in the minimal carried set: {:?}",
+            shape.carried_fields
+        );
+        assert_eq!(
+            shape.field_classes.get("unused"),
+            Some(&FieldClass::Dead),
+            "a truly unobservable field must remain dead"
+        );
+        assert!(
+            !shape.is_pure,
+            "a txn with a live non-counter write must not use the pure-counter fold"
+        );
     }
 
     #[test]

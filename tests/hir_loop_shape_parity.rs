@@ -79,6 +79,18 @@ fn curated_loop_shape_parity() {
                txn tick [count < bound] { count = count + 1; total = total + count; term; };";
     let bad = compare_file(src);
     assert!(bad.is_empty(), "HIR loop-shape parity:\n{}", bad.join("\n"));
+    let cross_txn = "let i: Int = 0;\n\
+                     let phase: Int = 0;\n\
+                     let h: Int = 0;\n\
+                     let seen: Int[2];\n\
+                     async node init [phase == 0 && i < 8][i == 8] { h = i; i = i + 1; term; };\n\
+                     async node fin [phase == 0 && i == 8][phase == 1] { seen[1] = h; Print#(seen[1]); endprogram; };";
+    let bad = compare_file(cross_txn);
+    assert!(
+        bad.is_empty(),
+        "HIR cross-txn loop-shape parity:\n{}",
+        bad.join("\n")
+    );
 }
 
 #[test]

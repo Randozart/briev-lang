@@ -9137,6 +9137,16 @@ impl LlvmBackend {
         self.fun.pending_phi_backedge.clear();
         self.fun.phi_field_regs.clear();
         self.fun.backedge_field_regs.clear();
+        // The internal fold runs the same PerFieldPhi emitter as the
+        // single-node fold, so it needs the transaction's loop-engine plan to
+        // tell loop-local phis from machine carriers that must be published at
+        // loop exit.
+        self.fun.current_loop_engine = self
+            .ctx
+            .generalized_destination_ownership
+            .loop_engines
+            .get(name)
+            .cloned();
         self.ctx.global_free_after = analysis.global_lifetime.free_after.clone();
         let write_set: std::collections::HashSet<String> = analysis
             .transition_graph
@@ -9170,6 +9180,7 @@ impl LlvmBackend {
         self.fun.pending_phi_backedge.clear();
         self.fun.phi_field_regs.clear();
         self.fun.backedge_field_regs.clear();
+        self.fun.current_loop_engine = None;
     }
 
     /// 2026-08-16 (multi-node internal fold): a node's precondition may only
