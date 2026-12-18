@@ -434,7 +434,39 @@ completes.
   baseline table (no performance claim is made for #274), and integration
   commit/push.
 
+
+### 2026-12-18T14:45:00+01:00 — #274 and the paired #280/#281 GPU leg integrated
+
+- **#274 — `d93a4b9b2`** — *Implement pointer and slice mutation with typed
+  parameter effects (#274)*. Includes the width-literal ratchet cleanup
+  (`config/width-literals.toml` budgets lowered to 427 / 67 / 294 / 76; new
+  helpers derive pointer widths from `ptr_int_ty()` and name the fixed slice
+  and GEP spellings) after the first full-gate attempt caught that debt.
+- **#280/#281 — `a8745d03d`** — *Implement GPU byte ports and prepared-session
+  reuse (#280, #281)*. Includes exact `Byte`/`Int8` native ports, byte-port
+  SPIR-V/PTX lowering and validation, Vulkan 8-bit feature negotiation and
+  aligned word-rounded transfer handling, plus host-compile and device-gated
+  seed-once/re-arm coverage.
+- **Integration merge — `9d365e85f`** — combined the two branches, resolved the
+  `Parser::parse_type` conflict by preserving both `Ptr<const T>` and generic
+  array-suffix parsing, and dropped gate-generated `benchmarks/RUNS.md` rows.
+- **Combined verification on the integration tree:**
+  - `cargo test --test width_literal_ratchet` — 3/3 passed.
+  - `cargo test --test pointer_slice_mutation` — 17/17 passed.
+  - `cargo test --test abv_runner_parity` — 26 passed, 11 device/linker-guarded
+    ignored.
+  - `bash scripts/gate.sh quick` — **4,591/4,591** (3 excluded); manifest
+    `target/gate-results/20261218T133843Z-ea5b1a156989/manifest.json`.
+  - Complementary conformance sweep — 1 passed / 4,312 skipped.
+  - `bash scripts/gate.sh full` — **5,156/5,156 passed, 22 skipped**.
+- **Environment limitation:** no resident Vulkan ICD or CUDA device is present
+  on this host, so the device-only 100-launch/timing and on-device parity tests
+  remain ignored here. No GPU performance claim is recorded; #280's device
+  acceptance still needs a hardware-qualified run (the host build and guarded
+  test are in tree).
+
 ## Change history
 
 - 2026-12-18T09:17:03+01:00 — Plan created before implementation; covers #274,
   #275 and the paired #280/#281 GPU leg in that order.
+- 2026-12-18T14:45:00+01:00 — Recorded combined integration and full verification for #274, #280/#281.
