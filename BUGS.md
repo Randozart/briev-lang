@@ -20284,3 +20284,111 @@ Pointer offset intrinsics were counted as fresh allocation sites. This
 introduced reclamation frames into read-only accessors. The AST and HIR
 walkers now carry base provenance for offsets and refuse exact-address
 ownership transfer for a potentially interior result.
+
+## 2026-12-18 — webstack String→Int truncates at 32 bits (GAP-07)
+
+`lib/std/cast_portable.bv` clamped decimal parsing against the native
+`I64_MAX`/`I64_MIN` constants. On webstack `Int` is 32 bits, so the constants
+truncated and the digit-limit arithmetic produced `-1` from `"9"` onward.
+The portable lane now derives the target positive `Int` limit by doubling
+until signed wrap reaches the sign bit, and clamps at that target minimum.
+The native `cast_lanes` lane is unchanged (its target is 64-bit), while the
+`.rbv` prelude-web path is covered by `tests/fixtures/webstack/string_to_int_i32.rbv`.
+
+Regression: `webstack_string_to_int_uses_target_width_bounds` in
+`tests/wasm32_parity.rs` verifies `"0"`, `"9"`, multi-digit values, signs,
+`INT32_MAX`, `INT32_MIN`, and saturation.
+
+## 2026-12-18 — wasm JSON parser stack exhaustion and unhoisted sret slots (GAP-08)
+
+Two independent codegen defects combined to trap Chromium near 254 project
+instructions:
+
+1. `match` is lowered as `Statement::Expression(Expr::Match)`. The tail
+   analysis only inspected the final statement of a block, so the JSON core's
+   explicit `term` exits inside a statement-level match were not counted as
+   tail edges and `json_parse_core` was left recursive. AST, HIR, and
+   `hir::tail_calls` now treat explicit `term` exits in the arms (and guards)
+   as tail positions without treating a discarded bare arm value as one.
+2. Nested/loop-local sret call result slots were emitted as inline allocas.
+   On wasm that decrements the stack pointer every iteration. Non-escaping
+   sret call sites now receive entry-block slots shared by the body prologue
+   (defn, callable txn, reactive txn, and fused bodies), so loop iterations
+   reuse fixed storage. Escaping boxed-enum returns stay heap-owned; see the
+   follow-up entry below.
+
+Regression: `tests/wasm32_parity.rs` parses a canonical 512-instruction
+project on webstack, exercises a 50,000-step statement-match tail loop, and
+calls an sret helper from a 20,000-step tail loop. `json_parse_core` now has
+zero recursive self-calls and all 23 parser result allocas are in its entry
+block.
+
+## 2026-12-18 — wasm transaction/struct ABI boundaries (GAP-09)
+
+Three separate lowered-ABI failures were observed while integrating AssemBLOCK
+SAVE-002:
+
+- Callable txns and fused emitters reset only a subset of per-function caches.
+  In particular `let_binding_allocas` survived into the next function while
+  register numbering restarted at `%t0`, making a call result read through a
+  stale stack-alloca path (`load ptr, ptr %t0`). All function boundaries now
+  use one comprehensive `clear_locals()` reset, including `begin_function`;
+  `let_binding_allocas`, sret slots, inline-enum slots, closure/volatile state,
+  loop maps, and allocator caches cannot leak across bodies.
+- `decode_boxed_payload_word` returned raw i64 struct/enum handles without
+  recording their emitted width, and the stateless call-marshaling branch did
+  not harvest argument widths. A match-bound struct payload was therefore
+  passed to a stateless `defn`'s `ptr` parameter as an i64 register (invalid
+  LLVM). Every decoded payload now records its actual emitted width, and
+  argument widths are harvested once before both stateful and stateless
+  marshaling branches.
+- The remaining shared-root namespace collision for identical non-exported
+  helpers in two imported modules is a scoping limitation, not an ABI bug.
+  It still requires module-qualified internal symbols and is tracked separately
+  from the fixes above; AssemBLOCK keeps its `projectError` rename.
+
+Regression: `tests/wasm32_parity.rs` covers match-bound struct payload calls,
+match-tail struct returns, a callable txn after a reassigned-local defn, and a
+conditional-only transaction write. `begin_function_clears_every_local_binding_cache`
+pins the reset invariant.
+
+## 2026-12-18 — bound String literal had no owned heap copy
+
+Clearing stale per-function `alloc_strategies` exposed that an immutable
+`let s: String = "hello"` never actually materialised the heap copy claimed by
+SPEC §17.2 and `::StorageClass`. The old `HeapGrowable` reflection result came
+from a `Malloc` entry keyed to a reused `%tN` in another function. The emitter
+now copies an immutable String-literal binding through `briev_bits_to_str`
+(recording `Malloc`), and the HIR owned-storage pass treats that binding as
+fresh so its release is inserted and emitted normally. Bare literal
+expressions remain `Static`; a reassigned mutable literal accumulator keeps its
+static initializer (the path-dependent ownership tests depend on that).
+Regression: `literal_binding_is_heap_materialised` in
+`tests/storage_class_reflection.rs`; `string_concat_probe` pins the emitted
+copy/adopt/free sequence.
+
+## 2026-12-18 — pooled sret slot escaped a boxed enum return
+
+Entry-slot pooling initially ran before the existing boxed-enum-return escape
+rule. A boxed enum-returning defn that returned an sret callee directly (for
+example `host_ipv4` -> `parse_dotted_quad` in `std/net/http_client.bv`)
+therefore returned a pointer into its own stack frame. Later reads saw a
+corrupted `Result`, and `http_client_smoke` segfaulted.
+
+Entry-slot pooling now applies only to non-escaping results; a boxed enum
+return allocates its result slot on the heap first. Bound object-sret
+destinations also keep precedence over pooled slots. Regression:
+`test_boxed_enum_return_delegation_does_not_return_pooled_stack_slot` in
+`src/backend/llvm/tests.rs`; the tier-1 corpus and wasm32 parity suite pass.
+
+## 2026-12-18 — hoisted sret call arguments were ordered before state
+
+The hidden call prefix in `finish_user_call` appended hoisted tail-recursion
+sret slots before `%state` and `%enum_out`, but function signatures put state,
+plain, enum/object out slots, then hoisted sret slots and carriers. A
+non-self call to a tail-recursive sret defn (`parse_value` ->
+`json_parse_core`) shifted every argument and wrote the parser result through
+`%state`, zeroing `modelCount` in embedded programs. The call prefix now
+matches the signature order. Regression:
+`test_non_self_call_to_tail_recursive_sret_keeps_prefix_order` in
+`src/backend/llvm/tests.rs`.

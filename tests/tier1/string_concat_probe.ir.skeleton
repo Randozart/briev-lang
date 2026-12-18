@@ -1015,60 +1015,64 @@ define void @txn_entry(ptr noundef dereferenceable(16) noalias nocapture align 8
   %t918 = bitcast <{ i64, [2 x i8] }>* @str.38 to ptr
   %t919 = call i64 @print_str(ptr %t920)
   %t921 = bitcast <{ i64, [3 x i8] }>* @str.39 to ptr
-  %t922 = bitcast <{ i64, [3 x i8] }>* @str.40 to ptr
-  %t923 = ptrtoint ptr %t924 to i64
-  %t925 = ptrtoint ptr %t926 to i64
-  %cam67 = and i64 %t927, -4
-  %cbm68 = and i64 %t928, -4
-  %cha69 = inttoptr i64 %cam67 to ptr
-  %clp70 = getelementptr i64, ptr %cha69, i64 0
-  %cla71 = load i64, ptr %clp70, align 8
-  %chb72 = inttoptr i64 %cbm68 to ptr
-  %clq73 = getelementptr i64, ptr %chb72, i64 0
-  %clb74 = load i64, ptr %clq73, align 8
-  %ctl75 = add i64 %cla71, %clb74
-  %chs76 = add i64 8, %ctl75
-  %cas77 = add i64 %chs76, 1
-  %t929 = call ptr @__briev_region_malloc(i64 %cas77)
-  %t930 = ptrtoint ptr %t931 to i64
-  %t932 = add i64 0, %t933
-  %crp81 = inttoptr i64 %t934 to ptr
-  %chp82 = bitcast ptr %crp81 to ptr
-  %cls83 = getelementptr i64, ptr %chp82, i64 0
-  store i64 %ctl75, ptr %cls83, align 8
-  %cd184 = getelementptr i8, ptr %crp81, i64 8
-  %cac85 = getelementptr i8, ptr %cha69, i64 8
-  %cds86 = bitcast ptr %cd184 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %cds86, ptr %cac85, i64 %cla71, i1 false)
-  %cd287 = add i64 8, %cla71
-  %cdr88 = getelementptr i8, ptr %crp81, i64 %cd287
-  %cbc89 = getelementptr i8, ptr %chb72, i64 8
-  %cdo90 = bitcast ptr %cdr88 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %cdo90, ptr %cbc89, i64 %clb74, i1 false)
-  %no92 = add i64 8, %ctl75
-  %cnt91 = getelementptr i8, ptr %crp81, i64 %no92
-  store i8 0, ptr %cnt91, align 1
-  %cta93 = and i64 %t935, 2
-  %cia94 = icmp ne i64 %cta93, 0
-  br i1 %cia94, label %free_a_95, label %af_a_95
-  free_a_95:
-  %cccta96 = and i64 %t936, -4
-  call i64 @rt_free(i64 %cccta96)
-  br label %af_a_95
-  af_a_95:
-  %ctb97 = and i64 %t937, 2
-  %cib98 = icmp ne i64 %ctb97, 0
-  br i1 %cib98, label %free_b_99, label %af_b_99
-  free_b_99:
-  %ccctb100 = and i64 %t938, -4
-  call i64 @rt_free(i64 %ccctb100)
-  br label %af_b_99
-  af_b_99:
-  %t939 = bitcast ptr %crp81 to ptr
-  %t940 = call i64 @print_str(ptr %t941)
-  %t942 = add i64 0, 1
-  %t943 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 %t944, ptr %t945, align 8
+  %t922.untracked = call ptr @briev_bits_to_str(ptr %t923)
+  %t924 = call ptr @__briev_region_adopt(ptr %t925.untracked)
+  %t926 = bitcast <{ i64, [3 x i8] }>* @str.40 to ptr
+  %t927.untracked = call ptr @briev_bits_to_str(ptr %t928)
+  %t929 = call ptr @__briev_region_adopt(ptr %t930.untracked)
+  %t931 = ptrtoint ptr %t932 to i64
+  %t933 = ptrtoint ptr %t934 to i64
+  %cam69 = and i64 %t935, -4
+  %cbm70 = and i64 %t936, -4
+  %cha71 = inttoptr i64 %cam69 to ptr
+  %clp72 = getelementptr i64, ptr %cha71, i64 0
+  %cla73 = load i64, ptr %clp72, align 8
+  %chb74 = inttoptr i64 %cbm70 to ptr
+  %clq75 = getelementptr i64, ptr %chb74, i64 0
+  %clb76 = load i64, ptr %clq75, align 8
+  %ctl77 = add i64 %cla73, %clb76
+  %chs78 = add i64 8, %ctl77
+  %cas79 = add i64 %chs78, 1
+  %t937 = call ptr @__briev_region_malloc(i64 %cas79)
+  %t938 = ptrtoint ptr %t939 to i64
+  %t940 = add i64 0, %t941
+  %crp83 = inttoptr i64 %t942 to ptr
+  %chp84 = bitcast ptr %crp83 to ptr
+  %cls85 = getelementptr i64, ptr %chp84, i64 0
+  store i64 %ctl77, ptr %cls85, align 8
+  %cd186 = getelementptr i8, ptr %crp83, i64 8
+  %cac87 = getelementptr i8, ptr %cha71, i64 8
+  %cds88 = bitcast ptr %cd186 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %cds88, ptr %cac87, i64 %cla73, i1 false)
+  %cd289 = add i64 8, %cla73
+  %cdr90 = getelementptr i8, ptr %crp83, i64 %cd289
+  %cbc91 = getelementptr i8, ptr %chb74, i64 8
+  %cdo92 = bitcast ptr %cdr90 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %cdo92, ptr %cbc91, i64 %clb76, i1 false)
+  %no94 = add i64 8, %ctl77
+  %cnt93 = getelementptr i8, ptr %crp83, i64 %no94
+  store i8 0, ptr %cnt93, align 1
+  %cta95 = and i64 %t943, 2
+  %cia96 = icmp ne i64 %cta95, 0
+  br i1 %cia96, label %free_a_97, label %af_a_97
+  free_a_97:
+  %cccta98 = and i64 %t944, -4
+  call i64 @rt_free(i64 %cccta98)
+  br label %af_a_97
+  af_a_97:
+  %ctb99 = and i64 %t945, 2
+  %cib100 = icmp ne i64 %ctb99, 0
+  br i1 %cib100, label %free_b_101, label %af_b_101
+  free_b_101:
+  %ccctb102 = and i64 %t946, -4
+  call i64 @rt_free(i64 %ccctb102)
+  br label %af_b_101
+  af_b_101:
+  %t947 = bitcast ptr %crp83 to ptr
+  %t948 = call i64 @print_str(ptr %t949)
+  %t950 = add i64 0, 1
+  %t951 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 %t952, ptr %t953, align 8
   call void @__briev_region_restore(ptr %briev.region.saved)
   ret void
 }
@@ -1076,13 +1080,13 @@ define void @txn_entry(ptr noundef dereferenceable(16) noalias nocapture align 8
 define internal i8 @pre_entry(ptr noundef dereferenceable(16) noalias nocapture align 8 %state) #154 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t946 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %t947 = load i64, ptr %t948, align 8
-  %t949 = add i64 0, 0
-  %t950 = icmp eq i64 %t951, %t952
-  %t953 = zext i1 %t954 to i8
+  %t954 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t955 = load i64, ptr %t956, align 8
+  %t957 = add i64 0, 0
+  %t958 = icmp eq i64 %t959, %t960
+  %t961 = zext i1 %t962 to i8
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i8 %t955
+  ret i8 %t963
 }
 define void @init_state(ptr noundef dereferenceable(16) noalias nocapture align 8 %state) local_unnamed_addr #155 {
   entry:
@@ -1109,10 +1113,10 @@ entry:
   call void @__briev_region_export(ptr %envp_slot2)
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t956 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 0, ptr %t957, align 8
-  %t958 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
-  store i64 0, ptr %t959, align 8
+  %t964 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 0, ptr %t965, align 8
+  %t966 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
+  store i64 0, ptr %t967, align 8
   %sa2 = alloca i64, align 8
   %sa3 = alloca i64, align 8
   ; briev.global_init_complete
@@ -1120,21 +1124,21 @@ entry:
   br label %.ss_main_loop
 .ss_main_loop:
   store i64 0, ptr %any_active_4
-  %t960 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %t961 = load i64, ptr %t962, align 8
-  %t963 = add i64 0, 0
-  %t964 = icmp eq i64 %t965, %t966
-  %t967 = zext i1 %t968 to i8
-  %tb11 = trunc i8 %t969 to i1
+  %t968 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t969 = load i64, ptr %t970, align 8
+  %t971 = add i64 0, 0
+  %t972 = icmp eq i64 %t973, %t974
+  %t975 = zext i1 %t976 to i8
+  %tb11 = trunc i8 %t977 to i1
   br i1 %tb11, label %.ssb_entry, label %.ssn_entry
 .ssb_entry:
   store i64 1, ptr %any_active_4
-  %t970 = bitcast <{ i64, [3 x i8] }>* @str.39 to ptr
-  %t971 = bitcast <{ i64, [3 x i8] }>* @str.40 to ptr
-  %t972 = ptrtoint ptr %t973 to i64
-  %t974 = ptrtoint ptr %t975 to i64
-  %cam20 = and i64 %t976, -4
-  %cbm21 = and i64 %t977, -4
+  %t978 = bitcast <{ i64, [3 x i8] }>* @str.39 to ptr
+  %t979 = bitcast <{ i64, [3 x i8] }>* @str.40 to ptr
+  %t980 = ptrtoint ptr %t981 to i64
+  %t982 = ptrtoint ptr %t983 to i64
+  %cam20 = and i64 %t984, -4
+  %cbm21 = and i64 %t985, -4
   %cha22 = inttoptr i64 %cam20 to ptr
   %clp23 = getelementptr i64, ptr %cha22, i64 0
   %cla24 = load i64, ptr %clp23, align 8
@@ -1144,10 +1148,10 @@ entry:
   %ctl28 = add i64 %cla24, %clb27
   %chs29 = add i64 8, %ctl28
   %cas30 = add i64 %chs29, 1
-  %t978 = call ptr @__briev_region_malloc(i64 %cas30)
-  %t979 = ptrtoint ptr %t980 to i64
-  %t981 = add i64 0, %t982
-  %crp34 = inttoptr i64 %t983 to ptr
+  %t986 = call ptr @__briev_region_malloc(i64 %cas30)
+  %t987 = ptrtoint ptr %t988 to i64
+  %t989 = add i64 0, %t990
+  %crp34 = inttoptr i64 %t991 to ptr
   %chp35 = bitcast ptr %crp34 to ptr
   %cls36 = getelementptr i64, ptr %chp35, i64 0
   store i64 %ctl28, ptr %cls36, align 8
@@ -1163,86 +1167,90 @@ entry:
   %no45 = add i64 8, %ctl28
   %cnt44 = getelementptr i8, ptr %crp34, i64 %no45
   store i8 0, ptr %cnt44, align 1
-  %cta46 = and i64 %t984, 2
+  %cta46 = and i64 %t992, 2
   %cia47 = icmp ne i64 %cta46, 0
   br i1 %cia47, label %free_a_48, label %af_a_48
   free_a_48:
-  %cccta49 = and i64 %t985, -4
+  %cccta49 = and i64 %t993, -4
   call i64 @rt_free(i64 %cccta49)
   br label %af_a_48
   af_a_48:
-  %ctb50 = and i64 %t986, 2
+  %ctb50 = and i64 %t994, 2
   %cib51 = icmp ne i64 %ctb50, 0
   br i1 %cib51, label %free_b_52, label %af_b_52
   free_b_52:
-  %ccctb53 = and i64 %t987, -4
+  %ccctb53 = and i64 %t995, -4
   call i64 @rt_free(i64 %ccctb53)
   br label %af_b_52
   af_b_52:
-  %t988 = bitcast ptr %crp34 to ptr
-  %t989 = call i64 @print_str(ptr %t990)
-  %t991 = bitcast <{ i64, [2 x i8] }>* @str.38 to ptr
-  %t992 = call i64 @print_str(ptr %t993)
-  %t994 = bitcast <{ i64, [3 x i8] }>* @str.39 to ptr
-  %t995 = bitcast <{ i64, [3 x i8] }>* @str.40 to ptr
-  %t996 = ptrtoint ptr %t997 to i64
-  %t998 = ptrtoint ptr %t999 to i64
-  %cam69 = and i64 %t1000, -4
-  %cbm70 = and i64 %t1001, -4
-  %cha71 = inttoptr i64 %cam69 to ptr
-  %clp72 = getelementptr i64, ptr %cha71, i64 0
-  %cla73 = load i64, ptr %clp72, align 8
-  %chb74 = inttoptr i64 %cbm70 to ptr
-  %clq75 = getelementptr i64, ptr %chb74, i64 0
-  %clb76 = load i64, ptr %clq75, align 8
-  %ctl77 = add i64 %cla73, %clb76
-  %chs78 = add i64 8, %ctl77
-  %cas79 = add i64 %chs78, 1
-  %t1002 = call ptr @__briev_region_malloc(i64 %cas79)
-  %t1003 = ptrtoint ptr %t1004 to i64
-  %t1005 = add i64 0, %t1006
-  %crp83 = inttoptr i64 %t1007 to ptr
-  %chp84 = bitcast ptr %crp83 to ptr
-  %cls85 = getelementptr i64, ptr %chp84, i64 0
-  store i64 %ctl77, ptr %cls85, align 8
-  %cd186 = getelementptr i8, ptr %crp83, i64 8
-  %cac87 = getelementptr i8, ptr %cha71, i64 8
-  %cds88 = bitcast ptr %cd186 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %cds88, ptr %cac87, i64 %cla73, i1 false)
-  %cd289 = add i64 8, %cla73
-  %cdr90 = getelementptr i8, ptr %crp83, i64 %cd289
-  %cbc91 = getelementptr i8, ptr %chb74, i64 8
-  %cdo92 = bitcast ptr %cdr90 to ptr
-  call void @llvm.memcpy.p0.p0.i64(ptr %cdo92, ptr %cbc91, i64 %clb76, i1 false)
-  %no94 = add i64 8, %ctl77
-  %cnt93 = getelementptr i8, ptr %crp83, i64 %no94
-  store i8 0, ptr %cnt93, align 1
-  %cta95 = and i64 %t1008, 2
-  %cia96 = icmp ne i64 %cta95, 0
-  br i1 %cia96, label %free_a_97, label %af_a_97
-  free_a_97:
-  %cccta98 = and i64 %t1009, -4
-  call i64 @rt_free(i64 %cccta98)
-  br label %af_a_97
-  af_a_97:
-  %ctb99 = and i64 %t1010, 2
-  %cib100 = icmp ne i64 %ctb99, 0
-  br i1 %cib100, label %free_b_101, label %af_b_101
-  free_b_101:
-  %ccctb102 = and i64 %t1011, -4
-  call i64 @rt_free(i64 %ccctb102)
-  br label %af_b_101
-  af_b_101:
-  %t1012 = bitcast ptr %crp83 to ptr
-  %t1013 = call i64 @print_str(ptr %t1014)
-  %t1015 = add i64 0, 1
-  %t1016 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 %t1017, ptr %t1018, align 8
+  %t996 = bitcast ptr %crp34 to ptr
+  %t997 = call i64 @print_str(ptr %t998)
+  %t999 = bitcast <{ i64, [2 x i8] }>* @str.38 to ptr
+  %t1000 = call i64 @print_str(ptr %t1001)
+  %t1002 = bitcast <{ i64, [3 x i8] }>* @str.39 to ptr
+  %t1003.untracked = call ptr @briev_bits_to_str(ptr %t1004)
+  %t1005 = call ptr @__briev_region_adopt(ptr %t1006.untracked)
+  %t1007 = bitcast <{ i64, [3 x i8] }>* @str.40 to ptr
+  %t1008.untracked = call ptr @briev_bits_to_str(ptr %t1009)
+  %t1010 = call ptr @__briev_region_adopt(ptr %t1011.untracked)
+  %t1012 = ptrtoint ptr %t1013 to i64
+  %t1014 = ptrtoint ptr %t1015 to i64
+  %cam71 = and i64 %t1016, -4
+  %cbm72 = and i64 %t1017, -4
+  %cha73 = inttoptr i64 %cam71 to ptr
+  %clp74 = getelementptr i64, ptr %cha73, i64 0
+  %cla75 = load i64, ptr %clp74, align 8
+  %chb76 = inttoptr i64 %cbm72 to ptr
+  %clq77 = getelementptr i64, ptr %chb76, i64 0
+  %clb78 = load i64, ptr %clq77, align 8
+  %ctl79 = add i64 %cla75, %clb78
+  %chs80 = add i64 8, %ctl79
+  %cas81 = add i64 %chs80, 1
+  %t1018 = call ptr @__briev_region_malloc(i64 %cas81)
+  %t1019 = ptrtoint ptr %t1020 to i64
+  %t1021 = add i64 0, %t1022
+  %crp85 = inttoptr i64 %t1023 to ptr
+  %chp86 = bitcast ptr %crp85 to ptr
+  %cls87 = getelementptr i64, ptr %chp86, i64 0
+  store i64 %ctl79, ptr %cls87, align 8
+  %cd188 = getelementptr i8, ptr %crp85, i64 8
+  %cac89 = getelementptr i8, ptr %cha73, i64 8
+  %cds90 = bitcast ptr %cd188 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %cds90, ptr %cac89, i64 %cla75, i1 false)
+  %cd291 = add i64 8, %cla75
+  %cdr92 = getelementptr i8, ptr %crp85, i64 %cd291
+  %cbc93 = getelementptr i8, ptr %chb76, i64 8
+  %cdo94 = bitcast ptr %cdr92 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %cdo94, ptr %cbc93, i64 %clb78, i1 false)
+  %no96 = add i64 8, %ctl79
+  %cnt95 = getelementptr i8, ptr %crp85, i64 %no96
+  store i8 0, ptr %cnt95, align 1
+  %cta97 = and i64 %t1024, 2
+  %cia98 = icmp ne i64 %cta97, 0
+  br i1 %cia98, label %free_a_99, label %af_a_99
+  free_a_99:
+  %cccta100 = and i64 %t1025, -4
+  call i64 @rt_free(i64 %cccta100)
+  br label %af_a_99
+  af_a_99:
+  %ctb101 = and i64 %t1026, 2
+  %cib102 = icmp ne i64 %ctb101, 0
+  br i1 %cib102, label %free_b_103, label %af_b_103
+  free_b_103:
+  %ccctb104 = and i64 %t1027, -4
+  call i64 @rt_free(i64 %ccctb104)
+  br label %af_b_103
+  af_b_103:
+  %t1028 = bitcast ptr %crp85 to ptr
+  %t1029 = call i64 @print_str(ptr %t1030)
+  %t1031 = add i64 0, 1
+  %t1032 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 %t1033, ptr %t1034, align 8
   br label %.ssn_entry
 .ssn_entry:
-  %t1019 = load i64, ptr %any_active_4
-  %t1020 = icmp eq i64 %t1021, 0
-  br i1 %t1022, label %.end, label %.ss_main_loop
+  %t1035 = load i64, ptr %any_active_4
+  %t1036 = icmp eq i64 %t1037, 0
+  br i1 %t1038, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   call void @__briev_region_leave(ptr %briev.region.frame)

@@ -13612,6 +13612,105 @@ node go [tick < 1][tick == 1] { let r: R = outer(1); tick = 1; term; };
 }
 
 #[test]
+fn test_boxed_enum_return_delegation_does_not_return_pooled_stack_slot() {
+    let src = r#"
+enum R { Ok(Int), Err(Int) };
+defn leaf(x: Int) -> R {
+    when x < 0 { term Err(0); };
+    term Ok(x);
+};
+defn host(x: Int) -> R {
+    when x == 0 { term Ok(1); };
+    term leaf(x);
+};
+defn consumer(x: Int) -> R {
+    let r: R = host(x);
+    term match x { 0 => host(x), _ => r };
+};
+let tick: Int = 0;
+node go [tick < 1][tick == 1] { let r: R = consumer(1); tick = 1; term; };
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    crate::backend::register_types::register_typedefs(&items, &mut universe, 64).unwrap();
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("define i64 @leaf(ptr noalias align 8 %enum_out"),
+        "leaf should use the hidden sret slot"
+    );
+    assert!(
+        ir.contains("define i64 @host(i64 %arg0)"),
+        "host should keep the boxed enum return ABI"
+    );
+    let host = ir
+        .split("define i64 @host")
+        .nth(1)
+        .expect("host definition");
+    let body = host.split("\n}").next().unwrap();
+    let call = body
+        .lines()
+        .find(|line| line.contains("call i64 @leaf(ptr "))
+        .expect("host must call the sret leaf");
+    let slot = call
+        .split("call i64 @leaf(ptr ")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .map(str::trim)
+        .expect("leaf sret slot");
+    let definition = body
+        .lines()
+        .find(|line| line.trim_start().starts_with(&format!("{slot} =")))
+        .unwrap_or_else(|| panic!("missing definition for {slot}:\n{body}"));
+    assert!(
+        !definition.contains("alloca")
+            && (definition.contains("@__briev_region_malloc")
+                || definition.contains("@malloc")),
+        "boxed enum return through an sret callee must hand it heap storage; {slot} was {definition}\n{body}"
+    );
+}
+
+#[test]
+fn test_non_self_call_to_tail_recursive_sret_keeps_prefix_order() {
+    let src = r#"
+enum R { Ok(Int), Err(Int) };
+defn core(n: Int) -> R {
+    when n > 0 { term core(n - 1); };
+    term Ok(0);
+};
+defn wrapper(n: Int) -> R { term core(n); };
+let tick: Int = 0;
+node go [tick < 1][tick == 1] { let r: R = wrapper(1); tick = 1; term; };
+"#;
+    let tokens = crate::lexer::tokenize(src).unwrap();
+    let mut p = crate::parser::Parser::new(tokens, src);
+    let items = p.parse_program().unwrap();
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    crate::backend::register_types::register_typedefs(&items, &mut universe, 64).unwrap();
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("define i64 @core(ptr noalias align 8 %enum_out, ptr align 8 %hsret0"),
+        "tail-recursive sret core should receive enum_out then hoisted slot:\n{ir}"
+    );
+    let wrapper = ir
+        .split("define i64 @wrapper")
+        .nth(1)
+        .expect("wrapper definition");
+    let body = wrapper.split("\n}").next().unwrap();
+    let call = body
+        .lines()
+        .find(|line| line.contains("call i64 @core("))
+        .expect("wrapper must call core");
+    assert!(
+        call.contains("call i64 @core(ptr %enum_out, ptr %hsrt"),
+        "non-self call prefix must be state/enum_out/hoisted/args; got:\n{call}"
+    );
+}
+
+#[test]
 fn test_stateless_defn_concat_uses_malloc_when_arena_program() {
     let src = "let n: Int = 0;\n\
                defn shout(s: String) -> String {\n\
@@ -16199,4 +16298,38 @@ node go [done == false][done == true] {
         body.contains("store i32") || body.contains("store i64"),
         "the local write must still be emitted:\n{body}"
     );
+}
+
+/// 2026-12-18 (GAP-09): a function boundary must clear every local-binding
+/// cache keyed by reused `%tN` names, not just `let_bindings`. The old
+/// `emit_callable_txn` path left `let_binding_allocas` populated, so a call
+/// result bound to `%t0` was read as a stack slot (`load ptr, ptr %t0`).
+#[test]
+fn begin_function_clears_every_local_binding_cache() {
+    let mut fun = FunctionContext::new();
+    fun.let_bindings.insert("x".into(), "%t0".into());
+    fun.let_binding_allocas.insert("%t0".into());
+    fun.param_slots.insert("p".into(), "%p0".into());
+    fun.reassigned_lets.insert("x".into(), None);
+    fun.sret_call_slots.insert("r".into(), "%esrt0".into());
+    fun.enum_inline_slots.insert("e".into(), "%einl0".into());
+    fun.tail_param_slots.push(("%t0".into(), "i64".into()));
+    fun.volatile_locals.insert("v".into());
+    fun.swan_song_locals.insert("s".into());
+    fun.pending_cleanup.push(Statement::Break);
+    fun.in_callable_txn = true;
+
+    fun.begin_function();
+
+    assert!(fun.let_bindings.is_empty());
+    assert!(fun.let_binding_allocas.is_empty());
+    assert!(fun.param_slots.is_empty());
+    assert!(fun.reassigned_lets.is_empty());
+    assert!(fun.sret_call_slots.is_empty());
+    assert!(fun.enum_inline_slots.is_empty());
+    assert!(fun.tail_param_slots.is_empty());
+    assert!(fun.volatile_locals.is_empty());
+    assert!(fun.swan_song_locals.is_empty());
+    assert!(fun.pending_cleanup.is_empty());
+    assert!(!fun.in_callable_txn);
 }

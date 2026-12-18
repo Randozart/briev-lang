@@ -4677,6 +4677,38 @@ pub(crate) fn emit_let_statement(
             })
         }
     };
+    // 2026-12-18: SPEC §17.2 distinguishes a bare literal expression
+    // (`Static`, not yours to free) from a bound local (`HeapGrowable`). The
+    // binding coerces the immutable constant into an owned heap copy via the
+    // same [len][bytes] copy door as Data→String; record Malloc so
+    // ::StorageClass, Free# and the ownership pass agree on that allocation.
+    // The bound copy is fresh for HIR ownership just like fresh_string().
+    let string_literal_rhs = match expr {
+        Some(crate::ast::Expr::Quoted(_)) => true,
+        Some(crate::ast::Expr::TaggedQuotedLiteral(_, prefix)) => prefix != "b",
+        _ => false,
+    };
+    if string_literal_rhs
+        && backend.is_string_operand(&val.ty)
+        && !backend.fun.reassigned_lets.contains_key(name)
+    {
+        let copied = backend.fun.gen_reg();
+        writeln!(
+            out,
+            "{}{} = call ptr @briev_bits_to_str(ptr {}) ; briev.owned_return",
+            indent, copied, val.name
+        )
+        .ok();
+        backend.fun.record_value_width(copied.clone(), "ptr");
+        backend
+            .fun
+            .alloc_strategies
+            .insert(copied.clone(), crate::backend::llvm::AllocStrategy::Malloc);
+        val = crate::backend::llvm::TypedRegister {
+            name: copied,
+            ty: val.ty.clone(),
+        };
+    }
     backend.fun.enum_construct_slot = None;
     backend.fun.sret_call_slot = None;
     backend.fun.object_sret_call_slot = None;

@@ -4348,17 +4348,17 @@ define i64 @make(ptr noalias align 8 %enum_out, i64 %arg0) local_unnamed_addr #2
 define void @txn_entry(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #211 alwaysinline {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
+  %esrt47 = alloca i64, i64 2
   %t4086 = load i1, ptr @briev_begin_entry
   %t4087 = zext i1 %t4088 to i8
-  %pi49 = trunc i8 %t4089 to i1
-  br i1 %pi49, label %ps51, label %pp50
-  pp50:
+  %pi50 = trunc i8 %t4089 to i1
+  br i1 %pi50, label %ps52, label %pp51
+  pp51:
     unreachable
-  ps51:
-  call void @llvm.assume(i1 %pi49)
+  ps52:
+  call void @llvm.assume(i1 %pi50)
   %t4090 = add i64 0, 1
-  %esrt54 = alloca i64, i64 2
-  %t4091 = call i64 @make(ptr %esrt54, i64 %t4092)
+  %t4091 = call i64 @make(ptr %esrt47, i64 %t4092)
   %t4093 = inttoptr i64 %t4094 to ptr
   %t4095 = getelementptr i64, ptr %t4096, i64 0
   %t4097 = load i64, ptr %t4098

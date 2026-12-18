@@ -1577,6 +1577,11 @@ pub struct FunctionContext {
     pub item_return_type: Option<crate::ast::Type>,
     /// Caller slots for enum-returning sret calls bound to local lets.
     pub sret_call_slots: HashMap<String, String>,
+    /// Entry-block result slots for all sret call sites in the current
+    /// function, grouped by callee. Resolved in emission order so nested and
+    /// loop-local sret calls cannot ratchet the wasm stack pointer.
+    pub sret_entry_slots: HashMap<String, Vec<String>>,
+    pub sret_entry_next: HashMap<String, usize>,
     /// Active slot while marshaling one eligible sret call.
     pub sret_call_slot: Option<String>,
     /// Hidden hoisted sret slot parameter for the current tail-recursive
@@ -1971,7 +1976,8 @@ impl FunctionContext {
     }
 
     /// Reset function state for a body boundary: the register counter, the
-    /// `within` counter, and the body epoch move together.
+    /// `within` counter, all per-function local/lowering caches, and the body
+    /// epoch move together.
     ///
     /// 2026-11-29: a FUNCTION boundary also clears the width channel. A register
     /// name is reused at every function, so a fact recorded by a previous
@@ -1988,7 +1994,10 @@ impl FunctionContext {
         // declares `approx` re-licenses its own float arithmetic below.
         self.float_licence = FloatLicence::Precise;
         self.callable_float_licence = FloatLicence::Precise;
-        self.value_llvm_ty.clear();
+        // A function boundary is also a local-binding boundary: every emitter
+        // that starts a new LLVM function gets the same clean slate, so no
+        // map keyed by `%tN` can leak into the next body (GAP-09).
+        self.clear_locals();
         self.begin_epoch();
     }
 
@@ -2062,6 +2071,8 @@ impl FunctionContext {
             expected_struct_type: None,
             item_return_type: None,
             sret_call_slots: HashMap::new(),
+            sret_entry_slots: HashMap::new(),
+            sret_entry_next: HashMap::new(),
             sret_call_slot: None,
             object_sret_call_slot: None,
             destination_owner: None,
@@ -2200,10 +2211,29 @@ impl FunctionContext {
         self.native_parameter_slots.clear();
     }
 
-    /// Clear all local variable bindings (used at function entry).
+    /// Clear all per-function binding, local, and lowering state.
+    ///
+    /// Called at true function/body boundaries and at the emission-pass
+    /// boundary where the same body is replayed.  Every map keyed by a
+    /// per-function register name or local binding must be cleared here:
+    /// register numbering restarts at `%t0`, so a stale `let_binding_allocas`
+    /// entry makes the next function read a call result through `load ptr`
+    /// (GAP-09).  Module/context fields (txn_name, destination_owner,
+    /// item_post, float licences, state_reg_name) are owned by the caller and
+    /// are deliberately preserved.
     pub fn clear_locals(&mut self) {
+        self.current_loop_engine = None;
         self.counted_txn_term_publication = false;
         self.clear_local_bindings();
+        self.param_slots.clear();
+        self.ssa_state_reg = None;
+        self.arena_slots = None;
+        self.field_prealloc_info.clear();
+        self.in_callable_txn = false;
+        self.in_inline_member = false;
+        self.inline_member_exit = None;
+        self.main_body = false;
+        self.reassigned_lets.clear();
         self.let_binding_types.clear();
         self.let_original_types.clear();
         self.boxed_scalar_regs.clear();
@@ -2214,6 +2244,12 @@ impl FunctionContext {
         self.plain_ptr = None;
         self.effect_carry = false;
         self.volatile_raw_ptr_params = false;
+        self.match_arm_return_struct = false;
+        self.self_binding = None;
+        self.current_dyn_collection = None;
+        self.dyn_boxed_bindings.clear();
+        self.self_prefix = None;
+        self.enum_inline_slots.clear();
         self.enum_construct_slot = None;
         self.enum_out_slot = None;
         self.enum_out_type = None;
@@ -2226,6 +2262,9 @@ impl FunctionContext {
         self.expected_enum_type = None;
         self.expected_struct_type = None;
         self.item_return_type = None;
+        self.sret_call_slots.clear();
+        self.sret_entry_slots.clear();
+        self.sret_entry_next.clear();
         self.sret_call_slot = None;
         self.hoisted_sret_params.clear();
         self.tail_loop_fn = None;
@@ -2240,6 +2279,44 @@ impl FunctionContext {
         self.pending_struct_allocas.clear();
         self.defer_struct_allocas = false;
         self.foreach_break_labels.clear();
+        self.defer_bodies.clear();
+        self.pending_post_hoist.clear();
+        self.swan_song_locals.clear();
+        self.needs_state_stores_in_body = false;
+        self.parallel_safe_body = false;
+        self.counter_field_name = None;
+        self.parallel_safe_exempt_fields.clear();
+        self.done_needs_fields.clear();
+        self.pending_phi_native_backedge.clear();
+        self.volatile_read = false;
+        self.volatile_locals.clear();
+        self.member_result = None;
+        self.closure_lets.clear();
+        self.rotation_fields.clear();
+        self.active_vector_groups.clear();
+        self.field_to_phi.clear();
+        self.field_to_lane.clear();
+        self.vector_phi_current.clear();
+        self.chimera_map.clear();
+        self.expr_dedup_cache.clear();
+        self.alloc_strategies.clear();
+        self.ssa_old_int_regs.clear();
+        self.ssa_old_float_regs.clear();
+        self.pending_phi_backedge.clear();
+        self.phi_field_regs.clear();
+        self.backedge_field_regs.clear();
+        self.used_phi_loop = false;
+        self.loop_exit_label = None;
+        self.phi_induction_reg = None;
+        self.fat_ptrs.clear();
+        self.pending_cleanup.clear();
+        self.pending_float_width = None;
+        self.last_expr_reg = None;
+        self.last_expr_ty = None;
+        self.callable_txn_result = None;
+        self.callable_txn_post_label = None;
+        self.convergence_target = None;
+        self.void_txn_abort_label = None;
         self.reg_float_cache.clear();
         self.reg_type_cache.clear();
         // 2026-08-18 (Phase E, BUGS.md SSA-main destructure): last_val_temps

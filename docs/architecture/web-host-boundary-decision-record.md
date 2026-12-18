@@ -414,3 +414,22 @@ through `std/web/time.bv`. Briev keeps the phase, coalesces late releases
 and cancels pending wakes on Pause. The clock wraps after roughly 24.9 days,
 so successive observations during replay must be less than one wrap apart.
 Replay timing and the frame that evaluates the alarm are independent.
+
+## 2026-12-18 — webstack persistence-gap amendment
+
+Three web-host persistence defects found while integrating AssemBLOCK
+SAVE-002 are fixed at the compiler boundary rather than in application
+workarounds:
+
+- `.rbv` prelude-web casts now parse `String → Int` against the target `Int`
+  width (`cast_portable`), not truncated 64-bit constants.
+- The iterative `std/json` parser now lowers `json_parse_core` to a loop and
+  hoists nested/loop-local sret result slots to the entry block.
+- Webstack function boundaries reset all per-function local/lowering caches,
+  and decoded enum/struct payloads record their emitted word width before
+  call marshaling; callable-txn conditional writes and match-tail struct
+  returns now match native semantics.
+
+The module-namespace limitation for identically named non-exported helpers
+remains a separate scoping change; application-level names must still avoid
+cross-module collisions until internal symbols are qualified.

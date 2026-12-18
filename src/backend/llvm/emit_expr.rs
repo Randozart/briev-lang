@@ -9419,6 +9419,25 @@ impl LlvmBackend {
         } else {
             raw.to_string()
         };
+        // 2026-12-18 (GAP-09): every decoded payload producer records the
+        // width it ACTUALLY emitted. A static-struct/object/enum payload is a
+        // boxed i64 handle even though llvm_type(struct) is "ptr"; leaving the
+        // channel empty made a immediately-following stateless call marshal
+        // the raw i64 as `ptr`.
+        let width = if self.is_string_operand(member_ty) || self.is_blob_operand(member_ty) {
+            "ptr"
+        } else if llvm_ty == "double" {
+            "double"
+        } else if llvm_ty == "float" {
+            "float"
+        } else if llvm_ty == "i32" || self.is_protocol_member(member_ty, "Char") {
+            "i32"
+        } else if llvm_ty == "i8" || self.is_protocol_member(member_ty, "Bool") {
+            "i8"
+        } else {
+            BOXED_WORD
+        };
+        self.fun.record_value_width(name.clone(), width.to_string());
         TypedRegister {
             name,
             ty: member_ty.clone(),
@@ -10145,6 +10164,13 @@ impl LlvmBackend {
                 })
                 .collect::<Option<Vec<_>>>()?
         };
+        // 2026-12-18 (GAP-09): argument expressions have finished emitting.
+        // Harvest their widths once, before either call-marshaling branch.
+        // The stateful branch used to harvest inside its per-argument loop,
+        // while the stateless branch relied on unrelated intervening statements
+        // to populate the channel; a match-bound struct payload then reached a
+        // stateless call as `call i32 @useS(ptr %t)` with %t defined i64.
+        self.harvest_emitted_widths(out);
         // 2026-10-13 (static trait-constrained generics, SPEC §8.6, S6-M2):
         // a trait-bounded generic defn (`bump_twice<T: Counter>`) is emitted
         // ONCE type-erased, so inside its body `this: T` and a trait call on
@@ -10461,18 +10487,24 @@ impl LlvmBackend {
                 return slot.clone();
             }
         }
+        // 2026-12-18: a BOXED enum-returning function that returns an
+        // sret callee must return a heap box, not a pointer into its own
+        // frame. This escape check must precede entry-slot pooling:
+        // otherwise the pooled alloca becomes the returned handle and
+        // dangles after return (host_ipv4 -> parse_dotted_quad in the HTTP
+        // client). Sret functions use %enum_out above.
+        if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
+            let slot = self.fun.next_reg_with_prefix("esrt");
+            let words = self.enum_image_words_for_defn(name);
+            writeln!(out, "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})", words * 8).ok();
+            return slot;
+        }
+        if let Some(slot) = self.take_sret_entry_slot(name) {
+            return slot;
+        }
         let slot = self.fun.next_reg_with_prefix("esrt");
         let words = self.enum_image_words_for_defn(name);
-        // 2026-10-25: a BOXED enum-returning function that returns
-        // an sret callee must return a heap box, not a pointer into
-        // its own frame. The slot becomes the returned handle; an
-        // alloca here dangled after return (JSON parse_number via
-        // json_value_depth). Sret functions use %enum_out above.
-        if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
-            writeln!(out, "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})", words * 8).ok();
-        } else {
-            writeln!(out, "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}").ok();
-        }
+        writeln!(out, "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}").ok();
         slot
     }
 
@@ -10504,90 +10536,25 @@ impl LlvmBackend {
         let takes_plain = is_defn && self.plain_context_active() && self.ctx.defn_takes_plain(name);
         let takes_sret = is_defn && self.ctx.defn_sret.contains(name);
         let takes_object_sret = is_defn && self.ctx.defn_object_sret.contains(name);
-        // 2026-10-21 (TCO-safe sret): hoisted slots are a separate hidden
-        // prefix and apply even when the recursive defn needs no state/plain/
-        // sret parameter.
-        if let Some(callees) = self.ctx.defn_hoisted_sret.get(name) {
-            let self_call = self.fun.tail_loop_fn.as_deref() == Some(name);
-            for callee in callees {
-                let slot = if self_call {
-                    self.fun
-                        .hoisted_sret_params
-                        .get(callee)
-                        .cloned()
-                        .unwrap_or_else(|| "%hsret0".to_string())
-                } else {
-                    let s = self.fun.next_reg_with_prefix("hsrt");
-                    let words = self.enum_image_words_for_defn(callee);
-                    writeln!(out, "{}{} = alloca i64, i64 {}", indent, s, words).ok();
-                    s
-                };
-                call_args.push(format!("ptr {}", slot));
-            }
-        }
-        // 2026-10-21 (nested carrier slots): loop-carried inline nested state
-        // uses caller/recursive stable storage. At the ownership boundary,
-        // copy the temporary nested image into the carrier; unchanged carrier
-        // args pass the carrier directly.
-        let mut carrier_replace: std::collections::HashSet<usize> =
-            std::collections::HashSet::new();
-        let self_call_carrier_replace = self.fun.tail_loop_fn.as_deref() == Some(name);
+        let hoisted = self.ctx.defn_hoisted_sret.get(name).cloned();
         let carriers = self
             .ctx
             .generalized_destination_ownership
             .recursive_carrier_obligations(name);
-        if !carriers.is_empty() {
-            let self_call = self_call_carrier_replace;
-            for carrier in &carriers {
-                let Some(arg) = arg_regs.get(carrier.param_index) else {
-                    continue;
-                };
-                if !self_call {
-                    let words = self
-                        .ctx
-                        .defn_params
-                        .get(name)
-                        .and_then(|tys| tys.get(carrier.param_index))
-                        .map(|ty| self.enum_image_words(Some(ty)))
-                        .unwrap_or(2);
-                    let slot = self.fun.gen_reg();
-                    writeln!(out, "{}{} = alloca i64, i64 {}", indent, slot, words).ok();
-                    call_args.push(format!("ptr {}", slot));
-                    continue;
-                }
-                let Some(hidden) = self.fun.carrier_params.get(&carrier.param_index).cloned()
-                else {
-                    continue;
-                };
-                let original = format!("%arg{}", carrier.param_index);
-                if arg.name == original {
-                    call_args.push(format!("ptr {}", hidden));
-                    carrier_replace.insert(carrier.param_index);
-                    continue;
-                }
-                let words = self
-                    .ctx
-                    .defn_params
-                    .get(name)
-                    .and_then(|tys| tys.get(carrier.param_index))
-                    .map(|ty| self.enum_image_words(Some(ty)))
-                    .unwrap_or(2);
-                let src = self.fun.gen_reg();
-                self.inttoptr_word(out, indent, &src, &arg.name);
-                self.emit_word_image_copy(
-                    out,
-                    indent,
-                    WordImageCopy {
-                        source: &src,
-                        destination: &hidden,
-                        words,
-                    },
-                );
-                call_args.push(format!("ptr {}", hidden));
-                carrier_replace.insert(carrier.param_index);
-            }
-        }
-        if takes_state || takes_plain || takes_sret || takes_object_sret {
+        let mut carrier_replace: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
+        let has_hidden = takes_state
+            || takes_plain
+            || takes_sret
+            || takes_object_sret
+            || hoisted.is_some()
+            || !carriers.is_empty();
+        if has_hidden {
+            // The call prefix must match emit_definition's signature order:
+            // state, plain, enum_out, object_out, hoisted sret slots, carriers,
+            // then the user parameters. Hoisted slots used to be appended
+            // before state, so a non-self call to a tail-recursive sret defn
+            // shifted every argument and wrote its enum result through %state.
             if takes_state {
                 call_args.push("ptr %state".to_string());
             }
@@ -10595,18 +10562,99 @@ impl LlvmBackend {
                 let p = self.emit_plain_ptr_value(out, indent);
                 call_args.push(format!("ptr {}", p));
             }
-            if takes_object_sret {
-                let slot = self.fun.object_sret_call_slot.clone().unwrap_or_else(|| {
-                    let slot = self.fun.next_reg_with_prefix("osrt");
-                    let bytes = self.object_image_bytes_for_defn(name);
-                    writeln!(out, "{}{} = alloca i8, i64 {}", indent, slot, bytes).ok();
-                    slot
-                });
-                call_args.push(format!("ptr {}", slot));
-            }
             if takes_sret {
                 let slot = self.resolve_sret_destination(name, out, indent);
                 call_args.push(format!("ptr {}", slot));
+            }
+            if takes_object_sret {
+                let slot = self
+                    .fun
+                    .object_sret_call_slot
+                    .clone()
+                    .or_else(|| self.take_sret_entry_slot(name))
+                    .unwrap_or_else(|| {
+                        let slot = self.fun.next_reg_with_prefix("osrt");
+                        let bytes = self.object_image_bytes_for_defn(name);
+                        writeln!(out, "{}{} = alloca i8, i64 {}", indent, slot, bytes).ok();
+                        slot
+                    });
+                call_args.push(format!("ptr {}", slot));
+            }
+            // 2026-10-21 (TCO-safe sret): hoisted slots are a separate hidden
+            // prefix and apply even when the recursive defn needs no
+            // state/plain/sret parameter.
+            if let Some(callees) = hoisted.as_ref() {
+                let self_call = self.fun.tail_loop_fn.as_deref() == Some(name);
+                for callee in callees {
+                    let slot = if self_call {
+                        self.fun
+                            .hoisted_sret_params
+                            .get(callee)
+                            .cloned()
+                            .unwrap_or_else(|| "%hsret0".to_string())
+                    } else {
+                        let s = self.fun.next_reg_with_prefix("hsrt");
+                        let words = self.enum_image_words_for_defn(callee);
+                        writeln!(out, "{}{} = alloca i64, i64 {}", indent, s, words).ok();
+                        s
+                    };
+                    call_args.push(format!("ptr {}", slot));
+                }
+            }
+            // 2026-10-21 (nested carrier slots): loop-carried inline nested
+            // state uses caller/recursive stable storage. At the ownership
+            // boundary, copy the temporary nested image into the carrier;
+            // unchanged carrier args pass the carrier directly.
+            if !carriers.is_empty() {
+                let self_call = self.fun.tail_loop_fn.as_deref() == Some(name);
+                for carrier in &carriers {
+                    let Some(arg) = arg_regs.get(carrier.param_index) else {
+                        continue;
+                    };
+                    if !self_call {
+                        let words = self
+                            .ctx
+                            .defn_params
+                            .get(name)
+                            .and_then(|tys| tys.get(carrier.param_index))
+                            .map(|ty| self.enum_image_words(Some(ty)))
+                            .unwrap_or(2);
+                        let slot = self.fun.gen_reg();
+                        writeln!(out, "{}{} = alloca i64, i64 {}", indent, slot, words).ok();
+                        call_args.push(format!("ptr {}", slot));
+                        continue;
+                    }
+                    let Some(hidden) = self.fun.carrier_params.get(&carrier.param_index).cloned()
+                    else {
+                        continue;
+                    };
+                    let original = format!("%arg{}", carrier.param_index);
+                    if arg.name == original {
+                        call_args.push(format!("ptr {}", hidden));
+                        carrier_replace.insert(carrier.param_index);
+                        continue;
+                    }
+                    let words = self
+                        .ctx
+                        .defn_params
+                        .get(name)
+                        .and_then(|tys| tys.get(carrier.param_index))
+                        .map(|ty| self.enum_image_words(Some(ty)))
+                        .unwrap_or(2);
+                    let src = self.fun.gen_reg();
+                    self.inttoptr_word(out, indent, &src, &arg.name);
+                    self.emit_word_image_copy(
+                        out,
+                        indent,
+                        WordImageCopy {
+                            source: &src,
+                            destination: &hidden,
+                            words,
+                        },
+                    );
+                    call_args.push(format!("ptr {}", hidden));
+                    carrier_replace.insert(carrier.param_index);
+                }
             }
             let param_tys = defn_param_tys.as_ref().unwrap();
             for (i, reg) in arg_regs.iter().enumerate() {
@@ -10773,8 +10821,9 @@ impl LlvmBackend {
                 let actual_ty = self
                     .fun
                     .value_llvm_ty
-                    .get(&reg.name)
+                    .get_current(&reg.name)
                     .cloned()
+                    .or_else(|| self.fun.value_llvm_ty.get(&reg.name).cloned())
                     .unwrap_or_else(|| self.llvm_type(&reg.ty));
                 let expected_ty = defn_param_tys
                     .as_ref()
@@ -10784,7 +10833,7 @@ impl LlvmBackend {
                 let reg_is_ptr = self
                     .fun
                     .value_llvm_ty
-                    .get(&reg.name)
+                    .get_current(&reg.name)
                     .map(|w| w == "ptr")
                     .unwrap_or(false);
                 // 2026-11-22 (issues #153/#154/#155): see the defn-path arm

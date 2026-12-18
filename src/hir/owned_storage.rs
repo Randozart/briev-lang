@@ -407,6 +407,7 @@ fn insert_releases_with_report(
         }
         let mut locals = HashSet::new();
         collect_let_names(&callable.body.statements, &mut locals);
+        let reassigned = assigned_names(&callable.body.statements);
         let mut owned: HashMap<String, OwnKind> = HashMap::new();
         let mut fresh_vars: HashMap<String, bool> = HashMap::new();
         for param in &callable.params {
@@ -427,6 +428,7 @@ fn insert_releases_with_report(
             param_aliases: &param_aliases,
             fixed_tail: &fixed_tail,
             locals: &locals,
+            reassigned: &reassigned,
             next,
             function: callable.name.clone(),
             events: &mut events,
@@ -1955,6 +1957,53 @@ fn is_fresh_rhs(e: &HirExpr, vars: &HashMap<String, bool>, ctx: &FreshCtx<'_>) -
     !matches!(e.kind, HirExprKind::Identifier(_)) && is_fresh(e, vars, ctx)
 }
 
+/// A String-typed `let s: String = "literal"` is coerced to an owned heap copy
+/// by the emitter (SPEC §17.2), so it is fresh for ownership/release purposes
+/// exactly like `fresh_string("literal")`. A bare Bytes literal remains Static
+/// everywhere else; Blob literals (`b"..."`) are not String owners.
+fn is_bound_string_literal(e: &HirExpr, declared: Option<&Type>) -> bool {
+    matches!(e.kind, HirExprKind::Literal(HirLiteral::Bytes(_)))
+        && (declared.is_some_and(is_string_abi) || e.ty.as_ref().is_some_and(is_string_abi))
+}
+
+/// Every local name written by an assignment anywhere in this callable.
+fn assigned_names(stmts: &[HirStmt]) -> HashSet<String> {
+    fn walk(stmts: &[HirStmt], out: &mut HashSet<String>) {
+        for s in stmts {
+            match &s.kind {
+                HirStmtKind::Assign(lhs, _) => {
+                    if let HirExprKind::Identifier(name) = &lhs.kind {
+                        out.insert(name.clone());
+                    }
+                }
+                HirStmtKind::ArrowAssign {
+                    target: Some(target),
+                    ..
+                } => {
+                    if let HirExprKind::Identifier(name) = &target.kind {
+                        out.insert(name.clone());
+                    }
+                }
+                HirStmtKind::Guarded(_, b)
+                | HirStmtKind::Block(b)
+                | HirStmtKind::SyncBlock(b)
+                | HirStmtKind::Mutex(b)
+                | HirStmtKind::Defer(b) => walk(b, out),
+                HirStmtKind::Foreach { body, .. } => walk(body, out),
+                HirStmtKind::Match { arms, .. } => {
+                    for a in arms {
+                        walk(&a.body, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    walk(stmts, &mut out);
+    out
+}
+
 fn string_expr(e: &HirExpr, fresh: &HashSet<String>) -> bool {
     // 2026-11-13: a call whose callable is in the fresh set returns fresh
     // String storage (digits_of_int recursion, concat chains).
@@ -2131,6 +2180,11 @@ struct Pass<'a> {
     /// still a real leak and keeps its census event.
     fixed_tail: &'a [OwnedTailParam],
     locals: &'a HashSet<String>,
+    /// Names assigned anywhere in this callable. A mutable `let text: String
+    /// = ""` keeps its static literal initializer; an immutable binding is
+    /// coerced to an owned heap copy by the emitter, so only immutable
+    /// initializers are fresh owners.
+    reassigned: &'a HashSet<String>,
     next: u32,
     function: String,
     events: &'a mut Vec<OwnedEvent>,
@@ -2279,7 +2333,7 @@ fn rewrite_list(
                     .or(e.ty.as_ref())
                     .and_then(|t| kind_of(t, ctx.shapes));
                 let fresh = carries
-                    && is_fresh_rhs(
+                    && (is_fresh_rhs(
                         e,
                         fresh_vars,
                         &FreshCtx {
@@ -2289,7 +2343,8 @@ fn rewrite_list(
                             ok: ctx.ok_fresh,
                             freed: &fn_freed,
                         },
-                    );
+                    ) || (!ctx.reassigned.contains(name)
+                        && is_bound_string_literal(e, ty.as_ref())));
                 if carries {
                     fresh_vars.insert(name.clone(), fresh);
                 }

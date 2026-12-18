@@ -98,6 +98,7 @@ fn has_cleanup_or_boundary(stmts: &[Statement]) -> bool {
         | Statement::SyncBlock(body)
         | Statement::Mutex(body)
         | Statement::Foreach { body, .. } => has_cleanup_or_boundary(body),
+        Statement::Match { arms, .. } => arms.iter().any(|arm| has_cleanup_or_boundary(&arm.body)),
         _ => false,
     });
     if bad {
@@ -130,6 +131,14 @@ fn collect_tail_self_calls(body: &[Statement], name: &str, out: &mut Vec<Vec<Exp
             Statement::Guarded(_, inner) | Statement::Block(inner) => {
                 collect_tail_self_calls(inner, name, out);
             }
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    collect_tail_self_calls(&arm.body, name, out);
+                }
+            }
+            Statement::Expression(e) => {
+                collect_tail_self_calls_statement_expr(e, name, out);
+            }
             _ => {}
         }
     }
@@ -143,15 +152,56 @@ fn collect_tail_self_calls_expr(expr: &Expr, name: &str, out: &mut Vec<Vec<Expr>
                 collect_tail_self_calls_expr(&arm.body, name, out);
             }
         }
-        Expr::Block(stmts) => {
-            for stmt in stmts.iter().rev() {
-                match stmt {
-                    Statement::Term(Some(e)) | Statement::Tail(e) | Statement::Expression(e) => {
-                        collect_tail_self_calls_expr(e, name, out);
-                        break;
-                    }
-                    _ => {}
+        Expr::Block(stmts) => collect_tail_self_calls_block(stmts, name, out),
+        _ => {}
+    }
+}
+
+// Every exit path of an expression block is a tail position: guarded
+// `term self(...)` branches, statement-level matches, nested blocks, and the
+// block's final bare expression. Scanning only the last statement missed
+// earlier exit branches (the JSON parser's match arms expose this).
+fn collect_tail_self_calls_block(stmts: &[Statement], name: &str, out: &mut Vec<Vec<Expr>>) {
+    for (index, stmt) in stmts.iter().enumerate() {
+        match stmt {
+            Statement::Term(Some(e)) | Statement::Tail(e) => {
+                collect_tail_self_calls_expr(e, name, out);
+            }
+            Statement::Guarded(_, inner) | Statement::Block(inner) => {
+                collect_tail_self_calls(inner, name, out);
+            }
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    collect_tail_self_calls(&arm.body, name, out);
                 }
+            }
+            Statement::Expression(e) if index + 1 == stmts.len() => {
+                collect_tail_self_calls_expr(e, name, out);
+            }
+            Statement::Expression(e) => {
+                collect_tail_self_calls_statement_expr(e, name, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+// A match/if statement is lowered as `Statement::Expression(Expr::Match/If)`
+// (SPEC §11.3). Its arms may contain explicit `term` exits even though the
+// statement itself is not the block's final value. Count only those explicit
+// exits here — a bare arm value is discarded at statement position.
+fn collect_tail_self_calls_statement_expr(expr: &Expr, name: &str, out: &mut Vec<Vec<Expr>>) {
+    match expr {
+        Expr::Block(stmts) => collect_tail_self_calls(stmts, name, out),
+        Expr::If(_, then_branch, else_branch) => {
+            collect_tail_self_calls_statement_expr(then_branch, name, out);
+            if let Some(else_branch) = else_branch {
+                collect_tail_self_calls_statement_expr(else_branch, name, out);
+            }
+        }
+        Expr::Match(_, arms) => {
+            for arm in arms {
+                collect_tail_self_calls_statement_expr(&arm.body, name, out);
             }
         }
         _ => {}
@@ -198,6 +248,15 @@ fn tail_calls_in_body(body: &[Statement], name: &str) -> usize {
             Statement::Guarded(_, inner) | Statement::Block(inner) => {
                 total += tail_calls_in_body(inner, name);
             }
+            Statement::Match { arms, .. } => {
+                total += arms
+                    .iter()
+                    .map(|arm| tail_calls_in_body(&arm.body, name))
+                    .sum::<usize>();
+            }
+            Statement::Expression(e) => {
+                total += tail_calls_in_statement_expr(e, name);
+            }
             _ => {}
         }
     }
@@ -217,15 +276,49 @@ fn tail_calls_in_expr(expr: &Expr, name: &str) -> usize {
 }
 
 fn tail_calls_in_block(stmts: &[Statement], name: &str) -> usize {
-    for stmt in stmts.iter().rev() {
+    let mut total = 0;
+    for (index, stmt) in stmts.iter().enumerate() {
         match stmt {
-            Statement::Term(Some(e)) | Statement::Tail(e) | Statement::Expression(e) => {
-                return tail_calls_in_expr(e, name);
+            Statement::Term(Some(e)) | Statement::Tail(e) => {
+                total += tail_calls_in_expr(e, name);
+            }
+            Statement::Guarded(_, inner) | Statement::Block(inner) => {
+                total += tail_calls_in_body(inner, name);
+            }
+            Statement::Match { arms, .. } => {
+                total += arms
+                    .iter()
+                    .map(|arm| tail_calls_in_body(&arm.body, name))
+                    .sum::<usize>();
+            }
+            Statement::Expression(e) if index + 1 == stmts.len() => {
+                total += tail_calls_in_expr(e, name);
+            }
+            Statement::Expression(e) => {
+                total += tail_calls_in_statement_expr(e, name);
             }
             _ => {}
         }
     }
-    0
+    total
+}
+
+fn tail_calls_in_statement_expr(expr: &Expr, name: &str) -> usize {
+    match expr {
+        Expr::Block(stmts) => tail_calls_in_body(stmts, name),
+        Expr::If(_, then_branch, else_branch) => {
+            tail_calls_in_statement_expr(then_branch, name)
+                + else_branch
+                    .as_ref()
+                    .map(|e| tail_calls_in_statement_expr(e, name))
+                    .unwrap_or(0)
+        }
+        Expr::Match(_, arms) => arms
+            .iter()
+            .map(|arm| tail_calls_in_statement_expr(&arm.body, name))
+            .sum(),
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
@@ -304,6 +397,28 @@ mod tests {
         );
         let plan = build_tail_loop_plan(&items);
         assert!(!plan.is_lowerable("f"));
+    }
+
+    #[test]
+    fn statement_match_tail_recursion_is_loop_lowerable() {
+        let items = parse(
+            "enum E { A, B };\n\
+             defn f(n: Int) -> Int { when n <= 0 { term 0; }; let e: E = B(); match e { A => { term 99; }, B => { term f(n - 1); }, }; };\n",
+        );
+        let tail = build_tail_recursion_plan(&items);
+        assert_eq!(tail.class("f"), TailRecursionClass::TailRecursive);
+        assert!(build_tail_loop_plan(&items).is_lowerable("f"));
+    }
+
+    #[test]
+    fn guarded_statement_match_tail_recursion_is_loop_lowerable() {
+        let items = parse(
+            "enum E { A, B };\n\
+             defn f(n: Int) -> Int { when n <= 0 { term 0; }; when n > 0 { let e: E = B(); match e { A => { term 99; }, B => { term f(n - 1); }, }; }; term 1; };\n",
+        );
+        let tail = build_tail_recursion_plan(&items);
+        assert_eq!(tail.class("f"), TailRecursionClass::TailRecursive);
+        assert!(build_tail_loop_plan(&items).is_lowerable("f"));
     }
 
     #[test]

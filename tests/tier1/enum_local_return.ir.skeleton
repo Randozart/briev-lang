@@ -4339,8 +4339,8 @@ define i64 @forward_result(ptr noalias align 8 %enum_out, i64 %arg0) local_unnam
 
 define i64 @forward_again(ptr noalias align 8 %enum_out, i64 %arg0) local_unnamed_addr #212 {
   entry:
-  %esrt2 = alloca i64, i64 2
-  %t4078 = call i64 @forward_result(ptr %esrt2, i64 %arg0)
+  %esrt0 = alloca i64, i64 2
+  %t4078 = call i64 @forward_result(ptr %esrt0, i64 %arg0)
   %t4079 = ptrtoint ptr %enum_out to i64
   %t4080 = icmp eq i64 %t4081, %t4082
   br i1 %t4083, label %ret_same_6, label %ret_copy_7
@@ -4420,27 +4420,28 @@ define i64 @nested_result(ptr noalias align 8 %enum_out, i64 %arg0) local_unname
 define void @txn_run(ptr noundef dereferenceable(16) noalias nocapture align 8 %state) local_unnamed_addr #215 alwaysinline {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
+  %esrt30 = alloca i64, i64 2
+  %esrt31 = alloca i64, i64 2
+  %esrt32 = alloca i64, i64 2
+  %esrt33 = alloca i64, i64 3
   %t4165 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
   %t4166 = load i64, ptr %t4167, align 8
   %t4168 = add i64 0, 1
   %t4169 = icmp slt i64 %t4170, %t4171
   %t4172 = zext i1 %t4173 to i8
-  %pi36 = trunc i8 %t4174 to i1
-  br i1 %pi36, label %ps38, label %pp37
-  pp37:
+  %pi40 = trunc i8 %t4174 to i1
+  br i1 %pi40, label %ps42, label %pp41
+  pp41:
     unreachable
-  ps38:
-  call void @llvm.assume(i1 %pi36)
+  ps42:
+  call void @llvm.assume(i1 %pi40)
   %t4175 = add i64 0, 37
-  %esrt41 = alloca i64, i64 2
-  %t4176 = call i64 @forward_again(ptr %esrt41, i64 %t4177)
+  %t4176 = call i64 @forward_again(ptr %esrt30, i64 %t4177)
   %t4178 = add i64 0, 1
   %t4179 = sub i64 0, %t4180
-  %esrt45 = alloca i64, i64 2
-  %t4181 = call i64 @forward_again(ptr %esrt45, i64 %t4182)
+  %t4181 = call i64 @forward_again(ptr %esrt31, i64 %t4182)
   %t4183 = add i64 0, 91
-  %esrt48 = alloca i64, i64 2
-  %t4184 = call i64 @forward_again(ptr %esrt48, i64 %t4185)
+  %t4184 = call i64 @forward_again(ptr %esrt32, i64 %t4185)
   %t4186 = call ptr @__briev_region_malloc(i64 16)
   %t4187 = bitcast ptr %t4188 to ptr
   %t4189 = getelementptr i64, ptr %t4190, i64 0
@@ -4454,8 +4455,7 @@ define void @txn_run(ptr noundef dereferenceable(16) noalias nocapture align 8 %
   %t4202 = call i64 @choose_result(i64 %t4203, i64 %t4204)
   %t4205 = add i64 0, 1
   %t4206 = sub i64 0, %t4207
-  %esrt64 = alloca i64, i64 3
-  %t4208 = call i64 @nested_result(ptr %esrt64, i64 %t4209)
+  %t4208 = call i64 @nested_result(ptr %esrt33, i64 %t4209)
   %t4210 = call i8 @is_ok$Int$String(i64 %t4211)
   %t4212 = icmp ne i8 %t4213, 0
   br i1 %t4214, label %logical.rhs.t77, label %logical.short.t77

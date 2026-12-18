@@ -716,3 +716,14 @@ difference the emitter should be invariant under.
 HIR carries the surface: `HirProtocol`/`HirCastEdge` (H1) and
 `HirBoundary`/`HirFromSpec` (H2). The audit (H3) counts the remaining gap
 (`cross_ops`); the destination model (H4) reads `HirBoundary` directly.
+
+### 13. Target-width String → Int parsing (2026-12-18)
+
+The portable browser cast lane (`lib/std/cast_portable.bv`) cannot use
+`I64_MAX`/`I64_MIN` as if they described the target `Int`. On webstack `Int`
+is 32-bit, so those constants truncate before the digit-limit arithmetic runs.
+The lane derives the positive limit at the target width by doubling and
+watching for signed wrap, then clamps both signs against that limit. Native
+`cast_lanes.bv` retains its 64-bit target bounds. The prelude-web selection
+(`.rbv` → `prelude-web` → `cast_portable`) is the contract exercised by the
+webstack regressions.
