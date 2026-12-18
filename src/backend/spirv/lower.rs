@@ -50,6 +50,20 @@ struct ShiftOperands<'t> {
     lid: Word,
     lty: &'t Type,
     rid: Word,
+    rty: &'t Type,
+}
+
+struct ShiftCountCtx {
+    ty_id: Word,
+    bits: u32,
+    in_range: Word,
+}
+
+struct IntCastShapes {
+    src_bits: u32,
+    src_signed: bool,
+    dst_bits: u32,
+    dst_signed: bool,
 }
 
 // Vulkan has no SequentiallyConsistent atomic/fence. A `seq` request maps to
@@ -898,25 +912,7 @@ impl<'a> FnLowerer<'a> {
     /// `cast_opcode` (float width changes → OpFConvert). Undo: delete and
     /// restore raw OpStore in Assign.
     fn coerce_value(&mut self, id: Word, src: &Type, dst: &Type) -> Result<Word, String> {
-        if self.type_id(src)? == self.type_id(dst)? {
-            return Ok(id);
-        }
-        let src_shape = self.builder.shape_of(src)?;
-        let dst_shape = self.builder.shape_of(dst)?;
-        match Self::cast_opcode(&src_shape, &dst_shape)? {
-            None => Ok(id),
-            Some(op) => {
-                let dst_ty_id = self.type_id(dst)?;
-                let res = self.builder.gen_id();
-                self.builder.emit(Instruction::new(
-                    op,
-                    Some(dst_ty_id),
-                    Some(res),
-                    vec![Operand::IdRef(id)],
-                ));
-                Ok(res)
-            }
-        }
+        self.convert_scalar(id, src, dst)
     }
 
     // ── Expressions ─────────────────────────────────────────────────────
@@ -1018,23 +1014,8 @@ impl<'a> FnLowerer<'a> {
                 if std::env::var("BRIEV_SPIRV_DEBUG").is_ok() {
                     eprintln!("[spirv-debug] cast src_ty={src_ty:?} target={target:?}");
                 }
-                let src_shape = self.builder.shape_of(&src_ty)?;
-                let dst_shape = self.builder.shape_of(target)?;
-                let op = Self::cast_opcode(&src_shape, &dst_shape)?;
-                match op {
-                    None => Ok((val, target.clone())),
-                    Some(op) => {
-                        let dst_ty_id = self.type_id(target)?;
-                        let res = self.builder.gen_id();
-                        self.builder.emit(Instruction::new(
-                            op,
-                            Some(dst_ty_id),
-                            Some(res),
-                            vec![Operand::IdRef(val)],
-                        ));
-                        Ok((res, target.clone()))
-                    }
-                }
+                let res = self.convert_scalar(val, &src_ty, target)?;
+                Ok((res, target.clone()))
             }
             // 2026-08-31 (plan abv-gpu-by-default): unary ops over the same
             // scalar surface — opcode follows the operand's shape (floats
@@ -1065,17 +1046,10 @@ impl<'a> FnLowerer<'a> {
                     (UnaryOpKind::Neg, SpirvShape::Int { signed: true, bits }) => {
                         // Zero constant OF THE OPERAND'S type — ISub operands
                         // must share the negated value's width.
-                        let zero = match bits {
-                            32 => self.builder.builder.constant_bit32(ty_id, 0),
-                            64 => self.builder.builder.constant_bit64(ty_id, 0),
-                            other => {
-                                return self.err(format!(
-                                    "negation of {}-bit int — kernels negate 32/64-bit \
-                                     values (cast the operand first)",
-                                    other
-                                ));
-                            }
-                        };
+                        if *bits == 8 {
+                            self.builder.require_int8_compute();
+                        }
+                        let zero = self.builder.int_const_of(ty_id, *bits, 0);
                         let res = self.builder.gen_id();
                         self.builder.emit(Instruction::new(
                             spirv::Op::ISub,
@@ -1099,7 +1073,10 @@ impl<'a> FnLowerer<'a> {
                         ));
                         Ok((res, Type::Bits(1)))
                     }
-                    (UnaryOpKind::BitNot, SpirvShape::Int { .. }) => {
+                    (UnaryOpKind::BitNot, SpirvShape::Int { bits, .. }) => {
+                        if *bits == 8 {
+                            self.builder.require_int8_compute();
+                        }
                         let res = self.builder.gen_id();
                         self.builder.emit(Instruction::new(
                             spirv::Op::Not,
@@ -1994,52 +1971,75 @@ impl<'a> FnLowerer<'a> {
         if float_lane {
             return self.emit_float_binop(kind, lid, lty.clone(), rid, rty.clone());
         }
-        let result_int = self.builder.lower_type(&Type::int())?;
+        if matches!(kind, And | Or) {
+            // Logical over bool operands.
+            let op = if matches!(kind, And) {
+                spirv::Op::LogicalAnd
+            } else {
+                spirv::Op::LogicalOr
+            };
+            let bool_ty = self.builder.lower_type(&Type::Bits(1))?;
+            let res = self.builder.gen_id();
+            self.builder.emit(Instruction::new(
+                op,
+                Some(bool_ty),
+                Some(res),
+                vec![Operand::IdRef(lid), Operand::IdRef(rid)],
+            ));
+            return Ok((res, Type::Bits(1)));
+        }
+        if matches!(kind, Concat) {
+            return self.err("string concat is not a kernel operation");
+        }
+        // 2026-12-18 (#281): preserve the LHS scalar width/signedness. The
+        // old unconditional i64 result made every UInt8/Int8 binary op an
+        // invalid mixed-width SPIR-V instruction. Coercion below widens or
+        // narrows only when the two operands genuinely differ.
+        let common_ty = lty.clone();
+        let shape = self.builder.shape_of(&common_ty)?;
+        if matches!(
+            shape,
+            crate::casting::graph::SpirvShape::Int { bits: 8, .. }
+        ) {
+            self.builder.require_int8_compute();
+        }
+        let unsigned = matches!(
+            shape,
+            crate::casting::graph::SpirvShape::Int { signed: false, .. }
+        );
         let op = match kind {
             Add => spirv::Op::IAdd,
             Sub => spirv::Op::ISub,
             Mul => spirv::Op::IMul,
+            Div if unsigned => spirv::Op::UDiv,
             Div => spirv::Op::SDiv,
+            Mod if unsigned => spirv::Op::UMod,
             Mod => spirv::Op::SRem,
             BitAnd => spirv::Op::BitwiseAnd,
             BitOr => spirv::Op::BitwiseOr,
             BitXor => spirv::Op::BitwiseXor,
             Shl => spirv::Op::ShiftLeftLogical,
+            Shr if unsigned => spirv::Op::ShiftRightLogical,
             Shr => spirv::Op::ShiftRightArithmetic,
+            Lt if unsigned => spirv::Op::ULessThan,
             Lt => spirv::Op::SLessThan,
+            Gt if unsigned => spirv::Op::UGreaterThan,
             Gt => spirv::Op::SGreaterThan,
+            Le if unsigned => spirv::Op::ULessThanEqual,
             Le => spirv::Op::SLessThanEqual,
+            Ge if unsigned => spirv::Op::UGreaterThanEqual,
             Ge => spirv::Op::SGreaterThanEqual,
             Eq => spirv::Op::IEqual,
             Neq => spirv::Op::INotEqual,
-            And | Or => {
-                // Logical over bool operands.
-                let op = if matches!(kind, And) {
-                    spirv::Op::LogicalAnd
-                } else {
-                    spirv::Op::LogicalOr
-                };
-                let bool_ty = self.builder.lower_type(&Type::Bits(1))?;
-                let res = self.builder.gen_id();
-                self.builder.emit(Instruction::new(
-                    op,
-                    Some(bool_ty),
-                    Some(res),
-                    vec![Operand::IdRef(lid), Operand::IdRef(rid)],
-                ));
-                return Ok((res, Type::Bits(1)));
-            }
-            Concat => return self.err("string concat is not a kernel operation"),
+            _ => return self.err(format!("unsupported integer binary op {:?}", kind)),
         };
         let is_cmp = matches!(kind, Lt | Gt | Le | Ge | Eq | Neq);
+        let common_id = self.type_id(&common_ty)?;
         let res_ty = if is_cmp {
             self.builder.lower_type(&Type::Bits(1))?
         } else {
-            result_int
+            common_id
         };
-        // Both operands must share the lowered type id (Int vs Bits widths).
-        let lid = self.coerce(lid, &lty, &rty)?;
-        let rid = self.coerce(rid, &rty, &lty)?;
         // 2026-12-07 (BUGS #6): a shift by a DYNAMIC count must be total, the
         // same way the native lane's emit_total_shift makes it total. SPIR-V
         // >=1.4 masks the count modulo the bit width and older targets leave
@@ -2048,16 +2048,26 @@ impl<'a> FnLowerer<'a> {
         // native lane uses: zero for Shl/Shr-logical, sign-fill for the
         // arithmetic form. A LITERAL count keeps the plain opcode — the
         // frontend's C4b proof already covers the static case.
+        //
+        // 2026-12-18 (#281): the count must be compared in its own integer
+        // type, not narrowed to the LHS width. A UInt8 shift by the Int
+        // literal 256 previously narrow-to-zeroed the count and produced
+        // `x << 0` instead of the total zero fill.
         if matches!(kind, Shl | Shr) {
             return self.emit_total_shift_device(
                 kind,
                 ShiftOperands {
                     lid,
-                    lty: &lty,
+                    lty: &common_ty,
                     rid,
+                    rty: &rty,
                 },
             );
         }
+        // Both operands must share the lowered type id (Int vs Bits widths,
+        // signed vs unsigned, or a wider/narrower integer).
+        let lid = self.coerce(lid, &lty, &common_ty)?;
+        let rid = self.coerce(rid, &rty, &common_ty)?;
         let res = self.builder.gen_id();
         self.builder.emit(Instruction::new(
             op,
@@ -2065,7 +2075,7 @@ impl<'a> FnLowerer<'a> {
             Some(res),
             vec![Operand::IdRef(lid), Operand::IdRef(rid)],
         ));
-        Ok((res, if is_cmp { Type::Bits(1) } else { lty }))
+        Ok((res, if is_cmp { Type::Bits(1) } else { common_ty }))
     }
 
     /// 2026-12-07 (BUGS #6, typed-asm wave): a shift by a DYNAMIC count made
@@ -2087,48 +2097,34 @@ impl<'a> FnLowerer<'a> {
         operands: ShiftOperands<'_>,
     ) -> Result<(Word, Type), String> {
         use crate::ast::BinaryOpKind::*;
-        let ShiftOperands { lid, lty, rid } = operands;
+        let ShiftOperands { lid, lty, rid, rty } = operands;
         let ty_id = self.type_id(lty)?;
-        let bits = match self.builder.shape_of(lty)? {
-            crate::casting::graph::SpirvShape::Int { bits, .. } => bits,
-            crate::casting::graph::SpirvShape::Bool => 1,
+        let (bits, signed) = match self.builder.shape_of(lty)? {
+            crate::casting::graph::SpirvShape::Int { bits, signed } => {
+                if bits == 8 {
+                    self.builder.require_int8_compute();
+                }
+                (bits, signed)
+            }
             other => {
                 return self.err(format!(
                     "shift on {other:?} — a shift needs an integer operand"
                 ));
             }
         };
-        let width_c = self.builder.int_const_of(ty_id, bits as u64);
-        let bool_ty = self.builder.lower_type(&Type::Bits(1))?;
-        let in_range = self.builder.gen_id();
-        self.builder.emit(Instruction::new(
-            spirv::Op::ULessThan,
-            Some(bool_ty),
-            Some(in_range),
-            vec![Operand::IdRef(rid), Operand::IdRef(width_c)],
-        ));
-        let in_range_bool = in_range;
+        let count = self.shift_count_context(rid, rty, bits)?;
         let opcode = if matches!(kind, Shl) {
             spirv::Op::ShiftLeftLogical
-        } else {
+        } else if signed {
             spirv::Op::ShiftRightArithmetic
+        } else {
+            spirv::Op::ShiftRightLogical
         };
-        if matches!(kind, Shr) {
+
+        if matches!(kind, Shr) && signed {
             // Arithmetic: `width-1` clamp is the sign fill.
-            let last_c = self
-                .builder
-                .int_const_of(ty_id, bits.saturating_sub(1) as u64);
-            let clamped = self.builder.gen_id();
-            self.builder.emit(Instruction::new(
-                spirv::Op::Select,
-                Some(ty_id),
-                Some(clamped),
-                vec![
-                    Operand::IdRef(in_range_bool),
-                    Operand::IdRef(rid),
-                    Operand::IdRef(last_c),
-                ],
-            ));
+            let clamped = self.clamp_shift_count(rid, &count, bits.saturating_sub(1) as u64);
+            let clamped = self.convert_scalar(clamped, rty, lty)?;
             let res = self.builder.gen_id();
             self.builder.emit(Instruction::new(
                 opcode,
@@ -2139,18 +2135,8 @@ impl<'a> FnLowerer<'a> {
             return Ok((res, lty.clone()));
         }
         // Logical: clamp to 0 inside the shift, then select the zero fill.
-        let zero_c = self.builder.int_const_of(ty_id, 0);
-        let clamped = self.builder.gen_id();
-        self.builder.emit(Instruction::new(
-            spirv::Op::Select,
-            Some(ty_id),
-            Some(clamped),
-            vec![
-                Operand::IdRef(in_range_bool),
-                Operand::IdRef(rid),
-                Operand::IdRef(zero_c),
-            ],
-        ));
+        let clamped = self.clamp_shift_count(rid, &count, 0);
+        let clamped = self.convert_scalar(clamped, rty, lty)?;
         let raw = self.builder.gen_id();
         self.builder.emit(Instruction::new(
             opcode,
@@ -2158,18 +2144,71 @@ impl<'a> FnLowerer<'a> {
             Some(raw),
             vec![Operand::IdRef(lid), Operand::IdRef(clamped)],
         ));
+        let zero_c = self.builder.int_const_of(ty_id, bits, 0);
         let res = self.builder.gen_id();
         self.builder.emit(Instruction::new(
             spirv::Op::Select,
             Some(ty_id),
             Some(res),
             vec![
-                Operand::IdRef(in_range_bool),
+                Operand::IdRef(count.in_range),
                 Operand::IdRef(raw),
                 Operand::IdRef(zero_c),
             ],
         ));
         Ok((res, lty.clone()))
+    }
+
+    /// Build the count's own-type range test. The count may be wider than the
+    /// LHS (Int literal vs UInt8), so narrowing before this test would turn
+    /// 256 into 0 and defeat the total zero/sign fill.
+    fn shift_count_context(
+        &mut self,
+        rid: Word,
+        rty: &Type,
+        base_bits: u32,
+    ) -> Result<ShiftCountCtx, String> {
+        let ty_id = self.type_id(rty)?;
+        let bits = match self.builder.shape_of(rty)? {
+            crate::casting::graph::SpirvShape::Int { bits, .. } => bits,
+            other => {
+                return self.err(format!(
+                    "shift count has {other:?} — a shift count needs an integer operand"
+                ));
+            }
+        };
+        let width = self.builder.int_const_of(ty_id, bits, base_bits as u64);
+        let bool_ty = self.builder.lower_type(&Type::Bits(1))?;
+        let in_range = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::ULessThan,
+            Some(bool_ty),
+            Some(in_range),
+            vec![Operand::IdRef(rid), Operand::IdRef(width)],
+        ));
+        Ok(ShiftCountCtx {
+            ty_id,
+            bits,
+            in_range,
+        })
+    }
+
+    /// Select `value` when the shift count is in range and `other` otherwise,
+    /// in the count's own integer type.
+    fn clamp_shift_count(&mut self, rid: Word, count: &ShiftCountCtx, other: u64) -> Word {
+        let fallback = self.builder.int_const_of(count.ty_id, count.bits, other);
+        let clamped = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::Select,
+            Some(count.ty_id),
+            Some(clamped),
+            vec![
+                Operand::IdRef(count.in_range),
+                Operand::IdRef(rid),
+                Operand::IdRef(fallback),
+            ],
+        ));
+        clamped
     }
 
     /// 2026-08-31 (plan abv-gpu-by-default): the float opcode family. Mixed
@@ -2281,22 +2320,218 @@ impl<'a> FnLowerer<'a> {
         if self.type_id(ty)? == self.type_id(other)? {
             return Ok(id);
         }
-        let ty_bits = self.builder.float_bits_of(ty).ok();
-        let other_bits = self.builder.float_bits_of(other).ok();
-        if let (Some(a), Some(b)) = (ty_bits, other_bits) {
-            if a != b {
-                let dst_id = self.type_id(other)?;
-                let res = self.builder.gen_id();
-                self.builder.emit(Instruction::new(
-                    spirv::Op::FConvert,
-                    Some(dst_id),
-                    Some(res),
-                    vec![Operand::IdRef(id)],
-                ));
-                return Ok(res);
-            }
+        self.convert_scalar(id, ty, other)
+            .map_err(|_| format!("operand type mismatch {:?} vs {:?}", ty, other))
+    }
+
+    /// Convert one scalar value between Briev shapes. 2026-12-18 (#281):
+    /// SPIR-V only allows 8-bit integers in width-only conversions; a direct
+    /// OpConvertUToF on an i8 is invalid. Byte <-> float conversions therefore
+    /// widen through the kernel's 64-bit integer carrier first (zero/sign
+    /// extension for reads, truncation for writes), while all other shapes use
+    /// the single opcode selected by `cast_opcode`.
+    fn convert_scalar(&mut self, id: Word, src: &Type, dst: &Type) -> Result<Word, String> {
+        if self.type_id(src)? == self.type_id(dst)? {
+            return Ok(id);
         }
-        self.err(format!("operand type mismatch {:?} vs {:?}", ty, other))
+        let src_shape = self.builder.shape_of(src)?;
+        let dst_shape = self.builder.shape_of(dst)?;
+        if let (
+            crate::casting::graph::SpirvShape::Int { bits: 8, signed },
+            crate::casting::graph::SpirvShape::Float { .. },
+        ) = (src_shape, dst_shape)
+        {
+            return self.byte_to_float(id, signed, dst);
+        }
+        if let (
+            crate::casting::graph::SpirvShape::Float { .. },
+            crate::casting::graph::SpirvShape::Int { bits: 8, signed },
+        ) = (src_shape, dst_shape)
+        {
+            return self.float_to_byte(id, signed, dst);
+        }
+        if let (
+            crate::casting::graph::SpirvShape::Int {
+                bits: src_bits,
+                signed: src_signed,
+            },
+            crate::casting::graph::SpirvShape::Int {
+                bits: dst_bits,
+                signed: dst_signed,
+            },
+        ) = (src_shape, dst_shape)
+        {
+            return self.convert_int_to_int(
+                id,
+                IntCastShapes {
+                    src_bits,
+                    src_signed,
+                    dst_bits,
+                    dst_signed,
+                },
+                dst,
+            );
+        }
+        let Some(op) = Self::cast_opcode(&src_shape, &dst_shape)? else {
+            return Ok(id);
+        };
+        let dst_id = self.type_id(dst)?;
+        let res = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            op,
+            Some(dst_id),
+            Some(res),
+            vec![Operand::IdRef(id)],
+        ));
+        Ok(res)
+    }
+
+    /// Widen an 8-bit integer to a 64-bit carrier before the float conversion.
+    /// SPIR-V does not accept OpConvertUToF/OpConvertSToF directly on an i8.
+    fn byte_to_float(&mut self, id: Word, signed: bool, dst: &Type) -> Result<Word, String> {
+        let carrier_ty = if signed {
+            self.type_id(&Type::int())?
+        } else {
+            self.builder.builder.type_int(64, 0)
+        };
+        let wide = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            if signed {
+                spirv::Op::SConvert
+            } else {
+                spirv::Op::UConvert
+            },
+            Some(carrier_ty),
+            Some(wide),
+            vec![Operand::IdRef(id)],
+        ));
+        let dst_ty = self.type_id(dst)?;
+        let res = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            if signed {
+                spirv::Op::ConvertSToF
+            } else {
+                spirv::Op::ConvertUToF
+            },
+            Some(dst_ty),
+            Some(res),
+            vec![Operand::IdRef(wide)],
+        ));
+        Ok(res)
+    }
+
+    /// Narrow float -> int64 -> 8-bit integer. The final converting opcode
+    /// takes its signedness from the destination so the result type matches
+    /// the caller's lowered byte type exactly.
+    fn float_to_byte(&mut self, id: Word, signed: bool, dst: &Type) -> Result<Word, String> {
+        let carrier_ty = self.type_id(&Type::int())?;
+        let wide = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::ConvertFToS,
+            Some(carrier_ty),
+            Some(wide),
+            vec![Operand::IdRef(id)],
+        ));
+        let dst_ty = self.type_id(dst)?;
+        let res = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            if signed {
+                spirv::Op::SConvert
+            } else {
+                spirv::Op::UConvert
+            },
+            Some(dst_ty),
+            Some(res),
+            vec![Operand::IdRef(wide)],
+        ));
+        Ok(res)
+    }
+
+    /// Integer width/signedness conversion. OpSConvert/OpUConvert require a
+    /// width change, and 8/16-bit values may only appear in width-changing
+    /// conversions. Use a 32/64-bit carrier whenever signedness changes so
+    /// no invalid same-width narrow Bitcast is emitted.
+    fn convert_int_to_int(
+        &mut self,
+        id: Word,
+        shapes: IntCastShapes,
+        dst: &Type,
+    ) -> Result<Word, String> {
+        let IntCastShapes {
+            src_bits,
+            src_signed,
+            dst_bits,
+            dst_signed,
+        } = shapes;
+        let dst_id = self.type_id(dst)?;
+        if src_signed == dst_signed {
+            if src_bits == dst_bits {
+                return Ok(id);
+            }
+            return self.emit_int_convert(id, src_signed, dst_id);
+        }
+        if src_bits == dst_bits && src_bits >= 32 {
+            return self.emit_int_bitcast(id, dst_id);
+        }
+        let carrier_bits = if dst_bits >= 32 { dst_bits } else { 32 };
+        let source_carrier = self
+            .builder
+            .builder
+            .type_int(carrier_bits, u32::from(src_signed));
+        let widened = if carrier_bits == src_bits {
+            id
+        } else {
+            self.emit_int_convert_with_type(id, src_signed, source_carrier)?
+        };
+        if dst_bits >= 32 {
+            return self.emit_int_bitcast(widened, dst_id);
+        }
+        let opposite_carrier = self
+            .builder
+            .builder
+            .type_int(32, u32::from(dst_signed));
+        let reinterpreted = self.emit_int_bitcast(widened, opposite_carrier)?;
+        self.emit_int_convert_with_type(reinterpreted, dst_signed, dst_id)
+    }
+
+    fn emit_int_convert(
+        &mut self,
+        id: Word,
+        signed: bool,
+        dst_id: Word,
+    ) -> Result<Word, String> {
+        self.emit_int_convert_with_type(id, signed, dst_id)
+    }
+
+    fn emit_int_convert_with_type(
+        &mut self,
+        id: Word,
+        signed: bool,
+        result_ty: Word,
+    ) -> Result<Word, String> {
+        let res = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            if signed {
+                spirv::Op::SConvert
+            } else {
+                spirv::Op::UConvert
+            },
+            Some(result_ty),
+            Some(res),
+            vec![Operand::IdRef(id)],
+        ));
+        Ok(res)
+    }
+
+    fn emit_int_bitcast(&mut self, id: Word, result_ty: Word) -> Result<Word, String> {
+        let res = self.builder.gen_id();
+        self.builder.emit(Instruction::new(
+            spirv::Op::Bitcast,
+            Some(result_ty),
+            Some(res),
+            vec![Operand::IdRef(id)],
+        ));
+        Ok(res)
     }
 
     /// 2026-08-31 (plan abv-gpu-by-default): scalar cast opcode from the source
@@ -2433,6 +2668,14 @@ impl<'a> FnLowerer<'a> {
         out
     }
 
+    fn align_array_boundary(offset: u32, ty: &Type, align: bool) -> Result<u32, String> {
+        if align && Self::is_vector_type(ty)? {
+            Ok(offset.next_multiple_of(16))
+        } else {
+            Ok(offset)
+        }
+    }
+
     pub fn projection_offsets(
         builder: &mut SpirvBuilder,
         fields: &[StateField],
@@ -2449,11 +2692,17 @@ impl<'a> FnLowerer<'a> {
             // (65576 % 16 == 8) made the fused attention's fill read
             // misaligned. vec4 (f32) arrays aligned before; f16 now too.
             // Layout-pinned (`seq let`) fields stay packed/sequential.
-            if Self::is_vector_type(&f.ty)? && !pinned.contains(&f.name) {
-                offset = offset.next_multiple_of(16);
-            }
+            let align_array = !pinned.contains(&f.name);
+            offset = Self::align_array_boundary(offset, &f.ty, align_array)?;
             offsets.push(offset);
             offset += Self::field_storage_bytes(builder, &f.ty)?;
+            // 2026-12-18 (#281): byte arrays may end off a word or 8-byte
+            // boundary. Align the next field to the same 16-byte array
+            // boundary used above so standard-layout scalars stay naturally
+            // aligned and Vulkan copy spans remain word-sized. Padding is
+            // device-projection only (host %State stays packed); layout-
+            // pinned `seq` arrays keep their exact sequential offsets.
+            offset = Self::align_array_boundary(offset, &f.ty, align_array)?;
         }
         // Phase 3 — buffer reuse: remap aliased fields to their target's
         // offset. The target was computed earlier (name-sorted order), so
@@ -4334,5 +4583,40 @@ mod vec4_gate_tests {
         )
         .expect("layout");
         assert_eq!(offs2[1], 0, "same-size array aliases to arr's offset 0");
+    }
+
+    #[test]
+    fn projection_offsets_align_scalars_after_odd_byte_arrays() {
+        let fields = vec![
+            StateField {
+                name: "bytes".into(),
+                ty: Type::Vector(
+                    Box::new(Type::Bits(8)),
+                    vec![crate::ast::Dimension::Anonymous(33)],
+                ),
+            },
+            StateField {
+                name: "counter".into(),
+                ty: Type::Bits(64),
+            },
+            StateField {
+                name: "out".into(),
+                ty: f32_vec(4),
+            },
+        ];
+        let mut sb = SpirvBuilder::new();
+        let offs = FnLowerer::projection_offsets(
+            &mut sb,
+            &fields,
+            None,
+            &std::collections::HashSet::new(),
+        )
+        .expect("layout");
+        assert_eq!(offs[0], 0);
+        assert_eq!(
+            offs[1], 48,
+            "scalar after 33 bytes starts at a 16-byte boundary"
+        );
+        assert_eq!(offs[2], 64, "following array stays 16-byte aligned");
     }
 }

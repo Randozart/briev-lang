@@ -42,6 +42,7 @@
 use crate::analysis::accel::KernelShape;
 use crate::ast::{BinaryOpKind, Expr, Statement};
 use crate::backend::spirv::runner::SsboLayout;
+use crate::casting::graph::SpirvShape;
 use crate::intrinsic_signatures::AtomicOrder;
 
 // 2026-09-18 (M3 composition debug): BLOCK must match the CUDA driver's
@@ -477,6 +478,13 @@ pub struct GeneralEmitOpts {
     /// The row-form's index variable (the shape's `index_var`) — the
     /// binding arm inserts `ctaid.y` under it.
     pub row_index_var: String,
+    /// 2026-12-18 (#281): element shape for each declared array, resolved
+    /// through the casting graph by the caller. Empty preserves the legacy
+    /// float-only emit path used by direct unit tests.
+    pub array_shapes: std::collections::HashMap<String, SpirvShape>,
+    /// True when any array in this kernel has an 8-bit element. Float-only
+    /// specialized reductions stay off for mixed byte/float nodes.
+    pub has_byte_arrays: bool,
 }
 
 pub fn emit_general_ptx(
@@ -490,12 +498,18 @@ pub fn emit_general_ptx(
     let mut g = Gen::new(layout, consts, count, universe, opts.int_bits);
     g.deferred_split = opts.deferred_split.max(1);
     g.skip_pass = crate::config_tuning::ir_lowering().ptx_deferred_skip_pass;
+    g.array_shapes = opts.array_shapes;
+    g.has_byte_arrays = opts.has_byte_arrays
+        || g.array_shapes
+            .values()
+            .any(|shape| matches!(shape, SpirvShape::Int { bits: 8, .. }));
     g.online = opts
         .online_override
         .unwrap_or(crate::config_tuning::ir_lowering().ptx_deferred_online);
-    g.deferred_region_on = opts
-        .deferred_region_override
-        .unwrap_or(crate::config_tuning::ir_lowering().ptx_deferred_region);
+    g.deferred_region_on = !g.has_byte_arrays
+        && opts
+            .deferred_region_override
+            .unwrap_or(crate::config_tuning::ir_lowering().ptx_deferred_region);
     g.row_form = opts.row_form;
     g.row_index_var = opts.row_index_var.clone();
     g.unroll_override = opts.unroll_override;
@@ -1008,6 +1022,20 @@ struct Gen<'a> {
     row_form: bool,
     /// The row-form index variable name (the shape's `index_var`).
     row_index_var: String,
+    /// 2026-12-18 (#281): casting-graph scalar shape per array name.
+    array_shapes: std::collections::HashMap<String, SpirvShape>,
+    /// Byte-array nodes use the generic loop path; the specialised float
+    /// cooperative/deferred lanes assume 32-bit float state.
+    has_byte_arrays: bool,
+    /// Signedness of integer-class local registers, used when a local is
+    /// consumed by float arithmetic. Missing entries default to unsigned
+    /// index-style values.
+    int_reg_signed: std::collections::HashMap<String, bool>,
+    /// Scalar shape of bound locals and loop/index variables, resolved once
+    /// when the binding is introduced. This is the PTX-side counterpart of
+    /// the SPIR-V `Type` carried on every value: integer narrowing masks use
+    /// the binding's declared width instead of guessing from the value.
+    reg_shapes: std::collections::HashMap<String, SpirvShape>,
 }
 
 impl<'a> Gen<'a> {
@@ -1048,6 +1076,157 @@ impl<'a> Gen<'a> {
             deferred_v4: None,
             row_form: false,
             row_index_var: String::new(),
+            array_shapes: std::collections::HashMap::new(),
+            has_byte_arrays: false,
+            int_reg_signed: std::collections::HashMap::new(),
+            reg_shapes: std::collections::HashMap::new(),
+        }
+    }
+
+    fn byte_array_signed(&self, name: &str) -> Option<bool> {
+        match self.array_shapes.get(name) {
+            Some(SpirvShape::Int { bits: 8, signed }) => Some(*signed),
+            _ => None,
+        }
+    }
+
+    fn is_int_type(&self, ty: &Option<crate::ast::Type>) -> bool {
+        match ty {
+            Some(crate::ast::Type::Bits(_)) => true,
+            Some(ty) => matches!(
+                self.casting_graph
+                    .resolve_spirv_shape(self.universe, ty, self.int_bits),
+                Ok(SpirvShape::Int { .. })
+            ),
+            None => false,
+        }
+    }
+
+    fn shape_of_type(&self, ty: &crate::ast::Type) -> Option<SpirvShape> {
+        if matches!(ty, crate::ast::Type::Bits(_)) {
+            return match ty {
+                crate::ast::Type::Bits(1) => Some(SpirvShape::Bool),
+                crate::ast::Type::Bits(n) => Some(SpirvShape::Int {
+                    bits: *n as u32,
+                    signed: false,
+                }),
+                _ => None,
+            };
+        }
+        self.casting_graph
+            .resolve_spirv_shape(self.universe, ty, self.int_bits)
+            .ok()
+    }
+
+    /// Infer the scalar shape of an expression from the values it reads.
+    /// Literals are polymorphic and take the sibling/context hint; every
+    /// value-producing node with a declared type keeps that exact type. This
+    /// is intentionally a shape probe (not a full typechecker): the frontend
+    /// already proved the program, and the emitter only needs to know when an
+    /// integer result must be truncated/sign-extended at its declared width.
+    fn expr_shape(&self, expr: &Expr, hint: Option<SpirvShape>) -> Option<SpirvShape> {
+        use crate::ast::BinaryOpKind as Op;
+        match expr {
+            Expr::Decimal(_) => hint,
+            Expr::Float(_) => Some(SpirvShape::Float { bits: 32 }),
+            Expr::Bool(_) => Some(SpirvShape::Bool),
+            Expr::Identifier(name) => self.reg_shapes.get(name).copied().or_else(|| {
+                self.consts.get(name).and_then(|value| match value {
+                    Expr::Decimal(_) => Some(SpirvShape::Int {
+                        bits: self.int_bits as u32,
+                        signed: true,
+                    }),
+                    Expr::Float(_) => Some(SpirvShape::Float { bits: 32 }),
+                    _ => None,
+                })
+            }),
+            Expr::Index(buf, _) => self
+                .field_of(buf)
+                .ok()
+                .and_then(|name| self.array_shapes.get(&name).copied()),
+            Expr::Cast(_, target) => self.shape_of_type(target),
+            Expr::UnaryOp(crate::ast::UnaryOpKind::Not, _) => Some(SpirvShape::Bool),
+            Expr::UnaryOp(_, inner) => self.expr_shape(inner, hint),
+            Expr::BinaryOp(op, left, right) => match op {
+                Op::And | Op::Or | Op::Eq | Op::Neq | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                    Some(SpirvShape::Bool)
+                }
+                _ => {
+                    let mut left_shape = self.expr_shape(left, hint);
+                    let mut right_shape = self.expr_shape(right, hint);
+                    if left_shape.is_none() {
+                        left_shape = self.expr_shape(left, right_shape);
+                    }
+                    if right_shape.is_none() {
+                        right_shape = self.expr_shape(right, left_shape);
+                    }
+                    if matches!(left_shape, Some(SpirvShape::Float { .. }))
+                        || matches!(right_shape, Some(SpirvShape::Float { .. }))
+                    {
+                        Some(SpirvShape::Float { bits: 32 })
+                    } else {
+                        left_shape.or(right_shape).or(hint)
+                    }
+                }
+            },
+            _ => hint,
+        }
+    }
+
+    /// Truncate a float-carried integer result to its Briev width and restore
+    /// the signed/unsigned numeric value in the f32 carrier. Byte and narrow
+    /// machine values otherwise retain the full precision of the operation
+    /// (for example 255 + 1 would read back as 256 instead of UInt8's 0), so
+    /// every integer-shaped operation must normalize before a later cast sees
+    /// it. Wider than 32 bits stays on the existing lane and is not widened
+    /// here.
+    fn normalize_f32_int(
+        &mut self,
+        out: &str,
+        shape: Option<SpirvShape>,
+        decl: &mut String,
+        body: &mut String,
+    ) -> Result<(), String> {
+        let Some(SpirvShape::Int { bits, signed }) = shape else {
+            return Ok(());
+        };
+        if bits >= 32 {
+            return Ok(());
+        }
+        let tmp = self.fresh_r();
+        decl.push_str(&format!("    .reg .s32 {};\n", tmp));
+        body.push_str(&format!("    cvt.rzi.s32.f32 {}, {};\n", tmp, out));
+        if signed {
+            let shift = 32 - bits;
+            body.push_str(&format!("    shl.b32 {}, {}, {};\n", tmp, tmp, shift));
+            body.push_str(&format!("    shr.s32 {}, {}, {};\n", tmp, tmp, shift));
+            body.push_str(&format!("    cvt.rn.f32.s32 {}, {};\n", out, tmp));
+        } else {
+            let mask = (1u64 << bits) - 1;
+            body.push_str(&format!("    and.b32 {}, {}, {};\n", tmp, tmp, mask));
+            body.push_str(&format!("    cvt.rn.f32.u32 {}, {};\n", out, tmp));
+        }
+        Ok(())
+    }
+
+    /// Normalize an integer register bound to a declared Briev width. PTX
+    /// keeps the value in a 32-bit register (the `emit_index` convention);
+    /// narrow Briev values need an explicit mask or sign-extension after each
+    /// assignment, mirroring the native/SPIR-V truncation rule.
+    fn normalize_reg_int(&mut self, reg: &str, shape: Option<SpirvShape>, body: &mut String) {
+        let Some(SpirvShape::Int { bits, signed }) = shape else {
+            return;
+        };
+        if bits == 0 || bits >= 32 {
+            return;
+        }
+        if signed {
+            let shift = 32 - bits;
+            body.push_str(&format!("    shl.b32 {}, {}, {};\n", reg, reg, shift));
+            body.push_str(&format!("    shr.s32 {}, {}, {};\n", reg, reg, shift));
+        } else {
+            let mask = (1u64 << bits) - 1;
+            body.push_str(&format!("    and.b32 {}, {}, {};\n", reg, reg, mask));
         }
     }
 
@@ -1082,12 +1261,10 @@ impl<'a> Gen<'a> {
         format!("%p{}", n)
     }
 
-    /// 2026-09-17 (M2b): integer-class locals — Int/UInt families get u32
-    /// registers and integer ops. Names not starting with Int/UInt are float.
-    fn is_int_ty(ty: &Option<crate::ast::Type>) -> bool {
-        match ty {
-            Some(crate::ast::Type::Custom(n)) => n.starts_with("Int") || n.starts_with("UInt"),
-            _ => false,
+    fn index_shape(&self) -> SpirvShape {
+        SpirvShape::Int {
+            bits: self.int_bits as u32,
+            signed: true,
         }
     }
 
@@ -1139,11 +1316,12 @@ impl<'a> Gen<'a> {
         // instead of the flat gid guard.  The lane-mapped reduction needs
         // all32 lanes of each warp alive for full d-coverage; the flat
         // guard kills threads beyond `count`, leaving <32 live lanes.
-        self.block_work_item = has_lane_reduction(&shape.kernel_stmts, self.consts)
-            || has_warp_slice(&shape.kernel_stmts, self.consts);
+        self.block_work_item = !self.has_byte_arrays
+            && (has_lane_reduction(&shape.kernel_stmts, self.consts)
+                || has_warp_slice(&shape.kernel_stmts, self.consts));
         // 2026-09-19 (M1-finish): the deferred-softmax region is a
         // block-per-workitem dispatch at 1024 threads (32 warp slices).
-        let region = if self.deferred_region_on {
+        let region = if self.deferred_region_on && !self.has_byte_arrays {
             detect_deferred_region(&shape.kernel_stmts, &shape.index_var)
         } else {
             None
@@ -1155,9 +1333,14 @@ impl<'a> Gen<'a> {
         // equal the dispatch's block_threads exactly (ptx/mod.rs: deferred
         // region 1024, warp-sliced 128, lane-reduction 64) — a mismatched
         // stride silently skips or double-covers iterations.
+        // The byte-aware path deliberately routes through the flat 64-thread
+        // loop (the warp-slice matcher assumes float state and block-per-
+        // workitem dispatch). Keep the stride in lockstep with that dispatch:
+        // a 128-thread stride here with a 64-thread launch would skip half the
+        // work items.
         self.block_threads = if region.is_some() {
             1024
-        } else if has_warp_slice(&shape.kernel_stmts, self.consts) {
+        } else if !self.has_byte_arrays && has_warp_slice(&shape.kernel_stmts, self.consts) {
             warp_slice_block_threads(crate::config_tuning::ir_lowering().ptx_warp_slice_warps)
         } else {
             64
@@ -1200,6 +1383,12 @@ impl<'a> Gen<'a> {
             body.push_str("    @%p1 ret;\n");
             self.regs
                 .insert(shape.index_var.clone(), self.gid.to_string());
+        }
+        let index_shape = self.index_shape();
+        self.reg_shapes.insert(shape.index_var.clone(), index_shape);
+        if self.row_form {
+            self.reg_shapes
+                .insert(self.row_index_var.clone(), index_shape);
         }
 
         if let Some((start, count, parts)) = region {
@@ -1287,7 +1476,15 @@ impl<'a> Gen<'a> {
                 // the serial fallback. tid&31 because BLOCK=64 spans two
                 // warps and a raw tid base would double-count d across
                 // them; both warps then compute the same full total.
-                let lane_plan = LaneReductionPlan::match_body(loop_body, self.consts);
+                // The lane-mapped reduction assumes a float accumulator and
+                // warp-wide participation. A byte-array node routes through
+                // the flat per-work-item loop; it must not accidentally enter
+                // that warp-specialised path through the generic foreach arm.
+                let lane_plan = if self.has_byte_arrays {
+                    None
+                } else {
+                    LaneReductionPlan::match_body(loop_body, self.consts)
+                };
                 // 2026-09-19 (serial-loop unroll, plan flash-decode-gate):
                 // the serial fallback is the workhorse shape for
                 // work-item-decomposed reduction kernels (pv, qk) — its
@@ -1337,6 +1534,7 @@ impl<'a> Gen<'a> {
                 // detector and this gate used to duplicate the literals.
                 let ws = crate::config_tuning::ir_lowering();
                 if ws.ptx_warp_slice
+                    && !self.has_byte_arrays
                     && matches!(lane_plan, None)
                     && warp_slice_span_ok(
                         ctx.end - ctx.start,
@@ -1385,6 +1583,13 @@ impl<'a> Gen<'a> {
                 body.push_str(&format!("    setp.ge.u32 {}, {}, {};\n", pred, cnt, end_v));
                 body.push_str(&format!("    @{} bra {};\n", pred, tail));
                 self.regs.insert(item.clone(), cnt.clone());
+                self.reg_shapes.insert(
+                    item.clone(),
+                    SpirvShape::Int {
+                        bits: self.int_bits as u32,
+                        signed: true,
+                    },
+                );
                 match &lane_plan {
                     Some((split, r)) => {
                         // Statements before the inner foreach lower
@@ -1494,6 +1699,8 @@ impl<'a> Gen<'a> {
             ));
             body.push_str(&format!("    @{} bra {};\n", pred, tail));
             self.regs.insert(r.inner_item.clone(), dcur.clone());
+            self.reg_shapes
+                .insert(r.inner_item.clone(), self.index_shape());
             if let Statement::Assign(lhs, rhs) = &r.inner_body[0] {
                 self.emit_assign(lhs, rhs, decl, body)?;
             }
@@ -1514,6 +1721,8 @@ impl<'a> Gen<'a> {
 
             // Prologue: iteration 0's operands (index regs bound to dcur).
             self.regs.insert(r.inner_item.clone(), dcur.clone());
+            self.reg_shapes
+                .insert(r.inner_item.clone(), self.index_shape());
             for (op, creg) in ops.iter().zip(&cur) {
                 self.emit_expr(op, creg, decl, body)?;
             }
@@ -1527,12 +1736,16 @@ impl<'a> Gen<'a> {
 
             // Next iteration's loads (index regs bound to dnext).
             self.regs.insert(r.inner_item.clone(), dnext.clone());
+            self.reg_shapes
+                .insert(r.inner_item.clone(), self.index_shape());
             for (op, nreg) in ops.iter().zip(&nxt) {
                 self.emit_expr(op, nreg, decl, body)?;
             }
 
             // Body: consumes the CURRENT registers via the pipelined map.
             self.regs.insert(r.inner_item.clone(), dcur.clone());
+            self.reg_shapes
+                .insert(r.inner_item.clone(), self.index_shape());
             for (op, creg) in ops.iter().zip(&cur) {
                 self.pipelined.insert(format!("{:?}", op), creg.clone());
             }
@@ -1552,6 +1765,8 @@ impl<'a> Gen<'a> {
             // Peeled final iteration (no next load exists).
             body.push_str(&format!("{}:\n", tail));
             self.regs.insert(r.inner_item.clone(), dcur.clone());
+            self.reg_shapes
+                .insert(r.inner_item.clone(), self.index_shape());
             for (op, creg) in ops.iter().zip(&cur) {
                 self.pipelined.insert(format!("{:?}", op), creg.clone());
             }
@@ -1642,6 +1857,7 @@ impl<'a> Gen<'a> {
         body.push_str(&format!("    setp.ge.u32 {}, {}, {};\n", pred, cnt, end));
         body.push_str(&format!("    @{} bra {};\n", pred, tail));
         self.regs.insert(item.to_string(), cnt.clone());
+        self.reg_shapes.insert(item.to_string(), self.index_shape());
         for s in loop_body {
             self.emit_stmt(s, decl, body)?;
         }
@@ -1687,6 +1903,9 @@ impl<'a> Gen<'a> {
         // then the statements consume them in source order.
         let saved_pipelined = std::mem::take(&mut self.pipelined);
         let saved_item = self.regs.insert(plan.item.clone(), item_reg.clone());
+        let saved_item_shape = self
+            .reg_shapes
+            .insert(plan.item.clone(), self.index_shape());
         for k in 0..n {
             body.push_str(&format!("    add.u32 {}, {}, {};\n", item_reg, cnt, k));
             self.emit_unroll_slot_loads(&sites, k, decl, body)?;
@@ -1701,6 +1920,14 @@ impl<'a> Gen<'a> {
             }
             None => {
                 self.regs.remove(&plan.item);
+            }
+        }
+        match saved_item_shape {
+            Some(v) => {
+                self.reg_shapes.insert(plan.item.clone(), v);
+            }
+            None => {
+                self.reg_shapes.remove(&plan.item);
             }
         }
         body.push_str(&format!("    add.u32 {}, {}, {};\n", cnt, cnt, n));
@@ -1812,6 +2039,7 @@ impl<'a> Gen<'a> {
         body.push_str(&format!("    setp.ge.u32 {}, {}, {};\n", pred, cnt, r_hi));
         body.push_str(&format!("    @{} bra {};\n", pred, tail));
         let saved_item = self.regs.insert(item.to_string(), cnt.clone());
+        let saved_item_shape = self.reg_shapes.insert(item.to_string(), self.index_shape());
         self.emit_body_slice(body_stmts, decl, body)?;
         match saved_item {
             Some(v) => {
@@ -1819,6 +2047,14 @@ impl<'a> Gen<'a> {
             }
             None => {
                 self.regs.remove(item);
+            }
+        }
+        match saved_item_shape {
+            Some(v) => {
+                self.reg_shapes.insert(item.to_string(), v);
+            }
+            None => {
+                self.reg_shapes.remove(item);
             }
         }
         body.push_str(&format!("    add.u32 {}, {}, 1;\n", cnt, cnt));
@@ -2065,13 +2301,31 @@ impl<'a> Gen<'a> {
                 decl.push_str(&format!("    .reg .u32 {};\n", rreg));
                 self.emit_index(left, &lreg, decl, body)?;
                 self.emit_index(right, &rreg, decl, body)?;
+                // 2026-12-18 (#281): byte comparisons must use the language
+                // signedness. Int8 loads sign-extend into the u32 carrier;
+                // comparing them with setp.*.u32 would make every negative
+                // byte larger than every non-negative one. Any signed integer
+                // operand selects the s32 predicate (the carrier is 32-bit
+                // for the general emitter's indices and narrow scalars).
+                let lhs_shape = self.expr_shape(left, None);
+                let rhs_shape = self.expr_shape(right, lhs_shape);
+                let signed = [lhs_shape, rhs_shape].into_iter().flatten().any(|shape| {
+                    matches!(
+                        shape,
+                        SpirvShape::Int {
+                            signed: true,
+                            ..
+                        }
+                    )
+                });
+                let suffix = if signed { "s32" } else { "u32" };
                 let opcode = match op {
-                    Op::Eq => "setp.eq.u32",
-                    Op::Neq => "setp.ne.u32",
-                    Op::Lt => "setp.lt.u32",
-                    Op::Le => "setp.le.u32",
-                    Op::Gt => "setp.gt.u32",
-                    Op::Ge => "setp.ge.u32",
+                    Op::Eq => format!("setp.eq.{suffix}"),
+                    Op::Neq => format!("setp.ne.{suffix}"),
+                    Op::Lt => format!("setp.lt.{suffix}"),
+                    Op::Le => format!("setp.le.{suffix}"),
+                    Op::Gt => format!("setp.gt.{suffix}"),
+                    Op::Ge => format!("setp.ge.{suffix}"),
                     _ => return Err("ptx general: invalid guard comparison".into()),
                 };
                 body.push_str(&format!("    {} {}, {}, {};\n", opcode, out, lreg, rreg));
@@ -2117,10 +2371,34 @@ impl<'a> Gen<'a> {
                 .field_off(&buf_name)
                 .ok_or_else(|| format!("ptx general: write buffer '{}' not in layout", buf_name))?;
             let elem = self.elem_bytes(&buf_name)?;
+            let byte_signed = self.byte_array_signed(&buf_name);
+            let integer_shape = matches!(
+                self.array_shapes.get(&buf_name),
+                Some(SpirvShape::Int { .. })
+            );
             let val = self.fresh_f();
             decl.push_str(&format!("    .reg .f32 {};\n", val));
             self.emit_expr(rhs, &val, decl, body)?;
+            if byte_signed.is_none() && (elem == 1 || integer_shape) {
+                return Err(format!(
+                    "ptx general: integer array '{}' store is outside the elementwise surface; only one-byte UInt8/Int8 arrays with a casting-graph shape are supported",
+                    buf_name
+                ));
+            }
             let addr = self.array_addr(buf_name, off, elem, idx, decl, body)?;
+            if let Some(signed) = byte_signed {
+                let tmp = self.fresh_r();
+                decl.push_str(&format!("    .reg .u32 {};\n", tmp));
+                if signed {
+                    body.push_str(&format!("    cvt.rzi.s32.f32 {}, {};\n", tmp, val));
+                    body.push_str(&format!("    st.global.s8 [{}], {};\n", addr, tmp));
+                } else {
+                    body.push_str(&format!("    cvt.rzi.u32.f32 {}, {};\n", tmp, val));
+                    body.push_str(&format!("    and.b32 {}, {}, 255;\n", tmp, tmp));
+                    body.push_str(&format!("    st.global.u8 [{}], {};\n", addr, tmp));
+                }
+                return Ok(());
+            }
             if elem == 2 {
                 // f16 store: convert the f32 value and store 16 bits.
                 body.push_str(&format!("    cvt.rn.f16.f32 %t0, {};\n", val));
@@ -2139,6 +2417,8 @@ impl<'a> Gen<'a> {
             if let Some(reg) = self.regs.get(name).cloned() {
                 if reg.starts_with("%r") {
                     self.emit_index(rhs, &reg, decl, body)?;
+                    let shape = self.reg_shapes.get(name).copied();
+                    self.normalize_reg_int(&reg, shape, body);
                 } else {
                     self.emit_expr(rhs, &reg, decl, body)?;
                 }
@@ -2198,20 +2478,65 @@ impl<'a> Gen<'a> {
         match idx {
             Expr::Identifier(name) => {
                 if let Some(reg) = self.regs.get(name).cloned() {
+                    if !reg.starts_with("%r") {
+                        return Err(format!(
+                            "ptx general: index variable '{}' is not an integer register — declare it Int (or cast the expression)",
+                            name
+                        ));
+                    }
                     body.push_str(&format!("    mov.u32 {}, {};\n", out, reg));
                     return Ok(());
                 }
                 match self.consts.get(name) {
                     Some(Expr::Decimal(n)) => {
-                        body.push_str(&format!("    mov.u32 {}, {};\n", out, n));
+                        body.push_str(&format!("    mov.u32 {}, {};\n", out, *n as u32));
                         Ok(())
                     }
                     _ => Err(format!("ptx general: index var '{}' not bound", name)),
                 }
             }
             Expr::Decimal(n) => {
-                body.push_str(&format!("    mov.u32 {}, {};\n", out, n));
+                body.push_str(&format!("    mov.u32 {}, {};\n", out, *n as u32));
                 Ok(())
+            }
+            Expr::Index(buf, index) => {
+                let buf_name = self.field_of(buf)?;
+                let Some(signed) = self.byte_array_signed(&buf_name) else {
+                    return Err(format!(
+                        "ptx general: integer local read from non-byte array '{}' is not supported",
+                        buf_name
+                    ));
+                };
+                let off = self.field_off(&buf_name).ok_or_else(|| {
+                    format!("ptx general: read buffer '{}' not in layout", buf_name)
+                })?;
+                let elem = self.elem_bytes(&buf_name)?;
+                let addr = self.array_addr(buf_name, off, elem, index, decl, body)?;
+                if signed {
+                    body.push_str(&format!("    ld.global.s8 {}, [{}];\n", out, addr));
+                } else {
+                    body.push_str(&format!("    ld.global.u8 {}, [{}];\n", out, addr));
+                }
+                Ok(())
+            }
+            Expr::Cast(inner, target) => {
+                let shape =
+                    self.casting_graph
+                        .resolve_spirv_shape(self.universe, target, self.int_bits)?;
+                if matches!(shape, SpirvShape::Int { .. })
+                    || matches!(target, crate::ast::Type::Bits(_))
+                {
+                    self.emit_index(inner, out, decl, body)?;
+                    if matches!(shape, SpirvShape::Int { bits, .. } if bits <= 32) {
+                        self.normalize_reg_int(out, Some(shape), body);
+                    }
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "ptx general: index cast to {:?} outside the elementwise surface",
+                        shape
+                    ))
+                }
             }
             // 2026-10-03 (M3): the row-form index trees carry the lane
             // selector (`GetLocalId#(0)` = tid.x — the lane chunk within
@@ -2320,12 +2645,33 @@ impl<'a> Gen<'a> {
                     }
                 }
                 let buf_name = self.field_of(buf)?;
+                let buf_label = buf_name.clone();
                 let off = self.field_off(&buf_name).ok_or_else(|| {
                     format!("ptx general: read buffer '{}' not in layout", buf_name)
                 })?;
                 let elem = self.elem_bytes(&buf_name)?;
+                let byte_signed = self.byte_array_signed(&buf_name);
+                let integer_shape = matches!(
+                    self.array_shapes.get(&buf_name),
+                    Some(SpirvShape::Int { .. })
+                );
                 let addr = self.array_addr(buf_name, off, elem, idx, decl, body)?;
-                if elem == 2 {
+                if let Some(signed) = byte_signed {
+                    let tmp = self.fresh_r();
+                    decl.push_str(&format!("    .reg .u32 {};\n", tmp));
+                    if signed {
+                        body.push_str(&format!("    ld.global.s8 {}, [{}];\n", tmp, addr));
+                        body.push_str(&format!("    cvt.rn.f32.s32 {}, {};\n", out, tmp));
+                    } else {
+                        body.push_str(&format!("    ld.global.u8 {}, [{}];\n", tmp, addr));
+                        body.push_str(&format!("    cvt.rn.f32.u32 {}, {};\n", out, tmp));
+                    }
+                } else if integer_shape || elem == 1 {
+                    return Err(format!(
+                        "ptx general: integer array '{}' read in a float expression is not supported; cast through an Int scalar before mixing with Float",
+                        buf_label
+                    ));
+                } else if elem == 2 {
                     // f16 load: 16-bit load + convert to f32 for the math.
                     body.push_str(&format!("    ld.global.u16 %t0, [{}];\n", addr));
                     body.push_str(&format!("    cvt.f32.f16 {}, %t0;\n", out));
@@ -2334,12 +2680,63 @@ impl<'a> Gen<'a> {
                 }
             }
             Expr::BinaryOp(kind, l, r) => {
+                let result_shape = self.expr_shape(expr, None);
                 let lreg = self.fresh_f();
                 let rreg = self.fresh_f();
                 decl.push_str(&format!("    .reg .f32 {};\n", lreg));
                 decl.push_str(&format!("    .reg .f32 {};\n", rreg));
                 self.emit_expr(l, &lreg, decl, body)?;
                 self.emit_expr(r, &rreg, decl, body)?;
+                if matches!(
+                    kind,
+                    BinaryOpKind::BitAnd
+                        | BinaryOpKind::BitOr
+                        | BinaryOpKind::BitXor
+                        | BinaryOpKind::Shl
+                        | BinaryOpKind::Shr
+                ) {
+                    // Integer bit operations in the f32 value model: convert
+                    // both operands to s64, apply the bit op, and widen the
+                    // result back. This is exact for the byte/sub-2^24 values
+                    // that reach this path, including low-bit quant decoding.
+                    let lhs64 = self.fresh_rd();
+                    let rhs64 = self.fresh_rd();
+                    decl.push_str(&format!("    .reg .b64 {}, {};\n", lhs64, rhs64));
+                    body.push_str(&format!("    cvt.rzi.s64.f32 {}, {};\n", lhs64, lreg));
+                    body.push_str(&format!("    cvt.rzi.s64.f32 {}, {};\n", rhs64, rreg));
+                    let result64 = self.fresh_rd();
+                    decl.push_str(&format!("    .reg .b64 {};\n", result64));
+                    match kind {
+                        BinaryOpKind::BitAnd => body.push_str(&format!(
+                            "    and.b64 {}, {}, {};\n",
+                            result64, lhs64, rhs64
+                        )),
+                        BinaryOpKind::BitOr => body
+                            .push_str(&format!("    or.b64 {}, {}, {};\n", result64, lhs64, rhs64)),
+                        BinaryOpKind::BitXor => body.push_str(&format!(
+                            "    xor.b64 {}, {}, {};\n",
+                            result64, lhs64, rhs64
+                        )),
+                        BinaryOpKind::Shl | BinaryOpKind::Shr => {
+                            let shift = self.fresh_r();
+                            decl.push_str(&format!("    .reg .u32 {};\n", shift));
+                            body.push_str(&format!("    cvt.rzi.u32.f32 {}, {};\n", shift, rreg));
+                            let op = if matches!(kind, BinaryOpKind::Shl) {
+                                "shl.b64"
+                            } else {
+                                "shr.s64"
+                            };
+                            body.push_str(&format!(
+                                "    {} {}, {}, {};\n",
+                                op, result64, lhs64, shift
+                            ));
+                        }
+                        _ => unreachable!(),
+                    }
+                    body.push_str(&format!("    cvt.rn.f32.s64 {}, {};\n", out, result64));
+                    self.normalize_f32_int(out, result_shape, decl, body)?;
+                    return Ok(());
+                }
                 let op = match kind {
                     BinaryOpKind::Add => "add.f32",
                     BinaryOpKind::Sub => "sub.f32",
@@ -2353,8 +2750,10 @@ impl<'a> Gen<'a> {
                     }
                 };
                 body.push_str(&format!("    {} {}, {}, {};\n", op, out, lreg, rreg));
+                self.normalize_f32_int(out, result_shape, decl, body)?;
             }
             Expr::UnaryOp(kind, x) => {
+                let result_shape = self.expr_shape(expr, None);
                 let xreg = self.fresh_f();
                 decl.push_str(&format!("    .reg .f32 {};\n", xreg));
                 self.emit_expr(x, &xreg, decl, body)?;
@@ -2363,6 +2762,7 @@ impl<'a> Gen<'a> {
                 } else {
                     body.push_str(&format!("    mov.f32 {}, {};\n", out, xreg));
                 }
+                self.normalize_f32_int(out, result_shape, decl, body)?;
             }
             Expr::Call(name, args, _) => {
                 self.emit_intrinsic_call(name, args, out, decl, body)?;
@@ -2379,13 +2779,52 @@ impl<'a> Gen<'a> {
                 let shape =
                     self.casting_graph
                         .resolve_spirv_shape(self.universe, target, self.int_bits)?;
-                if matches!(shape, crate::casting::graph::SpirvShape::Float { bits: 32 }) {
-                    self.emit_expr(x, out, decl, body)?;
-                } else {
-                    return Err(format!(
-                        "ptx general: cast to {:?} outside the elementwise surface",
-                        shape
-                    ));
+                match shape {
+                    SpirvShape::Float { bits: 32 } => self.emit_expr(x, out, decl, body)?,
+                    SpirvShape::Int { bits, signed } => {
+                        // The general emitter carries values in f32 registers.
+                        // Integer casts still have to truncate and wrap at the
+                        // target width so byte decode expressions (`b as Int`,
+                        // `(b & 15) as Int`) keep their low-bit semantics.
+                        let src = self.fresh_f();
+                        decl.push_str(&format!("    .reg .f32 {};\n", src));
+                        self.emit_expr(x, &src, decl, body)?;
+                        if bits <= 32 {
+                            let tmp = self.fresh_r();
+                            decl.push_str(&format!("    .reg .s32 {};\n", tmp));
+                            body.push_str(&format!("    cvt.rzi.s32.f32 {}, {};\n", tmp, src));
+                            if bits == 8 {
+                                if signed {
+                                    body.push_str(&format!("    shl.b32 {}, {}, 24;\n", tmp, tmp));
+                                    body.push_str(&format!("    shr.s32 {}, {}, 24;\n", tmp, tmp));
+                                } else {
+                                    body.push_str(&format!("    and.b32 {}, {}, 255;\n", tmp, tmp));
+                                }
+                            } else if bits < 32 {
+                                let mask = (1u32 << bits) - 1;
+                                body.push_str(&format!(
+                                    "    and.b32 {}, {}, {};\n",
+                                    tmp, tmp, mask
+                                ));
+                            }
+                            if signed || bits == 8 {
+                                body.push_str(&format!("    cvt.rn.f32.s32 {}, {};\n", out, tmp));
+                            } else {
+                                body.push_str(&format!("    cvt.rn.f32.u32 {}, {};\n", out, tmp));
+                            }
+                        } else {
+                            let tmp = self.fresh_rd();
+                            decl.push_str(&format!("    .reg .b64 {};\n", tmp));
+                            body.push_str(&format!("    cvt.rzi.s64.f32 {}, {};\n", tmp, src));
+                            body.push_str(&format!("    cvt.rn.f32.s64 {}, {};\n", out, tmp));
+                        }
+                    }
+                    _ => {
+                        return Err(format!(
+                            "ptx general: cast to {:?} outside the elementwise surface",
+                            shape
+                        ));
+                    }
                 }
             }
             other => {
@@ -2416,6 +2855,15 @@ impl<'a> Gen<'a> {
             }
             Some(reg) if reg.starts_with("%f") => {
                 body.push_str(&format!("    mov.f32 {}, {};\n", out, reg));
+                return Ok(());
+            }
+            Some(reg) if reg.starts_with("%r") => {
+                let signed = self.int_reg_signed.get(name).copied().unwrap_or(false);
+                if signed {
+                    body.push_str(&format!("    cvt.rn.f32.s32 {}, {};\n", out, reg));
+                } else {
+                    body.push_str(&format!("    cvt.rn.f32.u32 {}, {};\n", out, reg));
+                }
                 return Ok(());
             }
             _ => {}
@@ -2517,7 +2965,21 @@ impl<'a> Gen<'a> {
     ) -> Result<(String, String), String> {
         let mut d = String::new();
         let mut b = String::new();
-        if Self::is_int_ty(ty) {
+        let declared_shape = ty
+            .as_ref()
+            .and_then(|ty| self.shape_of_type(ty))
+            .or_else(|| self.expr_shape(e, None));
+        // Keep the historical class rule: only a declared integer local gets
+        // the u32 integer path. An untyped initializer stays in the f32
+        // carrier (and keeps its inferred shape for byte-width normalization),
+        // so existing rejection paths for untyped integer algebra do not
+        // silently change category.
+        let wants_int = self.is_int_type(ty);
+        if wants_int {
+            let shape = declared_shape.unwrap_or(SpirvShape::Int {
+                bits: self.int_bits as u32,
+                signed: true,
+            });
             let reg = self.fresh_r();
             d.push_str(&format!("    .reg .u32 {};\n", reg));
             if matches!(e, Expr::Call(n, _, _) if n.ends_with('#')) {
@@ -2528,11 +2990,26 @@ impl<'a> Gen<'a> {
             } else {
                 self.emit_index(e, &reg, &mut d, &mut b)?;
             }
+            // Byte and narrow locals truncate at the binding, not only at a
+            // later store. Without this a local UInt8 can silently hold 256
+            // and a subsequent Float cast observes the un-wrapped value.
+            if let SpirvShape::Int { bits, .. } = shape {
+                if bits <= 32 {
+                    self.normalize_reg_int(&reg, Some(shape), &mut b);
+                }
+            }
+            let signed = matches!(shape, SpirvShape::Int { signed: true, .. });
+            self.int_reg_signed.insert(name.to_string(), signed);
+            self.reg_shapes.insert(name.to_string(), shape);
             self.regs.insert(name.to_string(), reg);
         } else {
             let reg = self.fresh_f();
             d.push_str(&format!("    .reg .f32 {};\n", reg));
             self.emit_expr(e, &reg, &mut d, &mut b)?;
+            self.reg_shapes.insert(
+                name.to_string(),
+                declared_shape.unwrap_or(SpirvShape::Float { bits: 32 }),
+            );
             self.regs.insert(name.to_string(), reg);
         }
         Ok((d, b))
@@ -2923,6 +3400,52 @@ mod tests {
         m.insert("NKV".into(), num(4096));
         m.insert("G".into(), num(4));
         m
+    }
+
+    fn byte_layout() -> crate::backend::spirv::runner::SsboLayout {
+        use crate::backend::spirv::runner::{RunnerField, SsboLayout};
+        let field = |name: &str, off: u64, elem: u32| RunnerField {
+            name: name.into(),
+            offset: off,
+            proj_offset: off,
+            elem_bytes: elem,
+            count: 33,
+            is_array: true,
+            type_is_float: false,
+        };
+        SsboLayout {
+            fields: vec![field("input", 0, 1), field("output", 48, 1)],
+            images: vec![],
+            state_bytes: 96,
+            program_bytes: 96,
+        }
+    }
+
+    fn byte_shapes(signed: bool) -> std::collections::HashMap<String, SpirvShape> {
+        std::collections::HashMap::from([
+            ("input".to_string(), SpirvShape::Int { bits: 8, signed }),
+            ("output".to_string(), SpirvShape::Int { bits: 8, signed }),
+        ])
+    }
+
+    fn byte_kernel_shape(stmts: Vec<Statement>) -> crate::analysis::accel::KernelShape {
+        crate::analysis::accel::KernelShape {
+            index_var: "i".into(),
+            count_expr: Some(num(33)),
+            kernel_stmts: stmts,
+            host_stmts: vec![],
+            read_buffers: vec!["input".into()],
+            write_buffers: vec!["output".into()],
+            scalar_ins: vec![],
+            eligible: true,
+            reasons: vec![],
+            work_cols: None,
+            reduction: None,
+            deferred_normalize: None,
+            idiom_lane: false,
+            approx_declared: false,
+            exact_declared: false,
+        }
     }
 
     /// pv-like reduction addend: acc = acc + o1[h*NKV + j] * v[kh*NKV*D + j*D + di]
@@ -4311,6 +4834,168 @@ mod tests {
             "strips < 4 must stay scalar: {narrow}"
         );
         assert_ptx_well_formed(&narrow);
+    }
+
+    #[test]
+    fn byte_arithmetic_normalizes_width_and_signedness() {
+        let unsigned_shape = byte_kernel_shape(vec![
+            Statement::Let {
+                name: "v".into(),
+                names: vec![],
+                ty: Some(crate::ast::Type::Bits(8)),
+                expr: Some(idx("input", id("i"))),
+                modifiers: vec![],
+            },
+            Statement::Let {
+                name: "wrapped".into(),
+                names: vec![],
+                ty: Some(crate::ast::Type::Bits(8)),
+                expr: Some(bin(Add, id("v"), num(1))),
+                modifiers: vec![],
+            },
+            Statement::Assign(idx("output", id("i")), id("wrapped")),
+            Statement::Assign(id("i"), bin(Add, id("i"), num(1))),
+        ]);
+        let unsigned = emit_general_ptx(
+            &unsigned_shape,
+            33,
+            &byte_layout(),
+            &std::collections::HashMap::new(),
+            &crate::type_universe::TypeUniverse::new(),
+            GeneralEmitOpts {
+                int_bits: 64,
+                array_shapes: byte_shapes(false),
+                has_byte_arrays: true,
+                ..Default::default()
+            },
+        )
+        .expect("unsigned byte arithmetic emits");
+        assert!(
+            unsigned.contains("and.b32") && unsigned.contains(", 255;"),
+            "the UInt8 local must truncate at the binding:\n{unsigned}"
+        );
+
+        let signed_shape = byte_kernel_shape(vec![
+            Statement::Let {
+                name: "v".into(),
+                names: vec![],
+                ty: Some(crate::ast::Type::Custom("Int8".into())),
+                expr: Some(idx("input", id("i"))),
+                modifiers: vec![],
+            },
+            Statement::Guarded(
+                bin(Lt, id("v"), num(0)),
+                vec![Statement::Assign(idx("output", id("i")), num(-1))],
+            ),
+            Statement::Assign(id("i"), bin(Add, id("i"), num(1))),
+        ]);
+        let signed = emit_general_ptx(
+            &signed_shape,
+            33,
+            &byte_layout(),
+            &std::collections::HashMap::new(),
+            &crate::type_universe::TypeUniverse::new(),
+            GeneralEmitOpts {
+                int_bits: 64,
+                array_shapes: byte_shapes(true),
+                has_byte_arrays: true,
+                ..Default::default()
+            },
+        )
+        .expect("signed byte guard emits");
+        assert!(
+            signed.contains("setp.lt.s32"),
+            "an Int8 guard needs signed comparison:\n{signed}"
+        );
+        assert_ptx_well_formed(&signed);
+        if std::process::Command::new("ptxas")
+            .arg("--version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            assert!(
+                crate::backend::ptx::compile_cubin(&signed, 0).is_some(),
+                "ptxas must accept the byte guard PTX"
+            );
+        }
+    }
+
+    #[test]
+    fn byte_array_loads_use_their_casting_graph_signedness() {
+        for (signed, instruction) in [(false, "ld.global.u8"), (true, "ld.global.s8")] {
+            let layout = SsboLayout {
+                fields: vec![
+                    crate::backend::spirv::runner::RunnerField {
+                        name: "weights".into(),
+                        offset: 0,
+                        proj_offset: 0,
+                        elem_bytes: 1,
+                        count: 64,
+                        is_array: true,
+                        type_is_float: false,
+                    },
+                    crate::backend::spirv::runner::RunnerField {
+                        name: "out".into(),
+                        offset: 64,
+                        proj_offset: 64,
+                        elem_bytes: 4,
+                        count: 8,
+                        is_array: true,
+                        type_is_float: true,
+                    },
+                ],
+                images: vec![],
+                state_bytes: 96,
+                program_bytes: 96,
+            };
+            let shape = crate::analysis::accel::KernelShape {
+                index_var: "i".into(),
+                count_expr: Some(num(8)),
+                kernel_stmts: vec![Statement::Assign(
+                    idx("out", id("i")),
+                    Expr::Cast(Box::new(idx("weights", id("i"))), crate::ast::Type::float()),
+                )],
+                host_stmts: vec![],
+                read_buffers: vec!["weights".into()],
+                write_buffers: vec!["out".into()],
+                scalar_ins: vec![],
+                eligible: true,
+                reasons: vec![],
+                work_cols: None,
+                reduction: None,
+                deferred_normalize: None,
+                idiom_lane: false,
+                approx_declared: false,
+                exact_declared: false,
+            };
+            let mut array_shapes = std::collections::HashMap::new();
+            array_shapes.insert("weights".into(), SpirvShape::Int { bits: 8, signed });
+            array_shapes.insert("out".into(), SpirvShape::Float { bits: 32 });
+            let ptx = emit_general_ptx(
+                &shape,
+                8,
+                &layout,
+                &std::collections::HashMap::new(),
+                &crate::type_universe::TypeUniverse::new(),
+                GeneralEmitOpts {
+                    int_bits: 64,
+                    deferred_split: 0,
+                    array_shapes,
+                    has_byte_arrays: true,
+                    ..Default::default()
+                },
+            )
+            .expect("byte load emits");
+            assert!(
+                ptx.contains(instruction),
+                "expected {instruction} in byte kernel:\n{ptx}"
+            );
+            assert!(
+                ptx.contains("cvt.rn.f32."),
+                "byte must widen to f32:\n{ptx}"
+            );
+        }
     }
 }
 

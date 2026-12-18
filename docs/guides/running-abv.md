@@ -133,12 +133,14 @@ Compile the runner in library mode and link it with your host.
 )
 ```
 
-The example prints `11 42`. A call takes named one-dimensional signed
-64-bit or Float32 arrays. Use `BRIEV_ABV_I64` or `BRIEV_ABV_F32` and the
-declared element count. Bind inputs with `input` and request kernel-written
-arrays with `output`. One binding can provide both pointers for an array
-that is seeded and written. Omitted arguments keep the program’s initial
-state or leave the corresponding output private.
+The example prints `11 42`. A call takes named one-dimensional arrays.
+The runtime type matches the accelerated element: `BRIEV_ABV_I64` (`Int`),
+`BRIEV_ABV_F32` (`Float32`), `BRIEV_ABV_U8` (`Byte`, from unsigned 8-bit
+`UInt8`/`Bit<8>` ports), or `BRIEV_ABV_I8` (`Int8`). Supply the declared
+element count exactly; byte ports have no padding. Bind inputs with `input`
+and request kernel-written arrays with `output`. One binding can provide
+both pointers for an array that is seeded and written. Omitted arguments
+keep the program’s initial state or leave the corresponding output private.
 
 Keep the descriptors and buffers valid through the call. Outputs for
 distinct bindings must use disjoint memory. A call validates its bindings
@@ -260,15 +262,22 @@ closing the session and preparing again.
 Uploads copy from caller storage during the call. The first execution uploads
 the initial device projection. Later uploads replace only the named input.
 Each execution restarts the host scheduler with its initial scalars and
-retains device arrays, including weights and prior outputs. An input update
-requires another execution before reading results. Leave multiple executions
-between host reads when the program's contract permits it. A host-side guard
-that observes an array element completes pending device work before reading
-it. Between observations, the runtime groups ordered scalar updates and
-dispatches into batches. Repeated executions can reuse a device recording
-when an uninterrupted batch has the same commands, scalar values and
-dispatch geometry within the session. Updating input arrays can reuse
+retains device arrays, including weights and prior outputs; a counted kernel
+therefore performs its requested work again on every execute. An input
+update requires another execution before reading results. Leave multiple
+executions between host reads when the program's contract permits it. A
+host-side guard that observes an array element completes pending device work
+before reading it. Between observations, the runtime groups ordered scalar
+updates and dispatches into batches. Repeated executions can reuse a device
+recording when an uninterrupted batch has the same commands, scalar values
+and dispatch geometry within the session. Updating input arrays can reuse
 the recording when those conditions still hold.
+
+To report per-launch wall time, read `ClockMonotonicNs#()` immediately before
+and after `gpu.execute(session)`. That measurement is explicit and does not
+alter the seeded arrays or the re-armed count. For device time, run with the
+runtime's timestamp diagnostics enabled and validate the output at the same
+geometry first.
 
 Run the complete example with `brievc run examples/gpu/prepared/host.bv`.
 It prints `2048`. [Native caller](../../examples/gpu/prepared/host.bv) ·

@@ -345,6 +345,9 @@ int briev_accel_download(uint32_t idx, void* state);
 typedef enum BrievAbvType {
     BRIEV_ABV_I64 = 1,
     BRIEV_ABV_F32 = 2,
+    // 2026-12-18 (#281): exact one-byte device port elements.
+    BRIEV_ABV_U8 = 3,
+    BRIEV_ABV_I8 = 4,
 } BrievAbvType;
 
 typedef struct BrievAbvBuffer {

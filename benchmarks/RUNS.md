@@ -63,3 +63,8 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-16T12:57:32+01:00 | 061d5a1b4-dirty | gate:quick | fail | 4453/4535 tests, runner=nextest | target/gate-results/20261216T114004Z-e90f4ecd2518/manifest.json |
 | 2026-12-16T13:05:32+01:00 | 061d5a1b4-dirty | bench:build_and_bench | pass | rows=44 failures=0 | benchmarks/results/ |
 | 2026-12-17T16:55:32+01:00 | fb6c5fd3c-dirty | gate:quick | pass | 4562/4562 tests, runner=nextest | target/gate-results/20261217T154651Z-2b7e257232b0/manifest.json |
+| 2026-12-18T11:50:19+01:00 | 44d5d7d99-dirty | gate:quick | fail | 4306/4590 tests, runner=nextest | target/gate-results/20261218T104409Z-347c376807fe/manifest.json |
+| 2026-12-18T12:03:54+01:00 | 44d5d7d99-dirty | gate:quick | infrastructure_error | 0/0 tests, runner=nextest | target/gate-results/20261218T110354Z-ae1fc6d01397/manifest.json |
+| 2026-12-18T12:12:06+01:00 | 44d5d7d99-dirty | gate:quick | fail | 4504/4590 tests, runner=nextest | target/gate-results/20261218T110411Z-a79f1377d47e/manifest.json |
+| 2026-12-18T13:24:08+01:00 | 44d5d7d99-dirty | gate:quick | interrupted | 4310/4591 tests, runner=nextest | target/gate-results/20261218T121347Z-5d20e882463a/manifest.json |
+| 2026-12-18T13:43:22+01:00 | 44d5d7d99-dirty | gate:quick | pass | 4591/4591 tests, runner=nextest | target/gate-results/20261218T123411Z-cdc53869aaad/manifest.json |

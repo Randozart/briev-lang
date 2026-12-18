@@ -253,6 +253,12 @@ static uint32_t vk_queue_family_index = 0;
 static uint64_t vk_queue = 0;
 static uint32_t vk_host_visible_type = 0;
 static uint32_t vk_timestamp_valid_bits = 0;
+// 2026-12-18 (#281): negotiated once at device creation. Byte-port modules
+// declare StorageBuffer8BitAccess (and Int8 when arithmetic is present), so
+// a device without the matching feature must reject that image before a
+// pipeline is created instead of silently accepting an invalid module.
+static int vk_storage8_enabled = 0;
+static int vk_shader_int8_enabled = 0;
 // 2026-11-09 (lane ceilings): Vulkan timestamps are TICKS, converted to ns by
 // VkPhysicalDeviceLimits::timestampPeriod (52.0833 ns on B390). Treating the
 // raw delta as ns under-reported every kernel by ~52x.
@@ -617,8 +623,15 @@ static int briev_dev_vulkan_init(void) {
              uint32_t uniformAndStorageBuffer16BitAccess;
              uint32_t storagePushConstant16;
              uint32_t storageInputOutput16; } f16_storage_features = {0};
-    // VkPhysicalDeviceFloat16Int8FeaturesKHR { sType=1000083000 } — the mma
-    // is arithmetic over f16 fragments (shaderFloat16).
+    // VkPhysicalDevice8BitStorageFeatures { sType=1000177000 } — byte-array
+    // storage. The feature is core in Vulkan 1.2; only StorageBuffer access
+    // is needed because Briev kernels use SSBOs, never uniform storage.
+    struct { uint32_t sType; void* pNext; uint32_t storageBuffer8BitAccess;
+             uint32_t uniformAndStorageBuffer8BitAccess;
+             uint32_t storagePushConstant8; } b8_storage_features = {0};
+    // VkPhysicalDeviceFloat16Int8FeaturesKHR { sType=1000082000 } — the mma
+    // is arithmetic over f16 fragments (shaderFloat16), and byte-array
+    // arithmetic requires shaderInt8.
     struct { uint32_t sType; void* pNext; uint32_t shaderFloat16;
              uint32_t shaderInt8; } f16int8_features = {0};
     // VkPhysicalDeviceCooperativeMatrixFeaturesKHR { sType=1000246000,
@@ -642,6 +655,7 @@ static int briev_dev_vulkan_init(void) {
     // probe "read 0 for 16bit/coop while kernels worked" -- NVIDIA
     // under-enforcement of the mislabeled create-chain. Undo: restore
     // the old values.
+    b8_storage_features.sType = 1000177000u;
     f16_storage_features.sType = 1000083000u;
     f16int8_features.sType = 1000082000u;
     coop_features.sType = 1000506000u;
@@ -662,25 +676,34 @@ static int briev_dev_vulkan_init(void) {
         struct { uint32_t sType; void* pNext;
                  struct { uint32_t robustBufferAccess; uint32_t f[54]; } features; } probe = {0};
         probe.sType = 1000059000u;
-        probe.pNext = &f16_storage_features;
+        probe.pNext = &b8_storage_features;
+        b8_storage_features.pNext = &f16_storage_features;
         f16_storage_features.pNext = &f16int8_features;
         f16int8_features.pNext = &coop_features;
         atomic64_features.sType = 1000500000u;
         coop_features.pNext = &atomic64_features;
         atomic64_features.pNext = NULL;
         vkGetPhysicalDeviceFeatures2(vk_physical_device, &probe);
-        if (verbose) fprintf(stderr, "[briev_accel/vulkan] probe: 16bit=%u uniform16=%u f16=%u coop=%u\n",
+        if (verbose) fprintf(stderr, "[briev_accel/vulkan] probe: 16bit=%u uniform16=%u f16=%u int8=%u storage8=%u coop=%u\n",
             f16_storage_features.storageBuffer16BitAccess,
             f16_storage_features.uniformAndStorageBuffer16BitAccess,
-            f16int8_features.shaderFloat16, coop_features.cooperativeMatrix);
+            f16int8_features.shaderFloat16, f16int8_features.shaderInt8,
+            b8_storage_features.storageBuffer8BitAccess, coop_features.cooperativeMatrix);
     }
+    vk_storage8_enabled = b8_storage_features.storageBuffer8BitAccess != 0;
+    vk_shader_int8_enabled = f16int8_features.shaderInt8 != 0;
     vmm_features.vulkanMemoryModel = 1u;
     vmm_features.vulkanMemoryModelDeviceScope = 1u;
-    vmm_features.pNext = &f16_storage_features;
+    vmm_features.pNext = &b8_storage_features;
+    b8_storage_features.storageBuffer8BitAccess = vk_storage8_enabled ? 1u : 0u;
+    b8_storage_features.uniformAndStorageBuffer8BitAccess = 0u;
+    b8_storage_features.storagePushConstant8 = 0u;
     f16_storage_features.storageBuffer16BitAccess = 1u;
     f16_storage_features.uniformAndStorageBuffer16BitAccess = 1u;
     f16int8_features.shaderFloat16 = 1u;
+    f16int8_features.shaderInt8 = vk_shader_int8_enabled ? 1u : 0u;
     coop_features.cooperativeMatrix = 1u;
+    b8_storage_features.pNext = &f16_storage_features;
     f16_storage_features.pNext = &f16int8_features;
     if (dev_ext_count > 0) {
         f16int8_features.pNext = &coop_features;
@@ -815,8 +838,46 @@ typedef struct {
     int images_bound;    // 0 = the descriptor write (binding 1+) is pending
 } BrievVulkanKernel;
 
+// 2026-12-18 (#281): the feature structs above are negotiated once, so each
+// image must prove its required capabilities before pipeline creation. A
+// malformed/truncated module fails closed (the create call will also reject).
+#define VK_CAP_INT8 39u
+#define VK_CAP_STORAGE_BUFFER_8BIT_ACCESS 4448u
+static int vulkan_module_has_capability(const uint8_t* blob, size_t size, uint32_t capability) {
+    if (!blob || size < 20 || (size & 3u)) return 0;
+    uint32_t magic = 0;
+    memcpy(&magic, blob, sizeof(magic));
+    if (magic != 0x07230203u) return 0;
+    size_t count = size / 4;
+    for (size_t i = 5; i < count; ) {
+        uint32_t instruction = 0;
+        memcpy(&instruction, blob + i * 4, sizeof(instruction));
+        uint32_t wc = instruction >> 16;
+        uint32_t op = instruction & 0xFFFFu;
+        if (wc == 0 || i + wc > count) return 0;
+        if (op == 17u && wc >= 2u) {
+            uint32_t operand = 0;
+            memcpy(&operand, blob + (i + 1) * 4, sizeof(operand));
+            if (operand == capability) return 1;
+        }
+        i += wc;
+    }
+    return 0;
+}
+
 static int briev_dev_vulkan_create_kernel(const uint8_t* spirv, size_t size, void** out) {
     int verbose = g_verbose;
+    if (vulkan_module_has_capability(spirv, size, VK_CAP_STORAGE_BUFFER_8BIT_ACCESS)
+        && !vk_storage8_enabled) {
+        if (verbose) fprintf(stderr,
+            "[briev_accel/vulkan] byte-array image requires storageBuffer8BitAccess (unavailable)\n");
+        return 0;
+    }
+    if (vulkan_module_has_capability(spirv, size, VK_CAP_INT8) && !vk_shader_int8_enabled) {
+        if (verbose) fprintf(stderr,
+            "[briev_accel/vulkan] 8-bit arithmetic image requires shaderInt8 (unavailable)\n");
+        return 0;
+    }
     VkShaderModuleCreateInfo smci = {0};
     smci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
     smci.codeSize = size;
@@ -1029,6 +1090,8 @@ static int vulkan_staging(BrievVulkanKernel *k, size_t proj_bytes) {
     }
     k->mapped = host_ptr;
     k->bytes = proj_bytes;
+    // Deterministic padding for the word-rounded tail of a byte projection.
+    memset(k->mapped, 0, proj_bytes);
     return 1;
 }
 
@@ -1112,10 +1175,15 @@ static int vulkan_descriptor(BrievVulkanKernel *k, size_t proj_bytes) {
 
 static int vulkan_projection(BrievVulkanKernel *k, size_t bytes) {
     if (k->desc_set && k->bytes >= bytes) return 1;
+    // 2026-12-18 (#281): VkBufferCopy offsets and sizes must be word-sized.
+    // The projection allocation is padded once here; the compiler's field
+    // lengths stay exact and the transfer helpers below preserve adjacent
+    // values when a logical byte range is not word-sized.
+    size_t allocated = bytes ? (bytes + 3u) & ~(size_t)3u : 0;
     vulkan_release_projection(k);
-    if (!vulkan_staging(k, bytes)) return 0;
-    vulkan_device_buffer(k, bytes);
-    return vulkan_descriptor(k, bytes);
+    if (!vulkan_staging(k, allocated)) return 0;
+    vulkan_device_buffer(k, allocated);
+    return vulkan_descriptor(k, allocated);
 }
 
 // One launch = memcpy the projection into the kernel's PERSISTENT mapped
@@ -1601,11 +1669,14 @@ int briev_vk_prepare(void *owner, size_t bytes) {
     return vulkan_projection(k, bytes) && k->dev_buffer;
 }
 
-int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload) {
-    BrievVulkanKernel *k = owner;
-    if (offset > k->bytes || bytes > k->bytes - offset) return 0;
-    char *mapped = (char *)k->mapped + offset;
-    if (upload) memcpy(mapped, data, bytes);
+// One synchronous word-aligned device<->staging copy. The caller aligns the
+// range first; this keeps the prepared byte-port path within Vulkan's 4-byte
+// VkBufferCopy rules without changing the logical field length.
+static int vulkan_copy_region_sync(BrievVulkanKernel *k, VkBuffer src, VkBuffer dst,
+                                   size_t offset, size_t bytes, int to_host) {
+    if (!k || bytes == 0) return 1;
+    if ((offset & 3u) || (bytes & 3u) || offset > k->bytes || bytes > k->bytes - offset)
+        return 0;
     VkCommandBufferBeginInfo begin = {0};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1615,9 +1686,8 @@ int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, i
         VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
         VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
     struct { uint64_t src, dst, size; } region = {offset, offset, bytes};
-    vkCmdCopyBuffer(vk_cmd_buf, upload ? k->buffer : k->dev_buffer,
-        upload ? k->dev_buffer : k->buffer, 1, &region);
-    if (!upload) buffer_barrier(vk_cmd_buf, k->buffer, k->bytes,
+    vkCmdCopyBuffer(vk_cmd_buf, src, dst, 1, &region);
+    if (to_host) buffer_barrier(vk_cmd_buf, k->buffer, k->bytes,
         (VulkanBarrierScope){VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT},
         (VulkanBarrierScope){0x4000u /* HOST */, 0x2000u /* HOST_READ */});
     if (vkEndCommandBuffer(vk_cmd_buf) != VK_SUCCESS) return 0;
@@ -1633,8 +1703,40 @@ int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, i
     if (vkResetFences(vk_device, 1, &k->fence) != VK_SUCCESS ||
         vkQueueSubmit(vk_queue, 1, &info, k->fence) != VK_SUCCESS ||
         vkWaitForFences(vk_device, 1, &k->fence, 1, UINT64_MAX) != VK_SUCCESS) return 0;
-    if (!upload) memcpy(data, mapped, bytes);
     return 1;
+}
+
+int briev_vk_prepared_io(void *owner, size_t offset, void *data, size_t bytes, int upload) {
+    BrievVulkanKernel *k = owner;
+    if (!k || offset > k->bytes || bytes > k->bytes - offset) return 0;
+    if (bytes == 0) return 1;
+    if (!data) return 0;
+    if (!k->dev_buffer) {
+        if (upload) memcpy((char *)k->mapped + offset, data, bytes);
+        else memcpy(data, (char *)k->mapped + offset, bytes);
+        return 1;
+    }
+    int aligned = ((offset | bytes) & 3u) == 0;
+    size_t lo = offset & ~(size_t)3u;
+    size_t hi = (offset + bytes + 3u) & ~(size_t)3u;
+    if (hi > k->bytes) hi = k->bytes;
+    size_t span = hi - lo;
+    if (!upload) {
+        if (!vulkan_copy_region_sync(k, k->dev_buffer, k->buffer,
+                                     aligned ? offset : lo,
+                                     aligned ? bytes : span, 1)) return 0;
+        memcpy(data, (char *)k->mapped + offset, bytes);
+        return 1;
+    }
+    // For a non-word range, first pull the containing word window into the
+    // staging mirror so the tail preserved on write is the device's current
+    // value, never stale host staging.
+    if (!aligned && !vulkan_copy_region_sync(k, k->dev_buffer, k->buffer, lo, span, 1))
+        return 0;
+    memcpy((char *)k->mapped + offset, data, bytes);
+    return vulkan_copy_region_sync(k, k->buffer, k->dev_buffer,
+                                   aligned ? offset : lo,
+                                   aligned ? bytes : span, 0);
 }
 
 int briev_vk_prepared_dispatch(void *owner, void *handle, size_t x, size_t y) {

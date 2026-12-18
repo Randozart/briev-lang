@@ -1,5 +1,8 @@
-// Additional built-in types derived from Bits.
-// These are low-level types that the compiler can cast to/from Int.
+// Additional derived low-level types that the compiler can cast to/from Int.
 
-type Byte : Bits {
+// 2026-12-18 (#281): Byte is the unsigned 8-bit port spelling used by native
+// accelerator imports. It is a stdlib type (not a compiler primordial); the
+// casting graph inherits the unsigned category and exact width through UInt8.
+type Byte : UInt8 {
+    spec Bits: 8;
 };

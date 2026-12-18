@@ -783,10 +783,12 @@ fn emit_run_summary(out: &mut String, fields: &[RunnerField]) {
 }
 
 /// The C binding table and native import share these checked representations.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AbvElement {
     I64,
     F32,
+    U8,
+    I8,
 }
 
 impl AbvElement {
@@ -794,6 +796,19 @@ impl AbvElement {
         match self {
             Self::I64 => "BRIEV_ABV_I64",
             Self::F32 => "BRIEV_ABV_F32",
+            Self::U8 => "BRIEV_ABV_U8",
+            Self::I8 => "BRIEV_ABV_I8",
+        }
+    }
+
+    /// Briev spelling of the host-side port element. Width and signedness
+    /// are ABI facts, not a property of the accelerated module's alias.
+    pub fn briev_name(self) -> &'static str {
+        match self {
+            Self::I64 => "Int",
+            Self::F32 => "Float32",
+            Self::U8 => "Byte",
+            Self::I8 => "Int8",
         }
     }
 }
@@ -833,6 +848,22 @@ fn abv_array_type(
             8,
         ) => Some(AbvElement::I64),
         (SpirvShape::Float { bits: 32 }, 4) => Some(AbvElement::F32),
+        // 2026-12-18 (#281): width/signedness come from the casting graph;
+        // the host ABI distinguishes exactly one byte per element.
+        (
+            SpirvShape::Int {
+                bits: 8,
+                signed: false,
+            },
+            1,
+        ) => Some(AbvElement::U8),
+        (
+            SpirvShape::Int {
+                bits: 8,
+                signed: true,
+            },
+            1,
+        ) => Some(AbvElement::I8),
         _ => None,
     }
 }

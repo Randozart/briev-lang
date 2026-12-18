@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 // ===----------------------------------------------------------------------===//
 
-use crate::ast::{Expr, Statement, TopLevel};
+use crate::ast::{Expr, Import, Statement, TopLevel};
 use crate::backend::spirv::runner::{AbvElement, AbvPort, RunnerArtifact};
 use std::fmt::Write;
 use std::path::Path;
@@ -43,10 +43,7 @@ pub(crate) fn project(
     let mut params = Vec::new();
     let mut addresses = Vec::new();
     for (i, port) in ports.iter().enumerate() {
-        let element = match port.element {
-            AbvElement::I64 => "Int",
-            AbvElement::F32 => "Float32",
-        };
+        let element = port.element.briev_name();
         args.push(format!("buffer_{i}: Ptr<{element}[{}]>", port.count));
         params.push(format!("buffer_{i}: Int"));
         addresses.push(format!("buffer_{i} as Int"));
@@ -111,6 +108,16 @@ pub(crate) fn project(
             PREPARED_BINDING
         }
         .into();
+    }
+    // 2026-12-18 (#281): the native host signature spells unsigned byte
+    // ports as `Byte`. That is a stdlib type (std/types.bv), not a primordial;
+    // import it only for hosts that actually have a byte port so float/int
+    // hosts keep their existing type universe and emitted metadata.
+    if ports.iter().any(|port| port.element == AbvElement::U8) {
+        items.insert(
+            0,
+            TopLevel::Import(Import::literal("std/types.bv", Vec::new())),
+        );
     }
     Ok(items)
 }

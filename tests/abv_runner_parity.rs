@@ -6,14 +6,21 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run_in(dir: &Path, args: &[&str]) -> Output {
-    Command::new("timeout")
+    run_in_with_env(dir, args, &[])
+}
+
+fn run_in_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new("timeout");
+    command
         .arg("45")
         .arg(env!("CARGO_BIN_EXE_brievc"))
         .args(args)
         .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
-        .current_dir(dir)
-        .output()
-        .expect("run brievc")
+        .current_dir(dir);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().expect("run brievc")
 }
 
 fn staged_program(dir: &Path) {
@@ -66,7 +73,7 @@ async node start [beginprogram][true] {
 }
 
 #[test]
-fn vulkan_byte_array_reports_missing_lane_support_before_emission() {
+fn vulkan_byte_array_copy_emits_storage_only_module() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"
 type UInt8: Int { spec Bits: 8; };
@@ -82,12 +89,42 @@ async node transfer [i < 33][i == 33] {
     let dir = project.path();
     std::fs::write(dir.join("byte-copy.abv"), source).unwrap();
     let output = run_in(dir, &["build", "byte-copy.abv", "--backend", "spirv"]);
-    assert!(!output.status.success(), "byte copy reported success");
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("Vulkan SPIR-V") && error.contains("8-bit"), "{error}");
-    assert!(error.contains("Widen device values to 32 or 64 bits"), "{error}");
-    assert!(!dir.join("byte-copy.spv").exists());
-    assert!(!dir.join("byte-copy_runner.c").exists());
+    assert!(
+        output.status.success(),
+        "byte copy failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let image = dir.join("byte-copy.spv");
+    assert!(image.is_file(), "byte copy must emit SPIR-V");
+    validate_spirv_if_available(&image);
+    if let Ok(dis) = Command::new("spirv-dis").arg(&image).output() {
+        assert!(dis.status.success(), "spirv-dis failed");
+        let text = String::from_utf8_lossy(&dis.stdout);
+        assert!(
+            text.contains("OpCapability StorageBuffer8BitAccess"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("OpCapability Int8"),
+            "a plain byte copy must not require shaderInt8: {text}"
+        );
+        assert!(
+            text.contains("ArrayStride 1"),
+            "byte stride missing: {text}"
+        );
+    }
+    let runner = std::fs::read_to_string(dir.join("byte-copy_runner.c")).unwrap();
+    assert!(runner.contains("{ \"input\", BRIEV_ABV_U8, 33,"));
+    assert!(runner.contains("{ \"output\", BRIEV_ABV_U8, 33,"));
+    let byte_rows: Vec<&str> = runner
+        .lines()
+        .filter(|line| line.contains("BRIEV_ABV_U8, 33,"))
+        .collect();
+    assert_eq!(
+        byte_rows.len(),
+        2,
+        "both byte ports must use one-byte elements"
+    );
 }
 
 #[test]
@@ -898,6 +935,429 @@ fn native_abv_import_runs_both_representations() {
 
 const PREPARED_HOST: &str = include_str!("../examples/gpu/prepared/host.bv");
 const PREPARED_GPU: &str = include_str!("../examples/gpu/prepared/reduce.abv");
+
+// 2026-12-18 (#281): 8-bit device ports are first-class across the native
+// import, generated runner and both image families. The host spelling is
+// `Byte` for unsigned 8-bit elements and `Int8` for signed ones; exact element
+// counts are still enforced at the type boundary.
+const BYTE_COPY_ABV: &str = r#"
+let i: Int = 0;
+let input: UInt8[33];
+let output: UInt8[33];
+async node transfer [i < 33][i == 33] {
+    output[i] = input[i];
+    i = i + 1;
+    term;
+}
+"#;
+
+fn validate_spirv_if_available(path: &Path) {
+    match Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.3"])
+        .arg(path)
+        .output()
+    {
+        Ok(output) => {
+            assert!(
+                output.status.success(),
+                "spirv-val rejected {}: {}",
+                path.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("run spirv-val: {error}"),
+    }
+}
+
+#[test]
+fn byte_ports_use_byte_host_buffers_and_exact_lengths() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("byte-copy.abv"), BYTE_COPY_ABV).unwrap();
+    let host = r#"
+import gpu: "./byte-copy.abv";
+
+let input: Byte[33];
+let output: Byte[33];
+foreach k in 0..33 { input[k] = k as Byte; };
+let status: Int = gpu.run(&input, &output);
+when status != 0 { endprogram status; };
+endprogram 0;
+"#;
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    let bridge = std::fs::read_dir(dir.join("native"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().ends_with(".abv-import.c"))
+        .expect("generated accelerated bridge");
+    let source = std::fs::read_to_string(bridge).unwrap();
+    assert!(source.contains("BRIEV_ABV_U8"), "byte port type missing");
+    assert!(
+        source.contains("{ \"input\", BRIEV_ABV_U8, 33,"),
+        "exact byte length missing from bridge"
+    );
+    let host_ir = std::fs::read_to_string(dir.join("native/host.ll")).unwrap();
+    assert!(
+        host_ir.contains("[33 x i8]"),
+        "the host Byte[33] buffers must be one byte per element, not Int-sized storage"
+    );
+    let wrong_name = r#"
+import gpu: "./byte-copy.abv";
+let input: Byte[32];
+let output: Byte[33];
+let status: Int = gpu.run(&input, &output);
+when status != 0 { endprogram status; };
+endprogram 0;
+"#;
+    std::fs::write(dir.join("wrong-length.bv"), wrong_name).unwrap();
+    import_rejected(dir, "check", "wrong-length.bv", "Ptr<Byte[33]>");
+    let wrong_type = r#"
+import gpu: "./byte-copy.abv";
+let input: UInt8[33];
+let output: Byte[33];
+let status: Int = gpu.run(&input, &output);
+when status != 0 { endprogram status; };
+endprogram 0;
+"#;
+    std::fs::write(dir.join("wrong-type.bv"), wrong_type).unwrap();
+    import_rejected(dir, "check", "wrong-type.bv", "Ptr<Byte[33]>");
+}
+
+#[test]
+fn signed_byte_ports_use_int8_host_buffers() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let gpu = BYTE_COPY_ABV.replace("UInt8", "Int8");
+    std::fs::write(dir.join("signed-copy.abv"), gpu).unwrap();
+    let host = r#"
+import gpu: "./signed-copy.abv";
+
+let input: Int8[33];
+let output: Int8[33];
+foreach k in 0..33 { input[k] = (k - 16) as Int8; };
+let status: Int = gpu.run(&input, &output);
+when status != 0 { endprogram status; };
+endprogram 0;
+"#;
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    let bridge = std::fs::read_dir(dir.join("native"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().ends_with(".abv-import.c"))
+        .expect("generated accelerated bridge");
+    let source = std::fs::read_to_string(bridge).unwrap();
+    assert!(
+        source.contains("BRIEV_ABV_I8"),
+        "signed byte port type missing"
+    );
+    assert!(
+        source.contains("{ \"input\", BRIEV_ABV_I8, 33,"),
+        "signed byte length missing from bridge"
+    );
+}
+
+#[test]
+fn bit8_ports_parse_validate_and_copy_without_padding() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let gpu = r#"
+let i: Int = 0;
+let input: Bit<8>[33];
+let output: Bit<8>[33];
+async node transfer [i < 33][i == 33] {
+    output[i] = input[i];
+    i = i + 1;
+    term;
+}
+"#;
+    std::fs::write(dir.join("bit8-copy.abv"), gpu).unwrap();
+    let host = r#"
+import gpu: "./bit8-copy.abv";
+
+let input: Byte[33];
+let output: Byte[33];
+foreach k in 0..33 { input[k] = (k * 3) as Byte; };
+let status: Int = gpu.run(&input, &output);
+when status != 0 { endprogram status; };
+endprogram 0;
+"#;
+    std::fs::write(dir.join("host.bv"), host).unwrap();
+    successful(run_in(
+        dir,
+        &[
+            "build",
+            "bit8-copy.abv",
+            "--backend",
+            "spirv",
+            "--out",
+            "spv",
+        ],
+    ));
+    validate_spirv_if_available(&dir.join("spv/bit8-copy.spv"));
+    successful(run_in(
+        dir,
+        &["build", "bit8-copy.abv", "--backend", "ptx", "--out", "ptx"],
+    ));
+    assert!(dir.join("ptx/bit8-copy.ptx").is_file());
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    let bridge = std::fs::read_dir(dir.join("native"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().ends_with(".abv-import.c"))
+        .expect("generated accelerated bridge");
+    assert!(
+        std::fs::read_to_string(bridge)
+            .unwrap()
+            .contains("BRIEV_ABV_U8")
+    );
+}
+
+// 2026-12-18 (#281): byte arithmetic must keep its declared width and
+// signedness in both backends. The unsigned snippet exercises wrapping and
+// the signed one exercises arithmetic shift plus a negative guard; both
+// images must validate (no 8-bit constant-width or stray-Int8-capability
+// error, and a fixed signed comparison rather than u32 ordering).
+#[test]
+fn byte_arithmetic_wraps_and_validates_in_both_backends() {
+    for element in ["UInt8", "Int8"] {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path();
+        let gpu = format!(
+            r#"
+let i: Int = 0;
+let input: {element}[33];
+let output: {element}[33];
+async node transfer [i < 33][i == 33] {{
+    let v: {element} = input[i];
+    let wrapped: {element} = v + 1;
+    let folded: {element} = (wrapped << 1) ^ (v & 7);
+    output[i] = (((v + 1) as Int) as {element}) + folded;
+    i = i + 1;
+    term;
+}}
+"#
+        );
+        let stem = format!("byte-arith-{element}");
+        std::fs::write(dir.join(format!("{stem}.abv")), gpu).unwrap();
+        successful(run_in(
+            dir,
+            &[
+                "build",
+                &format!("{stem}.abv"),
+                "--backend",
+                "spirv",
+                "--out",
+                "spv",
+            ],
+        ));
+        let image = dir.join(format!("spv/{stem}.spv"));
+        validate_spirv_if_available(&image);
+        if let Ok(dis) = Command::new("spirv-dis").arg(&image).output() {
+            if dis.status.success() {
+                let text = String::from_utf8_lossy(&dis.stdout);
+                assert!(
+                    text.contains("OpCapability StorageBuffer8BitAccess"),
+                    "{element}: byte storage capability missing: {text}"
+                );
+                assert!(
+                    text.contains("OpCapability Int8"),
+                    "{element}: byte arithmetic must request Int8: {text}"
+                );
+                assert_eq!(
+                    text.matches("OpCapability Int8").count(),
+                    1,
+                    "{element}: capability must be declared once: {text}"
+                );
+            }
+        }
+        successful(run_in(
+            dir,
+            &[
+                "build",
+                &format!("{stem}.abv"),
+                "--backend",
+                "ptx",
+                "--out",
+                "ptx",
+            ],
+        ));
+        assert!(dir.join(format!("ptx/{stem}.ptx")).metadata().unwrap().len() > 0);
+    }
+}
+
+#[test]
+fn byte_signedness_recasts_emit_valid_spirv() {
+    for (source, target) in [("Int8", "UInt8"), ("UInt8", "Int8")] {
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path();
+        let gpu = format!(
+            r#"
+let i: Int = 0;
+let input: {source}[33];
+let output: {target}[33];
+async node recast [i < 33][i == 33] {{
+    output[i] = input[i] as {target};
+    i = i + 1;
+    term;
+}}
+"#
+        );
+        let stem = format!("recast-{source}-to-{target}");
+        std::fs::write(dir.join(format!("{stem}.abv")), gpu).unwrap();
+        successful(run_in(
+            dir,
+            &[
+                "build",
+                &format!("{stem}.abv"),
+                "--backend",
+                "spirv",
+                "--out",
+                "spv",
+            ],
+        ));
+        validate_spirv_if_available(&dir.join(format!("spv/{stem}.spv")));
+    }
+}
+
+#[test]
+fn byte_kernel_keeps_four_coalesced_lane_loads() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    let gpu = r#"
+const M: Int = 16;
+const K: Int = 128;
+let i: Int = 0;
+let weights: UInt8[2048];
+let x: Float[128];
+let partial: Float[512];
+
+async node qgemv [i < M * 32][i == M * 32] {
+    let row: Int = i / 32;
+    let lane: Int = i - row * 32;
+    let acc: Float = 0.0;
+    foreach t in 0..4 {
+        let byte_index: Int = row * K + t * 32 + lane;
+        acc = acc + (weights[byte_index] as Float) * x[t * 32 + lane];
+    };
+    partial[i] = acc;
+    i = i + 1;
+    term;
+}
+"#;
+    std::fs::write(dir.join("qlane.abv"), gpu).unwrap();
+    let spirv = run_in(
+        dir,
+        &["build", "qlane.abv", "--backend", "spirv", "--out", "spv"],
+    );
+    assert!(
+        spirv.status.success(),
+        "{}",
+        String::from_utf8_lossy(&spirv.stderr)
+    );
+    assert!(
+        !String::from_utf8_lossy(&spirv.stderr).contains("cross-thread stride"),
+        "coalesced byte probe must not report a stride warning: {}",
+        String::from_utf8_lossy(&spirv.stderr)
+    );
+    validate_spirv_if_available(&dir.join("spv/qlane.spv"));
+    let ptx = run_in(
+        dir,
+        &["build", "qlane.abv", "--backend", "ptx", "--out", "ptx"],
+    );
+    assert!(
+        ptx.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ptx.stderr)
+    );
+    assert!(dir.join("ptx/qlane.ptx").metadata().unwrap().len() > 0);
+    let runner = std::fs::read_to_string(dir.join("spv/qlane_runner.c")).unwrap();
+    assert!(
+        runner.contains("{ \"weights\", BRIEV_ABV_U8, 2048,"),
+        "byte weight port must keep the exact 2048-byte length"
+    );
+}
+
+const PREPARED_REUSE_HOST: &str = r#"
+import gpu: "./reduce.abv";
+
+let data: Float32[2048];
+let weights: Float32[32];
+let result: Float32[2];
+
+foreach k in 0..2048 { data[k] = (1 + k / 1024) as Float32; };
+foreach k in 0..32 { weights[k] = 1.0 as Float32; };
+
+let session = gpu.prepare();
+when session <= 0 { endprogram 1; };
+when gpu.upload_data(session, &data) != 0 { endprogram 2; };
+when gpu.upload_weights(session, &weights) != 0 { endprogram 3; };
+
+let bad: Int = 0;
+foreach round in 0..8 {
+    when gpu.execute(session) != 0 { endprogram 4; };
+    when gpu.read_result(session, &result) != 0 { endprogram 5; };
+    when result[0] != (1024 as Float32) || result[1] != (2048 as Float32) { bad = bad + 1; };
+};
+when bad != 0 { endprogram 6; };
+
+let t0: Int = ClockMonotonicNs#();
+foreach round in 0..100 {
+    when gpu.execute(session) != 0 { endprogram 7; };
+};
+let t1: Int = ClockMonotonicNs#();
+when t1 < t0 { endprogram 8; };
+when gpu.read_result(session, &result) != 0 { endprogram 9; };
+when result[0] != (1024 as Float32) || result[1] != (2048 as Float32) { endprogram 10; };
+when gpu.close(session) != 0 { endprogram 11; };
+endprogram Print#(result[1] as Int);
+"#;
+
+#[test]
+fn prepared_reuse_host_compiles_with_explicit_wall_timing() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).unwrap();
+    std::fs::write(dir.join("host.bv"), PREPARED_REUSE_HOST).unwrap();
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    assert!(dir.join("native/host").is_file());
+}
+
+#[test]
+#[ignore = "requires a resident Vulkan or CUDA device"]
+fn prepared_reuse_reseeds_once_and_rearms_one_hundred_launches() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).unwrap();
+    std::fs::write(dir.join("host.bv"), PREPARED_REUSE_HOST).unwrap();
+    let output = run_in_with_env(
+        dir,
+        &["run", "host.bv", "--out", "native"],
+        &[("BRIEV_ABV_TRACE_WAITS", "1")],
+    );
+    let text = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout = successful(output);
+    assert_eq!(stdout.lines().last(), Some("2048"));
+    assert_eq!(
+        text.matches("completion initial projection commands=0")
+            .count(),
+        1,
+        "prepared session must seed the projection once: {text}"
+    );
+    assert!(
+        !text.contains("completion synchronous upload"),
+        "100 re-armed launches must not upload arrays again: {text}"
+    );
+}
 
 #[test]
 fn prepared_ports_use_the_imported_buffer_types() {

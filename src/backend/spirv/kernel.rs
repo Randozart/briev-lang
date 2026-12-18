@@ -737,6 +737,16 @@ pub fn emit_kernel(
                 Ok(crate::casting::graph::SpirvShape::Float { bits: 16 }) => Type::float(),
                 _ => ty,
             };
+            // 2026-12-18 (#281): Vulkan permits an 8-bit Function variable
+            // only when the module declares Int8; request it for typed byte
+            // locals. Byte arrays that never materialize a local stay on the
+            // storage-only path.
+            if matches!(
+                builder.shape_of(&storage_ty),
+                Ok(crate::casting::graph::SpirvShape::Int { bits: 8, .. })
+            ) {
+                builder.require_int8_compute();
+            }
             let elem = builder.lower_type(&storage_ty)?;
             let ptr = builder.ptr_class(StorageClass::Function, elem);
             let var = builder.gen_id();
