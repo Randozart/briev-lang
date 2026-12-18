@@ -54,6 +54,19 @@ Thin, general, additive, eternal:
   `[web.pages]` + writes `nav.json` (the ordered page set) + `nav.html` (the
   shared `<a href>` set) from the per-file manifests.
 
+## Static publication (#268)
+
+The opt-in `[web.publish]` section is deployment configuration, not route
+policy. It names the publish directory and the explicit public paths for pages,
+assets, and downloads; `[web.pages]` remains the identity map. `brievc web
+<dir>` compiles pages in isolated build directories, copies only those
+declared outputs (plus the page runtime siblings in `--split` mode and the
+generated nav), validates local page/fragment/asset references and output
+collisions against the staged tree, and replaces the previous publish directory
+only after validation succeeds. Authored links still name the declared public
+paths; the tool never infers routes from page keys and never fetches external
+URLs. See [SPEC §21.1](../../spec/SPEC.md#static-publication).
+
 ## What the framework owns (Part 2 — the route policy)
 
 Temporal, swappable, NOT load-bearing:
@@ -97,6 +110,10 @@ compiler never reads the route policy.
 - **Drop the route policy (revert Part 2):** delete `lib/std/web/pages.bv` + the
   `brievc web` subcommand + the gate step 5b. The seam (Part 1) still stamps the
   key + manifest; an app routes by hand.
+- **Drop static publication (#268):** remove `WebPublishConfig` from
+  `src/manifest.rs` and the `[web.publish]` branch in `brievc web`
+  (`src/web_publish.rs`). `[web.pages]` and in-place per-file builds still work;
+  no page identity or generated artifact format changes.
 
 ## Gate
 

@@ -5393,14 +5393,54 @@ and `amp`, `lt`, `gt`, `quot`, `apos`, and `nbsp`. Styles belong to `<style>`.
 
 #### Static publication
 
-**Planned (#268).** Projects may opt into static publication in
-`folio.toml`. `[web.pages]` continues to map page identities to input files.
-The publish configuration declares output paths and copies only listed
-assets and explicit downloads. `brievc web <dir>` stages the site,
-checks local page, fragment, and asset references and output collisions,
-then replaces the previous publish directory after validation succeeds.
-External links require no network request. The declared output map supplies
-public paths. Page keys continue to identify pages.
+Projects may opt into static publication with `[web.publish]` in
+`folio.toml`. `[web.pages]` continues to map page identities to `.rbv` input
+files; the publish configuration declares the public destination of every
+page, shared asset, and explicit download:
+
+```toml
+[web.pages]
+home = "src/home.rbv"
+about = "src/about.rbv"
+
+[web.publish]
+dir = "dist"
+
+[web.publish.pages]
+home = "index.html"
+about = "about/index.html"
+
+[web.publish.assets]
+"assets/site.css" = "static/site.css"
+
+[web.publish.downloads]
+"downloads/example.bv" = "src/example.bv"
+```
+
+`dir` and every declared output are relative POSIX paths inside the project;
+absolute paths, `.`/`..` segments, URL delimiters (`?`, `#`, `%`, `:`) and
+control characters are rejected. Every `[web.pages]` key must have a
+`[web.publish.pages]` entry, and the declared map supplies the page's public
+path. Page keys remain the identities stamped as
+`data-briev-page="<key>"`; authored links must name those public paths and the
+generated `nav.html`/`nav.json` use them.
+
+`brievc web <dir>` compiles each page into an isolated build directory, then
+stages only declared outputs: the page HTML, its compiler-generated runtime
+siblings in `--split` mode (`.css`, `.mjs`, `.wasm`) placed beside the page
+output under their compiled basenames, listed assets, listed downloads, and
+navigation. Bundled output carries its runtime inline. Source
+`.rbv` files, private files, compiler `.ll`/`.d.ts`, and `.page.json`
+provenance manifests are excluded unless explicitly named as a download or
+asset.
+
+Before publication, the tool checks the staged tree for output collisions
+(naming both owners, including the referring pages) and for missing local
+pages, fragments, and asset references in HTML attributes, CSS `url()`/
+`@import`, and inline styles. External schemes and protocol-relative URLs are
+syntax-only inputs and never fetched. A successful build replaces the entire
+previous publish directory, so removed pages leave no stale files; any build
+or validation failure preserves the previous publish directory unchanged.
 
 ### 21.2 View attachment
 

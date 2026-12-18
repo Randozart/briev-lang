@@ -16,3 +16,14 @@ entry = "multi_page_a.rbv"
 [web.pages]
 a = "multi_page_a.rbv"
 b = "multi_page_b.rbv"
+
+# Opt in to deterministic static publication (issue #268):
+# [web.publish]
+# dir = "dist"
+# [web.publish.pages]
+# a = "index.html"
+# b = "about/index.html"
+# [web.publish.assets]
+# "assets/logo.svg" = "assets/logo.svg"
+# [web.publish.downloads]
+# "downloads/a.rbv" = "multi_page_a.rbv"
