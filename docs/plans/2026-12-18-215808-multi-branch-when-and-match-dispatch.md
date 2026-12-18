@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-18T21:58:08+01:00"
 timezone: "Europe/Amsterdam"
-status: "active"
+status: "completed"
 baseline_commit: "a7445184026fedfdbd3a1d3ee856048aca5ad51a"
 supersedes: []
 superseded_by: []
@@ -199,9 +199,44 @@ continues to use `match`.
 
 ## Results and evidence
 
-Implementation and verification are in progress.
+- `spec/SPEC.md` now defines the no-subject `when { ... }` first-match condition
+  table, its explicit final `_` requirement, Bool guards, expression/block arms
+  and the separation from value-dispatch `match`. Guarded/range/alternative
+  match arms are documented as the value-dispatch mechanism.
+- `src/parser/statements.rs` recognizes `when {` via brace-depth lookahead,
+  preserves the existing `when { block } { body }` form, parses arms and
+  fallback rules, and lowers to a guarded `match 0` expression using the
+  existing backend/analysis pipeline.
+- `src/typechecker/mod.rs` now requires match guards to typecheck as `Bool` and
+  makes guarded wildcard/binding arms not contribute to exhaustiveness.
+- `src/backend/llvm/emit_stmt.rs` preserves arm guards when expression matches
+  are emitted as statements; without this, the first wildcard arm won. A
+  backend regression test in `src/backend/llvm/tests.rs` pins the emitted
+  `smt_guard` block. `src/backend/vm/emit_expr.rs` records match-arm guards as
+  unsupported rather than silently ignoring them.
+- Added `tests/when_condition_table.rs` (interpreter `--tests-only` coverage),
+  `tests/tier1/when_condition_table.bv` + `.golden` (native output `2`/`20`/`30`),
+  and `tests/compile_fail/when_table_*` diagnostics for missing fallback,
+  fallback-not-last and non-Bool conditions.
+- Focused verification passed: `cargo test --lib when_condition_table` 3/3,
+  the block-condition preservation test, guarded-wildcard and guard-Bool tests,
+  `test_expression_match_statement_preserves_arm_guards`,
+  `cargo test --test when_condition_table` 2/2, `cargo test --test diagnostics`
+  2/2, and `./target/debug/brievc test tests/tier1/when_condition_table.bv`.
+  `cargo build --release` succeeded.
+- The full `tier1_corpus_compiles_links_and_runs` sweep reported 7 unrelated
+  socket/network fixture stdout drifts (`evented_smoke`, `http_client_smoke`,
+  `linear_socket_ok`, `server_loop_smoke`, `socket_bind_address_smoke`,
+  `socket_loopback_smoke`, `unix_socket_loopback_smoke`); the new
+  `when_condition_table` fixture passed in that sweep. The checkout also had
+  concurrent unrelated WIP in other files; those paths were not staged or
+  committed with this feature.
+- Commits: `3fe39a7c8` (implementation), `c3565b6f5` (backend test correction).
 
 ## Change history
 
 - 2026-12-18T21:58:08+01:00 — Plan created with all agreed proposals before
   implementation.
+- 2026-12-18T23:32:16+01:00 — Implemented and verified multi-branch `when`,
+  match guard typing/coverage fixes, exact match-guard semantics in LLVM
+  statement lowering, spec updates and tests.
