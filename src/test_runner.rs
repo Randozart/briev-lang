@@ -86,7 +86,30 @@ fn spawn_build(
     if dirs.reactor_stall_abort {
         cmd.arg("--reactor-stall-abort");
     }
+    let cache = if dirs.expect_errors.is_empty() {
+        crate::test_cache::Cache::new(&cmd, scratch, bv)
+    } else {
+        None
+    };
+    if let Some(cache) = &cache {
+        if cache.hit() {
+            return Ok(BuildOutcome {
+                success: true,
+                output: String::new(),
+            });
+        }
+        cmd.env(crate::test_cache::REQUEST, scratch);
+    }
+    if scratch.try_exists().map_err(|e| e.to_string())? {
+        std::fs::remove_dir_all(scratch).map_err(|e| format!("scratch dir: {e}"))?;
+    }
+    std::fs::create_dir_all(scratch).map_err(|e| format!("scratch dir: {e}"))?;
     let out = fixture_output(&mut cmd, scratch, "build", deadline)?;
+    if out.status.success()
+        && let Some(cache) = cache
+    {
+        cache.publish();
+    }
     let mut output = String::from_utf8_lossy(&out.stdout).into_owned();
     output.push_str(&String::from_utf8_lossy(&out.stderr));
     Ok(BuildOutcome {
@@ -320,10 +343,6 @@ fn run_one(exe: &Path, bv: &Path, root: &Path, args: &TestArgs) -> TestOutcome {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| bv.to_string_lossy().into_owned());
     let scratch = root.join(&name);
-    let _ = std::fs::remove_dir_all(&scratch);
-    if let Err(e) = std::fs::create_dir_all(&scratch) {
-        return TestOutcome::new(name, false, format!("scratch dir: {e}"));
-    }
     let source_and_directives = std::fs::read_to_string(bv)
         .map_err(|e| format!("read: {e}"))
         .and_then(|src| parse_directives(&src).map(|dirs| (src, dirs)));
@@ -416,6 +435,21 @@ fn run_program_file(
     dirs: &Directives,
     scratch: &Path,
 ) -> TestOutcome {
+    // Serialize lookup, replacement and execution, including same-stem fixtures.
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(scratch.with_file_name(format!(".{name}.lock")))
+        .and_then(|file| {
+            file.lock()?;
+            Ok(file)
+        });
+    let _guard = match lock {
+        Ok(file) => file,
+        Err(e) => return TestOutcome::new(name, false, format!("fixture lock: {e}")),
+    };
     let deadline = dirs.timeout.map(|limit| Deadline {
         started: Instant::now(),
         limit,

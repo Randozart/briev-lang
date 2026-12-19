@@ -5,6 +5,7 @@
 
 mod compile;
 mod deps;
+mod test_cache;
 mod test_runner;
 
 use std::collections::{HashMap, HashSet};

@@ -11,6 +11,31 @@
 use crate::ast::{Expr, StageKind, TopLevel};
 use crate::plugin::Plugin;
 use crate::type_universe::TypeUniverse;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+thread_local! {
+    static COMPILE_TIME_ENV_READS: RefCell<BTreeMap<String, Option<String>>> =
+        RefCell::new(BTreeMap::new());
+}
+
+/// Clear compile-time environment reads at the start of one build.
+pub fn clear_compile_env_reads() {
+    COMPILE_TIME_ENV_READS.with(|reads| reads.borrow_mut().clear());
+}
+
+/// Drain the environment values read while evaluating compile-time constants.
+pub fn take_compile_env_reads() -> BTreeMap<String, Option<String>> {
+    COMPILE_TIME_ENV_READS.with(|reads| std::mem::take(&mut *reads.borrow_mut()))
+}
+
+fn record_compile_env_read(key: &str, value: Option<&str>) {
+    COMPILE_TIME_ENV_READS.with(|reads| {
+        reads
+            .borrow_mut()
+            .insert(key.to_string(), value.map(str::to_string));
+    });
+}
 
 /// Environment plugin: replaces PluginIntercept calls for env var access.
 #[derive(Debug)]
@@ -52,7 +77,12 @@ fn resolve_const_env_vars(program: &mut [TopLevel]) {
             continue;
         };
         let key = extract_string_arg(args).unwrap_or_default();
-        let val = std::env::var(&key).unwrap_or_default();
+        let value = match name.as_str() {
+            "get_env_int" | "get_env" => std::env::var(&key).ok(),
+            _ => continue,
+        };
+        record_compile_env_read(&key, value.as_deref());
+        let val = value.unwrap_or_default();
         c.expr = match name.as_str() {
             "get_env_int" => Expr::Decimal(val.parse::<i64>().unwrap_or(0)),
             "get_env" => Expr::Quoted(val.as_bytes().to_vec()),
