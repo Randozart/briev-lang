@@ -119,3 +119,27 @@ with the CPU path kept as the parity oracle.
 4. **Step 4** (parity + perf evidence, report).
 
 Steps 1–2 are the critical path; 3 is the payoff; 4 is the proof.
+
+## Status (2026-12-19)
+
+- **Step 1 DONE** (`e8505d0`): `src/a4q_iq4_xs.{abv,bv}` — reusable batch-4
+  IQ4_XS GEMV kernel at real geometry (512×2560, 136-B blocks), engine-exact
+  `g_iq4nl` + `fp16_to_f32` tables, byte-port. CUDA lane active; decode
+  bit-identical, per-block partials + GEMV within the f32 reduction tolerance
+  (rel 1e-4, measured max 8.2e-5). `brievc test src` 42/42.
+- **Step 2 BLOCKED on an operator decision** (residency architecture):
+  - The model `Qwen3.8-27B-…-IQ3_S…gguf` is **12 GB**. The 3060 has **12 GB
+    VRAM** (GPU 0 free ~10.5 GB, GPU 1 is busy). **Full-model device
+    residency is infeasible** — the quant weights cannot all sit on-card.
+  - So the GPU GEMV must operate on a **subset** of tensors, which is a
+    design choice: (a) per-layer **streaming** (upload a layer's quant bytes,
+    GEMV, swap) — VRAM-friendly but adds HtoD traffic; under the `PHB` host-
+    bridge topology PCIe is ~16 GB/s, so streaming a 12 GB model per forward
+    pass is ~0.75 s of pure upload, which can erase the GPU compute gain;
+    (b) a **partial-residency** split (hot tensors resident, cold streamed);
+    (c) keep GEMV on CPU, GPU only for the batch-prefill matmuls.
+  - The reactor has **100 `qb4_row`/`q_row_dot` call sites** through a 4-
+    worker × 59 KB generator. Rewiring them to batched GPU launches is a
+    large, risky change to the bit-identical engine. **Which of (a)/(b)/(c),
+    and whether the upload cost is acceptable, is the operator's call.**
+- Steps 3–4 are downstream of the Step-2 decision.
