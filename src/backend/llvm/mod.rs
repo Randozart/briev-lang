@@ -23,6 +23,7 @@ mod reactor_trace;
 mod reclamation;
 pub mod strategy;
 mod tuple_values;
+pub mod type_encoding;
 pub mod types;
 pub mod value_lowering;
 pub mod vector_phi;
@@ -39,9 +40,9 @@ mod metadata_tests;
 mod tests;
 
 pub use builder::LLVMBuilder;
-pub(crate) use context::{BOXED_WORD, GEP_INDEX_WORD, slice_llvm_type};
 pub use context::{CompilerContext, FunctionContext, FunctionGuard};
 pub(crate) use helpers::WatchdogGateLabels;
+pub(crate) use type_encoding::{BOXED_WORD, GEP_INDEX_WORD, slice_llvm_type};
 // 2026-11-12 (H5 phase A): emitter per-call specs (HIR body passed in, no
 // backend-wide body map).
 use emit_toplevel::{DefinitionEmitSpec, TransactionEmitSpec};
@@ -1440,63 +1441,8 @@ fn fold_string_concat(l: &Expr, r: &Expr) -> Option<String> {
 /// aware IR directly (TBAA, !range, noalias), we avoid the need for an
 /// expensive LLVM analysis pass to rediscover what the contracts already state.
 
-/// 2026-07-26: Protocol-driven LLVM type. Reads llvm_type from the
-/// type's ResolvedType in the universe. No name matching — the primordial
-/// llvm_type property is the single source of truth. Returns "i64" if the
-/// universe is unavailable or the type is unknown (safe default).
-/// Derive LLVM type string from a Type, using protocol membership + bytes.
-/// 2026-07-30: No longer reads llvm_type from universe properties.
-/// Protocol-based resolution is handled by CastingGraph::resolve_llvm_type()
-/// (accessible via LlvmBackend::llvm_type() in codegen contexts).
-/// Ptr<T> and Vector<T,N> are compiler constructs, not universe types.
-pub fn protocol_llvm_type(
-    ty: &Type,
-    universe: Option<&crate::type_universe::TypeUniverse>,
-) -> String {
-    if matches!(ty, Type::Slice { .. }) {
-        return slice_llvm_type();
-    }
-    if matches!(ty, Type::Ptr(_) | Type::Vector(_, _)) {
-        return "ptr".to_string();
-    }
-    // 2026-07-30: String uses the ptr representation (bits model).
-    // 2026-07-31: Phase 3 (§8.4-D7) — String detection via the Cast.String
-    // protocol property.
-    // 2026-08-01 (B4): the structural is_string_like (2-int-field) check was
-    // retired — protocol membership is the sole String test (rule #18; a
-    // String has no fields under B0, so the structural check was false anyway).
-    let is_string_protocol = universe
-        .and_then(|u| ty.universe_key().and_then(|k| u.get(k)))
-        .map_or(false, |rt| rt.properties.contains_key("Cast.String"));
-    if is_string_protocol {
-        // 2026-08-01 (B0): A String value is a ptr to a length-prefixed
-        // [len][bytes] buffer. protocol_llvm_type previously claimed
-        // { i64, i64 } here, which made frgn declares disagree with the
-        // i64-typed call sites and i64 state slots (the split-brain). Every
-        // type-claiming site now says ptr; state slots keep the i64 machine
-        // word and convert via adapt_to_i64/ensure_typed_value.
-        return "ptr".to_string();
-    }
-    if let Some(ref u) = universe {
-        if let Some(rt) = ty.universe_key().and_then(|k| u.get(k)) {
-            // Check protocol membership first — float types get native float/double
-            if rt.properties.contains_key("Cast.Float") {
-                return if rt.max_bits <= 32 {
-                    "float".to_string()
-                } else if rt.max_bits <= 64 {
-                    "double".to_string()
-                } else {
-                    "i64".to_string()
-                };
-            }
-            // Use bytes as fallback for non-protocol types
-            if rt.bytes > 0 {
-                return format!("i{}", rt.bytes * 8);
-            }
-        }
-    }
-    "i64".to_string()
-}
+/// Protocol-driven LLVM type spelling, shared with the kernel frontend.
+pub use type_encoding::protocol_llvm_type;
 
 /// 2026-08-10: Byte width of an emitted LLVM field type string for the
 /// webstack state_layout table. Covers the vocabulary the backend emits into

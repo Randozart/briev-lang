@@ -44,13 +44,17 @@ use crate::ast::{Statement, TopLevel};
 /// plugin stages, so the backend HIR cannot be reused yet).
 pub fn analyze_dual(items: &[TopLevel]) -> (Vec<String>, Vec<String>) {
     let ast = analyze(items);
-    if !crate::backend::hir_emit_enabled() {
-        return ast;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !crate::backend::hir_emit_enabled() {
+            return ast;
+        }
+        let program = crate::hir::lower_program(items);
+        let hir = crate::hir::termination::analyze(&program);
+        debug_assert_eq!(hir, ast, "HIR/AST termination drift");
+        return hir;
     }
-    let program = crate::hir::lower_program(items);
-    let hir = crate::hir::termination::analyze(&program);
-    debug_assert_eq!(hir, ast, "HIR/AST termination drift");
-    hir
+    ast
 }
 
 /// Which kind of body the walker is inside — it decides what a bare `term;`

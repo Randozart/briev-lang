@@ -3227,7 +3227,11 @@ fn check_physreg_name_arg(args: &[Expr], name: &str) -> Result<(), TypeError> {
         });
     };
     let reg = String::from_utf8_lossy(bytes).to_string();
-    if crate::backend::bad::registry::BadRegisters::shared_table().any_family_knows(&reg) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let known = crate::backend::bad::registry::BadRegisters::shared_table().any_family_knows(&reg);
+    #[cfg(target_arch = "wasm32")]
+    let known = false;
+    if known {
         return Ok(());
     }
     Err(TypeError::InvalidOperation {
@@ -3258,10 +3262,19 @@ fn check_asm_clobber_arg(args: &[Expr]) -> Result<(), TypeError> {
     let Some(list) = text.strip_prefix("clobbers:") else {
         return Ok(());
     };
+    #[cfg(not(target_arch = "wasm32"))]
     if let Err(why) = crate::backend::bad::registry::BadRegisters::parse_clobber_list(list) {
         return Err(TypeError::InvalidOperation {
             operation: "call to 'Asm#'".into(),
             type_name: format!("`{text}`: {why}"),
+        });
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = list;
+        return Err(TypeError::InvalidOperation {
+            operation: "call to 'Asm#'".into(),
+            type_name: "inline assembly is unavailable in the playground kernel".into(),
         });
     }
     Ok(())
@@ -8074,10 +8087,10 @@ pub(crate) fn check_before_guard_lowering(
                 );
                 let mut merged = td.body.members.clone();
                 for m in synth {
-                    let m_name = crate::backend::llvm::emit_expr::member_briev_name(&m);
+                    let m_name = crate::ast_helpers::member_briev_name(&m);
                     let dup = merged
                         .iter()
-                        .any(|ex| crate::backend::llvm::emit_expr::member_briev_name(ex) == m_name);
+                        .any(|ex| crate::ast_helpers::member_briev_name(ex) == m_name);
                     if !dup {
                         merged.push(m);
                     }
@@ -8087,10 +8100,10 @@ pub(crate) fn check_before_guard_lowering(
                 let mut merged = td.body.members.clone();
                 if let Some(imembers) = impl_fn_members.get(&td.name) {
                     for m in imembers {
-                        let m_name = crate::backend::llvm::emit_expr::member_briev_name(m);
-                        let dup = merged.iter().any(|ex| {
-                            crate::backend::llvm::emit_expr::member_briev_name(ex) == m_name
-                        });
+                        let m_name = crate::ast_helpers::member_briev_name(m);
+                        let dup = merged
+                            .iter()
+                            .any(|ex| crate::ast_helpers::member_briev_name(ex) == m_name);
                         if !dup {
                             merged.push(m.clone());
                         }
@@ -8230,10 +8243,10 @@ pub(crate) fn check_before_guard_lowering(
                 );
                 let mut merged = Vec::new();
                 for m in synth {
-                    let m_name = crate::backend::llvm::emit_expr::member_briev_name(&m);
+                    let m_name = crate::ast_helpers::member_briev_name(&m);
                     let dup = merged
                         .iter()
-                        .any(|ex| crate::backend::llvm::emit_expr::member_briev_name(ex) == m_name);
+                        .any(|ex| crate::ast_helpers::member_briev_name(ex) == m_name);
                     if !dup {
                         merged.push(m);
                     }
@@ -8404,7 +8417,7 @@ pub(crate) fn check_before_guard_lowering(
         mctx.current_owner = Some(format!(
             "{}.{}",
             type_name,
-            crate::backend::llvm::emit_expr::member_briev_name(member)
+            crate::ast_helpers::member_briev_name(member)
         ));
         mctx
     };
@@ -8738,19 +8751,33 @@ pub(crate) fn check_before_guard_lowering(
             let slot = match &isr.vector {
                 Expr::Decimal(n) => *n as u64,
                 Expr::Identifier(name) => {
-                    let Some(v) = crate::address_resolver::resolve_isr_vector(name) else {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let _ = name;
                         errors.push(TypeError::InvalidOperation {
                             operation: format!("isr declaration '{}'", isr.name),
-                            type_name: format!(
-                                "vector name '{}' has no row in the active board's \
-                                 interrupts.dbvl (lib/boards/<board>/). Add the row \
-                                 ('{}: <slot>;') or bind a literal slot index.",
-                                name, name
-                            ),
+                            type_name:
+                                "named interrupt vectors are unavailable in the playground kernel"
+                                    .into(),
                         });
                         continue;
-                    };
-                    v
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        let Some(v) = crate::address_resolver::resolve_isr_vector(name) else {
+                            errors.push(TypeError::InvalidOperation {
+                                operation: format!("isr declaration '{}'", isr.name),
+                                type_name: format!(
+                                    "vector name '{}' has no row in the active board's \
+                                     interrupts.dbvl (lib/boards/<board>/). Add the row \
+                                     ('{}: <slot>;') or bind a literal slot index.",
+                                    name, name
+                                ),
+                            });
+                            continue;
+                        };
+                        v
+                    }
                 }
                 _ => continue, // shape already rejected per-item
             };
@@ -9580,117 +9607,128 @@ fn check_isr_handler(
     ctx: &mut TypecheckContext,
     env: &CheckEnv,
 ) -> Result<(), TypeError> {
-    // ── Mechanism resolution: explicit → configured → error ────────────
-    let registry = crate::target::IsrMechanismConfig::load();
-    let mechanism = match &isr.mechanism {
-        Some(explicit) => {
-            let Some(mech) = registry.get(explicit) else {
-                return Err(TypeError::InvalidOperation {
-                    operation: format!("isr<{}> declaration '{}'", explicit, isr.name),
-                    type_name: format!(
-                        "'{}' is not a row of config/isr-targets.dbvl. \
-                         Known mechanisms: {}",
-                        explicit,
-                        registry.names().join(", ")
-                    ),
-                });
-            };
-            mech.clone()
-        }
-        None => match env.isr_mechanism {
-            Some(configured) => {
-                let Some(mech) = registry.get(configured) else {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (ctx, env);
+        return Err(TypeError::InvalidOperation {
+            operation: format!("isr declaration '{}'", isr.name),
+            type_name: "interrupt handlers are unavailable in the playground kernel".into(),
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // ── Mechanism resolution: explicit → configured → error ────────────
+        let registry = crate::target::IsrMechanismConfig::load();
+        let mechanism = match &isr.mechanism {
+            Some(explicit) => {
+                let Some(mech) = registry.get(explicit) else {
                     return Err(TypeError::InvalidOperation {
-                        operation: format!("isr declaration '{}'", isr.name),
+                        operation: format!("isr<{}> declaration '{}'", explicit, isr.name),
                         type_name: format!(
-                            "the active target profile names ISR mechanism '{}' \
-                             but config/isr-targets.dbvl has no such row. \
-                             Fix the profile's isr_mechanism value, or name the \
-                             mechanism explicitly: isr<{}> handler @ ...",
-                            configured, configured
+                            "'{}' is not a row of config/isr-targets.dbvl. \
+                         Known mechanisms: {}",
+                            explicit,
+                            registry.names().join(", ")
                         ),
                     });
                 };
                 mech.clone()
             }
-            None => {
-                return Err(TypeError::InvalidOperation {
-                    operation: format!("isr declaration '{}'", isr.name),
-                    type_name: "no ISR mechanism is available — the compiler \
+            None => match env.isr_mechanism {
+                Some(configured) => {
+                    let Some(mech) = registry.get(configured) else {
+                        return Err(TypeError::InvalidOperation {
+                            operation: format!("isr declaration '{}'", isr.name),
+                            type_name: format!(
+                                "the active target profile names ISR mechanism '{}' \
+                             but config/isr-targets.dbvl has no such row. \
+                             Fix the profile's isr_mechanism value, or name the \
+                             mechanism explicitly: isr<{}> handler @ ...",
+                                configured, configured
+                            ),
+                        });
+                    };
+                    mech.clone()
+                }
+                None => {
+                    return Err(TypeError::InvalidOperation {
+                        operation: format!("isr declaration '{}'", isr.name),
+                        type_name: "no ISR mechanism is available — the compiler \
                          will not invent a vector table layout. Name the \
                          mechanism explicitly (isr<arm_cortex_m> handler @ ...), \
                          or set isr_mechanism in the active [target.<name>] \
                          profile of folio.toml"
-                        .into(),
-                });
-            }
-        },
-    };
+                            .into(),
+                    });
+                }
+            },
+        };
 
-    // ── Vector binding shape ────────────────────────────────────────────
-    // The vector must be a literal slot index or a name resolvable through
-    // the active board's interrupts.dbvl. Resolution (and duplicate
-    // detection) completes in the program pass; here only the shape is
-    // checked (a computed vector expression has no static slot).
-    match &isr.vector {
-        Expr::Decimal(_) | Expr::Identifier(_) => {}
-        other => {
-            return Err(TypeError::InvalidOperation {
-                operation: format!("isr declaration '{}'", isr.name),
-                type_name: format!(
-                    "the vector must be a literal slot index (isr handler @ 28) \
-                     or a board-file name (isr handler @ TIM2), got: {}",
-                    other
-                ),
-            });
-        }
-    }
-
-    // ── Body typecheck (params bound, like a defn body) ─────────────────
-    for (name, ty) in &isr.params {
-        ctx.bindings.insert(name.clone(), ty.clone());
-        ctx.state_keys.insert(name.clone());
-    }
-    for stmt in &isr.body {
-        infer_statement(stmt, ctx)?;
-    }
-
-    // ── Body restrictions ───────────────────────────────────────────────
-    for expr in isr_body_exprs(&isr.body) {
-        if let Expr::Call(name, _, _) = expr {
-            if ISR_BANNED_INTRINSICS.contains(&name.as_str()) {
+        // ── Vector binding shape ────────────────────────────────────────────
+        // The vector must be a literal slot index or a name resolvable through
+        // the active board's interrupts.dbvl. Resolution (and duplicate
+        // detection) completes in the program pass; here only the shape is
+        // checked (a computed vector expression has no static slot).
+        match &isr.vector {
+            Expr::Decimal(_) | Expr::Identifier(_) => {}
+            other => {
                 return Err(TypeError::InvalidOperation {
-                    operation: format!("'{}' in isr body '{}'", name, isr.name),
+                    operation: format!("isr declaration '{}'", isr.name),
                     type_name: format!(
-                        "an ISR runs at interrupt priority on the hardware stack \
-                         — '{}' can block or deadlock against the interrupted \
-                         context. Move the operation out of the handler.",
-                        name
+                        "the vector must be a literal slot index (isr handler @ 28) \
+                     or a board-file name (isr handler @ TIM2), got: {}",
+                        other
                     ),
                 });
             }
         }
-        // Float usage vs the mechanism's fpu_context row.
-        if mechanism.fpu_context == crate::target::IsrFpuContext::None {
-            if let Ok(ty) = infer_type_only(expr, ctx) {
-                let cat = crate::type_universe::operators::protocol_category(ctx.universe, &ty);
-                if cat.as_deref() == Some("Float") {
+
+        // ── Body typecheck (params bound, like a defn body) ─────────────────
+        for (name, ty) in &isr.params {
+            ctx.bindings.insert(name.clone(), ty.clone());
+            ctx.state_keys.insert(name.clone());
+        }
+        for stmt in &isr.body {
+            infer_statement(stmt, ctx)?;
+        }
+
+        // ── Body restrictions ───────────────────────────────────────────────
+        for expr in isr_body_exprs(&isr.body) {
+            if let Expr::Call(name, _, _) = expr {
+                if ISR_BANNED_INTRINSICS.contains(&name.as_str()) {
                     return Err(TypeError::InvalidOperation {
-                        operation: format!("float value in isr body '{}'", isr.name),
+                        operation: format!("'{}' in isr body '{}'", name, isr.name),
                         type_name: format!(
-                            "mechanism '{}' stacks no FP context (config/\
-                             isr-targets.dbvl fpu_context = none) — floating \
-                             point in the handler corrupts the interrupted \
-                             task's FP state. Move the math out, or pick a \
-                             mechanism with fpu_context = lazy/eager.",
-                            isr.mechanism.as_deref().unwrap_or("profile")
+                            "an ISR runs at interrupt priority on the hardware stack \
+                         — '{}' can block or deadlock against the interrupted \
+                         context. Move the operation out of the handler.",
+                            name
                         ),
                     });
                 }
             }
+            // Float usage vs the mechanism's fpu_context row.
+            if mechanism.fpu_context == crate::target::IsrFpuContext::None {
+                if let Ok(ty) = infer_type_only(expr, ctx) {
+                    let cat = crate::type_universe::operators::protocol_category(ctx.universe, &ty);
+                    if cat.as_deref() == Some("Float") {
+                        return Err(TypeError::InvalidOperation {
+                            operation: format!("float value in isr body '{}'", isr.name),
+                            type_name: format!(
+                                "mechanism '{}' stacks no FP context (config/\
+                             isr-targets.dbvl fpu_context = none) — floating \
+                             point in the handler corrupts the interrupted \
+                             task's FP state. Move the math out, or pick a \
+                             mechanism with fpu_context = lazy/eager.",
+                                isr.mechanism.as_deref().unwrap_or("profile")
+                            ),
+                        });
+                    }
+                }
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 // ── section(".name") placement proofs ──────────────────────────────────

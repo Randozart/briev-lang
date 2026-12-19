@@ -11,6 +11,7 @@
 //! its helpers; the SPIR-V `GemmPlan` now delegates here. Field names stay
 //! opaque (no Briev-type knowledge, Rule 19).
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::analysis::accel::KernelShape;
 use crate::ast::{Expr, Statement, TopLevel};
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ pub struct GemmShape {
 /// kernel's first `let` carries `declared_composite` naming `name` (the
 /// marker the composite expansion writes). `declared_matmul` is the
 /// matmul instance; the cooperative-reduction channel gates on "dot".
+#[cfg(not(target_arch = "wasm32"))]
 pub fn declared_composite(shape: &KernelShape, name: &str) -> bool {
     shape
         .kernel_stmts
@@ -56,6 +58,7 @@ pub fn declared_composite(shape: &KernelShape, name: &str) -> bool {
 /// through the general path — detection for advice, declaration for
 /// specialization (Rules 23/24). The scan keys the FIRST LET (host
 /// statements may precede the expansion — order never mattered here).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn declared_matmul(shape: &KernelShape) -> bool {
     let ok = declared_composite(shape, "matmul");
     if std::env::var_os("BRIEV_ACCEL_EXPLAIN").is_some() {
@@ -93,6 +96,7 @@ pub fn declared_matmul(shape: &KernelShape) -> bool {
 /// SPECIALIZATION route is gated by [`declared_matmul`] — the compiler
 /// never recognizes a hand-written triple loop as a matmul (Rules 23/24),
 /// the author declares `matmul!(...)` (lib/std/numeric.bv).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn detect_gemm_shape(shape: &KernelShape, items: &[TopLevel]) -> Option<GemmShape> {
     let consts = module_const_map(items);
     let iv = shape.index_var.clone();
@@ -181,6 +185,7 @@ pub fn lit(e: &Expr, consts: &HashMap<String, i64>) -> Option<i64> {
 }
 
 /// `mul(ident, literal)` — either operand order.
+#[cfg(not(target_arch = "wasm32"))]
 fn linear_term_of(e: &Expr, name: &str) -> Option<i64> {
     match e {
         Expr::BinaryOp(crate::ast::BinaryOpKind::Mul, l, r) => {
@@ -205,6 +210,7 @@ fn linear_term_of(e: &Expr, name: &str) -> Option<i64> {
 }
 
 /// `a_idx` must be `m*K + k` or `k + m*K` (row-major, k coefficient 1).
+#[cfg(not(target_arch = "wasm32"))]
 fn match_a_index(e: &Expr, m: &str, k: &str) -> Option<i64> {
     match e {
         Expr::BinaryOp(crate::ast::BinaryOpKind::Add, l, r) => {
@@ -229,6 +235,7 @@ fn match_a_index(e: &Expr, m: &str, k: &str) -> Option<i64> {
 }
 
 /// `b_idx` must be `k*N + n` or `n + k*N`.
+#[cfg(not(target_arch = "wasm32"))]
 fn match_b_index(e: &Expr, k: &str, n: &str) -> Option<i64> {
     match e {
         Expr::BinaryOp(crate::ast::BinaryOpKind::Add, l, r) => {
@@ -253,6 +260,7 @@ fn match_b_index(e: &Expr, k: &str, n: &str) -> Option<i64> {
 }
 
 /// Module-level `const` literals.
+#[cfg(not(target_arch = "wasm32"))]
 fn module_const_map(items: &[TopLevel]) -> HashMap<String, i64> {
     let mut consts = HashMap::new();
     for item in items {
@@ -266,6 +274,7 @@ fn module_const_map(items: &[TopLevel]) -> HashMap<String, i64> {
 }
 
 /// The node's let table (name → const-folded initializer).
+#[cfg(not(target_arch = "wasm32"))]
 fn collect_let_table(stmts: &[Statement], consts: &HashMap<String, i64>) -> HashMap<String, Expr> {
     let mut lets = HashMap::new();
     for stmt in stmts {
@@ -282,6 +291,7 @@ fn collect_let_table(stmts: &[Statement], consts: &HashMap<String, i64>) -> Hash
 }
 
 /// The flattened-2D decomposition: m = i / DN, n = i % DN (same divisor).
+#[cfg(not(target_arch = "wasm32"))]
 fn match_decomposition(
     lets: &HashMap<String, Expr>,
     consts: &HashMap<String, i64>,
@@ -313,6 +323,7 @@ fn match_decomposition(
 }
 
 /// The reduction foreach: item name, literal trip count K, body clone.
+#[cfg(not(target_arch = "wasm32"))]
 fn match_foreach(
     stmts: &[Statement],
     consts: &HashMap<String, i64>,
@@ -334,6 +345,7 @@ fn match_foreach(
 }
 
 /// The decomposition names + literal strides the reduction match needs.
+#[cfg(not(target_arch = "wasm32"))]
 struct Decomp<'a> {
     m_name: &'a str,
     n_name: &'a str,
@@ -343,6 +355,7 @@ struct Decomp<'a> {
 }
 
 /// The reduction statement: acc = acc + A[m*K + k] * B[k*N + n].
+#[cfg(not(target_arch = "wasm32"))]
 fn match_reduction(
     fbody: &[Statement],
     d: &Decomp,
@@ -379,6 +392,7 @@ fn match_reduction(
 }
 
 /// The store: y[i] = acc (LHS index is the BARE counter).
+#[cfg(not(target_arch = "wasm32"))]
 fn match_y_store(stmts: &[Statement], iv: &str, acc: &str) -> Option<String> {
     for stmt in stmts {
         // `y[i] = acc;` or the f16 twin's `y[i] = acc as Float16;`.
@@ -407,6 +421,7 @@ fn match_y_store(stmts: &[Statement], iv: &str, acc: &str) -> Option<String> {
 /// 2026-11-09 (float-formats plan): a declared composite may widen/narrow
 /// its operands (`matmul_f16`: (a as Float) * (b as Float), store as Float16).
 /// The declaration is the license; unwrap the casts for the SHAPE match.
+#[cfg(not(target_arch = "wasm32"))]
 fn unwrap_cast(e: &Expr) -> &Expr {
     match e {
         Expr::Cast(inner, _) => unwrap_cast(inner),
@@ -414,6 +429,7 @@ fn unwrap_cast(e: &Expr) -> &Expr {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn match_index_of(e: &Expr) -> Option<&Expr> {
     match unwrap_cast(e) {
         Expr::Index(_, idx) => Some(idx),
@@ -421,6 +437,7 @@ fn match_index_of(e: &Expr) -> Option<&Expr> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn match_field_of(e: &Expr) -> Option<String> {
     match unwrap_cast(e) {
         Expr::Index(of, _) => match of.as_ref() {

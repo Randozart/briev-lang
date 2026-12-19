@@ -1232,6 +1232,17 @@ pub enum RuntimeError {
     /// already registered the task as a slot waiter (status `Waiting`). If
     /// this escapes to the surface, a segment executor forgot its catch arm.
     TaskBlocked,
+    /// 2026-12-19 (#289 Slice 1): a host capability was denied by the active
+    /// provider (the browser kernel installs a deny-all provider).
+    Host(crate::host::HostError),
+    /// 2026-12-19 (#289 Slice 1): the deterministic fuel budget was exhausted.
+    FuelExhausted {
+        limit: u64,
+    },
+    /// 2026-12-19 (#289 Slice 1): the deterministic call-depth ceiling was hit.
+    CallDepthExceeded {
+        limit: u64,
+    },
 }
 
 impl fmt::Display for RuntimeError {
@@ -1285,6 +1296,13 @@ impl fmt::Display for RuntimeError {
                     f,
                     "internal: task blocked on an unready event port but no scheduler caught the suspension"
                 )
+            }
+            RuntimeError::Host(error) => write!(f, "{error}"),
+            RuntimeError::FuelExhausted { limit } => {
+                write!(f, "fuel exhausted after {} deterministic steps", limit)
+            }
+            RuntimeError::CallDepthExceeded { limit } => {
+                write!(f, "call depth limit of {} frames exceeded", limit)
             }
         }
     }

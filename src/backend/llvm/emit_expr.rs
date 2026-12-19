@@ -15638,12 +15638,7 @@ fn member_destination_owner(type_name: &str, m: &crate::ast::TopLevel) -> Option
 }
 
 pub(crate) fn member_briev_name(m: &crate::ast::TopLevel) -> &str {
-    match m {
-        crate::ast::TopLevel::Transaction(t) => &t.name,
-        crate::ast::TopLevel::Definition(d) => &d.name,
-        crate::ast::TopLevel::TypeDefOperator(d) => &d.name,
-        _ => "",
-    }
+    crate::ast_helpers::member_briev_name(m)
 }
 
 /// 2026-09-06 (plan 2026-09-06-cpp-expressiveness.md): convert an atomic

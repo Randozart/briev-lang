@@ -1,5 +1,5 @@
 [workspace]
-members = ["briev-verify"]
+members = ["briev-verify", "crates/briev-playground-kernel"]
 
 [package]
 name = "briev-compiler"
@@ -31,6 +31,11 @@ logos = "0.13"
 toml = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# The counsel contract layer: `#[pre]`/`#[post]` are inert identity attributes here
+# (checked by `counsel-check` in CI/scripts), so brievc's behaviour is unchanged.
+counsel = { version = "0.5.0", default-features = false, features = ["macros"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 blake3 = "1.5"
 notify = "6.1"
 thiserror = "1.0"
@@ -59,9 +64,6 @@ flate2 = "1.0"
 uuid = { version = "1.0", features = ["v4"] }
 ureq = "2.12"
 rspirv = "0.12"
-# The counsel contract layer: `#[pre]`/`#[post]` are inert identity attributes here
-# (checked by `counsel-check` in CI/scripts), so brievc's behaviour is unchanged.
-counsel = { version = "0.5.0", default-features = false, features = ["macros"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

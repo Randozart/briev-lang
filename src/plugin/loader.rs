@@ -11,6 +11,7 @@
 // retained but will be replaced by the stage-based architecture in
 // Phase 5.
 
+use super::stage_block;
 use super::{Plugin, PluginEntry, PluginManager};
 use crate::ast::{StageBlock, StageKind, TopLevel};
 use crate::macros;
@@ -30,65 +31,7 @@ use std::path::Path;
 ///
 /// 2026-07-15: Phase 2 — StageBlockPlugin wraps parsed AST blocks.
 /// Phase 3 will implement the $ intrinsic dispatch.
-#[derive(Debug)]
-pub struct StageBlockPlugin {
-    name: String,
-    stage: StageKind,
-    priority: u32,
-    body: Vec<crate::ast::Statement>,
-}
-
-impl StageBlockPlugin {
-    pub fn new(name: String, block: StageBlock) -> Self {
-        StageBlockPlugin {
-            name,
-            stage: block.stage,
-            priority: block.priority,
-            body: block.body,
-        }
-    }
-
-    /// Evaluate the block's body statements using the new navigation engine.
-    /// 2026-07-21: Replaced intrinsics::evaluate_statement with
-    /// macros::eval::evaluate_stage_block for full navigation DSL support.
-    pub(super) fn evaluate_body(
-        &self,
-        program: &mut Vec<TopLevel>,
-        universe: &mut TypeUniverse,
-        mut pm: Option<&mut PluginManager>,
-    ) -> Result<(), String> {
-        macros::eval::evaluate_stage_block(&self.body, program, universe, self.stage, &mut pm)
-    }
-}
-
-impl Plugin for StageBlockPlugin {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn stages(&self) -> Vec<StageKind> {
-        vec![self.stage]
-    }
-
-    fn on_ast(
-        &self,
-        program: &mut Vec<TopLevel>,
-        universe: &mut TypeUniverse,
-    ) -> Result<(), String> {
-        self.evaluate_body(program, universe, None)
-    }
-
-    fn on_ir(&self, ir: &mut String) -> Result<(), String> {
-        // 2026-11-10: IR-stage blocks operate on the live backend IR text
-        // (Find$/ReplaceWith$/InsertBefore$/InsertAfter$/Delete$/queries).
-        // Unsupported statements error rather than silently no-op.
-        macros::ir_eval::evaluate_ir_block(&self.body, ir)
-    }
-
-    fn as_any(&self) -> Option<&dyn std::any::Any> {
-        Some(self)
-    }
-}
+pub use super::stage_block::StageBlockPlugin;
 
 // ── System Plugin Discovery ───────────────────────────────────────────
 

@@ -1905,31 +1905,7 @@ pub struct FunctionContext {
     pub state_ptr_cache: HashMap<usize, (String, String)>,
 }
 
-/// The boxed-word width: state slots, tuple/enum payloads, and the C ABI are
-/// `i64` on every triple — `FunctionContext::handle_int_ty` documents why. Named
-/// once so the width-literal ratchet measures target-width GUESSES, not this
-/// fixed representation width, and so a future target-parametric boxed word has
-/// one place to change.
-pub(crate) const BOXED_WORD: &str = "i64";
-
-/// The fixed two-word `Slice<T>` ABI: an address word followed by the
-/// compiler's fixed boxed length word. This predates `Type::Slice` (the
-/// stdlib `Slice<T>` had `data: Ptr<T>` and `len: Int` lowered through the
-/// same fixed pair), so keep the spelling named once instead of repeating a
-/// target-width literal at each emission site.
-pub(crate) const SLICE_LLVM_OPEN: &str = "{ ptr, ";
-pub(crate) const SLICE_LLVM_CLOSE: &str = " }";
-
-/// Render the fixed `Slice<T>` LLVM aggregate from the one boxed-word spelling.
-pub(crate) fn slice_llvm_type() -> String {
-    format!("{SLICE_LLVM_OPEN}{BOXED_WORD}{SLICE_LLVM_CLOSE}")
-}
-
-/// The LLVM GEP index word used throughout this backend. GEP indices are
-/// carried at a fixed 64-bit index width; the target pointer word is applied
-/// to the address operand, not to the index spelling. Naming it keeps this
-/// distinct from a target-width guess.
-pub(crate) const GEP_INDEX_WORD: &str = BOXED_WORD;
+pub(crate) use crate::backend::llvm::type_encoding::{BOXED_WORD, GEP_INDEX_WORD, slice_llvm_type};
 
 impl FunctionContext {
     /// Generate a unique SSA register name: %tN

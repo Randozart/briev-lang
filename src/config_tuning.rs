@@ -548,13 +548,16 @@ pub(crate) fn install_ir_lowering(settings: IrLoweringSettings) {
 /// competing guard can change ptx_plan_lowering/deferred_split between the
 /// legacy and planned arms (CI-only node-count flake). Reentrant so one test
 /// can install nested guards on the same thread.
+#[cfg(not(target_arch = "wasm32"))]
 static SETTINGS_TEST_LOCK: LazyLock<parking_lot::ReentrantMutex<()>> =
     LazyLock::new(|| parking_lot::ReentrantMutex::new(()));
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct SettingsGuard(
     IrLoweringSettings,
     parking_lot::ReentrantMutexGuard<'static, ()>,
 );
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SettingsGuard {
     pub(crate) fn install_with(edit: impl FnOnce(&mut IrLoweringSettings)) -> Self {
         let lock = SETTINGS_TEST_LOCK.lock();
@@ -566,6 +569,7 @@ impl SettingsGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for SettingsGuard {
     fn drop(&mut self) {
         install_ir_lowering(self.0);
