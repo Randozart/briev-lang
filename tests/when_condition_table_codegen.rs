@@ -52,7 +52,7 @@ fn compiled_when_table_keeps_arm_guards() {
             "--out",
             &out_dir.to_string_lossy(),
             "--stdlib-path",
-            &format!("{PROJECT_ROOT}/lib/std"),
+            &format!("{PROJECT_ROOT}/lib"),
         ])
         .output()
         .expect("spawn brievc build");
