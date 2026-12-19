@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-19T10:15:00+01:00"
 timezone: "Europe/Amsterdam"
-status: "in_progress"
+status: "complete"
 baseline_commit: "18f4c06bf"
 supersedes: []
 superseded_by: []
@@ -86,3 +86,45 @@ provenance comment in source.
 
 - 2026-12-19T10:15:00+01:00 — Created before merging `origin/main`; WIP snapshot
   already isolated on `wip/local-reconciliation-20261219` (`39595e00f`).
+
+## Results and evidence (2026-12-19T10:35:00+01:00)
+
+- `39595e00f` on `wip/local-reconciliation-20261219` captured the concurrent
+  uncommitted work before reconciliation. Its unique accepted fix was the
+  match-arm guard `Bool` check, integrated in `6a720812e`. The rest was
+  superseded or refuted:
+  - the alternative #309 admission rejection and its compile-fail test were
+    omitted because `origin/main` keeps option (a) and lowers accepted implicit
+    numeric element stores through `sitofp` (`2e11447f5`);
+  - the duplicate #310 implementation/tests were omitted because the merged
+    type-directed `Load#` implementation (`aa60a7630`) is authoritative;
+  - the partial #303-#305 RBV draft was omitted because the merged fix
+    (`61027a115`) covers projection, marshalling, visibility conjunctions and
+    balanced `b-each` parsing;
+  - the #308 `nocapture` experiment was omitted because the recorded #308
+    investigation refuted that diagnosis; the attribute stays in place.
+- `c65a51dca` merged `origin/main` into local `main`, preserving the local-only
+  when-table commits and the remote merged work. `da79d6e48` retained workspace
+  formatting via `cargo fmt --all`; `cargo fmt --all -- --check` and
+  `git diff --check` pass.
+- Validation:
+  - Quick gate: pass, 4680/4680 selected tests (3 excluded);
+    `target/gate-results/20261219T092327Z-5021fc953480/manifest.json`.
+  - Conformance sweep: 1 passed, 4392 skipped (256s).
+  - Full gate: pass, 5267/5267 tests passed (1 slow), 22 skipped
+    (849s). The first full run exposed the new
+    `tests/when_condition_table_codegen.rs` passing `lib/std` instead of the
+    stdlib root to `--stdlib-path`; commit `e25a0ab8b` corrected the test and
+    the rerun passed.
+  - Praetor: `tests` passed. `src` has 2148 pre-existing diagnostics (676
+    normalized unique entries) and `briev-verify/src` has 39 (20 unique); an
+    origin/main baseline check shows no new normalized diagnostic sites from
+    this reconciliation or the guard fix. The raw `src` delta of three entries
+    is existing `emit_statement_match` diagnostics introduced by the
+    pre-existing local when-table commit `3fe39a7c8`.
+- The WIP branch was deleted after this record; no scratch worktrees remain.
+
+## Change history
+
+- 2026-12-19T10:35:00+01:00 — Reconciliation complete; plan updated with commit,
+  validation and WIP disposition evidence.
