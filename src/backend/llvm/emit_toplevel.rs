@@ -5675,7 +5675,13 @@ impl LlvmBackend {
                 self.fun.let_binding_types.insert(n.clone(), t.clone());
             }
         }
+        // 2026-12-19 (#314): parameter prologue facts were recorded in the
+        // current epoch and the parameter registers remain live in the body.
+        // Carry those facts across the generated-name restart below so a
+        // struct-parameter copy still knows `%ac0` is i64 on wasm32.
+        let parameter_widths = self.fun.snapshot_current_widths();
         self.fun.restart_register_names();
+        self.fun.restore_current_widths(parameter_widths);
         self.fun.terminated = false;
         // 2026-06-26: in_callable_txn must be true so Statement::Term in the
         // defn body emits a ret instruction (emit_stmt.rs line 78). Without

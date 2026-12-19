@@ -65,3 +65,5 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-17T16:55:32+01:00 | fb6c5fd3c-dirty | gate:quick | pass | 4562/4562 tests, runner=nextest | target/gate-results/20261217T154651Z-2b7e257232b0/manifest.json |
 | 2026-12-18T12:41:33+01:00 | 6918fefd4 | gate:quick | pass | 4592/4592 tests, runner=nextest | target/gate-results/20261218T113240Z-d54f6b3356b5/manifest.json |
 | 2026-12-18T14:34:22+01:00 | ac9c94fb5 | gate:quick | pass | 4593/4593 tests, runner=nextest | target/gate-results/20261218T132425Z-bd632184839e/manifest.json |
+| 2026-12-19T16:22:37+01:00 | a38659b53-dirty | gate:quick | fail | 4596/4681 tests, runner=nextest | target/gate-results/20261219T151258Z-d42be0cd2940/manifest.json |
+| 2026-12-19T16:49:12+01:00 | a38659b53-dirty | gate:quick | pass | 4681/4681 tests, runner=nextest | target/gate-results/20261219T153758Z-a91ab9c65df7/manifest.json |
