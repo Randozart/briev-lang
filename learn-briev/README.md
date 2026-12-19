@@ -6,6 +6,18 @@ Build the compiler using the [repository instructions](../README.md#try-it). Com
 
 Save each native program in a separate file. Predict its output before compiling, then change one boundary value and explain the difference. File-scope print macros require an updated compiler. The first lesson includes an explicit entry for older builds.
 
+## Run short examples in the browser
+
+Learn Briev pages can host the static `<briev-playground>` element for short one-shot scripts:
+
+```html
+<briev-playground format="bv">
+  <pre><code>println!("Hello World");</code></pre>
+</briev-playground>
+```
+
+The code block is the no-JavaScript fallback. The browser sandbox reuses the shared compiler frontend and reference interpreter in a zero-import WebAssembly kernel with explicit input, output, time, memory, and recursion limits. Only a small one-shot subset is supported; imports, FFI, macros, and reactive forms are intentionally denied. See the [playground integration contract](../playground/README.md) and the [playground architecture note](../docs/architecture/features/learn-briev-playground.md) for the supported subset, limits, CSP, and asset path.
+
 ## Build a loading dock
 
 - [Your first Briev script](00-welcome.md)

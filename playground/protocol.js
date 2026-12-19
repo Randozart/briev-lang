@@ -7,7 +7,7 @@
  */
 
 export const PROTOCOL = "briev-playground/1";
-export const KERNEL_PROTOCOL = "briev-playground-kernel/1";
+export const KERNEL_PROTOCOL = 1;
 
 export const MESSAGE_TYPE = Object.freeze({
   RUN: "run",
@@ -31,6 +31,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   maxInputBytes: 64 * 1024,
   maxOutputBytes: 64 * 1024,
   maxCallDepth: 1000,
+  maxMacroSteps: 200000,
 });
 
 export const LIMIT_ATTRIBUTES = Object.freeze({
@@ -40,6 +41,7 @@ export const LIMIT_ATTRIBUTES = Object.freeze({
   "max-input-bytes": "maxInputBytes",
   "max-output-bytes": "maxOutputBytes",
   "max-depth": "maxCallDepth",
+  "max-macro-steps": "maxMacroSteps",
 });
 
 export const SEVERITY = Object.freeze({
@@ -50,9 +52,14 @@ export const SEVERITY = Object.freeze({
 
 export const STATUS = Object.freeze({
   COMPLETED: "completed",
+  COMPILE_ERROR: "compile_error",
   DENIED: "denied",
   FUEL_EXHAUSTED: "fuel_exhausted",
+  CALL_DEPTH_EXHAUSTED: "call_depth_exhausted",
+  MACRO_BUDGET_EXHAUSTED: "macro_budget_exhausted",
   OUTPUT_TRUNCATED: "output_truncated",
+  INPUT_TOO_LARGE: "input_too_large",
+  INVALID_INPUT: "invalid_input",
   MEMORY_LIMIT: "memory_limit",
   RUNTIME_ERROR: "runtime_error",
   INVALID_UTF8: "invalid_utf8",
@@ -60,16 +67,6 @@ export const STATUS = Object.freeze({
   STOPPED: "stopped",
   LOAD_FAILED: "load_failed",
   INVALID_REQUEST: "invalid_request",
-});
-
-export const KERNEL_RETURN_STATUS = Object.freeze({
-  0: null,
-  1: STATUS.RUNTIME_ERROR,
-  2: STATUS.FUEL_EXHAUSTED,
-  3: STATUS.MEMORY_LIMIT,
-  4: STATUS.OUTPUT_TRUNCATED,
-  5: STATUS.DENIED,
-  6: STATUS.INVALID_REQUEST,
 });
 
 const LIMIT_KEYS = Object.keys(DEFAULT_LIMITS);
@@ -330,10 +327,20 @@ export function statusText(status, limits = DEFAULT_LIMITS) {
   switch (status) {
     case STATUS.COMPLETED:
       return "Completed";
+    case STATUS.COMPILE_ERROR:
+      return "Stopped: compile error";
     case STATUS.DENIED:
       return "Execution denied";
     case STATUS.FUEL_EXHAUSTED:
       return "Stopped: step limit reached";
+    case STATUS.CALL_DEPTH_EXHAUSTED:
+      return "Stopped: call depth limit reached";
+    case STATUS.MACRO_BUDGET_EXHAUSTED:
+      return "Stopped: macro budget reached";
+    case STATUS.INPUT_TOO_LARGE:
+      return "Run rejected: input too large";
+    case STATUS.INVALID_INPUT:
+      return "Run rejected: invalid input";
     case STATUS.OUTPUT_TRUNCATED:
       return "Completed with truncated output";
     case STATUS.MEMORY_LIMIT:
@@ -358,10 +365,20 @@ export function statusText(status, limits = DEFAULT_LIMITS) {
 export function defaultNotice(status, limits = DEFAULT_LIMITS) {
   const normalizedLimits = normalizeLimits(limits);
   switch (status) {
+    case STATUS.COMPILE_ERROR:
+      return "The program could not be compiled.";
     case STATUS.DENIED:
       return "The program attempted an operation that the playground sandbox does not allow.";
     case STATUS.FUEL_EXHAUSTED:
       return `Execution reached the ${normalizedLimits.fuel} step fuel limit.`;
+    case STATUS.CALL_DEPTH_EXHAUSTED:
+      return `Execution reached the ${normalizedLimits.maxCallDepth} call depth limit.`;
+    case STATUS.MACRO_BUDGET_EXHAUSTED:
+      return `Execution reached the ${normalizedLimits.maxMacroSteps} macro step limit.`;
+    case STATUS.INPUT_TOO_LARGE:
+      return `Source exceeds the ${normalizedLimits.maxInputBytes} byte input limit.`;
+    case STATUS.INVALID_INPUT:
+      return "The kernel rejected the run request as invalid input.";
     case STATUS.OUTPUT_TRUNCATED:
       return `Output was truncated at ${normalizedLimits.maxOutputBytes} bytes.`;
     case STATUS.MEMORY_LIMIT:

@@ -100,7 +100,8 @@ The RBV publishing design uses an optional authored `<head>`, build-time
 [RBV publishing plan](../plans/2026-12-15-231249-rbv-document-publishing.md).
 Use existing import and component mechanisms as the starting point for
 shared RBV components. The browser playground needs its own qualified
-execution boundary.
+execution boundary; see
+[Learn Briev browser playground](features/learn-briev-playground.md).
 
 Prepared GPU execution should reuse the existing session shape. Verify
 resident buffers and transfer counts before extending the API or documenting

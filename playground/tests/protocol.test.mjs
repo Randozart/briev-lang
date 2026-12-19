@@ -30,6 +30,7 @@ test("normalizeLimits preserves approved ceilings and permits smaller host limit
     maxInputBytes: 32,
     maxOutputBytes: 16,
     maxCallDepth: 4,
+    maxMacroSteps: 10,
   });
   assert.deepEqual(limits, {
     wallTimeMs: 50,
@@ -38,6 +39,7 @@ test("normalizeLimits preserves approved ceilings and permits smaller host limit
     maxInputBytes: 32,
     maxOutputBytes: 16,
     maxCallDepth: 4,
+    maxMacroSteps: 10,
   });
 
   const clamped = normalizeLimits({
@@ -47,6 +49,7 @@ test("normalizeLimits preserves approved ceilings and permits smaller host limit
     maxInputBytes: 999999,
     maxOutputBytes: 999999,
     maxCallDepth: 999999,
+    maxMacroSteps: 999999,
   });
   assert.deepEqual(clamped, DEFAULT_LIMITS);
   assert.deepEqual(normalizeLimits({ wallTimeMs: -1, fuel: "many" }), DEFAULT_LIMITS);
@@ -60,6 +63,7 @@ test("readLimitsFromAttributes reads only positive integer limit attributes", ()
     ["max-input-bytes", "64"],
     ["max-output-bytes", "12"],
     ["max-depth", "3"],
+    ["max-macro-steps", "8"],
     ["format", "f.bv"],
   ]);
   const limits = readLimitsFromAttributes((name) => values.get(name) ?? null);
@@ -70,6 +74,7 @@ test("readLimitsFromAttributes reads only positive integer limit attributes", ()
     maxInputBytes: 64,
     maxOutputBytes: 12,
     maxCallDepth: 3,
+    maxMacroSteps: 8,
   });
 
   const ignored = readLimitsFromAttributes((name) => (name === "fuel" ? "12px" : name === "max-depth" ? "0" : null));
@@ -175,6 +180,16 @@ test("status text, notices, and diagnostic formatting expose limits and location
   assert.match(defaultNotice(STATUS.FUEL_EXHAUSTED, limits), /77 step fuel limit/);
   assert.match(defaultNotice(STATUS.MEMORY_LIMIT, limits), /2 MiB/);
   assert.match(defaultNotice(STATUS.OUTPUT_TRUNCATED, limits), /99 bytes/);
+
+  assert.equal(statusText(STATUS.COMPILE_ERROR, limits), "Stopped: compile error");
+  assert.equal(statusText(STATUS.CALL_DEPTH_EXHAUSTED, limits), "Stopped: call depth limit reached");
+  assert.equal(statusText(STATUS.MACRO_BUDGET_EXHAUSTED, limits), "Stopped: macro budget reached");
+  assert.equal(statusText(STATUS.INPUT_TOO_LARGE, limits), "Run rejected: input too large");
+  assert.equal(statusText(STATUS.INVALID_INPUT, limits), "Run rejected: invalid input");
+  assert.match(defaultNotice(STATUS.CALL_DEPTH_EXHAUSTED, limits), /call depth limit/);
+  assert.match(defaultNotice(STATUS.MACRO_BUDGET_EXHAUSTED, limits), /macro step limit/);
+  assert.match(defaultNotice(STATUS.INPUT_TOO_LARGE, limits), /input limit/);
+  assert.match(defaultNotice(STATUS.INVALID_INPUT, limits), /invalid input/);
 
   assert.equal(
     formatDiagnostic(makeDiagnostic("error", "invalid expression", 1, 24)),

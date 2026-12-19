@@ -4,13 +4,15 @@
  * Requires Playwright and a Chromium executable. Set PLAYWRIGHT_MODULE_PATH to
  * a Playwright package directory when it is not resolvable from this worktree,
  * and CHROMIUM_EXECUTABLE when Playwright's bundled browser is unavailable.
- * The server intentionally returns 404 for the kernel WASM so the failed-load
- * path is exercised by the real worker; success-path UI coverage uses the
- * deterministic mock worker fixture.
+ * Success-path UI coverage uses a deterministic mock worker fixture; a second
+ * fixture configures a missing kernel to exercise the real worker's failed-load
+ * path. When the built WASM artifact is present, a third fixture runs the real
+ * worker and kernel adapter end to end under the same strict CSP.
  */
 
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +21,10 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const scriptDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(scriptDirectory, "../..");
+const KERNEL_ARTIFACT = process.env.BRIEV_PLAYGROUND_KERNEL_WASM
+  ? path.resolve(process.env.BRIEV_PLAYGROUND_KERNEL_WASM)
+  : path.resolve(repositoryRoot, "target/wasm32-unknown-unknown/release/briev_playground_kernel.wasm");
+const realKernelAvailable = existsSync(KERNEL_ARTIFACT);
 
 const CSP = [
   "default-src 'self'",
@@ -67,13 +73,23 @@ function startStaticServer(requestedPaths) {
       return;
     }
 
-    if (pathname.endsWith("/briev_playground_kernel.wasm")) {
-      response.writeHead(404, {
-        "content-type": "text/plain; charset=utf-8",
-        "content-security-policy": CSP,
-        "cache-control": "no-store",
-      });
-      response.end("test kernel intentionally unavailable");
+    if (pathname === "/playground/briev_playground_kernel.wasm") {
+      if (realKernelAvailable) {
+        const body = await readFile(KERNEL_ARTIFACT);
+        response.writeHead(200, {
+          "content-type": "application/wasm",
+          "content-security-policy": CSP,
+          "cache-control": "no-store",
+        });
+        response.end(body);
+      } else {
+        response.writeHead(404, {
+          "content-type": "text/plain; charset=utf-8",
+          "content-security-policy": CSP,
+          "cache-control": "no-store",
+        });
+        response.end("real kernel artifact not built");
+      }
       return;
     }
 
@@ -342,7 +358,7 @@ async function main() {
 
     const beforeFailureRun = requestedPaths.slice(fallbackRequestStart);
     check(!beforeFailureRun.some((pathname) => pathname.endsWith("/playground/worker.js")), "real worker not fetched before first Run");
-    check(!beforeFailureRun.some((pathname) => pathname.endsWith("briev_playground_kernel.wasm")), "real kernel not fetched before first Run");
+    check(!beforeFailureRun.some((pathname) => pathname.endsWith("missing-kernel.wasm")), "configured kernel not fetched before first Run");
 
     await clickAction(bvEmbed, "run");
     await waitStatus(bvEmbed, "Playground runtime could not be loaded", 5000);
@@ -354,9 +370,34 @@ async function main() {
 
     const afterFailureRun = requestedPaths.slice(fallbackRequestStart);
     check(afterFailureRun.some((pathname) => pathname.endsWith("/playground/worker.js")), "first Run loads the real worker");
-    check(afterFailureRun.some((pathname) => pathname.endsWith("briev_playground_kernel.wasm")), "first Run attempts the real kernel fetch");
+    check(afterFailureRun.some((pathname) => pathname.endsWith("missing-kernel.wasm")), "first Run attempts the configured kernel fetch");
     checkEqual(fallbackErrors, [], "no CSP violations on failed-load fixture");
     await fallbackPage.close();
+
+    let realKernelQualified = false;
+    if (realKernelAvailable) {
+      const realPage = await browser.newPage();
+      const realErrors = [];
+      realPage.on("pageerror", (error) => realErrors.push(`pageerror: ${error.message}`));
+      realPage.on("console", (message) => {
+        if (message.type() === "error") realErrors.push(`console: ${message.text()}`);
+      });
+      await realPage.goto(`${baseUrl}/playground/tests/fixtures/real-kernel.html`, { waitUntil: "networkidle" });
+      const real = realPage.locator("#real");
+      await real.locator("textarea").waitFor({ state: "visible" });
+      await clickAction(real, "run");
+      await waitStatus(real, "Completed", 10000);
+      checkEqual(
+        await real.locator(".briev-playground__output").textContent(),
+        "Hello from real kernel\n",
+        "real WASM kernel executes through worker and adapter",
+      );
+      checkEqual(realErrors, [], "no page errors or CSP violations on real-kernel fixture");
+      realKernelQualified = true;
+      await realPage.close();
+    } else {
+      console.error("SKIP: real-kernel browser check (build the wasm kernel artifact first)");
+    }
 
     const noJsContext = await browser.newContext({ javaScriptEnabled: false });
     const noJsPage = await noJsContext.newPage();
@@ -368,7 +409,7 @@ async function main() {
 
     check(checks >= 45, `browser check keeps a positive assertion floor (observed ${checks})`);
     check(requestedPaths.length >= 12, `browser check observed a positive request floor (${requestedPaths.length})`);
-    console.log(`browser-check: PASS (${checks} checks, ${requestedPaths.length} network requests, Chromium ${browser.version()})`);
+    console.log(`browser-check: PASS (${checks} checks, ${requestedPaths.length} network requests, Chromium ${browser.version()}, real-kernel ${realKernelQualified ? "qualified" : "unrun"})`);
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

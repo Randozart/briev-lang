@@ -17,6 +17,16 @@ From the compiler checkout, build the script and run the executable.
 
 You should see `Hello from Briev` on its own line. The first command turns the source file into a program. The second runs that program. If you change the text and run only the second command, you will still see the old greeting.
 
+When the Learn Briev documentation host serves the playground assets, the same example can run inside the page:
+
+```html
+<briev-playground format="bv">
+  <pre><code>println!("Hello from Briev");</code></pre>
+</briev-playground>
+```
+
+Without JavaScript the code remains readable. The browser sandbox supports the same greeting and other one-shot examples under explicit resource limits; see the [playground contract](../playground/README.md) for the supported subset and security boundary.
+
 ## What makes a line executable?
 
 `println!` is a macro. The exclamation mark tells Briev to expand the call during compilation. The resulting program writes the text when it runs. The parentheses contain the input, the quotes delimit a string, and the semicolon ends the statement.

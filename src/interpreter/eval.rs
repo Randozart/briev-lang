@@ -4373,12 +4373,25 @@ defn go() -> Int {
     #[test]
     fn test_print_dispatches_bool_and_char() {
         // Print# is the convenience intrinsic: Bool prints true/false, Char
-        // prints the character. Both must dispatch without error.
+        // prints the character. Both must dispatch without error and reach the
+        // installed output sink instead of polluting the test process stdout
+        // (which can interleave with the test harness's own output).
+        struct Capture(std::cell::RefCell<String>);
+        impl crate::host::OutputSink for Capture {
+            fn write_text(&self, text: &str) -> Result<(), String> {
+                self.0.borrow_mut().push_str(text);
+                Ok(())
+            }
+        }
+        let sink = Rc::new(Capture(std::cell::RefCell::new(String::new())));
+        let previous = crate::host::install_output_sink(Some(sink.clone()));
         let mut heap = VirtualHeap::new();
         let r = execute_intrinsic("Print#", &[Value::Atom(Atom::Bool(true))], &mut heap).unwrap();
         assert_eq!(r.as_i64(), Some(0));
         let r = execute_intrinsic("Print#", &[Value::Atom(Atom::Char('A'))], &mut heap).unwrap();
         assert_eq!(r.as_i64(), Some(0));
+        let _ = crate::host::install_output_sink(previous);
+        assert_eq!(sink.0.borrow().as_str(), "trueA");
     }
 
     // 2026-08-06 (Slice C): match with patterns, guards, exhaustiveness.

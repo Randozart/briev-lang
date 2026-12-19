@@ -198,14 +198,14 @@ wasm32-unknown-unknown` and rejects host OS/process/network crates. Its
 an empty-export module and verifies the gate fails for those exact reasons
 (AGENTS Rule 27).
 
-## Cross-slice integration notes
+## Integration notes
 
-- Worker C: send the JSON request above and map the documented status strings to
-  user-facing text. Use a fresh worker per Run; Stop and timeout call
-  `terminate()`, which also resets the interpreter's thread-local registries.
-- Worker B: diagnostic location extraction recognizes `line N` and trailing
-  ` at L:C`; after the shared EOF-span fix lands, `.bv` terminator diagnostics
-  will populate `line` and `column` without a kernel-only parser change.
-- Documentation slice: this README is the authoritative Slice 1 bridge contract
-  until the learner-facing architecture/security note is assembled by the docs
-  owner.
+- The playground controller and per-Run Worker are documented in
+  [`playground/README.md`](../../playground/README.md); the architecture and
+  security boundary are recorded in
+  [`docs/architecture/features/learn-briev-playground.md`](../../docs/architecture/features/learn-briev-playground.md).
+- Use a fresh worker per Run; Stop and timeout call `terminate()`, which also
+  resets the interpreter's thread-local registries.
+- Diagnostic location extraction recognizes `line N` and trailing ` at L:C`;
+  the shared EOF-span fix populates `.bv` terminator locations without a
+  kernel-only parser change.

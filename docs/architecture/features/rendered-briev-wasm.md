@@ -418,6 +418,7 @@ Existing `.rbv` files using the old format (`<script type="briev">` wrapper, vie
 
 ## See Also
 
+- [Learn Briev browser playground](learn-briev-playground.md) — separate sandboxed reference-interpreter surface; `.rbv` AOT output and `b-markdown` remain unchanged
 - `docs/plans/2026-07-26-rendered-briev-webstack-v2.md` — Implementation plan
 - `src/view_compiler.rs` — View directive parsing (unchanged)
 - `src/rbv.rs` — `.rbv` file parser (unchanged entry point)

@@ -1,9 +1,10 @@
-# Briev playground static embed (issue #289, slice 3)
+# Briev playground (issue #289)
 
 Dependency-free browser assets for the Learn Briev sandboxed playground:
 the `<briev-playground>` progressive-enhancement controller, its per-Run
 module worker, the worker/controller protocol, and an isolated kernel adapter.
-This slice intentionally adds **no compiler, parser, layout, or kernel Rust**.
+The zero-import WASM kernel lives in `crates/briev-playground-kernel`; this
+directory contains no compiler Rust.
 
 ## Embedding markup
 
@@ -50,10 +51,7 @@ invalid values fall back to the default.
 | `max-input-bytes` | source UTF-8 bytes | 64 KiB (`65536`) |
 | `max-output-bytes` | output UTF-8 bytes | 64 KiB (`65536`) |
 | `max-depth` | call depth | 1,000 |
-
-The controller rejects oversized or invalid-UTF-8 source before creating a
-worker. The worker re-validates the request independently and caps output by
-UTF-8 byte length at code-point boundaries.
+| `max-macro-steps` | macro/plugin steps | 200,000 |
 
 ## Asset base and configuration
 
@@ -65,7 +63,7 @@ resolve relative to `import.meta.url` (never page URL/query state):
 | --- | --- | --- |
 | `embed.js` | deployment URL `/…/playground/embed.js` | Custom element/controller public module |
 | `worker.js` | sibling `worker.js` | Fresh module Web Worker per Run |
-| `briev_playground_kernel.wasm` | sibling of `embed.js` | Expected WASM kernel (delivered by slice 1/root) |
+| `briev_playground_kernel.wasm` | sibling of `embed.js` | Built WASM kernel from `crates/briev-playground-kernel` |
 | `playground.css` | sibling of `embed.js` | Scoped shadow-root stylesheet |
 | `protocol.js`, `session.js`, `worker-core.js`, `kernel-adapter.js` | sibling ES modules | Internal implementation |
 
@@ -104,7 +102,8 @@ structured-copy request (plain strings/numbers only; no transfer list, no
       "maxMemoryBytes": 33554432,
       "maxInputBytes": 65536,
       "maxOutputBytes": 65536,
-      "maxCallDepth": 1000
+      "maxCallDepth": 1000,
+      "maxMacroSteps": 200000
     }
   }
 }
@@ -140,16 +139,21 @@ Statuses:
 | Status | Meaning |
 | --- | --- |
 | `completed` | Run finished normally |
-| `denied` | Program attempted a sandbox-denied capability |
-| `fuel_exhausted` | Deterministic step limit reached |
 | `output_truncated` | Output hit the byte cap; visible notice required |
+| `compile_error` | Kernel compile failure: lex/layout/parse/typecheck/plugin-expansion error |
+| `denied` | Program attempted a sandbox-denied capability or unsupported source construct |
+| `fuel_exhausted` | Deterministic step budget reached |
+| `call_depth_exhausted` | Deterministic call-depth ceiling reached |
+| `macro_budget_exhausted` | Macro/plugin step budget reached |
+| `input_too_large` | Source bytes exceed the configured input cap |
+| `invalid_input` | Kernel rejected invalid UTF-8, JSON, protocol version, or limits |
 | `memory_limit` | Linear-memory limit reached |
-| `runtime_error` | Trap or runtime failure |
+| `runtime_error` | Trap, interpreter failure, or unknown kernel status mapped by the adapter |
 | `invalid_utf8` | Invalid UTF-8/Unicode at the boundary; visible notice required |
 | `timed_out` | Controller wall-clock backstop fired; worker terminated |
 | `stopped` | User pressed Stop; worker terminated |
 | `load_failed` | Worker, kernel fetch, compile, or instantiation failed |
-| `invalid_request` | Malformed or over-limit input rejected before execution |
+| `invalid_request` | Malformed or over-limit request rejected by the controller/worker before execution |
 
 The controller discards late messages by run id, terminates workers on result,
 timeout, Stop, and Reset, and reports failure statuses as visible text while
@@ -157,66 +161,71 @@ keeping the source readable and retryable.
 
 ## Worker ↔ WASM kernel ABI (isolated in `kernel-adapter.js`)
 
-Worker A's kernel bridge can be matched in one file: `kernel-adapter.js`.
-The current adapter expects a zero-import `wasm32-unknown-unknown` module with
-linear memory and these exports:
+The worker kernel bridge is isolated in `kernel-adapter.js`. It expects a
+zero-import `wasm32-unknown-unknown` module with linear memory. The worker
+checks `WebAssembly.Module.imports(module).length === 0` and instantiates with
+`{}`; a module with any import is rejected. Missing required exports or a
+protocol-version mismatch throw loudly.
 
 | Export | Contract |
 | --- | --- |
-| `memory` | `WebAssembly.Memory`; declared maximum must not exceed `limits.maxMemoryBytes` |
-| `briev_alloc(length) -> i32` | Allocate request buffer; return `0` on failure |
-| `briev_free(pointer, length)` | Optional; called after `briev_run` when present |
-| `briev_run(pointer, length) -> i32` | Run request; returns code table below |
-| `briev_result_ptr() -> i32` | Pointer to UTF-8 JSON result bytes |
-| `briev_result_len() -> i32` | Byte length of UTF-8 JSON result |
+| `memory` | `WebAssembly.Memory`; declared maximum must not exceed the configured `maxMemoryBytes` ceiling |
+| `briev_kernel_protocol_version() -> u32` | Returns bridge protocol version; must be `1` |
+| `briev_kernel_alloc(len) -> ptr` | Allocates `len` writable bytes; returns `0` on failure or for zero length |
+| `briev_kernel_dealloc(ptr, len)` | Frees a buffer returned by alloc or run using its matching length |
+| `briev_kernel_run(ptr, len) -> result_ptr` | Reads a UTF-8 JSON request from `ptr..ptr+len` and returns a length-prefixed JSON result buffer |
 
-The worker checks `WebAssembly.Module.imports(module).length === 0` and
-instantiates with an empty import object. Both checks must stay in place.
-
-Request bytes are UTF-8 JSON:
+Request bytes are compact UTF-8 JSON. `protocol` is numeric `1` (not the
+controller string protocol). The worker translates the controller's camelCase
+UI limits into these exact snake_case kernel limits:
 
 ```json
 {
-  "protocol": "briev-playground-kernel/1",
+  "protocol": 1,
   "source": "println!(\"Hello World\");",
   "format": "bv",
-  "limits": { "wallTimeMs": 2000, "fuel": 200000, "maxMemoryBytes": 33554432, "maxInputBytes": 65536, "maxOutputBytes": 65536, "maxCallDepth": 1000 }
+  "limits": {
+    "fuel_steps": 200000,
+    "max_call_depth": 1000,
+    "max_macro_steps": 200000,
+    "max_input_bytes": 65536,
+    "max_output_bytes": 65536,
+    "max_memory_bytes": 33554432,
+    "wall_time_ms": 2000
+  }
 }
 ```
 
-Response bytes are UTF-8 JSON:
+`briev_kernel_run` returns a result buffer framed as a little-endian `u32`
+byte length `N` followed by `N` bytes of strict UTF-8 JSON:
 
 ```json
 {
+  "protocol": 1,
   "status": "completed",
   "stdout": "Hello World\n",
-  "diagnostics": [],
-  "notice": ""
+  "diagnostics": []
 }
 ```
 
-`briev_run` return codes (used when no result JSON is available, or when the
-kernel returns a non-completed code over a completed payload):
+Diagnostics use `{ "severity": "error" | "warning" | "info", "message": string,
+"line"?: u32, "column"?: u32 }`; line and column are 1-based when supplied.
 
-| Code | Status |
-| --- | --- |
-| `0` | Result JSON is available |
-| `1` | `runtime_error` |
-| `2` | `fuel_exhausted` |
-| `3` | `memory_limit` |
-| `4` | `output_truncated` |
-| `5` | `denied` |
-| `6` | `invalid_request` |
+Kernel `status` values are `completed`, `output_truncated`, `compile_error`,
+`denied`, `fuel_exhausted`, `call_depth_exhausted`, `macro_budget_exhausted`,
+`input_too_large`, `invalid_input`, and `runtime_error`. Any unknown kernel
+status maps to `runtime_error`.
 
-Result pointer/length and request pointer/length are checked against current
-linear-memory bounds. A result envelope larger than the bounded output/JSON
-allowance reports `output_truncated`. Invalid result UTF-8 reports
-`invalid_utf8` with replacement-character text and an explicit notice.
+The adapter validates protocol version and every pointer/length range against
+current linear-memory bounds before reading or deallocating. It deallocates the
+input buffer and framed result buffer with matching lengths; deallocation
+failures do not mask the kernel result. Malformed payloads or addresses are
+reported as bounded errors rather than thrown. Result size is bounded by
+configured memory and the kernel output cap.
 
-**Root integration:** deliver `briev_playground_kernel.wasm` matching this ABI,
-or adapt only `kernel-adapter.js` to Worker A's bridge. Keep controller and
-worker message schemas unchanged. Verify with a real kernel success fixture in
-a browser in addition to the mock-worker fixture below.
+**Root integration:** copy or serve `briev_playground_kernel.wasm` built from
+`crates/briev-playground-kernel`. Keep the controller/worker message schemas
+unchanged.
 
 ## CSP and static security boundary
 
@@ -261,32 +270,41 @@ node playground/tests/browser-check.mjs
   storage, shared memory, page-global data reads), validate limits/protocol
   schemas, exercise the pure run-session state machine (fresh worker per Run,
   Stop/Reset isolation, timeout, stale messages, worker errors), worker-core
-  loading/zero-import/trap/UTF-8/output-cap paths, and the kernel adapter ABI.
+  loading/zero-import/trap/UTF-8/output-cap paths, and real-ABI
+  `kernel-adapter` mocks for protocol/version checks,
+  camelCase-to-snake_case limit translation, little-endian result framing,
+  pointer/length bounds, safe deallocation, and bounded malformed-payload
+  handling.
+- When `target/wasm32-unknown-unknown/release/briev_playground_kernel.wasm` is
+  built (or `BRIEV_PLAYGROUND_KERNEL_WASM` is set), `real-kernel.test.mjs`
+  compiles the actual artifact, asserts zero imports and bridge protocol `1`,
+  and verifies greeting, compile-error, and denied-import paths through the
+  adapter. The test skips explicitly when the artifact is absent. It does not
+  replace a browser run against the artifact.
 - `browser-check.mjs` starts a local static server with the strict CSP above,
-  serves `tests/fixtures/two-embeds.html` with a protocol-compatible test
-  worker, and runs real Chromium checks for no-JS fallback, lazy loading, two
-  embeds, text-only rendering, keyboard operation, Stop/timeout/Reset
-  isolation, status notices, and CSP cleanliness. A second fixture exercises
-  the real `worker.js` failed-fetch path by intentionally returning 404 for
-  the still-unintegrated kernel. It exits `2` with a SKIP message when
-  Playwright or Chromium is unavailable; that is browser qualification unrun,
-  never a pass.
+  serves `tests/fixtures/two-embeds.html` with the strict-CSP mock worker, and
+  runs real Chromium checks for no-JS fallback, lazy loading, two embeds,
+  text-only rendering, keyboard operation, Stop/timeout/Reset isolation, status
+  notices, and CSP cleanliness. A second fixture configures a missing kernel to
+  exercise the real `worker.js` failed-fetch path. When the built kernel
+  artifact is present, a third fixture runs `real-kernel.html` through the real
+  Worker and adapter under the same CSP; the final line reports whether that
+  real-kernel check ran. Qualification recorded on 2026-12-19: Chromium
+  156.0.8078.4, 71 checks, 58 requests, real-kernel qualified. It exits `2`
+  with a SKIP message when Playwright or Chromium is unavailable; that is
+  browser qualification unrun, never a pass.
 - Optional environment overrides for the local verification environment:
   `PLAYWRIGHT_MODULE_PATH=/path/to/playwright` and
   `CHROMIUM_EXECUTABLE=/path/to/chrome`.
 
-Slice-3 verification (2026-12-19): 34 Node test cases across 5 files pass;
-Playwright 1.62.1 with Chromium 151.0.7922.34 passed 69 browser checks across
-47 requests.
-Core/package API changes: none (`src/` untouched). This README is the
-integration contract for slice 1/kernel and root.
+## Known limits
 
-## Known limits of this slice
-
-- The real kernel artifact is delivered by slice 1/root; success-path browser
-  coverage therefore uses the test worker in `tests/fixtures/mock-worker.js`.
-- Milestone-1 subset and capability policy are defined by the kernel slice; the
-  controller only transports text, format, limits, statuses, and diagnostics.
+- Real-kernel browser coverage requires building the WASM artifact first. When
+  it is absent, `browser-check.mjs` reports real-kernel qualification as unrun
+  while still running the mock-worker and failed-load fixtures.
+- Milestone-1 subset and capability policy are defined by
+  `crates/briev-playground-kernel/README.md`; the controller transports text,
+  format, limits, statuses, and diagnostics.
 - Diagnostic source locations are displayed whenever the kernel supplies them;
   universal source-located type diagnostics remain a kernel/frontend concern.
 - No performance or cold-start claim is made here.

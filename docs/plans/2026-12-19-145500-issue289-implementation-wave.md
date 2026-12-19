@@ -98,3 +98,24 @@ explicit so worker A's kernel bridge can be matched during integration.
 - 2026-12-19T14:55:00+01:00 — Plan created after owner approval of the
   #289 engine, subset, bounds, deployment and output defaults; three worker
   worktrees to be created next.
+
+- 2026-12-19T17:24:24+01:00 — Integrated the three #289 slices on `main`: UI controller/worker
+  protocol (`f7157b9bc`), terminator diagnostics (`fb84e72e4`), and the
+  no-OS WASM kernel (`314053bf1`) with their merges. Reconciled
+  `playground/kernel-adapter.js` with the actual bridge v1 ABI: numeric
+  protocol `1`, snake_case limit translation, little-endian length-framed
+  UTF-8 JSON results, protocol/version validation, bounded pointer checks, and
+  safe input/result deallocation. Extended `playground/protocol.js` with macro
+  steps and all kernel statuses. Added real-ABI adapter tests, real-kernel Node
+  smoke (`playground/tests/real-kernel.test.mjs`), and a real-kernel Chromium
+  fixture in `browser-check.mjs`. Reconciled playground/kernel READMEs,
+  Learn Briev docs, and added
+  `docs/architecture/features/learn-briev-playground.md`. Also isolated the
+  interpreter `Print#` unit test through `OutputSink` so test output cannot
+  interleave with the quick-gate harness transcript.
+- Verification so far: real-kernel Node smoke passed (greeting, compile error,
+  denied import); strict-CSP Chromium check passed 71 checks / 58 requests
+  with real-kernel qualification; kernel unit tests 21/21; WASM gate passed
+  zero imports, bridge exports, 32 MiB maximum, clean dependency closure and
+  all disproofs; `cargo fmt --all -- --check` and `git diff --check` clean.
+  Quick/full gates and remote reconciliation remain before closure.
