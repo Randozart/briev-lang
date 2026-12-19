@@ -1,0 +1,9 @@
+# Native fixture reuse
+
+`brievc test` keeps one successful native build per fixture stem under `target/briev_test` (or `--out`). Use a trusted output directory. Delete the fixture directory to force a rebuild, for example after changing an external system toolchain or C headers. A lock beside the directory serializes builds and runs that share a stem. Different source paths sharing a stem replace rather than reuse each other's artifacts.
+
+The build child reports resolved modules, native file inputs and missing higher-priority code import candidates in `.test-inputs.json`. The parent writes `.test-fingerprint` only after a successful build. It checks BLAKE3 content hashes of the compiler, source, dependencies, configuration, runtime resources and executable, plus build arguments, working directory and build environment. Missing or invalid metadata and damaged executables cause a fresh build. Accelerator imports bypass reuse because their external artifacts are not fully tracked.
+
+For named `#Link` libraries on Linux, the test build captures GNU ld's verbose file-open trace from the actual Clang link. It fingerprints the selected archives, shared objects, linker scripts and their opened inputs, and checks that earlier unsuccessful search candidates are still absent. A newly installed higher-priority library therefore invalidates reuse. Unrecognized traces, missing evidence for a requested library and other platforms leave the fixture runnable but uncached. Ordinary builds do not request tracing.
+
+Only compilation is skipped. Runtime environment, timeout, exit status, stdout and golden checks apply to every execution. A failed runtime assertion does not invalidate a successful build. `EXPECT-ERROR` always checks fresh compiler diagnostics. Interpreter test blocks still execute independently of the native cache.
