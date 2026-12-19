@@ -35,8 +35,9 @@ work with Briev values. A read observes the current value and an assignment
 updates it. The compiler may use memory, registers, or another representation
 that preserves observable behavior and explicit constraints.
 
-Use `Load#` and `Store#` for operations that need a byte address and width,
-such as access to a foreign buffer with a specified layout. For ordinary
+Use typed reads and assignments for Briev values; a one-argument `Load#` over
+a typed `Ptr<T>` reads a `T`. Use `Load#`/`Store#` with a raw byte address and
+width for operations that need a foreign buffer layout. For ordinary
 memory, the compiler may forward a stored value to a later read or remove
 an overwritten store when proven address, width, overlap and alias facts
 allow it. Preserve runtime width checks and the separate guarantees of
@@ -2746,7 +2747,7 @@ intrinsic, all of which are exact rather than heuristic:
 | mask range | `x & M ∈ [0, M]` for literal `M >= 0` | the AND cannot set a bit above the mask |
 | masked-plus-offset | `(x & M) + n ∈ [n, M+n]` for `n >= 0` | interval translation |
 | literal-shift bounds | `1 << 24` folds to an exact word | pure-literal folding; out-of-range shifts and division by zero do **not** fold |
-| `Load#(addr, w)` | `∈ [0, 2^(8w)-1]` for literal `w` in `1..=3` | the backend emits `load i{8w}` then zero-extends (`emit_load`) |
+| explicit-width raw `Load#(addr, w)` | `∈ [0, 2^(8w)-1]` for literal `w` in `1..=3` | the backend emits `load i{8w}` then zero-extends (`emit_load`) |
 
 `Load#` stops at 3 bytes on purpose: at `w = 4` the load equals the word width
 on wasm32, so zero-extension is the identity and the value may read negative —
@@ -4809,12 +4810,19 @@ address to project). A lane that cannot lower one must reject the
 call with a remedy naming the alternative — never silently accept it, and never emit a
 call to a symbol nothing defines.
 
-`Load#(address[, width])` reads an unsigned integer from 1 to 8 bytes and
-returns it at the target's `Int` width. `Store#(address, value[, width])`
-writes that many low bytes. The optional `Int` width defaults to 8 and
-may be computed at runtime. Unsupported literal widths are compile errors.
-An unsupported runtime width fails before accessing memory. The address
-may be unaligned.
+`Load#` has a type-directed one-argument form and a raw byte-load form.
+`Load#(p)` where `p` has type `Ptr<T>` or `Ptr<const T>` reads one `T` and
+returns `T`; its width and alignment are derived from `T`, as for
+`VolatileLoad#`. `PtrAdd#` and `PtrSub#` preserve the pointer's pointee type,
+so `Load#(PtrAdd#(p, n))` is typed when `p` is a typed pointer. A one-argument
+call over a raw `Int` address (including `PtrAdd#` over raw-address
+arithmetic) is a raw unsigned byte load returning `Int` and defaults to 8
+bytes. Every explicit-width call `Load#(address, width)` uses that raw form,
+reads an unsigned integer from 1 to 8 bytes, and returns it at the target's
+`Int` width; the optional `Int` width may be computed at runtime. Unsupported
+literal widths are compile errors. An unsupported runtime width fails before
+accessing memory. Raw addresses may be unaligned. `Store#(address, value[,
+width])` writes that many low bytes.
 
 | Family | Intrinsics | Semantics |
 |---|---|---|

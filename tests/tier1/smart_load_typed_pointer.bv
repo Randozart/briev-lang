@@ -1,0 +1,51 @@
+// #310: one-argument `Load#` over a typed Ptr<T> / Ptr<const T> returns T
+// and emits a typed load; raw Int addresses and explicit-width calls keep the
+// historic unsigned-integer byte-load semantics.
+let fbuf: Ptr<Float> = Malloc#(16) as Ptr<Float>;
+
+defn read_float(p: Ptr<Float>) -> Float {
+    term Load#(p);
+};
+
+defn read_const_float(p: Ptr<const Float>) -> Float {
+    term Load#(p);
+};
+
+defn read_second(p: Ptr<Float>) -> Float {
+    // Typed PtrAdd# preserves the pointer type for the following smart Load#.
+    term Load#(PtrAdd#(p, 1));
+};
+
+defn raw_int(addr: Int) -> Int {
+    term Load#(addr);
+};
+
+defn explicit_width(p: Ptr<Float>) -> Int {
+    term Load#(p, 8);
+};
+
+defn main() [true][term >= 0] -> Int {
+    fbuf[0] = 1.25;
+    fbuf[1] = 2.5;
+    let a: Float = read_float(fbuf);
+    let b: Float = read_const_float(fbuf as Ptr<const Float>);
+    let c: Float = read_second(fbuf);
+    when a != 1.25 || b != 1.25 || c != 2.5 {
+        println!("BUG typed load: {} {} {}", a, b, c);
+        term 1;
+    };
+    Store#(fbuf as Int, 345, 8);
+    let raw: Int = raw_int(fbuf as Int);
+    let width: Int = explicit_width(fbuf);
+    when raw != 345 || width != 345 {
+        println!("BUG raw load: {} {}", raw, width);
+        term 2;
+    };
+    println!("OK");
+    term 0;
+};
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}

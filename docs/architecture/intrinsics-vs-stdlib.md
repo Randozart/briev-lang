@@ -59,11 +59,13 @@ check does not exist — the backend silently falls through to external call.
 | Logical | `Not#` | Unary, no short-circuit concern |
 | Pointers | `Deref#`, `AddrOf#` | `*ptr` and `&x` desugar to these; needed for memory model |
 | Index | `Index#` | `a[b]` desugars to this |
-| Memory | `Malloc#`, `Free#`, `Load#`, `Store#`, `Copy#`, `Fill#` | Heap operations are language primitives |
+| Memory | `Malloc#`, `Free#`, `Load#`, `Store#`, `Copy#`, `Fill#` | Heap operations are language primitives. `Load#` is type-directed: one-argument `Load#(p: Ptr<T>)` returns `T` (typed load); raw `Int` addresses and explicit-width `Load#(addr, width)` remain unsigned byte loads returning `Int`. |
 | Math hardware | `Sqrt#`, `Sin#`, `Cos#`, `Fabs#`, `Ceil#`, `Floor#`, `Exp#`, `Pow#`, `Fma#`, `Max#`, `Min#` | Cannot be expressed in Briev without hardware access. `Fma#` (2026-09-17): fused multiply-add, single rounding. `Max#`/`Min#` (2026-09-17): branchless select for kernel bodies (kernels are bounded structured control flow — no data-dependent branches). `Exp#`: `GLSL.std.450 Exp` on SPIR-V, `@llvm.exp.f32` on native. |
 | I/O | — | Migrated to stdlib. `!Print`/`!PrintLn` dispatched via Front plugin; `!GetEnv`/`!GetEnvInt` resolved to pure-Briev environ scan. All use `SysCall#(Write, ...)` or `Load#` underneath. |
 | Atomic | `AtomicLoad#`, `AtomicStore#`, `AtomicCas#`, etc. | Hardware memory model primitives |
 | GPU subgroup | `SubgroupFAdd#`, `SubgroupFMax#`, `SubgroupFMin#`, `ShuffleDown#`, `ShuffleXor#`, `SubgroupBallot#`, `SubgroupBroadcast#` | GPU-unique warp-level primitives. SPIR-V: `OpGroupNonUniform*` instructions. PTX: `shfl.*.sync` / `redux.sync.*` / `vote.sync.*`. CPU: identity (single-lane). |
+
+**Smart `Load#` (2026-12-18, #310):** the one-argument typed-pointer form returns the pointee type `T` and emits a typed load `T` (width/alignment from the casting graph, like `VolatileLoad#`). Raw `Int` addresses and every explicit-width call stay on the unsigned-integer byte-load path returning `Int`; that compatibility is what lets existing raw-buffer code remain unchanged. `PtrAdd#`/`PtrSub#` preserve a typed pointer's pointee type and keep raw `Int` arithmetic `Int`.
 
 ### Stdlib (`lib/std/` — can be absent, feels native)
 

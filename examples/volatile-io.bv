@@ -39,7 +39,7 @@ defn uart_send(c: Int) -> Bool
 defn uart_recv() -> Int
     [in_range(UART_SR, UART_BASE, UART_END)]
 {
-    term Load#(UART_SR);
+    term Load#(UART_SR) as Int;
 };
 
 // Configure UART control register (set baud rate divisor)
@@ -52,7 +52,7 @@ defn uart_set_baud(divisor: Int) -> Bool
 // Read-modify-write: set a bit in a control register
 defn set_bit(reg_addr: Ptr<Bit<8>>, bit: Int) -> Bool
 {
-    let old: Int = Load#(reg_addr);
+    let old: Int = Load#(reg_addr) as Int;
     Store#(reg_addr, old | bit);
     term true;
 };
@@ -60,7 +60,7 @@ defn set_bit(reg_addr: Ptr<Bit<8>>, bit: Int) -> Bool
 // Read-modify-write: clear a bit in a control register
 defn clear_bit(reg_addr: Ptr<Bit<8>>, bit: Int) -> Bool
 {
-    let old: Int = Load#(reg_addr);
+    let old: Int = Load#(reg_addr) as Int;
     Store#(reg_addr, old & !bit);
     term true;
 };
@@ -76,7 +76,7 @@ node demo [i < 2][i == 2] {
         term;
     };
     when i == 1 {
-        let sr = Load#(UART_SR);
+        let sr = Load#(UART_SR) as Int;
         status = sr;
         set_bit(UART_CR1, 0x01);
         clear_bit(UART_CR1, 0x02);

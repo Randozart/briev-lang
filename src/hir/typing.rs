@@ -199,10 +199,10 @@ fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeF
             unary_type(*op, inner.ty.as_ref())
         }
         HirExprKind::Call { callee, args, .. } => {
-            for arg in args {
+            for arg in args.iter_mut() {
                 annotate_expr(arg, env, returns, facts);
             }
-            call_type(callee, returns)
+            call_type(callee, returns, args)
         }
         HirExprKind::Cast { inner, to, .. } => {
             annotate_expr(inner, env, returns, facts);
@@ -430,6 +430,19 @@ fn arithmetic_type(left: Option<&Type>, right: Option<&Type>) -> Option<Type> {
     None
 }
 
+/// The pointee type of a one-argument typed-pointer call, if that is the
+/// shape. Shared by the smart `Load#` and `VolatileLoad#` HIR annotations so
+/// they match the typechecker's results.
+fn typed_pointer_pointee(args: &[HirExpr]) -> Option<Type> {
+    if args.len() != 1 {
+        return None;
+    }
+    match args.first()?.ty.as_ref()? {
+        Type::Ptr(inner) | Type::PtrConst(inner) => Some((**inner).clone()),
+        _ => None,
+    }
+}
+
 fn unary_type(op: UnaryOpKind, inner: Option<&Type>) -> Option<Type> {
     match op {
         UnaryOpKind::Not => Some(Type::bool_()),
@@ -440,11 +453,22 @@ fn unary_type(op: UnaryOpKind, inner: Option<&Type>) -> Option<Type> {
     }
 }
 
-fn call_type(callee: &str, returns: &Returns) -> Option<Type> {
+fn call_type(callee: &str, returns: &Returns, args: &[HirExpr]) -> Option<Type> {
     if let Some(outputs) = returns.get(callee) {
         if let [single] = outputs.as_slice() {
             return Some(single.clone());
         }
+    }
+    // 2026-12-18 (#310): mirror the smart Load# return type so HIR consumers
+    // (cast-path resolution and loop planning) see the same pointee type the
+    // typechecker admitted. Explicit-width calls remain raw Int loads.
+    if callee == "Load#" || callee == "VolatileLoad#" {
+        return Some(typed_pointer_pointee(args).unwrap_or_else(Type::int));
+    }
+    // Typechecker pointer arithmetic returns its first operand's type; HIR
+    // mirror it so `Load#(PtrAdd#(p, n))` sees the typed pointer.
+    if matches!(callee, "PtrAdd#" | "PtrSub#") {
+        return args.first().and_then(|arg| arg.ty.clone());
     }
     match crate::intrinsic_signatures::get_intrinsic_signature(callee) {
         Some(sig) => match sig.return_kind {

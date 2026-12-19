@@ -2159,6 +2159,13 @@ fn emit_load(
     indent: &str,
 ) -> BTypedRegister {
     let addr_reg = backend.emit_expr(out, &args[0], indent);
+    // 2026-12-18 (#310): smart Load#. A raw Int or explicit-width call falls
+    // through to the historic byte-load path below.
+    if args.len() == 1 {
+        if let Some(loaded) = emit_typed_load(backend, out, v, &addr_reg, indent) {
+            return loaded;
+        }
+    }
     // 2026-10-06 (wasm32 pointer width): adapt the address register to the
     // pointer width before `inttoptr` (an i64 Data/Alloc handle must narrow
     // on wasm32 — `inttoptr i64 <i32 reg>` is an operand-type mismatch).
@@ -2234,6 +2241,31 @@ fn emit_load(
         name: v.to_string(),
         ty: Type::int(),
     }
+}
+
+/// 2026-12-18 (#310): one-argument `Load#` over a typed pointer loads the
+/// pointee at the casting-graph-derived width/alignment, matching the
+/// typechecker and `VolatileLoad#` (without volatile semantics). Returns
+/// `None` for raw-address registers so the caller keeps the byte-load path.
+fn emit_typed_load(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    v: &str,
+    addr_reg: &BTypedRegister,
+    indent: &str,
+) -> Option<BTypedRegister> {
+    let (Type::Ptr(inner) | Type::PtrConst(inner)) = &addr_reg.ty else {
+        return None;
+    };
+    let pointee = (**inner).clone();
+    let llvm_ty = backend.llvm_type(&pointee);
+    let ptr = backend.canonical_ptr(out, indent, &addr_reg.name);
+    let align = backend.align_of(&llvm_ty);
+    writeln!(out, "{indent}{v} = load {llvm_ty}, ptr {ptr}, align {align}").ok();
+    Some(BTypedRegister {
+        name: v.to_string(),
+        ty: pointee,
+    })
 }
 
 fn emit_store(
@@ -4464,29 +4496,33 @@ fn emit_ptr_add(
     // caught by LLVM), and re-boxes. The pointee drives the GEP step.
     let ptr_reg = backend.emit_expr(out, &args[0], indent);
     let offset = backend.emit_expr(out, &args[1], indent);
-    let inner_ty = match &ptr_reg.ty {
-        Type::Ptr(i) => *i.clone(),
-        _ => Type::int(),
+    let (inner_ty, result_ty) = match &ptr_reg.ty {
+        Type::Ptr(i) | Type::PtrConst(i) => ((**i).clone(), ptr_reg.ty.clone()),
+        _ => (Type::int(), Type::int()),
     };
     let llvm_ty = backend.llvm_type(&inner_ty);
-    let base = backend.fun.gen_reg();
-    writeln!(
-        out,
-        "{}{} = inttoptr i64 {} to ptr",
-        indent, base, ptr_reg.name
-    )
-    .ok();
+    // 2026-12-18 (#310): preserve the typed-pointer result so a following
+    // Load# sees Ptr<T> and emits a typed load; raw Int arithmetic stays Int.
+    let base = backend.canonical_ptr(out, indent, &ptr_reg.name);
+    let index = backend.gep_index(out, indent, &offset);
     let gep = backend.fun.gen_reg();
     writeln!(
         out,
         "{}{} = getelementptr inbounds {}, ptr {}, i64 {}",
-        indent, gep, llvm_ty, base, offset.name
+        indent, gep, llvm_ty, base, index
     )
     .ok();
-    writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, v, gep).ok();
+    let word = backend.ptr_int_ty();
+    writeln!(
+        out,
+        "{}{} = ptrtoint ptr {} to {}",
+        indent, v, gep, word
+    )
+    .ok();
+    backend.fun.record_value_width(v.to_string(), &word);
     BTypedRegister {
         name: v.to_string(),
-        ty: Type::int(),
+        ty: result_ty,
     }
 }
 
@@ -4500,20 +4536,16 @@ fn emit_ptr_sub(
     // Negative PtrAdd# — one GEP with the negated offset.
     let ptr_reg = backend.emit_expr(out, &args[0], indent);
     let offset = backend.emit_expr(out, &args[1], indent);
-    let inner_ty = match &ptr_reg.ty {
-        Type::Ptr(i) => *i.clone(),
-        _ => Type::int(),
+    let (inner_ty, result_ty) = match &ptr_reg.ty {
+        Type::Ptr(i) | Type::PtrConst(i) => ((**i).clone(), ptr_reg.ty.clone()),
+        _ => (Type::int(), Type::int()),
     };
     let llvm_ty = backend.llvm_type(&inner_ty);
-    let base = backend.fun.gen_reg();
-    writeln!(
-        out,
-        "{}{} = inttoptr i64 {} to ptr",
-        indent, base, ptr_reg.name
-    )
-    .ok();
+    // 2026-12-18 (#310): preserve the typed-pointer result; raw Int stays Int.
+    let base = backend.canonical_ptr(out, indent, &ptr_reg.name);
+    let index = backend.gep_index(out, indent, &offset);
     let neg_offset = backend.fun.gen_reg();
-    writeln!(out, "{}{} = sub i64 0, {}", indent, neg_offset, offset.name).ok();
+    writeln!(out, "{}{} = sub i64 0, {}", indent, neg_offset, index).ok();
     let gep = backend.fun.gen_reg();
     writeln!(
         out,
@@ -4521,10 +4553,17 @@ fn emit_ptr_sub(
         indent, gep, llvm_ty, base, neg_offset
     )
     .ok();
-    writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, v, gep).ok();
+    let word = backend.ptr_int_ty();
+    writeln!(
+        out,
+        "{}{} = ptrtoint ptr {} to {}",
+        indent, v, gep, word
+    )
+    .ok();
+    backend.fun.record_value_width(v.to_string(), &word);
     BTypedRegister {
         name: v.to_string(),
-        ty: Type::int(),
+        ty: result_ty,
     }
 }
 

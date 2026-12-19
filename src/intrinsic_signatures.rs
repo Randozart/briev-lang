@@ -880,6 +880,10 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
         "Load#" => Some(Signature {
             name: "Load#",
             parameters: vec![],
+            // 2026-12-18 (#310): registry kind stays the conservative raw
+            // result; `infer_intrinsic_call` refines a one-argument typed
+            // Ptr<T>/PtrConst<T> call to T and the LLVM emitter emits the
+            // matching typed load. Explicit-width/raw calls stay Int.
             return_kind: ReturnKind::Native("Int"),
             observable: true,
             variadic: false,
