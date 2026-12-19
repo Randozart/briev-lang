@@ -538,3 +538,44 @@ fn concurrent_same_stem_fixtures_serialize() {
         );
     }
 }
+
+#[test]
+fn native_cache_invalidates_compile_time_environment_constants() {
+    let tmp = tempfile::tempdir().unwrap();
+    let suite = tmp.path();
+    let fixture = suite.join("envconst.bv");
+    let golden = fixture.with_extension("golden");
+    let out = suite.join("out");
+    let program = out.join("envconst/envconst");
+    fs::write(
+        &fixture,
+        r#"const ANSWER: Int = get_env_int!("CACHE_CONST_ANSWER");
+node main [beginprogram][true] {
+    println!(ANSWER);
+    term;
+};
+"#,
+    )
+    .unwrap();
+    fs::write(&golden, "42\n").unwrap();
+
+    let run = |value: &str| {
+        test_runner_command(&fixture, &out)
+            .env("CACHE_CONST_ANSWER", value)
+            .output()
+            .unwrap()
+    };
+    let cold = run("42");
+    assert!(cold.status.success(), "{cold:?}");
+    let built = fs::metadata(&program).unwrap().modified().unwrap();
+    let warm = run("42");
+    assert!(warm.status.success(), "{warm:?}");
+    assert_eq!(built, fs::metadata(&program).unwrap().modified().unwrap());
+
+    fs::write(&golden, "43\n").unwrap();
+    let changed = run("43");
+    assert!(
+        changed.status.success(),
+        "a changed compile-time environment constant must rebuild: {changed:?}"
+    );
+}

@@ -371,6 +371,7 @@ fn compile_program(
     read_only: bool,
     mut build_report: Option<&mut BuildReport>,
 ) -> Result<(), String> {
+    briev_compiler::plugin::env_plugin::clear_compile_env_reads();
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).
     let check_isr_mechanism = opts

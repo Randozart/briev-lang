@@ -16,6 +16,8 @@ const STAMP: &str = ".test-fingerprint";
 pub(crate) struct Inputs {
     files: Vec<PathBuf>,
     absent: Vec<PathBuf>,
+    #[serde(default)]
+    env: BTreeMap<String, Option<String>>,
 }
 
 impl Inputs {
@@ -37,6 +39,7 @@ impl Inputs {
         Some(Self {
             files,
             absent: resolver.missing_candidates.clone(),
+            env: briev_compiler::plugin::env_plugin::take_compile_env_reads(),
         })
     }
 
@@ -299,11 +302,28 @@ impl<'a> Cache<'a> {
             .and_then(|value| value.as_deref())
     }
 
+    fn env_string(&self, key: &str) -> Option<String> {
+        match self.env.get(OsStr::new(key)) {
+            Some(value) => value.as_deref().and_then(OsStr::to_str).map(str::to_string),
+            None => std::env::var(key).ok(),
+        }
+    }
+
+    fn check_compile_env(&self, expected: &BTreeMap<String, Option<String>>) -> io::Result<()> {
+        for (key, value) in expected {
+            if self.env_string(key) != *value {
+                return Err(io::Error::other("compile-time environment changed"));
+            }
+        }
+        Ok(())
+    }
+
     fn fingerprint(&self) -> io::Result<String> {
         let mut hash = self.key.clone();
         let data = fs::read(self.scratch.join(INPUTS))?;
         let inputs: Inputs = serde_json::from_slice(&data)?;
         hash.update(&data);
+        self.check_compile_env(&inputs.env)?;
         for path in inputs.absent {
             if path.try_exists()? {
                 return Err(io::Error::other("import resolution changed"));
