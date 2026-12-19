@@ -9,186 +9,477 @@ use std::fmt;
 // Display implementations
 // ═══════════════════════════════════════════════════════════════════════
 
+/// Expression precedence levels, ordered weakest to tightest.
+///
+/// The formatter must emit the *same AST* on reparse, but it must not add
+/// parentheses that were not needed: a long conjunction is already a flat
+/// left-associative tree, and wrapping every node turns it into a nesting
+/// depth the parser intentionally refuses. Parentheses are therefore emitted
+/// only where the child's precedence or associativity requires them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ExprPrec {
+    Lambda,
+    Or,
+    And,
+    Equality,
+    Comparison,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Shift,
+    Additive,
+    Multiplicative,
+    Unary,
+    Cast,
+    Postfix,
+    Primary,
+}
+
+fn binary_precedence(kind: BinaryOpKind) -> ExprPrec {
+    match kind {
+        BinaryOpKind::Or => ExprPrec::Or,
+        BinaryOpKind::And => ExprPrec::And,
+        BinaryOpKind::Eq | BinaryOpKind::Neq => ExprPrec::Equality,
+        BinaryOpKind::Lt | BinaryOpKind::Gt | BinaryOpKind::Le | BinaryOpKind::Ge => {
+            ExprPrec::Comparison
+        }
+        BinaryOpKind::BitOr => ExprPrec::BitOr,
+        BinaryOpKind::BitXor => ExprPrec::BitXor,
+        BinaryOpKind::BitAnd => ExprPrec::BitAnd,
+        BinaryOpKind::Shl | BinaryOpKind::Shr => ExprPrec::Shift,
+        BinaryOpKind::Add | BinaryOpKind::Sub | BinaryOpKind::Concat => ExprPrec::Additive,
+        BinaryOpKind::Mul | BinaryOpKind::Div | BinaryOpKind::Mod => ExprPrec::Multiplicative,
+    }
+}
+
+fn expr_precedence(expr: &Expr) -> ExprPrec {
+    match expr {
+        Expr::Lambda(..) | Expr::If(..) => ExprPrec::Lambda,
+        Expr::BinaryOp(kind, ..) => binary_precedence(*kind),
+        Expr::UnaryOp(..)
+        | Expr::Deref(..)
+        | Expr::AddrOf(..)
+        | Expr::Consume(..)
+        | Expr::Await(..) => ExprPrec::Unary,
+        Expr::Cast(..) => ExprPrec::Cast,
+        Expr::IsType(..) | Expr::Within(..) => ExprPrec::Comparison,
+        Expr::Field(..)
+        | Expr::Index(..)
+        | Expr::MethodCall(..)
+        | Expr::Reflect(..)
+        | Expr::Range { .. }
+        | Expr::Slice { .. } => ExprPrec::Postfix,
+        Expr::PluginIntercept {
+            receiver: Some(_), ..
+        } => ExprPrec::Postfix,
+        _ => ExprPrec::Primary,
+    }
+}
+
+/// The four parser spellings that consume their right operand. Printing the
+/// nested `Consume` node as a separate prefix token would reparse as bitwise
+/// NOT (`~x`), so the consuming operator itself is the only faithful form.
+fn consumptive_symbol(kind: BinaryOpKind) -> Option<&'static str> {
+    match kind {
+        BinaryOpKind::Add => Some("~+"),
+        BinaryOpKind::Sub => Some("~-"),
+        BinaryOpKind::Mul => Some("~*"),
+        BinaryOpKind::Div => Some("~/"),
+        BinaryOpKind::Eq => Some("~="),
+        _ => None,
+    }
+}
+
+fn fmt_grouped(expr: &Expr, grouped: bool, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if grouped {
+        write!(f, "(")?;
+        fmt_expr_inner(expr, f)?;
+        write!(f, ")")
+    } else {
+        fmt_expr_inner(expr, f)
+    }
+}
+
+fn fmt_at_least(expr: &Expr, minimum: ExprPrec, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_grouped(expr, expr_precedence(expr) < minimum, f)
+}
+
+fn fmt_binary_child(
+    expr: &Expr,
+    parent: ExprPrec,
+    is_right: bool,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    let child = expr_precedence(expr);
+    let group =
+        child < parent || (is_right && child == parent && matches!(expr, Expr::BinaryOp(..)));
+    fmt_grouped(expr, group, f)
+}
+
+fn fmt_postfix_base(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt_at_least(expr, ExprPrec::Postfix, f)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExprGroup {
+    Atom,
+    Build,
+    Operator,
+    Postfix,
+    Control,
+    Opaque,
+}
+
+fn expr_group(expr: &Expr) -> ExprGroup {
+    match expr {
+        Expr::Quoted(..)
+        | Expr::TaggedQuotedLiteral(..)
+        | Expr::Decimal(..)
+        | Expr::TaggedLiteral(..)
+        | Expr::Char(..)
+        | Expr::Bool(..)
+        | Expr::BeginProgram
+        | Expr::Float(..)
+        | Expr::Identifier(..)
+        | Expr::Wildcard
+        | Expr::Exists(..)
+        | Expr::UnitLiteral { .. } => ExprGroup::Atom,
+        Expr::Call(..) | Expr::Spawn { .. } | Expr::Tuple(..) | Expr::List(..) => ExprGroup::Build,
+        Expr::BinaryOp(..)
+        | Expr::UnaryOp(..)
+        | Expr::Cast(..)
+        | Expr::IsType(..)
+        | Expr::Within(..)
+        | Expr::Deref(..)
+        | Expr::AddrOf(..)
+        | Expr::Consume(..)
+        | Expr::Await(..) => ExprGroup::Operator,
+        Expr::Field(..)
+        | Expr::Index(..)
+        | Expr::Slice { .. }
+        | Expr::Range { .. }
+        | Expr::MethodCall(..)
+        | Expr::Reflect(..)
+        | Expr::PluginIntercept { .. } => ExprGroup::Postfix,
+        Expr::Block(..) | Expr::If(..) | Expr::Match(..) | Expr::Lambda(..) => ExprGroup::Control,
+        Expr::FormattingAnnotation(..) | Expr::DerivationBlock(..) | Expr::StructLiteral { .. } => {
+            ExprGroup::Opaque
+        }
+    }
+}
+
+fn fmt_expr_inner(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr_group(expr) {
+        ExprGroup::Atom => fmt_atom_expr(expr, f),
+        ExprGroup::Build => fmt_build_expr(expr, f),
+        ExprGroup::Operator => fmt_operator_expr(expr, f),
+        ExprGroup::Postfix => fmt_postfix_expr(expr, f),
+        ExprGroup::Control => fmt_control_expr(expr, f),
+        ExprGroup::Opaque => fmt_opaque_expr(expr, f),
+    }
+}
+
+/// The group functions return `Err(fmt::Error)` for a value outside their
+/// group. `expr_group` is exhaustive, so this is a fail-closed guard against a
+/// future variant being assigned to a group without an emitter.
+fn fmt_atom_expr(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr {
+        Expr::Quoted(bytes) => write!(f, "\"{}\"", String::from_utf8_lossy(bytes)),
+        // 2026-08-06 (Phase 7): `#b"..."` renders with its Data tag.
+        Expr::TaggedQuotedLiteral(bytes, prefix) => {
+            if prefix == "b" {
+                write!(f, "#b\"{}\"", String::from_utf8_lossy(bytes))
+            } else {
+                write!(f, "{}\"{}\"", prefix, String::from_utf8_lossy(bytes))
+            }
+        }
+        Expr::Decimal(n) | Expr::TaggedLiteral(n, _) => write!(f, "{}", n),
+        Expr::Char(c) => write!(f, "'{}'", c),
+        Expr::Bool(b) => write!(f, "{}", if *b { "true" } else { "false" }),
+        Expr::BeginProgram => write!(f, "beginprogram"),
+        Expr::Float(n) => write!(f, "{}", n),
+        Expr::Identifier(name) => write!(f, "{}", name),
+        // 2026-09-28 (E3): `[*]` wildcard selector renders as `*`.
+        Expr::Wildcard => write!(f, "*"),
+        Expr::Exists(name) => write!(f, "{}?", name),
+        Expr::UnitLiteral { value, unit } => write!(f, "{}{}", value, unit),
+        _ => Err(fmt::Error),
+    }
+}
+
+fn fmt_build_expr(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr {
+        Expr::Call(name, args, _) => {
+            // 2026-09-22 (syntax-cleanup plan): the internal callee string
+            // carries `Enum::Variant` (a stable registry contract); the
+            // canonical spelling is member access `Enum.Variant`.
+            write!(f, "{}(", name.replace("::", "."))?;
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_expr_inner(arg, f)?;
+            }
+            write!(f, ")")
+        }
+        // 2026-08-07 (object instance pools): `spawn Obj(args)`.
+        // 2026-08-09 (Phase 5): `box`/`spill` storage-class prefixes.
+        Expr::Spawn {
+            type_name,
+            args,
+            storage,
+        } => {
+            let kw = storage.keyword();
+            if kw.is_empty() {
+                write!(f, "spawn {}(", type_name)?;
+            } else {
+                write!(f, "{} spawn {}(", kw, type_name)?;
+            }
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_expr_inner(arg, f)?;
+            }
+            write!(f, ")")
+        }
+        Expr::Tuple(elems) => {
+            write!(f, "(")?;
+            for (i, elem) in elems.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_expr_inner(elem, f)?;
+            }
+            write!(f, ")")
+        }
+        Expr::List(elems) => {
+            write!(f, "[")?;
+            for (i, elem) in elems.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_expr_inner(elem, f)?;
+            }
+            write!(f, "]")
+        }
+        _ => Err(fmt::Error),
+    }
+}
+
+fn fmt_operator_expr(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr {
+        Expr::BinaryOp(kind, lhs, rhs) => {
+            let prec = binary_precedence(*kind);
+            fmt_binary_child(lhs, prec, false, f)?;
+            if let (Some(symbol), Expr::Consume(inner)) = (consumptive_symbol(*kind), rhs.as_ref())
+            {
+                write!(f, " {} ", symbol)?;
+                return fmt_binary_child(inner, prec, true, f);
+            }
+            write!(f, " {} ", kind)?;
+            fmt_binary_child(rhs, prec, true, f)
+        }
+        Expr::UnaryOp(kind, inner) => {
+            write!(f, "{}", kind)?;
+            fmt_at_least(inner, ExprPrec::Unary, f)
+        }
+        Expr::Cast(inner, ty) => {
+            fmt_at_least(inner, ExprPrec::Postfix, f)?;
+            write!(f, " as {}", ty)
+        }
+        Expr::IsType(inner, ty) => {
+            fmt_at_least(inner, ExprPrec::Comparison, f)?;
+            write!(f, " is {}", ty)
+        }
+        Expr::Within(inner, scope) => {
+            fmt_at_least(inner, ExprPrec::Comparison, f)?;
+            write!(f, " within ")?;
+            fmt_expr_inner(scope, f)
+        }
+        Expr::Deref(inner) => {
+            write!(f, "*")?;
+            fmt_at_least(inner, ExprPrec::Unary, f)
+        }
+        Expr::AddrOf(inner) => {
+            write!(f, "&")?;
+            fmt_at_least(inner, ExprPrec::Unary, f)
+        }
+        Expr::Consume(inner) => {
+            write!(f, "~")?;
+            fmt_at_least(inner, ExprPrec::Unary, f)
+        }
+        Expr::Await(inner) => {
+            write!(f, "await ")?;
+            fmt_at_least(inner, ExprPrec::Unary, f)
+        }
+        _ => Err(fmt::Error),
+    }
+}
+
+fn fmt_postfix_expr(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr {
+        Expr::Field(obj, name) => {
+            fmt_postfix_base(obj, f)?;
+            write!(f, ".{}", name)
+        }
+        Expr::Index(obj, index) => {
+            fmt_postfix_base(obj, f)?;
+            write!(f, "[")?;
+            fmt_expr_inner(index, f)?;
+            write!(f, "]")
+        }
+        Expr::Slice {
+            array,
+            start,
+            end,
+            stride,
+        } => {
+            fmt_postfix_base(array, f)?;
+            write!(f, "[")?;
+            if let Some(start) = start {
+                fmt_expr_inner(start, f)?;
+            }
+            write!(f, ":")?;
+            if let Some(end) = end {
+                fmt_expr_inner(end, f)?;
+            }
+            if let Some(stride) = stride {
+                write!(f, ":")?;
+                fmt_expr_inner(stride, f)?;
+            }
+            write!(f, "]")
+        }
+        Expr::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            fmt_postfix_base(start, f)?;
+            write!(f, "..")?;
+            if *inclusive {
+                write!(f, "=")?;
+            }
+            fmt_postfix_base(end, f)
+        }
+        Expr::Reflect(recv, name, _kind) => {
+            fmt_postfix_base(recv, f)?;
+            write!(f, "::{}", name)
+        }
+        Expr::MethodCall(recv, name, args, _) => {
+            fmt_postfix_base(recv, f)?;
+            write!(f, ".{}(", name)?;
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_expr_inner(arg, f)?;
+            }
+            write!(f, ")")
+        }
+        Expr::PluginIntercept {
+            name,
+            args,
+            type_args: _,
+            receiver,
+        } => {
+            if let Some(receiver) = receiver {
+                fmt_postfix_base(receiver, f)?;
+                write!(f, ".")?;
+            }
+            write!(f, "{}!(", name)?;
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                fmt_expr_inner(arg, f)?;
+            }
+            write!(f, ")")
+        }
+        _ => Err(fmt::Error),
+    }
+}
+
+fn fmt_control_expr(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr {
+        Expr::Block(stmts) => {
+            write!(f, "{{ ")?;
+            for stmt in stmts {
+                write!(f, "{} ", stmt)?;
+            }
+            write!(f, "}}")
+        }
+        Expr::If(cond, then, else_) => {
+            write!(f, "if ")?;
+            fmt_expr_inner(cond, f)?;
+            write!(f, " then ")?;
+            fmt_expr_inner(then, f)?;
+            if let Some(else_) = else_ {
+                write!(f, " else ")?;
+                fmt_expr_inner(else_, f)?;
+            }
+            Ok(())
+        }
+        Expr::Match(expr, arms) => {
+            write!(f, "match ")?;
+            fmt_expr_inner(expr, f)?;
+            write!(f, " {{ ")?;
+            for (i, arm) in arms.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{}", arm)?;
+            }
+            write!(f, " }}")
+        }
+        Expr::Lambda(params, body) => {
+            if params.len() == 1 {
+                write!(f, "{} -> ", params[0])?;
+            } else {
+                write!(f, "(")?;
+                for (i, param) in params.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", param)?;
+                }
+                write!(f, ") -> ")?;
+            }
+            fmt_expr_inner(body, f)
+        }
+        _ => Err(fmt::Error),
+    }
+}
+
+fn fmt_opaque_expr(expr: &Expr, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match expr {
+        Expr::FormattingAnnotation(fmt_) => write!(f, "formatting <~ {}", fmt_.name()),
+        Expr::DerivationBlock(block) => fmt::Display::fmt(block, f),
+        Expr::StructLiteral {
+            type_name,
+            fields,
+            specs,
+        } => {
+            write!(f, "{} {{", type_name)?;
+            for (name, value) in fields {
+                write!(f, " {}: ", name)?;
+                fmt_expr_inner(value, f)?;
+                write!(f, ";")?;
+            }
+            for (name, value) in specs {
+                write!(f, " spec {}: ", name)?;
+                fmt_expr_inner(value, f)?;
+                write!(f, ";")?;
+            }
+            write!(f, " }}")
+        }
+        _ => Err(fmt::Error),
+    }
+}
+
 impl fmt::Display for Expr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Expr::Quoted(bytes) => write!(f, "\"{}\"", String::from_utf8_lossy(bytes)),
-            // 2026-08-06 (Phase 7): `#b"..."` renders with its Data tag.
-            Expr::TaggedQuotedLiteral(bytes, prefix) => {
-                if prefix == "b" {
-                    write!(f, "#b\"{}\"", String::from_utf8_lossy(bytes))
-                } else {
-                    write!(f, "{}\"{}\"", prefix, String::from_utf8_lossy(bytes))
-                }
-            }
-            Expr::Decimal(n) | Expr::TaggedLiteral(n, _) => write!(f, "{}", n),
-            Expr::Char(c) => write!(f, "'{}'", c),
-            Expr::Bool(b) => write!(f, "{}", if *b { "true" } else { "false" }),
-            Expr::BeginProgram => write!(f, "beginprogram"),
-            Expr::Float(n) => write!(f, "{}", n),
-            Expr::Identifier(name) => write!(f, "{}", name),
-            Expr::Call(name, args, _) => {
-                // 2026-09-22 (syntax-cleanup plan): the internal callee string
-                // carries `Enum::Variant` (a stable registry contract); the
-                // canonical spelling is member access `Enum.Variant`.
-                write!(f, "{}(", name.replace("::", "."))?;
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", arg)?;
-                }
-                write!(f, ")")
-            }
-            // 2026-08-07 (object instance pools): `spawn Obj(args)`.
-            // 2026-08-09 (Phase 5): `box`/`spill` storage-class prefixes.
-            Expr::Spawn {
-                type_name,
-                args,
-                storage,
-            } => {
-                let kw = storage.keyword();
-                if kw.is_empty() {
-                    write!(f, "spawn {}(", type_name)?;
-                } else {
-                    write!(f, "{} spawn {}(", kw, type_name)?;
-                }
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", a)?;
-                }
-                write!(f, ")")
-            }
-            Expr::BinaryOp(kind, lhs, rhs) => {
-                write!(f, "({} {} {})", lhs, kind, rhs)
-            }
-            Expr::UnaryOp(kind, expr) => {
-                write!(f, "({}{})", kind, expr)
-            }
-            Expr::Field(obj, name) => write!(f, "{}.{}", obj, name),
-            Expr::Index(obj, index) => write!(f, "{}[{}]", obj, index),
-            // 2026-09-28 (E3): `[*]` wildcard selector renders as `*`.
-            Expr::Wildcard => write!(f, "*"),
-            Expr::Slice {
-                array,
-                start,
-                end,
-                stride,
-            } => {
-                write!(f, "{}[", array)?;
-                if let Some(s) = start {
-                    write!(f, "{}", s)?;
-                }
-                write!(f, ":")?;
-                if let Some(e) = end {
-                    write!(f, "{}", e)?;
-                }
-                if let Some(s) = stride {
-                    write!(f, ":{}", s)?;
-                }
-                write!(f, "]")
-            }
-            // 2026-08-07 (Phase 7): `start..end` / `start..=end` ranges.
-            Expr::Range {
-                start,
-                end,
-                inclusive,
-            } => write!(f, "{}..{}{}", start, if *inclusive { "=" } else { "" }, end),
-            Expr::Exists(name) => write!(f, "{}?", name),
-            Expr::Block(stmts) => {
-                write!(f, "{{ ")?;
-                for stmt in stmts {
-                    write!(f, "{} ", stmt)?;
-                }
-                write!(f, "}}")
-            }
-            Expr::If(cond, then, else_) => {
-                write!(f, "if {} then {}", cond, then)?;
-                if let Some(else_) = else_ {
-                    write!(f, " else {}", else_)?;
-                }
-                Ok(())
-            }
-            Expr::Match(expr, arms) => {
-                write!(f, "match {} {{ ", expr)?;
-                for (i, arm) in arms.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", arm)?;
-                }
-                write!(f, " }}")
-            }
-            Expr::Tuple(elems) => {
-                write!(f, "(")?;
-                for (i, elem) in elems.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", elem)?;
-                }
-                write!(f, ")")
-            }
-            Expr::List(elems) => {
-                write!(f, "[")?;
-                for (i, elem) in elems.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", elem)?;
-                }
-                write!(f, "]")
-            }
-            Expr::Lambda(params, body) => {
-                write!(f, "(")?;
-                for (i, p) in params.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", p)?;
-                }
-                write!(f, ") => {}", body)
-            }
-            Expr::Cast(expr, ty) => write!(f, "{} as {}", expr, ty),
-            Expr::IsType(expr, ty) => write!(f, "{} is {}", expr, ty),
-            Expr::Within(expr, scope) => write!(f, "{} within {}", expr, scope),
-            Expr::DerivationBlock(block) => fmt::Display::fmt(block, f),
-            Expr::Deref(inner) => write!(f, "*{}", inner),
-            Expr::AddrOf(inner) => write!(f, "&{}", inner),
-            Expr::Consume(inner) => write!(f, "~{}", inner),
-            Expr::Await(inner) => write!(f, "await {}", inner),
-            Expr::PluginIntercept {
-                name,
-                args,
-                type_args: _,
-                receiver: _,
-            } => {
-                write!(f, "{}!(", name)?;
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", arg)?;
-                }
-                write!(f, ")")
-            }
-            Expr::Reflect(recv, name, _kind) => write!(f, "{}::{}", recv, name),
-            Expr::MethodCall(recv, name, args, _) => {
-                write!(f, "{}.{}(", recv, name)?;
-                for (i, arg) in args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{}", arg)?;
-                }
-                write!(f, ")")
-            }
-            Expr::FormattingAnnotation(fmt_) => write!(f, "formatting <~ {}", fmt_.name()),
-            Expr::StructLiteral { type_name, .. } => write!(f, "{} {{ ... }}", type_name),
-            Expr::UnitLiteral { value, unit } => write!(f, "{}{}", value, unit),
-        }
+        fmt_expr_inner(self, f)
     }
 }
 
@@ -407,9 +698,13 @@ impl fmt::Display for Type {
 
 impl fmt::Display for Dimension {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The second field is the resolved extent, not source syntax. Printing
+        // it as `name = n` made `T[N]` reformat as `T[N = 0]`, which re-parsed
+        // as an assignment expression and drifted on every pass (#325).
         match self {
             Dimension::Anonymous(n) => write!(f, "{}", n),
-            Dimension::Named(name, n) => write!(f, "{} = {}", name, n),
+            Dimension::Named(name, _) => write!(f, "{}", name),
+            Dimension::Expression(expr, _) => write!(f, "{}", expr),
         }
     }
 }
@@ -430,7 +725,10 @@ impl fmt::Display for Statement {
                     write!(f, "let {};", name)
                 }
             }
-            Statement::Assign(lhs, rhs) => write!(f, "{} = {};", lhs, rhs),
+            Statement::Assign(lhs, rhs) => match rhs {
+                Expr::Consume(inner) => write!(f, "{} ~= {};", lhs, inner),
+                _ => write!(f, "{} = {};", lhs, rhs),
+            },
             Statement::FreeHint(name) => write!(f, "free {};", name),
             Statement::KeepHint(name) => write!(f, "keep {};", name),
             Statement::ArrowAssign {
@@ -438,8 +736,14 @@ impl fmt::Display for Statement {
                 value,
                 consume,
             } => match target {
-                Some(t) => write!(f, "{} {} {}", t, if *consume { "~<-" } else { "<-" }, value),
-                None => write!(f, "{} {}", if *consume { "~<-" } else { "<-" }, value),
+                Some(t) => write!(
+                    f,
+                    "{} {} {};",
+                    t,
+                    if *consume { "~<-" } else { "<-" },
+                    value
+                ),
+                None => write!(f, "{} {};", if *consume { "~<-" } else { "<-" }, value),
             },
             Statement::Term(val) => {
                 if let Some(val) = val {

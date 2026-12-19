@@ -164,12 +164,15 @@ pub fn fold_consts(e: &Expr, consts: &HashMap<String, i64>) -> Expr {
 
 /// Resolve a literal expression: Decimal, a const identifier, a cast of a
 /// literal (`0x40011000 as Ptr<Int>` — 2026-11-16 corpus-hygiene RC(3)), or a
-/// pure arithmetic combination of those (`M * N` bounds, `0..K` ends).
+/// checked integer combination of those (`+ - * / %`, unary negation, bitwise
+/// ops and shifts; `M * N` bounds, `0..K` ends, #317 array extents).
 pub fn lit(e: &Expr, consts: &HashMap<String, i64>) -> Option<i64> {
     match e {
         Expr::Decimal(d) => Some(*d),
         Expr::Identifier(name) => consts.get(name).copied(),
         Expr::Cast(inner, _) => lit(inner, consts),
+        Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => lit(inner, consts)?.checked_neg(),
+        Expr::UnaryOp(crate::ast::UnaryOpKind::BitNot, inner) => Some(!lit(inner, consts)?),
         Expr::BinaryOp(kind, l, r) => {
             let (a, b) = (lit(l, consts)?, lit(r, consts)?);
             match kind {
@@ -177,6 +180,18 @@ pub fn lit(e: &Expr, consts: &HashMap<String, i64>) -> Option<i64> {
                 crate::ast::BinaryOpKind::Sub => Some(a.checked_sub(b)?),
                 crate::ast::BinaryOpKind::Mul => Some(a.checked_mul(b)?),
                 crate::ast::BinaryOpKind::Div if b != 0 => Some(a.checked_div(b)?),
+                crate::ast::BinaryOpKind::Mod if b != 0 => Some(a.checked_rem(b)?),
+                crate::ast::BinaryOpKind::BitAnd => Some(a & b),
+                crate::ast::BinaryOpKind::BitOr => Some(a | b),
+                crate::ast::BinaryOpKind::BitXor => Some(a ^ b),
+                crate::ast::BinaryOpKind::Shl => {
+                    let shift = u32::try_from(b).ok().filter(|s| *s < 64)?;
+                    a.checked_shl(shift)
+                }
+                crate::ast::BinaryOpKind::Shr => {
+                    let shift = u32::try_from(b).ok().filter(|s| *s < 64)?;
+                    a.checked_shr(shift)
+                }
                 _ => None,
             }
         }

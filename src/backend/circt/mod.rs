@@ -1029,7 +1029,12 @@ impl CirctBackend {
     fn concrete_dim(dim: Option<&crate::ast::Dimension>) -> Option<usize> {
         match dim? {
             crate::ast::Dimension::Anonymous(c) => Some(*c),
-            crate::ast::Dimension::Named(_, _) => None,
+            crate::ast::Dimension::Named(_, n) | crate::ast::Dimension::Expression(_, n)
+                if *n > 0 =>
+            {
+                Some(*n)
+            }
+            crate::ast::Dimension::Named(_, _) | crate::ast::Dimension::Expression(_, _) => None,
         }
     }
 

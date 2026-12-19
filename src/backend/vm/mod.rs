@@ -70,9 +70,9 @@ fn vm_field_size(ty: &Type, struct_fields: &HashMap<String, Vec<(String, u64)>>)
             let elem_size = vm_field_size(inner, struct_fields);
             let count: u64 = dims
                 .iter()
-                .map(|d| match d {
-                    crate::ast::Dimension::Anonymous(n) => *n as u64,
-                    _ => 1,
+                .map(|d| match d.extent() {
+                    0 => 1,
+                    n => n as u64,
                 })
                 .product();
             elem_size * count

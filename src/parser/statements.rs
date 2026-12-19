@@ -135,6 +135,11 @@ impl<'a> Parser<'a> {
             Some(Token::Match) => {
                 self.advance(); // consume 'match'
                 let expr = self.parse_match_expr()?;
+                // 2026-12-19 (#325): a statement-position match may end with
+                // the optional body terminator just like `when`/`foreach`.
+                // Leaving it for the next statement used to manufacture a
+                // spurious `0;` on a formatter round-trip.
+                self.eat(&Token::Semicolon);
                 Ok(crate::ast::Statement::Expression(expr))
             }
             Some(Token::LBrace) => self.parse_block_statement(),
@@ -1404,6 +1409,21 @@ obj Boxed { spec: Int; reg: Int; };
                 .collect::<Vec<_>>(),
             ["spec", "reg"]
         );
+    }
+
+    #[test]
+    fn reg_is_the_first_field_in_a_struct_literal() {
+        // 2026-12-19 (#316): contextual `reg` must not prevent the struct
+        // literal lookahead from recognizing the following `{`.
+        let src = r#"
+struct DecodedArg { reg: Int; };
+defn one() -> DecodedArg { term DecodedArg { reg: 1 }; };
+defn two() -> DecodedArg { term DecodedArg { reg: 2, spec: 3 }; };
+"#;
+        let tokens = tokenize(src).unwrap();
+        let mut p = Parser::new(tokens, src);
+        let program = p.parse_program().expect("reg-first struct literals parse");
+        assert_eq!(program.len(), 3);
     }
 
     #[test]

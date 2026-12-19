@@ -42,7 +42,7 @@ test wrong { expect add(1, 2) == 4; };
     assert!(!ok, "a failing expectation exits nonzero:\n{log}");
     assert!(log.contains("TEST arithmetic#1 PASS"), "{log}");
     assert!(log.contains("TEST wrong#1 FAIL"), "{log}");
-    assert!(log.contains("expect (add(1, 2) == 4)"), "{log}");
+    assert!(log.contains("expect add(1, 2) == 4"), "{log}");
     assert!(log.contains("1/2 tests passed"), "{log}");
 
     let (ok, log) = suite(&[("math.bv", src)], &["--domain", "missing"]);

@@ -68,3 +68,10 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-19T16:22:37+01:00 | a38659b53-dirty | gate:quick | fail | 4596/4681 tests, runner=nextest | target/gate-results/20261219T151258Z-d42be0cd2940/manifest.json |
 | 2026-12-19T16:49:12+01:00 | a38659b53-dirty | gate:quick | pass | 4681/4681 tests, runner=nextest | target/gate-results/20261219T153758Z-a91ab9c65df7/manifest.json |
 | 2026-12-19T17:41:33+01:00 | 22467ab08 | gate:quick | pass | 4689/4689 tests, runner=nextest | target/gate-results/20261219T163322Z-1432fe4ad53f/manifest.json |
+| 2026-12-19T22:13:07+01:00 | 08e9211b6-dirty | gate:quick | fail | 4412/4704 tests, runner=nextest | target/gate-results/20261219T210544Z-56e166a015be/manifest.json |
+| 2026-12-19T22:21:27+01:00 | 08e9211b6-dirty | gate:quick | fail | 4412/4704 tests, runner=nextest | target/gate-results/20261219T211911Z-f863f54087ff/manifest.json |
+| 2026-12-19T22:21:29+01:00 | 08e9211b6-dirty | gate:quick | fail | 4412/4704 tests, runner=nextest | target/gate-results/20261219T211911Z-8a6a4b3803ec/manifest.json |
+| 2026-12-19T22:30:24+01:00 | 08e9211b6-dirty | gate:quick | fail | 4621/4704 tests, runner=nextest | target/gate-results/20261219T212222Z-742da9e12453/manifest.json |
+| 2026-12-19T22:41:19+01:00 | 08e9211b6-dirty | gate:quick | pass | 4704/4704 tests, runner=nextest | target/gate-results/20261219T213235Z-6de2232fea20/manifest.json |
+| 2026-12-19T23:30:45+01:00 | 08e9211b6-dirty | gate:quick | fail | 4622/4704 tests, runner=nextest | target/gate-results/20261219T222247Z-aa435f25e397/manifest.json |
+| 2026-12-19T23:39:05+01:00 | 08e9211b6-dirty | gate:quick | pass | 4704/4704 tests, runner=nextest | target/gate-results/20261219T223122Z-3e509027ea6d/manifest.json |

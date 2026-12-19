@@ -664,10 +664,7 @@ fn array_extent(
     for d in dims {
         // Dimensions are compile-time by construction (Anonymous(N) or a
         // named spec extent resolved at registration).
-        let x = match d {
-            crate::ast::Dimension::Anonymous(x) => *x as u64,
-            crate::ast::Dimension::Named(_, x) => *x as u64,
-        };
+        let x = d.extent() as u64;
         n = n.saturating_mul(x);
     }
     if n == 0 {

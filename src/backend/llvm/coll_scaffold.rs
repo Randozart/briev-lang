@@ -417,10 +417,10 @@ pub(crate) fn synthesize_members(
     let growable = storage == CollStorage::HeapGrowable;
     // The fixed N from a `T[N]` sequence member (fixed coll structs only).
     let fixed_n = td.body.slots.iter().find_map(|s| match &s.ty {
-        crate::ast::Type::Vector(_, dims) => dims.first().and_then(|d| match d {
-            crate::ast::Dimension::Anonymous(n) => Some(*n as i64),
-            _ => None,
-        }),
+        crate::ast::Type::Vector(_, dims) => dims
+            .first()
+            .and_then(|d| d.known_extent())
+            .map(|n| n as i64),
         _ => None,
     });
     // 2026-08-16 (Phase 3a): fixed `T[N]` colls get a constant-N Count (their

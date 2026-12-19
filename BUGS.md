@@ -1,3 +1,119 @@
+## 2026-12-19 — `reg` as the first struct-literal field failed to parse (#316)
+
+The struct-literal lookahead accepted only `Token::Identifier` after `{`, so
+the contextual keyword `reg` in `DecodedArg { reg: 1 }` made the parser treat
+the brace as a block and report `expected Semicolon, found '{'`. The lookahead
+now accepts the contextual `reg`/`spec` names when followed by `:` or `,`,
+while keeping `reg let ...` disambiguation. Regression:
+`parser::statements::tests::reg_is_the_first_field_in_a_struct_literal`.
+
+## 2026-12-19 — selective import alias corrupted same-origin public types (#315)
+
+`ImportResolver` recorded `(origin, local alias) -> exported` in a resolver-wide
+`RefCell` map. A selective alias `memoryFault: oneFault` for `memory.bv`'s
+`oneFault` therefore applied later when a downstream module imported `map`:
+the aliased `oneFault` item was alpha-renamed to the same private identity as
+the real public `memoryFault`, and `map`'s call resolved to a recursive or
+wrong-typed declaration (AssemBLOCK's `brievc test` case stack-overflowed on a smaller
+extraction).
+
+Alias provenance is now scoped to the resolved module that created it and
+carried with that module's cached items. Private identity uses the declaration's
+origin-stable exported name (not its local alias), so an alias and a different
+same-origin declaration cannot collide. Binding two originals to one local
+name, or shadowing a public import with an alias, is reported as a concrete
+import-name conflict instead of silently rewriting types.
+
+Regressions: `issue_315_selective_alias_does_not_corrupt_public_type`,
+`issue_315_alias_and_original_keep_distinct_types_downstream`,
+`issue_315_two_exports_aliased_to_one_name_are_diagnosed`, and
+`issue_315_alias_colliding_with_public_import_is_diagnosed` in
+`src/import_resolver.rs`.
+
+## 2026-12-19 — `--no-std` integer programs dragged in CLI prelude helpers (#312)
+
+The entry plugin injected `std/cli.bv` into every unit as a prelude anchor, so
+`brievc build --no-std` on an integer-only program still typechecked cli.bv and
+failed on unresolved `fresh_string`, `str_to_int` and `str_to_float` from
+cast_lanes, which the disabled prelude would have supplied.
+
+EntryPlugin no longer injects any stdlib import. The native prelude owns
+`std/cli.bv` (alongside cast_lanes and the rest of the std bundle), and it
+anchors directly on the first top-level AST item with `All$().First$()` so
+import-free `.bv` programs still receive the normal prelude while `--no-std`
+disables the prelude family without adding CLI dependencies to integer-only
+programs. Other dialect preludes keep their previous anchors: changing the web
+prelude to inject for a top-level-object-only `.rbv` exposed an unrelated
+invalid store-width bug and changed the example's state layout.
+
+Regressions: `tests/issue312_no_std_prelude.rs` builds an integer-only
+`--no-std` binary and checks for no helper diagnostics, builds an import-free
+`List<Int>` program to pin direct native-prelude anchoring, and builds an
+`entry!` program to pin the normal native prelude path. Unit tests in
+`plugin::entry_plugin::tests` and `pipeline::tests` cover the entry-plugin
+no-import boundary, the native prelude's cli.bv surface, and the no-std
+no-import path; `lib/std/cli.bv` documents the ownership change.
+
+## 2026-12-19 — `brievc fmt` dropped source comments and emitted unparsable nested expressions (#325)
+
+The formatter worked only from semantic AST nodes and emitted no lexical trivia, so `brievc fmt` removed SPDX headers, ordinary comments and `///` doc comments. It also parenthesized every nested binary expression, turning a flat chain into source deeper than the parser's 24-level complexity limit, and printed `match` statements with a semicolon that the statement parser left behind as a spurious `0;` on reformat.
+
+`src/formatter.rs` now scans comments from lexer gaps (strings and raw literals are token spans), aligns original and canonical grammar tokens through unique anchors, a monotonic LIS, and per-gap LCS/fallback alignment, and reattaches comments to the corresponding formatted boundaries (leading, trailing, inline, doc and EOF). The expression printer is precedence-aware and emits parentheses only when AST precedence or right-associativity requires them; consuming operators print as `~+`/`~-`/`~*`/`~/`/`~=`, lambda/struct-literal display now round-trips, named and expression dimensions print source syntax (`T[N]`, never `T[N = 0]`), and arrow assignments retain their required semicolon. Statement-position match parsing consumes its optional trailing semicolon so canonical output is idempotent.
+
+Regressions: `tests/issue325_formatter_comments.rs` covers SPDX/doc/inline/block/trailing comment round-trips, precedence and associativity, an 80-term flat chain, match terminators, lambda/struct literal reparsing, and consumptive operators. The NERFS `session.bv` reproducer preserves all 27 comments; `fmt --check` on its canonical output succeeds, while unformatted input reports "not canonically formatted" instead of a re-parse failure.
+
+## 2026-12-19 — Fixed array extents rejected arithmetic formulas (#317)
+
+`Dimension` carried only a literal (`Int[8]`) or one bare name (`Int[N]`);
+`Int[2 + 2]`, `Int[N * 2]` and `Int[(N + 1) * 2]` failed to parse in ordinary
+type positions, and an ungrouped `-> Int[N * 2]` was already an existing
+contract bracket. The shared type grammar now parses bracketed extents with
+the ordinary expression parser, stores compound extents as an expression
+alongside their resolved count, and resolves literal/named/formula forms
+through one frontend pass before type registration. Constant collection is a
+fixed point, so forward and chained declarations resolve and cycles do not.
+All layout, slice, reflection and substitution consumers read the same
+resolved extent (`Dimension::extent`/`known_extent`); generic size-parameter
+formulas resolve on substitution. Validation rejects unknown names, runtime
+values/calls, cycles and non-positive results with a concrete dimension
+diagnostic instead of silently treating the extent as one. Local fixed-vector
+list literals now materialize their declared array slot element-by-element
+instead of falling through to the bare-list codegen guard, so literal, named
+and formula annotations construct identically.
+
+Ungrouped return brackets keep their contract reading; a formula-sized array
+return uses the grouped type syntax (`-> (Int[N * 2])`). Regressions:
+`tests/issue317_formula_extents.rs` checks literal/name/formula equivalence in
+let/local/parameter/field and grouped-return declarations under both HIR
+modes, imported and out-of-order constants, the negative controls, and
+reference-interpreter parity. The parser unit tests pin the formula grammar
+and the contract/grouped-return distinction.
+
+## 2026-12-19 — Callable `txn` forced a hidden state parameter into pure GLUE exports (#324)
+
+A callable `txn` was treated as unconditionally stateful by the export ABI
+analysis, so an exported `defn` that only called a pure `txn` such as
+`txn tick(s: String, i: Int) ... { let ignored: Int = s::Length; ... }` was
+emitted as `call_min(BrievState* state, int64_t s)`. A ctypes caller passing
+only `s` therefore left the string pointer in the state slot and the txn read
+the caller's residue as a `String` header (intermittent SIGSEGV; the same
+variant without reading `s` did not dereference it).
+
+Callable txns now enter the same body/contract-derived `needs_state` least
+fixpoint as regular defns, while reactive `node`s remain reactor-threaded and
+always take `%state`. `emit_callable_txn` consumes that verdict, omitting the
+parameter and using the malloc fallback for a pure body; every call site uses
+the same `defn_takes_state` decision. The export ABI is also arena-aware
+(`compute_export_needs_state_with_arena`) so a stateless wrapper cannot call a
+stateful arena-requiring callee with an undeclared `%state`.
+
+Regressions: `tests/issue324_txn_string_export.rs` compiles the C-callable
+reproducer, asserts the generated header keeps `call_min(int64_t)` stateless,
+calls it 500 times from C, and checks stateful and arena-requiring txn callers
+still carry `BrievState*`. Unit tests in `analysis::export_abi::tests` and
+`tests/hir_needs_state_parity.rs` pin pure, stateful, contract-stateful, and
+arena-aware callable-txn verdicts.
+
 ## 2026-12-19 — Native array length ignored named constant dimensions (#317)
 
 A fixed array could allocate using the value of its named dimension while

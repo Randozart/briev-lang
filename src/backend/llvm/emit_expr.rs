@@ -2595,7 +2595,15 @@ impl LlvmBackend {
                      reaching the backend (an `export`-wrapped `let` is the known shape); if it \
                      is meant to be imported, add the import."
                 ));
-                writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
+                // The placeholder is typed as flexible `Int`, whose LLVM
+                // width is `ctx.int_bits` (i32 on wasm32). Emitting a
+                // hard-coded i64 zero here makes every later `ensure_typed_value`
+                // believe an i64 register already has its expected i32 type,
+                // producing an invalid `store i32 %i64`. Keep the emission fact
+                // with the value and record its width.
+                let zero_ty = format!("i{}", self.ctx.int_bits);
+                writeln!(out, "{}{} = add {} 0, 0", indent, v, zero_ty).ok();
+                self.fun.record_value_width(v.to_string(), zero_ty);
                 return TypedRegister {
                     name: v.to_string(),
                     ty: Type::int(),

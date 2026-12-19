@@ -1788,6 +1788,12 @@ impl LlvmBackend {
                 .copied()
                 .filter(|value| *value > 0)
                 .and_then(|value| usize::try_from(value).ok()),
+            crate::ast::Dimension::Expression(_, n) if *n > 0 => Some(*n),
+            crate::ast::Dimension::Expression(expr, _) => {
+                crate::analysis::gemm_shape::lit(expr, &self.ctx.const_values)
+                    .filter(|value| *value > 0)
+                    .and_then(|value| usize::try_from(value).ok())
+            }
         }
     }
 

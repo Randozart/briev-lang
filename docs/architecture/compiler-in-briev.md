@@ -10,9 +10,12 @@ itself, and loaded through the GLUE C ABI at runtime — so the compiler
 dogfoods the FFI it ships. Two passes are wired this way:
 
 - **`needs_state`** — `lib/compiler/needs_state.bv` → `needs_state_compute`:
-  which exported defns carry `ptr %state`. Replaces
+  which exported defns carry `ptr %state` (including the body-derived rule for
+  callable txns; reactive nodes stay stateful). Replaces
   `compute_export_needs_state` at `src/glue/export.rs` and
-  `src/backend/llvm/mod.rs` when the pass library is present.
+  `src/backend/llvm/mod.rs` when the pass library is present and the program
+  has no arena-requiring callables. Arena-bearing programs use the Rust
+  reference because the projection has no arena section yet.
 - **`soa_reorder`** — `lib/compiler/soa_reorder.bv` → `soa_reorder_compute`:
   the AoS → SoA field permutation. Replaces `reorder_fields` at
   `src/backend/llvm/mod.rs:1808` when the pass library is present.

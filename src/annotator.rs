@@ -338,6 +338,7 @@ impl Annotator {
                     .map(|d| match d {
                         Dimension::Anonymous(s) => format!("{}", s),
                         Dimension::Named(n, s) => format!("{}:{}", n, s),
+                        Dimension::Expression(expr, s) => format!("{}:{}", expr, s),
                     })
                     .collect();
                 format!(

@@ -6639,6 +6639,9 @@ impl LlvmBackend {
         // another function (`use of undefined value '%t295'`). clear_locals
         // clears these; the reactive path must too.
         self.fun.clear_locals();
+        // Reactive nodes are reactor-threaded and always take `%state`; do
+        // not inherit the previous callable txn's stateless-body decision.
+        self.fun.stateless_body = false;
         // 2026-12-16 (#270): the release barrier publishes eligibility, not
         // guard inputs. A body can use the dispatch decision without
         // reloading the values that the sampler observed before release.
@@ -8501,6 +8504,13 @@ impl LlvmBackend {
         // tail-loop state, and every other per-function map cannot leak from
         // the previous function's reused `%tN` names.
         self.fun.clear_locals();
+        // 2026-12-19 (#324): a callable txn has the same body-derived ABI as a
+        // regular defn. A pure txn has no `%state` parameter; a txn reaching
+        // machine state (directly, through a callee, or through its contract)
+        // keeps it. The fixpoint in export_abi indexes callable txns, so this
+        // is the single decision shared with every call site.
+        let needs_state = self.ctx.defn_needs_state.get(name).copied().unwrap_or(true);
+        self.fun.stateless_body = !needs_state;
         // 2026-07-18: Detect bounded pre-condition (e.g. x < N) — enables
         // Alloca strategy for stack-allocated temporaries within the loop.
         self.fun.is_static_bound = matches!(&txn.contract.pre_condition,
@@ -8580,13 +8590,18 @@ impl LlvmBackend {
         let inline_str = inline_attr.as_deref().unwrap_or(auto_inline);
 
         write!(out, "define {} @{}(", ret_llvm, name).ok();
-        write!(out, "{}", self.ctx.state_ptr_param).ok();
+        if needs_state {
+            write!(out, "{}", self.ctx.state_ptr_param).ok();
+        }
         for (i, (n, t)) in txn.parameters.iter().enumerate() {
             // 2026-07-04: Parameter-level attributes are omitted because
             // Ptr<T> is i64 at the LLVM level (not a pointer type). LLVM
             // function-level attributes (#8) provide the important guarantees
             // (argmemonly, nofree, nosync, nounwind).
-            let _ = write!(out, ", {} %arg{}", self.llvm_type(t), i);
+            if needs_state || i > 0 {
+                let _ = write!(out, ", ");
+            }
+            let _ = write!(out, "{} %arg{}", self.llvm_type(t), i);
         }
         // A runtime raw access can trap inside a callable transaction too.
         let attributes = if Self::definition_may_trap(&txn.body) {
@@ -8858,6 +8873,7 @@ impl LlvmBackend {
         self.fun.callable_txn_result = None;
         self.fun.callable_txn_post_label = None;
         self.fun.in_callable_txn = false;
+        self.fun.stateless_body = false;
         self.fun.param_slots.clear();
     }
 

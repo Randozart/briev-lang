@@ -982,7 +982,10 @@ import { LocalName: ExportedName, OtherName } from "./module.bv";
 
 Explicitly selected import names are the importer's public surface. Conflicting
 public imports are errors and must be resolved with a selective rename or an
-identical definition. Import order never changes meaning.
+identical definition. A selective alias changes only the imported binding: it
+never renames, retypes, or shadows a same-origin declaration that was not
+aliased, and two different originals bound to one local name are a conflict.
+Import order never changes meaning.
 
 A module's unrequested dependency closure is private to that module. When a
 selected function or transaction calls a helper that was not selected by the
@@ -4594,6 +4597,18 @@ Matrix<T, Rows, Cols>
 ```
 
 `T[N]` expresses fixed containment. Const generics and dependent bounds permit dimensions to be compile-time parameters. Bounds are proven during specialization.
+
+A dimension may be a literal, a named `const` integer, or an arithmetic formula
+over literals and in-scope `const` declarations (`Int[2 + 2]`, `Int[N * 2]`,
+`Int[(N + 1) * 2]`). Literal, named, and formula extents have the same layout
+and `::Length`. The frontend resolves the extent before type registration;
+unknown names, runtime values, cycles, calls, and non-positive results are
+compile-time errors. A formula whose identifiers are in-scope generic size
+parameters is resolved when those parameters are substituted.
+
+In a return type, an ungrouped bracket immediately after the head
+(`-> Int[N * 2]`) is a contract bracket, not an array dimension. Write the
+array return type in the grouped type syntax: `-> (Int[N * 2])`.
 
 ## 17. Frame accessors
 

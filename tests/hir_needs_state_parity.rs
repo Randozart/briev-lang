@@ -43,10 +43,16 @@ fn curated_needs_state_parity() {
         "let g: Int = 0;\ndefn readg() -> Int { term g; };",
         "state-read",
     );
-    // Calls a transaction → stateful (txns always thread %state).
+    // A callable txn shares the defn body-derived ABI (#324): a pure txn and
+    // its caller stay stateless; a txn reaching a state field makes both
+    // stateful. HIR and AST must agree on both directions.
     assert_parity(
         "txn tick(x: Int) -> Int { term x + 1; };\ndefn callt() -> Int { term tick(1); };",
-        "txn-call",
+        "pure-txn-call",
+    );
+    assert_parity(
+        "let g: Int = 0;\ntxn tick() -> Int { g = g + 1; term g; };\ndefn callt() -> Int { term tick(); };",
+        "stateful-txn-call",
     );
     // State-carrying intrinsic → stateful.
     assert_parity(

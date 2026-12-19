@@ -2266,6 +2266,7 @@ impl<'a> TypedPluginBoundary<'a> {
         universe: &mut TypeUniverse,
     ) -> Result<crate::typechecker::CheckedGuards, String> {
         resolve_array_extents(items);
+        validate_array_extents(items)?;
         // Declared types (including imported quantities) must already be
         // registered when the checker admits literals and resolves calls.
         crate::backend::register_types::register_typedefs(items, universe, self.int_bits)?;
@@ -2280,26 +2281,69 @@ impl<'a> TypedPluginBoundary<'a> {
     }
 }
 
-/// 2026-12-19 (#317): resolve the logical extent before type registration,
-/// checking and HIR lowering. Re-run after AST edits that can change constants.
+/// 2026-12-19 (#317): resolve logical extents before type registration,
+/// checking and HIR lowering. Re-run after AST edits that can change
+/// constants. A fixed point resolves forward and chained declarations without
+/// depending on source order; a cyclic constant set never resolves.
 pub fn resolve_array_extents(items: &mut [TopLevel]) {
+    let mut definitions: std::collections::BTreeMap<String, &crate::ast::Expr> =
+        std::collections::BTreeMap::new();
+    collect_array_extent_constants(items, &mut definitions);
     let mut constants = HashMap::new();
-    for item in items.iter() {
-        let declaration = match item {
-            TopLevel::Export(export) => export.inner.as_ref(),
-            item => item,
-        };
-        let TopLevel::Constant(constant) = declaration else {
-            continue;
-        };
-        if constant.ty != crate::ast::Type::int() {
-            continue;
+    loop {
+        let mut progressed = false;
+        for (name, expr) in &definitions {
+            if constants.contains_key(name) {
+                continue;
+            }
+            if let Some(value) = crate::analysis::gemm_shape::lit(expr, &constants) {
+                constants.insert(name.clone(), value);
+                progressed = true;
+            }
         }
-        if let Some(value) = crate::analysis::gemm_shape::lit(&constant.expr, &constants) {
-            constants.insert(constant.name.clone(), value);
+        if !progressed {
+            break;
         }
     }
     crate::import_names::resolve_named_array_dimensions(items, &constants);
+}
+
+/// Collect integer `const` initializers visible to fixed array dimensions,
+/// descending through declaration wrappers that preserve top-level scope.
+fn collect_array_extent_constants<'a>(
+    items: &'a [TopLevel],
+    out: &mut std::collections::BTreeMap<String, &'a crate::ast::Expr>,
+) {
+    for item in items {
+        match item {
+            TopLevel::Export(export) => {
+                collect_array_extent_constants(std::slice::from_ref(export.inner.as_ref()), out);
+            }
+            TopLevel::SyncGroup { item, .. } | TopLevel::Fuzzed { item, .. } => {
+                collect_array_extent_constants(std::slice::from_ref(item.as_ref()), out);
+            }
+            TopLevel::Cfg(cfg) => collect_array_extent_constants(&cfg.items, out),
+            TopLevel::Constant(constant) if constant.ty == crate::ast::Type::int() => {
+                out.insert(constant.name.clone(), &constant.expr);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 2026-12-19 (#317): reject dimensions that are not positive compile-time
+/// integers or generic type-parameter formulas. Run after
+/// `resolve_array_extents`; this is the single diagnostic boundary for
+/// unknown names, runtime values, cycles and non-positive formulas.
+pub fn validate_array_extents(items: &mut [TopLevel]) -> Result<(), String> {
+    let unresolved = crate::import_names::unresolved_array_dimensions(items);
+    if unresolved.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "invalid array dimensions:\n  {}",
+        unresolved.join("\n  ")
+    ))
 }
 
 // Hold elaboration removes only the assignment laws from the top-level
@@ -2411,6 +2455,7 @@ pub fn check_types_before_guard_lowering(
     isr_mechanism: Option<&str>,
     surface_electronics: bool,
 ) -> Result<(), String> {
+    validate_array_extents(items)?;
     validate_constraints(items)?;
     crate::typechecker::check_before_guard_lowering(
         items,
@@ -2453,6 +2498,41 @@ mod tests {
     use super::*;
     use crate::glue::web_generator::{BindRoute, ParamKind};
     use crate::view_compiler::{Binding, Directive, ItemBinding, ItemDirective};
+
+    #[test]
+    fn formula_array_extents_refresh_after_constant_edits() {
+        use crate::ast::{Dimension, Statement, Type};
+
+        let source = "const N: Int = 3; let values: Int[N * 2];";
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let mut items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
+        for expected in [6, 10, 0] {
+            resolve_array_extents(&mut items);
+            let TopLevel::Statement(statement) = items.last().unwrap() else {
+                panic!("expected array declaration");
+            };
+            assert!(matches!(
+                statement.as_ref(),
+                Statement::Let { ty: Some(Type::Vector(_, dimensions)), .. }
+                    if matches!(dimensions.as_slice(), [Dimension::Expression(_, extent)] if *extent == expected)
+            ));
+
+            match expected {
+                6 => {
+                    let TopLevel::Constant(constant) = &mut items[0] else {
+                        panic!("expected constant declaration");
+                    };
+                    constant.expr = Expr::Decimal(5);
+                }
+                10 => {
+                    items.remove(0);
+                }
+                _ => {}
+            }
+        }
+    }
 
     #[test]
     fn named_array_extents_refresh_after_constant_edits() {
@@ -2511,6 +2591,61 @@ mod tests {
         assert!(
             manager.enabled_only().iter().any(|name| name == "print"),
             "the accelerator frontend must expand print!/println! before checked HIR"
+        );
+    }
+
+    #[test]
+    fn import_free_bv_prelude_loads_and_includes_cli_surface() {
+        let source = "defn answer() -> Int { term 42; };";
+        let tokens = crate::lexer::tokenize(source).expect("lex");
+        let mut items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .expect("parse");
+        let opts = BuildOptions {
+            file_path: "bare.bv".to_string(),
+            stdlib_path: Some(
+                crate::resource_root()
+                    .join("lib")
+                    .to_string_lossy()
+                    .to_string(),
+            ),
+            ..BuildOptions::default()
+        };
+        let mut manager = build_plugin_manager("bare.bv", &opts).expect("plugin manager");
+        manager
+            .run_ast(StageKind::Parsed, &mut items, &mut TypeUniverse::new())
+            .expect("Parsed stage");
+        let imports: Vec<&str> = items
+            .iter()
+            .filter_map(|item| match item {
+                TopLevel::Import(import) => Some(import.path()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            imports.contains(&"std/types/bootstrap.bv"),
+            "prelude-native must still load for an import-free root: {imports:?}"
+        );
+        assert!(
+            imports.contains(&"std/cli.bv"),
+            "the native prelude owns the CLI surface for normal builds: {imports:?}"
+        );
+
+        let no_std = BuildOptions {
+            no_stdlib: true,
+            ..opts
+        };
+        let mut manager = build_plugin_manager("bare.bv", &no_std).expect("no-std manager");
+        let no_std_tokens = crate::lexer::tokenize(source).expect("lex no-std");
+        let mut items = crate::parser::Parser::new(no_std_tokens, source)
+            .parse_program()
+            .expect("parse no-std");
+        manager
+            .run_ast(StageKind::Parsed, &mut items, &mut TypeUniverse::new())
+            .expect("no-std Parsed stage");
+        assert!(
+            !items.iter().any(|item| matches!(item, TopLevel::Import(_))),
+            "--no-std must not inject any prelude import: {items:?}"
         );
     }
 

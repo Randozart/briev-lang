@@ -31,6 +31,11 @@ use logos::Logos;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+/// Per-scope selective-import provenance: `(origin module id, local name)`
+/// -> the declaration's original exported name. Scoped to one resolved
+/// program (module/root) so an alias never leaks across unrelated scopes.
+type PublicAliases = HashMap<(u32, String), String>;
+
 // 2026-07-21: Prelude is now a system plugin (plugins/parsed/prelude.bv) that
 // runs at the $(Parsed) stage via the AST navigation DSL (Tag$ + Insert$).
 // 2026-07-15: Removed hardcoded prelude injection.
@@ -72,7 +77,7 @@ pub struct ModuleRecord {
 }
 
 pub struct ImportResolver {
-    loaded_modules: HashMap<String, (Vec<TopLevel>, Vec<String>, Vec<Option<u32>>)>,
+    loaded_modules: HashMap<String, (Vec<TopLevel>, Vec<String>, Vec<Option<u32>>, PublicAliases)>,
     search_paths: Vec<PathBuf>,
     root_path: PathBuf,
     stdlib_path: Option<PathBuf>,
@@ -126,11 +131,6 @@ pub struct ImportResolver {
     pub plugin_factory: Option<Box<dyn Fn(&str) -> Result<crate::plugin::PluginManager, String>>>,
     pub compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
     pub accelerated_module: Option<(PathBuf, crate::backend::spirv::runner::RunnerArtifact)>,
-    /// Selective-renamed public import aliases: `(origin module id, local
-    /// name)` -> original exported name. Used by #307 coalescing so a public
-    /// alias and a private dependency of the same origin still resolve to one
-    /// declaration.
-    renamed_public_origins: std::cell::RefCell<HashMap<(u32, String), String>>,
 }
 
 /// 2026-10-20 (PR #26 reconciliation — trait defaults cross-module):
@@ -220,6 +220,7 @@ struct PrivateRenameContext<'a> {
     public_names: &'a HashSet<String>,
     sed_names: &'a [String],
     rename: &'a HashMap<String, String>,
+    source_aliases: &'a PublicAliases,
 }
 
 impl PrivateRenameContext<'_> {
@@ -281,7 +282,7 @@ impl ImportResolver {
         // the names the report prints.
         self.loaded_modules
             .values()
-            .flat_map(|(items, _, _)| items)
+            .flat_map(|(items, _, _, _)| items)
             .filter_map(|item| briev_verify::verify::report_name(item))
             .map(str::to_string)
             .collect()
@@ -414,7 +415,6 @@ impl ImportResolver {
             plugin_factory: None,
             compile_abv: None,
             accelerated_module: None,
-            renamed_public_origins: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -595,7 +595,8 @@ impl ImportResolver {
         file_path: &PathBuf,
     ) -> Result<Vec<TopLevel>, String> {
         let root_origins = vec![None; items.len()];
-        let (mut items, origins) = self.resolve_imports_inner(items, root_origins, file_path)?;
+        let (mut items, origins, _aliases) =
+            self.resolve_imports_inner(items, root_origins, file_path)?;
         // #288: carry provenance past later passes that reorder declarations.
         debug_assert_eq!(items.len(), origins.len());
         for (item, origin) in items.iter_mut().zip(&origins) {
@@ -618,7 +619,7 @@ impl ImportResolver {
         items: Vec<TopLevel>,
         origins: Vec<Option<u32>>,
         file_path: &PathBuf,
-    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
+    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
         // Set root path from the main file's directory on first call
         if self.root_path == PathBuf::from(".") {
             self.root_path = file_path
@@ -629,6 +630,7 @@ impl ImportResolver {
 
         let mut items = items;
         let mut origins = origins;
+        let mut aliases = PublicAliases::new();
         let importer_origin = origins.first().copied().flatten();
 
         let mut index = 0;
@@ -650,8 +652,9 @@ impl ImportResolver {
                 continue;
             };
             let importer_refs = importer_reference_names(&items, &origins, importer_origin);
-            let (resolved, resolved_origins) =
+            let (resolved, resolved_origins, resolved_aliases) =
                 self.resolve_import(&import, file_path, &importer_refs)?;
+            self.merge_public_aliases(&mut aliases, resolved_aliases)?;
             items.remove(index);
             origins.remove(index);
             items.splice(index..index, resolved);
@@ -662,15 +665,65 @@ impl ImportResolver {
         // privately by another module has two spellings but one origin. Fold
         // them back to the public spelling before the collision/dedup gate so
         // a module's state cannot split into two copies.
-        self.coalesce_private_with_public(&mut items, &mut origins);
+        self.coalesce_private_with_public(&mut items, &mut origins, &aliases);
 
         // 2026-09-26 (Wave 1 C4): the pre-dedup collision gate — see
         // `check_cross_module_collisions`. Replaces `record_imported_names`,
         // which only saw pairs inside ONE splice pass.
-        self.check_cross_module_collisions(&items, &origins)?;
+        self.check_cross_module_collisions(&items, &origins, &aliases)?;
 
         // 2026-06-13: Dedup items (2026-09-25: survivors keep their origins)
-        dedup_items_with_origins(items, origins)
+        let (items, origins) = dedup_items_with_origins(items, origins)?;
+        Self::retain_surviving_aliases(&items, &origins, &mut aliases);
+        Ok((items, origins, aliases))
+    }
+
+    /// Merge one import's alias provenance into the enclosing scope. Two
+    /// different original declarations aliased onto the same local name in
+    /// one scope are a genuine collision: allowing one to overwrite the other
+    /// would silently change which declaration private rewriting refers to.
+    fn merge_public_aliases(
+        &self,
+        into: &mut PublicAliases,
+        from: PublicAliases,
+    ) -> Result<(), String> {
+        for ((origin, local), original) in from {
+            let key = (origin, local.clone());
+            if let Some(prior) = into.get(&key) {
+                if *prior != original {
+                    return Err(format!(
+                        "import name '{}' conflicts: it aliases both '{}' and '{}' from {} — \
+                         one shared root namespace cannot bind one name to two declarations. \
+                         Fix: give one side a distinct local alias (`{{ Local: Exported }}`).",
+                        local,
+                        prior,
+                        original,
+                        Self::origin_side(&self.modules, Some(origin)),
+                    ));
+                }
+            } else {
+                into.insert(key, original);
+            }
+        }
+        Ok(())
+    }
+
+    /// Drop provenance entries whose item did not survive dedup, so a stale
+    /// alias cannot later relabel a different declaration.
+    fn retain_surviving_aliases(
+        items: &[TopLevel],
+        origins: &[Option<u32>],
+        aliases: &mut PublicAliases,
+    ) {
+        let live: HashSet<(u32, String)> = items
+            .iter()
+            .zip(origins)
+            .filter_map(|(item, origin)| {
+                let module_id = (*origin)?;
+                Self::item_name(item).map(|name| (module_id, name.to_string()))
+            })
+            .collect();
+        aliases.retain(|key, _| live.contains(key));
     }
 
     /// 2026-12-18 (#307): coalesce a private dependency with a public import of
@@ -684,9 +737,9 @@ impl ImportResolver {
         &self,
         items: &mut Vec<TopLevel>,
         origins: &mut Vec<Option<u32>>,
+        aliases: &PublicAliases,
     ) {
-        let aliases = self.renamed_public_origins.borrow();
-        let public = Self::public_origin_names(items, origins, &aliases);
+        let public = Self::public_origin_names(items, origins, aliases);
         if public.is_empty() {
             return;
         }
@@ -709,7 +762,7 @@ impl ImportResolver {
     fn public_origin_names(
         items: &[TopLevel],
         origins: &[Option<u32>],
-        aliases: &HashMap<(u32, String), String>,
+        aliases: &PublicAliases,
     ) -> HashMap<(u32, String), String> {
         let mut public = HashMap::new();
         for (item, origin) in items.iter().zip(origins.iter()) {
@@ -776,9 +829,10 @@ impl ImportResolver {
         &self,
         items: &[TopLevel],
         origins: &[Option<u32>],
+        aliases: &PublicAliases,
     ) -> Result<(), String> {
         assert_origins_aligned(items.len(), origins.len(), "checking collisions")?;
-        let mut seen: HashMap<(String, String), (Option<u32>, String)> = HashMap::new();
+        let mut seen: HashMap<(String, String), (Option<u32>, String, String)> = HashMap::new();
         for (item, origin) in items.iter().zip(origins) {
             if matches!(item, TopLevel::Impl(_)) {
                 continue;
@@ -786,9 +840,11 @@ impl ImportResolver {
             let Some(key) = collision_key(item) else {
                 continue;
             };
+            let original = Self::original_item_name(&key.1, *origin, aliases);
             let dump = format!("{:?}", item);
-            if let Some((prior_origin, prior_dump)) = seen.get(&key) {
-                if prior_origin == origin || prior_dump == &dump {
+            if let Some((prior_origin, prior_original, prior_dump)) = seen.get(&key) {
+                if (*prior_origin == *origin && prior_original == &original) || prior_dump == &dump
+                {
                     continue;
                 }
                 return Err(format!(
@@ -801,7 +857,7 @@ impl ImportResolver {
                     Self::origin_side(&self.modules, *origin),
                 ));
             }
-            seen.insert(key, (*origin, dump));
+            seen.insert(key, (*origin, original, dump));
         }
         Ok(())
     }
@@ -1029,10 +1085,10 @@ impl ImportResolver {
         import: &Import,
         source_file: &PathBuf,
         importer_refs: &HashSet<String>,
-    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
+    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
         // Skip empty module paths
         if import.path().is_empty() {
-            return Ok((vec![], vec![]));
+            return Ok((vec![], vec![], PublicAliases::new()));
         }
 
         // Handle Registry imports — look up name in registry dir first,
@@ -1076,7 +1132,7 @@ impl ImportResolver {
             // single source file, so they carry no module origin (Wave 1 C1).
             let items = self.resolve_target_import()?;
             let n = items.len();
-            return Ok((items, vec![None; n]));
+            return Ok((items, vec![None; n], PublicAliases::new()));
         }
 
         // 2026-08-22 (spec-conformance plan Phase 1a): glob imports are
@@ -1091,13 +1147,16 @@ impl ImportResolver {
         }
 
         // Cache check
-        if let Some((cached, sed_names, cached_origins)) = self.loaded_modules.get(import.path()) {
+        if let Some((cached, sed_names, cached_origins, cached_aliases)) =
+            self.loaded_modules.get(import.path())
+        {
             return self.filter_items_with_origins(
                 cached,
                 cached_origins,
                 sed_names,
                 &import.symbols,
                 importer_refs,
+                cached_aliases,
             );
         }
 
@@ -1105,15 +1164,15 @@ impl ImportResolver {
         // control flow — the exists/load/cache/record body lives in the
         // helper; `None` means "not an existing file, fall through").
         if import.path().ends_with(".css") {
-            if let Some(loaded) = self.load_css_import(import, source_file)? {
-                return Ok(loaded);
+            if let Some((items, origins)) = self.load_css_import(import, source_file)? {
+                return Ok((items, origins, PublicAliases::new()));
             }
         }
 
         // Check for SVG import (same extraction as CSS above).
         if import.path().ends_with(".svg") {
-            if let Some(loaded) = self.load_svg_import(import, source_file)? {
-                return Ok(loaded);
+            if let Some((items, origins)) = self.load_svg_import(import, source_file)? {
+                return Ok((items, origins, PublicAliases::new()));
             }
         }
 
@@ -1184,10 +1243,15 @@ impl ImportResolver {
             let origins = vec![Some(m_id); dbriev_items.len()];
             self.loaded_modules.insert(
                 import.path().to_string(),
-                (program_for_cache, vec![], origins.clone()),
+                (
+                    program_for_cache,
+                    vec![],
+                    origins.clone(),
+                    PublicAliases::new(),
+                ),
             );
 
-            return Ok((dbriev_items, origins));
+            return Ok((dbriev_items, origins, PublicAliases::new()));
         }
 
         // 2026-09-22 (per-arch stdlib boot entries): `import "*.bad"` —
@@ -1229,9 +1293,11 @@ impl ImportResolver {
             if !self.bad_imports.contains(&bad_path) {
                 self.bad_imports.push(bad_path);
             }
-            self.loaded_modules
-                .insert(import.path().to_string(), (vec![], vec![], vec![]));
-            return Ok((vec![], vec![]));
+            self.loaded_modules.insert(
+                import.path().to_string(),
+                (vec![], vec![], vec![], PublicAliases::new()),
+            );
+            return Ok((vec![], vec![], PublicAliases::new()));
         }
 
         // Default: code-dialect module search (2026-09-25, interop Wave 1 C2).
@@ -1302,7 +1368,7 @@ impl ImportResolver {
                 })
                 .map(|record| record.specifier.clone());
             if let Some(specifier) = existing_specifier {
-                if let Some((cached, sed_names, cached_origins)) =
+                if let Some((cached, sed_names, cached_origins, cached_aliases)) =
                     self.loaded_modules.get(&specifier)
                 {
                     return self.filter_items_with_origins(
@@ -1311,6 +1377,7 @@ impl ImportResolver {
                         sed_names,
                         &import.symbols,
                         importer_refs,
+                        cached_aliases,
                     );
                 }
             }
@@ -1400,11 +1467,12 @@ impl ImportResolver {
             None
         };
         let module_len = imported_program.len();
-        let (mut resolved, mut resolved_origins) = self.resolve_imports_inner(
-            imported_program,
-            vec![Some(m_id); module_len],
-            &resolved_path,
-        )?;
+        let (mut resolved, mut resolved_origins, mut resolved_aliases) = self
+            .resolve_imports_inner(
+                imported_program,
+                vec![Some(m_id); module_len],
+                &resolved_path,
+            )?;
         if let Some(component) = sbv_component {
             let n = component.len();
             resolved.splice(0..0, component);
@@ -1433,11 +1501,17 @@ impl ImportResolver {
             })
             .collect();
 
-        // Cache the fully resolved program (origins ride along — a cache
-        // hit must attribute items to the SAME module id: diamond test).
+        // Cache the fully resolved program (origins and alias provenance
+        // ride along — a cache hit must attribute items to the SAME module
+        // id and keep the same public alias mapping: diamond test).
         self.loaded_modules.insert(
             import.path().to_string(),
-            (resolved.clone(), vec![], resolved_origins.clone()),
+            (
+                resolved.clone(),
+                vec![],
+                resolved_origins.clone(),
+                resolved_aliases.clone(),
+            ),
         );
 
         let result = self.filter_items_with_origins(
@@ -1446,6 +1520,7 @@ impl ImportResolver {
             &[],
             &import.symbols,
             importer_refs,
+            &resolved_aliases,
         );
 
         self.in_progress.remove(import.path());
@@ -1456,7 +1531,7 @@ impl ImportResolver {
         &mut self,
         import: &Import,
         path: &Path,
-    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
+    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
         let Some(alias) = import
             .alias
             .as_deref()
@@ -1495,7 +1570,7 @@ impl ImportResolver {
         let items = crate::abv_import::project(path, alias, runner)?;
         let origin = self.push_module(import.path(), path);
         let origins = vec![Some(origin); items.len()];
-        Ok((items, origins))
+        Ok((items, origins, PublicAliases::new()))
     }
 
     /// 2026-09-25 (Wave 1 C3): run a module's dialect prelude after parse
@@ -1562,6 +1637,7 @@ impl ImportResolver {
                 vec![TopLevel::Stylesheet(css_for_cache)],
                 vec![],
                 vec![Some(m_id)],
+                PublicAliases::new(),
             ),
         );
         Ok(Some((
@@ -1620,6 +1696,7 @@ impl ImportResolver {
                 }],
                 vec![],
                 vec![Some(m_id)],
+                PublicAliases::new(),
             ),
         );
         Ok(Some((
@@ -1652,7 +1729,8 @@ impl ImportResolver {
                 continue;
             }
             if let Some(module_id) = origin {
-                renames.insert(name.to_string(), private_symbol_name(*module_id, name));
+                let original = Self::original_item_name(name, Some(*module_id), ctx.source_aliases);
+                renames.insert(name.to_string(), private_symbol_name(*module_id, &original));
             }
         }
         renames
@@ -1672,7 +1750,8 @@ impl ImportResolver {
         sed_names: &[String],
         symbols: &[(String, String)],
         importer_refs: &HashSet<String>,
-    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
+        source_aliases: &PublicAliases,
+    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
         assert_origins_aligned(items.len(), origins.len(), "filtering module items")?;
         let rename: HashMap<String, String> = symbols
             .iter()
@@ -1682,25 +1761,6 @@ impl ImportResolver {
         let exported_names: std::collections::HashSet<String> =
             symbols.iter().map(|(_, e)| e.clone()).collect();
         let keep_all = symbols.is_empty();
-
-        // Record selective public renames by origin so #307 can coalesce
-        // them with private copies of the same declaration later.
-        if !keep_all {
-            let mut aliases = self.renamed_public_origins.borrow_mut();
-            for (local, exported) in symbols {
-                if local == exported {
-                    continue;
-                }
-                let origin = items
-                    .iter()
-                    .zip(origins)
-                    .find(|(item, _)| Self::item_name(item) == Some(exported.as_str()))
-                    .and_then(|(_, origin)| *origin);
-                if let Some(module_id) = origin {
-                    aliases.insert((module_id, local.clone()), exported.clone());
-                }
-            }
-        }
 
         let always = always_imported;
         let wanted = |n: &str| keep_all || exported_names.contains(n) || importer_refs.contains(n);
@@ -1787,11 +1847,13 @@ impl ImportResolver {
             public_names: &public_names,
             sed_names,
             rename: &rename,
+            source_aliases,
         };
         let reference_renames = Self::private_dependency_renames(items, origins, &rename_ctx);
 
         let mut out: Vec<TopLevel> = Vec::new();
         let mut out_origins: Vec<Option<u32>> = Vec::new();
+        let mut out_aliases = PublicAliases::new();
         for (item, origin) in items.iter().zip(origins) {
             if always(item) {
                 out.push(item.clone());
@@ -1800,6 +1862,7 @@ impl ImportResolver {
             }
             match Self::item_name(item) {
                 Some(n) if keep.contains(n) => {
+                    let original = Self::original_item_name(n, *origin, source_aliases);
                     let target = rename
                         .get(n)
                         .or_else(|| reference_renames.get(n))
@@ -1809,13 +1872,34 @@ impl ImportResolver {
                         None => item.clone(),
                     };
                     rewrite_item_references(&mut kept, &reference_renames);
+                    if let (Some(module_id), Some(out_name)) = (*origin, Self::item_name(&kept)) {
+                        if !is_private_symbol(out_name) {
+                            let key = (module_id, out_name.to_string());
+                            if let Some(prior) = out_aliases.get(&key) {
+                                if prior != &original {
+                                    return Err(format!(
+                                        "import name '{}' conflicts: it aliases both '{}' and \
+                                         '{}' from {} — one shared root namespace cannot bind \
+                                         one name to two declarations. Fix: give one side a \
+                                         distinct local alias (`{{ Local: Exported }}`).",
+                                        out_name,
+                                        prior,
+                                        original,
+                                        Self::origin_side(&self.modules, Some(module_id)),
+                                    ));
+                                }
+                            } else {
+                                out_aliases.insert(key, original.clone());
+                            }
+                        }
+                    }
                     out.push(kept);
                     out_origins.push(*origin);
                 }
                 _ => {}
             }
         }
-        Ok((out, out_origins))
+        Ok((out, out_origins, out_aliases))
     }
 
     /// The unqualified name of a top-level item (import filtering + renames).
@@ -1849,6 +1933,19 @@ impl ImportResolver {
             TopLevel::StaticStruct(s) => Some(s.name.as_str()),
             _ => None,
         }
+    }
+
+    /// The declaration's origin-stable name inside its source module. A
+    /// compiler-private symbol embeds it; a selective public alias carries
+    /// it in the enclosing scope's alias provenance; otherwise the current
+    /// name is the source name.
+    fn original_item_name(name: &str, origin: Option<u32>, aliases: &PublicAliases) -> String {
+        if let Some((_, original)) = private_identity(name) {
+            return original;
+        }
+        origin
+            .and_then(|module_id| aliases.get(&(module_id, name.to_string())).cloned())
+            .unwrap_or_else(|| name.to_string())
     }
 
     /// Apply a selective-import rename to a top-level item's name.
@@ -1911,7 +2008,7 @@ impl ImportResolver {
     fn resolve_stdlib_import(
         &mut self,
         module: &str,
-    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
+    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
         let stdlib_root = self.resolve_stdlib_root().ok_or_else(|| {
             format!(
                 "Cannot resolve import '{}': no stdlib path configured. \
@@ -1932,13 +2029,16 @@ impl ImportResolver {
 
         // Use a distinct cache key for stdlib imports
         let cache_key = format!("stdlib:{}", module);
-        if let Some((cached, sed_names, cached_origins)) = self.loaded_modules.get(&cache_key) {
+        if let Some((cached, sed_names, cached_origins, cached_aliases)) =
+            self.loaded_modules.get(&cache_key)
+        {
             return self.filter_items_with_origins(
                 cached,
                 cached_origins,
                 sed_names,
                 &[],
                 &HashSet::new(),
+                cached_aliases,
             );
         }
 
@@ -1961,15 +2061,27 @@ impl ImportResolver {
         let imported_program = parser.parse_program().unwrap_or_default();
         let module_len = imported_program.len();
 
-        let (resolved, resolved_origins) =
+        let (resolved, resolved_origins, resolved_aliases) =
             self.resolve_imports_inner(imported_program, vec![Some(m_id); module_len], &candidate)?;
 
         self.loaded_modules.insert(
             cache_key,
-            (resolved.clone(), vec![], resolved_origins.clone()),
+            (
+                resolved.clone(),
+                vec![],
+                resolved_origins.clone(),
+                resolved_aliases.clone(),
+            ),
         );
 
-        self.filter_items_with_origins(&resolved, &resolved_origins, &[], &[], &HashSet::new())
+        self.filter_items_with_origins(
+            &resolved,
+            &resolved_origins,
+            &[],
+            &[],
+            &HashSet::new(),
+            &resolved_aliases,
+        )
     }
 }
 
@@ -2155,13 +2267,7 @@ fn sbv_field_pins(
     ty: &Type,
 ) {
     let (class_ref, dims) = pin_shape(ty);
-    let sizes: Vec<usize> = dims
-        .iter()
-        .map(|d| match d {
-            crate::ast::Dimension::Anonymous(n) => *n,
-            crate::ast::Dimension::Named(_, n) => *n,
-        })
-        .collect();
+    let sizes: Vec<usize> = dims.iter().map(|d| d.extent()).collect();
     let count = sizes.iter().product::<usize>();
     let total = count * names.len();
     for i in 0..total {
@@ -4517,6 +4623,108 @@ mod tests {
         crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
             .unwrap_or_else(|e| panic!("#307 reproduction must typecheck: {e}"));
     }
+
+    /// #315: a selective alias for `oneFault` bound to `memoryFault` must not
+    /// rewrite the public same-origin `memoryFault` that `map` calls.
+    #[test]
+    fn issue_315_selective_alias_does_not_corrupt_public_type() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("memory.bv"),
+            "defn memoryFault() -> Int { term 1; };\n\
+             defn oneFault() -> List<Int> { term [memoryFault()]; };\n\
+             defn map() -> List<Int> { term oneFault(); };\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("academy.bv"),
+            "import { memoryFault: oneFault, map } from \"./memory.bv\";\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { map } from \"./academy.bv\";\n\n\
+                    test shared_root { expect map()[0] == 1; };\n";
+        fs::write(&src, root).unwrap();
+
+        crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .unwrap_or_else(|e| panic!("#315 alias must not corrupt types: {e}"));
+    }
+
+    /// When the aliased declaration is itself imported by name downstream,
+    /// the alias must keep its own type while the original same-origin public
+    /// declaration keeps its own private identity.
+    #[test]
+    fn issue_315_alias_and_original_keep_distinct_types_downstream() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("memory.bv"),
+            "defn memoryFault() -> Int { term 1; };\n\
+             defn oneFault() -> List<Int> { term [memoryFault()]; };\n\
+             defn map() -> List<Int> { term oneFault(); };\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("academy.bv"),
+            "import { memoryFault: oneFault, map } from \"./memory.bv\";\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { memoryFault, map } from \"./academy.bv\";\n\n\
+                    test shared_root { expect map()[0] == 1 && memoryFault()[0] == 1; };\n";
+        fs::write(&src, root).unwrap();
+
+        crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .unwrap_or_else(|e| panic!("#315 downstream alias import failed: {e}"));
+    }
+
+    /// Binding two different exported declarations to the same local name in
+    /// one scope is a genuine collision: report it instead of letting one
+    /// alias silently overwrite the other.
+    #[test]
+    fn issue_315_two_exports_aliased_to_one_name_are_diagnosed() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("memory.bv"),
+            "defn memoryFault() -> Int { term 1; };\n\
+             defn oneFault() -> Int { term 2; };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { shared: memoryFault } from \"./memory.bv\";\n\
+                    import { shared: oneFault } from \"./memory.bv\";\n";
+        fs::write(&src, root).unwrap();
+
+        let err = crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .expect_err("two originals under one local name must conflict");
+        assert!(
+            err.contains("import name 'shared' conflicts"),
+            "expected an alias-collision diagnostic, got: {err}"
+        );
+    }
+
+    /// A selective alias colliding with a path import of the same module is
+    /// also a genuine collision, never a silent shadow.
+    #[test]
+    fn issue_315_alias_colliding_with_public_import_is_diagnosed() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("memory.bv"),
+            "defn memoryFault() -> Int { term 1; };\n\
+             defn oneFault() -> Int { term 2; };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import \"./memory.bv\";\n\
+                    import { memoryFault: oneFault } from \"./memory.bv\";\n";
+        fs::write(&src, root).unwrap();
+
+        let err = crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .expect_err("alias shadowing a public import must conflict");
+        assert!(
+            err.contains("import name 'memoryFault' conflicts"),
+            "expected an alias-collision diagnostic, got: {err}"
+        );
+    }
 }
 
 /// Origin attribution accessor (2026-11-17, skip-origin reporting).
@@ -4540,9 +4748,10 @@ obj Shape { w: Int; };
         .expect("parse_and_check");
 
         let mut resolver = ImportResolver::new();
-        resolver
-            .loaded_modules
-            .insert("helper.bv".to_string(), (items, vec![], vec![]));
+        resolver.loaded_modules.insert(
+            "helper.bv".to_string(),
+            (items, vec![], vec![], PublicAliases::new()),
+        );
 
         let names = resolver.imported_decl_names();
         assert!(names.contains("from_module"), "{names:?}");

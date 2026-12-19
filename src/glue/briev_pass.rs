@@ -129,6 +129,20 @@ pub fn compute_export_needs_state(
     crate::analysis::export_abi::compute_export_needs_state(items, plain)
 }
 
+/// Arena-aware export ABI. The compiler-in-Briev projection has no arena
+/// section, so an arena-bearing program uses the Rust reference directly;
+/// empty-arena programs keep the dogfooded Briev-pass path unchanged.
+pub fn compute_export_needs_state_with_arena(
+    items: &[TopLevel],
+    plain: &std::collections::HashSet<String>,
+    arena_defns: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, bool> {
+    if arena_defns.is_empty() {
+        return compute_export_needs_state(items, plain);
+    }
+    crate::analysis::export_abi::compute_export_needs_state_with_arena(items, plain, arena_defns)
+}
+
 // ── soa_reorder pass (P5) ──────────────────────────────────────────────
 
 static SOA_REORDER_PASS: OnceCell<Option<LoadedPass>> = OnceCell::new();

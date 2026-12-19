@@ -112,6 +112,20 @@ fn has_export_modifier(modifiers: &[Annotation]) -> bool {
     modifiers.iter().any(|m| m.name == "export")
 }
 
+/// Resolve the C ABI state predicate with the same arena facts the LLVM
+/// emitter uses. The compiler-in-Briev pass handles empty-arena programs; an
+/// arena-bearing program falls back to the Rust reference.
+fn resolve_export_needs_state(items: &[TopLevel]) -> HashMap<String, bool> {
+    let plain = crate::analysis::storage_class::classify_plain_lets(
+        items,
+        None,
+        &std::collections::HashSet::new(),
+    );
+    let mut arena_items = items.to_vec();
+    let needs_arena = crate::analysis::allocation::analyze_arena_need(&mut arena_items);
+    crate::glue::briev_pass::compute_export_needs_state_with_arena(items, &plain, &needs_arena)
+}
+
 fn extract_exports(
     items: &[TopLevel],
     universe: Option<&crate::type_universe::TypeUniverse>,
@@ -121,12 +135,7 @@ fn extract_exports(
     // 2026-08-04 (compiler-in-Briev, P4): the Briev pass (briev_pass.rs)
     // computes this through the GLUE C ABI when its library is present;
     // otherwise the Rust reference runs.
-    let plain = crate::analysis::storage_class::classify_plain_lets(
-        items,
-        None,
-        &std::collections::HashSet::new(),
-    );
-    let needs_state = crate::glue::briev_pass::compute_export_needs_state(items, &plain);
+    let needs_state = resolve_export_needs_state(items);
     // 2026-08-31 (boundary ownership plan): per-export param/return ownership
     // classes. The convention is defaulted to c_abi (the GLUE target config
     // is not threaded here); lto/wasm refinements are a later wiring step.

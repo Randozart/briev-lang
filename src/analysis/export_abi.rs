@@ -16,21 +16,65 @@
 // Undo: if the state parameter is ever removed from all defn signatures
 // (uniform stateless ABI), delete this module and always emit no state.
 
-use crate::ast::{Definition, Expr, Statement, TopLevel};
+use crate::ast::{Contract, Definition, Expr, Statement, TopLevel, Transaction, Type};
 use std::collections::{HashMap, HashSet};
 
-/// Compute `needs_state` for every defn (exported AND regular) in a program.
+/// What produced a callable body in the needs-state fixpoint.
 ///
-/// Indexes regular defns, transactions, and exports, then runs a memoized
-/// DFS over the call graph. Transactions ALWAYS carry a `%state` parameter
-/// (the reactor threads state through them). REGULAR defns are emitted with
-/// `%state` ONLY when they (transitively) need it — a pure helper (e.g. a
-/// cstr door over Load#/Alloc#) stays stateless and does NOT force its
-/// callers to carry state. Exports follow the same rule.
+/// Regular defns and callable (`txn` without `node`) transactions share one
+/// callable ABI: a pure body can be emitted without `%state`, while a body
+/// that reaches machine state must thread it. Reactive nodes remain
+/// reactor-threaded and always take `%state`; they are tracked in `txns` by
+/// `index_program` instead of entering this fixpoint.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallableOrigin {
+    Defn,
+    Txn,
+}
+
+/// One callable body participating in the needs-state least fixpoint.
+#[derive(Clone, Copy)]
+struct CallableBody<'a> {
+    origin: CallableOrigin,
+    params: &'a [(String, Type)],
+    body: &'a [Statement],
+    contract: &'a Contract,
+}
+
+impl<'a> CallableBody<'a> {
+    fn defn(d: &'a Definition) -> Self {
+        Self {
+            origin: CallableOrigin::Defn,
+            params: &d.parameters,
+            body: &d.body,
+            contract: &d.contract,
+        }
+    }
+
+    fn txn(t: &'a Transaction) -> Self {
+        Self {
+            origin: CallableOrigin::Txn,
+            params: &t.parameters,
+            body: &t.body,
+            contract: &t.contract,
+        }
+    }
+}
+
+/// Compute `needs_state` for every regular defn and callable transaction
+/// (exported AND internal) in a program.
+///
+/// Indexes regular defns, callable transactions, reactive nodes, and exports,
+/// then runs a least fixpoint over the call graph. A callable's emitted ABI
+/// carries `%state` ONLY when its body (transitively) needs it — a pure helper
+/// (e.g. a `cstr_to_briev` door over Load#/Alloc#) or a pure callable `txn`
+/// stays stateless and does NOT force its callers to carry state. Reactive
+/// nodes always carry `%state` because the reactor threads it through them.
+/// Exports follow the same rule.
 ///
 /// The returned map is the single source of truth for:
 ///   - export ABI (`compute_export_needs_state` — the subset for exports)
-///   - regular-defn emission (backend emits `%state` iff needs it)
+///   - defn and callable-txn emission (backend emits `%state` iff needs it)
 pub fn compute_defn_needs_state(
     items: &[TopLevel],
     plain: &HashSet<String>,
@@ -58,13 +102,13 @@ pub fn compute_defn_needs_state_with_arena(
     // memoized-DFS `visiting ⇒ true` cycle rule marked self-recursive
     // STATELESS defns (cstr_len `1 + cstr_len(p+1)`, bytes_equal_at recursion)
     // as stateful, defeating the whole mechanism. Under a least fixpoint a
-    // defn is STATELESS iff its body (directly and through called defns) is
-    // stateless; a cycle contributes nothing by itself — only a genuinely
-    // stateful leaf (state field, stateful intrinsic, txn call, or a defn
-    // that reaches one) forces state upward. Iterate to a fixed point:
-    // start all-false (all stateless) and flip a defn to stateful the moment
-    // its body references state. Cycles resolve correctly because no cycle
-    // ever flips a member on its own.
+    // callable is STATELESS iff its body (directly and through called
+    // callables) is stateless; a cycle contributes nothing by itself — only a
+    // genuinely stateful leaf (state field, stateful intrinsic, reactive txn
+    // call, or a callable that reaches one) forces state upward. Iterate to a
+    // fixed point: start all-false (all stateless) and flip a callable to
+    // stateful the moment its body/contract references state. Cycles resolve
+    // correctly because no cycle ever flips a member on its own.
     let mut needs: HashMap<String, bool> = regular.keys().map(|k| (k.clone(), false)).collect();
     // 2026-11-10: always-stateful leaves (asm/bad and arena-requiring defns)
     // must be seeded themselves, not only consulted when a *caller* names
@@ -78,11 +122,18 @@ pub fn compute_defn_needs_state_with_arena(
     let mut changed = true;
     while changed {
         changed = false;
-        for (name, d) in &regular {
+        for (name, callable) in &regular {
             if *needs.get(name).unwrap_or(&false) {
                 continue;
             }
-            if defn_references_state(d, &regular, &txns, &state_fields, &always_stateful, &needs) {
+            if callable_references_state(
+                *callable,
+                &regular,
+                &txns,
+                &state_fields,
+                &always_stateful,
+                &needs,
+            ) {
                 needs.insert(name.clone(), true);
                 changed = true;
             }
@@ -103,19 +154,24 @@ pub fn compute_defn_needs_plain(
     plain: &HashSet<String>,
 ) -> HashMap<String, bool> {
     let (regular, _txns, _state_fields, _always) = index_program(items, plain);
+    // Plain context is a defn-only ABI: callable txns do not carry `%plain`.
+    // Reactive nodes were never in this map; filter callable txns likewise.
+    let regular: HashMap<String, CallableBody<'_>> = regular
+        .into_iter()
+        .filter(|(_, c)| c.origin == CallableOrigin::Defn)
+        .collect();
     let no_txns: HashSet<String> = HashSet::new();
     let no_always: HashSet<String> = HashSet::new();
-    let no_locals: HashSet<String> = HashSet::new();
     let mut needs: HashMap<String, bool> = regular.keys().map(|k| (k.clone(), false)).collect();
     let mut changed = true;
     while changed {
         changed = false;
-        for (name, d) in &regular {
+        for (name, callable) in &regular {
             if *needs.get(name).unwrap_or(&false) {
                 continue;
             }
-            if body_needs_state(
-                &d.body, &regular, &no_txns, plain, &no_always, &no_locals, &needs,
+            if callable_body_references_state(
+                *callable, &regular, &no_txns, plain, &no_always, &needs,
             ) {
                 needs.insert(name.clone(), true);
                 changed = true;
@@ -125,17 +181,31 @@ pub fn compute_defn_needs_plain(
     needs
 }
 
+/// Add one transaction to the fixpoint index: reactive nodes are always
+/// stateful reactor steps; callable txns use the body-derived callable ABI.
+fn index_transaction<'a>(
+    t: &'a Transaction,
+    regular: &mut HashMap<String, CallableBody<'a>>,
+    txns: &mut HashSet<String>,
+) {
+    if t.is_reactive {
+        txns.insert(t.name.clone());
+    } else {
+        regular.insert(t.name.clone(), CallableBody::txn(t));
+    }
+}
+
 /// Index the program into the sets the needs-state walker needs.
 fn index_program<'a>(
     items: &'a [TopLevel],
     plain: &HashSet<String>,
 ) -> (
-    HashMap<String, &'a Definition>,
+    HashMap<String, CallableBody<'a>>,
     HashSet<String>,
     HashSet<String>,
     HashSet<String>,
 ) {
-    let mut regular: HashMap<String, &Definition> = HashMap::new();
+    let mut regular: HashMap<String, CallableBody<'a>> = HashMap::new();
     let mut txns: HashSet<String> = HashSet::new();
     let mut state_fields: HashSet<String> = HashSet::new();
     // 2026-09-23 (stateless-defn mechanism): `bad fn` / `asm fn` bodies are
@@ -147,7 +217,7 @@ fn index_program<'a>(
     for item in items {
         match item {
             TopLevel::Definition(d) => {
-                regular.insert(d.name.clone(), d);
+                regular.insert(d.name.clone(), CallableBody::defn(d));
             }
             // 2026-09-23 (stateless-defn mechanism): an exported defn is a
             // defn too — it can be called internally and is emitted as a
@@ -157,7 +227,7 @@ fn index_program<'a>(
             TopLevel::Export(e) => {
                 match e.inner.as_ref() {
                     TopLevel::Definition(d) => {
-                        regular.insert(d.name.clone(), d);
+                        regular.insert(d.name.clone(), CallableBody::defn(d));
                     }
                     // 2026-11-17 (follow-up to dc14aa27): an exported top-level
                     // `let` is host-visible storage, never register-resident —
@@ -220,7 +290,7 @@ fn index_program<'a>(
             // through the same least-fixpoint call-graph walk every other defn
             // gets (a pure default that only calls sibling members + constructs
             // a struct is stateless; one that touches a state field or calls a
-            // txn/stateful intrinsic correctly stays state-taking). Required
+            // reactive txn/stateful intrinsic correctly stays state-taking). Required
             // (body-less) trait fns are NOT indexed — they ARE the concrete
             // type's own members, resolved by their obj registration. To undo:
             // remove this arm (the mono copy reverts to `unwrap_or(true)`).
@@ -231,15 +301,19 @@ fn index_program<'a>(
                     // concrete defn already in `regular` is not shadowed by a
                     // same-named trait default.
                     if !func.body.is_empty() {
-                        regular.entry(func.name.clone()).or_insert(func);
+                        regular
+                            .entry(func.name.clone())
+                            .or_insert(CallableBody::defn(func));
                     }
                 }
             }
-            // 2026-08-03: transactions always carry `ptr %state` (the reactor
-            // threads state through them) — a caller must supply it.
-            TopLevel::Transaction(t) => {
-                txns.insert(t.name.clone());
-            }
+            // Reactive nodes are reactor-threaded and always carry
+            // `ptr %state`. A callable txn (`!is_reactive`) has the same
+            // body-dependent ABI as a regular defn: only its actual state
+            // reach forces `%state` on the txn and its callers. Treating every
+            // callable txn as stateful leaked a hidden `BrievState*` parameter
+            // into otherwise pure GLUE exports (issue #324).
+            TopLevel::Transaction(t) => index_transaction(t, &mut regular, &mut txns),
             TopLevel::Statement(stmt) => {
                 if let crate::ast::Statement::Let { name, .. } = stmt.as_ref() {
                     // 2026-10-17 (plain storage): plain lets are not machine
@@ -285,7 +359,7 @@ pub fn type_member_key(type_name: &str, member: &str) -> String {
 /// shape `*::method`; `needs` holds the current iteration's verdicts.
 fn method_is_stateful_on_any_type(
     method: &str,
-    regular: &HashMap<String, &Definition>,
+    regular: &HashMap<String, CallableBody<'_>>,
     needs: &HashMap<String, bool>,
 ) -> bool {
     let suffix = format!("::{method}");
@@ -300,12 +374,12 @@ fn method_is_stateful_on_any_type(
 fn index_type_members<'a>(
     type_name: &str,
     members: &'a [TopLevel],
-    regular: &mut HashMap<String, &'a Definition>,
+    regular: &mut HashMap<String, CallableBody<'a>>,
 ) {
     for member in members {
         if let TopLevel::Definition(d) = member {
             if !d.body.is_empty() {
-                regular.insert(type_member_key(type_name, &d.name), d);
+                regular.insert(type_member_key(type_name, &d.name), CallableBody::defn(d));
             }
         }
     }
@@ -317,11 +391,11 @@ fn index_type_members<'a>(
 fn index_impl_members<'a>(
     target: &str,
     functions: &'a [Definition],
-    regular: &mut HashMap<String, &'a Definition>,
+    regular: &mut HashMap<String, CallableBody<'a>>,
 ) {
     for d in functions {
         if !d.body.is_empty() {
-            regular.insert(type_member_key(target, &d.name), d);
+            regular.insert(type_member_key(target, &d.name), CallableBody::defn(d));
         }
     }
 }
@@ -358,29 +432,77 @@ pub fn type_stateful_members(items: &[TopLevel]) -> HashSet<String> {
     out
 }
 
-/// Does `d`'s body reference state under the current `needs` approximation?
-/// 2026-09-23 (scoping): a defn's PARAMS and let-bound locals SHADOW global
-/// state fields of the same name (`byte_at(s, i)` vs `let i: Int = 0`).
-fn defn_references_state(
-    d: &Definition,
-    regular: &HashMap<String, &Definition>,
+/// Does `callable`'s body or contract reference state under the current
+/// `needs` approximation?
+///
+/// 2026-09-23 (scoping): a callable's PARAMS and let-bound locals SHADOW
+/// global state fields of the same name (`byte_at(s, i)` vs `let i: Int = 0`).
+/// The contract walk matters for callable txns: their pre/post conditions are
+/// emitted in the txn function, so a contract reading a state field would
+/// otherwise emit `ptr %state` inside a stateless function.
+fn callable_references_state(
+    callable: CallableBody<'_>,
+    regular: &HashMap<String, CallableBody<'_>>,
     txns: &HashSet<String>,
     state_fields: &HashSet<String>,
     always_stateful: &HashSet<String>,
     needs: &HashMap<String, bool>,
 ) -> bool {
     let mut locals: HashSet<String> = HashSet::new();
-    for (pn, _) in &d.parameters {
+    for (pn, _) in callable.params {
         locals.insert(pn.clone());
     }
-    collect_stmt_locals(&d.body, &mut locals);
-    body_needs_state(
-        &d.body,
+    collect_stmt_locals(callable.body, &mut locals);
+    if body_needs_state(
+        callable.body,
         regular,
         txns,
         state_fields,
         always_stateful,
         &locals,
+        needs,
+    ) {
+        return true;
+    }
+    let expr_hits = |expr: &Expr| {
+        expr_needs_state(
+            expr,
+            regular,
+            txns,
+            state_fields,
+            always_stateful,
+            &locals,
+            needs,
+        )
+    };
+    expr_hits(&callable.contract.pre_condition)
+        || expr_hits(&callable.contract.post_condition)
+        || callable.contract.watchdog.as_ref().is_some_and(|watchdog| {
+            expr_hits(&watchdog.condition)
+                || watchdog
+                    .fallback
+                    .as_ref()
+                    .is_some_and(|fallback| expr_hits(fallback))
+        })
+}
+
+/// Plain-context variant: the legacy plain fixpoint does not collect locals
+/// or inspect contracts (mirrors HIR `with_locals = false`).
+fn callable_body_references_state(
+    callable: CallableBody<'_>,
+    regular: &HashMap<String, CallableBody<'_>>,
+    txns: &HashSet<String>,
+    state_fields: &HashSet<String>,
+    always_stateful: &HashSet<String>,
+    needs: &HashMap<String, bool>,
+) -> bool {
+    body_needs_state(
+        callable.body,
+        regular,
+        txns,
+        state_fields,
+        always_stateful,
+        &HashSet::new(),
         needs,
     )
 }
@@ -392,7 +514,22 @@ pub fn compute_export_needs_state(
     items: &[TopLevel],
     plain: &HashSet<String>,
 ) -> HashMap<String, bool> {
-    let all = compute_defn_needs_state(items, plain);
+    compute_export_needs_state_with_arena(items, plain, &HashSet::new())
+}
+
+/// Arena-aware form of [`compute_export_needs_state`].
+///
+/// The backend's call sites thread `%state` into arena-requiring callees
+/// (`compute_defn_needs_state_with_arena`), so the public export ABI must use
+/// the same set or it can emit a stateless internal function containing a
+/// `ptr %state` call. Callers with no arena definitions may use the simpler
+/// form above; the result is identical.
+pub fn compute_export_needs_state_with_arena(
+    items: &[TopLevel],
+    plain: &HashSet<String>,
+    arena_defns: &HashSet<String>,
+) -> HashMap<String, bool> {
+    let all = compute_defn_needs_state_with_arena(items, plain, arena_defns);
     let mut exports: HashMap<String, bool> = HashMap::new();
     for item in items {
         if let TopLevel::Export(e) = item {
@@ -410,7 +547,7 @@ pub fn compute_export_needs_state(
 /// visited set, so recursion cannot spuriously force state.
 fn body_needs_state(
     body: &[Statement],
-    regular: &HashMap<String, &Definition>,
+    regular: &HashMap<String, CallableBody<'_>>,
     txns: &HashSet<String>,
     state_fields: &HashSet<String>,
     always_stateful: &HashSet<String>,
@@ -575,7 +712,7 @@ fn collect_expr_locals(expr: &Expr, out: &mut HashSet<String>) {
 
 fn stmt_needs_state(
     stmt: &Statement,
-    regular: &HashMap<String, &Definition>,
+    regular: &HashMap<String, CallableBody<'_>>,
     txns: &HashSet<String>,
     state_fields: &HashSet<String>,
     always_stateful: &HashSet<String>,
@@ -701,7 +838,7 @@ fn stmt_needs_state(
 
 fn expr_needs_state(
     expr: &Expr,
-    regular: &HashMap<String, &Definition>,
+    regular: &HashMap<String, CallableBody<'_>>,
     txns: &HashSet<String>,
     state_fields: &HashSet<String>,
     always_stateful: &HashSet<String>,
@@ -778,8 +915,9 @@ fn expr_needs_state(
             ) {
                 true
             } else if txns.contains(name.as_str()) {
-                // Transactions always carry %state (the reactor threads it) —
-                // a caller must supply it.
+                // Reactive nodes are reactor-threaded and always carry
+                // %state. Callable txns live in `regular` below and use the
+                // same body-derived verdict as regular defns.
                 true
             } else if always_stateful.contains(name.as_str()) {
                 // 2026-09-23 (stateless-defn mechanism): `bad fn` / `asm fn`
@@ -787,13 +925,13 @@ fn expr_needs_state(
                 // band) — a call forces state on the caller.
                 true
             } else if regular.contains_key(name.as_str()) {
-                // 2026-09-23 (stateless-defn mechanism): a regular defn
-                // forces state on its callers ONLY when it itself (or a
-                // transitively-called defn) needs state. Pure helpers (cstr
-                // doors over Load#/Alloc#, arithmetic lanes) stay stateless
-                // and keep GLUE exports on a clean C ABI. Under the least
-                // fixpoint, `needs` already holds the current approximation
-                // for the callee.
+                // 2026-09-23 (stateless-defn mechanism): a regular defn or
+                // callable txn forces state on its callers ONLY when it itself
+                // (or a transitively-called callable) needs state. Pure
+                // helpers (cstr doors over Load#/Alloc#, arithmetic lanes)
+                // stay stateless and keep GLUE exports on a clean C ABI.
+                // Under the least fixpoint, `needs` already holds the current
+                // approximation for the callee.
                 *needs.get(name.as_str()).unwrap_or(&true)
             } else {
                 // 2026-12-01 (#186): a FREE-FUNCTION/UFCS call to an obj member
@@ -1210,46 +1348,183 @@ mod tests {
         assert_eq!(map.get("b"), Some(&true));
     }
 
-    #[test]
-    fn export_calling_txn_needs_state() {
-        // Transactions always carry %state — a caller must supply it.
-        use crate::ast::{Contract, PropertyValue, Transaction, TypeParam};
+    fn txn(
+        name: &str,
+        parameters: Vec<(String, Type)>,
+        contract: Contract,
+        body: Vec<Statement>,
+        is_reactive: bool,
+    ) -> Transaction {
+        use crate::ast::{PropertyValue, TypeParam};
         use crate::errors::Span;
-        let txn = Transaction {
+        Transaction {
             variadic_param: None,
-            name: "loop_txn".to_string(),
-            is_reactive: false,
+            name: name.to_string(),
+            is_reactive,
             is_async: false,
             type_params: Vec::<TypeParam>::new(),
-            parameters: vec![],
+            parameters,
             output_type: None,
             outputs: vec![],
-            contract: Contract {
-                pre_condition: Expr::Bool(true),
-                post_condition: Expr::Bool(true),
-                watchdog: None,
-                span: None,
-                explicit: false,
-                post_authority: false,
-            },
-            body: vec![],
+            contract,
+            body,
             metadata: std::collections::HashMap::<String, PropertyValue>::new(),
             derivation: None,
             modifiers: vec![],
             span: Option::<Span>::None,
             doc: None,
-        };
+        }
+    }
+
+    fn simple_contract(pre: Expr, post: Expr) -> Contract {
+        Contract {
+            pre_condition: pre,
+            post_condition: post,
+            watchdog: None,
+            span: None,
+            explicit: false,
+            post_authority: false,
+        }
+    }
+
+    #[test]
+    fn export_calling_pure_callable_txn_needs_no_state() {
+        // 2026-12-19 (#324): a callable txn whose body/contract only uses
+        // parameters is stateless. It must not leak a hidden BrievState* into
+        // a pure GLUE export that calls it.
+        let t = txn(
+            "tick",
+            vec![("i".to_string(), Type::int())],
+            simple_contract(Expr::Bool(true), Expr::Bool(true)),
+            vec![Statement::Term(Some(Expr::BinaryOp(
+                crate::ast::BinaryOpKind::Add,
+                Box::new(Expr::Identifier("i".to_string())),
+                Box::new(Expr::Decimal(1)),
+            )))],
+            false,
+        );
         let caller = defn(
             "f",
             vec![Statement::Term(Some(Expr::Call(
-                "loop_txn".to_string(),
+                "tick".to_string(),
+                vec![Expr::Decimal(1)],
+                None,
+            )))],
+        );
+        let items = vec![TopLevel::Transaction(t), exported(caller)];
+        let all = compute_defn_needs_state(&items, &HashSet::new());
+        assert_eq!(all.get("tick"), Some(&false), "{all:?}");
+        let exports = compute_export_needs_state(&items, &HashSet::new());
+        assert_eq!(exports.get("f"), Some(&false), "{exports:?}");
+    }
+
+    #[test]
+    fn export_calling_stateful_callable_txn_needs_state() {
+        let t = txn(
+            "tick",
+            vec![],
+            simple_contract(Expr::Bool(true), Expr::Bool(true)),
+            vec![Statement::Assign(
+                Expr::Identifier("counter".to_string()),
+                Expr::Decimal(1),
+            )],
+            false,
+        );
+        let caller = defn(
+            "f",
+            vec![Statement::Term(Some(Expr::Call(
+                "tick".to_string(),
                 vec![],
                 None,
             )))],
         );
-        let items = vec![TopLevel::Transaction(txn), exported(caller)];
-        let map = compute_export_needs_state(&items, &HashSet::new());
-        assert_eq!(map.get("f"), Some(&true));
+        let items = vec![
+            TopLevel::Statement(Box::new(Statement::Let {
+                name: "counter".to_string(),
+                names: vec![],
+                ty: None,
+                expr: None,
+                modifiers: vec![],
+            })),
+            TopLevel::Transaction(t),
+            exported(caller),
+        ];
+        let exports = compute_export_needs_state(&items, &HashSet::new());
+        assert_eq!(exports.get("f"), Some(&true), "{exports:?}");
+    }
+
+    #[test]
+    fn callable_txn_contract_that_reads_state_needs_state() {
+        // Pre/post conditions are emitted inside the callable txn, so a
+        // state-field read there must keep `%state` on the txn and callers.
+        let t = txn(
+            "tick",
+            vec![],
+            simple_contract(Expr::Identifier("counter".to_string()), Expr::Bool(true)),
+            vec![Statement::Term(Some(Expr::Decimal(2)))],
+            false,
+        );
+        let caller = defn(
+            "f",
+            vec![Statement::Term(Some(Expr::Call(
+                "tick".to_string(),
+                vec![],
+                None,
+            )))],
+        );
+        let items = vec![
+            TopLevel::Statement(Box::new(Statement::Let {
+                name: "counter".to_string(),
+                names: vec![],
+                ty: None,
+                expr: None,
+                modifiers: vec![],
+            })),
+            TopLevel::Transaction(t),
+            exported(caller),
+        ];
+        let all = compute_defn_needs_state(&items, &HashSet::new());
+        assert_eq!(all.get("tick"), Some(&true), "{all:?}");
+        let exports = compute_export_needs_state(&items, &HashSet::new());
+        assert_eq!(exports.get("f"), Some(&true), "{exports:?}");
+    }
+
+    #[test]
+    fn export_calling_arena_requiring_callable_txn_needs_state() {
+        // `Alloc#` is harmless in a stateless body (malloc fallback), but the
+        // backend's arena analysis marks a txn with Alloc# as arena-requiring
+        // and seeds `%state` into it. The export ABI must use the same
+        // arena-aware verdict or the emitted internal export can reference
+        // `%state` without declaring it.
+        let t = txn(
+            "alloc_txn",
+            vec![],
+            simple_contract(Expr::Bool(true), Expr::Bool(true)),
+            vec![Statement::Let {
+                name: "p".to_string(),
+                names: vec![],
+                ty: None,
+                expr: Some(Expr::Call(
+                    "Alloc#".to_string(),
+                    vec![Expr::Decimal(8)],
+                    None,
+                )),
+                modifiers: vec![],
+            }],
+            false,
+        );
+        let caller = defn(
+            "f",
+            vec![Statement::Term(Some(Expr::Call(
+                "alloc_txn".to_string(),
+                vec![],
+                None,
+            )))],
+        );
+        let items = vec![TopLevel::Transaction(t), exported(caller)];
+        let arena: HashSet<String> = ["alloc_txn".to_string()].into_iter().collect();
+        let exports = compute_export_needs_state_with_arena(&items, &HashSet::new(), &arena);
+        assert_eq!(exports.get("f"), Some(&true), "{exports:?}");
     }
 
     // 2026-10-15 (fix: Monomorphized trait DEFAULT method wrongly flagged

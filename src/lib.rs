@@ -35,6 +35,7 @@ pub mod casting;
 pub mod config_tuning;
 pub mod diagnostics;
 pub mod errors;
+pub mod formatter;
 pub mod host;
 pub mod interpreter;
 pub mod intrinsic_signatures;

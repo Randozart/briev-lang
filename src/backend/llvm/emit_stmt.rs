@@ -4415,6 +4415,65 @@ fn emit_let_value_at(
     reg
 }
 
+/// 2026-12-19 (#317): construct a local fixed-size vector from an exact-length
+/// list literal. The typechecker admits `let xs: T[N] = [..]` so the backend
+/// must materialize the declared aggregate; this is the same stack slot the
+/// bare `let xs: T[N];` form allocates, filled element-by-element.
+fn emit_local_fixed_vector_literal(
+    backend: &mut LlvmBackend,
+    out: &mut String,
+    indent: &str,
+    ty: &Type,
+    elements: &[Expr],
+    hir_elements: Option<&[crate::hir::expr::HirExpr]>,
+) -> Option<TypedRegister> {
+    let Type::Vector(inner, dims) = ty else {
+        return None;
+    };
+    if dims.len() != 1 {
+        return None;
+    }
+    let agg_ty = backend.vector_array_llvm_type(ty)?;
+    let count = backend.vector_dimension_extent(&dims[0])?;
+    if elements.len() != count || elements.is_empty() {
+        return None;
+    }
+    let element_llvm = backend.array_element_llvm_type(inner);
+    let index_ty = format!("i{}", backend.ctx.int_bits);
+    let slot = backend.fun.gen_reg();
+    writeln!(out, "{indent}{slot} = alloca {agg_ty}, align 8").ok();
+    for (index, element) in elements.iter().enumerate() {
+        let value = hir_elements
+            .filter(|_| crate::backend::hir_emit_enabled())
+            .and_then(|items| items.get(index))
+            .and_then(|h| backend.emit_hir_operand(out, h, indent))
+            .unwrap_or_else(|| backend.emit_contextual_operand(out, element, Some(inner), indent));
+        let gep = backend.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{gep} = getelementptr {agg_ty}, ptr {slot}, {index_ty} 0, {index_ty} {index}"
+        )
+        .ok();
+        if backend.emit_non_scalar_store(out, indent, (&gep, inner, &element_llvm), &value) {
+            continue;
+        }
+        let store_val = backend.coerce_scalar_store_value(
+            out,
+            indent,
+            super::helpers::ScalarStoreValue {
+                val: &value,
+                want_ty: inner,
+                slot_llvm_ty: &element_llvm,
+            },
+        );
+        writeln!(out, "{indent}store {element_llvm} {store_val}, ptr {gep}").ok();
+    }
+    Some(TypedRegister {
+        name: slot,
+        ty: ty.clone(),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_let_statement(
     backend: &mut LlvmBackend,
@@ -4498,6 +4557,7 @@ pub(crate) fn emit_let_statement(
         }
     }
     let mut via_scaffolded_construction = false;
+    let mut via_local_fixed_vector = false;
     let inline_enum_slot = backend.fun.enum_inline_slots.get(name).cloned();
     if let Some(slot) = &inline_enum_slot {
         backend.fun.enum_construct_slot = Some(slot.clone());
@@ -4539,6 +4599,28 @@ pub(crate) fn emit_let_statement(
                 },
             );
             backend.emit_lambda_value(out, indent, &params, &hir_body)
+        }
+        Some(e @ crate::ast::Expr::List(elements))
+            if matches!(ty, Some(crate::ast::Type::Vector(_, _))) =>
+        {
+            let declared = ty.expect("matched fixed vector declaration");
+            let hir_elements = match value {
+                LetValue::Hir(Some(h), _) if crate::backend::hir_emit_enabled() => match &h.kind {
+                    crate::hir::expr::HirExprKind::List(items) => Some(items.as_slice()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let built = emit_local_fixed_vector_literal(
+                backend,
+                out,
+                indent,
+                declared,
+                elements,
+                hir_elements,
+            );
+            via_local_fixed_vector = built.is_some();
+            built.unwrap_or_else(|| backend.emit_expr(out, e, indent))
         }
         Some(e) => {
             // 2026-08-01 (E): `vol let x = <rhs>` — loads inside the
@@ -4940,7 +5022,7 @@ pub(crate) fn emit_let_statement(
     // binding — a bare-let collection CONSTRUCTION binds a heap handle
     // register; marking it an alloca made is_persistent_slot treat the
     // handle as a memory slot and the first insert dereferenced it.
-    if expr.is_none() && !via_scaffolded_construction {
+    if (expr.is_none() || via_local_fixed_vector) && !via_scaffolded_construction {
         backend.fun.let_binding_allocas.insert(val.name.clone());
     }
     // 2026-09-07 (swan-song dominance fix): a let-local READ by the

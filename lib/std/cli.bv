@@ -15,15 +15,17 @@
 // scans the C form; the builders below copy into the Briev form. str_to_int/
 // str_to_float (cast_lanes) back the typed arg_int/arg_float snapshots.
 //
-// 2026-10-12: NO import of std/string.bv here — this module is injected into
-// EVERY compilation unit by the entry plugin (the unconditional import in
-// src/plugin/entry_plugin.rs is the prelude anchor: it guarantees the
-// prelude family loads even in units with no user import), and the prelude
-// deliberately excludes string.bv ("collides on to_string with
-// string_builder.bv"). Importing string.bv here dragged its exports
-// (count_char_loop, len, to_string, ends_with) into every unit, colliding
-// with the stdlib modules that declare their own copies. str_to_int/
-// str_to_float live in cast_lanes.bv, which the prelude DOES inject.
+// 2026-10-12: NO import of std/string.bv here — the prelude deliberately
+// excludes string.bv ("collides on to_string with string_builder.bv"), and
+// importing it here dragged its exports (count_char_loop, len, to_string,
+// ends_with) into every unit, colliding with stdlib modules that declare their
+// own copies. str_to_int/str_to_float live in cast_lanes.bv, which the prelude
+// injects.
+//
+// 2026-12-19 (#312): the native prelude now owns this auto-import instead of
+// the entry plugin injecting it as a prelude anchor. That keeps --no-std
+// programs free of cli.bv's fresh_string/str_to_int/str_to_float dependencies
+// while normal builds still expose the CLI surface without an explicit import.
 
 // arg_count — argc (the program name included).
 // 2026-11-19: nonnegativity describes the returned value, not a prerequisite

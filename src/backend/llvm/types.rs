@@ -108,13 +108,7 @@ pub fn type_size(ty: &Type, universe: Option<&crate::type_universe::TypeUniverse
         // 2026-07-25: Fixed-size array: Int[1024] → 1024 * element_size.
         Type::Vector(inner, dims) => {
             let elem_size = type_size(inner, universe);
-            let count: u64 = dims
-                .iter()
-                .map(|d| match d {
-                    crate::ast::Dimension::Anonymous(n) => *n as u64,
-                    crate::ast::Dimension::Named(_, n) => *n as u64,
-                })
-                .product();
+            let count: u64 = dims.iter().map(|d| d.extent() as u64).product();
             elem_size * count
         }
         _ => 8,

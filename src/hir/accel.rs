@@ -2265,7 +2265,7 @@ accel node adjusted [i < N][i == N] {
         );
         assert!(
             map["adjusted"].shape.reasons.iter().any(|r| {
-                r.contains("cross-work-item") && r.contains("y[i]") && r.contains("y[(i + 1)]")
+                r.contains("cross-work-item") && r.contains("y[i]") && r.contains("y[i + 1]")
             }),
             "{:?}",
             map["adjusted"].shape.reasons

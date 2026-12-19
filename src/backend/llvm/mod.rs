@@ -4018,7 +4018,11 @@ impl LlvmBackend {
         // computes it through the GLUE C ABI when its library is present;
         // otherwise the Rust reference runs.
         self.ctx.export_needs_state =
-            crate::glue::briev_pass::compute_export_needs_state(items, &plain_lets);
+            crate::glue::briev_pass::compute_export_needs_state_with_arena(
+                items,
+                &plain_lets,
+                &self.ctx.needs_arena,
+            );
         // 2026-09-23 (stateless-defn mechanism): the per-defn needs-state map
         // (ALL defns, not just exports) drives regular-defn emission — pure
         // helpers emit without `%state`, keeping GLUE exports on a clean C
@@ -10841,8 +10845,8 @@ machine instance columns — plain storage is for scalar plumbing. Remove the \
         let fields = self.ctx.struct_types.get(&key).cloned().unwrap_or_default();
         for (_, fty) in &fields {
             if let crate::ast::Type::Vector(_, dims) = fty {
-                if let Some(crate::ast::Dimension::Anonymous(n)) = dims.first() {
-                    return *n as i64;
+                if let Some(n) = dims.first().and_then(|d| d.known_extent()) {
+                    return n as i64;
                 }
             }
         }

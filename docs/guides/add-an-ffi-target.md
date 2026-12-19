@@ -173,7 +173,8 @@ static int lua_{{name}}(lua_State* L) {
     int _i = 1;
 {{parse_code}}            // one line per param, e.g.:
                           //   long long count = luaL_checkinteger(L, _i++);
-    {{ret_c}} r = {{call}};   // e.g.:  long long r = __briev_export_feature_hash(g_state, count);
+    {{ret_c}} r = {{call}};   // e.g.: long long r = __briev_export_feature_hash(count);
+                          // (stateful exports get g_state first automatically)
 {{build_code}}            // e.g.:  lua_pushinteger(L, r);  return 1;
 }
 ```
@@ -193,7 +194,7 @@ long long
 The `{{call}}` uses the export under a **mangled C name** with an asm label:
 
 ```c
-extern long long __briev_export_feature_hash(BrievState* state, long long count)
+extern long long __briev_export_feature_hash(long long count)
     asm("feature_hash");
 ```
 

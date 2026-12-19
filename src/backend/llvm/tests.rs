@@ -425,7 +425,8 @@ export defn loop(n: Int, s: S) -> Int { term 0; };
 #[test]
 fn stateful_export_wrapper_passes_state_once() {
     let src = r#"
-txn step(x: Int) [true][true] -> Int { term x + 1; };
+let saved: Int = 0;
+txn step(x: Int) [true][true] -> Int { saved = x; term x + 1; };
 export defn next(x: Int) -> Int { term step(x); };
 "#;
     let tokens = crate::lexer::tokenize(src).expect("tokenize");

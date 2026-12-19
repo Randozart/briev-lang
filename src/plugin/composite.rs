@@ -367,9 +367,9 @@ fn reflect_type_value(
             let count: u64 = match ty {
                 Type::Vector(_, dims) => dims
                     .iter()
-                    .map(|d| match d {
-                        Dimension::Anonymous(n) => *n as u64,
-                        _ => 1,
+                    .map(|d| match d.extent() {
+                        0 => 1,
+                        n => n as u64,
                     })
                     .product(),
                 _ => 1,

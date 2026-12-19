@@ -9,7 +9,6 @@
 #[path = "../briev_bindings.rs"]
 mod briev_bindings;
 use briev_bindings::*;
-use std::ffi::c_void;
 use std::time::Instant;
 
 const COUNT: i64 = 1000;
@@ -40,10 +39,7 @@ fn bench(name: &str, mut f: impl FnMut() -> i64) {
 
 fn main() {
     let seed = 42i64;
-    let briev = unsafe {
-        let state: *mut c_void = __briev_init_state();
-        move || feature_hash(state, COUNT, seed)
-    };
+    let briev = || unsafe { feature_hash(COUNT, seed) };
     let native = || feature_hash_native(COUNT, seed);
 
     // Correctness first: identical output.

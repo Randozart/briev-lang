@@ -148,14 +148,15 @@ pub struct CompilerContext {
     pub reactor_trace_strings: Vec<String>,
     /// 2026-08-03: Per-export `needs_state` from the export ABI analysis
     /// (src/analysis/export_abi.rs). Pure exports keep a clean C ABI;
-    /// exports calling any Briev defn carry `ptr %state` first.
+    /// exports that transitively reach machine state carry `ptr %state` first.
     pub export_needs_state: HashMap<String, bool>,
-    /// 2026-09-23 (stateless-defn mechanism): per-DEFN `needs_state` (ALL
-    /// defns, not just exports) from src/analysis/export_abi.rs. Drives
-    /// regular-defn emission: pure helpers (cstr doors over Load#/Alloc#,
-    /// arithmetic lanes) emit WITHOUT `ptr %state`, keeping GLUE exports on
-    /// a clean C ABI. Previously every regular defn carried state, forcing
-    /// all callers to too.
+    /// 2026-09-23 (stateless-defn mechanism): per-callable `needs_state` for
+    /// every regular defn and callable txn (not reactive nodes) from
+    /// src/analysis/export_abi.rs. Drives emission: pure helpers and pure
+    /// callable txns (cstr doors over Load#/Alloc#, arithmetic lanes) emit
+    /// WITHOUT `ptr %state`, keeping GLUE exports on a clean C ABI.
+    /// 2026-12-19 (#324): callable txns joined this map so a pure txn no
+    /// longer forces a hidden state parameter into its callers.
     pub defn_needs_state: HashMap<String, bool>,
     /// 2026-10-20 (storage-class ABI): per-defn verdict for the derived
     /// PLAIN/plumbing context. Independent of `%state`; a defn may need both.
@@ -634,18 +635,20 @@ pub struct CompilerContext {
 }
 
 impl CompilerContext {
-    /// 2026-09-23 (stateless-defn mechanism): does calling `name` require
-    /// passing `%state`? A Briev defn takes the state pointer iff it is a
-    /// defn that transitively needs state (compute_defn_needs_state). This
-    /// replaces the blanket `defn_params.contains_key(name)` at every
-    /// call-site gate — pure helpers (cstr doors, arithmetic lanes) are
-    /// emitted WITHOUT `%state` and must be called without it.
-    /// Does this defn take the derived plain/plumbing context pointer?
+    /// Does this callable take the derived plain/plumbing context pointer?
     /// Separate from `defn_takes_state`: the two memory domains are orthogonal.
+    /// Callable txns never take `%plain`, so only defns are in this map.
     pub fn defn_takes_plain(&self, name: &str) -> bool {
         self.defn_needs_plain.get(name).copied().unwrap_or(false)
     }
 
+    /// 2026-09-23 (stateless-defn mechanism): does calling `name` require
+    /// passing `%state`? A Briev defn or callable txn takes the state pointer
+    /// iff its body/contract transitively needs state
+    /// (compute_defn_needs_state). This replaces the blanket
+    /// `defn_params.contains_key(name)` at every call-site gate — pure
+    /// callables are emitted WITHOUT `%state` and must be called without it.
+    /// 2026-12-19 (#324): callable txns share this same decision.
     pub fn defn_takes_state(&self, name: &str) -> bool {
         self.defn_params.contains_key(name)
             && self.defn_needs_state.get(name).copied().unwrap_or(true)

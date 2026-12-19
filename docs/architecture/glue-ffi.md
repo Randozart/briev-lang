@@ -112,10 +112,15 @@ Boundary types (`lib/glue/c.bv`): `CStr` (`String<C_String>`), `CFloat`,
 
 ### 3.2 Stateful exports
 
-If an export reads/writes a state field, the wrapper carries `ptr %state`. The
+If an export reaches machine state, the wrapper carries `ptr %state`. The
 decision is a first-class frontend analysis (`compute_export_needs_state`,
-`src/analysis/export_abi.rs`) — transitive through calls, and it detects bare
-state-field reads even after the marshalling rewrites them into frgn-call args.
+`src/analysis/export_abi.rs`) — transitive through calls and contracts, and it
+detects bare state-field reads even after the marshalling rewrites them into
+frgn-call args. A **pure callable `txn`** shares the regular-defn body-derived
+ABI, so calling it does not by itself add `ptr %state`; reactive `node`s always
+take state because the reactor threads it. The analysis is also arena-aware:
+an export whose call chain reaches an arena-requiring callable keeps `%state`
+on both its wrapper and its internal body.
 
 ```briev
 let saved: String = "";

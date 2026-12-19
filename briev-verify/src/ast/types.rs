@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 
+use super::Expr;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     /// Raw bit sequence: Bits(64) = 64 bits = 8 bytes. The sole physical primitive.
@@ -189,6 +191,31 @@ pub enum BitRange {
 pub enum Dimension {
     Anonymous(usize),
     Named(String, usize),
+    /// 2026-12-19 (#317): a compile-time extent expression that is not a bare
+    /// literal or name (`N * 2`, `(N + 1) * 2`). The expression is retained so
+    /// a later constant edit can refresh the resolved `extent`; `0` means the
+    /// frontend has not resolved it (or it depends on a generic parameter).
+    Expression(Box<Expr>, usize),
+}
+
+impl Dimension {
+    /// 2026-12-19 (#317): the element count carried by any dimension form.
+    /// `0` means unresolved: callers needing a known count must test `> 0`.
+    pub fn extent(&self) -> usize {
+        match self {
+            Dimension::Anonymous(n) => *n,
+            Dimension::Named(_, n) | Dimension::Expression(_, n) => *n,
+        }
+    }
+
+    /// The known concrete count, or `None` while a named/expression extent is
+    /// still unresolved. Anonymous zero remains a concrete zero.
+    pub fn known_extent(&self) -> Option<usize> {
+        match self {
+            Dimension::Anonymous(n) => Some(*n),
+            Dimension::Named(_, n) | Dimension::Expression(_, n) => (*n > 0).then_some(*n),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

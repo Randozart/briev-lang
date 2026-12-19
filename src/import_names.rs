@@ -117,6 +117,21 @@ pub(crate) fn resolve_named_array_dimensions(
     }
 }
 
+/// 2026-12-19 (#317): report every array dimension that did not resolve to a
+/// positive compile-time extent and is not a generic type-parameter formula.
+/// Run after constant resolution so unknown names, runtime values, cycles and
+/// non-positive formulas all become one clear diagnostic instead of a
+/// silent zero/one-element layout.
+pub(crate) fn unresolved_array_dimensions(items: &mut [TopLevel]) -> Vec<String> {
+    let renames = HashMap::new();
+    let mut rewriter = Rewriter::new(&renames);
+    rewriter.validate_dimensions = true;
+    for item in items {
+        rewriter.toplevel(item);
+    }
+    rewriter.unresolved_dimensions
+}
+
 /// Collect free module-level references (types, calls, state/constants) from
 /// one item, excluding binders, parameters, fields and type parameters that
 /// shadow an outer name. The import resolver uses this for the *importer's own*
@@ -133,6 +148,8 @@ pub(crate) fn collect_reference_names(item: &TopLevel) -> HashSet<String> {
 struct Rewriter<'a> {
     renames: &'a HashMap<String, String>,
     dimension_constants: Option<&'a HashMap<String, i64>>,
+    validate_dimensions: bool,
+    unresolved_dimensions: Vec<String>,
     values: Vec<HashSet<String>>,
     types: Vec<HashSet<String>>,
     collecting: bool,
@@ -144,6 +161,8 @@ impl<'a> Rewriter<'a> {
         Self {
             renames,
             dimension_constants: None,
+            validate_dimensions: false,
+            unresolved_dimensions: Vec::new(),
             values: vec![HashSet::new()],
             types: vec![HashSet::new()],
             collecting: false,
@@ -785,21 +804,98 @@ impl<'a> Rewriter<'a> {
     }
 
     fn dimension(&mut self, dim: &mut Dimension) {
-        let Dimension::Named(name, extent) = dim else {
-            return;
-        };
-        if self.types.iter().any(|scope| scope.contains(name)) {
+        if self.validate_dimensions {
+            self.check_dimension_validity(dim);
             return;
         }
-        if let Some(constants) = self.dimension_constants {
-            let resolved = constants
-                .get(name)
-                .and_then(|value| usize::try_from(*value).ok());
-            *extent = resolved.unwrap_or(0);
-        } else {
-            // Dimension names refer to compile-time declarations, independently
-            // of same-named local value bindings in executable expressions.
-            *name = self.map_type(name);
+        match dim {
+            Dimension::Anonymous(_) => {}
+            Dimension::Named(name, extent) => {
+                if self.name_in_type_scope(name) {
+                    *extent = 0;
+                    return;
+                }
+                if let Some(constants) = self.dimension_constants {
+                    *extent = positive_extent(constants.get(name).copied());
+                } else {
+                    // Dimension names refer to compile-time declarations,
+                    // independently of same-named local value bindings in
+                    // executable expressions.
+                    *name = self.map_type(name);
+                }
+            }
+            Dimension::Expression(expr, extent) => {
+                if let Some(constants) = self.dimension_constants {
+                    *extent = positive_extent(self.dimension_expression_value(expr, constants));
+                } else {
+                    // Import renames apply to the compile-time constants named
+                    // inside a formula; type parameters stay untouched.
+                    self.rename_dimension_expression(expr);
+                }
+            }
+        }
+    }
+
+    fn name_in_type_scope(&self, name: &str) -> bool {
+        self.types.iter().any(|scope| scope.contains(name))
+    }
+
+    fn dimension_expression_value(
+        &self,
+        expr: &Expr,
+        constants: &HashMap<String, i64>,
+    ) -> Option<i64> {
+        if self.types.iter().all(|scope| scope.is_empty()) {
+            return crate::analysis::gemm_shape::lit(expr, constants);
+        }
+        // A generic type parameter shadows a same-named module constant.
+        let mut visible = constants.clone();
+        for scope in &self.types {
+            for name in scope {
+                visible.remove(name);
+            }
+        }
+        crate::analysis::gemm_shape::lit(expr, &visible)
+    }
+
+    fn rename_dimension_expression(&mut self, expr: &mut Expr) {
+        match expr {
+            Expr::Identifier(name) => *name = self.map_type(name),
+            Expr::BinaryOp(_, left, right) => {
+                self.rename_dimension_expression(left);
+                self.rename_dimension_expression(right);
+            }
+            Expr::UnaryOp(_, inner) => self.rename_dimension_expression(inner),
+            Expr::Cast(inner, ty) => {
+                self.rename_dimension_expression(inner);
+                self.ty(ty);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_dimension_validity(&mut self, dim: &Dimension) {
+        match dim {
+            Dimension::Anonymous(_) => {}
+            Dimension::Named(name, extent) => {
+                if *extent == 0 && !self.name_in_type_scope(name) {
+                    self.unresolved_dimensions.push(format!(
+                        "array dimension '{name}' does not resolve to a positive compile-time integer constant — declare `const {name}: Int = <positive expression>;` (a missing declaration, cycle, runtime value or non-positive result does not count) or use a literal extent"
+                    ));
+                }
+            }
+            Dimension::Expression(expr, extent) => {
+                if *extent > 0 {
+                    return;
+                }
+                let class = dimension_expression_class(expr, &|name| self.name_in_type_scope(name));
+                if class == DimensionExpressionClass::DependsOnTypeParam {
+                    return;
+                }
+                self.unresolved_dimensions.push(format!(
+                    "array dimension expression `{expr}` does not resolve to a positive compile-time integer constant — use literals, `const` declarations and integer arithmetic; runtime variables, calls, cycles and non-positive results are not valid extents"
+                ));
+            }
         }
     }
 
@@ -1177,6 +1273,74 @@ pub(crate) fn referenced_type_names(item: &TopLevel) -> Vec<String> {
     out
 }
 
+/// 2026-12-19 (#317): compile a signed constant to a positive extent; zero,
+/// negatives and overflows remain unresolved so validation names them.
+fn positive_extent(value: Option<i64>) -> usize {
+    value
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DimensionExpressionClass {
+    /// Arithmetic over literals only. If the resolved extent is still zero
+    /// the expression evaluated to a non-positive value (or did not fold).
+    Constant,
+    /// Arithmetic over generic type parameters; resolved after substitution.
+    DependsOnTypeParam,
+    UnknownOrInvalid,
+}
+
+/// Classify a dimension expression for validation. Only arithmetic over
+/// literals and in-scope generic parameters can be deferred; everything else
+/// (runtime names, calls) is invalid here.
+fn dimension_expression_class(
+    expr: &Expr,
+    in_type_scope: &dyn Fn(&str) -> bool,
+) -> DimensionExpressionClass {
+    match expr {
+        Expr::Decimal(_) => DimensionExpressionClass::Constant,
+        Expr::Identifier(name) if in_type_scope(name) => {
+            DimensionExpressionClass::DependsOnTypeParam
+        }
+        Expr::UnaryOp(crate::ast::UnaryOpKind::Neg | crate::ast::UnaryOpKind::BitNot, inner) => {
+            dimension_expression_class(inner, in_type_scope)
+        }
+        Expr::BinaryOp(
+            crate::ast::BinaryOpKind::Add
+            | crate::ast::BinaryOpKind::Sub
+            | crate::ast::BinaryOpKind::Mul
+            | crate::ast::BinaryOpKind::Div
+            | crate::ast::BinaryOpKind::Mod
+            | crate::ast::BinaryOpKind::BitAnd
+            | crate::ast::BinaryOpKind::BitOr
+            | crate::ast::BinaryOpKind::BitXor
+            | crate::ast::BinaryOpKind::Shl
+            | crate::ast::BinaryOpKind::Shr,
+            left,
+            right,
+        ) => combine_dimension_classes(
+            dimension_expression_class(left, in_type_scope),
+            dimension_expression_class(right, in_type_scope),
+        ),
+        Expr::Cast(inner, _) => dimension_expression_class(inner, in_type_scope),
+        _ => DimensionExpressionClass::UnknownOrInvalid,
+    }
+}
+
+fn combine_dimension_classes(
+    left: DimensionExpressionClass,
+    right: DimensionExpressionClass,
+) -> DimensionExpressionClass {
+    use DimensionExpressionClass::*;
+    match (left, right) {
+        (UnknownOrInvalid, _) | (_, UnknownOrInvalid) => UnknownOrInvalid,
+        (DependsOnTypeParam, _) | (_, DependsOnTypeParam) => DependsOnTypeParam,
+        (Constant, Constant) => Constant,
+    }
+}
+
 fn push_type_names(ty: &Type, out: &mut Vec<String>) {
     match ty {
         Type::Custom(name) | Type::Applied(name, _) | Type::Generic(name, _) => {
@@ -1205,8 +1369,12 @@ fn push_type_names(ty: &Type, out: &mut Vec<String>) {
         Type::Vector(element, dims) => {
             push_type_names(element, out);
             for dim in dims {
-                if let Dimension::Named(name, _) = dim {
-                    out.push(name.clone());
+                match dim {
+                    Dimension::Named(name, _) => out.push(name.clone()),
+                    Dimension::Expression(expr, _) => {
+                        collect_dimension_expression_names(expr, out);
+                    }
+                    Dimension::Anonymous(_) => {}
                 }
             }
         }
@@ -1221,6 +1389,22 @@ fn push_type_names(ty: &Type, out: &mut Vec<String>) {
         | Type::Width(_)
         | Type::Number(_)
         | Type::LayoutPtr(_) => {}
+    }
+}
+
+fn collect_dimension_expression_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Identifier(name) => out.push(name.clone()),
+        Expr::BinaryOp(_, left, right) => {
+            collect_dimension_expression_names(left, out);
+            collect_dimension_expression_names(right, out);
+        }
+        Expr::UnaryOp(_, inner) => collect_dimension_expression_names(inner, out),
+        Expr::Cast(inner, ty) => {
+            collect_dimension_expression_names(inner, out);
+            push_type_names(ty, out);
+        }
+        _ => {}
     }
 }
 

@@ -4,9 +4,7 @@ package main
 /*
 #cgo LDFLAGS: -L${SRCDIR} -lbench
 #include <stdint.h>
-typedef struct BrievState BrievState;
-extern BrievState* __briev_init_state(void);
-extern int64_t feature_hash(BrievState*, int64_t, int64_t);
+extern int64_t feature_hash(int64_t, int64_t);
 extern int64_t add(int64_t, int64_t);
 */
 import "C"
@@ -29,14 +27,13 @@ func nativeAdd(a, b int64) int64 { return a + b }
 
 func main() {
     r, _ := strconv.ParseInt(os.Args[1], 10, 64)
-    state := C.__briev_init_state()
     const N = 200000
     const N2 = 2000000
     var sink int64
-    C.feature_hash(state, 1000, C.int64_t(r))
+    C.feature_hash(1000, C.int64_t(r))
     t0 := time.Now()
     for i := 0; i < N; i++ {
-        sink += int64(C.feature_hash(state, 1000, C.int64_t(r)))
+        sink += int64(C.feature_hash(1000, C.int64_t(r)))
     }
     fmt.Printf("BRIEV_FH %.1f\n", float64(time.Since(t0).Nanoseconds())/N)
     nativeFh(1000, r)

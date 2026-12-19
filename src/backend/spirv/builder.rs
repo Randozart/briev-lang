@@ -479,13 +479,7 @@ impl SpirvBuilder {
                 let inner_id = self.lower_type(inner)?;
                 let mut cur = inner_id;
                 let elem_bytes = self.scalar_storage_bytes(inner)?;
-                let mut dim_sizes: Vec<usize> = dims
-                    .iter()
-                    .map(|d| match d {
-                        crate::ast::Dimension::Anonymous(n) => *n,
-                        crate::ast::Dimension::Named(_, n) => *n,
-                    })
-                    .collect();
+                let mut dim_sizes: Vec<usize> = dims.iter().map(|d| d.extent()).collect();
                 dim_sizes.reverse();
                 let mut stride = elem_bytes;
                 for n in dim_sizes {

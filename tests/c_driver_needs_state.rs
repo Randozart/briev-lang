@@ -52,9 +52,12 @@ fn needs_state_pass_matches_reference() {
     let corpus: Vec<(&str, i64)> = vec![
         ("examples/glue-host/boundary.bv", 0),
         ("examples/glue-host/node_bridge.bv", 31),
-        ("examples/glue-host/cancel.bv", 1),
-        ("examples/glue-host/rank.bv", 2),
-        ("examples/glue-host/bench.bv", 2),
+        // 2026-12-19 (#324): a pure callable txn shares the defn ABI.
+        // These three bridges call only pure callable txns, so all exports
+        // stay stateless; only node_bridge.bv touches state fields.
+        ("examples/glue-host/cancel.bv", 0),
+        ("examples/glue-host/rank.bv", 0),
+        ("examples/glue-host/bench.bv", 0),
     ];
 
     // Serialize each bridge, embed the projection in a C driver, link against

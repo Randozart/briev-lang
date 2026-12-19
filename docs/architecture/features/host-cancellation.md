@@ -28,7 +28,7 @@ export defn cancellable_sum(count: Int) -> Int {
 Host side (C):
 ```c
 __briev_set_cancel(st, 1);   // from another thread
-int64_t r = cancellable_sum(st, 2000000000);  // returns early
+int64_t r = cancellable_sum(2000000000);  // returns early; the txn is pure, so the export is stateless
 __briev_clear_cancel(st);
 ```
 

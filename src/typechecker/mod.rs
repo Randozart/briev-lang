@@ -1620,11 +1620,7 @@ pub fn infer_expression(
             // existing Ptr<T>/Ptr<const T> mutability inference.
             if let Type::Vector(element, dims) = &inner_ty {
                 if !dims.is_empty() && !matches!(inner.as_ref(), Expr::Index(_, _)) {
-                    let len = match dims.first() {
-                        Some(crate::ast::Dimension::Anonymous(n)) => Some(*n),
-                        Some(crate::ast::Dimension::Named(_, n)) if *n > 0 => Some(*n),
-                        _ => None,
-                    };
+                    let len = dims.first().and_then(|d| d.known_extent());
                     let elem = if dims.len() > 1 {
                         Type::Vector(element.clone(), dims[1..].to_vec())
                     } else {
@@ -1952,8 +1948,8 @@ fn declares_collection_ops(ctx: &TypecheckContext, type_name: &str) -> bool {
 /// bounds the literal — an over-length literal is rejected.
 /// 2026-08-25 (Plan 3.6): a fixed single-dimension vector target admits a
 /// list literal when the count EXACTLY matches the declared dimension and
-/// every element checks against the element type. Named dimensions are
-/// const-generic placeholders — not concrete here, so they don't admit.
+/// every element checks against the element type. Resolved named/formula
+/// extents are concrete and admit; unresolved generic placeholders do not.
 fn check_vector_literal(
     inner: &Type,
     dims: &[Dimension],
@@ -1967,10 +1963,13 @@ fn check_vector_literal(
         return Ok(false);
     }
     let n = match dim {
-        // `Int[4]` parses to Anonymous(4); Named dims are const-generic
-        // placeholders — not concrete in a bare let, so they don't admit.
+        // `Int[4]` is Anonymous(4); a resolved named/formula extent is
+        // concrete, while a generic placeholder is not.
         Dimension::Anonymous(c) => *c as i64,
-        Dimension::Named(_, _) => return Ok(false),
+        other => match other.known_extent() {
+            Some(c) => c as i64,
+            None => return Ok(false),
+        },
     };
     if elems.len() as i64 != n {
         return Ok(false);
@@ -2011,6 +2010,11 @@ fn list_literal_accepted_by(target_ty: &Type, elems: &[Expr], ctx: &TypecheckCon
         slots.iter().find_map(|s| match &s.ty {
             Type::Vector(_, dims) => dims.first().and_then(|d| match d {
                 crate::ast::Dimension::Anonymous(c) => Some(*c as i64),
+                crate::ast::Dimension::Named(_, c) | crate::ast::Dimension::Expression(_, c)
+                    if *c > 0 =>
+                {
+                    Some(*c as i64)
+                }
                 crate::ast::Dimension::Named(nm, _) => {
                     let params = ctx.type_params.get(n).cloned().unwrap_or_default();
                     params
@@ -3388,9 +3392,7 @@ fn pointer_or_slice_compatible(declared: &Type, value: &Type) -> Option<bool> {
     if dims.len() != 1 || ve.as_ref() != element.as_ref() {
         return None;
     }
-    let crate::ast::Dimension::Anonymous(n) = dims[0] else {
-        return None;
-    };
+    let n = dims[0].known_extent()?;
     Some(len == &Some(n))
 }
 
@@ -3648,6 +3650,21 @@ fn generic_contract_names(
     names
 }
 
+/// 2026-12-19 (#317): collect the identifiers of an arithmetic dimension
+/// expression for contract scope, matching `T[N]`'s named-dimension rule.
+fn collect_dimension_expression_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Identifier(name) => push_unique(out, name),
+        Expr::BinaryOp(_, left, right) => {
+            collect_dimension_expression_names(left, out);
+            collect_dimension_expression_names(right, out);
+        }
+        Expr::UnaryOp(_, inner) => collect_dimension_expression_names(inner, out),
+        Expr::Cast(inner, _) => collect_dimension_expression_names(inner, out),
+        _ => {}
+    }
+}
+
 /// Push `name` unless already present (insertion order is deterministic).
 fn push_unique(out: &mut Vec<String>, name: &str) {
     if !out.iter().any(|n| n == name) {
@@ -3662,8 +3679,12 @@ fn collect_generic_names(ty: &Type, out: &mut Vec<String>) {
         Type::Vector(elem, dims) => {
             collect_generic_names(elem, out);
             for d in dims {
-                if let crate::ast::Dimension::Named(n, _) = d {
-                    push_unique(out, n);
+                match d {
+                    crate::ast::Dimension::Named(n, _) => push_unique(out, n),
+                    crate::ast::Dimension::Expression(expr, _) => {
+                        collect_dimension_expression_names(expr, out);
+                    }
+                    crate::ast::Dimension::Anonymous(_) => {}
                 }
             }
         }
@@ -6897,9 +6918,7 @@ fn index_type_of<'a>(index: &Expr, types: &'a HashMap<String, Type>) -> Option<&
 fn fixed_vector_len(receiver: &Expr, types: &HashMap<String, Type>) -> Option<usize> {
     let name = coll_name(receiver)?;
     match types.get(name) {
-        Some(Type::Vector(_, dims)) if dims.len() == 1 => match &dims[0] {
-            crate::ast::Dimension::Anonymous(n) | crate::ast::Dimension::Named(_, n) => Some(*n),
-        },
+        Some(Type::Vector(_, dims)) if dims.len() == 1 => dims[0].known_extent(),
         _ => None,
     }
 }
@@ -10865,10 +10884,22 @@ fn substitute_type_params(ty: &Type, params: &[String], args: &[Type]) -> Type {
             element: Box::new(substitute_type_params(element, params, args)),
             len: *len,
         },
-        Type::Vector(i, dims) => Type::Vector(
-            Box::new(substitute_type_params(i, params, args)),
-            dims.clone(),
-        ),
+        Type::Vector(i, dims) => {
+            let constants: HashMap<String, i64> = params
+                .iter()
+                .zip(args.iter())
+                .filter_map(|(name, arg)| match arg {
+                    Type::Number(n) => Some((name.clone(), *n)),
+                    _ => None,
+                })
+                .collect();
+            Type::Vector(
+                Box::new(substitute_type_params(i, params, args)),
+                dims.iter()
+                    .map(|d| substitute_dimension(d, &constants))
+                    .collect(),
+            )
+        }
         Type::Applied(n, inner) => Type::Applied(
             n.clone(),
             inner
@@ -11112,6 +11143,77 @@ fn substitute_expr_types_children(expr: &mut Expr, subst: &HashMap<String, Type>
     }
 }
 
+/// 2026-12-19 (#317): numeric type-parameter bindings usable when
+/// substituting a dimension expression.
+fn numeric_subst_constants(subst: &HashMap<String, Type>) -> HashMap<String, i64> {
+    subst
+        .iter()
+        .filter_map(|(name, ty)| match ty {
+            Type::Number(sz) => Some((name.clone(), *sz)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Substitute the numeric identifiers of one dimension. Unknown names stay as
+/// written so an unbound generic placeholder remains unresolved until its
+/// enclosing type is instantiated.
+fn substitute_dimension(
+    dim: &crate::ast::Dimension,
+    constants: &HashMap<String, i64>,
+) -> crate::ast::Dimension {
+    match dim {
+        crate::ast::Dimension::Named(name, _) => match constants.get(name) {
+            Some(sz) if *sz >= 0 => crate::ast::Dimension::Anonymous(*sz as usize),
+            _ => dim.clone(),
+        },
+        crate::ast::Dimension::Expression(expr, _) => {
+            if !dimension_expr_mentions(expr, constants) {
+                return dim.clone();
+            }
+            let folded = fold_dimension_expr(expr, constants);
+            match crate::analysis::gemm_shape::lit(&folded, constants) {
+                Some(value) if value >= 0 => crate::ast::Dimension::Anonymous(value as usize),
+                _ => crate::ast::Dimension::Expression(Box::new(folded), 0),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn dimension_expr_mentions(expr: &Expr, constants: &HashMap<String, i64>) -> bool {
+    match expr {
+        Expr::Identifier(name) => constants.contains_key(name),
+        Expr::BinaryOp(_, left, right) => {
+            dimension_expr_mentions(left, constants) || dimension_expr_mentions(right, constants)
+        }
+        Expr::UnaryOp(_, inner) => dimension_expr_mentions(inner, constants),
+        Expr::Cast(inner, _) => dimension_expr_mentions(inner, constants),
+        _ => false,
+    }
+}
+
+fn fold_dimension_expr(expr: &Expr, constants: &HashMap<String, i64>) -> Expr {
+    match expr {
+        Expr::Identifier(name) => match constants.get(name) {
+            Some(value) => Expr::Decimal(*value),
+            None => expr.clone(),
+        },
+        Expr::BinaryOp(kind, left, right) => Expr::BinaryOp(
+            *kind,
+            Box::new(fold_dimension_expr(left, constants)),
+            Box::new(fold_dimension_expr(right, constants)),
+        ),
+        Expr::UnaryOp(kind, inner) => {
+            Expr::UnaryOp(*kind, Box::new(fold_dimension_expr(inner, constants)))
+        }
+        Expr::Cast(inner, ty) => {
+            Expr::Cast(Box::new(fold_dimension_expr(inner, constants)), ty.clone())
+        }
+        other => other.clone(),
+    }
+}
+
 pub(crate) fn substitute_type(ty: &Type, subst: &HashMap<String, Type>) -> Type {
     match ty {
         Type::Custom(n) => subst.get(n).cloned().unwrap_or_else(|| ty.clone()),
@@ -11119,21 +11221,19 @@ pub(crate) fn substitute_type(ty: &Type, subst: &HashMap<String, Type>) -> Type 
             let new_args = args.iter().map(|a| substitute_type(a, subst)).collect();
             Type::Applied(n.clone(), new_args)
         }
-        Type::Vector(inner, dims) => Type::Vector(
-            Box::new(substitute_type(inner, subst)),
-            dims.iter()
-                .map(|d| match d {
-                    // 2026-07-31 (A8): a Named dimension whose name maps to a
-                    // size arg becomes an Anonymous dimension (`T[N]` with N=8 →
-                    // `Int[8]`).
-                    crate::ast::Dimension::Named(n, _) => match subst.get(n) {
-                        Some(Type::Number(sz)) => crate::ast::Dimension::Anonymous(*sz as usize),
-                        _ => d.clone(),
-                    },
-                    _ => d.clone(),
-                })
-                .collect(),
-        ),
+        Type::Vector(inner, dims) => {
+            // 2026-07-31 (A8) / 2026-12-19 (#317): a Named or expression
+            // dimension whose identifiers map to numeric substitutes becomes
+            // a concrete Anonymous extent (`T[N]` with N=8 → `Int[8]`,
+            // `T[N * 2]` with N=4 → `Int[8]`).
+            let constants = numeric_subst_constants(subst);
+            Type::Vector(
+                Box::new(substitute_type(inner, subst)),
+                dims.iter()
+                    .map(|d| substitute_dimension(d, &constants))
+                    .collect(),
+            )
+        }
         // 2026-08-12 (slice 4, wasm32 maze): Ptr must descend — `Ptr<T>` with
         // {T: Int} → `Ptr<Int>`. The mono substitution (ensure_mono) builds
         // `ListBuffer<Int>`'s struct fields; without this, `inner.data`
@@ -11160,9 +11260,9 @@ fn type_byte_size(ty: &Type) -> u64 {
             let elem_size = type_byte_size(inner);
             let count: u64 = dims
                 .iter()
-                .map(|d| match d {
-                    crate::ast::Dimension::Anonymous(n) => *n as u64,
-                    _ => 1,
+                .map(|d| match d.extent() {
+                    0 => 1,
+                    n => n as u64,
                 })
                 .product();
             elem_size * count

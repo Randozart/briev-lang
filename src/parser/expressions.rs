@@ -1596,7 +1596,11 @@ impl<'a> Parser<'a> {
         if matches!(next_tok, Token::RBrace | Token::Spec) {
             return true;
         }
-        let next_is_ident = matches!(next_tok, Token::Identifier(_));
+        // 2026-12-19 (#316): `reg` is a contextual keyword and can be the
+        // first field in a struct literal (`T { reg: 1 }`). It is still only
+        // a struct literal when followed by `:` or `,`, so `reg let ...`
+        // blocks keep their existing interpretation.
+        let next_is_ident = matches!(next_tok, Token::Identifier(_) | Token::Spec | Token::Reg);
         if !next_is_ident {
             return false;
         }

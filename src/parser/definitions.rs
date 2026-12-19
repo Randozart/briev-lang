@@ -3099,7 +3099,10 @@ impl<'a> Parser<'a> {
     /// Parse optional output type: -> Type
     fn parse_output_type(&mut self) -> Result<Option<OutputType>, SyntaxError> {
         if self.eat(&Token::Arrow) {
-            let ty = self.parse_type()?;
+            // 2026-12-19 (#317): an ungrouped bracket expression after the
+            // return head remains a contract; formula array returns are
+            // grouped (`-> (Int[N * 2])`).
+            let ty = self.parse_return_type_head()?;
             Ok(Some(OutputType::single(ty)))
         } else {
             Ok(None)
@@ -3506,8 +3509,8 @@ impl<'a> Parser<'a> {
         self.expect(Token::RParen)?;
         // expect '->'
         self.expect(Token::Arrow)?;
-        // parse return type
-        let ret_type = self.parse_type()?;
+        // parse return type (2026-12-19 #317: ungrouped brackets stay contracts)
+        let ret_type = self.parse_return_type_head()?;
         // 2026-08-05 (Phase 6): contracts are mandatory on asm declarations;
         // parse the [pre][post] pair before the body.
         let contract = self.parse_contract()?;
@@ -3580,7 +3583,8 @@ impl<'a> Parser<'a> {
             Type::void()
         } else {
             self.expect(Token::Arrow)?;
-            self.parse_type()?
+            // 2026-12-19 (#317): ungrouped brackets stay contracts.
+            self.parse_return_type_head()?
         };
         let contract = self.parse_contract()?;
         // Capture raw body text between { and } — preserve whitespace
@@ -5692,8 +5696,9 @@ impl<'a> Parser<'a> {
         // Parse the category: `proto C_String: String { ... }` — 2026-09-11
         // (fundamentals doctrine, Phase A): the BARE fundamental is the
         // protocol; the legacy `String` spelling is still accepted until the
-        // A4 deletion.
-        let category_type = self.parse_type()?;
+        // A4 deletion. The optional contract bracket follows the category, so
+        // keep the ungrouped-return bracket policy here (#317).
+        let category_type = self.parse_return_type_head()?;
         let category = match &category_type {
             Type::Custom(name)
                 if crate::type_universe::FUNDAMENTAL_TYPES.contains(&name.as_str()) =>
@@ -8075,10 +8080,50 @@ mod tests {
 
     #[test]
     fn test_non_integer_bracket_left_for_contract() {
-        // parse_type on `Int [b != 0]` must stop at `Int`, leaving the
-        // bracket for the contract parser (not "expected array size").
-        let ty = parse_type("Int [b != 0]").unwrap();
+        // 2026-12-19 (#317): the ungrouped return head must stop at `Int`,
+        // leaving `[b != 0]` for the contract parser. Ordinary type positions
+        // parse bracket formulas; return heads keep the contract reading.
+        let tokens = tokenize("Int [b != 0]").unwrap();
+        let mut p = Parser::new(tokens, "Int [b != 0]");
+        let ty = p.parse_return_type_head().unwrap();
         assert_eq!(ty, crate::ast::Type::int());
+    }
+
+    #[test]
+    fn rest_parameter_arity_bound_is_not_an_expression_dimension() {
+        // 2026-12-19 (#317): `...args: Int[<=6]` keeps its rest bound; the
+        // expression-dimension parser must leave `[<=…]` for parse_rest_bound.
+        let d = parse_defn("defn sum(...args: Int[<=6]) -> Int { term 0; };").unwrap();
+        let variadic = d.variadic_param.expect("rest parameter");
+        assert_eq!(variadic.max, Some(6));
+    }
+
+    #[test]
+    fn formula_array_return_requires_grouped_type() {
+        // 2026-12-19 (#317): `-> Int[N * 2]` is an existing contract bracket;
+        // the grouped spelling carries a formula-sized array return type.
+        let ungrouped = parse_defn("defn f() -> Int[N * 2] { term 0; }").unwrap();
+        assert_eq!(
+            ungrouped.output_type,
+            Some(crate::ast::OutputType::Single(crate::ast::Type::int())),
+            "ungrouped bracket must stay a contract"
+        );
+        assert!(
+            !matches!(
+                ungrouped.contract.pre_condition,
+                crate::ast::Expr::Bool(true)
+            ),
+            "the bracket expression must remain the precondition"
+        );
+
+        let grouped = parse_defn("defn f() -> (Int[N * 2]) [true][true] { term 0; }").unwrap();
+        let Some(crate::ast::OutputType::Single(crate::ast::Type::Vector(_, dims))) =
+            grouped.output_type
+        else {
+            panic!("grouped formula return must parse as an array type");
+        };
+        assert_eq!(dims.len(), 1);
+        assert!(matches!(dims[0], crate::ast::Dimension::Expression(_, 0)));
     }
 
     // ── 2026-07-31 (Phase 3): Watchdog parsing ───────────────────

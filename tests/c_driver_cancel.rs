@@ -74,12 +74,12 @@ static void* canceller(void* arg) {
 
 int main(void) {
     g_st = __briev_init_state();
-    int64_t small = cancellable_sum(g_st, 100000);      // full, small
-    int64_t mid   = cancellable_sum(g_st, 1000000000);  // full reference
+    int64_t small = cancellable_sum(100000);      // full, small (stateless ABI)
+    int64_t mid   = cancellable_sum(1000000000);  // full reference
     __briev_clear_cancel(g_st);
     pthread_t th;
     pthread_create(&th, NULL, canceller, NULL);
-    int64_t partial = cancellable_sum(g_st, 2000000000LL); // stops early (~20ms)
+    int64_t partial = cancellable_sum(2000000000LL); // stops early (~20ms)
     pthread_join(th, NULL);
     printf("small:%ld\n", small);
     printf("mid:%ld\n", mid);

@@ -228,8 +228,8 @@ fn state_arrays(items: &[TopLevel]) -> HashMap<String, (Type, i64)> {
             _ => continue,
         };
         if let Type::Vector(elem, dims) = ty {
-            if let Some(Dimension::Anonymous(n)) = dims.first() {
-                out.insert(name, ((*elem).clone(), *n as i64));
+            if let Some(n) = dims.first().and_then(|d| d.known_extent()) {
+                out.insert(name, ((*elem).clone(), n as i64));
             }
         }
     }

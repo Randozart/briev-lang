@@ -226,13 +226,7 @@ fn collect_array_decls(items: &[TopLevel]) -> ArrayMap {
         let crate::ast::Type::Vector(_, dims) = ty else {
             continue;
         };
-        let depth = dims
-            .first()
-            .map(|d| match d {
-                crate::ast::Dimension::Anonymous(c) => *c,
-                crate::ast::Dimension::Named(_, _) => 0,
-            })
-            .unwrap_or(0);
+        let depth = dims.first().map(|d| d.extent()).unwrap_or(0);
         let hint = modifiers
             .iter()
             .find_map(|a| MemHint::from_annotation(&a.name))

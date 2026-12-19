@@ -1996,6 +1996,7 @@ fn revalidate_late_stage_checks(
         ctx.elaborated_software_hold,
     )?;
     briev_compiler::pipeline::resolve_array_extents(items);
+    briev_compiler::pipeline::validate_array_extents(items)?;
     let mut refreshed = TypeUniverse::new();
     briev_compiler::backend::register_types::register_typedefs(
         items,

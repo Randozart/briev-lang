@@ -3,7 +3,7 @@
 // Flat code: each function is max 2 levels of nesting.
 
 use super::helpers::Parser;
-use crate::ast::{BitRange, Dimension, Type};
+use crate::ast::{BitRange, Dimension, Expr, Type};
 use crate::errors::SyntaxError;
 use crate::lexer::Token;
 
@@ -12,12 +12,31 @@ impl<'a> Parser<'a> {
     /// 2026-07-16: Bits-thesis — all type names are Token::Identifier.
     /// Dispatch on identifier string, not token variant.
     pub fn parse_type(&mut self) -> Result<Type, SyntaxError> {
+        self.parse_type_with_dimension_expressions(true)
+    }
+
+    /// 2026-12-19 (#317): parse the head of an ungrouped return type.
+    ///
+    /// A bracket expression immediately after the head (`-> Int[N * 2]`) is
+    /// an existing contract bracket, not an array extent. Formula-sized array
+    /// returns use the grouped type syntax: `-> (Int[N * 2])`.
+    pub(crate) fn parse_return_type_head(&mut self) -> Result<Type, SyntaxError> {
+        self.parse_type_with_dimension_expressions(false)
+    }
+
+    fn parse_type_with_dimension_expressions(
+        &mut self,
+        allow_expr_dims: bool,
+    ) -> Result<Type, SyntaxError> {
         // 2026-12-18 (#274): `&T` is a mutable pointer type; `&T[N]` is a
         // fixed-length slice sugar over `Slice<T>`. The same `&` already
         // appears in expression position for address-of, so type position is
         // the only place this prefix can occur.
         if self.eat(&Token::Ampersand) {
-            let inner = self.parse_type()?;
+            // The inner head shares this level's bracket policy: an ungrouped
+            // `-> &Int[N * 2]` stays pointer-return-plus-contract, while the
+            // grouped `-> (&Int[N * 2])` carries a fixed-slice extent.
+            let inner = self.parse_type_with_dimension_expressions(allow_expr_dims)?;
             return Ok(ampersand_type(inner));
         }
         // 2026-08-22 (Phase 5, SPEC §8.6): `dyn TraitName` — a trait object.
@@ -76,7 +95,7 @@ impl<'a> Parser<'a> {
                     _ => {
                         // Unknown name — delegate to parse_named_type_body
                         // (handles Ptr<T>, Foo<T>, .ext suffixes, Custom types)
-                        let ty = self.parse_named_type_body(&name)?;
+                        let ty = self.parse_named_type_body(&name, allow_expr_dims)?;
                         return Ok(ty);
                     }
                 }
@@ -109,8 +128,10 @@ impl<'a> Parser<'a> {
                     "UInt" => Type::Custom("UInt".into()),
                     _ => Type::bool_(),
                 };
-                return self
-                    .parse_array_suffix(Type::Constrained(Box::new(base_ty), BitRange::Single(w)));
+                return self.parse_array_suffix(
+                    Type::Constrained(Box::new(base_ty), BitRange::Single(w)),
+                    allow_expr_dims,
+                );
             }
         }
         // 2026-09-11 (fundamentals doctrine, Phase A): `Float<Posit>` /
@@ -125,10 +146,10 @@ impl<'a> Parser<'a> {
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' after the protocol variant");
                 }
-                return self.parse_array_suffix(Type::Applied(
-                    prim_name.to_string(),
-                    vec![Type::Custom(variant)],
-                ));
+                return self.parse_array_suffix(
+                    Type::Applied(prim_name.to_string(), vec![Type::Custom(variant)]),
+                    allow_expr_dims,
+                );
             }
         }
         // 2026-08-05 (Phase 3): free-form dot-extension type suffixes
@@ -171,48 +192,8 @@ impl<'a> Parser<'a> {
             return Ok(Type::IndexIn(coll, Box::new(Type::Custom("UInt".into()))));
         }
         let mut dims: Vec<Dimension> = Vec::new();
-        while self.check(&Token::LBracket) {
-            if matches!(self.peek_next(), Some(Token::Integer(_))) {
-                self.pos += 1; // consume LBracket
-                let size = match self.peek() {
-                    Some(&Token::Integer(n)) => {
-                        self.pos += 1;
-                        n as usize
-                    }
-                    _ => {
-                        return self.error_at_current("expected array size (integer)");
-                    }
-                };
-                self.expect(Token::RBracket)?;
-                dims.push(Dimension::Anonymous(size));
-            } else if let Some(Token::Identifier(_)) = self.peek_next() {
-                let after_ident = self.tokens.get(self.pos + 2).map(|(t, _)| t);
-                if matches!(after_ident, Some(Token::RBracket)) {
-                    // 2026-08-01 (Phase 2): `Type[#]` (from `-> Int [#]`) is
-                    // the removed entry-point marker, NOT a named array
-                    // dimension. Reject it with the same clear error as
-                    // parse_contract so `defn main() -> Int [#]` fails loudly
-                    // instead of producing `Int[#]` (a named dimension "#").
-                    if let Some(Token::Identifier(ident)) = self.peek_next() {
-                        if ident == "#" {
-                            return Err(crate::errors::SyntaxError::InvalidStatement {
-                                reason: "'[#]' entry-point syntax removed — use the entry!/args! \
-                                         macros (Phase 3) or write an explicit contract"
-                                    .to_string(),
-                                span: self.current_span(),
-                            });
-                        }
-                    }
-                    self.pos += 1; // consume LBracket
-                    let name = self.expect_identifier()?;
-                    self.expect(Token::RBracket)?;
-                    dims.push(Dimension::Named(name, 0));
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
+        while let Some(dim) = self.try_parse_array_dimension(allow_expr_dims)? {
+            dims.push(dim);
         }
         if !dims.is_empty() {
             // 2026-08-22 (Phase 3): a union of array members — `Int[4] | Float[8]`.
@@ -243,9 +224,13 @@ impl<'a> Parser<'a> {
     /// 2026-12-18 (#281): generic element spellings such as `Bit<8>[N]` and
     /// `Foo<T>[N]` reach this after the inner type has been consumed. Keeping
     /// one helper also prevents built-in and named element types from drifting.
-    fn parse_array_suffix(&mut self, inner: Type) -> Result<Type, SyntaxError> {
+    fn parse_array_suffix(
+        &mut self,
+        inner: Type,
+        allow_expr_dims: bool,
+    ) -> Result<Type, SyntaxError> {
         let mut dims: Vec<Dimension> = Vec::new();
-        while let Some(dim) = self.try_parse_array_dimension()? {
+        while let Some(dim) = self.try_parse_array_dimension(allow_expr_dims)? {
             dims.push(dim);
         }
         if dims.is_empty() {
@@ -255,13 +240,36 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse one non-greedy array suffix when the following bracket is an
-    /// integer size or a `[Name]` generic dimension; leave every other `[`
-    /// (a contract/type bracket) for its owning parser.
-    fn try_parse_array_dimension(&mut self) -> Result<Option<Dimension>, SyntaxError> {
+    /// Parse one array suffix.
+    ///
+    /// `allow_expr_dims` is true in every unambiguous type position: the
+    /// bracket content is parsed with the shared expression parser and
+    /// resolved as a compile-time extent. It is false only for the head of an
+    /// ungrouped return type, where an unrecognized bracket expression is an
+    /// existing contract (`-> Int [b != 0]`) and must stay one; a formula
+    /// return array is written `-> (Int[N * 2])`.
+    fn try_parse_array_dimension(
+        &mut self,
+        allow_expr_dims: bool,
+    ) -> Result<Option<Dimension>, SyntaxError> {
         if !self.check(&Token::LBracket) {
             return Ok(None);
         }
+        self.reject_removed_entry_bracket()?;
+        if allow_expr_dims {
+            // `[<=N]` / `[>=M, <=N]` is a variadic rest-arity bound, parsed by
+            // `parse_rest_bound` after the parameter's type. It is not an
+            // array expression dimension.
+            if matches!(self.peek_next(), Some(Token::Le) | Some(Token::Ge)) {
+                return Ok(None);
+            }
+            self.pos += 1; // consume LBracket
+            let expr = self.parse_expression()?;
+            self.expect(Token::RBracket)?;
+            return Ok(Some(dimension_from_expression(expr)));
+        }
+        // Ungrouped return-type head: keep the pre-#317 non-greedy lookahead
+        // so `[b != 0]` and `[N * 2]` remain contract brackets.
         match self.peek_next() {
             Some(Token::Integer(_)) => {
                 self.pos += 1;
@@ -289,8 +297,35 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// 2026-08-01 (Phase 2): `Type[#]` (from `-> Int [#]`) is the removed
+    /// entry-point marker, NOT a named array dimension. Reject it with the
+    /// same clear error as parse_contract so `defn main() -> Int [#]` fails
+    /// loudly instead of producing `Int[#]` (a named dimension "#").
+    fn reject_removed_entry_bracket(&mut self) -> Result<(), SyntaxError> {
+        if let Some(Token::Identifier(ident)) = self.peek_next() {
+            if ident == "#"
+                && matches!(
+                    self.tokens.get(self.pos + 2).map(|(t, _)| t),
+                    Some(Token::RBracket)
+                )
+            {
+                return Err(crate::errors::SyntaxError::InvalidStatement {
+                    reason: "'[#]' entry-point syntax removed — use the entry!/args! \
+                             macros (Phase 3) or write an explicit contract"
+                        .to_string(),
+                    span: self.current_span(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Parse a named type, possibly with generic parameters or pointer prefix.
-    fn parse_named_type_body(&mut self, name: &str) -> Result<Type, SyntaxError> {
+    fn parse_named_type_body(
+        &mut self,
+        name: &str,
+        allow_expr_dims: bool,
+    ) -> Result<Type, SyntaxError> {
         // Bit<N> — numeric bit width, no annotation = flexible.
         // 2026-08-15 (fundamentals): `Bit<N>` is the canonical spelling (the
         // unified bit type); `Bits<N>` and `bits<N>` are accepted aliases so
@@ -308,9 +343,9 @@ impl<'a> Parser<'a> {
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' or '>>' in Bit<N>");
                 }
-                return self.parse_array_suffix(Type::Bits(bits));
+                return self.parse_array_suffix(Type::Bits(bits), allow_expr_dims);
             }
-            return self.parse_array_suffix(Type::Bits(0)); // flexible-width Bit
+            return self.parse_array_suffix(Type::Bits(0), allow_expr_dims); // flexible-width Bit
         }
 
         // Ptr<T> / Ptr<const T> handling. `const` is a contextual token in
@@ -324,13 +359,16 @@ impl<'a> Parser<'a> {
                 if !self.eat_type_close() {
                     return self.error_at_current("expected '>' or '>>' in Ptr<T>");
                 }
-                return self.parse_array_suffix(if is_const {
-                    Type::ptr_const(inner)
-                } else {
-                    Type::ptr(inner)
-                });
+                return self.parse_array_suffix(
+                    if is_const {
+                        Type::ptr_const(inner)
+                    } else {
+                        Type::ptr(inner)
+                    },
+                    allow_expr_dims,
+                );
             }
-            return self.parse_array_suffix(Type::ptr(Type::bits(8)));
+            return self.parse_array_suffix(Type::ptr(Type::bits(8)), allow_expr_dims);
         }
 
         // Slice<T> is a structural compiler type (pointer + element count).
@@ -366,14 +404,14 @@ impl<'a> Parser<'a> {
             if !self.eat_type_close() {
                 return self.error_at_current("expected '>' or '>>' to close generic type");
             }
-            return self.parse_array_suffix(Type::Applied(name.to_string(), args));
+            return self.parse_array_suffix(Type::Applied(name.to_string(), args), allow_expr_dims);
         }
 
         // Plain custom arrays and generic element arrays share one suffix
         // rule (2026-12-18 #281): `MyStruct[1024]` and `Bit<8>[1024]` both
         // accumulate the same multi-dimensional suffix, while a following
         // contract bracket stays untouched by the non-greedy lookahead.
-        self.parse_array_suffix(Type::Custom(name.to_string()))
+        self.parse_array_suffix(Type::Custom(name.to_string()), allow_expr_dims)
     }
 
     /// Parse a function/callback type: `fn(Int) -> Int` (or `fn(Int)` → void).
@@ -579,6 +617,26 @@ mod tests {
     }
 
     #[test]
+    fn formula_array_dimensions_parse_with_shared_expression_ast() {
+        // 2026-12-19 (#317): arithmetic extent formulas use the ordinary
+        // expression parser and stay unresolved until the frontend folds
+        // them against `const` declarations.
+        for src in ["Int[2 + 2]", "Int[N * 2]", "Int[(N + 1) * 2]"] {
+            let t = parse_type_str(src);
+            let Type::Vector(inner, dims) = t else {
+                panic!("{src}: expected a vector, got {t:?}");
+            };
+            assert!(matches!(*inner, Type::Custom(ref n) if n == "Int"));
+            assert_eq!(dims.len(), 1, "{src}");
+            assert!(
+                matches!(dims[0], Dimension::Expression(_, 0)),
+                "{src}: expected an unresolved expression dimension, got {:?}",
+                dims[0]
+            );
+        }
+    }
+
+    #[test]
     fn multi_dim_array_named_dims() {
         // A generic base accumulates named dims too (`T[Rows][Cols]`).
         let t = parse_type_str("T[Rows][Cols]");
@@ -673,16 +731,29 @@ mod index_type_parse_tests {
     }
 }
 
+/// 2026-12-19 (#317): classify a parsed bracket expression into the compact
+/// dimension forms the rest of the compiler already consumes. Compound
+/// expressions stay as source so a later constant edit can re-evaluate them.
+fn dimension_from_expression(expr: Expr) -> Dimension {
+    match expr {
+        Expr::Decimal(n) if n >= 0 && usize::try_from(n).is_ok() => {
+            Dimension::Anonymous(n as usize)
+        }
+        Expr::Identifier(name) => Dimension::Named(name, 0),
+        other => Dimension::Expression(Box::new(other), 0),
+    }
+}
+
 /// Map `&T` / `&T[N]` from type position to the structural pointer/slice type.
 /// Kept free so every parser entry point that parses a type prefix gets the
 /// same desugaring.
 fn ampersand_type(inner: Type) -> Type {
     match inner {
         Type::Vector(element, dims) if !dims.is_empty() => {
-            let len = match dims[0] {
-                Dimension::Anonymous(n) => Some(n),
-                Dimension::Named(_, n) if n > 0 => Some(n),
-                Dimension::Named(_, _) => None,
+            let len = match &dims[0] {
+                Dimension::Anonymous(n) => Some(*n),
+                Dimension::Named(_, n) | Dimension::Expression(_, n) if *n > 0 => Some(*n),
+                Dimension::Named(_, _) | Dimension::Expression(_, _) => None,
             };
             let elem = if dims.len() > 1 {
                 Type::Vector(element, dims[1..].to_vec())

@@ -3,12 +3,14 @@
 //!
 //! Mirror of `analysis::export_abi` (the AST implementation, still
 //! authoritative until corpus parity is proven). Same least-fixpoint semantics:
-//! a defn needs state iff its body (directly or transitively) touches a state
-//! field, a transaction, a state-carrying intrinsic, an `asm`/`bad` fn, an
-//! arrow assign, a spawn/await, or a stateful member reached by method call.
+//! a regular defn or callable txn needs state iff its body/contract (directly
+//! or transitively) touches a state field, a reactive node, a state-carrying
+//! intrinsic, an `asm`/`bad` fn, an arrow assign, a spawn/await, or a stateful
+//! member reached by method call. Reactive nodes always take `%state`.
 //!
-//! Keys match the AST index: bare defn names, `Type::member` for obj/impl
-//! members, bare names for trait defaults. Top-level `let`/`state` globals are
+//! Keys match the AST index: bare defn and callable-txn names,
+//! `Type::member` for obj/impl members, bare names for trait defaults.
+//! Top-level `let`/`state` globals are
 //! the state-leaf set (minus plain); constants are excluded at lowering.
 //!
 //! No consumer uses this yet; `tests/hir_needs_state_parity.rs` compares it to
@@ -59,15 +61,18 @@ fn index<'a>(
     let mut txns: HashSet<String> = HashSet::new();
     for c in &program.callables {
         match c.kind {
-            // Member transactions are reactor-threaded but are NOT indexed as
-            // fixpoint nodes by the AST (index_type_members indexes Definition
-            // members only), so mirror that.
-            HirCallableKind::Transaction | HirCallableKind::CompileTimeTxn if c.owner.is_none() => {
+            // Reactive nodes are reactor-threaded and always take `%state`.
+            // Callable txns share the body-dependent ABI with regular defns
+            // (issue #324), so they enter the same fixpoint.
+            HirCallableKind::Transaction if c.owner.is_none() => {
+                index_transaction(c, &mut regular, &mut txns);
+            }
+            // Compile-time callables are not runtime emitters; member txns are
+            // reactor-threaded but likewise not fixpoint nodes (mirrors AST
+            // `index_type_members`, which indexes Definition members only).
+            HirCallableKind::CompileTimeTxn if c.owner.is_none() => {
                 txns.insert(c.name.clone());
             }
-            // Compile-time callables are not runtime emitters and are not
-            // indexed by the AST analysis; member txns are reactor-threaded
-            // but likewise not fixpoint nodes.
             HirCallableKind::Transaction
             | HirCallableKind::CompileTimeTxn
             | HirCallableKind::CompileTimeDefn
@@ -94,6 +99,18 @@ fn index<'a>(
     (regular, txns, state_fields)
 }
 
+fn index_transaction<'a>(
+    c: &'a HirCallable,
+    regular: &mut HashMap<String, &'a HirCallable>,
+    txns: &mut HashSet<String>,
+) {
+    if c.is_reactive {
+        txns.insert(c.name.clone());
+    } else {
+        regular.insert(c.name.clone(), c);
+    }
+}
+
 /// `needs_state` for every defn (exported and regular).
 pub fn compute_defn_needs_state(
     program: &HirProgram,
@@ -111,6 +128,11 @@ pub fn compute_defn_needs_plain(
     plain: &HashSet<String>,
 ) -> HashMap<String, bool> {
     let (regular, _txns, _state_fields) = index(program, plain);
+    // Plain context is a defn-only ABI: callable txns do not carry `%plain`.
+    let regular: HashMap<String, &HirCallable> = regular
+        .into_iter()
+        .filter(|(_, c)| matches!(c.kind, HirCallableKind::Defn | HirCallableKind::MemberDefn))
+        .collect();
     let none: HashSet<String> = HashSet::new();
     fixpoint(&regular, &none, plain, &none, false)
 }
@@ -182,12 +204,35 @@ fn fixpoint_round(ctx: &FixCtx<'_>, with_locals: bool, needs: &mut HashMap<Strin
             locals: &locals,
             needs,
         };
-        if body_needs_state(&c.body.statements, &cctx) {
+        if callable_needs_state(c, &cctx, with_locals) {
             needs.insert(name.clone(), true);
             changed = true;
         }
     }
     changed
+}
+
+/// Body plus contract code: contracts are emitted in the callable's body and
+/// can reference machine state through their expressions.
+fn callable_needs_state(c: &HirCallable, ctx: &Ctx<'_>, include_contracts: bool) -> bool {
+    if body_needs_state(&c.body.statements, ctx) {
+        return true;
+    }
+    if !include_contracts {
+        return false;
+    }
+    let Some(contract) = &c.contract else {
+        return false;
+    };
+    expr_needs_state(&contract.pre, ctx)
+        || expr_needs_state(&contract.post, ctx)
+        || contract.watchdog.as_ref().is_some_and(|watchdog| {
+            expr_needs_state(&watchdog.condition, ctx)
+                || watchdog
+                    .fallback
+                    .as_ref()
+                    .is_some_and(|fallback| expr_needs_state(fallback, ctx))
+        })
 }
 
 /// Parameter names plus body let-bindings (when the pass tracks locals).
@@ -320,7 +365,8 @@ fn expr_needs_state(expr: &HirExpr, ctx: &Ctx<'_>) -> bool {
     }
 }
 
-/// Call leaf: state intrinsic, txn, always-stateful, or a stateful callee.
+/// Call leaf: state intrinsic, reactive txn, always-stateful, or a
+/// stateful callable (defn or callable txn).
 /// 2026-12-01 (#186): a free-function/UFCS call to an obj member
 /// (`put_u8(buf, val)` → `GrowBuf.put_u8`) is inlined like the dot form; when
 /// `callee` is not a top-level defn the member's union over types decides

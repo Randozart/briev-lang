@@ -2592,10 +2592,7 @@ impl<'a> FnLowerer<'a> {
             Type::Vector(inner, dims) => {
                 let elems: u32 = dims
                     .iter()
-                    .map(|d| match d {
-                        crate::ast::Dimension::Anonymous(n) => *n as u32,
-                        crate::ast::Dimension::Named(_, n) => *n as u32,
-                    })
+                    .map(|d| d.extent() as u32)
                     .product::<u32>()
                     .max(1);
                 Ok(builder.scalar_storage_bytes(inner)? * elems)
@@ -2762,10 +2759,7 @@ impl<'a> FnLowerer<'a> {
         }
         let elems: u32 = dims
             .iter()
-            .map(|d| match d {
-                crate::ast::Dimension::Anonymous(n) => *n as u32,
-                crate::ast::Dimension::Named(_, n) => *n as u32,
-            })
+            .map(|d| d.extent() as u32)
             .product::<u32>()
             .max(1);
         Ok(elems % 4 == 0)
@@ -2786,10 +2780,7 @@ impl<'a> FnLowerer<'a> {
         };
         let elems: u32 = dims
             .iter()
-            .map(|d| match d {
-                crate::ast::Dimension::Anonymous(n) => *n as u32,
-                crate::ast::Dimension::Named(_, n) => *n as u32,
-            })
+            .map(|d| d.extent() as u32)
             .product::<u32>()
             .max(1);
         let scalar = builder.lower_type(inner)?;
@@ -2816,10 +2807,7 @@ impl<'a> FnLowerer<'a> {
         };
         let elems: u32 = dims
             .iter()
-            .map(|d| match d {
-                crate::ast::Dimension::Anonymous(n) => *n as u32,
-                crate::ast::Dimension::Named(_, n) => *n as u32,
-            })
+            .map(|d| d.extent() as u32)
             .product::<u32>()
             .max(1);
         if elems % width != 0 {
@@ -2844,10 +2832,7 @@ impl<'a> FnLowerer<'a> {
         };
         let elems: u32 = dims
             .iter()
-            .map(|d| match d {
-                crate::ast::Dimension::Anonymous(n) => *n as u32,
-                crate::ast::Dimension::Named(_, n) => *n as u32,
-            })
+            .map(|d| d.extent() as u32)
             .product::<u32>()
             .max(1);
         let scalar = builder.lower_type(inner)?;
@@ -3625,6 +3610,12 @@ mod __collect {
                 .map(|d| match d {
                     crate::ast::Dimension::Named(name, n) if *n == 0 => {
                         crate::ast::Dimension::Named(name.clone(), *consts.get(name).unwrap_or(&0))
+                    }
+                    crate::ast::Dimension::Expression(expr, n) if *n == 0 => {
+                        let value = crate::analysis::gemm_shape::lit(expr, &consts_map)
+                            .and_then(|v| usize::try_from(v).ok())
+                            .unwrap_or(0);
+                        crate::ast::Dimension::Expression(expr.clone(), value)
                     }
                     other => other.clone(),
                 })

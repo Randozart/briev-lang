@@ -261,10 +261,7 @@ pub fn ssbo_layout(
             Type::Vector(inner, dims) => {
                 let elems: u64 = dims
                     .iter()
-                    .map(|d| match d {
-                        crate::ast::Dimension::Anonymous(n) => *n as u64,
-                        crate::ast::Dimension::Named(_, n) => *n as u64,
-                    })
+                    .map(|d| d.extent() as u64)
                     .product::<u64>()
                     .max(1);
                 let e = sb.scalar_storage_bytes(inner.as_ref())?;

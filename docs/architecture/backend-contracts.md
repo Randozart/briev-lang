@@ -90,9 +90,9 @@ Hard-won in this effort; each one corresponds to a real defect class.
 >
 > | Law | Failure it prevents |
 > |-----|---------------------|
-> | A defn emitted WITHOUT `%state` (needs_state fixpoint = false) never references `%State` — `emit_arena_alloc` falls back to `@malloc` while `fun.stateless_body` is set (set/cleared by `emit_definition`) | clang "use of undefined value '%state'" — arena lowering (string concat, Alloc#) inside `define @f(i64 …)` (arena_churn/digits_of_int) |
+> | A defn or callable `txn` emitted WITHOUT `%state` (needs_state fixpoint = false) never references `%State` — `emit_arena_alloc` falls back to `@malloc` while `fun.stateless_body` is set (set/cleared by `emit_definition` and `emit_callable_txn`) | clang "use of undefined value '%state'" — arena lowering (string concat, Alloc#) inside `define @f(i64 …)` (arena_churn/digits_of_int) |
 > | Alloc# strategy gates that choose Arena (`arena_ptr_idx`, analysis strategy, explicit `Arena`) require `!stateless_body`; stateless falls back to malloc/alloca and bookkeeps **Malloc** | Arena bookkeeping on a malloc'd pointer → Free# skips `@free` → leak |
-> | The arena-fields-in-%State decision (`needs_arena`/`arena_ptr_idx`) is program-wide; the stateless-vs-stateful decision is per-body — emission must honor BOTH, never infer one from the other | The AST fixpoint runs before arena lowering exists; inferring "arena fields ⇒ has %state" reintroduces %state into stateless signatures |
+> | The arena-fields-in-%State decision (`needs_arena`/`arena_ptr_idx`) is program-wide; the stateless-vs-stateful decision is per-body — emission must honor BOTH, never infer one from the other. `compute_export_needs_state_with_arena` feeds the same arena set to export ABI and body emission. | The AST fixpoint runs before arena lowering exists; inferring "arena fields ⇒ has %state" reintroduces %state into stateless signatures, while omitting arena leaves a stateless wrapper calling a stateful callee |
 >
 > **2026-09-24 (name shadowing).** Name-resolution law: a LOCAL binding
 > (defn/txn param or `let` register — `fun.let_bindings`) SHADOWS a

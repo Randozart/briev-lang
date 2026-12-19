@@ -23,7 +23,9 @@
 //     node (the "helper node" path — CLI-addressable defns become subcommands).
 //   - helper names `__entry_<cmd>_done` / `arg_<flag>` are compiler-reserved;
 //     a collision with an existing top-level binding is a compile error.
-//   - the plugin ensures `import "std/cli.bv"` exists (like the prelude).
+//   - expansions call helpers from std/cli.bv; prelude-native supplies that
+//     module on normal builds (or the user imports it explicitly when the
+//     prelude is disabled). This plugin never injects stdlib imports itself.
 
 use crate::ast::{Expr, StageKind, Statement, TopLevel, Type};
 use crate::plugin::Plugin;
@@ -100,34 +102,8 @@ fn collect_existing(program: &[TopLevel]) -> HashSet<String> {
     names
 }
 
-/// Whether the program already imports std/cli.bv.
-fn has_cli_import(program: &[TopLevel]) -> bool {
-    program.iter().any(|item| {
-        if let TopLevel::Import(imp) = item {
-            imp.path().ends_with("std/cli.bv")
-        } else {
-            false
-        }
-    })
-}
-
 fn resolve_entries(program: &mut Vec<TopLevel>) -> Result<(), String> {
     let existing = collect_existing(program);
-
-    // 2026-10-12: the cli.bv import is injected UNCONDITIONALLY — it is the
-    // PRELUDE ANCHOR. prelude-native's injection branches on `Tag$("import")`
-    // matching; a unit with no user import and no txn (a bare `defn` file)
-    // would otherwise get NO stdlib family at all (walker2-probe lesson: the
-    // defn-only conformance corpus lost collections/cast_lanes/env and fell
-    // to the Int fallback). cli.bv is deliberately import-free (see its
-    // header: string.bv via cli.bv collided count_char_loop/len/to_string/
-    // ends_with across the stdlib), so the anchor drags in nothing else.
-    if !has_cli_import(program) {
-        program.insert(
-            0,
-            TopLevel::Import(crate::ast::Import::literal("std/cli.bv", vec![])),
-        );
-    }
 
     // First pass: collect entry!/args! intercepts per node so we can
     // dedupe entry guards (same command across nodes shares one done-flag).
@@ -914,11 +890,31 @@ mod tests {
             !debug.contains("entry_cmd() == \"build\" && Bool(true)"),
             "entry guard must not use [true]; got:\n{debug}"
         );
-        // Import injected.
+        // 2026-12-19 (#312): the native prelude, not the entry plugin, owns
+        // the std/cli.bv import. This keeps --no-std free of stdlib helpers.
         assert!(
-            debug.contains("std/cli.bv"),
-            "entry! must ensure std/cli.bv is imported; got:\n{debug}"
+            !debug.contains("std/cli.bv"),
+            "entry! must not inject std/cli.bv directly; got:\n{debug}"
         );
+    }
+
+    #[test]
+    fn test_entry_plugin_never_injects_stdlib_imports() {
+        for source in [
+            "defn answer() -> Int { term 42; };\nlet result: Int = answer();",
+            "node run [entry!(\"run\")][true] { term; };",
+            "let flag: Bool = false;\nnode run [args!(\"--flag\")][true] { term; };",
+        ] {
+            let mut program = parse(source);
+            resolve_entries(&mut program).unwrap();
+            let has_stdlib_import = program
+                .iter()
+                .any(|item| matches!(item, TopLevel::Import(_)));
+            assert!(
+                !has_stdlib_import,
+                "entry plugin must leave stdlib imports to the prelude: {program:?}"
+            );
+        }
     }
 
     #[test]

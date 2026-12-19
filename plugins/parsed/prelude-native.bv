@@ -4,14 +4,19 @@
 // family). NOT used by .abv (SPIR-V rejects Load#/Store#/SysCall#) or
 // .rbv (wasm has no write(2)) — those keep `prelude` and their own I/O
 // paths. .sbv uses prelude-hw.
-// Inserts all stdlib imports before the first user import in the file.
+// Inserts all stdlib imports before the first top-level item in the file.
 // Runs at $(Parsed) with highest priority so imports are available
 // before type checking.
 // 2026-12-14: Keep std/os/mem.bv opt-in like fs. Its transitive Result and
 // syscall exports collide in the shared root until imports are isolated.
 
 $(Parsed @ highest) {
-    let anchor = Tag$("import").First$();
+    // 2026-12-19 (#312): anchor on the first top-level item, not on an import
+    // injected by the entry plugin. The entry plugin no longer injects
+    // std/cli.bv into every unit (that made --no-std programs depend on
+    // fresh_string/str_to_int/str_to_float); All$() still loads the prelude for
+    // import-free roots of every shape (defn, let, node or txn).
+    let anchor = All$().First$();
     when anchor.Count$() > 0 {
         anchor.Before$().Insert$(
             Import$("std/types/bootstrap.bv"),
@@ -44,37 +49,12 @@ $(Parsed @ highest) {
             // into every unit collides on to_string with string_builder.bv.)
             Import$("std/cast_lanes.bv"),
             Import$("std/float_fmt.bv"),
-            Import$("std/asm.bv")
+            Import$("std/asm.bv"),
+            // 2026-12-19 (#312): cli.bv's entry_cmd/argv_* surface is stdlib.
+            // It used to be injected by EntryPlugin as a prelude anchor, which
+            // dragged fresh_string/str_to_int/str_to_float into --no-std
+            // programs. The prelude now owns this import; no-std omits it.
+            Import$("std/cli.bv")
         );
-    };
-    // 2026-07-21: No imports — insert before the first txn.
-    // 2026-07-23: Check Count$() before Before$() to avoid error on empty selection.
-    when anchor.Count$() == 0 {
-        let txn_anchor = Tag$("txn").First$();
-        when txn_anchor.Count$() > 0 {
-            txn_anchor.Before$().Insert$(
-                Import$("std/types/bootstrap.bv"),
-                // 2026-08-14 (slice-6 unblock): see the anchor branch note.
-                Import$("std/collections.bv"),
-                // 2026-10-06 (BUGS.md "List<T> + List<T> silently miscompiles"):
-                // `List + List` elaborates to a call to the stdlib `iter_chain`, so
-                // the concat operator resolves in every compilation unit without a
-                // user import. Dead defns are never emitted (defn-liveness), so this
-                // costs parse/typecheck time only, not binary size.
-                Import$("std/iterator.bv"),
-                    Import$("std/os/net.bv"),
-                Import$("std/os/signal.bv"),
-                Import$("std/os/ipc.bv"),
-                Import$("std/os/thread.bv"),
-                Import$("std/os/user.bv"),
-                Import$("std/os/atomic.bv"),
-                Import$("std/env.bv"),
-                Import$("std/io.bv"),
-                // 2026-09-09 (Family A): see the anchor branch note above.
-                Import$("std/cast_lanes.bv"),
-                Import$("std/float_fmt.bv"),
-                Import$("std/asm.bv")
-            );
-        };
     };
 };

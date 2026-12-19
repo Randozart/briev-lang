@@ -36,11 +36,9 @@ def main():
     briev = load(os.path.join(LIB_DIR, "librank.so"))
     ref = load(os.path.join(LIB_DIR, "librank_ref.so"))
 
-    # GLUE library ABI: __briev_init_state() -> handle; exports take it first
-    # when they need state (feature_hash does — it runs a runtime loop).
-    briev.__briev_init_state.restype = ctypes.c_void_p
-    st = briev.__briev_init_state()
-    briev.feature_hash.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64]
+    # GLUE library ABI: feature_hash calls a pure callable txn, so it uses
+    # the stateless export ABI (no BrievState* argument).
+    briev.feature_hash.argtypes = [ctypes.c_int64, ctypes.c_int64]
     briev.feature_hash.restype = ctypes.c_int64
     briev.add.argtypes = [ctypes.c_int64, ctypes.c_int64]
     briev.add.restype = ctypes.c_int64
@@ -52,7 +50,7 @@ def main():
 
     # Correctness first: same output on the same workload.
     seed = 42
-    bh = briev.feature_hash(st, count, seed)
+    bh = briev.feature_hash(count, seed)
     ch = ref.feature_hash_c(count, seed)
     if bh != ch:
         print(f"FATAL: output mismatch briev={bh} c={ch}")
@@ -70,7 +68,7 @@ def main():
         return statistics.median(times), statistics.mean(times)
 
     print(f"\nper-call latency over {iters} calls (feature_hash count={count}):")
-    bm, bmean = bench(briev.feature_hash, st, count, seed)
+    bm, bmean = bench(briev.feature_hash, count, seed)
     cm, cmean = bench(ref.feature_hash_c, count, seed)
     am, amean = bench(briev.add, 3, 4)
 
@@ -80,7 +78,7 @@ def main():
     ratio = cm / bm if bm else float("nan")
     print(f"\n  Briev vs C per-call overhead: {ratio:.2f}x (C faster when < 1)")
 
-    print("\nnote: the Briev/C gap is ctypes marshalling + state-arg overhead,"
+    print("\nnote: the Briev/C gap is ctypes marshalling overhead,"
           "\n      not the compute itself (identical output). The Rust LTO path"
           "\n      inlines the boundary — see examples/glue-host/rust-host.")
 

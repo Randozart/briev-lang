@@ -523,7 +523,8 @@ fn run_fmt(args: &[String]) -> Result<(), String> {
     let items = parser
         .parse_program()
         .map_err(|e| format!("parse failed: {}", e))?;
-    let formatted = briev_compiler::ast::format_program(&items);
+    let formatted = briev_compiler::formatter::format_program_with_comments(&items, &source)
+        .map_err(|e| format!("format failed: {}", e))?;
 
     if check {
         // Round-trip: reformat the formatted output and require a fixed point.
@@ -533,7 +534,9 @@ fn run_fmt(args: &[String]) -> Result<(), String> {
         let items2 = parser2
             .parse_program()
             .map_err(|e| format!("re-parse of formatted output failed: {}", e))?;
-        let reformatted = briev_compiler::ast::format_program(&items2);
+        let reformatted =
+            briev_compiler::formatter::format_program_with_comments(&items2, &formatted)
+                .map_err(|e| format!("re-format failed: {}", e))?;
         if formatted != reformatted {
             return Err(format!(
                 "formatting is not idempotent for '{}'\n--- first pass:\n{}\n--- second pass:\n{}",

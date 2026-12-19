@@ -132,11 +132,11 @@ Briev without loss of efficiency.
 ```python
 import ctypes
 lib = ctypes.CDLL("build/boundary.so")
-lib.__briev_init_state.restype = ctypes.c_void_p
-state = lib.__briev_init_state()
-lib.greet.argtypes = [ctypes.c_void_p, ctypes.c_int64]
+# boundary.bv's exports are pure: no BrievState* argument in their C ABI.
+lib.greet.argtypes = [ctypes.c_int64]
 lib.greet.restype = ctypes.c_int64
-print(ctypes.cast(lib.greet(state, ctypes.c_void_p(b"hello").value), ctypes.c_char_p).value.decode())
+ptr = lib.greet(ctypes.c_void_p(b"hello").value)
+print(ctypes.c_char_p(ptr).value.decode())
 ```
 
 The ~2µs/call is ctypes marshalling (identical for C through ctypes). The
@@ -186,7 +186,7 @@ export defn cancellable_sum(count: Int) -> Int {
 ```c
 pthread_t t;
 pthread_create(&t, NULL, canceller, NULL);   // canceller calls __briev_set_cancel(st, 1)
-int64_t partial = cancellable_sum(st, 2000000000);   // stops early
+int64_t partial = cancellable_sum(2000000000);   // stops early; sum_loop is a pure txn
 ```
 
 Polling is **explicit** (`CancelRequested#()` in the loop precondition) — the
