@@ -638,8 +638,14 @@ impl LlvmBackend {
         if source_category != "Data" || int_width(&self.llvm_type(source_ty)) != Some(64) {
             return None;
         }
-        let path = graph.find_path(&source_category, &source_variant, &target_category, &target_variant)?;
-        if !matches!(path.as_slice(), [step] if matches!(step.lane, crate::casting::graph::LaneKind::Bitcast)) {
+        let path = graph.find_path(
+            &source_category,
+            &source_variant,
+            &target_category,
+            &target_variant,
+        )?;
+        if !matches!(path.as_slice(), [step] if matches!(step.lane, crate::casting::graph::LaneKind::Bitcast))
+        {
             return None;
         }
         let bits = fp_width(llvm_ty)?;
@@ -667,9 +673,8 @@ impl LlvmBackend {
             Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => {
                 self.const_data_word(inner, fuel - 1).map(u64::wrapping_neg)
             }
-            Expr::BinaryOp(..) => {
-                crate::analysis::gemm_shape::lit(expr, &self.ctx.const_values).map(|word| word as u64)
-            }
+            Expr::BinaryOp(..) => crate::analysis::gemm_shape::lit(expr, &self.ctx.const_values)
+                .map(|word| word as u64),
             _ => None,
         }
     }
@@ -4411,7 +4416,9 @@ impl LlvmBackend {
         // 2026-12-14 (#226): a barrier restore after a recursive call blocks
         // LLVM tail elimination. Keep one suspension around the proven loop
         // until the backend can represent cleanup on a tail edge directly.
-        self.ctx.barrier_loops = analysis.reclamation.barriers
+        self.ctx.barrier_loops = analysis
+            .reclamation
+            .barriers
             .intersection(&tail_loop.defns)
             .cloned()
             .collect();
@@ -5173,7 +5180,8 @@ impl LlvmBackend {
                 self.ctx.reactor_trace_node_ids.insert(name.clone(), next);
             }
         }
-        self.ctx.reactor_trace_node_count = self.ctx.reactor_trace_node_ids.len() as reactor_trace::TraceWord;
+        self.ctx.reactor_trace_node_count =
+            self.ctx.reactor_trace_node_ids.len() as reactor_trace::TraceWord;
 
         // 2026-10-26: structural `obj`/TypeDef sizes are first cached while
         // their fields are registered in declaration order. A field whose own
@@ -8504,7 +8512,12 @@ impl LlvmBackend {
         let r = self.fun.gen_reg();
         match llvm_ty.as_str() {
             "ptr" => {
-                writeln!(out, "{}{} = ptrtoint ptr {} to {BOXED_WORD}", indent, r, reg.name).ok();
+                writeln!(
+                    out,
+                    "{}{} = ptrtoint ptr {} to {BOXED_WORD}",
+                    indent, r, reg.name
+                )
+                .ok();
             }
             "float" => {
                 let bits = self.fun.gen_reg();
@@ -8517,7 +8530,12 @@ impl LlvmBackend {
                 writeln!(out, "{}{} = zext i32 {} to {BOXED_WORD}", indent, r, bits).ok();
             }
             "double" => {
-                writeln!(out, "{}{} = bitcast double {} to {BOXED_WORD}", indent, r, reg.name).ok();
+                writeln!(
+                    out,
+                    "{}{} = bitcast double {} to {BOXED_WORD}",
+                    indent, r, reg.name
+                )
+                .ok();
             }
             _ => {
                 writeln!(

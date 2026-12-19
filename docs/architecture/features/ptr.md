@@ -257,7 +257,8 @@ remaining coverage work (see the open-work backlog).
 
 | Intrinsic | Signature | Description |
 |---|---|---|
-| `VolatileLoad#` | `(Ptr<T>) -> T` | Volatile read from an address through a typed pointer (pointee drives width; raw i64 addresses use `Load#`) |
+| `Load#` | `(Ptr<T>) -> T` (typed), `(Int[, width]) -> Int` (raw) | Typed read over `Ptr<T>`/`Ptr<const T>`; raw addresses and explicit width remain unsigned byte loads |
+| `VolatileLoad#` | `(Ptr<T>) -> T` | Volatile read from an address through a typed pointer (pointee drives width; raw i64 addresses use `Load#` with explicit width or an Int address) |
 | `VolatileStore#` | `(Ptr<T>, T) -> Bool` | Volatile write through a typed pointer; yields true (implemented 2026-08-27, plan Slice C) |
 | `__memcpy#` | `(Ptr, Ptr, Int) -> Bool` | Copy N bytes (non-overlapping) |
 | `__memcmp#` | `(Ptr, Ptr, Int) -> Int` | Compare N bytes; 0 = equal |

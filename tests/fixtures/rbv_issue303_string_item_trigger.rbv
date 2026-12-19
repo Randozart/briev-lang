@@ -1,0 +1,30 @@
+// Regression #303b: a String-valued b-each item trigger must marshal a
+// wasm string pointer into the transaction parameter, not a raw JS string.
+obj Row {
+    id: String;
+    ordinal: Int;
+};
+let rows: List<Row> = [];
+let picked: String = "";
+let count: Int = 0;
+defn makeRows() -> List<Row> {
+    let items: List<Row> = [];
+    items <- Row { id: "alpha", ordinal: 1 };
+    items <- Row { id: "beta", ordinal: 2 };
+    term items;
+};
+txn init [count == 0][count == 2] {
+    rows = makeRows();
+    count = rows::Length;
+    term;
+};
+txn pickText(value: String) [picked != value][picked == value] {
+    picked = value;
+    term;
+};
+<view>
+<main b-window:load="init">
+<div b-each:row="rows" b-key="row.id"><button class="pick-row" b-on:click="pickText(row.id)" b-text="row.id">x</button></div>
+<p id="picked" b-text="picked"></p>
+</main>
+</view>

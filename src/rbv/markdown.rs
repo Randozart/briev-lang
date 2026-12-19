@@ -106,9 +106,7 @@ impl MarkdownContext {
                 .get(marker_id)
                 .ok_or_else(|| "internal b-markdown placeholder has no include".to_string())?;
             let rendered_include = render_include(include, output_dir)?;
-            if let Some(id) =
-                claim_heading_ids(&mut page_ids, &rendered_include.heading_ids)
-            {
+            if let Some(id) = claim_heading_ids(&mut page_ids, &rendered_include.heading_ids) {
                 return Err(format!(
                     "{}:{}:{}: b-markdown include '{}': duplicate heading anchor '{}'; \
                      add a distinct b-markdown-prefix to each repeated include or rename the heading",
@@ -167,8 +165,7 @@ impl MarkdownContext {
             out.push_str(open_tag);
             return Ok(open_end);
         }
-        let (next, protected) =
-            self.protect_markdown_tag(html, tag_start, origin, &parsed)?;
+        let (next, protected) = self.protect_markdown_tag(html, tag_start, origin, &parsed)?;
         out.push_str(&protected);
         Ok(next)
     }
@@ -441,10 +438,7 @@ fn scan_tag_name(tag: &str) -> Result<usize, &'static str> {
     Ok(i)
 }
 
-fn parse_one_attribute(
-    tag: &str,
-    at: usize,
-) -> Result<(ParsedAttr, usize), &'static str> {
+fn parse_one_attribute(tag: &str, at: usize) -> Result<(ParsedAttr, usize), &'static str> {
     let bytes = tag.as_bytes();
     let mut name_end = at;
     while name_end < bytes.len()
@@ -1252,7 +1246,10 @@ mod tests {
             .unwrap();
         let err = context.render_pending(&protected, dir.path()).unwrap_err();
         assert!(err.contains("page.rbv:6:3"), "{err}");
-        assert!(err.contains("heading fragment '#missing' was not found"), "{err}");
+        assert!(
+            err.contains("heading fragment '#missing' was not found"),
+            "{err}"
+        );
 
         let mut context = MarkdownContext::new();
         let protected = context

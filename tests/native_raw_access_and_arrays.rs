@@ -35,7 +35,7 @@ defn main() [true][term >= 0] -> Int {
     Store#(PtrAdd#(p, 9), 99, 1);
     println!(load_at(at, width));
     store_at(at, -1, width);
-    println!(Load#(at));
+    println!(Load#(at as Int));
     println!(Load#(PtrAdd#(p, 9), 1));
     Free#(p);
     term 0;

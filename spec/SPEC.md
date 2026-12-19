@@ -35,8 +35,9 @@ work with Briev values. A read observes the current value and an assignment
 updates it. The compiler may use memory, registers, or another representation
 that preserves observable behavior and explicit constraints.
 
-Use `Load#` and `Store#` for operations that need a byte address and width,
-such as access to a foreign buffer with a specified layout. For ordinary
+Use typed reads and assignments for Briev values; a one-argument `Load#` over
+a typed `Ptr<T>` reads a `T`. Use `Load#`/`Store#` with a raw byte address and
+width for operations that need a foreign buffer layout. For ordinary
 memory, the compiler may forward a stored value to a later read or remove
 an overwritten store when proven address, width, overlap and alias facts
 allow it. Preserve runtime width checks and the separate guarantees of
@@ -696,7 +697,7 @@ literal is the value; the suffix selects the conversion (`mA` divides by
 1000). Bare numerics stay valid everywhere a suffixed form is.
 
 ```briev
-async node powered
+txn powered
     [j1.p1.voltage == r1.a.voltage
      && r1.b.voltage == d1.a.voltage
      && d1.k.voltage == j1.p2.voltage
@@ -705,9 +706,12 @@ async node powered
     [d1.a.current > 0.0 && d1.a.current <= 20mA];
 ```
 
-A semicolon ends a bodyless board contract. Read the first bracket as
-three connections and two supply voltages. The second bracket asks the
-solver to check the LED current. The component laws in
+A semicolon ends a bodyless board contract. On the electronics surface a
+bodyless `txn` is a proof-only declaration: it names the circuit and asks
+the solver to discharge its postcondition without introducing an executable
+body or an unfired-callable warning. Read the first bracket as three
+connections and two supply voltages. The second bracket asks the solver to
+check the LED current. The component laws in
 [the complete LED example](../examples/electronics/led_blinker.ebv)
 model a 1.8 V forward drop and 10 Ω dynamic resistance. The powered
 current is (3.3 − 1.8) / (330 + 10) A ≈ 4.4 mA. Lowering the upper
@@ -800,7 +804,20 @@ User-declared casing is advisory:
 
 Violations for user-defined names produce informational diagnostics or warnings, not errors.
 
-The names `sed`, `pvt`, and `reg` remain reserved for future language contracts.
+**Reserved identifiers.** The following words cannot be user-declared names:
+`accel`, `atomic`, `beginprogram`, `coll`, `halt`, `out`, `pack`, `pvt`,
+`sed`, `seq`, `spawn`, `trap`, `union`, and `vol`. Using one where a name is
+required reports the same reserved-keyword diagnostic: what the word means,
+that it cannot name a declaration, and the rename fix. `sed` and `pvt` are
+reserved for future file- and struct-private visibility contracts.
+
+`spec` and `reg` are contextual keywords, not reserved identifiers. `spec`
+introduces a physical-layout or component-metadata clause inside a declaration
+body (`spec Bits: 32;`), while `reg` is a `let`-array lowering modifier
+(`reg let values: Int[4]`). Both remain valid field, local, and parameter
+names where the grammar unambiguously expects an identifier (`spec: Int;` is a
+field, not metadata). The complete machine-readable keyword set and status
+values are available through `brievc vocab`.
 
 ### 4.2 Comments
 
@@ -963,9 +980,22 @@ import collections: <std/collections>;
 import { LocalName: ExportedName, OtherName } from "./module.bv";
 ```
 
-Conflicting unqualified imports are errors and must be resolved with a selective rename or an identical definition. Import order never changes meaning.
+Explicitly selected import names are the importer's public surface. Conflicting
+public imports are errors and must be resolved with a selective rename or an
+identical definition. Import order never changes meaning.
 
-There is no overloading: the unqualified namespace holds one declaration per name, across modules as well as within one. Two definitions of the same name with different signatures in one scope is a conflict, resolvable the same way as above.
+A module's unrequested dependency closure is private to that module. When a
+selected function or transaction calls a helper that was not selected by the
+importer, the helper receives a module-local identity rather than occupying
+the importer's public namespace. Identically named private helpers from two
+modules therefore coexist; each caller reaches its own helper, and two
+callers that pull the same origin declaration share that declaration. Local
+bindings and type parameters shadow a module-level name and are never rewritten.
+
+There is no overloading in the public namespace: one declaration per imported
+name, across modules as well as within one. Two public definitions of the same
+name with different signatures in one scope is a conflict, resolvable the same
+way as above.
 
 Glob imports are invalid.
 
@@ -2743,7 +2773,7 @@ intrinsic, all of which are exact rather than heuristic:
 | mask range | `x & M ∈ [0, M]` for literal `M >= 0` | the AND cannot set a bit above the mask |
 | masked-plus-offset | `(x & M) + n ∈ [n, M+n]` for `n >= 0` | interval translation |
 | literal-shift bounds | `1 << 24` folds to an exact word | pure-literal folding; out-of-range shifts and division by zero do **not** fold |
-| `Load#(addr, w)` | `∈ [0, 2^(8w)-1]` for literal `w` in `1..=3` | the backend emits `load i{8w}` then zero-extends (`emit_load`) |
+| explicit-width raw `Load#(addr, w)` | `∈ [0, 2^(8w)-1]` for literal `w` in `1..=3` | the backend emits `load i{8w}` then zero-extends (`emit_load`) |
 
 `Load#` stops at 3 bytes on purpose: at `w = 4` the load equals the word width
 on wasm32, so zero-extension is the identity and the value may read negative —
@@ -4848,12 +4878,19 @@ address to project). A lane that cannot lower one must reject the
 call with a remedy naming the alternative — never silently accept it, and never emit a
 call to a symbol nothing defines.
 
-`Load#(address[, width])` reads an unsigned integer from 1 to 8 bytes and
-returns it at the target's `Int` width. `Store#(address, value[, width])`
-writes that many low bytes. The optional `Int` width defaults to 8 and
-may be computed at runtime. Unsupported literal widths are compile errors.
-An unsupported runtime width fails before accessing memory. The address
-may be unaligned.
+`Load#` has a type-directed one-argument form and a raw byte-load form.
+`Load#(p)` where `p` has type `Ptr<T>` or `Ptr<const T>` reads one `T` and
+returns `T`; its width and alignment are derived from `T`, as for
+`VolatileLoad#`. `PtrAdd#` and `PtrSub#` preserve the pointer's pointee type,
+so `Load#(PtrAdd#(p, n))` is typed when `p` is a typed pointer. A one-argument
+call over a raw `Int` address (including `PtrAdd#` over raw-address
+arithmetic) is a raw unsigned byte load returning `Int` and defaults to 8
+bytes. Every explicit-width call `Load#(address, width)` uses that raw form,
+reads an unsigned integer from 1 to 8 bytes, and returns it at the target's
+`Int` width; the optional `Int` width may be computed at runtime. Unsupported
+literal widths are compile errors. An unsupported runtime width fails before
+accessing memory. Raw addresses may be unaligned. `Store#(address, value[,
+width])` writes that many low bytes.
 
 | Family | Intrinsics | Semantics |
 |---|---|---|
@@ -5575,6 +5612,7 @@ Canonical directives include:
 
 - `b-text`;
 - `b-show`;
+- `b-hide`;
 - `b-when`;
 - `b-style`;
 - `b-class`;
@@ -5594,6 +5632,11 @@ transaction. Both resolve their transaction through the same validity
 inference: an unknown directive is a warning, a non-existent transaction is a
 compile error (SRBV004/SRBV005), and the transaction's precondition is linted.
 The event name is not validated (the browser owns the event vocabulary).
+Event-handler arguments are marshalled from the target callable's Briev
+parameter types: `String`/`Blob` values become `[len][bytes]` pointers, booleans
+cross the numeric slot ABI, and numeric values stay numeric. This rule applies
+equally to top-level triggers and to per-item `b-each` triggers after the item
+expression is evaluated.
 
 The browser shim installs view bindings and event listeners before it
 initializes state. If startup misses `DOMContentLoaded` or `load`, the
@@ -5610,11 +5653,13 @@ semantics (the likely author intent, "each item reacts to a window event,"
 does not map to DOM reality). A per-item trigger uses `b-trigger:event`/
 `b-on:event`.
 
-`b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state.
+`b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state; `b-hide` is its inverse polarity. Both accept a bounded pure condition: a field, `field <op> <literal>`, a literal, `!condition`, or a conjunction of those terms with `&&`. Every referenced field is watched, so a conjunct changing updates visibility. Calls, ternaries, disjunction, and string concatenation remain compile errors, never silently dead DOM. `b-class`, `b-attr`, and `b-style` retain their existing single-field grammar.
 
 Dynamic repetition requires a stable `b-key` whenever children may be inserted, removed, or reordered.
 
-`b-each` renders over **any structurally iterable** value (§11.4): a type that
+`b-each` templates are bounded by the balanced matching close tag, including
+nested same-tag wrappers, so every sibling subtree and its item bindings are
+preserved. `b-each` renders over **any structurally iterable** value (§11.4): a type that
 provides the iteration operations — Tier 2 (`op Count`+`op At`), Tier 1
 (`op Iter`+`op Step`+`op IsEnd`+`op Current`), or a `String` operand (chars)
 — `List<T>`, `Stack<T>`, `HashMap<K,V>`, `String` (chars), vectors, or a

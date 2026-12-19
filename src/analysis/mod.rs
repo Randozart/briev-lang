@@ -35,9 +35,9 @@ pub mod gemm_shape;
 pub mod generic_specialization;
 pub mod global_lifetime;
 pub mod gpu_cost;
-pub mod gpu_write_proof;
 pub mod gpu_schedule;
 pub mod gpu_strategy;
+pub mod gpu_write_proof;
 pub mod hold_law;
 pub mod image_storage;
 pub mod inline_cost;
@@ -46,7 +46,6 @@ pub mod kernel_plan;
 pub mod layout_optimizer;
 pub mod licm;
 pub mod lifecycle;
-pub mod reactor_proof;
 pub mod loop_carried;
 pub mod loop_shape;
 pub mod modulo_partition;
@@ -56,19 +55,19 @@ pub mod node_decompose;
 pub mod parallel_loop;
 pub mod pgo;
 pub mod placement;
+pub mod pointer_safety;
 pub mod protocol;
 pub mod protocol_graph;
-pub mod pointer_safety;
 pub mod provenance;
 pub mod purity;
 pub mod range;
+pub mod reactor_proof;
 pub mod reclamation;
 pub mod region;
 // 2026-11-16 (per-worker arena plan, Part C): interprocedural resource-effect
 // summary consumed by the thread gate (observable sinks, transitive global
 // writes, arena need) so concurrency decisions see callee effects.
 pub mod obj_linear;
-pub mod strand;
 #[cfg(test)]
 mod obj_linear_tests;
 pub mod resource_effects;
@@ -79,6 +78,7 @@ pub mod soa_projection;
 pub mod soa_reorder;
 pub mod spawn_pool;
 pub mod storage_class;
+pub mod strand;
 pub mod strict;
 pub mod string_concat;
 pub mod struct_generator;
@@ -138,8 +138,8 @@ pub fn effective_txns<'a>(items: &'a [crate::ast::TopLevel]) -> Vec<&'a crate::a
     }
     out
 }
-pub mod enum_layout;
 pub mod coll_storage;
+pub mod enum_layout;
 pub mod enum_repr;
 pub mod object_repr;
 pub mod tail_carrier;

@@ -1,0 +1,30 @@
+// Regression #305: two sibling nested same-tag wrappers inside a b-each item
+// must both survive template extraction and retain their field bindings.
+obj Row {
+    id: String;
+    label: String;
+};
+let rows: List<Row> = [];
+let count: Int = 0;
+defn makeRows() -> List<Row> {
+    let items: List<Row> = [];
+    items <- Row { id: "alpha", label: "first" };
+    items <- Row { id: "beta", label: "second" };
+    term items;
+};
+txn init [count == 0][count == 3] {
+    rows = makeRows();
+    count = rows::Length + 1;
+    term;
+};
+<view>
+<main b-window:load="init">
+<div b-each:row="rows" b-key="row.id">
+    <div class="card">
+        <div class="name"><span b-text="row.id"></span></div>
+        <div class="desc"><span b-text="row.label"></span></div>
+    </div>
+</div>
+<p id="after-each" b-text="count">0</p>
+</main>
+</view>

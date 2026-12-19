@@ -153,7 +153,9 @@ pub(crate) fn explicit_boundary_error(program: &[TopLevel], index: usize) -> Opt
         return Some("`beginprogram` must precede the first executable script statement");
     }
     if !is_script_style(program, true) {
-        return Some("`beginprogram` requires a flat script. For a reactor, use a node with a `[beginprogram]` guard.");
+        return Some(
+            "`beginprogram` requires a flat script. For a reactor, use a node with a `[beginprogram]` guard.",
+        );
     }
     None
 }
@@ -182,9 +184,9 @@ fn take_script_body(program: &mut Vec<TopLevel>, start: usize) -> Vec<Statement>
 /// File-scope control spells a flat script explicitly. Otherwise, a file with
 /// function declarations keeps its initializers at module scope (#209).
 fn is_script_style(program: &[TopLevel], has_control: bool) -> bool {
-    let has_node_or_txn = program.iter().any(|item| {
-        matches!(item, TopLevel::Transaction(_) | TopLevel::SyncGroup { .. })
-    });
+    let has_node_or_txn = program
+        .iter()
+        .any(|item| matches!(item, TopLevel::Transaction(_) | TopLevel::SyncGroup { .. }));
     !has_node_or_txn
         && !has_explicit_entry(program)
         && (has_control || !program.iter().any(is_function_declaration))
@@ -288,7 +290,11 @@ mod tests {
                 "let state: Int = 0; defn {name}() -> Int {{ term state; }}"
             ));
             resolve_script(&mut program).unwrap();
-            assert!(program.iter().all(|item| !matches!(item, TopLevel::Transaction(_))));
+            assert!(
+                program
+                    .iter()
+                    .all(|item| !matches!(item, TopLevel::Transaction(_)))
+            );
             assert_eq!(program.len(), 2);
         }
     }

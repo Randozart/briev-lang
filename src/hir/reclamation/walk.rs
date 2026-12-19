@@ -377,11 +377,7 @@ pub(super) fn build_global_initializers(graph: &mut Graph) {
             }
         })
         .collect();
-    register_callable(
-        graph,
-        crate::analysis::reclamation::GLOBAL_INIT_OWNER,
-        0,
-    );
+    register_callable(graph, crate::analysis::reclamation::GLOBAL_INIT_OWNER, 0);
     body(
         graph,
         crate::analysis::reclamation::GLOBAL_INIT_OWNER,
@@ -1301,7 +1297,10 @@ impl Builder<'_> {
             .or_else(|| self.generic_result(callee, args))
             .or_else(|| {
                 let target = self.free_member_target(callee, args)?;
-                self.graph.return_types.get(&target).map(|result| result.ty.clone())
+                self.graph
+                    .return_types
+                    .get(&target)
+                    .map(|result| result.ty.clone())
             })
             .or_else(|| {
                 use crate::intrinsic_signatures::ReturnKind;
@@ -1583,19 +1582,19 @@ impl Builder<'_> {
         let HirExprKind::Literal(HirLiteral::Bytes(op)) = &arguments.first()?.kind else {
             return None;
         };
-        let Some(mask) = crate::analysis::reclamation::socket_effects::op_borrowing_rule(&String::from_utf8_lossy(op)) else {
+        let Some(mask) = crate::analysis::reclamation::socket_effects::op_borrowing_rule(
+            &String::from_utf8_lossy(op),
+        ) else {
             return None;
         };
         let buffers: Vec<Node> = arguments[1..]
             .iter()
             .map(|argument| self.expression(argument))
             .collect();
-        self.graph
-            .constraints
-            .push(Constraint::BorrowingSyscall {
-                args: buffers,
-                mask,
-            });
+        self.graph.constraints.push(Constraint::BorrowingSyscall {
+            args: buffers,
+            mask,
+        });
         Some(self.graph.unknown_value())
     }
 
@@ -1875,9 +1874,7 @@ impl Builder<'_> {
     }
 
     fn type_may_own_storage(&self, ty: &Type) -> bool {
-        if let Some(category) =
-            crate::type_universe::protocol_category(&self.graph.universe, ty)
-        {
+        if let Some(category) = crate::type_universe::protocol_category(&self.graph.universe, ty) {
             return !matches!(
                 category.as_str(),
                 "Int" | "UInt" | "Bool" | "Float" | "Char" | "Bit"
@@ -1957,7 +1954,9 @@ impl Builder<'_> {
             // but cannot transfer its record by exact address at return.
             "PtrAdd#" | "PtrSub#" => {
                 if let Some(base) = args.first() {
-                    self.graph.constraints.push(Constraint::InteriorAddress(*base, result));
+                    self.graph
+                        .constraints
+                        .push(Constraint::InteriorAddress(*base, result));
                 }
             }
             "Environ#" => {

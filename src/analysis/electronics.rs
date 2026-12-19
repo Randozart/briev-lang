@@ -24,7 +24,7 @@
 //! declared pins on declared instances.
 
 use crate::ast::{BinaryOpKind, Expr, Statement, TopLevel};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One component instance in the schematic.
 #[derive(Debug, Clone, PartialEq)]
@@ -116,6 +116,11 @@ pub struct ElectronicsNetlist {
     pub is_electronics: bool,
     /// Schematic facts per component type name.
     pub type_info: BTreeMap<String, TypeInfo>,
+    /// 2026-12-18 (#290): a top-level component instance names a type that
+    /// is not declared anywhere in the resolved program. Hard diagnostics:
+    /// the backend refuses to emit an empty board instead of silently
+    /// dropping the instance.
+    pub component_errors: Vec<String>,
     /// 2026-09-21 (E12): pin-class ascription failures — a pin names a
     /// class type that is not in scope. Hard diagnostics: the backend
     /// refuses to emit.
@@ -1109,6 +1114,86 @@ fn collect_data_tables<'a>(
         }
     }
     tables
+}
+
+/// 2026-12-18 (#290): diagnose a component instance whose constructor type
+/// is not declared at all. `collect_instances` deliberately keeps only
+/// pin-bearing types; before this gate, a missing stdlib import or a typo
+/// made every instance disappear and the electronics backend emitted a
+/// header-only BOM with an empty schematic. The check is structural — it
+/// compares the constructor/annotation name against declared type names and
+/// never special-cases a component catalog.
+fn collect_missing_component_errors(items: &[TopLevel]) -> Vec<String> {
+    let mut declared: BTreeSet<&str> = BTreeSet::new();
+    for item in items {
+        match item {
+            TopLevel::TypeDef(td) => {
+                declared.insert(td.name.as_str());
+            }
+            TopLevel::Obj(o) => {
+                declared.insert(o.name.as_str());
+            }
+            TopLevel::StaticStruct(s) => {
+                declared.insert(s.name.as_str());
+            }
+            TopLevel::Enum(e) => {
+                declared.insert(e.name.as_str());
+            }
+            TopLevel::Cell(c) => {
+                declared.insert(c.name.as_str());
+            }
+            _ => {}
+        }
+    }
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for item in items {
+        let TopLevel::Statement(stmt) = item else {
+            continue;
+        };
+        let Statement::Let {
+            name,
+            ty,
+            expr: Some(expr),
+            ..
+        } = stmt.as_ref()
+        else {
+            continue;
+        };
+        let Expr::StructLiteral { type_name, .. } = expr else {
+            continue;
+        };
+        let annotated = ty.as_ref().and_then(|t| match t {
+            crate::ast::Type::Custom(n) | crate::ast::Type::Applied(n, _) => Some(n.as_str()),
+            _ => None,
+        });
+        let constructor_declared = declared.contains(type_name.as_str());
+        let annotation_declared = annotated.is_some_and(|n| declared.contains(n));
+        if constructor_declared || annotation_declared {
+            continue;
+        }
+        missing
+            .entry(type_name.clone())
+            .or_default()
+            .push(name.clone());
+    }
+    missing
+        .into_iter()
+        .map(|(type_name, mut instances)| {
+            instances.sort();
+            instances.dedup();
+            format!(
+                "component instance(s) {} use type '{}', but no such component type is declared \
+                 — the instances cannot enter the netlist. fix: import the module that defines \
+                 '{}' (for the standard catalog, import {} from std/electronics.bv) or declare \
+                 type {} with pins and a reference before instantiating it",
+                instances.join(", "),
+                type_name,
+                type_name,
+                type_name,
+                type_name
+            )
+        })
+        .collect()
 }
 
 /// Collect component instances: top-level `let name: T = T { fields };` where
@@ -2502,6 +2587,9 @@ fn check_tolerance(
 
 /// Collect current-bound obligations from POSTconditions:
 /// `[x.pin.current <= B]` (upper) / `[x.pin.current >= B]` (lower).
+/// 2026-12-18 (#290): component/static `hold` facts are intentionally not
+/// consulted here — only a transaction's own postcondition is a proof goal,
+/// and a hold fact can never discharge or replace one.
 struct CurrentBound {
     transaction: String,
     precondition: Expr,
@@ -7493,8 +7581,14 @@ fn finished_checks_pass(
 
 pub fn derive_netlist(items: &[TopLevel]) -> ElectronicsNetlist {
     let (type_pins, type_info, class_errors) = collect_type_pins(items);
+    let component_errors = collect_missing_component_errors(items);
     if type_pins.is_empty() {
-        return ElectronicsNetlist::default();
+        return ElectronicsNetlist {
+            is_electronics: !component_errors.is_empty(),
+            component_errors,
+            class_errors,
+            ..ElectronicsNetlist::default()
+        };
     }
     let (mut instance_list, data_errors) = collect_instances(items, &type_pins);
     let instances: BTreeMap<String, &ComponentInstance> =
@@ -7613,6 +7707,7 @@ pub fn derive_netlist(items: &[TopLevel]) -> ElectronicsNetlist {
         nets,
         dangling,
         is_electronics: true,
+        component_errors,
         class_errors,
         convention_errors,
         budget_errors,
@@ -12044,6 +12139,88 @@ mod tests {
             nl.voltage.net_voltage.get("N1"),
             Some(&3.3),
             "3.3V drive should produce 3.3V on the net"
+        );
+    }
+
+    #[test]
+    fn undeclared_component_type_is_reported_not_dropped() {
+        let nl = analyze(r#"let u1: GhostPart = GhostPart { value: "ghost" };"#);
+        assert!(
+            nl.is_electronics,
+            "a missing component is an electronics failure"
+        );
+        assert!(
+            nl.components.is_empty(),
+            "no instance can enter the netlist"
+        );
+        assert!(
+            nl.component_errors
+                .iter()
+                .any(|e| e.contains("u1") && e.contains("GhostPart")),
+            "the missing definition must name instance and type: {:?}",
+            nl.component_errors
+        );
+    }
+
+    #[test]
+    fn hold_facts_do_not_substitute_for_postconditions() {
+        // A top-level hold fact is not a transaction postcondition. It must
+        // neither create a proof goal nor discharge the transaction's own
+        // bound. The component-law solve gives 4.4 mA; the clean board has
+        // the transaction bound at 20 mA and a hold fact that would fail at
+        // 1 mA if it were wrongly treated as a postcondition.
+        let with_hold = format!(
+            "{}\nhold true {{ d.a.current <= 1mA; }}",
+            LED_ENVELOPE_BOARD.replace(
+                "[d.a.current > 0]",
+                "[d.a.current > 0 && d.a.current <= 20mA]"
+            )
+        );
+        let clean = analyze(&with_hold);
+        assert!(
+            !clean
+                .voltage
+                .violations
+                .iter()
+                .any(|v| v.contains("postcondition") || v.contains("1.0 mA")),
+            "a hold fact must not become a postcondition: {:?}",
+            clean.voltage.violations
+        );
+        let failing = with_hold.replace("d.a.current <= 20mA", "d.a.current <= 1mA");
+        let rejected = analyze(&failing);
+        assert!(
+            rejected
+                .voltage
+                .violations
+                .iter()
+                .any(|v| v.contains("4.4 mA") && v.contains("1.0 mA")),
+            "the transaction bound must still be rejected: {:?}",
+            rejected.voltage.violations
+        );
+    }
+
+    #[test]
+    fn postcondition_clauses_are_checked_independently() {
+        let src = LED_ENVELOPE_BOARD.replace(
+            "[d.a.current > 0]",
+            "[d.a.current > 10mA && d.a.current <= 1mA]",
+        );
+        let nl = analyze(&src);
+        assert!(
+            nl.voltage
+                .violations
+                .iter()
+                .any(|v| v.contains("lower bound is 10.0 mA")),
+            "the lower clause is reported: {:?}",
+            nl.voltage.violations
+        );
+        assert!(
+            nl.voltage
+                .violations
+                .iter()
+                .any(|v| v.contains("upper bound is 1.0 mA")),
+            "the upper clause is reported independently: {:?}",
+            nl.voltage.violations
         );
     }
 

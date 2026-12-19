@@ -594,7 +594,8 @@ multi-node SSA loop can honor the gate.",
                 out,
                 "  %decision{index} = load i1, ptr {}, align 1",
                 self.ordered_guard_slot(slot)
-            ).ok();
+            )
+            .ok();
             writeln!(
                 out,
                 "  br i1 %decision{index}, label %fire{index}, label %next{index}\nfire{index}:\n  call void @txn_{name}(ptr %state)\n  br label %next{index}\nnext{index}:"
@@ -605,7 +606,9 @@ multi-node SSA loop can honor the gate.",
 
     fn ordered_guard_slot(&self, slot: usize) -> String {
         let count = self.ctx.thread_plan.ordered_guards.len();
-        format!("getelementptr inbounds ([{count} x i1], ptr @__briev_worker_guards, i64 0, i64 {slot})")
+        format!(
+            "getelementptr inbounds ([{count} x i1], ptr @__briev_worker_guards, i64 0, i64 {slot})"
+        )
     }
 
     /// The release barrier publishes these bytes to workers. The completion
@@ -623,8 +626,13 @@ multi-node SSA loop can honor the gate.",
             out,
             "@__briev_worker_guards = private global [{} x i1] zeroinitializer",
             guards.len()
-        ).ok();
-        writeln!(out, "define internal void @__briev_sample_worker_guards(ptr %state) {{\nentry:").ok();
+        )
+        .ok();
+        writeln!(
+            out,
+            "define internal void @__briev_sample_worker_guards(ptr %state) {{\nentry:"
+        )
+        .ok();
         if self.reactor_trace_active() {
             // #278: ordered guards are sampled before the worker release; the
             // operand snapshot must happen here too, while the state is still
@@ -639,7 +647,8 @@ multi-node SSA loop can honor the gate.",
                         out,
                         "  store i1 {eligible}, ptr {}, align 1",
                         self.ordered_guard_slot(slot)
-                    ).ok();
+                    )
+                    .ok();
                     eligible
                 });
                 let worker = plan.effective_worker_of(name);

@@ -184,7 +184,8 @@ fn subst_stmt(
         | HirStmtKind::Check(e)
         | HirStmtKind::Expression(e)
         | HirStmtKind::EndProgram(Some(e))
-        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
+        | HirStmtKind::Gate(e)
+        | HirStmtKind::Wait(e)
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::TrgBinding { instance: e, .. } => subst_expr(e, subst, renames, ids),
         HirStmtKind::Open(l, r) => {

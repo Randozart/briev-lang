@@ -1306,7 +1306,10 @@ impl Builder<'_> {
                 .or_else(|| self.generic_result(name, arguments))
                 .or_else(|| {
                     let target = self.free_member_target(name, arguments)?;
-                    self.graph.return_types.get(&target).map(|result| result.ty.clone())
+                    self.graph
+                        .return_types
+                        .get(&target)
+                        .map(|result| result.ty.clone())
                 })
                 .or_else(|| {
                     use crate::intrinsic_signatures::ReturnKind;
@@ -1435,8 +1438,13 @@ impl Builder<'_> {
             return value;
         }
         let encoding_target = target.universe_key().map(str::to_owned);
-        let address_cast = matches!(&source, crate::ast::Type::Ptr(_) | crate::ast::Type::PtrConst(_))
-            || matches!(target, crate::ast::Type::Ptr(_) | crate::ast::Type::PtrConst(_));
+        let address_cast = matches!(
+            &source,
+            crate::ast::Type::Ptr(_) | crate::ast::Type::PtrConst(_)
+        ) || matches!(
+            target,
+            crate::ast::Type::Ptr(_) | crate::ast::Type::PtrConst(_)
+        );
         let (source, source_variant) = self
             .graph
             .casts
@@ -1535,19 +1543,18 @@ impl Builder<'_> {
         let Expr::Quoted(op) = arguments.first()? else {
             return None;
         };
-        let Some(mask) = super::socket_effects::op_borrowing_rule(&String::from_utf8_lossy(op)) else {
+        let Some(mask) = super::socket_effects::op_borrowing_rule(&String::from_utf8_lossy(op))
+        else {
             return None;
         };
         let buffers: Vec<Node> = arguments[1..]
             .iter()
             .map(|argument| self.expression(argument))
             .collect();
-        self.graph
-            .constraints
-            .push(Constraint::BorrowingSyscall {
-                args: buffers,
-                mask,
-            });
+        self.graph.constraints.push(Constraint::BorrowingSyscall {
+            args: buffers,
+            mask,
+        });
         Some(self.graph.unknown_value())
     }
 
@@ -1555,7 +1562,10 @@ impl Builder<'_> {
         if let Some(result) = self.borrowing_syscall(name, arguments) {
             return result;
         }
-        let args: Vec<_> = arguments.iter().map(|arg| self.forwarded_value(arg)).collect();
+        let args: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.forwarded_value(arg))
+            .collect();
         if let Some(params) = self.graph.foreign_params.get(name).cloned() {
             return self.foreign_call(name, &args, &params);
         }
@@ -1908,7 +1918,9 @@ impl Builder<'_> {
             // but cannot transfer its record by exact address at return.
             "PtrAdd#" | "PtrSub#" => {
                 if let Some(base) = args.first() {
-                    self.graph.constraints.push(Constraint::InteriorAddress(*base, result));
+                    self.graph
+                        .constraints
+                        .push(Constraint::InteriorAddress(*base, result));
                 }
             }
             "Environ#" => {

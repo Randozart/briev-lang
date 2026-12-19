@@ -336,7 +336,9 @@ fn check_native_frontend(path: &str, src: &str) -> Result<(), String> {
         return result;
     }
     let checked = std::process::Command::new(env!("CARGO"))
-        .args(["run", "--locked", "--quiet", "--bin", "brievc", "--", "check", path])
+        .args([
+            "run", "--locked", "--quiet", "--bin", "brievc", "--", "check", path,
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .map_err(|e| format!("cannot run native conformance check: {e}"))?;

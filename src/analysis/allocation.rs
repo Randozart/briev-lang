@@ -1983,9 +1983,7 @@ fn ids_of(expr: &Expr, alloc_of: &HashMap<String, usize>) -> Vec<usize> {
             out.extend(ids_of(i, alloc_of));
             out
         }
-        Expr::Tuple(es) | Expr::List(es) => {
-            es.iter().flat_map(|e| ids_of(e, alloc_of)).collect()
-        }
+        Expr::Tuple(es) | Expr::List(es) => es.iter().flat_map(|e| ids_of(e, alloc_of)).collect(),
         _ => Vec::new(),
     }
 }
@@ -2053,7 +2051,13 @@ fn retains_of_body(
         aliases.insert(param.clone(), HashSet::from([i]));
     }
     let mut retained: HashSet<usize> = HashSet::new();
-    retain_stmts(&body.body, &mut aliases, retains, state_fields, &mut retained);
+    retain_stmts(
+        &body.body,
+        &mut aliases,
+        retains,
+        state_fields,
+        &mut retained,
+    );
     let mut next = vec![false; body.params.len()];
     for i in retained {
         if i < next.len() {
@@ -2165,8 +2169,7 @@ fn retain_of_expr(
             for (i, arg) in args.iter().enumerate() {
                 if summary.get(i).copied().unwrap_or(false) {
                     let mut scratch = HashSet::new();
-                    let bits =
-                        expr_alias_set(arg, aliases, retains, state_fields, &mut scratch);
+                    let bits = expr_alias_set(arg, aliases, retains, state_fields, &mut scratch);
                     retained.extend(bits.clone());
                     retained.extend(scratch);
                 }
@@ -2199,7 +2202,11 @@ fn retain_of_expr(
 ///
 /// Runs before the statement is classified so the fact exists even when the
 /// call is a bare `f(buf);` statement.
-fn note_retaining_calls(stmt: &Statement, retains: &HashMap<String, Vec<bool>>, st: &mut ScanState) {
+fn note_retaining_calls(
+    stmt: &Statement,
+    retains: &HashMap<String, Vec<bool>>,
+    st: &mut ScanState,
+) {
     let mut exprs: Vec<&Expr> = Vec::new();
     match stmt {
         Statement::Let { expr: Some(e), .. } => exprs.push(e),

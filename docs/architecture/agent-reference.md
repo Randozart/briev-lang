@@ -154,6 +154,12 @@ frgn XXH64(data_ptr: Int, len: Int, seed: Int) -> Int as frgn__xxh64 from "link/
 resolved against the value's representation rather than its declared members.
 - `import "foo.bv"` is file-relative to the importing file; `"<foo>"` is a
   registry lookup.
+- Imported declarations remain flat at the source surface, but resolution
+  alpha-renames unrequested transitive dependencies to deterministic
+  origin-qualified private symbols (`import_names.rs`, #307). Explicitly
+  selected public names keep the existing flat conflict diagnostic. The same
+  physical module reached through two specifier spellings shares one origin
+  and cache entry, so its declarations and state do not split or conflict.
 - Tuples are heap-allocated (`(1, 2)` calls `@malloc`); SROA promotes small
   tuples in optimized builds.
 - `Byte` is the unsigned 8-bit alias defined in `lib/std/types.bv` — import it, or use `UInt8`/`Int`. A native accelerated import with a byte port adds that stdlib import to the host automatically.

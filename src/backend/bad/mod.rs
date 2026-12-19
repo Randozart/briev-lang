@@ -512,7 +512,9 @@ mod tests {
     /// must be a real cubin.
     #[test]
     fn ptx_unit_with_geometry_compiles_to_cubin() {
-        let k = kernel(".blockthreads 64\nstart:\n    mov r2, 0\n    zextb r3, r2\n    sextb r3, r3\n    zexth r4, r3\n    sexth r4, r4\n");
+        let k = kernel(
+            ".blockthreads 64\nstart:\n    mov r2, 0\n    zextb r3, r2\n    sextb r3, r3\n    zexth r4, r3\n    sexth r4, r4\n",
+        );
         assert!(k.ptx_text.contains("shr.s64 %rd4, %rd4, 48"));
         let ptxas = std::process::Command::new("ptxas")
             .arg("--version")
@@ -1891,9 +1893,16 @@ mod phase_c_tests {
         let err = generate(&preserved, "x86_64").expect_err("raw register effects are unknown");
         assert!(err.contains("unproven"), "{err}");
         let default = lower_ok(&preserved, "aarch64");
-        assert!(default.contains("entry value reaches the return"), "{default}");
+        assert!(
+            default.contains("entry value reaches the return"),
+            "{default}"
+        );
         let destructive = preserved.replace("    nop", "    mov r10, 1");
-        assert!(generate(&destructive, "aarch64").unwrap_err().contains("not restored"));
+        assert!(
+            generate(&destructive, "aarch64")
+                .unwrap_err()
+                .contains("not restored")
+        );
     }
 
     #[test]

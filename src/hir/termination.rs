@@ -39,12 +39,23 @@ pub fn analyze(program: &HirProgram) -> (Vec<String>, Vec<String>) {
                 post_vacuous: c
                     .contract
                     .as_ref()
-                    .map(|contract| matches!(&contract.post.kind, HirExprKind::Literal(HirLiteral::Bool(true))))
+                    .map(|contract| {
+                        matches!(
+                            &contract.post.kind,
+                            HirExprKind::Literal(HirLiteral::Bool(true))
+                        )
+                    })
                     .unwrap_or(true),
             },
             _ => BodyKind::Cyclic,
         };
-        check_list(&c.name, &c.body.statements, kind, &mut errors, &mut warnings);
+        check_list(
+            &c.name,
+            &c.body.statements,
+            kind,
+            &mut errors,
+            &mut warnings,
+        );
     }
     (errors, warnings)
 }

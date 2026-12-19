@@ -1,3 +1,39 @@
+## 2026-12-18 — RBV b-each projection, String trigger ABI, visibility conditions and nested siblings (#303, #304, #305)
+
+Four RBV view defects were fixed on the same template/binding path:
+
+- Plain `struct` rows in `b-each` had no projected-field metadata because the
+  frontend collected only `TypeDef` slots, while `struct` parses as
+  `StaticStruct`. The shim therefore decoded a scalar word and every row field
+  became `true`. The projection lookup now includes `StaticStruct` (and legacy
+  `Obj`) alongside `TypeDef`, so typed field decode is shared with `obj` rows
+  and the existing wasm materializer.
+- Item event triggers forwarded evaluated JS values straight to wasm. A
+  String transaction parameter is a `[len][bytes]` pointer, so String triggers
+  silently passed a raw JS string where the ABI expected a pointer. Callable
+  parameter categories are now derived from Briev signatures and carried into
+  item-trigger metadata; the shim writes String arguments and normalizes
+  numeric/bool arguments through one `_marshalTxnArg` helper.
+- `b-show`/`b-hide` used a single-root expression validator/emitter and rejected
+  `!flag` and `flag && otherField`. A bounded conjunction/unary AST now drives
+  validation, SRBV/liveness/component signal collection and JS emission, and
+  the shim registers an effect for every referenced field so either conjunct
+  change updates visibility. `b-class`/`b-attr`/`b-style` keep the prior
+  single-field grammar; unsafe forms report a concrete fix hint.
+- `b-each` template boundaries were found by the first literal closing tag (and
+  ID injection tracked only a bare tag name), so two sibling nested `<div>`
+  wrappers lost the second subtree; `<span>` wrappers happened to survive.
+  A balanced, quote-aware, comment/self-closing-aware close-tag scanner now
+  slices exact inner HTML and advances extraction past the true close, while
+  ID injection copies the whole `b-each` subtree untouched.
+
+Regressions: view-compiler unit tests cover the bounded visibility grammar,
+`b-class` preservation, and nested sibling template/binding preservation;
+generator tests pin signature-driven String item marshalling and multi-field
+visibility effects; `tests/rbv_issue_303_305.rs` builds the four fixtures and
+checks emitted shim contracts plus WASM runtime behavior (and runs the
+Playwright DOM assertions when a Chromium executable is available).
+
 ## 2026-12-18 — Folded loop dropped a state field read only through an indexed observable (#302)
 
 `tests/tier1/float16_roundtrip.bv` printed `1500` instead of `15015` on the

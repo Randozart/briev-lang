@@ -32,6 +32,58 @@ fn js_literal(s: &str) -> String {
     }
 }
 
+/// Runtime helper shared by every event trigger. It is kept outside the large
+/// `generate_dom_shim` format template so that function's source complexity and
+/// line count do not grow with each ABI category.
+const MARSHAL_TXN_ARG_JS: &str = r#"  _marshalTxnArg(kind, value) {
+    // Event handlers receive JS values, while callable parameters use the
+    // Briev ABI. String/Blob pointers must be written into linear memory;
+    // Bool is normalized to the numeric slot value; Int/Float stay numeric.
+    if (kind === "string") return this._writeString(value == null ? "" : String(value));
+    if (kind === "bool") return value ? 1 : 0;
+    if (kind === "number") return typeof value === "number" ? value : Number(value);
+    return value;
+  }
+"#;
+
+/// Render a validated visibility-condition tree as a JS expression over the
+/// per-binding local variables created by `binding_to_js`. Field identifiers
+/// are resolved before this call; an absent entry is a compiler bug made
+/// explicit as `undefined` rather than a silent truthy value.
+fn view_condition_js(
+    condition: &crate::view_compiler::ViewCondition,
+    vars: &[(String, u32, String)],
+) -> String {
+    use crate::view_compiler::ViewCondition;
+    match condition {
+        ViewCondition::Literal(lit) => js_literal(lit),
+        ViewCondition::Field(field) => {
+            let var = vars
+                .iter()
+                .find(|(name, _, _)| name == field)
+                .map(|(_, _, var)| var.as_str())
+                .unwrap_or("undefined");
+            format!("Boolean({var})")
+        }
+        ViewCondition::Compare { field, op, literal } => {
+            let var = vars
+                .iter()
+                .find(|(name, _, _)| name == field)
+                .map(|(_, _, var)| var.as_str())
+                .unwrap_or("undefined");
+            format!("{var} {op} {}", js_literal(literal))
+        }
+        ViewCondition::Not(inner) => format!("!({})", view_condition_js(inner, vars)),
+        ViewCondition::And(terms) => {
+            let parts: Vec<String> = terms
+                .iter()
+                .map(|term| view_condition_js(term, vars))
+                .collect();
+            format!("({})", parts.join(" && "))
+        }
+    }
+}
+
 /// 2026-10-06 (Phase 3, `.rbv` servable): build the page wrapper for a
 /// compiled `<view>`. It references its SIBLING artifacts by BASENAME — the
 /// emitter writes `<stem>.mjs` / `<stem>.css` / `<stem>.wasm` beside the html
@@ -124,7 +176,9 @@ pub fn render_bundle_html_with_head(
     head: Option<&crate::rbv::DocumentHead>,
 ) -> String {
     let title = basename(&r.stem);
-    let metadata = head.unwrap_or(&crate::rbv::DocumentHead::default()).render(Some(&title));
+    let metadata = head
+        .unwrap_or(&crate::rbv::DocumentHead::default())
+        .render(Some(&title));
     let style = r
         .css
         .as_deref()
@@ -385,6 +439,11 @@ pub struct GlueWebGenerator {
     /// collections whose element is a struct/obj. The snapshot is row-major:
     /// one i64 word per projected field per item.
     collection_struct_iterables: HashMap<String, Vec<CollectionElementField>>,
+    /// Callable name → parameter marshalling categories, derived from the Briev
+    /// signature and `TypeUniverse` by the frontend. Item-event triggers carry
+    /// the per-argument categories into the shim so String arguments become
+    /// wasm `[len][bytes]` pointers instead of raw JS strings.
+    transaction_param_kinds: HashMap<String, Vec<ParamKind>>,
     /// 2026-10-06 (web host-JS shipping): `name -> JS function expression` for
     /// the web runtime's platform surface. Retained for the legacy
     /// config-driven path; the current browser host module is a `.js` file
@@ -418,6 +477,17 @@ impl ParamKind {
             TypeTag::String => ParamKind::String,
             TypeTag::Bool => ParamKind::Bool,
             TypeTag::Int | TypeTag::Float => ParamKind::Number,
+        }
+    }
+
+    /// Stable token embedded in generated JS binding metadata. The shim's
+    /// `_marshalTxnArg` consumes the same names, so callability marshalling is
+    /// data-driven instead of inferred from a fixture value at runtime.
+    pub fn js_kind(self) -> &'static str {
+        match self {
+            ParamKind::String => "string",
+            ParamKind::Bool => "bool",
+            ParamKind::Number => "number",
         }
     }
 }
@@ -454,6 +524,7 @@ impl GlueWebGenerator {
             collection_iterables: HashSet::new(),
             collection_string_iterables: HashSet::new(),
             collection_struct_iterables: HashMap::new(),
+            transaction_param_kinds: HashMap::new(),
             host_fns: HashMap::new(),
             host_module_src: String::new(),
         }
@@ -485,6 +556,12 @@ impl GlueWebGenerator {
         fields: HashMap<String, Vec<CollectionElementField>>,
     ) -> Self {
         self.collection_struct_iterables = fields;
+        self
+    }
+
+    /// Install per-callable parameter marshalling categories for event shims.
+    pub fn with_transaction_param_kinds(mut self, kinds: HashMap<String, Vec<ParamKind>>) -> Self {
+        self.transaction_param_kinds = kinds;
         self
     }
 
@@ -721,6 +798,8 @@ export class WasmDomRuntime {{
     return ptr;
   }}
 
+{marshal_txn_arg_js}
+
   _allocateStatic(size) {{
     // 2026-10-21: host strings share the allocator used by compiled code;
     // no guessed free address may overlap the module's stack or globals.
@@ -841,7 +920,20 @@ export async function createApp(wasmBytes) {{
             max_flush_entries = self.state_layout.max_flush_entries,
             bindings_js = bindings_js,
             imports_js = imports_js,
+            marshal_txn_arg_js = MARSHAL_TXN_ARG_JS,
         )
+    }
+
+    /// Serialize one item-trigger binding's callable metadata, including the
+    /// signature-derived parameter marshalling categories. Shared by the
+    /// collection and scalar-vector emitters so both use the same ABI seam.
+    fn item_trigger_metadata(&self, event: &str, txn: &str, params: &[String]) -> String {
+        let kinds: Vec<&str> = self
+            .transaction_param_kinds
+            .get(txn)
+            .map(|kinds| kinds.iter().map(|kind| kind.js_kind()).collect())
+            .unwrap_or_default();
+        format!(", event: {event:?}, txn: {txn:?}, params: {params:?}, paramKinds: {kinds:?}")
     }
 
     /// 2026-08-12 (Iterable protocol, slice 4): a `b-each` over a COLLECTION
@@ -883,7 +975,7 @@ export async function createApp(wasmBytes) {{
                 };
                 let extra = match &ib.directive {
                     crate::view_compiler::ItemDirective::Trigger { event, txn, params } => {
-                        format!(", event: {event:?}, txn: {txn:?}, params: {params:?}")
+                        self.item_trigger_metadata(event, txn, params)
                     }
                     crate::view_compiler::ItemDirective::Class { pairs } => {
                         let cls: Vec<String> = pairs
@@ -995,7 +1087,7 @@ export async function createApp(wasmBytes) {{
              \x20             else if (ib.kind === \"show\") target.style.display = evalItem(ib.expr, item) ? '' : 'none';\n\
              \x20             else if (ib.kind === \"when\") target.style.display = evalItem(ib.expr, item) ? '' : 'none';\n\
              \x20             else if (ib.kind === \"trigger\" && bindTriggers) {{\n\
-             \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem])));\n\
+             \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem]).map((v, i) => this._marshalTxnArg((ib.paramKinds || [])[i], v))));\n\
              \x20             }}\n\
              \x20           }}\n\
              \x20         }};\n\
@@ -1093,6 +1185,49 @@ export async function createApp(wasmBytes) {{
             .map(|f| f.field_handle)
     }
 
+    /// Emit the flush-driven visibility effect for one `b-show`/`b-hide`
+    /// binding. Every referenced condition field gets an effect that refreshes
+    /// the cached value and re-evaluates the whole condition, so conjunctions
+    /// cannot go stale when a non-first field changes.
+    fn visibility_binding_to_js(&self, el: &str, expr: &str, hidden: bool) -> String {
+        let Ok(condition) = crate::view_compiler::parse_view_condition(expr) else {
+            return String::new();
+        };
+        let referenced = condition.fields();
+        if referenced.is_empty() {
+            return String::new();
+        }
+        let mut vars: Vec<(String, u32, String)> = Vec::with_capacity(referenced.len());
+        for (index, field) in referenced.iter().enumerate() {
+            let Some(handle) = self.field_handle_for_signal(field) else {
+                return String::new();
+            };
+            vars.push(((*field).to_string(), handle, format!("__briev_v{index}")));
+        }
+        let cond = view_condition_js(&condition, &vars);
+        let hidden_lit = if hidden { "true" } else { "false" };
+        let mut js = format!(
+            "(() => {{\n\
+             \x20         const el = {el};\n\
+             \x20         if (!el) return;\n"
+        );
+        for (_, _, var) in &vars {
+            js.push_str(&format!("        let {var};\n"));
+        }
+        js.push_str("        const applyVisibility = () => {\n");
+        js.push_str(&format!(
+            "          el.style.display = ({hidden_lit} ? !({cond}) : ({cond})) ? '' : 'none';\n"
+        ));
+        js.push_str("        };\n");
+        for (_, handle, var) in &vars {
+            js.push_str(&format!(
+                "        this._registerViewEffect({handle}, (value) => {{ {var} = value; applyVisibility(); }});\n"
+            ));
+        }
+        js.push_str("      })();");
+        js
+    }
+
     /// Convert a single view binding to a JS apply function.
     /// 2026-08-11 (Phase 2a): every per-field binding registers a view effect
     /// with `_registerViewEffect(handle, fn)` — the default applyFn fans each
@@ -1133,24 +1268,8 @@ export async function createApp(wasmBytes) {{
                 )
             }
             Directive::Show { expr } | Directive::Hide { expr } => {
-                // 2026-08-12 (2b3): `b-show="step == 0"` binds the ROOT field
-                // (first token) and the shim EVALUATES the comparison on flush —
-                // previously only the raw value was tested (`step != 0` showed
-                // the element). Literal-only exprs have no field handle.
-                let (root, _) = crate::view_compiler::condition_root_signal(expr);
-                let Some(handle) = self.field_handle_for_signal(root) else {
-                    return String::new();
-                };
                 let hidden = matches!(binding.directive, Directive::Hide { .. });
-                let cond = Self::simple_expr_js(expr, "value");
-                format!(
-                    "this._registerViewEffect({handle}, (value) => {{\n\
-                     \x20         const el = {el};\n\
-                     \x20         if (el) el.style.display = ({hidden} ? !({cond}) : ({cond})) ? '' : 'none';\n\
-                     \x20       }});",
-                    hidden = if hidden { "true" } else { "false" },
-                    cond = cond
-                )
+                self.visibility_binding_to_js(&el, expr, hidden)
             }
             Directive::When { expr } => {
                 // 2026-08-11 (Phase 2a, SPEC 21.4): `b-when` structurally
@@ -1363,7 +1482,7 @@ export async function createApp(wasmBytes) {{
                         };
                         let extra = match &ib.directive {
                             crate::view_compiler::ItemDirective::Trigger { event, txn, params } => {
-                                format!(", event: {event:?}, txn: {txn:?}, params: {params:?}")
+                                self.item_trigger_metadata(event, txn, params)
                             }
                             crate::view_compiler::ItemDirective::Class { pairs } => {
                                 let cls: Vec<String> = pairs
@@ -1427,7 +1546,7 @@ export async function createApp(wasmBytes) {{
                      \x20             }} else if (ib.kind === \"show\" || ib.kind === \"when\") {{\n\
                      \x20               target.style.display = evalItem(ib.expr, item) ? \"\" : \"none\";\n\
                      \x20             }} else if (ib.kind === \"trigger\" && bindTriggers) {{\n\
-                     \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem])));\n\
+                     \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem]).map((v, i) => this._marshalTxnArg((ib.paramKinds || [])[i], v))));\n\
                      \x20             }}\n\
                      \x20           }}\n\
                      \x20         }};\n\
@@ -2559,6 +2678,138 @@ mod tests {
         assert!(
             shim.contains("ib.kind === \"trigger\" && bindTriggers"),
             "item triggers must bind only on creation:\n{shim}"
+        );
+    }
+
+    #[test]
+    fn test_item_trigger_string_parameter_marshals_through_wasm_pointer_abi() {
+        use crate::view_compiler::{Binding, Directive, ItemBinding, ItemDirective};
+        let bindings = vec![Binding {
+            element_id: "rows".to_string(),
+            directive: Directive::Each {
+                iterable: "rows".to_string(),
+                item_name: "row".to_string(),
+                template_html: r#"<button data-itm="1" b-text="row.id">x</button>"#.to_string(),
+                container_id: "rows".to_string(),
+                item_bindings: vec![ItemBinding {
+                    marker: 1,
+                    directive: ItemDirective::Trigger {
+                        event: "click".to_string(),
+                        txn: "pickText".to_string(),
+                        params: vec!["row.id".to_string()],
+                    },
+                }],
+                key_expr: "row.id".to_string(),
+            },
+        }];
+        let mut params = HashMap::new();
+        params.insert("pickText".to_string(), vec![ParamKind::String]);
+        let g = GlueWebGenerator::new(
+            Vec::new(),
+            bindings,
+            StateLayout {
+                app_name: "each_string_trigger".to_string(),
+                generation_offset: 0,
+                flush_buffer_offset: 64,
+                max_flush_entries: 8,
+                fields: vec![FieldLayout {
+                    field_handle: 1,
+                    name: "rows".to_string(),
+                    offset: 4,
+                    size: 8,
+                    element_size: 8,
+                    type_tag: TypeTag::Int,
+                }],
+            },
+            HashMap::new(),
+            Vec::new(),
+        )
+        .with_collection_iterables(HashSet::from(["rows".to_string()]))
+        .with_transaction_param_kinds(params);
+        let shim = g.generate().expect("generate should succeed").dom_shim;
+        assert!(
+            shim.contains("paramKinds: [\"string\"]"),
+            "item trigger must carry the String signature category: {shim}"
+        );
+        assert!(
+            shim.contains("_marshalTxnArg((ib.paramKinds || [])[i], v)"),
+            "item trigger must marshal every evaluated argument: {shim}"
+        );
+        assert!(
+            shim.contains("if (kind === \"string\") return this._writeString"),
+            "String arguments must become wasm string pointers: {shim}"
+        );
+    }
+
+    #[test]
+    fn test_visibility_conjunction_binds_every_referenced_field_and_negates() {
+        use crate::view_compiler::{Binding, Directive};
+        let bindings = vec![
+            Binding {
+                element_id: "negated".to_string(),
+                directive: Directive::Show {
+                    expr: "!flag".to_string(),
+                },
+            },
+            Binding {
+                element_id: "conj".to_string(),
+                directive: Directive::Hide {
+                    expr: "flag && other".to_string(),
+                },
+            },
+        ];
+        let g = GlueWebGenerator::new(
+            Vec::new(),
+            bindings,
+            StateLayout {
+                app_name: "visibility_conjunction".to_string(),
+                generation_offset: 0,
+                flush_buffer_offset: 64,
+                max_flush_entries: 8,
+                fields: vec![
+                    FieldLayout {
+                        field_handle: 1,
+                        name: "flag".to_string(),
+                        offset: 4,
+                        size: 1,
+                        element_size: 1,
+                        type_tag: TypeTag::Bool,
+                    },
+                    FieldLayout {
+                        field_handle: 2,
+                        name: "other".to_string(),
+                        offset: 8,
+                        size: 1,
+                        element_size: 1,
+                        type_tag: TypeTag::Bool,
+                    },
+                ],
+            },
+            HashMap::new(),
+            Vec::new(),
+        );
+        let shim = g.generate().expect("generate should succeed").dom_shim;
+        assert!(
+            shim.contains(
+                "_registerViewEffect(1, (value) => { __briev_v0 = value; applyVisibility(); })"
+            ),
+            "negated b-show must register on its field: {shim}"
+        );
+        assert!(
+            shim.contains(
+                "_registerViewEffect(1, (value) => { __briev_v0 = value; applyVisibility(); })"
+            ) && shim.contains(
+                "_registerViewEffect(2, (value) => { __briev_v1 = value; applyVisibility(); })"
+            ),
+            "conjunction must register effects on BOTH fields: {shim}"
+        );
+        assert!(
+            shim.contains("el.style.display = (false ? !(!(Boolean(__briev_v0))) : (!(Boolean(__briev_v0)))) ? '' : 'none';"),
+            "negated b-show must evaluate !Boolean(value): {shim}"
+        );
+        assert!(
+            shim.contains("el.style.display = (true ? !((Boolean(__briev_v0) && Boolean(__briev_v1))) : ((Boolean(__briev_v0) && Boolean(__briev_v1)))) ? '' : 'none';"),
+            "b-hide conjunction must invert the full conjunction: {shim}"
         );
     }
 

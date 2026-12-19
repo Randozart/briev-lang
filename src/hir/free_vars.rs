@@ -131,7 +131,8 @@ fn collect_stmts(stmts: &[HirStmt], bound: &mut HashSet<String>, free: &mut Vec<
             | HirStmtKind::Rollback(Some(v))
             | HirStmtKind::Tail(v)
             | HirStmtKind::Expression(v)
-            | HirStmtKind::Gate(v) | HirStmtKind::Wait(v)
+            | HirStmtKind::Gate(v)
+            | HirStmtKind::Wait(v)
             | HirStmtKind::Check(v) => collect_expr(v, bound, free),
             _ => {}
         }

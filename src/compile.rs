@@ -913,9 +913,17 @@ fn compile_program(
             &items,
             &extra_roots,
         );
-        for w in briev_compiler::analysis::defn_liveness::unfired_txn_warnings(
-            &items, &user_txns, &liveness,
-        ) {
+        let warnings = if opts.backend == BackendKind::Electronics {
+            use briev_compiler::analysis::defn_liveness as liveness_fn;
+            liveness_fn::unfired_txn_warnings_without_bodyless_contracts(
+                &items, &user_txns, &liveness,
+            )
+        } else {
+            briev_compiler::analysis::defn_liveness::unfired_txn_warnings(
+                &items, &user_txns, &liveness,
+            )
+        };
+        for w in warnings {
             eprintln!("warning: {w}");
         }
     }
@@ -1285,6 +1293,8 @@ fn compile_program(
                     .flat_map(|r| r.iter())
                     .filter_map(|(field, res)| res.clone().ok().map(|route| (field.clone(), route)))
                     .collect();
+                let transaction_param_kinds =
+                    briev_compiler::pipeline::resolve_view_callable_params(&items, &universe);
                 let web_gen = briev_compiler::glue::web_generator::GlueWebGenerator::new(
                     Vec::new(), // wasm bytes not needed for stub generation
                     view_bindings.clone(),
@@ -1296,6 +1306,7 @@ fn compile_program(
                 .with_collection_iterables(collection_iterables.clone())
                 .with_collection_string_iterables(collection_string_iterables.clone())
                 .with_collection_struct_iterables(collection_struct_iterables.clone())
+                .with_transaction_param_kinds(transaction_param_kinds)
                 // 2026-10-07 (host-boundary decision record, D7): the browser
                 // host module's source (from the `frgn ... from "<path>.js"`
                 // file) is inlined into the shim at module scope.
@@ -4756,6 +4767,67 @@ node go [done == false][done == true] {
             !signals.contains("bump"),
             "triggers reference txns, not fields"
         );
+    }
+
+    #[test]
+    fn test_resolve_view_callable_params_are_signature_driven() {
+        let items = vec![briev_compiler::ast::TopLevel::Transaction(
+            briev_compiler::ast::Transaction {
+                name: "pick".to_string(),
+                is_reactive: false,
+                is_async: false,
+                type_params: vec![],
+                parameters: vec![
+                    ("id".to_string(), briev_compiler::ast::Type::string()),
+                    ("enabled".to_string(), briev_compiler::ast::Type::bool_()),
+                ],
+                output_type: None,
+                outputs: Vec::new(),
+                contract: briev_compiler::ast::Contract::new(
+                    briev_compiler::ast::Expr::Bool(true),
+                    briev_compiler::ast::Expr::Bool(true),
+                ),
+                body: vec![],
+                metadata: std::collections::HashMap::new(),
+                derivation: None,
+                modifiers: vec![],
+                variadic_param: None,
+                span: None,
+                doc: None,
+            },
+        )];
+        let universe = TypeUniverse::new();
+        let params = briev_compiler::pipeline::resolve_view_callable_params(&items, &universe);
+        assert_eq!(
+            params.get("pick"),
+            Some(&vec![
+                briev_compiler::glue::web_generator::ParamKind::String,
+                briev_compiler::glue::web_generator::ParamKind::Bool,
+            ])
+        );
+    }
+
+    #[test]
+    fn test_view_root_signals_include_every_conjunct_field() {
+        use briev_compiler::view_compiler::{Binding, Directive};
+        let bindings = vec![
+            Binding {
+                element_id: "combined".to_string(),
+                directive: Directive::Show {
+                    expr: "flag && other".to_string(),
+                },
+            },
+            Binding {
+                element_id: "negated".to_string(),
+                directive: Directive::Hide {
+                    expr: "!guard".to_string(),
+                },
+            },
+        ];
+        let signals = view_root_signals(&bindings);
+        assert!(signals.contains("flag"), "{signals:?}");
+        assert!(signals.contains("other"), "{signals:?}");
+        assert!(signals.contains("guard"), "{signals:?}");
     }
 
     #[test]

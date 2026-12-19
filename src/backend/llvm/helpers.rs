@@ -21,6 +21,15 @@ use std::collections::HashMap;
 use std::fmt::Write;
 use std::sync::LazyLock;
 
+/// Operands for one declared scalar store: value-semantic conversion to
+/// `want_ty`, then storage adaptation to `slot_llvm_ty` (#309). Grouped so the
+/// helper stays within the function-parameter budget.
+pub(crate) struct ScalarStoreValue<'a> {
+    pub val: &'a crate::backend::llvm::TypedRegister,
+    pub want_ty: &'a Type,
+    pub slot_llvm_ty: &'a str,
+}
+
 pub(crate) struct WordImageCopy<'a> {
     pub source: &'a str,
     pub destination: &'a str,
@@ -3716,11 +3725,7 @@ impl LlvmBackend {
             .ok();
             self.fun.record_value_width(ptr.clone(), "ptr");
             let handle = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{indent}{handle} = ptrtoint ptr {ptr} to {ptr_word}"
-            )
-            .ok();
+            writeln!(out, "{indent}{handle} = ptrtoint ptr {ptr} to {ptr_word}").ok();
             self.fun.record_value_width(handle.clone(), ptr_word);
             return crate::backend::llvm::TypedRegister {
                 name: handle,
@@ -3866,6 +3871,35 @@ impl LlvmBackend {
             name: r.to_string(),
             ty: want_ty.clone(),
         }
+    }
+
+    /// Lower a value into a declared scalar element/slot with VALUE semantics,
+    /// then adapt the result to the slot's physical storage interpretation.
+    ///
+    /// 2026-12-18 (#309): element stores used to call `ensure_typed_value`
+    /// directly. That helper is the storage/ABI adapter and intentionally
+    /// reinterprets bit patterns (`i64 -> float` trunc+bitcast); using it for
+    /// a declared `Float` element made an accepted `Int` expression store
+    /// `f32::from_bits(n)` instead of the numeric `sitofp` value. The
+    /// value-semantic conversion belongs here, before storage adaptation.
+    /// Undo: remove this helper and restore the direct `ensure_typed_value`
+    /// calls only together with a replacement that keeps numeric stores
+    /// value-semantic.
+    pub(crate) fn coerce_scalar_store_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        target: ScalarStoreValue<'_>,
+    ) -> String {
+        let coerced = self.coerce_register_value(out, indent, target.val, target.want_ty);
+        self.ensure_typed_value(
+            out,
+            indent,
+            target.slot_llvm_ty,
+            &coerced.name,
+            Some(coerced.ty.clone()),
+            None,
+        )
     }
 
     /// Normalize a value register to the target pointer-sized integer handle.

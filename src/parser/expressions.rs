@@ -1429,7 +1429,7 @@ impl<'a> Parser<'a> {
         let mut fields = Vec::new();
         let mut specs = Vec::new();
         while !self.check(&Token::RBrace) && !self.is_at_end() {
-            if self.check(&Token::Spec) {
+            if self.at_spec_metadata_clause() {
                 self.parse_component_spec_field(&mut specs)?;
             } else {
                 self.parse_struct_field(&mut fields)?;

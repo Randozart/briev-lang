@@ -89,9 +89,13 @@ fn scaffolded_bases(program: &HirProgram) -> HashSet<String> {
     program
         .type_defs
         .iter()
-        .filter(|t| t.is_coll && !t.op_bindings.iter().any(|b| {
-            matches!(b.as_str(), "ExtractFrom" | "CopyFrom" | "InsertAt")
-        }))
+        .filter(|t| {
+            t.is_coll
+                && !t
+                    .op_bindings
+                    .iter()
+                    .any(|b| matches!(b.as_str(), "ExtractFrom" | "CopyFrom" | "InsertAt"))
+        })
         .map(|t| t.name.clone())
         .collect()
 }
@@ -430,7 +434,11 @@ fn walk_stmt(stmt: &HirStmt, tracks: &mut HashMap<String, Track>, coll_obj: &Has
                 }
             }
         }
-        HirStmtKind::ArrowAssign { target, value, consume } => {
+        HirStmtKind::ArrowAssign {
+            target,
+            value,
+            consume,
+        } => {
             let lhs_coll = target
                 .as_ref()
                 .and_then(|t| coll_name_of(t))
@@ -447,7 +455,9 @@ fn walk_stmt(stmt: &HirStmt, tracks: &mut HashMap<String, Track>, coll_obj: &Has
                 }
                 // 2026-12-14: only direct destructive extraction guarantees a
                 // decrease. A copy or projection cannot license a later push.
-                (None, Some(v)) if *consume && matches!(&value.kind, HirExprKind::Identifier(_)) => {
+                (None, Some(v))
+                    if *consume && matches!(&value.kind, HirExprKind::Identifier(_)) =>
+                {
                     if let Some(tr) = tracks.get_mut(&v) {
                         tr.pop();
                     }

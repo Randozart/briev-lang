@@ -13206,7 +13206,8 @@ fn test_range_metadata_bounds_are_typed() {
     let mut backend = LlvmBackend::new().with_type_universe(tu);
     let ir = backend.generate(&items, None);
     assert!(
-        ir.lines().any(|line| line.ends_with("= !{ i64 0, i64 10 }")),
+        ir.lines()
+            .any(|line| line.ends_with("= !{ i64 0, i64 10 }")),
         "range bounds must be typed i64; got:\n{ir}"
     );
     assert!(
@@ -13699,8 +13700,7 @@ node go [tick < 1][tick == 1] { let r: R = consumer(1); tick = 1; term; };
         .unwrap_or_else(|| panic!("missing definition for {slot}:\n{body}"));
     assert!(
         !definition.contains("alloca")
-            && (definition.contains("@__briev_region_malloc")
-                || definition.contains("@malloc")),
+            && (definition.contains("@__briev_region_malloc") || definition.contains("@malloc")),
         "boxed enum return through an sret callee must hand it heap storage; {slot} was {definition}\n{body}"
     );
 }
@@ -16365,4 +16365,44 @@ fn begin_function_clears_every_local_binding_cache() {
     assert!(fun.swan_song_locals.is_empty());
     assert!(fun.pending_cleanup.is_empty());
     assert!(!fun.in_callable_txn);
+}
+
+/// 2026-12-18 (#309): an accepted implicit `Int -> Float` element assignment
+/// must lower through the numeric `sitofp` lane, not the storage bitcast
+/// (`f32::from_bits`). `dst[3] = base + 3` with `base = 252` must store 255.0.
+#[test]
+fn test_float_int_element_assignment_uses_sitofp() {
+    let src = r#"
+let dst: Float[4];
+defn fill(base: Int) -> Float {
+    foreach i in 0..4 {
+        dst[i] = base + i;
+    };
+    term dst[3];
+};
+node report [beginprogram][true] {
+    fill(252);
+    endprogram 0;
+};
+"#;
+    let mut items = parse_bv_source(src);
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    crate::backend::register_types::register_typedefs(&mut items, &mut universe, 64)
+        .expect("type registration failed");
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+    let signature = ir.find("@fill(").expect("fill must be emitted");
+    let start = ir[..signature]
+        .rfind("define ")
+        .expect("fill definition start");
+    let end = ir[start..].find("\n}").expect("fill body closes") + start;
+    let body = &ir[start..end];
+    assert!(
+        body.contains("sitofp i64"),
+        "Float element assignment must use the numeric IntToFloat lane:\n{body}"
+    );
+    assert!(
+        !body.contains("bitcast i32"),
+        "Float element assignment must not reinterpret the integer bits:\n{body}"
+    );
 }

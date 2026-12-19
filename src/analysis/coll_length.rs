@@ -130,9 +130,14 @@ fn scaffolded_bases(items: &[TopLevel]) -> HashSet<String> {
     items
         .iter()
         .filter_map(|it| match it {
-            TopLevel::TypeDef(t) if t.coll && !t.body.op_bindings.iter().any(|b| {
-                matches!(b.name.as_str(), "ExtractFrom" | "CopyFrom" | "InsertAt")
-            }) => Some(t.name.clone()),
+            TopLevel::TypeDef(t)
+                if t.coll
+                    && !t.body.op_bindings.iter().any(|b| {
+                        matches!(b.name.as_str(), "ExtractFrom" | "CopyFrom" | "InsertAt")
+                    }) =>
+            {
+                Some(t.name.clone())
+            }
             _ => None,
         })
         .collect()
@@ -522,7 +527,11 @@ fn walk_stmt(stmt: &Statement, tracks: &mut HashMap<String, Track>, coll_obj: &H
                 }
             }
         }
-        Statement::ArrowAssign { target, value, consume } => {
+        Statement::ArrowAssign {
+            target,
+            value,
+            consume,
+        } => {
             // Only identifiers that are TRACKED colls count as collection
             // operands — `count` in `queue <- count` is a plain value.
             let lhs_coll = target

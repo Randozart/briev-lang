@@ -478,7 +478,9 @@ accel node gather [t < 64][t == 64] {
         assert!(
             dump.iter().any(|d| {
                 d.code == "G002"
-                    && d.explanation.iter().any(|reason| reason.contains("nested buffer indexing"))
+                    && d.explanation
+                        .iter()
+                        .any(|reason| reason.contains("nested buffer indexing"))
             }),
             "expected G002 nested-index limit: {dump:?}"
         );

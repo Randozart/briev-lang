@@ -28,6 +28,7 @@ pub mod annotator;
 pub mod assertion_verify;
 pub mod casting;
 pub use briev_verify::ast;
+pub mod abv_import;
 pub mod analysis;
 pub mod archive;
 pub mod backend;
@@ -54,11 +55,12 @@ pub mod gpu_rt;
 pub mod hardware;
 pub mod hardware_validator;
 pub mod hir;
+pub(crate) mod import_names;
 pub mod import_resolver;
-/// 2026-11-18: post-codegen verification of the emitted module.
-pub mod ir_verify;
 pub mod interpreter;
 pub mod intrinsic_signatures;
+/// 2026-11-18: post-codegen verification of the emitted module.
+pub mod ir_verify;
 pub mod layout;
 pub mod lexer;
 pub mod library;
@@ -66,13 +68,11 @@ pub mod lifetime;
 pub mod linkage;
 pub mod lsp;
 pub mod manifest;
-pub mod web_publish;
 pub mod memory_spec;
 pub mod meta_vocab;
 pub mod normalize_types;
 pub mod packages;
 pub mod parser;
-pub mod abv_import;
 pub mod pipeline;
 pub mod plugin;
 pub mod proof_engine;
@@ -93,6 +93,7 @@ pub mod type_universe;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod typed_program;
 pub mod vocab;
+pub mod web_publish;
 pub use briev_verify::symbolic;
 pub mod macros;
 pub mod target_spec;
@@ -120,7 +121,10 @@ pub mod registry;
 pub fn resource_root() -> std::path::PathBuf {
     use std::path::PathBuf;
     let configured_root = |key| {
-        std::env::var(key).ok().map(PathBuf::from).filter(|p| p.join("lib").exists())
+        std::env::var(key)
+            .ok()
+            .map(PathBuf::from)
+            .filter(|p| p.join("lib").exists())
     };
     if let Some(home) = configured_root("BRIEV_HOME") {
         return home;
@@ -136,7 +140,11 @@ pub fn resource_root() -> std::path::PathBuf {
 pub(crate) fn executable_resource_root() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
-    [dir.join("../share/briev"), dir.to_owned(), dir.join("../..")]
-        .into_iter()
-        .find(|root| root.join("lib/std").is_dir())
+    [
+        dir.join("../share/briev"),
+        dir.to_owned(),
+        dir.join("../.."),
+    ]
+    .into_iter()
+    .find(|root| root.join("lib/std").is_dir())
 }

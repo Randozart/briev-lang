@@ -1,0 +1,35 @@
+// #309: accepted implicit Int->Float element assignments must lower through
+// the numeric IntToFloat lane (sitofp), not through trunc+bitcast
+// (f32::from_bits). Both a state array and a typed pointer use the same rule.
+let dst: Float[4];
+let heap: Ptr<Float> = Malloc#(16) as Ptr<Float>;
+
+defn fill_array(base: Int) -> Float {
+    foreach i in 0..4 {
+        dst[i] = base + i;
+    };
+    term dst[3];
+};
+
+defn fill_ptr(p: Ptr<Float>, base: Int) -> Float {
+    foreach i in 0..4 {
+        p[i] = base + i;
+    };
+    term p[3];
+};
+
+defn main() [true][term >= 0] -> Int {
+    let array_value: Float = fill_array(252);
+    let ptr_value: Float = fill_ptr(heap, 252);
+    when array_value != 255.0 || ptr_value != 255.0 {
+        println!("BUG: {} {}", array_value, ptr_value);
+        term 1;
+    };
+    println!("255");
+    term 0;
+};
+
+node start [beginprogram][true] {
+    main();
+    endprogram 0;
+}

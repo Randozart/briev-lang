@@ -26,9 +26,7 @@ use crate::ast::{Expr, Type};
 // `analysis::coll_storage` so frontend passes can reach the same derivation the
 // backend uses. Re-exported here so existing `coll_scaffold::…` paths keep
 // working.
-pub use crate::analysis::coll_storage::{
-    coll_storage_mode, derive_sequence_member, CollStorage,
-};
+pub use crate::analysis::coll_storage::{CollStorage, coll_storage_mode, derive_sequence_member};
 
 /// Build the sequence-member access expression from its path: `data` → a
 /// plain identifier; `inner.data` → `Field(Identifier("inner"), "data")`.

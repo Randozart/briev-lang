@@ -280,10 +280,12 @@ contract == tamer behavior.
   heap categories (String/Blob/Char/Data) and out-of-range widths are
   capability errors naming the category and fix. No type-name matches in
   the emitter.
-- **Typed volatile access**: `VolatileLoad#(Ptr<T>) -> T`,
-  `VolatileStore#(Ptr<T>, T) -> Bool` (2026-08-27) lower through the
-  boxed-pointer ABI; width/alignment from the declared pointee via the
-  casting graph. Raw i64 addresses belong to `Load#`/`Store#`.
+- **Typed access**: one-argument `Load#(Ptr<T>) -> T` is a typed load
+  (width/alignment from the declared pointee via the casting graph), and
+  `VolatileLoad#(Ptr<T>) -> T` / `VolatileStore#(Ptr<T>, T) -> Bool`
+  (2026-08-27) add the volatile form through the boxed-pointer ABI. Raw `Int`
+  addresses and explicit-width `Load#(addr, width)` calls keep the unsigned
+  integer byte-load semantics returning `Int`; `Store#` remains raw.
 - **Foreign imports** (2026-08-27, plan 2026-08-27-cbv-foreign-hardware-
   and-mmio.md Slice A): `extern Name(ports) -> outs from "path";` emits an
   `hw.module.extern` blackbox whose port list uses the ONE-paren-list

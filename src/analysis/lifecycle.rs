@@ -29,7 +29,9 @@ use std::collections::HashSet;
 const MONITOR_MODIFIER: &str = "lifecycle monitor";
 
 pub(crate) fn is_monitor(txn: &Transaction) -> bool {
-    txn.modifiers.iter().any(|modifier| modifier.name == MONITOR_MODIFIER)
+    txn.modifiers
+        .iter()
+        .any(|modifier| modifier.name == MONITOR_MODIFIER)
 }
 
 /// Lower `hold G { endprogram; }` laws into synthetic reactive
@@ -138,17 +140,15 @@ pub fn termination_warning(report: &TerminationReport) -> Option<crate::diagnost
         return None;
     }
     Some(
-        crate::diagnostics::Block::warning(
-            "no explicit termination path found",
-        )
-        .why(
-            "walked the live program (reactive txns, entry nodes, ISR handlers, \
+        crate::diagnostics::Block::warning("no explicit termination path found")
+            .why(
+                "walked the live program (reactive txns, entry nodes, ISR handlers, \
              and their callees); no endprogram, halt, or trap is reachable",
-        )
-        .fix(
-            "if the program needs an explicit exit, use `hold <done> { endprogram; };` \
+            )
+            .fix(
+                "if the program needs an explicit exit, use `hold <done> { endprogram; };` \
              or declare intentional residency with `hold true { reside; };`",
-        ),
+            ),
     )
 }
 

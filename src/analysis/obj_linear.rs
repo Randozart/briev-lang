@@ -285,15 +285,7 @@ fn check_list(
                 // `let r: Int = consume(t);` — a consuming call in the
                 // initializer (the result type differs from the linear type).
                 if let Expr::Call(callee, args, _) = e {
-                    check_consuming_call(
-                        owner,
-                        callee,
-                        args,
-                        signatures,
-                        linear,
-                        scope,
-                        errors,
-                    );
+                    check_consuming_call(owner, callee, args, signatures, linear, scope, errors);
                 }
             }
             Statement::Assign(lhs, rhs) => {

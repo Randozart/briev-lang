@@ -116,7 +116,10 @@ fn dump_constraints(index: &graph::Graph) -> std::collections::BTreeMap<String, 
     dumped
 }
 
-type OwnerFacts = RootFacts<(call_graph::RootDependencies, std::collections::BTreeSet<String>)>;
+type OwnerFacts = RootFacts<(
+    call_graph::RootDependencies,
+    std::collections::BTreeSet<String>,
+)>;
 
 fn solve_owner(
     index: &graph::Graph,
@@ -134,10 +137,7 @@ fn solve_owner(
     if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
         eprintln!(
             "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
-            plan.barriers,
-            plan.escape_barriers,
-            graph.unsupported,
-            graph.incoming_store_owners
+            plan.barriers, plan.escape_barriers, graph.unsupported, graph.incoming_store_owners
         );
     }
     // 2026-12-14 (#236, #250): carry only the resolved components
@@ -786,7 +786,9 @@ defn escape() -> Ptr {
 "#;
         plan_parity(source);
         let tokens = crate::lexer::tokenize(source).unwrap();
-        let items = crate::parser::Parser::new(tokens, source).parse_program().unwrap();
+        let items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
         let plan = analyze(&crate::hir::lower_program(&items), &items, None);
         for name in ["read_byte", "read_word"] {
             assert!(plan.known.contains(name), "{plan:#?}");

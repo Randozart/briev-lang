@@ -272,9 +272,7 @@ fn reaches_io_after_yield(body: &[Statement], strands: &HashMap<String, Strand>)
                 Statement::Let { expr: Some(e), .. } => scan_expr(e, seen, strands, found),
                 Statement::Assign(_, e) => scan_expr(e, seen, strands, found),
                 Statement::Expression(e) => scan_expr(e, seen, strands, found),
-                Statement::Term(Some(e)) | Statement::Tail(e) => {
-                    scan_expr(e, seen, strands, found)
-                }
+                Statement::Term(Some(e)) | Statement::Tail(e) => scan_expr(e, seen, strands, found),
                 Statement::Guarded(_, b) | Statement::Block(b) => scan(b, seen, strands, found),
                 Statement::Foreach { body, .. } => scan(body, seen, strands, found),
                 Statement::Match { arms, .. } => {
@@ -286,12 +284,7 @@ fn reaches_io_after_yield(body: &[Statement], strands: &HashMap<String, Strand>)
             }
         }
     }
-    fn scan_expr(
-        e: &Expr,
-        seen: &mut bool,
-        strands: &HashMap<String, Strand>,
-        found: &mut bool,
-    ) {
+    fn scan_expr(e: &Expr, seen: &mut bool, strands: &HashMap<String, Strand>, found: &mut bool) {
         if *found {
             return;
         }
@@ -382,9 +375,7 @@ mod tests {
     #[test]
     fn blocking_recv_callee_is_io() {
         // Self-contained: wrap a raw blocking-shaped syscall. read(2) = 0.
-        let items = parse(
-            "defn read_byte(fd: Int) -> Int { term SysCall#(0, fd, fd, 1); };",
-        );
+        let items = parse("defn read_byte(fd: Int) -> Int { term SysCall#(0, fd, fd, 1); };");
         let s = strands(&items);
         assert_eq!(s.get("read_byte"), Some(&Strand::Io));
     }
@@ -405,9 +396,7 @@ mod tests {
     #[test]
     fn nonblocking_once_is_not_a_lane() {
         // send-once wraps SysCall#(44,...) — recognized nonblocking by name.
-        let items = parse(
-            "defn send_once_wrapper() -> Int { term SysCall#(44, 3, 3, 1, 64); };",
-        );
+        let items = parse("defn send_once_wrapper() -> Int { term SysCall#(44, 3, 3, 1, 64); };");
         let s = strands(&items);
         // Raw SysCall# IS opaque by default (may block) — the *wrapper-name*
         // exemption only fires for named wrappers. This pins the honest
@@ -428,7 +417,10 @@ mod tests {
                     let r: Int = await h;\n\
                     Print#(r);\n\
                     endprogram Print#(\"\");\n};";
-        assert!(analyze(&parse(good)).is_empty(), "pure-after-yield stays silent");
+        assert!(
+            analyze(&parse(good)).is_empty(),
+            "pure-after-yield stays silent"
+        );
     }
 
     /// The spawn itself is a lane (opaque) — a defn containing spawn is Io.

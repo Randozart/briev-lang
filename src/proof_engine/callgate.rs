@@ -1572,9 +1572,8 @@ fn simplify_for_proof(e: &Expr) -> Option<Expr> {
         Expr::MethodCall(recv, name, args, _) if name == "Count#" && args.is_empty() => {
             match recv.as_ref() {
                 Expr::List(items) => Some(Expr::Decimal(items.len() as i64)),
-                _ => simplify_for_proof(recv).map(|r| {
-                    Expr::MethodCall(Box::new(r), name.clone(), Vec::new(), None)
-                }),
+                _ => simplify_for_proof(recv)
+                    .map(|r| Expr::MethodCall(Box::new(r), name.clone(), Vec::new(), None)),
             }
         }
         Expr::BinaryOp(k, l, r) => {

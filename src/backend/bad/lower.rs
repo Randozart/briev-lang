@@ -1649,7 +1649,10 @@ impl<'a> Lowerer<'a> {
             return Ok(());
         }
         if matches!(order, InputOrder::Ordered) {
-            return Err(format!("line {}: `{}` on {} would overwrite its right input. Use a distinct destination or copy the right input first.", instr.span.line, instr.mnemonic, self.family));
+            return Err(format!(
+                "line {}: `{}` on {} would overwrite its right input. Use a distinct destination or copy the right input first.",
+                instr.span.line, instr.mnemonic, self.family
+            ));
         }
         instr.operands.swap(1, 2);
         Ok(())

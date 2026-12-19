@@ -43,7 +43,9 @@ let d1: Led       = Led {
 };
 
 // The guard defines the powered circuit. The second bracket is a proof goal.
-async node powered
+// A bodyless explicit contract is the proof-only declaration on the
+// electronics surface: no reactor callable or executable body is implied.
+txn powered
     [j1.p1.voltage == r1.a.voltage
      && r1.b.voltage == d1.a.voltage
      && d1.k.voltage == j1.p2.voltage

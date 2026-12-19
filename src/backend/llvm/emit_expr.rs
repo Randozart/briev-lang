@@ -810,11 +810,7 @@ impl LlvmBackend {
         .ok();
         let handle = self.fun.gen_reg();
         let ptr_word = self.ptr_int_ty();
-        writeln!(
-            out,
-            "{indent}{handle} = ptrtoint ptr {gep} to {ptr_word}"
-        )
-        .ok();
+        writeln!(out, "{indent}{handle} = ptrtoint ptr {gep} to {ptr_word}").ok();
         self.fun.record_value_width(handle.clone(), ptr_word);
         Some(TypedRegister {
             name: handle,
@@ -1039,11 +1035,7 @@ impl LlvmBackend {
     ) -> TypedRegister {
         let handle = self.fun.gen_reg();
         let ptr_word = self.ptr_int_ty();
-        writeln!(
-            out,
-            "{indent}{handle} = ptrtoint ptr {gep} to {ptr_word}"
-        )
-        .ok();
+        writeln!(out, "{indent}{handle} = ptrtoint ptr {gep} to {ptr_word}").ok();
         self.fun.record_value_width(handle.clone(), ptr_word);
         TypedRegister {
             name: handle,
@@ -11033,7 +11025,12 @@ impl LlvmBackend {
         if self.fun.enum_return_context && self.fun.enum_out_slot.is_none() {
             let slot = self.fun.next_reg_with_prefix("esrt");
             let words = self.enum_image_words_for_defn(name);
-            writeln!(out, "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})", words * 8).ok();
+            writeln!(
+                out,
+                "{indent}{slot} = call ptr @malloc({BOXED_WORD} {})",
+                words * 8
+            )
+            .ok();
             return slot;
         }
         if let Some(slot) = self.take_sret_entry_slot(name) {
@@ -11041,7 +11038,11 @@ impl LlvmBackend {
         }
         let slot = self.fun.next_reg_with_prefix("esrt");
         let words = self.enum_image_words_for_defn(name);
-        writeln!(out, "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}").ok();
+        writeln!(
+            out,
+            "{indent}{slot} = alloca {BOXED_WORD}, {BOXED_WORD} {words}"
+        )
+        .ok();
         slot
     }
 
@@ -15499,7 +15500,10 @@ pub(super) struct StructImageKey<'a> {
 
 impl<'a> From<&'a str> for StructImageKey<'a> {
     fn from(name: &'a str) -> Self {
-        Self { source: name, layout: name }
+        Self {
+            source: name,
+            layout: name,
+        }
     }
 }
 
@@ -15605,7 +15609,11 @@ mod tests {
             let mut ir = String::new();
             let result = backend.emit_hir_operand(&mut ir, &expr, "  ").unwrap();
             assert_eq!(
-                backend.hir_coverage.as_ref().unwrap().operand_adapter_attempts,
+                backend
+                    .hir_coverage
+                    .as_ref()
+                    .unwrap()
+                    .operand_adapter_attempts,
                 expected_conversions,
                 "{property}"
             );
@@ -15884,9 +15892,7 @@ pub(crate) fn hir_expr_family_covered(expr: &crate::hir::expr::HirExpr) -> bool 
         // The reflection emitter reads the receiver through ExprView. Keep
         // Ptr on the compatibility route because it evaluates an additional
         // address-of view with its own register-allocation contract.
-        K::Reflect { receiver, name, .. } => {
-            name != "Ptr" && hir_expr_family_covered(receiver)
-        }
+        K::Reflect { receiver, name, .. } => name != "Ptr" && hir_expr_family_covered(receiver),
         K::Binary { op, left, right }
             if !matches!(
                 op,

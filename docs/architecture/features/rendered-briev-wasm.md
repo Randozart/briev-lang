@@ -148,7 +148,16 @@ on the `window` — the listener target is chosen by the directive's
 `TriggerScope` (`Element` vs `Window`). Both fire `this._txn(...)` into the same
 wasm transaction surface as the flush path; the validity inference (unknown
 directive warning, transaction-existence check, precondition lint) is shared
-across all trigger scopes.
+across all trigger scopes. Callable argument categories are derived from the
+target's Briev parameter types by the frontend; per-item `b-each` triggers
+evaluate their item expressions and then pass every argument through the same
+`_writeString`/numeric/bool marshaller as top-level triggers.
+
+`b-show` and `b-hide` evaluate a bounded pure condition (`field`,
+`field <op> <literal>`, a literal, `!condition`, or a conjunction of those with
+`&&`). The shim registers an effect for every distinct referenced field and
+re-evaluates the whole condition when any one flushes, so a two-field
+conjunction cannot leave stale visibility when its second field changes.
 
 The key property: **no JS runs unless a transaction actually commits.** Briev's convergence semantics guarantee that if the pre-condition is false, the transaction body does not execute and `__web_flush_state` is never called. Zero overhead in the idle state.
 

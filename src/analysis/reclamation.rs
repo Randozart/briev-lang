@@ -149,7 +149,11 @@ pub(crate) fn mark_interior_return_barriers(
     returned_roots: impl Fn(&str) -> BTreeSet<Node>,
 ) {
     for (name, allocations) in owner_allocations {
-        let interior = || allocations.iter().filter(|root| interior_bases.contains(root));
+        let interior = || {
+            allocations
+                .iter()
+                .filter(|root| interior_bases.contains(root))
+        };
         if interior().next().is_none() {
             continue;
         }
@@ -689,7 +693,9 @@ impl Graph {
             }
         }
         mark_interior_return_barriers(
-            &self.interior_bases, &self.owner_allocations, &mut plan,
+            &self.interior_bases,
+            &self.owner_allocations,
+            &mut plan,
             |name| self.reachable(self.points[self.callables[name].result].iter()),
         );
         plan.escape_barriers
@@ -824,11 +830,9 @@ impl Graph {
         let returned = self.reachable(self.points[callable.result].iter());
         let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
         !overlap.is_empty()
-            && overlap
-                .iter()
-                .all(|root| {
-                    !self.container_storage.contains(root) && !self.interior_bases.contains(root)
-                })
+            && overlap.iter().all(|root| {
+                !self.container_storage.contains(root) && !self.interior_bases.contains(root)
+            })
     }
 
     /// 2026-12-05 (#223): a direct self-tail-recursive callable may own its
@@ -1161,7 +1165,9 @@ fn render_constraint(constraint: &Constraint, names: &mut BTreeMap<Node, usize>)
             node(*right),
             node(*result)
         ),
-        Constraint::InteriorAddress(base, target) => format!("interior-address {} {}", node(*base), node(*target)),
+        Constraint::InteriorAddress(base, target) => {
+            format!("interior-address {} {}", node(*base), node(*target))
+        }
         Constraint::Copy(source, target) => format!("copy {} {}", node(*source), node(*target)),
         Constraint::Load(base, result) => format!("load {} {}", node(*base), node(*result)),
         Constraint::Store(base, value) => format!("store {} {}", node(*base), node(*value)),
@@ -1418,11 +1424,7 @@ fn initializer_foreign_errors(graph: &Graph, allocations: &BTreeSet<Node>) -> Ve
     errors
 }
 
-fn apply_initializer_entry(
-    items: &[TopLevel],
-    index: &Graph,
-    result: &mut ReclamationPlan,
-) {
+fn apply_initializer_entry(items: &[TopLevel], index: &Graph, result: &mut ReclamationPlan) {
     let initializer = analyze_global_initializers(items, Some(&index.universe));
     result.initializer_reclamation_private = initializer.reclaimable;
     result.ownership_errors = initializer.errors;

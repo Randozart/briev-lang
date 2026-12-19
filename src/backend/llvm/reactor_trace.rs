@@ -64,7 +64,9 @@ impl LlvmBackend {
             .ctx
             .reactor_trace
             .stall_ms
-            .map_or(0 as TraceWord, |ms| TraceWord::try_from(ms).unwrap_or(TraceWord::MAX));
+            .map_or(0 as TraceWord, |ms| {
+                TraceWord::try_from(ms).unwrap_or(TraceWord::MAX)
+            });
         let abort = TraceWord::from(self.ctx.reactor_trace.stall_abort);
         writeln!(
             out,
@@ -217,7 +219,12 @@ impl LlvmBackend {
             }
             Expr::Bool(value) => {
                 let reg = self.fun.gen_reg();
-                writeln!(out, "{indent}{reg} = add {TRACE_LLVM_WORD} 0, {}", TraceWord::from(value)).ok();
+                writeln!(
+                    out,
+                    "{indent}{reg} = add {TRACE_LLVM_WORD} 0, {}",
+                    TraceWord::from(value)
+                )
+                .ok();
                 Some((TRACE_KIND_BOOL, reg))
             }
             Expr::Float(value) => {
@@ -308,11 +315,20 @@ impl LlvmBackend {
         TRACE_KIND_SIGNED
     }
 
-    fn emit_trace_ptr_load(&mut self, out: &mut String, indent: &str, gep: &str) -> (TraceWord, String) {
+    fn emit_trace_ptr_load(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        gep: &str,
+    ) -> (TraceWord, String) {
         let loaded = self.fun.gen_reg();
         let value = self.fun.gen_reg();
         writeln!(out, "{indent}{loaded} = load ptr, ptr {gep}, align 8").ok();
-        writeln!(out, "{indent}{value} = ptrtoint ptr {loaded} to {TRACE_LLVM_WORD}").ok();
+        writeln!(
+            out,
+            "{indent}{value} = ptrtoint ptr {loaded} to {TRACE_LLVM_WORD}"
+        )
+        .ok();
         (TRACE_KIND_PTR, value)
     }
 
@@ -329,11 +345,19 @@ impl LlvmBackend {
             let bits32 = self.fun.gen_reg();
             writeln!(out, "{indent}{loaded} = load float, ptr {gep}, align 4").ok();
             writeln!(out, "{indent}{bits32} = bitcast float {loaded} to i32").ok();
-            writeln!(out, "{indent}{value} = zext i32 {bits32} to {TRACE_LLVM_WORD}").ok();
+            writeln!(
+                out,
+                "{indent}{value} = zext i32 {bits32} to {TRACE_LLVM_WORD}"
+            )
+            .ok();
             return (TRACE_KIND_F32, value);
         }
         writeln!(out, "{indent}{loaded} = load double, ptr {gep}, align 8").ok();
-        writeln!(out, "{indent}{value} = bitcast double {loaded} to {TRACE_LLVM_WORD}").ok();
+        writeln!(
+            out,
+            "{indent}{value} = bitcast double {loaded} to {TRACE_LLVM_WORD}"
+        )
+        .ok();
         (TRACE_KIND_F64, value)
     }
 
@@ -354,7 +378,11 @@ impl LlvmBackend {
         match llvm_ty {
             "i1" => {
                 writeln!(out, "{indent}{loaded} = load i1, ptr {gep}, align 1").ok();
-                writeln!(out, "{indent}{value} = zext i1 {loaded} to {TRACE_LLVM_WORD}").ok();
+                writeln!(
+                    out,
+                    "{indent}{value} = zext i1 {loaded} to {TRACE_LLVM_WORD}"
+                )
+                .ok();
                 let kind = if kind == TRACE_KIND_UNSIGNED {
                     TRACE_KIND_UNSIGNED
                 } else {
@@ -364,12 +392,20 @@ impl LlvmBackend {
             }
             "i8" if kind == TRACE_KIND_BOOL => {
                 writeln!(out, "{indent}{loaded} = load i8, ptr {gep}, align 1").ok();
-                writeln!(out, "{indent}{value} = zext i8 {loaded} to {TRACE_LLVM_WORD}").ok();
+                writeln!(
+                    out,
+                    "{indent}{value} = zext i8 {loaded} to {TRACE_LLVM_WORD}"
+                )
+                .ok();
                 Some((kind, value))
             }
             "i8" => {
                 writeln!(out, "{indent}{loaded} = load i8, ptr {gep}, align 1").ok();
-                writeln!(out, "{indent}{value} = {extend} i8 {loaded} to {TRACE_LLVM_WORD}").ok();
+                writeln!(
+                    out,
+                    "{indent}{value} = {extend} i8 {loaded} to {TRACE_LLVM_WORD}"
+                )
+                .ok();
                 Some((kind, value))
             }
             "i16" | "i32" => {
@@ -379,7 +415,11 @@ impl LlvmBackend {
                     "{indent}{loaded} = load {llvm_ty}, ptr {gep}, align {align}"
                 )
                 .ok();
-                writeln!(out, "{indent}{value} = {extend} {llvm_ty} {loaded} to {TRACE_LLVM_WORD}").ok();
+                writeln!(
+                    out,
+                    "{indent}{value} = {extend} {llvm_ty} {loaded} to {TRACE_LLVM_WORD}"
+                )
+                .ok();
                 Some((kind, value))
             }
             _ if llvm_ty == TRACE_LLVM_WORD => {

@@ -22,7 +22,9 @@
 //! which this language refuses rather than tolerates.
 
 // The counsel contract layer: inert identity attributes, checked by counsel-check.
-use crate::analysis::resource_effects::{AccessOverlap, AccessRegion, ResourceEffects, ResourceMap};
+use crate::analysis::resource_effects::{
+    AccessOverlap, AccessRegion, ResourceEffects, ResourceMap,
+};
 use crate::ast::{Annotation, BinaryOpKind, Expr, Statement, TopLevel, UnaryOpKind};
 use crate::proof_engine::{check_satisfiable, split_and};
 use counsel::post;
@@ -149,7 +151,9 @@ fn check_dispatch(
     // when every worker dispatches from the same pre-release evaluation.
     let sampled = guard_inputs(items, true);
     if !ordered_guards_supported(items)
-        || !nodes.iter().all(|node| stable_guard_fact(node.pre, &sampled))
+        || !nodes
+            .iter()
+            .all(|node| stable_guard_fact(node.pre, &sampled))
     {
         gate.errors.extend(live_errors);
         return;
@@ -180,7 +184,10 @@ fn ordered_guards_supported(items: &[TopLevel]) -> bool {
         _ => thread_transaction(item).is_some_and(|txn| {
             txn.is_reactive
                 && (txn.contract.watchdog.is_some()
-                    || txn.modifiers.iter().any(|modifier| modifier.name == "accel"))
+                    || txn
+                        .modifiers
+                        .iter()
+                        .any(|modifier| modifier.name == "accel"))
         }),
     })
 }
@@ -207,7 +214,10 @@ fn local_guard_conflict(
 
 /// Reactive transactions in source order, including members of sync groups.
 pub fn reactive_worker_nodes(items: &[TopLevel]) -> impl Iterator<Item = &crate::ast::Transaction> {
-    items.iter().filter_map(thread_transaction).filter(|txn| txn.is_reactive)
+    items
+        .iter()
+        .filter_map(thread_transaction)
+        .filter(|txn| txn.is_reactive)
 }
 
 /// A sync group carries the affinity declaration on its inner transaction.
@@ -280,16 +290,10 @@ fn read_pin(modifiers: &[Annotation]) -> Option<ThreadPin> {
 
 /// Build the plan from the collected pins and run the cross-worker soundness
 /// checks plus the advisory sweeps.
-fn finish_plan(
-    gate: &mut ThreadGate,
-    pinned: Vec<(&str, u32)>,
-    any_declared: Vec<String>,
-) {
+fn finish_plan(gate: &mut ThreadGate, pinned: Vec<(&str, u32)>, any_declared: Vec<String>) {
     let mut worker_count = 0;
     for (name, pin) in pinned {
-        gate.plan
-            .assignments
-            .insert(name.to_string(), pin);
+        gate.plan.assignments.insert(name.to_string(), pin);
         gate.plan
             .workers
             .entry(pin)
@@ -330,7 +334,9 @@ fn conflicting_pairs(
     (0..nodes.len())
         .flat_map(|i| ((i + 1)..nodes.len()).map(move |j| (i, j)))
         .filter(|(i, j)| nodes[*i].pin != nodes[*j].pin)
-        .filter_map(|(i, j)| cross_worker_conflict(&nodes[i], &nodes[j], resources, stable, ordered))
+        .filter_map(|(i, j)| {
+            cross_worker_conflict(&nodes[i], &nodes[j], resources, stable, ordered)
+        })
         .collect()
 }
 
@@ -358,8 +364,7 @@ fn cross_worker_conflict(
         let conflict = guard_write_conflict(a.pre, &b_effects, resources)
             .map(|conflict| (a, b, conflict))
             .or_else(|| {
-                guard_write_conflict(b.pre, &a_effects, resources)
-                    .map(|conflict| (b, a, conflict))
+                guard_write_conflict(b.pre, &a_effects, resources).map(|conflict| (b, a, conflict))
             });
         if let Some((guard, writer, conflict)) = conflict {
             return Some(guard_race_message(guard, writer, &conflict));
@@ -485,7 +490,11 @@ impl GuardConflict {
     }
 
     fn ranges(&self) -> Option<(&AccessRegion, &AccessRegion, &AccessOverlap)> {
-        Some((self.write.as_ref()?, self.read.as_ref()?, self.overlap.as_ref()?))
+        Some((
+            self.write.as_ref()?,
+            self.read.as_ref()?,
+            self.overlap.as_ref()?,
+        ))
     }
 }
 
@@ -612,7 +621,12 @@ pub(super) fn guard_inputs(items: &[TopLevel], scalar_only: bool) -> BTreeSet<St
     for item in items {
         match item {
             TopLevel::Statement(statement) => {
-                if let Statement::Let { name, ty, modifiers, .. } = statement.as_ref()
+                if let Statement::Let {
+                    name,
+                    ty,
+                    modifiers,
+                    ..
+                } = statement.as_ref()
                     && modifiers.is_empty()
                     && (!scalar_only || ty.as_ref().is_some_and(ordered_guard_type))
                 {

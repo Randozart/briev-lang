@@ -2309,15 +2309,10 @@ impl<'a> Gen<'a> {
                 // for the general emitter's indices and narrow scalars).
                 let lhs_shape = self.expr_shape(left, None);
                 let rhs_shape = self.expr_shape(right, lhs_shape);
-                let signed = [lhs_shape, rhs_shape].into_iter().flatten().any(|shape| {
-                    matches!(
-                        shape,
-                        SpirvShape::Int {
-                            signed: true,
-                            ..
-                        }
-                    )
-                });
+                let signed = [lhs_shape, rhs_shape]
+                    .into_iter()
+                    .flatten()
+                    .any(|shape| matches!(shape, SpirvShape::Int { signed: true, .. }));
                 let suffix = if signed { "s32" } else { "u32" };
                 let opcode = match op {
                     Op::Eq => format!("setp.eq.{suffix}"),

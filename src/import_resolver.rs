@@ -23,6 +23,9 @@
 use crate::ast::{Expr, Import, ImportKind, StageKind, TopLevel, Type};
 use crate::conformance::{SourceKind, classify};
 use crate::dbriev::v2 as dbriev_v2;
+use crate::import_names::{
+    is_private_symbol, private_identity, private_symbol_name, rewrite_item_references,
+};
 use crate::lexer::Token;
 use logos::Logos;
 use std::collections::{HashMap, HashSet};
@@ -117,6 +120,11 @@ pub struct ImportResolver {
     pub plugin_factory: Option<Box<dyn Fn(&str) -> Result<crate::plugin::PluginManager, String>>>,
     pub compile_abv: Option<Box<crate::abv_import::CompileAbv>>,
     pub accelerated_module: Option<(PathBuf, crate::backend::spirv::runner::RunnerArtifact)>,
+    /// Selective-renamed public import aliases: `(origin module id, local
+    /// name)` -> original exported name. Used by #307 coalescing so a public
+    /// alias and a private dependency of the same origin still resolve to one
+    /// declaration.
+    renamed_public_origins: std::cell::RefCell<HashMap<(u32, String), String>>,
 }
 
 /// 2026-10-20 (PR #26 reconciliation — trait defaults cross-module):
@@ -185,6 +193,68 @@ fn top_level_name(item: &TopLevel) -> Option<String> {
     item_name(item).map(|s| s.to_string())
 }
 
+/// Items the import filter always splices verbatim (module-wide linkage,
+/// compile-time stages, and foreign ABI edges). Their names never participate
+/// in private-dependency renaming (#307).
+fn always_imported(item: &TopLevel) -> bool {
+    matches!(
+        item,
+        TopLevel::ForeignBinding { .. }
+            | TopLevel::LinkDependency(_)
+            | TopLevel::StageBlock(_)
+            | TopLevel::CompileTimeDefn(_)
+            | TopLevel::CompileTimeTxn(_)
+            | TopLevel::CompileTimeLet(_, _)
+            | TopLevel::CompileTimeConst(_, _)
+    )
+}
+
+struct PrivateRenameContext<'a> {
+    keep: &'a HashSet<String>,
+    public_names: &'a HashSet<String>,
+    sed_names: &'a [String],
+    rename: &'a HashMap<String, String>,
+}
+
+impl PrivateRenameContext<'_> {
+    fn should_rename(&self, name: &str) -> bool {
+        self.keep.contains(name)
+            && !self.public_names.contains(name)
+            && !is_private_symbol(name)
+            && !self.sed_names.iter().any(|s| s == name)
+    }
+}
+
+/// Names the importing module's own code refers to (types, calls, state).
+/// Resolution uses this set to keep a transitively pulled dependency at its
+/// source name when the importer itself refers to it (`Result` is the
+/// canonical case: fs.bv imports constructors but writes `Result<...>` in its
+/// signatures). Names declared by the importer are excluded so its own helper
+/// with the same spelling does not force an imported helper public.
+fn importer_reference_names(
+    items: &[TopLevel],
+    origins: &[Option<u32>],
+    own_origin: Option<u32>,
+) -> HashSet<String> {
+    let own_items: Vec<&TopLevel> = items
+        .iter()
+        .zip(origins)
+        .filter(|(_, origin)| **origin == own_origin)
+        .map(|(item, _)| item)
+        .collect();
+    let own: HashSet<String> = own_items
+        .iter()
+        .filter_map(|item| item_name(item))
+        .map(str::to_string)
+        .collect();
+    let mut refs = HashSet::new();
+    for item in own_items {
+        refs.extend(crate::import_names::collect_reference_names(item));
+    }
+    refs.retain(|name| !own.contains(name));
+    refs
+}
+
 impl ImportResolver {
     /// Declaration names contributed by the modules loaded for this unit.
     ///
@@ -216,115 +286,7 @@ impl ImportResolver {
 /// 2026-08-01 (D3): used by the named-import dependency closure — `List`
 /// references `ListBuffer<T>` in its slots, which must be imported too.
 fn referenced_type_names(item: &TopLevel) -> Vec<String> {
-    fn type_names(ty: &crate::ast::Type, acc: &mut Vec<String>) {
-        match ty {
-            crate::ast::Type::Custom(n) => acc.push(n.clone()),
-            crate::ast::Type::Applied(n, args) => {
-                acc.push(n.clone());
-                for a in args {
-                    type_names(a, acc);
-                }
-            }
-            crate::ast::Type::Ptr(i) | crate::ast::Type::PtrConst(i) => type_names(i, acc),
-            crate::ast::Type::Slice { element, .. } => type_names(element, acc),
-            crate::ast::Type::Vector(i, _) => type_names(i, acc),
-            crate::ast::Type::Tuple(elems) => {
-                for e in elems {
-                    type_names(e, acc);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    match item {
-        TopLevel::TypeDef(td) => {
-            for s in &td.body.slots {
-                type_names(&s.ty, &mut out);
-            }
-            for m in &td.body.members {
-                let params: Vec<&(String, crate::ast::Type)> = match m {
-                    TopLevel::Transaction(t) => t.parameters.iter().collect(),
-                    TopLevel::Definition(t) => t.parameters.iter().collect(),
-                    _ => Vec::new(),
-                };
-                for (_, ty) in params {
-                    type_names(ty, &mut out);
-                }
-                // 2026-08-18 (check/build divergence): a member's RETURN type is
-                // a reference too. `import { HashMap }` from collections.bv
-                // dropped `List` because HashMap's `keys()`/`values()`/`entries()`
-                // return it — only their PARAMS were walked. The dropped type
-                // then fell back to the typechecker's name-based `List`
-                // special-case with NO members, so the generic scans
-                // (`acc <- keys[i]`) failed `push_element_type` and `brievc
-                // check` over-reported ("expected List<K> for arrow assignment,
-                // found K"). `brievc build` masked it via a second resolution
-                // pass. Walk output types so an imported collection brings its
-                // returned collection types.
-                let outputs: Vec<crate::ast::Type> = match m {
-                    TopLevel::Definition(d) => {
-                        let mut v: Vec<crate::ast::Type> = Vec::new();
-                        if let Some(ot) = &d.output_type {
-                            v.extend(ot.all_types());
-                        }
-                        v
-                    }
-                    TopLevel::Transaction(t) => {
-                        let mut v: Vec<crate::ast::Type> = Vec::new();
-                        if let Some(ot) = &t.output_type {
-                            v.extend(ot.all_types());
-                        }
-                        v
-                    }
-                    _ => Vec::new(),
-                };
-                for ty in &outputs {
-                    type_names(ty, &mut out);
-                }
-            }
-        }
-        TopLevel::StaticStruct(sd) => {
-            for (_, ty) in &sd.fields {
-                type_names(ty, &mut out);
-            }
-        }
-        // 2026-11-30: Keeping a module's state must also keep its declared
-        // type. A selectively imported function can call a method through
-        // that state, as with a generated accelerator import receiver.
-        TopLevel::Statement(statement) => {
-            if let crate::ast::Statement::Let { ty: Some(ty), .. } = statement.as_ref() {
-                type_names(ty, &mut out);
-            }
-        }
-        // 2026-08-23 (enum construction follow-up): top-level DEFINITIONS
-        // and TRANSACTIONS were never walked — `import { is_ok } from
-        // "std/result"` dropped the Result TYPEDEF because is_ok's PARAM
-        // type (`r: Result<T,E>`) never entered refs; every constructor or
-        // match on the dropped enum then failed open-scrutinee.
-        TopLevel::Definition(d) => {
-            for (_, ty) in &d.parameters {
-                type_names(ty, &mut out);
-            }
-            if let Some(ot) = &d.output_type {
-                for t in ot.all_types() {
-                    type_names(&t, &mut out);
-                }
-            }
-        }
-        TopLevel::Transaction(t) => {
-            for (_, ty) in &t.parameters {
-                type_names(ty, &mut out);
-            }
-            if let Some(ot) = &t.output_type {
-                for ty in ot.all_types() {
-                    type_names(&ty, &mut out);
-                }
-            }
-        }
-        _ => {}
-    }
-    out
+    crate::import_names::referenced_type_names(item)
 }
 
 /// 2026-08-16 (Phase 3c): the NAMED functions/txns a kept item CALLS in its
@@ -400,6 +362,7 @@ impl ImportResolver {
             plugin_factory: None,
             compile_abv: None,
             accelerated_module: None,
+            renamed_public_origins: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -537,6 +500,7 @@ impl ImportResolver {
 
         let mut items = items;
         let mut origins = origins;
+        let importer_origin = origins.first().copied().flatten();
 
         let mut index = 0;
 
@@ -556,12 +520,20 @@ impl ImportResolver {
                 index += 1;
                 continue;
             };
-            let (resolved, resolved_origins) = self.resolve_import(&import, file_path)?;
+            let importer_refs = importer_reference_names(&items, &origins, importer_origin);
+            let (resolved, resolved_origins) =
+                self.resolve_import(&import, file_path, &importer_refs)?;
             items.remove(index);
             origins.remove(index);
             items.splice(index..index, resolved);
             origins.splice(index..index, resolved_origins);
         }
+
+        // 2026-12-18 (#307): a declaration imported publicly and also pulled
+        // privately by another module has two spellings but one origin. Fold
+        // them back to the public spelling before the collision/dedup gate so
+        // a module's state cannot split into two copies.
+        self.coalesce_private_with_public(&mut items, &mut origins);
 
         // 2026-09-26 (Wave 1 C4): the pre-dedup collision gate — see
         // `check_cross_module_collisions`. Replaces `record_imported_names`,
@@ -570,6 +542,91 @@ impl ImportResolver {
 
         // 2026-06-13: Dedup items (2026-09-25: survivors keep their origins)
         dedup_items_with_origins(items, origins)
+    }
+
+    /// 2026-12-18 (#307): coalesce a private dependency with a public import of
+    /// the same `(origin, original name)`. Deterministic private identity lets
+    /// two importers share a dependency, but a direct public import has the
+    /// simpler source name; keeping both would duplicate module state. The
+    /// private name carries an unambiguous encoded original name, so this
+    /// only merges exact same-origin identities, never unrelated identical
+    /// bodies (two state lets initialized to zero must stay distinct).
+    fn coalesce_private_with_public(
+        &self,
+        items: &mut Vec<TopLevel>,
+        origins: &mut Vec<Option<u32>>,
+    ) {
+        let aliases = self.renamed_public_origins.borrow();
+        let public = Self::public_origin_names(items, origins, &aliases);
+        if public.is_empty() {
+            return;
+        }
+        let replacements = Self::private_coalesce_map(items, origins, &public);
+        if replacements.is_empty() {
+            return;
+        }
+        let old_items = std::mem::take(items);
+        let old_origins = std::mem::take(origins);
+        for (mut item, origin) in old_items.into_iter().zip(old_origins) {
+            if Self::item_name(&item).map_or(false, |n| replacements.contains_key(n)) {
+                continue;
+            }
+            rewrite_item_references(&mut item, &replacements);
+            items.push(item);
+            origins.push(origin);
+        }
+    }
+
+    fn public_origin_names(
+        items: &[TopLevel],
+        origins: &[Option<u32>],
+        aliases: &HashMap<(u32, String), String>,
+    ) -> HashMap<(u32, String), String> {
+        let mut public = HashMap::new();
+        for (item, origin) in items.iter().zip(origins.iter()) {
+            let Some(module_id) = origin else {
+                continue;
+            };
+            let Some(name) = Self::item_name(item) else {
+                continue;
+            };
+            if !is_private_symbol(name) {
+                let original = aliases
+                    .get(&(*module_id, name.to_string()))
+                    .cloned()
+                    .unwrap_or_else(|| name.to_string());
+                public.insert((*module_id, original), name.to_string());
+            }
+        }
+        public
+    }
+
+    fn private_coalesce_map(
+        items: &[TopLevel],
+        origins: &[Option<u32>],
+        public: &HashMap<(u32, String), String>,
+    ) -> HashMap<String, String> {
+        let mut replacements = HashMap::new();
+        for (item, origin) in items.iter().zip(origins.iter()) {
+            let Some(module_id) = origin else {
+                continue;
+            };
+            let Some(name) = Self::item_name(item) else {
+                continue;
+            };
+            let Some((private_origin, original)) = private_identity(name) else {
+                continue;
+            };
+            if private_origin != *module_id {
+                continue;
+            }
+            if let Some(public_name) = public.get(&(private_origin, original)) {
+                if public_name.as_str() != name {
+                    replacements.insert(name.to_string(), public_name.clone());
+                }
+            }
+        }
+        replacements
     }
 
     /// 2026-09-26 (Wave 1 C4, plan 2026-09-25-interop-wave1): BEFORE dedup,
@@ -853,6 +910,7 @@ impl ImportResolver {
         &mut self,
         import: &Import,
         source_file: &PathBuf,
+        importer_refs: &HashSet<String>,
     ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
         // Skip empty module paths
         if import.path().is_empty() {
@@ -877,7 +935,7 @@ impl ImportResolver {
                     reg_path.to_string_lossy().to_string(),
                     import.symbols.clone(),
                 );
-                return self.resolve_import(&literal_import, source_file);
+                return self.resolve_import(&literal_import, source_file, importer_refs);
             }
             let resolved_path = self.registry.get(name.as_str());
             let actual_path = match resolved_path {
@@ -891,7 +949,7 @@ impl ImportResolver {
             self.resolved_paths
                 .push((import.path().to_string(), actual_path.clone()));
             let literal_import = Import::literal(actual_path, import.symbols.clone());
-            return self.resolve_import(&literal_import, source_file);
+            return self.resolve_import(&literal_import, source_file, importer_refs);
         }
 
         // Handle `import "target"` — board-level device description
@@ -921,6 +979,7 @@ impl ImportResolver {
                 cached_origins,
                 sed_names,
                 &import.symbols,
+                importer_refs,
             );
         }
 
@@ -1118,6 +1177,39 @@ impl ImportResolver {
             return self.resolve_accelerated_import(import, &resolved_path);
         }
 
+        // 2026-12-18 (#307): the same physical module imported under two
+        // specifier spellings (`std/x` and `std/x.bv`, or a relative spelling
+        // and its canonical form) must have one origin identity. Reuse the
+        // already-loaded module cache so its declarations remain identical
+        // and a shared module state cannot split into two copies. The exact
+        // specifier cache above remains the fast path; this catches aliases
+        // after resolution has identified the file.
+        if let Ok(canonical_path) = resolved_path.canonicalize() {
+            let existing_specifier = self
+                .modules
+                .iter()
+                .find(|record| {
+                    record
+                        .source_path
+                        .canonicalize()
+                        .map_or(false, |path| path == canonical_path)
+                })
+                .map(|record| record.specifier.clone());
+            if let Some(specifier) = existing_specifier {
+                if let Some((cached, sed_names, cached_origins)) =
+                    self.loaded_modules.get(&specifier)
+                {
+                    return self.filter_items_with_origins(
+                        cached,
+                        cached_origins,
+                        sed_names,
+                        &import.symbols,
+                        importer_refs,
+                    );
+                }
+            }
+        }
+
         // 2026-07-01: Cycle detection
         if !self.in_progress.insert(import.path().to_string()) {
             return Err(format!(
@@ -1242,8 +1334,13 @@ impl ImportResolver {
             (resolved.clone(), vec![], resolved_origins.clone()),
         );
 
-        let result =
-            self.filter_items_with_origins(&resolved, &resolved_origins, &[], &import.symbols);
+        let result = self.filter_items_with_origins(
+            &resolved,
+            &resolved_origins,
+            &[],
+            &import.symbols,
+            importer_refs,
+        );
 
         self.in_progress.remove(import.path());
         result
@@ -1428,6 +1525,33 @@ impl ImportResolver {
         )))
     }
 
+    /// Build the reference rewrite map for one module import: public
+    /// selected names keep their local bindings, while unrequested closure
+    /// dependencies get origin-qualified private identities (#307). `always`
+    /// items are passed through verbatim and must keep their declared names.
+    fn private_dependency_renames(
+        items: &[TopLevel],
+        origins: &[Option<u32>],
+        ctx: &PrivateRenameContext<'_>,
+    ) -> HashMap<String, String> {
+        let mut renames = ctx.rename.clone();
+        for (item, origin) in items.iter().zip(origins) {
+            if always_imported(item) {
+                continue;
+            }
+            let Some(name) = Self::item_name(item) else {
+                continue;
+            };
+            if !ctx.should_rename(name) {
+                continue;
+            }
+            if let Some(module_id) = origin {
+                renames.insert(name.to_string(), private_symbol_name(*module_id, name));
+            }
+        }
+        renames
+    }
+
     /// 2026-08-06 (Phase 11): filter imported items by the EXPORTED names and
     /// apply selective renames (`{ Local: Exported }`). Preserves the D3
     /// transitive-referenced-type closure and the file-private (sed) filter.
@@ -1441,6 +1565,7 @@ impl ImportResolver {
         origins: &[Option<u32>],
         sed_names: &[String],
         symbols: &[(String, String)],
+        importer_refs: &HashSet<String>,
     ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>), String> {
         assert_origins_aligned(items.len(), origins.len(), "filtering module items")?;
         let rename: HashMap<String, String> = symbols
@@ -1452,19 +1577,27 @@ impl ImportResolver {
             symbols.iter().map(|(_, e)| e.clone()).collect();
         let keep_all = symbols.is_empty();
 
-        let always = |item: &TopLevel| {
-            matches!(
-                item,
-                TopLevel::ForeignBinding { .. }
-                    | TopLevel::LinkDependency(_)
-                    | TopLevel::StageBlock(_)
-                    | TopLevel::CompileTimeDefn(_)
-                    | TopLevel::CompileTimeTxn(_)
-                    | TopLevel::CompileTimeLet(_, _)
-                    | TopLevel::CompileTimeConst(_, _)
-            )
-        };
-        let wanted = |n: &str| keep_all || exported_names.contains(n);
+        // Record selective public renames by origin so #307 can coalesce
+        // them with private copies of the same declaration later.
+        if !keep_all {
+            let mut aliases = self.renamed_public_origins.borrow_mut();
+            for (local, exported) in symbols {
+                if local == exported {
+                    continue;
+                }
+                let origin = items
+                    .iter()
+                    .zip(origins)
+                    .find(|(item, _)| Self::item_name(item) == Some(exported.as_str()))
+                    .and_then(|(_, origin)| *origin);
+                if let Some(module_id) = origin {
+                    aliases.insert((module_id, local.clone()), exported.clone());
+                }
+            }
+        }
+
+        let always = always_imported;
+        let wanted = |n: &str| keep_all || exported_names.contains(n) || importer_refs.contains(n);
 
         let mut keep: std::collections::HashSet<String> = std::collections::HashSet::new();
         for item in items {
@@ -1525,6 +1658,32 @@ impl ImportResolver {
             }
         }
         retain_module_traits(items, origins, &mut keep);
+
+        // 2026-12-18 (#307): items kept only because a public item refers to
+        // them are module-private. Give them an origin-qualified identity
+        // instead of letting equal-named helpers from two modules collide in
+        // the importer's flat namespace. Public selections (including
+        // `keep_all` path imports) retain their source names and therefore
+        // keep the existing public-conflict diagnostic.
+        let public_names: std::collections::HashSet<String> = if keep_all {
+            items
+                .iter()
+                .filter_map(Self::item_name)
+                .map(str::to_string)
+                .collect()
+        } else {
+            let mut names = exported_names;
+            names.extend(importer_refs.iter().cloned());
+            names
+        };
+        let rename_ctx = PrivateRenameContext {
+            keep: &keep,
+            public_names: &public_names,
+            sed_names,
+            rename: &rename,
+        };
+        let reference_renames = Self::private_dependency_renames(items, origins, &rename_ctx);
+
         let mut out: Vec<TopLevel> = Vec::new();
         let mut out_origins: Vec<Option<u32>> = Vec::new();
         for (item, origin) in items.iter().zip(origins) {
@@ -1535,11 +1694,16 @@ impl ImportResolver {
             }
             match Self::item_name(item) {
                 Some(n) if keep.contains(n) => {
-                    if let Some(local) = rename.get(n) {
-                        out.push(Self::rename_item(item, local));
-                    } else {
-                        out.push(item.clone());
-                    }
+                    let target = rename
+                        .get(n)
+                        .or_else(|| reference_renames.get(n))
+                        .map(String::as_str);
+                    let mut kept = match target {
+                        Some(local) => Self::rename_item(item, local),
+                        None => item.clone(),
+                    };
+                    rewrite_item_references(&mut kept, &reference_renames);
+                    out.push(kept);
                     out_origins.push(*origin);
                 }
                 _ => {}
@@ -1562,6 +1726,11 @@ impl ImportResolver {
             TopLevel::Constant(c) => Some(c.name.as_str()),
             TopLevel::Init(i) => Some(i.name.as_str()),
             TopLevel::Obj(s) => Some(s.name.as_str()),
+            TopLevel::Enum(e) => Some(e.name.as_str()),
+            TopLevel::Device(d) => Some(d.name.as_str()),
+            TopLevel::Codec(c) => Some(c.name.as_str()),
+            TopLevel::ResourceDecl(r) => Some(r.name.as_str()),
+            TopLevel::Data(d) => Some(d.name.as_str()),
             TopLevel::RenderBlock(rb) => Some(rb.struct_name.as_str()),
             TopLevel::Trigger(trg) => Some(trg.name.as_str()),
             TopLevel::TriggerBinding { name, .. } => Some(name.as_str()),
@@ -1578,51 +1747,39 @@ impl ImportResolver {
 
     /// Apply a selective-import rename to a top-level item's name.
     fn rename_item(item: &TopLevel, local: &str) -> TopLevel {
+        macro_rules! with_name {
+            ($value:ident, $variant:ident, $field:ident) => {{
+                let mut value = $value;
+                value.$field = local.to_string();
+                TopLevel::$variant(value)
+            }};
+        }
         match item.clone() {
-            TopLevel::Definition(mut d) => {
-                d.name = local.to_string();
-                TopLevel::Definition(d)
+            TopLevel::Definition(v) => with_name!(v, Definition, name),
+            TopLevel::Signature(v) => with_name!(v, Signature, name),
+            TopLevel::Constant(v) => with_name!(v, Constant, name),
+            TopLevel::ForeignBinding(mut v) => {
+                // The foreign linker symbol is an ABI contract; renaming the
+                // Briev-visible identifier must not change it.
+                v.briev_name = Some(local.to_string());
+                TopLevel::ForeignBinding(v)
             }
-            TopLevel::Signature(mut s) => {
-                s.name = local.to_string();
-                TopLevel::Signature(s)
-            }
-            TopLevel::Constant(mut c) => {
-                c.name = local.to_string();
-                TopLevel::Constant(c)
-            }
-            TopLevel::Init(mut i) => {
-                i.name = local.to_string();
-                TopLevel::Init(i)
-            }
-            TopLevel::Obj(mut s) => {
-                s.name = local.to_string();
-                TopLevel::Obj(s)
-            }
-            TopLevel::Transaction(mut t) => {
-                t.name = local.to_string();
-                TopLevel::Transaction(t)
-            }
-            TopLevel::Trigger(mut t) => {
-                t.name = local.to_string();
-                TopLevel::Trigger(t)
-            }
-            TopLevel::Cell(mut c) => {
-                c.name = local.to_string();
-                TopLevel::Cell(c)
-            }
-            TopLevel::StateDecl(mut s) => {
-                s.name = local.to_string();
-                TopLevel::StateDecl(s)
-            }
-            TopLevel::TypeDef(mut t) => {
-                t.name = local.to_string();
-                TopLevel::TypeDef(t)
-            }
-            TopLevel::Trait(mut t) => {
-                t.name = local.to_string();
-                TopLevel::Trait(t)
-            }
+            TopLevel::Init(v) => with_name!(v, Init, name),
+            TopLevel::Obj(v) => with_name!(v, Obj, name),
+            TopLevel::Transaction(v) => with_name!(v, Transaction, name),
+            TopLevel::Trigger(v) => with_name!(v, Trigger, name),
+            TopLevel::Cell(v) => with_name!(v, Cell, name),
+            TopLevel::StateDecl(v) => with_name!(v, StateDecl, name),
+            TopLevel::TypeDef(v) => with_name!(v, TypeDef, name),
+            TopLevel::Trait(v) => with_name!(v, Trait, name),
+            TopLevel::StaticStruct(v) => with_name!(v, StaticStruct, name),
+            TopLevel::Enum(v) => with_name!(v, Enum, name),
+            TopLevel::ProtocolDef(v) => with_name!(v, ProtocolDef, name),
+            TopLevel::Impl(v) => with_name!(v, Impl, target),
+            TopLevel::Device(v) => with_name!(v, Device, name),
+            TopLevel::Codec(v) => with_name!(v, Codec, name),
+            TopLevel::ResourceDecl(v) => with_name!(v, ResourceDecl, name),
+            TopLevel::Data(v) => with_name!(v, Data, name),
             // 2026-09-27 (Wave 2 C1 — the graft pattern): top-level state
             // renames. A die field colliding with a board let needs the C4
             // rename escape like any other named item; this previously fell
@@ -1670,7 +1827,13 @@ impl ImportResolver {
         // Use a distinct cache key for stdlib imports
         let cache_key = format!("stdlib:{}", module);
         if let Some((cached, sed_names, cached_origins)) = self.loaded_modules.get(&cache_key) {
-            return self.filter_items_with_origins(cached, cached_origins, sed_names, &[]);
+            return self.filter_items_with_origins(
+                cached,
+                cached_origins,
+                sed_names,
+                &[],
+                &HashSet::new(),
+            );
         }
 
         if !candidate.exists() {
@@ -1700,7 +1863,7 @@ impl ImportResolver {
             (resolved.clone(), vec![], resolved_origins.clone()),
         );
 
-        self.filter_items_with_origins(&resolved, &resolved_origins, &[], &[])
+        self.filter_items_with_origins(&resolved, &resolved_origins, &[], &[], &HashSet::new())
     }
 }
 
@@ -2545,7 +2708,7 @@ mod tests {
         assert!(
             result
                 .iter()
-                .any(|i| matches!(i, TopLevel::Transaction(t) if t.name == "helper_loop")),
+                .any(|i| matches!(i, TopLevel::Transaction(t) if t.name.contains("helper_loop"))),
             "importing a defn must pull the helper txn it calls (transitive function dep); got: {:?}",
             result
                 .iter()
@@ -2591,7 +2754,7 @@ mod tests {
         assert!(
             result
                 .iter()
-                .any(|i| matches!(i, TopLevel::Definition(d) if d.name == "helper")),
+                .any(|i| matches!(i, TopLevel::Definition(d) if d.name.contains("helper"))),
             "a defn called only from a when-guard condition must be pulled by the import closure; got: {:?}",
             result
                 .iter()
@@ -3664,7 +3827,7 @@ mod tests {
             "the named import keeps the defn: {names:?}"
         );
         assert!(
-            names.contains(&"count"),
+            names.iter().any(|name| name.contains("count")),
             "module state read by a kept defn must be pulled in by the \
              state-closure pass: {names:?}"
         );
@@ -3708,9 +3871,501 @@ mod tests {
             "the named defn is kept: {names:?}"
         );
         assert!(
-            names.contains(&"U8_MAX"),
+            names.iter().any(|name| name.contains("U8_MAX")),
             "a const read by a retained trait default must ride the closure: {names:?}"
         );
+    }
+
+    /// 2026-12-18 (#307): two modules may each keep a private helper with the
+    /// same source name. Selective imports request only the public callers;
+    /// the helpers receive different origin-qualified identities and each
+    /// caller is rewritten to its own helper.
+    #[test]
+    fn private_helpers_with_same_name_get_distinct_module_identities() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("a.bv"),
+            "defn oneError(value: Int) -> Int { term value + 1; };\n\
+             defn useA() -> Int { term oneError(1); };\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("b.bv"),
+            "defn oneError(value: Int) -> Int { term value + 2; };\n\
+             defn useB() -> Int { term oneError(1); };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { useA } from \"./a.bv\";\n\
+                    import { useB } from \"./b.bv\";\n\
+                    test shared_root { expect useA() == 2 && useB() == 3; };\n";
+        fs::write(&src, root).unwrap();
+
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root);
+        let root_items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let result = resolver.resolve_imports(root_items, &src).unwrap();
+
+        let helper_names: Vec<&str> = result
+            .iter()
+            .filter_map(|item| match item {
+                TopLevel::Definition(d) if d.name.contains("oneError") => Some(d.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            helper_names.len(),
+            2,
+            "both private helpers must survive with distinct identities: {helper_names:?}"
+        );
+        assert_ne!(helper_names[0], helper_names[1]);
+
+        fn first_call(defn: &crate::ast::Definition) -> Option<&str> {
+            let crate::ast::Statement::Term(Some(crate::ast::Expr::Call(name, _, _))) =
+                defn.body.first()?
+            else {
+                return None;
+            };
+            Some(name.as_str())
+        }
+        fn add_constant(defn: &crate::ast::Definition) -> Option<i64> {
+            let crate::ast::Statement::Term(Some(crate::ast::Expr::BinaryOp(
+                crate::ast::BinaryOpKind::Add,
+                _,
+                rhs,
+            ))) = defn.body.first()?
+            else {
+                return None;
+            };
+            match rhs.as_ref() {
+                crate::ast::Expr::Decimal(value) => Some(*value),
+                _ => None,
+            }
+        }
+        let defn = |name: &str| {
+            result
+                .iter()
+                .find_map(|item| match item {
+                    TopLevel::Definition(d) if d.name == name => Some(d),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{name} must survive the selective import"))
+        };
+        let call_a = first_call(defn("useA")).expect("useA calls a helper");
+        let call_b = first_call(defn("useB")).expect("useB calls a helper");
+        assert_ne!(
+            call_a, call_b,
+            "each caller must use its own private helper"
+        );
+        assert_eq!(
+            add_constant(defn(call_a)),
+            Some(1),
+            "useA reaches a.bv's helper"
+        );
+        assert_eq!(
+            add_constant(defn(call_b)),
+            Some(2),
+            "useB reaches b.bv's helper"
+        );
+    }
+
+    /// 2026-12-18 (#307): explicit public imports of the same name still use
+    /// the existing conflict rule. Private identity must not hide a real
+    /// ambiguity the author asked for.
+    #[test]
+    fn public_imports_with_same_name_still_conflict() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("a.bv"), "defn shared() -> Int { term 1; };").unwrap();
+        fs::write(dir.path().join("b.bv"), "defn shared() -> Int { term 2; };").unwrap();
+        let src = dir.path().join("main.bv");
+        fs::write(&src, "").unwrap();
+        let items = vec![
+            TopLevel::Import(Import::literal(
+                "a.bv".to_string(),
+                vec![("shared".to_string(), "shared".to_string())],
+            )),
+            TopLevel::Import(Import::literal(
+                "b.bv".to_string(),
+                vec![("shared".to_string(), "shared".to_string())],
+            )),
+        ];
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let err = resolver.resolve_imports(items, &src).unwrap_err();
+        assert!(
+            err.contains("conflicts") && err.contains("selective import"),
+            "public same-name imports must still conflict: {err}"
+        );
+    }
+
+    /// 2026-12-18 (#307): two callers pulling the same shared dependency from
+    /// one origin must converge on one private identity (and dedup to one
+    /// declaration), so module state cannot silently split.
+    #[test]
+    fn shared_private_dependency_converges_across_importers() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("c.bv"),
+            "defn shared(value: Int) -> Int { term value + 1; };\n",
+        )
+        .unwrap();
+        for (name, call) in [("a.bv", "useA"), ("b.bv", "useB")] {
+            fs::write(
+                dir.path().join(name),
+                format!(
+                    "import {{ shared }} from \"./c.bv\";\n\
+                     defn {call}() -> Int {{ term shared(1); }};\n"
+                ),
+            )
+            .unwrap();
+        }
+        let src = dir.path().join("main.bv");
+        let root = "import { useA } from \"./a.bv\";\n\
+                    import { useB } from \"./b.bv\";\n\
+                    test shared_dep { expect useA() == 2 && useB() == 2; };\n";
+        fs::write(&src, root).unwrap();
+
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root);
+        let items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let result = resolver.resolve_imports(items, &src).unwrap();
+        let shared: Vec<&str> = result
+            .iter()
+            .filter_map(|item| match item {
+                TopLevel::Definition(d) if d.name.contains("shared") => Some(d.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shared.len(),
+            1,
+            "same-origin private dependency must dedup to one declaration: {shared:?}"
+        );
+        crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .unwrap_or_else(|e| panic!("shared private dependency must typecheck: {e}"));
+    }
+
+    /// A parameter or local with the same spelling as a private dependency is
+    /// a shadowing binding and must not be alpha-renamed.
+    #[test]
+    fn private_rewrite_respects_local_shadowing() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("mod.bv"),
+            "defn helper(value: Int) -> Int { term value; };\n\
+             defn call(helper: Int) -> Int { let local: Int = helper; term local; };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { call } from \"./mod.bv\";\ntest shadow { expect call(7) == 7; };\n";
+        fs::write(&src, root).unwrap();
+        crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .unwrap_or_else(|e| panic!("shadowed private name must typecheck: {e}"));
+    }
+
+    /// Private dependencies are not limited to callables: a private type and
+    /// constant pulled by a selected function receive the same origin-local
+    /// identity and every use site in the selected item is rewritten.
+    #[test]
+    fn private_type_and_constant_are_rewritten_with_the_helper_closure() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("mod.bv"),
+            "struct Hidden { v: Int; };\n\
+             const OFFSET: Int = 10;\n\
+             defn useH(x: Int) -> Int {\n\
+                 let h: Hidden = Hidden { v: x };\n\
+                 term h.v + OFFSET;\n\
+             };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { useH } from \"./mod.bv\";\ntest hidden { expect useH(2) == 12; };\n";
+        fs::write(&src, root).unwrap();
+        crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .unwrap_or_else(|e| panic!("private type/constant must typecheck: {e}"));
+
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root);
+        let items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let resolved = resolver.resolve_imports(items, &src).unwrap();
+        assert!(resolved.iter().any(
+            |i| matches!(i, TopLevel::StaticStruct(s) if s.name.starts_with("BrievPrivateM"))
+        ));
+        assert!(resolved.iter().any(|i| matches!(
+            i,
+            TopLevel::Constant(c)
+                if c.name.starts_with("__briev_private_m")
+                    || c.name.starts_with("BrievPrivateM")
+        )));
+    }
+
+    /// Import order changes module ids but must not change which helper each
+    /// caller reaches.
+    #[test]
+    fn private_helper_binding_is_import_order_independent() {
+        fn resolve_reversed(reversed: bool) -> ((String, i64), (String, i64)) {
+            let dir = TempDir::new().unwrap();
+            fs::write(
+                dir.path().join("a.bv"),
+                "defn oneError(value: Int) -> Int { term value + 1; };\n\
+                 defn useA() -> Int { term oneError(1); };\n",
+            )
+            .unwrap();
+            fs::write(
+                dir.path().join("b.bv"),
+                "defn oneError(value: Int) -> Int { term value + 2; };\n\
+                 defn useB() -> Int { term oneError(1); };\n",
+            )
+            .unwrap();
+            let src = dir.path().join("main.bv");
+            let root_a = "import { useA } from \"./a.bv\";";
+            let root_b = "import { useB } from \"./b.bv\";";
+            let root = if reversed {
+                format!("{root_b}\n{root_a}\n")
+            } else {
+                format!("{root_a}\n{root_b}\n")
+            };
+            fs::write(&src, &root).unwrap();
+            let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), &root).unwrap();
+            let mut parser = crate::parser::Parser::new(tokens, &root);
+            let items = parser.parse_program().unwrap();
+            let mut resolver = ImportResolver::new();
+            resolver.add_search_path(dir.path().to_path_buf());
+            let result = resolver.resolve_imports(items, &src).unwrap();
+            let defn = |name: &str| {
+                result
+                    .iter()
+                    .find_map(|item| match item {
+                        TopLevel::Definition(d) if d.name == name => Some(d),
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let call = |caller: &str| match defn(caller).body.first() {
+                Some(crate::ast::Statement::Term(Some(crate::ast::Expr::Call(n, _, _)))) => {
+                    n.clone()
+                }
+                _ => panic!("{caller} must call a helper"),
+            };
+            let constant = |helper: &str| match defn(helper).body.first() {
+                Some(crate::ast::Statement::Term(Some(crate::ast::Expr::BinaryOp(
+                    crate::ast::BinaryOpKind::Add,
+                    _,
+                    rhs,
+                )))) => match rhs.as_ref() {
+                    crate::ast::Expr::Decimal(v) => *v,
+                    _ => panic!("helper must add a literal"),
+                },
+                _ => panic!("{helper} must add a literal"),
+            };
+            let a = call("useA");
+            let b = call("useB");
+            ((a.clone(), constant(&a)), (b.clone(), constant(&b)))
+        }
+
+        for reversed in [false, true] {
+            let ((a_name, a_const), (b_name, b_const)) = resolve_reversed(reversed);
+            assert_ne!(a_name, b_name);
+            assert_eq!(
+                a_const, 1,
+                "useA must reach a.bv's helper (reversed={reversed})"
+            );
+            assert_eq!(
+                b_const, 2,
+                "useB must reach b.bv's helper (reversed={reversed})"
+            );
+        }
+    }
+
+    /// A dependency both publicly imported by the root and privately pulled by
+    /// another module must coalesce back to one declaration, so module state
+    /// has exactly one copy.
+    #[test]
+    fn public_and_private_copies_of_same_origin_coalesce() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("c.bv"),
+            "let shared_state: Int = 10;\n\
+             defn bump() -> Int { shared_state = shared_state + 1; term shared_state; };\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("a.bv"),
+            "import { bump } from \"./c.bv\";\n\
+             defn useBump() -> Int { term bump(); };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { bump, shared_state } from \"./c.bv\";\n\
+                    import { useBump } from \"./a.bv\";\n\
+                    test one_state { expect bump() == 11 && shared_state == 11 && useBump() == 12; };\n";
+        fs::write(&src, root).unwrap();
+
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root);
+        let items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let result = resolver.resolve_imports(items, &src).unwrap();
+        let count_named = |wanted: &str| {
+            result
+                .iter()
+                .filter(|item| ImportResolver::item_name(item) == Some(wanted))
+                .count()
+        };
+        assert_eq!(count_named("shared_state"), 1, "state must not split");
+        assert_eq!(count_named("bump"), 1, "public helper must not duplicate");
+        let use_bump = result
+            .iter()
+            .find_map(|item| match item {
+                TopLevel::Definition(d) if d.name == "useBump" => Some(d),
+                _ => None,
+            })
+            .expect("useBump");
+        match use_bump.body.first() {
+            Some(crate::ast::Statement::Term(Some(crate::ast::Expr::Call(name, _, _)))) => {
+                assert_eq!(
+                    name, "bump",
+                    "the private call must coalesce to the public name"
+                );
+            }
+            other => panic!("expected useBump call, got {other:?}"),
+        }
+    }
+
+    /// Selective public renames still share one identity with the private
+    /// copy pulled through another module.
+    #[test]
+    fn aliased_public_import_coalesces_with_private_dependency() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("c.bv"),
+            "let shared_state: Int = 10;\n\
+             defn bump() -> Int { shared_state = shared_state + 1; term shared_state; };\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("a.bv"),
+            "import { bump } from \"./c.bv\";\n\
+             defn useBump() -> Int { term bump(); };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { MyBump: bump, MyState: shared_state } from \"./c.bv\";\n\
+                    import { useBump } from \"./a.bv\";\n";
+        fs::write(&src, root).unwrap();
+
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root);
+        let items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let result = resolver.resolve_imports(items, &src).unwrap();
+        let count_named = |wanted: &str| {
+            result
+                .iter()
+                .filter(|item| ImportResolver::item_name(item) == Some(wanted))
+                .count()
+        };
+        assert_eq!(count_named("MyState"), 1);
+        assert_eq!(count_named("MyBump"), 1);
+        assert_eq!(
+            result
+                .iter()
+                .filter(|item| ImportResolver::item_name(item).map_or(false, is_private_symbol))
+                .count(),
+            0,
+            "the aliased public declarations must coalesce away the private copies"
+        );
+        let use_bump = result
+            .iter()
+            .find_map(|item| match item {
+                TopLevel::Definition(d) if d.name == "useBump" => Some(d),
+                _ => None,
+            })
+            .expect("useBump");
+        match use_bump.body.first() {
+            Some(crate::ast::Statement::Term(Some(crate::ast::Expr::Call(name, _, _)))) => {
+                assert_eq!(name, "MyBump");
+            }
+            other => panic!("expected useBump call, got {other:?}"),
+        }
+    }
+
+    /// The same physical module reached through two specifier spellings must
+    /// share one origin; otherwise its public declarations can differ by
+    /// which dependencies each spelling selected.
+    #[test]
+    fn same_file_under_two_specifiers_shares_one_origin() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("m.bv"),
+            "defn helper(value: Int) -> Int { term value + 1; };\n\
+             defn exposed() -> Int { term helper(1); };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        fs::write(&src, "").unwrap();
+        let items = vec![
+            TopLevel::Import(Import::literal(
+                "./m.bv".to_string(),
+                vec![("exposed".to_string(), "exposed".to_string())],
+            )),
+            TopLevel::Import(Import::literal(
+                "./m".to_string(),
+                vec![
+                    ("exposed".to_string(), "exposed".to_string()),
+                    ("helper".to_string(), "helper".to_string()),
+                ],
+            )),
+        ];
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let result = resolver
+            .resolve_imports(items, &src)
+            .unwrap_or_else(|e| panic!("same physical module must not conflict: {e}"));
+        assert_eq!(
+            result
+                .iter()
+                .filter(|i| matches!(i, TopLevel::Definition(d) if d.name == "exposed"))
+                .count(),
+            1,
+            "same-origin duplicate public declarations must dedup"
+        );
+    }
+
+    /// The exact multi-file reproduction from #307 must pass the real check
+    /// pipeline, not only produce distinct AST names.
+    #[test]
+    fn issue_307_private_helpers_typecheck_end_to_end() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("a.bv"),
+            "defn oneError(value: Int) -> Int { term value + 1; };\n\
+             defn useA() -> Int { term oneError(1); };\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("b.bv"),
+            "defn oneError(value: Int) -> Int { term value + 2; };\n\
+             defn useB() -> Int { term oneError(1); };\n",
+        )
+        .unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { useA } from \"./a.bv\";\n\
+                    import { useB } from \"./b.bv\";\n\
+                    test shared_root { expect useA() == 2 && useB() == 3; };\n";
+        fs::write(&src, root).unwrap();
+
+        crate::pipeline::check_source_for(&src.to_string_lossy(), root, None)
+            .unwrap_or_else(|e| panic!("#307 reproduction must typecheck: {e}"));
     }
 }
 

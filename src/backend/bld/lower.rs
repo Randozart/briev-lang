@@ -2853,11 +2853,7 @@ fn dual(br: &str) -> Option<&'static str> {
 /// The return-register convention of the .bad ABI: r0 (mapped to the
 /// architecture's integer return register — %rax/x0/a0) or f0 for float.
 fn ret_reg(class: VClass) -> &'static str {
-    if class == VClass::Float {
-        "f0"
-    } else {
-        "r0"
-    }
+    if class == VClass::Float { "f0" } else { "r0" }
 }
 
 /// The text form of a float constant — the .bad float pool keys on this
