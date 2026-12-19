@@ -635,10 +635,13 @@ fn compile_program(
     if skip_briev_rt && resolver.accelerated_module.is_some() {
         return Err("accelerated imports require a hosted Linux executable; remove the bootstrap entry or the import".into());
     }
+    let mut native_inputs = Vec::new();
     let mut extra_objects = if capture_abv.is_some() {
         Vec::new()
     } else {
-        collect_extra_objects(&items, &resolver, skip_briev_rt, opts.safe_mode)?
+        collect_extra_objects(
+            &items, &resolver, skip_briev_rt, opts.safe_mode, &mut native_inputs,
+        )?
     };
 
     // ── Frgn dispatch resolution ──────────────────────────────────────
@@ -1074,9 +1077,11 @@ fn compile_program(
             // objcopy'd from the bootstrap bad .o directly (an MBR-style
             // .code16/.org 510 body cannot link in a 64-bit ELF).
             if !opts.no_link {
+                let mut deps = crate::test_cache::Inputs::requested(opts, &resolver, native_inputs);
                 compile_ll_to_binary(
                     &out_path,
                     &binary_path,
+                    &mut deps,
                     LinkInputs {
                         extra_objects: &all_objects,
                         protocol_libs: &protocol_libs,
@@ -1087,6 +1092,9 @@ fn compile_program(
                         march_override: opts.march_override.as_deref(),
                     },
                 )?;
+                if let Some(deps) = deps {
+                    deps.write(opts);
+                }
             }
         }
         // 2026-10-06 (install story, folio): `brievc run x.bv` executes the
@@ -3721,6 +3729,7 @@ fn collect_extra_objects(
     resolver: &briev_compiler::import_resolver::ImportResolver,
     skip_briev_rt: bool,
     safe_mode: bool,
+    native_inputs: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>, String> {
     let cache_dir = get_ffi_cache_dir();
     let mut objects = Vec::new();
@@ -3757,10 +3766,13 @@ fn collect_extra_objects(
             Some("c") | Some("cpp") | Some("cc") | Some("cxx") | Some("m") => {
                 let src = resolved_path();
                 let obj = compile_source_to_object(&src, &cache_dir, safe_mode)?;
+                native_inputs.push(src);
                 objects.push(obj);
             }
             Some("so") | Some("dylib") | Some("a") | Some("o") => {
-                objects.push(resolved_path());
+                let path = resolved_path();
+                native_inputs.push(path.clone());
+                objects.push(path);
             }
             _ => {}
         }
@@ -3923,6 +3935,7 @@ fn verify_emitted_ir(ll_path: &str) -> Result<(), String> {
 fn compile_ll_to_binary(
     ll_path: &str,
     binary_path: &str,
+    deps: &mut Option<crate::test_cache::Inputs>,
     inputs: LinkInputs<'_>,
 ) -> Result<(), String> {
     let LinkInputs {
@@ -4070,7 +4083,7 @@ fn compile_ll_to_binary(
     if !freestanding {
         cmd.args(["-lm", "-ldl"]);
     }
-    let status = cmd.status().map_err(|e| {
+    let status = crate::test_cache::link(cmd, protocol_libs, deps).map_err(|e| {
         format!(
             "failed to invoke clang: {} (is clang installed? use --llvm to emit IR only)",
             e

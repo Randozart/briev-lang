@@ -90,6 +90,8 @@ pub struct ImportResolver {
     /// §7.1 requires resolution to be deterministic AND to record the resolved
     /// path; this is the audit trail (reproducible builds, diagnostics).
     pub resolved_paths: Vec<(String, String)>,
+    /// Missing higher-priority candidates can shadow a previously resolved module.
+    pub missing_candidates: Vec<PathBuf>,
     /// 2026-09-22 (per-arch stdlib boot entries): resolved absolute paths
     /// of `.bad` imports at the `.bv` top level. The resolver records them
     /// (a `.bad` file is never parsed as Briev); the bad backend inlines
@@ -356,6 +358,7 @@ impl ImportResolver {
             in_progress: HashSet::new(),
             registry: load_module_registry(),
             resolved_paths: Vec::new(),
+            missing_candidates: Vec::new(),
             bad_imports: Vec::new(),
             modules: Vec::new(),
             item_origins: Vec::new(),
@@ -711,7 +714,7 @@ impl ImportResolver {
     /// implicit `.bv`/`.ebv` search and explicit-extension imports share one
     /// resolution order (Rule 17).
     fn search_module_file(
-        &self,
+        &mut self,
         source_dir: &Path,
         module_path: &str,
         ext: &str,
@@ -723,6 +726,7 @@ impl ImportResolver {
             if candidate.exists() {
                 return Some(candidate);
             }
+            self.missing_candidates.push(candidate);
         }
         // 2026-10-06 (install story, folio): a literal `import "std/…"` must
         // resolve against the stdlib ROOT — the prelude injects exactly those
@@ -733,6 +737,7 @@ impl ImportResolver {
             if candidate.exists() {
                 return Some(candidate);
             }
+            self.missing_candidates.push(candidate);
         }
         let mut current = source_dir.to_path_buf();
         while let Some(parent) = current.parent() {
@@ -741,8 +746,10 @@ impl ImportResolver {
                 if lib_candidate.exists() {
                     return Some(lib_candidate);
                 }
+                self.missing_candidates.push(lib_candidate);
                 break;
             }
+            self.missing_candidates.push(parent.join("Cargo.toml"));
             current = parent.to_path_buf();
         }
         let direct = source_dir.join(format!("{}{}", module_path, ext));
@@ -759,7 +766,7 @@ impl ImportResolver {
     /// `x.dbv` specifier loads typed constants (learn-briev/11-triggers.md);
     /// an implicit specifier over a data file is this error case.
     fn not_found_diagnostic(
-        &self,
+        &mut self,
         specifier: &str,
         module_path: &str,
         explicit_ext: Option<&str>,
