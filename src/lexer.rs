@@ -1493,10 +1493,23 @@ pub fn tokenize(source: &str) -> Result<Vec<(Token, std::ops::Range<usize>)>, St
     Ok(tokens)
 }
 
-pub(crate) fn lex_location(source: &str, at: usize, message: &str) -> String {
+/// 2026-12-19 (#289): One 1-based `(line, column)` calculation for every
+/// shared frontend error path (lexer, parser, layout). Columns count Unicode
+/// scalar values so caret diagnostics line up with characters; byte offsets
+/// are clamped to a UTF-8 boundary defensively.
+pub(crate) fn source_position(source: &str, at: usize) -> (usize, usize) {
+    let mut at = at.min(source.len());
+    while !source.is_char_boundary(at) {
+        at -= 1;
+    }
     let prefix = &source[..at];
     let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
     let column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, column)
+}
+
+pub(crate) fn lex_location(source: &str, at: usize, message: &str) -> String {
+    let (line, column) = source_position(source, at);
     format!("{message} at line {line}, column {column}")
 }
 
@@ -1562,6 +1575,15 @@ pub(crate) fn render_tag_len(markup: &str) -> Option<usize> {
 #[cfg(test)]
 mod consumptive_tests {
     use super::*;
+
+    #[test]
+    fn source_position_counts_characters_and_eof() {
+        let source = "éx\ny";
+        assert_eq!(source_position(source, 0), (1, 1));
+        assert_eq!(source_position(source, 2), (1, 2));
+        assert_eq!(source_position(source, 4), (2, 1));
+        assert_eq!(source_position(source, source.len()), (2, 2));
+    }
 
     #[test]
     fn render_markup_does_not_hide_source_errors() {

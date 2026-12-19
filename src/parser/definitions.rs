@@ -34,15 +34,10 @@ impl<'a> Parser<'a> {
                 let found = other
                     .map(|t| format!("{:?}", t))
                     .unwrap_or_else(|| "EOF".to_string());
-                let span = self
-                    .tokens
-                    .get(self.pos)
-                    .map(|(_, s)| s.clone())
-                    .unwrap_or(0..0);
                 return Err(SyntaxError::UnexpectedToken {
                     expected: "a quoted ELF section name".to_string(),
                     found,
-                    span: self.make_span(span),
+                    span: self.current_span(),
                 });
             }
         };
@@ -125,8 +120,7 @@ impl<'a> Parser<'a> {
                         expected: "'defn' or 'const' after section(\"...\") — state fields                                    live in %State and have no linker section of their own"
                             .to_string(),
                         found,
-                        span: self.make_span(self.tokens.get(self.pos)
-                            .map(|(_, s)| s.clone()).unwrap_or(0..0)),
+                        span: self.current_span(),
                     });
                 }
             }
@@ -271,7 +265,7 @@ impl<'a> Parser<'a> {
                 span: self
                     .peek_with_span()
                     .map(|(_, s)| self.make_span(s.clone()))
-                    .unwrap_or_else(crate::errors::Span::dummy),
+                    .unwrap_or_else(|| self.current_span()),
             }),
             Some(Token::Trg) => self.parse_top_level_trg().map(TopLevel::Trigger),
             // 2026-11-08 (attr plan): top-level non-physical consumer
@@ -424,13 +418,14 @@ impl<'a> Parser<'a> {
                          program must stop at a specific point, put `endprogram` \
                          in the node that gets there."
                     .to_string(),
-                span: crate::errors::Span::dummy(),
+                span: self.current_span(),
             });
         }
         // 2026-08-04 (remove-vestigial-return): Briev has no `return`
         // statement — give the same helpful error at top level as in
         // statement bodies (src/parser/statements.rs parse_statement).
         if self.check_identifier("return") {
+            let span = self.current_span();
             self.pos += 1; // consume `return`
             return Err(SyntaxError::InvalidStatement {
                 reason: "Briev has no `return` statement. A defn's value is its trailing \
@@ -438,7 +433,7 @@ impl<'a> Parser<'a> {
                          `term;` is the completeness check at that point. \
                          `endprogram` closes the program."
                     .to_string(),
-                span: crate::errors::Span::dummy(),
+                span,
             });
         }
         // A script may start with a macro call. Keep expansion in the
@@ -459,10 +454,7 @@ impl<'a> Parser<'a> {
     /// then the name, then reads the raw HTML body between braces.
     pub fn parse_render_block(&mut self) -> Result<TopLevel, SyntaxError> {
         // Capture span from the 'render' keyword
-        let start_span = self
-            .peek_with_span()
-            .map(|(_, s)| self.make_span(s.clone()))
-            .unwrap_or(Span::dummy());
+        let start_span = self.current_span();
         // Consume 'render' keyword
         self.advance();
         // 2026-08-05 (Phase 3): `render Name { ... }` is the sole attachment
@@ -488,10 +480,7 @@ impl<'a> Parser<'a> {
     /// = the SI base, metres; `mm`/`cm` are the working suffixes), stored
     /// in mm.
     pub fn parse_fab_block(&mut self) -> Result<TopLevel, SyntaxError> {
-        let start_span = self
-            .peek_with_span()
-            .map(|(_, s)| self.make_span(s.clone()))
-            .unwrap_or(Span::dummy());
+        let start_span = self.current_span();
         self.pos += 1; // consume `fab`
         self.expect(Token::LBrace)?;
         let (w, h, placements) = self.parse_fab_body()?;
@@ -1016,14 +1005,32 @@ impl<'a> Parser<'a> {
     /// reported in one pass instead of cascading (2026-08-23 F3 recovery;
     /// extracted 2026-09-22 for reuse by the `chain` splice path).
     fn recover_top_level_error(&mut self, e: &SyntaxError, errors: &mut Vec<String>) {
-        let offset = self
-            .tokens
-            .get(self.pos.min(self.tokens.len() - 1))
-            .map(|(_, s)| s.start)
-            .unwrap_or(0);
-        // Convert byte offset to line number
-        let src_text = &self.source[..offset.min(self.source.len())];
-        let line = src_text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+        // 2026-12-19 (#289): Prefer the diagnostic's own span line. EOF spans
+        // now point at the real end of input; using the last token's line
+        // instead misreported multiline/trailing-newline EOF errors.
+        let line = match e {
+            SyntaxError::UnexpectedToken { span, .. }
+            | SyntaxError::UnexpectedEOF { span, .. }
+            | SyntaxError::InvalidExpression { span, .. }
+            | SyntaxError::InvalidStatement { span, .. }
+            | SyntaxError::InvalidType { span, .. }
+            | SyntaxError::StagedFeature { span, .. }
+            | SyntaxError::ReservedKeyword { span, .. }
+            | SyntaxError::BacktrackLimit { span }
+                if span.line > 0 =>
+            {
+                span.line
+            }
+            _ => {
+                let offset = self
+                    .tokens
+                    .get(self.pos)
+                    .map(|(_, s)| s.start)
+                    .unwrap_or(self.source.len());
+                let src_text = &self.source[..offset.min(self.source.len())];
+                src_text.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1
+            }
+        };
         errors.push(format!("line {line}: {e}"));
         // Skip to next `}` at column 0 or EOF
         while !self.is_at_end() {
@@ -1076,7 +1083,7 @@ impl<'a> Parser<'a> {
         // statements terminated by an `into <cond>;` sign-off (or the end of
         // the chain). Consecutive actions accumulate in the current step.
         let steps = self.chain_steps(&name)?;
-        Self::chain_check(&name, &steps)?;
+        self.chain_check(&name, &steps)?;
         Ok(Self::chain_nodes(&name, base_guard, &steps))
     }
 
@@ -1122,7 +1129,7 @@ impl<'a> Parser<'a> {
                     "chain '{}' has no actions — a chain must contain at least one action step",
                     name
                 ),
-                span: Span::dummy(),
+                span: self.current_span(),
             });
         }
         Ok(steps)
@@ -1132,6 +1139,7 @@ impl<'a> Parser<'a> {
     /// sign-off — a trailing `into ...;` gates a later step that does not
     /// exist.
     fn chain_check(
+        &self,
         name: &str,
         steps: &[(Vec<Statement>, Option<Expr>)],
     ) -> Result<(), SyntaxError> {
@@ -1141,7 +1149,7 @@ impl<'a> Parser<'a> {
                     "chain '{}' ends in `into ...;` — a sign-off gates a LATER step, and a final one gates nothing. Add a final action step after it",
                     name
                 ),
-                span: Span::dummy(),
+                span: self.current_span(),
             });
         }
         Ok(())
@@ -1903,7 +1911,7 @@ impl<'a> Parser<'a> {
                 reason: "`unbounded` waives the termination obligation that `variant` \
                          proves — keep one of them, not both"
                     .to_string(),
-                span: Span::dummy(),
+                span: self.current_span(),
             });
         }
         if let Some(groups) = prefix.sync_groups {
@@ -1942,7 +1950,7 @@ impl<'a> Parser<'a> {
                 .tokens
                 .get(self.pos)
                 .map(|(_, s)| self.make_span(s.clone()))
-                .unwrap_or_else(crate::errors::Span::dummy),
+                .unwrap_or_else(|| self.current_span()),
         })
     }
 
@@ -1997,7 +2005,7 @@ impl<'a> Parser<'a> {
                 span: self
                     .peek_with_span()
                     .map(|(_, s)| self.make_span(s.clone()))
-                    .unwrap_or_else(crate::errors::Span::dummy),
+                    .unwrap_or_else(|| self.current_span()),
             });
         }
         let path_expr = self.expect_string()?;
@@ -2213,11 +2221,7 @@ impl<'a> Parser<'a> {
                         feature:
                             "glob imports are invalid (SPEC 7.2) — import explicit symbols instead"
                                 .into(),
-                        span: self.make_span(
-                            self.peek_with_span()
-                                .map(|(_, s)| s.clone())
-                                .unwrap_or(0..0),
-                        ),
+                        span: self.current_span(),
                     });
                 }
                 let local = self.expect_identifier()?;
@@ -2348,7 +2352,7 @@ impl<'a> Parser<'a> {
                     "stage '{}' was removed in the 2026-07-21 pipeline redesign. {}",
                     stage_str, hint
                 ),
-                span: crate::errors::Span::dummy(),
+                span: self.current_span(),
             });
         }
         let stage = match stage_str.as_str() {
@@ -2370,7 +2374,7 @@ impl<'a> Parser<'a> {
                          Normalized, Verified, Allocated, Provenanced, Generated, Optimized, Linked",
                         stage_str
                     ),
-                    span: crate::errors::Span::dummy(),
+                    span: self.current_span(),
                 });
             }
         };
@@ -2396,7 +2400,7 @@ impl<'a> Parser<'a> {
                                  highest, high, normal, low, lowest",
                                 name
                             ),
-                            span: crate::errors::Span::dummy(),
+                            span: self.current_span(),
                         });
                     }
                 }
@@ -3059,7 +3063,7 @@ impl<'a> Parser<'a> {
                     .tokens
                     .get(self.pos.saturating_sub(1))
                     .map(|(_, s)| self.make_span(s.clone()))
-                    .unwrap_or_else(crate::errors::Span::dummy),
+                    .unwrap_or_else(|| self.current_span()),
             }),
             None => Ok(None),
         }
@@ -3085,7 +3089,7 @@ impl<'a> Parser<'a> {
                     .tokens
                     .get(self.pos.saturating_sub(1))
                     .map(|(_, s)| self.make_span(s.clone()))
-                    .unwrap_or_else(crate::errors::Span::dummy),
+                    .unwrap_or_else(|| self.current_span()),
             })
         } else {
             Ok(())
@@ -3188,7 +3192,7 @@ impl<'a> Parser<'a> {
                     reason: "'[#]' entry-point syntax removed — use the entry!/args! \
                              macros (Phase 3) or write an explicit contract"
                         .to_string(),
-                    span: Span::dummy(),
+                    span: self.current_span(),
                 });
             }
         }
@@ -3604,12 +3608,7 @@ impl<'a> Parser<'a> {
                     return Err(SyntaxError::UnexpectedToken {
                         expected: "}".to_string(),
                         found: "end of file".to_string(),
-                        span: self.make_span(
-                            self.tokens
-                                .get(self.pos)
-                                .map(|(_, s)| s.clone())
-                                .unwrap_or(0..0),
-                        ),
+                        span: self.eof_span(),
                     });
                 }
                 _ => {
@@ -3804,7 +3803,7 @@ impl<'a> Parser<'a> {
                 );
                 Err(SyntaxError::InvalidExpression {
                     reason: msg,
-                    span: Span::dummy(),
+                    span: self.current_span(),
                 })
             }
         }
@@ -5408,7 +5407,7 @@ impl<'a> Parser<'a> {
                             span: self
                                 .peek_with_span()
                                 .map(|(_, s)| self.make_span(s.clone()))
-                                .unwrap_or(crate::errors::Span::dummy()),
+                                .unwrap_or_else(|| self.current_span()),
                         });
                     }
                     Type::Bits(n) if *n > 64 => {
@@ -5420,7 +5419,7 @@ impl<'a> Parser<'a> {
                             span: self
                                 .peek_with_span()
                                 .map(|(_, s)| self.make_span(s.clone()))
-                                .unwrap_or(crate::errors::Span::dummy()),
+                                .unwrap_or_else(|| self.current_span()),
                         });
                     }
                     // 2026-08-13: `Bits<N>` parses as Applied("Bits", [Number(N)])
@@ -5438,7 +5437,7 @@ impl<'a> Parser<'a> {
                                     span: self
                                         .peek_with_span()
                                         .map(|(_, s)| self.make_span(s.clone()))
-                                        .unwrap_or(crate::errors::Span::dummy()),
+                                        .unwrap_or_else(|| self.current_span()),
                                 });
                             }
                         }
@@ -5466,7 +5465,7 @@ impl<'a> Parser<'a> {
                             span: self
                                 .peek_with_span()
                                 .map(|(_, s)| self.make_span(s.clone()))
-                                .unwrap_or(crate::errors::Span::dummy()),
+                                .unwrap_or_else(|| self.current_span()),
                         });
                     }
                 }

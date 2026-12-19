@@ -199,7 +199,7 @@ impl<'a> Parser<'a> {
                                 reason: "'[#]' entry-point syntax removed — use the entry!/args! \
                                          macros (Phase 3) or write an explicit contract"
                                     .to_string(),
-                                span: crate::errors::Span::dummy(),
+                                span: self.current_span(),
                             });
                         }
                     }

@@ -179,10 +179,7 @@ impl<'a> Parser<'a> {
                     self.expect(Token::Semicolon)?;
                     Ok(Statement::Check(cond))
                 } else if self.check_identifier("return") {
-                    let span = self
-                        .peek_with_span()
-                        .map(|(_, r)| self.make_span(r.clone()))
-                        .unwrap_or_else(crate::errors::Span::dummy);
+                    let span = self.current_span();
                     self.pos += 1; // consume `return`
                     return Err(SyntaxError::InvalidStatement {
                         reason: "Briev has no `return` statement. A defn's value is its trailing \
@@ -200,10 +197,7 @@ impl<'a> Parser<'a> {
                     // the if-statement AST variant and every consumer were
                     // excised alongside.
                     // Undo: restore parse_if_statement + this dispatch to it.
-                    let span = self
-                        .peek_with_span()
-                        .map(|(_, r)| self.make_span(r.clone()))
-                        .unwrap_or_else(crate::errors::Span::dummy);
+                    let span = self.current_span();
                     Err(SyntaxError::InvalidStatement {
                         reason: "`if`/`else` do not exist in Briev. Use an exhaustive \
                                  `match cond { true => …, false => … };` for two-way \
