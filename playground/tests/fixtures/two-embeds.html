@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Briev playground two-embed fixture</title>
+  <script type="module" src="./two-embeds-config.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Two independent playground embeds</h1>
+    <briev-playground id="one" format="bv" timeout-ms="300" fuel="1000" max-output-bytes="512">
+      <pre><code>println!("first");</code></pre>
+    </briev-playground>
+    <briev-playground id="two" format="f.bv" timeout-ms="300" fuel="1000" max-output-bytes="512">
+      <pre><code>println!("second")</code></pre>
+    </briev-playground>
+  </main>
+</body>
+</html>

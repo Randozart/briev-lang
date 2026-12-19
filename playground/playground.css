@@ -1,0 +1,162 @@
+:host {
+  --bp-bg: #f8fafc;
+  --bp-panel: #ffffff;
+  --bp-text: #172033;
+  --bp-muted: #46536a;
+  --bp-border: #64748b;
+  --bp-accent: #0b5cad;
+  --bp-accent-text: #ffffff;
+  --bp-output-bg: #f1f5f9;
+  --bp-error: #991b1b;
+  --bp-warning: #854d0e;
+  --bp-info: #1e3a8a;
+  display: block;
+  margin: 1rem 0;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :host {
+    --bp-bg: #111827;
+    --bp-panel: #1f2937;
+    --bp-text: #f3f4f6;
+    --bp-muted: #cbd5e1;
+    --bp-border: #94a3b8;
+    --bp-accent: #93c5fd;
+    --bp-accent-text: #0b1220;
+    --bp-output-bg: #0f172a;
+    --bp-error: #fca5a5;
+    --bp-warning: #fde68a;
+    --bp-info: #bfdbfe;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+.briev-playground {
+  display: grid;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--bp-border);
+  border-radius: 0.6rem;
+  background: var(--bp-bg);
+  color: var(--bp-text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.45;
+}
+
+.briev-playground__label,
+.briev-playground__section-label {
+  display: block;
+  margin: 0;
+  font-weight: 700;
+}
+
+.briev-playground__editor,
+.briev-playground__output {
+  width: 100%;
+  margin: 0;
+  border: 1px solid var(--bp-border);
+  border-radius: 0.4rem;
+  background: var(--bp-panel);
+  color: var(--bp-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.briev-playground__editor {
+  min-height: 10rem;
+  padding: 0.75rem;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.briev-playground__output {
+  min-height: 3.5rem;
+  max-height: 24rem;
+  padding: 0.75rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bp-output-bg);
+}
+
+.briev-playground__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.briev-playground__button {
+  min-height: 2.75rem;
+  min-width: 5rem;
+  padding: 0.55rem 1rem;
+  border: 1px solid var(--bp-accent);
+  border-radius: 0.4rem;
+  background: var(--bp-accent);
+  color: var(--bp-accent-text);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.briev-playground__button:disabled {
+  border-color: var(--bp-border);
+  background: transparent;
+  color: var(--bp-muted);
+  cursor: not-allowed;
+}
+
+.briev-playground__button:focus-visible,
+.briev-playground__editor:focus-visible,
+.briev-playground__output:focus-visible {
+  outline: 3px solid var(--bp-accent);
+  outline-offset: 2px;
+}
+
+.briev-playground__status {
+  min-height: 1.45em;
+  margin: 0;
+  color: var(--bp-muted);
+  font-weight: 600;
+}
+
+
+.briev-playground__section {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.briev-playground__diagnostics {
+  display: grid;
+  gap: 0.4rem;
+  min-height: 0;
+}
+
+.briev-playground__diagnostic {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border-left: 4px solid currentColor;
+  border-radius: 0.25rem;
+  background: var(--bp-panel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.briev-playground__diagnostic--error {
+  color: var(--bp-error);
+}
+
+.briev-playground__diagnostic--warning {
+  color: var(--bp-warning);
+}
+
+.briev-playground__diagnostic--info {
+  color: var(--bp-info);
+}
