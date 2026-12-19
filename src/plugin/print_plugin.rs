@@ -85,7 +85,9 @@ pub(crate) fn checked_format(fmt: &[u8], supplied: usize) -> Result<Vec<FmtPart>
                     parts.push(FmtPart::Literal(std::mem::take(&mut literal)));
                 }
                 let body = &fmt[i + 1..];
-                let end = body.iter().position(|&b| b == b'}')
+                let end = body
+                    .iter()
+                    .position(|&b| b == b'}')
                     .ok_or_else(|| "unmatched '{' in format string".to_string())?;
                 let index = parse_placeholder(&body[..end], &mut next, supplied)?;
                 parts.push(FmtPart::Argument(index));
@@ -138,7 +140,11 @@ fn resolve_prints(program: &mut [TopLevel], stage: &str) -> Result<bool, String>
     failure.map_or(Ok(changed), Err)
 }
 
-fn resolve_print_expr(expression: &mut Expr, stage: &str, expansion: &mut usize) -> Result<bool, String> {
+fn resolve_print_expr(
+    expression: &mut Expr,
+    stage: &str,
+    expansion: &mut usize,
+) -> Result<bool, String> {
     let Expr::PluginIntercept {
         name,
         args,
@@ -186,7 +192,8 @@ fn parse_placeholder(inner: &[u8], next: &mut usize, supplied: usize) -> Result<
     }
     let spec = std::str::from_utf8(inner)
         .map_err(|_| "invalid placeholder in format string".to_string())?;
-    let index = spec.parse::<usize>()
+    let index = spec
+        .parse::<usize>()
         .map_err(|_| format!("invalid placeholder '{{{spec}}}' in format string"))?;
     if index >= supplied {
         return Err(format!(
@@ -196,7 +203,12 @@ fn parse_placeholder(inner: &[u8], next: &mut usize, supplied: usize) -> Result<
     Ok(index)
 }
 
-fn expand_format(fmt: &[u8], args: &[Expr], stage: &str, expansion: usize) -> Result<Vec<Statement>, String> {
+fn expand_format(
+    fmt: &[u8],
+    args: &[Expr],
+    stage: &str,
+    expansion: usize,
+) -> Result<Vec<Statement>, String> {
     let parts = checked_format(fmt, args.len())?;
     // 2026-12-16 (#293): evaluate all arguments before the first outer
     // Print#. Per-expansion names contain a dot, which source identifiers
@@ -228,7 +240,12 @@ fn expand_format(fmt: &[u8], args: &[Expr], stage: &str, expansion: usize) -> Re
 /// Resolve a `print!` or `println!` invocation to typed runtime calls.
 /// Returns Ok(None) when `name` is not one of ours (e.g. a PascalCase
 /// legacy name — the typechecker rejects those with a rename hint).
-fn resolve_print(name: &str, args: &[Expr], stage: &str, expansion: usize) -> Result<Option<Expr>, String> {
+fn resolve_print(
+    name: &str,
+    args: &[Expr],
+    stage: &str,
+    expansion: usize,
+) -> Result<Option<Expr>, String> {
     let is_println = name == "println";
     if !is_println && name != "print" {
         return Ok(None);
@@ -289,7 +306,8 @@ mod tests {
             defn f() { let s: String = "x"; println!("head ", s); };
         "#,
         );
-        let err = resolve_prints(&mut program, "parsed").expect_err("unused argument must be refused");
+        let err =
+            resolve_prints(&mut program, "parsed").expect_err("unused argument must be refused");
         assert!(
             err.contains("does not use"),
             "the message must name the problem; got: {err}"

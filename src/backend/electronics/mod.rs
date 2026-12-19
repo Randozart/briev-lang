@@ -214,9 +214,8 @@ impl ElectronicsBackend {
         // Refuse before every downstream check; an empty board is never a
         // successful proof.
         if !netlist.component_errors.is_empty() {
-            let mut errs = vec![
-                "cannot emit schematic: component definitions are missing".to_string(),
-            ];
+            let mut errs =
+                vec!["cannot emit schematic: component definitions are missing".to_string()];
             errs.extend(netlist.component_errors.iter().map(|e| format!("  {}", e)));
             return Some(errs);
         }

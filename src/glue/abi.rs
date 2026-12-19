@@ -342,8 +342,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("briev-abi-root-{}", std::process::id()));
         let abi = root.join("config").join("abi");
         std::fs::create_dir_all(&abi).expect("create synthetic tree");
-        std::fs::write(abi.join("sysv-x86_64.dbvl"), "name: \"sysv-x86_64\";")
-            .expect("write core");
+        std::fs::write(abi.join("sysv-x86_64.dbvl"), "name: \"sysv-x86_64\";").expect("write core");
 
         assert_eq!(abi_dir_under(&root.join("config")), Some(abi.clone()));
         assert_eq!(abi_dir_under(&abi), Some(abi.clone()));

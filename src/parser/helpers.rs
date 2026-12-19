@@ -795,12 +795,11 @@ impl<'a> Parser<'a> {
         match self.advance() {
             Some((Token::Identifier(name), _)) => Ok(name),
             Some((tok, span)) => {
-                // 2026-08-22 (spec-conformance Phase 2): SPEC §4.1 reserved
-                // words (`sed`, `pvt`, `reg`) and removed forms (`meld`) are
-                // rejected as identifier spellings with their own messages
-                // instead of being silently accepted via the keyword-as-
-                // identifier fallback. Undo: re-add their arms to
-                // keyword_as_identifier below.
+                // 2026-08-22 (spec-conformance Phase 2; updated #306):
+                // removed forms (`meld`) and truly reserved words (`sed`,
+                // `pvt`) are rejected with their own messages. Contextual
+                // `spec` and `reg` flow through keyword_as_identifier below
+                // when the grammar unambiguously asks for a name.
                 if let Some(msg) = Self::removed_word_message(&tok) {
                     return Err(SyntaxError::InvalidStatement {
                         reason: msg.to_string(),
@@ -876,6 +875,25 @@ impl<'a> Parser<'a> {
     pub fn check_identifier(&self, name: &str) -> bool {
         self.peek()
             .map_or(false, |t| matches!(t, Token::Identifier(s) if s == name))
+    }
+
+    /// 2026-12-18 (#306): true for a metadata clause (`spec <key>:`) but not
+    /// for a field/slot named `spec` (`spec: Type`, `spec,` or `spec }`).
+    /// Requiring the key+colon shape keeps the struct, object, component and
+    /// literal scanners in agreement and preserves shorthand literal fields.
+    pub fn at_spec_metadata_clause(&self) -> bool {
+        if !matches!(self.peek(), Some(Token::Spec)) {
+            return false;
+        }
+        let key = matches!(
+            self.peek_next(),
+            Some(Token::Identifier(_) | Token::Spec | Token::Reg)
+        );
+        let colon = matches!(
+            self.tokens.get(self.pos + 2).map(|(token, _)| token),
+            Some(Token::Colon)
+        );
+        key && colon
     }
 
     /// Is the current token an identifier whose text is exactly `text`?
@@ -1152,6 +1170,13 @@ impl<'a> Parser<'a> {
             Token::Acquire => "acquire".into(),
             Token::Release => "release".into(),
             Token::Bartered => "bartered".into(),
+            // 2026-12-18 (#306): `spec` and `reg` are contextual keywords.
+            // They retain their grammar roles (`spec Key: value;`, `reg let`)
+            // but are valid names wherever the grammar unambiguously asks for
+            // an identifier (fields, locals, parameters). Undo: remove these
+            // two arms and reinstate the reserved-word rejections.
+            Token::Spec => "spec".into(),
+            Token::Reg => "reg".into(),
             _ => return None,
         })
     }
@@ -1172,9 +1197,10 @@ impl<'a> Parser<'a> {
                 "`meld` was removed — structural sums (`Int | String`) and \
                             `coll` declarations replace it"
             }
-            Token::Reg => "`reg` is reserved and cannot be used as a name",
-            Token::Pvt => "`pvt` is reserved and cannot be used as a name",
-            Token::Sed => "`sed` is reserved and cannot be used as a name",
+            // 2026-12-18 (#306): `reg` is a contextual modifier and is now
+            // accepted by keyword_as_identifier. `pvt`/`sed` remain truly
+            // reserved and flow through ReservedKeyword below for the same
+            // what/why/fix wording as every other reserved identifier.
             _ => return None,
         })
     }
@@ -1188,15 +1214,13 @@ impl<'a> Parser<'a> {
             Token::Coll => "coll",
             Token::Accel => "accel",
             Token::Atomic => "atomic",
-            Token::Relaxed => "relaxed",
-            Token::Acquire => "acquire",
-            Token::Release => "release",
-            Token::Bartered => "bartered",
             Token::Union => "union",
             Token::Trap => "trap",
             Token::Halt => "halt",
             Token::Spawn => "spawn",
             Token::BeginProgram => "beginprogram",
+            Token::Pvt => "pvt",
+            Token::Sed => "sed",
             _ => return None,
         })
     }

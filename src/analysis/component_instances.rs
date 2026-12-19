@@ -880,11 +880,7 @@ fn strip_quotes(v: &str) -> Option<&str> {
 /// fragment — a component can be mounted inside a sibling component's
 /// fragment (nested mounts), not just the root view. The component's OWN
 /// fragment is excluded (a self-mount is a cycle error, handled elsewhere).
-fn count_component_mounts(
-    view_html: &str,
-    component: &str,
-    fragments: &RenderBlocks,
-) -> usize {
+fn count_component_mounts(view_html: &str, component: &str, fragments: &RenderBlocks) -> usize {
     let mut total = count_mounts_in(view_html, component);
     for (name, fragment) in fragments {
         // Skip the component's OWN fragment (a self-mount is a cycle error,
@@ -1679,7 +1675,8 @@ let router: Router = Router { path: "/" };
         let mut p = crate::parser::Parser::new(tokens, src);
         let mut items = p.parse_program().unwrap();
         let view_html = "<button b-trigger:click=\"go\">Go</button>".to_string();
-        let plan = expand_component_instances(&mut items, &view_html, Path::new("test.rbv")).unwrap();
+        let plan =
+            expand_component_instances(&mut items, &view_html, Path::new("test.rbv")).unwrap();
         // The `let` is consumed — its state becomes `router.path`.
         assert!(
             !items.iter().any(|i| matches!(i, TopLevel::Statement(s)
@@ -1726,7 +1723,8 @@ let router: Router = Router { path: current_path() };
         let mut p = crate::parser::Parser::new(tokens, src);
         let mut items = p.parse_program().unwrap();
         let view_html = "<button b-trigger:click=\"go\">Go</button>".to_string();
-        let plan = expand_component_instances(&mut items, &view_html, Path::new("test.rbv")).unwrap();
+        let plan =
+            expand_component_instances(&mut items, &view_html, Path::new("test.rbv")).unwrap();
         assert!(
             plan.init_roots.contains("current_path"),
             "current_path must be re-rooted: {:#?}",

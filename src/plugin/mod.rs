@@ -345,9 +345,11 @@ impl PluginManager {
 
     pub(crate) fn has_late_ast_plugins(&self) -> bool {
         self.active_plugins(None).iter().any(|entry| {
-            entry.plugin.stages().iter().any(|stage| {
-                *stage > StageKind::Typed && stage.is_ast_stage()
-            })
+            entry
+                .plugin
+                .stages()
+                .iter()
+                .any(|stage| *stage > StageKind::Typed && stage.is_ast_stage())
         })
     }
 

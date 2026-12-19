@@ -440,7 +440,8 @@ fn collect_stmt_local(s: &HirStmt, out: &mut HashSet<String>) {
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
+        | HirStmtKind::Gate(e)
+        | HirStmtKind::Wait(e)
         | HirStmtKind::Expression(e) => collect_expr_locals(e, out),
         _ => {}
     }

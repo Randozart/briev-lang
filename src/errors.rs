@@ -729,6 +729,8 @@ pub(crate) fn reserved_word_meaning(kw: &str) -> Option<&'static str> {
         "union" => "it declares a union type",
         "spawn" => "it is the task-spawn form",
         "beginprogram" => "it marks the authored reset node",
+        "sed" => "it is reserved for a future file-private visibility contract",
+        "pvt" => "it is reserved for a future struct-private visibility contract",
         _ => return None,
     })
 }

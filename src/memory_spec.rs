@@ -207,7 +207,10 @@ fn format_type(ty: &Type) -> String {
         Type::LayoutPtr(lc) => format!("Ptr<Bits @/0..{}>", lc.bytes * 8 - 1),
         Type::Ptr(inner) => format!("Ptr<{}>", format_type(inner)),
         Type::PtrConst(inner) => format!("Ptr<const {}>", format_type(inner)),
-        Type::Slice { element, len: Some(n) } => format!("&{}[{}]", format_type(element), n),
+        Type::Slice {
+            element,
+            len: Some(n),
+        } => format!("&{}[{}]", format_type(element), n),
         Type::Slice { element, len: None } => format!("Slice<{}>", format_type(element)),
         Type::Function(params, ret) => {
             let inner: Vec<_> = params.iter().map(format_type).collect();

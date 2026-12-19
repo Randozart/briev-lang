@@ -1030,10 +1030,7 @@ impl Value {
             ) => fa == fb && na == nb,
             (Void, Void) => true,
             (Ref(a), Ref(b)) => a == b,
-            (
-                Alias(a),
-                Alias(b),
-            ) => Rc::ptr_eq(a, b),
+            (Alias(a), Alias(b)) => Rc::ptr_eq(a, b),
             (
                 Pointer {
                     cell: ca,

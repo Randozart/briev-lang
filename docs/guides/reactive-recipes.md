@@ -111,13 +111,17 @@ the compiler's actual front door.
 
 ## Reserved words (rename on collision)
 
-`halt` (bare-metal stop) · `trap` (hardware abort) · `out` (observability) ·
-`vol` (volatile) · `seq` (declaration order) · `pack` (layout) · `coll`
-(collection layout) · `accel` (GPU offload) · `atomic`, `relaxed`,
-`acquire`, `release`, `bartered` (memory ordering) · `union` (union type) ·
-`spawn` (task spawn) · `beginprogram` (authored reset). The diagnostic
-names the meaning; the canonical ledger lives in the lexer
-(`src/lexer.rs`, canonical-vocab test).
+The reserved identifiers are `accel`, `atomic`, `beginprogram`, `coll`,
+`halt`, `out`, `pack`, `pvt`, `sed`, `seq`, `spawn`, `trap`, `union`, and
+`vol`. The diagnostic names the word's meaning, states that it cannot be an
+identifier, and gives the rename fix. `pvt` and `sed` are reserved for future
+visibility contracts.
+
+`spec` and `reg` are contextual keywords, not reserved identifiers: they keep
+their grammar roles (`spec Bits: 32;`, `reg let values: Int[4]`) and remain
+usable as field, local, and parameter names where the grammar unambiguously
+asks for an identifier. Run `brievc vocab` to print the complete
+machine-readable keyword list and statuses.
 
 ## Sorted-iteration note for kernel authors
 

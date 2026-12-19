@@ -1397,7 +1397,12 @@ fn widen_to_i64(backend: &mut LlvmBackend, out: &mut String, reg: &str, indent: 
     }
     let width = format!("i{}", backend.ctx.int_bits);
     let r = backend.fun.gen_reg();
-    writeln!(out, "{}{} = zext {} {} to {BOXED_WORD}", indent, r, width, reg).ok();
+    writeln!(
+        out,
+        "{}{} = zext {} {} to {BOXED_WORD}",
+        indent, r, width, reg
+    )
+    .ok();
     r
 }
 
@@ -1464,7 +1469,12 @@ pub(crate) fn adapt_to_ptr_width(
                 return reg.name.clone();
             }
             let t = backend.fun.gen_reg();
-            writeln!(out, "{}{} = trunc {BOXED_WORD} {} to {}", indent, t, reg.name, ity).ok();
+            writeln!(
+                out,
+                "{}{} = trunc {BOXED_WORD} {} to {}",
+                indent, t, reg.name, ity
+            )
+            .ok();
             return t;
         }
         if recorded.as_deref() != Some("ptr") && matches!(reg.ty, crate::ast::Type::Ptr(_)) {
@@ -2095,7 +2105,11 @@ fn emit_raw_access_helper(
         "define internal {result} @{name}(ptr %address, {RAW_ACCESS_WORD} %width{value}) alwaysinline {{"
     )
     .ok();
-    writeln!(out, "entry:\n  switch {RAW_ACCESS_WORD} %width, label %invalid [").ok();
+    writeln!(
+        out,
+        "entry:\n  switch {RAW_ACCESS_WORD} %width, label %invalid ["
+    )
+    .ok();
     for bytes in 1..=RAW_ACCESS_MAX_BYTES {
         writeln!(out, "    {RAW_ACCESS_WORD} {bytes}, label %bytes{bytes}").ok();
     }
@@ -2126,7 +2140,11 @@ fn emit_raw_load_case(out: &mut String, bits: usize) {
 
 fn emit_raw_store_case(out: &mut String, bits: usize) {
     let stored = if bits < 64 {
-        writeln!(out, "  %narrow{bits} = trunc {RAW_ACCESS_WORD} %value to i{bits}").ok();
+        writeln!(
+            out,
+            "  %narrow{bits} = trunc {RAW_ACCESS_WORD} %value to i{bits}"
+        )
+        .ok();
         format!("%narrow{bits}")
     } else {
         "%value".to_string()
@@ -2265,7 +2283,12 @@ fn emit_store(
                 val.name
             } else {
                 let wide = backend.fun.gen_reg();
-                writeln!(out, "{indent}{wide} = sext {source} {} to {RAW_ACCESS_WORD}", val.name).ok();
+                writeln!(
+                    out,
+                    "{indent}{wide} = sext {source} {} to {RAW_ACCESS_WORD}",
+                    val.name
+                )
+                .ok();
                 wide
             };
             writeln!(
@@ -5380,7 +5403,10 @@ mod syscall_table_tests {
         // arg, pairing with the @briev_syscall C fallback).
         assert_eq!(resolve_syscall_number("Read", "wasm32-unknown-wasi"), None);
         assert_eq!(quoted_syscall_op(b"Exit", "wasm32-unknown-wasi"), Some(231));
-        assert_eq!(quoted_syscall_op(b"ExitGroup", "wasm32-unknown-wasi"), Some(231));
+        assert_eq!(
+            quoted_syscall_op(b"ExitGroup", "wasm32-unknown-wasi"),
+            Some(231)
+        );
     }
 
     /// 2026-12-09 (endprogram segfault): the stdlib spells syscalls by op name

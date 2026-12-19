@@ -31,7 +31,8 @@ fn leak_at_scope_end_is_an_error() {
     );
     let errs = errors_of(&src);
     assert!(
-        errs.iter().any(|e| e.contains("still live") && e.contains("'t'")),
+        errs.iter()
+            .any(|e| e.contains("still live") && e.contains("'t'")),
         "expected a leak diagnostic for 't', got {errs:?}"
     );
 }
@@ -68,7 +69,8 @@ fn use_after_move_is_an_error() {
     );
     let errs = errors_of(&src);
     assert!(
-        errs.iter().any(|e| e.contains("'u'") && e.contains("still live")),
+        errs.iter()
+            .any(|e| e.contains("'u'") && e.contains("still live")),
         "expected a leak diagnostic for 'u' (the moved-in handle), got {errs:?}"
     );
 }

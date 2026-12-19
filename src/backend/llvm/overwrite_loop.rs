@@ -17,7 +17,11 @@ impl LlvmBackend {
             return false;
         }
         let loop_stmt @ Statement::Foreach {
-            item, list, body, modifiers, ..
+            item,
+            list,
+            body,
+            modifiers,
+            ..
         } = &txn.body[index]
         else {
             return false;
@@ -34,8 +38,7 @@ impl LlvmBackend {
         let value = self.emit_expr(out, &Expr::Identifier(p.receiver.clone()), "  ");
         let address = self.fun.gen_reg();
         self.inttoptr_word(out, "  ", &address, &value.name);
-        let mod_names: Vec<String> =
-            modifiers.iter().map(|m| m.name.clone()).collect();
+        let mod_names: Vec<String> = modifiers.iter().map(|m| m.name.clone()).collect();
         emit_foreach_statement(
             self,
             out,

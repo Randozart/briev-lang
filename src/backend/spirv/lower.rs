@@ -2486,20 +2486,12 @@ impl<'a> FnLowerer<'a> {
         if dst_bits >= 32 {
             return self.emit_int_bitcast(widened, dst_id);
         }
-        let opposite_carrier = self
-            .builder
-            .builder
-            .type_int(32, u32::from(dst_signed));
+        let opposite_carrier = self.builder.builder.type_int(32, u32::from(dst_signed));
         let reinterpreted = self.emit_int_bitcast(widened, opposite_carrier)?;
         self.emit_int_convert_with_type(reinterpreted, dst_signed, dst_id)
     }
 
-    fn emit_int_convert(
-        &mut self,
-        id: Word,
-        signed: bool,
-        dst_id: Word,
-    ) -> Result<Word, String> {
+    fn emit_int_convert(&mut self, id: Word, signed: bool, dst_id: Word) -> Result<Word, String> {
         self.emit_int_convert_with_type(id, signed, dst_id)
     }
 

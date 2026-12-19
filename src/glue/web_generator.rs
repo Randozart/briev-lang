@@ -124,7 +124,9 @@ pub fn render_bundle_html_with_head(
     head: Option<&crate::rbv::DocumentHead>,
 ) -> String {
     let title = basename(&r.stem);
-    let metadata = head.unwrap_or(&crate::rbv::DocumentHead::default()).render(Some(&title));
+    let metadata = head
+        .unwrap_or(&crate::rbv::DocumentHead::default())
+        .render(Some(&title));
     let style = r
         .css
         .as_deref()

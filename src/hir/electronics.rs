@@ -413,8 +413,7 @@ fn unit_layout(
 /// A top-level struct-literal initializer whose constructor and annotation
 /// name no declared type is a silent netlist drop unless diagnosed here.
 fn collect_missing_component_errors(program: &HirProgram) -> Vec<String> {
-    let mut declared: std::collections::BTreeSet<&str> =
-        std::collections::BTreeSet::new();
+    let mut declared: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     for td in &program.type_defs {
         declared.insert(td.name.as_str());
     }
@@ -427,10 +426,7 @@ fn collect_missing_component_errors(program: &HirProgram) -> Vec<String> {
     let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for global in &program.globals {
         let Some(HirExpr {
-            kind:
-                HirExprKind::StructLiteral {
-                    type_name, ..
-                },
+            kind: HirExprKind::StructLiteral { type_name, .. },
             ..
         }) = global.expr.as_ref()
         else {
@@ -440,8 +436,7 @@ fn collect_missing_component_errors(program: &HirProgram) -> Vec<String> {
             Type::Custom(n) | Type::Applied(n, _) => Some(n.as_str()),
             _ => None,
         });
-        if declared.contains(type_name.as_str())
-            || annotated.is_some_and(|n| declared.contains(n))
+        if declared.contains(type_name.as_str()) || annotated.is_some_and(|n| declared.contains(n))
         {
             continue;
         }

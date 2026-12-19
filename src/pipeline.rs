@@ -1751,8 +1751,7 @@ pub fn prepare_frontend(
         pre_macro_items,
     } = prepare_parsed_frontend(file_path, source, opts, &mut plugins)?;
     let root_facts = capture_root_facts(&items);
-    let mut resolver =
-        prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
+    let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
     validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
@@ -2282,7 +2281,9 @@ impl PreparedTypedPlugins<'_> {
         let mut elaborated_software_hold = self.elaborated.is_some();
         let guards = if plugins.run_ast_with_edits(StageKind::Typed, items, universe)? {
             elaborated_software_hold = self.boundary.is_software()
-                && items.iter().any(crate::hir::software_hold::is_assignment_law);
+                && items
+                    .iter()
+                    .any(crate::hir::software_hold::is_assignment_law);
             self.boundary
                 .check_after_edit(items, universe)
                 .map_err(|error| {
@@ -2319,7 +2320,9 @@ pub fn validate_late_hold_edits(
 ) -> Result<(), String> {
     if !file_path.ends_with(".ebv")
         && (elaborated_software_hold
-            || items.iter().any(crate::hir::software_hold::is_assignment_law))
+            || items
+                .iter()
+                .any(crate::hir::software_hold::is_assignment_law))
     {
         return Err("software hold assignments require program edits at Typed or earlier so maintained writes can be derived again".into());
     }

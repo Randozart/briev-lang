@@ -8,10 +8,10 @@
 use crate::ast::top::StmtMatchArm;
 use crate::ast::{Expr, Statement, Type};
 use crate::backend::llvm::{
-    GEP_INDEX_WORD, LlvmBackend, TypedRegister, slice_llvm_type,
+    GEP_INDEX_WORD, LlvmBackend, TypedRegister,
     context::FloatLicence,
     emit_expr::{ArgsView, ExprView, StructImageKey, member_briev_name},
-    parallel_loop_emit,
+    parallel_loop_emit, slice_llvm_type,
 };
 use std::fmt::Write;
 
@@ -856,8 +856,7 @@ pub fn emit_statement(
             modifiers,
             ..
         } => {
-            let mod_names: Vec<String> =
-                modifiers.iter().map(|m| m.name.clone()).collect();
+            let mod_names: Vec<String> = modifiers.iter().map(|m| m.name.clone()).collect();
             emit_foreach_statement(
                 backend,
                 out,
@@ -2091,13 +2090,7 @@ pub(crate) fn emit_foreach_statement(
         backend.fun.callable_float_licence
     };
     let parallel_facts = if is_parallel {
-        parallel_loop_emit::facts_for(
-            &backend.ctx,
-            loop_stmt,
-            item,
-            list,
-            body.ast_body(),
-        )
+        parallel_loop_emit::facts_for(&backend.ctx, loop_stmt, item, list, body.ast_body())
     } else {
         Default::default()
     };
@@ -3266,7 +3259,11 @@ fn pointer_index_offset(
     } else {
         0
     };
-    writeln!(out, "{indent}{offset} = add {GEP_INDEX_WORD} {gep_idx}, {base}").ok();
+    writeln!(
+        out,
+        "{indent}{offset} = add {GEP_INDEX_WORD} {gep_idx}, {base}"
+    )
+    .ok();
     offset
 }
 
@@ -3336,15 +3333,16 @@ fn adapt_word_store_value(
     if actual == "ptr" {
         let r = backend.fun.gen_reg();
         writeln!(out, "{indent}{r} = ptrtoint ptr {} to {slot_ty}", val.name).ok();
-        backend.fun.record_value_width(r.clone(), slot_ty.to_string());
+        backend
+            .fun
+            .record_value_width(r.clone(), slot_ty.to_string());
         return r;
     }
     if actual == slot_ty {
         return val.name.clone();
     }
     if actual.starts_with('i') && slot_ty.starts_with('i') {
-        if let Some(converted) =
-            backend.convert_int_width(out, indent, &val.name, &actual, slot_ty)
+        if let Some(converted) = backend.convert_int_width(out, indent, &val.name, &actual, slot_ty)
         {
             return converted;
         }
@@ -4333,8 +4331,12 @@ fn emit_let_value_at(
     // image writers. The base may store a handle where this instance projects
     // an inline field. Retire when the operand carries its own layout key.
     let reg = backend.with_enum_input(|backend| {
-        let (Some(Type::Applied(base, args)), Expr::StructLiteral { type_name, fields, .. }) =
-            (declared, e)
+        let (
+            Some(Type::Applied(base, args)),
+            Expr::StructLiteral {
+                type_name, fields, ..
+            },
+        ) = (declared, e)
         else {
             return emit_let_value(backend, out, indent, e, value);
         };
@@ -5034,7 +5036,11 @@ pub(super) fn emit_free_hint(
         // 2026-12-16 (#298): the runtime takes the scheduler address and
         // the task handle, the same scheduler argument used by spawn.
         let scheduler = backend.fun.gen_reg();
-        writeln!(out, "{indent}{scheduler} = ptrtoint ptr @__briev_sched to i64").ok();
+        writeln!(
+            out,
+            "{indent}{scheduler} = ptrtoint ptr @__briev_sched to i64"
+        )
+        .ok();
         let state = if backend.ctx.defn_takes_state("briev_task_cancel_impl") {
             "ptr %state, "
         } else {

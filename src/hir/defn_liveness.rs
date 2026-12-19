@@ -310,7 +310,9 @@ impl<'a> Builder<'a> {
                 self.walk_expr(cond, queue);
                 self.walk_stmts(body, queue);
             }
-            HirStmtKind::Gate(e) | HirStmtKind::Wait(e) | HirStmtKind::Expression(e) => self.walk_expr(e, queue),
+            HirStmtKind::Gate(e) | HirStmtKind::Wait(e) | HirStmtKind::Expression(e) => {
+                self.walk_expr(e, queue)
+            }
             HirStmtKind::Block(body)
             | HirStmtKind::Defer(body)
             | HirStmtKind::Mutex(body)
@@ -492,9 +494,7 @@ impl<'a> Builder<'a> {
             // walk the receiver only — same closed set as the AST twin.
             // Anything else keep-all.
             "Size" | "Bytes" | "Alignment" | "Type" | "Length" | "Ptr" | "Ready"
-            | "StorageClass" => {
-                self.walk_expr(receiver, queue)
-            }
+            | "StorageClass" => self.walk_expr(receiver, queue),
             _ => self.keep_all = true,
         }
     }
@@ -703,7 +703,8 @@ fn collect_stmt_call_names(s: &HirStmt, out: &mut Vec<String>) {
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
+        | HirStmtKind::Gate(e)
+        | HirStmtKind::Wait(e)
         | HirStmtKind::Expression(e) => collect_call_names_expr(e, out),
         HirStmtKind::Guarded(c, body) => {
             collect_call_names_expr(c, out);

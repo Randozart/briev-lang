@@ -1661,7 +1661,11 @@ impl LlvmBackend {
         let ran = self.fun.gen_reg();
         let effects = format!(".cd_effects_{c0}");
         let cleanup = format!(".cd_cleanup_{c0}");
-        writeln!(out, "  {ran} = icmp ne {counter_ty} {c_counter}, {init_name}").ok();
+        writeln!(
+            out,
+            "  {ran} = icmp ne {counter_ty} {c_counter}, {init_name}"
+        )
+        .ok();
         writeln!(out, "  br i1 {ran}, label %{effects}, label %{cleanup}").ok();
         writeln!(out, "{effects}:").ok();
         self.fun.cur_block = Some(effects);

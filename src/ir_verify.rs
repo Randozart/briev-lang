@@ -1568,17 +1568,16 @@ mod mistyped_operand_tests {
         assert_eq!(mistyped_operands(ir), None);
         let wrong_width = ir.replace("add i64 %old", "add i32 %old");
         let message = mistyped_operands(&wrong_width).expect("wrong-width use must fail");
-        assert!(
-            message.contains("`%old` is defined as `i64`"),
-            "{message}"
-        );
+        assert!(message.contains("`%old` is defined as `i64`"), "{message}");
     }
 
     #[test]
     fn atomicrmw_handles_volatile_and_address_space_operands() {
-        let instruction =
-            "atomicrmw volatile fadd ptr addrspace(1) %p, float 1.0 syncscope(\"singlethread\") monotonic";
-        assert_eq!(super::instruction_result_type(instruction).as_deref(), Some("float"));
+        let instruction = "atomicrmw volatile fadd ptr addrspace(1) %p, float 1.0 syncscope(\"singlethread\") monotonic";
+        assert_eq!(
+            super::instruction_result_type(instruction).as_deref(),
+            Some("float")
+        );
     }
 
     #[test]

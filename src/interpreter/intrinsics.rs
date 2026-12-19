@@ -1276,12 +1276,14 @@ fn c_string_array(
         let bytes = value.as_encoded_bytes();
         let address = heap.allocate(bytes.len() + 1);
         // allocate zero-fills the trailing byte.
-        heap.write(address, bytes).map_err(RuntimeError::HeapError)?;
+        heap.write(address, bytes)
+            .map_err(RuntimeError::HeapError)?;
         pointers.extend_from_slice(&address.to_le_bytes());
     }
     pointers.extend_from_slice(&0u64.to_le_bytes());
     let base = heap.allocate(pointers.len());
-    heap.write(base, &pointers).map_err(RuntimeError::HeapError)?;
+    heap.write(base, &pointers)
+        .map_err(RuntimeError::HeapError)?;
     Ok(i64_to_bits(base as i64))
 }
 
@@ -1905,9 +1907,13 @@ mod division_semantics_tests {
 
     #[test]
     fn float_division_by_zero_is_ieee_not_an_error() {
-        let inf = exec_div(&[Value::float(1.0), Value::float(0.0)]).expect("IEEE: 1.0/0.0 is not an error");
+        let inf = exec_div(&[Value::float(1.0), Value::float(0.0)])
+            .expect("IEEE: 1.0/0.0 is not an error");
         let inf = inf.as_f64().expect("float result");
-        assert!(inf.is_infinite() && inf > 0.0, "1.0/0.0 must be +inf, got {inf}");
+        assert!(
+            inf.is_infinite() && inf > 0.0,
+            "1.0/0.0 must be +inf, got {inf}"
+        );
 
         let nan = exec_div(&[Value::float(0.0), Value::float(0.0)]).expect("IEEE: 0.0/0.0 is NaN");
         let nan = nan.as_f64().expect("float result");

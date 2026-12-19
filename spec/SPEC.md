@@ -803,7 +803,20 @@ User-declared casing is advisory:
 
 Violations for user-defined names produce informational diagnostics or warnings, not errors.
 
-The names `sed`, `pvt`, and `reg` remain reserved for future language contracts.
+**Reserved identifiers.** The following words cannot be user-declared names:
+`accel`, `atomic`, `beginprogram`, `coll`, `halt`, `out`, `pack`, `pvt`,
+`sed`, `seq`, `spawn`, `trap`, `union`, and `vol`. Using one where a name is
+required reports the same reserved-keyword diagnostic: what the word means,
+that it cannot name a declaration, and the rename fix. `sed` and `pvt` are
+reserved for future file- and struct-private visibility contracts.
+
+`spec` and `reg` are contextual keywords, not reserved identifiers. `spec`
+introduces a physical-layout or component-metadata clause inside a declaration
+body (`spec Bits: 32;`), while `reg` is a `let`-array lowering modifier
+(`reg let values: Int[4]`). Both remain valid field, local, and parameter
+names where the grammar unambiguously expects an identifier (`spec: Int;` is a
+field, not metadata). The complete machine-readable keyword set and status
+values are available through `brievc vocab`.
 
 ### 4.2 Comments
 
@@ -966,9 +979,22 @@ import collections: <std/collections>;
 import { LocalName: ExportedName, OtherName } from "./module.bv";
 ```
 
-Conflicting unqualified imports are errors and must be resolved with a selective rename or an identical definition. Import order never changes meaning.
+Explicitly selected import names are the importer's public surface. Conflicting
+public imports are errors and must be resolved with a selective rename or an
+identical definition. Import order never changes meaning.
 
-There is no overloading: the unqualified namespace holds one declaration per name, across modules as well as within one. Two definitions of the same name with different signatures in one scope is a conflict, resolvable the same way as above.
+A module's unrequested dependency closure is private to that module. When a
+selected function or transaction calls a helper that was not selected by the
+importer, the helper receives a module-local identity rather than occupying
+the importer's public namespace. Identically named private helpers from two
+modules therefore coexist; each caller reaches its own helper, and two
+callers that pull the same origin declaration share that declaration. Local
+bindings and type parameters shadow a module-level name and are never rewritten.
+
+There is no overloading in the public namespace: one declaration per imported
+name, across modules as well as within one. Two public definitions of the same
+name with different signatures in one scope is a conflict, resolvable the same
+way as above.
 
 Glob imports are invalid.
 

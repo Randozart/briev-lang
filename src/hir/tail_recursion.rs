@@ -184,11 +184,7 @@ fn collect_tail_self_calls_block(stmts: &[HirStmt], name: &str, out: &mut Vec<Ve
 
 // A statement-position match/if is a normal `HirStmtKind::Expression`; only
 // explicit `term` exits inside its arm blocks are tail edges.
-fn collect_tail_self_calls_statement_expr(
-    expr: &HirExpr,
-    name: &str,
-    out: &mut Vec<Vec<HirExpr>>,
-) {
+fn collect_tail_self_calls_statement_expr(expr: &HirExpr, name: &str, out: &mut Vec<Vec<HirExpr>>) {
     match &expr.kind {
         HirExprKind::Block(stmts) => collect_tail_self_calls(stmts, name, out),
         HirExprKind::If {
@@ -331,7 +327,8 @@ fn count_self_calls_stmt(stmt: &HirStmt, name: &str) -> usize {
         | HirStmtKind::Rollback(Some(e))
         | HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e) | HirStmtKind::Wait(e)
+        | HirStmtKind::Gate(e)
+        | HirStmtKind::Wait(e)
         | HirStmtKind::Expression(e) => expr(e),
         // 2026-11-13 (owned-storage seam): count the wrapped tail
         // expression — the transfer REPLACED the original Term/Tail.

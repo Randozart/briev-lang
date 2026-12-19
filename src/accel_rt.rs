@@ -304,7 +304,10 @@ fn desc_name(k: &BrievKernelDesc) -> String {
 // ── Device selection (config default + BRIEV_ACCEL_DEVICE + fallback) ──
 
 /// BRIEV_ACCEL_DEVICE names a specific driver — take it when available.
-fn env_preferred(chain: impl Iterator<Item = *const BrievDeviceDriver>, env: &str) -> *const BrievDeviceDriver {
+fn env_preferred(
+    chain: impl Iterator<Item = *const BrievDeviceDriver>,
+    env: &str,
+) -> *const BrievDeviceDriver {
     for d in chain {
         let drv = unsafe { &*d };
         if driver_name(drv) != env {

@@ -923,7 +923,9 @@ impl<'a> Parser<'a> {
             return;
         }
         if boundary.is_some() {
-            errors.push(format!("{span}: duplicate `beginprogram`; keep one script boundary"));
+            errors.push(format!(
+                "{span}: duplicate `beginprogram`; keep one script boundary"
+            ));
             return;
         }
         *boundary = Some((items.len(), span));
@@ -2088,7 +2090,7 @@ impl<'a> Parser<'a> {
                 continue;
             }
             if self.check(&Token::ExclaimArrow)
-                || self.check(&Token::Spec)
+                || self.at_spec_metadata_clause()
                 || self.check(&Token::Attr)
             {
                 self.parse_metadata_clause(&mut metadata)?;
@@ -2782,7 +2784,7 @@ impl<'a> Parser<'a> {
         metadata: &mut std::collections::HashMap<String, PropertyValue>,
     ) -> Result<bool, SyntaxError> {
         let at_metadata = self.check(&Token::ExclaimArrow)
-            || self.check(&Token::Spec)
+            || self.at_spec_metadata_clause()
             || self.check(&Token::Attr);
         if !at_metadata {
             return Ok(false);
@@ -4383,8 +4385,9 @@ impl<'a> Parser<'a> {
             while self.eat(&Token::Comma) {
                 // 2026-08-22 (spec-conformance Phase 2): discriminator keys
                 // are CONTEXTUAL keywords of the op grammar (`pre:`/`suf:`/
-                // `reg:`), not name bindings — read the identifier raw so the
-                // reserved-word rejection for `reg` doesn't fire here.
+                // `reg:`), not name bindings — read the identifier raw so
+                // this grammar position stays independent of #306's
+                // contextual-identifier bridge.
                 let key = match self.advance() {
                     Some((Token::Identifier(k), _)) => k,
                     // `reg` lexes as its own token — as a discriminator KEY
@@ -5111,7 +5114,7 @@ impl<'a> Parser<'a> {
                 }
                 // attr key: value; / spec PascalCase: value; — metadata.
                 if self.check(&Token::ExclaimArrow)
-                    || self.check(&Token::Spec)
+                    || self.at_spec_metadata_clause()
                     || self.check(&Token::Attr)
                 {
                     self.parse_metadata_clause(&mut metadata)?;
@@ -5342,7 +5345,7 @@ impl<'a> Parser<'a> {
             while !self.check(&Token::RBrace) && !self.is_at_end() {
                 // spec PascalCase: value; — declared physical layout;
                 // attr — consumer metadata.
-                if self.check(&Token::Spec)
+                if self.at_spec_metadata_clause()
                     || self.check(&Token::Attr)
                     || self.check(&Token::ExclaimArrow)
                 {
@@ -7732,8 +7735,7 @@ mod tests {
 
     #[test]
     fn render_body_preserves_unicode_and_html_punctuation() {
-        let markup =
-            r#"<button title="}" class={count > 0} b-trigger:click="go">Go ↗ • Éditor’s choice</button><!-- } -->"#;
+        let markup = r#"<button title="}" class={count > 0} b-trigger:click="go">Go ↗ • Éditor’s choice</button><!-- } -->"#;
         let rb = parse_render_block(&format!("render Reader {{ {markup} }};"));
         assert_eq!(rb.view_html, markup);
     }

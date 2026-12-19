@@ -2390,8 +2390,8 @@ fn eval_print_macro(
     if let Expr::Quoted(fmt) = &args[0] {
         use crate::plugin::print_plugin::{FmtPart, checked_format};
 
-        let parts = checked_format(fmt, args.len() - 1)
-            .map_err(RuntimeError::UnsupportedIntrinsic)?;
+        let parts =
+            checked_format(fmt, args.len() - 1).map_err(RuntimeError::UnsupportedIntrinsic)?;
         let values = args[1..]
             .iter()
             .map(|arg| eval_expr(arg, heap, bindings, functions))
@@ -2516,7 +2516,9 @@ fn target_protocol_category(ty: &Type) -> String {
 pub(super) fn coerce_declared_float_width(ty: Option<&Type>, val: Value) -> Value {
     match val {
         Value::Atom(Atom::Float(f))
-            if ty.and_then(declared_float_bits).is_some_and(|bits| bits <= 32) =>
+            if ty
+                .and_then(declared_float_bits)
+                .is_some_and(|bits| bits <= 32) =>
         {
             Value::float32(f as f32)
         }
@@ -2551,7 +2553,10 @@ pub(super) fn known_target_protocol_category(ty: &Type) -> Option<String> {
     Some(graph.type_to_protocol(universe, ty).0)
 }
 
-fn cast_context() -> &'static (crate::casting::graph::CastingGraph, crate::type_universe::TypeUniverse) {
+fn cast_context() -> &'static (
+    crate::casting::graph::CastingGraph,
+    crate::type_universe::TypeUniverse,
+) {
     use crate::{casting::graph::CastingGraph, type_universe::TypeUniverse};
     use std::sync::OnceLock;
     static CTX: OnceLock<(CastingGraph, TypeUniverse)> = OnceLock::new();

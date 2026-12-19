@@ -1213,12 +1213,16 @@ mod tests {
         let TopLevel::Impl(block) = &items[1] else {
             panic!("expected impl");
         };
-        let calls: Vec<_> = block.functions.iter().map(|method| {
-            let Statement::Term(Some(Expr::Call(name, args, _))) = &method.body[0] else {
-                panic!("expected resolved constructor");
-            };
-            (name.as_str(), args.len())
-        }).collect();
+        let calls: Vec<_> = block
+            .functions
+            .iter()
+            .map(|method| {
+                let Statement::Term(Some(Expr::Call(name, args, _))) = &method.body[0] else {
+                    panic!("expected resolved constructor");
+                };
+                (name.as_str(), args.len())
+            })
+            .collect();
         assert_eq!(calls, [("Choice::Value", 1), ("Choice::Empty", 0)]);
     }
 

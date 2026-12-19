@@ -232,9 +232,9 @@ fn statement_ends_defn(stmt: &Statement, post_vacuous: bool) -> bool {
         // the arm bodies are blocks (`match kind { "Add" => { term "+"; }; … }`).
         // It is an exit only if every arm is; any OTHER expression statement is
         // discarded, so the body continues past it.
-        Statement::Expression(expr @ (crate::ast::Expr::Match(..) | crate::ast::Expr::Block(_))) => {
-            tail_ends_defn(expr, post_vacuous)
-        }
+        Statement::Expression(
+            expr @ (crate::ast::Expr::Match(..) | crate::ast::Expr::Block(_)),
+        ) => tail_ends_defn(expr, post_vacuous),
         _ => false,
     }
 }

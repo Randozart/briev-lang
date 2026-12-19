@@ -482,13 +482,17 @@ impl LspServer {
                 ),
                 *span,
             ),
-            SyntaxError::ReservedKeyword { keyword, span } => (
-                format!(
-                    "'{}' is a reserved keyword and cannot be used as an identifier",
-                    keyword
-                ),
-                *span,
-            ),
+            SyntaxError::ReservedKeyword { keyword, span } => {
+                let meaning = crate::errors::reserved_word_meaning(keyword)
+                    .map(|m| format!(" — {m} —"))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "'{keyword}' is a reserved keyword{meaning} and cannot be used as an identifier. fix: rename the identifier"
+                    ),
+                    *span,
+                )
+            }
             SyntaxError::BacktrackLimit { span } => (
                 "Input is too deeply nested to parse (backtracking limit reached)".to_string(),
                 *span,

@@ -1295,10 +1295,13 @@ fn build_stack_object_vetoes(
     stack_object_vetoes(
         objects,
         legacy.callables_by_owner.values().flat_map(|facts| {
-            facts
-                .values
-                .values()
-                .map(|fact| (fact.id.owner.as_str(), fact.ty.as_ref(), !fact.escapes.is_empty()))
+            facts.values.values().map(|fact| {
+                (
+                    fact.id.owner.as_str(),
+                    fact.ty.as_ref(),
+                    !fact.escapes.is_empty(),
+                )
+            })
         }),
     )
 }

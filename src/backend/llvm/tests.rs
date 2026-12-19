@@ -13206,7 +13206,8 @@ fn test_range_metadata_bounds_are_typed() {
     let mut backend = LlvmBackend::new().with_type_universe(tu);
     let ir = backend.generate(&items, None);
     assert!(
-        ir.lines().any(|line| line.ends_with("= !{ i64 0, i64 10 }")),
+        ir.lines()
+            .any(|line| line.ends_with("= !{ i64 0, i64 10 }")),
         "range bounds must be typed i64; got:\n{ir}"
     );
     assert!(
@@ -13666,8 +13667,7 @@ node go [tick < 1][tick == 1] { let r: R = consumer(1); tick = 1; term; };
         .unwrap_or_else(|| panic!("missing definition for {slot}:\n{body}"));
     assert!(
         !definition.contains("alloca")
-            && (definition.contains("@__briev_region_malloc")
-                || definition.contains("@malloc")),
+            && (definition.contains("@__briev_region_malloc") || definition.contains("@malloc")),
         "boxed enum return through an sret callee must hand it heap storage; {slot} was {definition}\n{body}"
     );
 }

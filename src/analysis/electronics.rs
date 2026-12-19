@@ -12145,8 +12145,14 @@ mod tests {
     #[test]
     fn undeclared_component_type_is_reported_not_dropped() {
         let nl = analyze(r#"let u1: GhostPart = GhostPart { value: "ghost" };"#);
-        assert!(nl.is_electronics, "a missing component is an electronics failure");
-        assert!(nl.components.is_empty(), "no instance can enter the netlist");
+        assert!(
+            nl.is_electronics,
+            "a missing component is an electronics failure"
+        );
+        assert!(
+            nl.components.is_empty(),
+            "no instance can enter the netlist"
+        );
         assert!(
             nl.component_errors
                 .iter()

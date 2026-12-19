@@ -19,8 +19,8 @@
 // are UNSAT (check_satisfiable detects `cmd == "a"` vs `cmd == "b"`) → legal
 // subcommand dispatch.
 
+use crate::analysis::resource_effects::{ResourceEffects, ResourceMap, analyze_resource_effects};
 use crate::ast::{BinaryOpKind, Expr, TopLevel};
-use crate::analysis::resource_effects::{analyze_resource_effects, ResourceEffects, ResourceMap};
 use crate::backend::{collect_assigned_identifiers, collect_read_identifiers};
 use crate::proof_engine::check_satisfiable;
 use std::collections::{BTreeSet, HashSet};
@@ -351,10 +351,7 @@ mod tests {
         ] {
             assert_eq!(run(ordinary, first, second).len(), 1, "{first}, {second}");
         }
-        for exposed in [
-            "vol let x: Int = 0;",
-            "let x: Int = 0; let addr: Ptr = &x;",
-        ] {
+        for exposed in ["vol let x: Int = 0;", "let x: Int = 0; let addr: Ptr = &x;"] {
             assert_eq!(run(exposed, "x < 3", "x == 3").len(), 1, "{exposed}");
         }
     }

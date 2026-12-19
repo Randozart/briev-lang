@@ -1129,20 +1129,146 @@ mod tests {
     }
 
     #[test]
-    fn reserved_words_are_rejected_as_names() {
+    fn reserved_words_are_rejected_as_names_with_one_consistent_diagnostic() {
         for (src, word) in [
             ("let sed: Int = 1;", "sed"),
             ("defn f(pvt: Int) -> Int { term pvt; };", "pvt"),
-            ("let reg: Int = 2;", "reg"),
+            ("let out: Int = 2;", "out"),
         ] {
             let tokens = tokenize(src).unwrap();
             let mut p = Parser::new(tokens, src);
             let err = p.parse_program().unwrap_err();
+            let msg = err.to_string();
             assert!(
-                err.to_string().contains(&format!("`{word}` is reserved")),
-                "expected reserved-word rejection for {word}, got: {err}"
+                msg.contains(&format!("'{word}' is a reserved keyword")),
+                "expected consistent reserved-keyword diagnostic for {word}, got: {msg}"
+            );
+            assert!(
+                msg.contains("cannot be used as an identifier"),
+                "diagnostic must state the name rule: {msg}"
+            );
+            assert!(
+                msg.contains("fix: rename the identifier"),
+                "diagnostic must carry the same fix: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn spec_and_reg_are_usable_as_names_where_unambiguous() {
+        let src = r#"
+struct DecodedArg { spec: Int; reg: Int; };
+defn specMatches(spec: Int) -> Bool { term spec == 1; };
+defn read(d: DecodedArg) -> Int {
+    let reg: Int = d.reg;
+    term d.spec + reg;
+};
+type W: Int { spec Bits: 32; };
+type Holder { spec: Int; reg: Int; };
+obj Boxed { spec: Int; reg: Int; };
+"#;
+        let tokens = tokenize(src).unwrap();
+        let mut p = Parser::new(tokens, src);
+        let program = p
+            .parse_program()
+            .unwrap_or_else(|e| panic!("parse failed: {e}"));
+
+        let struct_def = program
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::TopLevel::StaticStruct(s) if s.name == "DecodedArg" => Some(s),
+                _ => None,
+            })
+            .expect("DecodedArg struct");
+        assert_eq!(
+            struct_def
+                .fields
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["spec", "reg"]
+        );
+
+        let defn = program
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::TopLevel::Definition(d) if d.name == "specMatches" => Some(d),
+                _ => None,
+            })
+            .expect("specMatches defn");
+        assert_eq!(defn.parameters[0].0, "spec");
+
+        let read = program
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::TopLevel::Definition(d) if d.name == "read" => Some(d),
+                _ => None,
+            })
+            .expect("read defn");
+        let crate::ast::Statement::Let { name, .. } = &read.body[0] else {
+            panic!("expected local let");
+        };
+        assert_eq!(name, "reg", "reg must be usable as a local name");
+
+        let width = program
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::TopLevel::TypeDef(t) if t.name == "W" => Some(t),
+                _ => None,
+            })
+            .expect("W type");
+        assert!(
+            width.body.metadata.contains_key("bits"),
+            "a following `spec Bits: 32;` clause must still parse as metadata"
+        );
+        let holder = program
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::TopLevel::TypeDef(t) if t.name == "Holder" => Some(t),
+                _ => None,
+            })
+            .expect("Holder type");
+        assert_eq!(
+            holder
+                .body
+                .slots
+                .iter()
+                .map(|slot| slot.name.as_str())
+                .collect::<Vec<_>>(),
+            ["spec", "reg"]
+        );
+        let boxed = program
+            .iter()
+            .find_map(|item| match item {
+                crate::ast::TopLevel::TypeDef(t) if t.name == "Boxed" => Some(t),
+                _ => None,
+            })
+            .expect("Boxed obj");
+        assert_eq!(
+            boxed
+                .body
+                .slots
+                .iter()
+                .map(|slot| slot.name.as_str())
+                .collect::<Vec<_>>(),
+            ["spec", "reg"]
+        );
+    }
+
+    #[test]
+    fn spec_name_in_component_literal_and_reg_modifier_still_disambiguate() {
+        let src = r#"
+struct Buf { spec: Int; reg: Int; };
+defn make() -> Buf { term Buf { spec: 1, reg: 2 }; };
+defn shorthand(b: Buf) -> Int { let x: Buf = Buf { spec, reg }; term x.spec; };
+defn reg_pin(n: Int) -> Int { reg let values: Int[4] = [n, n, n, n]; term values[0]; };
+"#;
+        let tokens = tokenize(src).unwrap();
+        let mut p = Parser::new(tokens, src);
+        assert!(
+            p.parse_program().is_ok(),
+            "spec fields and reg modifier must coexist"
+        );
     }
 
     // One-sided `when` (the sanctioned conditional) still parses.
@@ -1292,15 +1418,25 @@ mod tests {
         let crate::ast::TopLevel::Definition(d) = &program[0] else {
             panic!("expected defn");
         };
-        let stmt = d.body.iter().find(|s| matches!(s, Statement::Foreach { .. })).unwrap();
+        let stmt = d
+            .body
+            .iter()
+            .find(|s| matches!(s, Statement::Foreach { .. }))
+            .unwrap();
         let crate::ast::Statement::Foreach { modifiers, .. } = stmt else {
             unreachable!();
         };
         assert!(modifiers.iter().any(|m| m.name == "parallel"));
         // `parallel` is a standalone keyword, not `parallel foreach`.
         let rendered = format!("{stmt}");
-        assert!(rendered.contains("parallel(k in 0..4)"), "display: {rendered}");
-        assert!(!rendered.contains("parallel foreach"), "display: {rendered}");
+        assert!(
+            rendered.contains("parallel(k in 0..4)"),
+            "display: {rendered}"
+        );
+        assert!(
+            !rendered.contains("parallel foreach"),
+            "display: {rendered}"
+        );
     }
 
     #[test]

@@ -3958,6 +3958,5 @@ mod excerpt_tests {
         assert!(!text.contains('\n'), "the excerpt is one line: {text}");
         assert!(!text.is_empty(), "the author's code must be quoted");
     }
-
 }
 pub mod runner;

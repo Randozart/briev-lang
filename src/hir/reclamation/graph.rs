@@ -244,7 +244,10 @@ impl Graph {
                 } => {
                     let _ = args;
                 }
-                Constraint::BorrowingSyscall { args, mask: Some(rule) } => {
+                Constraint::BorrowingSyscall {
+                    args,
+                    mask: Some(rule),
+                } => {
                     let proved = args.get(rule.0).is_some_and(|argument| {
                         crate::analysis::reclamation::socket_effects::mask_proves_absent(
                             *argument,
@@ -399,7 +402,9 @@ impl Graph {
             }
         }
         crate::analysis::reclamation::mark_interior_return_barriers(
-            &self.interior_bases, &self.owner_allocations, &mut plan,
+            &self.interior_bases,
+            &self.owner_allocations,
+            &mut plan,
             |name| self.reachable(self.points[self.callables[name].result].iter()),
         );
         plan.escape_barriers
@@ -538,11 +543,9 @@ impl Graph {
         let returned = self.reachable(self.points[callable.result].iter());
         let overlap: Vec<_> = returned.intersection(&allocations).copied().collect();
         !overlap.is_empty()
-            && overlap
-                .iter()
-                .all(|root| {
-                    !self.container_storage.contains(root) && !self.interior_bases.contains(root)
-                })
+            && overlap.iter().all(|root| {
+                !self.container_storage.contains(root) && !self.interior_bases.contains(root)
+            })
     }
 
     /// Mirror of the AST `iteration_candidate` (#223): pure direct

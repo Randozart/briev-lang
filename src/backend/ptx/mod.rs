@@ -347,9 +347,13 @@ pub(crate) fn assemble_cubin(ptx: &str, maxnreg: u32) -> Result<Option<Vec<u8>>,
             .output();
         let Ok(out) = out else { continue };
         if !out.status.success() {
-            first_error.get_or_insert_with(|| format!(
-                "{} rejected sm_86 PTX: {}", ptxas.display(), String::from_utf8_lossy(&out.stderr).trim()
-            ));
+            first_error.get_or_insert_with(|| {
+                format!(
+                    "{} rejected sm_86 PTX: {}",
+                    ptxas.display(),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )
+            });
             continue;
         }
         if let Ok(bytes) = std::fs::read(&out_path) {
@@ -449,9 +453,7 @@ fn node_array_shapes(
                 shape.read_buffers.contains(name) || shape.write_buffers.contains(name)
             })
             .collect();
-    let has_byte_arrays = shapes
-        .values()
-        .any(|shape| byte_array_shape(Some(*shape)));
+    let has_byte_arrays = shapes.values().any(|shape| byte_array_shape(Some(*shape)));
     (shapes, has_byte_arrays)
 }
 
@@ -466,10 +468,7 @@ fn shape_touches_byte_array(
         .any(|field| byte_array_shape(array_shapes.get(field).copied()))
 }
 
-fn cooperative_allowed(
-    shape: &crate::analysis::accel::KernelShape,
-    has_byte_arrays: bool,
-) -> bool {
+fn cooperative_allowed(shape: &crate::analysis::accel::KernelShape, has_byte_arrays: bool) -> bool {
     !has_byte_arrays && crate::backend::spirv::kernel::is_cooperative_shape(shape)
 }
 
@@ -1046,8 +1045,7 @@ pub(crate) fn emit_general_node(
     // a byte array and unrelated float reductions; a global "any byte array"
     // test would demote every float node in the module off its specialised
     // cooperative/deferred path.
-    let (array_shapes, has_byte_arrays) =
-        node_array_shapes(program, universe, int_bits, shape);
+    let (array_shapes, has_byte_arrays) = node_array_shapes(program, universe, int_bits, shape);
     let cooperative = cooperative_allowed(shape, has_byte_arrays);
     let shape_owned;
     let shape = if cooperative {

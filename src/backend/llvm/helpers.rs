@@ -3716,11 +3716,7 @@ impl LlvmBackend {
             .ok();
             self.fun.record_value_width(ptr.clone(), "ptr");
             let handle = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{indent}{handle} = ptrtoint ptr {ptr} to {ptr_word}"
-            )
-            .ok();
+            writeln!(out, "{indent}{handle} = ptrtoint ptr {ptr} to {ptr_word}").ok();
             self.fun.record_value_width(handle.clone(), ptr_word);
             return crate::backend::llvm::TypedRegister {
                 name: handle,
