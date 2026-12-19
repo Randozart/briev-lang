@@ -798,8 +798,11 @@ pub fn compile_view(
         })
         .collect();
     // Struct/obj field declarations, used to project element fields for a
-    // collection `b-each`. Only primitive fields are published to the shim;
-    // aggregate fields stay out rather than being decoded incorrectly.
+    // collection `b-each`. Plain `struct` parses as StaticStruct while `obj`
+    // parses as TypeDef, so both aggregate declaration forms must feed the
+    // same primitive-field projection metadata. Only primitive fields are
+    // published to the shim; aggregate fields stay out rather than being
+    // decoded incorrectly.
     let struct_fields: std::collections::HashMap<String, Vec<(String, crate::ast::Type)>> = items
         .iter()
         .filter_map(|item| match item {
@@ -809,6 +812,14 @@ pub fn compile_view(
                     .slots
                     .iter()
                     .map(|slot| (slot.name.clone(), slot.ty.clone()))
+                    .collect(),
+            )),
+            crate::ast::TopLevel::StaticStruct(sd) => Some((sd.name.clone(), sd.fields.clone())),
+            crate::ast::TopLevel::Obj(sd) => Some((
+                sd.name.clone(),
+                sd.fields
+                    .iter()
+                    .map(|field| (field.name.clone(), field.ty.clone()))
                     .collect(),
             )),
             _ => None,
@@ -932,7 +943,9 @@ pub fn view_root_signals(
                 set.insert(crate::view_compiler::root_signal(signal).0.to_string());
             }
             Directive::Show { expr } | Directive::Hide { expr } => {
-                set.insert(crate::view_compiler::root_signal(expr).0.to_string());
+                for field in crate::view_compiler::view_condition_fields(expr) {
+                    set.insert(crate::view_compiler::root_signal(&field).0.to_string());
+                }
             }
             Directive::When { expr } => {
                 set.insert(
@@ -1026,12 +1039,54 @@ pub fn view_external_roots(
     roots
 }
 
+/// Derive the JS-side marshalling category for a callable parameter from its
+/// Briev type through the protocol category. This is the one place both
+/// `b-bind:value` and event-trigger parameter marshalling consult, so a String
+/// parameter cannot be passed as a raw JS string by one path while another
+/// path writes the `[len][bytes]` pointer.
+fn web_param_kind(
+    universe: &TypeUniverse,
+    ty: &crate::ast::Type,
+) -> crate::glue::web_generator::ParamKind {
+    use crate::glue::web_generator::{ParamKind, TypeTag};
+    let cat = crate::type_universe::protocol_category(universe, ty);
+    ParamKind::from_type_tag(TypeTag::from_protocol_category(cat.as_deref()))
+}
+
+/// Transaction/defn name → parameter marshalling categories for the RBV event
+/// shim. Later synthetic component variants are already present in `items`
+/// when this runs at web-shim emission time.
+pub fn resolve_view_callable_params(
+    items: &[crate::ast::TopLevel],
+    universe: &TypeUniverse,
+) -> std::collections::HashMap<String, Vec<crate::glue::web_generator::ParamKind>> {
+    use std::collections::HashMap;
+    let mut out: HashMap<String, Vec<crate::glue::web_generator::ParamKind>> = HashMap::new();
+    for item in items {
+        let (name, parameters) = match item {
+            crate::ast::TopLevel::Transaction(txn) => (&txn.name, &txn.parameters),
+            crate::ast::TopLevel::Definition(defn) => (&defn.name, &defn.parameters),
+            crate::ast::TopLevel::Export(export) => match export.inner.as_ref() {
+                crate::ast::TopLevel::Definition(defn) => (&defn.name, &defn.parameters),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let kinds = parameters
+            .iter()
+            .map(|(_, ty)| web_param_kind(universe, ty))
+            .collect();
+        out.insert(name.clone(), kinds);
+    }
+    out
+}
+
 pub fn resolve_bind_routes(
     graph: &Option<crate::analysis::transition_graph::ReactorTransitionGraph>,
     items: &[crate::ast::TopLevel],
     universe: &TypeUniverse,
 ) -> std::collections::HashMap<String, Result<crate::glue::web_generator::BindRoute, String>> {
-    use crate::glue::web_generator::{BindRoute, ParamKind, TypeTag};
+    use crate::glue::web_generator::BindRoute;
     use std::collections::HashMap;
 
     let mut writers: HashMap<String, Vec<String>> = HashMap::new();
@@ -1080,14 +1135,11 @@ pub fn resolve_bind_routes(
         let txn = txns[0].clone();
         match param_ty.get(&txn) {
             Some(ty) => {
-                let cat = crate::type_universe::protocol_category(universe, ty);
-                let kind =
-                    ParamKind::from_type_tag(TypeTag::from_protocol_category(cat.as_deref()));
                 out.insert(
                     field.clone(),
                     Ok(BindRoute {
                         txn,
-                        param_kind: kind,
+                        param_kind: web_param_kind(universe, ty),
                     }),
                 );
             }

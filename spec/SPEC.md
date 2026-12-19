@@ -5536,6 +5536,7 @@ Canonical directives include:
 
 - `b-text`;
 - `b-show`;
+- `b-hide`;
 - `b-when`;
 - `b-style`;
 - `b-class`;
@@ -5555,6 +5556,11 @@ transaction. Both resolve their transaction through the same validity
 inference: an unknown directive is a warning, a non-existent transaction is a
 compile error (SRBV004/SRBV005), and the transaction's precondition is linted.
 The event name is not validated (the browser owns the event vocabulary).
+Event-handler arguments are marshalled from the target callable's Briev
+parameter types: `String`/`Blob` values become `[len][bytes]` pointers, booleans
+cross the numeric slot ABI, and numeric values stay numeric. This rule applies
+equally to top-level triggers and to per-item `b-each` triggers after the item
+expression is evaluated.
 
 The browser shim installs view bindings and event listeners before it
 initializes state. If startup misses `DOMContentLoaded` or `load`, the
@@ -5571,11 +5577,13 @@ semantics (the likely author intent, "each item reacts to a window event,"
 does not map to DOM reality). A per-item trigger uses `b-trigger:event`/
 `b-on:event`.
 
-`b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state.
+`b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state; `b-hide` is its inverse polarity. Both accept a bounded pure condition: a field, `field <op> <literal>`, a literal, `!condition`, or a conjunction of those terms with `&&`. Every referenced field is watched, so a conjunct changing updates visibility. Calls, ternaries, disjunction, and string concatenation remain compile errors, never silently dead DOM. `b-class`, `b-attr`, and `b-style` retain their existing single-field grammar.
 
 Dynamic repetition requires a stable `b-key` whenever children may be inserted, removed, or reordered.
 
-`b-each` renders over **any structurally iterable** value (§11.4): a type that
+`b-each` templates are bounded by the balanced matching close tag, including
+nested same-tag wrappers, so every sibling subtree and its item bindings are
+preserved. `b-each` renders over **any structurally iterable** value (§11.4): a type that
 provides the iteration operations — Tier 2 (`op Count`+`op At`), Tier 1
 (`op Iter`+`op Step`+`op IsEnd`+`op Current`), or a `String` operand (chars)
 — `List<T>`, `Stack<T>`, `HashMap<K,V>`, `String` (chars), vectors, or a

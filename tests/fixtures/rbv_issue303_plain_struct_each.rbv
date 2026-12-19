@@ -1,0 +1,23 @@
+// Regression #303a: plain `struct` collection rows must project typed fields.
+struct Row {
+    id: String;
+    ordinal: Int;
+};
+let rows: List<Row> = [];
+let count: Int = 0;
+defn makeRows() -> List<Row> {
+    let items: List<Row> = [];
+    items <- Row { id: "alpha", ordinal: 1 };
+    items <- Row { id: "beta", ordinal: 2 };
+    term items;
+};
+txn init [count == 0][count == 2] {
+    rows = makeRows();
+    count = rows::Length;
+    term;
+};
+<view>
+<main b-window:load="init">
+<div b-each:row="rows" b-key="row.id"><span class="row-id" b-text="row.id">x</span><span class="row-ordinal" b-text="row.ordinal">0</span></div>
+</main>
+</view>
