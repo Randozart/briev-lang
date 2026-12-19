@@ -4771,6 +4771,16 @@ fn infer_match(
                 }
             }
         }
+        if let Some(guard_ty) = guard_ty {
+            let guard_ty = guard_ty?;
+            if !types_compatible(&Type::bool_(), &guard_ty, ctx) {
+                return Err(TypeError::TypeMismatch {
+                    expected: "Bool".into(),
+                    found: format!("{}", guard_ty),
+                    context: "match arm guard condition".into(),
+                });
+            }
+        }
         let ty = ty?;
 
         // 3. Arm-result compatibility (SPEC §11.3): all arm bodies must have
