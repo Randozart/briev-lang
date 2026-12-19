@@ -1,0 +1,34 @@
+// Regression #304: b-show/b-hide accept !field and field && otherField while
+// single-field, comparison, literal and b-class behavior stays intact.
+let flag: Bool = false;
+let other: Bool = true;
+txn setFlag [flag == false][flag == true] {
+    flag = true;
+    term;
+};
+txn clearFlag [flag == true][flag == false] {
+    flag = false;
+    term;
+};
+txn clearOther [other == true][other == false] {
+    other = false;
+    term;
+};
+txn restoreOther [other == false][other == true] {
+    other = true;
+    term;
+};
+<view>
+<p id="flag-state" b-text="flag">x</p>
+<button id="set-flag" b-on:click="setFlag">set flag</button>
+<button id="clear-flag" b-on:click="clearFlag">clear flag</button>
+<button id="clear-other" b-on:click="clearOther">clear other</button>
+<button id="restore-other" b-on:click="restoreOther">restore other</button>
+<div id="neg-show" b-show="!flag">neg show</div>
+<div id="neg-hide" b-hide="!flag">neg hide</div>
+<div id="conj-show" b-show="flag && other">conj show</div>
+<div id="single-show" b-show="flag">single show</div>
+<div id="compare-show" b-show="other == true">compare show</div>
+<div id="literal-show" b-show="true">literal show</div>
+<div id="class-target" b-class="{ 'active': flag }">class target</div>
+</view>

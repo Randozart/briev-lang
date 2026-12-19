@@ -161,16 +161,6 @@ pub struct ViewCompiler {
     transactions: HashMap<String, usize>,
     bindings: Vec<Binding>,
     id_counter: usize,
-    each_context: Vec<EachContext>,
-    /// 2026-08-11 (Phase 2a3): nesting depth inside a `b-each` element.
-    /// While > 0, inject_ids passes tags through untouched — the whole subtree
-    /// is item-scoped, handled by extract_bindings (global directive
-    /// extraction must not leak item-scoped bindings like `b-text="item"`).
-    each_depth: usize,
-    /// Matching close-tag names for the active `b-each` containers. Inner
-    /// closing tags must not end the each subtree (only the container's own
-    /// `</li>`/`</div>` does).
-    each_close_tags: Vec<String>,
     /// 2026-08-11 (Phase 2b, SPEC 21.3): `render Name { ... }` view fragments,
     /// keyed by struct name — the RAW fragment html. A `<Name />` tag in the
     /// view mounts a fragment at compile time (inlined + ID-injected like any
@@ -202,12 +192,6 @@ pub struct ViewCompiler {
     user_triggered_txns: HashSet<String>,
 }
 
-#[derive(Debug, Clone)]
-struct EachContext {
-    iterable: String,
-    item_name: String,
-}
-
 impl ViewCompiler {
     pub fn new() -> Self {
         ViewCompiler {
@@ -215,9 +199,6 @@ impl ViewCompiler {
             transactions: HashMap::new(),
             bindings: Vec::new(),
             id_counter: 0,
-            each_context: Vec::new(),
-            each_depth: 0,
-            each_close_tags: Vec::new(),
             render_blocks: HashMap::new(),
             component_specs: HashMap::new(),
             instance_specs: HashMap::new(),
@@ -525,87 +506,84 @@ impl ViewCompiler {
                     // 2026-08-11 (Phase 2b, SPEC 21.3): `<Name />` mounts the
                     // `render Name { ... }` fragment. Splice the fragment's
                     // HTML and process it recursively (shared id_counter →
-                    // unique element IDs). Inside a b-each template (each_depth
-                    // > 0) tags pass through — item-scoped components are a
-                    // later slice.
-                    if self.each_depth == 0 {
-                        // parse_tag strips the brackets, so self-closing and the
-                        // name are derived from the RAW tag string.
-                        let tag_name_raw = tag_str
-                            .trim_start_matches('<')
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .trim_end_matches('>')
-                            .to_string();
-                        // 2026-08-12 (2b3): tag namespace resolution — a Briev-side
-                        // instance var (`<c1 />`) mounts the component's fragment
-                        // routed to the instance's slots; a component type
-                        // (`<Counter />`) spawns an anonymous pool instance.
-                        let inst_spec = self.instance_specs.get(&tag_name_raw).cloned();
-                        let is_instance = inst_spec.is_some();
-                        if is_instance || self.render_blocks.contains_key(&tag_name_raw) {
-                            // The spec decides the routing: instance name for
-                            // Briev-side, mount-index pool for HTML-side.
-                            let spec = inst_spec.unwrap_or_else(|| {
-                                let mount = self
-                                    .component_mounts
-                                    .entry(tag_name_raw.clone())
-                                    .or_insert(0);
-                                let specs = self
-                                    .component_specs
-                                    .get(&tag_name_raw)
-                                    .cloned()
-                                    .unwrap_or_default();
-                                let s = specs
-                                    .get(*mount % specs.len().max(1))
-                                    .cloned()
-                                    .unwrap_or_else(|| {
-                                        crate::analysis::component_instances::MountSpec {
-                                            component: tag_name_raw.clone(),
-                                            index: 0,
-                                            marker: format!("{}.0", tag_name_raw),
-                                            fields: Vec::new(),
-                                            txn_variants: std::collections::HashMap::new(),
-                                        }
-                                    });
-                                *mount += 1;
-                                s
-                            });
-                            let comp = if is_instance {
-                                spec.component.clone()
-                            } else {
-                                tag_name_raw.clone()
-                            };
-                            if in_progress.contains(&comp) {
-                                self.validation_errors.push(format!(
-                                    "component cycle: render '{}' mounts itself (directly or transitively)",
-                                    comp
-                                ));
-                                result.push_str(tag_str);
-                                pos += end_pos;
-                                continue;
-                            }
-                            in_progress.insert(comp.clone());
-                            let raw = self.render_blocks.get(&comp).cloned().unwrap_or_default();
-                            // The raw fragment, rewritten for this mount.
-                            let fragment = self.apply_mount_spec(&raw, &spec);
-                            // Self-closing `<Name />` skips just the tag; the
-                            // paired `<Name>...</Name>` form skips to the close.
-                            let close = format!("</{}>", tag_name_raw);
-                            let skip_to = if tag_str.trim_end().ends_with("/>") {
-                                end_pos
-                            } else if let Some(rel) = html[pos..].find(&close) {
-                                end_pos + rel + close.len()
-                            } else {
-                                end_pos
-                            };
-                            let spliced = self.inject_ids_inner(&fragment, in_progress);
-                            result.push_str(&spliced);
-                            in_progress.remove(&comp);
-                            pos += skip_to;
+                    // unique element IDs). Item-scoped components remain a
+                    // later slice; `b-each` subtrees are copied whole below.
+                    // parse_tag strips the brackets, so self-closing and the
+                    // name are derived from the RAW tag string.
+                    let tag_name_raw = tag_str
+                        .trim_start_matches('<')
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches('>')
+                        .to_string();
+                    // 2026-08-12 (2b3): tag namespace resolution — a Briev-side
+                    // instance var (`<c1 />`) mounts the component's fragment
+                    // routed to the instance's slots; a component type
+                    // (`<Counter />`) spawns an anonymous pool instance.
+                    let inst_spec = self.instance_specs.get(&tag_name_raw).cloned();
+                    let is_instance = inst_spec.is_some();
+                    if is_instance || self.render_blocks.contains_key(&tag_name_raw) {
+                        // The spec decides the routing: instance name for
+                        // Briev-side, mount-index pool for HTML-side.
+                        let spec = inst_spec.unwrap_or_else(|| {
+                            let mount = self
+                                .component_mounts
+                                .entry(tag_name_raw.clone())
+                                .or_insert(0);
+                            let specs = self
+                                .component_specs
+                                .get(&tag_name_raw)
+                                .cloned()
+                                .unwrap_or_default();
+                            let s = specs
+                                .get(*mount % specs.len().max(1))
+                                .cloned()
+                                .unwrap_or_else(|| {
+                                    crate::analysis::component_instances::MountSpec {
+                                        component: tag_name_raw.clone(),
+                                        index: 0,
+                                        marker: format!("{}.0", tag_name_raw),
+                                        fields: Vec::new(),
+                                        txn_variants: std::collections::HashMap::new(),
+                                    }
+                                });
+                            *mount += 1;
+                            s
+                        });
+                        let comp = if is_instance {
+                            spec.component.clone()
+                        } else {
+                            tag_name_raw.clone()
+                        };
+                        if in_progress.contains(&comp) {
+                            self.validation_errors.push(format!(
+                                "component cycle: render '{}' mounts itself (directly or transitively)",
+                                comp
+                            ));
+                            result.push_str(tag_str);
+                            pos += end_pos;
                             continue;
                         }
+                        in_progress.insert(comp.clone());
+                        let raw = self.render_blocks.get(&comp).cloned().unwrap_or_default();
+                        // The raw fragment, rewritten for this mount.
+                        let fragment = self.apply_mount_spec(&raw, &spec);
+                        // Self-closing `<Name />` skips just the tag; the
+                        // paired `<Name>...</Name>` form skips to the close.
+                        let close = format!("</{}>", tag_name_raw);
+                        let skip_to = if tag_str.trim_end().ends_with("/>") {
+                            end_pos
+                        } else if let Some(rel) = html[pos..].find(&close) {
+                            end_pos + rel + close.len()
+                        } else {
+                            end_pos
+                        };
+                        let spliced = self.inject_ids_inner(&fragment, in_progress);
+                        result.push_str(&spliced);
+                        in_progress.remove(&comp);
+                        pos += skip_to;
+                        continue;
                     }
 
                     // 2026-08-11 (Phase 2a fix): a self-closing tag (`<input
@@ -616,35 +594,6 @@ impl ViewCompiler {
                     // leading `<` — `starts_with('!')` on tag_lower never
                     // matched `<!--`.)
                     if tag_str.starts_with("<!--") || tag_str.starts_with("</") {
-                        // 2026-08-11 (Phase 2a3): a closing tag decrements the
-                        // b-each nesting depth.
-                        if tag_str.starts_with("</") && self.each_depth > 0 {
-                            let close_name = tag_str
-                                .trim_start_matches("</")
-                                .split_whitespace()
-                                .next()
-                                .unwrap_or("")
-                                .trim_end_matches('>');
-                            let matched = self
-                                .each_close_tags
-                                .last()
-                                .map(|open| open.eq_ignore_ascii_case(close_name))
-                                .unwrap_or(false);
-                            if matched {
-                                self.each_close_tags.pop();
-                                self.each_depth -= 1;
-                            }
-                        }
-                        result.push_str(tag_str);
-                        pos += end_pos;
-                        continue;
-                    }
-
-                    // 2026-08-11 (Phase 2a3): inside a b-each subtree the whole
-                    // template is item-scoped — pass through untouched.
-                    // extract_bindings captures the item directives + injects
-                    // the data-itm markers from the raw template.
-                    if self.each_depth > 0 {
                         result.push_str(tag_str);
                         pos += end_pos;
                         continue;
@@ -706,16 +655,20 @@ impl ViewCompiler {
                         result.push_str(&tag_with_id);
 
                         if is_each_tag {
-                            self.each_depth += 1;
-                            self.each_close_tags.push(
-                                tag_name_stripped
-                                    .trim_start_matches('<')
-                                    .to_ascii_lowercase(),
-                            );
-                        } else {
-                            // Pass the computed elem_id to extract_directives so it uses consistent IDs
-                            self.extract_directives(&tag_with_id, &elem_id);
+                            // Copy the complete balanced subtree verbatim. Its
+                            // inner directives are captured later against the
+                            // template; global ID injection must neither walk
+                            // into it nor stop at a nested same-tag close.
+                            let subtree_end = self
+                                .find_matching_close_tag(&html[pos..], tag_name_stripped)
+                                .map(|(_, close_end)| pos + close_end)
+                                .unwrap_or(bytes.len());
+                            result.push_str(&html[pos + end_pos..subtree_end]);
+                            pos = subtree_end;
+                            continue;
                         }
+                        // Pass the computed elem_id to extract_directives so it uses consistent IDs
+                        self.extract_directives(&tag_with_id, &elem_id);
                     } else {
                         result.push_str(tag_str);
                     }
@@ -784,8 +737,15 @@ impl ViewCompiler {
                             let elem_id = self
                                 .extract_id_from_tag(&tag_str)
                                 .unwrap_or_else(|| self.generate_element_id(&tag_str));
-                            let inner_html = self.find_each_inner_html(&html[pos..], &tag);
+                            let remaining = &html[pos..];
                             let elem_name = tag.split_whitespace().next().unwrap_or(&tag).trim();
+                            let Some((close_start, close_end)) =
+                                self.find_matching_close_tag(remaining, elem_name)
+                            else {
+                                pos += end_pos;
+                                continue;
+                            };
+                            let inner_html = remaining[end_pos..close_start].trim().to_string();
                             let key_expr = self
                                 .extract_attr_value(&tag_str, "b-key")
                                 .unwrap_or_else(|| "item".to_string());
@@ -818,8 +778,7 @@ impl ViewCompiler {
                                     key_expr: key_expr,
                                 },
                             });
-                            let total_len = end_pos + inner_html.len() + elem_name.len() + 3;
-                            pos += total_len;
+                            pos += close_end;
                             continue;
                         }
                     }
@@ -1093,20 +1052,53 @@ impl ViewCompiler {
         None
     }
 
-    fn find_each_inner_html(&self, html: &str, tag: &str) -> String {
-        let elem_name = tag.split_whitespace().next().unwrap_or(tag).trim();
-        let closing_pattern = format!("</{}>", elem_name);
-        if let Some(closing_pos) = html.find(&closing_pattern) {
-            // 2026-08-11 (Phase 2a3 fix): find the opening tag's end with the
-            // quote-aware scan — `b-class="{ 'big': item > 5 }"` embeds a `>`
-            // in the quoted value, and a naive `find('>')` truncated the inner
-            // HTML at the comparison.
-            let open_end = self.parse_tag(html).map(|(_, end)| end).unwrap_or(0);
-            if open_end > 0 && open_end < closing_pos {
-                return html[open_end..closing_pos].trim().to_string();
+    /// Find the matching close tag for an opening tag at `html[0..]`, balancing
+    /// nested elements with the same tag name. Returned offsets are relative to
+    /// `html`: `(close_start, close_end)` with `close_end` just past `>`.
+    ///
+    /// The scan shares the quote-aware tag parser used by directive extraction,
+    /// skips comments and self-closing tags, and compares names case-insensitively.
+    /// This is the single tree-boundary rule for `b-each`; using the first literal
+    /// `</div>` truncated templates at any nested same-tag sibling.
+    fn find_matching_close_tag(&self, html: &str, tag_name: &str) -> Option<(usize, usize)> {
+        let open_end = self.parse_tag(html).map(|(_, end)| end)?;
+        let mut cursor = open_end;
+        let mut depth = 1usize;
+        while cursor < html.len() {
+            let Some(rel) = html[cursor..].find('<') else {
+                break;
+            };
+            let pos = cursor + rel;
+            if let Some(comment_end) = Self::html_comment_end(html, pos) {
+                cursor = comment_end;
+                continue;
             }
+            let Some((inner, end_pos)) = self.parse_tag(&html[pos..]) else {
+                cursor = pos + 1;
+                continue;
+            };
+            let raw = &html[pos..pos + end_pos];
+            match view_html_tag_kind(&inner, raw) {
+                ViewHtmlTag::Open(name) if name.eq_ignore_ascii_case(tag_name) => depth += 1,
+                ViewHtmlTag::Close(name) if name.eq_ignore_ascii_case(tag_name) => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some((pos, pos + end_pos));
+                    }
+                }
+                _ => {}
+            }
+            cursor = pos + end_pos;
         }
-        String::new()
+        None
+    }
+
+    fn html_comment_end(html: &str, pos: usize) -> Option<usize> {
+        let rest = html.get(pos..)?;
+        if !rest.starts_with("<!--") {
+            return None;
+        }
+        rest[4..].find("-->").map(|rel| pos + 4 + rel + 3)
     }
 
     fn parse_tag<'a>(&self, s: &'a str) -> Option<(String, usize)> {
@@ -1434,7 +1426,7 @@ impl ViewCompiler {
         // read-only — mutation, FFI, allocation, and spawning occur only in
         // explicit event handlers. A view-binding directive expression
         // containing a mutation/FFI construct is rejected.
-        for directive in ["b-text", "b-show", "b-when", "b-class", "b-style"] {
+        for directive in ["b-text", "b-show", "b-hide", "b-when", "b-class", "b-style"] {
             if let Some(expr) = self.extract_attr_value(tag, directive) {
                 if let Some(impure) = Self::impure_view_expr(&expr) {
                     return Some(format!(
@@ -1445,16 +1437,8 @@ impl ViewCompiler {
                 }
             }
         }
-        // 2026-08-12 (2b3): the shim EVALUATES b-show/b-when comparisons on
-        // flush (`step == 0` → `value == 0`) and b-text renders a bare field +
-        // `::` projections. Any other expression shape is rejected at compile
-        // time — a directive the shim cannot evaluate is never silently dead.
-        for directive in ["b-show", "b-when"] {
-            if let Some(expr) = self.extract_attr_value(tag, directive) {
-                if let Err(msg) = self.bounded_view_expr(&expr) {
-                    return Some(format!("`{directive}` {msg}"));
-                }
-            }
+        if let Some(error) = self.validate_visibility_directives(tag) {
+            return Some(error);
         }
         if let Some(expr) = self.extract_attr_value(tag, "b-text") {
             if Self::compound_text_signal(&expr) {
@@ -1705,6 +1689,25 @@ impl ViewCompiler {
             .collect()
     }
 
+    /// Validate visibility expressions separately from `validate_directives` so
+    /// the directive dispatcher stays under its complexity budget. `b-show` and
+    /// `b-hide` accept the bounded unary/conjunction grammar; `b-when` keeps
+    /// the original single-term bounded grammar.
+    fn validate_visibility_directives(&self, tag: &str) -> Option<String> {
+        for directive in ["b-show", "b-hide"] {
+            let Some(expr) = self.extract_attr_value(tag, directive) else {
+                continue;
+            };
+            if let Err(msg) = parse_view_condition(&expr) {
+                return Some(format!("`{directive}` {msg}"));
+            }
+        }
+        let expr = self.extract_attr_value(tag, "b-when")?;
+        self.bounded_view_expr(&expr)
+            .err()
+            .map(|msg| format!("`b-when` {msg}"))
+    }
+
     /// 2026-08-11 (housekeeping, Part 2): the bounded view-expression forms the
     /// JS shim can evaluate flush-driven with a single field's value:
     /// - a bare identifier (`dark_mode`) → Some(field);
@@ -1929,6 +1932,209 @@ fn find_closing_quote(s: &str, quote_char: char) -> Option<usize> {
     None
 }
 
+/// A bounded, pure visibility condition accepted by `b-show`/`b-hide`.
+///
+/// The grammar is intentionally small: conjunction of unary terms where each
+/// term is an optional `!` over a field, a `field <op> literal` comparison, or
+/// a literal. It gives validation, liveness/SRBV discovery and the JS emitter
+/// one deterministic tree; calls, ternaries, disjunction and string concat stay
+/// compile errors instead of becoming silently dead DOM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewCondition {
+    Literal(String),
+    Field(String),
+    Compare {
+        field: String,
+        op: String,
+        literal: String,
+    },
+    Not(Box<ViewCondition>),
+    And(Vec<ViewCondition>),
+}
+
+impl ViewCondition {
+    /// Referenced field names in first-appearance order, de-duplicated so a
+    /// repeated field in a conjunction registers one shim effect.
+    pub fn fields(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        self.collect_fields(&mut out);
+        out
+    }
+
+    fn collect_fields<'a>(&'a self, out: &mut Vec<&'a str>) {
+        let mut remember = |field: &'a str| {
+            if !out.contains(&field) {
+                out.push(field);
+            }
+        };
+        match self {
+            ViewCondition::Literal(_) => {}
+            ViewCondition::Field(field) => remember(field),
+            ViewCondition::Compare { field, .. } => remember(field),
+            ViewCondition::Not(inner) => inner.collect_fields(out),
+            ViewCondition::And(terms) => terms.iter().for_each(|term| term.collect_fields(out)),
+        }
+    }
+}
+
+fn view_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .next()
+            .map_or(false, |c| c.is_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+}
+
+fn view_literal(s: &str) -> bool {
+    let s = s.trim();
+    s.parse::<f64>().is_ok()
+        || s == "true"
+        || s == "false"
+        || (s.starts_with('\'')
+            && s.len() >= 2
+            && s[1..].find('\'').map_or(false, |i| i == s.len() - 2))
+        || (s.starts_with('"')
+            && s.len() >= 2
+            && s[1..].find('"').map_or(false, |i| i == s.len() - 2))
+}
+
+enum ViewHtmlTag<'a> {
+    Open(&'a str),
+    Close(&'a str),
+    Ignore,
+}
+
+fn view_html_tag_name(inner: &str) -> &str {
+    inner
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/')
+}
+
+fn view_html_tag_kind<'a>(inner: &'a str, raw: &str) -> ViewHtmlTag<'a> {
+    let trimmed = inner.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('/') {
+        return ViewHtmlTag::Close(view_html_tag_name(rest));
+    }
+    if trimmed.starts_with('!') || trimmed.starts_with('?') || raw.trim_end().ends_with("/>") {
+        return ViewHtmlTag::Ignore;
+    }
+    ViewHtmlTag::Open(view_html_tag_name(trimmed))
+}
+
+fn view_condition_error(expr: &str) -> String {
+    format!(
+        "view expression '{}' is unsupported (Phase 2 directives) — only `field`,          `field <op> <literal>`, a literal, `!condition`, or a conjunction          `condition && condition`; calls, ternaries, disjunction, and string          concat remain unsupported",
+        expr
+    )
+}
+
+fn split_view_conjunction(expr: &str) -> Vec<&str> {
+    let bytes = expr.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if let Some(open) = quote {
+            quote = (byte != open).then_some(open);
+            i += 1;
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+            i += 1;
+            continue;
+        }
+        if byte == b'&' && bytes.get(i + 1) == Some(&b'&') {
+            parts.push(&expr[start..i]);
+            i += 2;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    parts.push(&expr[start..]);
+    parts
+}
+
+fn parse_view_comparison(atom: &str) -> Option<(&str, &str, &str)> {
+    let index = atom.find(['=', '!', '<', '>'])?;
+    let op = ["==", "!=", "<=", ">=", "<", ">"]
+        .into_iter()
+        .find(|candidate| atom[index..].starts_with(candidate))?;
+    let left = atom[..index].trim();
+    let right = atom[index + op.len()..].trim();
+    Some((left, op, right))
+}
+
+fn parse_view_condition_atom(atom: &str, full: &str) -> Result<ViewCondition, String> {
+    if view_identifier(atom) {
+        return Ok(ViewCondition::Field(atom.to_string()));
+    }
+    if view_literal(atom) {
+        return Ok(ViewCondition::Literal(atom.to_string()));
+    }
+    let Some((left, op, right)) = parse_view_comparison(atom) else {
+        return Err(view_condition_error(full));
+    };
+    if !view_identifier(left) || !view_literal(right) {
+        return Err(view_condition_error(full));
+    }
+    Ok(ViewCondition::Compare {
+        field: left.to_string(),
+        op: op.to_string(),
+        literal: right.to_string(),
+    })
+}
+
+/// Parse the bounded boolean grammar accepted by `b-show`/`b-hide`.
+pub fn parse_view_condition(expr: &str) -> Result<ViewCondition, String> {
+    let full = expr.trim();
+    if full.is_empty() {
+        return Err("empty view expression".to_string());
+    }
+    let parts = split_view_conjunction(full);
+    let mut terms = Vec::with_capacity(parts.len());
+    for part in parts {
+        let mut atom = part.trim();
+        if atom.is_empty() {
+            return Err(view_condition_error(full));
+        }
+        let mut negated = false;
+        while let Some(rest) = atom.strip_prefix('!') {
+            negated = !negated;
+            atom = rest.trim_start();
+        }
+        if atom.is_empty() {
+            return Err(view_condition_error(full));
+        }
+        let parsed = parse_view_condition_atom(atom, full)?;
+        terms.push(if negated {
+            ViewCondition::Not(Box::new(parsed))
+        } else {
+            parsed
+        });
+    }
+    if terms.len() == 1 {
+        return Ok(terms.remove(0));
+    }
+    Ok(ViewCondition::And(terms))
+}
+
+/// All field names referenced by a view condition, including every conjunct.
+/// Falls back to the historical first-token extraction for malformed manually
+/// constructed bindings so downstream liveness never drops an existing field.
+pub fn view_condition_fields(expr: &str) -> Vec<String> {
+    match parse_view_condition(expr) {
+        Ok(condition) => condition.fields().into_iter().map(str::to_string).collect(),
+        Err(_) => vec![condition_root_signal(expr).0.to_string()],
+    }
+}
+
 /// Root field of a `b-when`/`b-show` CONDITION expression. A condition is
 /// typically a comparison (`count > 0`, `items::Size > 0`) — the root is the
 /// leading identifier token with `::X` projections stripped. Shared by the
@@ -2044,10 +2250,14 @@ pub fn verify_srbv(bindings: &[Binding], program: &[ast::TopLevel]) -> Vec<Strin
                 }
             }
             Directive::Show { expr } | Directive::Hide { expr } => {
-                // Check that referenced variables in the expression exist
-                let var_name = expr.trim();
-                if !state_vars.contains(var_name) && !txn_contracts.contains_key(var_name) {
-                    // Could be a compound expression - just warn
+                // Check every field in the bounded visibility condition. A
+                // conjunction like `ready && visible` must not pass strict
+                // validation while referencing an undeclared second field.
+                let missing = view_condition_fields(expr).into_iter().any(|field| {
+                    let (root, _) = root_signal(&field);
+                    !state_vars.contains(root) && !txn_contracts.contains_key(root)
+                });
+                if missing {
                     errors.push(format!(
                         "error[SRBV003]: view expression '{}' references undefined variable",
                         expr
@@ -2503,6 +2713,64 @@ mod tests {
     }
 
     #[test]
+    fn b_each_preserves_nested_same_tag_siblings_and_all_bindings() {
+        let mut vc = ViewCompiler::new();
+        let (bindings, _, diagnostics) = vc.compile(
+            r#"<div b-each:row="rows" b-key="row.id">
+  <div class="card">
+    <div class="name"><span b-text="row.id">x</span></div>
+    <div class="desc"><span b-text="row.label">y</span></div>
+  </div>
+</div><p b-text="total">0</p>"#,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let Directive::Each {
+            template_html,
+            item_bindings,
+            ..
+        } = &bindings
+            .iter()
+            .find(|binding| matches!(binding.directive, Directive::Each { .. }))
+            .expect("the b-each binding")
+            .directive
+        else {
+            panic!("expected Each");
+        };
+        assert!(
+            template_html.contains("class=\"card\"")
+                && template_html.contains("class=\"name\"")
+                && template_html.contains("class=\"desc\""),
+            "all nested sibling subtrees must survive template extraction: {template_html}"
+        );
+        assert!(
+            template_html.ends_with("</div>"),
+            "template must include the balanced card close, not stop at the first nested div: {template_html}"
+        );
+        let item_texts: Vec<&str> = item_bindings
+            .iter()
+            .filter_map(|binding| match &binding.directive {
+                ItemDirective::Text { signal } => Some(signal.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(item_texts, ["row.id", "row.label"], "{item_bindings:?}");
+        assert!(
+            bindings.iter().any(|binding| matches!(
+                &binding.directive,
+                Directive::Text { signal } if signal == "total"
+            )),
+            "a directive after the b-each subtree must still become a global binding: {bindings:?}"
+        );
+        assert!(
+            !bindings.iter().any(|binding| matches!(
+                &binding.directive,
+                Directive::Text { signal } if signal.starts_with("row.")
+            )),
+            "item-scoped row bindings must not leak globally: {bindings:?}"
+        );
+    }
+
+    #[test]
     fn distinct_events_on_one_element_keep_their_handlers() {
         let mut compiler = ViewCompiler::new();
         let (bindings, _, _) = compiler.compile(
@@ -2834,6 +3102,64 @@ mod tests {
             !diagnostics.iter().any(|d| d.contains("not pure")),
             "{:?}",
             diagnostics
+        );
+    }
+
+    #[test]
+    fn b_show_and_hide_accept_negation_and_simple_conjunctions() {
+        let mut vc = ViewCompiler::new();
+        let (bindings, _, diagnostics) =
+            vc.compile(r#"<section b-show="!flag" b-hide="flag && other"></section>"#);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            Directive::Show { expr } if expr == "!flag"
+        )));
+        assert!(bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            Directive::Hide { expr } if expr == "flag && other"
+        )));
+    }
+
+    #[test]
+    fn b_show_and_hide_preserve_existing_single_comparison_and_literal_forms() {
+        for expr in ["flag", "flag == true", "true"] {
+            for directive in ["b-show", "b-hide"] {
+                let mut vc = ViewCompiler::new();
+                let html = format!(r#"<div {directive}="{expr}">x</div>"#);
+                let (bindings, _, diagnostics) = vc.compile(&html);
+                assert!(
+                    diagnostics.is_empty(),
+                    "{directive}={expr} must stay accepted: {diagnostics:?}"
+                );
+                assert_eq!(bindings.len(), 1, "{directive}={expr}: {bindings:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn b_show_rejects_unsafe_visibility_expressions_with_fix_hint() {
+        for expr in ["pick()", "a || b", "a + b", "a &&"] {
+            let mut vc = ViewCompiler::new();
+            let html = format!(r#"<div b-show="{expr}">x</div>"#);
+            let (_, _, diagnostics) = vc.compile(&html);
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|d| d.contains("unsupported") && d.contains("conjunction")),
+                "b-show={expr} must explain the accepted grammar: {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn b_class_keeps_its_bounded_single_field_grammar() {
+        let mut vc = ViewCompiler::new();
+        let (_, _, diagnostics) =
+            vc.compile(r#"<div b-class="{ 'active': flag && other }"></div>"#);
+        assert!(
+            diagnostics.iter().any(|d| d.contains("unsupported")),
+            "b-class must not silently accept a form its generator cannot evaluate: {diagnostics:?}"
         );
     }
 

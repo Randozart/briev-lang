@@ -850,11 +850,14 @@ fn record_fragment_ref(name: &str, value: &str, refs: &mut FragmentRefs) {
         }
         return;
     }
-    if matches!(name, "show" | "when") {
-        // `b-show="step == 0"` binds the root field `step` (the shim evaluates
-        // the comparison); `condition_root_signal` takes the first token.
-        let (root, _) = crate::view_compiler::condition_root_signal(value);
-        refs.fields.insert(root.to_string());
+    if matches!(name, "show" | "hide" | "when") {
+        // `b-show="step == 0"` and `b-show="a && b"` bind every referenced
+        // field; the shim evaluates the condition, so component qualification
+        // and liveness must not stop at the first token.
+        for field in crate::view_compiler::view_condition_fields(value) {
+            let (root, _) = crate::view_compiler::root_signal(&field);
+            refs.fields.insert(root.to_string());
+        }
         return;
     }
     if name == "text" || name.starts_with("bind") {
