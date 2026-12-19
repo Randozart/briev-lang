@@ -121,7 +121,8 @@ node report [beginprogram][true] {
     assert_eq!(stdout, "1\n4\n");
     let ir = std::fs::read_to_string(scratch_root().join(name).join("relaxed_atomic.ll")).unwrap();
     assert!(
-        ir.lines().any(|line| line.contains("atomicrmw add") && line.ends_with(" monotonic")),
+        ir.lines()
+            .any(|line| line.contains("atomicrmw add") && line.ends_with(" monotonic")),
         "relaxed RMW must carry LLVM monotonic ordering"
     );
 }
@@ -464,7 +465,12 @@ fn mixed_float_division_uses_the_promoted_divisor_type() {
             ("literal_left", integer_left.as_str(), "2", Some("3.5\n")),
             // 2026-12-13 (SPEC 2.4): `7 / denom` with denom: Float is FLOAT
             // division, so a zero denominator is +inf, not a trap.
-            ("literal_left_zero", integer_left.as_str(), "0", Some("inf\n")),
+            (
+                "literal_left_zero",
+                integer_left.as_str(),
+                "0",
+                Some("inf\n"),
+            ),
             ("literal_right", integer_right.as_str(), "2", Some("1\n")),
             (
                 "literal_right_zero",
@@ -507,7 +513,11 @@ fn float64_division_and_printing_preserve_the_runtime_abi() {
         // rather than a sign the parser never produced. (Recorded in BUGS.md.)
         for (zero, expected) in [("0", "inf\n"), ("-0", "inf\n")] {
             let (out, code) = build_link_run_argv_hir(&name, &source, &["--denom", zero], hir);
-            assert_eq!((out.as_str(), code), (expected, 0), "{name}: {zero} divisor");
+            assert_eq!(
+                (out.as_str(), code),
+                (expected, 0),
+                "{name}: {zero} divisor"
+            );
         }
     }
 }
@@ -531,7 +541,10 @@ fn a_help_flag_after_the_subcommand_prints_usage_to_stdout() {
             .unwrap_or_else(|e| panic!("spawn brievc {label}: {e}"));
         assert!(out.status.success(), "{label} must exit 0: {out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("Usage:"), "{label} usage on stdout: {stdout}");
+        assert!(
+            stdout.contains("Usage:"),
+            "{label} usage on stdout: {stdout}"
+        );
         assert!(
             stdout.contains("build <file.bv>"),
             "{label} must list the subcommands: {stdout}"
@@ -565,7 +578,10 @@ fn formatted_print_captures_arguments_before_emitting() {
     for mode in ["0", "1"] {
         let name = format!("print_captures_{mode}");
         let (stdout, status) = build_link_run_argv_hir(&name, source, &[], mode);
-        assert_eq!((stdout.as_str(), status), ("first second outer: 8 7 7\n", 0));
+        assert_eq!(
+            (stdout.as_str(), status),
+            ("first second outer: 8 7 7\n", 0)
+        );
     }
 }
 
@@ -594,23 +610,35 @@ let trace: Int = 0;
 println!("{1} {0} {0}", { trace = trace * 10 + 1; 7 }, { trace = trace * 10 + 2; 8 });
 "#;
     let tokens = briev_compiler::lexer::tokenize(source).unwrap();
-    let items = briev_compiler::parser::Parser::new(tokens, source).parse_program().unwrap();
+    let items = briev_compiler::parser::Parser::new(tokens, source)
+        .parse_program()
+        .unwrap();
     let mut interpreter = Interpreter::new();
     for item in items {
-        let TopLevel::Statement(statement) = item else { panic!("expected script statement") };
+        let TopLevel::Statement(statement) = item else {
+            panic!("expected script statement")
+        };
         interpreter.exec_stmt(&statement).unwrap();
     }
-    let trace = interpreter.eval_expr(&Expr::Identifier("trace".into())).unwrap();
+    let trace = interpreter
+        .eval_expr(&Expr::Identifier("trace".into()))
+        .unwrap();
     assert!(matches!(trace, Value::Atom(Atom::Int(12))), "{trace:?}");
 
     let source = r#"println!("{2}", { trace = 3; 7 });"#;
     let tokens = briev_compiler::lexer::tokenize(source).unwrap();
-    let items = briev_compiler::parser::Parser::new(tokens, source).parse_program().unwrap();
-    let [TopLevel::Statement(statement)] = items.as_slice() else { panic!("expected formatted print") };
+    let items = briev_compiler::parser::Parser::new(tokens, source)
+        .parse_program()
+        .unwrap();
+    let [TopLevel::Statement(statement)] = items.as_slice() else {
+        panic!("expected formatted print")
+    };
     assert!(matches!(statement.as_ref(), Statement::Expression(_)));
     let error = interpreter.exec_stmt(statement).unwrap_err();
     assert!(format!("{error:?}").contains("out of range"));
-    let trace = interpreter.eval_expr(&Expr::Identifier("trace".into())).unwrap();
+    let trace = interpreter
+        .eval_expr(&Expr::Identifier("trace".into()))
+        .unwrap();
     assert!(matches!(trace, Value::Atom(Atom::Int(12))), "{trace:?}");
 }
 
@@ -622,11 +650,15 @@ fn explicit_script_boundary_keeps_the_first_body_binding_local() {
 
     let formatted = "let seed: Int = 20\ndefn offset(value: Int) -> Int\n    term value + 1\nbeginprogram\nlet result = offset(seed)\nresult = result + 1\nprintln!(\"{}\", result)\nendprogram 0\n";
     let tokens = briev_compiler::layout::layout_process(formatted).unwrap();
-    let items = briev_compiler::parser::Parser::new(tokens, formatted).parse_program().unwrap();
+    let items = briev_compiler::parser::Parser::new(tokens, formatted)
+        .parse_program()
+        .unwrap();
     let canonical = briev_compiler::ast::format_program(&items);
     assert!(canonical.contains("\nbeginprogram;\n"));
     let tokens = briev_compiler::lexer::tokenize(&canonical).unwrap();
-    let reparsed = briev_compiler::parser::Parser::new(tokens, &canonical).parse_program().unwrap();
+    let reparsed = briev_compiler::parser::Parser::new(tokens, &canonical)
+        .parse_program()
+        .unwrap();
     assert_eq!(briev_compiler::ast::format_program(&reparsed), canonical);
 }
 
@@ -634,13 +666,24 @@ fn explicit_script_boundary_keeps_the_first_body_binding_local() {
 fn misplaced_explicit_script_boundaries_report_their_location() {
     for (source, expected) in [
         ("beginprogram;\nbeginprogram;", "2:1: duplicate"),
-        ("println!(1);\nbeginprogram;", "2:1: `beginprogram` must precede"),
-        ("node run [beginprogram][true] {}\nbeginprogram;", "2:1: `beginprogram` requires a flat script"),
-        ("beginprogram;\nconst value: Int = 1;", "Put module declarations before"),
+        (
+            "println!(1);\nbeginprogram;",
+            "2:1: `beginprogram` must precede",
+        ),
+        (
+            "node run [beginprogram][true] {}\nbeginprogram;",
+            "2:1: `beginprogram` requires a flat script",
+        ),
+        (
+            "beginprogram;\nconst value: Int = 1;",
+            "Put module declarations before",
+        ),
         ("defn nested() { beginprogram; }", "belongs at file scope"),
     ] {
         let tokens = briev_compiler::lexer::tokenize(source).unwrap();
-        let error = briev_compiler::parser::Parser::new(tokens, source).parse_program().unwrap_err();
+        let error = briev_compiler::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap_err();
         assert!(error.to_string().contains(expected), "{error}");
     }
 }

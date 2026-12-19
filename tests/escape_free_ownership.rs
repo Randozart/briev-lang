@@ -192,11 +192,7 @@ fn build_and_run(tag: &str, src: &str) -> String {
         ])
         .output()
         .expect("spawn brievc");
-    assert!(
-        build.status.success(),
-        "build failed: {}",
-        combined(&build)
-    );
+    assert!(build.status.success(), "build failed: {}", combined(&build));
     let binary = out_dir.join(&stem);
     let run = Command::new(&binary).output().expect("run program");
     let _ = std::fs::remove_file(&path);
@@ -419,14 +415,16 @@ fn no_ownership_gap_on_the_pinned_fixtures() {
                 continue;
             }
             let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
-                .args(["memcheck", &path.to_string_lossy(), "--stdlib-path", "lib/std"])
+                .args([
+                    "memcheck",
+                    &path.to_string_lossy(),
+                    "--stdlib-path",
+                    "lib/std",
+                ])
                 .output()
                 .expect("spawn brievc memcheck");
             let text = combined(&out);
-            assert!(
-                out.status.success(),
-                "memcheck failed for {name}: {text}"
-            );
+            assert!(out.status.success(), "memcheck failed for {name}: {text}");
             swept += 1;
             // The section is printed for every program; a program that emits no
             // line at all would silently pass, so require the marker.
@@ -524,10 +522,7 @@ fn a_coll_refinement_cannot_be_declared() {
 /// false (`WebHeap.free: Invalid allocation pointer` in the browser).
 #[test]
 fn conditional_string_owner_is_not_freed_unconditionally() {
-    let dir = std::env::temp_dir().join(format!(
-        "escape_free_conditional_{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("escape_free_conditional_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     let source = dir.join("conditional_owned.bv");

@@ -77,8 +77,7 @@ b=66\r\n";
 /// and link it against the runtime, returning the executable path.
 fn build_program(name: &str, src: &str) -> PathBuf {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = common::scratch_root("briev_tty_smoke")
-        .join(name);
+    let out_dir = common::scratch_root("briev_tty_smoke").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join(format!("{name}.bv"));

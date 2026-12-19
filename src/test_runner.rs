@@ -26,9 +26,9 @@
 // explicit RUN directive receive these overrides. Other keys stay inherited.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -143,7 +143,10 @@ fn apply_directive(
         if d.timeout.is_some() {
             return Err("specify TIMEOUT only once");
         }
-        let seconds = seconds.trim().parse::<u64>().ok()
+        let seconds = seconds
+            .trim()
+            .parse::<u64>()
+            .ok()
             .filter(|&value| value > 0 && value <= u32::MAX.into())
             .ok_or("TIMEOUT requires a positive whole number of seconds (at most 4294967295)")?;
         d.timeout = Some(Duration::from_secs(seconds));
@@ -413,7 +416,10 @@ fn run_program_file(
     dirs: &Directives,
     scratch: &Path,
 ) -> TestOutcome {
-    let deadline = dirs.timeout.map(|limit| Deadline { started: Instant::now(), limit });
+    let deadline = dirs.timeout.map(|limit| Deadline {
+        started: Instant::now(),
+        limit,
+    });
     let build = match spawn_build(exe, bv, scratch, dirs, deadline) {
         Ok(b) => b,
         Err(e) => return TestOutcome::new(name, false, e),
@@ -663,8 +669,12 @@ mod timeout_tests {
         let scratch = tempfile::tempdir().unwrap();
         let mut command = Command::new("sh");
         command.args(["-c", "printf started; printf progress >&2; sleep 15 & wait"]);
-        let deadline = Deadline { started: Instant::now(), limit: Duration::from_secs(1) };
-        let error = fixture_output(&mut command, scratch.path(), "build", Some(deadline)).unwrap_err();
+        let deadline = Deadline {
+            started: Instant::now(),
+            limit: Duration::from_secs(1),
+        };
+        let error =
+            fixture_output(&mut command, scratch.path(), "build", Some(deadline)).unwrap_err();
         assert!(error.starts_with("build: timed out"), "{error}");
         assert!(error.contains("stdout tail:\nstarted"), "{error}");
         assert!(error.contains("stderr tail:\nprogress"), "{error}");

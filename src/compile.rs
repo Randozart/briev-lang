@@ -440,8 +440,7 @@ fn compile_program(
     briev_compiler::hardware_validator::HardwareValidator::enforce_silicon(
         file_path, &items, &source,
     )?;
-    let strict_profile =
-        briev_compiler::conformance::is_strict(std::path::Path::new(file_path));
+    let strict_profile = briev_compiler::conformance::is_strict(std::path::Path::new(file_path));
     validate_termination(&items)?;
     // 2026-08-22 (spec-conformance plan Phase 2): identifier casing advisory
     // (SPEC §4.1 — user-declared violations warn, never error).
@@ -762,9 +761,8 @@ fn compile_program(
     let mut top_level_variants: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
     let mut init_roots: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut markdown_context: Option<
-        (briev_compiler::rbv::markdown::MarkdownContext, PathBuf),
-    > = None;
+    let mut markdown_context: Option<(briev_compiler::rbv::markdown::MarkdownContext, PathBuf)> =
+        None;
     if opts.backend == BackendKind::Webstack {
         let markdown_output = determine_out_path(file_path, opts.out_dir.as_deref())?;
         let output_dir = Path::new(&markdown_output)
@@ -783,7 +781,9 @@ fn compile_program(
         markdown_context = Some((context, output_dir));
         let view_html = effective_view_html(opts, &preprocessed, &items).unwrap_or_default();
         match briev_compiler::analysis::component_instances::expand_component_instances(
-            &mut items, &view_html, Path::new(file_path),
+            &mut items,
+            &view_html,
+            Path::new(file_path),
         ) {
             Ok(plan) => {
                 component_specs = plan.mounts;
@@ -834,8 +834,7 @@ fn compile_program(
     if let Some(report) = build_report.as_deref_mut() {
         report.markdown_dependencies = markdown_dependencies;
     }
-    let modified_view_html =
-        rendered_view_html.or_else(|| compiled_view.modified_html.clone());
+    let modified_view_html = rendered_view_html.or_else(|| compiled_view.modified_html.clone());
     let collection_iterables = compiled_view.collection_iterables.clone();
     let collection_string_iterables = compiled_view.collection_string_iterables.clone();
     let collection_struct_iterables = compiled_view.collection_struct_iterables.clone();
@@ -1364,13 +1363,14 @@ fn compile_program(
             if opts.split {
                 if let Some(html) = modified_view_html.as_ref() {
                     let index_path = format!("{}.html", binary_base);
-                    let index_content = briev_compiler::glue::web_generator::render_index_html_with_head(
-                        html,
-                        binary_base,
-                        style_css.is_some(),
-                        web_shim_src.is_some(),
-                        (opts.web_page_key.as_deref(), preprocessed.head.as_ref()),
-                    );
+                    let index_content =
+                        briev_compiler::glue::web_generator::render_index_html_with_head(
+                            html,
+                            binary_base,
+                            style_css.is_some(),
+                            web_shim_src.is_some(),
+                            (opts.web_page_key.as_deref(), preprocessed.head.as_ref()),
+                        );
                     std::fs::write(&index_path, &index_content)
                         .map_err(|e| format!("cannot write '{}': {}", index_path, e))?;
                     println!("wrote {}", index_path);
@@ -1471,7 +1471,6 @@ fn compile_program(
         }
         println!("=== End Expansion Traces ===");
     }
-
 
     Ok(())
 }
@@ -1618,9 +1617,7 @@ fn validate_protocol_binding_edges(
     Ok(())
 }
 
-fn validate_protocol_contract(
-    pd: &briev_compiler::ast::top::ProtocolDef,
-) -> Result<(), String> {
+fn validate_protocol_contract(pd: &briev_compiler::ast::top::ProtocolDef) -> Result<(), String> {
     let Some(contract) = &pd.contract else {
         return Ok(());
     };
@@ -1693,13 +1690,16 @@ fn verify_body_contracts(
     announce: bool,
 ) -> Result<(), String> {
     let proof_bits = match opts.backend {
-        BackendKind::Llvm => configure_llvm_target(opts, LlvmBackend::new().with_int_bits(opts.int_bits))
-            .ctx
-            .int_bits,
+        BackendKind::Llvm => {
+            configure_llvm_target(opts, LlvmBackend::new().with_int_bits(opts.int_bits))
+                .ctx
+                .int_bits
+        }
         _ => 0,
     };
-    let report =
-        briev_compiler::analysis::verify_bodies::verify_bodies_in_universe(items, universe, proof_bits);
+    let report = briev_compiler::analysis::verify_bodies::verify_bodies_in_universe(
+        items, universe, proof_bits,
+    );
     let origin_table = briev_compiler::analysis::verify_bodies::OriginTable::new(
         origins.own.clone(),
         origins.imported.clone(),
@@ -1804,7 +1804,10 @@ fn explain_thread_placement(
         } else {
             "no pre-release sample"
         };
-        eprintln!("thread: node '{}' worker {worker}, guard [{guard}] ({mode})", node.name);
+        eprintln!(
+            "thread: node '{}' worker {worker}, guard [{guard}] ({mode})",
+            node.name
+        );
     }
 }
 
@@ -1982,7 +1985,11 @@ fn revalidate_late_stage_checks(
         ctx.elaborated_software_hold,
     )?;
     let mut refreshed = TypeUniverse::new();
-    briev_compiler::backend::register_types::register_typedefs(items, &mut refreshed, ctx.opts.int_bits)?;
+    briev_compiler::backend::register_types::register_typedefs(
+        items,
+        &mut refreshed,
+        ctx.opts.int_bits,
+    )?;
     briev_compiler::pipeline::check_types_before_guard_lowering(
         items,
         &refreshed,
@@ -1990,10 +1997,17 @@ fn revalidate_late_stage_checks(
         ctx.file_path.ends_with(".ebv"),
     )?;
     briev_compiler::hardware_validator::HardwareValidator::enforce_silicon(
-        ctx.file_path, items, ctx.source,
+        ctx.file_path,
+        items,
+        ctx.source,
     )?;
     validate_termination(items)?;
-    validate_strict_profile(ctx.file_path, items, ctx.strict_profile, ctx.write_strict_report)?;
+    validate_strict_profile(
+        ctx.file_path,
+        items,
+        ctx.strict_profile,
+        ctx.write_strict_report,
+    )?;
     validate_task_ownership_gates(items, &refreshed, ctx.opts)?;
     apply_typed_rewrites(items, &refreshed);
     validate_reactive_laws(items, ctx.opts, false)?;
@@ -2622,8 +2636,10 @@ fn codegen(
             || has_bootstrap_entry(items)
             || matches!(
                 effective_accel_mode,
-                Some(briev_compiler::analysis::accel::AccelMode::TryAll
-                    | briev_compiler::analysis::accel::AccelMode::TryAllForce)
+                Some(
+                    briev_compiler::analysis::accel::AccelMode::TryAll
+                        | briev_compiler::analysis::accel::AccelMode::TryAllForce
+                )
             ))
     {
         return Err("ordered worker guards require a hosted native Linux executable with CPU worker bodies. Build for that target or put the dependent nodes on one worker".into());

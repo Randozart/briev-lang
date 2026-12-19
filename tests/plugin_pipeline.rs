@@ -419,7 +419,10 @@ async on thread 0 node a [left < 1][left == 1] { left = left + 1; term; };
 async on thread 1 node b [right < 1][right == 1] { right = right + 1; term; };
 "#;
     let (ok, log, _) = compile_in(dir.path(), source, &[]);
-    assert!(!ok, "Allocated edit bypassed the refreshed thread gate:\n{log}");
+    assert!(
+        !ok,
+        "Allocated edit bypassed the refreshed thread gate:\n{log}"
+    );
     assert!(log.contains("after Allocated plugin edits"), "{log}");
     assert!(log.contains("both touch 'shared'"), "{log}");
 }
@@ -438,7 +441,10 @@ $(Provenanced) {
 node start [beginprogram][true] { endprogram 0; }
 "#;
     let (ok, log, _) = compile(source);
-    assert!(!ok, "Provenanced edit let a pointer to a local escape:\n{log}");
+    assert!(
+        !ok,
+        "Provenanced edit let a pointer to a local escape:\n{log}"
+    );
     assert!(log.contains("after Provenanced plugin edits"), "{log}");
     assert!(log.contains("dangling pointer error"), "{log}");
 }

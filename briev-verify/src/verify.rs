@@ -3850,13 +3850,16 @@ mod range_fact_tests {
     #[test]
     fn range_typed_let_reaches_the_body_prover_state() {
         let ty = Type::Constrained(Box::new(Type::int()), BitRange::Range(0, 64));
-        let body = vec![Statement::Let {
-            name: "n".to_string(),
-            names: Vec::new(),
-            ty: Some(ty),
-            expr: Some(Expr::Decimal(5)),
-            modifiers: Vec::new(),
-        }, Statement::Term(Some(Expr::Decimal(0)))];
+        let body = vec![
+            Statement::Let {
+                name: "n".to_string(),
+                names: Vec::new(),
+                ty: Some(ty),
+                expr: Some(Expr::Decimal(5)),
+                modifiers: Vec::new(),
+            },
+            Statement::Term(Some(Expr::Decimal(0))),
+        ];
         let mut terminated = Vec::new();
         walk_block(
             &body,

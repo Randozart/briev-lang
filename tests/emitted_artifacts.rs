@@ -126,11 +126,7 @@ fn beast_parse_snapshots_keep_before_and_after_positions() {
         &src,
     )
     .unwrap();
-    let (ok, log) = build(
-        &src,
-        &dir.path().join("out"),
-        &["--emit-beast", "parse"],
-    );
+    let (ok, log) = build(&src, &dir.path().join("out"), &["--emit-beast", "parse"]);
     assert!(ok, "build failed:\n{log}");
     let mut snapshots: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()

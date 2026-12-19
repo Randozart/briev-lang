@@ -106,7 +106,6 @@ fn top_level_when_is_a_script_guard() {
         if matches!(s.as_ref(), briev_compiler::ast::Statement::Guarded(..))));
 }
 
-
 #[test]
 fn obj_body_when_is_rejected_with_fix() {
     let err =

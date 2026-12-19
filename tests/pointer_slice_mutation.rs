@@ -8,7 +8,7 @@ use briev_compiler::analysis::thread_plan::run_thread_gate;
 use briev_compiler::ast::{Expr, TopLevel, Type};
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::config_tuning::{
-    install_thread_local_contract_gate_policy, ContractGatePolicy,
+    ContractGatePolicy, install_thread_local_contract_gate_policy,
 };
 use briev_compiler::interpreter::Interpreter;
 use briev_compiler::lexer::tokenize;

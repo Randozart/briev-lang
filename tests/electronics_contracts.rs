@@ -33,7 +33,10 @@ fn stderr(output: &Output) -> String {
 }
 
 fn bom_rows(csv: &str) -> Vec<&str> {
-    csv.lines().skip(1).filter(|line| !line.trim().is_empty()).collect()
+    csv.lines()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .collect()
 }
 
 const TWO_RESISTORS: &str = r#"
@@ -69,7 +72,8 @@ fn led_bodyless_contract_emits_real_board_without_warning() {
     assert_eq!(rows.len(), 3, "exactly three BOM parts:\n{csv}");
     for reference in ["D1", "J1", "R1"] {
         assert!(
-            rows.iter().any(|row| row.starts_with(&format!("{reference},"))),
+            rows.iter()
+                .any(|row| row.starts_with(&format!("{reference},"))),
             "missing BOM reference {reference}:\n{csv}"
         );
     }
@@ -89,7 +93,10 @@ fn bodyless_contract_and_braced_shape_have_identical_connectivity() {
         "    [d1.a.current > 0.0 && d1.a.current <= 20mA];\n",
         "    [d1.a.current > 0.0 && d1.a.current <= 20mA]\n{\n}\n",
     );
-    assert_ne!(braced, example, "the braced variant must differ at the body");
+    assert_ne!(
+        braced, example,
+        "the braced variant must differ at the body"
+    );
     let bodyless_path = write_fixture(work.path(), "bodyless.ebv", &example);
     let braced_path = write_fixture(work.path(), "braced.ebv", &braced);
     let out_a = work.path().join("a");
@@ -180,7 +187,10 @@ fn disabled_stdlib_reports_the_missing_resistor_definition() {
     let out = work.path().join("out");
     let result = build(&path, &out, &["--no-std"]);
     let err = stderr(&result);
-    assert!(!result.status.success(), "unknown Resistor must fail:\n{err}");
+    assert!(
+        !result.status.success(),
+        "unknown Resistor must fail:\n{err}"
+    );
     assert!(
         err.contains("Resistor") && err.contains("r1"),
         "diagnostic must name the missing standard component:\n{err}"

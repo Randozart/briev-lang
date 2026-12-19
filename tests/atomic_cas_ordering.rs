@@ -94,5 +94,8 @@ fn seq_remains_reserved_in_ordinary_call_arguments() {
         .unwrap();
     let diagnostic = String::from_utf8_lossy(&checked.stderr);
     assert!(!checked.status.success());
-    assert!(diagnostic.contains("unexpected token 'seq'"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("unexpected token 'seq'"),
+        "{diagnostic}"
+    );
 }

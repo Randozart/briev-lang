@@ -32,8 +32,7 @@ fn build_and_run(src: &str, name: &str) -> String {
     let brievc = env!("CARGO_BIN_EXE_brievc");
     // Under target/ (repo-rooted, gitignored): the import resolver walks up
     // from the .bv's directory, so a repo-relative fixture finds lib/std.
-    let out_dir = common::scratch_root("briev_stdout_flush_tests")
-        .join(name);
+    let out_dir = common::scratch_root("briev_stdout_flush_tests").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 

@@ -193,7 +193,9 @@ fn build_gpu_rt(out_root: &Path) {
         // that did not contain the drivers, and the only symptom was
         // "undefined symbol: briev_dev_vulkan" at the bin link (or, worse, a
         // measurement of a runtime the source no longer described).
-        panic!("gpu-rt: ar failed — cannot build libbriev_gpu_rt.a; a stale archive must never ship");
+        panic!(
+            "gpu-rt: ar failed — cannot build libbriev_gpu_rt.a; a stale archive must never ship"
+        );
     }
     // The Rust orchestration staticlib (same briev_accel_* C ABI, built
     // from src/accel_rt.rs) — runners and LLVM binaries link this instead

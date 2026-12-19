@@ -371,7 +371,10 @@ impl fmt::Display for Type {
             Type::Task(inner) => write!(f, "Task<{}>", inner),
             Type::Ptr(inner) => write!(f, "Ptr<{}>", inner),
             Type::PtrConst(inner) => write!(f, "Ptr<const {}>", inner),
-            Type::Slice { element, len: Some(n) } => write!(f, "&{}[{}]", element, n),
+            Type::Slice {
+                element,
+                len: Some(n),
+            } => write!(f, "&{}[{}]", element, n),
             Type::Slice { element, len: None } => write!(f, "Slice<{}>", element),
             Type::Function(params, ret) => {
                 write!(f, "(")?;

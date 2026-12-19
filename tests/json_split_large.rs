@@ -29,8 +29,7 @@ fn has(cmd: &str) -> bool {
 /// under `ulimit -v` + `timeout`. Returns stdout; panics on any failed stage.
 fn build_link_run_bounded(name: &str) -> String {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = common::scratch_root("briev_json_split_large")
-        .join(name);
+    let out_dir = common::scratch_root("briev_json_split_large").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 

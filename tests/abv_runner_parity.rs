@@ -68,7 +68,10 @@ async node start [beginprogram][true] {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("AtomicAddAt#"), "{stderr}");
-    assert!(stderr.contains("checked element addressing is unavailable"), "{stderr}");
+    assert!(
+        stderr.contains("checked element addressing is unavailable"),
+        "{stderr}"
+    );
     assert!(!dir.join("element-atomic.ll").exists());
 }
 
@@ -262,14 +265,17 @@ foreach k in 0..32 {
         + &step.replace("TURN", "1");
     let host = host.replace("EXECUTIONS", &executions);
     for (guard, expected, replays) in [("mode == 0", "100 + k", 2), ("mode == 1", "0", 0)] {
-        std::fs::write(
-            dir.join("guarded.abv"),
-            gpu.replace("mode == 1", guard),
-        )
-        .unwrap();
+        std::fs::write(dir.join("guarded.abv"), gpu.replace("mode == 1", guard)).unwrap();
         std::fs::write(dir.join("host.bv"), host.replace("EXPECTED", expected)).unwrap();
         let result = Command::new("timeout")
-            .args(["45", env!("CARGO_BIN_EXE_brievc"), "run", "host.bv", "--out", "native"])
+            .args([
+                "45",
+                env!("CARGO_BIN_EXE_brievc"),
+                "run",
+                "host.bv",
+                "--out",
+                "native",
+            ])
             .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
             .env("BRIEV_ACCEL_DEVICE", "cuda")
             .env("BRIEV_ABV_EAGER_REPLAY", "1")
@@ -278,11 +284,21 @@ foreach k in 0..32 {
             .output()
             .unwrap();
         let trace = String::from_utf8_lossy(&result.stderr);
-        let record = trace.find("recorded eager CUDA batch commands=2").expect(&trace);
+        let record = trace
+            .find("recorded eager CUDA batch commands=2")
+            .expect(&trace);
         let seed = trace.find("completion initial projection").expect(&trace);
         assert!(record < seed, "{trace}");
-        assert_eq!(trace.matches("replaying eager CUDA recording").count(), replays, "{trace}");
-        assert_eq!(trace.contains("eager CUDA recording discarded"), replays == 0, "{trace}");
+        assert_eq!(
+            trace.matches("replaying eager CUDA recording").count(),
+            replays,
+            "{trace}"
+        );
+        assert_eq!(
+            trace.contains("eager CUDA recording discarded"),
+            replays == 0,
+            "{trace}"
+        );
         successful(result);
     }
 }
@@ -368,7 +384,14 @@ fn gpu_targets_route_bad_only_to_the_compatible_image() {
     std::fs::write(dir.join("authored.abv"), source).unwrap();
     let stdout = successful(run_in(
         dir,
-        &["build", "authored.abv", "--backend", "ptx", "--out", "nvidia"],
+        &[
+            "build",
+            "authored.abv",
+            "--backend",
+            "ptx",
+            "--out",
+            "nvidia",
+        ],
     ));
     assert!(stdout.contains("CUDA image overridden"), "{stdout}");
     let runner = std::fs::read_to_string(dir.join("nvidia/authored_runner.c")).unwrap();
@@ -383,7 +406,14 @@ fn gpu_targets_route_bad_only_to_the_compatible_image() {
     std::fs::write(dir.join("authored.abv"), incompatible).unwrap();
     let stdout = successful(run_in(
         dir,
-        &["build", "authored.abv", "--backend", "vulkan", "--out", "portable"],
+        &[
+            "build",
+            "authored.abv",
+            "--backend",
+            "vulkan",
+            "--out",
+            "portable",
+        ],
     ));
     assert!(!stdout.contains("CUDA image overridden"));
     let runner = std::fs::read_to_string(dir.join("portable/authored_runner.c")).unwrap();
@@ -466,8 +496,15 @@ endprogram println!("A4_BAD={}", bad);
             .expect("run prepared CUDA host");
         let trace = String::from_utf8_lossy(&result.stderr);
         assert!(trace.contains("kernel 'map' compiled on 'cuda'"), "{trace}");
-        assert!(result.status.success(), "run {run}: {:?}\n{trace}", result.status);
-        assert!(trace.contains("completion synchronous execute commands=2\n"), "{trace}");
+        assert!(
+            result.status.success(),
+            "run {run}: {:?}\n{trace}",
+            result.status
+        );
+        assert!(
+            trace.contains("completion synchronous execute commands=2\n"),
+            "{trace}"
+        );
         assert_eq!(successful(result).trim(), "A4_BAD=0", "run {run}");
     }
 }
@@ -486,8 +523,12 @@ fn prepared_cuda_scalar_table_tracks_loads_from_its_image() {
         successful(run_in(dir, &["build", "scalar.abv"]));
         let runner = std::fs::read_to_string(dir.join("scalar_runner.c")).unwrap();
         let table = runner
-            .split_once("k0_cuda_scalars[] = {").unwrap().1
-            .split_once("};").unwrap().0;
+            .split_once("k0_cuda_scalars[] = {")
+            .unwrap()
+            .1
+            .split_once("};")
+            .unwrap()
+            .0;
         assert!(!table.contains("\"i\""), "{table}");
         assert_eq!(table.contains("\"bias\""), copies == 1, "{table}");
         assert!(runner.contains(&format!("{{ k0_cuda_scalars, {copies} }}")));
@@ -530,7 +571,14 @@ endprogram 0;
 
 fn check_prepared_scalar_host(dir: &std::path::Path, driver: &str, commands: Option<u32>) {
     let result = Command::new("timeout")
-        .args(["45", env!("CARGO_BIN_EXE_brievc"), "run", "host.bv", "--out", "native"])
+        .args([
+            "45",
+            env!("CARGO_BIN_EXE_brievc"),
+            "run",
+            "host.bv",
+            "--out",
+            "native",
+        ])
         .env("BRIEV_HOME", env!("CARGO_MANIFEST_DIR"))
         .env("BRIEV_ACCEL_DEVICE", driver)
         .env("BRIEV_ACCEL_VERBOSE", "1")
@@ -545,7 +593,9 @@ fn check_prepared_scalar_host(dir: &std::path::Path, driver: &str, commands: Opt
     );
     if let Some(commands) = commands {
         assert!(
-            trace.contains(&format!("completion synchronous execute commands={commands}\n")),
+            trace.contains(&format!(
+                "completion synchronous execute commands={commands}\n"
+            )),
             "{trace}"
         );
     }
@@ -600,16 +650,19 @@ async node stripes [i < 128][i == 128] {
 "#;
     let project = tempfile::tempdir().unwrap();
     let dir = project.path();
-    for (annotation, diagnostic) in [
-        (": Int", "index arithmetic Mod"),
-        ("", "binary op Mod"),
-    ] {
+    for (annotation, diagnostic) in [(": Int", "index arithmetic Mod"), ("", "binary op Mod")] {
         let rejected = source
             .replace("{annotation}", annotation)
             .replace("{lane}", "i % 32");
         std::fs::write(dir.join("stripes.abv"), rejected).unwrap();
-        let result = run_in(dir, &["build", "stripes.abv", "--backend", "ptx", "--out", "."]);
-        assert!(!result.status.success(), "unsupported local reported success");
+        let result = run_in(
+            dir,
+            &["build", "stripes.abv", "--backend", "ptx", "--out", "."],
+        );
+        assert!(
+            !result.status.success(),
+            "unsupported local reported success"
+        );
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(stderr.contains(diagnostic), "{stderr}");
         assert!(!dir.join("stripes.ptx").exists());
@@ -1190,7 +1243,13 @@ async node transfer [i < 33][i == 33] {{
                 "ptx",
             ],
         ));
-        assert!(dir.join(format!("ptx/{stem}.ptx")).metadata().unwrap().len() > 0);
+        assert!(
+            dir.join(format!("ptx/{stem}.ptx"))
+                .metadata()
+                .unwrap()
+                .len()
+                > 0
+        );
     }
 }
 
@@ -1366,7 +1425,11 @@ fn prepared_ports_use_the_imported_buffer_types() {
     std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).unwrap();
     std::fs::write(dir.join("host.bv"), PREPARED_HOST).unwrap();
     successful(run_in(dir, &["check", "host.bv"]));
-    std::fs::write(dir.join("host.bv"), PREPARED_HOST.replace("weights: Float32[32]", "weights: Float32[31]")).unwrap();
+    std::fs::write(
+        dir.join("host.bv"),
+        PREPARED_HOST.replace("weights: Float32[32]", "weights: Float32[31]"),
+    )
+    .unwrap();
     import_rejected(dir, "check", "host.bv", "Ptr<Float[32]>");
 }
 
@@ -1420,7 +1483,9 @@ fn prepared_stdlib_chain_reuses_buffers_and_rejects_expired_sessions() {
     // The second node observes a first-stage output from its host guard.
     let gpu = PREPARED_GPU.replace("i == 64 && j < 2", "i == 64 && partial[0] > 0.0 && j < 2");
     std::fs::write(dir.join("reduce.abv"), gpu).unwrap();
-    let host = PREPARED_HOST.replace("when gpu.close(session)", r#"
+    let host = PREPARED_HOST.replace(
+        "when gpu.close(session)",
+        r#"
         when gpu.prepare() >= 0 { endprogram 8; };
         foreach k in 0..32 { weights[k] = 2.0 as Float32; };
         when gpu.upload_weights(session, &weights) != 0 { endprogram 9; };
@@ -1435,7 +1500,8 @@ fn prepared_stdlib_chain_reuses_buffers_and_rejects_expired_sessions() {
         when gpu.execute(session) != 1 { endprogram 17; };
         when gpu.close(session) != 1 { endprogram 18; };
         when gpu.read_result(next, &result) != 1 { endprogram 19; };
-        when gpu.close(next)"#);
+        when gpu.close(next)"#,
+    );
     std::fs::write(dir.join("host.bv"), host).unwrap();
     let output = successful(run_in(dir, &["run", "host.bv", "--out", "native"]));
     assert_eq!(output.lines().last(), Some("8192"));
@@ -1464,7 +1530,15 @@ async node r [i == N][true] { endprogram; };
     std::fs::write(dir.join("kernel.bv"), source).unwrap();
     successful(run_in(
         dir,
-        &["build", "kernel.bv", "--backend", "ptx", "--accel=force", "--out", "."],
+        &[
+            "build",
+            "kernel.bv",
+            "--backend",
+            "ptx",
+            "--accel=force",
+            "--out",
+            ".",
+        ],
     ));
     assert!(dir.join("kernel.ptx").metadata().unwrap().len() > 0);
     let runner = std::fs::read_to_string(dir.join("kernel_runner.c")).unwrap();

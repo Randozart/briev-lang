@@ -3146,7 +3146,9 @@ fn infer_intrinsic_call(
         check_asm_clobber_arg(args)?;
     }
     // 2026-12-18 (#310): smart typed-pointer result; helper owns raw fallback.
-    if sig.name == "Load#" { return load_intrinsic_result_type(args, ctx); }
+    if sig.name == "Load#" {
+        return load_intrinsic_result_type(args, ctx);
+    }
     // 2026-07-15: ReturnKind replaces return_type: Option<Type>
     Ok(match &sig.return_kind {
         ReturnKind::Native("Int") => Type::int(),
@@ -4755,10 +4757,7 @@ fn infer_match(
             saved.push((n.clone(), ctx.bindings.get(n).cloned()));
             ctx.bindings.insert(n.clone(), t.clone());
         }
-        let guard_ty = arm
-            .guard
-            .as_ref()
-            .map(|guard| infer_type_only(guard, ctx));
+        let guard_ty = arm.guard.as_ref().map(|guard| infer_type_only(guard, ctx));
         let ty = infer_type_only(&arm.body, ctx);
         ctx.known_facts.truncate(fact_base);
         for (n, prev) in saved {

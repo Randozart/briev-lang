@@ -134,7 +134,10 @@ node main [beginprogram][true] {
 }
 "#,
     );
-    let arm: i64 = stdout.trim().parse().expect("the program prints one arm number");
+    let arm: i64 = stdout
+        .trim()
+        .parse()
+        .expect("the program prints one arm number");
     assert!(
         ARM_NUMBERS.contains(&arm),
         "a declared coll must report a valid StorageClass arm (one of {ARM_NUMBERS:?}), got {arm} in {stdout:?}"

@@ -599,7 +599,10 @@ node entry [done == 0][done == 1] {
 };
 "#;
     let (exit, _) = run_rbv_source("sret-tail-loop", source);
-    assert_eq!(exit, 0, "tail loop with nested sret call exhausted its stack");
+    assert_eq!(
+        exit, 0,
+        "tail loop with nested sret call exhausted its stack"
+    );
 }
 
 /// 2026-12-18 (GAP-09): a match-bound static-struct payload must record its
@@ -631,7 +634,10 @@ node entry [done == 0][done == 1] {
 };
 "#;
     let (exit, _) = run_rbv_source("match-struct-call", source);
-    assert_eq!(exit, 0, "match-bound struct payload call returned wrong value");
+    assert_eq!(
+        exit, 0,
+        "match-bound struct payload call returned wrong value"
+    );
 }
 
 /// 2026-12-18 (GAP-09): a match-tail returning a struct through a stateless

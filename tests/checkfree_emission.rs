@@ -20,8 +20,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// Compile `src` to LLVM IR and return the emitted `.ll` text.
 fn emit_ir(name: &str, src: &str) -> String {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = common::scratch_root("briev_checkfree_emission")
-        .join(name);
+    let out_dir = common::scratch_root("briev_checkfree_emission").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
     let bv = out_dir.join(format!("{name}.bv"));

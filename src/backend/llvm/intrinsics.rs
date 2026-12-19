@@ -2279,7 +2279,11 @@ fn emit_typed_load(
     let llvm_ty = backend.llvm_type(&pointee);
     let ptr = backend.canonical_ptr(out, indent, &addr_reg.name);
     let align = backend.align_of(&llvm_ty);
-    writeln!(out, "{indent}{v} = load {llvm_ty}, ptr {ptr}, align {align}").ok();
+    writeln!(
+        out,
+        "{indent}{v} = load {llvm_ty}, ptr {ptr}, align {align}"
+    )
+    .ok();
     Some(BTypedRegister {
         name: v.to_string(),
         ty: pointee,
@@ -4536,12 +4540,7 @@ fn emit_ptr_add(
     )
     .ok();
     let word = backend.ptr_int_ty();
-    writeln!(
-        out,
-        "{}{} = ptrtoint ptr {} to {}",
-        indent, v, gep, word
-    )
-    .ok();
+    writeln!(out, "{}{} = ptrtoint ptr {} to {}", indent, v, gep, word).ok();
     backend.fun.record_value_width(v.to_string(), &word);
     BTypedRegister {
         name: v.to_string(),
@@ -4577,12 +4576,7 @@ fn emit_ptr_sub(
     )
     .ok();
     let word = backend.ptr_int_ty();
-    writeln!(
-        out,
-        "{}{} = ptrtoint ptr {} to {}",
-        indent, v, gep, word
-    )
-    .ok();
+    writeln!(out, "{}{} = ptrtoint ptr {} to {}", indent, v, gep, word).ok();
     backend.fun.record_value_width(v.to_string(), &word);
     BTypedRegister {
         name: v.to_string(),

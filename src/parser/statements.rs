@@ -670,7 +670,7 @@ impl<'a> Parser<'a> {
             self.charge_parse_step()?;
             if saw_fallback {
                 return self.error_at_current(
-                    "the `_` fallback arm must be last in a multi-branch `when`"
+                    "the `_` fallback arm must be last in a multi-branch `when`",
                 );
             }
             let fallback = self.eat(&Token::Underscore);
@@ -692,13 +692,13 @@ impl<'a> Parser<'a> {
         }
         if arms.is_empty() {
             return self.error_at_current(
-                "a multi-branch `when` needs at least one arm and a final `_` fallback"
+                "a multi-branch `when` needs at least one arm and a final `_` fallback",
             );
         }
         if !saw_fallback {
             return self.error_at_current(
                 "a multi-branch `when` requires a final `_ => ...` fallback; \
-                 use `_ => {}` for an explicit no-op"
+                 use `_ => {}` for an explicit no-op",
             );
         }
         self.expect(Token::RBrace)?;
@@ -1085,7 +1085,10 @@ mod tests {
         assert_eq!(arms[1].pattern, crate::ast::Pattern::Wildcard);
         assert!(arms[1].guard.is_some());
         assert_eq!(arms[2].pattern, crate::ast::Pattern::Wildcard);
-        assert!(arms[2].guard.is_none(), "final `_` is the unguarded fallback");
+        assert!(
+            arms[2].guard.is_none(),
+            "final `_` is the unguarded fallback"
+        );
     }
 
     #[test]

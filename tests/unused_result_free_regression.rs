@@ -22,8 +22,7 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 fn build_ll(slot: &str) -> std::path::PathBuf {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = common::scratch_root("briev_unused_result_free")
-        .join(slot);
+    let out_dir = common::scratch_root("briev_unused_result_free").join(slot);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
@@ -119,10 +118,7 @@ fn unused_result_binding_in_nested_defn_does_not_free_stack() {
         "fixture crashed at -O3 (rc={:?}):\n{stdout}",
         run.status.code()
     );
-    assert_eq!(
-        stdout, "unused_result_free=0\n",
-        "wrong stdout: {stdout:?}"
-    );
+    assert_eq!(stdout, "unused_result_free=0\n", "wrong stdout: {stdout:?}");
 
     // The -O0 companion: the same defect aborted as "double free or
     // corruption" here, so a nonzero exit pins it too.

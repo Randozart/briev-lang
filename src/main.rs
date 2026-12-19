@@ -2039,11 +2039,8 @@ fn build_pages_with_deps(
             .map_err(|e| format!("page '{}': {}", key, e))?;
         page_opts.split = split;
         page_opts.web_page_key = Some(key.clone());
-        let report = compile::compile_source_with_report(
-            &file_path.to_string_lossy(),
-            &source,
-            &page_opts,
-        )?;
+        let report =
+            compile::compile_source_with_report(&file_path.to_string_lossy(), &source, &page_opts)?;
         let stem = std::path::Path::new(file)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -2141,10 +2138,7 @@ fn affected_page_keys(
     if full_rebuild {
         return pages.iter().map(|(key, _)| key.clone()).collect();
     }
-    let changed: HashSet<_> = changed
-        .iter()
-        .map(|path| canonical_or_self(path))
-        .collect();
+    let changed: HashSet<_> = changed.iter().map(|path| canonical_or_self(path)).collect();
     let mut targets = Vec::new();
     for (key, _) in pages {
         if dependencies
@@ -3339,7 +3333,6 @@ fn run_install_highlighter(args: &[String]) -> Result<(), String> {
 
     Ok(())
 }
-
 
 #[cfg(test)]
 mod markdown_watch_tests {

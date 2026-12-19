@@ -634,8 +634,7 @@ pub fn emit_statement(
                         body: vec![Statement::Expression(*arm.body.clone())],
                     })
                     .collect();
-                let guards: Vec<Option<Expr>> =
-                    arms.iter().map(|arm| arm.guard.clone()).collect();
+                let guards: Vec<Option<Expr>> = arms.iter().map(|arm| arm.guard.clone()).collect();
                 emit_statement_match(
                     backend,
                     out,

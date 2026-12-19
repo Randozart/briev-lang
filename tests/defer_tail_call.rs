@@ -50,8 +50,7 @@ fn has(cmd: &str) -> bool {
 
 /// Build `src`, link with the harness flags, run, and return (stdout, ir).
 fn build_link_run(name: &str, src: &str) -> (String, String) {
-    let dir: PathBuf = common::scratch_root("briev_defer_tail_call")
-        .join(name);
+    let dir: PathBuf = common::scratch_root("briev_defer_tail_call").join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let bv = dir.join(format!("{name}.bv"));
@@ -129,7 +128,9 @@ fn tail_call_ir_flushes_defer_after_the_callee() {
     let (_out, ir) = build_link_run("defer_tail_call_ir", SRC);
     // Scope the assertion to `@outer_tail` so the helper bodies' own
     // ordering is irrelevant.
-    let start = ir.find("define i64 @outer_tail").expect("outer_tail emitted");
+    let start = ir
+        .find("define i64 @outer_tail")
+        .expect("outer_tail emitted");
     let body = &ir[start..];
     let body = &body[..body.find("\n}").expect("outer_tail closed")];
     let call = body.find("call i64 @inner()").expect("inner call emitted");

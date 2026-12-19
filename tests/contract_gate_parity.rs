@@ -102,7 +102,8 @@ fn contract_gate_parity_across_entries() {
 /// Read the config's `exempt:` row as the list of roots it names.
 fn exempt_roots() -> Vec<String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let config = fs::read_to_string(root.join("config/contracts.dbvl")).expect("read contracts.dbvl");
+    let config =
+        fs::read_to_string(root.join("config/contracts.dbvl")).expect("read contracts.dbvl");
     config
         .lines()
         .map(str::trim)
@@ -153,7 +154,14 @@ fn an_exempt_root_announces_itself() {
         .env("BRIEV_HOME", root)
         .arg("build")
         .arg(&source)
-        .args(["--stdlib-path", "lib", "--config-dir", "config", "--llvm", "--out"])
+        .args([
+            "--stdlib-path",
+            "lib",
+            "--config-dir",
+            "config",
+            "--llvm",
+            "--out",
+        ])
         .arg(&dir)
         .output()
         .expect("start brievc");

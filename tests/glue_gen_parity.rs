@@ -64,6 +64,8 @@ fn generated_and_handwritten_protocols_emit_identical_ir() {
             .find(|(_, (a, b))| a != b)
             .map(|(i, (a, b))| format!("line {}:\n  generated: {a}\n  handwritten: {b}", i + 1))
             .unwrap_or_else(|| "(length differs)".to_string());
-        panic!("generated and hand-written protocols must emit identical IR; first difference {first}");
+        panic!(
+            "generated and hand-written protocols must emit identical IR; first difference {first}"
+        );
     }
 }

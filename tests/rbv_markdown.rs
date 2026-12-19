@@ -251,7 +251,6 @@ fn markdown_url_schemes_are_validated() {
     );
 }
 
-
 struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
@@ -328,8 +327,7 @@ fn watch_rebuilds_only_the_page_that_depends_on_changed_markdown() {
     let update_deadline = Instant::now() + Duration::from_secs(15);
     assert!(
         wait_for(update_deadline, &mut child, || {
-            std::fs::read_to_string(&a_html)
-                .is_ok_and(|html| html.contains("updated marker 269"))
+            std::fs::read_to_string(&a_html).is_ok_and(|html| html.contains("updated marker 269"))
         }),
         "dependent page did not rebuild after Markdown changed"
     );
@@ -340,7 +338,6 @@ fn watch_rebuilds_only_the_page_that_depends_on_changed_markdown() {
     );
 }
 
-
 #[test]
 fn markdown_in_an_imported_component_resolves_from_the_component_source() {
     if !toolchain_available() {
@@ -350,7 +347,11 @@ fn markdown_in_an_imported_component_resolves_from_the_component_source() {
     let dir = tempfile::tempdir().unwrap();
     let components = dir.path().join("components");
     std::fs::create_dir_all(&components).unwrap();
-    std::fs::write(components.join("guide.md"), "# Component Guide\n\nfrom the component\n").unwrap();
+    std::fs::write(
+        components.join("guide.md"),
+        "# Component Guide\n\nfrom the component\n",
+    )
+    .unwrap();
     std::fs::write(
         components.join("counter.rbv"),
         r#"obj Counter {
@@ -379,9 +380,16 @@ render Counter {
         .arg(&out)
         .output()
         .unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
     let html = std::fs::read_to_string(out.join("page.html")).unwrap();
-    assert!(html.contains("<h1 id=\"component-guide\">Component Guide</h1>"), "{html}");
+    assert!(
+        html.contains("<h1 id=\"component-guide\">Component Guide</h1>"),
+        "{html}"
+    );
     assert!(html.contains("from the component"), "{html}");
     assert!(
         html.contains("id=\"value\" b-text=\"c.count\">0</span>"),

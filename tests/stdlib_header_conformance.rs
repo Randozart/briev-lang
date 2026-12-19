@@ -497,7 +497,9 @@ fn numeric_syscall_classifier_ignores_comments() {
     assert!(numeric_syscall_offence("let a = SysCall#(45, p, n);"));
     assert!(numeric_syscall_offence("SysCall#(-1)"));
     // Op names are the portable spelling.
-    assert!(!numeric_syscall_offence("let a = SysCall#(\"Recv\", p, n);"));
+    assert!(!numeric_syscall_offence(
+        "let a = SysCall#(\"Recv\", p, n);"
+    ));
     // Comments are documentation, never call sites — including the migration
     // provenance note that made this gate fail on its own history.
     assert!(!numeric_syscall_offence(

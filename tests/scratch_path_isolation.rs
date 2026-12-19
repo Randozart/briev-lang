@@ -22,11 +22,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Prefixes that belong to cargo/tooling rather than test scratch space.
-const BUILD_DIRS: &[&str] = &[
-    "target/release",
-    "target/debug",
-    "target/gate-results",
-];
+const BUILD_DIRS: &[&str] = &["target/release", "target/debug", "target/gate-results"];
 
 /// Paths under `target/` that are DELIBERATELY shared, with the reason. These are
 /// not debt: each is a lock or a persisted finding that is useless unless every
@@ -49,7 +45,6 @@ const DELIBERATE_SHARED: &[&str] = &[
 /// process id in the path. Adding an entry is a regression; this list exists so
 /// the gate can say so with the path's name.
 const KNOWN_SCRATCH: &[&str] = &[];
-
 
 /// The number of test files this gate expected to scan when it landed. A sweep
 /// that inspects nothing must fail, not pass (Golden Rule: positive floor).
@@ -90,7 +85,7 @@ fn scratch_prefixes_in(src: &str) -> Vec<String> {
 /// sanctioned only because its leaf carries the pid — so a file that names it must
 /// also call `process::id()` (checked below). Otherwise it would be just another
 /// constant, which is the whole defect this gate exists to stop.
-const SANCTIONED_ROOT: &str = "target/briev-test";  // prefix: target/briev-test-<pid>-<nanos>/
+const SANCTIONED_ROOT: &str = "target/briev-test"; // prefix: target/briev-test-<pid>-<nanos>/
 
 /// The scratch prefixes one test file spells, minus the cargo/tooling dirs.
 fn scratch_prefixes_of(path: &Path) -> BTreeSet<String> {
@@ -173,5 +168,4 @@ fn no_new_fixed_scratch_paths() {
         "manifest entries no longer spelled by any test: {stale:?}\n\
          Delete them from KNOWN_SCRATCH — a manifest that overstates the debt hides the next addition."
     );
-
 }

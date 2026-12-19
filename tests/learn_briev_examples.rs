@@ -33,8 +33,7 @@ fn has(tool: &str) -> bool {
 /// compare stdout against its sidecar `.golden` (byte-exact).
 fn build_link_run_pin(name: &str) {
     let brievc = env!("CARGO_BIN_EXE_brievc");
-    let out_dir = common::scratch_root("briev_learn_examples")
-        .join(name);
+    let out_dir = common::scratch_root("briev_learn_examples").join(name);
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 

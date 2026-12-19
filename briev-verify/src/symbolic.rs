@@ -861,7 +861,11 @@ mod tests {
         };
         let paths = enumerate_paths(std::slice::from_ref(&stmt));
         assert_eq!(paths.len(), 1);
-        let facts: Vec<String> = paths[0].path_constraints.iter().map(|f| format!("{f}")).collect();
+        let facts: Vec<String> = paths[0]
+            .path_constraints
+            .iter()
+            .map(|f| format!("{f}"))
+            .collect();
         assert!(
             facts.iter().any(|f| f.contains("n") && f.contains("0")),
             "lower bound fact missing: {facts:?}"

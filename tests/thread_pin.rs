@@ -159,7 +159,9 @@ fn phased_workers_consume_guards_sampled_before_release() {
     let out = common::scratch_root("thread_pin").join("ordered");
     let ll = emit_ir("thread_pin_phases.bv", &out);
     let main = function_body(&ll, "define i32 @main(");
-    let sample = main.find("call void @__briev_sample_worker_guards(").unwrap();
+    let sample = main
+        .find("call void @__briev_sample_worker_guards(")
+        .unwrap();
     let release = main.find("call void @briev_workers_release()").unwrap();
     let wait = main.find("call void @briev_workers_wait()").unwrap();
     assert!(sample < release && release < wait);
@@ -287,11 +289,14 @@ fn qualify_atomic_publication(dir: &Path, source: &Path, mode: &str, opcode: &st
     let ir = std::fs::read_to_string(out.join("atomic-workers.ll")).unwrap();
     assert!(ir.lines().any(|line| {
         line.contains(opcode)
-            && line.split_whitespace().any(|word| word.trim_end_matches(',') == "release")
+            && line
+                .split_whitespace()
+                .any(|word| word.trim_end_matches(',') == "release")
     }));
-    assert!(ir
-        .lines()
-        .any(|line| line.contains("load atomic") && line.contains(" acquire,")));
+    assert!(
+        ir.lines()
+            .any(|line| line.contains("load atomic") && line.contains(" acquire,"))
+    );
     let run = run_pinned(&out.join("atomic-workers"));
     assert!(run.status.success(), "HIR={mode}: {run:?}");
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");

@@ -366,9 +366,8 @@ pub fn string_ops_program(data: &[u8]) -> Option<(String, i64, String)> {
         _ => "let doubled: String = str + str;\n  term doubled ^^Length;".to_string(),
     };
     let _ = flag;
-    let source = format!(
-        "defn f(str: String) -> Int {{\n  {body}\n}};\nlet result: Int = f(\"{s}\");\n"
-    );
+    let source =
+        format!("defn f(str: String) -> Int {{\n  {body}\n}};\nlet result: Int = f(\"{s}\");\n");
     Some((source, expected, "result".to_string()))
 }
 

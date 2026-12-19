@@ -161,8 +161,7 @@ fn checked_constructor_rejects_unexpanded_frontend_nodes() {
     let universe = TypeUniverse::new();
     let clean = parse_items("defn f(x: Int) -> Int { term x; };");
     let program = lower_checked_typed(&clean, &universe).expect("clean checked HIR");
-    verify_typed(&program, &universe, &CastingGraph::new())
-        .expect("checked HIR stays verified");
+    verify_typed(&program, &universe, &CastingGraph::new()).expect("checked HIR stays verified");
 
     let unresolved = parse_items("defn f(x: Int) -> Int { term demo!(x); };");
     let err = lower_checked_typed(&unresolved, &universe)

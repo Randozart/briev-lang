@@ -13,7 +13,9 @@
 use std::{path::Path, process::Command};
 
 fn checked(command: &mut Command) -> std::process::Output {
-    let output = command.output().expect("start short-circuit division regression");
+    let output = command
+        .output()
+        .expect("start short-circuit division regression");
     assert!(
         output.status.success(),
         "{command:?}: {}\n{}",

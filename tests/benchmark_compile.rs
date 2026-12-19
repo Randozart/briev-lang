@@ -50,7 +50,9 @@ fn harness_list() -> Vec<String> {
         .unwrap_or_else(|| panic!("{} has no BENCHMARKS=( list", script.display()))
         + "BENCHMARKS=(".len();
     let body = &text[start..];
-    let end = body.find("\n)").expect("the BENCHMARKS list must be closed");
+    let end = body
+        .find("\n)")
+        .expect("the BENCHMARKS list must be closed");
     let mut names = Vec::new();
     for line in body[..end].lines() {
         let code = line.split('#').next().unwrap_or("");

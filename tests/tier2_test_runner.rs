@@ -101,18 +101,22 @@ fn test_runner_links_declared_library() {
         "long briev_fixture_answer(void) { return 42; }",
     )
     .unwrap();
-    assert!(Command::new("clang")
-        .current_dir(&suite)
-        .args(["-c", "answer.c", "-o", "answer.o"])
-        .status()
-        .unwrap()
-        .success());
-    assert!(Command::new("ar")
-        .current_dir(&suite)
-        .args(["rcs", "libbrievfixture.a", "answer.o"])
-        .status()
-        .unwrap()
-        .success());
+    assert!(
+        Command::new("clang")
+            .current_dir(&suite)
+            .args(["-c", "answer.c", "-o", "answer.o"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("ar")
+            .current_dir(&suite)
+            .args(["rcs", "libbrievfixture.a", "answer.o"])
+            .status()
+            .unwrap()
+            .success()
+    );
 
     fs::write(
         suite.join("linked.bv"),
@@ -205,7 +209,11 @@ fn fixture_timeout_directive_controls_native_runs() {
     let suite = common::scratch_root("tier2_timeout_directives");
     fs::create_dir_all(&suite).unwrap();
     let fixture = suite.join("duplicate.bv");
-    fs::write(&fixture, "// TIMEOUT: 30\n// EXPECT-STDOUT: 42\nprintln!(42);\nendprogram 0;\n").unwrap();
+    fs::write(
+        &fixture,
+        "// TIMEOUT: 30\n// EXPECT-STDOUT: 42\nprintln!(42);\nendprogram 0;\n",
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
         .arg("test")
         .arg(&fixture)

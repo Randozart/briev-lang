@@ -177,7 +177,11 @@ fn only_proven_extractions_can_balance_a_push() {
         ("op ExtractFrom: peek(#Rh);", "~<-", "", false),
         ("", "~<-", "r <- 2;", false),
     ] {
-        let sibling = if extra.is_empty() { "" } else { "let r: Q = [1];" };
+        let sibling = if extra.is_empty() {
+            ""
+        } else {
+            "let r: Q = [1];"
+        };
         let src = format!(
             "coll obj Q {{ data: Ptr<Int>; {binding} }};
              let q: Q = [0];
@@ -193,6 +197,10 @@ fn only_proven_extractions_can_balance_a_push() {
         let ast = ast_analyze(&items);
         let hir = hir_analyze(&lower_program(&items));
         assert_eq!(ast, hir, "{src}");
-        assert_eq!(ast.contains(&("work".into(), "Q".into())), expected, "{src}");
+        assert_eq!(
+            ast.contains(&("work".into(), "Q".into())),
+            expected,
+            "{src}"
+        );
     }
 }

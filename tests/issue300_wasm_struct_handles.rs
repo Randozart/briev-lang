@@ -5,7 +5,7 @@
 use briev_compiler::ast::TopLevel;
 use briev_compiler::backend::llvm::LlvmBackend;
 use briev_compiler::backend::register_types::static_struct_resolved_ty;
-use briev_compiler::ir_verify::{verify_llvm_ir, IrVerify};
+use briev_compiler::ir_verify::{IrVerify, verify_llvm_ir};
 use briev_compiler::library::parse_and_check;
 
 #[test]
@@ -34,9 +34,8 @@ fn static_struct_state_slot_stays_a_boxed_word_when_resolved_as_aggregate() {
         };
         node tick [done == 0][done == 1] { advance(); term; };
     "#;
-    let (items, mut universe) =
-        parse_and_check("scratch/issue300_struct_state.bv", source)
-            .expect("checked issue #300 source");
+    let (items, mut universe) = parse_and_check("scratch/issue300_struct_state.bv", source)
+        .expect("checked issue #300 source");
     let document_def = items
         .iter()
         .find_map(|item| match item {

@@ -13,7 +13,9 @@
 use std::{path::Path, process::Command};
 
 fn checked(command: &mut Command) -> std::process::Output {
-    let output = command.output().expect("start float width conversion regression");
+    let output = command
+        .output()
+        .expect("start float width conversion regression");
     assert!(
         output.status.success(),
         "{command:?}: {}\n{}",
