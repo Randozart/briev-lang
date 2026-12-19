@@ -33,8 +33,17 @@ Shared type grammar, constant resolution, SPEC §16.6 and compiler regression co
 
 Record actual outcomes, affected contracts/docs, commits and evidence links as work completes.
 
+The native extent regression discriminates the baseline (`15, 1, 1`) from
+the expected output (`15, 15, 5`). A second probe checks that a selectively
+imported function retains a private dimension constant independently of a
+same-named constant in the caller. The edit test exercises recomputation
+when the named constant changes or is removed. See [BUGS.md](../../BUGS.md)
+for the failure mechanism.
+
 ## Change history
 
 - 2026-12-19T18:55:05+01:00 — Plan created before implementation.
 
 - 2026-12-19T18:58:53+01:00 — Baseline probes: grouped return types and contract-first literal outputs check successfully. Even a compile-time constant in an ungrouped arithmetic bracket after an output is currently parsed as a contract. Recommend preserving those contracts and putting formula returns in the existing grouped type syntax. Separately, with native dynamic indexing, let values: Int[N] for const N: Int = 4 emits a four-element array and reads back index 3, while values::Length observes 1. Include literal/name/formula equality for observable length in the acceptance checks. DeepSeek V4.1 Flash proposed a shared frontend resolution boundary; retain Briev expression AST and signed arithmetic semantics instead of its suggested duplicate unsigned grammar. Check imported names before type registration and resolve before backend consumers calculate dimensions.
+
+- 2026-12-19T19:07:07+01:00 — 2026-12-19 first implementation slice: normalize existing named dimensions before type registration. Keep the resolved size alongside its source name in the checked AST so a plugin edit can refresh the size instead of retaining a stale literal. Reuse the scope-aware import walk and existing checked integer folder. Update LLVM array, slice and length consumers to take the same resolved extent. Exercise literal, named and chained named extents and rebuild emitted IR using the normal CLI. DeepSeek V4.1 Flash supplied separate review briefs for the frontend boundary and formula/contract parser compatibility. Full formula grammar remains a subsequent slice.

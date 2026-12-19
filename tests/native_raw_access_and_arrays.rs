@@ -147,3 +147,66 @@ node start [beginprogram][true] {
         assert_eq!(result.stdout, b"204\n284\n1\n", "{mode}");
     }
 }
+
+#[test]
+fn named_array_lengths_match_literal_lengths() {
+    let source = r#"
+const ROWS: Int = 3;
+const COLS: Int = ROWS + 2;
+let named: Int[ROWS][COLS];
+let literal: Int[3][5];
+node start [beginprogram][true] {
+    let local: Int[COLS];
+    println!(literal::Length);
+    println!(named::Length);
+    println!(local::Length);
+    endprogram 0;
+}
+"#;
+    for mode in ["0", "1"] {
+        let (dir, compiled) = build(source, mode);
+        assert!(compiled.status.success(), "{mode}: {compiled:?}");
+        let result = Command::new(dir.path().join("probe")).output().unwrap();
+        assert!(result.status.success(), "{mode}: {result:?}");
+        assert_eq!(result.stdout, b"15\n15\n5\n", "{mode}");
+    }
+}
+
+#[test]
+fn named_array_dimensions_resolve_in_their_imported_module() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("extents.bv"),
+        r#"
+const EDGE: Int = 7;
+export defn imported_length() -> Int {
+    let values: Int[EDGE];
+    term values::Length;
+}
+"#,
+    )
+    .unwrap();
+    let input = dir.path().join("probe.bv");
+    fs::write(
+        &input,
+        r#"
+import { imported_length } from "extents.bv";
+const EDGE: Int = 3;
+let values: Int[EDGE];
+println!(values::Length);
+println!(imported_length());
+"#,
+    )
+    .unwrap();
+    let compiled = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .arg("build")
+        .arg(&input)
+        .arg("--out")
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{compiled:?}");
+    let result = Command::new(dir.path().join("probe")).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(result.stdout, b"3\n7\n");
+}

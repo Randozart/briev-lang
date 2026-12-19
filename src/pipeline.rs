@@ -2265,6 +2265,7 @@ impl<'a> TypedPluginBoundary<'a> {
         items: &mut [TopLevel],
         universe: &mut TypeUniverse,
     ) -> Result<crate::typechecker::CheckedGuards, String> {
+        resolve_array_extents(items);
         // Declared types (including imported quantities) must already be
         // registered when the checker admits literals and resolves calls.
         crate::backend::register_types::register_typedefs(items, universe, self.int_bits)?;
@@ -2277,6 +2278,28 @@ impl<'a> TypedPluginBoundary<'a> {
         )
         .map_err(render_type_errors)
     }
+}
+
+/// 2026-12-19 (#317): resolve the logical extent before type registration,
+/// checking and HIR lowering. Re-run after AST edits that can change constants.
+pub fn resolve_array_extents(items: &mut [TopLevel]) {
+    let mut constants = HashMap::new();
+    for item in items.iter() {
+        let declaration = match item {
+            TopLevel::Export(export) => export.inner.as_ref(),
+            item => item,
+        };
+        let TopLevel::Constant(constant) = declaration else {
+            continue;
+        };
+        if constant.ty != crate::ast::Type::int() {
+            continue;
+        }
+        if let Some(value) = crate::analysis::gemm_shape::lit(&constant.expr, &constants) {
+            constants.insert(constant.name.clone(), value);
+        }
+    }
+    crate::import_names::resolve_named_array_dimensions(items, &constants);
 }
 
 // Hold elaboration removes only the assignment laws from the top-level
@@ -2430,6 +2453,41 @@ mod tests {
     use super::*;
     use crate::glue::web_generator::{BindRoute, ParamKind};
     use crate::view_compiler::{Binding, Directive, ItemBinding, ItemDirective};
+
+    #[test]
+    fn named_array_extents_refresh_after_constant_edits() {
+        use crate::ast::{Dimension, Statement, Type};
+
+        let source = "const N: Int = 3; let values: Int[N];";
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let mut items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
+        for expected in [3, 5, 0] {
+            resolve_array_extents(&mut items);
+            let TopLevel::Statement(statement) = items.last().unwrap() else {
+                panic!("expected array declaration");
+            };
+            assert!(matches!(
+                statement.as_ref(),
+                Statement::Let { ty: Some(Type::Vector(_, dimensions)), .. }
+                    if dimensions == &[Dimension::Named("N".to_owned(), expected)]
+            ));
+
+            match expected {
+                3 => {
+                    let TopLevel::Constant(constant) = &mut items[0] else {
+                        panic!("expected constant declaration");
+                    };
+                    constant.expr = Expr::Decimal(5);
+                }
+                5 => {
+                    items.remove(0);
+                }
+                _ => {}
+            }
+        }
+    }
 
     #[test]
     fn parse_surfaces_unclaimed_attr_warnings() {

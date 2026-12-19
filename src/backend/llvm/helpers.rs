@@ -1759,29 +1759,36 @@ impl LlvmBackend {
         if dims.is_empty() {
             return None;
         }
-        let mut resolved = Vec::with_capacity(dims.len());
-        for d in dims {
-            match d {
-                crate::ast::Dimension::Anonymous(n) => resolved.push(*n),
-                crate::ast::Dimension::Named(name, n) if *n > 0 => resolved.push(*n),
-                crate::ast::Dimension::Named(name, _) => {
-                    // 2026-10-03 (const-expression folding, LLVM parity):
-                    // resolve from the FOLDED const values — a derived
-                    // const (`const MN: Int = M * N;`) works like a
-                    // literal.
-                    match self.ctx.const_values.get(name) {
-                        Some(v) if *v > 0 => resolved.push(*v as usize),
-                        _ => return None,
-                    }
-                }
-            }
-        }
+        let resolved = dims
+            .iter()
+            .map(|dim| self.vector_dimension_extent(dim))
+            .collect::<Option<Vec<_>>>()?;
         let inner_llvm = self.array_element_llvm_type(inner);
         let mut arr_ty = inner_llvm;
         for n in resolved.iter().rev() {
             arr_ty = format!("[{} x {}]", n, arr_ty);
         }
         Some(arr_ty)
+    }
+
+    /// 2026-12-19 (#317): allocation, slicing and reflection consume the same
+    /// dimension. Keep the 2026-10-03 folded-constant fallback for callers
+    /// that hand the backend an AST without the typed frontend.
+    pub(super) fn vector_dimension_extent(
+        &self,
+        dimension: &crate::ast::Dimension,
+    ) -> Option<usize> {
+        match dimension {
+            crate::ast::Dimension::Anonymous(n) => Some(*n),
+            crate::ast::Dimension::Named(_, n) if *n > 0 => Some(*n),
+            crate::ast::Dimension::Named(name, _) => self
+                .ctx
+                .const_values
+                .get(name)
+                .copied()
+                .filter(|value| *value > 0)
+                .and_then(|value| usize::try_from(value).ok()),
+        }
     }
 
     /// Choose the dedup opcode based on float vs int.

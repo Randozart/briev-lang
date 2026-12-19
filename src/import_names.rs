@@ -24,7 +24,7 @@ use crate::ast::top::{
     StmtMatchArm, TopLevel, Transaction, TypeDef, TypeDefBody,
 };
 use crate::ast::{ChainSegment, DerivationBlock, MatchArm, Pattern};
-use crate::ast::{Expr, Type};
+use crate::ast::{Dimension, Expr, Type};
 use std::collections::{HashMap, HashSet};
 
 /// The deterministic identity for a private dependency from module `origin`.
@@ -103,6 +103,20 @@ pub(crate) fn rewrite_item_references(item: &mut TopLevel, renames: &HashMap<Str
     rw.toplevel(item);
 }
 
+/// Refresh the extent of named arrays after imports and AST edits. Retain the
+/// name so a later compile-time edit can re-evaluate the dimension.
+pub(crate) fn resolve_named_array_dimensions(
+    items: &mut [TopLevel],
+    constants: &HashMap<String, i64>,
+) {
+    let renames = HashMap::new();
+    let mut rewriter = Rewriter::new(&renames);
+    rewriter.dimension_constants = Some(constants);
+    for item in items {
+        rewriter.toplevel(item);
+    }
+}
+
 /// Collect free module-level references (types, calls, state/constants) from
 /// one item, excluding binders, parameters, fields and type parameters that
 /// shadow an outer name. The import resolver uses this for the *importer's own*
@@ -118,6 +132,7 @@ pub(crate) fn collect_reference_names(item: &TopLevel) -> HashSet<String> {
 
 struct Rewriter<'a> {
     renames: &'a HashMap<String, String>,
+    dimension_constants: Option<&'a HashMap<String, i64>>,
     values: Vec<HashSet<String>>,
     types: Vec<HashSet<String>>,
     collecting: bool,
@@ -128,6 +143,7 @@ impl<'a> Rewriter<'a> {
     fn new(renames: &'a HashMap<String, String>) -> Self {
         Self {
             renames,
+            dimension_constants: None,
             values: vec![HashSet::new()],
             types: vec![HashSet::new()],
             collecting: false,
@@ -748,7 +764,12 @@ impl<'a> Rewriter<'a> {
                 }
                 self.ty(ret);
             }
-            Type::Vector(element, _) => self.ty(element),
+            Type::Vector(element, dims) => {
+                self.ty(element);
+                for dim in dims {
+                    self.dimension(dim);
+                }
+            }
             Type::Constrained(inner, _) => self.ty(inner),
             Type::IndexIn(carrier, element) => {
                 *carrier = self.map_value(carrier);
@@ -760,6 +781,25 @@ impl<'a> Rewriter<'a> {
             | Type::Width(_)
             | Type::Number(_)
             | Type::LayoutPtr(_) => {}
+        }
+    }
+
+    fn dimension(&mut self, dim: &mut Dimension) {
+        let Dimension::Named(name, extent) = dim else {
+            return;
+        };
+        if self.types.iter().any(|scope| scope.contains(name)) {
+            return;
+        }
+        if let Some(constants) = self.dimension_constants {
+            let resolved = constants
+                .get(name)
+                .and_then(|value| usize::try_from(*value).ok());
+            *extent = resolved.unwrap_or(0);
+        } else {
+            // Dimension names refer to compile-time declarations, independently
+            // of same-named local value bindings in executable expressions.
+            *name = self.map_type(name);
         }
     }
 
@@ -1162,7 +1202,14 @@ fn push_type_names(ty: &Type, out: &mut Vec<String>) {
             }
             push_type_names(ret, out);
         }
-        Type::Vector(element, _) => push_type_names(element, out),
+        Type::Vector(element, dims) => {
+            push_type_names(element, out);
+            for dim in dims {
+                if let Dimension::Named(name, _) = dim {
+                    out.push(name.clone());
+                }
+            }
+        }
         Type::Constrained(inner, _) => push_type_names(inner, out),
         Type::IndexIn(carrier, element) => {
             out.push(carrier.clone());

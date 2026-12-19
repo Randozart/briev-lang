@@ -878,11 +878,10 @@ impl LlvmBackend {
              {GEP_INDEX_WORD} 0, {GEP_INDEX_WORD} 0"
         )
         .ok();
-        let len = match dims.first() {
-            Some(crate::ast::Dimension::Anonymous(n)) => *n,
-            Some(crate::ast::Dimension::Named(_, n)) if *n > 0 => *n,
-            _ => 0,
-        };
+        let len = dims
+            .first()
+            .and_then(|dim| self.vector_dimension_extent(dim))
+            .unwrap_or(0);
         let with_ptr = self.fun.gen_reg();
         writeln!(
             out,
@@ -8155,10 +8154,7 @@ impl LlvmBackend {
         match ty {
             Type::Vector(_, dims) => dims
                 .iter()
-                .map(|d| match d {
-                    Dimension::Anonymous(n) => *n as u64,
-                    _ => 1,
-                })
+                .map(|dim| self.vector_dimension_extent(dim).unwrap_or(1) as u64)
                 .product(),
             _ => 1,
         }
