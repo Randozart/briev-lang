@@ -6,6 +6,9 @@ portable assembly dialect: a universal core ISA with zero source ceremony,
 `target =>` exception/default granularity for architectural optimization,
 compile-time-inlined `defn`s, and Briev-style formal contracts.
 
+The [low-level coverage plan](../plans/2026-12-19-190939-bad-low-level-coverage.md)
+tracks deferred SIMD, standard-library routines, and WebAssembly target work.
+
 `.bad` is a **separate dialect** — it never enters the .bv pipeline (no
 lexer, typecheck, or reactor). Compile with:
 

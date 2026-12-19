@@ -964,6 +964,9 @@ A–E, parity gates, allocator-ownership + `Asm#` amendments).
 
 ## Workstream 5 — Language features / expressiveness
 
+- **`.bad` low-level coverage — deferred.** The [coverage plan](2026-12-19-190939-bad-low-level-coverage.md)
+  records assembly workloads, SIMD feature selection, an inspectable
+  standard library, and the proposed Wasm backend. AssemBLOCK ABI-001 comes first.
 - **Term semantics + tails — LANDED 2026-10-16** (plan
   `2026-10-16-term-semantics-and-tails.md`, steps 2–8; commits `9915c098`,
   `72a80571`, `84d37a38`, `5fa723ca`, `442fbd31`): P-gated bare `term;`
