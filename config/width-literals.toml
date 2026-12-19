@@ -72,12 +72,16 @@
 # 2026-12-18 (#309/#310): numeric element stores and smart Load#/PtrAdd#
 # lowering derive pointer widths through `ptr_int_ty` and helpers instead of
 # literal i64 spellings; intrinsics drops 180 -> 176 (ratchet lowered).
+# 2026-12-19 (#289): protocol LLVM type helpers and the shared boxed-word
+# constants moved from llvm/mod.rs and llvm/context.rs into llvm/type_encoding.rs.
+# The same three i64 literals moved with them; budgets are redistributed, not
+# increased: mod.rs 185 -> 183, context.rs 9 -> 8, type_encoding.rs 0 -> 3.
 
 [files]
 "builder.rs" = 14
 "coll_scaffold.rs" = 7
 "collection_assignment.rs" = 10
-"context.rs" = 9
+"context.rs" = 8
 "dispatch.rs" = 16
 "emit_expr.rs" = 427
 "emit_hir_stmt.rs" = 5
@@ -89,10 +93,11 @@
 "loop_engine/counter.rs" = 76
 "loop_engine/mod.rs" = 22
 "loop_engine/ssa.rs" = 37
-"mod.rs" = 185
+"mod.rs" = 183
 "normalizer.rs" = 1
 "reclamation.rs" = 1
 "strategy.rs" = 4
 "tuple_values.rs" = 4
+"type_encoding.rs" = 3
 "types.rs" = 2
 "value_lowering.rs" = 8
