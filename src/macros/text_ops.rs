@@ -127,10 +127,12 @@ pub fn append(text: &mut String, content: &str) {
 // ── Binary Operations ──────────────────────────────────────────────────
 
 /// Get the path to the binary as a string.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn binary_path(bin_path: &Path) -> String {
     bin_path.to_string_lossy().to_string()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Get the file size of the binary.
 pub fn binary_size(bin_path: &Path) -> Result<u64, String> {
     bin_path
@@ -139,6 +141,7 @@ pub fn binary_size(bin_path: &Path) -> Result<u64, String> {
         .map(|m| m.len())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Read bytes from the binary at given offset and length.
 pub fn binary_read_bytes(bin_path: &Path, offset: u64, len: usize) -> Result<Vec<u8>, String> {
     use std::fs::File;
@@ -155,6 +158,7 @@ pub fn binary_read_bytes(bin_path: &Path, offset: u64, len: usize) -> Result<Vec
     Ok(buf)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Run an external command with {{path}} template substitution.
 pub fn binary_run(bin_path: &Path, cmd_template: &str) -> Result<(), String> {
     let cmd_str = cmd_template.replace("{{path}}", &binary_path(bin_path));

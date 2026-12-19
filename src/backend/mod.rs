@@ -1392,46 +1392,7 @@ pub fn collect_expr_identifiers(expr: &Expr, ids: &mut std::collections::HashSet
     }
 }
 
-/// Intent: Collect all identifiers assigned in a guarded statement body.
-pub fn collect_assigned_identifiers(body: &[Statement]) -> Vec<String> {
-    // 2026-10-18 (fixture campaign, BUGS.md): rebuilt on the exhaustive
-    // AST visitor. The hand-rolled predecessor walked only TOP-LEVEL
-    // bare-identifier assigns — writes inside `when` blocks, `foreach`
-    // bodies, and match arms were invisible to the causal graph (a phase
-    // machine performing its transition inside a `when` built a false
-    // "no convergence" cycle) and to the Rule 22 concurrency gate's
-    // write-disjointness check. Indexed stores (`arr[i] = v`) and field
-    // stores (`obj.f = v`) count as writes of the BASE name — that is
-    // what read-write overlap means.
-    fn written_name(target: &Expr, out: &mut Vec<String>) {
-        match target {
-            Expr::Identifier(name) => out.push(name.clone()),
-            Expr::Index(base, _) | Expr::Field(base, _) | Expr::Deref(base) => {
-                written_name(base, out);
-            }
-            _ => {}
-        }
-    }
-    let mut ids = Vec::new();
-    crate::ast::visit::walk_assign_targets(body, &mut |target| {
-        written_name(target, &mut ids);
-    });
-    ids
-}
-
-/// Intent: Collect all identifiers read by an expression/statement.
-pub fn collect_read_identifiers(body: &[Statement]) -> std::collections::HashSet<String> {
-    // 2026-10-18 (fixture campaign, BUGS.md): rebuilt on the exhaustive
-    // visitor — every statement form (the predecessor descended `when`
-    // blocks only and had no Foreach/Match arms).
-    let mut ids = std::collections::HashSet::new();
-    crate::ast::visit::walk_stmts(body, &mut |e| {
-        if let Expr::Identifier(name) = e {
-            ids.insert(name.clone());
-        }
-    });
-    ids
-}
+pub use crate::ast_helpers::{collect_assigned_identifiers, collect_read_identifiers};
 
 /// Intent: Detect pairs of transactions where post(A) implies pre(B),
 /// meaning they could be fused into a single atomic transaction.

@@ -1,0 +1,15 @@
+[package]
+name = "briev-playground-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 WITH LLVM-exception"
+description = "No-OS browser execution kernel for the Learn Briev playground (#289)"
+
+[lib]
+name = "briev_playground_kernel"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+briev-compiler = { path = "../.." }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

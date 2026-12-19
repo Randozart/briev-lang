@@ -22,14 +22,21 @@
 // 2026-07-15: Removed old PluginHook/PluginAction types. The new trait
 // exposes stage-specific methods that return Result<(), String>.
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod composite;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod entry_plugin;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod env_plugin;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod inline_frgn_plugin;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod intrinsics;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod loader;
 pub mod print_plugin;
 pub mod script_plugin;
+pub mod stage_block;
 
 use crate::ast::{StageKind, TopLevel};
 use crate::target::TargetConfig;
@@ -378,9 +385,13 @@ impl PluginManager {
             .collect();
         self.pending_schedule = Some(ScheduleEdits::default());
         let result = callbacks.into_iter().try_for_each(|plugin| {
+            // 2026-12-19 (#289 Slice 1): every plugin invocation consumes one
+            // macro-budget unit. Native builds default to unlimited (budget 0);
+            // the kernel installs a finite positive budget.
+            self.sandbox.consume(plugin.name())?;
             match plugin
                 .as_any()
-                .and_then(|p| p.downcast_ref::<loader::StageBlockPlugin>())
+                .and_then(|p| p.downcast_ref::<stage_block::StageBlockPlugin>())
             {
                 Some(block) => block.evaluate_body(program, universe, Some(self)),
                 None if stage == StageKind::Typed => {
@@ -430,6 +441,7 @@ impl PluginManager {
     /// Each path is written last-write-wins (BTreeMap iteration is sorted,
     /// so the order is deterministic); parent directories are created on
     /// demand. An empty staged set is a no-op, so the call is idempotent.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn publish_staged_artifacts(&mut self) -> Result<(), String> {
         for (path, content) in self.staged_artifacts.iter() {
             Self::publish_one_artifact(path, content)?;
@@ -440,6 +452,7 @@ impl PluginManager {
     /// Write one staged artifact to disk, creating parent directories on
     /// demand. 2026-12-01 (stage-validation plan S2): the per-file step of
     /// `publish_staged_artifacts`, kept flat so the loop stays a straight pass.
+    #[cfg(not(target_arch = "wasm32"))]
     fn publish_one_artifact(path: &str, content: &str) -> Result<(), String> {
         if let Some(parent) = std::path::Path::new(path).parent() {
             if !parent.as_os_str().is_empty() {

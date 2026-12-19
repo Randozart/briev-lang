@@ -5,7 +5,7 @@
 
 use crate::ast::{StageBlock, StageKind, TopLevel};
 use crate::plugin::PluginManager;
-use crate::plugin::loader::StageBlockPlugin;
+use crate::plugin::stage_block::StageBlockPlugin;
 
 /// Names of all registered plugins (for Stage$.List$).
 pub fn list_plugins(pm: &PluginManager) -> Vec<String> {

@@ -22,91 +22,167 @@
 // that is itself a compiler, interpreter, or similar tool that incorporates
 // or embeds the Work.
 
-pub mod accel_rt;
-pub mod address_resolver;
-pub mod annotator;
-pub mod assertion_verify;
-pub mod casting;
 pub use briev_verify::ast;
-pub mod abv_import;
-pub mod analysis;
-pub mod archive;
-pub mod backend;
-pub mod beast;
-pub mod beastpack;
-pub mod bounty;
-pub mod cache;
-pub mod config;
-pub mod config_resolver;
+pub use briev_verify::symbolic;
+
+// 2026-12-19 (#289 Slice 1): the browser kernel compiles only the shared
+// frontend + reference interpreter graph. Native compiler modules remain
+// unchanged behind `not(target_arch = "wasm32")`; the wasm shims below
+// point at the same shared source files for the few backend/dbriev helpers
+// the typechecker requires.
+pub mod ast_helpers;
+pub mod casting;
 pub mod config_tuning;
-pub mod conformance;
-pub mod dbriev;
-pub mod derive;
-pub mod desugarer;
 pub mod diagnostics;
-pub mod encoding_registry;
 pub mod errors;
-pub mod ffi;
-pub mod fuzz_checker;
-#[cfg(test)]
-pub mod fuzzing;
-pub mod glue;
-pub mod gpu_rt;
-pub mod hardware;
-pub mod hardware_validator;
-pub mod hir;
-pub(crate) mod import_names;
-pub mod import_resolver;
+pub mod host;
 pub mod interpreter;
 pub mod intrinsic_signatures;
-/// 2026-11-18: post-codegen verification of the emitted module.
-pub mod ir_verify;
 pub mod layout;
 pub mod lexer;
-pub mod library;
-pub mod lifetime;
-pub mod linkage;
-pub mod lsp;
-pub mod manifest;
-pub mod memory_spec;
+pub mod macros;
 pub mod meta_vocab;
-pub mod normalize_types;
-pub mod packages;
 pub mod parser;
-pub mod pipeline;
 pub mod plugin;
 pub mod proof_engine;
-pub mod protocol_verify;
-pub mod rbv;
-pub mod reactor;
-pub mod resolver;
-pub mod scheduler;
-pub mod signal_graph;
-pub mod ssr;
 pub mod target;
-pub mod test_engine;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod target_spec;
 pub mod type_universe;
+pub mod typechecker;
+pub mod vocab;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod analysis;
+#[cfg(target_arch = "wasm32")]
+#[path = "kernel/analysis_shim.rs"]
+pub mod analysis;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod backend;
+#[cfg(target_arch = "wasm32")]
+#[path = "kernel/backend_shim.rs"]
+pub mod backend;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dbriev;
+#[cfg(target_arch = "wasm32")]
+#[path = "kernel/dbriev_shim.rs"]
+pub mod dbriev;
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod fuzzing;
+
 /// 2026-11-10: grammar-aware well-typed program generation + semantic oracle.
 /// Always compiled under `cfg(test)`; the external `fuzz/` workspace enables
 /// the `fuzzing` feature to reach it. Kept out of the default build because it
 /// is test/fuzz support only.
 #[cfg(any(test, feature = "fuzzing"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod typed_program;
-pub mod vocab;
-pub mod web_publish;
-pub use briev_verify::symbolic;
-pub mod macros;
-pub mod target_spec;
-pub mod typechecker;
-pub mod view_compiler;
-pub mod watch;
-pub mod wrapper;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod abv_import;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod accel_rt;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod address_resolver;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod annotator;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod archive;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod assertion_verify;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod beast;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod beastpack;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bounty;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cache;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod config;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod config_resolver;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod conformance;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod derive;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod desugarer;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod doc;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod encoding_registry;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ffi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod fuzz_checker;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod glue;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod gpu_rt;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hardware;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hardware_validator;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hir;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod import_names;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod import_resolver;
+/// 2026-11-18: post-codegen verification of the emitted module.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ir_verify;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod library;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lifetime;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod linkage;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lsp;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod manifest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod memory_spec;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod mermaid;
-
+#[cfg(not(target_arch = "wasm32"))]
+pub mod normalize_types;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod optimizer;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod packages;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pipeline;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod protocol_verify;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod rbv;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod reactor;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod registry;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod resolver;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod scheduler;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod signal_graph;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ssr;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod test_engine;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod view_compiler;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod watch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod web_publish;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wrapper;
 
 /// 2026-10-06 (install story, folio): the base directory holding `lib/`
 /// (stdlib, runtime, targets). Resolved at RUNTIME so an installed compiler
@@ -118,6 +194,15 @@ pub mod registry;
 ///   4. `<exe>/../../` — the dev layout (`<repo>/target/{debug,release}/brievc`)
 ///   5. `CARGO_MANIFEST_DIR` (cargo test / cargo run)
 ///   6. `.`
+#[cfg(target_arch = "wasm32")]
+pub fn resource_root() -> std::path::PathBuf {
+    // The browser kernel carries only compiled-in config/resources; it has no
+    // filesystem resource tree to discover. Native builds keep the existing
+    // executable/env lookup below.
+    std::path::PathBuf::from(".")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn resource_root() -> std::path::PathBuf {
     use std::path::PathBuf;
     let configured_root = |key| {
@@ -137,6 +222,7 @@ pub fn resource_root() -> std::path::PathBuf {
 
 /// 2026-11-29: both policy and module lookup must identify a Briev resource
 /// tree. An operating-system lib directory alone is not a development tree.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn executable_resource_root() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;

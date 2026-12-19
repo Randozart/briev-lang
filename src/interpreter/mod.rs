@@ -28,11 +28,24 @@ mod cells;
 mod eval;
 mod ffi;
 mod intrinsics;
+mod limits;
 
 pub use cells::*;
 pub use eval::*;
 pub use ffi::*;
 pub use intrinsics::*;
+pub use limits::*;
+
+/// 2026-12-19 (#289 Slice 1): `Print#` and the interpreter print macros route
+/// through the active `OutputSink`. Native runs keep stdout; the browser
+/// kernel installs a bounded strict-UTF-8 sink.
+pub(crate) fn emit_output_text(text: &str) -> Result<(), RuntimeError> {
+    crate::host::with_output_sink(|sink| sink.write_text(text)).map_err(RuntimeError::HeapError)
+}
+
+pub(crate) fn emit_output_bytes(bytes: &[u8]) -> Result<(), RuntimeError> {
+    crate::host::with_output_sink(|sink| sink.write_bytes(bytes)).map_err(RuntimeError::HeapError)
+}
 
 use crate::ast::*;
 use std::cell::RefCell;
@@ -482,6 +495,8 @@ impl Interpreter {
     /// argument values. Binds parameters, executes body, returns result.
     /// Saves and restores any state keys that overlap with parameter names.
     pub fn call_function(&mut self, name: &str, args: &[Value]) -> Result<Value, RuntimeError> {
+        charge_fuel()?;
+        let _call_depth = enter_call()?;
         let defn = self
             .lookup_function(name)
             .cloned()
@@ -569,6 +584,7 @@ impl Interpreter {
     }
 
     pub fn exec_stmt(&mut self, stmt: &Statement) -> Result<Value, RuntimeError> {
+        charge_fuel()?;
         // 2026-08-09 (init kind, Phase 2): an `init` is seeded once and
         // immutable — a write to one at runtime is a reference violation
         // (the typechecker rejects it statically; this is the defensive

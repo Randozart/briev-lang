@@ -6,7 +6,8 @@
 use crate::ast::*;
 use crate::errors::RuntimeError;
 use crate::interpreter::{
-    Atom, Value, VirtualHeap, bool_to_bits, execute_intrinsic, f64_to_bits, i64_to_bits, zero_bits,
+    Atom, Value, VirtualHeap, bool_to_bits, charge_fuel, emit_output_bytes, emit_output_text,
+    enter_call, execute_intrinsic, f64_to_bits, i64_to_bits, zero_bits,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -29,6 +30,7 @@ pub fn eval_expr(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
+    charge_fuel()?;
     let mut value = match expr {
         // ── Literals ────────────────────────────────────────────
         Expr::Decimal(n) => Ok(i64_to_bits(*n)),
@@ -721,6 +723,8 @@ fn eval_call(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
+    charge_fuel()?;
+    let _call_depth = enter_call()?;
     let evaluated: Vec<Value> = args
         .iter()
         .map(|a| eval_expr(a, heap, bindings, functions))
@@ -884,6 +888,13 @@ fn call_user_fn(
     if fn_def.parameters.len() != args.len() {
         return None;
     }
+    if let Err(error) = charge_fuel() {
+        return Some(Err(error));
+    }
+    let _call_depth = match enter_call() {
+        Ok(guard) => guard,
+        Err(error) => return Some(Err(error)),
+    };
     let mut local: HashMap<String, Value> = bindings.clone();
     // 2026-11-19 (issue #137): declared-width coercion at param binding and
     // at the returned value (same as the Expr::Call path above).
@@ -1740,6 +1751,8 @@ fn dispatch_method_value(
     heap: &mut VirtualHeap,
     scope: &mut EvalScope,
 ) -> Result<Value, RuntimeError> {
+    charge_fuel()?;
+    let _call_depth = enter_call()?;
     if name.ends_with('#') {
         let mut all = vec![recv_val];
         all.extend(arg_vals);
@@ -2339,12 +2352,16 @@ fn eval_intercept(
         "print" | "println" => eval_print_macro(name, &full_args, heap, bindings, functions),
         "get_env" => {
             let key = eval_string_arg(&full_args, heap, bindings, functions)?;
-            let val = std::env::var(&key).unwrap_or_default();
+            let val = crate::host::with_host(|host| host.env_get(&key))
+                .map_err(RuntimeError::Host)?
+                .unwrap_or_default();
             Ok(Value::bits(val.into_bytes()))
         }
         "get_env_int" => {
             let key = eval_string_arg(&full_args, heap, bindings, functions)?;
-            let val = std::env::var(&key).unwrap_or_default();
+            let val = crate::host::with_host(|host| host.env_get(&key))
+                .map_err(RuntimeError::Host)?
+                .unwrap_or_default();
             Ok(i64_to_bits(val.parse::<i64>().unwrap_or(0)))
         }
         // Deprecated PascalCase names — rejected by the typechecker with a
@@ -2398,7 +2415,7 @@ fn eval_print_macro(
             .collect::<Result<Vec<_>, _>>()?;
         for part in parts {
             match part {
-                FmtPart::Literal(segment) => print!("{}", String::from_utf8_lossy(&segment)),
+                FmtPart::Literal(segment) => emit_output_bytes(&segment)?,
                 FmtPart::Argument(index) => print_value(&values[index], heap)?,
             }
         }
@@ -2419,23 +2436,13 @@ fn eval_print_macro(
 /// cast to Int is what yields 1/0), matching `print_bool`.
 fn print_value(value: &Value, heap: &mut VirtualHeap) -> Result<(), RuntimeError> {
     match value {
-        Value::Atom(Atom::Float(f)) => {
-            print!("{}", f);
-        }
+        Value::Atom(Atom::Float(f)) => emit_output_text(&f.to_string())?,
         // 2026-11-19 (issue #137): a Float32 prints its f32 value (the
         // backend formats the narrowed storage, not a re-widened f64).
-        Value::Atom(Atom::Float32(f)) => {
-            print!("{}", f);
-        }
-        Value::Atom(Atom::Int(n)) => {
-            print!("{}", n);
-        }
-        Value::Atom(Atom::Bool(b)) => {
-            print!("{}", if *b { "true" } else { "false" });
-        }
-        Value::Atom(Atom::Char(c)) => {
-            print!("{}", c);
-        }
+        Value::Atom(Atom::Float32(f)) => emit_output_text(&f.to_string())?,
+        Value::Atom(Atom::Int(n)) => emit_output_text(&n.to_string())?,
+        Value::Atom(Atom::Bool(b)) => emit_output_text(if *b { "true" } else { "false" })?,
+        Value::Atom(Atom::Char(c)) => emit_output_text(&c.to_string())?,
         Value::Bits(bytes) => {
             execute_intrinsic("Print#", &[Value::Bits(bytes.clone())], heap)?;
         }
@@ -3258,6 +3265,7 @@ pub fn eval_statement(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
+    charge_fuel()?;
     match stmt {
         // 2026-08-22 (Phase 8): yield; is a no-op in the eager reference
         // scheduler — the concurrent scheduler's future suspension point.

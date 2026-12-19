@@ -5,7 +5,8 @@
 
 use crate::errors::RuntimeError;
 use crate::interpreter::{
-    Atom, Value, VirtualHeap, bool_to_bits, f64_to_bits, i64_to_bits, zero_bits,
+    Atom, Value, VirtualHeap, bool_to_bits, emit_output_bytes, emit_output_text, f64_to_bits,
+    i64_to_bits, zero_bits,
 };
 
 // 2026-07-15: SysCall# abstract op → syscall number mapping.
@@ -67,7 +68,7 @@ pub fn execute_intrinsic(
     heap: &mut VirtualHeap,
 ) -> Result<Value, RuntimeError> {
     match name {
-        "Spawn#" | "SpawnWithOutput#" => execute_shell_spawn(name, args, heap),
+        "Spawn#" | "SpawnWithOutput#" => execute_shell_spawn_host(name, args, heap),
         // 2026-08-12 (Iterable protocol): `CharCount#(s)` — the UTF8 CHAR
         // count of a String (a computed property, so an intrinsic; `::Length`
         // is the stored byte count).
@@ -496,19 +497,22 @@ pub fn execute_intrinsic(
         // Load#/Store#) run in both engines (Rule 5: the interpreter is
         // the reference). Args# returns the array base as an address,
         // matching the backend's @__briev_argv global load.
-        "Argc#" => Ok(Value::Atom(Atom::Int(std::env::args().len() as i64))),
-        "Args#" => c_string_array(std::env::args_os(), heap),
+        "Argc#" => {
+            let argv = crate::host::with_host(|host| host.args()).map_err(RuntimeError::Host)?;
+            Ok(Value::Atom(Atom::Int(argv.len() as i64)))
+        }
+        "Args#" => {
+            let argv = crate::host::with_host(|host| host.args()).map_err(RuntimeError::Host)?;
+            c_string_array(argv, heap)
+        }
         // 2026-12-15: the process stdlib calls get_env directly before checked
         // HIR. Give its existing environment walker the same KEY=VALUE array
         // in reference execution that the native entry point captures.
-        "Environ#" => c_string_array(
-            std::env::vars_os().map(|(mut key, value)| {
-                key.push("=");
-                key.push(value);
-                key
-            }),
-            heap,
-        ),
+        "Environ#" => {
+            let env =
+                crate::host::with_host(|host| host.environment()).map_err(RuntimeError::Host)?;
+            c_string_array(env, heap)
+        }
         "Load#" => execute_load(args, heap),
         "Store#" => {
             let addr = arg_as_i64(args, 0)? as u64;
@@ -643,13 +647,16 @@ pub fn execute_intrinsic(
             "GetLocalId#".to_string(),
         )),
         "AddressOf#" => {
+            require_host("filesystem", "AddressOf#")?;
             let id = arg_as_string(args, 0)?;
-            let addr = resolve_address_for_interp(&id);
+            let addr = crate::host::with_host(|host| host.resolve_address(&id))
+                .map_err(RuntimeError::Host)?;
             Ok(i64_to_bits(addr as i64))
         }
 
         // ── POSIX sysconf (observable) ────────────────────────────────
         "SysConf#" => {
+            require_host("syscall", "SysConf#")?;
             if args.is_empty() {
                 return Ok(i64_to_bits(0));
             }
@@ -675,8 +682,9 @@ pub fn execute_intrinsic(
                     }
                 }
             };
-            let result = unsafe { libc::sysconf(name as i32) };
-            Ok(i64_to_bits(result as i64))
+            let result =
+                crate::host::with_host(|host| host.sysconf(name)).map_err(RuntimeError::Host)?;
+            Ok(i64_to_bits(result))
         }
 
         // ── OS Syscall (observable) ───────────────────────────────────
@@ -685,6 +693,7 @@ pub fn execute_intrinsic(
         // The first arg is the syscall number (Int) or PascalCase abstract op
         // name (resolved to a number here).
         "SysCall#" => {
+            require_host("syscall", "SysCall#")?;
             if args.is_empty() {
                 return Ok(zero_bits(0));
             }
@@ -741,21 +750,13 @@ pub fn execute_intrinsic(
             let a4 = arg_val(4);
             let a5 = arg_val(5);
             let a6 = arg_val(6);
-            // 2026-12-14 (#4): infer the fixed argument from libc (c_int
-            // on Darwin, c_long on Linux). Keep variadic words explicit
-            // until the host supplies a typed syscall adapter.
-            let result = unsafe {
-                libc::syscall(
-                    sysno as _,
-                    a1 as libc::c_long,
-                    a2 as libc::c_long,
-                    a3 as libc::c_long,
-                    a4 as libc::c_long,
-                    a5 as libc::c_long,
-                    a6 as libc::c_long,
-                )
-            };
-            Ok(i64_to_bits(result as i64))
+            // 2026-12-19 (#289 Slice 1): the syscall itself is a host
+            // capability; the browser kernel's deny-all provider rejects it
+            // before any OS call can happen.
+            let result =
+                crate::host::with_host(|host| host.syscall(sysno, &[a1, a2, a3, a4, a5, a6]))
+                    .map_err(RuntimeError::Host)?;
+            Ok(i64_to_bits(result))
         }
 
         // ── Atomic operations (non-atomic in check mode) ──────────────
@@ -928,21 +929,27 @@ pub fn execute_intrinsic(
         // ── Dynamic linker intrinsics (observable) ────────────────────
         // 2026-07-15: In check mode, call host libc functions.
         "DlOpen#" => {
-            let path_ptr = arg_as_i64(args, 0)? as *const libc::c_char;
-            let flags = arg_as_i64(args, 1)? as libc::c_int;
-            let result = unsafe { libc::dlopen(path_ptr, flags) };
-            Ok(i64_to_bits(result as i64))
+            require_host("dynamic loader", "DlOpen#")?;
+            let path_ptr = arg_as_i64(args, 0)?;
+            let flags = arg_as_i64(args, 1)? as i32;
+            let result = crate::host::with_host(|host| host.dlopen(path_ptr, flags))
+                .map_err(RuntimeError::Host)?;
+            Ok(i64_to_bits(result))
         }
         "DlSym#" => {
-            let handle = arg_as_i64(args, 0)? as *mut libc::c_void;
-            let symbol_ptr = arg_as_i64(args, 1)? as *const libc::c_char;
-            let result = unsafe { libc::dlsym(handle, symbol_ptr) };
-            Ok(i64_to_bits(result as i64))
+            require_host("dynamic loader", "DlSym#")?;
+            let handle = arg_as_i64(args, 0)?;
+            let symbol_ptr = arg_as_i64(args, 1)?;
+            let result = crate::host::with_host(|host| host.dlsym(handle, symbol_ptr))
+                .map_err(RuntimeError::Host)?;
+            Ok(i64_to_bits(result))
         }
         "DlClose#" => {
-            let handle = arg_as_i64(args, 0)? as *mut libc::c_void;
-            let result = unsafe { libc::dlclose(handle) };
-            Ok(i64_to_bits(result as i64))
+            require_host("dynamic loader", "DlClose#")?;
+            let handle = arg_as_i64(args, 0)?;
+            let result =
+                crate::host::with_host(|host| host.dlclose(handle)).map_err(RuntimeError::Host)?;
+            Ok(i64_to_bits(result))
         }
 
         // ── Backtrace intrinsic (observable) ──────────────────────────
@@ -968,8 +975,11 @@ pub fn execute_intrinsic(
             }
         }
         "EnvGet#" => {
+            require_host("environment", "EnvGet#")?;
             let name = arg_as_string(args, 0)?;
-            let val = std::env::var(&name).unwrap_or_default();
+            let val = crate::host::with_host(|host| host.env_get(&name))
+                .map_err(RuntimeError::Host)?
+                .unwrap_or_default();
             let bytes = val.into_bytes();
             let len = bytes.len() as i64;
             let mut header = len.to_le_bytes().to_vec();
@@ -984,112 +994,58 @@ pub fn execute_intrinsic(
 
         // ── System query intrinsics (2026-07-25) ────────────────────────
         "SysQuery#" => {
+            require_host("sysquery", "SysQuery#")?;
             let query = arg_as_string(args, 0)?;
-            // Return the same format as eval_nav_call SysQuery$ does,
-            // but via the Value interface.
-            match query.as_str() {
-                "cpu.cores" => {
-                    let cores = std::thread::available_parallelism()
-                        .map(|n| n.get() as i64)
-                        .unwrap_or(1);
-                    Ok(i64_to_bits(cores))
-                }
-                "cpu.arch" => {
-                    let s = std::env::consts::ARCH.to_string();
-                    let bytes = s.into_bytes();
-                    let len = bytes.len() as i64;
-                    let mut header = len.to_le_bytes().to_vec();
-                    header.extend_from_slice(&bytes);
-                    let addr = heap.allocate(header.len());
-                    heap.write(addr as u64, &header).ok();
-                    Ok(i64_to_bits(addr as i64))
-                }
-                "os" => {
-                    let s = std::env::consts::OS.to_string();
-                    let bytes = s.into_bytes();
-                    let len = bytes.len() as i64;
-                    let mut header = len.to_le_bytes().to_vec();
-                    header.extend_from_slice(&bytes);
-                    let addr = heap.allocate(header.len());
-                    heap.write(addr as u64, &header).ok();
-                    Ok(i64_to_bits(addr as i64))
-                }
-                _ => Ok(i64_to_bits(0)),
+            // Preserve the historical interpreter subset (cpu.cores/cpu.arch/os)
+            // for native parity; the macro form and host seam still expose the
+            // full query set. Unknown queries returned 0 on this path before.
+            if !matches!(query.as_str(), "cpu.cores" | "cpu.arch" | "os") {
+                return Ok(i64_to_bits(0));
+            }
+            let value = match crate::host::with_host(|host| host.sys_query(&query)) {
+                Ok(value) => value,
+                Err(error) if error.is_denied() => return Err(RuntimeError::Host(error)),
+                Err(_) => return Ok(i64_to_bits(0)),
+            };
+            match value {
+                crate::host::SysQueryValue::Int(value) => Ok(i64_to_bits(value)),
+                crate::host::SysQueryValue::Str(text) => encode_runtime_string(&text, heap),
             }
         }
         "TimeNow#" => {
-            let ts = std::process::Command::new("git")
-                .args(["log", "-1", "--format=%ct"])
-                .output()
-                .ok()
-                .and_then(|o| {
-                    if o.status.success() {
-                        String::from_utf8_lossy(&o.stdout)
-                            .trim()
-                            .parse::<i64>()
-                            .ok()
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or_else(|| {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs() as i64
-                });
+            require_host("clock", "TimeNow#")?;
+            let ts = crate::host::with_host(|host| host.now_unix_seconds())
+                .map_err(RuntimeError::Host)?;
             Ok(i64_to_bits(ts))
         }
 
         // ── External I/O intrinsics (observable, 2026-07-25) ────────────
         "HttpFetch#" => {
+            require_host("network", "HttpFetch#")?;
             let url = arg_as_string(args, 0)?;
-            let resp = ureq::get(&url)
-                .call()
-                .map_err(|e| RuntimeError::HeapError(format!("HttpFetch#: {}", e)))?;
-            let body = resp
-                .into_string()
-                .map_err(|e| RuntimeError::HeapError(format!("HttpFetch#: {}", e)))?;
-            let bytes = body.into_bytes();
-            let len = bytes.len() as i64;
-            let mut header = len.to_le_bytes().to_vec();
-            header.extend_from_slice(&bytes);
-            let addr = heap.allocate(header.len());
-            if heap.write(addr as u64, &header).is_ok() {
-                Ok(i64_to_bits(addr as i64))
-            } else {
-                Ok(i64_to_bits(0))
-            }
+            let body =
+                crate::host::with_host(|host| host.http_get(&url)).map_err(RuntimeError::Host)?;
+            encode_runtime_string(&body, heap)
         }
         "ShellCmd#" => {
+            require_host("process", "ShellCmd#")?;
             let cmd = arg_as_string(args, 0)?;
             let cmd_args: Vec<String> = args[1..]
                 .iter()
                 .filter_map(|a| a.as_i64())
                 .map(|n| n.to_string())
                 .collect();
-            let output = std::process::Command::new(&cmd)
-                .args(&cmd_args)
-                .output()
-                .map_err(|e| RuntimeError::HeapError(format!("ShellCmd#: {}", e)))?;
-            if !output.status.success() {
+            let output = crate::host::with_host(|host| host.run_command(&cmd, &cmd_args))
+                .map_err(RuntimeError::Host)?;
+            if !output.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(RuntimeError::HeapError(format!(
                     "ShellCmd#: '{}' failed: {}",
                     cmd, stderr
                 )));
             }
-            let body = String::from_utf8_lossy(&output.stdout).to_string();
-            let bytes = body.into_bytes();
-            let len = bytes.len() as i64;
-            let mut header = len.to_le_bytes().to_vec();
-            header.extend_from_slice(&bytes);
-            let addr = heap.allocate(header.len());
-            if heap.write(addr as u64, &header).is_ok() {
-                Ok(i64_to_bits(addr as i64))
-            } else {
-                Ok(i64_to_bits(0))
-            }
+            let body = String::from_utf8_lossy(&output.stdout);
+            encode_runtime_string(&body, heap)
         }
 
         // ── Print intrinsics (observable) ──────────────────────────────
@@ -1103,21 +1059,11 @@ pub fn execute_intrinsic(
             // dispatch. Bool prints true/false (natural); Char prints the
             // character; an explicit cast to Int is what yields 1/0.
             match args.get(0).cloned().unwrap_or(Value::Void) {
-                Value::Atom(Atom::Float(f)) => {
-                    print!("{}", f);
-                }
-                Value::Bits(bytes) => {
-                    print!("{}", String::from_utf8_lossy(&bytes));
-                }
-                Value::Atom(Atom::Int(n)) => {
-                    print!("{}", n);
-                }
-                Value::Atom(Atom::Bool(b)) => {
-                    print!("{}", if b { "true" } else { "false" });
-                }
-                Value::Atom(Atom::Char(c)) => {
-                    print!("{}", c);
-                }
+                Value::Atom(Atom::Float(f)) => emit_output_text(&f.to_string())?,
+                Value::Bits(bytes) => emit_output_bytes(&bytes)?,
+                Value::Atom(Atom::Int(n)) => emit_output_text(&n.to_string())?,
+                Value::Atom(Atom::Bool(b)) => emit_output_text(if b { "true" } else { "false" })?,
+                Value::Atom(Atom::Char(c)) => emit_output_text(&c.to_string())?,
                 Value::Void => {}
                 _ => {}
             }
@@ -1278,15 +1224,14 @@ fn arg_as_f64(args: &[Value], index: usize) -> Result<f64, RuntimeError> {
 /// Materialize the null-terminated string and pointer arrays used by host
 /// entry intrinsics. The shared Briev walkers consume 64-bit addresses.
 fn c_string_array(
-    values: impl IntoIterator<Item = std::ffi::OsString>,
+    values: impl IntoIterator<Item = Vec<u8>>,
     heap: &mut VirtualHeap,
 ) -> Result<Value, RuntimeError> {
     let mut pointers = Vec::new();
-    for value in values {
-        let bytes = value.as_encoded_bytes();
+    for bytes in values {
         let address = heap.allocate(bytes.len() + 1);
         // allocate zero-fills the trailing byte.
-        heap.write(address, bytes)
+        heap.write(address, &bytes)
             .map_err(RuntimeError::HeapError)?;
         pointers.extend_from_slice(&address.to_le_bytes());
     }
@@ -1297,16 +1242,15 @@ fn c_string_array(
     Ok(i64_to_bits(base as i64))
 }
 
-/// 2026-11-19: reference semantics for the shell-string process intrinsics.
-/// Match system/popen: inherited stdin/stderr, stdout inherited or captured,
-/// decoded exit status (-1 for a signal/start failure), capture independent of
-/// exit status. A C command ends at its first NUL; captured bytes do not.
-fn execute_shell_spawn(
+/// 2026-12-19 (#289 Slice 1): reference shell-string execution delegates to
+/// the host capability provider. The native provider preserves the historical
+/// `/bin/sh -c` semantics; the browser kernel rejects the call at the seam.
+fn execute_shell_spawn_host(
     name: &str,
     args: &[Value],
     heap: &VirtualHeap,
 ) -> Result<Value, RuntimeError> {
-    use std::process::{Command, Stdio};
+    require_host("process", name)?;
     let command = args
         .first()
         .and_then(|value| value.string_bytes(heap))
@@ -1314,31 +1258,19 @@ fn execute_shell_spawn(
             expected: "String command".into(),
             found: format!("{:?}", args.first()),
         })?;
-    let command = command.split(|byte| *byte == 0).next().unwrap_or_default();
-    let mut child = Command::new("/bin/sh");
-    child.arg("-c");
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        child.arg(std::ffi::OsStr::from_bytes(command));
+    let capture = name == "SpawnWithOutput#";
+    let output = crate::host::with_host(|host| host.shell_spawn(&command, capture))
+        .map_err(RuntimeError::Host)?;
+    if capture {
+        Ok(Value::bits(output.stdout))
+    } else {
+        Ok(Value::int(i64::from(output.code.unwrap_or(-1))))
     }
-    #[cfg(not(unix))]
-    child.arg(String::from_utf8_lossy(command).as_ref());
-    child.stdin(Stdio::inherit()).stderr(Stdio::inherit());
-    if name == "Spawn#" {
-        let code = child
-            .stdout(Stdio::inherit())
-            .status()
-            .ok()
-            .and_then(|status| status.code())
-            .unwrap_or(-1);
-        return Ok(Value::int(i64::from(code)));
-    }
-    let bytes = child
-        .output()
-        .map(|output| output.stdout)
-        .unwrap_or_default();
-    Ok(Value::bits(bytes))
+}
+
+fn require_host(capability: &'static str, operation: &str) -> Result<(), RuntimeError> {
+    crate::host::with_host(|host| host.check_capability(capability, operation))
+        .map_err(RuntimeError::Host)
 }
 
 fn arg_as_string(args: &[Value], index: usize) -> Result<String, RuntimeError> {
@@ -1351,11 +1283,15 @@ fn arg_as_string(args: &[Value], index: usize) -> Result<String, RuntimeError> {
     }
 }
 
-/// 2026-07-15: Resolve a named address to its numeric value.
-/// Delegates to the shared address_resolver module used by both
-/// the interpreter and LLVM backend.
-fn resolve_address_for_interp(id: &str) -> u64 {
-    crate::address_resolver::resolve_address(id)
+/// Encode a host-returned UTF-8 string with the interpreter's `[len][bytes]`
+/// heap representation, matching `ToString#` and the old host intrinsics.
+fn encode_runtime_string(text: &str, heap: &mut VirtualHeap) -> Result<Value, RuntimeError> {
+    let bytes = text.as_bytes();
+    let mut header = (bytes.len() as i64).to_le_bytes().to_vec();
+    header.extend_from_slice(bytes);
+    let addr = heap.allocate(header.len());
+    heap.write(addr, &header).map_err(RuntimeError::HeapError)?;
+    Ok(i64_to_bits(addr as i64))
 }
 
 #[cfg(test)]

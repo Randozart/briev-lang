@@ -31,6 +31,15 @@ fn build_pass(briefc: &Path, bv: &str, out_root: &Path) -> Option<PathBuf> {
 }
 
 fn main() {
+    // 2026-12-19 (#289 Slice 1): the browser kernel target is no-OS and has
+    // no host C toolchain, GPU runtime, or dynamic loader. Skip the native
+    // briefc/gpu-rt bootstrap entirely so the wasm artifact has zero host
+    // imports and no non-wasm archive members.
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        println!("cargo:rustc-env=BRIV_COMPILER_IN_BRIV_SO=");
+        println!("cargo:rustc-env=BRIV_COMPILER_IN_BRIV_SOA_SO=");
+        return;
+    }
     let manifest =
         std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let out_root = Path::new(&manifest).join("target").join("compiler-in-briv");
