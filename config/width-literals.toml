@@ -69,6 +69,9 @@
 # `ptr_int_ty` and names the fixed slice/GEP spellings; counts dropped
 # emit_expr 433 -> 427, emit_stmt 76 -> 67, emit_toplevel 295 -> 294,
 # loop_engine/counter 84 -> 76 without raising any budget.
+# 2026-12-18 (#309/#310): numeric element stores and smart Load#/PtrAdd#
+# lowering derive pointer widths through `ptr_int_ty` and helpers instead of
+# literal i64 spellings; intrinsics drops 180 -> 176 (ratchet lowered).
 
 [files]
 "builder.rs" = 14
@@ -81,7 +84,7 @@
 "emit_stmt.rs" = 67
 "emit_toplevel.rs" = 294
 "helpers.rs" = 131
-"intrinsics.rs" = 180
+"intrinsics.rs" = 176
 "kernel.rs" = 15
 "loop_engine/counter.rs" = 76
 "loop_engine/mod.rs" = 22

@@ -2962,6 +2962,23 @@ fn check_raw_access_width(name: &str, args: &[Expr]) -> Result<(), TypeError> {
     })
 }
 
+/// 2026-12-18 (#310): the smart `Load#` result type. One typed-pointer
+/// argument returns its pointee; raw `Int`, raw-rooted `PtrAdd#`, and every
+/// explicit-width call stay on the unsigned-integer byte-load result.
+fn load_intrinsic_result_type(
+    args: &[Expr],
+    ctx: &mut TypecheckContext,
+) -> Result<Type, TypeError> {
+    if args.len() != 1 {
+        return Ok(Type::int());
+    }
+    let first_ty = infer_type_only(&args[0], ctx)?;
+    Ok(match &first_ty {
+        Type::Ptr(inner) | Type::PtrConst(inner) => (**inner).clone(),
+        _ => Type::int(),
+    })
+}
+
 /// Type-check an intrinsic call against its signature.
 fn infer_intrinsic_call(
     sig: &Signature,
@@ -3128,6 +3145,8 @@ fn infer_intrinsic_call(
     if sig.name == "Asm#" {
         check_asm_clobber_arg(args)?;
     }
+    // 2026-12-18 (#310): smart typed-pointer result; helper owns raw fallback.
+    if sig.name == "Load#" { return load_intrinsic_result_type(args, ctx); }
     // 2026-07-15: ReturnKind replaces return_type: Option<Type>
     Ok(match &sig.return_kind {
         ReturnKind::Native("Int") => Type::int(),
@@ -16381,5 +16400,68 @@ mod wait_condition_tests {
             ),
             other => panic!("wait must stay a wait after substitution, got {other:?}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod smart_load_typecheck_tests {
+    use super::*;
+
+    fn check(src: &str) -> Result<(), Vec<TypeError>> {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let mut p = crate::parser::Parser::new(tokens, src);
+        let mut items = p.parse_program().unwrap();
+        let universe = crate::type_universe::TypeUniverse::new();
+        check_program(&mut items, &universe)
+    }
+
+    /// 2026-12-18 (#310): one-argument `Load#` over a typed pointer returns
+    /// the pointee; raw Int addresses, raw-rooted PtrAdd#, and explicit-width
+    /// calls keep the unsigned-integer `Int` result.
+    #[test]
+    fn load_is_smart_for_typed_pointers_and_raw_for_int_and_width() {
+        let src = r#"
+defn a(p: Ptr<Float>) -> Float { term Load#(p); };
+defn b(p: Ptr<const Float>) -> Float { term Load#(p); };
+defn c(p: Ptr<Float>) -> Float { term Load#(PtrAdd#(p, 1)); };
+defn d(p: Ptr<Float>) -> Int { term Load#(p, 8); };
+defn e(addr: Int) -> Int { term Load#(addr); };
+defn f(addr: Int) -> Int { term Load#(PtrAdd#(addr, 8)); };
+"#;
+        check(src).expect("typed/raw Load# shapes must typecheck");
+    }
+
+    /// Negative controls: the smart typed result really is the pointee type,
+    /// and explicit width really returns Int (neither silently coincides with
+    /// the other declaration).
+    #[test]
+    fn load_result_type_must_match_the_declared_use() {
+        let typed_as_int = r#"
+defn bad(p: Ptr<Float>) -> Int { term Load#(p); };
+"#;
+        let error = check(typed_as_int).expect_err("typed Load# returns Float");
+        let text = error
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Int") && text.contains("Float"),
+            "expected an Int/Float term mismatch, got {text}"
+        );
+
+        let width_as_float = r#"
+defn bad(p: Ptr<Float>) -> Float { term Load#(p, 8); };
+"#;
+        let error = check(width_as_float).expect_err("explicit-width Load# stays Int");
+        let text = error
+            .iter()
+            .map(|e| e.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("Int") && text.contains("Float"),
+            "expected an Int/Float term mismatch, got {text}"
+        );
     }
 }

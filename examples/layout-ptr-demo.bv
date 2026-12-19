@@ -11,7 +11,7 @@ let word_ptr: Ptr<Bit<16>> = 0x4000 as Ptr<Bit<16>>;
 let qword_ptr: Ptr<Bit<64>> = 0x4000 as Ptr<Bit<64>>;
 
 defn read_byte(addr: Ptr<Bit<8>>) -> Int {
-    term Load#(addr);
+    term Load#(addr) as Int;
 };
 
 defn write_byte(addr: Ptr<Bit<8>>, val: Int) -> Bool {

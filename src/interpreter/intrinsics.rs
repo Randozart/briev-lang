@@ -38,6 +38,28 @@ fn host_syscall_section(table: &toml::Value) -> Option<&str> {
     table.get("lookup")?.get(std::env::consts::ARCH)?.as_str()
 }
 
+/// 2026-12-18 (#310): Load# reference semantics. A one-argument typed
+/// pointer place reads its pointee value; raw heap addresses and explicit-
+/// width calls keep the unsigned byte-load path.
+fn execute_load(args: &[Value], heap: &mut VirtualHeap) -> Result<Value, RuntimeError> {
+    if args.len() == 1 {
+        if let Some(pointer @ Value::Pointer { .. }) = args.first() {
+            return crate::interpreter::read_pointer(pointer, 0);
+        }
+    }
+    let addr = arg_as_i64(args, 0)? as u64;
+    let bytes = raw_access_bytes(args, 1)?;
+    let data = heap
+        .read(addr, bytes)
+        .ok_or_else(|| RuntimeError::HeapError("Load# read failed".into()))?;
+    let mut buf = data.to_vec();
+    buf.resize(8, 0);
+    let val = i64::from_le_bytes([
+        buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+    ]);
+    Ok(i64_to_bits(val))
+}
+
 /// Execute a named intrinsic with the given evaluated arguments.
 pub fn execute_intrinsic(
     name: &str,
@@ -487,19 +509,7 @@ pub fn execute_intrinsic(
             }),
             heap,
         ),
-        "Load#" => {
-            let addr = arg_as_i64(args, 0)? as u64;
-            let bytes = raw_access_bytes(args, 1)?;
-            let data = heap
-                .read(addr, bytes)
-                .ok_or_else(|| RuntimeError::HeapError("Load# read failed".into()))?;
-            let mut buf = data.to_vec();
-            buf.resize(8, 0);
-            let val = i64::from_le_bytes([
-                buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
-            ]);
-            Ok(i64_to_bits(val))
-        }
+        "Load#" => execute_load(args, heap),
         "Store#" => {
             let addr = arg_as_i64(args, 0)? as u64;
             let val = arg_as_i64(args, 1)?;
@@ -1928,5 +1938,39 @@ mod division_semantics_tests {
             exec_div(&[Value::int(1), Value::int(0)]),
             Err(RuntimeError::DivisionByZero)
         ));
+    }
+}
+
+#[cfg(test)]
+mod smart_load_interpreter_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// 2026-12-18 (#310): one-argument Load# over a live typed pointer place
+    /// reads the pointee value, mirroring the LLVM typed-load path. An
+    /// explicit-width call keeps the raw byte-load branch.
+    #[test]
+    fn smart_load_reads_pointer_place_and_width_stays_raw() {
+        let cell = Rc::new(RefCell::new(Value::float(2.5)));
+        let pointer = Value::Pointer {
+            cell,
+            indices: Vec::new(),
+            len: None,
+            readonly: false,
+        };
+        let mut heap = VirtualHeap::new();
+        let loaded = execute_intrinsic("Load#", &[pointer], &mut heap).unwrap();
+        assert_eq!(loaded.as_f64(), Some(2.5));
+
+        let raw = heap.allocate(8);
+        heap.write(raw, &345_i64.to_le_bytes()).unwrap();
+        let explicit = execute_intrinsic(
+            "Load#",
+            &[i64_to_bits(raw as i64), i64_to_bits(8)],
+            &mut heap,
+        )
+        .unwrap();
+        assert_eq!(explicit.as_i64(), Some(345));
     }
 }

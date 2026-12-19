@@ -1202,14 +1202,14 @@ fn emit_self_slot_array_store(
     if backend.emit_non_scalar_store(out, indent, (&gep, &inner, &elem_llvm), val) {
         return true;
     }
-    let universe = backend.ctx.type_universe.clone();
-    let store_val = backend.ensure_typed_value(
+    let store_val = backend.coerce_scalar_store_value(
         out,
         indent,
-        &elem_llvm,
-        &val.name,
-        Some(val.ty.clone()),
-        universe.as_ref(),
+        super::helpers::ScalarStoreValue {
+            val,
+            want_ty: &inner,
+            slot_llvm_ty: &elem_llvm,
+        },
     );
     writeln!(
         out,
@@ -1272,14 +1272,14 @@ pub(super) fn emit_array_state_store(
     if backend.emit_non_scalar_store(out, indent, (&elem, &inner, &elem_llvm), &val) {
         return true;
     }
-    let universe = backend.ctx.type_universe.clone();
-    let store_val = backend.ensure_typed_value(
+    let store_val = backend.coerce_scalar_store_value(
         out,
         indent,
-        &elem_llvm,
-        &val.name,
-        Some(val.ty.clone()),
-        universe.as_ref(),
+        super::helpers::ScalarStoreValue {
+            val: &val,
+            want_ty: &inner,
+            slot_llvm_ty: &elem_llvm,
+        },
     );
     writeln!(
         out,
@@ -1720,10 +1720,19 @@ fn emit_arrow_store_local(
     name: &str,
     val: &TypedRegister,
 ) {
-    if let Some(reg) = backend.fun.let_bindings.get(name) {
+    if let Some(reg) = backend.fun.let_bindings.get(name).cloned() {
+        // 2026-12-18 (#309): the destination's declared type drives value
+        // semantics (Int -> Float is sitofp), not the RHS's emitted type.
+        let val = backend
+            .fun
+            .let_binding_types
+            .get(name)
+            .cloned()
+            .map(|ty| backend.coerce_register_value(out, indent, val, &ty))
+            .unwrap_or_else(|| val.clone());
         // 2026-08-18 (Phase D): same rebind rule as emit_arrow_store — a
         // value-register local rebinds (SSA); an alloca/param slot stores.
-        if is_persistent_slot(backend, reg) {
+        if is_persistent_slot(backend, &reg) {
             let store_ty = backend.llvm_type(&val.ty);
             writeln!(
                 out,
@@ -1749,18 +1758,21 @@ fn emit_arrow_store_local(
             .unwrap_or_else(|| "i64".to_string());
         // 2026-11-03 (Proof 3 condition 2): a state field outlives the
         // producing frame — own enum images before storing.
-        let slot_briev_ty = backend.ctx.field_briev_types.get(fidx).cloned();
-        let val = match slot_briev_ty.as_ref() {
-            Some(ty) => own_enum_for_state(backend, out, indent, ty, val),
-            None => val.clone(),
-        };
-        let store_val = backend.ensure_typed_value(
+        let target_ty = backend
+            .ctx
+            .field_briev_types
+            .get(fidx)
+            .cloned()
+            .unwrap_or_else(|| val.ty.clone());
+        let owned = own_enum_for_state(backend, out, indent, &target_ty, val);
+        let store_val = backend.coerce_scalar_store_value(
             out,
             indent,
-            &fty,
-            &val.name,
-            Some(val.ty.clone()),
-            backend.ctx.type_universe.clone().as_ref(),
+            super::helpers::ScalarStoreValue {
+                val: &owned,
+                want_ty: &target_ty,
+                slot_llvm_ty: &fty,
+            },
         );
         backend.emit_state_store_i64(out, indent, name, &store_val);
         return;
@@ -3298,14 +3310,14 @@ fn store_scalar_pointer_value(
         target.elem_llvm, target.ptr, target.offset
     )
     .ok();
-    let universe = backend.ctx.type_universe.clone();
-    let store_val = backend.ensure_typed_value(
+    let store_val = backend.coerce_scalar_store_value(
         out,
         indent,
-        &target.elem_llvm,
-        &val.name,
-        Some(val.ty.clone()),
-        universe.as_ref(),
+        super::helpers::ScalarStoreValue {
+            val,
+            want_ty: &target.pointee,
+            slot_llvm_ty: &target.elem_llvm,
+        },
     );
     let vol_prefix = if target.volatile { "volatile " } else { "" };
     writeln!(
@@ -3392,8 +3404,33 @@ pub(crate) fn emit_pointer_deref_store(
     ptr_reg: &TypedRegister,
     val: &TypedRegister,
 ) {
-    let store_ty = backend.llvm_type(&val.ty);
     let store_ptr = backend.canonical_ptr(out, indent, &ptr_reg.name);
+    // 2026-12-18 (#309): a declared scalar pointee drives value semantics.
+    // The old store used the RHS's emitted type, so `*p = base + i` into
+    // Ptr<Float> stored i64 bits rather than converting with sitofp.
+    if let Type::Ptr(inner) | Type::PtrConst(inner) = &ptr_reg.ty {
+        if scalar_pointee(backend, inner) {
+            let pointee = (**inner).clone();
+            let store_ty = backend.llvm_type(&pointee);
+            let store_val = backend.coerce_scalar_store_value(
+                out,
+                indent,
+                super::helpers::ScalarStoreValue {
+                    val,
+                    want_ty: &pointee,
+                    slot_llvm_ty: &store_ty,
+                },
+            );
+            writeln!(
+                out,
+                "{}store {} {}, ptr {}",
+                indent, store_ty, store_val, store_ptr
+            )
+            .ok();
+            return;
+        }
+    }
+    let store_ty = backend.llvm_type(&val.ty);
     writeln!(
         out,
         "{}store {} {}, ptr {}",
@@ -3739,13 +3776,14 @@ pub(crate) fn emit_assign_statement(
                     } else {
                         backend.llvm_type(&slot_ty)
                     };
-                    let store_val = backend.ensure_typed_value(
+                    let store_val = backend.coerce_scalar_store_value(
                         out,
                         indent,
-                        &llvm_ty,
-                        &val.name,
-                        Some(val.ty.clone()),
-                        backend.ctx.type_universe.clone().as_ref(),
+                        super::helpers::ScalarStoreValue {
+                            val: &val,
+                            want_ty: &slot_ty,
+                            slot_llvm_ty: &llvm_ty,
+                        },
                     );
                     writeln!(
                         out,
@@ -3786,7 +3824,17 @@ pub(crate) fn emit_assign_statement(
             if !shadowed_by_local && backend.ctx.plain_lets.contains(name) {
                 // 2026-11-03 (Proof 3 condition 2): plain globals are
                 // longer-lived than the producing frame — own the image.
-                let owned = own_enum_for_state(backend, out, indent, &val.ty.clone(), &val);
+                let target_ty = backend
+                    .ctx
+                    .plain_global_types
+                    .get(name)
+                    .map(|(ty, _)| ty.clone())
+                    .unwrap_or_else(Type::int);
+                let owned = own_enum_for_state(backend, out, indent, &target_ty, &val);
+                // 2026-12-18 (#309): convert to the declared global's value
+                // domain before the storage/ABI boundary. The old raw store
+                // emitted `store float` of an i64 register for `x = n + 1`.
+                let owned = backend.coerce_register_value(out, indent, &owned, &target_ty);
                 backend.emit_state_store_i64(out, indent, name, &owned.name.clone());
                 // 2026-12-15 (#255): as for a reactor field, an emitted
                 // store commits the value to memory. This assignment's SSA
@@ -3833,13 +3881,14 @@ pub(crate) fn emit_assign_statement(
                     .get(fidx)
                     .cloned()
                     .unwrap_or_else(|| "i64".to_string());
-                let store_val = backend.ensure_typed_value(
+                let store_val = backend.coerce_scalar_store_value(
                     out,
                     indent,
-                    &fty,
-                    &val.name,
-                    Some(val.ty.clone()),
-                    backend.ctx.type_universe.clone().as_ref(),
+                    super::helpers::ScalarStoreValue {
+                        val: &val,
+                        want_ty: &field_briev_ty,
+                        slot_llvm_ty: &fty,
+                    },
                 );
                 backend.emit_state_store_i64(out, indent, name, &store_val);
                 // NOTE: do NOT insert into last_val_temps here —
@@ -4027,14 +4076,14 @@ pub(crate) fn emit_assign_statement(
                             ty: Type::void(),
                         };
                     }
-                    let universe = backend.ctx.type_universe.clone();
-                    let store_val = backend.ensure_typed_value(
+                    let store_val = backend.coerce_scalar_store_value(
                         out,
                         indent,
-                        &inner_llvm,
-                        &val.name,
-                        Some(val.ty.clone()),
-                        universe.as_ref(),
+                        super::helpers::ScalarStoreValue {
+                            val: &val,
+                            want_ty: inner,
+                            slot_llvm_ty: &inner_llvm,
+                        },
                     );
                     writeln!(
                         out,
@@ -4092,13 +4141,14 @@ pub(crate) fn emit_assign_statement(
                             let ptr = backend.pointer_from_handle(out, indent, &handle);
                             writeln!(out, "{}store ptr {}, ptr {}", indent, ptr, gep).ok();
                         } else {
-                            let store_val = backend.ensure_typed_value(
+                            let store_val = backend.coerce_scalar_store_value(
                                 out,
                                 indent,
-                                &llvm_ty,
-                                &val.name,
-                                Some(val.ty.clone()),
-                                backend.ctx.type_universe.clone().as_ref(),
+                                super::helpers::ScalarStoreValue {
+                                    val: &val,
+                                    want_ty: &field_ty,
+                                    slot_llvm_ty: &llvm_ty,
+                                },
                             );
                             writeln!(
                                 out,
@@ -4261,13 +4311,14 @@ pub(crate) fn emit_assign_statement(
                     let ptr = backend.pointer_from_handle(out, indent, &handle);
                     writeln!(out, "{}store ptr {}, ptr {}", indent, ptr, gep).ok();
                 } else {
-                    let store_val = backend.ensure_typed_value(
+                    let store_val = backend.coerce_scalar_store_value(
                         out,
                         indent,
-                        &llvm_ty,
-                        &val.name,
-                        Some(val.ty.clone()),
-                        backend.ctx.type_universe.clone().as_ref(),
+                        super::helpers::ScalarStoreValue {
+                            val: &val,
+                            want_ty: &field_ty,
+                            slot_llvm_ty: &llvm_ty,
+                        },
                     );
                     writeln!(
                         out,
