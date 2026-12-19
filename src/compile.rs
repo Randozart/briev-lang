@@ -640,7 +640,11 @@ fn compile_program(
         Vec::new()
     } else {
         collect_extra_objects(
-            &items, &resolver, skip_briev_rt, opts.safe_mode, &mut native_inputs,
+            &items,
+            &resolver,
+            skip_briev_rt,
+            opts.safe_mode,
+            &mut native_inputs,
         )?
     };
 
@@ -1092,9 +1096,7 @@ fn compile_program(
                         march_override: opts.march_override.as_deref(),
                     },
                 )?;
-                if let Some(deps) = deps {
-                    deps.write(opts);
-                }
+                crate::test_cache::write_requested(deps, opts);
             }
         }
         // 2026-10-06 (install story, folio): `brievc run x.bv` executes the

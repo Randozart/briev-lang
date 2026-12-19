@@ -93,7 +93,10 @@ fn spawn_build(
     };
     if let Some(cache) = &cache {
         if cache.hit() {
-            return Ok(BuildOutcome { success: true, output: String::new() });
+            return Ok(BuildOutcome {
+                success: true,
+                output: String::new(),
+            });
         }
         cmd.env(crate::test_cache::REQUEST, scratch);
     }
@@ -102,7 +105,9 @@ fn spawn_build(
     }
     std::fs::create_dir_all(scratch).map_err(|e| format!("scratch dir: {e}"))?;
     let out = fixture_output(&mut cmd, scratch, "build", deadline)?;
-    if out.status.success() && let Some(cache) = cache {
+    if out.status.success()
+        && let Some(cache) = cache
+    {
         cache.publish();
     }
     let mut output = String::from_utf8_lossy(&out.stdout).into_owned();

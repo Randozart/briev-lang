@@ -90,6 +90,10 @@ pub struct ImportResolver {
     /// §7.1 requires resolution to be deterministic AND to record the resolved
     /// path; this is the audit trail (reproducible builds, diagnostics).
     pub resolved_paths: Vec<(String, String)>,
+    /// Files consumed during resolution that are not parsed module records
+    /// (for example target-board tables read by `import "target"`). Native
+    /// test reuse fingerprints these alongside `modules` and `bad_imports`.
+    pub input_files: Vec<PathBuf>,
     /// Missing higher-priority candidates can shadow a previously resolved module.
     pub missing_candidates: Vec<PathBuf>,
     /// 2026-09-22 (per-arch stdlib boot entries): resolved absolute paths
@@ -343,6 +347,50 @@ fn referenced_function_names(item: &TopLevel) -> Vec<String> {
     out
 }
 
+/// Return the first existing path, recording every earlier candidate as
+/// absent so a newly created higher-priority file invalidates native reuse.
+fn first_existing_candidate(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    missing: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    for candidate in candidates {
+        if candidate.exists() {
+            return Some(candidate);
+        }
+        missing.push(candidate);
+    }
+    None
+}
+
+fn bad_import_candidates(
+    search_paths: &[PathBuf],
+    source_dir: &Path,
+    import_path: &str,
+    stdlib_root: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = search_paths
+        .iter()
+        .map(|path| source_dir.join(path).join(import_path))
+        .chain(std::iter::once(source_dir.join(import_path)))
+        .chain(
+            std::env::current_dir()
+                .ok()
+                .into_iter()
+                .map(|cwd| cwd.join(import_path)),
+        )
+        .collect();
+    if let Some(root) = stdlib_root {
+        // `.bad` stdlib lives at <repo>/std/bad/ — the repo root is one
+        // level up from the .bv stdlib root (`lib/`). Also try `lib/bad/`.
+        if let Some(repo) = root.parent() {
+            candidates.push(repo.join(import_path));
+        }
+        let rel = import_path.strip_prefix("std").unwrap_or(import_path);
+        candidates.push(root.join("bad").join(rel));
+    }
+    candidates
+}
+
 impl ImportResolver {
     pub fn new() -> Self {
         ImportResolver {
@@ -358,6 +406,7 @@ impl ImportResolver {
             in_progress: HashSet::new(),
             registry: load_module_registry(),
             resolved_paths: Vec::new(),
+            input_files: Vec::new(),
             missing_candidates: Vec::new(),
             bad_imports: Vec::new(),
             modules: Vec::new(),
@@ -391,6 +440,83 @@ impl ImportResolver {
         self.resolve_stdlib_root()
             .map(|root| root.join(relative))
             .filter(|p| p.exists())
+    }
+
+    fn record_board_file(&mut self, path: PathBuf) -> bool {
+        if path.exists() {
+            self.input_files.push(path);
+            return true;
+        }
+        self.missing_candidates.push(path);
+        false
+    }
+
+    fn record_optional_board_file(&mut self, path: PathBuf) {
+        let _ = self.record_board_file(path);
+    }
+
+    fn merge_board_schema(
+        &mut self,
+        doc: &mut crate::dbriev::v2::DbrievDocument,
+        board_path: &Path,
+    ) {
+        let schemas_path = board_path.with_file_name("map.dbv");
+        if !self.record_board_file(schemas_path.clone()) {
+            return;
+        }
+        let Ok(schema_content) = std::fs::read_to_string(&schemas_path) else {
+            return;
+        };
+        let Ok(schema_doc) = crate::dbriev::v2::parse_document(&schema_content) else {
+            return;
+        };
+        doc.schemas.extend(schema_doc.schemas);
+        // map.dbv is merged inline — drop it from doc.imports so the bridge
+        // does not re-emit it as a literal import.
+        doc.imports.retain(|i| i != "map.dbv");
+    }
+
+    fn merge_board_registers(
+        &mut self,
+        doc: &mut crate::dbriev::v2::DbrievDocument,
+        board_path: &Path,
+    ) {
+        let registers_path = board_path.with_file_name("registers.dbvl");
+        if !self.record_board_file(registers_path.clone()) {
+            return;
+        }
+        let Ok(reg_content) = std::fs::read_to_string(&registers_path) else {
+            return;
+        };
+        let Ok(reg_doc) = crate::dbriev::v2::parse_document(&reg_content) else {
+            return;
+        };
+        doc.data_groups.extend(reg_doc.data_groups);
+    }
+
+    fn load_schema_import(
+        &mut self,
+        doc: &mut crate::dbriev::v2::DbrievDocument,
+        import_path: &str,
+    ) -> bool {
+        let candidates: Vec<PathBuf> = self
+            .search_paths
+            .iter()
+            .map(|path| path.join(import_path))
+            .chain(std::iter::once(PathBuf::from(import_path)))
+            .collect();
+        let Some(path) = first_existing_candidate(candidates, &mut self.missing_candidates) else {
+            return false;
+        };
+        self.input_files.push(path.clone());
+        let Ok(schema_content) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let Ok(schema_doc) = crate::dbriev::v2::parse_document(&schema_content) else {
+            return false;
+        };
+        doc.schemas.extend(schema_doc.schemas);
+        true
     }
 
     /// Resolve the stdlib root path, trying multiple sources in order:
@@ -741,7 +867,9 @@ impl ImportResolver {
         }
         let mut current = source_dir.to_path_buf();
         while let Some(parent) = current.parent() {
-            if parent.join("Cargo.toml").exists() {
+            let cargo_manifest = parent.join("Cargo.toml");
+            if cargo_manifest.exists() {
+                self.input_files.push(cargo_manifest);
                 let lib_candidate = parent.join("lib").join(format!("{}{}", module_path, ext));
                 if lib_candidate.exists() {
                     return Some(lib_candidate);
@@ -749,13 +877,14 @@ impl ImportResolver {
                 self.missing_candidates.push(lib_candidate);
                 break;
             }
-            self.missing_candidates.push(parent.join("Cargo.toml"));
+            self.missing_candidates.push(cargo_manifest);
             current = parent.to_path_buf();
         }
         let direct = source_dir.join(format!("{}{}", module_path, ext));
         if direct.exists() {
             return Some(direct);
         }
+        self.missing_candidates.push(direct);
         None
     }
 
@@ -808,7 +937,10 @@ impl ImportResolver {
 
     /// Resolve `import "target"` — loads the board D-briev description and emits typed constants.
     fn resolve_target_import(&mut self) -> Result<Vec<TopLevel>, String> {
-        let board = self.board_name.as_deref().unwrap_or("stm32f407");
+        let board = self
+            .board_name
+            .clone()
+            .unwrap_or_else(|| "stm32f407".to_string());
 
         // 2026-09-06 (ISR plan): activate the board UNCONDITIONALLY — the
         // address map (addresses.dbvl) and the named ISR vector table
@@ -816,7 +948,7 @@ impl ImportResolver {
         // (lib/boards/<board>/), independent of whether the D-briev device
         // description below resolves. Board activation must never depend on
         // the description being present.
-        crate::address_resolver::set_active_board(board);
+        crate::address_resolver::set_active_board(&board);
 
         // 2026-08-03 (Phase 2): the board map is now a directory:
         //   lib/boards/<board>/map.dbv          — schemas only
@@ -824,16 +956,20 @@ impl ImportResolver {
         //   lib/boards/<board>/registers.dbvl   — flat register detail
         // The old single-file `boards/<board>.dbvl` is obsolete. Look for the
         // addresses table first; fall back to the legacy single file.
-        let addresses_path = self
-            .search_paths
-            .iter()
-            .map(|p| p.join("boards").join(board).join("addresses.dbvl"))
-            .chain(std::iter::once(PathBuf::from(board).join("addresses.dbvl")))
-            .find(|p| p.exists());
+        let addresses_path = first_existing_candidate(
+            self.search_paths
+                .iter()
+                .map(|p| p.join("boards").join(&board).join("addresses.dbvl"))
+                .chain(std::iter::once(
+                    PathBuf::from(&board).join("addresses.dbvl"),
+                )),
+            &mut self.missing_candidates,
+        );
 
         let mut doc = if let Some(path) = addresses_path {
+            self.input_files.push(path.clone());
             // Activate the board map so address_resolver agrees with this table.
-            crate::address_resolver::set_active_board(board);
+            crate::address_resolver::set_active_board(&board);
 
             let content = std::fs::read_to_string(&path)
                 .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
@@ -841,36 +977,21 @@ impl ImportResolver {
                 .map_err(|e| format!("Failed to parse '{}': {}", path.display(), e))?;
 
             // Merge the schema carrier (map.dbv) and register detail table.
-            let schemas_path = path.with_file_name("map.dbv");
-            if schemas_path.exists() {
-                if let Ok(schema_content) = std::fs::read_to_string(&schemas_path) {
-                    if let Ok(schema_doc) = crate::dbriev::v2::parse_document(&schema_content) {
-                        doc.schemas.extend(schema_doc.schemas);
-                        // map.dbv is merged inline — drop it from doc.imports so
-                        // the bridge does not re-emit it as a literal import.
-                        doc.imports.retain(|i| i != "map.dbv");
-                    }
-                }
-            }
-            let registers_path = path.with_file_name("registers.dbvl");
-            if registers_path.exists() {
-                if let Ok(reg_content) = std::fs::read_to_string(&registers_path) {
-                    if let Ok(reg_doc) = crate::dbriev::v2::parse_document(&reg_content) {
-                        doc.data_groups.extend(reg_doc.data_groups);
-                    }
-                }
-            }
+            self.merge_board_schema(&mut doc, &path);
+            self.merge_board_registers(&mut doc, &path);
+            self.record_optional_board_file(path.with_file_name("interrupts.dbvl"));
             doc
         } else {
             // Legacy single-file board (pre-2026-08-03). Kept as a fallback
             // for out-of-tree board packs that still ship the old layout.
-            let file_name = format!("{}.dbvl", board);
-            let file_path = self
-                .search_paths
-                .iter()
-                .map(|p| p.join("boards").join(&file_name))
-                .chain(std::iter::once(PathBuf::from(&file_name)))
-                .find(|p| p.exists());
+            let file_name = format!("{}.dbvl", &board);
+            let file_path = first_existing_candidate(
+                self.search_paths
+                    .iter()
+                    .map(|p| p.join("boards").join(&file_name))
+                    .chain(std::iter::once(PathBuf::from(&file_name))),
+                &mut self.missing_candidates,
+            );
             let path = match file_path {
                 Some(p) => p,
                 None => {
@@ -881,6 +1002,7 @@ impl ImportResolver {
                     ));
                 }
             };
+            self.input_files.push(path.clone());
             let content = std::fs::read_to_string(&path)
                 .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
             crate::dbriev::v2::parse_document(&content)
@@ -889,21 +1011,10 @@ impl ImportResolver {
 
         // Resolve schema imports (schema <path>; directives)
         let mut resolved_imports = Vec::new();
-        for import_path in &doc.imports {
-            let schema_path = self
-                .search_paths
-                .iter()
-                .map(|p| p.join(&import_path))
-                .chain(std::iter::once(PathBuf::from(&import_path)))
-                .find(|p| p.exists());
-
-            if let Some(sp) = schema_path {
-                if let Ok(schema_content) = std::fs::read_to_string(&sp) {
-                    if let Ok(schema_doc) = crate::dbriev::v2::parse_document(&schema_content) {
-                        doc.schemas.extend(schema_doc.schemas);
-                        resolved_imports.push(import_path.clone());
-                    }
-                }
+        let schema_imports = doc.imports.clone();
+        for import_path in &schema_imports {
+            if self.load_schema_import(&mut doc, import_path) {
+                resolved_imports.push(import_path.clone());
             }
         }
         doc.imports.retain(|i| !resolved_imports.contains(i));
@@ -1013,18 +1124,19 @@ impl ImportResolver {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("."));
 
-            let dbriev_path = self
-                .search_paths
-                .iter()
-                .map(|p| dbriev_src_dir.join(p).join(&import.path()))
-                .chain(std::iter::once(dbriev_src_dir.join(&import.path())))
-                .find(|p| p.exists())
-                .ok_or_else(|| {
-                    format!(
-                        "DBriev file not found: {} (searched in lib/, imports/, ./ and source dir)",
-                        import.path()
-                    )
-                })?;
+            let dbriev_path = first_existing_candidate(
+                self.search_paths
+                    .iter()
+                    .map(|p| dbriev_src_dir.join(p).join(&import.path()))
+                    .chain(std::iter::once(dbriev_src_dir.join(&import.path()))),
+                &mut self.missing_candidates,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "DBriev file not found: {} (searched in lib/, imports/, ./ and source dir)",
+                    import.path()
+                )
+            })?;
 
             let content = std::fs::read_to_string(&dbriev_path).map_err(|e| {
                 format!(
@@ -1092,37 +1204,24 @@ impl ImportResolver {
             // `lib/bad/x.bad`. The `.bv` stdlib lives at `lib/std/`; the
             // `.bad` stdlib at `std/bad/` is the repo-root sibling of the
             // stdlib root's parent. Search local paths AND the stdlib root.
-            let bad_path = self
-                .search_paths
-                .iter()
-                .map(|p| bad_src_dir.join(p).join(&import.path()))
-                .chain(std::iter::once(bad_src_dir.join(&import.path())))
-                .chain(
-                    std::env::current_dir()
-                        .ok()
-                        .into_iter()
-                        .map(|cwd| cwd.join(&import.path())),
-                )
-                .chain(self.resolve_stdlib_root().into_iter().flat_map(|root| {
-                    // `.bad` stdlib lives at <repo>/std/bad/ — the
-                    // repo root is one level up from the .bv stdlib
-                    // root (`lib/`). Also try `lib/bad/`.
-                    let repo = root.parent().map(|p| p.to_path_buf());
-                    let mut candidates = Vec::new();
-                    if let Some(r) = repo {
-                        candidates.push(r.join(&import.path()));
-                    }
-                    let rel = import.path().strip_prefix("std/").unwrap_or(&import.path());
-                    candidates.push(root.join("bad").join(rel));
-                    candidates.into_iter()
-                }))
-                .find(|p| p.exists())
-                .ok_or_else(|| {
-                    format!(
+            let bad_candidates = bad_import_candidates(
+                &self.search_paths,
+                &bad_src_dir,
+                import.path(),
+                self.resolve_stdlib_root(),
+            );
+            let bad_path = match first_existing_candidate(
+                bad_candidates,
+                &mut self.missing_candidates,
+            ) {
+                Some(path) => path,
+                None => {
+                    return Err(format!(
                         "bad file not found: {} (searched in lib/, imports/, ./ and source dir)",
                         import.path()
-                    )
-                })?;
+                    ));
+                }
+            };
             self.resolved_paths.push((
                 import.path().to_string(),
                 bad_path.to_string_lossy().to_string(),
@@ -2517,7 +2616,7 @@ mod tests {
 
         let items = import_program("target", vec![]);
         let mut resolver = ImportResolver::new();
-        resolver.add_search_path(dir.path().to_path_buf());
+        resolver.search_paths = vec![dir.path().join("lib")];
         let src = dir.path().join("main.bv");
         fs::write(&src, "").unwrap();
 
@@ -2541,6 +2640,50 @@ mod tests {
             crate::address_resolver::resolve_address("uart1"),
             0x40011000
         );
+        for name in ["addresses.dbvl", "map.dbv", "registers.dbvl"] {
+            assert!(
+                resolver.input_files.iter().any(|path| path.ends_with(name)),
+                "missing recorded board input {name}: {:?}",
+                resolver.input_files
+            );
+        }
+        assert!(
+            resolver
+                .missing_candidates
+                .iter()
+                .any(|path| path.ends_with("interrupts.dbvl")),
+            "absent optional board file must be tracked: {:?}",
+            resolver.missing_candidates
+        );
+    }
+
+    #[test]
+    fn data_and_bad_imports_record_missing_higher_priority_candidates() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("data.dbv"), "").unwrap();
+        fs::write(dir.path().join("arch.bad"), "").unwrap();
+        let src = dir.path().join("main.bv");
+        fs::write(&src, "").unwrap();
+        let items = vec![
+            TopLevel::Import(Import::literal("data.dbv".to_string(), vec![])),
+            TopLevel::Import(Import::literal("arch.bad".to_string(), vec![])),
+        ];
+        let mut resolver = ImportResolver::new();
+        resolver.resolve_imports(items, &src).unwrap();
+        for (dirname, name) in [
+            ("lib", "data.dbv"),
+            ("imports", "data.dbv"),
+            ("lib", "arch.bad"),
+            ("imports", "arch.bad"),
+        ] {
+            let candidate = dir.path().join(dirname).join(name);
+            assert!(
+                resolver.missing_candidates.contains(&candidate),
+                "missing higher-priority candidate {candidate:?}: {:?}",
+                resolver.missing_candidates
+            );
+        }
+        assert_eq!(resolver.bad_imports.len(), 1);
     }
 
     #[test]

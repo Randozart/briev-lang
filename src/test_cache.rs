@@ -1,6 +1,7 @@
 //! Native fixture cache. Only the parent can mark a linked executable reusable.
 use briev_compiler::{import_resolver::ImportResolver, pipeline::BuildOptions};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ impl Inputs {
             return None;
         }
         files.extend(resolver.modules.iter().map(|m| m.source_path.clone()));
+        files.extend(resolver.input_files.iter().cloned());
         files.extend(resolver.bad_imports.iter().cloned());
         files.extend(opts.extra_objects.iter().cloned());
         Some(Self {
@@ -87,6 +89,12 @@ impl Inputs {
     }
 }
 
+pub fn write_requested(deps: Option<Inputs>, opts: &BuildOptions) {
+    if let Some(deps) = deps {
+        deps.write(opts);
+    }
+}
+
 /// Observe the real link only for cacheable test builds with named libraries.
 /// Unknown trace formats still produce a runnable binary but never a cache hit.
 pub fn link(
@@ -129,19 +137,100 @@ fn add_file(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
 }
 
 fn add_tree(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
+    add_tree_checked(hash, path, &mut HashSet::new())
+}
+
+fn add_symlink(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
+    hash.update(b"symlink");
+    hash.update(&serde_json::to_vec(path)?);
+    hash.update(&serde_json::to_vec(&fs::read_link(path)?)?);
+    if path.is_file() {
+        add_file(hash, path)?;
+    }
+    Ok(())
+}
+
+fn add_tree_entry(
+    hash: &mut blake3::Hasher,
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> io::Result<()> {
+    if path.is_dir() {
+        return add_tree_checked(hash, path, visited);
+    }
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return add_symlink(hash, path);
+    }
+    add_file(hash, path)
+}
+
+fn add_tree_checked(
+    hash: &mut blake3::Hasher,
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> io::Result<()> {
+    // Distinguish an absent directory from an empty one: both can select a
+    // different resolution rung even when there are no files to hash.
+    hash.update(b"tree");
+    hash.update(&serde_json::to_vec(path)?);
     if !path.try_exists()? {
+        hash.update(b"absent");
         return Ok(());
     }
+    let key = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key.clone()) {
+        hash.update(b"cycle");
+        return Ok(());
+    }
+    hash.update(b"present");
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
-        if entry.file_type()?.is_dir() {
-            add_tree(hash, &entry.path())?;
-        } else {
-            add_file(hash, &entry.path())?;
-        }
+        add_tree_entry(hash, &entry.path(), visited)?;
+    }
+    visited.remove(&key);
+    Ok(())
+}
+
+fn add_resource_inputs(hash: &mut blake3::Hasher, root: &Path) -> io::Result<()> {
+    for dir in ["config", "plugins", "lib/runtime", "lib/boards"] {
+        add_tree(hash, &root.join(dir))?;
     }
     Ok(())
+}
+
+fn relevant_build_env(key: &OsStr) -> bool {
+    let key = key.to_string_lossy();
+    (key.starts_with("BRIEV_") && !key.starts_with("BRIEV_TEST_"))
+        || matches!(
+            key.as_ref(),
+            "PATH"
+                | "CC"
+                | "CFLAGS"
+                | "C_INCLUDE_PATH"
+                | "CPLUS_INCLUDE_PATH"
+                | "LIBRARY_PATH"
+                | "CPATH"
+                | "LD_LIBRARY_PATH"
+                | "LD_PRELOAD"
+                | "CARGO_MANIFEST_DIR"
+                | "HOME"
+                | "XDG_CONFIG_HOME"
+                | "XDG_DATA_HOME"
+        )
+}
+
+fn effective_build_env(cmd: &Command) -> BTreeMap<OsString, Option<OsString>> {
+    let mut env: BTreeMap<OsString, Option<OsString>> = std::env::vars_os()
+        .filter(|(key, _)| relevant_build_env(key))
+        .map(|(key, value)| (key, Some(value)))
+        .collect();
+    // Explicit Command overrides (including fixture `// ENV:` directives) are
+    // part of the build environment even when the parent process lacks them.
+    for (key, value) in cmd.get_envs() {
+        env.insert(key.to_os_string(), value.map(OsStr::to_os_string));
+    }
+    env
 }
 
 pub struct Cache<'a> {
@@ -149,6 +238,36 @@ pub struct Cache<'a> {
     source: &'a Path,
     program: PathBuf,
     key: blake3::Hasher,
+    env: BTreeMap<OsString, Option<OsString>>,
+}
+
+fn add_argument_inputs(args: &[&OsStr], hash: &mut blake3::Hasher) -> io::Result<()> {
+    let mut index = 0;
+    while index < args.len() {
+        let Some(arg) = args[index].to_str() else {
+            index += 1;
+            continue;
+        };
+        let value = args.get(index + 1).map(Path::new);
+        match arg {
+            "--config-dir" => {
+                add_tree(
+                    hash,
+                    value.ok_or_else(|| io::Error::other("missing --config-dir value"))?,
+                )?;
+                index += 2;
+            }
+            "--sysquery-file" | "--linker-script" => {
+                add_file(
+                    hash,
+                    value.ok_or_else(|| io::Error::other("missing file argument value"))?,
+                )?;
+                index += 2;
+            }
+            _ => index += 1,
+        }
+    }
+    Ok(())
 }
 
 impl<'a> Cache<'a> {
@@ -159,43 +278,25 @@ impl<'a> Cache<'a> {
             .as_ref()?;
         let mut key = blake3::Hasher::new();
         key.update(compiler.as_bytes());
-        let env: BTreeMap<_, _> = std::env::vars_os()
-            .filter(|(k, _)| {
-                let k = k.to_string_lossy();
-                (k.starts_with("BRIEV_") && !k.starts_with("BRIEV_TEST_"))
-                    || matches!(
-                        k.as_ref(),
-                        "PATH"
-                            | "CC"
-                            | "CFLAGS"
-                            | "LIBRARY_PATH"
-                            | "CPATH"
-                            | "LD_LIBRARY_PATH"
-                            | "CARGO_MANIFEST_DIR"
-                    )
-            })
-            .collect();
-        key.update(
-            &serde_json::to_vec(&(
-                std::env::current_dir().ok()?,
-                cmd.get_args().collect::<Vec<_>>(),
-                env.into_iter().collect::<Vec<_>>(),
-            ))
-            .ok()?,
-        );
-        let mut args = cmd.get_args();
-        while let Some(arg) = args.next() {
-            if arg == "--config-dir" {
-                add_tree(&mut key, Path::new(args.next()?)).ok()?;
-            }
-        }
+        let env = effective_build_env(cmd);
+        let args: Vec<_> = cmd.get_args().collect();
+        let env_entries: Vec<_> = env.iter().collect();
+        key.update(&serde_json::to_vec(&(std::env::current_dir().ok()?, &args, env_entries)).ok()?);
+        add_argument_inputs(&args, &mut key).ok()?;
         add_file(&mut key, source).ok()?;
         Some(Self {
             scratch,
             source,
             program: scratch.join(source.file_stem()?),
             key,
+            env,
         })
+    }
+
+    fn env_value(&self, key: &str) -> Option<&OsStr> {
+        self.env
+            .get(OsStr::new(key))
+            .and_then(|value| value.as_deref())
     }
 
     fn fingerprint(&self) -> io::Result<String> {
@@ -220,11 +321,40 @@ impl<'a> Cache<'a> {
                 add_file(&mut hash, &lock)?;
             }
         }
+        // Address resolution and macro capability validation read these from
+        // the build's cwd, independently of the resource-root copies.
+        let cwd = std::env::current_dir()?;
+        add_tree(&mut hash, &cwd.join("lib").join("boards"))?;
+        let macro_lock = cwd.join("macro-lock.toml");
+        if macro_lock.try_exists()? {
+            add_file(&mut hash, &macro_lock)?;
+        }
         let config = briev_compiler::config_resolver::ConfigResolver::resolve_config_dir(None);
         add_tree(&mut hash, &config)?;
-        let root = briev_compiler::resource_root();
-        for dir in ["config", "plugins", "lib/runtime"] {
-            add_tree(&mut hash, &root.join(dir))?;
+        if let Some(dir) = self.env_value("BRIEV_CONFIG_DIR") {
+            add_tree(&mut hash, Path::new(dir))?;
+        }
+        add_resource_inputs(&mut hash, &briev_compiler::resource_root())?;
+        if let Some(home) = self.env_value("BRIEV_HOME") {
+            add_resource_inputs(&mut hash, Path::new(home))?;
+        }
+        if let Some(home) = self.env_value("HOME") {
+            let home = Path::new(home);
+            add_tree(&mut hash, &home.join(".config").join("briev-compiler"))?;
+            add_tree(
+                &mut hash,
+                &home
+                    .join(".local")
+                    .join("share")
+                    .join("briev")
+                    .join("registry"),
+            )?;
+        }
+        if let Some(dir) = self.env_value("XDG_CONFIG_HOME") {
+            add_tree(&mut hash, &Path::new(dir).join("briev-compiler"))?;
+        }
+        if let Some(dir) = self.env_value("XDG_DATA_HOME") {
+            add_tree(&mut hash, &Path::new(dir).join("briev").join("registry"))?;
         }
         let (user, project) = briev_compiler::registry::registry_paths();
         for dir in Some(user).into_iter().chain(project) {
