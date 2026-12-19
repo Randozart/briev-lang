@@ -2033,6 +2033,38 @@ impl FunctionContext {
         self.value_llvm_ty.insert(reg_s, ty_s);
     }
 
+    /// Snapshot the emitted-width facts recorded in the current body epoch.
+    ///
+    /// 2026-12-19 (#314): a definition's parameter prologue records explicit
+    /// position-derived handles such as `%ac0` (i64 on every target) and those
+    /// values remain live in the body. The body's register-namespace restart
+    /// starts a new epoch, so the caller carries this snapshot across it.
+    /// Only current-epoch facts are returned; older bodies are already retired.
+    /// Undo: delete this method and its restore after the restart in
+    /// `emit_definition` once parameter facts travel with the value itself.
+    pub fn snapshot_current_widths(&self) -> Vec<(String, String)> {
+        let epoch = self.value_llvm_ty.epoch();
+        self.value_llvm_ty
+            .iter_sorted()
+            .into_iter()
+            .filter(|(_, fact)| fact.epoch == epoch)
+            .map(|(reg, fact)| (reg.clone(), fact.llvm_ty.clone()))
+            .collect()
+    }
+
+    /// Re-record width facts captured by `snapshot_current_widths` in the
+    /// current epoch. This keeps live parameter values represented as what
+    /// they actually emitted after a mid-body register-name restart.
+    ///
+    /// 2026-12-19 (#314): without this, `pointer_from_handle` sees no fact for
+    /// `%ac0` and falls back to the target word (i32 on wasm32), emitting
+    /// `inttoptr i32 %ac0` over an i64 handle. Undo with the snapshot method.
+    pub fn restore_current_widths(&mut self, facts: Vec<(String, String)>) {
+        for (reg, width) in facts {
+            self.record_value_width(reg, width);
+        }
+    }
+
     /// The recorded width for `reg`, current epoch only.
     ///
     /// 2026-11-25 (stage C): the flip. The harvest drops facts at every `define`,

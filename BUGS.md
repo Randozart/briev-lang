@@ -1,3 +1,9 @@
+## 2026-12-19 — By-value struct parameter copied into a returned struct lost its width fact (#314)
+
+A wasm32 definition such as `defn build(inner: Inner, value: Int) -> Outer { term Outer { inner: inner, value: value }; }` emitted `inttoptr i32 %ac0` over `%ac0 = ptrtoint ptr %arg0 to i64`, so the emitted-module verifier rejected the module. The parameter prologue records `%ac0` as the boxed i64 word, but `emit_definition` restarts generated register names immediately afterwards; the restart advances the width channel's epoch, retiring the parameter facts. `pointer_from_handle` then saw no fact and fell back to the target word (i32 on wasm32).
+
+The definition emitter now snapshots the current epoch's width facts after parameter binding, performs the namespace restart, and restores those facts into the new epoch. The parameter registers remain live across the restart, so their recorded widths stay true; generated body registers continue to record/overwrite their own names as they are emitted. `tests/issue314_struct_param_copy_wasm.rs` compiles the shape for wasm32 and verifies both the `trunc i64 %ac0 to i32` conversion and the emitted module; it fails on the pre-fix compiler with the invalid `%ac0` use.
+
 ## 2026-12-18 — RBV b-each projection, String trigger ABI, visibility conditions and nested siblings (#303, #304, #305)
 
 Four RBV view defects were fixed on the same template/binding path:
