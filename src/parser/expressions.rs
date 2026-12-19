@@ -15,13 +15,13 @@ use crate::lexer::Token;
 /// compatibility alias (the `#Float` → `Float` precedent, 2026-09-11).
 /// 2026-11-23 (wave-10): `^` is a dead key on German, Nordic and French layouts,
 /// so the accessor moved to `::`.
-fn retired_reflection_spelling_error() -> SyntaxError {
+fn retired_reflection_spelling_error(span: Span) -> SyntaxError {
     SyntaxError::InvalidStatement {
         reason: "the frame accessor is spelled `::`: write `x::Length`, `x::Bytes`. \
                  `^^` was retired in wave-10 (`^` is a dead key on many keyboard \
                  layouts) and a single caret after a value is bitwise XOR (`a ^ b`)."
             .to_string(),
-        span: crate::errors::Span::dummy(),
+        span,
     }
 }
 
@@ -470,7 +470,7 @@ impl<'a> Parser<'a> {
                         None => {
                             return Err(crate::errors::SyntaxError::UnexpectedEOF {
                                 expected: "an integer field name after '.'".into(),
-                                span: crate::errors::Span::dummy(),
+                                span: self.eof_span(),
                             });
                         }
                     }
@@ -968,7 +968,7 @@ impl<'a> Parser<'a> {
             }
             None => Err(SyntaxError::UnexpectedEOF {
                 expected: "expression".into(),
-                span: Span::dummy(),
+                span: self.eof_span(),
             }),
         }
     }
@@ -1302,7 +1302,7 @@ impl<'a> Parser<'a> {
         if !self.eat(&Token::ColonColon) {
             // `^^` and a lone caret before an identifier are retired spellings
             // with no alias (the `#Float` → `Float` precedent, 2026-09-11).
-            return Err(retired_reflection_spelling_error());
+            return Err(retired_reflection_spelling_error(self.current_span()));
         }
         let name = self.expect_identifier()?;
         *expr = Expr::Reflect(Box::new(expr.clone()), name, ReflectKind::CompileTime);

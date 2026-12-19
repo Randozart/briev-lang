@@ -96,10 +96,7 @@ impl<'a> Parser<'a> {
     /// `steps_remaining`. Returns a house-style diagnostic when exhausted.
     pub fn charge_parse_step(&mut self) -> Result<(), crate::errors::SyntaxError> {
         if self.steps_remaining == 0 {
-            let span = self
-                .peek_with_span()
-                .map(|(_, s)| self.make_span(s.clone()))
-                .unwrap_or(crate::errors::Span::dummy());
+            let span = self.current_span();
             return Err(crate::errors::SyntaxError::BacktrackLimit { span });
         }
         self.steps_remaining -= 1;
@@ -110,10 +107,7 @@ impl<'a> Parser<'a> {
     /// caller (`parse_statement`/`parse_expression` wrappers). See `depth`.
     pub fn enter_parse_depth(&mut self) -> Result<(), crate::errors::SyntaxError> {
         if self.depth >= MAX_PARSE_DEPTH {
-            let span = self
-                .peek_with_span()
-                .map(|(_, s)| self.make_span(s.clone()))
-                .unwrap_or(crate::errors::Span::dummy());
+            let span = self.current_span();
             return Err(crate::errors::SyntaxError::BacktrackLimit { span });
         }
         self.depth += 1;
@@ -421,11 +415,7 @@ impl<'a> Parser<'a> {
                 reason: "`on thread` expects a thread index (`on thread 0`) or \
                          `any` (`on thread any`)"
                     .to_string(),
-                span: self
-                    .tokens
-                    .get(self.pos)
-                    .map(|(_, s)| self.make_span(s.clone()))
-                    .unwrap_or(Span::dummy()),
+                span: self.current_span(),
             }),
         }
     }
@@ -468,6 +458,7 @@ impl<'a> Parser<'a> {
 
     /// `stage<N>` / `tile<M,N>` — integer shape parameters.
     fn parse_shape_modifier_payload(&mut self, keyword: &str) -> Result<Expr, SyntaxError> {
+        let start_span = self.current_span();
         self.expect(Token::Lt)?;
         let mut nums: Vec<Expr> = Vec::new();
         loop {
@@ -480,7 +471,7 @@ impl<'a> Parser<'a> {
                 _ => {
                     return Err(SyntaxError::InvalidStatement {
                         reason: format!("`{keyword}<...>` expects integer shape parameters"),
-                        span: Span::dummy(),
+                        span: self.current_span(),
                     });
                 }
             }
@@ -503,7 +494,7 @@ impl<'a> Parser<'a> {
                     "`{keyword}<...>` expects {want} integer(s), got {}",
                     nums.len()
                 ),
-                span: Span::dummy(),
+                span: start_span,
             });
         }
         Ok(if nums.len() == 1 {
@@ -671,11 +662,7 @@ impl<'a> Parser<'a> {
                     .map(|t| format!("{t}"))
                     .unwrap_or_else(|| "EOF".into())
             ),
-            span: self
-                .tokens
-                .get(self.pos)
-                .map(|(_, s)| self.make_span(s.clone()))
-                .unwrap_or_else(crate::errors::Span::dummy),
+            span: self.current_span(),
         }
     }
 
@@ -736,7 +723,7 @@ impl<'a> Parser<'a> {
             .peek_with_span()
             .ok_or_else(|| SyntaxError::UnexpectedEOF {
                 expected: format!("{:?}", kind),
-                span: Span::dummy(),
+                span: self.eof_span(),
             })?;
         if std::mem::discriminant(cur) == std::mem::discriminant(&kind) {
             self.pos += 1;
@@ -827,7 +814,7 @@ impl<'a> Parser<'a> {
             }
             None => Err(SyntaxError::UnexpectedEOF {
                 expected: "identifier".into(),
-                span: Span::dummy(),
+                span: self.eof_span(),
             }),
         }
     }
@@ -843,7 +830,7 @@ impl<'a> Parser<'a> {
             }),
             None => Err(SyntaxError::UnexpectedEOF {
                 expected: "integer".into(),
-                span: Span::dummy(),
+                span: self.eof_span(),
             }),
         }
     }
@@ -859,7 +846,7 @@ impl<'a> Parser<'a> {
             }),
             None => Err(SyntaxError::UnexpectedEOF {
                 expected: "string literal".into(),
-                span: Span::dummy(),
+                span: self.eof_span(),
             }),
         }
     }
@@ -985,28 +972,42 @@ impl<'a> Parser<'a> {
         false
     }
 
+    /// 2026-12-19 (#289): True source position at end of input.
+    ///
+    /// The token stream has no synthetic EOF token, so `expect`-style helpers
+    /// used to fall back to `Span::dummy()` once it was exhausted and every
+    /// end-of-file syntax error rendered as `0:0`. Derive the EOF position
+    /// from the source at this single shared origin instead. Undo: only if the
+    /// lexer starts emitting an explicit EOF token carrying its own span.
+    pub fn eof_span(&self) -> Span {
+        let offset = self.source.len();
+        let (line, column) = crate::lexer::source_position(self.source, offset);
+        Span::new(offset, offset, line, column)
+    }
+
+    /// 2026-12-19 (#289): Current token span, or the true EOF position when
+    /// the parser has consumed the whole token stream. This replaces the
+    /// scattered `peek_with_span(...).unwrap_or(Span::dummy())` pattern so a
+    /// later fallback cannot silently reintroduce `0:0` diagnostics.
+    pub fn current_span(&self) -> Span {
+        self.peek_with_span()
+            .map(|(_, range)| self.make_span(range.clone()))
+            .unwrap_or_else(|| self.eof_span())
+    }
+
     /// Create a Span from a logos byte range.
     pub fn make_span(&self, range: std::ops::Range<usize>) -> Span {
-        let start = range.start;
-        let end = range.end;
-        let line = self.source[..start]
-            .bytes()
-            .filter(|byte| *byte == b'\n')
-            .count()
-            + 1;
-        let column = start - self.source[..start].rfind('\n').map_or(0, |i| i + 1);
-        Span::new(start, end, line, column + 1)
+        let start = range.start.min(self.source.len());
+        let end = range.end.min(self.source.len());
+        let (line, column) = crate::lexer::source_position(self.source, start);
+        Span::new(start, end, line, column)
     }
 
     /// Report an error at the current position.
     pub fn error_at_current<T>(&self, msg: &str) -> Result<T, SyntaxError> {
-        let span = self
-            .peek_with_span()
-            .map(|(_, s)| self.make_span(s.clone()))
-            .unwrap_or(Span::dummy());
         Err(SyntaxError::InvalidExpression {
             reason: msg.to_string(),
-            span,
+            span: self.current_span(),
         })
     }
 
@@ -1055,13 +1056,9 @@ impl<'a> Parser<'a> {
     /// normative in spec/SPEC.md but not yet implemented. The compiler must
     /// reject it explicitly rather than accept placeholder/subset semantics.
     pub fn error_staged<T>(&self, feature: &str) -> Result<T, SyntaxError> {
-        let span = self
-            .peek_with_span()
-            .map(|(_, s)| self.make_span(s.clone()))
-            .unwrap_or(Span::dummy());
         Err(SyntaxError::StagedFeature {
             feature: feature.to_string(),
-            span,
+            span: self.current_span(),
         })
     }
 
@@ -1087,7 +1084,7 @@ impl<'a> Parser<'a> {
             let Some((tok, span)) = self.tokens.get(self.pos).cloned() else {
                 return Err(SyntaxError::InvalidExpression {
                     reason: "unexpected end of file in render block body (missing })".into(),
-                    span: crate::errors::Span::dummy(),
+                    span: self.eof_span(),
                 });
             };
             match tok {
@@ -1228,5 +1225,74 @@ impl<'a> Parser<'a> {
     /// Check if we're at end of file.
     pub fn is_at_end(&self) -> bool {
         self.pos >= self.tokens.len()
+    }
+}
+
+#[cfg(test)]
+mod source_location_tests {
+    use super::Parser;
+    use crate::errors::SyntaxError;
+    use crate::lexer::{Token, tokenize};
+
+    #[test]
+    fn eof_span_tracks_short_and_multiline_source_ends() {
+        let cases = [
+            ("let", (3, 3, 1, 4)),
+            ("let x: Int = 1;\nprintln!(\"x\")", (29, 29, 2, 14)),
+            ("let x: Int = 1;\nprintln!(\"x\")\n", (30, 30, 3, 1)),
+        ];
+        for (src, expected) in cases {
+            let parser = Parser::new(tokenize(src).unwrap(), src);
+            let span = parser.eof_span();
+            assert_eq!(
+                (span.start, span.end, span.line, span.column),
+                expected,
+                "source: {src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn expect_at_eof_reports_the_true_end_position() {
+        let src = "println!(\"Hello World\")";
+        let mut parser = Parser::new(tokenize(src).unwrap(), src);
+        while parser.peek().is_some() {
+            parser.advance();
+        }
+        match parser.expect(Token::Semicolon).unwrap_err() {
+            SyntaxError::UnexpectedEOF { span, .. } => {
+                assert_eq!((span.line, span.column), (1, 24));
+            }
+            other => panic!("expected UnexpectedEOF, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_semicolon_keeps_useful_line_and_column() {
+        let cases = [
+            (
+                "let",
+                "line 1: expected identifier, found end of file at 1:4",
+            ),
+            (
+                "println!(\"Hello World\")",
+                "line 1: expected Semicolon, found end of file at 1:24",
+            ),
+            (
+                "let x: Int = 1;\nprintln!(\"x\")",
+                "line 2: expected Semicolon, found end of file at 2:14",
+            ),
+            (
+                "let x: Int = 1;\nprintln!(\"x\")\n",
+                "line 3: expected Semicolon, found end of file at 3:1",
+            ),
+        ];
+        for (src, expected) in cases {
+            let err = Parser::new(tokenize(src).unwrap(), src)
+                .parse_program()
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "source {src:?}: {err}");
+        }
     }
 }

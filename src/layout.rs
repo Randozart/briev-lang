@@ -22,7 +22,7 @@
 //   * Source `{`, `}`, and `;` tokens are rejected with a helpful error.
 
 use crate::errors::{Span, SyntaxError};
-use crate::lexer::{Token, tokenize};
+use crate::lexer::{Token, source_position, tokenize};
 use std::ops::Range;
 
 /// A run of tokens on one physical line.
@@ -68,16 +68,17 @@ fn compute_line_starts(source: &str) -> Vec<usize> {
     starts
 }
 
-fn line_and_col(offset: usize, line_starts: &[usize]) -> (usize, usize) {
+fn line_and_col(source: &str, offset: usize, line_starts: &[usize]) -> (usize, usize) {
     let line = match line_starts.binary_search(&offset) {
         Ok(l) => l,
         Err(l) => l - 1,
     };
-    (line, offset - line_starts[line])
+    let (_, column) = source_position(source, offset);
+    (line, column - 1)
 }
 
-fn span_at(tok_span: &Range<usize>, line_starts: &[usize]) -> Span {
-    let (line, col) = line_and_col(tok_span.start, line_starts);
+fn span_at(source: &str, tok_span: &Range<usize>, line_starts: &[usize]) -> Span {
+    let (line, col) = line_and_col(source, tok_span.start, line_starts);
     Span::new(tok_span.start, tok_span.end, line + 1, col + 1)
 }
 
@@ -101,10 +102,10 @@ fn group_lines(
                     "{} are forbidden in formatted (.f) sources; delimit blocks with indentation instead",
                     what
                 ),
-                span: span_at(&span, line_starts),
+                span: span_at(source, &span, line_starts),
             });
         }
-        let (line, col) = line_and_col(span.start, line_starts);
+        let (line, col) = line_and_col(source, span.start, line_starts);
         let line_start = line_starts[line];
         if let Some(last) = lines.last_mut() {
             if last.line == line {
@@ -116,7 +117,7 @@ fn group_lines(
         if indent > 0 && source[line_start..span.start].contains('\t') {
             return Err(SyntaxError::InvalidExpression {
                 reason: "tabs are not allowed in formatted (.f) indentation; use spaces".into(),
-                span: span_at(&span, line_starts),
+                span: span_at(source, &span, line_starts),
             });
         }
         lines.push(LogicalLine {
@@ -723,5 +724,22 @@ mod tests {
             "let x = foo(\n    a,\n    b\n)\nlet y = bar\n    .baz()\n",
             "let x = foo(a, b);\nlet y = bar.baz();",
         );
+    }
+
+    #[test]
+    fn forbidden_semicolon_reports_useful_source_location() {
+        let src = r#"println!("Hello World");"#;
+        let err = layout_process(src).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "invalid expression: semicolon terminators (';') are forbidden in formatted (.f) sources; delimit blocks with indentation instead at 1:24"
+        );
+    }
+
+    #[test]
+    fn forbidden_semicolon_on_later_line_keeps_its_own_location() {
+        let src = "println!(\"Hello\")\nprintln!();";
+        let err = layout_process(src).unwrap_err().to_string();
+        assert!(err.contains("at 2:11"), "{err}");
     }
 }

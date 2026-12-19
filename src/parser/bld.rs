@@ -56,7 +56,7 @@ pub fn parse_bld_expr(source: &str) -> Result<Expr, SyntaxError> {
     if p.peek().is_some() {
         return Err(SyntaxError::InvalidExpression {
             reason: "trailing tokens after expression".to_string(),
-            span: crate::errors::Span::dummy(),
+            span: p.current_span(),
         });
     }
     Ok(expr)
@@ -300,7 +300,7 @@ impl<'a> Parser<'a> {
         let Some(tok) = self.peek().cloned() else {
             return Err(SyntaxError::UnexpectedEOF {
                 expected: "a .bld statement".to_string(),
-                span: crate::errors::Span::dummy(),
+                span: self.eof_span(),
             });
         };
         // Shared .bv keywords: rejected loudly with a .bld fix — never
@@ -575,12 +575,6 @@ impl<'a> Parser<'a> {
                 span,
             }),
         }
-    }
-
-    fn current_span(&self) -> crate::errors::Span {
-        self.peek_with_span()
-            .map(|(_, r)| self.make_span(r.clone()))
-            .unwrap_or_else(crate::errors::Span::dummy)
     }
 }
 
