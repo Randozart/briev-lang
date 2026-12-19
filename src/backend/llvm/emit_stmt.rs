@@ -634,11 +634,16 @@ pub fn emit_statement(
                         body: vec![Statement::Expression(*arm.body.clone())],
                     })
                     .collect();
-                let stmt_match = Statement::Match {
-                    expr: scrutinee.clone(),
-                    arms: stmt_arms,
-                };
-                emit_statement(backend, out, &stmt_match, indent)
+                let guards: Vec<Option<Expr>> =
+                    arms.iter().map(|arm| arm.guard.clone()).collect();
+                emit_statement_match(
+                    backend,
+                    out,
+                    scrutinee.as_ref(),
+                    &stmt_arms,
+                    &guards,
+                    indent,
+                )
             } else {
                 let reg = backend.emit_expr(out, expr, indent);
                 // 2026-09-14 (machine-entry plan): expression-bodied defns
