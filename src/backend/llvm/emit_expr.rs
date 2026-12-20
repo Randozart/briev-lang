@@ -12421,29 +12421,24 @@ impl LlvmBackend {
             }
             crate::ast::Pattern::Range(start, end)
             | crate::ast::Pattern::RangeInclusive(start, end) => {
-                let ls = self.emit_pattern_literal(out, start, indent);
-                let le = self.emit_pattern_literal(out, end, indent);
+                let ls = self.emit_expr(out, start, indent);
+                let le = self.emit_expr(out, end, indent);
                 let inclusive = matches!(pat, crate::ast::Pattern::RangeInclusive(_, _));
-                let ge = self.fun.gen_reg();
-                writeln!(out, "{}{} = icmp sge i64 {}, {}", indent, ge, scrut, ls).ok();
-                let cmp = self.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = icmp {} i64 {}, {}",
-                    indent,
-                    cmp,
-                    if inclusive { "sle" } else { "slt" },
-                    scrut,
-                    le
-                )
-                .ok();
-                let r = self.fun.gen_reg();
-                writeln!(out, "{}{} = and i1 {}, {}", indent, r, ge, cmp).ok();
-                r
+                let value = TypedRegister {
+                    name: scrut.to_string(),
+                    ty: scrut_ty.clone(),
+                };
+                self.emit_range_condition(out, indent, &value, (&ls, &le), inclusive)
             }
-            _ => {
-                let r = self.fun.gen_reg();
+            crate::ast::Pattern::Multi(alts) => {
+                let mut r = self.fun.gen_reg();
                 writeln!(out, "{}{} = icmp eq i64 1, 0", indent, r).ok();
+                for alt in alts {
+                    let c = self.emit_pattern_condition(alt, scrut, scrut_ty, out, indent);
+                    let next = self.fun.gen_reg();
+                    writeln!(out, "{}{} = or i1 {}, {}", indent, next, r, c).ok();
+                    r = next;
+                }
                 r
             }
         }
@@ -12503,37 +12498,47 @@ impl LlvmBackend {
         picked
     }
 
-    /// Emit a literal pattern's integer value register.
-    fn emit_pattern_literal(&mut self, out: &mut String, lit: &Expr, indent: &str) -> String {
-        match lit {
-            Expr::Decimal(n) => {
-                let r = self.fun.gen_reg();
-                writeln!(out, "{}{} = add i64 0, {}", indent, r, n).ok();
-                r
-            }
-            Expr::Bool(b) => {
-                let r = self.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = add i64 0, {}",
-                    indent,
-                    r,
-                    if *b { 1 } else { 0 }
-                )
-                .ok();
-                r
-            }
-            Expr::Float(f) => {
-                let r = self.fun.gen_reg();
-                writeln!(out, "{}{} = fptosi double {} to i64", indent, r, f).ok();
-                r
-            }
-            _ => {
-                let r = self.fun.gen_reg();
-                writeln!(out, "{}{} = add i64 0, 0", indent, r).ok();
-                r
-            }
-        }
+    /// 2026-12-20: Compare both range endpoints through ordinary typed operators.
+    /// A target word or narrow value cannot be assumed to occupy an i64 slot.
+    fn emit_range_condition(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        value: &TypedRegister,
+        bounds: (&TypedRegister, &TypedRegister),
+        inclusive: bool,
+    ) -> String {
+        let lower_result = self.fun.gen_reg();
+        let lower = self.emit_normalized_binary_op(
+            out,
+            (&lower_result, indent),
+            &BinaryOpKind::Ge,
+            (value, bounds.0),
+        );
+        let lower_bool = self.coerce_to_i8_bool(out, indent, &lower);
+        let upper_op = if inclusive {
+            BinaryOpKind::Le
+        } else {
+            BinaryOpKind::Lt
+        };
+        let upper_result = self.fun.gen_reg();
+        let upper = self.emit_normalized_binary_op(
+            out,
+            (&upper_result, indent),
+            &upper_op,
+            (value, bounds.1),
+        );
+        let upper_bool = self.coerce_to_i8_bool(out, indent, &upper);
+        let both = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{both} = and i8 {}, {}",
+            lower_bool.name, upper_bool.name
+        )
+        .ok();
+        let condition = self.fun.gen_reg();
+        writeln!(out, "{indent}{condition} = icmp ne i8 {both}, 0").ok();
+        condition
     }
 
     /// Bind a pattern's Binding names to the scrutinee register (or sub-values)
@@ -12843,29 +12848,36 @@ impl LlvmBackend {
             }
             K::Tuple(subpats) => self.emit_hir_tuple_pattern_condition(out, indent, subpats, scrut),
             K::Range(start, end) | K::RangeInclusive(start, end) => {
-                let ls = self.emit_hir_pattern_literal(out, start, indent);
-                let le = self.emit_hir_pattern_literal(out, end, indent);
+                let ls = self
+                    .emit_hir_operand(out, start, indent)
+                    .expect("lossless range endpoint");
+                let le = self
+                    .emit_hir_operand(out, end, indent)
+                    .expect("lossless range endpoint");
                 let inclusive = matches!(pat.kind, K::RangeInclusive(..));
-                let ge = self.fun.gen_reg();
-                writeln!(out, "{}{} = icmp sge i64 {}, {}", indent, ge, scrut, ls).ok();
-                let cmp = self.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = icmp {} i64 {}, {}",
-                    indent,
-                    cmp,
-                    if inclusive { "sle" } else { "slt" },
-                    scrut,
-                    le
-                )
-                .ok();
-                let r = self.fun.gen_reg();
-                writeln!(out, "{}{} = and i1 {}, {}", indent, r, ge, cmp).ok();
-                r
+                let value = TypedRegister {
+                    name: scrut.to_string(),
+                    ty: scrut_ty.clone(),
+                };
+                self.emit_range_condition(out, indent, &value, (&ls, &le), inclusive)
             }
-            _ => {
-                let r = self.fun.gen_reg();
+            K::Multi(alts) => {
+                let mut r = self.fun.gen_reg();
                 writeln!(out, "{}{} = icmp eq i64 1, 0", indent, r).ok();
+                for alt in alts {
+                    let c = self.emit_hir_pattern_condition(
+                        alt,
+                        ScrutRef {
+                            reg: scrut,
+                            ty: scrut_ty,
+                        },
+                        out,
+                        indent,
+                    );
+                    let next = self.fun.gen_reg();
+                    writeln!(out, "{}{} = or i1 {}, {}", indent, next, r, c).ok();
+                    r = next;
+                }
                 r
             }
         }
@@ -12929,39 +12941,6 @@ impl LlvmBackend {
             writeln!(out, "{}{} = icmp eq i64 0, 0", indent, r).ok();
             r
         })
-    }
-
-    /// HIR twin of `emit_pattern_literal` (range endpoints).
-    fn emit_hir_pattern_literal(
-        &mut self,
-        out: &mut String,
-        lit: &crate::hir::expr::HirExpr,
-        indent: &str,
-    ) -> String {
-        use crate::hir::expr::{HirExprKind, HirLiteral};
-        let r = self.fun.gen_reg();
-        match &lit.kind {
-            HirExprKind::Literal(HirLiteral::Int(n)) => {
-                writeln!(out, "{}{} = add i64 0, {}", indent, r, n).ok();
-            }
-            HirExprKind::Literal(HirLiteral::Bool(b)) => {
-                writeln!(
-                    out,
-                    "{}{} = add i64 0, {}",
-                    indent,
-                    r,
-                    if *b { 1 } else { 0 }
-                )
-                .ok();
-            }
-            HirExprKind::Literal(HirLiteral::Float(f)) => {
-                writeln!(out, "{}{} = fptosi double {} to i64", indent, r, f).ok();
-            }
-            _ => {
-                writeln!(out, "{}{} = add i64 0, 0", indent, r).ok();
-            }
-        }
-        r
     }
 
     /// HIR enum-variant payload binding (single or multi payload).

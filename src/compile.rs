@@ -2459,6 +2459,16 @@ impl AbvCodegen<'_> {
     }
 }
 
+fn check_backend_errors(errors: &[String]) -> Result<(), String> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+    for e in errors {
+        eprintln!("{}", e);
+    }
+    Err("compile failed: hard backend error(s) — see diagnostics above".to_string())
+}
+
 fn codegen(
     items: &[briev_compiler::ast::TopLevel],
     universe: &mut TypeUniverse,
@@ -2841,13 +2851,9 @@ fn codegen(
             }
             // 2026-12-09 (W2, SPEC §3.2): hard compile errors (the taxonomy's
             // error arm) — a `free x;` that cannot be honored. These fail the
-            // compile.
-            if !b.errors().is_empty() {
-                for e in b.errors() {
-                    eprintln!("{}", e);
-                }
-                return Err("compile failed: unsound free(s) — see diagnostics above".to_string());
-            }
+            // compile. Other hard backend errors include unsupported register
+            // names.
+            check_backend_errors(b.errors())?;
             // 2026-08-10: capture the real state layout (field names + handles)
             // so the JS shim can map view bindings to state fields.
             let stem = std::path::Path::new(&opts.file_path)
@@ -2940,13 +2946,9 @@ fn codegen(
             }
             // 2026-12-09 (W2, SPEC §3.2): hard compile errors (the taxonomy's
             // error arm) — a `free x;` that cannot be honored. These fail the
-            // compile.
-            if !b.errors().is_empty() {
-                for e in b.errors() {
-                    eprintln!("{}", e);
-                }
-                return Err("compile failed: unsound free(s) — see diagnostics above".to_string());
-            }
+            // compile. Other hard backend errors include unsupported register
+            // names.
+            check_backend_errors(b.errors())?;
             // 2026-08-10: capture the real state layout (field names + handles)
             // so the JS shim can map view bindings to state fields.
             let stem = std::path::Path::new(&opts.file_path)
@@ -3151,13 +3153,9 @@ fn codegen(
             }
             // 2026-12-09 (W2, SPEC §3.2): hard compile errors (the taxonomy's
             // error arm) — a `free x;` that cannot be honored. These fail the
-            // compile.
-            if !b.errors().is_empty() {
-                for e in b.errors() {
-                    eprintln!("{}", e);
-                }
-                return Err("compile failed: unsound free(s) — see diagnostics above".to_string());
-            }
+            // compile. Other hard backend errors include unsupported register
+            // names.
+            check_backend_errors(b.errors())?;
             ".ll"
         }
         BackendKind::Spirv => {

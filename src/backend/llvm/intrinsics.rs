@@ -3356,7 +3356,7 @@ fn physreg_family(triple: &str) -> String {
 
 /// The register's spelling as LLVM's constraint wants it (`%rax` → `rax`).
 ///
-/// Panics with what/why/fix when the name does not exist on this target: an
+/// Return a diagnostic when the name does not exist on this target. An
 /// unknown register must never be silently dropped, because the caller would
 /// believe it read a value it did not.
 fn physreg_spelling(
@@ -3373,17 +3373,29 @@ fn physreg_spelling(
         .map(|(p, _width)| p)
         .unwrap_or_else(|| name.to_string());
     let Some(real) = table.resolve_real(name, &family) else {
-        return Err(
+        return Err(format!(
             "ReadPhysReg#/WritePhysReg#: `{name}` is not a register on {family} - write \
-             the target's own spelling (`rax`, `x0`, `a0`) or a portable one (`r0`, `sp`); \
-             this target has no register set declared (config/bad-registers.dbvl)"
-                .into(),
-        );
+             the target's own spelling (`rax`, `x0`, `a0`) or a portable one (`r0`, `sp`), \
+             or remove ReadPhysReg#/WritePhysReg# on this target"
+        ));
     };
     let prop = table
         .property(&portable, &family)
         .unwrap_or(crate::backend::bad::registry::RegProp::None);
     Ok((real.trim_start_matches('%').to_string(), prop))
+}
+
+fn resolve_physreg(
+    backend: &mut LlvmBackend,
+    name: &str,
+) -> Option<(String, crate::backend::bad::registry::RegProp)> {
+    match physreg_spelling(name, &backend.ctx.target_triple) {
+        Ok(resolved) => Some(resolved),
+        Err(message) => {
+            backend.errors.push(message);
+            None
+        }
+    }
 }
 
 /// Emit `ReadPhysReg#("rax")` — an empty template pinned to the register, which
@@ -3406,11 +3418,9 @@ fn emit_physreg_read(
     let name = String::from_utf8_lossy(bytes).to_string();
     // 2026-12-07 (wasm32 re-baseline): a target without a declared register
     // set (wasm32) is a REFUSAL, not a crash — the program's register use is
-    // not expressible there. Decline: the emitter has no Result channel, so
-    // emitting nothing is the honest refusal (the typechecker already
-    // diagnosed the unresolvable name; a wasm32 build never passes it).
-    let Some((spelling, _prop)) = physreg_spelling(&name, &backend.ctx.target_triple).ok() else {
-        let _ = writeln!(out, "{indent}");
+    // not expressible there. Record the diagnostic so the CLI refuses before
+    // writing output; the emitter itself has no Result channel.
+    let Some((spelling, _prop)) = resolve_physreg(backend, &name) else {
         return BTypedRegister {
             name: v.to_string(),
             ty: Type::int(),
@@ -3451,8 +3461,7 @@ fn emit_physreg_write(
     // without a register set refuses, never crashes.
     // 2026-12-07 (wasm32 re-baseline): see the read arm above — the target
     // without a register set refuses, never crashes.
-    let Some((spelling, prop)) = physreg_spelling(&name, &backend.ctx.target_triple).ok() else {
-        let _ = writeln!(out, "{indent}");
+    let Some((spelling, prop)) = resolve_physreg(backend, &name) else {
         return BTypedRegister {
             name: v.to_string(),
             ty: Type::int(),

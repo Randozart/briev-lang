@@ -1,3 +1,16 @@
+## 2026-12-20 — pattern dispatch and unsupported register targets
+
+On wasm32, when_condition_table compared i32 scrutinees as i64. Native
+alternatives fell through as false, yielding exit 69 instead of 59 on the
+endpoint regression. AST and HIR range arms now use typed comparison
+lowering. Both paths combine the conditions of alternative patterns.
+
+physreg_roundtrip reached LLVM with an undefined register. The frontend
+checks whether any family knows the name. The emitter must still diagnose
+a missing spelling on the selected target. Both register reads and writes
+now fail the CLI build before it publishes IR. The cross-target harness
+counts this target-specific rejection against its existing allowance.
+
 ## 2026-12-20 — live top-level initializers lost their inputs
 
 The native control for #331 exposed a separate failure. A top-level match
