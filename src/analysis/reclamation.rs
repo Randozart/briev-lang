@@ -1620,6 +1620,25 @@ struct Accumulator {
     publish_uncovered: BTreeSet<String>,
 }
 
+/// 2026-12-20: Merge barriers and explanations, preferring the first specific barrier
+/// explanation over an earlier non-barrier explanation for the same name.
+/// Retire when each verdict carries its own explanation.
+pub(crate) fn merge_barrier_reasons(
+    barriers: &mut BTreeSet<String>,
+    reasons: &mut BTreeMap<String, String>,
+    incoming_barriers: BTreeSet<String>,
+    incoming_reasons: BTreeMap<String, String>,
+) {
+    for (name, reason) in incoming_reasons {
+        if !reasons.contains_key(&name)
+            || (incoming_barriers.contains(&name) && !barriers.contains(&name))
+        {
+            reasons.insert(name, reason);
+        }
+    }
+    barriers.extend(incoming_barriers);
+}
+
 impl Accumulator {
     fn absorb(
         &mut self,
@@ -1645,7 +1664,6 @@ impl Accumulator {
             self.iteration_regions.insert(owner.to_string());
         }
         result.transfer_returns.extend(plan.transfer_returns);
-        result.barriers.extend(plan.barriers);
         self.publish_only.extend(plan.publish_only);
         self.escape_barriers.extend(plan.escape_barriers);
         for (publisher, sites) in plan.publish_sites {
@@ -1661,11 +1679,14 @@ impl Accumulator {
         // 2026-12-05 (#220 R1): a root's plan records reasons for barriers it
         // seeded (escape owners, unsupported, publishers) and classified,
         // which may include other callables. Merge the whole map so the
-        // accumulated plan stays consistent with `result.barriers`; first
-        // reason in sorted-owner order wins.
-        for (name, reason) in plan.reasons {
-            result.reasons.entry(name).or_insert(reason);
-        }
+        // accumulated plan stays consistent with `result.barriers`; the first
+        // barrier reason wins, otherwise the first reason in sorted-owner order.
+        merge_barrier_reasons(
+            &mut result.barriers,
+            &mut result.reasons,
+            plan.barriers,
+            plan.reasons,
+        );
         for (publisher, indices) in facts.publish_exports {
             self.publish_exports
                 .entry(publisher)
@@ -2156,6 +2177,46 @@ mod tests {
             })
             .collect();
         analyze(&items, &live, None)
+    }
+
+    #[test]
+    fn typed_raw_pointer_borrowed_results_skip_synthetic_transfer() {
+        let plan = derive(
+            r#"
+            defn borrowed(pointer: Ptr<Bit<8>>) -> Ptr<Bit<8>> {
+                let shifted: Ptr<Bit<8>> = (pointer as Int + 8) as Ptr<Bit<8>>;
+                term shifted;
+            };
+            defn use_borrowed(pointer: Ptr<Bit<8>>) -> Bool {
+                let shifted: Ptr<Bit<8>> = borrowed(pointer);
+                term (shifted as Int) == (pointer as Int);
+            };
+            defn allocate() -> Ptr<Bit<8>> {
+                let pointer: Ptr<Bit<8>> = Malloc#(32) as Ptr<Bit<8>>;
+                term pointer;
+            };
+            defn use_allocated() -> Bool {
+                let pointer: Ptr<Bit<8>> = allocate();
+                term (pointer as Int) == 0;
+            };
+        "#,
+        );
+        assert!(
+            !plan.transfer_returns.contains("borrowed"),
+            "borrowed address arithmetic must not transfer: {plan:?}"
+        );
+        assert!(
+            !plan.regions.contains("use_borrowed"),
+            "the borrowed caller must not need a region: {plan:?}"
+        );
+        assert!(
+            plan.transfer_returns.contains("allocate"),
+            "a real allocation must still transfer: {plan:?}"
+        );
+        assert!(
+            plan.regions.contains("use_allocated"),
+            "the allocating caller must still need a region: {plan:?}"
+        );
     }
 
     #[test]

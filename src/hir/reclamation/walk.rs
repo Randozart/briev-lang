@@ -279,6 +279,12 @@ fn register_result(graph: &mut Graph, name: &str, output: Option<&HirOutput>, vo
         return;
     }
     graph.handle_returns.insert(name.into());
+    // 2026-12-20: a direct pointer result carries the address itself. Keep
+    // real allocation edges and transfer checks. Restore the image if the
+    // raw pointer ABI ever materializes storage at the return boundary.
+    if matches!(output, Some(HirOutput::Single(Type::Ptr(_)))) {
+        return;
+    }
     let image = graph.allocation(name);
     graph.image_nodes.insert(image);
     let result = graph.callables[name].result;

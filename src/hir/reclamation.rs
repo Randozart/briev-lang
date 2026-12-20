@@ -428,7 +428,6 @@ impl Accumulator {
             self.iteration_regions.insert(owner.to_string());
         }
         result.transfer_returns.extend(plan.transfer_returns);
-        result.barriers.extend(plan.barriers);
         self.publish_only.extend(plan.publish_only);
         self.escape_barriers.extend(plan.escape_barriers);
         for (publisher, sites) in plan.publish_sites {
@@ -443,10 +442,14 @@ impl Accumulator {
             .extend(facts.default_encoding_targets);
         // 2026-12-05 (#220 R1): mirror the AST absorb — merge the whole
         // reason map so the accumulated plan stays consistent with
-        // `result.barriers`; first reason in sorted-owner order wins.
-        for (name, reason) in plan.reasons {
-            result.reasons.entry(name).or_insert(reason);
-        }
+        // `result.barriers`; the first barrier reason wins, otherwise the first
+        // reason in sorted-owner order.
+        crate::analysis::reclamation::merge_barrier_reasons(
+            &mut result.barriers,
+            &mut result.reasons,
+            plan.barriers,
+            plan.reasons,
+        );
         for (publisher, indices) in facts.publish_exports {
             self.publish_exports
                 .entry(publisher)

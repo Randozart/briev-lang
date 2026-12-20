@@ -127,6 +127,15 @@ fn register_result(
     // Model that possible allocation separately; only actual malloc results
     // enter runtime records. Retire with explicit materialization provenance.
     graph.handle_returns.insert(name.into());
+    // 2026-12-20: a direct pointer result carries the address itself. Keep
+    // real allocation edges and transfer checks. Restore the image if the
+    // raw pointer ABI ever materializes storage at the return boundary.
+    if matches!(
+        output,
+        Some(crate::ast::OutputType::Single(crate::ast::Type::Ptr(..)))
+    ) {
+        return;
+    }
     let image = graph.allocation(name);
     graph.image_nodes.insert(image);
     let result = graph.callables[name].result;

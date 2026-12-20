@@ -4679,8 +4679,6 @@ define i64 @exponent_val(i64 %arg0) local_unnamed_addr #221 {
 
 define ptr @idPtr(ptr %arg0) local_unnamed_addr #222 {
   entry:
-  %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
-  call void @__briev_region_enter(ptr %briev.region.frame)
   %ac0 = ptrtoint ptr %arg0 to i64
   %t4561 = icmp eq i64 0, 0
   br i1 %t4562, label %.match_arm_2_0, label %.match_next_2_0
@@ -4691,18 +4689,16 @@ define ptr @idPtr(ptr %arg0) local_unnamed_addr #222 {
 .match_end_2:
   %t4563 = phi i64 [ 0, %.match_next_2_0 ], [ %ac0, %.match_arm_2_0 ]
   %t4564 = inttoptr i64 %t4565 to ptr
-  call void @__briev_region_transfer(ptr %t4566)
-  call void @__briev_region_leave(ptr %briev.region.frame)
-  ret ptr %t4567
+  ret ptr %t4566
 }
 
 define internal i8 @pre_main(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) #223 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
-  %t4568 = load i1, ptr @briev_begin_main
-  %t4569 = zext i1 %t4570 to i8
+  %t4567 = load i1, ptr @briev_begin_main
+  %t4568 = zext i1 %t4569 to i8
   call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i8 %t4571
+  ret i8 %t4570
 }
 define void @init_state(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #224 {
   entry:
@@ -4727,52 +4723,52 @@ entry:
   call void @__briev_region_export(ptr %envp_slot2)
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t4572 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 0, ptr %t4573, align 8
+  %t4571 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 0, ptr %t4572, align 8
   %sa1 = alloca i64, align 8
   ; briev.global_init_complete
   %any_active_2 = alloca i64, align 8
   br label %.ss_main_loop
 .ss_main_loop:
   store i64 0, ptr %any_active_2
-  %t4574 = load i1, ptr @briev_begin_main
-  %t4575 = zext i1 %t4576 to i8
-  %tb5 = trunc i8 %t4577 to i1
+  %t4573 = load i1, ptr @briev_begin_main
+  %t4574 = zext i1 %t4575 to i8
+  %tb5 = trunc i8 %t4576 to i1
   br i1 %tb5, label %.ssb_main, label %.ssn_main
 .ssb_main:
   store i64 1, ptr %any_active_2
-  %t4578 = add i64 0, 8
-  %t4579_p = call ptr @__briev_region_malloc(i64 %t4580)
-  %t4581 = ptrtoint ptr %t4582_p to i64
-   %t4583 = add i64 %t4584, 0
-  %t4585 = add i64 0, 42
-  %t4586 = inttoptr i64 %t4587 to ptr
-  %t4588 = add i64 0, 0
-  %t4589 = add i64 %t4590, 0
-  %t4591 = getelementptr i64, ptr %t4592, i64 %t4593
-  store i64 %t4594, ptr %t4595
-  %t4596 = inttoptr i64 %t4597 to ptr
-  %t4598 = call ptr @idPtr(ptr %t4599)
-  %t4600 = ptrtoint ptr %t4601 to i64
-  %t4602 = add i64 0, 0
-  %t4603 = inttoptr i64 %t4604 to ptr
-  %t4605 = add i64 %t4606, 0
-  %t4607 = getelementptr i64, ptr %t4608, i64 %t4609
-  %t4610 = load i64, ptr %t4611
-  %t4612 = call ptr @int_to_str(i64 %t4613)
-  %t4614 = call i64 @print_str(ptr %t4615)
-  %t4616 = add i32 0, 10
-  %t4617 = zext i32 %t4618 to i64
-  %t4619 = call i64 @put_char(i64 %t4620)
-  %t4621 = add i64 0, 0
+  %t4577 = add i64 0, 8
+  %t4578_p = call ptr @__briev_region_malloc(i64 %t4579)
+  %t4580 = ptrtoint ptr %t4581_p to i64
+   %t4582 = add i64 %t4583, 0
+  %t4584 = add i64 0, 42
+  %t4585 = inttoptr i64 %t4586 to ptr
+  %t4587 = add i64 0, 0
+  %t4588 = add i64 %t4589, 0
+  %t4590 = getelementptr i64, ptr %t4591, i64 %t4592
+  store i64 %t4593, ptr %t4594
+  %t4595 = inttoptr i64 %t4596 to ptr
+  %t4597 = call ptr @idPtr(ptr %t4598)
+  %t4599 = ptrtoint ptr %t4600 to i64
+  %t4601 = add i64 0, 0
+  %t4602 = inttoptr i64 %t4603 to ptr
+  %t4604 = add i64 %t4605, 0
+  %t4606 = getelementptr i64, ptr %t4607, i64 %t4608
+  %t4609 = load i64, ptr %t4610
+  %t4611 = call ptr @int_to_str(i64 %t4612)
+  %t4613 = call i64 @print_str(ptr %t4614)
+  %t4615 = add i32 0, 10
+  %t4616 = zext i32 %t4617 to i64
+  %t4618 = call i64 @put_char(i64 %t4619)
+  %t4620 = add i64 0, 0
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t4622)
+  call i64 @exit_prog(i64 %t4621)
   unreachable
 .ssn_main:
-  %t4623 = load i64, ptr %any_active_2
-  %t4624 = icmp eq i64 %t4625, 0
-  br i1 %t4626, label %.end, label %.ss_main_loop
+  %t4622 = load i64, ptr %any_active_2
+  %t4623 = icmp eq i64 %t4624, 0
+  br i1 %t4625, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   call void @__briev_region_leave(ptr %briev.region.frame)

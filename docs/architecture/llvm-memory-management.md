@@ -1631,3 +1631,14 @@ Writes wake subscribers only on growth. A reader can skip older writes
 only while its aliases are unchanged. The AST solver shares the write
 operation and its modification epoch. Release HIR emission still requests
 the AST overwrite-loop proof even when full AST comparison is disabled.
+
+## Direct raw pointer results (2026-12-20)
+
+A single explicit mutable raw pointer result returns an address. The LLVM
+return conversion can change its register representation without allocating
+a result object. Both reclamation walks therefore keep the handle and the
+body's actual allocation and alias edges, and omit the synthetic result
+image for that case. An address into a caller buffer alone needs no transfer.
+A fresh allocation reaching the result still needs one. Wrapped, inferred
+and aggregate results retain the conservative image analysis. Revisit this
+exception if the raw pointer return ABI starts materializing storage.
