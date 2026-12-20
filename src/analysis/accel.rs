@@ -450,22 +450,11 @@ fn expr_is_pure(expr: &Expr) -> bool {
         Expr::If(c, t, e) => {
             expr_is_pure(c) && expr_is_pure(t) && e.as_deref().map(expr_is_pure).unwrap_or(true)
         }
-        // `match cond { true => …, false => … }` — the two-way selection
-        // form the SPIR-V kernel surface lowers. Guards or non-bool-literal
-        // patterns are rejected at emission; purity here mirrors that
-        // surface (scrutinee + arm bodies).
-        Expr::Match(s, arms) => {
-            expr_is_pure(s)
-                && arms.iter().all(|arm| {
-                    arm.guard.is_none()
-                        && matches!(
-                            arm.pattern,
-                            crate::ast::Pattern::Literal(Expr::Bool(_))
-                                | crate::ast::Pattern::Wildcard
-                        )
-                        && expr_is_pure(&arm.body)
-                })
-        }
+        // `match cond { true => …, false => … }` and
+        // `match value { <decimal> => …, _ => … }` — the two-way selection
+        // forms the SPIR-V kernel surface lowers. Guards or other patterns
+        // are rejected at emission; purity here mirrors that surface.
+        Expr::Match(_, _) => match_is_pure(expr),
         Expr::Index(a, i) => expr_is_pure(a) && expr_is_pure(i),
         Expr::Cast(e, _) => expr_is_pure(e),
         Expr::Tuple(items) => items.iter().all(expr_is_pure),
@@ -474,38 +463,40 @@ fn expr_is_pure(expr: &Expr) -> bool {
         // reduction is a pure fixed-shape tree over the subgroup — no
         // observable side effects, deterministic per run. The invocation-id
         // builtins are pure reads too.
-        Expr::Call(name, args, _)
-            if name == "SubgroupFAdd#"
-                || name == "SubgroupFMul#"
-                || name == "SubgroupIAdd#"
-                || name == "SubgroupIMul#"
-                || name == "SubgroupSMin#"
-                || name == "SubgroupSMax#"
-                || name == "SubgroupFMax#"
-                || name == "SubgroupFMin#"
-                || name == "ShuffleDown#"
-                || name == "ShuffleXor#"
-                || name == "SubgroupBallot#"
-                || name == "SubgroupBroadcast#"
-                || name == "Fma#"
-                || name == "Max#"
-                || name == "Min#"
-                || name == "GetGlobalId#"
-                || name == "GetLocalId#"
-                // 2026-10-01 (plan 2026-10-01-atomic-element-rmw.md): the
-                // element-addressed atomic family — order-nondeterministic
-                // BY CONTRACT (the author named an atomic); offload-safe.
-                // The FAMILY shape, not per-op names (the family grows;
-                // unknown At ops error loudly at the lane dispatchers).
-                || (name.starts_with("Atomic") && name.ends_with("At#"))
-                || name == "Exp#"
-                || name == "Sqrt#"
-                || name == "Fabs#" =>
-        {
-            args.iter().all(expr_is_pure)
-        }
+        Expr::Call(name, args, _) if call_is_pure(name) => args.iter().all(expr_is_pure),
         _ => false,
     }
+}
+
+fn match_is_pure(expr: &Expr) -> bool {
+    let Expr::Match(s, arms) = expr else {
+        return false;
+    };
+    let patterns_supported = arms.iter().all(|arm| {
+        matches!(
+            arm.pattern,
+            crate::ast::Pattern::Literal(Expr::Bool(_)) | crate::ast::Pattern::Wildcard
+        )
+    }) || matches!(arms.as_slice(), [first, second] if
+        matches!(
+            first.pattern,
+            crate::ast::Pattern::Literal(Expr::Decimal(_))
+        ) && matches!(second.pattern, crate::ast::Pattern::Wildcard));
+    expr_is_pure(s)
+        && patterns_supported
+        && arms
+            .iter()
+            .all(|arm| arm.guard.is_none() && expr_is_pure(&arm.body))
+}
+
+fn call_is_pure(name: &str) -> bool {
+    matches!(name, "SubgroupFAdd#" | "SubgroupFMul#" | "SubgroupIAdd#" | "SubgroupIMul#" | "SubgroupSMin#" | "SubgroupSMax#" | "SubgroupFMax#" | "SubgroupFMin#" | "ShuffleDown#" | "ShuffleXor#" | "SubgroupBallot#" | "SubgroupBroadcast#" | "Fma#" | "Max#" | "Min#" | "GetGlobalId#" | "GetLocalId#" | "Exp#" | "Sqrt#" | "Fabs#")
+        // 2026-10-01 (plan 2026-10-01-atomic-element-rmw.md): the
+        // element-addressed atomic family — order-nondeterministic
+        // BY CONTRACT (the author named an atomic); offload-safe.
+        // The FAMILY shape, not per-op names (the family grows;
+        // unknown At ops error loudly at the lane dispatchers).
+        || (name.starts_with("Atomic") && name.ends_with("At#"))
 }
 
 /// Shared context for the kernel proof: the work-item index, the program's
@@ -582,13 +573,18 @@ fn stmt_is_kernel(stmt: &Statement, ctx: &mut KernelCtx<'_>, locals: &mut HashSe
                 ));
                 return false;
             };
-            if !expr_is_pure(start) || !expr_is_pure(end) {
-                return false;
-            }
-            let inserted = locals.insert(item.clone());
-            let ok = !body.is_empty() && body.iter().all(|s| stmt_is_kernel(s, ctx, locals));
-            if inserted {
-                locals.remove(item);
+            let errors_before = ctx.reasons.len();
+            let mut inner = locals.clone();
+            inner.insert(item.clone());
+            let ok = expr_is_pure(start)
+                && expr_is_pure(end)
+                && !body.is_empty()
+                && body.iter().all(|s| stmt_is_kernel(s, ctx, &mut inner));
+            if !ok && ctx.reasons.len() == errors_before {
+                if body_writes_local(body, locals) {
+                    ctx.reasons
+                        .push(crate::hir::accel::FOREACH_WRITES_LOCAL_ERROR.to_string());
+                }
             }
             ok
         }
@@ -1878,12 +1874,10 @@ fn collect_expr_buffers(
     scalars: &mut HashSet<String>,
 ) {
     match expr {
-        Expr::Identifier(name) => {
-            if info.state_fields.contains(name) {
-                scalars.insert(name.clone());
-            } else if info.consts.contains_key(name) {
-                scalars.insert(name.clone());
-            }
+        Expr::Identifier(name)
+            if info.state_fields.contains(name) || info.consts.contains_key(name) =>
+        {
+            scalars.insert(name.clone());
         }
         Expr::Index(arr, idx) => {
             collect_expr_buffers(arr, info, reads, writes, scalars);
@@ -1920,6 +1914,20 @@ fn collect_expr_buffers(
         }
         Expr::UnaryOp(_, e) => collect_expr_buffers(e, info, reads, writes, scalars),
         Expr::Cast(e, _) => collect_expr_buffers(e, info, reads, writes, scalars),
+        Expr::If(..) => collect_if_expr_buffers(expr, info, reads, writes, scalars),
+        Expr::Match(scrutinee, arms) => {
+            collect_expr_buffers(scrutinee, info, reads, writes, scalars);
+            for arm in arms {
+                collect_match_arm_buffers(
+                    arm.guard.as_ref(),
+                    &arm.body,
+                    info,
+                    reads,
+                    writes,
+                    scalars,
+                );
+            }
+        }
         Expr::Tuple(items) | Expr::List(items) => {
             for i in items {
                 collect_expr_buffers(i, info, reads, writes, scalars);
@@ -1927,6 +1935,59 @@ fn collect_expr_buffers(
         }
         _ => {}
     }
+}
+
+fn collect_if_expr_buffers(
+    expr: &Expr,
+    info: &ProgramInfo,
+    reads: &mut HashSet<String>,
+    writes: &mut HashSet<String>,
+    scalars: &mut HashSet<String>,
+) {
+    if let Expr::If(condition, then_expr, else_expr) = expr {
+        collect_expr_buffers(condition, info, reads, writes, scalars);
+        collect_expr_buffers(then_expr, info, reads, writes, scalars);
+        if let Some(else_expr) = else_expr.as_deref() {
+            collect_expr_buffers(else_expr, info, reads, writes, scalars);
+        }
+    }
+}
+
+fn collect_match_arm_buffers(
+    guard: Option<&Expr>,
+    body: &Expr,
+    info: &ProgramInfo,
+    reads: &mut HashSet<String>,
+    writes: &mut HashSet<String>,
+    scalars: &mut HashSet<String>,
+) {
+    if let Some(guard) = guard {
+        collect_expr_buffers(guard, info, reads, writes, scalars);
+    }
+    collect_expr_buffers(body, info, reads, writes, scalars);
+}
+
+fn expr_writes_local(expr: &Expr, locals: &HashSet<String>) -> bool {
+    matches!(expr, Expr::Identifier(name) if locals.contains(name))
+}
+
+fn stmt_writes_local(stmt: &Statement, locals: &HashSet<String>) -> bool {
+    match stmt {
+        Statement::Assign(lhs, _) => expr_writes_local(lhs, locals),
+        Statement::Guarded(_, body) | Statement::Block(body) => {
+            body.iter().any(|s| stmt_writes_local(s, locals))
+        }
+        Statement::Foreach { item, body, .. } => {
+            let mut nested = locals.clone();
+            nested.remove(item);
+            body.iter().any(|s| stmt_writes_local(s, &nested))
+        }
+        _ => false,
+    }
+}
+
+fn body_writes_local(body: &[Statement], locals: &HashSet<String>) -> bool {
+    body.iter().any(|s| stmt_writes_local(s, locals))
 }
 
 /// Resolve the work-item count to a compile-time constant when possible.

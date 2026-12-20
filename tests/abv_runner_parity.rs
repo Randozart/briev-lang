@@ -9,6 +9,72 @@ fn run_in(dir: &Path, args: &[&str]) -> Output {
     run_in_with_env(dir, args, &[])
 }
 
+#[test]
+fn standalone_and_host_device_upload_contract() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let device = r#"let keys: UInt8[64];
+let weights: Float32[64];
+let output: Float32[32];
+let i: Int = 0;
+async node compute [i < 32][i == 32] {
+    let acc: Float32 = 0.0;
+    foreach j in 0..2 {
+        foreach k in 0..2 {
+            let at: Int = match k { 0 => i, _ => (i + 32) };
+            let idx: Int = keys[at] as Int;
+            acc = acc + weights[idx];
+        };
+    };
+    output[i] = acc;
+    i = i + 1;
+    term;
+};"#;
+    let host = r#"import device: "./select.abv";
+let keys: Byte[64];
+let weights: Float32[64];
+let output: Float32[32];
+foreach k in 0..64 {
+    keys[k] = k as Byte;
+    weights[k] = k as Float32;
+};
+let session: Int = device.prepare();
+when device.upload_keys(session, &keys) != 0 { endprogram 2; };
+when device.upload_weights(session, &weights) != 0 { endprogram 3; };
+when device.execute(session) != 0 { endprogram 4; };
+when device.read_output(session, &output) != 0 { endprogram 5; };
+when device.close(session) != 0 { endprogram 6; };
+foreach k in 0..32 {
+    when output[k] != ((4*k+64) as Float32) { endprogram 7; };
+};
+endprogram 0;"#;
+    std::fs::write(dir.path().join("select.abv"), device).expect("write select");
+    std::fs::write(dir.path().join("host.bv"), host).expect("write host");
+
+    successful(run_in(
+        dir.path(),
+        &["build", "select.abv", "--out", "standalone"],
+    ));
+    successful(run_in(dir.path(), &["check", "host.bv"]));
+
+    let runner = std::fs::read_to_string(dir.path().join("standalone/select_runner.c")).unwrap();
+    for field in ["keys", "weights"] {
+        assert!(
+            runner
+                .lines()
+                .any(|line| line.contains(&format!("\"{field}\", BRIEV_ABV_"))
+                    && line.contains(", 1, 0 }")),
+            "missing input {field}"
+        );
+    }
+    let invalid = host.replace("upload_keys", "upload_output");
+    std::fs::write(dir.path().join("invalid_host.bv"), invalid).expect("write invalid host");
+    import_rejected(dir.path(), "check", "invalid_host.bv", "upload_output");
+
+    let unsupported = device.replace("0 => i, _", "0 => i, 1 => i + 32, _");
+    std::fs::write(dir.path().join("select.abv"), unsupported).unwrap();
+    import_rejected(dir.path(), "check", "host.bv", "kernel-local accumulator");
+}
+
 fn run_in_with_env(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut command = Command::new("timeout");
     command

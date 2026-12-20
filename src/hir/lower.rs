@@ -834,7 +834,9 @@ fn lower_type_def(
         || !def.body.hold_laws.is_empty()
         || !def.body.modes.is_empty()
         || !def.body.metadata.is_empty();
-    if def.body.slots.is_empty() && !has_electrical_body {
+    // 2026-12-20: method-only declarations own callable bodies even
+    // without fields. Keep their owner until registration uses owner IDs.
+    if def.body.slots.is_empty() && !has_electrical_body && def.body.members.is_empty() {
         let protocol = def.protocol.clone()?;
         return Some(HirTypeDef {
             node: ids.node(),

@@ -1860,17 +1860,42 @@ impl<'a> FnLowerer<'a> {
         Ok((joined, tty))
     }
 
-    /// `match cond { true => a, false => b }` (SPEC's exhaustive two-way
-    /// form) lowers to the same structured selection. Only Bool-scrutinee
-    /// literal/wildcard arms are in the kernel surface — other pattern
-    /// kinds name their target.
-    fn emit_bool_match(
+    /// Lower a two-arm decimal-literal/wildcard match through a boolean equality
+    /// selection. Returns `None` for every other arm shape.
+    fn try_emit_decimal_bool_match(
         &mut self,
         scrutinee: &Expr,
         arms: &[crate::ast::MatchArm],
-    ) -> Result<(Word, Type), String> {
-        let mut then_e: Option<&Expr> = None;
-        let mut else_e: Option<&Expr> = None;
+    ) -> Result<Option<(Word, Type)>, String> {
+        let [first, fallback] = arms else {
+            return Ok(None);
+        };
+        if first.guard.is_some()
+            || fallback.guard.is_some()
+            || !matches!(fallback.pattern, crate::ast::Pattern::Wildcard)
+        {
+            return Ok(None);
+        }
+        let crate::ast::Pattern::Literal(Expr::Decimal(value)) = first.pattern else {
+            return Ok(None);
+        };
+        let cond = Expr::BinaryOp(
+            crate::ast::BinaryOpKind::Eq,
+            Box::new(scrutinee.clone()),
+            Box::new(Expr::Decimal(value)),
+        );
+        self.emit_bool_selection(&cond, &first.body, &fallback.body)
+            .map(Some)
+    }
+
+    /// Resolve Bool match arms into the `true` and `false` bodies, preserving
+    /// duplicate, guard, unsupported-pattern, and exhaustiveness diagnostics.
+    fn resolve_bool_arms<'arm>(
+        &mut self,
+        arms: &'arm [crate::ast::MatchArm],
+    ) -> Result<(&'arm Expr, &'arm Expr), String> {
+        let mut then_e: Option<&'arm Expr> = None;
+        let mut else_e: Option<&'arm Expr> = None;
         for arm in arms {
             if arm.guard.is_some() {
                 return self.err(
@@ -1879,29 +1904,24 @@ impl<'a> FnLowerer<'a> {
                 );
             }
             match &arm.pattern {
-                crate::ast::Pattern::Literal(Expr::Bool(true)) => {
-                    if then_e.is_some() {
-                        return self.err("duplicate `true` match arm");
-                    }
+                crate::ast::Pattern::Literal(Expr::Bool(true)) if then_e.is_none() => {
                     then_e = Some(&arm.body);
                 }
-                crate::ast::Pattern::Literal(Expr::Bool(false)) => {
-                    if else_e.is_some() {
-                        return self.err("duplicate `false` match arm");
-                    }
+                crate::ast::Pattern::Literal(Expr::Bool(false)) if else_e.is_none() => {
                     else_e = Some(&arm.body);
                 }
+                crate::ast::Pattern::Literal(Expr::Bool(value)) => {
+                    return self.err(format!("duplicate `{value}` match arm"));
+                }
+                crate::ast::Pattern::Wildcard if else_e.is_none() => else_e = Some(&arm.body),
                 crate::ast::Pattern::Wildcard => {
-                    if else_e.is_none() {
-                        else_e = Some(&arm.body);
-                    } else if then_e.is_none() {
-                        then_e = Some(&arm.body);
-                    }
+                    then_e.get_or_insert(&arm.body);
                 }
                 _ => {
                     return self.err(
-                        "only `true`/`false`/`_` match arms are kernel-computable — \
-                         other patterns belong on the host side",
+                        "only `true`/`false`/`_` match arms or a decimal literal \
+                         with a wildcard (`_`) arm are kernel-computable — other \
+                         patterns belong on the host side",
                     );
                 }
             }
@@ -1912,6 +1932,23 @@ impl<'a> FnLowerer<'a> {
                  `false` arm (or `_`)",
             );
         };
+        Ok((then_e, else_e))
+    }
+
+    /// `match cond { true => a, false => b }` (SPEC's exhaustive two-way
+    /// form) lowers to the same structured selection. A decimal literal followed by
+    /// a wildcard uses equality to form the selection condition.
+    fn emit_bool_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[crate::ast::MatchArm],
+    ) -> Result<(Word, Type), String> {
+        // 2026-12-20 (#334): reuse structured selection for literal/default
+        // arms. Retire this translation when selections arrive normalized.
+        if let Some(result) = self.try_emit_decimal_bool_match(scrutinee, arms)? {
+            return Ok(result);
+        }
+        let (then_e, else_e) = self.resolve_bool_arms(arms)?;
         self.emit_bool_selection(scrutinee, then_e, else_e)
     }
 

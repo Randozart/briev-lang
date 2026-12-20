@@ -70,3 +70,27 @@ show `Struct { fields: [] }` for the projected receiver. The unit test pairs
 a metadata-only object with a genuine two-variant enum and checks that
 the object's metadata survives. This addresses classification only.
 The projected vocabulary is still authored in Rust.
+
+## 20 December — preserving work before deriving ports
+
+A type with methods and no slots still owns its callables. HIR must retain
+that declaration so ownership registration can connect the member bodies.
+The state-field reference scan includes member bodies and contracts through
+the ordinary visitor. It is conservative about coincident local names.
+Receiver lookup uses the retained binding without a special accelerator rule.
+
+For #334 both standalone and imported builds lost the same loop. The
+standalone field inventory described storage, while the actual AbvField
+input flags were all zero. Inspect the latter and the generated kernel.
+Both frontend paths now admit a pure two-arm decimal literal followed by
+a wildcard, and visit the condition and alternatives of selections for
+buffer reads. SPIR-V lowers the literal to equality and uses structured
+selection, evaluating the scrutinee once. Loop-local names remain scoped
+to the loop. A failed offload of a range loop that assigns to an outer
+kernel local must produce an eligibility diagnostic. Moving that work
+to the host would leave the device accumulator unchanged.
+
+The remaining duplication is the eligibility and buffer walk in AST and
+HIR. Keep the parity assertion until the host partition, device partition
+and port consumers can all take the same checked HIR facts. PTX support
+for integer remainder is independent of this Vulkan path.

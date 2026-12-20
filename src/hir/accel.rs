@@ -192,18 +192,27 @@ fn expr_is_pure(expr: &HirExpr) -> bool {
                 && else_branch.as_deref().map(expr_is_pure).unwrap_or(true)
         }
         HirExprKind::Match { scrutinee, arms } => {
+            let patterns_supported = arms.iter().all(|arm| {
+                matches!(
+                    &arm.pattern.kind,
+                    HirPatternKind::Literal(HirExpr {
+                        kind: HirExprKind::Literal(HirLiteral::Bool(_)),
+                        ..
+                    }) | HirPatternKind::Wildcard
+                )
+            }) || matches!(arms.as_slice(), [first, second] if
+                matches!(
+                    &first.pattern.kind,
+                    HirPatternKind::Literal(HirExpr {
+                        kind: HirExprKind::Literal(HirLiteral::Int(_)),
+                        ..
+                    })
+                ) && matches!(&second.pattern.kind, HirPatternKind::Wildcard));
             expr_is_pure(scrutinee)
-                && arms.iter().all(|arm| {
-                    arm.guard.is_none()
-                        && matches!(
-                            &arm.pattern.kind,
-                            HirPatternKind::Literal(HirExpr {
-                                kind: HirExprKind::Literal(HirLiteral::Bool(_)),
-                                ..
-                            }) | HirPatternKind::Wildcard
-                        )
-                        && expr_is_pure(&arm.body)
-                })
+                && patterns_supported
+                && arms
+                    .iter()
+                    .all(|arm| arm.guard.is_none() && expr_is_pure(&arm.body))
         }
         HirExprKind::Index(a, i) => expr_is_pure(a) && expr_is_pure(i),
         HirExprKind::Cast { inner, .. } => expr_is_pure(inner),
@@ -321,13 +330,17 @@ fn stmt_is_kernel(stmt: &HirStmt, ctx: &mut KernelCtx<'_>, locals: &mut HashSet<
                 ));
                 return false;
             };
-            if !expr_is_pure(start) || !expr_is_pure(end) {
-                return false;
-            }
-            let inserted = locals.insert(item.clone());
-            let ok = !body.is_empty() && body.iter().all(|s| stmt_is_kernel(s, ctx, locals));
-            if inserted {
-                locals.remove(item);
+            let errors_before = ctx.reasons.len();
+            let mut inner = locals.clone();
+            inner.insert(item.clone());
+            let ok = expr_is_pure(start)
+                && expr_is_pure(end)
+                && !body.is_empty()
+                && body.iter().all(|s| stmt_is_kernel(s, ctx, &mut inner));
+            if !ok && ctx.reasons.len() == errors_before {
+                if body_writes_local(body, locals) {
+                    ctx.reasons.push(FOREACH_WRITES_LOCAL_ERROR.to_string());
+                }
             }
             ok
         }
@@ -1839,6 +1852,20 @@ fn collect_expr_buffers(
         HirExprKind::Cast { inner, .. } => {
             collect_expr_buffers(inner, info, reads, writes, scalars)
         }
+        HirExprKind::If { .. } => collect_if_expr_buffers(expr, info, reads, writes, scalars),
+        HirExprKind::Match { scrutinee, arms } => {
+            collect_expr_buffers(scrutinee, info, reads, writes, scalars);
+            for arm in arms {
+                collect_match_arm_buffers(
+                    arm.guard.as_ref(),
+                    &arm.body,
+                    info,
+                    reads,
+                    writes,
+                    scalars,
+                );
+            }
+        }
         HirExprKind::Tuple(items) | HirExprKind::List(items) => {
             for i in items {
                 collect_expr_buffers(i, info, reads, writes, scalars);
@@ -1846,6 +1873,67 @@ fn collect_expr_buffers(
         }
         _ => {}
     }
+}
+
+fn collect_if_expr_buffers(
+    expr: &HirExpr,
+    info: &HirProgramInfo,
+    reads: &mut HashSet<String>,
+    writes: &mut HashSet<String>,
+    scalars: &mut HashSet<String>,
+) {
+    if let HirExprKind::If {
+        condition,
+        then_branch,
+        else_branch,
+    } = &expr.kind
+    {
+        collect_expr_buffers(condition, info, reads, writes, scalars);
+        collect_expr_buffers(then_branch, info, reads, writes, scalars);
+        if let Some(else_branch) = else_branch.as_deref() {
+            collect_expr_buffers(else_branch, info, reads, writes, scalars);
+        }
+    }
+}
+
+fn collect_match_arm_buffers(
+    guard: Option<&HirExpr>,
+    body: &HirExpr,
+    info: &HirProgramInfo,
+    reads: &mut HashSet<String>,
+    writes: &mut HashSet<String>,
+    scalars: &mut HashSet<String>,
+) {
+    if let Some(guard) = guard {
+        collect_expr_buffers(guard, info, reads, writes, scalars);
+    }
+    collect_expr_buffers(body, info, reads, writes, scalars);
+}
+
+pub(crate) const FOREACH_WRITES_LOCAL_ERROR: &str = "unsupported pattern or expression in foreach cannot fall back to \
+     the host while writing a kernel-local accumulator; use a pure range loop with supported selections";
+
+fn expr_writes_local(expr: &HirExpr, locals: &HashSet<String>) -> bool {
+    matches!(&expr.kind, HirExprKind::Identifier(name) if locals.contains(name))
+}
+
+fn stmt_writes_local(stmt: &super::stmt::HirStmt, locals: &HashSet<String>) -> bool {
+    match &stmt.kind {
+        HirStmtKind::Assign(lhs, _) => expr_writes_local(lhs, locals),
+        HirStmtKind::Guarded(_, body) | HirStmtKind::Block(body) => {
+            body.iter().any(|s| stmt_writes_local(s, locals))
+        }
+        HirStmtKind::Foreach { item, body, .. } => {
+            let mut nested = locals.clone();
+            nested.remove(item);
+            body.iter().any(|s| stmt_writes_local(s, &nested))
+        }
+        _ => false,
+    }
+}
+
+fn body_writes_local(body: &[super::stmt::HirStmt], locals: &HashSet<String>) -> bool {
+    body.iter().any(|s| stmt_writes_local(s, locals))
 }
 
 /// Test-only HIR dump: analyze `program`, then canonicalize by name.

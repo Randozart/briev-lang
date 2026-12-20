@@ -20803,3 +20803,16 @@ Cargo could leave brievc stale after a config edit. The build script now
 tracks the config tree on all targets. Touching width-literals.toml caused
 the freshness check to fail, rebuilding cleared it, and the next unchanged
 build was fresh.
+
+## 2026-12-20 — global receiver resolution and #334
+
+The global receiver reproduction above had two causes. Field elimination
+missed references in methods, and HIR omitted the owners of method-only
+objects. Both paths now return 7 in the native regression. The original
+open entry is superseded by this result.
+
+For #334, a decimal match inside a range loop excluded the loop from the
+kernel while leaving a write of the initial accumulator. Standalone and
+imported builds both lost input flags. The regression checks projection,
+a rejected transfer direction and an unsupported loop. See the
+[accelerator inventory](docs/architecture/accelerator-hir-inventory.md).

@@ -1323,9 +1323,38 @@ pub fn compute_referenced_fields(items: &[TopLevel]) -> HashSet<String> {
             collect_state_identifiers(&h.contract.pre_condition, &state_fields, &mut referenced);
             collect_state_identifiers(&h.contract.post_condition, &state_fields, &mut referenced);
         }
+        scan_member_references(item, &state_fields, &mut referenced);
     }
 
     referenced
+}
+
+fn scan_member_references(
+    item: &TopLevel,
+    state_fields: &HashSet<String>,
+    out: &mut HashSet<String>,
+) {
+    // 2026-12-20: Walk member bodies, contracts and wrapped exports that
+    // the direct arms above do not reach; receiver references such as
+    // `provider.answer()` are liveness roots, while unrelated globals stay
+    // unreferenced because the visitor checks only identifiers in state_fields.
+    let mut visited = item;
+    while let TopLevel::Export(export) = visited {
+        visited = export.inner.as_ref();
+    }
+    if !matches!(
+        visited,
+        TopLevel::TypeDef(_) | TopLevel::Obj(_) | TopLevel::Cell(_)
+    ) {
+        return;
+    }
+    crate::ast::visit::walk_toplevel(visited, &mut |expr| {
+        if let crate::ast::Expr::Identifier(name) = expr
+            && state_fields.contains(name)
+        {
+            out.insert(name.clone());
+        }
+    });
 }
 
 fn scan_for_state_identifiers(
