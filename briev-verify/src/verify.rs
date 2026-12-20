@@ -591,6 +591,13 @@ pub fn verify_bodies_with_types(
         // unsupported expression". Conversions stay, so they keep being skipped.
         let value_types = declared_value_types(item);
         let normalized_body = normalize_representation_casts(body, &value_types);
+        // A source-level convergence gate `[c];` jumps back to the loop header
+        // without passing the postcondition check. The straight-line walker
+        // models only its true path, so inferred-loop obligations must not be
+        // claimed for a body that can retry through a gate. Calls lowered below
+        // insert synthetic Gate facts; those are assumptions, not control flow,
+        // which is why this is computed from the normalized source body first.
+        let source_has_gate = contains_gate(&normalized_body);
         // 2026-11-19: facts belong to the call's evaluation point and path.
         // Gate snapshotting must see current arguments, before the surrounding
         // assignment changes them; branch-local calls cannot constrain entry.
@@ -647,30 +654,16 @@ pub fn verify_bodies_with_types(
         } else {
             None
         };
-        let obligations = loop_obligations(name, contract, body)
-            .or_else(|| inferred_loop_obligations(name, contract, body))
-            .or_else(|| convergent_obligations(item, name, contract, body));
-        if let Some(obligations) = obligations {
-            for (obligation, pre, post, obligation_body) in obligations {
-                verify_supported(
-                    &mut report,
-                    &obligation,
-                    (&pre, &post),
-                    &obligation_body,
-                    &sums,
-                    term_sort,
-                );
-            }
-            continue;
-        }
-        verify_supported(
-            &mut report,
+        let context = BodyContext {
+            item,
             name,
-            (&contract.pre_condition, &contract.post_condition),
+            contract,
             body,
-            &sums,
+            sums: &sums,
             term_sort,
-        );
+            source_has_gate,
+        };
+        verify_with_loop_fallback(&mut report, &context);
     }
     // Emit Z3 escalation histogram when profiling is active.
     // This fires once per top-level verify_bodies_with_types call — callers can
@@ -680,22 +673,133 @@ pub fn verify_bodies_with_types(
     report
 }
 
+/// Everything the post-admission body verifier needs for one declaration.
+struct BodyContext<'a> {
+    item: &'a TopLevel,
+    name: &'a str,
+    contract: &'a Contract,
+    body: &'a [Statement],
+    sums: &'a HashMap<String, Summary>,
+    term_sort: Option<crate::smt::encoding::Sort>,
+    source_has_gate: bool,
+}
+
+/// Verify generated loop obligations when present; otherwise run the ordinary
+/// body walk with the convergent-txn limitation boundary.
+fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
+    let obligations = loop_obligations(ctx.name, ctx.contract, ctx.body)
+        .or_else(|| inferred_loop_obligations(ctx.name, ctx.contract, ctx.body))
+        .or_else(|| convergent_obligations(ctx.item, ctx.name, ctx.contract, ctx.body));
+    if let Some(obligations) = obligations {
+        verify_obligations(report, obligations, ctx.sums, ctx.term_sort);
+        return;
+    }
+    let outcome = verify_body(
+        (&ctx.contract.pre_condition, &ctx.contract.post_condition),
+        ctx.body,
+        ctx.sums,
+        ctx.term_sort,
+    );
+    if !is_unannotated_callable_txn(ctx.item) {
+        record_verified(report, ctx.name, outcome);
+        return;
+    }
+    // 2026-12-20 (issue #319): `[c];` inside a txn retries the loop without
+    // passing the postcondition check. The straight-line walker models only
+    // the true gate path, so do not use it to claim the exit contract. A
+    // concrete violation found on the modeled path is still reported.
+    if ctx.source_has_gate {
+        let gate_skip = VerifiedBody::Skipped(
+            "convergent txn loop uses a convergence gate; the gate retry path is outside the single-pass body model"
+                .to_string(),
+        );
+        match outcome {
+            VerifiedBody::Proven | VerifiedBody::Undecided(_) => {
+                record_verified(report, ctx.name, gate_skip)
+            }
+            other => record_verified(report, ctx.name, other),
+        }
+        return;
+    }
+    match outcome {
+        VerifiedBody::Undecided(why) => {
+            if let Some(obligations) = inferred_convergent_obligations(
+                ctx.item,
+                ctx.name,
+                ctx.contract,
+                ctx.body,
+                ctx.sums,
+            ) {
+                verify_obligations(report, obligations, ctx.sums, ctx.term_sort);
+            } else {
+                // The one-pass walk is sound when it succeeds (the loop exits
+                // after one pass), but an Undecided result does not mean the
+                // body is wrong: it means the verifier has no loop proof.
+                record_verified(
+                    report,
+                    ctx.name,
+                    VerifiedBody::Skipped(format!(
+                        "convergent txn loop without an inferred invariant; loop exit contract is outside the single-pass body model ({why})"
+                    )),
+                );
+            }
+        }
+        other => record_verified(report, ctx.name, other),
+    }
+}
+
+/// Run a bundle of generated loop obligations and record each verdict.
+fn verify_obligations(
+    report: &mut BodyReport,
+    obligations: Vec<(String, Expr, Expr, Vec<Statement>)>,
+    sums: &HashMap<String, Summary>,
+    term_sort: Option<crate::smt::encoding::Sort>,
+) {
+    for (obligation, pre, post, obligation_body) in obligations {
+        let outcome = verify_body((&pre, &post), &obligation_body, sums, term_sort);
+        record_verified(report, &obligation, outcome);
+    }
+}
+
+/// Result of applying the admission and inlining boundary to one body.
+///
+/// Kept separate from report mutation so the caller can turn an undecidable
+/// convergent-txn one-pass result into the sharper "loop reasoning unavailable"
+/// skip while leaving violations and admission failures untouched.
+enum VerifiedBody {
+    Proven,
+    Undecided(String),
+    Violated(String),
+    Skipped(String),
+    UnsortedContract,
+}
+
+/// Record one body verification outcome in the report.
+fn record_verified(report: &mut BodyReport, name: &str, outcome: VerifiedBody) {
+    match outcome {
+        VerifiedBody::Proven => report.proven.push(name.to_string()),
+        VerifiedBody::Undecided(why) => report.unproven.push(format!("{name}: {why}")),
+        VerifiedBody::Violated(why) => report.violated.push(format!("{name}: {why}")),
+        VerifiedBody::Skipped(reason) => report.skipped.push(format!("{name}: {reason}")),
+        VerifiedBody::UnsortedContract => report.unproven.push(format!(
+            "{name}: unsupported or ill-sorted word-model contract"
+        )),
+    }
+}
+
 /// Apply the same admission and inlining boundary to ordinary bodies and
 /// generated loop obligations. Calls must have independently admitted summaries.
-fn verify_supported(
-    report: &mut BodyReport,
-    name: &str,
+fn verify_body(
     contract: (&Expr, &Expr),
     body: &[Statement],
     sums: &HashMap<String, Summary>,
     term_sort: Option<crate::smt::encoding::Sort>,
-) {
+) -> VerifiedBody {
     let reason = unsupported_reason(body, sums)
         .or_else(|| crate::domain::unsupported_expression(contract.0))
         .or_else(|| crate::domain::unsupported_expression(contract.1));
     if let Some(reason) = reason {
-        report.skipped.push(format!("{name}: {reason}"));
-        return;
+        return VerifiedBody::Skipped(reason);
     }
     // 2026-11-15 (phase 1b): Bool-typed defns are gated with `supported_boolean`
     // on the postcondition (the SMT query declares `term` as `Bool`, so
@@ -725,22 +829,16 @@ fn verify_supported(
         _ => crate::smt::supported_word_postcondition(contract.1),
     };
     if !pre_ok || !post_ok {
-        report.unproven.push(format!(
-            "{name}: unsupported or ill-sorted word-model contract"
-        ));
-        return;
+        return VerifiedBody::UnsortedContract;
     }
     // Substitute only summarized callees so the path walk sees a flat body.
     let Ok(flattened) = inline_body(body, sums) else {
-        report
-            .skipped
-            .push(format!("{name}: a call could not be inlined"));
-        return;
+        return VerifiedBody::Skipped("a call could not be inlined".to_string());
     };
     match verify_one_with_term_sort(contract.0, contract.1, &flattened, term_sort) {
-        BodyOutcome::Proven => report.proven.push(name.to_string()),
-        BodyOutcome::Unproven(why) => report.unproven.push(format!("{name}: {why}")),
-        BodyOutcome::Violated(why) => report.violated.push(format!("{name}: {why}")),
+        BodyOutcome::Proven => VerifiedBody::Proven,
+        BodyOutcome::Unproven(why) => VerifiedBody::Undecided(why),
+        BodyOutcome::Violated(why) => VerifiedBody::Violated(why),
     }
 }
 
@@ -784,13 +882,14 @@ fn build_call_contracts(items: &[TopLevel]) -> CallContracts {
         if matches!(contract.post_condition, Expr::Bool(false)) {
             return;
         }
-        // Scope: only contracts that bound the result against a literal. Those are
-        // the ones whose fact a caller can actually use (`byte_at` ->
-        // `[0, 255]`, `task_status` -> `[0, 4]`). A value-relational post
-        // (`term == a + 1`) would replace a call with an atom that says nothing
-        // about the value, turning bodies that used to be skipped into unproven
-        // ones — widening the diagnostic without widening the proof.
-        if !bounds_result_against_literal(&contract.post_condition) {
+        // Scope: only contracts that bound the result against an exact
+        // constant. Those are the ones whose fact a caller can actually use
+        // (`byte_at` -> `[0, 255]`, `task_status` -> `[0, 4]`). A
+        // value-relational post (`term == a + 1`) would replace a call with an
+        // atom that says nothing about the value, turning bodies that used to
+        // be skipped into unproven ones — widening the diagnostic without
+        // widening the proof.
+        if !bounds_result_against_constant(&contract.post_condition) {
             return;
         }
         out.insert(
@@ -935,13 +1034,14 @@ fn replace_result(expr: &Expr, atoms: &[Expr]) -> Expr {
     }
 }
 
-/// Whether a postcondition bounds the result against a literal.
+/// Whether a postcondition bounds the result against an exact constant.
 ///
-/// The only facts a caller can act on without a value model. Anything else
-/// (`term == a + 1`, `CharCount#(term) == 1`) is a relation this prover cannot
-/// use, and substituting the call for an atom would only convert a skip into an
-/// unproven verdict.
-fn bounds_result_against_literal(post: &Expr) -> bool {
+/// The only facts a caller can act on without a value model. A pure-constant
+/// expression such as `1 << 52` denotes one exact word just like a decimal
+/// literal. Anything else (`term == a + 1`, `CharCount#(term) == 1`) is a
+/// relation this prover cannot use, and substituting the call for an atom
+/// would only convert a skip into an unproven verdict.
+fn bounds_result_against_constant(post: &Expr) -> bool {
     /// A result hole: the whole value (`term`) or one field of it (`term.N`).
     /// The field form is what a multi-field callee declares, so accepting it is
     /// what lets a tuple-returning callee's contract reach its call site
@@ -953,14 +1053,8 @@ fn bounds_result_against_literal(post: &Expr) -> bool {
             _ => false,
         }
     }
-    fn literal(expr: &Expr) -> bool {
-        match expr {
-            Expr::Decimal(_) => true,
-            Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => {
-                matches!(inner.as_ref(), Expr::Decimal(_))
-            }
-            _ => false,
-        }
+    fn constant(expr: &Expr) -> bool {
+        constant_word(expr).is_some()
     }
     let mut conjuncts = Vec::new();
     split_conjuncts(post, &mut conjuncts);
@@ -969,7 +1063,7 @@ fn bounds_result_against_literal(post: &Expr) -> bool {
             BinaryOpKind::Ge | BinaryOpKind::Le | BinaryOpKind::Gt | BinaryOpKind::Lt,
             l,
             r,
-        ) => (is_term(l) && literal(r)) || (literal(l) && is_term(r)),
+        ) => (is_term(l) && constant(r)) || (constant(l) && is_term(r)),
         _ => false,
     })
 }
@@ -1016,6 +1110,13 @@ fn collect_let_types(body: &[Statement], out: &mut HashMap<String, Type>) {
                 }
             }
             Statement::Guarded(_, inner) => collect_let_types(inner, out),
+            Statement::Expression(Expr::Match(_, arms)) => {
+                for arm in arms {
+                    if let Expr::Block(statements) = arm.body.as_ref() {
+                        collect_let_types(statements, out);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1070,6 +1171,20 @@ fn unsupported_length_reflection(
             }
             Expr::Field(base, _) => expr_reason(base, types),
             Expr::Index(base, idx) => expr_reason(base, types).or_else(|| expr_reason(idx, types)),
+            Expr::Match(scrutinee, arms) => expr_reason(scrutinee, types).or_else(|| {
+                arms.iter().find_map(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .and_then(|guard| expr_reason(guard, types))
+                        .or_else(|| match arm.body.as_ref() {
+                            Expr::Block(statements) => {
+                                unsupported_length_reflection(statements, types)
+                            }
+                            body => expr_reason(body, types),
+                        })
+                })
+            }),
+            Expr::Block(statements) => unsupported_length_reflection(statements, types),
             _ => None,
         }
     }
@@ -1153,14 +1268,8 @@ fn length_claim_decidable(post: &Expr) -> bool {
         matches!(expr, Expr::Reflect(base, target, _)
             if target == "Length" && matches!(base.as_ref(), Expr::Identifier(n) if n == "term"))
     }
-    fn literal_at_most_zero(expr: &Expr) -> bool {
-        match expr {
-            Expr::Decimal(v) => *v <= 0,
-            Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => {
-                matches!(inner.as_ref(), Expr::Decimal(v) if *v >= 0)
-            }
-            _ => false,
-        }
+    fn constant_at_most_zero(expr: &Expr) -> bool {
+        constant_word(expr).is_some_and(|value| value <= 0)
     }
     let mut conjuncts = Vec::new();
     split_conjuncts(post, &mut conjuncts);
@@ -1175,8 +1284,8 @@ fn length_claim_decidable(post: &Expr) -> bool {
             return true;
         }
         match c {
-            Expr::BinaryOp(BinaryOpKind::Ge, l, r) => is_term_length(l) && literal_at_most_zero(r),
-            Expr::BinaryOp(BinaryOpKind::Le, l, r) => is_term_length(r) && literal_at_most_zero(l),
+            Expr::BinaryOp(BinaryOpKind::Ge, l, r) => is_term_length(l) && constant_at_most_zero(r),
+            Expr::BinaryOp(BinaryOpKind::Le, l, r) => is_term_length(r) && constant_at_most_zero(l),
             _ => false,
         }
     })
@@ -1409,7 +1518,33 @@ fn normalize_expr_casts(expr: &Expr, types: &HashMap<String, Type>) -> (Expr, Op
             let (inner, _) = normalize_expr_casts(inner, types);
             (Expr::Consume(Box::new(inner)), None)
         }
+        Expr::Match(scrutinee, arms) => {
+            let (scrutinee, _) = normalize_expr_casts(scrutinee, types);
+            let arms = arms
+                .iter()
+                .map(|arm| crate::ast::MatchArm {
+                    pattern: arm.pattern.clone(),
+                    guard: arm
+                        .guard
+                        .as_ref()
+                        .map(|guard| normalize_expr_casts(guard, types).0),
+                    body: Box::new(normalize_match_body_casts(&arm.body, types)),
+                })
+                .collect();
+            (Expr::Match(Box::new(scrutinee), arms), None)
+        }
+        Expr::Block(statements) => (
+            Expr::Block(normalize_representation_casts(statements, types)),
+            None,
+        ),
         other => (other.clone(), None),
+    }
+}
+
+fn normalize_match_body_casts(body: &Expr, types: &HashMap<String, Type>) -> Expr {
+    match body {
+        Expr::Block(statements) => Expr::Block(normalize_representation_casts(statements, types)),
+        other => normalize_expr_casts(other, types).0,
     }
 }
 
@@ -1458,8 +1593,12 @@ fn pin_points(state: &mut SymbolicState, fact: &Expr) {
         }
         Expr::BinaryOp(BinaryOpKind::Eq, left, right) => {
             let pinned = match (left.as_ref(), right.as_ref()) {
-                (Expr::Identifier(name), Expr::Decimal(value))
-                | (Expr::Decimal(value), Expr::Identifier(name)) => Some((name.clone(), *value)),
+                (Expr::Identifier(name), value) => {
+                    constant_word(value).map(|value| (name.clone(), value))
+                }
+                (value, Expr::Identifier(name)) => {
+                    constant_word(value).map(|value| (name.clone(), value))
+                }
                 _ => None,
             };
             if let Some((name, value)) = pinned {
@@ -1690,6 +1829,19 @@ fn collect_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>) {
             collect_idents(r, out);
         }
         Expr::UnaryOp(_, inner) => collect_idents(inner, out),
+        // A length atom is still a fact about its base handle. Keeping the base
+        // identifier here makes "is the result fully determined?" see the
+        // dependency (and lets summary checks notice that `s::Length` depends
+        // on parameter `s`); the SMT declaration side uses
+        // `encoding::length_symbol_name` separately.
+        Expr::Reflect(base, target, _) if target == "Length" => collect_idents(base, out),
+        Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
+            collect_idents(&args[0], out)
+        }
+        Expr::Cast(inner, _)
+        | Expr::Consume(inner)
+        | Expr::Field(inner, _)
+        | Expr::AddrOf(inner) => collect_idents(inner, out),
         _ => {}
     }
 }
@@ -1732,6 +1884,16 @@ fn encodable(expr: &Expr) -> bool {
         Expr::UnaryOp(kind, inner) => {
             matches!(kind, UnaryOpKind::Not | UnaryOpKind::Neg) && encodable(inner)
         }
+        // `s::Length` / `CharCount#(s)` already have an exact word encoding in
+        // `smt::encoding`. Admit the same shapes here so the VC gate cannot
+        // reject a formula the solver is able to decide. The encoder returns
+        // `None` for an unrenderable base, so this remains fail-closed.
+        Expr::Reflect(base, target, _) if target == "Length" => {
+            crate::smt::encoding::length_symbol_name(base).is_some()
+        }
+        Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
+            crate::smt::encoding::length_symbol_name(&args[0]).is_some()
+        }
         _ => false,
     }
 }
@@ -1745,7 +1907,11 @@ fn mentions_ident(expr: &Expr, name: &str) -> bool {
         // `term.0` mentions the result hole through its base, so a tuple
         // postcondition's conjuncts are kept (and replaced per field) instead
         // of being dropped before `replace_result` sees them.
-        Expr::Field(base, _) => mentions_ident(base, name),
+        Expr::Field(base, _) | Expr::Reflect(base, _, _) | Expr::Cast(base, _) => {
+            mentions_ident(base, name)
+        }
+        Expr::Consume(inner) | Expr::AddrOf(inner) => mentions_ident(inner, name),
+        Expr::Call(_, args, _) => args.iter().any(|arg| mentions_ident(arg, name)),
         _ => false,
     }
 }
@@ -1832,10 +1998,65 @@ fn step_statement(
             pin_points(&mut s, c);
             next.push(s);
         }
+        // A condition table lowers to a statement-position match. Fork by
+        // arm order; an arm block may terminate the function or fall through
+        // with its assignments visible after the match.
+        Statement::Expression(Expr::Match(_, arms)) => {
+            step_condition_table(arms, st, next, terminated)
+        }
         // Pure expression statement: no effect on the symbolic state.
         Statement::Expression(_) => next.push(st),
         // Everything else is filtered by body_supported before we get here.
         _ => next.push(st),
+    }
+}
+
+/// Execute a first-match condition table.
+///
+/// `prior` carries the negated guards of every earlier arm. Arm `i` starts
+/// from that state so later arms cannot be reached when an earlier guard held.
+/// A guard that is already known true closes the later-arm path; one known
+/// false is omitted from the selected arm, while an undecided guard forks both.
+fn step_condition_table(
+    arms: &[crate::ast::MatchArm],
+    st: SymbolicState,
+    next: &mut Vec<SymbolicState>,
+    terminated: &mut Vec<SymbolicState>,
+) {
+    let mut prior = st;
+    for arm in arms {
+        let Some(guard) = &arm.guard else {
+            // Final unguarded fallback: exactly the path where every prior
+            // guard was false.
+            step_match_arm(&arm.body, prior, next, terminated);
+            return;
+        };
+        let decision = verdict_for_path(guard, &prior);
+        if decision != ProofVerdict::Violated {
+            let mut selected = prior.clone();
+            selected.add_constraint(guard, true);
+            pin_points(&mut selected, guard);
+            step_match_arm(&arm.body, selected, next, terminated);
+        }
+        if decision == ProofVerdict::Holds {
+            return;
+        }
+        prior.add_constraint(guard, false);
+    }
+}
+
+/// Execute one selected match arm. A block arm runs its statement list with
+/// the outer termination sink; a plain expression arm is evaluated and
+/// discarded (the condition table is a statement, not a value expression).
+fn step_match_arm(
+    body: &Expr,
+    state: SymbolicState,
+    next: &mut Vec<SymbolicState>,
+    terminated: &mut Vec<SymbolicState>,
+) {
+    match body {
+        Expr::Block(statements) => next.extend(walk_block(statements, state, terminated)),
+        _ => next.push(state),
     }
 }
 
@@ -1949,13 +2170,13 @@ fn update_bounds(constraint: &Expr, bounds: &mut HashMap<String, Bound>) -> bool
     }
 }
 
-/// Constant unary negation follows signed-word wrapping semantics.
-fn literal_word(expr: &Expr) -> Option<i64> {
-    match expr {
-        Expr::Decimal(value) => Some(*value),
-        Expr::UnaryOp(UnaryOpKind::Neg, inner) => literal_word(inner).map(i64::wrapping_neg),
-        _ => None,
-    }
+/// Exact constant-word evaluation shared with symbolic and SMT positions.
+///
+/// This includes constant shifts (`1 << 52`), wrapping arithmetic and bitwise
+/// expressions, while leaving exceptional divisions and out-of-range shifts
+/// undecidable.
+fn constant_word(expr: &Expr) -> Option<i64> {
+    crate::const_eval::fold_expr(expr)
 }
 
 /// Normalize literal-left facts through the same production relation mirror
@@ -1966,12 +2187,12 @@ fn comparison_bounds(
     right: &Expr,
     bounds: &mut HashMap<String, Bound>,
 ) -> bool {
-    if let (Some(a), Some(b)) = (literal_word(left), literal_word(right)) {
+    if let (Some(a), Some(b)) = (constant_word(left), constant_word(right)) {
         return op.holds(a, b);
     }
     let (name, value, op) = match (left, right) {
-        (Expr::Identifier(name), value) => (name, literal_word(value), op),
-        (value, Expr::Identifier(name)) => (name, literal_word(value), op.mirror()),
+        (Expr::Identifier(name), value) => (name, constant_word(value), op),
+        (value, Expr::Identifier(name)) => (name, constant_word(value), op.mirror()),
         _ => return true,
     };
     if let Some(value) = value {
@@ -2138,8 +2359,9 @@ fn rel_verdict(
     rv: &SymbolicValue,
     bounds: &HashMap<String, Bound>,
 ) -> ProofVerdict {
-    // Both concrete: a total order decides outright.
-    if let (SymbolicValue::Literal(a, _), SymbolicValue::Literal(b, _)) = (lv, rv) {
+    // Both concrete: a total order decides outright. Either side may still be
+    // a constant shift/arithmetic tree that has not been materialized yet.
+    if let (Some(a), Some(b)) = (lv.try_to_literal(), rv.try_to_literal()) {
         return order_verdict(op, a.cmp(&b));
     }
     // Structurally identical values (pure terms of equal subterms): every
@@ -2151,15 +2373,6 @@ fn rel_verdict(
             _ => ProofVerdict::Undecided,
         };
     }
-    // Concrete arithmetic result: a binary expression that evaluates to a
-    // known integer (e.g. 2+3 → 5) compared against a literal.  Decides
-    // immediately without routing to Z3 — the dominant case for arithmetic
-    // body-postcondition obligations.
-    if let Some(lit) = lv.try_to_literal() {
-        if let SymbolicValue::Literal(r, _) = rv {
-            return order_verdict(op, lit.cmp(r));
-        }
-    }
     // 2026-12-02 (#200): additive/multiplicative bound discharge.
     // `a + b >= a` from `b >= 0`; `a + b >= 0` from `a,b >= 0`;
     // `a * k >= a` from `k >= 1 && a >= 0`. These are the general rules
@@ -2167,12 +2380,7 @@ fn rel_verdict(
     if let Some(verdict) = additive_mul_verdict(op, lv, rv, bounds) {
         return verdict;
     }
-    if let Some(lit) = rv.try_to_literal() {
-        if let SymbolicValue::Literal(l, _) = lv {
-            return order_verdict(op, l.cmp(&lit));
-        }
-    }
-    // Identifier-vs-literal: decide through the path's interval bounds.
+    // Identifier-vs-constant: decide through the path's interval bounds.
     // The other side may be a folded constant term (`1 << 24`) as well as a
     // plain literal, so both spellings resolve through `try_to_literal`.
     if let SymbolicValue::Identifier(name) = lv {
@@ -2783,6 +2991,51 @@ fn negate(condition: &Expr) -> Expr {
     Expr::UnaryOp(UnaryOpKind::Not, Box::new(condition.clone()))
 }
 
+/// Whether a source statement list contains a convergence gate.
+fn contains_gate(stmts: &[Statement]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Statement::Gate(_) => true,
+        Statement::Guarded(_, inner) => contains_gate(inner),
+        Statement::Expression(Expr::Match(_, arms)) => arms
+            .iter()
+            .any(|arm| matches!(arm.body.as_ref(), Expr::Block(inner) if contains_gate(inner))),
+        _ => false,
+    })
+}
+
+/// A callable, non-reactive `txn` whose invariant was not written explicitly.
+fn is_unannotated_callable_txn(item: &TopLevel) -> bool {
+    transaction_of(item)
+        .is_some_and(|txn| !txn.is_reactive && explicit_convergent_invariant(txn).is_none())
+}
+
+/// Unwrap Export/SyncGroup wrappers to the underlying transaction.
+fn transaction_of(item: &TopLevel) -> Option<&crate::ast::Transaction> {
+    match item {
+        TopLevel::Transaction(txn) => Some(txn),
+        TopLevel::Export(export) => transaction_of(export.inner.as_ref()),
+        TopLevel::SyncGroup { item: inner, .. } => transaction_of(inner.as_ref()),
+        _ => None,
+    }
+}
+
+/// The explicitly written third-bracket invariant of a convergent body.
+fn explicit_convergent_invariant(txn: &crate::ast::Transaction) -> Option<Expr> {
+    txn.modifiers
+        .iter()
+        .find(|annotation| annotation.name == "invariant")?
+        .value
+        .clone()
+}
+
+/// The explicitly written progress measure of a convergent body.
+fn explicit_convergent_variant(txn: &crate::ast::Transaction) -> Option<Expr> {
+    txn.modifiers
+        .iter()
+        .find(|annotation| annotation.name == "variant")
+        .and_then(|annotation| annotation.value.clone())
+}
+
 /// The obligations of a convergent body (`node` / `txn`) carrying an invariant.
 ///
 /// There is no index range: the body runs until the postcondition holds, so the
@@ -2801,15 +3054,43 @@ fn convergent_obligations(
     contract: &Contract,
     body: &[Statement],
 ) -> Option<Vec<(String, Expr, Expr, Vec<Statement>)>> {
-    let TopLevel::Transaction(txn) = item else {
-        return None;
-    };
-    let invariant = txn
-        .modifiers
-        .iter()
-        .find(|annotation| annotation.name == "invariant")?
-        .value
-        .clone()?;
+    let txn = transaction_of(item)?;
+    let invariant = explicit_convergent_invariant(txn)?;
+    let measure = explicit_convergent_variant(txn);
+    Some(convergent_loop_obligations(ConvergentObligationSpec {
+        name,
+        contract,
+        body,
+        invariant,
+        measure,
+        // Keep the historical explicit-invariant obligation shape unchanged:
+        // the documented rule assumes the written precondition alongside I.
+        include_pre_in_step: true,
+    }))
+}
+
+/// Parameters for one convergent-loop obligation bundle.
+struct ConvergentObligationSpec<'a> {
+    name: &'a str,
+    contract: &'a Contract,
+    body: &'a [Statement],
+    invariant: Expr,
+    measure: Option<Expr>,
+    /// Whether the preservation/step guard includes the original precondition.
+    /// Inferred invariants use `I && !post` because a callable txn checks its
+    /// precondition once, not at every loop head.
+    include_pre_in_step: bool,
+}
+
+/// Build the init/preserve (and optional variant) obligations from a concrete
+/// invariant and measure. Shared by the explicit and inferred txn paths so
+/// there is one obligation shape, not two drifting copies.
+fn convergent_loop_obligations(
+    spec: ConvergentObligationSpec<'_>,
+) -> Vec<(String, Expr, Expr, Vec<Statement>)> {
+    let name = spec.name;
+    let contract = spec.contract;
+    let invariant = spec.invariant;
     let zero = Expr::Decimal(0);
 
     let init = (
@@ -2819,13 +3100,15 @@ fn convergent_obligations(
         vec![Statement::Term(Some(zero.clone()))],
     );
 
-    let preserve = vec![
-        contract.pre_condition.clone(),
-        invariant.clone(),
-        negate(&contract.post_condition),
-    ];
-    let mut preserve_body = body.to_vec();
-    preserve_body.push(Statement::Term(Some(zero)));
+    let mut step_premises = Vec::new();
+    if spec.include_pre_in_step {
+        step_premises.push(contract.pre_condition.clone());
+    }
+    step_premises.push(invariant.clone());
+    step_premises.push(negate(&contract.post_condition));
+    let preserve = step_premises.clone();
+    let mut preserve_body = spec.body.to_vec();
+    preserve_body.push(Statement::Term(Some(zero.clone())));
     let keep = (
         format!("{name}_preserve"),
         conjunction(preserve),
@@ -2835,19 +3118,8 @@ fn convergent_obligations(
 
     // A `variant` adds the two obligations that turn the loop's progress — and
     // therefore its termination — into a proof instead of a shape check.
-    let measure = txn
-        .modifiers
-        .iter()
-        .find(|annotation| annotation.name == "variant")
-        .and_then(|annotation| annotation.value.clone());
-
-    if let Some(measure) = measure {
-        let zero = Expr::Decimal(0);
-        let active = conjunction(vec![
-            contract.pre_condition.clone(),
-            invariant.clone(),
-            negate(&contract.post_condition),
-        ]);
+    if let Some(measure) = spec.measure {
+        let active = conjunction(step_premises);
         // Bounded below: the measure cannot fall for ever.
         let bounded = (
             format!("{name}_variant_bound"),
@@ -2863,7 +3135,7 @@ fn convergent_obligations(
             active,
             binop(BinaryOpKind::Eq, snapshot.clone(), measure.clone()),
         ]);
-        let mut step_body = body.to_vec();
+        let mut step_body = spec.body.to_vec();
         step_body.push(Statement::Term(Some(zero)));
         let step = (
             format!("{name}_variant_step"),
@@ -2871,10 +3143,173 @@ fn convergent_obligations(
             binop(BinaryOpKind::Lt, measure, snapshot),
             step_body,
         );
-        return Some(vec![init, keep, bounded, step]);
+        return vec![init, keep, bounded, step];
     }
 
-    Some(vec![init, keep])
+    vec![init, keep]
+}
+
+/// Infer a loop invariant for an unannotated callable `txn`.
+///
+/// The language already has explicit invariants for convergent loops, but the
+/// common counter-to-bound shape (`[i < n][i == n]`) should not require one to
+/// be spelled at every call site. Candidate relations come from the written
+/// pre/post comparisons and are weakened to their non-strict forms (for example
+/// `i < n` contributes `i <= n`). A candidate is kept only when the precondition
+/// establishes it at entry and one pass under `!post` preserves it. This is the
+/// same Houdini filtering rule used for `foreach`, applied to the convergent
+/// loop's guard/post pair; it never assumes the postcondition.
+fn inferred_convergent_obligations(
+    item: &TopLevel,
+    name: &str,
+    contract: &Contract,
+    body: &[Statement],
+    sums: &HashMap<String, Summary>,
+) -> Option<Vec<(String, Expr, Expr, Vec<Statement>)>> {
+    let txn = transaction_of(item)?;
+    if txn.is_reactive || explicit_convergent_invariant(txn).is_some() {
+        return None;
+    }
+    // Do not spend solver queries on a body that the ordinary admission gate
+    // will skip anyway; the fallback path reports that gate's own reason.
+    if unsupported_reason(body, sums).is_some() {
+        return None;
+    }
+    // A postcondition that mentions the returned value is a statement about a
+    // value produced across passes; the sequence of assignments is not modelled
+    // by an invariant over the entry parameters. Leave it to the ordinary path
+    // walk (or an explicit invariant) instead of guessing.
+    if mentions_ident(&contract.pre_condition, "term")
+        || mentions_ident(&contract.post_condition, "term")
+    {
+        return None;
+    }
+    let Ok(flattened) = inline_body(body, sums) else {
+        return None;
+    };
+    let invariant = infer_convergent_invariant(contract, &flattened)?;
+    Some(convergent_loop_obligations(ConvergentObligationSpec {
+        name,
+        contract,
+        body,
+        invariant,
+        measure: None,
+        include_pre_in_step: false,
+    }))
+}
+
+/// Houdini-style invariant inference for a convergent txn body.
+///
+/// Candidate comparisons are drawn from the active precondition and the exit
+/// postcondition. Strict comparisons also contribute their non-strict
+/// weakening, which is the standard invariant for a counter advancing toward a
+/// bound. Each candidate is tested independently; only candidates that are
+/// established at entry and preserved by one pass under `!post` survive.
+fn infer_convergent_invariant(contract: &Contract, body: &[Statement]) -> Option<Expr> {
+    let mut candidates = Vec::new();
+    collect_weakened_comparisons(&contract.pre_condition, &mut candidates);
+    collect_weakened_comparisons(&contract.post_condition, &mut candidates);
+    let zero = Expr::Decimal(0);
+    let mut survivors = Vec::new();
+    for candidate in candidates {
+        if candidate == Expr::Bool(true) || candidate == Expr::Bool(false) {
+            continue;
+        }
+        let entry_fact = contract.pre_condition.clone();
+        let entry = verify_one(
+            &entry_fact,
+            &candidate,
+            &[Statement::Term(Some(zero.clone()))],
+        );
+        if !matches!(entry, BodyOutcome::Proven) {
+            continue;
+        }
+        // The txn precondition is checked at entry, not again on retries, so
+        // an inferred invariant must survive `I && !post` without assuming
+        // `pre` is still true at the loop head.
+        let preserve_pre = conjunction(vec![candidate.clone(), negate(&contract.post_condition)]);
+        let mut step_body = body.to_vec();
+        step_body.push(Statement::Term(Some(zero.clone())));
+        if matches!(
+            verify_one(&preserve_pre, &candidate, &step_body),
+            BodyOutcome::Proven
+        ) {
+            survivors.push(candidate);
+        }
+    }
+    if survivors.is_empty() {
+        None
+    } else {
+        Some(conjunction(survivors))
+    }
+}
+
+/// Collect comparison expressions and their non-strict weakenings.
+fn collect_weakened_comparisons(expr: &Expr, out: &mut Vec<Expr>) {
+    fn push_unique(out: &mut Vec<Expr>, candidate: Expr) {
+        if !out.contains(&candidate) {
+            out.push(candidate);
+        }
+    }
+
+    match expr {
+        Expr::BinaryOp(op, left, right) if op.is_comparison() => {
+            push_unique(out, expr.clone());
+            match op {
+                BinaryOpKind::Lt => {
+                    push_unique(
+                        out,
+                        binop(BinaryOpKind::Le, (**left).clone(), (**right).clone()),
+                    );
+                }
+                BinaryOpKind::Gt => {
+                    push_unique(
+                        out,
+                        binop(BinaryOpKind::Ge, (**left).clone(), (**right).clone()),
+                    );
+                }
+                BinaryOpKind::Eq => {
+                    push_unique(
+                        out,
+                        binop(BinaryOpKind::Le, (**left).clone(), (**right).clone()),
+                    );
+                    push_unique(
+                        out,
+                        binop(BinaryOpKind::Ge, (**left).clone(), (**right).clone()),
+                    );
+                }
+                _ => {}
+            }
+            collect_weakened_comparisons(left, out);
+            collect_weakened_comparisons(right, out);
+        }
+        Expr::BinaryOp(_, left, right) => {
+            collect_weakened_comparisons(left, out);
+            collect_weakened_comparisons(right, out);
+        }
+        Expr::UnaryOp(_, inner)
+        | Expr::Field(inner, _)
+        | Expr::Cast(inner, _)
+        | Expr::AddrOf(inner)
+        | Expr::Consume(inner)
+        | Expr::Deref(inner)
+        | Expr::Await(inner) => collect_weakened_comparisons(inner, out),
+        Expr::Reflect(base, _, _) => collect_weakened_comparisons(base, out),
+        Expr::Call(_, args, _) | Expr::Tuple(args) | Expr::List(args) => {
+            args.iter()
+                .for_each(|arg| collect_weakened_comparisons(arg, out));
+        }
+        Expr::MethodCall(receiver, _, args, _) => {
+            collect_weakened_comparisons(receiver, out);
+            args.iter()
+                .for_each(|arg| collect_weakened_comparisons(arg, out));
+        }
+        Expr::Index(base, index) | Expr::Within(base, index) => {
+            collect_weakened_comparisons(base, out);
+            collect_weakened_comparisons(index, out);
+        }
+        _ => {}
+    }
 }
 
 /// `left op right`.
@@ -3077,7 +3512,7 @@ fn statement_reason(stmt: &Statement, sums: &HashMap<String, Summary>) -> Option
         // Paths that terminate without a value are always modelable.
         Statement::Term(None) | Statement::EndProgram(None) => None,
         Statement::Gate(c) | Statement::Check(c) => expr_reason(c, sums),
-        Statement::Expression(e) => expr_reason(e, sums),
+        Statement::Expression(e) => statement_expression_reason(e, sums),
         Statement::Rollback(_) | Statement::Halt | Statement::Trap => None,
         Statement::Foreach { .. } => Some("a `foreach` loop".to_string()),
         Statement::Match { .. } => Some("a `match` statement".to_string()),
@@ -3129,6 +3564,10 @@ fn expr_reason(expr: &Expr, sums: &HashMap<String, Summary>) -> Option<String> {
         Expr::Field(..) => Some("field access".to_string()),
         Expr::Index(..) => Some("indexing".to_string()),
         Expr::MethodCall(..) => Some("a method call".to_string()),
+        // A condition table is parsed as a statement-position match. Value
+        // matches and nested matches still need a result-binding model.
+        Expr::Match(..) => Some("a `match` expression outside a statement position".to_string()),
+        Expr::Block(..) => Some("a block expression outside a verified match arm".to_string()),
         // A tuple *literal* is the shape a multi-value result returns; its
         // components are checked individually and the result is bound per field
         // (`term.N`). Lists stay out of the model.
@@ -3140,6 +3579,68 @@ fn expr_reason(expr: &Expr, sums: &HashMap<String, Summary>) -> Option<String> {
         Expr::Reflect(_, target, _) if target == "Length" => None,
         Expr::Reflect(..) => Some("reflection".to_string()),
         _ => Some("an unsupported expression".to_string()),
+    }
+}
+
+/// Validate an expression used as a whole statement.
+///
+/// The parser lowers `when { cond => body, ... }` to
+/// `Statement::Expression(Expr::Match(0, arms))`. That shared match shape is
+/// admitted here only for the supported guarded-wildcard condition-table
+/// subset; every other expression keeps the ordinary expression gate and every
+/// other match remains an explicit skip.
+fn statement_expression_reason(expr: &Expr, sums: &HashMap<String, Summary>) -> Option<String> {
+    match expr {
+        Expr::Match(scrutinee, arms) => match_table_reason(scrutinee, arms, sums),
+        _ => expr_reason(expr, sums),
+    }
+}
+
+/// Admission for a statement-position condition table.
+///
+/// The supported subset is exactly the semantics the path walker can model:
+/// wildcard arms in source order, each non-final arm guarded by a modeled Bool
+/// expression, one final unguarded fallback, and arm bodies that are either a
+/// modeled expression or a block of modeled statements. Restricting the
+/// patterns here is what prevents a value-pattern match from being treated as
+/// if every arm could run.
+fn match_table_reason(
+    scrutinee: &Expr,
+    arms: &[crate::ast::MatchArm],
+    sums: &HashMap<String, Summary>,
+) -> Option<String> {
+    if let Some(reason) = expr_reason(scrutinee, sums) {
+        return Some(reason);
+    }
+    let Some((fallback, guarded)) = arms.split_last() else {
+        return Some("an empty `match`".to_string());
+    };
+    if fallback.guard.is_some() {
+        return Some("a `match` without a final unguarded `_` fallback".to_string());
+    }
+    for arm in guarded {
+        if let Some(reason) = match_arm_reason(arm, sums) {
+            return Some(reason);
+        }
+        if arm.guard.is_none() {
+            return Some("an unguarded `match` arm before the final fallback".to_string());
+        }
+    }
+    match_arm_reason(fallback, sums)
+}
+
+fn match_arm_reason(arm: &crate::ast::MatchArm, sums: &HashMap<String, Summary>) -> Option<String> {
+    if !matches!(arm.pattern, crate::ast::Pattern::Wildcard) {
+        return Some("a non-wildcard `match` pattern".to_string());
+    }
+    if let Some(guard) = &arm.guard {
+        if let Some(reason) = expr_reason(guard, sums) {
+            return Some(reason);
+        }
+    }
+    match arm.body.as_ref() {
+        Expr::Block(statements) => unsupported_reason(statements, sums),
+        body => expr_reason(body, sums),
     }
 }
 
@@ -3256,7 +3757,12 @@ fn evaluate_body(body: &[Statement]) -> Result<Expr, ()> {
             Statement::Term(Some(e)) | Statement::EndProgram(Some(e)) | Statement::Tail(e) => {
                 return evaluate_result(e, &state);
             }
-            Statement::Gate(_) | Statement::Check(_) | Statement::Expression(_) => {}
+            Statement::Gate(_) | Statement::Check(_) => {}
+            // A statement-position expression is normally pure. A lowered
+            // match is control flow with assignments inside its arms, so it
+            // cannot be ignored when deriving a call-free value summary.
+            Statement::Expression(Expr::Match(..)) => return Err(()),
+            Statement::Expression(_) => {}
             // Guards pick between values; a non-value exit has no result.
             _ => return Err(()),
         }
@@ -3813,6 +4319,158 @@ mod mask_bound_tests {
         assert!(
             report.proven.iter().any(|n| n == "f_mask_let"),
             "a masked local must carry its interval; unproven: {:?}",
+            report.unproven
+        );
+    }
+}
+
+#[cfg(test)]
+mod constant_shift_bound_tests {
+    use super::verify_bodies;
+    use crate::ast::{BinaryOpKind as Op, Contract, Definition, Expr, Statement, TopLevel};
+
+    fn ident(name: &str) -> Expr {
+        Expr::Identifier(name.into())
+    }
+
+    fn int(value: i64) -> Expr {
+        Expr::Decimal(value)
+    }
+
+    fn bin(op: Op, left: Expr, right: Expr) -> Expr {
+        Expr::BinaryOp(op, Box::new(left), Box::new(right))
+    }
+
+    fn shift(value: i64, count: i64) -> Expr {
+        bin(Op::Shl, int(value), int(count))
+    }
+
+    fn guarded(condition: Expr, body: Vec<Statement>) -> Statement {
+        Statement::Guarded(condition, body)
+    }
+
+    fn term(expr: Expr) -> Statement {
+        Statement::Term(Some(expr))
+    }
+
+    fn issue_313_body() -> Vec<Statement> {
+        vec![
+            guarded(
+                bin(
+                    Op::And,
+                    bin(Op::Eq, ident("exp11"), int(0)),
+                    bin(Op::Eq, ident("mant"), int(0)),
+                ),
+                vec![term(int(1))],
+            ),
+            guarded(
+                bin(
+                    Op::And,
+                    bin(Op::Eq, ident("exp11"), int(0)),
+                    bin(Op::Gt, ident("mant"), int(0)),
+                ),
+                vec![term(ident("mant"))],
+            ),
+            term(bin(Op::Add, ident("mant"), shift(1, 52))),
+        ]
+    }
+
+    #[test]
+    fn issue_313_constant_shift_bounds_prove() {
+        let _guard = crate::smt::cache_test_guard();
+        let pre = bin(
+            Op::And,
+            bin(
+                Op::And,
+                bin(Op::Ge, ident("exp11"), int(0)),
+                bin(Op::Le, ident("exp11"), int(2047)),
+            ),
+            bin(
+                Op::And,
+                bin(Op::Ge, ident("mant"), int(0)),
+                bin(Op::Lt, ident("mant"), shift(1, 52)),
+            ),
+        );
+        let post = bin(
+            Op::And,
+            bin(Op::Ge, ident("term"), int(1)),
+            bin(Op::Lt, ident("term"), shift(1, 53)),
+        );
+        let item = TopLevel::Definition(Definition::prover_defn(
+            "probe_mantissa",
+            Contract::proven(pre, post),
+            issue_313_body(),
+        ));
+        let report = verify_bodies(&[item]);
+        assert!(
+            report.proven.iter().any(|name| name == "probe_mantissa"),
+            "constant-shift bounds must prove the issue #313 shape: unproven={:?} skipped={:?}",
+            report.unproven,
+            report.skipped
+        );
+        assert!(report.violated.is_empty(), "{:?}", report.violated);
+    }
+
+    #[test]
+    fn out_of_range_constant_shift_stays_undecided() {
+        let _guard = crate::smt::cache_test_guard();
+        let pre = bin(
+            Op::And,
+            bin(Op::Ge, ident("mant"), int(0)),
+            bin(Op::Lt, ident("mant"), shift(1, 64)),
+        );
+        let post = bin(Op::Lt, ident("term"), shift(1, 64));
+        let item = TopLevel::Definition(Definition::prover_defn(
+            "out_of_range_shift",
+            Contract::proven(pre, post),
+            vec![term(ident("mant"))],
+        ));
+        let report = verify_bodies(&[item]);
+        assert!(
+            !report
+                .proven
+                .iter()
+                .any(|name| name == "out_of_range_shift"),
+            "a shift outside 0..64 must not invent a bound: {:?}",
+            report.proven
+        );
+        assert!(
+            report
+                .unproven
+                .iter()
+                .any(|entry| entry.starts_with("out_of_range_shift")),
+            "the obligation must remain advisory-undecided: {:?}",
+            report.unproven
+        );
+    }
+
+    #[test]
+    fn result_bound_summary_accepts_a_constant_shift() {
+        let shifted_bound = bin(
+            Op::And,
+            bin(Op::Ge, ident("term"), int(0)),
+            bin(Op::Lt, ident("term"), shift(1, 53)),
+        );
+        assert!(super::bounds_result_against_constant(&shifted_bound));
+        let symbolic_bound = bin(Op::Lt, ident("term"), ident("limit"));
+        assert!(!super::bounds_result_against_constant(&symbolic_bound));
+    }
+
+    #[test]
+    fn constant_shift_equality_pins_a_point_value() {
+        let _guard = crate::smt::cache_test_guard();
+        let item = TopLevel::Definition(Definition::prover_defn(
+            "pinned_shift",
+            Contract::proven(
+                bin(Op::Eq, ident("a"), shift(1, 4)),
+                bin(Op::Eq, ident("term"), int(16)),
+            ),
+            vec![term(ident("a"))],
+        ));
+        let report = verify_bodies(&[item]);
+        assert!(
+            report.proven.iter().any(|name| name == "pinned_shift"),
+            "a constant-shift equality must pin the value: unproven={:?}",
             report.unproven
         );
     }

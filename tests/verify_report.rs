@@ -151,3 +151,96 @@ fn contract_call_facts_stay_on_their_path_and_capture_the_current_argument() {
         }
     }
 }
+
+#[test]
+fn a_parameter_shadows_a_same_named_global_in_the_verifier_gate() {
+    let source = r#"
+let position: Int = 0;
+defn echo_value(position: Int) [position >= 0][term == position] -> Int {
+    term position;
+};
+defn reads_global(value: Int) [true][term == position] -> Int {
+    term position;
+};
+"#;
+    let (code, report) = run(source);
+    assert_eq!(code, 0, "skipped global reads are advisory: {report}");
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let proven = value["proven"].as_array().unwrap();
+    assert!(
+        proven.iter().any(|entry| entry["name"] == "echo_value"),
+        "parameter-bound defn must be proven: {report}"
+    );
+    let skipped = value["skipped"].as_array().unwrap();
+    assert!(
+        skipped.iter().any(|entry| {
+            entry["name"] == "reads_global"
+                && entry["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("global position"))
+        }),
+        "genuine global read must still be skipped: {report}"
+    );
+    assert!(
+        proven.iter().all(|entry| entry["name"] != "reads_global"),
+        "genuine global read must not be proven: {report}"
+    );
+}
+
+/// 2026-12-20 (issue #319): the shipped string classifier loops are convergent
+/// txns whose full exit contract is `i == s::Length`. The verifier must infer
+/// the inductive counter invariant instead of checking one pass against the
+/// exit condition, and the library contracts must remain unchanged.
+#[test]
+fn string_classifier_loops_keep_their_exit_contracts_and_prove() {
+    let string_bv =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("lib/std/string.bv"))
+            .expect("read std/string.bv");
+    for name in ["txn is_alpha_loop", "txn is_numeric_loop"] {
+        let start = string_bv.find(name).expect("classifier loop present");
+        let header = &string_bv[start..(start + 220).min(string_bv.len())];
+        assert!(
+            header.contains("[i < s::Length][i == s::Length]"),
+            "{name} must retain its full exit contract: {header}"
+        );
+    }
+    if !briev_verify::smt::is_z3_available() {
+        return;
+    }
+    let source = r#"import "std/string.bv";
+let done: Int = 0;
+node probe [done == 0][done == 1] {
+    println!(is_alpha_str("a1"));
+    println!(is_numeric_str("1a"));
+    println!(is_alpha_str("ab"));
+    println!(is_numeric_str("12"));
+    done = 1;
+    term;
+};
+"#;
+    let (code, report) = run(source);
+    assert_eq!(code, 0, "{report}");
+    let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let proven = value["proven"].as_array().unwrap();
+    for obligation in [
+        "is_alpha_loop_init",
+        "is_alpha_loop_preserve",
+        "is_numeric_loop_init",
+        "is_numeric_loop_preserve",
+    ] {
+        assert!(
+            proven.iter().any(|entry| entry["name"] == obligation),
+            "missing {obligation}: {report}"
+        );
+    }
+    for bucket in ["unproven", "violated"] {
+        assert!(
+            value[bucket].as_array().unwrap().iter().all(|entry| {
+                !entry["name"].as_str().is_some_and(|name| {
+                    name.starts_with("is_alpha_loop") || name.starts_with("is_numeric_loop")
+                })
+            }),
+            "{bucket} still treats the convergent exit condition as a one-pass post: {report}"
+        );
+    }
+}

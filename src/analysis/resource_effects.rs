@@ -1108,10 +1108,21 @@ fn externally_observable(body: &[crate::ast::Statement], user_names: &HashSet<St
 /// Does calling `name` write to something the process does not own?
 ///
 /// A call to a name outside `user_names` is an import (`frgn`/stdlib) — host or
-/// library code, so treat it as reaching outside. For the compiler-known
-/// intrinsics only the ones that cross the process boundary qualify; the rest
-/// (`Alloc#`, arithmetic, casts, atomics, `Load#`/`Store#` on program memory)
-/// stay inside the program's own state and are not ordering hazards.
+/// library code, so treat it as reaching outside. For compiler-known
+/// intrinsics, only the ones that cross the process boundary qualify; the rest
+/// (`Alloc#`, arithmetic, casts, atomics, `Load#`/`Store#` on program memory,
+/// and read-only host inputs) stay inside the program's own state and are not
+/// ordering hazards.
+///
+/// 2026-12-20 (#326): consult the intrinsic signature before the external-sink
+/// list. Read-only inputs (`Environ#`, `Argc#`, `Args#`, `EnvGet#`,
+/// `SysQuery#`, `DlSym#`) are marked `observable: false` in the registry
+/// because two workers may read them concurrently. Classifying them as
+/// observable sinks made every worker that called `get_env_int` look like an
+/// unordered output producer, so disjoint per-worker globals were refused.
+/// The signature is the source of truth; the match list stays the narrower
+/// "crosses the process" subset (a memory intrinsic such as `Load#` is
+/// `observable: true` for DCE but is not an ordering sink).
 fn leaves_the_process(name: &str, user_defined: bool) -> bool {
     // Compiler-generated casting lanes (`Cast.Int`, `Cast.Ptr`, the protocol
     // `CastFrom`/`CastTo` helpers) are pure representation changes — they
@@ -1123,6 +1134,11 @@ fn leaves_the_process(name: &str, user_defined: bool) -> bool {
     if !name.ends_with('#') {
         return !user_defined;
     }
+    if crate::intrinsic_signatures::get_intrinsic_signature(name)
+        .is_some_and(|signature| !signature.observable)
+    {
+        return false;
+    }
     matches!(
         name,
         "Print#"
@@ -1131,16 +1147,10 @@ fn leaves_the_process(name: &str, user_defined: bool) -> bool {
             | "VolatileStore#"
             | "SysCall#"
             | "SysConf#"
-            | "SysQuery#"
             | "SetEnv#"
-            | "EnvGet#"
-            | "Environ#"
             | "GetCwd#"
             | "ChDir#"
-            | "Argc#"
-            | "Args#"
             | "DlOpen#"
-            | "DlSym#"
             | "DlClose#"
             | "HttpFetch#"
             | "ShellCmd#"
@@ -1354,6 +1364,52 @@ mod tests {
         );
         let e = map.of("n");
         assert!(!e.observable, "effects: {e:?}");
+    }
+
+    #[test]
+    fn read_only_environment_intrinsic_is_not_an_observable_sink() {
+        let map = summarize(
+            "defn env_flag() -> Int { term Environ#(); };\n\
+             node n [true][true] { let v: Int = env_flag(); term; };",
+        );
+        assert!(
+            !map.of("n").observable,
+            "read-only host input is not an ordering sink: {:?}",
+            map.of("n")
+        );
+    }
+
+    #[test]
+    fn read_only_host_inputs_are_not_process_sinks() {
+        for name in [
+            "Environ#",
+            "Argc#",
+            "Args#",
+            "EnvGet#",
+            "SysQuery#",
+            "DlSym#",
+        ] {
+            assert!(
+                !leaves_the_process(name, false),
+                "{name} is a read-only host input, not an observable sink"
+            );
+        }
+        for name in ["Print#", "SysCall#", "SetEnv#", "GetCwd#"] {
+            assert!(
+                leaves_the_process(name, false),
+                "{name} crosses the process boundary"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_import_call_remains_an_observable_sink() {
+        let map = summarize("node n [true][true] { let v: Int = host_emit(1); term; };");
+        assert!(
+            map.of("n").observable,
+            "an unsummarised foreign call must stay observable: {:?}",
+            map.of("n")
+        );
     }
 
     #[test]

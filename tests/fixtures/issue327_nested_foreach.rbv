@@ -1,0 +1,37 @@
+// Regression #327: a foreach directly over a nested struct-field List must
+// lower through the collection op surface on wasm RBV transactions.
+struct Item { value: Int; };
+struct Module { bodies: List<Item>; };
+struct File { module: Module; };
+
+defn make_file(v: Int) -> File {
+    let bodies: List<Item> = [];
+    bodies <- Item { value: v };
+    bodies <- Item { value: v + 10 };
+    let m: Module = Module { bodies: bodies };
+    term File { module: m };
+};
+
+defn make_files() -> List<File> {
+    let fs: List<File> = [];
+    fs <- make_file(1);
+    fs <- make_file(4);
+    term fs;
+};
+
+let total: Int = 0;
+let files: List<File> = make_files();
+
+txn sum_items [true][total >= 0] {
+    foreach file in files {
+        foreach item in file.module.bodies {
+            total += item.value;
+        };
+    };
+    term;
+}
+
+<view>
+  <button b-on:click="sum_items()">Sum</button>
+  <p id="sum" b-text="total">0</p>
+</view>

@@ -3693,8 +3693,10 @@ on thread any node reporter [done][!done] { report(); term; };
 > starts a pool of them, balancing a release/done barrier pair per tick so a
 > tick is ordered as a whole without per-tick fences. Stable, mutually exclusive guards,
 > distinct state and at most one observable sink keep the result deterministic.
-> Two workers that both allocate remain refused while the arena cursor is a
-> single shared slot; per-worker arenas lift that restriction
+> Read-only host inputs (environment, argv, system queries) are reads, not
+> observable sinks, so workers may sample them concurrently. Two workers that
+> both allocate remain refused while the arena cursor is a single shared slot;
+> per-worker arenas lift that restriction
 > (`docs/plans/2026-11-16-per-worker-arena-and-resource-effects.md`). Full
 > record: `docs/plans/2026-11-15-thread-assignment.md`.
 
@@ -4825,6 +4827,14 @@ LLVM intrinsic and are float-ABI libm calls.
 undefined; `MemMove#(dst, src, len)` is the defined operation (`llvm.memmove`)
 for shifting inside one buffer. `MemCmp#(a, b, len)` is C's tri-state
 (`<0`/`0`/`>0`) by unsigned-byte comparison (a libc `memcmp` call).
+
+The address operands of `Load#`, `Store#`, `Copy#`, `Fill#`, `MemMove#` and
+`MemCmp#` are integer addresses or typed pointers (`Ptr<T>`/`Ptr<const T>`),
+following the integer-address convention. A fixed array or `Slice<T>` is a
+value whose storage is not canonical; it is not an implicit address. Take an
+explicit address first: `&arr[0]` yields `Ptr<T>` and `(&arr).data` yields the
+slice's base pointer. Thus `Copy#(aw, 0, 1024)` is rejected for `aw: Byte[1024]`;
+write `Copy#(&aw[0], 0, 1024)` (or `Copy#((&aw).data, 0, 1024)`).
 
 **IEEE special values.** The grammar has no `inf`/`nan` literal. They are
 values, not sentinels: `std/constants.bv` exposes `float_inf`,

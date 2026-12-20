@@ -7,6 +7,7 @@
 //! which is what lets tools verify contracts without shipping the compiler.
 
 pub mod ast;
+mod const_eval;
 pub mod domain;
 pub mod smt;
 mod solver_response;

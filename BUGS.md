@@ -1,3 +1,156 @@
+## 2026-12-20 — nested struct-field foreach collection panicked on wasm RBV (#327)
+
+A `foreach` over a list reached through a chained field access
+(`file.module.bodies`) fell through to the hard-error lane during wasm LLVM
+lowering because foreach only recognized a named receiver or a single field
+when classifying the collection op surface. The receiver was already emitted
+with the correct concrete `Applied("List", [Custom("Item")])` type, but the
+fallback passed the literal type into a syntactic classifier instead of
+classifying the lowered register. Foreach now classifies the emitted register's
+concrete type through the same Tier-2 `Count`/`At` and Tier-1 cursor helpers,
+binding the evaluated receiver to an internal temporary so it is evaluated
+once. Regression: `tests/issue327_nested_foreach_wasm.rs` builds/runs the
+nested-field fixture under both HIR modes and verifies the computed sum on
+wasm32.
+
+## 2026-12-20 — verifier checked one convergent txn pass against its exit contract (#319)
+
+`--verify-bodies` walked callable `txn` bodies as straight-line functions and
+checked `std/string.bv`'s `[i == s::Length]` exit contract after a single pass.
+`is_alpha_loop` and `is_numeric_loop` therefore reported "could not prove the
+postcondition on path 2 of 2" even though the loop advances `i` by one byte per
+iteration. The SMT encoder already had an exact `len#<shape>` encoding for
+`::Length`/`CharCount#`, but the VC encodability gate rejected those forms and
+the query header did not declare their synthetic symbols.
+
+The verifier now runs the ordinary one-pass check first, preserving a one-pass
+proof or a concrete violation, and only for an undecided walk infers an
+inductive invariant for unannotated callable `txn` loops from weakened pre/post
+comparisons and runs the existing convergent init/preserve obligations.
+`::Length`/`CharCount#` are admitted by the VC gate and their length symbols are
+declared in SMT queries. When no invariant can be inferred (or a source
+convergence gate can retry outside the modeled path), the report states that
+loop reasoning limitation explicitly. The stdlib exit contracts are retained
+unchanged.
+
+Regressions: `analysis::verify_bodies::convergent_invariant_tests` covers the
+inferred length-counter proof, an uninferable loop limitation, a source-gate
+limitation; `briev-verify/tests/smt_encoding.rs` pins length-symbol declarations
+and fail-closed undeclared handles; `tests/verify_report.rs::string_classifier_loops_keep_their_exit_contracts_and_prove`
+exercises the issue #319 reproducer end to end.
+
+## 2026-12-20 — constant-shift bounds were not extracted by the body verifier (#313)
+
+A contract such as `[mant >= 0 && mant < 1 << 52][term >= 1 && term < 1 << 53]`
+proved with decimal bounds but reported the second path unproved with shift
+bounds. Symbolic evaluation and SMT encoding already folded constant shifts, but
+the path-bound extractor accepted only `Decimal` and negated-decimal operands,
+so the precondition supplied no upper interval for `mant`.
+
+A shared constant-word evaluator now owns the fold used by bound extraction,
+symbolic evaluation and SMT encoding. It preserves signed 64-bit wrapping
+arithmetic, folds constant bitwise operations and shifts with counts `0..64`,
+and deliberately refuses division/remainder by zero or `MIN / -1` and
+out-of-range shifts rather than inventing a value. Preconditions, guards,
+postconditions, point pinning and result-bound call summaries consume the same
+exact constant spelling.
+
+Reproduced with the issue contract on the baseline: `probe_mantissa` path 2 of
+3 unproved and `25 proven (0 own)`. With the fix the issue source reports
+`27 proven (1 own)` with `probe_mantissa` and `double_mantissa_val`
+proved, identical to the decimal replacement. Regressions:
+`briev-verify/src/const_eval.rs` folding/boundary tests,
+`briev-verify/src/verify.rs::constant_shift_bound_tests`, and
+`tests/issue313_const_shift_bounds.rs` comparing shifted and decimal contracts
+through `--verify-report`.
+
+## 2026-12-20 — verifier skipped numeric `when` condition tables (#320)
+
+A no-subject `when { cond => { term ...; }, _ => { term ...; } }` lowers to a
+statement-position `Expr::Match(0, arms)`, but the body prover rejected every
+`Expr::Match` as an unsupported expression. A pure numeric table therefore
+received an advisory skip even though the equivalent guarded `when` proved.
+
+The verifier now admits statement-position matches whose arms are guarded
+wildcards followed by one unguarded fallback, and executes them in the symbolic
+path walker. Each later arm carries the negated guards of all earlier arms, so
+first-match selection cannot be bypassed; block arms run through the existing
+statement walker, retaining `term` exits and post-match assignments. Non-wildcard
+patterns and value-position matches remain explicit skips.
+
+Regressions: `briev-verify/tests/when_tables.rs` covers the issue shape,
+first-match ordering, an unreachable repeated guard, fall-through assignments,
+and the unsupported-pattern/value-match boundaries;
+`tests/issue320_verify_when_tables.rs` exercises the compiler report path.
+
+## 2026-12-20 — verifier ignored parameter shadowing of top-level globals (#318)
+
+`--verify-bodies` admission treated every identifier in a declaration as a
+possible global read. A pure definition such as:
+
+```briev
+defn echo_value(position: Int) [position >= 0][term == position] -> Int {
+    term position;
+};
+let position: Int = 0;
+```
+
+was skipped as `global position is outside the state-free model`, even though
+the parameter shadows the global at runtime.
+
+The verifier now performs scope-aware global-read admission: parameters shadow
+same-named globals throughout the precondition, postcondition and body; a local
+`let` shadows only after its initializer; and nested guard/block/foreach scopes
+do not leak bindings outward. Genuine global reads still receive the existing
+skip.
+
+Regressions: `briev-verify/tests/parameter_shadowing.rs` covers parameter/global
+collisions in contracts, bodies and guards, local-shadow ordering and genuine
+global reads; `tests/verify_report.rs::a_parameter_shadows_a_same_named_global_in_the_verifier_gate`
+exercises the compiler report path and a genuine-global negative control.
+
+## 2026-12-20 — raw-memory intrinsics treated array values as addresses (#328)
+
+`Copy#(aw, 0, 1024)` with `aw: Byte[1024]` type-checked, then the backend
+loaded the whole `[1024 x i8]` aggregate and emitted `inttoptr i64 %array to
+ptr`, producing invalid LLVM IR. `Load#`, `Store#`, `Fill#`, `MemMove#` and
+`MemCmp#` had the same hole for array or slice operands, and a Float address
+operand could reach an invalid `inttoptr float`.
+
+Decision: the raw-memory tier keeps its integer-address convention. A fixed
+array or slice is a value with no canonical storage address, so the frontend
+now rejects non-integer/non-pointer address operands before codegen and names
+the explicit spellings: `&arr[0]` (typed pointer) or `(&arr).data` (slice base
+pointer). No implicit materialization or layout assumption is introduced.
+
+Regressions: `tests/issue328_copy_memory_address.rs` covers the exact
+`Byte[1024]` reproducer, destination/source/slice negatives, the full raw-memory
+intrinsic family, positive `&arr[0]`/`(&arr).data`/`as Int` controls, native
+execution in both emitters, and wasm32 IR verification.
+
+## 2026-12-20 — read-only host inputs counted as thread-gate observable sinks (#326)
+
+`get_env_int` ends in the read-only `Environ#` intrinsic, but the thread gate's
+`leaves_the_process` classifier treated every name in its hand-maintained list
+as an observable sink. Every worker in the A4Q GPU seam reads `A4Q` through
+`get_env_int`, so all cross-worker pairs were rejected as two unordered
+observable effects even when their state writes were disjoint per-worker
+globals.
+
+The classifier now consults `intrinsic_signatures` before the external-sink
+list: `Environ#`, `Argc#`, `Args#`, `EnvGet#`, `SysQuery#` and `DlSym#` carry
+`observable: false` and are treated as concurrent reads, while `Print#`,
+syscalls, mutating host intrinsics and unknown imports remain observable
+sinks.
+
+Regressions: `analysis::resource_effects::tests::read_only_environment_intrinsic_is_not_an_observable_sink`,
+`analysis::resource_effects::tests::read_only_host_inputs_are_not_process_sinks`,
+`analysis::thread_plan::tests::read_only_host_inputs_do_not_make_disjoint_workers_observable`,
+`read_only_host_inputs_do_not_hide_a_shared_global_write`,
+`one_ffi_worker_with_disjoint_globals_and_env_reads_is_accepted`,
+`two_ffi_workers_remain_an_unordered_sink_pair`, and
+`tests/issue326_thread_gate_disjoint.rs`.
+
 ## 2026-12-19 — `reg` as the first struct-literal field failed to parse (#316)
 
 The struct-literal lookahead accepted only `Token::Identifier` after `{`, so

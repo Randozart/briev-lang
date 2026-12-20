@@ -340,6 +340,92 @@ impl LlvmBackend {
         None
     }
 
+    /// 2026-12-20 (#327): classify an already-lowered iterable register by its
+    /// concrete Briev type. The caller emits the receiver expression once and
+    /// passes that register here, so nested field chains (and any other shape
+    /// the emitter can produce) follow the same op Count/At or cursor path as
+    /// a named collection instead of falling through to the hard-error lane.
+    /// The receiver is re-bound to a private temporary so the Count/At calls
+    /// reuse the evaluated value rather than re-evaluating its expression.
+    fn try_emit_materialized_tier_iteration(
+        &mut self,
+        out: &mut String,
+        lreg: &TypedRegister,
+        indent: &str,
+    ) -> Option<(IterKind, String)> {
+        let tier2 = self.tier2_op_collection_type(&lreg.ty);
+        let tier1 = if tier2.is_none() {
+            self.tier1_cursor_collection_type(&lreg.ty)
+        } else {
+            None
+        };
+        if tier2.is_none() && tier1.is_none() {
+            return None;
+        }
+        let tmp = format!(
+            "__foreach_iter_{}",
+            self.fun.gen_reg().trim_start_matches('%')
+        );
+        self.fun
+            .last_val_temps
+            .insert(tmp.clone(), lreg.name.clone());
+        self.fun.last_val_types.insert(tmp.clone(), lreg.ty.clone());
+        let list = Expr::Identifier(tmp.clone());
+        if let Some((element_ty, _base)) = tier2 {
+            let out_tmp = self.fun.gen_reg();
+            let count_reg = self.emit_method_call(
+                out,
+                &out_tmp,
+                ExprView::Ast(&list),
+                "Count",
+                ArgsView::Ast(&[]),
+                indent,
+            );
+            // Widen a target-width Count result to the boxed foreach counter
+            // width without baking a new target-width literal into this file.
+            let count_ll = self.llvm_type(&count_reg.ty);
+            let boxed_word = crate::backend::llvm::BOXED_WORD;
+            let count64 = if count_ll.as_str() != boxed_word {
+                let w = self.fun.gen_reg();
+                writeln!(
+                    out,
+                    "{}{} = sext {} {} to {}",
+                    indent, w, count_ll, count_reg.name, boxed_word
+                )
+                .ok();
+                w
+            } else {
+                count_reg.name.clone()
+            };
+            return Some((
+                IterKind::OpCollection {
+                    count: count64,
+                    list,
+                    element_ty,
+                },
+                tmp,
+            ));
+        }
+        let (element_ty, _base) = tier1?;
+        let out_tmp = self.fun.gen_reg();
+        let iter_reg = self.emit_method_call(
+            out,
+            &out_tmp,
+            ExprView::Ast(&list),
+            "Iter",
+            ArgsView::Ast(&[]),
+            indent,
+        );
+        Some((
+            IterKind::Tier1Cursor {
+                iter_reg: iter_reg.name,
+                list,
+                element_ty,
+            },
+            tmp,
+        ))
+    }
+
     fn foreach_collection_kind(
         &mut self,
         out: &mut String,
@@ -2165,6 +2251,7 @@ pub(crate) fn emit_foreach_statement(
     // Determine the iteration source (SPEC §11.4 — ranges AND
     // collections are iterable). The loop counter is a memory slot;
     // the item value is the counter (ranges) or a container element.
+    let mut materialized_iter_temp: Option<String> = None;
     let iter = match list {
         Expr::Range {
             start,
@@ -2213,9 +2300,17 @@ pub(crate) fn emit_foreach_statement(
             } else if let Some(iter) = backend.try_emit_tier_iteration(out, list, indent) {
                 iter
             } else {
-                // A non-vector state field is not iterable.
+                // A non-vector state field is not iterable unless its lowered
+                // value carries the iterable operator surface.
                 let lreg = backend.emit_expr(out, list, indent);
-                backend.foreach_collection_kind(out, &lreg, indent)
+                if let Some((iter, tmp)) =
+                    backend.try_emit_materialized_tier_iteration(out, &lreg, indent)
+                {
+                    materialized_iter_temp = Some(tmp);
+                    iter
+                } else {
+                    backend.foreach_collection_kind(out, &lreg, indent)
+                }
             }
         }
         _ => {
@@ -2227,7 +2322,14 @@ pub(crate) fn emit_foreach_statement(
                 iter
             } else {
                 let lreg = backend.emit_expr(out, list, indent);
-                backend.foreach_collection_kind(out, &lreg, indent)
+                if let Some((iter, tmp)) =
+                    backend.try_emit_materialized_tier_iteration(out, &lreg, indent)
+                {
+                    materialized_iter_temp = Some(tmp);
+                    iter
+                } else {
+                    backend.foreach_collection_kind(out, &lreg, indent)
+                }
             }
         }
     };
@@ -2714,6 +2816,10 @@ pub(crate) fn emit_foreach_statement(
     backend.fun.float_licence = saved_licence;
     backend.fun.cur_block = Some(end_lbl.clone());
     backend.fun.terminated = false;
+    if let Some(tmp) = materialized_iter_temp {
+        backend.fun.last_val_temps.remove(&tmp);
+        backend.fun.last_val_types.remove(&tmp);
+    }
 }
 
 fn write_foreach_backedge(

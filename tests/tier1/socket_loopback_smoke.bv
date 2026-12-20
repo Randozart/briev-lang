@@ -13,23 +13,23 @@
 import "std/net/socket.bv";
 import "std/net/bytes.bv";
 
-// Port for the loopback listener: high and uncommon to avoid colliding with
-// anything a CI host already holds; SO_REUSEADDR (set inside
-// sock_bind_listen) covers TIME_WAIT rebinds from a prior run.
-const TEST_PORT: Int = 39471;
+// Port for the loopback listener: below Linux's ephemeral range
+// (32768-60999) so a concurrent client socket cannot occupy it; SO_REUSEADDR
+// (set inside sock_bind_listen) covers TIME_WAIT rebinds from a prior run.
+const TEST_PORT: Int = 19471;
 
 node entry [beginprogram][true] {
     // Server side: TCP socket, SO_REUSEADDR, bind INADDR_ANY:port, listen.
     // Verdicts print as Int (Bool would spell true/false).
     let server: Socket = sock_tcp();
     // TEST_PORT
-    let lrc: Int = sock_bind_listen(server, 39471, 4);
+    let lrc: Int = sock_bind_listen(server, 19471, 4);
     Print#((lrc == 0) as Int);
 
     // Client side: TCP socket, connect to loopback.
     let client: Socket = sock_tcp();
     // LOOPBACK, TEST_PORT
-    let crc: Int = sock_connect(client, 2130706433, 39471);
+    let crc: Int = sock_connect(client, 2130706433, 19471);
     Print#((crc == 0) as Int);
 
     // Accept the pending connection (handshake completed via the backlog).

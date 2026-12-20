@@ -29,10 +29,10 @@ import "std/net/socket.bv";
 import "std/net/server_loop.bv";
 import "std/result.bv";
 
-// Distinct from socket_loopback_smoke's 39471 so the two can run back to back.
-const TEST_PORT: Int = 39473;
+// Distinct from socket_loopback_smoke's 19471 so the two can run back to back.
+const TEST_PORT: Int = 19473;
 // The loopback lane's own port.
-const LOOP_PORT: Int = 39474;
+const LOOP_PORT: Int = 19474;
 
 // addr_or - sock_local_addr with a fallback, so a failure is visible as a wrong
 // number rather than as a trap. (The guard-and-unwrap shape keeps the checker

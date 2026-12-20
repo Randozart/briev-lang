@@ -1,8 +1,9 @@
 # Verifier integer arithmetic
 
-The body prover's symbolic evaluator and `eval_symbolic_expr` share the literal
-fold in `briev-verify/src/symbolic.rs`. Addition, subtraction and multiplication
-use wrapping i64 arithmetic, matching `src/interpreter/eval.rs` and the 64-bit
+The body prover's symbolic evaluator and `eval_symbolic_expr` share the
+constant-word fold in `briev-verify/src/const_eval.rs`. Addition, subtraction
+and multiplication use wrapping i64 arithmetic, matching
+`src/interpreter/eval.rs` and the 64-bit
 `bvadd`/`bvsub`/`bvmul` encoding in `briev-verify/src/smt.rs`. This contract covers
 the verifier's current 64-bit integer model, not arbitrary target word widths.
 
@@ -17,6 +18,21 @@ exported guarantee can include them.
 at wrapping boundaries and checks signed truncating division. The explicit-Z3
 `wrapping_addition_cannot_prove_unbounded_monotonicity` regression rejects the
 false universal contract `x + 1 > x`, whose counterexample is signed MAX.
+
+A shared constant-word evaluator (`briev-verify/src/const_eval.rs`) gives bound
+extraction, symbolic evaluation and SMT encoding one interpretation of fully
+constant subtrees. It matches signed 64-bit wrapping addition/subtraction/
+multiplication, folds bitwise operations and shift counts in `0..64`, and
+returns no value for division/remainder by zero or `MIN / -1`, or for shift
+counts outside `0..64`. Keeping those exceptional forms undecidable is
+deliberate: the runtime clamp and interpreter mask do not agree there. Source
+spellings such as
+`mant < 1 << 52` therefore produce the same bounds as their decimal equivalents
+in preconditions, guards, postconditions, point pinning and result-bound call
+summaries. `briev-verify` unit tests cover the folding boundary, the issue #313
+proof shape, constant equality pinning and out-of-range non-proof; the compiler
+CLI regression `tests/issue313_const_shift_bounds.rs` compares shifted and
+decimal bounds through `--verify-report`.
 
 Kani harnesses call the production fold with arbitrary i64 inputs. Add/sub and
 multiply compare with exact i128 arithmetic truncated to 64 bits; the exceptional
@@ -76,7 +92,11 @@ unsigned, narrower, structured, unresolved and operator-overridden types are
 explicitly skipped. Fixed-width storage metadata must agree with the model even
 when the casting graph would fall back to a target-wide integer. Other backends
 currently receive no arithmetic model. Globals remain outside the state-free
-model; a reference is skipped conservatively even when a local shadows its name.
+model, and a genuine global reference is skipped conservatively. Scope-aware
+admission resolves parameters and locals before globals: parameters shadow
+same-named globals throughout the contract and body, a `let` shadows after its
+initializer, and the admission walk treats guard, block and foreach bodies as
+nested scopes whose bindings do not leak outward.
 
 The standalone `briev_verify::verify::verify_bodies` API admits untyped
 mathematical word ASTs. Source consumers must preserve their types and use
@@ -208,3 +228,47 @@ correctness are separate obligations. Modular declared contracts and source
 call-precondition checks remain premises; a Proven caller is not a closed
 call-graph or native refinement certificate. Input-dependent SMT SAT results
 remain advisory, while the two concrete repaired cases remain hard violations.
+
+## Statement-position condition tables
+
+The parser lowers a no-subject `when { cond => body, ... }` table to
+`Statement::Expression(Expr::Match(0, arms))`, so the verifier and every target
+share one control-flow representation. Body proof supports the statement-position
+subset whose patterns are wildcards, whose non-final arms are guarded and whose
+final arm is an unguarded fallback. The path walker forks in source order from
+the match-entry state, adds the negated guards of all earlier arms to each later
+arm's path, and executes block bodies through the ordinary statement walker.
+This preserves first-match semantics, `term` exits and assignments that fall
+through the match.
+
+Value-position matches and non-wildcard patterns remain outside the word model
+and are reported as explicit skips rather than approximated. The regression
+surface is `briev-verify/tests/when_tables.rs` plus the compiler CLI report test
+for issue #320.
+
+## Convergent txn loop invariants and length atoms (2026-12-20)
+
+The body prover treats a callable `txn` as the convergent loop described in
+SPEC §9.3/§10.5, not as a straight-line function that must satisfy `[post]`
+after one pass. For an unannotated loop it first runs the ordinary one-pass
+check, so a one-pass exit proves directly and a concrete violation remains a
+hard error. If that walk is undecided, it infers candidate relations from the
+precondition and exit postcondition (including non-strict weakenings such as
+`i < s::Length` -> `i <= s::Length`), keeps only candidates established at
+entry and preserved under `I && !post` without assuming the entry precondition
+still holds on retries, and runs the existing `_init`/`_preserve` obligations.
+This mirrors the `foreach` Houdini filter and does not claim termination without
+a variant.
+
+`::Length` and `CharCount#` expressions already have a word encoding in the SMT
+backend; the VC gate now admits them and declares the encoder's synthetic
+`len#<shape>` symbols in the query header, so an invariant over `i` and
+`s::Length` can actually reach Z3. A length atom whose handle is not a declared
+contract parameter/`#Self` still fails closed in contract queries.
+
+For an unannotated convergent `txn` where no invariant can be inferred (or
+whose body contains a convergence gate whose retry path is outside the
+single-pass walker), the verifier reports an explicit skip naming the loop
+limitation rather than a misleading one-pass "could not prove the
+postcondition" warning. The full postcondition remains the loop exit condition;
+it is never weakened.

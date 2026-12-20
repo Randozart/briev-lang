@@ -144,31 +144,228 @@ pub(crate) fn unsupported_declaration(
     if let Some(reason) = local_types(body, resolve) {
         return Some(reason);
     }
-    declaration_expressions(contract, body, globals)
+    declaration_expressions(contract, body, globals, parameters)
 }
 
 /// Scan both contract halves and the complete body, so an unused floating
-/// expression or a global reference cannot disappear during simplification.
+/// expression or a genuine global reference cannot disappear during
+/// simplification. Parameter and local bindings shadow same-named globals for
+/// exactly the scope in which they are visible.
 fn declaration_expressions(
     contract: &crate::ast::Contract,
     body: &[Statement],
     globals: &HashSet<String>,
+    parameters: &[(String, Type)],
 ) -> Option<String> {
     let mut reason = None;
-    let mut inspect = |expr: &Expr| {
-        if let Some(why) = expression_node_reason(expr) {
-            reason = Some(why);
+    let mut scope: HashSet<String> = parameters.iter().map(|(name, _)| name.clone()).collect();
+    inspect_expr(&contract.pre_condition, globals, &scope, &mut reason);
+    inspect_expr(&contract.post_condition, globals, &scope, &mut reason);
+    inspect_statements(body, globals, &mut scope, &mut reason);
+    reason
+}
+
+/// Walk one expression under `scope`, rejecting exceptional arithmetic and
+/// identifiers that resolve to a top-level global.
+fn inspect_expr(
+    expr: &Expr,
+    globals: &HashSet<String>,
+    scope: &HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    visit::walk_expr(expr, &mut |node| {
+        inspect_expr_node(node, globals, scope, reason);
+    });
+}
+
+fn inspect_expr_node(
+    node: &Expr,
+    globals: &HashSet<String>,
+    scope: &HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    if reason.is_some() {
+        return;
+    }
+    if let Some(why) = expression_node_reason(node) {
+        *reason = Some(why);
+        return;
+    }
+    let Expr::Identifier(name) = node else {
+        return;
+    };
+    if globals.contains(name) && !scope.contains(name) {
+        *reason = Some(format!("global {name} is outside the state-free model"));
+    }
+}
+
+/// Walk a statement list with lexical visibility. A `let` binding becomes
+/// visible after its initializer; nested bodies use their own scope and do not
+/// leak bindings back to the enclosing block.
+fn inspect_statements(
+    statements: &[Statement],
+    globals: &HashSet<String>,
+    scope: &mut HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    for statement in statements {
+        if reason.is_some() {
+            return;
         }
-        if let Expr::Identifier(name) = expr {
-            if globals.contains(name) {
-                reason = Some(format!("global {name} is outside the state-free model"));
+        inspect_statement(statement, globals, scope, reason);
+    }
+}
+
+fn inspect_statement(
+    statement: &Statement,
+    globals: &HashSet<String>,
+    scope: &mut HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    match statement {
+        Statement::Let {
+            name, names, expr, ..
+        } => {
+            // The initializer is evaluated before the new binding is visible.
+            if let Some(value) = expr {
+                inspect_expr(value, globals, scope, reason);
+            }
+            scope.insert(name.clone());
+            scope.extend(names.iter().cloned());
+        }
+        Statement::Assign(lhs, rhs) => {
+            inspect_expr(lhs, globals, scope, reason);
+            inspect_expr(rhs, globals, scope, reason);
+        }
+        Statement::ArrowAssign { target, value, .. } => {
+            if let Some(target) = target {
+                inspect_expr(target, globals, scope, reason);
+            }
+            inspect_expr(value, globals, scope, reason);
+        }
+        Statement::Term(expr) | Statement::EndProgram(expr) | Statement::Rollback(expr) => {
+            if let Some(value) = expr {
+                inspect_expr(value, globals, scope, reason);
             }
         }
-    };
-    visit::walk_expr(&contract.pre_condition, &mut inspect);
-    visit::walk_expr(&contract.post_condition, &mut inspect);
-    visit::walk_stmts(body, &mut inspect);
-    reason
+        Statement::Tail(expr)
+        | Statement::Check(expr)
+        | Statement::Gate(expr)
+        | Statement::Wait(expr)
+        | Statement::Expression(expr)
+        | Statement::Expect(expr) => inspect_expr(expr, globals, scope, reason),
+        Statement::Guarded(condition, body) => {
+            inspect_expr(condition, globals, scope, reason);
+            let mut nested = scope.clone();
+            inspect_statements(body, globals, &mut nested, reason);
+        }
+        Statement::Block(body)
+        | Statement::SyncBlock(body)
+        | Statement::Defer(body)
+        | Statement::Mutex(body) => {
+            let mut nested = scope.clone();
+            inspect_statements(body, globals, &mut nested, reason);
+        }
+        Statement::Foreach {
+            item, list, body, ..
+        } => {
+            inspect_expr(list, globals, scope, reason);
+            let mut nested = scope.clone();
+            nested.insert(item.clone());
+            inspect_statements(body, globals, &mut nested, reason);
+        }
+        Statement::Match { expr, arms } => {
+            inspect_match(expr, arms, globals, scope, reason);
+        }
+        Statement::TrgBinding { instance, .. } => {
+            inspect_expr(instance, globals, scope, reason);
+        }
+        Statement::Open(lhs, rhs) => {
+            inspect_expr(lhs, globals, scope, reason);
+            inspect_expr(rhs, globals, scope, reason);
+        }
+        Statement::InlineDefn(definition) => {
+            inspect_nested_definition(definition, globals, scope, reason);
+        }
+        Statement::Break
+        | Statement::Trap
+        | Statement::Halt
+        | Statement::Yield
+        | Statement::MetadataAssignment(_, _)
+        | Statement::FreeHint(_)
+        | Statement::KeepHint(_)
+        | Statement::InlineAsm { .. } => {}
+    }
+}
+
+fn inspect_match(
+    expr: &Expr,
+    arms: &[crate::ast::StmtMatchArm],
+    globals: &HashSet<String>,
+    scope: &HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    inspect_expr(expr, globals, scope, reason);
+    for arm in arms {
+        inspect_match_arm(arm, globals, scope, reason);
+    }
+}
+
+fn inspect_match_arm(
+    arm: &crate::ast::StmtMatchArm,
+    globals: &HashSet<String>,
+    scope: &HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    let mut arm_scope = scope.clone();
+    for pattern in &arm.patterns {
+        inspect_pattern(pattern, globals, scope, reason);
+        collect_pattern_bindings(pattern, &mut arm_scope);
+    }
+    inspect_statements(&arm.body, globals, &mut arm_scope, reason);
+}
+
+fn inspect_pattern(
+    pattern: &crate::ast::Pattern,
+    globals: &HashSet<String>,
+    scope: &HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    visit::walk_pattern(pattern, &mut |expr| {
+        inspect_expr_node(expr, globals, scope, reason);
+    });
+}
+
+fn collect_pattern_bindings(pattern: &crate::ast::Pattern, scope: &mut HashSet<String>) {
+    match pattern {
+        crate::ast::Pattern::Binding(name) | crate::ast::Pattern::TypedBinding(name, _) => {
+            scope.insert(name.clone());
+        }
+        crate::ast::Pattern::EnumVariant(_, patterns)
+        | crate::ast::Pattern::Tuple(patterns)
+        | crate::ast::Pattern::Multi(patterns) => {
+            for pattern in patterns {
+                collect_pattern_bindings(pattern, scope);
+            }
+        }
+        crate::ast::Pattern::Wildcard
+        | crate::ast::Pattern::Literal(_)
+        | crate::ast::Pattern::Range(_, _)
+        | crate::ast::Pattern::RangeInclusive(_, _) => {}
+    }
+}
+
+fn inspect_nested_definition(
+    definition: &crate::ast::Definition,
+    globals: &HashSet<String>,
+    outer: &HashSet<String>,
+    reason: &mut Option<String>,
+) {
+    let mut scope = outer.clone();
+    scope.extend(definition.parameters.iter().map(|(name, _)| name.clone()));
+    inspect_expr(&definition.contract.pre_condition, globals, &scope, reason);
+    inspect_expr(&definition.contract.post_condition, globals, &scope, reason);
+    inspect_statements(&definition.body, globals, &mut scope, reason);
 }
 
 /// Recheck generated obligations too: invariant extraction must not introduce
@@ -234,6 +431,10 @@ fn local_types(body: &[Statement], resolve: &TypeResolver<'_>) -> Option<String>
             | Statement::Block(body)
             | Statement::SyncBlock(body)
             | Statement::Defer(body) => local_types(body, resolve),
+            Statement::Expression(expr) => local_types_in_expr(expr, resolve),
+            Statement::Match { arms, .. } => {
+                arms.iter().find_map(|arm| local_types(&arm.body, resolve))
+            }
             _ => None,
         };
         if reason.is_some() {
@@ -241,6 +442,20 @@ fn local_types(body: &[Statement], resolve: &TypeResolver<'_>) -> Option<String>
         }
     }
     None
+}
+
+/// A condition table is an expression whose arm bodies may be statement
+/// blocks. Walk those bodies so a typed declaration nested in an arm cannot
+/// bypass the scalar-admission boundary.
+fn local_types_in_expr(expr: &Expr, resolve: &TypeResolver<'_>) -> Option<String> {
+    match expr {
+        Expr::Match(_, arms) => arms.iter().find_map(|arm| match arm.body.as_ref() {
+            Expr::Block(body) => local_types(body, resolve),
+            body => local_types_in_expr(body, resolve),
+        }),
+        Expr::Block(body) => local_types(body, resolve),
+        _ => None,
+    }
 }
 
 #[cfg(kani)]

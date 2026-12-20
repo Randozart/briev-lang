@@ -347,6 +347,12 @@ not an edge case. `MemCmp#(a, b, len)` is C's tri-state (`<0` / `0` / `>0`) by
 **unsigned** byte comparison; it is a declared libc `memcmp` (there is no
 `llvm.memcmp`) and its result is sign-extended.
 
+Address operands of the raw memory tier (`Load#`, `Store#`, `Copy#`, `Fill#`,
+`MemMove#`, `MemCmp#`) must be integer addresses or typed pointers. Arrays and
+`Slice<T>` values are not implicit addresses: use `&arr[0]` for `Ptr<T>` or
+`(&arr).data` for the slice base pointer. For example, write
+`Copy#(&aw[0], 0, 1024)`, not `Copy#(aw, 0, 1024)`.
+
 ### String & conversion
 
 `Concat#` `[fall-to-external]` `CharCount#` `StringData#` `Length#`

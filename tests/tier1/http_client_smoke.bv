@@ -57,9 +57,9 @@ import "std/net/http_client.bv";
 import "std/os/time.bv";
 import "std/result.bv";
 
-// High and uncommon; SO_REUSEADDR (set inside sock_bind_listen) covers a
-// TIME_WAIT rebind after a prior run.
-const TEST_PORT: Int = 39517;
+// Below Linux's ephemeral range; SO_REUSEADDR (set inside sock_bind_listen)
+// covers a TIME_WAIT rebind after a prior run.
+const TEST_PORT: Int = 19517;
 
 // send_text - send a String's payload bytes raw (MSG_NOSIGNAL). The test
 // server's writer; the production send path is exercised by http_client itself.

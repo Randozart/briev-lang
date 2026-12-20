@@ -265,6 +265,14 @@ remaining coverage work (see the open-work backlog).
 | `__memset#` | `(Ptr, Int, Int) -> Bool` | Fill N bytes with value |
 | `__hash#` | `(Ptr, Int) -> Int` | FNV-1a hash of N bytes |
 
+The live raw-memory tier (`Load#`, `Store#`, `Copy#`, `Fill#`, `MemMove#`,
+`MemCmp#`) accepts integer addresses or typed pointers for its address
+operands. Arrays and `Slice<T>` values are not implicit addresses: take one
+explicitly with `&arr[0]` (typed `Ptr<T>`) or `(&arr).data` (slice base
+pointer). This preserves the no-canonical-layout rule; passing a whole array
+value is diagnosed in the frontend rather than forcing storage materialization
+at codegen.
+
 ## Flat control flow mandate
 
 All pointer-related code added in 2026-07-03 follows the max-2-levels nesting

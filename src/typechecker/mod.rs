@@ -2983,6 +2983,73 @@ fn load_intrinsic_result_type(
     })
 }
 
+/// Address-operand positions for the raw memory tier. These intrinsics use
+/// the integer-address convention: an address is a scalar integer or typed
+/// pointer, never an inline value whose storage layout is not canonical.
+fn raw_memory_address_arg_positions(name: &str) -> &'static [usize] {
+    match name {
+        "Load#" | "Store#" | "Fill#" => &[0],
+        "Copy#" | "MemMove#" | "MemCmp#" => &[0, 1],
+        _ => &[],
+    }
+}
+
+/// Is `ty` a scalar address representation accepted by a raw memory
+/// intrinsic? Typed pointers and protocol-derived integers are address
+/// carriers; aggregates (arrays, slices, tuples, structs) and value
+/// categories such as Float/Bool/String are not.
+fn is_raw_memory_address_type(ctx: &TypecheckContext, ty: &Type) -> bool {
+    if matches!(ty, Type::Ptr(_) | Type::PtrConst(_) | Type::LayoutPtr(_)) {
+        return true;
+    }
+    if let Type::Constrained(inner, _) = ty {
+        return is_raw_memory_address_type(ctx, inner);
+    }
+    ctx.operand_implements_protocol(ty, "Int") || ctx.operand_implements_protocol(ty, "UInt")
+}
+
+/// 2026-12-20 (#328): reject an array/slice/non-address value at a raw
+/// memory-intrinsic address position before the backend can `inttoptr` an
+/// aggregate. The fix is explicit (`&arr[0]` or `(&arr).data`), matching the
+/// integer-address convention and the no-canonical-layout rule: a value has
+/// no implicit memory address merely because it is named.
+fn check_raw_memory_address_args(
+    name: &str,
+    args: &[Expr],
+    ctx: &mut TypecheckContext,
+) -> Result<(), TypeError> {
+    for &index in raw_memory_address_arg_positions(name) {
+        let Some(arg) = args.get(index) else {
+            continue;
+        };
+        let ty = infer_type_only(arg, ctx)?;
+        if is_raw_memory_address_type(ctx, &ty) {
+            continue;
+        }
+        let expected = match &ty {
+            Type::Vector(_, _) => {
+                "an integer address or typed pointer (Ptr<T>); this array is a value, \
+                 not an address — take one explicitly with `&arr[0]` or `(&arr).data`"
+            }
+            Type::Slice { .. } => {
+                "an integer address or typed pointer (Ptr<T>); a Slice is a `{ ptr, len }` \
+                 view, not an integer address — use its `.data` pointer (`(&arr).data`) \
+                 or take `&arr[0]`"
+            }
+            _ => {
+                "an integer address or typed pointer (Ptr<T>); convert the value explicitly \
+                 with `as Int` or `as Ptr<T>`"
+            }
+        };
+        return Err(TypeError::TypeMismatch {
+            expected: expected.into(),
+            found: format!("{}", ty),
+            context: format!("address argument {} of '{}'", index + 1, name),
+        });
+    }
+    Ok(())
+}
+
 /// Type-check an intrinsic call against its signature.
 fn infer_intrinsic_call(
     sig: &Signature,
@@ -3067,6 +3134,7 @@ fn infer_intrinsic_call(
             }
         }
     }
+    check_raw_memory_address_args(sig.name, args, ctx)?;
     // 2026-08-27 (plan 2026-08-27-cbv-foreign-hardware-and-mmio.md Slice C):
     // VolatileLoad#/VolatileStore# demand a TYPED pointer as the address —
     // raw i64 addresses belong to Load#/Store#. Enforced HERE (compile time)

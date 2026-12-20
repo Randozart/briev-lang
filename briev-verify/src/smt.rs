@@ -278,6 +278,7 @@ fn build_smt_query(expr: &Expr) -> String {
     };
     let mut names = std::collections::BTreeSet::new();
     collect_free_idents(expr, &mut names);
+    collect_length_symbols(expr, &mut names);
     let mut query = query_header(&names);
     query.push_str(&format!("(assert {term})\n(check-sat)\n"));
     query
@@ -331,6 +332,8 @@ pub fn build_contract_query(expr: &Expr, params: &[(String, Type)]) -> String {
     names.extend(params.iter().map(|(name, _)| name.clone()));
     let mut free = std::collections::BTreeSet::new();
     collect_free_idents(expr, &mut free);
+    let mut length_symbols = std::collections::BTreeSet::new();
+    collect_length_symbols(expr, &mut length_symbols);
     let declared: std::collections::BTreeSet<_> =
         names.iter().map(|name| sanitize_name(name)).collect();
     if free
@@ -339,6 +342,13 @@ pub fn build_contract_query(expr: &Expr, params: &[(String, Type)]) -> String {
     {
         return encoding_diagnostic();
     }
+    if length_symbols
+        .iter()
+        .any(|symbol| !length_symbol_is_for_declared(symbol, &names))
+    {
+        return encoding_diagnostic();
+    }
+    names.extend(length_symbols);
     let mut q = query_header(&names);
 
     // Assert the negation: if UNSAT, the condition always holds
@@ -382,8 +392,10 @@ pub fn build_vc_query_with_term_sort(
     let mut free = std::collections::BTreeSet::new();
     for fact in facts {
         collect_free_idents(fact, &mut free);
+        collect_length_symbols(fact, &mut free);
     }
     collect_free_idents(post, &mut free);
+    collect_length_symbols(post, &mut free);
 
     let Some(goal) = encoding::expect_with_term_sort(post, encoding::Sort::Boolean, term_sort)
     else {
@@ -425,6 +437,79 @@ fn collect_free_idents(expr: &Expr, out: &mut std::collections::BTreeSet<String>
         Expr::UnaryOp(_, e) => collect_free_idents(e, out),
         _ => {}
     }
+}
+
+/// Collect the synthetic SMT symbols that `encoding` emits for handle lengths.
+///
+/// `collect_free_idents` walks user identifiers only. Length reflection is
+/// encoded as `len#<shape>` instead of by declaring the handle itself, so the
+/// query header must add those symbols separately or Z3 rejects the script with
+/// an undeclared constant. The recursion covers expression containers that can
+/// carry a length atom even when the surrounding node is not itself encodable.
+fn collect_length_symbols(expr: &Expr, out: &mut std::collections::BTreeSet<String>) {
+    match expr {
+        Expr::Reflect(base, target, _) if target == "Length" => {
+            if let Some(name) = encoding::length_symbol_name(base) {
+                out.insert(name);
+            }
+            collect_length_symbols(base, out);
+        }
+        Expr::Call(name, args, _) if name == "CharCount#" && args.len() == 1 => {
+            if let Some(inner) = args.first() {
+                if let Some(symbol) = encoding::length_symbol_name(inner) {
+                    out.insert(symbol);
+                }
+            }
+            args.iter().for_each(|arg| collect_length_symbols(arg, out));
+        }
+        Expr::BinaryOp(_, l, r) => {
+            collect_length_symbols(l, out);
+            collect_length_symbols(r, out);
+        }
+        Expr::UnaryOp(_, inner)
+        | Expr::Field(inner, _)
+        | Expr::Cast(inner, _)
+        | Expr::IsType(inner, _)
+        | Expr::Deref(inner)
+        | Expr::AddrOf(inner)
+        | Expr::Consume(inner)
+        | Expr::Await(inner) => collect_length_symbols(inner, out),
+        Expr::Index(base, index) | Expr::Within(base, index) => {
+            collect_length_symbols(base, out);
+            collect_length_symbols(index, out);
+        }
+        Expr::Call(_, args, _) | Expr::Tuple(args) | Expr::List(args) => {
+            args.iter().for_each(|arg| collect_length_symbols(arg, out));
+        }
+        Expr::MethodCall(receiver, _, args, _) => {
+            collect_length_symbols(receiver, out);
+            args.iter().for_each(|arg| collect_length_symbols(arg, out));
+        }
+        Expr::Lambda(_, body) => collect_length_symbols(body, out),
+        Expr::If(cond, then, otherwise) => {
+            collect_length_symbols(cond, out);
+            collect_length_symbols(then, out);
+            if let Some(otherwise) = otherwise {
+                collect_length_symbols(otherwise, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A contract query may use a length only when its handle root is a declared
+/// parameter (or `#Self`). The shape key is the same one encoded by
+/// `encoding::length_symbol_name`; checking its root keeps unrelated free
+/// globals from sneaking in through a length atom.
+fn length_symbol_is_for_declared(
+    symbol: &str,
+    declared: &std::collections::BTreeSet<String>,
+) -> bool {
+    let Some(key) = symbol.strip_prefix("len#") else {
+        return false;
+    };
+    let root = key.split(['.', '[']).next().unwrap_or(key);
+    declared.contains(root)
 }
 
 /// Sanitize a Briev identifier for SMT-LIB.

@@ -570,6 +570,136 @@ mod convergent_invariant_tests {
         items.into_iter().next().expect("one item")
     }
 
+    /// 2026-12-20 (issue #319): a convergent txn without a written invariant
+    /// infers the counter-bound relation (`i < len` weakens to `i <= len`) and
+    /// proves entry/preservation while retaining the full `i == len` exit
+    /// contract. Before inferred txn invariants, the verifier walked one pass
+    /// and reported the exit condition as an unproved postcondition.
+    #[test]
+    fn inferred_txn_length_counter_proves_entry_and_preservation() {
+        if !crate::proof_engine::smt::is_z3_available() {
+            return;
+        }
+        let defn = parse_one(
+            "txn is_alpha_loop(s: String, i: Int) [i < s::Length][i == s::Length] -> Bool {
+                 when i < 0 { i = s::Length; term false; };
+                 i += 1;
+                 term true;
+             };",
+        );
+        let report = verify_bodies(&[defn]);
+        for obligation in ["is_alpha_loop_init", "is_alpha_loop_preserve"] {
+            assert!(
+                report.proven.iter().any(|name| name == obligation),
+                "{obligation} not proven: unproven={:?} violated={:?} skipped={:?}",
+                report.unproven,
+                report.violated,
+                report.skipped
+            );
+        }
+        assert!(
+            report
+                .unproven
+                .iter()
+                .all(|line| !line.starts_with("is_alpha_loop")),
+            "the full exit contract must not fall back to a one-pass warning: {:?}",
+            report.unproven
+        );
+        assert!(
+            report.violated.is_empty(),
+            "violated: {:?}",
+            report.violated
+        );
+    }
+
+    /// Inference is a fallback for an undecided one-pass walk, never a way to
+    /// hide a concrete violation. This txn leaves its variable at 0 while the
+    /// exit contract requires 1, so it must remain a hard violation — even
+    /// though a weak `i <= 1` invariant would otherwise be inductive.
+    #[test]
+    fn unannotated_txn_concrete_violation_is_not_hidden_by_loop_inference() {
+        let defn = parse_one(
+            "txn stuck(i: Int) [i == 0][i == 1] -> Int {
+                 i = 0;
+                 term 0;
+             };",
+        );
+        let report = verify_bodies(&[defn]);
+        assert!(
+            report
+                .violated
+                .iter()
+                .any(|line| line.starts_with("stuck:")),
+            "concrete one-pass violation must remain hard: proven={:?} skipped={:?}",
+            report.proven,
+            report.skipped
+        );
+        assert!(
+            report.proven.iter().all(|name| !name.starts_with("stuck_")),
+            "loop inference must not mask a violation: {:?}",
+            report.proven
+        );
+    }
+
+    /// A txn containing a convergence gate retries without checking the
+    /// postcondition; inferred loop obligations would miss that path, so the
+    /// verifier must state the limitation instead of claiming a one-pass proof.
+    #[test]
+    fn txn_convergence_gate_reports_loop_limitation() {
+        let defn = parse_one(
+            "txn gated_loop(i: Int, lim: Int) [i < lim][i == lim] -> Int {
+                 [i >= 0];
+                 i += 1;
+                 term 0;
+             };",
+        );
+        let report = verify_bodies(&[defn]);
+        assert!(
+            report.violated.is_empty(),
+            "violated: {:?}",
+            report.violated
+        );
+        assert!(
+            report.skipped.iter().any(|line| {
+                line.starts_with("gated_loop: ") && line.contains("convergence gate")
+            }),
+            "expected a convergence-gate limitation: {:?}",
+            report.skipped
+        );
+    }
+
+    /// When no invariant candidate survives, the one-pass walk's undecided
+    /// result is reported as the actual limitation (convergent loop reasoning
+    /// unavailable), not as a failed body postcondition.
+    #[test]
+    fn uninferable_txn_reports_the_loop_limitation_explicitly() {
+        let defn = parse_one(
+            "txn stride_loop(i: Int, lim: Int) [i < lim][i == lim] -> Int {
+                 i = i + 2;
+                 term 0;
+             };",
+        );
+        let report = verify_bodies(&[defn]);
+        assert!(
+            report.violated.is_empty(),
+            "violated: {:?}",
+            report.violated
+        );
+        assert!(
+            report.unproven.is_empty(),
+            "an unsupported loop must not be reported as a body postcondition failure: {:?}",
+            report.unproven
+        );
+        assert!(
+            report.skipped.iter().any(|line| {
+                line.starts_with("stride_loop: ")
+                    && line.contains("convergent txn loop without an inferred invariant")
+            }),
+            "expected an explicit loop limitation: {:?}",
+            report.skipped
+        );
+    }
+
     /// A `txn` with a third-bracket invariant proves entry and preservation.
     #[test]
     fn txn_invariant_proves_entry_and_preservation() {

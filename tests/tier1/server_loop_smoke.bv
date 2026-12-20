@@ -19,9 +19,9 @@ import "std/net/http.bv";
 import "std/net/server_loop.bv";
 import { find, starts_with } from "std/string.bv";
 
-// Loopback listener for this fixture (high and uncommon; SO_REUSEADDR in
-// serve_listen covers a rebind after a prior run).
-const TEST_PORT: Int = 39481;
+// Loopback listener below Linux's ephemeral range (SO_REUSEADDR in serve_listen
+// covers a rebind after a prior run).
+const TEST_PORT: Int = 19481;
 const LOOPBACK: Int = 2130706433; // 127.0.0.1
 
 // request_bytes - the exact CRLF request the client sends. Content-Length is

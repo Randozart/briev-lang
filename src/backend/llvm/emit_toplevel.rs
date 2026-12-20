@@ -854,6 +854,49 @@ impl LlvmBackend {
         Some(crate::typechecker::substitute_type(&member, &subst))
     }
 
+    /// 2026-12-20 (#327): classify a concrete Briev iterable type through
+    /// the collection's declared operator surface (`op Count` + `op At`).
+    /// Foreach calls this with the type of an ALREADY-EMITTED register when
+    /// the receiver is not one of the statically nameable forms; the emitted
+    /// type is authoritative, so nested field chains and call/index results
+    /// all reach the same collection path without a syntax-specific matcher.
+    pub(super) fn tier2_op_collection_type(
+        &self,
+        full_ty: &crate::ast::Type,
+    ) -> Option<(crate::ast::Type, String)> {
+        use crate::ast::TopLevel;
+        let (base, args) = peel_column_type(full_ty)?;
+        let members = self.ctx.obj_members.get(&base)?;
+        let has_count = members
+            .iter()
+            .any(|m| matches!(m, TopLevel::TypeDefOperator(d) if d.name == "Count"));
+        let has_at = members
+            .iter()
+            .any(|m| matches!(m, TopLevel::TypeDefOperator(d) if d.name == "At"));
+        if !(has_count && has_at) {
+            return None;
+        }
+        let at = members.iter().find_map(|m| match m {
+            TopLevel::TypeDefOperator(d) if d.name == "At" => Some(d),
+            _ => None,
+        })?;
+        let raw_elem = at
+            .output_type
+            .as_ref()
+            .and_then(|o| o.all_types().into_iter().next())
+            .unwrap_or_else(crate::ast::Type::int);
+        let params = self
+            .ctx
+            .obj_type_params
+            .get(&base)
+            .cloned()
+            .unwrap_or_default();
+        let subst: std::collections::HashMap<String, crate::ast::Type> =
+            params.into_iter().zip(args.into_iter()).collect();
+        let element_ty = crate::typechecker::substitute_type(&raw_elem, &subst);
+        Some((element_ty, base))
+    }
+
     /// 2026-08-12 (Iterable protocol, Tier 2, SPEC §11.4): does the list
     /// expression name a value whose type exposes `op Count` + `op At` as
     /// op-as-member operators? If so, returns `(element type, base name)` —
@@ -864,7 +907,6 @@ impl LlvmBackend {
         &self,
         list: &crate::ast::Expr,
     ) -> Option<(crate::ast::Type, String)> {
-        use crate::ast::TopLevel;
         // 2026-08-18: the iterated expression is either a bare name (`items`,
         // a POOLED MEMBER slot `{prefix}.items`) or a FIELD ACCESS
         // (`ledger.items`) — both resolve through the column/slot type and are
@@ -897,36 +939,7 @@ impl LlvmBackend {
             }
             _ => return None,
         };
-        let (base, args) = peel_column_type(&full_ty)?;
-        let members = self.ctx.obj_members.get(&base)?;
-        let has_count = members
-            .iter()
-            .any(|m| matches!(m, TopLevel::TypeDefOperator(d) if d.name == "Count"));
-        let has_at = members
-            .iter()
-            .any(|m| matches!(m, TopLevel::TypeDefOperator(d) if d.name == "At"));
-        if !(has_count && has_at) {
-            return None;
-        }
-        let at = members.iter().find_map(|m| match m {
-            TopLevel::TypeDefOperator(d) if d.name == "At" => Some(d),
-            _ => None,
-        })?;
-        let raw_elem = at
-            .output_type
-            .as_ref()
-            .and_then(|o| o.all_types().into_iter().next())
-            .unwrap_or_else(crate::ast::Type::int);
-        let params = self
-            .ctx
-            .obj_type_params
-            .get(&base)
-            .cloned()
-            .unwrap_or_default();
-        let subst: std::collections::HashMap<String, crate::ast::Type> =
-            params.into_iter().zip(args.into_iter()).collect();
-        let element_ty = crate::typechecker::substitute_type(&raw_elem, &subst);
-        Some((element_ty, base))
+        self.tier2_op_collection_type(&full_ty)
     }
 
     /// 2026-08-14 (Iterable protocol, slice-6 literal TYPES): does a Briev
@@ -957,24 +970,14 @@ impl LlvmBackend {
         }
     }
 
-    /// 2026-08-12 (Iterable protocol, Tier 1, SPEC §11.4.1): does the list
-    /// expression name a value whose type exposes `op Iter`/`op Step`/
-    /// `op IsEnd`/`op Current` as op-as-member operators (and NOT Tier 2's
-    /// Count/At)? If so, returns `(element type, base name)` — the element
-    /// type is the Current member's return with the concrete args substituted.
-    pub(super) fn tier1_cursor_collection(
+    /// 2026-12-20 (#327): cursor-collection classification from a concrete
+    /// lowered type. Shares the emitted-register fallback with Tier 2.
+    pub(super) fn tier1_cursor_collection_type(
         &self,
-        list: &crate::ast::Expr,
+        full_ty: &crate::ast::Type,
     ) -> Option<(crate::ast::Type, String)> {
         use crate::ast::TopLevel;
-        let crate::ast::Expr::Identifier(name) = list else {
-            return None;
-        };
-        let full_ty = self.identifier_collection_type(name)?;
-        let base = match &full_ty {
-            crate::ast::Type::Custom(n) | crate::ast::Type::Applied(n, _) => n.clone(),
-            _ => return None,
-        };
+        let (base, args) = peel_column_type(full_ty)?;
         let members = self.ctx.obj_members.get(&base)?;
         let has = |op: &str| {
             members
@@ -998,10 +1001,6 @@ impl LlvmBackend {
             .as_ref()
             .and_then(|o| o.all_types().into_iter().next())
             .unwrap_or_else(crate::ast::Type::int);
-        let args = match &full_ty {
-            crate::ast::Type::Applied(_, a) => a.clone(),
-            _ => Vec::new(),
-        };
         let params = self
             .ctx
             .obj_type_params
@@ -1038,6 +1037,22 @@ impl LlvmBackend {
             return Some(crate::ast::Type::Custom(base));
         }
         None
+    }
+
+    /// 2026-08-12 (Iterable protocol, Tier 1, SPEC §11.4.1): does the list
+    /// expression name a value whose type exposes `op Iter`/`op Step`/
+    /// `op IsEnd`/`op Current` as op-as-member operators (and NOT Tier 2's
+    /// Count/At)? If so, returns `(element type, base name)` — the element
+    /// type is the Current member's return with the concrete args substituted.
+    pub(super) fn tier1_cursor_collection(
+        &self,
+        list: &crate::ast::Expr,
+    ) -> Option<(crate::ast::Type, String)> {
+        let crate::ast::Expr::Identifier(name) = list else {
+            return None;
+        };
+        let full_ty = self.identifier_collection_type(name)?;
+        self.tier1_cursor_collection_type(&full_ty)
     }
 
     /// 2026-07-20: Find an OperatorDef for ExtractFrom by looking up the

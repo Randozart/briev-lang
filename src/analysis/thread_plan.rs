@@ -1292,6 +1292,67 @@ async on thread 0 node publish [epoch < 4 && left_epoch == epoch && right_epoch 
     }
 
     #[test]
+    fn read_only_host_inputs_do_not_make_disjoint_workers_observable() {
+        // 2026-12-20 (#326): `get_env_int` ends in the read-only `Environ#`
+        // intrinsic. Before the signature check, every worker that read an
+        // environment variable was classified as an observable sink, so even
+        // provably disjoint per-worker globals were refused as an unordered
+        // output pair.
+        let gate = gate_for(
+            "let a: Int = 0;\nlet b: Int = 0;\nlet p0: Int = 0;\nlet p1: Int = 0;\n\
+             defn env_flag() -> Int { term Environ#(); };\n\
+             async on thread 0 node na [p0 == 0][p0 == 1] { let v: Int = env_flag(); a = v; p0 = 1; term; };\n\
+             async on thread 1 node nb [p1 == 0][p1 == 1] { let v: Int = env_flag(); b = v; p1 = 1; term; };",
+        );
+        assert!(gate.errors.is_empty(), "errors: {:?}", gate.errors);
+    }
+
+    #[test]
+    fn read_only_host_inputs_do_not_hide_a_shared_global_write() {
+        let gate = gate_for(
+            "let shared: Int = 0;\nlet p0: Int = 0;\nlet p1: Int = 0;\n\
+             defn env_flag() -> Int { term Environ#(); };\n\
+             async on thread 0 node na [p0 == 0][p0 == 1] { let v: Int = env_flag(); shared = v; p0 = 1; term; };\n\
+             async on thread 1 node nb [p1 == 0][p1 == 1] { let v: Int = env_flag(); shared = v + 1; p1 = 1; term; };",
+        );
+        assert_eq!(gate.errors.len(), 1, "errors: {:?}", gate.errors);
+        assert!(
+            gate.errors[0].contains("'shared'") && gate.errors[0].contains("both write it"),
+            "got: {}",
+            gate.errors[0]
+        );
+    }
+
+    #[test]
+    fn one_ffi_worker_with_disjoint_globals_and_env_reads_is_accepted() {
+        // The issue-326 shape: worker 0 calls the foreign boundary while the
+        // other worker writes its own buffer. Every worker also reads a
+        // read-only host input (the old trigger for the false sink error).
+        let gate = gate_for(
+            "let a0: Int = 0;\nlet r1: Int = 0;\nlet p0: Int = 0;\nlet p1: Int = 0;\n\
+             defn env_flag() -> Int { term Environ#(); };\n\
+             async on thread 0 node bin0 [p0 == 0][p0 == 1] { let v: Int = env_flag(); a0 = host_prepare(v); p0 = 1; term; };\n\
+             async on thread 1 node bin1 [p1 == 0][p1 == 1] { let v: Int = env_flag(); r1 = v; p1 = 1; term; };",
+        );
+        assert!(gate.errors.is_empty(), "errors: {:?}", gate.errors);
+    }
+
+    #[test]
+    fn two_ffi_workers_remain_an_unordered_sink_pair() {
+        let gate = gate_for(
+            "let a: Int = 0;\nlet b: Int = 0;\nlet p0: Int = 0;\nlet p1: Int = 0;\n\
+             async on thread 0 node na [p0 == 0][p0 == 1] { a = host_prepare(1); p0 = 1; term; };\n\
+             async on thread 1 node nb [p1 == 0][p1 == 1] { b = host_prepare(2); p1 = 1; term; };",
+        );
+        assert_eq!(gate.errors.len(), 1, "errors: {:?}", gate.errors);
+        assert!(
+            gate.errors[0].contains("observable"),
+            "got: {}",
+            gate.errors[0]
+        );
+    }
+
+    #[test]
     fn two_workers_both_printing_are_refused() {
         let gate = gate_for(
             "let a: Int = 0;\nlet b: Int = 0;\n\

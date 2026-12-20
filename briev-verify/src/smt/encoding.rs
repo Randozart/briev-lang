@@ -23,11 +23,12 @@ pub(super) fn encode(expr: &Expr) -> Option<Term> {
 /// `Expr::Identifier("term")` encodes as `Sort::Boolean` and the SMT query
 /// declares it as `Bool`. `None` keeps the word model (BitVec 64).
 pub(super) fn encode_with_term_sort(expr: &Expr, term_sort: Option<Sort>) -> Option<Term> {
-    // Constant-fold a fully-literal arithmetic/bitwise subtree first. Bounds
-    // like `1 << 24` are idiomatic in contracts, but the SMT table deliberately
-    // carries no shift signature; folding keeps the *exact* value in the word
-    // model instead of refusing the contract as ill-sorted.
-    if let Some(value) = fold_literals(expr) {
+    // Fold a fully-constant word subtree first. Bounds like `1 << 24` are
+    // idiomatic in contracts, but the SMT operator table deliberately carries
+    // no shift signature; the shared constant evaluator keeps the exact
+    // wrapping value in the word model instead of refusing the contract as
+    // ill-sorted.
+    if let Some(value) = crate::const_eval::fold_expr(expr) {
         return Some(Term {
             text: format!("#x{:016x}", value as u64),
             sort: Sort::Word,
@@ -90,11 +91,21 @@ pub(super) fn encode_with_term_sort(expr: &Expr, term_sort: Option<Sort>) -> Opt
 /// denote one symbol while different handles stay distinct. An unrenderable base
 /// yields `None`, leaving the contract unencodable rather than guessing.
 fn length_term(base: &Expr) -> Option<Term> {
-    let key = shape_key(base)?;
+    let name = length_symbol_name(base)?;
     Some(Term {
-        text: super::symbols::encode(&format!("len#{key}")),
+        text: super::symbols::encode(&name),
         sort: Sort::Word,
     })
+}
+
+/// Canonical unpaired name of the length symbol for `base`.
+///
+/// Deliberately the same helper the encoder uses: VC query construction must
+/// declare *exactly* the symbols `encode` emits. A separate naming rule here
+/// would produce an undeclared SMT constant and turn every length proof into
+/// `unknown` rather than a result.
+pub(crate) fn length_symbol_name(base: &Expr) -> Option<String> {
+    Some(format!("len#{}", shape_key(base)?))
 }
 
 /// A stable structural key for an expression, or `None` when it has no
@@ -122,49 +133,12 @@ pub(super) fn expect_with_term_sort(
     (term.sort == sort).then_some(term.text)
 }
 
-/// Fold a subtree whose leaves are all integer literals to its exact value.
-///
-/// Contract bounds are routinely written as expressions (`1 << 24`,
-/// `0x7FFFFF + 1`) rather than decimal literals. The solver table only carries
-/// the operators it can reason about symbolically, so without folding a bound
-/// like `term < 1 << 24` would be rejected as ill-sorted and never reach the
-/// prover. Folding is exact — it returns the same integer the interpreter
-/// computes — so it can only ever make a contract *decidable*, never true.
-///
-/// Only fully-literal subtrees fold. Overflowing arithmetic, division by zero,
-/// and out-of-range shifts return `None` rather than an invented value, which
-/// keeps the caller on the conservative "not encodable" path.
-fn fold_literals(expr: &Expr) -> Option<i64> {
-    match expr {
-        Expr::Decimal(value) => Some(*value),
-        Expr::UnaryOp(UnaryOpKind::Neg, inner) => fold_literals(inner)?.checked_neg(),
-        Expr::BinaryOp(op, left, right) => {
-            let a = fold_literals(left)?;
-            let b = fold_literals(right)?;
-            match op {
-                Op::Add => a.checked_add(b),
-                Op::Sub => a.checked_sub(b),
-                Op::Mul => a.checked_mul(b),
-                Op::Div => (b != 0).then(|| a.checked_div(b))?,
-                Op::Mod => (b != 0).then(|| a.checked_rem(b))?,
-                Op::Shl => u32::try_from(b).ok().and_then(|shift| a.checked_shl(shift)),
-                Op::Shr => u32::try_from(b).ok().and_then(|shift| a.checked_shr(shift)),
-                Op::BitAnd => Some(a & b),
-                Op::BitOr => Some(a | b),
-                Op::BitXor => Some(a ^ b),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// The standalone word AST also models directly tracked fields as words.
 /// This rank check does not grant them an SMT encoding or source type admission.
 pub(super) fn postcondition_sort(expr: &Expr) -> Option<Sort> {
-    // A fully-literal subtree has an exact word value, so it sorts as a word
+    // A fully-constant subtree has an exact word value, so it sorts as a word
     // even when its surface operator (a shift) has no SMT signature.
-    if fold_literals(expr).is_some() {
+    if crate::const_eval::fold_expr(expr).is_some() {
         return Some(Sort::Word);
     }
     match expr {

@@ -553,24 +553,9 @@ fn load_range_value(node: &Expr, args: &[Expr]) -> SymbolicValue {
 }
 
 fn fold_integer(op: &str, a: i64, b: i64) -> Option<i64> {
-    match op {
-        "+" => Some(a.wrapping_add(b)),
-        "-" => Some(a.wrapping_sub(b)),
-        "*" => Some(a.wrapping_mul(b)),
-        "/" => a.checked_div(b),
-        // Contract bounds are routinely written as shifts (`1 << 24`). Only an
-        // in-range shift folds: an out-of-range one has no agreed word value,
-        // so it stays symbolic rather than inventing a constant.
-        "<<" => u32::try_from(b)
-            .ok()
-            .filter(|shift| *shift < 64)
-            .and_then(|shift| a.checked_shl(shift)),
-        ">>" => u32::try_from(b)
-            .ok()
-            .filter(|shift| *shift < 64)
-            .and_then(|shift| a.checked_shr(shift)),
-        _ => None,
-    }
+    // The shared fold owns wrapping arithmetic, constant shifts and the
+    // exceptional-operation boundary; symbolic evaluation keeps one table.
+    crate::const_eval::fold_symbol(op, a, b)
 }
 
 #[cfg(kani)]

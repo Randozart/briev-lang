@@ -10876,6 +10876,103 @@ node go [done == false][done == true] {
     );
 }
 
+/// 2026-12-20 (#327): nested struct-field collection receiver. The iterable
+/// type is two field projections away (`file.module.bodies`); resolving only
+/// a direct identifier or a single field made foreach fall through to the
+/// hard-error lane even though evaluating the receiver produced the right
+/// `MyList` type. The emitted receiver's type must reach the collection op
+/// surface and emit the counted loop.
+#[test]
+fn test_foreach_over_nested_struct_field_collection() {
+    let src = r#"
+coll obj MyList { data: Ptr<Int>; };
+struct Module { bodies: MyList; };
+struct File { module: Module; };
+let done: Bool = false;
+node go [done == false][done == true] {
+    when done == false {
+        let bodies: MyList = [];
+        bodies <- 2;
+        bodies <- 3;
+        let file: File = File { module: Module { bodies: bodies } };
+        let total: Int = 0;
+        foreach value in file.module.bodies {
+            total = total + value;
+        };
+        done = true;
+    };
+    term;
+};
+"#;
+    let mut items = parse_bv_source(src);
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    let mut pm = crate::plugin::PluginManager::new();
+    pm.register(Box::new(crate::plugin::print_plugin::PrintPlugin));
+    pm.run_ast(crate::ast::StageKind::Parsed, &mut items, &mut universe)
+        .expect("plugin stage failed");
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+    assert!(
+        ir.contains("icmp slt"),
+        "a nested-field foreach must emit a tier-2 counted loop; got:\n{ir}"
+    );
+    let loop_headers = ir
+        .lines()
+        .filter(|line| {
+            let label = line.trim();
+            label.starts_with("foreach.hdr") && label.ends_with(':')
+        })
+        .count();
+    assert!(
+        loop_headers >= 1,
+        "the nested-field collection must emit a counted loop; got:\n{ir}"
+    );
+}
+
+/// 2026-12-20 (#327): the emitted-register fallback shares the same actual-type
+/// classification for Tier-1 cursor collections reached through a nested field.
+/// Without the fallback, `h.cursor` (not a bare identifier) never reached the
+/// Iter/Step/IsEnd/Current path.
+#[test]
+fn test_foreach_over_nested_field_cursor_collection() {
+    let src = r#"
+obj CursorList {
+    n: Int;
+    op Init: init(#Lh, #Rh);
+    txn init(v: Int) [true][n == 1] { n = 1; };
+    op Iter() -> Int { term 0; };
+    op Step(i: Int) -> Int { term i + 1; };
+    op IsEnd(i: Int) -> Bool { term i >= n; };
+    op Current(i: Int) -> Int { term i + 5; };
+};
+struct Holder { cursor: CursorList; };
+let c: CursorList = 0;
+node go [beginprogram][true] {
+    let h: Holder = Holder { cursor: c };
+    let sum: Int = 0;
+    foreach v in h.cursor {
+        sum = sum + v;
+    };
+    endprogram sum;
+};
+"#;
+    let items = parse_bv_source(src);
+    let universe = crate::type_universe::TypeUniverse::new();
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+    let loop_headers = ir
+        .lines()
+        .filter(|line| {
+            let label = line.trim();
+            label.starts_with("foreach.hdr") && label.ends_with(':')
+        })
+        .count();
+    assert!(
+        loop_headers >= 1,
+        "the nested-field cursor collection must emit a cursor loop; got:\n{ir}"
+    );
+}
+
 /// 2026-08-18 (BUGS.md defn-param mutation): a POOLED instance used as a VALUE
 /// (a defn argument) has no scalar register — its fields live in the state's
 /// pooled columns, and the identifier arm emits an undefined `@p` global.
