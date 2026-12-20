@@ -3,7 +3,14 @@
 # ===----------------------------------------------------------------------=== #
 """The required quick/verifier test selections, independent of the Rust runner."""
 
+import os
 from dataclasses import dataclass
+
+
+# Cargo's flag is --profile; nextest reserves --profile for nextest profiles and
+# accepts --cargo-profile for Cargo build profiles on both list and run.
+CHECKED_PROFILE = "checked"
+CHECKED_PROFILE_ENV = "BRIEV_CHECKED_PROFILE"
 
 
 @dataclass(frozen=True)
@@ -156,9 +163,11 @@ def execution_batches(suites, runner, records):
 
 
 def cargo_command(suite, operation):
-    command = [
-        "cargo",
-        "test",
+    command = ["cargo", "test"]
+    # Cargo's own build-profile selector is --profile.
+    if os.environ.get(CHECKED_PROFILE_ENV) == "1":
+        command += ["--profile", CHECKED_PROFILE]
+    command += [
         "--color",
         "never",
         "-p",
@@ -186,10 +195,12 @@ def nextest_command(suites, operation):
         for s in suites
     ), "a nextest phase must have one package/filter policy"
     targets = [arg for suite in suites for arg in suite.target_args()]
-    command = [
-        "cargo",
-        "nextest",
-        operation,
+    command = ["cargo", "nextest", operation]
+    # Nextest reserves --profile for its own profiles; its Cargo build profile
+    # selector is --cargo-profile on both list and run.
+    if os.environ.get(CHECKED_PROFILE_ENV) == "1":
+        command += ["--cargo-profile", CHECKED_PROFILE]
+    command += [
         "--color",
         "never",
         "-p",

@@ -25,6 +25,8 @@
 //! the link line, `-O3 -flto`, and the C baseline. This is the cheap half that
 //! belongs beside the rest of the per-commit checks.
 
+#[path = "common/bounded.rs"]
+mod bounded;
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -77,17 +79,24 @@ fn every_benchmark_compiles() {
         listed.len()
     );
 
-    let mut compiled = 0usize;
     let mut custom: Vec<String> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
+    let mut sources: Vec<String> = Vec::new();
     for name in &listed {
-        let source = root().join("benchmarks").join(format!("{name}.bv"));
-        if !source.exists() {
+        if root()
+            .join("benchmarks")
+            .join(format!("{name}.bv"))
+            .exists()
+        {
+            sources.push(name.clone());
+        } else {
             custom.push(name.clone());
-            continue;
         }
-        compiled += 1;
-        let out = Command::new(env!("CARGO_BIN_EXE_brievc"))
+    }
+    let compiled = sources.len();
+    let jobs = bounded::configured_jobs("BRIEV_BENCH_JOBS", 1);
+    let results = bounded::ordered_map(&sources, jobs, |name| -> Option<String> {
+        let source = root().join("benchmarks").join(format!("{name}.bv"));
+        let out = match Command::new(env!("CARGO_BIN_EXE_brievc"))
             .arg("build")
             .arg(&source)
             .arg("--llvm")
@@ -96,9 +105,12 @@ fn every_benchmark_compiles() {
             .arg("--stdlib-path")
             .arg(root().join("lib/std"))
             .output()
-            .expect("spawn brievc");
+        {
+            Ok(out) => out,
+            Err(e) => return Some(format!("spawn brievc: {e}")),
+        };
         if out.status.success() {
-            continue;
+            return None;
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
         // The first ERROR (not a warning's "why:" line) names the defect.
@@ -109,7 +121,16 @@ fn every_benchmark_compiles() {
             .unwrap_or("(no diagnostic)")
             .trim()
             .to_string();
-        failures.push(format!("{name}: {why}"));
+        Some(why)
+    });
+
+    let mut failures: Vec<String> = Vec::new();
+    for (name, result) in sources.iter().zip(results) {
+        match result {
+            Ok(None) => {}
+            Ok(Some(why)) => failures.push(format!("{name}: {why}")),
+            Err(()) => failures.push(format!("{name}: worker panicked")),
+        }
     }
 
     assert!(

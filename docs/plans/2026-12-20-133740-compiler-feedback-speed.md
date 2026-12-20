@@ -130,3 +130,122 @@ Per-program durations below are elapsed seconds including scheduling delays. Con
 | fsm_dispatch | 2.067 | 2.816 | Yes |
 | arena_bump | 1.957 | 2.643 | Yes |
 | spsc_ring | 2.011 | 2.566 | Yes |
+
+### 2026-12-20 14:04 +01:00 · Europe/Amsterdam · Before integration
+
+Clean archive of 21a3052b0, release build with four jobs, locked offline, 5m 23s. Runtime harness with defaults, five paired samples, bound 50,000,000 except accelerator 50,000. The bridge_multi row failed because the archive lacked koffi. Its separate rerun with koffi 3.5.1 in the disposable archive passed. No timing assigned to either bridge.
+
+| Benchmark | Briev | C | Ratio | Winner | Correct |
+| --- | --- | --- | --- | --- | --- |
+| ring_buffer | 0.051746s | 0.052111s | 0.9930x | Briev | MATCH |
+| float_math | 0.042146s | 0.072136s | 0.5843x | Briev | MATCH |
+| float_math_nonzero | 0.140379s | 0.155530s | 0.9026x | Briev | MATCH |
+| sparse_dispatch | 0.054796s | 0.046965s | 1.1667x | C | MATCH |
+| print_loop | 0.031407s | 0.067304s | 0.4666x | Briev | MATCH |
+| nbody_newton | 4.230029s | 6.325612s | 0.6687x | Briev | MATCH |
+| nbody_newton_accel | 1.410707s | 0.101224s | 13.9364x | C | MATCH |
+| nbody_sqrt | 2.044330s | 2.782868s | 0.7346x | Briev | MATCH |
+| nbody_sqrt_idio | 2.104172s | 1.796932s | 1.1710x | C | MATCH |
+| fasta | 0.194616s | 0.259182s | 0.7509x | Briev | MATCH |
+| fannkuch_redux | 0.049491s | 0.046967s | 1.0538x | C | MATCH |
+| mandelbrot | 0.631309s | 0.583451s | 1.0820x | C | MATCH |
+| kalman_filter_runtime | 0.401658s | 0.447366s | 0.8978x | Briev | MATCH |
+| knucleotide | 0.188772s | 0.183494s | 1.0288x | C | MATCH |
+| cancel_math | 0.049744s | 0.056475s | 0.8808x | Briev | MATCH |
+| bit_clear | 0.000000s | 0.000245s | 0.0000x | Briev | MATCH |
+| queue_drain | 0.029556s | 0.044592s | 0.6628x | Briev | MATCH |
+| queue_drain_sym | 0.027796s | 0.046841s | 0.5934x | Briev | MATCH |
+| queue_drain_idio | 0.187183s | 0.051214s | 3.6549x | C | MATCH |
+| stack_push_pop | 0.021633s | 0.049695s | 0.4353x | Briev | MATCH |
+| interval_step | 0.061539s | 0.060508s | 1.0170x | C | MATCH |
+| telemetry_stream | 0.132339s | 0.164027s | 0.8068x | Briev | MATCH |
+| pid_control | 0.307871s | 0.298063s | 1.0329x | C | MATCH |
+| matrix_pipeline | 0.245450s | 0.229387s | 1.0700x | C | MATCH |
+| accumulator_flush | 0.075082s | 0.119718s | 0.6272x | Briev | MATCH |
+| sweep_sparse | 0.154610s | 0.146816s | 1.0531x | C | MATCH |
+| sweep_mid | 0.138379s | 0.147130s | 0.9405x | Briev | MATCH |
+| sweep_dense | 0.302401s | 0.315287s | 0.9591x | Briev | MATCH |
+| sweep_arr | 0.302934s | 0.314605s | 0.9629x | Briev | MATCH |
+| series_converge | 0.000572s | 0.000111s | 5.1754x | C | MATCH |
+| global_lifetime | 0.024783s | 0.060752s | 0.4079x | Briev | MATCH |
+| deep_recursion | 0.000323s | 0.000229s | 1.4138x | C | MATCH |
+| arena_churn | 0.032613s | 0.069729s | 0.4677x | Briev | MATCH |
+| linked_list | 0.851561s | 1.621724s | 0.5251x | Briev | MATCH |
+| hash_ops | 0.709739s | 0.656665s | 1.0808x | C | MATCH |
+| hash_ops_idio | 1.762181s | 0.615650s | 2.8623x | C | MATCH |
+| enemy_swarm | 0.086535s | 0.100877s | 0.8578x | Briev | MATCH |
+| recommender | 0.010095s | 0.010994s | 0.9182x | Briev | MATCH |
+| ws_frame | 0.011142s | 0.010885s | 1.0236x | C | MATCH |
+| fsm_dispatch | 0.138281s | 0.150597s | 0.9182x | Briev | MATCH |
+| arena_bump | 0.520550s | 0.044445s | 11.7121x | C | MATCH |
+| spsc_ring | 0.159850s | 0.073383s | 2.1783x | C | MATCH |
+| bridge_glue | done |  |  |  | MATCH |
+| bridge_multi | done |  |  |  | FAIL |
+
+### 2026-12-20 15:31 +01:00 · Europe/Amsterdam · First implementation batch
+
+DeepSeek V4.1 Flash authored the changes. Local integration included review, formatting, controlled runs and rejection of an unnecessary metrics framework. See [scheduling](../architecture/test-scheduling.md), [checked profile](../architecture/checked-profile.md), [frontend timings](../architecture/frontend-timings.md), [build metrics](../architecture/smoke-build-metrics.md) and [incremental compilation proposal](../architecture/incremental-compilation.md).
+
+| Quick run | Discovery + execution | Integration command | Local manifest ID |
+| --- | ---: | ---: | --- |
+| Default, warm, metrics enabled | 581.77s | 490.44s | 20261220T131330Z-299ede088a6b |
+| Checked, cold | 1090.92s | 158.67s | 20261220T134245Z-6fddba45e928 |
+| Checked, warm | 190.39s | 162.16s | 20261220T140107Z-d4609f1e3848 |
+| Checked, warm, two workers per sweep | 216.94s | 191.05s | 20261220T140418Z-4b96707a6190 |
+
+All four manifests selected identical IDs and passed 4,731 checks. Shell setup excluded. These single observations differ in cache state or instrumentation. Keep checked opt-in. Repeat with matched instrumentation and Rust edits before promoting it. Conformance passed separately in 186.31s. Full default workspace execution passed 5,394 in 1074.20s with 22 skipped. Python controls passed 47 tests. Compiling the timing regression against the baseline compiler failed with zero timing lines instead of one. Timer on/off emitted identical IR for arena_smoke and wait_timing_gate. Praetor reported 2,150 src diagnostics on both snapshots with no changed pipeline diagnostics. The bounded worker helper passed after refactoring.
+
+Smoke telemetry recorded 222 successful build/link requests with 176 distinct (fixture, profile, IR hash) tuples. There were 46 repeated tuples. These are candidates, not safe cache keys. The new Cargo probe on 21a3052b0 took 167.70s fresh, 0.63s unchanged and 1.56s after appending a newline to main.rs in an isolated archive. No sccache comparison was performed.
+
+Next, test reuse within one frozen gate with explicit dependency tracking, concurrent publication and forced invalidations. Keep clean compilation for negative tests. The timer covers frontend preparation only. Profile remaining stages and test the semantic dependency design before adding persistent records. No HIR cache or automatic profile change landed here.
+
+### Post-change runtime check
+
+Same harness defaults as above. The first isolated run lacked the accelerator archives and failed to link nbody_newton_accel. Copied the baseline runtime archives into the isolated candidate and reran the entire suite with koffi available. All 44 rows passed. The 42 generated benchmark LLVM files were byte-identical across builds, excluding 11 tracked files. Timing variation is not evidence of a codegen speedup. Local logs in `/tmp/briev-speed-1349`.
+
+| Benchmark | Briev | C | Ratio | Winner | Correct |
+| --- | --- | --- | --- | --- | --- |
+| ring_buffer | 0.048012s | 0.046771s | 1.0265x | C | MATCH |
+| float_math | 0.045187s | 0.075069s | 0.6019x | Briev | MATCH |
+| float_math_nonzero | 0.146320s | 0.163958s | 0.8924x | Briev | MATCH |
+| sparse_dispatch | 0.049995s | 0.048416s | 1.0326x | C | MATCH |
+| print_loop | 0.026358s | 0.049969s | 0.5275x | Briev | MATCH |
+| nbody_newton | 4.194759s | 6.184100s | 0.6783x | Briev | MATCH |
+| nbody_newton_accel | 1.261863s | 0.093472s | 13.4999x | C | MATCH |
+| nbody_sqrt | 2.119101s | 2.822831s | 0.7507x | Briev | MATCH |
+| nbody_sqrt_idio | 2.381426s | 1.877612s | 1.2683x | C | MATCH |
+| fasta | 0.194675s | 0.262717s | 0.7410x | Briev | MATCH |
+| fannkuch_redux | 0.053141s | 0.052482s | 1.0126x | C | MATCH |
+| mandelbrot | 0.637309s | 0.588650s | 1.0827x | C | MATCH |
+| kalman_filter_runtime | 0.417715s | 0.430340s | 0.9707x | Briev | MATCH |
+| knucleotide | 0.187172s | 0.177380s | 1.0552x | C | MATCH |
+| cancel_math | 0.049195s | 0.053241s | 0.9240x | Briev | MATCH |
+| bit_clear | 0.000422s | 0.000331s | 1.2737x | C | MATCH |
+| queue_drain | 0.024899s | 0.046413s | 0.5365x | Briev | MATCH |
+| queue_drain_sym | 0.025656s | 0.044044s | 0.5825x | Briev | MATCH |
+| queue_drain_idio | 0.177043s | 0.040842s | 4.3348x | C | MATCH |
+| stack_push_pop | 0.018712s | 0.043513s | 0.4300x | Briev | MATCH |
+| interval_step | 0.052780s | 0.053314s | 0.9900x | Briev | MATCH |
+| telemetry_stream | 0.132330s | 0.147281s | 0.8985x | Briev | MATCH |
+| pid_control | 0.306265s | 0.302384s | 1.0128x | C | MATCH |
+| matrix_pipeline | 0.248035s | 0.228173s | 1.0870x | C | MATCH |
+| accumulator_flush | 0.075616s | 0.122539s | 0.6171x | Briev | MATCH |
+| sweep_sparse | 0.154800s | 0.147209s | 1.0516x | C | MATCH |
+| sweep_mid | 0.142538s | 0.148180s | 0.9619x | Briev | MATCH |
+| sweep_dense | 0.301623s | 0.317076s | 0.9513x | Briev | MATCH |
+| sweep_arr | 0.302600s | 0.321511s | 0.9412x | Briev | MATCH |
+| series_converge | 0.000474s | 0.000328s | 1.4442x | C | MATCH |
+| global_lifetime | 0.023780s | 0.054040s | 0.4400x | Briev | MATCH |
+| deep_recursion | 0.000324s | 0.000452s | 0.7171x | Briev | MATCH |
+| arena_churn | 0.029980s | 0.070246s | 0.4268x | Briev | MATCH |
+| linked_list | 0.860561s | 1.635854s | 0.5261x | Briev | MATCH |
+| hash_ops | 0.850806s | 0.744619s | 1.1426x | C | MATCH |
+| hash_ops_idio | 1.879714s | 0.626138s | 3.0021x | C | MATCH |
+| enemy_swarm | 0.094944s | 0.105203s | 0.9025x | Briev | MATCH |
+| recommender | 0.011664s | 0.010787s | 1.0813x | C | MATCH |
+| ws_frame | 0.012367s | 0.011486s | 1.0767x | C | MATCH |
+| fsm_dispatch | 0.136899s | 0.159511s | 0.8582x | Briev | MATCH |
+| arena_bump | 0.525148s | 0.049983s | 10.5065x | C | MATCH |
+| spsc_ring | 0.170970s | 0.071758s | 2.3826x | C | MATCH |
+| bridge_glue | done |  |  |  | MATCH |
+| bridge_multi | done |  |  |  | PASS |

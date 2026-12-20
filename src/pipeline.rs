@@ -1804,18 +1804,32 @@ pub fn prepare_frontend(
         validate_bad_gpu_target: check_bad_gpu_target,
         runs_late_ast_plugins,
     } = config;
+    let timings_enabled = std::env::var("BRIEV_PHASE_TIMINGS").ok().as_deref() == Some("1");
+    let mut rolling_start = timings_enabled.then(std::time::Instant::now);
+    let lap = |rolling_start: &mut Option<std::time::Instant>| {
+        let elapsed = rolling_start.as_ref().map(|start| start.elapsed());
+        if elapsed.is_some() {
+            *rolling_start = Some(std::time::Instant::now());
+        }
+        elapsed
+    };
     let mut plugins = prepare_plugin_manager(file_path, opts)?;
+    let setup = lap(&mut rolling_start);
     let ParsedFrontend {
         preprocessed,
         source: prelexed,
         mut items,
         pre_macro_items,
     } = prepare_parsed_frontend(file_path, source, opts, &mut plugins)?;
+    let parse = lap(&mut rolling_start);
     let root_facts = capture_root_facts(&items);
+    rolling_start = timings_enabled.then(std::time::Instant::now);
     let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
     validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
+    let resolve_imports = lap(&mut rolling_start);
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
+    let resolved_plugins = lap(&mut rolling_start);
     let (universe, facts) = prepare_typed_boundary(
         file_path,
         opts,
@@ -1824,6 +1838,19 @@ pub fn prepare_frontend(
         &mut items,
         runs_late_ast_plugins,
     )?;
+    let typing = lap(&mut rolling_start);
+    if let (Some(setup), Some(parse), Some(resolve_imports), Some(resolved_plugins), Some(typing)) =
+        (setup, parse, resolve_imports, resolved_plugins, typing)
+    {
+        eprintln!(
+            "frontend_timings setup={}us parse={}us resolve_imports={}us resolved_plugins={}us typing={}us",
+            setup.as_micros(),
+            parse.as_micros(),
+            resolve_imports.as_micros(),
+            resolved_plugins.as_micros(),
+            typing.as_micros(),
+        );
+    }
 
     Ok(PreparedFrontend {
         items,

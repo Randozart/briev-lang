@@ -15,6 +15,9 @@
 // -O3 -flto is the real pipeline; -O0 stays the IR-validity companion in
 // backend unit tests, not here).
 
+#[path = "common/bounded.rs"]
+mod bounded;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -58,8 +61,9 @@ fn scratch_dir(role: &str) -> PathBuf {
 
 /// The build-output scope of a fixture directory, as a path segment.
 ///
-/// Two sweeps can run at the same time IN ONE PROCESS (nextest runs tests in
-/// threads, and the corpus sweep itself spawns a thread per fixture): a path keyed
+/// Two sweeps can run at the same time IN ONE PROCESS (Cargo runs tests in
+/// threads, while nextest runs tests in processes, and the corpus sweep itself
+/// uses bounded worker threads, originally one thread per fixture): a path keyed
 /// only by `name__slot` then collides with itself, which a first version of this
 /// fix did — `two_concurrent_sweeps_both_see_every_fixture` caught it with
 /// "zz_two: worker panicked" (two threads `remove_dir_all`-ing one directory).
@@ -200,6 +204,7 @@ fn try_build_link_run_profile_in(
     std::fs::create_dir_all(&out_dir).unwrap();
 
     let fixture = fixture_dir.join(format!("{name}.bv"));
+    let compile_start = std::time::Instant::now();
     let build = Command::new(brievc)
         .args([
             "build",
@@ -212,6 +217,7 @@ fn try_build_link_run_profile_in(
         ])
         .output()
         .unwrap_or_else(|e| panic!("{name}: failed to spawn brievc build: {e}"));
+    let compile_us = compile_start.elapsed().as_micros() as u64;
     if !build.status.success() {
         return Err(format!(
             "build failed:\n{}",
@@ -221,6 +227,7 @@ fn try_build_link_run_profile_in(
 
     let ll = out_dir.join(format!("{name}.ll"));
     let exe = out_dir.join(name);
+    let link_start = std::time::Instant::now();
     let mut link = Command::new("clang");
     match profile {
         LinkProfile::Harness => {
@@ -268,11 +275,28 @@ fn try_build_link_run_profile_in(
         .arg(&exe)
         .output()
         .unwrap_or_else(|e| panic!("{name}: failed to spawn clang: {e}"));
+    let link_us = link_start.elapsed().as_micros() as u64;
     if !link.status.success() {
         return Err(format!(
             "link failed:\n{}",
             String::from_utf8_lossy(&link.stderr)
         ));
+    }
+
+    if let Some(dir) = std::env::var_os("BRIEV_BUILD_METRICS_DIR") {
+        let profile_name = match profile {
+            LinkProfile::Harness => "harness",
+            LinkProfile::Asan => "asan",
+            LinkProfile::AsanNoInline => "asan_no_inline",
+        };
+        write_build_metrics(
+            Path::new(&dir),
+            &fixture,
+            profile_name,
+            slot,
+            (compile_us, link_us),
+            &ll,
+        );
     }
 
     let mut run = Command::new(&exe);
@@ -290,6 +314,61 @@ fn try_build_link_run_profile_in(
         ));
     }
     Ok(String::from_utf8_lossy(&run.stdout).to_string())
+}
+
+fn write_build_metrics(
+    dir: &Path,
+    fixture: &Path,
+    profile: &str,
+    slot: &str,
+    timings: (u64, u64),
+    ll: &Path,
+) {
+    std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("metrics dir: {e}"));
+    let ir = std::fs::read(ll).unwrap_or_else(|e| panic!("metrics IR: {e}"));
+    let metrics = serde_json::json!({
+        "fixture": fixture.display().to_string(),
+        "profile": profile,
+        "slot": slot,
+        "compile_us": timings.0,
+        "link_us": timings.1,
+        "llvm_ir_blake3": blake3::hash(&ir).to_hex().to_string(),
+    });
+    let mut tmp = tempfile::Builder::new()
+        .prefix("build-metrics-")
+        .tempfile_in(dir)
+        .unwrap_or_else(|e| panic!("metrics tempfile: {e}"));
+    let target = tmp.path().with_extension("json");
+    serde_json::to_writer(&mut tmp, &metrics).unwrap_or_else(|e| panic!("metrics write: {e}"));
+    tmp.persist_noclobber(target)
+        .unwrap_or_else(|e| panic!("metrics persist: {e}"));
+}
+
+#[test]
+fn build_metrics_emit_one_json_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path().join("sample.bv");
+    let ll = dir.path().join("sample.ll");
+    let ir = b"define void @f() { ret void }\n";
+    std::fs::write(&ll, ir).unwrap();
+    write_build_metrics(dir.path(), &fixture, "harness", "slot-a", (12, 34), &ll);
+    let json_files: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    assert_eq!(json_files.len(), 1);
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&json_files[0]).unwrap()).unwrap();
+    assert_eq!(value["fixture"], fixture.display().to_string());
+    assert_eq!(value["profile"], "harness");
+    assert_eq!(value["slot"], "slot-a");
+    assert_eq!(value["compile_us"], 12);
+    assert_eq!(value["link_us"], 34);
+    assert_eq!(
+        value["llvm_ir_blake3"],
+        blake3::hash(ir).to_hex().to_string()
+    );
 }
 
 /// Library-surface fixture: `brievc lib` must produce the archive.
@@ -733,41 +812,31 @@ fn sweep_one_fixture(dir: &std::path::Path, name: &str) -> FixtureResult {
 
 /// One build+link+run pass over a sorted fixture list, collecting every
 /// failure instead of stopping at the first (2026-12-07 BUGS #2).
-/// 2026-12-13: parallelized with std::thread::scope for ~5x speedup on 8 CPUs.
+/// 2026-12-13: parallelized with std::thread::scope for ~5x speedup on 8 CPUs;
+/// now bounded to `BRIEV_SWEEP_JOBS` workers (default 4, capped at available
+/// parallelism) instead of spawning one thread per fixture.
 fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
     let mut ran = 0;
     let mut lib = 0;
     let mut pinned = 0;
     let mut failures: Vec<String> = Vec::new();
+    let jobs = bounded::configured_jobs("BRIEV_SWEEP_JOBS", 4);
+    let results =
+        bounded::ordered_map(fixtures, jobs, |name| sweep_one_fixture(dir, name.as_str()));
 
-    std::thread::scope(|scope| {
-        // The name travels WITH the handle: a panicked worker must still be
-        // reported by fixture, not as an anonymous "thread panicked".
-        let mut handles = Vec::new();
-        for name in fixtures {
-            let name = name.clone();
-            let dir = dir.to_path_buf();
-            let worker_name = name.clone();
-            handles.push((
-                name,
-                scope.spawn(move || sweep_one_fixture(&dir, &worker_name)),
-            ));
-        }
-
-        for (name, handle) in handles {
-            match handle.join() {
-                Ok(result) => {
-                    ran += result.ran;
-                    lib += result.lib;
-                    pinned += result.pinned;
-                    if let Some(e) = result.error {
-                        failures.push(e);
-                    }
+    for (name, result) in fixtures.iter().zip(results) {
+        match result {
+            Ok(result) => {
+                ran += result.ran;
+                lib += result.lib;
+                pinned += result.pinned;
+                if let Some(e) = result.error {
+                    failures.push(e);
                 }
-                Err(_) => failures.push(format!("{name}: worker panicked")),
             }
+            Err(()) => failures.push(format!("{name}: worker panicked")),
         }
-    });
+    }
 
     Sweep {
         ran,
@@ -775,6 +844,65 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
         pinned,
         failures,
     }
+}
+
+/// `resolve_jobs` applies defaults and caps parsed values.
+#[test]
+fn resolve_jobs_applies_defaults_and_cap() {
+    assert_eq!(bounded::resolve_jobs(None, 4, 8), 4);
+    assert_eq!(bounded::resolve_jobs(None, 4, 2), 2);
+    assert_eq!(bounded::resolve_jobs(Some(""), 4, 8), 4);
+    assert_eq!(bounded::resolve_jobs(Some("nope"), 4, 8), 4);
+    assert_eq!(bounded::resolve_jobs(Some("0"), 4, 8), 4);
+    assert_eq!(bounded::resolve_jobs(Some(" 3 "), 4, 8), 3);
+    assert_eq!(bounded::resolve_jobs(Some("64"), 1, 8), 8);
+    assert_eq!(bounded::resolve_jobs(Some("2"), 4, 0), 1);
+}
+
+/// A bounded parallel sweep must cap concurrent work, preserve input order,
+/// and report a panicking item by name while keeping every other result.
+#[test]
+fn bounded_sweep_preserves_order_and_names_panics() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let names = ["first", "panics", "third", "fourth", "fifth"];
+    let active = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let results = bounded::ordered_map(&names, 2, |name| {
+        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        active.fetch_sub(1, Ordering::SeqCst);
+        if *name == "panics" {
+            panic!("synthetic worker panic");
+        }
+        (*name).to_string()
+    });
+
+    assert!(
+        peak.load(Ordering::SeqCst) <= 2,
+        "worker count exceeded the bound: {}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert_eq!(results.len(), names.len());
+    let mut successes = Vec::new();
+    let mut failures = Vec::new();
+    for (name, result) in names.iter().zip(results) {
+        match result {
+            Ok(value) => successes.push((*name, value)),
+            Err(()) => failures.push(format!("{}: worker panicked", *name)),
+        }
+    }
+    assert_eq!(
+        successes,
+        vec![
+            ("first", "first".to_string()),
+            ("third", "third".to_string()),
+            ("fourth", "fourth".to_string()),
+            ("fifth", "fifth".to_string())
+        ]
+    );
+    assert_eq!(failures, vec!["panics: worker panicked".to_string()]);
 }
 
 /// 2026-12-07 (BUGS #2): the sweep must report EVERY failing fixture, not
@@ -891,8 +1019,9 @@ fn missing_fixture_is_reported_by_name() {
 /// 2026-12-13 (invariant 2): two sweeps running at the same time in two distinct
 /// roots both see every fixture.
 ///
-/// This is the concurrency shape the gate now relies on: the corpus sweep spawns a
-/// thread per fixture, and a gate run may overlap another gate run. Distinct roots
+/// This is the concurrency shape the gate now relies on: the corpus sweep uses a
+/// bounded worker pool (originally one thread per fixture), and a gate run may
+/// overlap another gate run. Distinct roots
 /// per process make the two independent; this test proves the worker/join path
 /// itself has no shared state that a second concurrent sweep would corrupt.
 #[test]

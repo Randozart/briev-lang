@@ -6,6 +6,17 @@ name = "briev-compiler"
 version = "1.0.0"
 edition = "2024"
 
+# Opt-in gate profile (BRIEV_CHECKED_PROFILE=1). Custom profiles build into
+# target/checked, preserving normal release build freshness. This inherits
+# test so debug assertions and overflow checks remain enabled at opt-level 1.
+# debug = 1 emits limited debug info.
+[profile.checked]
+inherits = "test"
+opt-level = 1
+debug-assertions = true
+overflow-checks = true
+debug = 1
+
 [lib]
 name = "briev_compiler"
 path = "src/lib.rs"

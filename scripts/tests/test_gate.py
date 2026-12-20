@@ -69,7 +69,12 @@ class TierTimeoutControl(unittest.TestCase):
             for name in ("a_slow", "b_next"):
                 (root / "tests" / f"{name}.rs").touch()
             cargo = root / "cargo"
-            cargo.write_text("#!/bin/sh\nif [ \"$6\" = a_slow ]; then exec sleep 4; fi\n")
+            cargo.write_text(
+                "#!/bin/sh\n"
+                "for arg in \"$@\"; do\n"
+                "  if [ \"$arg\" = a_slow ]; then exec sleep 4; fi\n"
+                "done\n"
+            )
             cargo.chmod(0o755)
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", GATE_TIER1_TIMEOUT="1")
             result = subprocess.run(
