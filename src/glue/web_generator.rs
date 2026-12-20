@@ -972,6 +972,12 @@ export async function createApp(wasmBytes) {{
                     crate::view_compiler::ItemDirective::Show { expr } => ("show", expr.as_str()),
                     crate::view_compiler::ItemDirective::When { expr } => ("when", expr.as_str()),
                     crate::view_compiler::ItemDirective::Trigger { .. } => ("trigger", ""),
+                    crate::view_compiler::ItemDirective::Style { value, .. } => {
+                        ("style", value.as_str())
+                    }
+                    crate::view_compiler::ItemDirective::Attr { value, .. } => {
+                        ("attr", value.as_str())
+                    }
                 };
                 let extra = match &ib.directive {
                     crate::view_compiler::ItemDirective::Trigger { event, txn, params } => {
@@ -984,10 +990,16 @@ export async function createApp(wasmBytes) {{
                             .collect();
                         format!(", cls: [{}]", cls.join(", "))
                     }
+                    crate::view_compiler::ItemDirective::Style { name, .. }
+                    | crate::view_compiler::ItemDirective::Attr { name, .. } => format!(
+                        ", name: {}",
+                        serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_string())
+                    ),
                     _ => String::new(),
                 };
                 format!(
-                    "{{ marker: {m}, kind: {kind:?}, expr: {expr:?}{extra} }}",
+                    "{{ marker: {m}, kind: {kind:?}, expr: {expr_json}{extra} }}",
+                    expr_json = serde_json::to_string(expr).unwrap_or_else(|_| "\"\"".to_string()),
                     m = ib.marker
                 )
             })
@@ -1046,7 +1058,7 @@ export async function createApp(wasmBytes) {{
              \x20         anchor.remove();\n\
              \x20         const itemBindings = {ibs_js};\n\
              \x20         const itemValue = (token, item) => {{\n\
-             \x20           if (token === {item_name:?}) return item;\n\
+             \x20           if (token === {item_name:?}) return item; if (token.length >= 2 && (token.charCodeAt(0) === 39 || token.charCodeAt(0) === 34) && token[token.length - 1] === token[0]) return token.slice(1, -1);\n\
              \x20           const prefix = {item_name:?} + \".\";\n\
              \x20           if (token.startsWith(prefix)) return item[token.slice(prefix.length)];\n\
              \x20           if (token === \"true\") return true;\n\
@@ -1084,6 +1096,8 @@ export async function createApp(wasmBytes) {{
              \x20             if (!target) continue;\n\
              \x20             if (ib.kind === \"text\") this._setText(target, evalItem(ib.expr, item));\n\
              \x20             else if (ib.kind === \"class\") {{ for (const [name, expr] of (ib.cls || [])) target.classList.toggle(name, Boolean(evalItem(expr, item))); }}\n\
+             \x20             else if (ib.kind === \"style\") target.style.setProperty(ib.name, evalItem(ib.expr, item));\n\
+             \x20             else if (ib.kind === \"attr\") target.setAttribute(ib.name, evalItem(ib.expr, item));\n\
              \x20             else if (ib.kind === \"show\") target.style.display = evalItem(ib.expr, item) ? '' : 'none';\n\
              \x20             else if (ib.kind === \"when\") target.style.display = evalItem(ib.expr, item) ? '' : 'none';\n\
              \x20             else if (ib.kind === \"trigger\" && bindTriggers) {{\n\
@@ -1115,7 +1129,11 @@ export async function createApp(wasmBytes) {{
              \x20             if (el2 === cursor) {{\n\
              \x20             cursor = cursor.nextSibling;\n\
              \x20           }} else {{\n\
+             \x20             if (typeof container.moveBefore === 'function' && el2.isConnected) container.moveBefore(el2, cursor); else {{\n\
+             \x20             const a = document.activeElement, f = a && el2.contains(a) ? a : null;\n\
              \x20             container.insertBefore(el2, cursor);\n\
+             \x20             if (f && f.isConnected && document.activeElement !== f && f.focus) f.focus({{preventScroll: true}});\n\
+             \x20           }}\n\
              \x20           }}\n\
              \x20             // Existing keyed nodes still need field updates (toggle\n\
              \x20             // done=true must re-render, not only create).\n\
@@ -1479,6 +1497,12 @@ export async function createApp(wasmBytes) {{
                                 ("when", expr.as_str())
                             }
                             crate::view_compiler::ItemDirective::Trigger { .. } => ("trigger", ""),
+                            crate::view_compiler::ItemDirective::Style { value, .. } => {
+                                ("style", value.as_str())
+                            }
+                            crate::view_compiler::ItemDirective::Attr { value, .. } => {
+                                ("attr", value.as_str())
+                            }
                         };
                         let extra = match &ib.directive {
                             crate::view_compiler::ItemDirective::Trigger { event, txn, params } => {
@@ -1493,10 +1517,17 @@ export async function createApp(wasmBytes) {{
                                     .collect();
                                 format!(", cls: [{}]", cls.join(", "))
                             }
+                            crate::view_compiler::ItemDirective::Style { name, .. }
+                            | crate::view_compiler::ItemDirective::Attr { name, .. } => format!(
+                                ", name: {}",
+                                serde_json::to_string(name).unwrap_or_else(|_| "\"\"".to_string())
+                            ),
                             _ => String::new(),
                         };
                         format!(
-                            "{{ marker: {m}, kind: {kind:?}, expr: {expr:?}{extra} }}",
+                            "{{ marker: {m}, kind: {kind:?}, expr: {expr_json}{extra} }}",
+                            expr_json =
+                                serde_json::to_string(expr).unwrap_or_else(|_| "\"\"".to_string()),
                             m = ib.marker
                         )
                     })
@@ -1517,7 +1548,7 @@ export async function createApp(wasmBytes) {{
                      \x20         anchor.remove();\n\
                      \x20         const itemBindings = {ibs_js};\n\
                      \x20         const evalItem = (expr, item) => {{\n\
-                     \x20           if (expr === {item_name:?}) return item;\n\
+                     \x20           if (expr === {item_name:?}) return item; if (expr.length >= 2 && (expr.charCodeAt(0) === 39 || expr.charCodeAt(0) === 34) && expr[expr.length - 1] === expr[0]) return expr.slice(1, -1); if (expr === 'true' || expr === 'false' || !Number.isNaN(Number(expr))) return expr;\n\
                      \x20           for (const op of [\"==\", \"!=\", \"<=\", \">=\", \"<\", \">\"]) {{\n\
                      \x20             const i = expr.indexOf(op);\n\
                      \x20             if (i < 0) continue;\n\
@@ -1543,7 +1574,9 @@ export async function createApp(wasmBytes) {{
                      \x20               this._setText(target, item);\n\
                      \x20             }} else if (ib.kind === \"class\") {{\n\
                      \x20               for (const [clsName, clsExpr] of (ib.cls || [])) {{\n\x20                 target.classList.toggle(clsName, evalItem(clsExpr, item));\n\x20               }}\n\
-                     \x20             }} else if (ib.kind === \"show\" || ib.kind === \"when\") {{\n\
+                     \x20             }} else if (ib.kind === \"style\") target.style.setProperty(ib.name, evalItem(ib.expr, item));\n\
+                     \x20             else if (ib.kind === \"attr\") target.setAttribute(ib.name, evalItem(ib.expr, item));\n\
+                     \x20             else if (ib.kind === \"show\" || ib.kind === \"when\") {{\n\
                      \x20               target.style.display = evalItem(ib.expr, item) ? \"\" : \"none\";\n\
                      \x20             }} else if (ib.kind === \"trigger\" && bindTriggers) {{\n\
                      \x20               target.addEventListener(ib.event, () => this._txn(ib.txn)(...(ib.params.length ? ib.params.map(p => evalItem(p, el.__brievItem)) : [el.__brievItem]).map((v, i) => this._marshalTxnArg((ib.paramKinds || [])[i], v))));\n\

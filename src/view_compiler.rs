@@ -154,6 +154,14 @@ pub enum ItemDirective {
         txn: String,
         params: Vec<String>,
     },
+    Style {
+        name: String,
+        value: String,
+    },
+    Attr {
+        name: String,
+        value: String,
+    },
 }
 
 pub struct ViewCompiler {
@@ -878,6 +886,18 @@ impl ViewCompiler {
                         directive: ItemDirective::Trigger { event, txn, params },
                     });
                 }
+            } else if attr.starts_with("b-attr") {
+                if let Some(directive) =
+                    self.capture_item_attr_directive(tag, "b-attr", item_name, false)
+                {
+                    out.push(ItemBinding { marker, directive });
+                }
+            } else if attr.starts_with("b-style") {
+                if let Some(directive) =
+                    self.capture_item_attr_directive(tag, "b-style", item_name, true)
+                {
+                    out.push(ItemBinding { marker, directive });
+                }
             } else if attr.starts_with("b-window:") {
                 // 2026-10-08 (popstate, container case): a `b-window:` on a
                 // `b-each` container is a single GLOBAL window listener — not
@@ -908,6 +928,81 @@ impl ViewCompiler {
                 }
             }
         }
+    }
+
+    fn capture_item_attr_directive(
+        &mut self,
+        tag: &str,
+        attr_name: &str,
+        item_name: &str,
+        style: bool,
+    ) -> Option<ItemDirective> {
+        let Some(expr) = self.extract_attr_value(tag, attr_name) else {
+            return None;
+        };
+        let Some((name, value)) = self.parse_attr_raw(&expr) else {
+            self.validation_errors.push(format!(
+                "{} expression '{}' is unsupported — expected `name: <value>` with a simple literal or field reference",
+                attr_name, expr
+            ));
+            return None;
+        };
+        match Self::validate_item_attr_name(&name, style) {
+            None => {
+                self.validation_errors.push(format!(
+                    "{} expression '{}' has an empty name",
+                    attr_name, expr
+                ));
+                return None;
+            }
+            Some(false) => {
+                self.validation_errors.push(format!(
+                    "{} expression '{}' has an unsafe name '{}'",
+                    attr_name, expr, name
+                ));
+                return None;
+            }
+            Some(true) => {}
+        }
+        if !Self::is_supported_item_attr_value(&value, item_name) {
+            self.validation_errors.push(format!(
+                "{} expression '{}' is unsupported — expected `{}`, a field, a finite number, a boolean, or a quoted literal without an inner delimiter",
+                attr_name, expr, item_name
+            ));
+            return None;
+        }
+        Some(if style {
+            ItemDirective::Style { name, value }
+        } else {
+            ItemDirective::Attr { name, value }
+        })
+    }
+
+    fn validate_item_attr_name(name: &str, style: bool) -> Option<bool> {
+        let mut chars = name.chars();
+        let Some(first) = chars.next() else {
+            return None;
+        };
+        let safe_first = first.is_ascii_alphabetic() || first == '_' || first == '-';
+        let safe_rest = chars
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || (!style && c == ':'));
+        Some(safe_first && safe_rest)
+    }
+
+    fn is_quoted_literal(value: &str) -> bool {
+        value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+            && !value[1..value.len() - 1].contains(value.as_bytes()[0] as char)
+    }
+
+    fn is_supported_item_attr_value(value: &str, item_name: &str) -> bool {
+        value == item_name
+            || Self::is_item_field(&value, item_name)
+            || value.parse::<f64>().map(|n| n.is_finite()).unwrap_or(false)
+            || value == "true"
+            || value == "false"
+            || Self::is_quoted_literal(value)
     }
 
     /// 2026-08-11 (Phase 2a3): validate a scalar item expression. Accepted:
@@ -1008,7 +1103,9 @@ impl ViewCompiler {
                         || tag_lower.contains("b-show")
                         || tag_lower.contains("b-when")
                         || tag_lower.contains("b-trigger")
-                        || tag_lower.contains("b-on");
+                        || tag_lower.contains("b-on")
+                        || tag_lower.contains("b-attr")
+                        || tag_lower.contains("b-style");
                     if has_directive {
                         let marker = *marker_counter;
                         *marker_counter += 1;
@@ -2709,6 +2806,88 @@ mod tests {
         };
         assert!(item_bindings.iter().any(|binding| matches!(
             &binding.directive, ItemDirective::Trigger { params, .. } if params == &["row.id"]
+        )));
+    }
+
+    #[test]
+    fn item_attr_name_helper_accepts_valid_and_rejects_invalid_names() {
+        assert_eq!(
+            ViewCompiler::validate_item_attr_name("field-name_1", false),
+            Some(true)
+        );
+        assert_eq!(
+            ViewCompiler::validate_item_attr_name("ns:name", false),
+            Some(true)
+        );
+        assert_eq!(
+            ViewCompiler::validate_item_attr_name("ns:name", true),
+            Some(false)
+        );
+        assert_eq!(ViewCompiler::validate_item_attr_name("", false), None);
+        assert_eq!(
+            ViewCompiler::validate_item_attr_name("bad name", false),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn quoted_literal_helper_accepts_only_delimited_literals() {
+        assert!(ViewCompiler::is_quoted_literal("'ok'"));
+        assert!(ViewCompiler::is_quoted_literal("\"ok\""));
+        assert!(!ViewCompiler::is_quoted_literal("'a'b'"));
+        assert!(!ViewCompiler::is_quoted_literal("\"a\"b\""));
+        assert!(!ViewCompiler::is_quoted_literal("'unterminated"));
+        assert!(!ViewCompiler::is_quoted_literal("plain"));
+    }
+
+    #[test]
+    fn item_attr_value_helper_accepts_supported_and_rejects_unsupported_values() {
+        assert!(ViewCompiler::is_supported_item_attr_value("item", "item"));
+        assert!(ViewCompiler::is_supported_item_attr_value("true", "item"));
+        assert!(ViewCompiler::is_supported_item_attr_value("3.5", "item"));
+        assert!(ViewCompiler::is_supported_item_attr_value(
+            "'literal'",
+            "item"
+        ));
+        assert!(!ViewCompiler::is_supported_item_attr_value("nope", "item"));
+        assert!(!ViewCompiler::is_supported_item_attr_value("NaN", "item"));
+    }
+
+    #[test]
+    fn item_style_and_attr_capture_on_each_tag_and_children() {
+        let mut compiler = ViewCompiler::new();
+        let (bindings, _, diagnostics) = compiler.compile(
+            r#"<ul><li b-each:row="rows" b-key="row.id" b-style="color: row.color" b-attr="aria-label: row.label"><button b-style="border-color: row.color" b-attr="title: row.label"></button><em b-style="width: '10px'"></em></li></ul>"#,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let Directive::Each { item_bindings, .. } = &bindings[0].directive else {
+            panic!("expected the item collection binding");
+        };
+        assert_eq!(
+            item_bindings
+                .iter()
+                .filter(|binding| matches!(&binding.directive, ItemDirective::Style { .. }))
+                .count(),
+            3
+        );
+        assert_eq!(
+            item_bindings
+                .iter()
+                .filter(|binding| matches!(&binding.directive, ItemDirective::Attr { .. }))
+                .count(),
+            2
+        );
+        assert!(item_bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            ItemDirective::Style { name, value } if name == "color" && value == "row.color"
+        )));
+        assert!(item_bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            ItemDirective::Style { name, value } if name == "width" && value == "'10px'"
+        )));
+        assert!(item_bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            ItemDirective::Attr { name, value } if name == "title" && value == "row.label"
         )));
     }
 

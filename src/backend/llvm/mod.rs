@@ -10487,8 +10487,23 @@ machine instance columns — plain storage is for scalar plumbing. Remove the \
         // Union with live_fields to prevent elimination of precondition-only,
         // postcondition-only, or exit-condition-only fields. live_fields includes
         // fields referenced in contracts and #!exit expressions.
-        let referenced_fields: std::collections::HashSet<String> =
+        let mut referenced_fields: std::collections::HashSet<String> =
             referenced_fields.union(live_fields).cloned().collect();
+        for name in &self.ctx.view_bound_fields {
+            if all_state_fields.contains(name) {
+                referenced_fields.insert(name.clone());
+            }
+        }
+        for name in &self.ctx.trigger_names {
+            if all_state_fields.contains(name) {
+                referenced_fields.insert(name.clone());
+            }
+        }
+        crate::analysis::transition_graph::add_let_initializer_references(
+            items,
+            &all_state_fields,
+            &mut referenced_fields,
+        );
         self.ctx.field_modes = crate::analysis::transition_graph::assign_field_modes(
             &all_state_fields,
             &referenced_fields,

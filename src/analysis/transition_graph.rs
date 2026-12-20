@@ -1188,6 +1188,84 @@ fn collect_projection_identifiers(
     }
 }
 
+// 2026-12-20: Live initializers can read other globals before any node fires.
+// Keep their dependencies until checked dataflow owns the full startup graph.
+fn expand_initializer_references(
+    initializers: &HashMap<String, HashSet<String>>,
+    referenced: &mut HashSet<String>,
+) {
+    let mut pending: Vec<String> = referenced.iter().cloned().collect();
+    while let Some(name) = pending.pop() {
+        if let Some(dependencies) = initializers.get(&name) {
+            for dependency in dependencies {
+                if referenced.insert(dependency.clone()) {
+                    pending.push(dependency.clone());
+                }
+            }
+        }
+    }
+}
+
+pub fn add_let_initializer_references(
+    items: &[TopLevel],
+    state_fields: &HashSet<String>,
+    referenced: &mut HashSet<String>,
+) {
+    let mut initializers: HashMap<String, HashSet<String>> = HashMap::new();
+    for item in items {
+        if let TopLevel::Statement(stmt) = item {
+            if let Statement::Let {
+                name,
+                expr: Some(expr),
+                ..
+            } = stmt.as_ref()
+            {
+                if state_fields.contains(name) {
+                    let mut dependencies = HashSet::new();
+                    collect_state_identifiers(expr, state_fields, &mut dependencies);
+                    initializers.insert(name.clone(), dependencies);
+                }
+            }
+        }
+    }
+    expand_initializer_references(&initializers, referenced);
+}
+
+#[cfg(test)]
+mod initializer_reference_tests {
+    use super::expand_initializer_references;
+    use std::collections::{HashMap, HashSet};
+
+    fn names(values: &[&str]) -> HashSet<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn initializer_references_follow_live_cycle_and_skip_dead_chain() {
+        let mut initializers: HashMap<String, HashSet<String>> = HashMap::new();
+        initializers.insert("first".to_string(), names(&["good"]));
+        initializers.insert("good".to_string(), names(&["source"]));
+        initializers.insert("source".to_string(), HashSet::new());
+        initializers.insert("cycle_a".to_string(), names(&["cycle_b"]));
+        initializers.insert("cycle_b".to_string(), names(&["cycle_a"]));
+        initializers.insert("dead".to_string(), names(&["dead_mid"]));
+        initializers.insert("dead_mid".to_string(), names(&["dead_end"]));
+        initializers.insert("dead_end".to_string(), HashSet::new());
+
+        let mut referenced = names(&["first", "cycle_a"]);
+        expand_initializer_references(&initializers, &mut referenced);
+
+        assert!(referenced.contains("first"));
+        assert!(referenced.contains("good"));
+        assert!(referenced.contains("source"));
+        assert!(referenced.contains("cycle_a"));
+        assert!(referenced.contains("cycle_b"));
+        assert!(!referenced.contains("dead"));
+        assert!(!referenced.contains("dead_mid"));
+        assert!(!referenced.contains("dead_end"));
+    }
+}
+
 pub fn compute_referenced_fields(items: &[TopLevel]) -> HashSet<String> {
     // 2026-07-16: Include both StateDecl items AND top-level Statement::Let items.
     // build_field_index registers both as state fields, but only StateDecl was

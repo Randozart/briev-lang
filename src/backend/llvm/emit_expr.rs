@@ -10230,7 +10230,8 @@ impl LlvmBackend {
             };
             self.emit_tuple(out, &tuple, &elems, indent)
         };
-        let handle_llvm = self.llvm_type(&value.ty);
+        // 2026-12-20: Use the emitted width; wasm32 struct payloads are emitted as i32 even when their type reports i64.
+        let handle_llvm = self.emitted_operand_width(out, &value);
         let word = if matches!(handle_llvm.as_str(), "i8" | "i16" | "i32") {
             let widened = self.fun.gen_reg();
             writeln!(
@@ -10239,6 +10240,7 @@ impl LlvmBackend {
                 indent, widened, handle_llvm, value.name
             )
             .ok();
+            self.fun.record_value_width(&widened, "i64");
             widened
         } else {
             self.adapt_to_i64(out, indent, &value)

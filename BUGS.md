@@ -1,3 +1,45 @@
+## 2026-12-20 — live top-level initializers lost their inputs
+
+The native control for #331 exposed a separate failure. A top-level match
+on a stored Result projected an Int in place of its nested object and
+panicked during compilation. Matching the call directly instead passed a
+zero address into the callee. Reading the inputs explicitly from the script
+body restored exit 19 in both cases. Field elimination had considered
+executable bodies and contracts without following the initializers of live
+declarations. The frontend now follows those dependencies to a fixed point
+before layout discards fields. Both cases in tests/initializer_dependency.rs
+exit 19. A separate control keeps disconnected chains dead.
+
+## 2026-12-20 — HIR treated metadata-only objects as empty enums
+
+The variant-slot predicate matched an empty slot list. Requiring a positive
+slot count retains metadata-only declarations on the record path. This
+also fixes the projected accelerator receiver in typed and provenanced HIR.
+
+## 2026-12-20 — RBV payload widths and keyed properties (#331, #333)
+
+A nested field projected into a boxed Result produced an i32 handle on
+wasm32. The payload store assumed i64 from the source type. At the slot
+boundary we now use the emitted width and record the widened value.
+The browser regression checks the projected field reads back as 7.
+
+Keyed rows previously collected text and class directives while silently
+dropping item styles and attributes. Both renderers now carry these
+properties. The Chromium fixture checks two rows, style, text, accessible
+labels, identity and focus across a reorder, a value change and removal.
+
+## 2026-12-20 — hosted machine width assumption (#332, open)
+
+AssemBLOCK at ebbd911 computes a 32-bit address space's exclusive upper
+bound as 4294967296 in Int. The wasm32 ABI specifies 32-bit Int. The emitted
+i32 add therefore yields zero, addressWidthSupported returns false and
+openMachine returns unsupported-address-width. Unwrapping that error traps.
+Matching the result directly exposed the error for seeds 1 and 2. Changing
+only the limit to 2147483647 in a throwaway consumer copy made Chromium
+show seed 1. This is a diagnostic control only. It shrinks the address space.
+Use a sufficiently wide carrier or a checked range representation in the
+consumer and recheck full framebuffer behavior before closing the issue.
+
 ## 2026-12-20 — unannotated top-level string constants emitted invalid LLVM (#330)
 
 The parser filled in `Int` whenever a constant omitted its annotation.
