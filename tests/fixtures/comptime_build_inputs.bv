@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+import "std/meta.bv";
+
+$const prompt_input = EnvGet$("BRIEV_TEST_BUILD_PROMPT");
+const Prompt = prompt_input;
+
+$defn configured(prompt: Expr, tokens: Expr, seed: Expr, temperature: Expr, ...steps: Expr) {
+    println!(prompt);
+    println!(tokens);
+    println!(seed);
+    println!(temperature);
+    foreach step in steps { step; };
+};
+
+defn report() {
+    configured!(Prompt, 20, 10, 30, println!("work step"));
+};
+
+node entry [beginprogram][true] {
+    report();
+    endprogram;
+};

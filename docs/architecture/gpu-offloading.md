@@ -360,6 +360,15 @@ the real sequence. Capture failure also leaves the observed-batch
 path available. Transfers continue to use the prepared port operations.
 [Native usage](../guides/running-abv.md#prepare-once-from-native-briev)
 
+The [resident GEMV check](../../scripts/check_resident_gemv.py) uses CUDA and
+Nsight Systems to verify one warm-up and 100 reuses at two work sizes.
+It checks numerical outputs, the initial projection upload, scalar copies
+between launches and the final readback. A run with one fewer launch must
+fail the trace verifier. Build a native compiler first, then run
+`python3 scripts/check_resident_gemv.py --out /tmp/briev-resident-gemv`,
+using a new output directory for each run. The two timing measurements are
+diagnostic and depend on GPU clocks, load and profiler overhead.
+
 ### Host runner roots (#248)
 
 The accelerator schedule and host runner enumerate bare reactive nodes.

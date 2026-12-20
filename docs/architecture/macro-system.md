@@ -151,6 +151,12 @@ $const prompt_input = EnvGet$("APP_BUILD_PROMPT");
 const Prompt: String = prompt_input;
 ```
 
+An unannotated top-level constant also infers `String` from the resolved
+value. It can be passed as an `Expr` argument to a composite. For example,
+`configure!(Prompt, 20, 10, 30, println!("work step"))` passes the baked
+prompt and three explicit integer settings. A later change to the runtime
+environment does not affect the baked prompt.
+
 For reproducible builds, pass generated literals or record the supplied
 values as explicit inputs to the build. A change to an environment value
 can change the generated program while source files remain identical.

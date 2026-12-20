@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// Each row has 32 items. Each item sums two columns, one per tile.
+const Columns: Int = 64;
+const Lanes: Int = 32;
+const Work: Int = @ITEMS@;
+
+let i: Int = 0;
+let a: Float[@WEIGHTS@];
+let x: Float[64];
+let partial: Float[@ITEMS@];
+
+async node gemv_striped [i < Work][i == Work] {
+    let row: Int = i / Lanes;
+    let lane: Int = i - row * Lanes;
+    let acc: Float = 0.0;
+    foreach tile in 0..2 {
+        let col: Int = tile * Lanes + lane;
+        acc = acc + a[row * Columns + col] * x[col];
+    }
+    partial[i] = acc;
+    i = i + 1;
+    term;
+};

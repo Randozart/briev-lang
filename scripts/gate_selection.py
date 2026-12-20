@@ -49,6 +49,7 @@ QUICK_INTEGRATIONS = (
     "verify_report",
     "integer_wrapping",
     "cli_args_test",
+    "comptime_build_inputs",
     "gate_runner",
     # 2026-12-08 (G1/G3): per-commit stdout-differential and memory-safety
     # floors. tier1_corpus_compiles_links_and_runs pins 147 .golden sidecars

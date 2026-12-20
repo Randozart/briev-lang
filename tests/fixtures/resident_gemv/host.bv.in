@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import accelerator: "./resident.abv";
+
+let a: Float32[@WEIGHTS@];
+let x: Float32[64];
+let partial: Float32[@ITEMS@];
+foreach k in @WEIGHTS@ { a[k] = (1 + k / 64 % 8) as Float32; };
+foreach k in 64 { x[k] = (1 + k) as Float32; };
+
+let session = accelerator.prepare();
+when session <= 0 { endprogram 1; }
+when accelerator.upload_a(session, &a) != 0 { endprogram 2; }
+when accelerator.upload_x(session, &x) != 0 { endprogram 3; }
+when accelerator.execute(session) != 0 { endprogram 4; }
+let t0 = ClockMonotonicNs#();
+foreach round in @ROUNDS@ {
+    when accelerator.execute(session) != 0 { endprogram 5; }
+}
+let elapsed = ClockMonotonicNs#() - t0;
+when accelerator.read_partial(session, &partial) != 0 { endprogram 6; }
+let bad: Int = 0;
+foreach k in @ITEMS@ {
+    let row = k / 32;
+    let lane = k % 32;
+    when partial[k] != ((1 + row % 8) * (34 + 2 * lane)) as Float32 {
+        bad = bad + 1;
+    }
+}
+when accelerator.close(session) != 0 { endprogram 7; }
+when bad != 0 { endprogram 8; }
+endprogram Print#(elapsed);
