@@ -353,6 +353,105 @@ fn check_native_frontend(path: &str, src: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
+fn conformance_jobs_from(value: Option<&std::ffi::OsStr>) -> Result<usize, String> {
+    match value {
+        None => Ok(1),
+        Some(raw) => {
+            let text = raw
+                .to_str()
+                .ok_or_else(|| "BRIEV_CONFORMANCE_JOBS must be a positive integer".to_owned())?;
+            let jobs = text
+                .parse::<usize>()
+                .map_err(|_| "BRIEV_CONFORMANCE_JOBS must be a positive integer".to_owned())?;
+            if jobs == 0 {
+                return Err("BRIEV_CONFORMANCE_JOBS must be nonzero".to_owned());
+            }
+            Ok(jobs)
+        }
+    }
+}
+
+#[cfg(test)]
+fn check_conformance_source(source: &(PathBuf, SourceKind)) -> (bool, Option<String>) {
+    let (path, kind) = source;
+    let path_str = path.display().to_string();
+    let src = match std::fs::read_to_string(path) {
+        Ok(src) => src,
+        Err(e) => return (false, Some(format!("{}: unreadable ({})", path_str, e))),
+    };
+    let result = match kind {
+        SourceKind::Briev
+        | SourceKind::Accelerator
+        | SourceKind::Silicon
+        | SourceKind::Electronics => {
+            // Parse + typecheck under the profile — the sweep gate is
+            // FRONTEND conformance (SPEC §23.4); full codegen runs via
+            // the build/bench harnesses.
+            frontend_check(&path_str, &src)
+        }
+        SourceKind::Rendered | SourceKind::DataStructured | SourceKind::DataLine => {
+            // check_source/check_data_source dispatch by extension.
+            frontend_check(&path_str, &src)
+        }
+    };
+    (true, result.err().map(|e| format!("{}: {}", path_str, e)))
+}
+
+#[cfg(test)]
+fn run_conformance_jobs<T, F>(sources: &[T], jobs: usize, f: &F) -> Vec<(bool, Option<String>)>
+where
+    T: Sync,
+    F: Fn(&T) -> (bool, Option<String>) + Sync,
+{
+    assert!(jobs > 0, "BRIEV_CONFORMANCE_JOBS must be nonzero");
+    if jobs == 1 || sources.len() <= 1 {
+        return sources.iter().map(|source| f(source)).collect();
+    }
+    let workers = jobs
+        .min(sources.len())
+        .min(std::thread::available_parallelism().map_or(1, usize::from));
+    let chunk_size = (sources.len() + workers - 1) / workers;
+    let chunks: Vec<&[T]> = sources.chunks(chunk_size).collect();
+    let by_chunk = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(chunks.len().saturating_sub(1));
+        for chunk in chunks.iter().skip(1) {
+            let chunk = *chunk;
+            handles.push(
+                std::thread::Builder::new()
+                    .stack_size(32 * 1024 * 1024)
+                    .spawn_scoped(scope, move || {
+                        chunk.iter().map(|source| f(source)).collect::<Vec<_>>()
+                    })
+                    .expect("failed to spawn conformance worker"),
+            );
+        }
+        let main = chunks[0].iter().map(|source| f(source)).collect::<Vec<_>>();
+        let mut results = Vec::with_capacity(chunks.len());
+        results.push(main);
+        for handle in handles {
+            results.push(handle.join().expect("conformance worker panicked"));
+        }
+        results
+    });
+    by_chunk.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+fn summarize_conformance(outcomes: Vec<(bool, Option<String>)>) -> (usize, Vec<String>) {
+    let mut checked = 0usize;
+    let mut failures = Vec::new();
+    for (did_check, failure) in outcomes {
+        if did_check {
+            checked += 1;
+        }
+        if let Some(failure) = failure {
+            failures.push(failure);
+        }
+    }
+    (checked, failures)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -371,39 +470,10 @@ mod tests {
             "discovery found only {} active sources — roots broken?",
             sources.len()
         );
-        let mut failures: Vec<String> = Vec::new();
-        let mut checked = 0usize;
-        for (path, kind) in &sources {
-            let path_str = path.display().to_string();
-            let src = match std::fs::read_to_string(path) {
-                Ok(s) => s,
-                Err(e) => {
-                    failures.push(format!("{}: unreadable ({})", path_str, e));
-                    continue;
-                }
-            };
-            match kind {
-                SourceKind::Briev
-                | SourceKind::Accelerator
-                | SourceKind::Silicon
-                | SourceKind::Electronics => {
-                    checked += 1;
-                    // Parse + typecheck under the profile — the sweep gate is
-                    // FRONTEND conformance (SPEC §23.4); full codegen runs via
-                    // the build/bench harnesses.
-                    if let Err(e) = frontend_check(&path_str, &src) {
-                        failures.push(format!("{}: {}", path_str, e));
-                    }
-                }
-                SourceKind::Rendered | SourceKind::DataStructured | SourceKind::DataLine => {
-                    // check_source/check_data_source dispatch by extension.
-                    checked += 1;
-                    if let Err(e) = frontend_check(&path_str, &src) {
-                        failures.push(format!("{}: {}", path_str, e));
-                    }
-                }
-            }
-        }
+        let jobs = conformance_jobs_from(std::env::var_os("BRIEV_CONFORMANCE_JOBS").as_deref())
+            .unwrap_or_else(|e| panic!("{e}"));
+        let outcomes = run_conformance_jobs(&sources, jobs, &check_conformance_source);
+        let (checked, failures) = summarize_conformance(outcomes);
         assert!(
             checked >= sources.len() / 2,
             "sweep skipped too many kinds (checked {} of {})",
@@ -419,6 +489,45 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn conformance_jobs_parse_is_positive_and_defaulted() {
+        use std::ffi::OsStr;
+        assert_eq!(conformance_jobs_from(None), Ok(1));
+        assert_eq!(conformance_jobs_from(Some(OsStr::new("1"))), Ok(1));
+        assert_eq!(conformance_jobs_from(Some(OsStr::new("7"))), Ok(7));
+        for bad in [
+            "",
+            "0",
+            "-1",
+            "nope",
+            "999999999999999999999999999999999999",
+        ] {
+            let err = conformance_jobs_from(Some(OsStr::new(bad))).unwrap_err();
+            assert!(err.contains("BRIEV_CONFORMANCE_JOBS"));
+        }
+    }
+
+    #[test]
+    fn scoped_conformance_jobs_cover_once_and_preserve_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let sources: Vec<usize> = (0..23).collect();
+        let seen = AtomicUsize::new(0);
+        let check = |source: &usize| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let failure = if matches!(*source, 3 | 14 | 22) {
+                Some(format!("fail-{source}"))
+            } else {
+                None
+            };
+            (*source != 14, failure)
+        };
+        let outcomes = run_conformance_jobs(&sources, 6, &check);
+        assert_eq!(seen.load(Ordering::SeqCst), sources.len());
+        let (checked, failures) = summarize_conformance(outcomes);
+        assert_eq!(checked, sources.len() - 1);
+        assert_eq!(failures.join(","), "fail-3,fail-14,fail-22");
+    }
 
     #[test]
     fn classify_normative_extensions() {

@@ -19,3 +19,27 @@ accumulated link seconds. Compilation accounted for 1654.722001 seconds.
 Parallel durations overlap. These sums cannot predict elapsed savings.
 A matching tuple does not establish that the linker inputs, flags, target,
 runtime or environment agree. Never use this grouping as a cache key.
+
+## Compiler latency and conformance
+
+Set `BRIEV_PHASE_TIMINGS=1` for frontend substeps and, on a complete
+`build --llvm`, seven elapsed intervals in microseconds on stderr.
+The frontend interval includes its substeps. Verification includes
+normalization. Allocation includes narrowing and escape checks. Glue/layout
+includes plugin processing, external inputs and view preparation. Checked HIR
+covers the final lowering. Codegen includes backend analysis. Write/verify
+covers the remaining driver work until scope exit, including cleanup and
+any linking. Early exits can omit stages. Measure process time separately.
+
+As of 20 December, each HIR reclamation analysis snapshots the type universe
+once. Owner graphs share that snapshot through Arc, just like their casting
+graph. Reclamation must treat the snapshot as read-only, including pending
+member diagnostics. Each owner keeps its own solve state. No result crosses
+compilations. Host assembly register setup runs only on the first host assembly
+function. The data parser compares ASCII keyword prefixes directly and keeps
+Unicode lowercase semantics for other inputs.
+
+`BRIEV_CONFORMANCE_JOBS` selects a positive worker count for the library
+sweep. It defaults to one. The sweep caps workers by available parallelism
+and source count, partitions sorted inputs and collects failures in input
+order. Use one worker for comparisons involving shared process state.

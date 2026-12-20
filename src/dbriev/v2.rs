@@ -1396,6 +1396,13 @@ impl Parser {
     }
 
     fn starts_with_ignore_case(&self, s: &str) -> bool {
+        let end = self.pos + s.len();
+        if s.is_ascii()
+            && end <= self.input.len()
+            && self.input.as_bytes()[self.pos..end].is_ascii()
+        {
+            return self.input.as_bytes()[self.pos..end].eq_ignore_ascii_case(s.as_bytes());
+        }
         self.input[self.pos..]
             .to_lowercase()
             .starts_with(&s.to_lowercase())
@@ -1463,6 +1470,26 @@ impl Parser {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn starts_with_ignore_case_ascii_prefix_compare() {
+        let parser = super::Parser::new("ImPoRt value".to_string());
+        assert!(parser.starts_with_ignore_case("import"));
+        assert!(!parser.starts_with_ignore_case("imporx"));
+    }
+
+    #[test]
+    fn starts_with_ignore_case_unicode_fallback_preserves_kelvin_sign() {
+        let parser = super::Parser::new("\u{212A}ey".to_string());
+        assert!(parser.starts_with_ignore_case("key"));
+        assert!(!parser.starts_with_ignore_case("ki"));
+
+        let parser = super::Parser::new("Im\u{212A}ort".to_string());
+        assert!(parser.starts_with_ignore_case("imkort"));
+        assert!(!parser.starts_with_ignore_case("import"));
+
+        let parser = super::Parser::new("Key".to_string());
+        assert!(parser.starts_with_ignore_case("\u{212A}ey"));
+    }
     /// 2026-11-16 (S3.0 characterisation): which map shapes parse? The FFI
     /// descriptor needs `values: { "Class": { field; … }; "Class2": { … } }`, and
     /// a multi-entry block in the shipped adapter failed with "Expected named

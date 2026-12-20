@@ -24,7 +24,7 @@ pub(super) struct Callable {
 
 #[derive(Clone)]
 pub(super) struct Graph {
-    pub(super) universe: TypeUniverse,
+    pub(super) universe: std::sync::Arc<TypeUniverse>,
     pub(super) casts: std::sync::Arc<CastingGraph>,
     pub(super) return_types: BTreeMap<String, std::sync::Arc<ReturnType>>,
     pub(super) generics: BTreeMap<String, std::sync::Arc<HirCallable>>,
@@ -99,7 +99,7 @@ pub(super) struct Graph {
 impl Default for Graph {
     fn default() -> Self {
         Self {
-            universe: TypeUniverse::new(),
+            universe: std::sync::Arc::new(TypeUniverse::new()),
             casts: std::sync::Arc::new(CastingGraph::new()),
             return_types: BTreeMap::new(),
             generics: BTreeMap::new(),
@@ -143,6 +143,22 @@ impl Default for Graph {
             image_nodes: BTreeSet::new(),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cloned_graph_shares_universe_and_keeps_mutable_state_independent() {
+    let mut original = Graph::default();
+    original.built.insert("original".to_owned());
+    let mut cloned = original.clone();
+
+    assert!(std::sync::Arc::ptr_eq(&original.universe, &cloned.universe));
+    cloned.built.insert("cloned".to_owned());
+
+    assert!(original.built.contains("original"));
+    assert!(!original.built.contains("cloned"));
+    assert!(cloned.built.contains("original"));
+    assert!(cloned.built.contains("cloned"));
 }
 
 impl Graph {

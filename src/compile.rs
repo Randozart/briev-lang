@@ -395,6 +395,25 @@ fn compile_program(
                 .and_then(|t| briev_compiler::config_tuning::target_settings_for(&t).isr_mechanism)
         });
     let late_isr_mechanism = check_isr_mechanism.clone();
+    struct PhaseEnd {
+        enabled: bool,
+        start: std::time::Instant,
+    }
+    impl Drop for PhaseEnd {
+        fn drop(&mut self) {
+            if self.enabled {
+                eprintln!("write/verify: {} us", self.start.elapsed().as_micros());
+            }
+        }
+    }
+    let phase_timings = std::env::var("BRIEV_PHASE_TIMINGS").map_or(false, |value| value == "1");
+    let mut phase_start = std::time::Instant::now();
+    let mark_phase = |name: &str, start: &mut std::time::Instant| {
+        if phase_timings {
+            eprintln!("{name}: {} us", start.elapsed().as_micros());
+        }
+        *start = std::time::Instant::now();
+    };
     // Keep the authored root text for view-origin diagnostics; `source` below
     // is the prelexed Briev-only text with RBV markup masked.
     let original_source = source.to_string();
@@ -473,6 +492,7 @@ fn compile_program(
         own_decl_names: &own_decl_names,
         imported_decl_names: &imported_decl_names,
     };
+    mark_phase("frontend", &mut phase_start);
 
     // ── Normalizer pass ───────────────────────────────────────────────
     // 2026-07-29: Pass int_bits for protocol-driven llvm_type resolution.
@@ -546,6 +566,8 @@ fn compile_program(
         opts,
     )?;
 
+    mark_phase("verification", &mut phase_start);
+
     // ── Slice narrowing ───────────────────────────────────────────────
     // 2026-07-26: Convert constant-bounds Expr::Slice to direct array access.
     briev_compiler::analysis::narrow_slice::narrow_slices(&mut items);
@@ -553,6 +575,7 @@ fn compile_program(
     validate_escape_frees(&mut items)?;
 
     let mut allocation_facts = analyze_allocation_and_threads(&mut items, opts)?;
+    mark_phase("allocation", &mut phase_start);
 
     emit_beast_snapshot(
         file_path,
@@ -847,6 +870,7 @@ fn compile_program(
     let collection_string_iterables = compiled_view.collection_string_iterables.clone();
     let collection_struct_iterables = compiled_view.collection_struct_iterables.clone();
     let view_signals = view_root_signals(&view_bindings);
+    mark_phase("glue/layout", &mut phase_start);
     // Every build-time AST mutation (including layout optimization and web
     // component expansion) has now happened. Build the checked semantic HIR
     // once for this final revision and hand that exact program to analysis.
@@ -858,6 +882,8 @@ fn compile_program(
                 file_path
             )
         })?;
+
+    mark_phase("checked_hir", &mut phase_start);
 
     // ── Code generation ───────────────────────────────────────────────
     // 2026-07-23: Check if any glue target requests native module init.
@@ -898,6 +924,11 @@ fn compile_program(
         &component_initializers,
         &init_roots,
     )?;
+    mark_phase("codegen", &mut phase_start);
+    let _write_verify_phase = PhaseEnd {
+        enabled: phase_timings,
+        start: phase_start,
+    };
     if capture_abv.is_some() {
         return Ok(());
     }
@@ -3663,12 +3694,7 @@ fn compile_bad_fn_objects(
 ) -> Result<Vec<PathBuf>, String> {
     use briev_compiler::ast::top::TopLevel;
     let mut objects = Vec::new();
-    let family = target_triple.split('-').next().unwrap_or(target_triple);
-    let cache_dir = get_ffi_cache_dir();
-    // Register parameter bindings per target family.
-    let (_, regs) = briev_compiler::backend::bad::registries();
-    let abi_args = regs.abi_args(family);
-    let abi_args_fp = regs.abi_args_fp(family);
+    let mut setup = None;
 
     for item in items {
         let bf = match item {
@@ -3682,11 +3708,20 @@ fn compile_bad_fn_objects(
         if bf.target.is_some() {
             continue;
         }
+        let (family, cache_dir, abi_args, abi_args_fp) = setup.get_or_insert_with(|| {
+            let family = target_triple.split('-').next().unwrap_or(target_triple);
+            let cache_dir = get_ffi_cache_dir();
+            // Register parameter bindings per target family.
+            let (_, regs) = briev_compiler::backend::bad::registries();
+            let abi_args = regs.abi_args(family);
+            let abi_args_fp = regs.abi_args_fp(family);
+            (family, cache_dir, abi_args, abi_args_fp)
+        });
         // Build param_env: each .bv param name → Bound::Token(register).
         // See bad_param_env for the ABI index rules (bootstrap = no
         // params; .bv-called fns start at register index 1 — the LLVM
         // call passes the implicit %state pointer as the first ABI arg).
-        let param_env = bad_param_env(bf, &abi_args, &abi_args_fp);
+        let param_env = bad_param_env(bf, abi_args, abi_args_fp);
         // Parse + lower the .bad body.
         // 2026-09-22 (per-arch stdlib boot entries): prepend the .bv-top-level
         // `.bad` imports so the body's `call uart_init` resolves the imported

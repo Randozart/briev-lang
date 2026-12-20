@@ -31,6 +31,13 @@ fn build_pass(briefc: &Path, bv: &str, out_root: &Path) -> Option<PathBuf> {
 }
 
 fn main() {
+    let manifest =
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    // 2026-12-20 retirement gate: runtime freshness checks the entire config
+    // tree, so track it recursively here for config-only rebuilds. Avoid a
+    // per-file missing-path loop. Remove once runtime freshness stops scanning
+    // all of config.
+    println!("cargo:rerun-if-changed={}", manifest.join("config").display());
     // 2026-12-19 (#289 Slice 1): the browser kernel target is no-OS and has
     // no host C toolchain, GPU runtime, or dynamic loader. Skip the native
     // briefc/gpu-rt bootstrap entirely so the wasm artifact has zero host
@@ -40,8 +47,6 @@ fn main() {
         println!("cargo:rustc-env=BRIV_COMPILER_IN_BRIV_SOA_SO=");
         return;
     }
-    let manifest =
-        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
     let out_root = Path::new(&manifest).join("target").join("compiler-in-briv");
     std::fs::create_dir_all(&out_root).ok(); // fresh worktree bootstrap
 

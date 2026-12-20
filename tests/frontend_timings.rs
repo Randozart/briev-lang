@@ -99,3 +99,86 @@ fn phase_timings_are_opt_in_and_report_numeric_stage_durations() {
         line
     );
 }
+
+#[test]
+fn build_timings_are_gated_and_keep_llvm_output_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("minimal.bv");
+    std::fs::write(&input, "node entry [beginprogram][true] { endprogram 0; }").unwrap();
+    let off = dir.path().join("off");
+    let on = dir.path().join("on");
+    std::fs::create_dir(&off).unwrap();
+    std::fs::create_dir(&on).unwrap();
+    let mut off_cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+    off_cmd
+        .current_dir(root())
+        .env("BRIEV_HOME", root())
+        .env_remove("BRIEV_PHASE_TIMINGS")
+        .arg("build")
+        .arg(&input)
+        .arg("--llvm")
+        .arg("--stdlib-path")
+        .arg(root().join("lib"))
+        .arg("--out")
+        .arg(&off);
+    let mut on_cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+    on_cmd
+        .current_dir(root())
+        .env("BRIEV_HOME", root())
+        .env("BRIEV_PHASE_TIMINGS", "1")
+        .arg("build")
+        .arg(&input)
+        .arg("--llvm")
+        .arg("--stdlib-path")
+        .arg(root().join("lib"))
+        .arg("--out")
+        .arg(&on);
+    let off_output = off_cmd.output().unwrap();
+    let on_output = on_cmd.output().unwrap();
+    assert!(
+        off_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off_output.stderr)
+    );
+    assert!(
+        on_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&on_output.stderr)
+    );
+    assert_eq!(
+        std::fs::read(off.join("minimal.ll")).unwrap(),
+        std::fs::read(on.join("minimal.ll")).unwrap()
+    );
+    let off_stderr = String::from_utf8_lossy(&off_output.stderr);
+    let on_stderr = String::from_utf8_lossy(&on_output.stderr);
+    for label in [
+        "frontend",
+        "verification",
+        "allocation",
+        "glue/layout",
+        "checked_hir",
+        "codegen",
+        "write/verify",
+    ] {
+        let prefix = format!("{label}: ");
+        assert!(
+            !off_stderr.lines().any(|line| line.starts_with(&prefix)),
+            "unexpected {label}: {off_stderr}"
+        );
+        let lines: Vec<_> = on_stderr
+            .lines()
+            .filter(|line| line.starts_with(&prefix))
+            .collect();
+        assert_eq!(lines.len(), 1, "expected one {label}: {on_stderr}");
+        let us = lines[0]
+            .strip_prefix(&prefix)
+            .unwrap()
+            .strip_suffix(" us")
+            .unwrap();
+        assert!(
+            !us.is_empty() && us.bytes().all(|byte| byte.is_ascii_digit()),
+            "{}",
+            lines[0]
+        );
+    }
+}

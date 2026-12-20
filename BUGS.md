@@ -20776,3 +20776,30 @@ non-self call to a tail-recursive sret defn (`parse_value` ->
 matches the signature order. Regression:
 `test_non_self_call_to_tail_recursive_sret_keeps_prefix_order` in
 `src/backend/llvm/tests.rs`.
+
+## 2026-12-20 — open — global receiver inside another object's method
+
+Both 80b5d2f17 and the compiler latency candidate panic in LLVM method
+emission on the following ordinary program. The receiver type reaches
+member lookup as an empty name. A generated forwarding method calling an
+imported accelerator alias fails identically. Investigate common global
+binding resolution before changing accelerator projection. The expected
+exit code is 7.
+
+```briev
+import "std/meta.bv";
+obj Provider { defn answer() -> Int { term 7; } }
+let provider: Provider = Provider {};
+obj Forward { defn forward() -> Int { term provider.answer(); } }
+node start [beginprogram][true] {
+    let instance: Forward = Forward {};
+    endprogram instance.forward();
+}
+```
+
+## 2026-12-20 — config-only freshness
+
+Cargo could leave brievc stale after a config edit. The build script now
+tracks the config tree on all targets. Touching width-literals.toml caused
+the freshness check to fail, rebuilding cleared it, and the next unchanged
+build was fresh.

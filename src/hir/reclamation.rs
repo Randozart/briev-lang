@@ -66,7 +66,7 @@ pub(crate) fn constraints_for_test(
 ) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut index = graph::Graph::default();
     if let Some(universe) = universe {
-        index.universe = universe.clone();
+        index.universe = std::sync::Arc::new(universe.clone());
     }
     if let Some(casts) = casts {
         index.casts = std::sync::Arc::new(casts.clone());
@@ -163,7 +163,7 @@ pub fn analyze(
 ) -> crate::analysis::reclamation::ReclamationPlan {
     let mut index = graph::Graph::default();
     if let Some(universe) = universe {
-        index.universe = universe.clone();
+        index.universe = std::sync::Arc::new(universe.clone());
     }
     // 2026-11-12 (drift fix): register protocol defs into the casting graph —
     // the AST analyze does this, and without it CStr→String cast lanes are
