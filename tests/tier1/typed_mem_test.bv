@@ -1,0 +1,46 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+import "std/memory/typed.bv";
+
+defn probe_typed() -> Bool {
+    let bufp: Ptr<Bit<8>> = Malloc#(64);
+    let buf: Int = bufp as Int;
+    when buf == 0 { term false; }
+    Fill#(buf, 85, 64);
+    st1(buf, 1, 0x1ff);
+    st2(buf, 3, 0x1ffff);
+    st4(buf, 7, -1);
+    st8(buf, 15, -2);
+    let valid = ld1(buf, 1) == 255 && ld2(buf, 3) == 65535
+        && ld1(buf, 6) == 85 && ld1(buf, 11) == 85
+        && ld1(buf, 14) == 85 && ld8(buf, 15) == -2
+        && ld1(buf, 22) >= 254 && ld1(buf, 23) == 85;
+    foreach i in 7..11 {
+        when ld1(buf, i) != 255 { valid = false; }
+    }
+    let word = ld4(buf, 7);
+    when word != (0xffffffff as Int) { valid = false; }
+
+    copy_block(buf, 33, buf, 1, 22);
+    foreach i in 22 {
+        when ld1(buf, 1 + i) != ld1(buf, 33 + i) { valid = false; }
+    }
+    when ld1(buf, 32) != 85 || ld1(buf, 55) != 85 { valid = false; }
+    // Adjacent ranges remain disjoint, even within the same allocation.
+    copy_block(buf, 2, buf, 1, 1);
+    when ld1(buf, 2) != 255 || ld1(buf, 3) != 255 { valid = false; }
+    copy_block(buf, 24, buf, 1, 0);
+    when ld1(buf, 24) != 85 { valid = false; }
+    Free#(bufp);
+    valid
+}
+
+test typed_mem { expect probe_typed(); }
+
+node entry [beginprogram][true] {
+    when !probe_typed() { endprogram 1; }
+    println!("typed_ok");
+    endprogram;
+}

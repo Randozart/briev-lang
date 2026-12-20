@@ -4836,6 +4836,14 @@ explicit address first: `&arr[0]` yields `Ptr<T>` and `(&arr).data` yields the
 slice's base pointer. Thus `Copy#(aw, 0, 1024)` is rejected for `aw: Byte[1024]`;
 write `Copy#(&aw[0], 0, 1024)` (or `Copy#((&aw).data, 0, 1024)`).
 
+Import `std/memory/typed.bv` for `ld1`/`ld2`/`ld4`/`ld8` and
+`st1`/`st2`/`st4`/`st8` when a raw buffer calls for repeated access at fixed
+byte widths. These helpers take an explicit integer address and byte offset,
+with native byte order and the target's `Int` width. They inherit the
+extension and truncation rules of `Load#` and `Store#`. Use
+`copy_block(dst, dst_off, src, src_off, len)` to copy a nonnegative byte count
+between valid, disjoint ranges through `Copy#`.
+
 **IEEE special values.** The grammar has no `inf`/`nan` literal. They are
 values, not sentinels: `std/constants.bv` exposes `float_inf`,
 `float_neg_inf`, `float_nan` (and the Float64 spellings) built through the Data

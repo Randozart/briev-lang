@@ -139,6 +139,22 @@ revalidating compiler facts.
 | `Count$` | `([sel])` | Int | Introspection |
 | `Names$` | `(sel)` | List[String] | Introspection |
 
+### Compile-time environment inputs
+
+`EnvGet$(name)` runs during stage evaluation and in `$const` initializers
+when the compiler is invoked with `--allow-sys-query`. An unset variable
+yields the empty string. A typed top-level constant can carry the result
+into an expression passed to a composite.
+
+```briev
+$const prompt_input = EnvGet$("APP_BUILD_PROMPT");
+const Prompt: String = prompt_input;
+```
+
+For reproducible builds, pass generated literals or record the supplied
+values as explicit inputs to the build. A change to an environment value
+can change the generated program while source files remain identical.
+
 ### ConfigGet$ Key Syntax
 
 `ConfigGet$(lang, "templates.fn_template")` supports dotted keys:

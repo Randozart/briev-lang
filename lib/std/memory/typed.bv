@@ -1,0 +1,53 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+// 2026-12-19: Fixed-width byte accessors for staging raw buffers (#321).
+// Each is a thin wrapper over the corresponding Load#/Store# call, which
+// callers can use directly if they need a different width.
+//
+// ptr and off form a byte address. The caller supplies live storage of at
+// least the operation's width. Unaligned access follows Load#/Store#.
+// Values use native byte order and the target's Int width. A narrower load
+// zero-extends, a wider load truncates, and an equal-width load keeps the
+// signed Int bit pattern. Stores truncate or sign-extend Int to the slot width.
+
+defn ld1(ptr: Int, off: Int) -> Int {
+    Load#(ptr + off, 1)
+}
+
+defn ld2(ptr: Int, off: Int) -> Int {
+    Load#(ptr + off, 2)
+}
+
+defn ld4(ptr: Int, off: Int) -> Int {
+    Load#(ptr + off, 4)
+}
+
+defn ld8(ptr: Int, off: Int) -> Int {
+    Load#(ptr + off, 8)
+}
+
+defn st1(ptr: Int, off: Int, value: Int) {
+    Store#(ptr + off, value, 1);
+}
+
+defn st2(ptr: Int, off: Int, value: Int) {
+    Store#(ptr + off, value, 2);
+}
+
+defn st4(ptr: Int, off: Int, value: Int) {
+    Store#(ptr + off, value, 4);
+}
+
+defn st8(ptr: Int, off: Int, value: Int) {
+    Store#(ptr + off, value, 8);
+}
+
+// 2026-12-19: Copy one contiguous region instead of byte-by-byte staging
+// (#322). The caller supplies readable source and writable destination ranges
+// that do not overlap. For overlaps, call MemMove# with the explicit addresses.
+defn copy_block(dst: Int, dst_off: Int, src: Int, src_off: Int, len: Int)
+    [len >= 0][true] {
+    Copy#(dst + dst_off, src + src_off, len);
+}

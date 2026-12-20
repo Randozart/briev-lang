@@ -1,0 +1,11 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// EXPECT-ERROR: call to 'copy_block'
+// EXPECT-ERROR: the contract is REFUTED at this call: '-1 >= 0'
+import "std/memory/typed.bv";
+
+node entry [beginprogram][true] {
+    copy_block(1, 0, 2, 0, -1);
+    endprogram;
+}
