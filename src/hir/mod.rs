@@ -338,6 +338,32 @@ defn f() -> Int { term 1; };
     }
 
     #[test]
+    fn metadata_only_object_is_not_lowered_as_empty_enum() {
+        let program = lower_program(&parse(
+            "enum Choice { A, B }; obj Example { spec Bits: 0; spec Alignment: 1; defn marker() -> Int { term 7; }; };\n",
+        ));
+        let choice = program
+            .type_defs
+            .iter()
+            .find(|def| def.name == "Choice")
+            .expect("enum type");
+        assert!(matches!(
+            &choice.kind,
+            super::program::HirTypeDefKind::Enum { variants } if variants.len() == 2
+        ));
+        let example = program
+            .type_defs
+            .iter()
+            .find(|def| def.name == "Example")
+            .expect("object type");
+        assert!(matches!(
+            &example.kind,
+            super::program::HirTypeDefKind::Struct { .. }
+        ));
+        assert!(!example.metadata.is_empty());
+    }
+
+    #[test]
     fn type_declarations_are_captured_by_hir() {
         let program = lower_program(&parse(
             "enum Maybe { None, Some(Int) }; struct Point { x: Int; y: Int; }; defn f(x: Int) -> Int { term x; };\n",

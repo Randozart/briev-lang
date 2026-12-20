@@ -864,11 +864,14 @@ fn lower_type_def(
             span: def.span,
         });
     }
-    if def
-        .body
-        .slots
-        .iter()
-        .all(|slot| slot.name.starts_with("__variant_"))
+    // 2026-12-20: A metadata-only declaration has no variant evidence.
+    // Keep this guard until enum identity comes directly from the declaration.
+    if !def.body.slots.is_empty()
+        && def
+            .body
+            .slots
+            .iter()
+            .all(|slot| slot.name.starts_with("__variant_"))
     {
         return Some(lower_enum_type_def(def, ids, top_index));
     }

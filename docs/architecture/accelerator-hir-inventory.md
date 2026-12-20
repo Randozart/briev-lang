@@ -60,3 +60,13 @@ An ordinary zero-field `obj Example` with the same Bits and Alignment specs
 and one method returning 7 produces the same empty-enum tag in both snapshots.
 The linked control exits with 7. Investigate this in the common object path
 before introducing any accelerator-specific HIR rule.
+
+### Follow-up on 20 December
+
+The common TypeDef lowering tested whether every slot was a variant.
+That predicate also holds on an empty iterator. Requiring at least one
+slot matches the existing type registration rule. Both CLI snapshots now
+show `Struct { fields: [] }` for the projected receiver. The unit test pairs
+a metadata-only object with a genuine two-variant enum and checks that
+the object's metadata survives. This addresses classification only.
+The projected vocabulary is still authored in Rust.

@@ -908,6 +908,108 @@ export defn run_gpu(input: Ptr<Int[32]>, left: Ptr<Int[32]>, right: Ptr<Int[32]>
 }
 
 #[test]
+fn native_abv_import_accepts_non_gpu_alias_and_user_gpu_binding() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    let host = ABV_IMPORT_HOST
+        .replace(
+            r#"import gpu: "./abv_guarded_dispatch.abv";"#,
+            r#"import accelerator: "./abv_guarded_dispatch.abv";"#,
+        )
+        .replace("gpu.run(", "accelerator.run(")
+        + r#"
+obj HostGpu {
+    spec Bits: 0;
+    spec Alignment: 1;
+    defn marker() -> Int { term 7; };
+};
+let gpu: HostGpu = HostGpu {};
+defn read_user_gpu() -> Int { term gpu.marker(); };
+"#;
+    stage_import(dir, &host, ABV_IMPORT_GPU);
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+    assert!(dir.join("native/host").is_file());
+}
+
+#[test]
+fn native_abv_import_keeps_foreign_bridges_private() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    std::fs::write(dir.join("abv_guarded_dispatch.abv"), ABV_IMPORT_GPU)
+        .expect("stage accelerated module");
+    for (file, symbol) in [
+        ("run-bridge.bv", "briev_abv_import_run"),
+        ("prepared-bridge.bv", "briev_abv_import_prepared"),
+    ] {
+        std::fs::write(
+            dir.join(file),
+            format!(
+                r#"import gpu: "./abv_guarded_dispatch.abv"; defn call() -> Int {{ term {symbol}(0, 0, 0); }};"#
+            ),
+        )
+        .expect("stage raw bridge call");
+        import_rejected(dir, "check", file, "is not defined in this program");
+    }
+}
+
+#[test]
+fn prepared_projection_checks_enqueue_wait_direction_and_types() {
+    let project = tempfile::tempdir().expect("create project");
+    let dir = project.path();
+    std::fs::write(dir.join("reduce.abv"), PREPARED_GPU).expect("stage prepared accelerator");
+    let host = r#"
+import gpu: "./reduce.abv";
+
+let data: Float32[2048];
+let weights: Float32[32];
+let result: Float32[2];
+foreach k in 0..2048 { data[k] = (1 + k / 1024) as Float32; };
+foreach k in 0..32 { weights[k] = 1.0 as Float32; };
+let session = gpu.prepare();
+when session <= 0 { endprogram 1; };
+when gpu.upload_data(session, &data) != 0 { endprogram 2; };
+when gpu.upload_weights(session, &weights) != 0 { endprogram 3; };
+when gpu.enqueue(session) != 0 { endprogram 4; };
+when gpu.wait(session) != 0 { endprogram 5; };
+when gpu.read_result(session, &result) != 0 { endprogram 6; };
+when gpu.close(session) != 0 { endprogram 7; };
+endprogram 0;
+"#;
+    std::fs::write(dir.join("host.bv"), host).expect("stage prepared host");
+    successful(run_in(dir, &["check", "host.bv"]));
+    successful(run_in(dir, &["build", "host.bv", "--out", "native"]));
+
+    let wrong_read = host.replace(
+        "gpu.upload_data(session, &data)",
+        "gpu.read_data(session, &data)",
+    );
+    std::fs::write(dir.join("wrong-read.bv"), wrong_read).expect("stage wrong direction");
+    import_rejected(dir, "check", "wrong-read.bv", "read_data");
+
+    let wrong_upload = host.replace(
+        "gpu.read_result(session, &result)",
+        "gpu.upload_result(session, &result)",
+    );
+    std::fs::write(dir.join("wrong-upload.bv"), wrong_upload).expect("stage wrong direction");
+    import_rejected(dir, "check", "wrong-upload.bv", "upload_result");
+
+    let mixed_input = host.replace(
+        "gpu.upload_data(session, &data)",
+        "gpu.upload_data(session, &weights)",
+    );
+    std::fs::write(dir.join("mixed-input.bv"), mixed_input).expect("stage mixed type");
+    import_rejected(dir, "check", "mixed-input.bv", "Ptr<Float[2048]>");
+
+    let mixed_output = host.replace(
+        "gpu.read_result(session, &result)",
+        "gpu.read_result(session, &data)",
+    );
+    std::fs::write(dir.join("mixed-output.bv"), mixed_output).expect("stage mixed type");
+    import_rejected(dir, "check", "mixed-output.bv", "Ptr<Float[2]>");
+}
+
+#[test]
 fn native_abv_import_limits_the_projected_scope() {
     let project = tempfile::tempdir().expect("create project");
     let dir = project.path();
