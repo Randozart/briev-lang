@@ -1119,7 +1119,10 @@ membership and backing storage. Library plumbing (buffers, fill
 pointers, RNG state — anything no contract references) is the canonical
 `plain` use.
 
-`const` declares an immutable top-level value. `$const` is a separate compile-time-only binding erased before runtime.
+`const` declares an immutable top-level value. A string literal can supply
+the type when the annotation is omitted, as in `const Greeting = "hello";`.
+This also applies when a compile-time binding resolves to a string literal.
+`$const` is a separate compile-time-only binding erased before runtime.
 
 `init` declares a **runtime-seeded invariant**: a top-level value set exactly
 once, before `beginprogram` or any other transition fires, and provably

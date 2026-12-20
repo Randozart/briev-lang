@@ -5567,6 +5567,7 @@ fn make_wake_program_no_triggers() -> Vec<TopLevel> {
         }),
         TopLevel::Constant(Constant {
             name: "N".to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(100),
             section: None,
@@ -5657,6 +5658,7 @@ fn make_exit_program(exit_expr: Option<Expr>, is_wake: bool) -> Vec<TopLevel> {
         }),
         TopLevel::Constant(Constant {
             name: "N".to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(100),
             section: None,
@@ -5926,6 +5928,7 @@ fn make_two_counter_program() -> Vec<TopLevel> {
         }),
         TopLevel::Constant(Constant {
             name: "N".to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(4),
             section: None,
@@ -5969,6 +5972,7 @@ fn make_dead_txn_program(with_reactive_node: bool) -> Vec<TopLevel> {
         }),
         TopLevel::Constant(Constant {
             name: "N".to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(4),
             section: None,
@@ -6809,6 +6813,7 @@ fn make_chain_program(
     for (name, val) in consts {
         items.push(TopLevel::Constant(Constant {
             name: name.to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(*val),
             section: None,
@@ -8548,6 +8553,7 @@ fn density_consumer_declarations() -> Vec<TopLevel> {
     for (n, v) in [("a00", 1.0), ("a01", 0.01), ("a02", 0.0)] {
         declarations.push(TopLevel::Constant(Constant {
             name: n.to_string(),
+            ty_explicit: true,
             ty: Type::Custom("Float".to_string()),
             expr: Expr::Float(v),
             section: None,
@@ -15741,6 +15747,7 @@ fn test_arithmetic_const_expr_folds_into_global() {
     let mut backend = LlvmBackend::new();
     let items = vec![
         TopLevel::Constant(Constant {
+            ty_explicit: true,
             name: "I64_MIN".to_string(),
             expr: Expr::BinaryOp(
                 crate::ast::BinaryOpKind::Sub,

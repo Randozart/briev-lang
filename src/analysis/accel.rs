@@ -2569,6 +2569,7 @@ mod tests {
         state(&mut items);
         items.push(TopLevel::Constant(Constant {
             name: "N".into(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(4),
             section: None,
@@ -2600,6 +2601,7 @@ mod tests {
         // const bound below crossover (would be Cpu in try mode)…
         items.push(TopLevel::Constant(Constant {
             name: "nb".into(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(4),
             section: None,

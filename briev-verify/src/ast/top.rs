@@ -852,6 +852,9 @@ pub struct TypeBinding {
 #[derive(Debug, Clone)]
 pub struct Constant {
     pub name: String,
+    /// Whether the source supplied a type, so frontend resolution can infer
+    /// from a compile-time value without replacing an explicit annotation.
+    pub ty_explicit: bool,
     pub ty: Type,
     pub expr: Expr,
     /// 2026-09-06 (Phase 8, plan 2026-09-06-cpp-expressiveness.md): the

@@ -146,12 +146,16 @@ fn emit_trigger(t: &Trigger) -> SExpr {
 }
 
 fn emit_constant(c: &Constant) -> SExpr {
-    list(&[
+    let mut parts = vec![
         atom("constant"),
         atom(&c.name),
         emit_type(&c.ty),
         emit_expr(&c.expr),
-    ])
+    ];
+    if !c.ty_explicit {
+        parts.push(atom(":inferred"));
+    }
+    SExpr::List(parts)
 }
 
 fn emit_typedef(t: &TypeDef) -> SExpr {
@@ -399,6 +403,24 @@ fn list(items: &[SExpr]) -> SExpr {
 mod tests {
     use super::*;
     use crate::beast::from_beast;
+
+    #[test]
+    fn constant_roundtrip_preserves_annotation() {
+        let source = r#"const Inferred = "hello"; const Explicit: String = "world";"#;
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let items = crate::pipeline::parse("constants.bv", &tokens, source).unwrap();
+        let (restored, _) = from_beast(&to_beast(&items, &TypeUniverse::new())).unwrap();
+        let [TopLevel::Constant(inferred), TopLevel::Constant(explicit)] = restored.as_slice()
+        else {
+            panic!("expected both constants");
+        };
+        assert!(!inferred.ty_explicit);
+        assert!(explicit.ty_explicit);
+        assert_eq!(
+            crate::ast::format_program(&restored).trim(),
+            "const Inferred = \"hello\";\n\nconst Explicit: String = \"world\";"
+        );
+    }
 
     #[test]
     fn test_roundtrip_simple() {

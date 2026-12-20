@@ -78,12 +78,14 @@ fn test_const_reference_inlines_value() {
     let prog: Vec<TopLevel> = vec![
         TopLevel::Constant(Constant {
             name: "LIMIT".into(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Decimal(42),
             section: None,
         }),
         TopLevel::Constant(Constant {
             name: "DERIVED".into(),
+            ty_explicit: true,
             ty: Type::int(),
             // const-to-const, declared in reverse order on purpose
             expr: Expr::BinaryOp(
@@ -122,12 +124,14 @@ fn test_const_cycle_is_capability_error() {
     let prog: Vec<TopLevel> = vec![
         TopLevel::Constant(Constant {
             name: "A".into(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Identifier("B".into()),
             section: None,
         }),
         TopLevel::Constant(Constant {
             name: "B".into(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: Expr::Identifier("A".into()),
             section: None,

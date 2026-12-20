@@ -328,6 +328,7 @@ fn rename_toplevel(item: &TopLevel, map: &HashMap<String, String>) -> TopLevel {
         }),
         TopLevel::Constant(c) => TopLevel::Constant(Constant {
             name: rename_string(&c.name, map),
+            ty_explicit: c.ty_explicit,
             ty: c.ty.clone(),
             expr: rename_expr(&c.expr, map),
             section: c.section.clone(),

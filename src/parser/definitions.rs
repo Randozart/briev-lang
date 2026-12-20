@@ -1255,12 +1255,15 @@ impl<'a> Parser<'a> {
     fn parse_const_declaration(&mut self) -> Result<Constant, SyntaxError> {
         self.pos += 1; // consume 'const'
         let name = self.expect_identifier()?;
-        let ty = self.parse_optional_type()?.unwrap_or(Type::int());
+        let annotation = self.parse_optional_type()?;
+        let ty_explicit = annotation.is_some();
+        let ty = annotation.unwrap_or_else(Type::int);
         self.expect(Token::Eq)?;
         let expr = self.parse_expression()?;
         self.expect(Token::Semicolon)?;
         Ok(Constant {
             name,
+            ty_explicit,
             ty,
             expr,
             section: None,

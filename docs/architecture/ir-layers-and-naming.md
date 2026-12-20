@@ -106,6 +106,12 @@ Adoption gates for BIRD (all required):
 Until then: **BEAST stays the AST snapshot/pattern/distribution format; HIR is
 the IR; `hir::render` is its debug text; BIRD is reserved.**
 
+Constant declarations carry whether the source supplied a type annotation.
+BEAST records omission with an optional `:inferred` marker. Records
+without that marker retain their stored type. When a compile-time binding
+resolves an unannotated initializer to a string literal, the frontend
+supplies the string type before lowering HIR.
+
 ## 5. Plugin system intended shape (verified)
 
 - 11 stages: `PreLex, Parsed, Resolved, Typed, Normalized, Verified,

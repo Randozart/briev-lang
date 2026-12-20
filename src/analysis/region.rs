@@ -2581,6 +2581,7 @@ mod tests {
     fn test_constant_interval() {
         let program = mk_program(vec![TopLevel::Constant(Constant {
             name: "total".to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: int(100),
             section: None,
@@ -2607,6 +2608,7 @@ mod tests {
     fn make_const(name: &str, val: i64) -> TopLevel {
         TopLevel::Constant(Constant {
             name: name.to_string(),
+            ty_explicit: true,
             ty: Type::int(),
             expr: int(val),
             section: None,

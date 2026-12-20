@@ -16,7 +16,7 @@
 //! Undo: move these functions back into src/compile.rs and drop this
 //! module.
 
-use crate::ast::{Expr, StageKind, TopLevel};
+use crate::ast::{Expr, StageKind, TopLevel, Type};
 pub use crate::backend::llvm::TrgUnresolvedAction;
 use crate::lexer::Token;
 use crate::plugin::PluginManager;
@@ -640,19 +640,28 @@ pub fn enforce_module_config(items: &mut Vec<TopLevel>) -> Result<(), String> {
     Ok(())
 }
 
-pub fn resolve_comptime_refs(
-    pm: &PluginManager,
-    program: &mut Vec<TopLevel>,
-) -> Result<(), String> {
+fn resolve_constant(pm: &PluginManager, c: &mut crate::ast::Constant) -> Result<(), String> {
+    if let Expr::Identifier(name) = &c.expr {
+        if let Some((val, _)) = pm.comptime_vars.get(name) {
+            c.expr = nav_value_to_expr(val)?;
+        }
+    }
+    // 2026-12-20 (#330): a compile-time binding can reveal a quoted
+    // initializer. Resolve its type here so HIR and LLVM agree.
+    if !c.ty_explicit && matches!(c.expr, Expr::Quoted(_)) {
+        c.ty = Type::string();
+    }
+    Ok(())
+}
+
+pub fn resolve_comptime_refs(pm: &PluginManager, program: &mut [TopLevel]) -> Result<(), String> {
     for item in program.iter_mut() {
         match item {
-            TopLevel::Constant(c) => {
-                if let Expr::Identifier(name) = &c.expr {
-                    if let Some((val, _)) = pm.comptime_vars.get(name) {
-                        c.expr = nav_value_to_expr(val)?;
-                    }
-                }
+            TopLevel::Constant(c) => resolve_constant(pm, c)?,
+            TopLevel::Export(export) => {
+                resolve_comptime_refs(pm, std::slice::from_mut(export.inner.as_mut()))?;
             }
+            TopLevel::TypeDef(def) => resolve_comptime_refs(pm, &mut def.body.members)?,
             TopLevel::Trigger(trg) => {
                 if let Expr::Identifier(name) = &trg.instance {
                     if let Some((val, _)) = pm.comptime_vars.get(name) {

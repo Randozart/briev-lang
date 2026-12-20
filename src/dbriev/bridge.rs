@@ -100,6 +100,7 @@ pub fn document_to_program_flags(
         let ty = ast::Type::Custom(name.to_string());
         items.push(ast::TopLevel::Constant(ast::Constant {
             name: name.to_string(),
+            ty_explicit: true,
             ty,
             expr: value,
             section: None,
@@ -161,12 +162,7 @@ fn flatten_peripheral_constants(doc: &DbrievDocument) -> Vec<ast::TopLevel> {
             };
 
             // Emit base constant
-            result.push(ast::TopLevel::Constant(ast::Constant {
-                name: format!("{}_base", key),
-                ty: ast::Type::int(),
-                expr: ast::Expr::Decimal(base.try_into().unwrap()),
-                section: None,
-            }));
+            result.push(peripheral_address_constant(format!("{}_base", key), base));
 
             // Emit end constant (base + size) if size is known
             if let Some(sz) = size_idx
@@ -175,12 +171,10 @@ fn flatten_peripheral_constants(doc: &DbrievDocument) -> Vec<ast::TopLevel> {
                     DataField::Named(_, v) | DataField::Positional(v) => data_value_as_u64(v),
                 })
             {
-                result.push(ast::TopLevel::Constant(ast::Constant {
-                    name: format!("{}_end", key),
-                    ty: ast::Type::int(),
-                    expr: ast::Expr::Decimal((base + sz).try_into().unwrap()),
-                    section: None,
-                }));
+                result.push(peripheral_address_constant(
+                    format!("{}_end", key),
+                    base + sz,
+                ));
             }
 
             // Emit register offset constants
@@ -211,18 +205,23 @@ fn flatten_peripheral_constants(doc: &DbrievDocument) -> Vec<ast::TopLevel> {
                         fname.as_str()
                     };
                     let const_name = format!("{}_{}", key, stem);
-                    result.push(ast::TopLevel::Constant(ast::Constant {
-                        name: const_name,
-                        ty: ast::Type::int(),
-                        expr: ast::Expr::Decimal((base + off).try_into().unwrap()),
-                        section: None,
-                    }));
+                    result.push(peripheral_address_constant(const_name, base + off));
                 }
             }
         }
     }
 
     result
+}
+
+fn peripheral_address_constant(name: String, address: u64) -> ast::TopLevel {
+    ast::TopLevel::Constant(ast::Constant {
+        name,
+        ty_explicit: true,
+        ty: ast::Type::int(),
+        expr: ast::Expr::Decimal(address.try_into().unwrap()),
+        section: None,
+    })
 }
 
 /// Convert a schema into a StructDefinition

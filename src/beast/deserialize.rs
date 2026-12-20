@@ -516,6 +516,7 @@ fn parse_constant(parts: &[SExpr]) -> Result<TopLevel, String> {
     let expr = parse_expr(&parts[3])?;
     Ok(TopLevel::Constant(Constant {
         name,
+        ty_explicit: tag(parts, 4).ok() != Some(":inferred"),
         ty,
         expr,
         section: None,

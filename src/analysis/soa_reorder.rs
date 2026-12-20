@@ -307,6 +307,7 @@ mod tests {
     fn test_no_float_fields_returns_original() {
         let items = vec![TopLevel::Constant(crate::ast::top::Constant {
             name: "pi".to_string(),
+            ty_explicit: true,
             ty: Type::float(),
             expr: Expr::Float(3.14),
             section: None,

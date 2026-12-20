@@ -819,18 +819,21 @@ mod tests {
 
         let items = vec![
             TopLevel::Constant(crate::ast::Constant {
+                ty_explicit: true,
                 name: "M".into(),
                 expr: num(m),
                 ty: Type::Custom("Int".into()),
                 section: None,
             }),
             TopLevel::Constant(crate::ast::Constant {
+                ty_explicit: true,
                 name: "N".into(),
                 expr: num(n),
                 ty: Type::Custom("Int".into()),
                 section: None,
             }),
             TopLevel::Constant(crate::ast::Constant {
+                ty_explicit: true,
                 name: "K".into(),
                 expr: num(k),
                 ty: Type::Custom("Int".into()),

@@ -1,0 +1,17 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+
+const Greeting = "hello";
+$const suffix_input = "world";
+const Suffix = suffix_input;
+const Count = 2 * 3;
+
+node entry [beginprogram][true] {
+    let greeting: String = Greeting;
+    let suffix: String = Suffix;
+    println!(greeting);
+    println!(suffix);
+    println!(Count);
+    endprogram;
+}

@@ -225,6 +225,7 @@ mod tests {
         let bx0 = state_let("bx0", "bx", 0, 0, Expr::Decimal(1));
         let count = TopLevel::Constant(crate::ast::Constant {
             name: "count".to_string(),
+            ty_explicit: true,
             ty: crate::ast::Type::int(),
             expr: Expr::Decimal(0),
             section: None,

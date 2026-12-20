@@ -275,6 +275,7 @@ mod tests {
         let items = vec![
             TopLevel::Constant(crate::ast::top::Constant {
                 name: "W".into(),
+                ty_explicit: true,
                 ty: Type::int(),
                 expr: Expr::Decimal(64),
                 section: None,

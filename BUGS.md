@@ -1,3 +1,12 @@
+## 2026-12-20 — unannotated top-level string constants emitted invalid LLVM (#330)
+
+The parser filled in `Int` whenever a constant omitted its annotation.
+Consequently, a quoted initializer emitted a string pointer into an integer
+global. The same problem occurred when a compile-time binding supplied the
+literal. The frontend now retains whether the type was supplied and assigns
+the string type when it sees the resolved initializer, before HIR lowering.
+The regression checks both initializer forms and an integer formula.
+
 ## 2026-12-20 — nested struct-field foreach collection panicked on wasm RBV (#327)
 
 A `foreach` over a list reached through a chained field access

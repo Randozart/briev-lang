@@ -365,18 +365,21 @@ mod tests {
             field("p20"),
             TopLevel::Constant(crate::ast::Constant {
                 name: "a00".into(),
+                ty_explicit: true,
                 ty: Type::Custom("Float".into()),
                 expr: float_expr(1.0),
                 section: None,
             }),
             TopLevel::Constant(crate::ast::Constant {
                 name: "a01".into(),
+                ty_explicit: true,
                 ty: Type::Custom("Float".into()),
                 expr: float_expr(0.01),
                 section: None,
             }),
             TopLevel::Constant(crate::ast::Constant {
                 name: "a02".into(),
+                ty_explicit: true,
                 ty: Type::Custom("Float".into()),
                 expr: float_expr(0.0),
                 section: None,

@@ -42,6 +42,14 @@ pub fn format_program(items: &[TopLevel]) -> String {
     out
 }
 
+fn format_constant(out: &mut String, c: &Constant) {
+    let _ = write!(out, "const {}", c.name);
+    if c.ty_explicit {
+        let _ = write!(out, ": {}", c.ty);
+    }
+    let _ = write!(out, " = {};", c.expr);
+}
+
 fn indent(out: &mut String, level: usize) {
     for _ in 0..level {
         out.push_str("    ");
@@ -68,7 +76,7 @@ fn format_item_into(item: &TopLevel, out: &mut String, level: usize) {
         }
         TopLevel::Constant(c) => {
             indent(out, level);
-            let _ = write!(out, "const {}: {} = {};", c.name, c.ty, c.expr);
+            format_constant(out, c);
         }
         TopLevel::StateDecl(s) => {
             indent(out, level);

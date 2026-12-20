@@ -34,6 +34,7 @@ fn trigger(name: &str) -> TopLevel {
 fn constant(name: &str, value: i64) -> TopLevel {
     TopLevel::Constant(Constant {
         name: name.to_string(),
+        ty_explicit: true,
         ty: Type::int(),
         expr: int(value),
         section: None,
