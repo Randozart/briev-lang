@@ -20,7 +20,7 @@ async node compute [i < 32][i == 32] {
     let acc: Float32 = 0.0;
     foreach j in 0..2 {
         foreach k in 0..2 {
-            let at: Int = match k { 0 => i, _ => (i + 32) };
+            let at: Int = match k { 0 => i, _ => match k { 1 => (i + 32), _ => i } };
             let idx: Int = keys[at] as Int;
             acc = acc + weights[idx];
         };
@@ -54,6 +54,11 @@ endprogram 0;"#;
         dir.path(),
         &["build", "select.abv", "--out", "standalone"],
     ));
+    successful(run_in(
+        dir.path(),
+        &["build", "select.abv", "--backend", "ptx", "--out", "ptx"],
+    ));
+    assert!(dir.path().join("ptx/select.ptx").metadata().unwrap().len() > 0);
     successful(run_in(dir.path(), &["check", "host.bv"]));
 
     let runner = std::fs::read_to_string(dir.path().join("standalone/select_runner.c")).unwrap();
@@ -69,6 +74,31 @@ endprogram 0;"#;
     let invalid = host.replace("upload_keys", "upload_output");
     std::fs::write(dir.path().join("invalid_host.bv"), invalid).expect("write invalid host");
     import_rejected(dir.path(), "check", "invalid_host.bv", "upload_output");
+
+    for overflow in [
+        device.replace("0 => i, _", "4294967296 => i, _"),
+        device.replace("match k { 0 => i, _", "match 4294967296 { 0 => i, _"),
+    ] {
+        std::fs::write(dir.path().join("overflow.abv"), overflow).expect("write overflow");
+        let overflowed = run_in(
+            dir.path(),
+            &[
+                "build",
+                "overflow.abv",
+                "--backend",
+                "ptx",
+                "--out",
+                "overflow",
+            ],
+        );
+        assert!(
+            !overflowed.status.success(),
+            "out-of-u32 literal reported success"
+        );
+        let stderr = String::from_utf8_lossy(&overflowed.stderr);
+        assert!(stderr.contains("4294967295"), "{stderr}");
+        assert!(!dir.path().join("overflow/overflow.ptx").exists());
+    }
 
     let unsupported = device.replace("0 => i, _", "0 => i, 1 => i + 32, _");
     std::fs::write(dir.path().join("select.abv"), unsupported).unwrap();
@@ -436,10 +466,8 @@ fn link_reports_a_missing_runner() {
     let project = tempfile::tempdir().expect("create project");
     let result = run_in(project.path(), &["link", "missing_runner.c"]);
     assert!(!result.status.success());
-    assert!(
-        String::from_utf8_lossy(&result.stderr)
-            .contains("cannot locate GPU runner 'missing_runner.c'")
-    );
+    assert!(String::from_utf8_lossy(&result.stderr)
+        .contains("cannot locate GPU runner 'missing_runner.c'"));
 }
 
 #[test]
@@ -1335,11 +1363,9 @@ endprogram 0;
         .map(|entry| entry.path())
         .find(|path| path.to_string_lossy().ends_with(".abv-import.c"))
         .expect("generated accelerated bridge");
-    assert!(
-        std::fs::read_to_string(bridge)
-            .unwrap()
-            .contains("BRIEV_ABV_U8")
-    );
+    assert!(std::fs::read_to_string(bridge)
+        .unwrap()
+        .contains("BRIEV_ABV_U8"));
 }
 
 // 2026-12-18 (#281): byte arithmetic must keep its declared width and

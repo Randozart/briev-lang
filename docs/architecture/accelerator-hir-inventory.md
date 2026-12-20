@@ -94,3 +94,12 @@ The remaining duplication is the eligibility and buffer walk in AST and
 HIR. Keep the parity assertion until the host partition, device partition
 and port consumers can all take the same checked HIR facts. PTX support
 for integer remainder is independent of this Vulkan path.
+
+### PTX index selection (2026-12-20)
+
+The general PTX index emitter now consumes the same unguarded two-arm
+decimal/default selection. It evaluates the index once and branches before
+lowering either arm, so a load in the unselected arm does not execute.
+Literal patterns and constant scrutinees must fit the u32 index register. Predicates and labels come from
+the enclosing kernel's allocators, including for nested selections. This
+does not extend the floating-point match or integer remainder surface.

@@ -2552,6 +2552,7 @@ impl<'a> Gen<'a> {
                 body.push_str(&format!("    mov.u32 {}, {};\n", out, sel));
                 Ok(())
             }
+            Expr::Match(scrutinee, arms) => self.emit_index_match(scrutinee, arms, out, decl, body),
             Expr::BinaryOp(kind, l, r) => {
                 let lr = self.fresh_r();
                 let rr = self.fresh_r();
@@ -2591,6 +2592,77 @@ impl<'a> Gen<'a> {
                 other
             )),
         }
+    }
+
+    fn emit_index_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[crate::ast::MatchArm],
+        out: &str,
+        decl: &mut String,
+        body: &mut String,
+    ) -> Result<(), String> {
+        let [literal_arm, fallback_arm] = arms else {
+            return Err(
+                "ptx general: integer match in index requires exactly two arms (literal, wildcard)"
+                    .to_string(),
+            );
+        };
+        if literal_arm.guard.is_some() || fallback_arm.guard.is_some() {
+            return Err("ptx general: guards are not supported in integer match index".to_string());
+        }
+        let literal = match &literal_arm.pattern {
+            crate::ast::Pattern::Literal(Expr::Decimal(n)) => *n,
+            _ => {
+                return Err(
+                    "ptx general: integer match in index requires a literal first arm".to_string(),
+                );
+            }
+        };
+        if !matches!(&fallback_arm.pattern, crate::ast::Pattern::Wildcard) {
+            return Err(
+                "ptx general: integer match in index requires a wildcard second arm".to_string(),
+            );
+        }
+        let checked_u32 = |n| {
+            u32::try_from(n).map_err(|_| {
+                "PTX index match requires a literal between 0 and 4294967295".to_string()
+            })
+        };
+        let literal = checked_u32(literal)?;
+        match scrutinee {
+            Expr::Decimal(n) => {
+                checked_u32(*n)?;
+            }
+            Expr::Identifier(name) if !self.regs.contains_key(name) => {
+                if let Some(Expr::Decimal(n)) = self.consts.get(name) {
+                    checked_u32(*n)?;
+                }
+            }
+            _ => {}
+        }
+        // 2026-12-20: branch before either arm so indexed loads stay lazy.
+        // Retire when structured selections are shared across device backends.
+        let scrut = self.fresh_r();
+        decl.push_str(&format!("    .reg .u32 {};\n", scrut));
+        self.emit_index(scrutinee, &scrut, decl, body)?;
+        let label = self.label;
+        self.label += 1;
+        let pred = self.fresh_p();
+        decl.push_str(&format!("    .reg .pred {};\n", pred));
+        body.push_str(&format!(
+            "    setp.eq.u32 {}, {}, 0x{:08x};\n",
+            pred, scrut, literal
+        ));
+        let then_label = format!("L{}_then", label);
+        let end_label = format!("L{}_end", label);
+        body.push_str(&format!("    @{} bra {};\n", pred, then_label));
+        self.emit_index(&fallback_arm.body, out, decl, body)?;
+        body.push_str(&format!("    bra {};\n", end_label));
+        body.push_str(&format!("{}:\n", then_label));
+        self.emit_index(&literal_arm.body, out, decl, body)?;
+        body.push_str(&format!("{}:\n", end_label));
+        Ok(())
     }
 
     /// Lower `expr` into the f32 register `out`.
@@ -7608,10 +7680,10 @@ pub fn emit_deferred_combine_ptx(
     let out_off = off(out_buf)?;
     let stride = 2 + dim;
     let log2e = "0f3FB8AA3B"; // 1.4426950408889634
-    // 2026-10-01 (split device-validation): derived via `f32_imm` — the
-    // hand-written "0ff800000" was one hex nibble short of `-inf`
-    // (`0fFF800000`), a PTX parse error the CUDA lane died on. Immediates
-    // are never hand-typed; `assert_ptx_well_formed` pins the digit count.
+                              // 2026-10-01 (split device-validation): derived via `f32_imm` — the
+                              // hand-written "0ff800000" was one hex nibble short of `-inf`
+                              // (`0fFF800000`), a PTX parse error the CUDA lane died on. Immediates
+                              // are never hand-typed; `assert_ptx_well_formed` pins the digit count.
     let neg_inf = f32_imm(f32::NEG_INFINITY);
     let mut out = String::new();
     out.push_str(".version 8.0\n.target sm_86\n.address_size 64\n");

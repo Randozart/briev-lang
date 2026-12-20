@@ -20816,3 +20816,11 @@ kernel while leaving a write of the initial accumulator. Standalone and
 imported builds both lost input flags. The regression checks projection,
 a rejected transfer direction and an unsupported loop. See the
 [accelerator inventory](docs/architecture/accelerator-hir-inventory.md).
+
+## 2026-12-20 — PTX integer selection after #334
+
+The general PTX path rejected a two-arm integer match inside a nested
+accumulator even when the frontend had admitted the selection and Vulkan
+could execute it. The index emitter now branches on a single evaluation
+and rejects a literal outside the index width. The upload contract test
+exercises nested choices and overflow on both sides of the comparison.
