@@ -31,10 +31,10 @@ start:
     add r5, r5, r4
     add r6, r1, 0
     add r6, r6, r4
-site ptx =>
+targ ptx =>
     ld.global.f32 %fs1, [%rd6]
     st.global.f32 [%rd5], %fs1
-end site
+end targ
 done:
     ret
 }

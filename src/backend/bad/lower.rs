@@ -990,7 +990,7 @@ impl<'a> Lowerer<'a> {
             targets.sort();
             targets.dedup();
             return Err(format!(
-                "site (line {}) has no `{} =>` row and no default - the site lowers only \
+                "target block (line {}) has no `{} =>` row and no default - the block lowers only \
                  on: {} - add a `{} =>` row or a default row",
                 site.span.line,
                 self.family,
@@ -1320,7 +1320,7 @@ impl<'a> Lowerer<'a> {
 
         // 2. Universal core lowering. (The attached-exception step was
         // retired 2026-10-01 — plan `2026-10-01-bad-site-blocks.md`;
-        // target dispatch now lives in `site` blocks and branch defns.)
+        // target dispatch now lives in `targ` blocks and branch defns.)
         self.check_call_shape(instr)?;
 
         let lowering = match self.isa.lookup(&instr.mnemonic, &self.family).cloned() {
@@ -1523,7 +1523,7 @@ impl<'a> Lowerer<'a> {
             targets.sort();
             targets.dedup();
             return Err(format!(
-                "site (line {}) has no `{} =>` row and no default - the site lowers only \
+                "target block (line {}) has no `{} =>` row and no default - the block lowers only \
                  on: {} - add a `{} =>` row or a default row",
                 site.span.line,
                 self.family,

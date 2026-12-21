@@ -38,17 +38,17 @@ _start:
     mov r5, 0
     syscall
 
-// Site: exactly one row lowers per family — the matching `target =>`
+// Target block: exactly one row lowers per family — the matching `target =>`
 // row, else the default (leading bare lines; `default =>` is the
 // explicit spelling). No default row = no fallback: an unmatched family
 // is a loud capability error.
-// Both rows return r0 + r1 in r0. This site has a result-only contract.
+// Both rows return r0 + r1 in r0. This block has a result-only contract.
 // A caller that observes arithmetic flags needs a different row.
 opt_add: [r0 valid]
-    site
-    add r0, r0, r1
-    x86_64 => leaq (r0,r1), r0
-    end site
+    targ {
+        add r0, r0, r1
+        x86_64 => leaq (r0,r1), r0
+    }
     ret
 
 // Branch defn: default row = universal core syntax; rows are inlined as-is.
@@ -67,9 +67,9 @@ msg: .asciz "hello from .bad\n"
 |---|---|
 | `mnemonic operands` | instruction — belongs to nearest preceding label/defn |
 | `mnemonic a, b; mnemonic c` | `;` is the universal instruction separator — any instruction line is a sequence (label bodies, defn bodies, branch rows, exception rows, `.bv` bad bodies alike) |
-| `target => instr; instr` | target row — inside a `site` block or a branch defn (2026-10-01: the attached-exception form was retired; `target =>` after an instruction is a parse error pointing at `site`) |
-| `default => ...` | default row (universal core syntax) — in a site or a branch defn |
-| `site` ... `end site` | anonymous branch site — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Sites) |
+| `target => instr; instr` | target row — inside a `targ` block or a branch defn (2026-10-01: the attached-exception form was retired; `target =>` after an instruction is a parse error pointing at `targ`) |
+| `default => ...` | default row (universal core syntax) — in a target block or a branch defn |
+| `targ` ... `end targ` or `targ { … }` | target block — exactly one row lowers per family: the matching target row, else the default; leading bare lines are the default row; no default = loud capability error on unmatched families (see Target blocks) |
 | `name: [c] [c]` | code label — contract groups are POSITIONAL: one group = postcondition, two groups = pre then post. No `pre:`/`post:` keywords (see Contracts). Bare labels remain global for compatibility. |
 | `local name:` | dot-free local label — scoped to the enclosing global label (or the enclosing defn expansion). References are plain names (`jmp name`); the compiler emits a hygienic symbol. `.name:` remains the legacy explicit local form. |
 | `bootstrap Name { … }` | authored machine entry — emits `global Name` + `Name:` + body; exactly one per image |
@@ -125,9 +125,14 @@ _start:
 - There is no Rust/config verb table: verbs are data in `engine.bad`, so
   adding one is editing stdlib, never the compiler.
 
-## Sites — anonymous target dispatch (2026-10-01)
+## Target blocks
 
-Plan: `docs/plans/2026-10-01-bad-site-blocks.md`. A `site` is the
+Use `targ {` and close with `}` on its own line, or use `targ` and
+`end targ`. The latter can open directly with a row, as in `targ ptx =>`.
+Replace old `site … end site` pairs with `targ … end targ`. Mixing
+delimiters is an error. See SPEC §20.1.
+
+A target block is the
 branch-defn switch without the defn ceremony: exactly one row lowers
 per family — the matching `target =>` row, else the default row. The
 default row re-enters the core pipeline (contracts, register checks,
@@ -136,26 +141,26 @@ ISA rows — validated like ordinary code); target rows are raw
 
 - Rows dispatch by header in any order. Leading bare instruction lines
   are the default row; `default =>` is the explicit spelling; duplicate
-  rows and nested sites are loud errors.
+  rows and nested target blocks are loud errors.
 - **No default row = no fallback, loudly**: on a family with no row the
   compile fails naming the family and the available targets — the
   use-site capability doctrine. A ptx-only sequence (e.g. f32 global
   access) has no portable lowering to write, and omission says so.
 - Legal in label bodies and defn sequence bodies (defn-param bindings
-  flow into site rows). Not in branch-defn rows (those are raw text);
-  sites do not nest; contract lines inside sites are a v1 error.
+  flow into target rows). Not in branch-defn rows (those are raw text);
+  target blocks do not nest. Contract lines inside them are invalid.
 - The attached-exception syntax this replaces is GONE: `target =>`
-  after an instruction parses as an error with a pointer to `site`.
+  after an instruction parses as an error with a pointer to `targ`.
   The old form anchored backwards on the nearest preceding instruction
   — invisible coupling, and a second same-target row on the same anchor
   was silently dead.
 
-## Sites vs raw blocks vs branch defns vs data rows
+## Target blocks vs raw blocks vs branch defns vs data rows
 
 | Need | Form |
 |---|---|
 | One reusable sequence, portable with per-target overrides | branch defn (named, parameterized) |
-| Inline per-target dispatch at one point | `site` |
+| Inline per-target dispatch at one point | `targ` |
 | A whole verbatim section for one target (top level), optionally callable | `raw <target> [name] ... end raw` |
 | A reusable op that exists on ONE family | a data row in `bad-isa.dbvl` with only that family's field (loud capability error elsewhere) |
 
@@ -470,7 +475,7 @@ div:  "3"; …; "roles d1,u2,u3"; "clobbers r0, r1, r2";
   checked; constant folding lands with the comptime pass.
 - `[frame: N]` also tracks direct `sub sp, sp, imm` / `add sp, sp, imm`
   displacement, not only push/pop discipline.
-- A selected portable default site row participates in both body checks
+- A selected portable default target row participates in both body checks
   at its emitted position.
   A selected raw target row leaves frame and register preservation
   unproven because its stack and register effects are unknown.
@@ -838,10 +843,10 @@ start:
     mul r4, r2, 4
     add r5, r1, 4144        // res base + i*4
     add r6, r1, 0          // a base + i*4
-site ptx =>
+targ ptx =>
     ld.global.f32 %fs1, [%rd6]
     st.global.f32 [%rd5], %fs1
-end site
+end targ
 done:
     ret
 }
@@ -869,6 +874,6 @@ done:
   (defaults 64 / 0); the bridge carries them into the kernel desc.
 - Portable core ops are `bad-isa.dbvl` `ptx:` data rows (D26: adding a
   primitive is a data row); anything beyond is a `ptx =>` row inside a
-  `site ... end site` block — the raw escape, author owns fallout.
-  Sites need no default row: a ptx-only site is a loud capability
+  `targ ... end targ` block — the raw escape, author owns fallout.
+  Target blocks need no default row: a ptx-only block is a loud capability
   error on every other family, which is the point.

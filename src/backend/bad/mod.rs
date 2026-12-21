@@ -473,8 +473,8 @@ mod tests {
     #[test]
     fn ptx_kernel_lowers_core_ops_abi_and_exceptions() {
         let k = kernel(
-            "start:\n    mov r2, 8\n    rdtid r3\n    add r2, r2, r3\n    site\n    \
-             ptx => mul.lo.u64 %rd2, %rd2, 4\n    end site\n    store r2, r1\n    jmp start\n",
+            "start:\n    mov r2, 8\n    rdtid r3\n    add r2, r2, r3\n    targ\n    \
+             ptx => mul.lo.u64 %rd2, %rd2, 4\n    end targ\n    store r2, r1\n    jmp start\n",
         );
         let x = &k.ptx_text;
         assert!(
@@ -893,8 +893,8 @@ mod tests {
 
     #[test]
     fn raw_clobbers_check_the_selected_portable_site_row() {
-        let src = "_start:\n    raw clobbers r3 {\n        site\n        mov r1, 42\n\
-                   x86_64 => nop\n        end site\n    }\n    halt\n";
+        let src = "_start:\n    raw clobbers r3 {\n        targ\n        mov r1, 42\n\
+                   x86_64 => nop\n        end targ\n    }\n    halt\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("nop") && !x86.contains("$42"), "{x86}");
 
@@ -1237,8 +1237,8 @@ mod tests {
         // 2026-10-01 (bad-site-blocks plan): the retired attached
         // exception, rewritten as a site — one row lowers per family,
         // and the default row validates through the core pipeline.
-        let src = "_start:\n    site\n    add r0, r0, 1\n    \
-                   x86_64 => lea r0, [r1 + 1]\n    end site\n    ret\n";
+        let src = "_start:\n    targ\n    add r0, r0, 1\n    \
+                   x86_64 => lea r0, [r1 + 1]\n    end targ\n    ret\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("leal") || x86.contains("lea"), "{}", x86);
         assert!(!x86.contains("addl") && !x86.contains("addq"), "{}", x86);
@@ -1249,7 +1249,7 @@ mod tests {
 
     #[test]
     fn site_without_default_is_a_loud_capability_error() {
-        let src = "_start:\n    site\n    ptx => bar.sync 0\n    end site\n    ret\n";
+        let src = "_start:\n    targ\n    ptx => bar.sync 0\n    end targ\n    ret\n";
         let err = generate(src, "x86_64").unwrap_err();
         assert!(
             err.contains("no `x86_64 =>` row and no default") && err.contains("ptx"),
@@ -1262,7 +1262,7 @@ mod tests {
 
     #[test]
     fn site_inside_a_defn_sequence_lowers_with_param_binding() {
-        let src = "defn poke v\n    site\n    x86_64 => movq $7, v\n    end site\n\n\
+        let src = "defn poke v\n    targ\n    x86_64 => movq $7, v\n    end targ\n\n\
                    _start:\n    poke r2\n";
         let x86 = lower_ok(src, "x86_64");
         assert!(x86.contains("movq $7,"), "{x86}");
@@ -1871,7 +1871,7 @@ mod phase_c_tests {
     #[test]
     fn body_contract_checks_the_selected_site_row() {
         let source =
-            "f: [frame: 0]\n    site\n    nop\n    x86_64 => subq $8, rsp\n    end site\n    ret\n";
+            "f: [frame: 0]\n    targ\n    nop\n    x86_64 => subq $8, rsp\n    end targ\n    ret\n";
         let err = generate(source, "x86_64").expect_err("raw stack effects are unknown");
         assert!(
             err.contains("unproven") && err.contains("unknown register and stack effects"),
@@ -1884,7 +1884,7 @@ mod phase_c_tests {
         assert!(err.contains("stacks up to 16 bytes"), "{err}");
         let balanced = portable
             .replace("[frame: 0]", "[frame: 16]")
-            .replace("    end site\n", "    end site\n    add sp, sp, 16\n");
+            .replace("    end targ\n", "    end targ\n    add sp, sp, 16\n");
         lower_ok(&balanced, "aarch64");
 
         let validity = source.replace("[frame: 0]", "[r0 valid]");

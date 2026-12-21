@@ -5393,10 +5393,46 @@ pairs, and a double-precision FP register class with its own branch
 family — is lowered per target through `config/bad-isa.dbvl`; portable
 registers `r0`-`r15`, `sp`, `pc`, `f0`-`f15` map through
 `config/bad-registers.dbvl` with caller/callee/ro proof properties and
-width tokens (`.w8`/`.w16`/`.w32`). Target-specific optimization is
-expressed as bare `target => ...` exception rows — attached to a single
-instruction, or forming a `defn`'s branch table (`default =>` carries
-the universal core syntax). `defn` bodies are inlined as-is.
+width tokens (`.w8`/`.w16`/`.w32`). A branch `defn` selects a row by target family and inlines it at each call.
+
+#### Target blocks
+
+A target block selects instructions at compile time inside a label or a
+sequence `defn`. The two forms below are equivalent. Execution continues
+with the instruction following the block unless the selected code transfers
+control.
+
+```bad
+double_value:
+    targ
+        default => add r0, r0, r0
+        aarch64 => lsl r0, r0, #1
+    end targ
+    ret
+
+double_again:
+    targ {
+        add r0, r0, r0
+        aarch64 => lsl r0, r0, #1
+    }
+    ret
+```
+
+- Open with `targ` and close with `end targ`, or open with `targ {`
+  and close with `}`. Each closer occupies its own line. The unbraced
+  opener may include the first row header and its instructions, as in
+  `targ aarch64 => nop`. The old `site … end site` spelling is invalid.
+  Opening and closing forms must match.
+- A row begins with `family =>` or `default =>`. Subsequent instruction
+  lines belong to that row until the next header or the closing line.
+  Leading instructions without a header form the default row.
+- Exactly one row is selected. A matching family takes precedence over
+  the default regardless of order. Compilation fails if neither exists.
+  The default uses the portable instruction set and its checks. Family
+  rows contain raw target assembly with register substitution.
+- Empty blocks, duplicate rows (including two defaults), nested target
+  blocks and contract lines inside the block are errors. A family row
+  cannot attach to a preceding instruction outside a block.
 
 `zextb`, `sextb`, `zexth` and `sexth` take a destination and source.
 They zero-extend or sign-extend the low byte (b) or 16-bit halfword (h)
@@ -5429,13 +5465,13 @@ instruction, 2 the whole line, 3 full override of predicted errors.
 Hardware-capability and author-declared-contract failures are NEVER
 ack-able; acknowledged warnings are recorded (never silent) and a named
 warning that never fired is a loud error. **Raw blocks** —
-`raw <target>` ... `end` — emit their lines verbatim (directives like
-`.code32` included, unlike per-line exception rows) for the matching
+`raw <target>` ... `end raw` — emit their lines verbatim (directives like
+`.code32` included, unlike target rows) for the matching
 family and skip them otherwise; the escape hatch for text the portable
 core ISA cannot express (x86 real-mode MBR bodies, 32-bit multiboot
 prologues). `int N` is the BIOS software-interrupt op (`int $N` on
 x86_64; a loud error elsewhere). **Named raw blocks** — `raw <target>
-<name>` ... `end` — emit a callable `<name>:` label only on the matching
+<name>` ... `end raw` — emit a callable `<name>:` label only on the matching
 family, making per-arch boot prologues stdlib data (`std/bad/arch.bad`:
 `uart_init`/`putc` per target); a `.bv` file imports them at top level
 (`import "std/bad/arch.bad"` — recorded, never parsed as Briev) and the

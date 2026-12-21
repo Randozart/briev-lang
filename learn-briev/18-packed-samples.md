@@ -55,3 +55,22 @@ read_byte:
 What is `result`? The first operation makes −1, with every bit set. The next keeps 16 ones and fills the rest with zeros, giving 65535. Change `sextb` to `zextb` and the result becomes 255. This example illustrates intermediate values. It makes no promise about the register holding the result on return.
 
 For the original reading, try a mask of `0xff`. Only the lowest eight bits survive, so the final value is 255. To preserve the negative reading, use a mask with every bit set.
+
+## Try a target block
+
+Double the unpacked sample. Predict which line the compiler will choose
+for x86-64 and which it will choose for AArch64.
+
+```bad
+double_value:
+    targ {
+        add r0, r0, r0
+        aarch64 => lsl r0, r0, #1
+    }
+    ret
+```
+
+On x86-64 the portable default adds the sample to itself. On AArch64
+the selected row shifts it left by one bit. Both turn −1 into −2.
+Only one row runs. Try replacing `targ {` with `targ` and `}` with
+`end targ`. The generated instructions should stay the same.

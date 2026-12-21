@@ -67,7 +67,7 @@ manipulation.
     name (the dual-image merge contract); the derived SPIR-V emission
     keeps the Vulkan lane. Device gate: `benchmarks/bad_ptx_gate.sh`
     — both lanes, exact equality. Target rows inside units are
-    `site ... end site` blocks (the anonymous dispatch form; the
+    `targ ... end targ` blocks (the anonymous dispatch form; the
     attached-exception syntax was retired with it). A `spirv` `.bad`
     family remains future (SSA-id text model vs line-oriented asm).
   - **`Asm#` on GPU lanes: stays OPEN** ("both eventually"): a PTX-only
@@ -157,7 +157,7 @@ gates. The capability table formerly here moved into the dialect reference
    in **each** lane dispatcher that should support it + interpreter arm
    (reference: rule 5) + tests.
 2. **No name?** → a whole-kernel unit: `bad<ptx>` (author owns
-   fallout) — `site <target> =>` rows for target-only text; `Asm#`
+   fallout) — `targ <target> =>` rows for target-only text; `Asm#`
    stays CPU/LLVM (its GPU arm is OPEN, §2).
 3. **Same op, several targets?** → one `asm-lowering.dbvl` data row per
    family (`"ptx:…"`), no Rust.

@@ -32,10 +32,10 @@
       ]
     },
     "colon-attributes": {
-      "comment": "Atoms WITH the leading colon as emitted by src/beast/serialize.rs (:bound :lit :range :async :reactive :ref :single :choice).",
+      "comment": "Atoms WITH the leading colon as emitted by src/beast/serialize.rs (:bound :lit :range :async :reactive :ref :single :choice :inferred).",
       "patterns": [
         {
-          "match": ":(bound|lit|range|async|reactive|ref|single|choice)\\b",
+          "match": ":(bound|lit|range|async|reactive|ref|single|choice|inferred)\\b",
           "name": "keyword.other.attribute.beast"
         }
       ]

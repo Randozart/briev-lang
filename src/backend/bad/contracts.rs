@@ -70,7 +70,7 @@ fn selected_body<'a>(label: &'a BadLabel, family: &str) -> (Vec<&'a BadInstr>, O
                     return (
                         instrs,
                         Some(format!(
-                            "the selected `{family}` site at line {} has unknown register and stack effects",
+                            "the selected `{family}` target row at line {} has unknown register and stack effects",
                             site.span.line
                         )),
                     );
@@ -78,7 +78,7 @@ fn selected_body<'a>(label: &'a BadLabel, family: &str) -> (Vec<&'a BadInstr>, O
                 None => {
                     return (
                         instrs,
-                        Some(format!("no site row is selected for `{family}`")),
+                        Some(format!("no target row is selected for `{family}`")),
                     );
                 }
             },

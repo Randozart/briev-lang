@@ -833,7 +833,7 @@ impl Builder<'_, '_> {
             }
             BadBodyItem::Site(_) => {
                 return Err(
-                    "`site` inside a symbolic body - put the target-dispatch block in a raw \
+                    "`targ` inside a symbolic body - put the target-dispatch block in a raw \
                      label, or use structured control"
                         .to_string(),
                 );
