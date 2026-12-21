@@ -2050,13 +2050,7 @@ fn parse_and_check_with_abv(
     // 2026-08-01 (C4): watchdog contract checks also run on the `check` path
     // (parse_and_check) — `brievc check` must catch trigger/handler violations
     // and missing on-fire handlers the same way `brievc build` does.
-    let watchdog_errors = crate::analysis::watchdog::analyze_dual(&items);
-    if !watchdog_errors.is_empty() {
-        let msgs: Vec<String> = watchdog_errors.iter().map(|e| e.to_string()).collect();
-        return Err(format!("watchdog errors:\n{}", msgs.join("\n")));
-    }
-    crate::analysis::watchdog::check_on_fire_handlers_dual(&items)
-        .map_err(|e| format!("watchdog error:\n{}", e))?;
+    crate::analysis::watchdog::validate_dual(&items)?;
     // Convergence safety: a reactive txn that never advances its own precondition,
     // and which no other txn advances either, would fire forever *by accident*.
     // `unbounded` is the declared answer to that (SPEC 10.9), so the check skips

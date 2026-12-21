@@ -4744,10 +4744,19 @@ defn go() -> Int {
                             field: &str,
                             heap: &mut VirtualHeap,
                             bindings: &mut HashMap<String, Value>| {
+            let mut control_ns = 0u128;
             let mut direct_ns = 0u128;
+            let mut alloc_ns = 0u128;
             let mut eval_ns = 0u128;
+            let mut run_control = || {
+                black_box(product);
+                black_box(field);
+            };
             let mut run_direct = || {
                 black_box(product_field_index(black_box(product), black_box(field)).unwrap());
+            };
+            let mut run_alloc = || {
+                black_box((*product).clone());
             };
             let mut run_eval = || {
                 black_box(
@@ -4756,14 +4765,18 @@ defn go() -> Int {
             };
             for round in 0..ROUNDS {
                 if round % 2 == 0 {
+                    control_ns += elapsed_ns(&mut run_control);
                     direct_ns += elapsed_ns(&mut run_direct);
+                    alloc_ns += elapsed_ns(&mut run_alloc);
                     eval_ns += elapsed_ns(&mut run_eval);
                 } else {
                     eval_ns += elapsed_ns(&mut run_eval);
+                    alloc_ns += elapsed_ns(&mut run_alloc);
                     direct_ns += elapsed_ns(&mut run_direct);
+                    control_ns += elapsed_ns(&mut run_control);
                 }
             }
-            (direct_ns, eval_ns)
+            (control_ns, direct_ns, alloc_ns, eval_ns)
         };
         let mut report = Vec::new();
 
@@ -4793,16 +4806,19 @@ defn go() -> Int {
                     Some(expected_value),
                     "n={field_count} field={field}"
                 );
-                let (direct_ns, eval_ns) =
+                let (control_ns, direct_ns, alloc_ns, eval_ns) =
                     measure_case(&product, &expr, &field, &mut heap, &mut bindings);
-                report.push((field_count, index, direct_ns, eval_ns));
+                report.push((field_count, index, control_ns, direct_ns, alloc_ns, eval_ns));
             });
         }
 
-        for (field_count, index, direct_ns, eval_ns) in report {
+        for (field_count, index, control_ns, direct_ns, alloc_ns, eval_ns) in report {
             eprintln!(
-                "named-field measurement: n={field_count} index={index} runs={} lookup={direct_ns}ns receiver={eval_ns}ns",
-                ROUNDS * ITERS
+                "named-field measurement: n={field_count} index={index} runs={} control={control_ns}ns lookup_raw={direct_ns}ns lookup_net={}ns alloc_raw={alloc_ns}ns alloc_net={}ns eval_raw={eval_ns}ns eval_net={}ns",
+                ROUNDS * ITERS,
+                direct_ns.saturating_sub(control_ns),
+                alloc_ns.saturating_sub(control_ns),
+                eval_ns.saturating_sub(control_ns)
             );
         }
     }

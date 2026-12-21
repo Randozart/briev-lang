@@ -279,3 +279,90 @@ fn same_type_state_receivers_keep_conservative_proofs() {
         );
     }
 }
+
+#[test]
+fn alias_cannot_bypass_same_type_sibling_veto() {
+    let src = r#"
+coll obj Q { data: Ptr<Int>; };
+let good: Q = [0];
+let other: Q = [0];
+node work [beginprogram][true] {
+    ~<- good; good <- 1;
+    let alias: Q = other;
+    alias <- 1;
+    term;
+};
+"#;
+    let items = parse(src);
+    let ast = ast_analyze(&items);
+    assert_eq!(ast, hir_analyze(&lower_program(&items)), "{src}");
+    assert!(!ast.contains(&("work".into(), "Q".into())), "{src}");
+}
+
+#[test]
+fn shadowing_cannot_erase_same_type_sibling_veto() {
+    let src = r#"
+coll obj Q { data: Ptr<Int>; };
+let good: Q = [0];
+let other: Q = [0];
+node work [beginprogram][true] {
+    ~<- good; good <- 1;
+    other <- 1;
+    let other: Q = [0];
+    ~<- other; other <- 1;
+    term;
+};
+"#;
+    let items = parse(src);
+    let ast = ast_analyze(&items);
+    assert_eq!(ast, hir_analyze(&lower_program(&items)), "{src}");
+    assert!(!ast.contains(&("work".into(), "Q".into())), "{src}");
+}
+
+#[test]
+fn pregrow_requires_an_unambiguous_local_name() {
+    for (name, expected) in [("other", None), ("fresh", Some(21))] {
+        let pushes = format!("{name} <- 1;\n").repeat(20);
+        let src = format!(
+            r#"
+coll obj Q {{ data: Ptr<Int>; }};
+coll obj R {{ data: Ptr<Int>; }};
+let other: Q = [0];
+node work [beginprogram][true] {{
+    let {name}: R = [0];
+    {pushes}
+    term;
+}};
+"#
+        );
+        let items = parse(&src);
+        let ast = ast_pregrow(&items);
+        let hir = hir_pregrow(&lower_program(&items));
+        assert_eq!(ast, hir, "{src}");
+        assert_eq!(
+            ast.get(&("work".into(), name.into())).copied(),
+            expected,
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn same_type_veto_is_scoped_to_collection_type() {
+    let src = r#"
+coll obj Q { data: Ptr<Int>; };
+coll obj R { data: Ptr<Int>; };
+let good: Q = [0];
+let bad: R = [0];
+node work [beginprogram][true] {
+    ~<- good; good <- 1;
+    bad <- 1;
+    term;
+};
+"#;
+    let items = parse(src);
+    let ast = ast_analyze(&items);
+    assert_eq!(ast, hir_analyze(&lower_program(&items)), "{src}");
+    assert!(ast.contains(&("work".into(), "Q".into())), "{src}");
+    assert!(!ast.contains(&("work".into(), "R".into())), "{src}");
+}

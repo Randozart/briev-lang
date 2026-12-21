@@ -128,9 +128,17 @@ def parse_results(evidence, suites, run, runner):
 
 def execute(evidence):
     groups = phases(evidence.data["mode"])
-    evidence.data["selection"] = [asdict(suite) for group in groups for suite in group]
+    selected = [suite for group in groups for suite in group]
+    evidence.data["selection"] = [asdict(suite) for suite in selected]
     preflight(evidence)
-    for group in groups:
+    # nextest JSON attributes cases to binaries; Cargo's text listing does not.
+    if evidence.data["runner"] == "nextest":
+        packages = list(dict.fromkeys(suite.package for suite in selected))
+        discovery = [[suite for suite in selected if suite.package == package]
+                     for package in packages]
+    else:
+        discovery = groups
+    for group in discovery:
         found = discover(evidence, group)
         for record in found.values():
             record.update(discovery_runner=evidence.data["runner"], execution_runner=None,

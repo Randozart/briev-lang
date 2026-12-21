@@ -68,6 +68,55 @@ pub fn analyze_dual(items: &[TopLevel]) -> WatchdogResult {
     hir
 }
 
+pub fn validate_dual(items: &[TopLevel]) -> Result<(), String> {
+    let ast_errors = analyze(items);
+    if !crate::backend::hir_emit_enabled() {
+        return finish_validation(ast_errors, || check_on_fire_handlers(items));
+    }
+    let program = crate::hir::lower_program(items);
+    let hir_errors = crate::hir::watchdog::analyze(&program);
+    debug_assert_eq!(hir_errors, ast_errors, "HIR/AST watchdog drift");
+    finish_validation(hir_errors, || {
+        let ast = check_on_fire_handlers(items);
+        let hir = crate::hir::watchdog::check_on_fire_handlers(&program);
+        debug_assert_eq!(hir, ast, "HIR/AST on-fire parity drift");
+        hir
+    })
+}
+
+fn finish_validation(
+    errors: WatchdogResult,
+    check_on_fire: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if !errors.is_empty() {
+        let msgs: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+        return Err(format!("watchdog errors:\n{}", msgs.join("\n")));
+    }
+    check_on_fire().map_err(|e| format!("watchdog error:\n{e}"))
+}
+
+#[cfg(test)]
+mod validate_dual_tests {
+    use super::*;
+
+    #[test]
+    fn combined_validation_preserves_priority_and_error_strings() {
+        let errors = vec![WatchdogError::UnknownTrigger("t".into(), "x".into())];
+        let first = finish_validation(errors, || panic!("on-fire check must not run"));
+        assert_eq!(
+            first.unwrap_err(),
+            "watchdog errors:\nWatchdog in 't': @x is not a declared frgn trg"
+        );
+        let second = finish_validation(Vec::new(), || {
+            Err("watchdog in 't': on-fire handler 'h' is not a declared txn/defn/node".into())
+        });
+        assert_eq!(
+            second.unwrap_err(),
+            "watchdog error:\nwatchdog in 't': on-fire handler 'h' is not a declared txn/defn/node"
+        );
+    }
+}
+
 pub fn analyze(items: &[TopLevel]) -> WatchdogResult {
     let trigger_names: HashSet<String> = items
         .iter()

@@ -302,7 +302,13 @@ fn subst_expr(
     }
     match &mut e.kind {
         HirExprKind::Call { .. } => subst_call_like(e, subst, renames, ids),
-        HirExprKind::Binary { left, right, .. } => {
+        HirExprKind::Binary { left, right, .. }
+        | HirExprKind::Index(left, right)
+        | HirExprKind::Range {
+            start: left,
+            end: right,
+            ..
+        } => {
             subst_expr(left, subst, renames, ids);
             subst_expr(right, subst, renames, ids);
         }
@@ -311,8 +317,10 @@ fn subst_expr(
         | HirExprKind::AddrOf(inner)
         | HirExprKind::Consume(inner)
         | HirExprKind::Await(inner) => subst_expr(inner, subst, renames, ids),
-        HirExprKind::Cast { inner, to, .. } => {
+        HirExprKind::Cast { inner, to, via } => {
             *to = substitute_type(to, subst);
+            // 2026-12-21: endpoints changed. Recompute routes during reannotation.
+            *via = None;
             subst_expr(inner, subst, renames, ids);
         }
         HirExprKind::IsType { inner, ty } => {
@@ -322,10 +330,6 @@ fn subst_expr(
         HirExprKind::Field { receiver, .. } => subst_expr(receiver, subst, renames, ids),
         HirExprKind::MethodCall { .. } => subst_call_like(e, subst, renames, ids),
         HirExprKind::Reflect { receiver, .. } => subst_expr(receiver, subst, renames, ids),
-        HirExprKind::Index(a, b) => {
-            subst_expr(a, subst, renames, ids);
-            subst_expr(b, subst, renames, ids);
-        }
         HirExprKind::Slice {
             array,
             start,
@@ -337,13 +341,11 @@ fn subst_expr(
                 subst_expr(opt, subst, renames, ids);
             }
         }
-        HirExprKind::Range { start, end, .. } => {
-            subst_expr(start, subst, renames, ids);
-            subst_expr(end, subst, renames, ids);
-        }
-        HirExprKind::Spawn { args, .. } => {
-            for a in args {
-                subst_expr(a, subst, renames, ids);
+        HirExprKind::Spawn { args: items, .. }
+        | HirExprKind::Tuple(items)
+        | HirExprKind::List(items) => {
+            for i in items {
+                subst_expr(i, subst, renames, ids);
             }
         }
         HirExprKind::If {
@@ -358,11 +360,6 @@ fn subst_expr(
             }
         }
         HirExprKind::Lambda { body, .. } => subst_expr(body, subst, renames, ids),
-        HirExprKind::Tuple(items) | HirExprKind::List(items) => {
-            for i in items {
-                subst_expr(i, subst, renames, ids);
-            }
-        }
         HirExprKind::StructLiteral { fields, .. } => {
             for (_, e) in fields {
                 subst_expr(e, subst, renames, ids);
@@ -391,5 +388,76 @@ fn subst_expr(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_generic_specialization_substitutes_both_cast_type_positions() {
+        let mut ids = IdSupply::default();
+        let mut expr = HirExpr {
+            id: ids.node(),
+            span: None,
+            ty: Some(Type::Custom("T".into())),
+            kind: HirExprKind::Cast {
+                inner: Box::new(HirExpr {
+                    id: ids.node(),
+                    span: None,
+                    ty: Some(Type::Custom("T".into())),
+                    kind: HirExprKind::Identifier("x".into()),
+                }),
+                to: Type::Custom("T".into()),
+                via: None,
+            },
+        };
+        let mut subst = HashMap::new();
+        subst.insert("T".to_string(), Type::int());
+
+        subst_expr(&mut expr, &subst, &HashMap::new(), &mut ids);
+
+        assert_eq!(expr.ty, Some(Type::int()));
+        let HirExprKind::Cast { inner, to, .. } = &expr.kind else {
+            panic!("cast expression expected");
+        };
+        assert_eq!(to, &Type::int());
+        assert_eq!(inner.ty, Some(Type::int()));
+    }
+
+    #[test]
+    fn unbound_owner_keeps_its_type_without_a_stale_route() {
+        let mut ids = IdSupply::default();
+        let mut expr = HirExpr {
+            id: ids.node(),
+            span: None,
+            ty: Some(Type::Custom("K".into())),
+            kind: HirExprKind::Cast {
+                inner: Box::new(HirExpr {
+                    id: ids.node(),
+                    span: None,
+                    ty: Some(Type::Custom("T".into())),
+                    kind: HirExprKind::Identifier("x".into()),
+                }),
+                to: Type::Custom("K".into()),
+                via: Some(Vec::new()),
+            },
+        };
+        let mut subst = HashMap::new();
+        subst.insert("T".to_string(), Type::int());
+
+        subst_expr(&mut expr, &subst, &HashMap::new(), &mut ids);
+
+        assert_eq!(expr.ty, Some(Type::Custom("K".into())));
+        let HirExprKind::Cast { inner, to, via } = &expr.kind else {
+            panic!("cast expression expected");
+        };
+        assert_eq!(to, &Type::Custom("K".into()));
+        assert_eq!(inner.ty, Some(Type::int()));
+        assert!(
+            via.is_none(),
+            "deferred owner generic must not resolve a cast route"
+        );
     }
 }

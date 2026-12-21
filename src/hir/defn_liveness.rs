@@ -109,6 +109,60 @@ impl<'a> Builder<'a> {
             }
             self.expand_callable(&name, &mut queue);
         }
+        #[cfg(debug_assertions)]
+        self.debug_verify_live();
+    }
+
+    #[cfg(debug_assertions)]
+    fn debug_verify_live(&self) {
+        if self.keep_all {
+            return;
+        }
+        for root in &self.roots {
+            debug_assert!(
+                self.live.contains(root),
+                "live closure is missing root `{root}`"
+            );
+        }
+        for name in &self.live {
+            self.debug_verify_body(name);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn debug_verify_body(&self, name: &str) {
+        let mut check_call = |expr: &HirExpr| {
+            let HirExprKind::Call { callee, .. } = &expr.kind else {
+                return;
+            };
+            if !self.defns.contains_key(callee) && !self.txns.contains_key(callee) {
+                return;
+            }
+            debug_assert!(
+                self.live.contains(callee),
+                "live closure for `{name}` is missing call target `{callee}`"
+            );
+        };
+        if let Some(body) = self.defns.get(name).copied() {
+            crate::hir::walk::walk_body(body, &mut check_call);
+        }
+        if let Some(body) = self.txns.get(name).copied() {
+            crate::hir::walk::walk_body(body, &mut check_call);
+        }
+        let check_contract = |contract: &HirContract, visitor: &mut _| {
+            for expr in contract.expressions() {
+                crate::hir::walk::walk_expr(expr, visitor);
+            }
+        };
+        if let Some(contract) = self.contracts.get(name) {
+            check_contract(contract, &mut check_call);
+        }
+        for &(body, contract) in self.member_bodies.get(name).into_iter().flatten() {
+            crate::hir::walk::walk_body(body, &mut check_call);
+            if let Some(contract) = contract {
+                check_contract(contract, &mut check_call);
+            }
+        }
     }
 
     /// Walk one live callable's bodies/contracts and enqueue call names.
@@ -730,5 +784,47 @@ fn collect_stmt_call_names(s: &HirStmt, out: &mut Vec<String>) {
             collect_call_names_expr(r, out);
         }
         _ => {}
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+
+    fn lower(src: &str) -> HirProgram {
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let items = crate::parser::Parser::new(tokens, src)
+            .parse_program()
+            .unwrap();
+        crate::hir::lower_program(&items)
+    }
+
+    #[test]
+    #[should_panic(expected = "live closure is missing root `root`")]
+    fn dropped_root_fails_live_closure_check() {
+        let program = lower("");
+        let mut b = Builder::empty();
+        b.index_program(&program);
+        let roots = HashSet::from(["root".to_string()]);
+        b.seed_roots(&program, &roots);
+        b.drain();
+        assert!(b.live.contains("root"));
+        b.live.remove("root");
+        b.debug_verify_live();
+    }
+
+    #[test]
+    #[should_panic(expected = "live closure for `caller` is missing call target `callee`")]
+    fn dropped_callee_fails_live_closure_check() {
+        let program =
+            lower("defn caller() -> Int { term callee(); };\ndefn callee() -> Int { term 1; };\n");
+        let mut b = Builder::empty();
+        b.index_program(&program);
+        let roots = HashSet::from(["caller".to_string()]);
+        b.seed_roots(&program, &roots);
+        b.drain();
+        assert!(b.live.contains("callee"));
+        b.live.remove("callee");
+        b.debug_verify_live();
     }
 }

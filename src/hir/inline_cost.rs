@@ -243,4 +243,61 @@ mod tests {
             AstDecision::AlwaysInline
         );
     }
+
+    fn recursive_callable_with_weight(target: u32) -> HirCallable {
+        let mut callable =
+            crate::hir::lower_program(&parse("defn dummy(a: Int) -> Int { term dummy(a); };"))
+                .callables
+                .into_iter()
+                .next()
+                .expect("callable");
+        let call = callable
+            .body
+            .statements
+            .drain(..)
+            .find_map(|stmt| match stmt.kind {
+                HirStmtKind::Term(Some(expr)) => Some(expr),
+                _ => None,
+            })
+            .expect("recursive term call");
+        let mut body = vec![let_stmt("v", call)];
+        let base = weight_of_body(&body);
+        assert!(target >= base, "target weight below recursive leaf base");
+        for _ in base..target {
+            body.push(HirStmt {
+                id: crate::hir::ids::NodeId(0),
+                span: None,
+                kind: HirStmtKind::Rollback(None),
+            });
+        }
+        callable.body.statements = body;
+        callable
+    }
+
+    #[test]
+    fn recursive_leaf_at_inline_limits_is_not_recurrence_weighted() {
+        let callable_target = crate::config_tuning::ir_lowering().callable_inline_weight_threshold;
+        let callable = recursive_callable_with_weight(callable_target);
+        assert_eq!(
+            callable_inline_decision_hir(&callable),
+            AstDecision::AlwaysInline
+        );
+        let node_target = crate::config_tuning::ir_lowering().node_inline_weight_threshold;
+        let callable = recursive_callable_with_weight(node_target);
+        assert_eq!(
+            node_inline_decision_hir(&callable),
+            AstDecision::AlwaysInline
+        );
+    }
+
+    #[test]
+    fn recursive_leaf_over_inline_limits_stays_no() {
+        let callable_target =
+            crate::config_tuning::ir_lowering().callable_inline_weight_threshold + 1;
+        let callable = recursive_callable_with_weight(callable_target);
+        assert_eq!(callable_inline_decision_hir(&callable), AstDecision::No);
+        let node_target = crate::config_tuning::ir_lowering().node_inline_weight_threshold + 1;
+        let callable = recursive_callable_with_weight(node_target);
+        assert_eq!(node_inline_decision_hir(&callable), AstDecision::No);
+    }
 }

@@ -1,3 +1,14 @@
+## 2026-12-21 — Shadowed collection, specialized cast and fixture cache
+
+- Both length analyses let a local replace a failed state track. A push to
+  the state followed by a balanced local with the same name could incorrectly
+  justify removing growth checks. See `shadowing_cannot_erase_same_type_sibling_veto`.
+- Substituting a cast operand could retain a route derived for the generic
+  body until reannotation. See `unbound_owner_keeps_its_type_without_a_stale_route`.
+- The fixture cache reused the first executable digest across compiler paths
+  in one process. Two different fake compilers produced identical keys.
+  See `compiler_key_tracks_changed_executable`.
+
 ## 2026-12-21 — Narrow unsigned tuple element produced invalid LLVM
 
 The native replay in `tests/wasm32_parity.rs` passed a tuple containing

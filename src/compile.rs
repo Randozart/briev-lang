@@ -1781,13 +1781,7 @@ fn validate_watchdogs_and_roundtrips(
     items: &[TopLevel],
     universe: &TypeUniverse,
 ) -> Result<(), String> {
-    let watchdog_errors = briev_compiler::analysis::watchdog::analyze_dual(items);
-    if !watchdog_errors.is_empty() {
-        let msgs: Vec<String> = watchdog_errors.iter().map(|e| e.to_string()).collect();
-        return Err(format!("watchdog errors:\n{}", msgs.join("\n")));
-    }
-    briev_compiler::analysis::watchdog::check_on_fire_handlers_dual(items)
-        .map_err(|e| format!("watchdog error:\n{e}"))?;
+    briev_compiler::analysis::watchdog::validate_dual(items)?;
     briev_compiler::protocol_verify::verify_roundtrips(items, universe)
 }
 
@@ -3368,7 +3362,7 @@ fn checked_emission_program(
             )
         })?;
 
-    briev_compiler::hir::cast_census::report_if_requested(&checked_hir);
+    briev_compiler::hir::cast_census::report_if_requested_with_universe(&checked_hir, universe);
     Ok(checked_hir)
 }
 

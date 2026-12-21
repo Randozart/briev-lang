@@ -190,10 +190,13 @@ def cargo_command(suite, operation):
 
 def nextest_command(suites, operation):
     first = suites[0]
-    assert all(
-        (s.package, s.skip, s.only) == (first.package, first.skip, first.only)
-        for s in suites
-    ), "a nextest phase must have one package/filter policy"
+    if operation == "list":
+        assert all(s.package == first.package for s in suites), "a nextest list must have one package"
+    else:
+        assert all(
+            (s.package, s.skip, s.only) == (first.package, first.skip, first.only)
+            for s in suites
+        ), "a nextest phase must have one package/filter policy"
     targets = [arg for suite in suites for arg in suite.target_args()]
     command = ["cargo", "nextest", operation]
     # Nextest reserves --profile for its own profiles; its Cargo build profile

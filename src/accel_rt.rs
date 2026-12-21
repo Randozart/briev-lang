@@ -1494,6 +1494,190 @@ mod self_test {
         assert!(written_ranges(&[transfer_field(usize::MAX as u64, 1, 1)]).is_none());
     }
 
+    struct ReadbackState {
+        range_calls: u32,
+        full_calls: u32,
+        range_status: i32,
+        full_status: i32,
+        range_count: u32,
+        ranges: Vec<(usize, usize)>,
+    }
+
+    impl ReadbackState {
+        fn new(range_status: i32, full_status: i32) -> Self {
+            Self {
+                range_calls: 0,
+                full_calls: 0,
+                range_status,
+                full_status,
+                range_count: 0,
+                ranges: Vec::new(),
+            }
+        }
+    }
+
+    unsafe extern "C" fn mock_readback_ranges(
+        context: *mut core::ffi::c_void,
+        ranges: *const TransferRange,
+        count: u32,
+    ) -> i32 {
+        let state = unsafe { &mut *context.cast::<ReadbackState>() };
+        state.range_calls += 1;
+        state.range_count = count;
+        state.ranges.clear();
+        if count != 0 {
+            let received = unsafe { core::slice::from_raw_parts(ranges, count as usize) };
+            state
+                .ranges
+                .extend(received.iter().map(|range| (range.offset, range.bytes)));
+        }
+        state.range_status
+    }
+
+    unsafe extern "C" fn mock_readback_full(context: *mut core::ffi::c_void) -> i32 {
+        let state = unsafe { &mut *context.cast::<ReadbackState>() };
+        state.full_calls += 1;
+        state.full_status
+    }
+
+    fn mock_driver(
+        download_ranges: Option<DownloadRangesFn>,
+        download_dev: Option<DownloadDevFn>,
+    ) -> BrievDeviceDriver {
+        BrievDeviceDriver {
+            name: core::ptr::null(),
+            capabilities: 0,
+            available: None,
+            init: None,
+            create_kernel: None,
+            launch: None,
+            destroy_kernel: None,
+            shutdown: None,
+            mapped: None,
+            launch_dev: None,
+            launch_dev2d: None,
+            download_dev,
+            launch_dev2d_batch: None,
+            device_name: None,
+            set_images: None,
+            download_images: None,
+            set_block_threads: None,
+            set_shared_bytes: None,
+            upload_ranges: None,
+            push_strided: None,
+            set_block_per_workitem: None,
+            download_ranges,
+        }
+    }
+
+    fn mock_kernel() -> BrievKernelDesc {
+        BrievKernelDesc {
+            txn_name: c"mock".as_ptr(),
+            spirv: core::ptr::null(),
+            spirv_size: 0,
+            n_fields: 0,
+            fields: core::ptr::null(),
+            n_images: 0,
+            images: core::ptr::null(),
+            block_threads: 0,
+            shared_bytes: 0,
+            program_bytes: 0,
+            seed_fields: core::ptr::null(),
+            n_seed_fields: 0,
+            ptx: core::ptr::null(),
+            ptx_size: 0,
+            block_per_workitem: 0,
+            opencl_spirv: core::ptr::null(),
+            opencl_size: 0,
+        }
+    }
+
+    fn readback_context(state: &mut ReadbackState) -> *mut core::ffi::c_void {
+        (state as *mut ReadbackState).cast::<core::ffi::c_void>()
+    }
+
+    #[test]
+    fn stage_device_writes_uses_range_readback_with_exact_ranges() {
+        let fields = [
+            transfer_field(8, 2, 1),
+            transfer_field(16, 1, 1),
+            transfer_field(24, 3, 0),
+            transfer_field(40, 1, 1),
+        ];
+        let driver = mock_driver(Some(mock_readback_ranges), Some(mock_readback_full));
+        let mut state = ReadbackState::new(1, 0);
+        let context = readback_context(&mut state);
+
+        assert!(stage_device_writes(
+            &driver,
+            context,
+            &mock_kernel(),
+            &fields
+        ));
+        assert_eq!(state.range_calls, 1);
+        assert_eq!(state.full_calls, 0);
+        assert_eq!(state.range_count, 2);
+        assert_eq!(state.ranges, vec![(8, 12), (40, 4)]);
+    }
+
+    #[test]
+    fn stage_device_writes_propagates_range_failure_without_full_fallback() {
+        let fields = [transfer_field(8, 1, 1)];
+        let driver = mock_driver(Some(mock_readback_ranges), Some(mock_readback_full));
+        let mut state = ReadbackState::new(-1, 1);
+        let context = readback_context(&mut state);
+
+        assert!(!stage_device_writes(
+            &driver,
+            context,
+            &mock_kernel(),
+            &fields
+        ));
+        assert_eq!(state.range_calls, 1);
+        assert_eq!(state.full_calls, 0);
+        assert_eq!(state.range_count, 1);
+        assert_eq!(state.ranges, vec![(8, 4)]);
+    }
+
+    #[test]
+    fn stage_device_writes_unknown_write_uses_full_readback() {
+        let fields = [
+            transfer_field(8, 2, 1),
+            transfer_field(16, 1, BRIEV_FIELD_WRITE_UNKNOWN),
+        ];
+        let driver = mock_driver(Some(mock_readback_ranges), Some(mock_readback_full));
+        let mut state = ReadbackState::new(0, 1);
+        let context = readback_context(&mut state);
+
+        assert!(stage_device_writes(
+            &driver,
+            context,
+            &mock_kernel(),
+            &fields
+        ));
+        assert_eq!(state.range_calls, 0);
+        assert_eq!(state.full_calls, 1);
+    }
+
+    #[test]
+    fn stage_device_writes_empty_range_readback_still_calls_driver() {
+        let fields = [transfer_field(8, 0, 1), transfer_field(16, 2, 0)];
+        let driver = mock_driver(Some(mock_readback_ranges), Some(mock_readback_full));
+        let mut state = ReadbackState::new(1, 0);
+        let context = readback_context(&mut state);
+
+        assert!(stage_device_writes(
+            &driver,
+            context,
+            &mock_kernel(),
+            &fields
+        ));
+        assert_eq!(state.range_calls, 1);
+        assert_eq!(state.full_calls, 0);
+        assert_eq!(state.range_count, 0);
+        assert!(state.ranges.is_empty());
+    }
+
     // 2026-09-24 (BUGS.md accel self-test race): both tests swap the SAME
     // process-global `rt()` driver/init_done around their scenario — run in
     // parallel (default test threads), one test's cleanup

@@ -367,6 +367,18 @@ mod tests {
     }
 
     #[test]
+    fn checked_parameters_reject_swapped_origins_before_proof() {
+        let items = parse_raw_items(
+            "defn first(a: Int) -> Int { term a; }; defn second(a: Int) -> Int { term a; };",
+        );
+        let (program, mut origins) =
+            crate::hir::lower::lower_checked_with_origins(&items, &TypeUniverse::new()).unwrap();
+        verify_checked_parameters(&items, &program, &origins).unwrap();
+        origins.swap(0, 1);
+        assert!(verify_checked_parameters(&items, &program, &origins).is_err());
+    }
+
+    #[test]
     fn checked_output_mismatch_never_proves() {
         let (d, universe) = parse_defn_with_universe(
             "defn f(a: Int) [a >= 0][term == a + 1] -> Int { term a + 1; };",

@@ -3590,6 +3590,70 @@ mod resident_gate_tests {
         );
         assert!(verdict.blocker.is_none());
     }
+
+    #[test]
+    fn resident_version_invalidated_by_host_update_to_kernel_output() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("y", 64)]);
+        let accel =
+            std::collections::HashMap::from([("compute".into(), kernel_entry(&["a"], &["y"]))]);
+
+        let resident = analyze_resident_safety(&[], &accel, &info, &universe);
+        assert!(
+            resident.resident_ok,
+            "kernel-only baseline must remain resident"
+        );
+
+        let items = [make_mutation_defn("host_update_y", "y", false)];
+        let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+        assert!(
+            !verdict.resident_ok,
+            "a host update to a kernel-written array must invalidate resident execution"
+        );
+        assert_eq!(
+            verdict.blocker,
+            Some(("y".to_string(), "defn host_update_y".to_string())),
+            "the invalidating host update must be attributed to the field and defn"
+        );
+    }
+
+    #[test]
+    fn stale_host_read_after_kernel_write_blocks_residency() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("y", 64)]);
+        let accel =
+            std::collections::HashMap::from([("compute".into(), kernel_entry(&["a"], &["y"]))]);
+        let items = [make_defn("read_back_y", &["y"])];
+        let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+        assert!(
+            !verdict.resident_ok,
+            "a host read of kernel-written state must not rely on stale staging data"
+        );
+        assert_eq!(
+            verdict.blocker,
+            Some(("y".to_string(), "defn read_back_y".to_string())),
+            "the stale host read must be attributed to the output field and defn"
+        );
+    }
+
+    #[test]
+    fn host_update_to_kernel_input_blocks_residency() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("x", 64), ("y", 64)]);
+        let accel =
+            std::collections::HashMap::from([("compute".into(), kernel_entry(&["x"], &["y"]))]);
+        let items = [make_mutation_defn("host_update_x", "x", false)];
+        let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+        assert!(
+            !verdict.resident_ok,
+            "a host update of a kernel-read array must block resident execution"
+        );
+        assert_eq!(
+            verdict.blocker,
+            Some(("x".to_string(), "defn host_update_x".to_string())),
+            "the host input update must be attributed to the field and defn"
+        );
+    }
 }
 
 /// 2026-09-18 (M3.5, moved from the SPIR-V router so frontend analyses and

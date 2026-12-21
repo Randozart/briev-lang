@@ -6,7 +6,6 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 pub const REQUEST: &str = "BRIEVC_TEST_DEPENDENCIES";
 const INPUTS: &str = ".test-inputs.json";
@@ -131,6 +130,53 @@ fn digest(path: &Path) -> io::Result<blake3::Hash> {
     let mut hash = blake3::Hasher::new();
     hash.update_reader(File::open(path)?)?;
     Ok(hash.finalize())
+}
+
+// 2026-12-21: reuse a compiler hash only for the same filesystem revision.
+// Retire this memo when a test batch pins its compiler image.
+fn compiler_digest(path: &Path) -> Option<blake3::Hash> {
+    if !path.is_absolute() {
+        return None;
+    }
+    #[cfg(not(unix))]
+    {
+        return digest(path).ok();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        type Meta = (u64, u64, u64, i64, i64, i64, i64);
+        type Key = (PathBuf, Meta);
+        static COMPILER: std::sync::Mutex<Option<(Key, blake3::Hash)>> =
+            std::sync::Mutex::new(None);
+        let meta = |metadata: &fs::Metadata| -> Meta {
+            (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+            )
+        };
+        let path = path.canonicalize().ok()?;
+        let before = fs::metadata(&path).ok()?;
+        let key = (path, meta(&before));
+        let mut memo = COMPILER.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some((cached, hash)) = memo.as_ref()
+            && cached == &key
+        {
+            return Some(*hash);
+        }
+        let hash = digest(&key.0).ok()?;
+        let after = fs::metadata(&key.0).ok()?;
+        if meta(&after) != key.1 {
+            return None;
+        }
+        *memo = Some((key, hash));
+        Some(hash)
+    }
 }
 
 fn add_file(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
@@ -275,10 +321,7 @@ fn add_argument_inputs(args: &[&OsStr], hash: &mut blake3::Hasher) -> io::Result
 
 impl<'a> Cache<'a> {
     pub fn new(cmd: &Command, scratch: &'a Path, source: &'a Path) -> Option<Self> {
-        static COMPILER: OnceLock<Option<blake3::Hash>> = OnceLock::new();
-        let compiler = COMPILER
-            .get_or_init(|| digest(Path::new(cmd.get_program())).ok())
-            .as_ref()?;
+        let compiler = compiler_digest(Path::new(cmd.get_program()))?;
         let mut key = blake3::Hasher::new();
         key.update(compiler.as_bytes());
         let env = effective_build_env(cmd);
@@ -412,6 +455,62 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
+    #[test]
+    fn compiler_key_tracks_changed_executable() {
+        let dir = tempfile::tempdir().expect("create temporary compiler directory");
+        let root = fs::canonicalize(dir.path()).expect("resolve absolute temporary root");
+        let first_program = root.join("first-compiler");
+        let second_program = root.join("second-compiler");
+        let source = root.join("fixture.bv");
+        fs::write(&first_program, b"first compiler").expect("write first fake compiler");
+        fs::write(&second_program, b"second compiler").expect("write second fake compiler");
+        fs::write(&source, b"source").expect("write source input");
+
+        let first_cmd = std::process::Command::new(&first_program);
+        let first_key = Cache::new(&first_cmd, &root, &source)
+            .expect("fingerprint first fake compiler")
+            .key
+            .finalize();
+        assert_eq!(
+            first_key,
+            Cache::new(&first_cmd, root.as_path(), &source)
+                .unwrap()
+                .key
+                .finalize()
+        );
+        let second_cmd = std::process::Command::new(&second_program);
+        let second_key = Cache::new(&second_cmd, &root, &source)
+            .expect("fingerprint second fake compiler")
+            .key
+            .finalize();
+        assert_ne!(
+            first_key, second_key,
+            "another absolute compiler path must invalidate the process compiler digest"
+        );
+
+        assert_eq!(
+            first_key,
+            Cache::new(&first_cmd, root.as_path(), &source)
+                .unwrap()
+                .key
+                .finalize()
+        );
+        fs::write(
+            &first_program,
+            b"first compiler overwritten with longer bytes",
+        )
+        .expect("overwrite first fake compiler with longer bytes");
+        let overwritten_cmd = std::process::Command::new(&first_program);
+        let overwritten_key = Cache::new(&overwritten_cmd, &root, &source)
+            .expect("fingerprint overwritten fake compiler")
+            .key
+            .finalize();
+        assert_ne!(
+            first_key, overwritten_key,
+            "overwriting the compiler path must invalidate the process compiler digest"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn retargeted_symlink_changes_tree_fingerprint() {

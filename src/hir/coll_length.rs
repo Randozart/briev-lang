@@ -124,7 +124,7 @@ fn collect_txn_pregrow(
     let mut tracks = seed_tracks(ctx.state_inits, ctx.shared);
     walk_body(&t.body.statements, &mut tracks, ctx.coll_obj);
     for (name, tr) in &tracks {
-        if pregrow_qualifies(tr, ctx) {
+        if !ctx.state_inits.contains_key(name) && pregrow_qualifies(tr, ctx) {
             out.insert((t.name.clone(), name.clone()), tr.max);
         }
     }
@@ -324,14 +324,19 @@ fn prove_txn(
 
     // 2026-12-14: emission keys guard removal by type. Until it keys
     // by receiver, an unproved sibling must veto the entire type.
+    // 2026-12-21: a local can replace a state track under the same name.
+    // Veto both bases until emission identifies each binding separately.
     let mut blocked: HashSet<&str> = state_inits
         .iter()
-        .filter(|(name, _)| !tracks.contains_key(*name))
+        .filter(|(name, _)| tracks.get(*name).is_none_or(|t| t.is_local))
         .map(|(_, (base, _))| base.as_str())
         .collect();
     let mut out = Vec::new();
     for (name, t) in &tracks {
-        if t.known && provably_safe(t, name, body, &entry) {
+        if t.known
+            && provably_safe(t, name, body, &entry)
+            && !(t.is_local && state_inits.contains_key(name))
+        {
             out.push((name.clone(), t.base.clone()));
         } else {
             blocked.insert(t.base.as_str());

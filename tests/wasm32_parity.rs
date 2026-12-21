@@ -1055,6 +1055,44 @@ node entry [beginprogram][true] {
     replay_native_and_wasm("tuple_projection_width", tuple, 3);
 }
 
+/// High-bit signed and unsigned tuple elements must sign- and zero-extend
+/// independently through argument projections and returned tuple projections.
+#[test]
+fn high_bit_signed_unsigned_tuple_boxing_matches_native_and_wasm() {
+    if !wasm_available() {
+        eprintln!("wasm32 tuple-boxing gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"defn make_pair() -> (Int32, UInt32) {
+    let signed: Int32 = -2147483648;
+    let unsigned: UInt32 = 4294967295 as UInt32;
+    term (signed, unsigned);
+}
+
+defn signed_arg(pair: (Int32, UInt32)) -> Int64 {
+    term pair.0 as Int64;
+}
+
+defn unsigned_arg(pair: (Int32, UInt32)) -> Int64 {
+    term pair.1 as Int64;
+}
+
+node entry [beginprogram][true] {
+    let pair: (Int32, UInt32) = make_pair();
+    let from_signed_arg: Int64 = signed_arg(pair);
+    let from_unsigned_arg: Int64 = unsigned_arg(pair);
+    let from_signed_return: Int64 = pair.0 as Int64;
+    let from_unsigned_return: Int64 = pair.1 as Int64;
+    when from_signed_arg != (0 as Int64) - (2147483648 as Int64) { endprogram 41; };
+    when from_unsigned_arg != (65536 as Int64) * (65536 as Int64) - (1 as Int64) { endprogram 42; };
+    when from_signed_return != (0 as Int64) - (2147483648 as Int64) { endprogram 43; };
+    when from_unsigned_return != (65536 as Int64) * (65536 as Int64) - (1 as Int64) { endprogram 44; };
+    endprogram 97;
+};
+"#;
+    replay_native_and_wasm("high_bit_signed_unsigned_tuple_boxing", source, 97);
+}
+
 /// Shadowed enum payloads and tuple-destructured bindings must carry their
 /// payload/projection types into casts on native and wasm32 across both HIR
 /// emitters.

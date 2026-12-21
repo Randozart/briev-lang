@@ -872,6 +872,48 @@ defn escape() -> Ptr {
     }
 
     #[test]
+    fn conditionally_escaping_alias_blocks_region_release() {
+        let plan = plan_parity(
+            r#"
+            defn guarded_pair(flag: Bool) -> Int {
+                let first: Ptr = Malloc#(32);
+                let first_alias: Ptr = PtrAdd#(first, 8);
+                let second: Ptr = Malloc#(32);
+                let second_alias: Ptr = PtrAdd#(second, 8);
+                when flag {
+                    unknown_user_call(first_alias);
+                };
+                Store#(second_alias, 2, 8);
+                term Load#(second_alias, 8);
+            }
+        "#,
+        );
+        assert!(!plan.regions.contains("guarded_pair"), "{plan:?}");
+        assert!(plan.barriers.contains("guarded_pair"), "{plan:?}");
+    }
+
+    #[test]
+    fn independent_values_stay_in_region_without_alias_escape() {
+        let plan = plan_parity(
+            r#"
+            defn guarded_pair(flag: Bool) -> Int {
+                let first: Ptr = Malloc#(32);
+                let first_alias: Ptr = PtrAdd#(first, 8);
+                let second: Ptr = Malloc#(32);
+                let second_alias: Ptr = PtrAdd#(second, 8);
+                when flag {
+                    Store#(first_alias, 1, 8);
+                };
+                Store#(second_alias, 2, 8);
+                term Load#(first_alias, 8) + Load#(second_alias, 8);
+            }
+        "#,
+        );
+        assert!(plan.regions.contains("guarded_pair"), "{plan:?}");
+        assert!(!plan.barriers.contains("guarded_pair"), "{plan:?}");
+    }
+
+    #[test]
     fn plan_matches_ast_for_scalars_and_allocations() {
         plan_parity(
             "defn scalar() -> Int { let x: Int = 1; term x; };\n\

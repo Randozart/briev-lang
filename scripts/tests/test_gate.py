@@ -191,6 +191,84 @@ exit 42
             with self.subTest(total=total), self.assertRaises(GateError):
                 nextest_list(json.dumps(dict(data, **{"test-count": total})), [suite])
 
+    def test_nextest_list_command_groups_targets_for_one_package(self):
+        suites = [Suite("p", "lib", "p"), Suite("p", "test", "cases")]
+        command = nextest_command(suites, "list")
+        targets = [arg for suite in suites for arg in suite.target_args()]
+        end = command.index("--ignore-default-filter")
+        self.assertEqual(command[command.index("-p") + 1], "p")
+        self.assertEqual(command.count("-p"), 1)
+        self.assertEqual(command[end - len(targets):end], targets)
+        with self.assertRaises((AssertionError, GateError)):
+            nextest_command([*suites, Suite("q", "test", "cases")], "list")
+
+    def test_nextest_list_retains_mixed_skip_and_only_selections(self):
+        skipped = Suite("p", "lib", "p", skip=("legacy",))
+        selected = Suite("p", "test", "cases", only=("required",))
+        skipped_tests = ("keep", "optional", "legacy")
+        selected_tests = ("required", "other")
+        data = {
+            "test-count": len(skipped_tests) + len(selected_tests),
+            "rust-suites": {
+                "p:lib": {
+                    "package-name": "p", "binary-name": "p", "kind": "lib", "status": "listed",
+                    "testcases": {name: {"kind": "test", "ignored": name == "optional"}
+                                  for name in skipped_tests},
+                },
+                "p:cases": {
+                    "package-name": "p", "binary-name": "cases", "kind": "test",
+                    "status": "listed",
+                    "testcases": {name: {"kind": "test", "ignored": name in ("required", "other")}
+                                  for name in selected_tests},
+                },
+            },
+        }
+        expected = {
+            skipped.identity: inventory(skipped, skipped_tests, ("optional",)),
+            selected.identity: inventory(selected, selected_tests, ("required", "other")),
+        }
+        found = nextest_list(json.dumps(data), [skipped, selected])
+        self.assertEqual(found, expected)
+        self.assertEqual(found[skipped.identity]["selected"], ["keep"])
+        self.assertEqual(found[selected.identity]["selected"], ["required"])
+
+    def test_nextest_runs_reject_cross_package_and_mixed_filter_policies(self):
+        suite = Suite("p", "test", "cases")
+        groups = (
+            [suite, Suite("q", "test", "cases")],
+            [suite, Suite("p", "test", "cases", skip=("legacy",))],
+            [suite, Suite("p", "test", "cases", only=("answer",))],
+            [Suite("p", "test", "cases", skip=("legacy",)),
+             Suite("p", "test", "cases", only=("answer",))],
+        )
+        for group in groups:
+            with self.subTest(group=group), self.assertRaises((AssertionError, GateError)):
+                nextest_command(group, "run")
+
+    def test_nextest_discovery_groups_packages_without_changing_execution_groups(self):
+        class Stub:
+            data = {"mode": "quick", "runner": "nextest", "suites": {}, "counts": {"selected": 1, "passed": 1}}
+
+            def save(self):
+                pass
+
+        groups = phases("quick")
+        selected = [suite for group in groups for suite in group]
+        packages = list(dict.fromkeys(suite.package for suite in selected))
+        expected = [[suite for suite in selected if suite.package == package]
+                    for package in packages]
+        with patch.object(gate, "preflight"), \
+                patch.object(gate, "discover", return_value={}) as discover, \
+                patch.object(gate, "execution_batches", return_value=[]) as batches:
+            gate.execute(Stub())
+        self.assertEqual(
+            [[suite.identity for suite in call.args[1]] for call in discover.call_args_list],
+            [[suite.identity for suite in group] for group in expected],
+        )
+        self.assertEqual([[suite.identity for suite in call.args[0]]
+                          for call in batches.call_args_list],
+                         [[suite.identity for suite in group] for group in groups])
+
 
 class ResultControls(unittest.TestCase):
     def setUp(self):

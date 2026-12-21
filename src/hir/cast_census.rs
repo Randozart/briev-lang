@@ -7,6 +7,8 @@
 
 use super::HirProgram;
 use super::expr::{HirExpr, HirExprKind};
+use crate::casting::graph::CastingGraph;
+use crate::type_universe::TypeUniverse;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -70,6 +72,11 @@ fn cast_census(program: &HirProgram) -> CastCensus {
 
 /// Emit the cast census line when `BRIEV_CAST_CENSUS=1`.
 pub fn report_if_requested(program: &HirProgram) {
+    report_if_requested_with_universe(program, &TypeUniverse::new());
+}
+
+/// Emit cast diagnostics using the checked type universe.
+pub fn report_if_requested_with_universe(program: &HirProgram, universe: &TypeUniverse) {
     if std::env::var("BRIEV_CAST_CENSUS").as_deref() == Ok("1") {
         let census = cast_census(program);
         let mut line = format!(
@@ -82,7 +89,8 @@ pub fn report_if_requested(program: &HirProgram) {
         eprintln!("{line}");
     }
     if std::env::var("BRIEV_CAST_ORIGINS").as_deref() == Ok("1") {
-        for event in cast_origin_events(program) {
+        let graph = CastingGraph::new();
+        for event in cast_origin_events_with_universe(program, universe, &graph) {
             eprintln!("{event}");
         }
     }
@@ -102,17 +110,34 @@ fn is_deferred_generic(
         || super::cast_paths::is_parameter(target, &params)
 }
 
+#[cfg(test)]
 fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
+    let universe = TypeUniverse::new();
+    let graph = CastingGraph::new();
+    cast_origin_events_with_universe(program, &universe, &graph)
+}
+
+fn cast_origin_kind(has_operand_type: bool, has_route: bool) -> Option<&'static str> {
+    if !has_operand_type {
+        return Some("unresolved_operand");
+    }
+    if !has_route {
+        return Some("no_route");
+    }
+    None
+}
+
+fn cast_origin_events_with_universe(
+    program: &HirProgram,
+    universe: &TypeUniverse,
+    graph: &CastingGraph,
+) -> Vec<serde_json::Value> {
     let mut events = Vec::new();
     super::walk::walk_program_expressions_with_origins(program, &mut |origin, ordinal, expr| {
         let HirExprKind::Cast { inner, to, via } = &expr.kind else {
             return;
         };
-        let kind = if inner.ty.is_none() {
-            "unresolved_operand"
-        } else if via.is_none() {
-            "no_route"
-        } else {
+        let Some(kind) = cast_origin_kind(inner.ty.is_some(), via.is_some()) else {
             return;
         };
         let deferred = via.is_none()
@@ -126,7 +151,7 @@ fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
             HirExprKind::MethodCall { name, .. } => (None, Some(name.as_str())),
             _ => (None, None),
         };
-        events.push(serde_json::json!({
+        let mut event = serde_json::json!({
             "label": "checked_cast_origin",
             "root": origin_root_json(origin),
             "kind": kind,
@@ -137,7 +162,18 @@ fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
             "identifier": identifier,
             "callee": callee,
             "deferred": deferred,
-        }));
+        });
+        if kind == "no_route" && !deferred {
+            if let Some(source) = &inner.ty {
+                let (source_category, source_variant) = graph.type_to_protocol(universe, source);
+                let (target_category, target_variant) = graph.type_to_protocol(universe, to);
+                event["source_category"] = serde_json::Value::String(source_category);
+                event["source_variant"] = serde_json::Value::String(source_variant);
+                event["target_category"] = serde_json::Value::String(target_category);
+                event["target_variant"] = serde_json::Value::String(target_variant);
+            }
+        }
+        events.push(event);
     });
     events
 }
@@ -167,7 +203,9 @@ fn origin_root_json(origin: super::walk::ExpressionOrigin<'_>) -> serde_json::Va
 mod tests {
     use super::*;
 
-    fn parse_and_annotate(src: &str) -> HirProgram {
+    fn parse_and_annotate_with_universe(
+        src: &str,
+    ) -> (HirProgram, crate::type_universe::TypeUniverse) {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");
         let mut parser = crate::parser::Parser::new(tokens, src);
         let items = parser.parse_program().expect("parse");
@@ -175,7 +213,11 @@ mod tests {
         let universe = crate::type_universe::TypeUniverse::new();
         let graph = crate::casting::graph::CastingGraph::new();
         crate::hir::typing::annotate_types(&mut program, &universe, &graph);
-        program
+        (program, universe)
+    }
+
+    fn parse_and_annotate(src: &str) -> HirProgram {
+        parse_and_annotate_with_universe(src).0
     }
 
     fn global_cast_mut<'a>(program: &'a mut HirProgram, name: &str) -> &'a mut HirExpr {
@@ -326,6 +368,65 @@ defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
         assert_eq!(events[2]["root"]["kind"].as_str(), Some("init"));
         assert_eq!(events[2]["root"]["name"].as_str(), Some("z"));
     }
+    #[test]
+    fn concrete_no_route_origins_include_graph_protocols() {
+        let (program, universe) = parse_and_annotate_with_universe(
+            "obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };
+             defn convert<V>(x: Int) -> V { term x as V; };
+             let wide: Int64 = 10 as Int64;
+             let unknown: Int = missing as Int;",
+        );
+        let graph = CastingGraph::new();
+        let wide = program
+            .globals
+            .iter()
+            .find(|global| global.name == "wide")
+            .expect("global wide")
+            .expr
+            .as_ref()
+            .expect("wide expression");
+        let HirExprKind::Cast { inner, to, .. } = &wide.kind else {
+            panic!("cast expected");
+        };
+        let source = inner.ty.as_ref().expect("checked source");
+        let (source_category, source_variant) = graph.type_to_protocol(&universe, source);
+        let (target_category, target_variant) = graph.type_to_protocol(&universe, to);
+
+        let events = cast_origin_events_with_universe(&program, &universe, &graph);
+        assert_eq!(events.len(), 4);
+        let concrete = events
+            .iter()
+            .find(|event| event["root"]["name"].as_str() == Some("wide"))
+            .expect("wide event");
+        assert_eq!(concrete["kind"].as_str(), Some("no_route"));
+        assert_eq!(concrete["deferred"].as_bool(), Some(false));
+        assert_eq!(
+            concrete["source_category"].as_str(),
+            Some(source_category.as_str())
+        );
+        assert_eq!(
+            concrete["source_variant"].as_str(),
+            Some(source_variant.as_str())
+        );
+        assert_eq!(
+            concrete["target_category"].as_str(),
+            Some(target_category.as_str())
+        );
+        assert_eq!(
+            concrete["target_variant"].as_str(),
+            Some(target_variant.as_str())
+        );
+        for event in events
+            .iter()
+            .filter(|event| event["root"]["name"].as_str() != Some("wide"))
+        {
+            assert!(event.get("source_category").is_none());
+            assert!(event.get("source_variant").is_none());
+            assert!(event.get("target_category").is_none());
+            assert!(event.get("target_variant").is_none());
+        }
+    }
+
     #[test]
     fn traces_same_named_declarations_separately() {
         let program = parse_and_annotate(

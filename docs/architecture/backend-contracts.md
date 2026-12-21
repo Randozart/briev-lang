@@ -681,3 +681,25 @@ It imposes no storage rule on Briev tuples.
 - The ignored library test `measure_named_field_index_lookup_vs_receiver_eval`
   alternates the order of index lookup and full expression evaluation.
   It checks the results before timing and makes no speed assertion.
+- For concrete missing routes, the CLI includes `source_category`,
+  `source_variant`, `target_category` and `target_variant` from the casting
+  graph and the checked type universe. A category describes a lookup.
+  It does not authorize a conversion. Substitution clears a cast's cached
+  path so the next annotation resolves it for the specialized endpoints.
+- The CLI and library validate watchdog conditions and on-fire handlers
+  against one lowered program per validation call. Condition errors still
+  take precedence. The AST remains the fallback and debug oracle.
+- Debug builds independently walk live HIR bodies and contracts after
+  liveness propagation. Each root and each indexed direct call target
+  must be live. This check skips keep-all programs and does not establish
+  completeness of indirect dispatch.
+- A collection local that shadows a collection state field invalidates
+  type-wide growth-check elimination for both bases. Pre-growth also
+  requires an unambiguous name. Remove that restriction once consumers
+  distinguish bindings through to emission.
+- Nextest discovery lists targets together per package. Inventory, filters,
+  execution groups and fallback for ignored tests remain per suite. The
+  fixture cache uses the compiler digest. Unix reuses the digest for an
+  unchanged canonical path, device, inode, length and change and modification
+  timestamps. Other systems rehash. A batch still assumes a stable executable
+  between fingerprinting and invocation.
