@@ -699,7 +699,8 @@ It imposes no storage rule on Briev tuples.
 - The CLI and library validate watchdog conditions and on-fire handlers
   against one lowered program per validation call. Condition errors still
   take precedence. The AST remains the fallback and debug oracle.
-- Debug builds independently walk live HIR bodies and contracts after
+- Debug builds and release runs with `BRIEV_HIR_AUDIT` independently
+  walk live HIR bodies and contracts after
   liveness propagation. Each root and each indexed direct call target
   must be live. This check skips keep-all programs and does not establish
   completeness of indirect dispatch.
@@ -713,3 +714,24 @@ It imposes no storage rule on Briev tuples.
   unchanged canonical path, device, inode, length and change and modification
   timestamps. Other systems rehash. A batch still assumes a stable executable
   between fingerprinting and invocation.
+
+### Counted loops and checked inputs (2026-12-21)
+
+A loop header receives its initial values from the block that branches
+to it. Initializers can create blocks. Only the main header resets block
+tracking to entry. A versioned loop executes the common prefix once and
+evaluates its predicate on the resulting state. Both successors inherit
+that state, including local bindings. Only register allocation counters,
+width records and deferred preheader allocations are carried forward from
+emitting one sibling to emitting the other.
+
+The typed audit reads a borrowed `FactView` of one HIR revision. The
+owned `build_facts` API remains available for snapshots. A declared
+base Data conversion to an integer may also serve an explicit width
+when both endpoints are scalar and the graph has no more specific route.
+The conversion remains a graph step. It implies no common object layout.
+
+The conformance sweep asks Cargo for the locked workspace binary on the
+first host that needs accelerator imports. Workers share its reported path
+or build error for the lifetime of that test process. Each host still
+runs a separate check. Missing or conflicting binary paths fail the sweep.

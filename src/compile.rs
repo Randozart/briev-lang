@@ -3389,7 +3389,9 @@ fn audit_typed_hir(program: &briev_compiler::hir::HirProgram) {
         );
         return;
     }
-    let facts = briev_compiler::hir::build_facts(program);
+    let view = briev_compiler::hir::FactView::new(program);
+    let program = view.program();
+    let facts = view.facts();
     let counts = briev_compiler::hir::unsupported_counts(program);
     eprintln!(
         "HIR_AUDIT ok callables={} types={} values={} sinks={} unsupported={} (protocols={} boundary={})",

@@ -27,3 +27,35 @@ pub fn build_facts(program: &HirProgram) -> HirFacts {
         tail_calls: build_tail_call_facts(program),
     }
 }
+
+/// Immutable projection tied to the revision under audit. Detached callers
+/// can still use `build_facts` when they need an owned snapshot.
+///
+/// ```compile_fail,E0502
+/// use briev_compiler::hir::{HirProgram, FactView};
+/// let mut program = HirProgram::default();
+/// let view = FactView::new(&program);
+/// program.callables.clear();
+/// assert!(view.program().callables.is_empty());
+/// ```
+pub struct FactView<'a> {
+    program: &'a HirProgram,
+    facts: HirFacts,
+}
+
+impl<'a> FactView<'a> {
+    pub fn new(program: &'a HirProgram) -> Self {
+        Self {
+            program,
+            facts: build_facts(program),
+        }
+    }
+
+    pub fn program(&self) -> &'a HirProgram {
+        self.program
+    }
+
+    pub fn facts(&self) -> &HirFacts {
+        &self.facts
+    }
+}

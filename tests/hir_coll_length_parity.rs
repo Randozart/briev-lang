@@ -118,6 +118,80 @@ fn corpus_coll_length_parity() {
 // capacity. Keep until both emission routes share native execution tests.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
+fn guarded_loop_evaluates_prefix_once_and_keeps_extracted_locals() {
+    use std::process::Command;
+    let root = Path::new(PROJECT_ROOT);
+    let work = tempfile::tempdir().unwrap();
+    let fixture = work.path().join("guard.bv");
+    let queue = r#"
+import { List } from "std/collections.bv";
+
+let N: Int = get_env_int!("BOUND");
+let seed: Int = get_env_int!("SEED");
+let count: Int = 0;
+let checksum: Int = 0;
+let queue: List<Int> = [];
+
+node work [count < N][count == N] {
+    queue <- seed + count;
+    let item: Int; item ~<- queue;
+    checksum = checksum + item;
+    count = count + 1;
+
+    when count == N {
+        println!(checksum);
+    };
+
+    term;
+};
+ "#;
+    let effects = r#"
+let N: Int = get_env_int!("BOUND");
+let count: Int = 0;
+node work [count < N][count == N] {
+    println!(count);
+    count = count + 1;
+    when count == N { println!(count); };
+    term;
+};
+"#;
+    for hir in ["0", "1"] {
+        for (source, bound, expected) in [
+            (effects, "3", "0\n1\n2\n3\n"),
+            (queue, "1", "7\n"),
+            (queue, "11", "132\n"),
+        ] {
+            std::fs::write(&fixture, source).unwrap();
+            let output = Command::new(env!("CARGO_BIN_EXE_brievc"))
+                .current_dir(root)
+                .env("BRIEV_HOME", root)
+                .env("BRIEV_HIR_EMIT", hir)
+                .arg("build")
+                .arg(&fixture)
+                .args(["--stdlib-path", "lib", "--config-dir", "config", "--out"])
+                .arg(work.path())
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let result = Command::new("timeout")
+                .arg("10")
+                .arg(work.path().join("guard"))
+                .env("BOUND", bound)
+                .env("SEED", "7")
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert_eq!(
+                result.stdout,
+                expected.as_bytes(),
+                "HIR={hir} bound={bound}"
+            );
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
 fn native_destructive_extraction_updates_length_before_return() {
     use std::process::Command;
     let root = Path::new(PROJECT_ROOT);

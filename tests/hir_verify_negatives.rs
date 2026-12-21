@@ -189,9 +189,21 @@ fn cast_with_bitcast_lane_is_rejected() {
 }
 
 #[test]
-fn cast_with_stale_empty_via_is_rejected() {
+fn cast_with_empty_raw_integer_lane_is_rejected() {
     reject_changed_route(
         "defn f(x: Data) -> Int64 { term x as Int64; };",
+        |via| {
+            assert!(via.as_ref().is_some_and(|path| path.len() == 1));
+            *via = Some(Vec::new());
+        },
+        "corrupted resolved `via`",
+    );
+}
+
+#[test]
+fn cast_with_stale_empty_via_is_rejected() {
+    reject_changed_route(
+        "defn f(x: Bool) -> Int64 { term x as Int64; };",
         |via| {
             assert!(via.is_none(), "expected a verified no-route conversion");
             *via = Some(Vec::new());

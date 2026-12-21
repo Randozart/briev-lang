@@ -139,28 +139,29 @@ impl<'a> Builder<'a> {
             }
             self.expand_callable(&name, &mut queue);
         }
-        #[cfg(debug_assertions)]
-        self.debug_verify_live();
+        // 2026-12-21: audit the same indexed bodies in optimized builds on
+        // request. Re-indexing by name here could check shadowed callables.
+        if cfg!(debug_assertions) || std::env::var_os("BRIEV_HIR_AUDIT").is_some() {
+            self.verify_live();
+        }
     }
 
-    #[cfg(debug_assertions)]
-    fn debug_verify_live(&self) {
+    fn verify_live(&self) {
         if self.keep_all {
             return;
         }
         for root in &self.roots {
-            debug_assert!(
+            assert!(
                 self.live.contains(root),
                 "live closure is missing root `{root}`"
             );
         }
         for name in &self.live {
-            self.debug_verify_body(name);
+            self.verify_body(name);
         }
     }
 
-    #[cfg(debug_assertions)]
-    fn debug_verify_body(&self, name: &str) {
+    fn verify_body(&self, name: &str) {
         let mut check_call = |expr: &HirExpr| {
             let HirExprKind::Call { callee, .. } = &expr.kind else {
                 return;
@@ -168,7 +169,7 @@ impl<'a> Builder<'a> {
             if !self.defns.contains_key(callee) && !self.txns.contains_key(callee) {
                 return;
             }
-            debug_assert!(
+            assert!(
                 self.live.contains(callee),
                 "live closure for `{name}` is missing call target `{callee}`"
             );
@@ -817,7 +818,7 @@ fn collect_stmt_call_names(s: &HirStmt, out: &mut Vec<String>) {
     }
 }
 
-#[cfg(all(test, debug_assertions))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -840,21 +841,23 @@ mod tests {
         b.drain();
         assert!(b.live.contains("root"));
         b.live.remove("root");
-        b.debug_verify_live();
+        b.verify_live();
     }
 
     #[test]
-    #[should_panic(expected = "live closure for `caller` is missing call target `callee`")]
+    #[should_panic(expected = "live closure for `middle` is missing call target `callee`")]
     fn dropped_callee_fails_live_closure_check() {
-        let program =
-            lower("defn caller() -> Int { term callee(); };\ndefn callee() -> Int { term 1; };\n");
+        let program = lower(
+            "defn caller() -> Int { term middle(); };\ndefn middle() -> Int { term callee(); };\ndefn callee() -> Int { term 1; };\n",
+        );
         let mut b = Builder::empty();
         b.index_program(&program);
         let roots = HashSet::from(["caller".to_string()]);
         b.seed_roots(&program, &roots);
         b.drain();
+        assert!(b.live.contains("middle"));
         assert!(b.live.contains("callee"));
         b.live.remove("callee");
-        b.debug_verify_live();
+        b.verify_live();
     }
 }

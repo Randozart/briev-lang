@@ -4018,10 +4018,12 @@ impl LlvmBackend {
     /// word IS 64 — and produced nine of the twenty-seven invalid programs in the
     /// 2026-11-25 cross-target sweep. Measured shape (`new_occupancy`):
     ///
+    /// ```llvm
     ///     %t1_p = call ptr @malloc(i64 %t5)
     ///     %t1   = ptrtoint ptr %t1_p to i32     ; the handle lives at the WORD
     ///     ...
     ///     %t23  = inttoptr i64 %t1 to ptr       ; but %t1 is i32
+    /// ```
     ///
     /// The fallback is deliberately `i64` and NOT `ctx.int_bits`: a blanket "always
     /// the target word" was tried first and broke 72 more programs, because plenty of

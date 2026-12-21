@@ -76,7 +76,7 @@ pub use cast_paths::resolve_cast_paths;
 pub use constructors::{
     HirConstructorFacts, HirVariantFact, HirVariantRef, build_constructor_facts,
 };
-pub use facts::{HirFacts, build_facts};
+pub use facts::{FactView, HirFacts, build_facts};
 pub use frontend::lower_program_after_frontend;
 pub use lower::{
     HirLowerIssue, lower_body_statements, lower_checked_typed, lower_program,
@@ -297,7 +297,10 @@ defn f() -> Int { term 1; };
         let program = lower_program(&parse(
             "enum Maybe { None, Some(Int) }; struct Point { x: Int; y: Int; }; defn f(n: Int) -> Int { term f(n); };\n",
         ));
-        let facts = build_facts(&program);
+        let view = FactView::new(&program);
+        assert!(std::ptr::eq(view.program(), &program));
+        let facts = view.facts();
+        assert_eq!(facts, &build_facts(&program));
         assert_eq!(facts.types.enums.len(), 1);
         assert_eq!(facts.types.structs.len(), 1);
         assert_eq!(facts.tail_calls.callables.len(), 1);

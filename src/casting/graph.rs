@@ -809,20 +809,31 @@ impl CastingGraph {
         if let Some(path) = self.find_path(&src_cat, &src_var, &dst_cat, &dst_var) {
             return Some(path);
         }
-        if src_cat != dst_cat || !matches!(src_cat.as_str(), "Int" | "UInt") {
+        if !matches!(dst_cat.as_str(), "Int" | "UInt") {
+            return None;
+        }
+        let raw_lane = src_cat == "Data" && src_var.is_empty() && !dst_var.is_empty();
+        if src_cat != dst_cat && !raw_lane {
             return None;
         }
         // 2026-12-21: the default integer width belongs to the target.
-        // Permit an empty semantic route only for plain scalar endpoints.
-        // Applied variants may carry separate protocol bindings.
-        let cast_key = format!("Cast.{src_cat}");
-        (Self::is_scalar_cast_endpoint(universe, source, &src_var, &src_cat, &cast_key)
-            && Self::is_scalar_cast_endpoint(universe, target, &dst_var, &src_cat, &cast_key))
-        .then(Vec::new)
+        // Require plain scalar endpoints. Applied variants may carry
+        // separate protocol bindings.
+        let src_key = format!("Cast.{src_cat}");
+        let dst_key = format!("Cast.{dst_cat}");
+        if !Self::is_scalar_cast_endpoint(universe, source, &src_var, &src_cat, &src_key)
+            || !Self::is_scalar_cast_endpoint(universe, target, &dst_var, &dst_cat, &dst_key)
+        {
+            return None;
+        }
+        if raw_lane {
+            // Reuse the declared base bitcast. Raw data is not an integer identity.
+            return self.find_base_path(&src_cat, &dst_cat);
+        }
+        Some(Vec::new())
     }
 
-    /// Return whether `ty` is a scalar endpoint eligible for the empty semantic
-    /// Int/UInt cast route.
+    /// Return whether `ty` is a scalar endpoint eligible for width adaptation.
     fn is_scalar_cast_endpoint(
         universe: &TypeUniverse,
         ty: &Type,
@@ -2210,6 +2221,54 @@ mod tests {
             graph
                 .find_typed_path(&universe, &uint64, &uint32)
                 .is_some_and(|p| p.is_empty())
+        );
+    }
+
+    #[test]
+    fn test_find_typed_path_data_to_scalar_width_variants() {
+        let graph = CastingGraph::new();
+        let universe = crate::type_universe::TypeUniverse::new();
+        let data = Type::Custom("Data".to_string());
+        let int64 = Type::Custom("Int64".to_string());
+        let uint32 = Type::Custom("UInt32".to_string());
+
+        for (target, category) in [(&int64, "Int"), (&uint32, "UInt")] {
+            let path = graph
+                .find_typed_path(&universe, &data, target)
+                .expect("Data to scalar width variant must use its base lane");
+            assert_eq!(path.len(), 1);
+            assert_eq!(
+                path,
+                graph
+                    .find_base_path("Data", category)
+                    .expect("base lane to scalar protocol")
+            );
+        }
+
+        let mut malformed_source = crate::type_universe::TypeUniverse::new();
+        malformed_source
+            .types
+            .get_mut("Data")
+            .unwrap()
+            .fields
+            .push(("payload".into(), Type::int()));
+        assert!(
+            graph
+                .find_typed_path(&malformed_source, &data, &int64)
+                .is_none()
+        );
+
+        let mut malformed_target = crate::type_universe::TypeUniverse::new();
+        malformed_target
+            .types
+            .get_mut("Int64")
+            .unwrap()
+            .fields
+            .push(("payload".into(), Type::int()));
+        assert!(
+            graph
+                .find_typed_path(&malformed_target, &data, &int64)
+                .is_none()
         );
     }
 

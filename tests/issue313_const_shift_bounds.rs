@@ -68,3 +68,64 @@ defn probe_mantissa_decimal(exp11: Int, mant: Int)
         "{report}"
     );
 }
+
+#[test]
+fn dynamic_bounds_keep_strict_proof_boundary() {
+    let valid = r#"
+defn probe_dynamic_bound_valid(x: Int, hi: Int)
+    [x >= 0 && x < hi]
+    [term >= 0 && term < hi]
+    -> Int
+{
+    term x;
+};
+"#;
+    let (code, report) = build_report(valid);
+    assert_eq!(
+        code, 0,
+        "advisory verifier output must not fail the build: {report}"
+    );
+    let proven = report["proven"].as_array().expect("proven array");
+    assert!(
+        proven
+            .iter()
+            .any(|entry| entry["name"] == "probe_dynamic_bound_valid"),
+        "strictly below a dynamic bound must prove: {report}"
+    );
+    assert_eq!(
+        report["violated"].as_array().map(Vec::len),
+        Some(0),
+        "{report}"
+    );
+
+    let invalid = r#"
+defn probe_dynamic_bound_invalid(x: Int, hi: Int)
+    [x >= 0 && x < hi]
+    [term >= 0 && term < hi]
+    -> Int
+{
+    term x + 1;
+};
+"#;
+    let (code, report) = build_report(invalid);
+    assert_eq!(
+        code, 0,
+        "advisory verifier output must not fail the build: {report}"
+    );
+    // A counterexample depending on the input remains advisory. Pin the
+    // declaration itself so an unrelated failure cannot satisfy the control.
+    let unproven = report["unproven"].as_array().expect("unproven array");
+    assert!(
+        unproven
+            .iter()
+            .any(|entry| entry["name"] == "probe_dynamic_bound_invalid"),
+        "x + 1 reaches the dynamic bound at x == hi - 1: {report}"
+    );
+    assert!(
+        !report["proven"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "probe_dynamic_bound_invalid")
+    );
+}

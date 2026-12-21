@@ -319,6 +319,87 @@ fn frontend_check(path: &str, src: &str) -> Result<(), String> {
     check_native_frontend(path, src)
 }
 
+#[cfg(test)]
+fn parse_conformance_driver_artifact(messages: &str) -> Result<PathBuf, String> {
+    let mut executable: Option<PathBuf> = None;
+    for line in messages.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let message: serde_json::Value =
+            serde_json::from_str(line).map_err(|e| format!("invalid cargo build JSON: {e}"))?;
+        if message.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact") {
+            continue;
+        }
+        let target = match message.get("target") {
+            Some(target) => target,
+            None => continue,
+        };
+        if target.get("name").and_then(serde_json::Value::as_str) != Some("brievc") {
+            continue;
+        }
+        let is_binary = target
+            .get("kind")
+            .and_then(serde_json::Value::as_array)
+            .map(|kinds| kinds.iter().any(|kind| kind.as_str() == Some("bin")))
+            .unwrap_or(false);
+        if !is_binary {
+            continue;
+        }
+        let reported = message
+            .get("executable")
+            .and_then(serde_json::Value::as_str)
+            .filter(|path| !path.is_empty());
+        let reported = match reported {
+            Some(path) => PathBuf::from(path),
+            None => continue,
+        };
+        if executable
+            .as_ref()
+            .is_some_and(|current| current != &reported)
+        {
+            return Err("cargo reported multiple brievc executables".to_owned());
+        }
+        executable = Some(reported);
+    }
+    executable.ok_or_else(|| "cargo build did not report the brievc executable".to_owned())
+}
+
+#[cfg(test)]
+fn build_conformance_native_driver() -> Result<PathBuf, String> {
+    let built = std::process::Command::new(env!("CARGO"))
+        .args([
+            "build",
+            "--locked",
+            "--package",
+            "briev-compiler",
+            "--message-format=json-render-diagnostics",
+            "--bin",
+            "brievc",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .map_err(|e| format!("cannot build native conformance driver: {e}"))?;
+    let stdout = String::from_utf8_lossy(&built.stdout);
+    if !built.status.success() {
+        let stderr = String::from_utf8_lossy(&built.stderr);
+        return Err(format!(
+            "native conformance driver build failed ({}): {}",
+            built.status, stderr
+        ));
+    }
+    parse_conformance_driver_artifact(&stdout)
+}
+
+#[cfg(test)]
+fn conformance_native_driver() -> Result<&'static Path, &'static str> {
+    static DRIVER: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
+    match DRIVER.get_or_init(build_conformance_native_driver) {
+        Ok(path) => Ok(path.as_path()),
+        Err(error) => Err(error.as_str()),
+    }
+}
+
 // The binary owns accelerator code generation. When the actual resolver requests
 // that capability (including through a transitive import), check the entire host
 // through the current workspace binary, with the same typed import projection.
@@ -335,10 +416,9 @@ fn check_native_frontend(path: &str, src: &str) -> Result<(), String> {
     if !needs_driver.get() {
         return result;
     }
-    let checked = std::process::Command::new(env!("CARGO"))
-        .args([
-            "run", "--locked", "--quiet", "--bin", "brievc", "--", "check", path,
-        ])
+    let driver = conformance_native_driver().map_err(|e| e.to_owned())?;
+    let checked = std::process::Command::new(driver)
+        .args(["check", path])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .map_err(|e| format!("cannot run native conformance check: {e}"))?;
@@ -516,6 +596,34 @@ fn summarize_conformance(outcomes: Vec<(bool, Option<String>)>) -> (usize, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conformance_driver_parser_selects_exact_brievc_binary() {
+        let messages = r#"
+{"reason":"compiler-artifact","target":{"name":"brievc","kind":["example"]},"executable":"/tmp/example/brievc"}
+{"reason":"compiler-artifact","target":{"name":"brievc","kind":["bin"]},"fresh":true,"executable":"/tmp/current/brievc"}
+{"reason":"build-finished","success":true}
+"#;
+        assert_eq!(
+            parse_conformance_driver_artifact(messages),
+            Ok(PathBuf::from("/tmp/current/brievc"))
+        );
+    }
+
+    #[test]
+    fn conformance_driver_parser_rejects_stale_and_ambiguous_artifacts() {
+        let stale = r#"
+{"reason":"compiler-artifact","target":{"name":"brievc","kind":["bin"]},"executable":null}
+{"reason":"build-finished","success":true}
+"#;
+        assert!(parse_conformance_driver_artifact(stale).is_err());
+        let ambiguous = r#"
+{"reason":"compiler-artifact","target":{"name":"brievc","kind":["bin"]},"executable":"/tmp/old/brievc"}
+{"reason":"compiler-artifact","target":{"name":"brievc","kind":["bin"]},"executable":"/tmp/new/brievc"}
+"#;
+        assert!(parse_conformance_driver_artifact(ambiguous).is_err());
+        assert!(parse_conformance_driver_artifact("not json").is_err());
+    }
 
     // ── 2026-08-22 (Phase 10, SPEC §23.4): the CONFORMANCE SWEEP ────────
     // Every active source file must parse and typecheck under its

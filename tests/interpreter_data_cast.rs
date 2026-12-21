@@ -25,6 +25,12 @@ fn data_words_keep_their_category_and_ffi_bits() {
         Some(false)
     );
     assert_eq!(
+        eval_is_type(&word, &Type::Custom("Int64".into()))
+            .unwrap()
+            .as_bool(),
+        Some(false)
+    );
+    assert_eq!(
         eval_is_type(&word, &Type::Custom("Unregistered".into()))
             .unwrap()
             .as_bool(),

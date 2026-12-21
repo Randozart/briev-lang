@@ -430,13 +430,8 @@ impl LlvmBackend {
             self.emit_main_header(out, "#0", true);
             self.emit_state_base(out);
             self.emit_inline_init_stores(out, "%state");
-            // 2026-09-07 (init-block phi predecessor fix): a state field's
-            // `op Init` may emit blocks (HashMap.init's match). In MAIN mode
-            // the loop header's single predecessor is `entry` (reached by a
-            // plain `br`), so reset the stale block — the init has already
-            // stored its result to state. In TXN mode (is_main=false) the
-            // caller's cur_block is the loop's true predecessor and is kept.
-            self.fun.cur_block = None;
+            // 2026-12-21: emit_main_header resets the block. Keep the actual
+            // predecessor when an initializer branches before the loop.
         }
         // 2026-08-13 (reactor fix): buffer the loop construction so the
         // deferred struct-literal allocas can be flushed into the PREHEADER
@@ -1871,10 +1866,8 @@ impl LlvmBackend {
         self.emit_main_header(out, "#0", true);
         self.emit_state_base(out);
         self.emit_inline_init_stores(out, "%state");
-        // 2026-09-07 (init-block phi predecessor fix): a state field's `op
-        // Init` may emit blocks (HashMap.init's match). The version-DAG
-        // header's single predecessor is `entry`, so reset the stale block.
-        self.fun.cur_block = None;
+        // 2026-12-21: emit_main_header resets the block. Keep the actual
+        // predecessor when an initializer branches before the loop.
         let bound_reg = self.fun.next_reg_with_prefix("vdb");
         self.emit_countable_load_bound(
             out,
@@ -2023,8 +2016,8 @@ impl LlvmBackend {
                 }
             }
         }
-        // 2026-07-31: Save the header phi registers — the present block must
-        // read them (they dominate it), not the absent body's post-[pre] regs.
+        // 2026-07-31: Save the header phi registers for the exit path,
+        // which bypasses both arms and their shared prefix.
         let header_phi_regs: HashMap<String, String> = self.fun.phi_field_regs.clone();
         // 2026-07-31: Exit check AT THE HEADER — evaluated before the guard
         // predicate, so the present block never fires at count == bound.
@@ -2083,6 +2076,7 @@ impl LlvmBackend {
             // ── Guard-absent body: [pre], predicate check ───────────────
             writeln!(out, "{}:", absent_label).ok();
         }
+        self.fun.cur_block = Some(absent_label.clone());
         self.fun.pending_phi_backedge.clear();
         for fname in &sorted_fields {
             let init_val = self
@@ -2113,6 +2107,8 @@ impl LlvmBackend {
         )
         .ok();
 
+        let split = crate::backend::llvm::context::FunctionGuard::new(&self.fun);
+        self.fun.cur_block = Some(latch_label.clone());
         // ── Latch: [post] + backedge to header ──────────────────────
         writeln!(out, "{}:", latch_label).ok();
         self.emit_countable_body(out, &post, write_set, &mut vec![]);
@@ -2151,27 +2147,14 @@ impl LlvmBackend {
         writeln!(out, "{}:", latch_end_label).ok();
         writeln!(out, "  br label %{}", header_label).ok();
 
-        // ── Guard-present block: [pre] [guard] [post] ───────────────
+        // 2026-12-21: the split dominates both successors. Restore its
+        // bindings after emitting the latch so [pre] effects run exactly once.
+        // Keep allocations emitted for either arm in the common preheader.
+        let allocas = std::mem::take(&mut self.fun.pending_struct_allocas);
+        split.restore_preserve_counters(&mut self.fun);
+        self.fun.pending_struct_allocas = allocas;
         writeln!(out, "{}:", present_label).ok();
-        // 2026-07-31: Restore phi_field_regs to the header phis so the
-        // present block's [pre] reads the loop-carried values (which dominate
-        // it), not the absent body's post-[pre] registers (sibling block).
-        self.fun.phi_field_regs = header_phi_regs.clone();
-        self.fun.last_val_temps.clear();
-        self.fun.last_val_types.clear();
-        self.fun.pending_phi_backedge.clear();
-        for fname in &sorted_fields {
-            let init_val = self
-                .fun
-                .phi_field_regs
-                .get(fname.as_str())
-                .cloned()
-                .unwrap_or_else(|| "0".to_string());
-            self.fun
-                .pending_phi_backedge
-                .insert((*fname).clone(), init_val);
-        }
-        self.emit_countable_body(out, &pre, write_set, &mut vec![]);
+        self.fun.cur_block = Some(present_label.clone());
         self.emit_countable_body(out, guard_body, write_set, &mut vec![]);
         self.emit_countable_body(out, &post, write_set, &mut vec![]);
         // Present-backedges to the header. The counter increment is in
@@ -3175,10 +3158,13 @@ impl LlvmBackend {
                     super::emit_stmt::emit_statement(self, out, stmt, "  ");
                 }
                 // Compile-time-only forms: no runtime effect in a kernel body.
+                Statement::MetadataAssignment(..) | Statement::InlineDefn(_) => {}
                 // (A bare typed `let` without an initializer is a declaration.)
-                Statement::MetadataAssignment(..)
-                | Statement::InlineDefn(_)
-                | Statement::Let { expr: None, .. } => {}
+                // Lower it through the standard emitter so later stores and
+                // loads resolve to a real local binding.
+                Statement::Let { expr: None, .. } => {
+                    super::emit_stmt::emit_statement(self, out, stmt, "  ");
+                }
             }
             i += 1;
         }

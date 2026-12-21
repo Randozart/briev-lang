@@ -1,3 +1,13 @@
+## 2026-12-21 — Counted loops with initializer branches and guarded effects
+
+A queue initialized before a counted loop produced invalid LLVM because
+the header named entry after initialization had branched. Correcting only
+the predecessor exposed a second defect. Destructive extraction into an
+uninitialized typed local returned zero because the loop dropped the
+declaration. A separate three-iteration print probe emitted 0, 1, 2, 2, 3.
+The guarded successor replayed the common prefix. Both HIR modes are
+covered by `guarded_loop_evaluates_prefix_once_and_keeps_extracted_locals`.
+
 ## 2026-12-21 — HIR route refresh, test reuse and timing overflow
 
 - Resolving casts again after changing a target from Float to the source
