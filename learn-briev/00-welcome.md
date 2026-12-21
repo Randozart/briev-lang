@@ -4,7 +4,7 @@
 
 Save this entire program as `hello.bv`.
 
-```briev
+```briev run=bv
 println!("Hello from Briev");
 ```
 
@@ -17,15 +17,13 @@ From the compiler checkout, build the script and run the executable.
 
 You should see `Hello from Briev` on its own line. The first command turns the source file into a program. The second runs that program. If you change the text and run only the second command, you will still see the old greeting.
 
-When the Learn Briev documentation host serves the playground assets, the same example can run inside the page:
+On the interactive lesson page, choose **Run** to try the greeting. Edit the
+message and run it again. **Reset** restores the original example. The two
+editors work independently. If the editor is unavailable, you can still
+copy the examples and run them locally.
 
-```html
-<briev-playground format="bv">
-  <pre><code>println!("Hello from Briev");</code></pre>
-</briev-playground>
-```
-
-Without JavaScript the code remains readable. The browser sandbox supports the same greeting and other one-shot examples under explicit resource limits; see the [playground contract](../playground/README.md) for the supported subset and security boundary.
+The [browser playground](../playground/README.md) runs short scripts with
+limited time, memory and output. It loads the compiler when you choose Run.
 
 ## What makes a line executable?
 
@@ -37,7 +35,7 @@ A native script can start with executable statements at file scope. The compiler
 
 Save this one line as `hello.f.bv`. The extra `.f` selects formatted source.
 
-```text
+```text run=f.bv
 println!("Hello World")
 ```
 
