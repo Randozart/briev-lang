@@ -1,3 +1,13 @@
+## 2026-12-21 — HIR traversal missed casts in convergence conditions
+
+The condition `[(x as Float) > 0.0];` contained a typed operand, but
+the cast walker found zero casts and typed verification skipped the
+condition. Mutable and read-only traversal now reach the cast. Corrupting
+its route fails verification. The same review found missed match guards,
+struct spec values and range endpoints. Regression tests in
+`tests/hir_verify_negatives.rs` check the visits and inject stale facts
+or duplicate IDs.
+
 ## 2026-12-21 — Unsigned widening lost the high bit's value
 
 Widening a `UInt32` parameter holding 4294967295 to `Int64` produced

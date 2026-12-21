@@ -4705,6 +4705,93 @@ defn go() -> Int {
     }
 
     #[test]
+    #[ignore = "opt-in measurement: named field index lookup vs receiver evaluation"]
+    fn measure_named_field_index_lookup_vs_receiver_eval() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const ROUNDS: usize = 6;
+        const ITERS: usize = 1_024;
+
+        let functions = HashMap::new();
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        let elapsed_ns = |run: &mut dyn FnMut()| {
+            let started = Instant::now();
+            for _ in 0..ITERS {
+                run();
+            }
+            started.elapsed().as_nanos()
+        };
+        let measure_case = |product: &Value,
+                            expr: &Expr,
+                            field: &str,
+                            heap: &mut VirtualHeap,
+                            bindings: &mut HashMap<String, Value>| {
+            let mut direct_ns = 0u128;
+            let mut eval_ns = 0u128;
+            let mut run_direct = || {
+                black_box(product_field_index(black_box(product), black_box(field)).unwrap());
+            };
+            let mut run_eval = || {
+                black_box(
+                    eval_expr(black_box(expr), &mut *heap, &mut *bindings, &functions).unwrap(),
+                );
+            };
+            for round in 0..ROUNDS {
+                if round % 2 == 0 {
+                    direct_ns += elapsed_ns(&mut run_direct);
+                    eval_ns += elapsed_ns(&mut run_eval);
+                } else {
+                    eval_ns += elapsed_ns(&mut run_eval);
+                    direct_ns += elapsed_ns(&mut run_direct);
+                }
+            }
+            (direct_ns, eval_ns)
+        };
+        let mut report = Vec::new();
+
+        for field_count in [2usize, 32usize] {
+            let mut fields: Vec<_> = (0..field_count)
+                .map(|ordinal| Value::int(10_000 + ordinal as i64))
+                .collect();
+            let mut names: Vec<_> = (0..field_count)
+                .map(|ordinal| format!("f{ordinal}"))
+                .collect();
+            fields.reverse();
+            names.reverse();
+            let product = Value::named_product(fields, names);
+            bindings.insert("p".into(), product.clone());
+
+            [0usize, field_count - 1].into_iter().for_each(|ordinal| {
+                let field = format!("f{ordinal}");
+                let expected_index = field_count - 1 - ordinal;
+                let expected_value = 10_000 + ordinal as i64;
+                let expr = Expr::Field(Box::new(Expr::Identifier("p".into())), field.clone());
+
+                let index = product_field_index(&product, &field).unwrap();
+                assert_eq!(index, expected_index, "n={field_count} field={field}");
+                let value = eval_expr(&expr, &mut heap, &mut bindings, &functions).unwrap();
+                assert_eq!(
+                    value.as_i64(),
+                    Some(expected_value),
+                    "n={field_count} field={field}"
+                );
+                let (direct_ns, eval_ns) =
+                    measure_case(&product, &expr, &field, &mut heap, &mut bindings);
+                report.push((field_count, index, direct_ns, eval_ns));
+            });
+        }
+
+        for (field_count, index, direct_ns, eval_ns) in report {
+            eprintln!(
+                "named-field measurement: n={field_count} index={index} runs={} lookup={direct_ns}ns receiver={eval_ns}ns",
+                ROUNDS * ITERS
+            );
+        }
+    }
+
+    #[test]
     fn test_field_access_unknown_field_errors() {
         let f = Expr::Field(Box::new(person()), "height".into());
         let err = eval1_err(&f);

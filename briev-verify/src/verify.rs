@@ -564,9 +564,32 @@ pub fn verify_bodies(items: &[TopLevel]) -> BodyReport {
 /// Verify source declarations with compiler-resolved scalar semantics. The
 /// resolver must account for the selected target and user operator overrides.
 /// Untyped AST variables retain the standalone API's mathematical word model.
+///
+/// This standalone entry point supplies no additional source-gate facts; use
+/// [`verify_bodies_with_gate_facts`] when the caller has already checked for a
+/// source convergence gate. The AST detector still guards every body.
 pub fn verify_bodies_with_types(
     items: &[TopLevel],
     resolve: &crate::domain::TypeResolver<'_>,
+) -> BodyReport {
+    verify_bodies_with_gate_facts(items, resolve, &|_| false)
+}
+
+/// Verify source declarations with compiler-resolved scalar semantics and an
+/// additional caller-supplied source convergence-gate veto.
+///
+/// `has_checked_gate` receives the original top-level item index, including
+/// through `Export`/`SyncGroup` wrappers and regardless of skipped items. Its
+/// result is ORed with the AST `contains_gate` guard on the normalized source
+/// body: a caller can add vetoes but can never suppress the AST guard. Source
+/// detection runs before call lowering introduces synthetic `Gate` facts,
+/// which are assumptions rather than source control flow. On a source gate, a
+/// txn retry can bypass its postcondition, so proven and undecided outcomes
+/// become skipped while concrete violations are still reported.
+pub fn verify_bodies_with_gate_facts(
+    items: &[TopLevel],
+    resolve: &crate::domain::TypeResolver<'_>,
+    has_checked_gate: &dyn Fn(usize) -> bool,
 ) -> BodyReport {
     let mut report = BodyReport::default();
     let globals = crate::domain::global_names(items);
@@ -576,16 +599,10 @@ pub fn verify_bodies_with_types(
     // Declared postconditions, usable as facts about a call term. Computed once so
     // a verdict never depends on item order.
     let contracts = build_call_contracts(items);
-    for item in items {
-        let (name, contract, body) = match contract_target(item) {
-            Some(t) => t,
-            None => continue,
-        };
-        // Skip unwritten contracts — `[true][true]` placeholders are not
-        // propositions to prove.
-        if !contract.explicit || trivially_true(&contract.post_condition) {
+    for (item_index, item) in items.iter().enumerate() {
+        let Some((name, contract, body)) = proof_target(item) else {
             continue;
-        }
+        };
         // Representation casts are erased before admission: they are identity on
         // the word (spec 15.6), and leaving them in would refuse the body as "an
         // unsupported expression". Conversions stay, so they keep being skipped.
@@ -596,8 +613,10 @@ pub fn verify_bodies_with_types(
         // models only its true path, so inferred-loop obligations must not be
         // claimed for a body that can retry through a gate. Calls lowered below
         // insert synthetic Gate facts; those are assumptions, not control flow,
-        // which is why this is computed from the normalized source body first.
-        let source_has_gate = contains_gate(&normalized_body);
+        // which is why both checks run before call lowering.
+        // The caller's checked-gate fact is ORed in as an extra veto, never
+        // replacing the AST detector.
+        let source_has_gate = has_checked_gate(item_index) || contains_gate(&normalized_body);
         // 2026-11-19: facts belong to the call's evaluation point and path.
         // Gate snapshotting must see current arguments, before the surrounding
         // assignment changes them; branch-local calls cannot constrain entry.
@@ -617,28 +636,7 @@ pub fn verify_bodies_with_types(
             report.skipped.push(format!("{name}: {reason}"));
             continue;
         }
-        // A handle-returning contract is a claim about text or length, not about
-        // a word. Say so as a skip: the model examined nothing to refute.
-        // No `mentions_ident` test: a handle postcondition reaches `term` through
-        // wrappers (`CharCount#(term)`), which that walker does not descend into —
-        // and every trivially-true post is filtered out above anyway.
-        let post = &contract.post_condition;
-        // Length *equations* between handles are outside the model too: the
-        // prover knows each length atom and that it is non-negative, not that
-        // `CharCount#(a + b) == CharCount#(a) + CharCount#(b)`.
-        let bases = length_bases(post);
-        let relates_two_lengths = bases.len() > 1;
-        // Nothing about the returned handle is claimed at all (`[i == count]` on a
-        // String-returning txn): examining it proves nothing while its body's
-        // handle semantics stay unmodelled, so it stays a skip.
-        let silent_about_handle = bases.is_empty();
-        let undecidable_length_claim = !length_claim_decidable(post);
-        if returns_opaque_handle(item)
-            && (mentions_term_as_value(post)
-                || relates_two_lengths
-                || silent_about_handle
-                || undecidable_length_claim)
-        {
+        if unsupported_handle_claim(item, &contract.post_condition) {
             report.skipped.push(format!(
                 "{name}: a handle-returning contract about the value is outside the word model (length claims are modelled)"
             ));
@@ -671,6 +669,37 @@ pub fn verify_bodies_with_types(
     #[cfg(feature = "z3-profile")]
     z3_profile::report();
     report
+}
+
+// Skip unwritten contracts — `[true][true]` placeholders are not
+// propositions to prove.
+fn proof_target(item: &TopLevel) -> Option<(&str, &crate::ast::Contract, &[Statement])> {
+    contract_target(item).filter(|(_, c, _)| c.explicit && !trivially_true(&c.post_condition))
+}
+
+fn unsupported_handle_claim(item: &TopLevel, post: &Expr) -> bool {
+    if !returns_opaque_handle(item) {
+        return false;
+    }
+    // A handle-returning contract is a claim about text or length, not about
+    // a word. Say so as a skip: the model examined nothing to refute.
+    // No `mentions_ident` test: a handle postcondition reaches `term` through
+    // wrappers (`CharCount#(term)`), which that walker does not descend into —
+    // and every trivially-true post is filtered out above anyway.
+    // Length *equations* between handles are outside the model too: the
+    // prover knows each length atom and that it is non-negative, not that
+    // `CharCount#(a + b) == CharCount#(a) + CharCount#(b)`.
+    let bases = length_bases(post);
+    let relates_two_lengths = bases.len() > 1;
+    // Nothing about the returned handle is claimed at all (`[i == count]` on a
+    // String-returning txn): examining it proves nothing while its body's
+    // handle semantics stay unmodelled, so it stays a skip.
+    let silent_about_handle = bases.is_empty();
+    let undecidable_length_claim = !length_claim_decidable(post);
+    mentions_term_as_value(post)
+        || relates_two_lengths
+        || silent_about_handle
+        || undecidable_length_claim
 }
 
 /// Everything the post-admission body verifier needs for one declaration.

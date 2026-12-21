@@ -587,3 +587,36 @@ differ, LLVM widens a source in the unsigned protocol with `zext` and a
 signed source with `sext`. Narrowing uses `trunc`. The destination's sign
 does not determine how the original high bit is extended. Widen operands
 before arithmetic when the result needs the extra range.
+
+## 2026-12-21 · Checked facts for body proofs
+
+When body proofs are requested, lowering records the range of HIR callables
+produced by each top-level declaration. Proof uses the original item index
+even after skipping unrelated declarations or unwrapping an export. These
+ranges belong to one lowering. Rebuild them with the program after a rewrite.
+A name cannot identify two same-named declarations independently.
+
+The first fact consumed is a source convergence gate in a callable
+transaction without an explicit invariant. Retrying can bypass the exit
+check. A positive fact blocks a single-pass proof or inferred invariant.
+It preserves a concrete violation. A negative answer cannot disable the
+standalone verifier's AST check. Both checks precede the introduction of
+synthetic assumptions for calls. The prover still constructs its arithmetic
+and contract obligations from the AST.
+
+### Opt-in measurements
+
+- `BRIEV_PHASE_TIMINGS=1` adds `hir_timings` lines on stderr. The proof and
+  final prefixes identify the two lowering paths. Each line measures lowering
+  including frontend checks, annotation, structural verification and typed
+  verification in microseconds. A late rewrite can trigger another proof.
+- `BRIEV_CAST_CENSUS=1` prints one `checked_casts` line per final checked
+  program. Its four disjoint buckets are untyped operands (`unresolved`),
+  typed operands without a graph route (`missing`), zero-step paths
+  (`empty`) and nonempty paths (`routed`). The unresolved breakdown uses
+  operand syntax. The traversal includes callable contracts and bodies,
+  globals, constants and initializers. Counts describe the expanded HIR
+  presented for analysis. They do not measure backend consumption.
+- The ignored library test `measure_named_field_index_lookup_vs_receiver_eval`
+  alternates the order of index lookup and full expression evaluation.
+  It checks the results before timing and makes no speed assertion.

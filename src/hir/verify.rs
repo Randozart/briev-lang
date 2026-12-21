@@ -225,8 +225,8 @@ fn verify_expr(expr: &HirExpr, nodes: &mut BTreeSet<NodeId>) -> Result<(), Strin
             verify_expr(body, nodes)
         }
         HirExprKind::Tuple(items) | HirExprKind::List(items) => verify_exprs(items, nodes),
-        HirExprKind::StructLiteral { fields, .. } => {
-            verify_exprs(fields.iter().map(|(_, expr)| expr), nodes)
+        HirExprKind::StructLiteral { fields, specs, .. } => {
+            verify_exprs(fields.iter().chain(specs).map(|(_, expr)| expr), nodes)
         }
         HirExprKind::Match { scrutinee, arms } => {
             verify_expr(scrutinee, nodes)?;
@@ -250,6 +250,7 @@ fn verify_expr(expr: &HirExpr, nodes: &mut BTreeSet<NodeId>) -> Result<(), Strin
 fn verify_expr_arms(arms: &[HirMatchArm], nodes: &mut BTreeSet<NodeId>) -> Result<(), String> {
     for arm in arms {
         verify_pattern(&arm.pattern, nodes)?;
+        verify_opt_expr(arm.guard.as_ref(), nodes)?;
         verify_expr(&arm.body, nodes)?;
     }
     Ok(())
@@ -265,13 +266,12 @@ fn verify_patterns(patterns: &[HirPattern], nodes: &mut BTreeSet<NodeId>) -> Res
 fn verify_pattern(pattern: &HirPattern, nodes: &mut BTreeSet<NodeId>) -> Result<(), String> {
     verify_node(nodes, pattern.id, "pattern")?;
     match &pattern.kind {
-        HirPatternKind::Literal(expr)
-        | HirPatternKind::Range(expr, _)
-        | HirPatternKind::RangeInclusive(expr, _) => verify_expr(expr, nodes),
+        HirPatternKind::Literal(expr) => verify_expr(expr, nodes),
         HirPatternKind::EnumVariant(_, pats)
         | HirPatternKind::Tuple(pats)
         | HirPatternKind::Multi(pats) => verify_patterns(pats, nodes),
-        HirPatternKind::Range(_, second) | HirPatternKind::RangeInclusive(_, second) => {
+        HirPatternKind::Range(first, second) | HirPatternKind::RangeInclusive(first, second) => {
+            verify_expr(first, nodes)?;
             verify_expr(second, nodes)
         }
         HirPatternKind::Wildcard
@@ -422,6 +422,7 @@ fn verify_one_stmt_types(
         HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
         | HirStmtKind::Expression(e)
+        | HirStmtKind::Gate(e)
         | HirStmtKind::Wait(e) => verify_expr_types(e, env, universe, graph),
         _ => Ok(()),
     }
@@ -568,8 +569,8 @@ fn verify_container_types(
             }
             verify_expr_types_in(args, env, universe, graph)
         }
-        HirExprKind::StructLiteral { fields, .. } => {
-            for (_, value) in fields {
+        HirExprKind::StructLiteral { fields, specs, .. } => {
+            for (_, value) in fields.iter().chain(specs) {
                 verify_expr_types(value, env, universe, graph)?;
             }
             Ok(())

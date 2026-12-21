@@ -59,8 +59,8 @@ pub fn walk_expr_mut<F: FnMut(&mut HirExpr)>(expr: &mut HirExpr, f: &mut F) {
             walk_opt_box_mut(else_branch.as_deref_mut(), f);
         }
         HirExprKind::Tuple(items) | HirExprKind::List(items) => walk_exprs_mut(items, f),
-        HirExprKind::StructLiteral { fields, .. } => {
-            for (_, value) in fields.iter_mut() {
+        HirExprKind::StructLiteral { fields, specs, .. } => {
+            for (_, value) in fields.iter_mut().chain(specs) {
                 walk_expr_mut(value, f);
             }
         }
@@ -76,6 +76,7 @@ pub fn walk_expr_mut<F: FnMut(&mut HirExpr)>(expr: &mut HirExpr, f: &mut F) {
             walk_expr_mut(scrutinee, f);
             for arm in arms {
                 walk_pattern_mut(&mut arm.pattern, f);
+                walk_opt_mut(arm.guard.as_mut(), f);
                 walk_expr_mut(&mut arm.body, f);
             }
         }
@@ -120,6 +121,7 @@ pub fn walk_stmt_mut<F: FnMut(&mut HirExpr)>(stmt: &mut HirStmt, f: &mut F) {
         HirStmtKind::Tail(expr)
         | HirStmtKind::Check(expr)
         | HirStmtKind::Expression(expr)
+        | HirStmtKind::Gate(expr)
         | HirStmtKind::Wait(expr) => walk_expr_mut(expr, f),
         HirStmtKind::Guarded(cond, body) => {
             walk_expr_mut(cond, f);
@@ -154,8 +156,6 @@ pub fn walk_stmt_mut<F: FnMut(&mut HirExpr)>(stmt: &mut HirStmt, f: &mut F) {
         | HirStmtKind::MetadataAssignment(_, _)
         | HirStmtKind::InlineAsm { .. }
         | HirStmtKind::InlineDefn(_)
-        | HirStmtKind::Gate(_)
-        | HirStmtKind::Wait(_)
         | HirStmtKind::Other(_) => {}
     }
 }
@@ -264,8 +264,8 @@ pub fn walk_expr<F: FnMut(&HirExpr)>(expr: &HirExpr, f: &mut F) {
             walk_opt_box(else_branch.as_deref(), f);
         }
         HirExprKind::Tuple(items) | HirExprKind::List(items) => walk_exprs(items, f),
-        HirExprKind::StructLiteral { fields, .. } => {
-            for (_, value) in fields {
+        HirExprKind::StructLiteral { fields, specs, .. } => {
+            for (_, value) in fields.iter().chain(specs) {
                 walk_expr(value, f);
             }
         }
@@ -280,6 +280,8 @@ pub fn walk_expr<F: FnMut(&HirExpr)>(expr: &HirExpr, f: &mut F) {
         HirExprKind::Match { scrutinee, arms } => {
             walk_expr(scrutinee, f);
             for arm in arms {
+                walk_pattern_exprs(&arm.pattern, f);
+                walk_opt(arm.guard.as_ref(), f);
                 walk_expr(&arm.body, f);
             }
         }
@@ -322,6 +324,7 @@ pub fn walk_stmt<F: FnMut(&HirExpr)>(stmt: &HirStmt, f: &mut F) {
         HirStmtKind::Tail(expr)
         | HirStmtKind::Check(expr)
         | HirStmtKind::Expression(expr)
+        | HirStmtKind::Gate(expr)
         | HirStmtKind::Wait(expr) => walk_expr(expr, f),
         HirStmtKind::Guarded(cond, body) => {
             walk_expr(cond, f);
@@ -338,6 +341,7 @@ pub fn walk_stmt<F: FnMut(&HirExpr)>(stmt: &HirStmt, f: &mut F) {
         HirStmtKind::Match { expr, arms } => {
             walk_expr(expr, f);
             for arm in arms {
+                arm.patterns.iter().for_each(|p| walk_pattern_exprs(p, f));
                 walk_body(&arm.body, f);
             }
         }
@@ -356,8 +360,6 @@ pub fn walk_stmt<F: FnMut(&HirExpr)>(stmt: &HirStmt, f: &mut F) {
         | HirStmtKind::MetadataAssignment(_, _)
         | HirStmtKind::InlineAsm { .. }
         | HirStmtKind::InlineDefn(_)
-        | HirStmtKind::Gate(_)
-        | HirStmtKind::Wait(_)
         | HirStmtKind::Other(_) => {}
     }
 }
@@ -399,4 +401,42 @@ pub fn walk_patterns<F: FnMut(&HirPattern)>(patterns: &[HirPattern], f: &mut F) 
     for pattern in patterns {
         walk_pattern(pattern, f);
     }
+}
+
+/// 2026-12-21: keep the isolated and expanded cast audits on the same
+/// expression roots as cast resolution. Visit each root exactly once.
+pub fn walk_program_expressions<F: FnMut(&HirExpr)>(program: &super::HirProgram, visit: &mut F) {
+    for callable in &program.callables {
+        if let Some(contract) = &callable.contract {
+            contract
+                .expressions()
+                .for_each(|expr| walk_expr(expr, visit));
+        }
+        walk_body(&callable.body.statements, visit);
+    }
+    for global in &program.globals {
+        if let Some(expr) = &global.expr {
+            walk_expr(expr, visit);
+        }
+    }
+    for (_, expr) in &program.const_exprs {
+        walk_expr(expr, visit);
+    }
+    for init in &program.inits {
+        if let Some(expr) = &init.value {
+            walk_expr(expr, visit);
+        }
+        walk_body(&init.body, visit);
+    }
+}
+
+fn walk_pattern_exprs<F: FnMut(&HirExpr)>(pattern: &HirPattern, f: &mut F) {
+    walk_pattern(pattern, &mut |p| match &p.kind {
+        HirPatternKind::Literal(e) => walk_expr(e, f),
+        HirPatternKind::Range(a, b) | HirPatternKind::RangeInclusive(a, b) => {
+            walk_expr(a, f);
+            walk_expr(b, f);
+        }
+        _ => {}
+    });
 }

@@ -4,7 +4,7 @@
 //! H1 normalization.
 
 use briev_compiler::casting::graph::CastingGraph;
-use briev_compiler::hir::walk::{walk_body, walk_expr};
+use briev_compiler::hir::walk::walk_program_expressions;
 use briev_compiler::hir::{annotate_types, lower_program, unsupported_counts, verify};
 use briev_compiler::type_universe::TypeUniverse;
 use std::path::{Path, PathBuf};
@@ -68,28 +68,7 @@ fn cast_census(program: &briev_compiler::hir::HirProgram) -> CastCensus {
             }
         }
     };
-    for callable in &program.callables {
-        if let Some(contract) = &callable.contract {
-            for expr in contract.expressions() {
-                walk_expr(expr, &mut count);
-            }
-        }
-        walk_body(&callable.body.statements, &mut count);
-    }
-    for global in &program.globals {
-        if let Some(expr) = &global.expr {
-            walk_expr(expr, &mut count);
-        }
-    }
-    for (_, expr) in &program.const_exprs {
-        walk_expr(expr, &mut count);
-    }
-    for init in &program.inits {
-        if let Some(expr) = &init.value {
-            walk_expr(expr, &mut count);
-        }
-        walk_body(&init.body, &mut count);
-    }
+    walk_program_expressions(program, &mut count);
     census
 }
 

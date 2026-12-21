@@ -104,7 +104,11 @@ fn phase_timings_are_opt_in_and_report_numeric_stage_durations() {
 fn build_timings_are_gated_and_keep_llvm_output_identical() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("minimal.bv");
-    std::fs::write(&input, "node entry [beginprogram][true] { endprogram 0; }").unwrap();
+    std::fs::write(
+        &input,
+        "node entry [beginprogram][true] { let x: Int = 0; endprogram (x as Float) as Int; }",
+    )
+    .unwrap();
     let off = dir.path().join("off");
     let on = dir.path().join("on");
     std::fs::create_dir(&off).unwrap();
@@ -114,9 +118,11 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
         .current_dir(root())
         .env("BRIEV_HOME", root())
         .env_remove("BRIEV_PHASE_TIMINGS")
+        .env_remove("BRIEV_CAST_CENSUS")
         .arg("build")
         .arg(&input)
         .arg("--llvm")
+        .arg("--verify-bodies")
         .arg("--stdlib-path")
         .arg(root().join("lib"))
         .arg("--out")
@@ -126,9 +132,11 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
         .current_dir(root())
         .env("BRIEV_HOME", root())
         .env("BRIEV_PHASE_TIMINGS", "1")
+        .env("BRIEV_CAST_CENSUS", "1")
         .arg("build")
         .arg(&input)
         .arg("--llvm")
+        .arg("--verify-bodies")
         .arg("--stdlib-path")
         .arg(root().join("lib"))
         .arg("--out")
@@ -151,6 +159,7 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
     );
     let off_stderr = String::from_utf8_lossy(&off_output.stderr);
     let on_stderr = String::from_utf8_lossy(&on_output.stderr);
+    check_hir_reports(&off_stderr, &on_stderr);
     for label in [
         "frontend",
         "verification",
@@ -181,4 +190,48 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
             lines[0]
         );
     }
+}
+
+fn check_hir_reports(off: &str, on: &str) {
+    assert!(!off.contains("hir_timings ") && !off.contains("checked_casts "));
+    for phase in ["proof", "final"] {
+        let prefix = format!("hir_timings {phase}_lower=");
+        let line = on
+            .lines()
+            .find(|line| line.starts_with(&prefix))
+            .expect("missing HIR timings");
+        let fields: Vec<_> = line.split_whitespace().skip(1).collect();
+        assert_eq!(fields.len(), 4);
+        for (field, stage) in fields
+            .iter()
+            .zip(["lower", "annotate", "verify", "verify_typed"])
+        {
+            let prefix = format!("{phase}_{stage}=");
+            field
+                .strip_prefix(&prefix)
+                .unwrap()
+                .strip_suffix("us")
+                .unwrap()
+                .parse::<u128>()
+                .unwrap();
+        }
+    }
+    let reports: Vec<_> = on
+        .lines()
+        .filter(|l| l.starts_with("checked_casts "))
+        .collect();
+    assert_eq!(reports.len(), 1);
+    let counts: std::collections::HashMap<_, _> = reports[0]
+        .split_whitespace()
+        .skip(1)
+        .map(|field| {
+            let (key, value) = field.split_once('=').unwrap();
+            (key, value.parse::<usize>().unwrap())
+        })
+        .collect();
+    assert!(counts["routed"] >= 2, "{reports:?}");
+    assert_eq!(
+        counts["total"],
+        counts["unresolved"] + counts["missing"] + counts["empty"] + counts["routed"]
+    );
 }

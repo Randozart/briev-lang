@@ -244,3 +244,40 @@ node probe [done == 0][done == 1] {
         );
     }
 }
+
+#[test]
+fn caller_verdict_tracks_the_current_callee_contract() {
+    for (callee, caller, should_prove) in [(1, 1, true), (2, 1, false), (2, 2, true)] {
+        let source = format!(
+            "defn callee(x: Int) [x > 0][term == {callee}] -> Int {{ term {callee}; }}; defn caller(x: Int) [x > 0][term == {caller}] -> Int {{ term callee(x); }};"
+        );
+        let (code, report) = run(&source);
+        let value: serde_json::Value = serde_json::from_str(&report).expect("valid JSON");
+        let proven = value["proven"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["name"] == "caller");
+        assert_eq!(proven, should_prove, "{source}\n{report}");
+        assert_eq!(code == 0, should_prove, "{source}\n{report}");
+        if should_prove {
+            assert!(
+                value["proven"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["name"] == "callee"),
+                "{source}\n{report}"
+            );
+        } else {
+            assert!(
+                value["violated"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["name"] == "caller"),
+                "{source}\n{report}"
+            );
+        }
+    }
+}

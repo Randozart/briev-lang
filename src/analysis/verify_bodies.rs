@@ -183,8 +183,57 @@ pub fn verify_checked_bodies_in_universe(
     universe: &TypeUniverse,
     int_bits: u64,
 ) -> Result<BodyReport, String> {
-    crate::hir::lower_checked_typed(items, universe)?;
-    Ok(verify_bodies_in_universe(items, universe, int_bits))
+    let (program, origins) = crate::hir::lower::lower_checked_with_origins(items, universe)?;
+    let model = BodyTypeModel::new(items, universe, int_bits);
+    Ok(verify_bodies_with_gate_facts(
+        items,
+        &|ty| model.resolve(ty),
+        &|index: usize| item_has_source_gate(&program, &origins, index),
+    ))
+}
+
+fn item_has_source_gate(
+    program: &crate::hir::program::HirProgram,
+    origins: &[std::ops::Range<usize>],
+    item: usize,
+) -> bool {
+    program.callables[origins[item].clone()]
+        .iter()
+        .filter(|c| c.kind == crate::hir::HirCallableKind::Transaction)
+        .any(|c| body_has_source_gate(&c.body.statements))
+}
+
+// 2026-12-21: only source control flow may veto a single-pass proof.
+// Check statement nesting separately from expression blocks so the shared
+// expression walker visits each subtree once. Retire when proof consumes CFGs.
+fn body_has_source_gate(body: &[crate::hir::stmt::HirStmt]) -> bool {
+    if statements_have_source_gate(body) {
+        return true;
+    }
+    let mut found = false;
+    crate::hir::walk::walk_body(body, &mut |expr| {
+        if let crate::hir::expr::HirExprKind::Block(stmts) = &expr.kind {
+            found |= statements_have_source_gate(stmts);
+        }
+    });
+    found
+}
+
+fn statements_have_source_gate(stmts: &[crate::hir::stmt::HirStmt]) -> bool {
+    use crate::hir::stmt::HirStmtKind::*;
+    stmts.iter().any(|stmt| match &stmt.kind {
+        Gate(_) => true,
+        Guarded(_, body)
+        | Block(body)
+        | SyncBlock(body)
+        | Defer(body)
+        | Mutex(body)
+        | Foreach { body, .. } => statements_have_source_gate(body),
+        Match { arms, .. } => arms
+            .iter()
+            .any(|arm| statements_have_source_gate(&arm.body)),
+        _ => false,
+    })
 }
 
 /// The prover's tests construct AST nodes directly.
@@ -205,6 +254,13 @@ mod tests {
             .expect("expected a Definition top-level")
     }
 
+    fn parse_raw_items(src: &str) -> Vec<TopLevel> {
+        let tokens = crate::lexer::tokenize(src).expect("tokenize");
+        crate::parser::Parser::new(tokens, src)
+            .parse_program()
+            .expect("parse")
+    }
+
     #[test]
     fn correct_body_holds() {
         let d = parse_defn("defn f(a: Int) [a >= 0][term == a + 1] -> Int { term a + 1; };");
@@ -212,6 +268,108 @@ mod tests {
         assert!(r.violated.is_empty(), "violated: {:?}", r.violated);
         assert!(r.unproven.is_empty(), "unproven: {:?}", r.unproven);
         assert_eq!(r.proven.len(), 1);
+    }
+
+    #[test]
+    fn gate_facts_use_item_origins_for_same_names() {
+        let items = parse_raw_items(
+            "txn same(i: Int) [i >= 0][i >= 0] -> Int { term 0; }; txn same(i: Int) [i >= 0][i >= 0] -> Int { when i == 0 { [i >= 0]; } term 0; };",
+        );
+        let (program, origins) =
+            crate::hir::lower::lower_checked_with_origins(&items, &TypeUniverse::new()).unwrap();
+        assert_eq!(origins.len(), 2);
+        assert_eq!(
+            program.callables[origins[0].start].name,
+            program.callables[origins[1].start].name
+        );
+        assert!(!item_has_source_gate(&program, &origins, 0));
+        assert!(item_has_source_gate(&program, &origins, 1));
+    }
+
+    #[test]
+    fn checked_gate_vetoes_otherwise_proven_txn_at_source_index() {
+        let (items, universe) = crate::library::parse_and_check(
+            "<test>",
+            "const N: Int = 0; txn before(i: Int) [i == 0][i == 0] -> Int { term i; }; txn target(i: Int) [i == 0][i == 0] -> Int { term i; };",
+        )
+        .expect("parse_and_check");
+        let model = BodyTypeModel::new(&items, &universe, 64);
+        let report =
+            verify_bodies_with_gate_facts(&items, &|ty| model.resolve(ty), &|index| index == 2);
+        assert!(
+            report.proven.iter().any(|name| name == "before"),
+            "preceding item must prove: proven={:?} skipped={:?}",
+            report.proven,
+            report.skipped
+        );
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|line| line.starts_with("target: ") && line.contains("convergence gate")),
+            "target veto must skip: proven={:?} skipped={:?}",
+            report.proven,
+            report.skipped
+        );
+        assert!(
+            report.proven.iter().all(|name| !name.starts_with("target")),
+            "veto must suppress target proof: {:?}",
+            report.proven
+        );
+    }
+
+    #[test]
+    fn checked_gate_never_overrides_txn_violation() {
+        let (items, universe) = crate::library::parse_and_check(
+            "<test>",
+            "const N: Int = 0; txn before(i: Int) [i == 0][i == 0] -> Int { term i; }; txn broken(i: Int) [i == 0][i == 1] -> Int { term i; };",
+        )
+        .expect("parse_and_check");
+        let model = BodyTypeModel::new(&items, &universe, 64);
+        let report =
+            verify_bodies_with_gate_facts(&items, &|ty| model.resolve(ty), &|index| index == 2);
+        assert!(
+            report
+                .violated
+                .iter()
+                .any(|line| line.starts_with("broken")),
+            "violation must remain hard: violated={:?} skipped={:?}",
+            report.violated,
+            report.skipped
+        );
+        assert!(
+            report
+                .skipped
+                .iter()
+                .all(|line| !line.starts_with("broken")),
+            "gate veto must not replace a violation: {:?}",
+            report.skipped
+        );
+    }
+
+    #[test]
+    fn checked_gate_false_preserves_ast_source_gate() {
+        let (items, universe) = crate::library::parse_and_check(
+            "<test>",
+            "txn actual(i: Int) [i == 0][i == 0] -> Int { [i >= 0]; term i; };",
+        )
+        .expect("parse_and_check");
+        let model = BodyTypeModel::new(&items, &universe, 64);
+        let report = verify_bodies_with_gate_facts(&items, &|ty| model.resolve(ty), &|_| false);
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|line| line.starts_with("actual: ") && line.contains("convergence gate")),
+            "source gate must remain effective: proven={:?} skipped={:?}",
+            report.proven,
+            report.skipped
+        );
+        assert!(
+            report.proven.iter().all(|name| !name.starts_with("actual")),
+            "false HIR fact must not bypass source gate: {:?}",
+            report.proven
+        );
     }
 
     #[test]

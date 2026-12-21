@@ -10,6 +10,7 @@ pub mod accel;
 pub mod batch_shape;
 pub mod boundary_ownership;
 pub mod casing;
+pub mod cast_census;
 pub mod cast_paths;
 pub mod coalescing;
 pub mod coll_length;

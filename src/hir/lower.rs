@@ -1754,9 +1754,63 @@ pub fn lower_program_checked(items: &[TopLevel]) -> Result<HirProgram, Vec<HirLo
     }
 }
 
+fn lower_checked_inner(
+    items: &[TopLevel],
+    universe: &crate::type_universe::TypeUniverse,
+    origins: Option<&mut Vec<std::ops::Range<usize>>>,
+    phase: &'static str,
+) -> Result<HirProgram, String> {
+    let timings =
+        std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let mut started = timings.then(std::time::Instant::now);
+    let mut lap = || {
+        started.as_mut().map_or(0, |previous| {
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(*previous);
+            *previous = now;
+            elapsed.as_micros()
+        })
+    };
+    let mut program = lower_program_recording(items, origins);
+    let issues = frontend_issues(&program);
+    if !issues.is_empty() {
+        let rendered = issues
+            .into_iter()
+            .map(|issue| format!("{} x{}", issue.tag, issue.count))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("unresolved HIR frontend nodes: {rendered}"));
+    }
+    let lower_us = lap();
+    let graph = crate::casting::graph::CastingGraph::new();
+    super::typing::annotate_types(&mut program, universe, &graph);
+    let annotate_us = lap();
+    super::verify::verify(&program).map_err(|error| format!("HIR verification failed: {error}"))?;
+    let verify_us = lap();
+    super::verify::verify_typed(&program, universe, &graph)
+        .map_err(|error| format!("typed HIR verification failed: {error}"))?;
+    let verify_typed_us = lap();
+    if timings {
+        eprintln!(
+            "hir_timings {phase}_lower={lower_us}us {phase}_annotate={annotate_us}us {phase}_verify={verify_us}us {phase}_verify_typed={verify_typed_us}us"
+        );
+    }
+    Ok(program)
+}
+
+/// Checked lowering that also records each callable's top-level AST origin.
+pub(crate) fn lower_checked_with_origins(
+    items: &[TopLevel],
+    universe: &crate::type_universe::TypeUniverse,
+) -> Result<(HirProgram, Vec<std::ops::Range<usize>>), String> {
+    let mut origins = Vec::with_capacity(items.len());
+    let program = lower_checked_inner(items, universe, Some(&mut origins), "proof")?;
+    Ok((program, origins))
+}
+
 /// Build the checked semantic HIR for one typed AST revision.
 ///
-/// This is the single constructor for consumers that need HIR facts: it
+/// The shared checked constructor used by proof and emission
 /// rejects unresolved frontend nodes, annotates expression types and cast
 /// paths, and verifies both the structural and typed invariants. A caller must
 /// rebuild rather than reuse the result after mutating the AST or universe.
@@ -1764,20 +1818,7 @@ pub fn lower_checked_typed(
     items: &[TopLevel],
     universe: &crate::type_universe::TypeUniverse,
 ) -> Result<HirProgram, String> {
-    let mut program = lower_program_checked(items).map_err(|issues| {
-        let rendered = issues
-            .into_iter()
-            .map(|issue| format!("{} x{}", issue.tag, issue.count))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("unresolved HIR frontend nodes: {rendered}")
-    })?;
-    let graph = crate::casting::graph::CastingGraph::new();
-    super::typing::annotate_types(&mut program, universe, &graph);
-    super::verify::verify(&program).map_err(|error| format!("HIR verification failed: {error}"))?;
-    super::verify::verify_typed(&program, universe, &graph)
-        .map_err(|error| format!("typed HIR verification failed: {error}"))?;
-    Ok(program)
+    lower_checked_inner(items, universe, None, "final")
 }
 
 /// Report unresolved forms on an existing frontend HIR revision.

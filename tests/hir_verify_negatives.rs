@@ -330,3 +330,98 @@ fn cast_sources_use_the_scope_of_each_root() {
         assert!(err.contains("corrupted resolved `via`"), "{err}");
     }
 }
+
+#[test]
+fn gate_cast_is_resolved_counted_and_checked() {
+    let items = parse_items(
+        "txn retry(x: Int) [true][term == x] -> Int { [(x as Float) > 0.0]; term x; };",
+    );
+    let universe = TypeUniverse::new();
+    let mut program = lower_checked_typed(&items, &universe).expect("checked gate");
+    let body = &mut program.callables[0].body.statements;
+    assert!(matches!(body[0].kind, HirStmtKind::Gate(_)));
+    let mut casts = 0;
+    briev_compiler::hir::walk::walk_body(body, &mut |expr| {
+        if let HirExprKind::Cast { via, .. } = &expr.kind {
+            assert!(via.as_ref().is_some_and(|path| !path.is_empty()));
+            casts += 1;
+        }
+    });
+    assert_eq!(casts, 1, "expected exactly one gate cast");
+    briev_compiler::hir::walk::walk_body_mut(body, &mut |expr| {
+        if let HirExprKind::Cast {
+            via: Some(path), ..
+        } = &mut expr.kind
+        {
+            path[0].dst_category = "Wrong".into();
+        }
+    });
+    let err =
+        verify_typed(&program, &universe, &CastingGraph::new()).expect_err("corrupted gate route");
+    assert!(err.contains("corrupted resolved `via`"), "{err}");
+}
+
+#[test]
+fn match_guard_and_range_end_are_visited_once() {
+    use briev_compiler::hir::pattern::HirPatternKind;
+    let items = parse_items(
+        "defn f(x: Int) -> Int { term match x { 1..=4 => 10, _ when (x as Float) > 5.0 => 20, _ => 0 }; };",
+    );
+    let mut program = lower_checked_typed(&items, &TypeUniverse::new()).unwrap();
+    let mut seen = Vec::new();
+    briev_compiler::hir::walk::walk_program_expressions(&program, &mut |expr| {
+        seen.push(expr.id);
+    });
+    let body = &mut program.callables[0].body.statements;
+    let HirStmtKind::Term(Some(expr)) = &mut body[0].kind else {
+        panic!("term")
+    };
+    let HirExprKind::Match { arms, .. } = &mut expr.kind else {
+        panic!("match")
+    };
+    let guard = arms[1].guard.as_ref().unwrap();
+    assert_eq!(seen.iter().filter(|id| **id == guard.id).count(), 1);
+    let HirExprKind::Binary { left, .. } = &guard.kind else {
+        panic!("comparison")
+    };
+    assert!(matches!(&left.kind, HirExprKind::Cast {via: Some(steps), ..} if !steps.is_empty()));
+    let HirPatternKind::RangeInclusive(start, end) = &mut arms[0].pattern.kind else {
+        panic!("range")
+    };
+    assert_eq!(seen.iter().filter(|id| **id == end.id).count(), 1);
+    end.id = start.id;
+    assert!(verify(&program).unwrap_err().contains("duplicate NodeId"));
+}
+
+#[test]
+fn struct_spec_cast_reaches_both_walkers_and_verification() {
+    let mut program =
+        lower("struct S { n: Float; } defn f(x: Int) -> S { term S { n: x as Float }; }");
+    let HirStmtKind::Term(Some(expr)) = &mut program.callables[0].body.statements[0].kind else {
+        panic!("term")
+    };
+    let HirExprKind::StructLiteral { fields, specs, .. } = &mut expr.kind else {
+        panic!("struct")
+    };
+    specs.append(fields);
+    annotate(&mut program);
+    let mut casts = 0;
+    briev_compiler::hir::walk::walk_program_expressions(&program, &mut |expr| {
+        if let HirExprKind::Cast {
+            via: Some(path), ..
+        } = &expr.kind
+        {
+            assert!(!path.is_empty());
+            casts += 1;
+        }
+    });
+    assert_eq!(casts, 1);
+    walk_exprs(&mut program, &mut |expr| {
+        if let HirExprKind::Cast { via, .. } = &mut expr.kind {
+            *via = None;
+        }
+    });
+    let err = verify_typed(&program, &TypeUniverse::new(), &CastingGraph::new())
+        .expect_err("missing spec route");
+    assert!(err.contains("no resolved `via`"), "{err}");
+}

@@ -875,14 +875,7 @@ fn compile_program(
     // component expansion) has now happened. Build the checked semantic HIR
     // once for this final revision and hand that exact program to analysis.
     // A debug analysis re-lowers and rejects a mismatched handoff.
-    let checked_hir =
-        briev_compiler::hir::lower_checked_typed(&items, &universe).map_err(|error| {
-            format!(
-                "cannot build the checked semantic HIR for '{}': {error}",
-                file_path
-            )
-        })?;
-
+    let checked_hir = checked_emission_program(file_path, &items, &universe)?;
     mark_phase("checked_hir", &mut phase_start);
 
     // ── Code generation ───────────────────────────────────────────────
@@ -3360,6 +3353,23 @@ fn emit_ir_snapshot(
     std::fs::write(&path, ir).map_err(|e| format!("cannot write '{}': {}", path, e))?;
     eprintln!("wrote ir snapshot: {}", path);
     Ok(())
+}
+
+fn checked_emission_program(
+    file_path: &str,
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+) -> Result<briev_compiler::hir::HirProgram, String> {
+    let checked_hir =
+        briev_compiler::hir::lower_checked_typed(items, universe).map_err(|error| {
+            format!(
+                "cannot build the checked semantic HIR for '{}': {error}",
+                file_path
+            )
+        })?;
+
+    briev_compiler::hir::cast_census::report_if_requested(&checked_hir);
+    Ok(checked_hir)
 }
 
 /// Use one HIR revision for both opt-in consumers of the Typed program.
