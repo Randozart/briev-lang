@@ -142,6 +142,66 @@ fn unresolved_cast_path_is_rejected() {
     assert!(err.contains("resolved `via`"), "{err}");
 }
 
+// 2026-12-21: a populated route could survive changes to its endpoints.
+// Mutate a checked program so a missing fixture cannot satisfy this test.
+fn reject_changed_route(
+    src: &str,
+    change: impl Fn(&mut Option<Vec<briev_compiler::casting::graph::CastStep>>),
+    reason: &str,
+) {
+    let mut program = lower(src);
+    annotate(&mut program);
+    let universe = TypeUniverse::new();
+    let graph = CastingGraph::new();
+    verify_typed(&program, &universe, &graph).expect("original route must verify");
+    let mut changed = 0;
+    walk_exprs(&mut program, &mut |expr| {
+        if let HirExprKind::Cast { via, .. } = &mut expr.kind {
+            change(via);
+            changed += 1;
+        }
+    });
+    assert_eq!(changed, 1, "expected exactly one cast to mutate");
+    let err = verify_typed(&program, &universe, &graph).expect_err("changed route must fail");
+    assert!(err.contains(reason), "{err}");
+}
+
+#[test]
+fn cast_with_wrong_step_is_rejected() {
+    reject_changed_route(
+        "defn f(x: Int) -> Float { term x as Float; };",
+        |via| via.as_mut().expect("conversion path")[0].dst_category = "Wrong".into(),
+        "corrupted resolved `via`",
+    );
+}
+
+#[test]
+fn cast_with_bitcast_lane_is_rejected() {
+    reject_changed_route(
+        "defn f(x: Int) -> Float { term x as Float; };",
+        |via| {
+            via.as_mut().expect("conversion path")[0].lane =
+                briev_compiler::casting::graph::LaneKind::Bitcast
+        },
+        "corrupted resolved `via`",
+    );
+}
+
+#[test]
+fn cast_with_stale_empty_via_is_rejected() {
+    reject_changed_route(
+        "defn f(x: Int) -> Int64 { term x as Int64; };",
+        |via| {
+            assert!(
+                via.is_none(),
+                "expected a width refinement without a graph edge"
+            );
+            *via = Some(Vec::new());
+        },
+        "stale resolved `via`",
+    );
+}
+
 #[test]
 fn a_clean_program_passes_both_layers() {
     let mut program = lower(

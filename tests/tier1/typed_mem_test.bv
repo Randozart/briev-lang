@@ -21,7 +21,7 @@ defn probe_typed() -> Bool {
         when ld1(buf, i) != 255 { valid = false; }
     }
     let word = ld4(buf, 7);
-    when word != (0xffffffff as Int) { valid = false; }
+    when word != ((0xffffffff as Int64) as Int) { valid = false; }
 
     copy_block(buf, 33, buf, 1, 22);
     foreach i in 22 {

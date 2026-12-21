@@ -572,6 +572,41 @@ node entry [done == 0][done == 1] {
     assert_eq!(exit, 0, "statement-match tail recursion did not loop");
 }
 
+/// Behavioral wasm32 regression for #314: by-value struct parameters must
+/// propagate their exact field values through two distinct helper functions.
+#[test]
+fn webstack_by_value_struct_parameters_propagate_through_two_functions() {
+    if !wasm_available() {
+        eprintln!("wasm32 struct-param gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"struct Inner { x: Int; }
+struct Outer { inner: Inner; value: Int; }
+
+defn build_a(inner: Inner, value: Int) -> Outer {
+    term Outer { inner: inner, value: value };
+};
+
+defn build_b(inner: Inner, value: Int) -> Outer {
+    term Outer { inner: inner, value: value };
+};
+
+node entry [beginprogram][true] {
+    let first_inner: Inner = Inner { x: 1 };
+    let first: Outer = build_a(first_inner, 2);
+    let second_inner: Inner = Inner { x: 3 };
+    let second: Outer = build_b(second_inner, 4);
+    let result: Int = first.inner.x + first.value * 2 + second.inner.x * 4 + second.value * 8;
+    endprogram result;
+};
+"#;
+    let (exit, _) = run_rbv_source("struct-param-two-functions", source);
+    assert_eq!(
+        exit, 49,
+        "by-value struct parameters lost a field value across two functions"
+    );
+}
+
 /// 2026-12-21 (#332 follow-up): widening after a native-word truncation
 /// loses the high bits. Compare with arithmetic widened before multiplication.
 #[test]

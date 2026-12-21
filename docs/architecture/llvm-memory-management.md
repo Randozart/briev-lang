@@ -1653,3 +1653,15 @@ by one root from changing the inputs to another. Nodes, call edges,
 constraints, escape facts and solver worklists remain private to each
 root. The reducer still consumes results in owner order. No declaration
 table survives into a later compilation.
+
+## 2026-12-21 · Reclamation through integer width conversions
+
+A missing conversion route can mean a raw change between the native
+signed integer and an exact signed scalar width. Both reclamation walkers
+first copy the alias relation. They use the shared width check only after
+excluding user operators and looking for a registered route. Require the
+same integer protocol and a fieldless, exact-width integer declaration
+for each non-base variant. Keep the existing conservative treatment of
+unclassified variants. Changing width cannot establish that an address
+encoded in an integer has stopped escaping. The returned-address and
+unknown-call controls exercise this distinction.

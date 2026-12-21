@@ -140,6 +140,29 @@ struct Callable {
     calls: BTreeSet<String>,
 }
 
+/// 2026-12-21: a missing graph edge for a signed width refinement
+/// introduces no call or capture. Both walkers already copied alias facts.
+/// Retire this fallback when checked cast plans describe width changes.
+pub(crate) fn scalar_width_cast(
+    graph: &crate::casting::graph::CastingGraph,
+    universe: &crate::type_universe::TypeUniverse,
+    source: (&str, &str),
+    target: (&str, &str),
+) -> bool {
+    let (category, base) = graph.type_to_protocol(universe, &crate::ast::Type::int());
+    let scalar = |(protocol, variant): (&str, &str)| {
+        protocol == category
+            && (variant == base
+                || universe.get(variant).is_some_and(|ty| {
+                    ty.fields.is_empty()
+                        && ty.min_bits > 0
+                        && ty.min_bits == ty.max_bits
+                        && ty.properties.contains_key("Cast.Int")
+                }))
+    };
+    scalar(source) && scalar(target)
+}
+
 /// Keep an allocation's base alive if an interior address can leave
 /// its producer. The runtime transfer takes the exact allocation address.
 pub(crate) fn mark_interior_return_barriers(

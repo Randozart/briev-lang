@@ -1,3 +1,21 @@
+## 2026-12-21 — integer width changes disabled entry reclamation
+
+Changing a float test's exact reference from native Int to Int64 made the
+native IR suspend reclamation for the entire entry. Both walkers treated
+an absent graph edge as an unknown call. Recognize metadata-proven signed
+width changes while preserving their alias edges. The original skeleton
+remains the control, alongside a live allocation and an escaping pointer.
+
+## 2026-12-21 — typed HIR accepted stale cast routes
+
+Changing a resolved destination or replacing the conversion with a bitcast
+still passed typed verification. Even attaching an empty route to a named
+width refinement without a graph edge passed. The verifier checked presence
+alone. It now compares the complete ordered route for visited casts with
+known sources. The three mutations in `tests/hir_verify_negatives.rs` each
+start from a valid program. This was an internal validation gap exposed by
+injected faults. No user program was shown to trigger these mutations.
+
 ## 2026-12-21 — explicit wide literals lost high bits on wasm32
 
 A function returning `4294967296 as Int64` returned zero. Widening happened

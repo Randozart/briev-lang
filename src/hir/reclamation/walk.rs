@@ -1490,7 +1490,14 @@ impl Builder<'_> {
                 .casts
                 .find_path(&source, &source_variant, &target, &target_variant)
         else {
-            if !address_cast {
+            if !address_cast
+                && !crate::analysis::reclamation::scalar_width_cast(
+                    &self.graph.casts,
+                    &self.graph.universe,
+                    (&source, &source_variant),
+                    (&target, &target_variant),
+                )
+            {
                 self.unsupported();
                 if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
                     eprintln!("reclamation HIR unsupported {}", self.owner);

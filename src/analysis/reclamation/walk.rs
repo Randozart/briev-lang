@@ -1468,8 +1468,15 @@ impl Builder<'_> {
                 .find_path(&source, &source_variant, &target, &target_variant)
         else {
             // LLVM lowers a raw address cast even without a registered lane.
-            // Preserve its alias identity, and reject other unclassified casts.
-            if !address_cast {
+            // Preserve alias identity for raw addresses and scalar width casts.
+            if !address_cast
+                && !crate::analysis::reclamation::scalar_width_cast(
+                    &self.graph.casts,
+                    &self.graph.universe,
+                    (&source, &source_variant),
+                    (&target, &target_variant),
+                )
+            {
                 self.unsupported();
             }
             return value;

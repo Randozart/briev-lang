@@ -551,3 +551,20 @@ Uncast native-word literals still lack this check. Migrating the wide
 constants in the standard float conversion helpers is a prerequisite for
 checking every emitted immediate on 32-bit targets.
 See the positive and negative controls in `tests/wasm32_parity.rs`.
+
+## 2026-12-21 · Checked cast routes
+
+For each cast visited by typed verification with a known source, compare
+the recorded steps with the ordered path in the active casting graph.
+Step endpoints, variants and conversion operations must all agree. An
+identity path has zero steps. An absent path can represent a named width
+refinement without a graph edge. Keep these cases distinct. A rewrite
+that changes the endpoints must invalidate and resolve affected paths
+before presenting the program as checked.
+
+This invariant covers visited casts with known inputs. It does not prove
+that all expression types are known, or that emission uses every checked
+decision. The raw HIR corpus audit separately requires all pinned Tier 1
+and standard library files to be discovered and parsed. Audit new files
+automatically and update `tests/fixtures/hir_corpus.txt` when deliberately
+moving, adding or retiring corpus members.

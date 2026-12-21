@@ -705,7 +705,7 @@ mod tests {
         );
     }
 
-    fn plan_parity(src: &str) {
+    fn plan_parity(src: &str) -> crate::analysis::reclamation::ReclamationPlan {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");
         let mut parser = crate::parser::Parser::new(tokens, src);
         let items = parser.parse_program().expect("parse");
@@ -720,6 +720,49 @@ mod tests {
         let expected = crate::analysis::reclamation::analyze(&items, &live, None);
         let actual = analyze(&crate::hir::lower_program(&items), &items, None);
         assert_eq!(actual, expected, "plan drift:\n{src}");
+        actual
+    }
+
+    #[test]
+    fn scalar_width_cast_does_not_barrier_explicit_beginprogram_entry() {
+        let positive = r#"
+            node entry [beginprogram][true] {
+                let value: Int = 1;
+                let widened: Int64 = value as Int64;
+                let pointer: Ptr = Malloc#(32);
+                Store#(pointer, widened as Int, 8);
+                endprogram;
+            };
+        "#;
+        let plan = plan_parity(positive);
+        assert!(plan.entry_region, "{plan:?}");
+
+        let negative = r#"
+            node entry [beginprogram][true] {
+                let value: Int = 1;
+                let widened: Int64 = value as Int64;
+                let pointer: Ptr = Malloc#(32);
+                Store#(pointer, widened as Int, 8);
+                unknown_user_call(pointer);
+                endprogram;
+            };
+        "#;
+        let plan = plan_parity(negative);
+        assert!(!plan.entry_region, "{plan:?}");
+    }
+
+    #[test]
+    fn returning_an_address_through_a_width_cast_keeps_the_allocation_live() {
+        let plan = plan_parity(
+            r#"
+            defn create() -> Int64 {
+                let value: Ptr = Malloc#(32);
+                term (value as Int) as Int64;
+            };
+        "#,
+        );
+        assert!(plan.known.contains("create"));
+        assert!(!plan.regions.contains("create"), "{plan:?}");
     }
 
     #[test]

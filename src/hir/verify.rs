@@ -294,7 +294,9 @@ fn verify_node(nodes: &mut BTreeSet<NodeId>, id: NodeId, what: &str) -> Result<(
 // `build_hir` (and after specialization) in debug builds.
 
 /// Typed invariants: every present expression type agrees with its declared
-/// binding, and every cast whose endpoints have a graph path carries it.
+/// binding. For a known source, the ordered cast steps must agree exactly
+/// with the current graph, including the distinction between no route and
+/// an identity route. Revisit when every width refinement has a typed plan.
 pub fn verify_typed(
     program: &HirProgram,
     universe: &crate::type_universe::TypeUniverse,
@@ -464,12 +466,20 @@ fn verify_cast_path(
     };
     let (sc, sv) = graph.type_to_protocol(universe, source);
     let (dc, dv) = graph.type_to_protocol(universe, to);
-    if graph.find_path(&sc, &sv, &dc, &dv).is_none() || via.is_some() {
-        return Ok(());
+    let expected = graph.find_path(&sc, &sv, &dc, &dv);
+    match (expected.as_ref(), via.as_ref()) {
+        (None, None) => Ok(()),
+        (Some(expected), Some(actual)) if expected == actual => Ok(()),
+        (Some(_), None) => Err(format!(
+            "cast {source:?} as {to:?} has a graph path but no resolved `via`"
+        )),
+        (Some(_), Some(_)) => Err(format!(
+            "cast {source:?} as {to:?} has a corrupted resolved `via` that does not match the graph path"
+        )),
+        (None, Some(_)) => Err(format!(
+            "cast {source:?} as {to:?} has a stale resolved `via` but no graph path"
+        )),
     }
-    Err(format!(
-        "cast {source:?} as {to:?} has a graph path but no resolved `via`"
-    ))
 }
 
 fn verify_expr_types_in(
