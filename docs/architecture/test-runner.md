@@ -12,3 +12,8 @@ The build child reports resolved modules, other resolution inputs (board tables 
 For named `#Link` libraries on Linux, the test build captures GNU ld's verbose file-open trace from the actual Clang link. It fingerprints the selected archives, shared objects, linker scripts and their opened inputs, and checks that earlier unsuccessful search candidates are still absent. A newly installed higher-priority library therefore invalidates reuse. Unrecognized traces, missing evidence for a requested library and other platforms leave the fixture runnable but uncached. Ordinary builds do not request tracing.
 
 Only compilation is skipped. Runtime environment, timeout, exit status, stdout and golden checks apply to every execution. A failed runtime assertion does not invalidate a successful build. `EXPECT-ERROR` always checks fresh compiler diagnostics. Interpreter test blocks still execute independently of the native cache.
+
+Directory links in resource trees contribute their link destination as
+well as the files reached through them. Retargeting a directory link to a
+second copy with identical bytes invalidates reuse. The traversal still
+stops when it encounters a directory already on its current path.

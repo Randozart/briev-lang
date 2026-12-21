@@ -189,10 +189,15 @@ fn add_tree(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
     add_tree_checked(hash, path, &mut HashSet::new())
 }
 
-fn add_symlink(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
+fn add_symlink_target(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
     hash.update(b"symlink");
     hash.update(&serde_json::to_vec(path)?);
     hash.update(&serde_json::to_vec(&fs::read_link(path)?)?);
+    Ok(())
+}
+
+fn add_symlink(hash: &mut blake3::Hasher, path: &Path) -> io::Result<()> {
+    add_symlink_target(hash, path)?;
     if path.is_file() {
         add_file(hash, path)?;
     }
@@ -232,6 +237,9 @@ fn add_tree_checked(
         return Ok(());
     }
     hash.update(b"present");
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        add_symlink_target(hash, path)?;
+    }
     let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -549,6 +557,45 @@ mod tests {
             before.finalize(),
             after.finalize(),
             "retargeting a symlink must invalidate the dependency fingerprint"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_directory_symlink_and_contents_change_tree_fingerprint() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tree = root.join("tree");
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::create_dir(&tree).expect("create tree root");
+        for target in [&first, &second] {
+            fs::create_dir(target).expect("create symlink target");
+            fs::write(target.join("entry"), b"same").expect("write target entry");
+        }
+        let link = tree.join("link");
+        symlink(&first, &link).expect("create directory symlink");
+        let fingerprint = || {
+            let mut hash = blake3::Hasher::new();
+            add_tree(&mut hash, &tree).unwrap();
+            hash.finalize()
+        };
+        let before = fingerprint();
+        fs::write(first.join("entry"), b"changed").expect("change symlink target entry");
+        assert_ne!(
+            before,
+            fingerprint(),
+            "changing contents through a directory symlink must invalidate the fingerprint"
+        );
+        fs::write(first.join("entry"), b"same").expect("restore symlink target entry");
+        fs::remove_file(&link).expect("remove initial directory symlink");
+        symlink(&second, &link).expect("retarget directory symlink");
+        assert_ne!(
+            before,
+            fingerprint(),
+            "retargeting a directory symlink to identical contents must invalidate the fingerprint"
         );
     }
 

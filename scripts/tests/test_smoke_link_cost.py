@@ -138,6 +138,7 @@ class SmokeLinkCostTests(unittest.TestCase):
         self.assertEqual(report["duplicate_count"], 2)
         self.assertEqual(report["total_compile_us"], 72)
         self.assertEqual(report["total_link_us"], 268)
+        self.assertEqual(report["repeated_compile_us_upper_bound"], 50)
         self.assertEqual(report["repeated_link_us_upper_bound"], 170)
 
         groups = {
@@ -151,12 +152,42 @@ class SmokeLinkCostTests(unittest.TestCase):
         self.assertEqual(repeated["duplicate_count"], 2)
         self.assertEqual(repeated["total_compile_us"], 60)
         self.assertEqual(repeated["total_link_us"], 210)
+        self.assertEqual(repeated["cheapest_compile_us"], 10)
         self.assertEqual(repeated["cheapest_link_us"], 40)
+        self.assertEqual(repeated["repeated_compile_us_upper_bound"], 50)
         self.assertEqual(repeated["repeated_link_us_upper_bound"], 170)
 
         self.assertEqual(groups[("a", "asan", _HASH)]["duplicate_count"], 0)
+        self.assertEqual(groups[("a", "asan", _HASH)]["repeated_compile_us_upper_bound"], 0)
         self.assertEqual(groups[("a", "asan", _HASH)]["repeated_link_us_upper_bound"], 0)
         self.assertEqual(groups[("b", "harness", _HASH)]["duplicate_count"], 0)
+        self.assertEqual(groups[("b", "harness", _HASH)]["repeated_compile_us_upper_bound"], 0)
+        self.assertEqual(groups[("b", "harness", _HASH)]["repeated_link_us_upper_bound"], 0)
+
+    def test_non_overlapping_records_do_not_accrue_duplicate_work(self):
+        records = [
+            _metric(
+                fixture="a",
+                profile="harness",
+                slot="slot-1",
+                compile_us=5,
+                link_us=10,
+            ),
+            _metric(
+                fixture="a",
+                profile="harness",
+                slot="slot-2",
+                compile_us=7,
+                link_us=20,
+                llvm_ir_blake3="b" * 64,
+            ),
+        ]
+
+        report = smoke_link_cost.summarize(records, min_records=2)
+
+        self.assertEqual(report["duplicate_count"], 0)
+        self.assertEqual(report["repeated_compile_us_upper_bound"], 0)
+        self.assertEqual(report["repeated_link_us_upper_bound"], 0)
 
     def test_fails_closed_on_missing_and_empty_directories(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -227,6 +258,7 @@ class SmokeLinkCostTests(unittest.TestCase):
             self.assertEqual(report["duplicate_count"], 1)
             self.assertEqual(report["total_compile_us"], 6)
             self.assertEqual(report["total_link_us"], 40)
+            self.assertEqual(report["repeated_compile_us_upper_bound"], 4)
             self.assertEqual(report["repeated_link_us_upper_bound"], 30)
 
             out = io.StringIO()

@@ -31,11 +31,41 @@ impl DefnLiveness {
         b.index_program(program);
         b.seed_roots(program, extra_roots);
         b.drain();
-        DefnLiveness {
+        let result = DefnLiveness {
             live: b.live,
             keep_all: b.keep_all,
-        }
+        };
+        let missing = missing_explicit_export_roots(program, &result.live, result.keep_all);
+        assert!(
+            missing.is_empty(),
+            "HIR defn liveness omitted explicit export root(s): {missing:?}"
+        );
+        result
     }
+}
+
+/// Explicit runtime definition export roots missing from `live`. Scan callables directly instead
+/// of consulting `Builder::roots`, so an omitted seed cannot mask itself.
+pub fn missing_explicit_export_roots<'a>(
+    program: &'a HirProgram,
+    live: &HashSet<String>,
+    keep_all: bool,
+) -> Vec<&'a str> {
+    if keep_all {
+        return Vec::new();
+    }
+    program
+        .callables
+        .iter()
+        .filter(|c| {
+            c.exported
+                && !c.trait_default
+                && !c.is_impl_fn
+                && matches!(c.kind, HirCallableKind::Defn | HirCallableKind::MemberDefn)
+        })
+        .filter(|c| !live.contains(&c.name))
+        .map(|c| c.name.as_str())
+        .collect()
 }
 
 struct Builder<'a> {

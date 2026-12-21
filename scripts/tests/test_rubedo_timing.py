@@ -104,6 +104,32 @@ class RubedoTimingTests(unittest.TestCase):
         embedded_token = _instrumented(_VALID_STEPS) + ["reply tok4=9\n"]
         self.assert_rejected(embedded_token)
 
+    def test_rejects_malformed_timing_controls(self):
+        missing_index = _instrumented(_VALID_STEPS) + ["reply tok=9\n"]
+        self.assert_rejected(missing_index)
+
+        leading_missing_index = _instrumented(_VALID_STEPS) + [" tok=9\n"]
+        self.assert_rejected(leading_missing_index)
+
+        missing_equals = _instrumented(_VALID_STEPS) + ["reply tok4\n"]
+        self.assert_rejected(missing_equals)
+
+    def test_rejects_overflowing_decode_interval_sum(self):
+        huge = "1" + "0" * 308
+        lines = _instrumented((123.5,) + (huge,) * 8)
+        with self.assertRaisesRegex(
+            ValueError, "decode intervals must have a finite sum"
+        ):
+            calculate_timing(lines)
+
+    def test_rejects_nonfinite_decode_throughput(self):
+        tiny = "0." + "0" * 323 + "5"
+        lines = _instrumented((123.5,) + (tiny,) * 8)
+        with self.assertRaisesRegex(
+            ValueError, "decode throughput must be finite"
+        ):
+            calculate_timing(lines)
+
 
 if __name__ == "__main__":
     unittest.main()

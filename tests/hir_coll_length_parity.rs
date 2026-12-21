@@ -351,6 +351,30 @@ node work [beginprogram][true] {{
 }
 
 #[test]
+fn declared_grow_op_disqualifies_local_pregrow() {
+    let pushes = "fresh <- 1;\n".repeat(20);
+    let src = format!(
+        r#"
+coll obj R {{ data: Ptr<Int>; op Grow: peek(#Rh); }};
+node work [beginprogram][true] {{
+    let fresh: R = [0];
+    {pushes}
+    term;
+}};
+"#
+    );
+    let items = parse(&src);
+    let ast = ast_pregrow(&items);
+    let hir = hir_pregrow(&lower_program(&items));
+    assert_eq!(ast, hir, "{src}");
+    assert_eq!(
+        ast.get(&("work".into(), "fresh".into())).copied(),
+        None,
+        "{src}"
+    );
+}
+
+#[test]
 fn same_type_veto_is_scoped_to_collection_type() {
     let src = r#"
 coll obj Q { data: Ptr<Int>; };

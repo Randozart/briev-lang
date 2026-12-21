@@ -466,8 +466,10 @@ fn link_reports_a_missing_runner() {
     let project = tempfile::tempdir().expect("create project");
     let result = run_in(project.path(), &["link", "missing_runner.c"]);
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr)
-        .contains("cannot locate GPU runner 'missing_runner.c'"));
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("cannot locate GPU runner 'missing_runner.c'")
+    );
 }
 
 #[test]
@@ -1363,9 +1365,11 @@ endprogram 0;
         .map(|entry| entry.path())
         .find(|path| path.to_string_lossy().ends_with(".abv-import.c"))
         .expect("generated accelerated bridge");
-    assert!(std::fs::read_to_string(bridge)
-        .unwrap()
-        .contains("BRIEV_ABV_U8"));
+    assert!(
+        std::fs::read_to_string(bridge)
+            .unwrap()
+            .contains("BRIEV_ABV_U8")
+    );
 }
 
 // 2026-12-18 (#281): byte arithmetic must keep its declared width and
@@ -1561,6 +1565,9 @@ foreach round in 0..8 {
     when result[0] != (1024 as Float32) || result[1] != (2048 as Float32) { bad = bad + 1; };
 };
 when bad != 0 { endprogram 6; };
+
+foreach k in 0..2048 { data[k] = 0.0 as Float32; };
+foreach k in 0..32 { weights[k] = 2.0 as Float32; };
 
 let t0: Int = ClockMonotonicNs#();
 foreach round in 0..100 {

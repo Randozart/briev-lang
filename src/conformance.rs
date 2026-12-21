@@ -398,10 +398,72 @@ fn check_conformance_source(source: &(PathBuf, SourceKind)) -> (bool, Option<Str
 }
 
 #[cfg(test)]
-fn run_conformance_jobs<T, F>(sources: &[T], jobs: usize, f: &F) -> Vec<(bool, Option<String>)>
+fn check_conformance_source_timed(
+    source: &(PathBuf, SourceKind),
+) -> ((bool, Option<String>), String, std::time::Duration) {
+    let started = std::time::Instant::now();
+    let outcome = check_conformance_source(source);
+    (outcome, source.0.display().to_string(), started.elapsed())
+}
+
+#[cfg(test)]
+fn conformance_timings_from(value: Option<&std::ffi::OsStr>) -> Result<Option<usize>, String> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let text = raw
+        .to_str()
+        .ok_or_else(|| "BRIEV_CONFORMANCE_TIMINGS must be a positive integer".to_owned())?;
+    let limit = text
+        .parse::<usize>()
+        .map_err(|_| "BRIEV_CONFORMANCE_TIMINGS must be a positive integer".to_owned())?;
+    if limit == 0 {
+        return Err("BRIEV_CONFORMANCE_TIMINGS must be nonzero".to_owned());
+    }
+    Ok(Some(limit))
+}
+
+#[cfg(test)]
+fn slowest_conformance_timings(
+    timings: &[(String, std::time::Duration)],
+    limit: usize,
+) -> Vec<(String, std::time::Duration)> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut ranked: Vec<(usize, &String, &std::time::Duration)> = timings
+        .iter()
+        .enumerate()
+        .map(|(index, (path, elapsed))| (index, path, elapsed))
+        .collect();
+    ranked.sort_by(|a, b| b.2.cmp(a.2).then_with(|| a.0.cmp(&b.0)));
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, path, elapsed)| (path.clone(), *elapsed))
+        .collect()
+}
+
+#[cfg(test)]
+fn report_slowest_conformance_timings(timings: &[(String, std::time::Duration)], limit: usize) {
+    let slowest = slowest_conformance_timings(timings, limit);
+    let shown = slowest.len();
+    eprintln!(
+        "conformance timings: slowest {} of {} source(s)",
+        shown,
+        timings.len()
+    );
+    for (path, elapsed) in slowest {
+        eprintln!("  {:>9.3} ms  {}", elapsed.as_secs_f64() * 1_000.0, path);
+    }
+}
+
+#[cfg(test)]
+fn run_conformance_jobs<T, R, F>(sources: &[T], jobs: usize, f: &F) -> Vec<R>
 where
     T: Sync,
-    F: Fn(&T) -> (bool, Option<String>) + Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
 {
     assert!(jobs > 0, "BRIEV_CONFORMANCE_JOBS must be nonzero");
     if jobs == 1 || sources.len() <= 1 {
@@ -472,7 +534,21 @@ mod tests {
         );
         let jobs = conformance_jobs_from(std::env::var_os("BRIEV_CONFORMANCE_JOBS").as_deref())
             .unwrap_or_else(|e| panic!("{e}"));
-        let outcomes = run_conformance_jobs(&sources, jobs, &check_conformance_source);
+        let timing_limit =
+            conformance_timings_from(std::env::var_os("BRIEV_CONFORMANCE_TIMINGS").as_deref())
+                .unwrap_or_else(|e| panic!("{e}"));
+        let outcomes = match timing_limit {
+            None => run_conformance_jobs(&sources, jobs, &check_conformance_source),
+            Some(limit) => {
+                let timed = run_conformance_jobs(&sources, jobs, &check_conformance_source_timed);
+                let timings: Vec<(String, std::time::Duration)> = timed
+                    .iter()
+                    .map(|(_, path, elapsed)| (path.clone(), *elapsed))
+                    .collect();
+                report_slowest_conformance_timings(&timings, limit);
+                timed.into_iter().map(|(outcome, _, _)| outcome).collect()
+            }
+        };
         let (checked, failures) = summarize_conformance(outcomes);
         assert!(
             checked >= sources.len() / 2,
@@ -527,6 +603,53 @@ mod tests {
         let (checked, failures) = summarize_conformance(outcomes);
         assert_eq!(checked, sources.len() - 1);
         assert_eq!(failures.join(","), "fail-3,fail-14,fail-22");
+    }
+
+    #[test]
+    fn conformance_timings_parse_is_positive_and_opt_in() {
+        use std::ffi::OsStr;
+        assert_eq!(conformance_timings_from(None), Ok(None));
+        assert_eq!(conformance_timings_from(Some(OsStr::new("1"))), Ok(Some(1)));
+        assert_eq!(conformance_timings_from(Some(OsStr::new("7"))), Ok(Some(7)));
+        for bad in [
+            "",
+            "0",
+            "-1",
+            "nope",
+            "999999999999999999999999999999999999",
+        ] {
+            let err = conformance_timings_from(Some(OsStr::new(bad))).unwrap_err();
+            assert!(err.contains("BRIEV_CONFORMANCE_TIMINGS"));
+        }
+    }
+
+    #[test]
+    fn slowest_conformance_timings_are_stable_and_bounded() {
+        use std::time::Duration;
+        let timings = vec![
+            ("a".to_owned(), Duration::from_millis(5)),
+            ("b".to_owned(), Duration::from_millis(9)),
+            ("c".to_owned(), Duration::from_millis(5)),
+            ("d".to_owned(), Duration::from_millis(9)),
+        ];
+        assert_eq!(
+            slowest_conformance_timings(&timings, 3),
+            vec![
+                ("b".to_owned(), Duration::from_millis(9)),
+                ("d".to_owned(), Duration::from_millis(9)),
+                ("a".to_owned(), Duration::from_millis(5)),
+            ]
+        );
+        assert!(slowest_conformance_timings(&timings, 0).is_empty());
+        assert_eq!(
+            slowest_conformance_timings(&timings, 99),
+            vec![
+                ("b".to_owned(), Duration::from_millis(9)),
+                ("d".to_owned(), Duration::from_millis(9)),
+                ("a".to_owned(), Duration::from_millis(5)),
+                ("c".to_owned(), Duration::from_millis(5)),
+            ]
+        );
     }
 
     #[test]

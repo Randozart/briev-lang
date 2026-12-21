@@ -727,3 +727,12 @@ watching for signed wrap, then clamps both signs against that limit. Native
 `cast_lanes.bv` retains its 64-bit target bounds. The prelude-web selection
 (`.rbv` → `prelude-web` → `cast_portable`) is the contract exercised by the
 webstack regressions.
+
+## Checked HIR route refresh (2026-12-21)
+
+Re-running `resolve_cast_paths` queries the graph with the current endpoints,
+including when a route was already present. It counts newly established
+or changed routes. Losing a source type, deferring a bare parameter or
+finding no path clears the prior route. A valid identity path remains
+distinct from an unresolved conversion. Callers that change bindings must
+still reannotate types before resolving paths.

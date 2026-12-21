@@ -439,4 +439,77 @@ defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
         assert_ne!(events[0]["root"]["id"], events[1]["root"]["id"]);
         assert_eq!(events[0]["ordinal"], events[1]["ordinal"]);
     }
+
+    #[test]
+    fn reruns_replace_and_invalidate_mutated_cast_paths() {
+        let src = "let x: Int = 1; let y: Float = x as Float;";
+        let (mut program, universe) = parse_and_annotate_with_universe(src);
+        let graph = CastingGraph::new();
+
+        {
+            let expr = global_cast_mut(&mut program, "y");
+            let HirExprKind::Cast { inner, to, via } = &mut expr.kind else {
+                panic!("cast expected");
+            };
+            assert!(via.as_ref().is_some_and(|path| !path.is_empty()));
+            *to = inner.ty.clone().expect("typed cast source");
+        }
+        crate::hir::resolve_cast_paths(&mut program, &graph, &universe);
+        let expr = global_cast_mut(&mut program, "y");
+        let HirExprKind::Cast { via, .. } = &expr.kind else {
+            panic!("cast expected");
+        };
+        assert!(matches!(via, Some(path) if path.is_empty()));
+
+        let expr = global_cast_mut(&mut program, "y");
+        let HirExprKind::Cast { inner, .. } = &mut expr.kind else {
+            panic!("cast expected");
+        };
+        inner.ty = None;
+        crate::hir::resolve_cast_paths(&mut program, &graph, &universe);
+        let expr = global_cast_mut(&mut program, "y");
+        let HirExprKind::Cast { via, .. } = &expr.kind else {
+            panic!("cast expected");
+        };
+        assert!(via.is_none());
+    }
+
+    #[test]
+    fn concrete_data_and_parameter_named_data_stay_distinct() {
+        let (mut program, universe) = parse_and_annotate_with_universe(
+            "defn convert<Data>(x: Int) -> Data { term x as Data; };
+             let raw: Data = 1 as Data;",
+        );
+        let raw = global_cast_mut(&mut program, "raw");
+        let HirExprKind::Cast { via, .. } = &mut raw.kind else {
+            panic!("cast expected");
+        };
+        *via = None;
+
+        let graph = CastingGraph::new();
+        let events = cast_origin_events_with_universe(&program, &universe, &graph);
+        assert_eq!(events.len(), 2);
+
+        let concrete = events
+            .iter()
+            .find(|event| event["root"]["name"].as_str() == Some("raw"))
+            .expect("raw event");
+        assert_eq!(concrete["kind"].as_str(), Some("no_route"));
+        assert_eq!(concrete["deferred"].as_bool(), Some(false));
+        assert!(concrete["source_category"].is_string());
+        assert!(concrete["source_variant"].is_string());
+        assert!(concrete["target_category"].is_string());
+        assert!(concrete["target_variant"].is_string());
+
+        let parameter = events
+            .iter()
+            .find(|event| event["root"]["name"].as_str() == Some("convert"))
+            .expect("convert event");
+        assert_eq!(parameter["kind"].as_str(), Some("no_route"));
+        assert_eq!(parameter["deferred"].as_bool(), Some(true));
+        assert!(parameter.get("source_category").is_none());
+        assert!(parameter.get("source_variant").is_none());
+        assert!(parameter.get("target_category").is_none());
+        assert!(parameter.get("target_variant").is_none());
+    }
 }

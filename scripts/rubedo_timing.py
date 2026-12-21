@@ -13,7 +13,7 @@ Timing = namedtuple("Timing", ("first_step_ms", "decode_tokens_per_s"))
 _TOKEN_RE = re.compile(r"tok([0-8])=([0-9]+)\Z")
 _STEP_RE = re.compile(r"step_ms=([0-9]+(?:\.[0-9]+)?)\Z")
 _TIMING_CONTAMINATION_RE = re.compile(
-    r"step_ms|(?<![A-Za-z0-9_])tok[0-9]+=|^tok(?:[0-9]|=)"
+    r"step_ms|(?<![A-Za-z0-9_])tok(?![A-Za-z_])"
 )
 
 
@@ -82,7 +82,16 @@ def calculate_timing(stdout_lines):
     if next_token != 9:
         raise ValueError("missing tok%d" % next_token)
 
-    total_decode_ms = math.fsum(steps[1:])
-    if not math.isfinite(total_decode_ms):
+    try:
+        total_decode_ms = math.fsum(steps[1:])
+    except OverflowError:
+        raise ValueError("decode intervals must have a finite sum") from None
+    if not math.isfinite(total_decode_ms) or total_decode_ms <= 0.0:
         raise ValueError("decode intervals must have a finite sum")
-    return Timing(steps[0], 8000.0 / total_decode_ms)
+    try:
+        decode_tokens_per_s = 8000.0 / total_decode_ms
+    except OverflowError:
+        raise ValueError("decode throughput must be finite") from None
+    if not math.isfinite(decode_tokens_per_s) or decode_tokens_per_s <= 0.0:
+        raise ValueError("decode throughput must be finite")
+    return Timing(steps[0], decode_tokens_per_s)

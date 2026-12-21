@@ -143,3 +143,18 @@ Measure temporary allocation separately. Reuse scratch space only within a
 proven lifetime and execution context. Exercise recursive calls, re-entry and
 early exits. Interpreter wins should be reported separately from compiler
 build time, suite execution and generated-code throughput.
+
+## 21 December implementation boundaries
+
+The HIR liveness pass independently scans runtime definition exports after
+the worklist finishes. It checks retained names against declarations even
+in release builds. Keeping all names satisfies the check. Trait defaults,
+implementation bodies and compile-time definitions have separate lowering
+rules. The check covers explicit roots only. A complete independent
+transitive edge check remains open.
+
+The collection regression also checks that a declared growth operation
+prevents automatic preallocation from bypassing that operation. The
+prepared GPU regression changes host inputs after upload, then checks the
+original result after 100 executions. This checks which values are visible.
+It does not measure transfer bytes or dispatch time.

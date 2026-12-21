@@ -1,3 +1,15 @@
+## 2026-12-21 — HIR route refresh, test reuse and timing overflow
+
+- Resolving casts again after changing a target from Float to the source
+  integer type retained the old conversion. The public resolver now
+  recomputes routes and clears invalid ones. Normal type annotation
+  already cleared the route before this step.
+- A directory symlink retargeted to a different directory with identical
+  files kept the same resource fingerprint. The cache now includes the
+  link destination before walking the target.
+- The Q18 timing checker could raise an uncaught overflow on finite
+  intervals or report infinite throughput. Both cases now reject the run.
+
 ## 2026-12-21 — Webstack dropped a reactive node named main
 
 With either emitter, `node main [beginprogram][true] { endprogram 37; };`

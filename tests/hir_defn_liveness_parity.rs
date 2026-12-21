@@ -434,6 +434,15 @@ fn manual_live_set_rejects_dropped_root_and_dependency() {
         vec!["root `root`".to_owned()],
         "closure check failed to detect the dropped exported root"
     );
+    assert_eq!(
+        briev_compiler::hir::defn_liveness::missing_explicit_export_roots(
+            &program,
+            &dropped_root,
+            false
+        ),
+        vec!["root"],
+        "production export-root checker failed to detect the dropped exported root"
+    );
 
     let mut dropped_dependency = liveness.live.clone();
     assert!(

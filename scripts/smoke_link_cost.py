@@ -3,12 +3,13 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 # ===----------------------------------------------------------------------=== #
 
-"""Summarize smoke build metrics without caching links.
+"""Summarize smoke build metrics without assuming link or compile reuse.
 
 The report groups actual emitted metrics by fixture, profile, and LLVM IR hash.
-It reports recorded compile/link microsecond totals and the theoretical upper
-bound on repeated link work after excluding the cheapest link per group. It
-makes no wall-clock claim.
+It reports recorded compile/link microsecond totals and upper bounds on repeated
+compile/link work after excluding the cheapest operation per group. These are
+measurements of recorded work and make no claim about achievable reuse or
+wall-clock time.
 """
 
 from __future__ import annotations
@@ -138,15 +139,19 @@ def summarize(records: list[dict], min_records: int) -> dict:
     total_compile_us = 0
     total_link_us = 0
     total_duplicates = 0
-    total_repeated_upper_bound = 0
+    total_repeated_compile_upper_bound = 0
+    total_repeated_link_upper_bound = 0
 
     for fixture, profile, ir_hash in sorted(grouped):
         timings = grouped[(fixture, profile, ir_hash)]
-        compile_us = sum(item[0] for item in timings)
+        compile_values = [item[0] for item in timings]
+        compile_us = sum(compile_values)
         link_values = [item[1] for item in timings]
         link_us = sum(link_values)
+        cheapest_compile_us = min(compile_values)
         cheapest_link_us = min(link_values)
-        repeated_upper_bound = link_us - cheapest_link_us
+        repeated_compile_upper_bound = compile_us - cheapest_compile_us
+        repeated_link_upper_bound = link_us - cheapest_link_us
         duplicate_count = len(timings) - 1
 
         groups.append(
@@ -158,15 +163,18 @@ def summarize(records: list[dict], min_records: int) -> dict:
                 "duplicate_count": duplicate_count,
                 "total_compile_us": compile_us,
                 "total_link_us": link_us,
+                "cheapest_compile_us": cheapest_compile_us,
                 "cheapest_link_us": cheapest_link_us,
-                "repeated_link_us_upper_bound": repeated_upper_bound,
+                "repeated_compile_us_upper_bound": repeated_compile_upper_bound,
+                "repeated_link_us_upper_bound": repeated_link_upper_bound,
             }
         )
 
         total_compile_us += compile_us
         total_link_us += link_us
         total_duplicates += duplicate_count
-        total_repeated_upper_bound += repeated_upper_bound
+        total_repeated_compile_upper_bound += repeated_compile_upper_bound
+        total_repeated_link_upper_bound += repeated_link_upper_bound
 
     return {
         "schema": "smoke_link_cost_v1",
@@ -175,7 +183,8 @@ def summarize(records: list[dict], min_records: int) -> dict:
         "duplicate_count": total_duplicates,
         "total_compile_us": total_compile_us,
         "total_link_us": total_link_us,
-        "repeated_link_us_upper_bound": total_repeated_upper_bound,
+        "repeated_compile_us_upper_bound": total_repeated_compile_upper_bound,
+        "repeated_link_us_upper_bound": total_repeated_link_upper_bound,
         "groups": groups,
     }
 
@@ -183,8 +192,9 @@ def summarize(records: list[dict], min_records: int) -> dict:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Summarize duplicate smoke link work from emitted build-metrics "
-            "JSON files without caching links or claiming wall-clock savings."
+            "Summarize repeated smoke compile and link work from emitted "
+            "build-metrics JSON files without assuming artifact reuse or "
+            "claiming wall-clock savings."
         )
     )
     parser.add_argument("metrics_dir", type=Path, help="directory of metric JSON files")

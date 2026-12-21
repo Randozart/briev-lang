@@ -281,6 +281,16 @@ async function main() {
     check(deniedDiagnostics.includes("denied by test sandbox"), "diagnostic message is visible");
     checkEqual(await one.locator(".briev-playground__output").textContent(), "", "denied result has no output");
 
+    await two.locator("textarea").fill("STATUS:denied");
+    await clickAction(two, "run");
+    await waitStatus(two, "Execution denied");
+    await two.locator("textarea").fill('println!("second")');
+    await clickAction(two, "run");
+    await waitStatus(two, "Completed");
+    checkEqual(await two.locator(".briev-playground__output").textContent(), "second\n", "second formatted editor corrected rerun outputs expected result");
+    checkEqual(await two.locator(".briev-playground__diagnostics").textContent(), "", "second formatted editor corrected rerun clears diagnostics");
+    checkEqual(await one.locator(".briev-playground__output").textContent(), "", "second formatted editor run leaves first output unchanged");
+
     await one.locator("textarea").fill("STATUS:fuel_exhausted");
     await clickAction(one, "run");
     await waitStatus(one, "Stopped: step limit reached");

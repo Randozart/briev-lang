@@ -98,20 +98,23 @@ fn resolve_one(
     let HirExprKind::Cast { inner, to, via } = &mut expr.kind else {
         return 0;
     };
-    if via.is_some() {
-        return 0;
-    }
     let Some(source) = inner.ty.as_ref() else {
+        *via = None;
         return 0;
     };
     if is_parameter(source, params) || is_parameter(to, params) {
+        *via = None;
         return 0;
     }
     match graph.find_typed_path(universe, source, to) {
         Some(path) => {
+            let changed = via.as_ref() != Some(&path);
             *via = Some(path);
-            1
+            usize::from(changed)
         }
-        None => 0,
+        None => {
+            *via = None;
+            0
+        }
     }
 }

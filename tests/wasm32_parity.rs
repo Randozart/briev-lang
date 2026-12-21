@@ -932,6 +932,45 @@ node entry [done == 0][done == 1] {
     replay_native_and_wasm("result_unwrap_boot_bound", source, 91);
 }
 
+/// #332: boot unwraps a successful nested Result carrying a padded framebuffer.
+#[test]
+fn nested_result_unwrap_during_boot_preserves_padded_framebuffer() {
+    if !wasm_available() {
+        eprintln!("wasm32 nested boot gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"import "std/result.bv";
+struct Framebuffer {
+    width: UInt32;
+    stride: UInt64;
+    height: UInt32;
+    checksum: UInt32;
+};
+defn make_framebuffer(seed: UInt32) -> Result<Result<Framebuffer, Int64>, Int64> {
+    let fb: Framebuffer = Framebuffer {
+        width: seed,
+        stride: (seed as UInt64) * (65536 as UInt64) + (3 as UInt64),
+        height: seed + (2 as UInt32),
+        checksum: seed * (3 as UInt32),
+    };
+    term Ok(Ok(fb));
+};
+let done: Int = 0;
+let nested: Result<Result<Framebuffer, Int64>, Int64> = make_framebuffer(7 as UInt32);
+let inner: Result<Framebuffer, Int64> = unwrap(nested);
+let boot_fb: Framebuffer = unwrap(inner);
+node entry [done == 0][done == 1] {
+    done = 1;
+    when boot_fb.width != (7 as UInt32) { endprogram 71; };
+    when boot_fb.stride != (7 as UInt64) * (65536 as UInt64) + (3 as UInt64) { endprogram 72; };
+    when boot_fb.height != (9 as UInt32) { endprogram 73; };
+    when boot_fb.checksum != (21 as UInt32) { endprogram 74; };
+    endprogram 93;
+};
+"#;
+    replay_native_and_wasm("nested_result_padded_framebuffer_boot", source, 93);
+}
+
 /// #332: a 32-bit exclusive 2^32 bound needs widening before the add.
 #[test]
 fn uint32_exclusive_bound_widens_operands_before_add() {
@@ -1006,6 +1045,31 @@ node entry [beginprogram][true] {
 };
 "#;
     replay_native_and_wasm("by_value_product_order", source, 61);
+}
+
+/// Narrowing `value & 255` to an 8-bit range must retain unsigned guard
+/// ordering at its representable 255 bound. The exit codes separate signed
+/// misordering (41) from an elided guard (7) on both native and WASM.
+#[test]
+fn narrowed_byte_boundary_guard_is_observable_native_and_wasm() {
+    if !wasm_available() {
+        eprintln!("wasm32 narrowed-boundary gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"defn classify_mask(value: Int) -> Int {
+    let masked: Int = value & 255;
+    when masked < 1 { term 1; };
+    when masked > 0 { term 2; };
+    term 7;
+};
+node entry [beginprogram][true] {
+    let observed: Int = classify_mask(255);
+    when observed == 1 { endprogram 41; };
+    when observed == 2 { endprogram 42; };
+    endprogram 7;
+};
+"#;
+    replay_native_and_wasm("narrowed_byte_boundary_guard", source, 42);
 }
 
 #[test]

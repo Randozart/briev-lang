@@ -46,3 +46,16 @@ Unicode lowercase semantics for other inputs.
 sweep. It defaults to one. The sweep caps workers by available parallelism
 and source count, partitions sorted inputs and collects failures in input
 order. Use one worker for comparisons involving shared process state.
+
+## Separating compilation and linking
+
+The smoke report also subtracts the cheapest compilation in each group
+from its accumulated compilation time. The two minima may belong to
+different records. Treat both figures as independent upper bounds on
+repeated work. Neither figure establishes that a build can be reused.
+
+Set `BRIEV_CONFORMANCE_TIMINGS` to a positive integer to report that many
+slowest sources on stderr from the library conformance sweep. Use
+`cargo test -p briev-compiler --lib conformance_sweep -- --nocapture`
+to see successful runs. Ties follow discovery order. Timing is off by
+default. The worker count, failure order and minimum coverage stay unchanged.
