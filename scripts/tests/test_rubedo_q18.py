@@ -20,10 +20,10 @@ def report(sum_value=b"1.0", qkv_count=225, toks=TOKS, tail=TAIL):
     return (b"L0 qkv sum=" + sum_value + b"\n") * qkv_count + toks + tail
 
 
-def timed_report(sum_value=b"1.0"):
+def timed_report(sum_value=b"1.0", step_ms=10):
     base = report(sum_value)
     instrumented = b"".join(
-        line + (b"step_ms=10\n" if line.startswith(b"tok") else b"")
+        line + (b"step_ms=%d\n" % step_ms if line.startswith(b"tok") else b"")
         for line in base.splitlines(keepends=True)
     )
     return (
@@ -53,6 +53,7 @@ class TestRubedoQ18(unittest.TestCase):
             (good, good, good[:-1], DRIVER),
             (good, good, good.replace(b"tok1=123", b"tok1=124"), DRIVER),
             (good, good, good, DRIVER.replace(b"cuda", b"vulkan")),
+            (good, good, good, b"prefix " + DRIVER),
             (good, good, good.replace(b"L0 qkv sum=1.0\n", b"L0 qkv\n", 1), DRIVER),
         ]
         for i, args in enumerate(cases):
@@ -93,7 +94,7 @@ class TestRubedoQ18(unittest.TestCase):
                 "Q18: 9 matching tokens, 225 finite projection sums, CUDA kernel compiled\n",
             )
             paths[1].write_bytes(timed_report())
-            paths[2].write_bytes(timed_report(b"2.0"))
+            paths[2].write_bytes(timed_report(b"2.0", step_ms=20))
             with (
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
@@ -105,8 +106,12 @@ class TestRubedoQ18(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()),
             ):
                 self.assertEqual(main(["--timed"] + [str(path) for path in paths]), 0)
-            self.assertIn("first_step_ms=10.0", out.getvalue())
-            self.assertIn("decode_tokens_per_s=100.0", out.getvalue())
+            self.assertEqual(
+                out.getvalue(),
+                "Q18: 9 matching tokens, 225 finite projection sums, CUDA kernel compiled\n"
+                "Q18 timing CPU: first_step_ms=10.0 decode_tokens_per_s=100.0\n"
+                "Q18 timing MIXED: first_step_ms=20.0 decode_tokens_per_s=50.0\n",
+            )
 
     def test_cli_timed_requires_both_and_suppresses_stdout_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,12 +129,14 @@ class TestRubedoQ18(unittest.TestCase):
             paths[2].write_bytes(timed_report(b"2.0"))
             paths[3].write_bytes(b"")
             out = io.StringIO()
+            err = io.StringIO()
             with (
                 contextlib.redirect_stdout(out),
-                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stderr(err),
             ):
                 self.assertEqual(main(["--timed"] + [str(path) for path in paths]), 1)
             self.assertEqual(out.getvalue(), "")
+            self.assertIn("required accelerator driver line is absent", err.getvalue())
 
 
 if __name__ == "__main__":

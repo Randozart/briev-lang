@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! H3.4a — direct self-tail-recursion analysis over typed HIR.
 //!
-//! Mirror of `analysis::tail_recursion` (AST, still authoritative until
-//! parity). Reuses the AST plan types (`TailRecursionClass`,
+//! Default emission source. The AST implementation remains a
+//! parity control. Reuses the AST plan types (`TailRecursionClass`,
 //! `TailRecursionPlan`, `TailLoopPlan`) so consumers cannot drift.
 
 use super::expr::{HirExpr, HirExprKind};
@@ -34,7 +34,8 @@ pub fn build_tail_recursion_plan(program: &HirProgram) -> TailRecursionPlan {
     TailRecursionPlan { defns }
 }
 
-pub fn build_tail_loop_plan(program: &HirProgram) -> TailLoopPlan {
+/// Classify once for both decisions on the same program revision.
+pub fn build_tail_plans(program: &HirProgram) -> (TailRecursionPlan, TailLoopPlan) {
     let tail = build_tail_recursion_plan(program);
     let mut defns = BTreeSet::new();
     for c in program.callables.iter().filter(|c| is_top_defn(c)) {
@@ -50,7 +51,11 @@ pub fn build_tail_loop_plan(program: &HirProgram) -> TailLoopPlan {
         }
         defns.insert(c.name.clone());
     }
-    TailLoopPlan { defns }
+    (tail, TailLoopPlan { defns })
+}
+
+pub fn build_tail_loop_plan(program: &HirProgram) -> TailLoopPlan {
+    build_tail_plans(program).1
 }
 
 fn loop_lowerable_signature(c: &HirCallable) -> bool {

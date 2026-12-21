@@ -27,7 +27,9 @@ def _line_without_ending(line):
 
 def _source_lines(stdout_lines):
     if isinstance(stdout_lines, str):
-        return stdout_lines.splitlines()
+        # Match byte-stream CR/LF boundaries. Unicode separators inside a
+        # token record must not manufacture additional timing records.
+        return re.split(r"\r\n|\r|\n", stdout_lines)
     return [_line_without_ending(line) for line in stdout_lines]
 
 

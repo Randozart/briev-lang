@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! H3.4a parity: HIR tail-recursion / tail-loop plans must equal the AST
-//! analysis (still authoritative).
+//! analysis used as a parity control.
 
 use briev_compiler::analysis::tail_recursion::{
-    build_tail_loop_plan as ast_loop, build_tail_recursion_plan as ast_tail,
+    TailRecursionClass, build_tail_loop_plan as ast_loop, build_tail_recursion_plan as ast_tail,
 };
 use briev_compiler::ast::TopLevel;
 use briev_compiler::hir::lower_program;
 use briev_compiler::hir::tail_recursion::{
-    build_tail_loop_plan as hir_loop, build_tail_recursion_plan as hir_tail,
+    build_tail_loop_plan as hir_loop, build_tail_plans, build_tail_recursion_plan as hir_tail,
 };
 use std::path::{Path, PathBuf};
 
@@ -68,6 +68,44 @@ fn curated_tail_recursion_parity() {
         "defn g(n: Int) -> Int { defer { let x: Int = 1; }; when n <= 0 { term 0; }; term g(n - 1); };",
         "cleanup",
     );
+    // Calls inside a match expression in a let initializer are not in tail
+    // position, even though each match arm is the final expression of the
+    // match itself.
+    assert_parity(
+        "enum E { A, B }; defn f(n: Int) -> Int { when n <= 0 { term 0; }; let e: E = B(); let y: Int = match e { A => f(n - 1), B => f(n - 1) }; term y; };",
+        "match-expression-in-let",
+    );
+    // A non-terminating match arm falls through to the statement after the
+    // match, which remains a tail position.
+    assert_parity(
+        "enum E { A, B }; defn f(n: Int) -> Int { when n <= 0 { term 0; }; let e: E = B(); match e { A => { term 99; }, B => { let y: Int = 1; }, }; term f(n - 1); };",
+        "match-arm-fallthrough",
+    );
+    // Cleanup state from one defn must not leak into the following defn.
+    assert_parity(
+        "defn g(n: Int) -> Int { defer { let x: Int = 1; }; when n <= 0 { term 0; }; term g(n - 1); }; defn f(n: Int) -> Int { when n <= 0 { term 0; }; term f(n - 1); };",
+        "cleanup-isolation",
+    );
+}
+
+#[test]
+fn combined_hir_tail_plans_classification_and_eligibility() {
+    let src = "defn clean(n: Int) -> Int { when n <= 0 { term 0; }; term clean(n - 1); };\n\
+               defn cleanup(n: Int) -> Int { defer { let x: Int = 1; }; when n <= 0 { term 0; }; term cleanup(n - 1); };\n\
+               defn nontail(n: Int) -> Int { when n <= 0 { term 0; }; term nontail(n - 1) + 1; };";
+    let items = parse(src);
+    let program = lower_program(&items);
+    let (classes, loops) = build_tail_plans(&program);
+
+    assert_eq!(classes.class("clean"), TailRecursionClass::TailRecursive);
+    assert_eq!(classes.class("cleanup"), TailRecursionClass::TailRecursive);
+    assert_eq!(
+        classes.class("nontail"),
+        TailRecursionClass::NonTailRecursive
+    );
+    assert!(loops.defns.contains("clean"));
+    assert!(!loops.defns.contains("cleanup"));
+    assert!(!loops.defns.contains("nontail"));
 }
 
 fn bv_files(root: &Path, out: &mut Vec<PathBuf>) {
@@ -121,6 +159,10 @@ fn corpus_tail_recursion_parity() {
     println!(
         "HIR_TAIL_RECURSION_PARITY compared={compared} skipped_unsupported={skipped} mismatches={}",
         mismatches.len()
+    );
+    assert!(
+        compared >= 100,
+        "insufficient tail parity coverage: {compared}"
     );
     assert!(
         mismatches.is_empty(),

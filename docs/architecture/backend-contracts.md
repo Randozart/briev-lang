@@ -735,3 +735,16 @@ The conformance sweep asks Cargo for the locked workspace binary on the
 first host that needs accelerator imports. Workers share its reported path
 or build error for the lifetime of that test process. Each host still
 runs a separate check. Missing or conflicting binary paths fail the sweep.
+
+### Tail decisions on the final HIR revision (2026-12-21)
+
+After owned-storage release insertion, shared analysis builds tail
+classification and loop eligibility together. A tail call can still require
+cleanup, so classification alone cannot authorize loop lowering. LLVM uses
+the stored pair and retains its intersections with barrier and iteration
+region plans. Earlier ownership analyses read a different revision.
+
+With HIR emission enabled, debug builds and `BRIEV_HIR_AUDIT` compare both
+decisions with the reordered AST and compare density and modulo partition
+with the original analysis input. Ordinary release emission skips those
+three redundant AST analyses. `BRIEV_HIR_EMIT=0` keeps the AST control.

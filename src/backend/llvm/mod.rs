@@ -4336,30 +4336,19 @@ impl LlvmBackend {
             .collect();
         // 2026-11-05 (H4.1): tail plans are name-keyed and order-independent,
         // so the HIR plan (built from the analysis run's HIR) is directly
-        // consumable by the backend. With BRIEV_HIR_EMIT=1 use it; debug
-        // builds assert equality against the AST plan on the reordered items.
+        // consumable by the backend. With BRIEV_HIR_EMIT=1 use the plans built
+        // once in `AnalysisResults`; debug builds and audits assert equality
+        // against the AST plan on the reordered items.
+        let ast_tail;
         let (tail_plan, tail_loop) = if crate::backend::hir_emit_enabled() {
-            let ast_tail =
-                crate::analysis::tail_recursion::build_tail_recursion_plan(&reordered_items);
-            let ast_loop = crate::analysis::tail_recursion::build_tail_loop_plan(&reordered_items);
-            let hir_tail = crate::hir::tail_recursion::build_tail_recursion_plan(&analysis.hir);
-            let hir_loop = crate::hir::tail_recursion::build_tail_loop_plan(&analysis.hir);
-            debug_assert_eq!(hir_tail.defns, ast_tail.defns, "HIR/AST tail-class drift");
-            if hir_loop.defns != ast_loop.defns {
-                let only_hir: Vec<_> = hir_loop.defns.difference(&ast_loop.defns).collect();
-                let only_ast: Vec<_> = ast_loop.defns.difference(&hir_loop.defns).collect();
-                for n in only_hir.iter().chain(only_ast.iter()) {
-                    eprintln!(
-                        "[tail-loop-dbg] {n}: ast predicates (sig,cleanup,arity_match,#calls) = {:?}",
-                        crate::analysis::tail_recursion::debug_loop_predicates(&reordered_items, n)
-                    );
-                }
+            if crate::backend::check_hir_parity() {
+                analysis.verify_tail_plans(&reordered_items);
             }
-            debug_assert_eq!(hir_loop.defns, ast_loop.defns, "HIR/AST tail-loop drift");
-            (hir_tail, hir_loop)
+            (&analysis.tail_plan, analysis.tail_loop.clone())
         } else {
+            ast_tail = crate::analysis::tail_recursion::build_tail_recursion_plan(&reordered_items);
             (
-                crate::analysis::tail_recursion::build_tail_recursion_plan(&reordered_items),
+                &ast_tail,
                 crate::analysis::tail_recursion::build_tail_loop_plan(&reordered_items),
             )
         };

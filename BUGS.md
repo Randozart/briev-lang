@@ -1,3 +1,10 @@
+## 2026-12-21 — Rubedo timing record boundaries
+
+A Unicode line separator between tokens and timing fields passed the
+string parser even though the same fields failed as individual records.
+The timing reader now recognizes CR, LF and CRLF as stream boundaries.
+A malformed separator must never manufacture a valid timing sample.
+
 ## 2026-12-21 — Counted loops with initializer branches and guarded effects
 
 A queue initialized before a counted loop produced invalid LLVM because

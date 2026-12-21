@@ -99,3 +99,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-21T19:45:16+01:00 | 3918f516b-dirty | gate:quick | pass | 4823/4823 tests, runner=nextest | target/gate-results/20261221T183734Z-0f4b6b7c389f/manifest.json |
 | 2026-12-21T20:39:18+01:00 | 1be2536a0-dirty | gate:quick | pass | 4827/4827 tests, runner=nextest | target/gate-results/20261221T192928Z-11935c0811a0/manifest.json |
 | 2026-12-21T21:47:50+01:00 | b913d4f37-dirty | gate:quick | pass | 4830/4830 tests, runner=nextest | target/gate-results/20261221T203813Z-e23982f75881/manifest.json |
+| 2026-12-21T23:52:28+01:00 | d3cef7126-dirty | gate:quick | pass | 4831/4831 tests, runner=nextest | target/gate-results/20261221T224428Z-f39ea802b810/manifest.json |

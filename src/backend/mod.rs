@@ -189,15 +189,41 @@ pub struct AnalysisResults {
     /// and `llvm.loop.parallel_accesses`. Cloned bodies fall back to
     /// `inspect_loop` with the same environment.
     pub parallel_loops: crate::analysis::parallel_loop::ParallelLoopAnalysis,
-    /// 2026-11-05 (H4.1): the typed HIR for the post-desugar program. Built
-    /// once here; the default path verifies it and (in later H4 slices)
-    /// selects the HIR-driven emission family. Inert until then: emission
-    /// still walks the AST, so IR is byte-identical either way.
+    /// Typed post-desugar HIR, including the owned-storage release pass.
     pub hir: crate::hir::HirProgram,
+    /// HIR tail-recursion and tail-loop plans, built once from the final HIR
+    /// revision. HIR emission consumes these directly; AST fallback still
+    /// builds plans from the reordered items.
+    pub(crate) tail_plan: crate::analysis::tail_recursion::TailRecursionPlan,
+    pub(crate) tail_loop: crate::analysis::tail_recursion::TailLoopPlan,
 }
 
-/// True when the dual-mode HIR backend is requested. Off by default; H4 flips
-/// each family only after a byte-identical IR A/B.
+impl AnalysisResults {
+    /// Compare against the actual emission order. This oracle also runs in
+    /// release audits so a stale plan cannot silently authorize a backedge.
+    fn verify_tail_plans(&self, items: &[TopLevel]) {
+        use crate::analysis::tail_recursion as ast;
+        let classes = ast::build_tail_recursion_plan(items);
+        assert_eq!(
+            self.tail_plan.defns, classes.defns,
+            "HIR/AST tail-class drift"
+        );
+        let loops = ast::build_tail_loop_plan(items);
+        for name in self.tail_loop.defns.symmetric_difference(&loops.defns) {
+            eprintln!(
+                "[tail-loop-dbg] {name}: ast predicates (sig,cleanup,arity_match,#calls) = {:?}",
+                ast::debug_loop_predicates(items, name)
+            );
+        }
+        assert_eq!(self.tail_loop.defns, loops.defns, "HIR/AST tail-loop drift");
+    }
+}
+
+fn check_hir_parity() -> bool {
+    cfg!(debug_assertions) || std::env::var_os("BRIEV_HIR_AUDIT").is_some()
+}
+
+/// Typed HIR emission is the default. The AST mode remains a parity control.
 pub fn hir_emit_enabled() -> bool {
     // 2026-11-09 (H5 default flip, owner sign-off): typed-HIR emission is the
     // default. `BRIEV_HIR_EMIT=0|false|off|no` opts out for one release while
@@ -376,21 +402,25 @@ fn analyze_program_with_prepared_hir(
     // every backend consumer reads frontend analysis instead of re-walking
     // bodies. See docs/plans/2026-07-31-frontend-driven-dispatch.md §7.
     // 2026-11-05 (H5 inventory port 3): density from typed HIR under the
-    // flag; debug builds assert exact AST equality.
+    // flag; debug builds and explicit audits assert exact AST equality.
     let density = if hir_emit_enabled() {
-        let ast = crate::analysis::density::compute_densities(items);
         let hir = crate::hir::density::compute_densities(&hir);
-        debug_assert_eq!(hir, ast, "HIR/AST density drift");
+        if check_hir_parity() {
+            let ast = crate::analysis::density::compute_densities(items);
+            assert_eq!(hir, ast, "HIR/AST density drift");
+        }
         hir
     } else {
         crate::analysis::density::compute_densities(items)
     };
     // 2026-11-05 (H5 inventory port 2): modulo partition from typed HIR under
-    // the flag; debug builds assert exact AST equality.
+    // the flag; debug builds and explicit audits assert exact AST equality.
     let modulo_partition = if hir_emit_enabled() {
-        let ast = crate::analysis::modulo_partition::detect_modulo_partition(items);
         let hir = crate::hir::modulo_partition::detect_modulo_partition(&hir);
-        debug_assert_eq!(hir, ast, "HIR/AST modulo-partition drift");
+        if check_hir_parity() {
+            let ast = crate::analysis::modulo_partition::detect_modulo_partition(items);
+            assert_eq!(hir, ast, "HIR/AST modulo-partition drift");
+        }
         hir
     } else {
         crate::analysis::modulo_partition::detect_modulo_partition(items)
@@ -775,10 +805,13 @@ fn analyze_program_with_prepared_hir(
     // 2026-12-17 (issue #301): compute once in the frontend; the LLVM emitter
     // only consumes the result (or the same proof for a cloned body).
     let parallel_loops = crate::analysis::parallel_loop::analyze(items);
+    let (tail_plan, tail_loop) = crate::hir::tail_recursion::build_tail_plans(&hir);
     AnalysisResults {
         overwrite_loops,
         reclamation,
         static_returns,
+        tail_plan,
+        tail_loop,
         call_graph: CallGraph::new(),
         param_ranges: ParameterRanges::new(),
         fusable_pairs: Vec::new(),
@@ -1934,6 +1967,17 @@ mod checked_hir_revision_tests {
         let hir = build_hir(&items, None);
         let analysis = analyze_program_with_hir(&items, hir, params());
         assert!(analysis.hir.callables.iter().any(|c| c.name == "f"));
+    }
+
+    #[test]
+    #[should_panic(expected = "HIR/AST tail-loop drift")]
+    fn stale_loop_plan_cannot_bypass_cleanup() {
+        let items = parse("defn f(n: Int) -> Int { defer { let x: Int = 1; }; term f(n); };");
+        let hir = build_hir(&items, None);
+        let mut analysis = analyze_program_with_hir(&items, hir, params());
+        analysis.verify_tail_plans(&items);
+        assert!(analysis.tail_loop.defns.insert("f".into()));
+        analysis.verify_tail_plans(&items);
     }
 
     #[test]

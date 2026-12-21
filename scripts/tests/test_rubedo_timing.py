@@ -42,6 +42,12 @@ class RubedoTimingTests(unittest.TestCase):
         self.assertAlmostEqual(result.decode_tokens_per_s, 8000.0 / 360.0)
         self.assertEqual(calculate_timing("".join(lines)), result)
 
+    def test_rejects_non_cr_lf_line_separators(self):
+        lines = [line[:-1] for line in _instrumented(_VALID_STEPS)]
+        stream = "\u2028".join(lines)
+        self.assert_rejected(stream)
+        self.assert_rejected([line + "\u2028" for line in lines])
+
     def test_rejects_missing_token_or_interval(self):
         missing_step = _instrumented(_VALID_STEPS)
         del missing_step[7]
