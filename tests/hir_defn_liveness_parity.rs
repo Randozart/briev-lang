@@ -298,3 +298,32 @@ fn assert_live_on_both_sides(src: &str, name: &str, label: &str) {
         }
     );
 }
+
+#[test]
+fn reactive_root_retains_transitive_calls_without_keep_all() {
+    let callback_src = "defn callback_leaf() -> Int { term 2; };\ndefn callback_helper() -> Int { term callback_leaf(); };\ndefn callback_dead() -> Int { term 0; };\nnode n [true][true] { let x: Int = callback_helper(); term; };";
+    let callback_items = parse(callback_src);
+    let callback_program = lower_program(&callback_items);
+    assert_eq!(
+        unsupported_counts(&callback_program).total(),
+        0,
+        "callback-edge control must lower fully"
+    );
+    let callback_live = HirLiveness::build(&callback_program);
+    assert!(
+        !callback_live.keep_all,
+        "callback-edge control must not rely on keep-all"
+    );
+    assert!(
+        callback_live.is_live("callback_helper"),
+        "dropped reachable edge: reactive root must keep `callback_helper` live"
+    );
+    assert!(
+        callback_live.is_live("callback_leaf"),
+        "dropped reachable edge: `callback_helper -> callback_leaf` must be kept live"
+    );
+    assert!(
+        !callback_live.is_live("callback_dead"),
+        "unreachable `callback_dead` must not be live"
+    );
+}

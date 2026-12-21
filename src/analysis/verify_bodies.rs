@@ -184,6 +184,7 @@ pub fn verify_checked_bodies_in_universe(
     int_bits: u64,
 ) -> Result<BodyReport, String> {
     let (program, origins) = crate::hir::lower::lower_checked_with_origins(items, universe)?;
+    verify_checked_parameters(items, &program, &origins)?;
     let model = BodyTypeModel::new(items, universe, int_bits);
     Ok(verify_bodies_with_checked_outputs(
         items,
@@ -191,6 +192,51 @@ pub fn verify_checked_bodies_in_universe(
         &|index: usize| item_has_source_gate(&program, &origins, index),
         &|index: usize| item_checked_output(&program, &origins, &model, index),
     ))
+}
+
+/// 2026-12-21: lower_callable copies parameters in source order. Check the
+/// ordered parameter list before proving, even when two types share a scalar model.
+fn verify_checked_parameters(
+    items: &[TopLevel],
+    program: &crate::hir::program::HirProgram,
+    origins: &[std::ops::Range<usize>],
+) -> Result<(), String> {
+    for (index, item) in items.iter().enumerate() {
+        let Some((name, kind, params)) = source_parameters(item) else {
+            continue;
+        };
+        let Some([callable]) = origins
+            .get(index)
+            .and_then(|range| program.callables.get(range.clone()))
+        else {
+            return Err(format!(
+                "cannot verify `{name}`: expected one declaration at item {index}"
+            ));
+        };
+        let checked = callable.params.iter().map(|p| (&p.name, &p.ty));
+        if callable.name != name
+            || callable.kind != kind
+            || !checked.eq(params.iter().map(|(name, ty)| (name, ty)))
+        {
+            return Err(format!(
+                "cannot verify `{name}`: the lowered signature differs from its declaration at item {index}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn source_parameters(
+    item: &TopLevel,
+) -> Option<(&str, crate::hir::HirCallableKind, &[(String, Type)])> {
+    use crate::hir::HirCallableKind;
+    match item {
+        TopLevel::Definition(d) => Some((&d.name, HirCallableKind::Defn, &d.parameters)),
+        TopLevel::Transaction(t) => Some((&t.name, HirCallableKind::Transaction, &t.parameters)),
+        TopLevel::Export(export) => source_parameters(&export.inner),
+        TopLevel::SyncGroup { item, .. } => source_parameters(item),
+        _ => None,
+    }
 }
 
 fn item_checked_output(
@@ -300,6 +346,24 @@ mod tests {
         verify_bodies_with_checked_outputs(items, &|ty| model.resolve(ty), &|_| false, &|_| {
             Some(checked)
         })
+    }
+
+    #[test]
+    fn checked_parameters_reject_injected_mismatches_before_proof() {
+        let items = parse_raw_items("export defn f(a: Int, b: Int) -> Int { term a; };");
+        let (mut program, origins) =
+            crate::hir::lower::lower_checked_with_origins(&items, &TypeUniverse::new()).unwrap();
+        let check =
+            |program: &crate::hir::HirProgram| verify_checked_parameters(&items, program, &origins);
+        check(&program).unwrap();
+        assert!(verify_checked_parameters(&items, &program, &[]).is_err());
+        program.callables[0].params.swap(0, 1);
+        assert!(check(&program).is_err());
+        program.callables[0].params.swap(0, 1);
+        program.callables[0].params[0].ty = Type::bool_();
+        assert!(check(&program).is_err());
+        program.callables[0].params.pop();
+        assert!(check(&program).is_err());
     }
 
     #[test]

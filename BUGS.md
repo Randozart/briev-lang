@@ -1,3 +1,14 @@
+## 2026-12-21 — HIR borrowed outer types for shadowing pattern bindings
+
+Two arms binding `number` from integer and floating payloads both inherited
+an outer Boolean parameter named `number`. A separate tuple destructuring
+probe lost the element type entirely. Checked HIR now projects payloads
+within the arm and masks names when the projection is unknown. Member
+contracts and bodies also see declared slots before parameter shadowing.
+During review a generic slot of type `K` received a Data conversion before
+specialization. Bare type parameters now defer routing and reject injected
+paths. See the regression controls in `src/hir/typing.rs`.
+
 ## 2026-12-21 — Boolean parameters lost their sort during body verification
 
 The verifier reported an ill-sorted contract for

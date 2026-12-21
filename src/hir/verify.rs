@@ -302,56 +302,34 @@ pub fn verify_typed(
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
 ) -> Result<(), String> {
-    let base = program_bindings(program);
+    let base = super::typing::collect_binding_types(program);
+    let mut facts = super::typing::build_type_facts(program);
     for global in &program.globals {
         if let Some(expr) = &global.expr {
-            verify_expr_types(expr, &base, universe, graph)?;
+            verify_expr_types(expr, &base, universe, graph, &facts)?;
         }
     }
     for (_, expr) in &program.const_exprs {
-        verify_expr_types(expr, &base, universe, graph)?;
+        verify_expr_types(expr, &base, universe, graph, &facts)?;
     }
     for init in &program.inits {
         if let Some(expr) = &init.value {
-            verify_expr_types(expr, &base, universe, graph)?;
+            verify_expr_types(expr, &base, universe, graph, &facts)?;
         }
         let mut env = base.clone();
-        verify_stmt_types(&init.body, &mut env, universe, graph)?;
+        verify_stmt_types(&init.body, &mut env, universe, graph, &facts)?;
     }
     for callable in &program.callables {
-        let mut env = seeded_env(&base, callable);
+        facts.cast_parameters = super::cast_paths::cast_parameters(callable, &program.type_defs);
+        let mut env = super::typing::seeded_env(&base, callable, &facts);
         callable
             .contract
             .iter()
             .flat_map(|contract| contract.expressions())
-            .try_for_each(|expr| verify_expr_types(expr, &env, universe, graph))?;
-        verify_stmt_types(&callable.body.statements, &mut env, universe, graph)?;
+            .try_for_each(|expr| verify_expr_types(expr, &env, universe, graph, &facts))?;
+        verify_stmt_types(&callable.body.statements, &mut env, universe, graph, &facts)?;
     }
     Ok(())
-}
-
-fn seeded_env(
-    base: &std::collections::HashMap<String, crate::ast::Type>,
-    callable: &HirCallable,
-) -> std::collections::HashMap<String, crate::ast::Type> {
-    let mut env = base.clone();
-    for param in &callable.params {
-        env.insert(param.name.clone(), param.ty.clone());
-    }
-    env
-}
-
-fn program_bindings(program: &HirProgram) -> std::collections::HashMap<String, crate::ast::Type> {
-    let mut env = std::collections::HashMap::new();
-    for g in &program.globals {
-        if let Some(ty) = &g.ty {
-            env.insert(g.name.clone(), ty.clone());
-        }
-    }
-    for (name, ty) in &program.const_types {
-        env.insert(name.clone(), ty.clone());
-    }
-    env
 }
 
 fn verify_stmt_types(
@@ -359,9 +337,10 @@ fn verify_stmt_types(
     env: &mut std::collections::HashMap<String, crate::ast::Type>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
 ) -> Result<(), String> {
     for stmt in stmts {
-        verify_one_stmt_types(stmt, env, universe, graph)?;
+        verify_one_stmt_types(stmt, env, universe, graph, facts)?;
     }
     Ok(())
 }
@@ -371,59 +350,72 @@ fn verify_one_stmt_types(
     env: &mut std::collections::HashMap<String, crate::ast::Type>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
 ) -> Result<(), String> {
     match &stmt.kind {
-        HirStmtKind::Let { name, ty, expr, .. } => {
+        HirStmtKind::Let {
+            name,
+            names,
+            ty,
+            expr,
+            ..
+        } => {
             if let Some(expr) = expr {
-                verify_expr_types(expr, env, universe, graph)?;
+                verify_expr_types(expr, env, universe, graph, facts)?;
             }
-            if let Some(ty) = ty {
-                env.insert(name.clone(), ty.clone());
-            }
+            super::typing::bind_let(env, name, names, ty.as_ref(), expr.as_ref());
             Ok(())
         }
         HirStmtKind::Guarded(cond, body) => {
-            verify_expr_types(cond, env, universe, graph)?;
-            verify_stmt_types(body, &mut env.clone(), universe, graph)
+            verify_expr_types(cond, env, universe, graph, facts)?;
+            verify_stmt_types(body, &mut env.clone(), universe, graph, facts)
         }
         HirStmtKind::Block(body)
         | HirStmtKind::SyncBlock(body)
         | HirStmtKind::Defer(body)
-        | HirStmtKind::Mutex(body) => verify_stmt_types(body, &mut env.clone(), universe, graph),
-        HirStmtKind::Foreach { list, body, .. } => {
-            verify_expr_types(list, env, universe, graph)?;
-            verify_stmt_types(body, &mut env.clone(), universe, graph)
+        | HirStmtKind::Mutex(body) => {
+            verify_stmt_types(body, &mut env.clone(), universe, graph, facts)
+        }
+        HirStmtKind::Foreach {
+            item, list, body, ..
+        } => {
+            verify_expr_types(list, env, universe, graph, facts)?;
+            let mut scoped = env.clone();
+            scoped.remove(item);
+            verify_stmt_types(body, &mut scoped, universe, graph, facts)
         }
         HirStmtKind::Match { expr, arms } => {
-            verify_expr_types(expr, env, universe, graph)?;
+            verify_expr_types(expr, env, universe, graph, facts)?;
             for arm in arms {
-                verify_stmt_types(&arm.body, &mut env.clone(), universe, graph)?;
+                let mut scoped =
+                    super::typing::arm_env(env, &arm.patterns, expr.ty.as_ref(), facts);
+                verify_stmt_types(&arm.body, &mut scoped, universe, graph, facts)?;
             }
             Ok(())
         }
         HirStmtKind::Assign(a, b) | HirStmtKind::Open(a, b) => {
-            verify_expr_types(a, env, universe, graph)?;
-            verify_expr_types(b, env, universe, graph)
+            verify_expr_types(a, env, universe, graph, facts)?;
+            verify_expr_types(b, env, universe, graph, facts)
         }
         HirStmtKind::ArrowAssign { target, value, .. } => {
             if let Some(t) = target {
-                verify_expr_types(t, env, universe, graph)?;
+                verify_expr_types(t, env, universe, graph, facts)?;
             }
-            verify_expr_types(value, env, universe, graph)
+            verify_expr_types(value, env, universe, graph, facts)
         }
         HirStmtKind::TrgBinding { instance, .. } => {
-            verify_expr_types(instance, env, universe, graph)
+            verify_expr_types(instance, env, universe, graph, facts)
         }
         // Expressions carried by the remaining statement kinds.
         HirStmtKind::Term(e) | HirStmtKind::EndProgram(e) | HirStmtKind::Rollback(e) => match e {
-            Some(e) => verify_expr_types(e, env, universe, graph),
+            Some(e) => verify_expr_types(e, env, universe, graph, facts),
             None => Ok(()),
         },
         HirStmtKind::Tail(e)
         | HirStmtKind::Check(e)
         | HirStmtKind::Expression(e)
         | HirStmtKind::Gate(e)
-        | HirStmtKind::Wait(e) => verify_expr_types(e, env, universe, graph),
+        | HirStmtKind::Wait(e) => verify_expr_types(e, env, universe, graph, facts),
         _ => Ok(()),
     }
 }
@@ -433,6 +425,7 @@ fn verify_expr_types(
     env: &std::collections::HashMap<String, crate::ast::Type>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
 ) -> Result<(), String> {
     match &expr.kind {
         HirExprKind::Identifier(name) => {
@@ -446,27 +439,39 @@ fn verify_expr_types(
             Ok(())
         }
         HirExprKind::Cast { inner, to, via } => {
-            verify_expr_types(inner, env, universe, graph)?;
+            verify_expr_types(inner, env, universe, graph, facts)?;
+            if inner
+                .ty
+                .as_ref()
+                .is_some_and(|ty| super::cast_paths::is_parameter(ty, &facts.cast_parameters))
+                || super::cast_paths::is_parameter(to, &facts.cast_parameters)
+            {
+                return if via.is_none() {
+                    Ok(())
+                } else {
+                    Err("generic cast resolved before specialization".into())
+                };
+            }
             verify_cast_path(inner, to, via, universe, graph)
         }
-        HirExprKind::Call { args, .. } => verify_expr_types_in(args, env, universe, graph),
+        HirExprKind::Call { args, .. } => verify_expr_types_in(args, env, universe, graph, facts),
         HirExprKind::Binary { left, right, .. } => {
-            verify_expr_types(left, env, universe, graph)?;
-            verify_expr_types(right, env, universe, graph)
+            verify_expr_types(left, env, universe, graph, facts)?;
+            verify_expr_types(right, env, universe, graph, facts)
         }
         HirExprKind::Unary { inner, .. }
         | HirExprKind::Deref(inner)
         | HirExprKind::AddrOf(inner)
         | HirExprKind::Consume(inner)
-        | HirExprKind::Await(inner) => verify_expr_types(inner, env, universe, graph),
+        | HirExprKind::Await(inner) => verify_expr_types(inner, env, universe, graph, facts),
         HirExprKind::Field { receiver, .. } | HirExprKind::Reflect { receiver, .. } => {
-            verify_expr_types(receiver, env, universe, graph)
+            verify_expr_types(receiver, env, universe, graph, facts)
         }
         HirExprKind::MethodCall { receiver, args, .. } => {
-            verify_expr_types(receiver, env, universe, graph)?;
-            verify_expr_types_in(args, env, universe, graph)
+            verify_expr_types(receiver, env, universe, graph, facts)?;
+            verify_expr_types_in(args, env, universe, graph, facts)
         }
-        other => verify_container_types(other, env, universe, graph),
+        other => verify_container_types(other, env, universe, graph, facts),
     }
 }
 
@@ -509,9 +514,10 @@ fn verify_expr_types_in(
     env: &std::collections::HashMap<String, crate::ast::Type>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
 ) -> Result<(), String> {
     for expr in exprs {
-        verify_expr_types(expr, env, universe, graph)?;
+        verify_expr_types(expr, env, universe, graph, facts)?;
     }
     Ok(())
 }
@@ -521,11 +527,12 @@ fn verify_container_types(
     env: &std::collections::HashMap<String, crate::ast::Type>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
+    facts: &super::typing::TypeFacts,
 ) -> Result<(), String> {
     match kind {
         HirExprKind::Index(a, b) => {
-            verify_expr_types(a, env, universe, graph)?;
-            verify_expr_types(b, env, universe, graph)
+            verify_expr_types(a, env, universe, graph, facts)?;
+            verify_expr_types(b, env, universe, graph, facts)
         }
         HirExprKind::Wildcard => Ok(()),
         HirExprKind::Slice {
@@ -534,58 +541,73 @@ fn verify_container_types(
             end,
             stride,
         } => {
-            verify_expr_types(array, env, universe, graph)?;
+            verify_expr_types(array, env, universe, graph, facts)?;
             for opt in [start, end, stride].into_iter().flatten() {
-                verify_expr_types(opt, env, universe, graph)?;
+                verify_expr_types(opt, env, universe, graph, facts)?;
             }
             Ok(())
         }
         HirExprKind::Range { start, end, .. } => {
-            verify_expr_types(start, env, universe, graph)?;
-            verify_expr_types(end, env, universe, graph)
+            verify_expr_types(start, env, universe, graph, facts)?;
+            verify_expr_types(end, env, universe, graph, facts)
         }
-        HirExprKind::Spawn { args, .. } => verify_expr_types_in(args, env, universe, graph),
+        HirExprKind::Spawn { args, .. } => verify_expr_types_in(args, env, universe, graph, facts),
         HirExprKind::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            verify_expr_types(condition, env, universe, graph)?;
-            verify_expr_types(then_branch, env, universe, graph)?;
+            verify_expr_types(condition, env, universe, graph, facts)?;
+            verify_expr_types(then_branch, env, universe, graph, facts)?;
             match else_branch {
-                Some(e) => verify_expr_types(e, env, universe, graph),
+                Some(e) => verify_expr_types(e, env, universe, graph, facts),
                 None => Ok(()),
             }
         }
-        HirExprKind::Lambda { body, .. } | HirExprKind::IsType { inner: body, .. } => {
-            verify_expr_types(body, env, universe, graph)
+        HirExprKind::Lambda { params, body, .. } => {
+            let mut scoped = env.clone();
+            for param in params {
+                scoped.remove(param);
+            }
+            verify_expr_types(body, &scoped, universe, graph, facts)
+        }
+        HirExprKind::IsType { inner: body, .. } => {
+            verify_expr_types(body, env, universe, graph, facts)
         }
         HirExprKind::Tuple(items) | HirExprKind::List(items) => {
-            verify_expr_types_in(items, env, universe, graph)
+            verify_expr_types_in(items, env, universe, graph, facts)
         }
         HirExprKind::PluginIntercept { args, receiver, .. } => {
             if let Some(r) = receiver {
-                verify_expr_types(r, env, universe, graph)?;
+                verify_expr_types(r, env, universe, graph, facts)?;
             }
-            verify_expr_types_in(args, env, universe, graph)
+            verify_expr_types_in(args, env, universe, graph, facts)
         }
         HirExprKind::StructLiteral { fields, specs, .. } => {
             for (_, value) in fields.iter().chain(specs) {
-                verify_expr_types(value, env, universe, graph)?;
+                verify_expr_types(value, env, universe, graph, facts)?;
             }
             Ok(())
         }
         HirExprKind::Match { scrutinee, arms } => {
-            verify_expr_types(scrutinee, env, universe, graph)?;
+            verify_expr_types(scrutinee, env, universe, graph, facts)?;
             for arm in arms {
+                let scoped = super::typing::arm_env(
+                    env,
+                    std::slice::from_ref(&arm.pattern),
+                    scrutinee.ty.as_ref(),
+                    facts,
+                );
                 if let Some(guard) = &arm.guard {
-                    verify_expr_types(guard, env, universe, graph)?;
+                    verify_expr_types(guard, &scoped, universe, graph, facts)?;
                 }
-                verify_expr_types(&arm.body, env, universe, graph)?;
+                verify_expr_types(&arm.body, &scoped, universe, graph, facts)?;
             }
             Ok(())
         }
-        HirExprKind::Block(body) => verify_stmt_types(body, &mut env.clone(), universe, graph),
+        HirExprKind::Block(body) => {
+            verify_stmt_types(body, &mut env.clone(), universe, graph, facts)
+        }
         _ => Ok(()),
     }
 }

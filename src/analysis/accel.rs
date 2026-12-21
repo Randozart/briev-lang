@@ -3523,6 +3523,38 @@ mod resident_gate_tests {
         assert!(verdict.resident_ok, "kernel-only program goes resident");
         assert!(verdict.blocker.is_none());
     }
+
+    /// Host access is checked against the union of eligible kernel buffers.
+    #[test]
+    fn multiple_kernels_union_arrays_block_host_access() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096), ("x", 64), ("y", 64)]);
+        let mut accel = std::collections::HashMap::new();
+        accel.insert("first".to_string(), kernel_entry(&["a", "x"], &["y"]));
+        accel.insert("second".to_string(), kernel_entry(&["b"], &["y"]));
+        let items = [make_defn("peek", &["b"])];
+        let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+        assert!(!verdict.resident_ok, "second kernel's array must block");
+        assert_eq!(verdict.blocker.as_ref().map(|(f, _)| f.as_str()), Some("b"));
+    }
+
+    /// No eligible kernel means fallback/full-copy even
+    /// without a host-side blocker.
+    #[test]
+    fn no_eligible_kernel_is_not_resident() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096)]);
+        let mut fallback = kernel_entry(&["a"], &["b"]);
+        fallback.shape.eligible = false;
+        let accel = std::collections::HashMap::from([("compute".into(), fallback)]);
+        let items = [make_defn("peek", &["a"])];
+        let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+        assert!(
+            !verdict.resident_ok,
+            "no eligible kernel cannot go resident"
+        );
+        assert!(verdict.blocker.is_none());
+    }
 }
 
 /// 2026-09-18 (M3.5, moved from the SPIR-V router so frontend analyses and

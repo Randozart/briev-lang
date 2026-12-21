@@ -204,3 +204,39 @@ fn only_proven_extractions_can_balance_a_push() {
         );
     }
 }
+
+#[test]
+fn same_type_state_receivers_keep_conservative_proofs() {
+    for (binding, shared, expected) in [
+        ("", false, true),
+        ("", true, false),
+        ("op ExtractFrom: peek(#Rh);", false, false),
+    ] {
+        let writer = if shared {
+            "node writer [true][true] { other <- 1; term; };"
+        } else {
+            ""
+        };
+        let src = format!(
+            "coll obj Q {{ data: Ptr<Int>; {binding} }};
+             let good: Q = [0];
+             let other: Q = [0];
+             node work [true][true] {{
+                 ~<- good;
+                 good <- 1;
+                 ~<- other;
+                 other <- 1;
+                 term;
+             }};
+             {writer}"
+        );
+        let items = parse(&src);
+        let ast = ast_analyze(&items);
+        assert_eq!(ast, hir_analyze(&lower_program(&items)), "{src}");
+        assert_eq!(
+            ast.contains(&("work".into(), "Q".into())),
+            expected,
+            "{src}"
+        );
+    }
+}

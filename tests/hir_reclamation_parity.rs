@@ -184,3 +184,31 @@ defn wrap<T>(x: T) -> List<T> {
         .expect("generic callable lowered");
     assert!(to_ast::stmt_body(&generic.body.statements).is_some());
 }
+
+#[test]
+fn closed_initializers_distinguish_global_and_local_allocations() {
+    let escaping = parse(
+        r#"
+let escaped: Int = Malloc#(8) as Int;
+"#,
+    );
+    let disjoint = parse(
+        r#"
+let flag: Int = 0;
+defn local(n: Int) -> Int {
+    let p: Int = Malloc#(n) as Int;
+    Free#(p as Ptr); term n;
+};
+"#,
+    );
+    let escaping = lower_program(&escaping);
+    let disjoint = lower_program(&disjoint);
+    assert!(
+        !briev_compiler::hir::reclamation::closed_initializers(&escaping),
+        "allocation escaping into a global initializer must not be closed"
+    );
+    assert!(
+        briev_compiler::hir::reclamation::closed_initializers(&disjoint),
+        "local allocation with disjoint lifetime must not disturb closed globals"
+    );
+}

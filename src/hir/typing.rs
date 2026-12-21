@@ -8,6 +8,7 @@
 //! explicit cast-path resolution (`Cast.via`), which needs the source type.
 
 use super::expr::{HirExpr, HirExprKind};
+use super::pattern::{HirPattern, HirPatternKind};
 use super::program::HirProgram;
 use super::program::HirTypeDefKind;
 use super::stmt::{HirStmt, HirStmtKind};
@@ -22,20 +23,37 @@ type Returns = HashMap<String, Vec<Type>>;
 /// Struct/object field tables for `Field`/`Index` typing (A2). Generic
 /// parameter lists are kept so a `Box<T>` receiver substitutes at the use site.
 #[derive(Default)]
-struct TypeFacts {
+pub(super) struct TypeFacts {
+    pub(super) cast_parameters: Vec<String>,
     fields: HashMap<String, (Vec<String>, Vec<(String, Type)>)>,
     /// (owner, method) → declared result types by arity. `owner` is the type
     /// or trait that owns the member callable; a dyn receiver resolves through
     /// its trait owner.
     methods: HashMap<(String, String), Vec<(usize, Option<Type>)>>,
+    /// Enum generic parameters and tuple-variant payload types by name.
+    enums: HashMap<String, (Vec<String>, HashMap<String, Vec<Type>>)>,
 }
 
-fn build_type_facts(program: &HirProgram) -> TypeFacts {
+pub(super) fn build_type_facts(program: &HirProgram) -> TypeFacts {
     let mut facts = TypeFacts::default();
     for def in &program.type_defs {
         let fields = match &def.kind {
             HirTypeDefKind::Object { fields } | HirTypeDefKind::Struct { fields } => fields,
-            HirTypeDefKind::Enum { .. } => continue,
+            HirTypeDefKind::Enum { variants } => {
+                let table = variants
+                    .iter()
+                    .filter_map(|variant| match variant {
+                        super::program::HirEnumVariant::Tuple(name, tys) => {
+                            Some((name.clone(), tys.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                facts
+                    .enums
+                    .insert(def.name.clone(), (def.type_params.clone(), table));
+                continue;
+            }
         };
         let table = fields
             .iter()
@@ -77,7 +95,7 @@ pub fn annotate_types(
     // Type contracts before local bindings enter scope, and keep init locals
     // isolated until lexical binding IDs replace these environments.
     for callable in &mut program.callables {
-        let mut env = seeded_env(&base, &callable.params);
+        let mut env = seeded_env(&base, callable, &facts);
         if let Some(contract) = &mut callable.contract {
             annotate_contract(contract, &env, &returns, &facts);
         }
@@ -134,16 +152,31 @@ fn declared_outputs(c: &super::program::HirCallable) -> Vec<Type> {
     c.result.iter().cloned().collect()
 }
 
-fn seeded_env(base: &Env, params: &[super::program::HirParam]) -> Env {
+/// Resolve slots after global bindings and before parameters, as in the
+/// typechecker's member scope. Trait defaults and impls lack implicit slots.
+pub(super) fn seeded_env(
+    base: &Env,
+    callable: &super::program::HirCallable,
+    facts: &TypeFacts,
+) -> Env {
     let mut env = base.clone();
-    for param in params {
+    if !callable.is_impl_fn && !callable.trait_default {
+        if let Some((_, fields)) = callable
+            .owner
+            .as_ref()
+            .and_then(|owner| facts.fields.get(owner))
+        {
+            env.extend(fields.iter().cloned());
+        }
+    }
+    for param in &callable.params {
         env.insert(param.name.clone(), param.ty.clone());
     }
     env
 }
 
 /// Program-scope bindings: globals, constants, and inits.
-fn collect_binding_types(program: &HirProgram) -> Env {
+pub(super) fn collect_binding_types(program: &HirProgram) -> Env {
     let mut env = Env::new();
     for g in &program.globals {
         if let Some(ty) = &g.ty {
@@ -171,13 +204,17 @@ fn annotate_scoped(stmts: &mut [HirStmt], env: &Env, returns: &Returns, facts: &
 
 fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &TypeFacts) {
     match &mut stmt.kind {
-        HirStmtKind::Let { name, ty, expr, .. } => {
+        HirStmtKind::Let {
+            name,
+            names,
+            ty,
+            expr,
+            ..
+        } => {
             if let Some(expr) = expr {
                 annotate_expr(expr, env, returns, facts);
             }
-            if let Some(ty) = ty {
-                env.insert(name.clone(), ty.clone());
-            }
+            bind_let(env, name, names, ty.as_ref(), expr.as_ref());
         }
         HirStmtKind::Assign(lhs, rhs) | HirStmtKind::Open(lhs, rhs) => {
             annotate_expr(lhs, env, returns, facts);
@@ -207,14 +244,19 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &T
         | HirStmtKind::SyncBlock(body)
         | HirStmtKind::Defer(body)
         | HirStmtKind::Mutex(body) => annotate_stmts(body, &mut env.clone(), returns, facts),
-        HirStmtKind::Foreach { list, body, .. } => {
+        HirStmtKind::Foreach {
+            item, list, body, ..
+        } => {
             annotate_expr(list, env, returns, facts);
-            annotate_scoped(body, env, returns, facts);
+            let mut scoped = env.clone();
+            scoped.remove(item);
+            annotate_stmts(body, &mut scoped, returns, facts);
         }
         HirStmtKind::Match { expr, arms } => {
             annotate_expr(expr, env, returns, facts);
             for arm in arms {
-                annotate_scoped(&mut arm.body, env, returns, facts);
+                let mut arm_env = arm_env(env, &arm.patterns, expr.ty.as_ref(), facts);
+                annotate_stmts(&mut arm.body, &mut arm_env, returns, facts);
             }
         }
         HirStmtKind::TrgBinding { instance, .. } => annotate_expr(instance, env, returns, facts),
@@ -240,7 +282,9 @@ fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeF
             }
             call_type(callee, returns, args)
         }
-        HirExprKind::Cast { inner, to, .. } => {
+        HirExprKind::Cast { inner, to, via } => {
+            // Re-annotation follows the current scope, including specialization.
+            *via = None;
             annotate_expr(inner, env, returns, facts);
             Some(to.clone())
         }
@@ -266,17 +310,68 @@ fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeF
             // value at emission (Length/Ptr/Size/Alignment/Bytes/Element/Type).
             Some(Type::int())
         }
+        HirExprKind::Slice {
+            array,
+            start,
+            end,
+            stride,
+        } => {
+            annotate_expr(array, env, returns, facts);
+            for opt in [start, end, stride].into_iter().flatten() {
+                annotate_expr(opt, env, returns, facts);
+            }
+            // 2026-12-21: match source slice inference. A vector gather
+            // produces a new collection, never the original fixed extent.
+            match array.ty.as_ref() {
+                Some(Type::Vector(_, _)) => None,
+                ty => ty.cloned(),
+            }
+        }
+        HirExprKind::Tuple(items) => {
+            for item in items.iter_mut() {
+                annotate_expr(item, env, returns, facts);
+            }
+            items
+                .iter()
+                .map(|item| item.ty.clone())
+                .collect::<Option<Vec<_>>>()
+                .map(Type::Tuple)
+        }
         HirExprKind::Index(a, b) => {
             annotate_expr(a, env, returns, facts);
             annotate_expr(b, env, returns, facts);
-            index_type(a.ty.as_ref())
+            index_type(a.ty.as_ref(), b.ty.as_ref())
         }
-        other => annotate_container(other, env, returns, facts),
+        HirExprKind::Match { scrutinee, arms } => {
+            annotate_match(scrutinee, arms, env, returns, facts);
+            None
+        }
         HirExprKind::UnitLiteral { .. } => None,
         HirExprKind::Literal(_) | HirExprKind::Other(_) => expr.ty.clone(),
+        other => annotate_container(other, env, returns, facts),
     };
-    if let Some(ty) = ty {
-        expr.ty = Some(ty);
+    expr.ty = ty;
+}
+
+fn annotate_match(
+    scrutinee: &mut HirExpr,
+    arms: &mut [super::expr::HirMatchArm],
+    env: &Env,
+    returns: &Returns,
+    facts: &TypeFacts,
+) {
+    annotate_expr(scrutinee, env, returns, facts);
+    for arm in arms {
+        let arm_env = arm_env(
+            env,
+            std::slice::from_ref(&arm.pattern),
+            scrutinee.ty.as_ref(),
+            facts,
+        );
+        if let Some(guard) = &mut arm.guard {
+            annotate_expr(guard, &arm_env, returns, facts);
+        }
+        annotate_expr(&mut arm.body, &arm_env, returns, facts);
     }
 }
 
@@ -289,18 +384,6 @@ fn annotate_container(
     facts: &TypeFacts,
 ) -> Option<Type> {
     match kind {
-        HirExprKind::Slice {
-            array,
-            start,
-            end,
-            stride,
-        } => {
-            annotate_expr(array, env, returns, facts);
-            for opt in [start, end, stride].into_iter().flatten() {
-                annotate_expr(opt, env, returns, facts);
-            }
-            None
-        }
         HirExprKind::Range { start, end, .. } => {
             annotate_expr(start, env, returns, facts);
             annotate_expr(end, env, returns, facts);
@@ -324,8 +407,12 @@ fn annotate_container(
             }
             then_branch.ty.clone()
         }
-        HirExprKind::Lambda { body, .. } => {
-            annotate_expr(body, env, returns, facts);
+        HirExprKind::Lambda { params, body } => {
+            let mut scoped = env.clone();
+            for param in params {
+                scoped.remove(param);
+            }
+            annotate_expr(body, &scoped, returns, facts);
             None
         }
         HirExprKind::IsType { inner, .. } => {
@@ -339,7 +426,7 @@ fn annotate_container(
             annotate_expr(inner, env, returns, facts);
             None
         }
-        HirExprKind::Tuple(items) | HirExprKind::List(items) => {
+        HirExprKind::List(items) => {
             for item in items {
                 annotate_expr(item, env, returns, facts);
             }
@@ -360,22 +447,155 @@ fn annotate_container(
             }
             None
         }
-        HirExprKind::Match { scrutinee, arms } => {
-            annotate_expr(scrutinee, env, returns, facts);
-            for arm in arms {
-                if let Some(guard) = &mut arm.guard {
-                    annotate_expr(guard, env, returns, facts);
-                }
-                annotate_expr(&mut arm.body, env, returns, facts);
-            }
-            None
-        }
         HirExprKind::Block(stmts) => {
             annotate_scoped(stmts, env, returns, facts);
             None
         }
         _ => None,
     }
+}
+
+/// An unknown binding still hides any older declaration of the same name.
+pub(super) fn bind_let(
+    env: &mut Env,
+    name: &str,
+    names: &[String],
+    declared: Option<&Type>,
+    expr: Option<&HirExpr>,
+) {
+    if names.len() <= 1 {
+        bind(env, name, declared);
+        return;
+    }
+    let elements = declared
+        .or_else(|| expr?.ty.as_ref())
+        .and_then(exact_tuple)
+        .filter(|types| types.len() == names.len());
+    for (index, name) in names.iter().enumerate() {
+        bind(env, name, elements.map(|types| &types[index]));
+    }
+}
+
+fn bind(env: &mut Env, name: &str, ty: Option<&Type>) {
+    if let Some(ty) = ty {
+        env.insert(name.to_owned(), ty.clone());
+    } else {
+        env.remove(name);
+    }
+}
+
+pub(super) fn arm_env(
+    env: &Env,
+    patterns: &[HirPattern],
+    ty: Option<&Type>,
+    facts: &TypeFacts,
+) -> Env {
+    let mut scoped = env.clone();
+    for (name, ty) in alternatives(patterns, ty, facts) {
+        bind(&mut scoped, &name, ty.as_ref());
+    }
+    scoped
+}
+
+fn exact_tuple(ty: &Type) -> Option<&[Type]> {
+    match ty {
+        Type::Tuple(elems) => Some(elems),
+        _ => None,
+    }
+}
+
+fn enum_tuple_payload(
+    facts: &TypeFacts,
+    scrutinee: Option<&Type>,
+    variant: &str,
+) -> Option<Vec<Type>> {
+    let (base, args) = match scrutinee? {
+        Type::Custom(name) => (name.as_str(), &[][..]),
+        Type::Applied(name, args) => (name.as_str(), args.as_slice()),
+        _ => return None,
+    };
+    let (params, variants) = facts.enums.get(base)?;
+    let payload = variants.get(variant)?;
+    if params.is_empty() {
+        return Some(payload.clone());
+    }
+    if params.len() != args.len() {
+        return None;
+    }
+    let subst: HashMap<String, Type> = params.iter().cloned().zip(args.iter().cloned()).collect();
+    Some(
+        payload
+            .iter()
+            .map(|ty| crate::typechecker::substitute_type(ty, &subst))
+            .collect(),
+    )
+}
+
+fn pattern_bindings(
+    pattern: &HirPattern,
+    scrutinee: Option<&Type>,
+    facts: &TypeFacts,
+) -> Vec<(String, Option<Type>)> {
+    match &pattern.kind {
+        HirPatternKind::Binding(name) => vec![(name.clone(), scrutinee.cloned())],
+        HirPatternKind::TypedBinding(name, ty) => vec![(name.clone(), Some(ty.clone()))],
+        HirPatternKind::Tuple(parts) => project(parts, scrutinee.and_then(exact_tuple), facts),
+        HirPatternKind::EnumVariant(name, parts) => {
+            let payload = enum_tuple_payload(facts, scrutinee, name);
+            project(parts, payload.as_deref(), facts)
+        }
+        HirPatternKind::Multi(parts) => alternatives(parts, scrutinee, facts),
+        _ => Vec::new(),
+    }
+}
+
+fn project(
+    parts: &[HirPattern],
+    types: Option<&[Type]>,
+    facts: &TypeFacts,
+) -> Vec<(String, Option<Type>)> {
+    let exact = types.filter(|types| types.len() == parts.len());
+    parts
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| pattern_bindings(p, exact.map(|ts| &ts[i]), facts))
+        .collect()
+}
+
+/// Only facts shared by every alternative may reach the arm guard and body.
+fn alternatives(
+    patterns: &[HirPattern],
+    ty: Option<&Type>,
+    facts: &TypeFacts,
+) -> Vec<(String, Option<Type>)> {
+    if let [single] = patterns {
+        return pattern_bindings(single, ty, facts);
+    }
+    let groups: Vec<_> = patterns
+        .iter()
+        .map(|p| pattern_bindings(p, ty, facts))
+        .collect();
+    let mut names: Vec<_> = groups
+        .iter()
+        .flatten()
+        .map(|(name, _)| name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| {
+            let mut types = groups.iter().map(|group| {
+                group
+                    .iter()
+                    .find(|(n, _)| n == &name)
+                    .and_then(|(_, ty)| ty.as_ref())
+            });
+            let first = types.next().flatten();
+            let agreed = first.filter(|ty| types.all(|next| next == Some(*ty)));
+            (name, agreed.cloned())
+        })
+        .collect()
 }
 
 /// `receiver.field` for a struct/object receiver, substituting generic args.
@@ -395,9 +615,17 @@ fn field_type(facts: &TypeFacts, receiver: Option<&Type>, name: &str) -> Option<
 }
 
 /// Element type of an indexable container when it is statically known.
-fn index_type(container: Option<&Type>) -> Option<Type> {
+fn index_type(container: Option<&Type>, index: Option<&Type>) -> Option<Type> {
+    // A mask can select a collection. Only project a scalar index here.
+    if !matches!(index?, Type::Custom(_) | Type::IndexIn(..) | Type::Bits(_)) {
+        return None;
+    }
     match container? {
-        Type::Applied(n, args) if n == "List" || n == "Array" => args.first().cloned(),
+        Type::Applied(_, args) => args.first().cloned(),
+        Type::Ptr(inner) | Type::PtrConst(inner) => Some((**inner).clone()),
+        Type::Vector(inner, dims) if dims.len() > 1 => {
+            Some(Type::Vector(inner.clone(), dims[1..].to_vec()))
+        }
         Type::Slice { element, .. } => Some((**element).clone()),
         Type::Vector(inner, _) => Some((**inner).clone()),
         _ => None,
@@ -678,6 +906,79 @@ mod tests {
     }
 
     #[test]
+    fn owner_fields_seed_member_body_and_contract() {
+        let (program, resolved) = annotated(
+            "obj Counter { value: Int; defn check() [value >= 0][true] -> Float { term value as Float; }; };",
+        );
+        let check = body_of(&program, "check");
+        let pre = &check.contract.as_ref().expect("contract").pre;
+        let HirExprKind::Binary { left, .. } = &pre.kind else {
+            panic!("contract pre comparison expected");
+        };
+        let HirExprKind::Identifier(name) = &left.kind else {
+            panic!("contract field identifier expected");
+        };
+        assert_eq!(name, "value");
+        assert_eq!(left.ty, Some(Type::int()));
+        let HirStmtKind::Term(Some(cast)) = &check.body.statements[0].kind else {
+            panic!("term cast expected");
+        };
+        let HirExprKind::Cast { inner, .. } = &cast.kind else {
+            panic!("cast expected");
+        };
+        assert_eq!(inner.ty, Some(Type::int()));
+        assert_eq!(resolved, 1);
+    }
+
+    #[test]
+    fn owner_field_seeding_preserves_generic_fields_and_respects_params() {
+        let (program, _) = annotated(
+            "obj Holder<K> { value: K; count: Int; defn get() -> Int { term count; }; defn raw() -> K { term value; }; defn shadow(count: Float) -> Float { term count; }; };",
+        );
+        let get = body_of(&program, "get");
+        let HirStmtKind::Term(Some(count)) = &get.body.statements[0].kind else {
+            panic!("term expected");
+        };
+        assert_eq!(count.ty, Some(Type::int()));
+        let raw = body_of(&program, "raw");
+        let HirStmtKind::Term(Some(value)) = &raw.body.statements[0].kind else {
+            panic!("term expected");
+        };
+        assert_eq!(value.ty, Some(Type::Custom("K".into())));
+        let shadow = body_of(&program, "shadow");
+        let HirStmtKind::Term(Some(param)) = &shadow.body.statements[0].kind else {
+            panic!("term expected");
+        };
+        assert_eq!(param.ty, Some(Type::float()));
+    }
+
+    #[test]
+    fn slice_cast_preserves_the_receiver_without_assuming_vector_extent() {
+        let (program, _) = annotated(
+            "defn f(s: String) -> Int { term s[0:1] as Int; };
+        defn g(v: Int[4]) { term v[0:2]; };",
+        );
+        let HirStmtKind::Term(Some(cast)) = &body_of(&program, "f").body.statements[0].kind else {
+            panic!("term")
+        };
+        let HirExprKind::Cast { inner, via, .. } = &cast.kind else {
+            panic!("cast")
+        };
+        assert_eq!(
+            inner.ty.as_ref(),
+            Some(&body_of(&program, "f").params[0].ty)
+        );
+        assert!(via.is_some());
+        let HirStmtKind::Term(Some(slice)) = &body_of(&program, "g").body.statements[0].kind else {
+            panic!("term")
+        };
+        assert_ne!(
+            slice.ty.as_ref(),
+            Some(&body_of(&program, "g").params[0].ty)
+        );
+    }
+
+    #[test]
     fn unknown_shapes_stay_untyped() {
         // A field access on a scalar has no declared field type.
         let (program, _) = annotated("defn f(a: Int) -> Int { term a.b; };");
@@ -686,5 +987,102 @@ mod tests {
             panic!("term expected");
         };
         assert_eq!(field.ty, None, "unknown receiver shapes stay untyped");
+    }
+
+    #[test]
+    fn let_destructuring_projects_exact_tuple_and_masks_unknown() {
+        let (program, _) =
+            annotated("defn f(outer: Float) -> Int { let (a, b) = (1, 2); term a; };");
+        let f = body_of(&program, "f");
+        let HirStmtKind::Term(Some(term)) = &f.body.statements[1].kind else {
+            panic!("term expected");
+        };
+        assert_eq!(term.ty, Some(Type::int()));
+        let (program, _) =
+            annotated("defn g(outer: Float) -> Float { let (outer, c) = missing; term outer; };");
+        let g = body_of(&program, "g");
+        let HirStmtKind::Term(Some(term)) = &g.body.statements[1].kind else {
+            panic!("term expected");
+        };
+        assert_eq!(
+            term.ty, None,
+            "unknown destructuring must mask outer binding"
+        );
+    }
+
+    #[test]
+    fn enum_payload_is_local_to_each_arm() {
+        let (program, _) = annotated(
+            "enum Choice { Whole(Int), Real(Float) };
+        defn select(c: Choice, number: Bool) -> Int {
+            term match c { Whole(number) => number as Int, Real(number) => number as Int };
+        };",
+        );
+        let mut sources = Vec::new();
+        crate::hir::walk::walk_program_expressions(&program, &mut |expr| {
+            if let HirExprKind::Cast { inner, .. } = &expr.kind {
+                sources.push(inner.ty.clone());
+            }
+        });
+        assert_eq!(sources, [Some(Type::int()), Some(Type::float())]);
+        super::super::verify::verify_typed(&program, &TypeUniverse::new(), &CastingGraph::new())
+            .unwrap();
+    }
+
+    #[test]
+    fn bare_generic_cast_does_not_use_data_fallback() {
+        let (mut program, resolved) =
+            annotated("obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };");
+        let to_int = body_of(&program, "to_int");
+        let HirStmtKind::Term(Some(cast)) = &to_int.body.statements[0].kind else {
+            panic!("term cast expected")
+        };
+        let HirExprKind::Cast { via, .. } = &cast.kind else {
+            panic!("cast expected")
+        };
+        assert!(via.is_none(), "bare generic K has no Data fallback path");
+        assert_eq!(resolved, 0);
+        let verify = |p: &HirProgram| {
+            super::super::verify::verify_typed(p, &TypeUniverse::new(), &CastingGraph::new())
+        };
+        verify(&program).unwrap();
+        super::super::walk::walk_body_mut(&mut program.callables[0].body.statements, &mut |e| {
+            if let HirExprKind::Cast { via, .. } = &mut e.kind {
+                *via = Some(Vec::new());
+            }
+        });
+        assert!(verify(&program).unwrap_err().contains("generic"));
+    }
+
+    #[test]
+    fn alternatives_mask_inconsistent_payloads() {
+        let bound = |ty| HirPattern {
+            id: crate::hir::ids::NodeId(1),
+            kind: HirPatternKind::TypedBinding("v".into(), ty),
+        };
+        let outer = Env::from([("v".into(), Type::bool_())]);
+        let facts = TypeFacts::default();
+        for (second, expected) in [(Type::int(), Some(Type::int())), (Type::float(), None)] {
+            let scope = arm_env(&outer, &[bound(Type::int()), bound(second)], None, &facts);
+            assert_eq!(scope.get("v"), expected.as_ref());
+        }
+        assert_eq!(outer["v"], Type::bool_());
+    }
+
+    #[test]
+    fn scalar_index_preserves_rows_and_pointer_elements() {
+        let ptr = Type::Ptr(Box::new(Type::float()));
+        let index = Type::int();
+        assert_eq!(index_type(Some(&ptr), Some(&index)), Some(Type::float()));
+        let dims = vec![
+            crate::ast::Dimension::Anonymous(2),
+            crate::ast::Dimension::Anonymous(3),
+        ];
+        let grid = Type::Vector(Box::new(Type::float()), dims.clone());
+        assert_eq!(
+            index_type(Some(&grid), Some(&index)),
+            Some(Type::Vector(Box::new(Type::float()), dims[1..].to_vec()))
+        );
+        assert_eq!(index_type(Some(&grid), Some(&grid)), None);
     }
 }

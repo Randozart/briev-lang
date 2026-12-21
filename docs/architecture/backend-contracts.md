@@ -618,6 +618,26 @@ symbolic discharge and SMT declarations. Body-local bindings cannot
 reclassify a parameter. A proof sort describes a logical value and places
 no requirement on native storage.
 
+### Checked lexical bindings
+
+Before body verification, the compiler compares each ordinary definition
+or transaction with its checked origin. Kind, name and ordered parameter
+names and types must agree, including under exports and sync groups.
+Any mismatch stops proof construction. The standalone prover still
+resolves input models from the source signature.
+
+HIR annotation and typed verification share lexical scope rules. Member
+slots shadow global bindings. Parameters shadow slots. Tuple components
+require an exact arity match. Each match arm receives its own payload
+types, including in its guard. Alternatives retain a type only when all
+agree. Unresolved local bindings mask outer names. These rules describe
+logical types, independent of physical layout.
+
+Re-annotation clears previous cast routes. A bare callable or owner type
+parameter at either endpoint defers routing until specialization. Such a
+cast may have a source annotation and still count as missing a route.
+The verifier rejects any route attached prematurely, including identity.
+
 ### Opt-in measurements
 
 - `BRIEV_PHASE_TIMINGS=1` adds `hir_timings` lines on stderr. The proof and

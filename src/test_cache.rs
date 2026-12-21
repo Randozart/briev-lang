@@ -404,3 +404,61 @@ impl<'a> Cache<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, add_tree};
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    #[cfg(unix)]
+    #[test]
+    fn retargeted_symlink_changes_tree_fingerprint() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("first"), b"same").expect("write first symlink target");
+        fs::write(root.join("second"), b"same").expect("write second symlink target");
+        symlink("first", root.join("entry")).expect("create initial symlink");
+        let mut before = blake3::Hasher::new();
+        add_tree(&mut before, root).unwrap();
+        fs::remove_file(root.join("entry")).expect("remove initial symlink");
+        symlink("second", root.join("entry")).expect("retarget symlink");
+        let mut after = blake3::Hasher::new();
+        add_tree(&mut after, root).unwrap();
+        assert_ne!(
+            before.finalize(),
+            after.finalize(),
+            "retargeting a symlink must invalidate the dependency fingerprint"
+        );
+    }
+
+    #[test]
+    fn compile_env_change_invalidates_recorded_read() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            OsString::from("BRIEV_FEATURE"),
+            Some(OsString::from("enabled")),
+        );
+        let cache = Cache {
+            scratch: Path::new(""),
+            source: Path::new(""),
+            program: PathBuf::new(),
+            key: blake3::Hasher::new(),
+            env,
+        };
+        let mut expected = BTreeMap::new();
+        expected.insert("BRIEV_FEATURE".to_string(), Some("enabled".to_string()));
+        assert!(
+            cache.check_compile_env(&expected).is_ok(),
+            "matching compile-time environment must remain valid"
+        );
+        expected.insert("BRIEV_FEATURE".to_string(), Some("disabled".to_string()));
+        assert!(
+            cache.check_compile_env(&expected).is_err(),
+            "changed compile-time environment must invalidate the cache"
+        );
+    }
+}

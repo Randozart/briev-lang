@@ -15,16 +15,19 @@ pub fn resolve_cast_paths(
     universe: &TypeUniverse,
 ) -> usize {
     let mut resolved = 0usize;
-    let mut resolve = |expr: &mut super::expr::HirExpr| {
-        resolved += resolve_one(expr, graph, universe);
-    };
     for callable in &mut program.callables {
+        let params = cast_parameters(callable, &program.type_defs);
+        let mut resolve = |expr: &mut super::expr::HirExpr| {
+            resolved += resolve_one(expr, graph, universe, &params);
+        };
         if let Some(contract) = &mut callable.contract {
             resolve_contract(contract, &mut resolve);
         }
         walk_body_mut(&mut callable.body.statements, &mut resolve);
     }
-    resolve_program_tails(program, &mut resolve);
+    resolve_program_tails(program, &mut |expr| {
+        resolved += resolve_one(expr, graph, universe, &[]);
+    });
     resolved
 }
 
@@ -66,10 +69,31 @@ fn resolve_program_tails<F: FnMut(&mut super::expr::HirExpr)>(
     }
 }
 
+/// 2026-12-21: the graph falls back to Data for unknown names. A bare
+/// type parameter has no protocol until specialization, even when a global
+/// type happens to have the same spelling. Ptr<T> itself is a known pointer.
+pub(super) fn cast_parameters(
+    callable: &super::program::HirCallable,
+    defs: &[super::program::HirTypeDef],
+) -> Vec<String> {
+    let mut params = callable.type_params.clone();
+    if let Some(owner) = &callable.owner {
+        for def in defs.iter().filter(|d| d.name == *owner) {
+            params.extend(def.type_params.iter().cloned());
+        }
+    }
+    params
+}
+
+pub(super) fn is_parameter(ty: &crate::ast::Type, params: &[String]) -> bool {
+    matches!(ty, crate::ast::Type::Custom(name) if params.contains(name))
+}
+
 fn resolve_one(
     expr: &mut super::expr::HirExpr,
     graph: &CastingGraph,
     universe: &TypeUniverse,
+    params: &[String],
 ) -> usize {
     let HirExprKind::Cast { inner, to, via } = &mut expr.kind else {
         return 0;
@@ -80,6 +104,9 @@ fn resolve_one(
     let Some(source) = inner.ty.as_ref() else {
         return 0;
     };
+    if is_parameter(source, params) || is_parameter(to, params) {
+        return 0;
+    }
     let (src_cat, src_var) = graph.type_to_protocol(universe, source);
     let (dst_cat, dst_var) = graph.type_to_protocol(universe, to);
     match graph.find_path(&src_cat, &src_var, &dst_cat, &dst_var) {

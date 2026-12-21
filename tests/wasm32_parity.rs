@@ -916,6 +916,34 @@ fn decimal_width_controls_match_exact_arithmetic() {
     replay_native_and_wasm("decimal_width", source, 7);
 }
 
+/// Parameter order and asymmetric by-value field widths must preserve
+/// projections on native and wasm32 across both HIR emitters.
+#[test]
+fn by_value_product_order_preserves_narrow_and_word_projections() {
+    if !wasm_available() {
+        eprintln!("wasm32 product-order gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"struct Mixed { narrow: Int32; word: Int; }
+
+defn narrow_projection(offset: Int, mixed: Mixed) -> Int {
+    term (mixed.narrow as Int) + offset;
+}
+
+defn word_projection(mixed: Mixed, offset: Int) -> Int {
+    term mixed.word + offset;
+}
+
+node entry [beginprogram][true] {
+    let mixed: Mixed = Mixed { narrow: 7, word: 40 };
+    let narrow_result: Int = narrow_projection(2, mixed);
+    let word_result: Int = word_projection(mixed, 3);
+    endprogram narrow_result * 2 + word_result;
+};
+"#;
+    replay_native_and_wasm("by_value_product_order", source, 61);
+}
+
 fn replay_native_and_wasm(stem: &str, source: &str, expected: i32) {
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join(format!("{stem}.bv"));
