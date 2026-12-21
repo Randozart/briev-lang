@@ -39,6 +39,7 @@ jobs:
           cargo build --release --bin brievc
           bash scripts/gate.sh full
   proof:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

@@ -1,3 +1,10 @@
+## 2026-12-21 — HIR missed stale facts outside callable bodies
+
+Typed verification accepted a stale route after its source annotation
+was erased. It also missed an inconsistent parameter type in a precondition.
+Both mutations now fail in `tests/hir_verify_negatives.rs`. A genuinely
+unknown source without a route remains available for later typing.
+
 ## 2026-12-21 — integer width changes disabled entry reclamation
 
 Changing a float test's exact reference from native Int to Int64 made the

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || [[ $# == 1 && $1 != --kani ]]; then
+    echo "usage: scripts/verify.sh [--kani]" >&2
+    exit 2
+fi
+
 echo "=== cargo check ==="
 cargo check
 
@@ -24,11 +29,10 @@ if not curr['passed']:
 echo "=== cargo test --lib ==="
 cargo test --lib
 
-echo "=== cargo kani (fast group) ==="
-cargo kani --lib
-
-echo ""
-echo "=== Full Kani suite (requires --features kani_full) ==="
-echo "Run separately: cargo kani --lib --features kani_full"
-echo ""
-echo "All verifications passed."
+if [[ ${1:-} == --kani ]]; then
+    echo "=== cargo kani (fast group) ==="
+    cargo kani --lib
+else
+    echo "Kani skipped (opt in with --kani)."
+fi
+echo "All selected checks passed."

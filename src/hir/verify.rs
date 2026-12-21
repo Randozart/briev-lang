@@ -308,8 +308,23 @@ pub fn verify_typed(
             verify_expr_types(expr, &base, universe, graph)?;
         }
     }
+    for (_, expr) in &program.const_exprs {
+        verify_expr_types(expr, &base, universe, graph)?;
+    }
+    for init in &program.inits {
+        if let Some(expr) = &init.value {
+            verify_expr_types(expr, &base, universe, graph)?;
+        }
+        let mut env = base.clone();
+        verify_stmt_types(&init.body, &mut env, universe, graph)?;
+    }
     for callable in &program.callables {
         let mut env = seeded_env(&base, callable);
+        callable
+            .contract
+            .iter()
+            .flat_map(|contract| contract.expressions())
+            .try_for_each(|expr| verify_expr_types(expr, &env, universe, graph))?;
         verify_stmt_types(&callable.body.statements, &mut env, universe, graph)?;
     }
     Ok(())
@@ -462,7 +477,13 @@ fn verify_cast_path(
     graph: &crate::casting::graph::CastingGraph,
 ) -> Result<(), String> {
     let Some(source) = inner.ty.as_ref() else {
-        return Ok(());
+        return if via.is_some() {
+            Err(format!(
+                "cast to {to:?} has resolved `via` but unknown source"
+            ))
+        } else {
+            Ok(())
+        };
     };
     let (sc, sv) = graph.type_to_protocol(universe, source);
     let (dc, dv) = graph.type_to_protocol(universe, to);

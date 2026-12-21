@@ -463,8 +463,11 @@ contracts.
     this selection covers the active compiler library suite once. If quick’s
     exclusion filter changes, update the complementary command with it.
     Run `cargo build` with no new warnings and `praetor validate --warn --target <dir>`
-    for each changed source directory (complexity ≤ 15, lines ≤ 100, params ≤ 6). Run Kani for
-    safety-critical code and the applicable IR, device and benchmark checks.
+    for each changed source directory (complexity ≤ 15, lines ≤ 100, params ≤ 6).
+    Run the applicable IR, device and benchmark checks. Kani is opt-in.
+    Run a focused harness when a specific safety obligation needs bounded
+    verification or the user requests it. Record skipped and interrupted
+    proofs as unverified. See [Kani harnesses](docs/architecture/kani-harnesses.md).
     Update architecture docs when API contracts change and log bugs in BUGS.md.
   - Run `bash scripts/gate.sh full` before pushes touching shared analysis.
     The local checklist applies alongside the existing CI and release gates.

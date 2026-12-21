@@ -93,6 +93,17 @@ pub struct HirContract {
     pub watchdog: Option<HirWatchdog>,
 }
 
+impl HirContract {
+    /// Include watchdog expressions in the same checks as both predicates.
+    pub fn expressions(&self) -> impl Iterator<Item = &HirExpr> {
+        let watchdog = self.watchdog.as_ref();
+        [&self.pre, &self.post]
+            .into_iter()
+            .chain(watchdog.map(|wd| &wd.condition))
+            .chain(watchdog.and_then(|wd| wd.fallback.as_ref()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct HirCallable {
     pub id: DefId,

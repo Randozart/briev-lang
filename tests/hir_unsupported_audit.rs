@@ -3,6 +3,7 @@
 //! HIR; unsupported syntax is counted. The totals are a downward baseline for
 //! H1 normalization.
 
+use briev_compiler::hir::walk::{walk_body, walk_expr};
 use briev_compiler::hir::{lower_program, unsupported_counts, verify};
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,63 @@ const BASELINE_STATEMENTS: usize = 0;
 // 2026-12-21: pin identities so an unrelated addition cannot hide a lost
 // file. Update the manifest for deliberate removals and audit additions too.
 const CORPUS: &str = include_str!("fixtures/hir_corpus.txt");
+
+// Positive floor for raw HIR casts whose source endpoint is already known.
+// This is raw lowering coverage, not checked cast-path resolution.
+const RAW_HIR_KNOWN_SOURCE_FLOOR: usize = 1;
+
+#[derive(Default)]
+struct RawCastCensus {
+    known_source: usize,
+    unresolved_source: usize,
+    via_paths: usize,
+}
+
+impl RawCastCensus {
+    fn total(&self) -> usize {
+        self.known_source + self.unresolved_source
+    }
+}
+
+fn raw_cast_census(program: &briev_compiler::hir::HirProgram) -> RawCastCensus {
+    let mut census = RawCastCensus::default();
+    let mut count = |expr: &briev_compiler::hir::expr::HirExpr| {
+        let briev_compiler::hir::expr::HirExprKind::Cast { inner, via, .. } = &expr.kind else {
+            return;
+        };
+        if inner.ty.is_some() {
+            census.known_source += 1;
+        } else {
+            census.unresolved_source += 1;
+        }
+        if via.is_some() {
+            census.via_paths += 1;
+        }
+    };
+    for callable in &program.callables {
+        if let Some(contract) = &callable.contract {
+            for expr in contract.expressions() {
+                walk_expr(expr, &mut count);
+            }
+        }
+        walk_body(&callable.body.statements, &mut count);
+    }
+    for global in &program.globals {
+        if let Some(expr) = &global.expr {
+            walk_expr(expr, &mut count);
+        }
+    }
+    for (_, expr) in &program.const_exprs {
+        walk_expr(expr, &mut count);
+    }
+    for init in &program.inits {
+        if let Some(expr) = &init.value {
+            walk_expr(expr, &mut count);
+        }
+        walk_body(&init.body, &mut count);
+    }
+    census
+}
 
 fn bv_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = std::fs::read_dir(root)
@@ -94,6 +152,7 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     let mut expressions = 0usize;
     let mut statements = 0usize;
     let mut parsed = 0usize;
+    let mut cast_census = RawCastCensus::default();
     let mut worst: Vec<(usize, String)> = Vec::new();
     let mut tags: std::collections::BTreeMap<&'static str, usize> =
         std::collections::BTreeMap::new();
@@ -110,6 +169,10 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
         let program = lower_program(&items);
         verify(&program).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         let counts = unsupported_counts(&program);
+        let file_casts = raw_cast_census(&program);
+        cast_census.known_source += file_casts.known_source;
+        cast_census.unresolved_source += file_casts.unresolved_source;
+        cast_census.via_paths += file_casts.via_paths;
         expressions += counts.expressions;
         statements += counts.statements;
         for (tag, count) in &counts.expression_tags {
@@ -141,6 +204,22 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     for (count, path) in worst.iter().take(12) {
         println!("HIR_UNSUPPORTED_FILE {count:4} {path}");
     }
+    println!(
+        "RAW_HIR_CAST_SOURCE files={parsed} total={} known_source={} unresolved_source={} via_paths={}",
+        cast_census.total(),
+        cast_census.known_source,
+        cast_census.unresolved_source,
+        cast_census.via_paths
+    );
+    assert_eq!(
+        cast_census.via_paths, 0,
+        "raw HIR must not carry checked cast-path resolutions"
+    );
+    assert!(
+        cast_census.known_source >= RAW_HIR_KNOWN_SOURCE_FLOOR,
+        "raw HIR known-source cast floor: {} < {RAW_HIR_KNOWN_SOURCE_FLOOR}",
+        cast_census.known_source
+    );
     assert!(
         expressions <= BASELINE_EXPRESSIONS,
         "unsupported expression count grew: {expressions} > {BASELINE_EXPRESSIONS}"
@@ -171,4 +250,34 @@ fn empty_inputs_are_rejected() {
             .unwrap_err()
             .contains("unique")
     );
+}
+
+fn parse_items(source: &str) -> Vec<briev_compiler::ast::TopLevel> {
+    let tokens =
+        briev_compiler::lexer::tokenize(source).expect("synthetic control: tokenize failed");
+    let mut parser = briev_compiler::parser::Parser::new(tokens, source);
+    parser
+        .parse_program()
+        .expect("synthetic control: parse failed")
+}
+
+#[test]
+fn raw_cast_census_separates_known_and_unresolved_sources() {
+    let known = lower_program(&parse_items(
+        "defn known() -> Float { term 1 as Float; };\n",
+    ));
+    let counts = raw_cast_census(&known);
+    assert_eq!(counts.total(), 1);
+    assert_eq!(counts.known_source, 1);
+    assert_eq!(counts.unresolved_source, 0);
+    assert_eq!(counts.via_paths, 0);
+
+    let unresolved = lower_program(&parse_items(
+        "defn probe(x: Int) -> Float { term unknown(x) as Float; };\n",
+    ));
+    let counts = raw_cast_census(&unresolved);
+    assert_eq!(counts.total(), 1);
+    assert_eq!(counts.known_source, 0);
+    assert_eq!(counts.unresolved_source, 1);
+    assert_eq!(counts.via_paths, 0);
 }

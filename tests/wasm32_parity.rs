@@ -236,17 +236,31 @@ fn wasm_available() -> bool {
 
 /// Compile one fixture and return the produced binary path.
 fn build(fixture: &Path, out_dir: &Path, backend: Option<&str>) -> PathBuf {
+    build_with_hir(fixture, out_dir, backend, None)
+}
+
+/// Compile one fixture with an optional explicit HIR emitter selection.
+fn build_with_hir(
+    fixture: &Path,
+    out_dir: &Path,
+    backend: Option<&str>,
+    hir_emit: Option<&str>,
+) -> PathBuf {
     let mut command = Command::new(brievc());
     command.arg("build").arg(fixture).arg("--out").arg(out_dir);
     if let Some(backend) = backend {
         command.arg("--backend").arg(backend);
     }
+    if let Some(hir_emit) = hir_emit {
+        command.env("BRIEV_HIR_EMIT", hir_emit);
+    }
     let output = command.output().expect("failed to spawn brievc");
     assert!(
         output.status.success(),
-        "build failed for {} (backend {:?}):\n{}{}",
+        "build failed for {} (backend {:?}, HIR {:?}):\n{}{}",
         fixture.display(),
         backend,
+        hir_emit,
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
@@ -802,6 +816,83 @@ node entry [done == 0][done == 1] {
 "#;
     let (exit, _) = run_rbv_source("txn-conditional-write", source);
     assert_eq!(exit, 0, "conditional transaction write was not committed");
+}
+
+/// M6: explicit signed 32-to-64-bit widening must replay the same
+/// independent result through native and wasm for both HIR emitters.
+#[test]
+fn explicit_signed_wide_cast_matches_native_and_wasm_for_both_hir_emitters() {
+    if !wasm_available() {
+        eprintln!("wasm32 signed-cast gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"let done: Int = 0;
+defn widen_signed(value: Int32) -> Int64 {
+    term value as Int64;
+};
+node entry [done == 0][done == 1] {
+    done = 1;
+    let minus_one: Int32 = -1;
+    let minimum: Int32 = -2147483648;
+    let maximum: Int32 = 2147483647;
+    when widen_signed(minus_one) != (0 as Int64) - (1 as Int64) { endprogram 41; };
+    when widen_signed(minimum) != (0 as Int64) - (2147483648 as Int64) { endprogram 42; };
+    when widen_signed(maximum) != (2147483647 as Int64) { endprogram 43; };
+    endprogram 73;
+};
+"#;
+    replay_native_and_wasm("signed_wide_cast", source, 73);
+}
+
+/// #314 also covers a later parameter copied into a non-leading field.
+/// Weight the fields differently so exchanging them changes the exit code.
+#[test]
+fn later_struct_parameter_preserves_second_field() {
+    if !wasm_available() {
+        eprintln!("wasm32 struct-param gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"struct Inner { x: Int; }
+struct Outer { value: Int; inner: Inner; }
+
+defn build(value: Int, inner: Inner) -> Outer {
+    term Outer { value: value, inner: inner };
+}
+
+node entry [beginprogram][true] {
+    let inner: Inner = Inner { x: 13 };
+    let outer: Outer = build(5, inner);
+    endprogram outer.value + outer.inner.x * 2;
+}
+"#;
+    replay_native_and_wasm("second_struct_param", source, 31);
+}
+
+fn replay_native_and_wasm(stem: &str, source: &str, expected: i32) {
+    let scratch = tempfile::tempdir().unwrap();
+    let fixture = scratch.path().join(format!("{stem}.bv"));
+    std::fs::write(&fixture, source).unwrap();
+    let harness = scratch.path().join("harness.mjs");
+    std::fs::write(&harness, NODE_HARNESS).unwrap();
+
+    for hir in ["0", "1"] {
+        let native_dir = scratch.path().join(format!("native-{hir}"));
+        let wasm_dir = scratch.path().join(format!("wasm-{hir}"));
+        std::fs::create_dir_all(&native_dir).unwrap();
+        std::fs::create_dir_all(&wasm_dir).unwrap();
+        let native = build_with_hir(&fixture, &native_dir, None, Some(hir));
+        let wasm = build_with_hir(&fixture, &wasm_dir, Some("webstack"), Some(hir));
+        let native_exit = run_native(&native);
+        let (wasm_exit, _) = run_wasm(&harness, &wasm);
+        assert_eq!(
+            native_exit, expected,
+            "native {stem} failed for BRIEV_HIR_EMIT={hir}"
+        );
+        assert_eq!(
+            wasm_exit, expected,
+            "wasm {stem} failed for BRIEV_HIR_EMIT={hir}"
+        );
+    }
 }
 
 /// Slot values are declared in `state_layout` table order and compared

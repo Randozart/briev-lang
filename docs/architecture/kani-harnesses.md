@@ -12,7 +12,7 @@ compiler code. Harnesses are co-located with their module in
 
 ## Fast Group (`#[cfg(kani)]`)
 
-Provable in <5s. NO formatting, heap allocation, struct construction >3
+Designed for short runs. Avoid formatting, heap allocation, struct construction >3
 fields, loops, or recursion.
 
 | Module | Harness | What it proves |
@@ -110,10 +110,22 @@ mod kani_full_tests {
 
 ## Running
 
-```bash
-# Fast group (all provable harnesses)
-cargo kani
+As of 2026-12-21, Kani runs on demand. Keep writing harnesses for
+safety-critical changes. Select a focused proof when a specific invariant
+needs bounded verification. A skipped, timed out or interrupted run leaves
+the obligation unverified. Record the harness, bounds and outcome.
 
-# Full group (requires optional feature)
-cargo kani --features kani_full
+The ownership workflow runs regression tests on its configured branch.
+Use **Run workflow** on **Closed region ownership proof** to include the
+resource-limited proof job. Keep its limits in place.
+
+```bash
+# Ordinary local checks skip Kani
+bash scripts/verify.sh
+
+# Explicitly include the fast library group
+bash scripts/verify.sh --kani
+
+# Select one harness, including those gated by the optional features
+cargo kani --lib --features kani,kani_full --harness external_storage_publication_remains_boundary_reachable
 ```

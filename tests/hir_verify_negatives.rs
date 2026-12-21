@@ -203,6 +203,47 @@ fn cast_with_stale_empty_via_is_rejected() {
 }
 
 #[test]
+fn unknown_source_with_resolved_via_is_rejected() {
+    let mut program = lower("defn f(x: Int) -> Float { term x as Float; };");
+    annotate(&mut program);
+    let mut changed = 0;
+    walk_exprs(&mut program, &mut |expr: &mut HirExpr| {
+        if let HirExprKind::Cast { inner, via, .. } = &mut expr.kind {
+            assert!(via.is_some());
+            inner.ty = None;
+            changed += 1;
+        }
+    });
+    assert_eq!(changed, 1);
+    let err = verify_typed(&program, &TypeUniverse::new(), &CastingGraph::new())
+        .expect_err("resolved via with unknown source must fail");
+    assert!(err.contains("unknown source"), "{err}");
+}
+
+#[test]
+fn contract_pre_expression_is_verified() {
+    let mut program = lower("defn f(x: Int) -> Int { term x; };");
+    annotate(&mut program);
+    let mut found = None;
+    walk_exprs(&mut program, &mut |expr: &mut HirExpr| {
+        if matches!(&expr.kind, HirExprKind::Identifier(name) if name == "x") {
+            found = Some(expr.clone());
+        }
+    });
+    let good = found.expect("identifier x");
+    let mut bad = good.clone();
+    bad.ty = Some(briev_compiler::ast::Type::float());
+    program.callables[0].contract = Some(briev_compiler::hir::program::HirContract {
+        pre: bad,
+        post: good,
+        watchdog: None,
+    });
+    let err = verify_typed(&program, &TypeUniverse::new(), &CastingGraph::new())
+        .expect_err("contract type drift must fail");
+    assert!(err.contains("annotated"), "{err}");
+}
+
+#[test]
 fn a_clean_program_passes_both_layers() {
     let mut program = lower(
         "defn f(x: Int) -> Float { term x as Float; };\n\

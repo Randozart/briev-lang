@@ -562,7 +562,13 @@ refinement without a graph edge. Keep these cases distinct. A rewrite
 that changes the endpoints must invalidate and resolve affected paths
 before presenting the program as checked.
 
-This invariant covers visited casts with known inputs. It does not prove
+Typed verification also visits constant expressions, initializer values
+and bodies, and callable contracts including watchdog conditions and
+fallbacks. A cast with an unknown source cannot carry a resolved route,
+even an empty one. Without a route the source may remain unresolved.
+
+The raw cast census reports known and unresolved source types **before**
+annotation. Its counts measure what lowering supplies. They do not prove
 that all expression types are known, or that emission uses every checked
 decision. The raw HIR corpus audit separately requires all pinned Tier 1
 and standard library files to be discovered and parsed. Audit new files
