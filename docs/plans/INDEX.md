@@ -1,5 +1,10 @@
 # Plan Index — START HERE (current status)
 
+**Rubedo inference (2026-12-21).** The [compiler qualification roadmap](2026-12-21-185649-rubedo-inference-qualification.md)
+starts with reproducible CPU and mixed CUDA runs, multi-prompt logit checks
+and a profile of the extra 10.4 seconds before the first token. It tracks
+HIR memory effects, CPU vectorization and device layout alongside the C suite.
+
 **2026-10-06.** 430+ files in `docs/plans/`; historical plans are
 reference-only (never retroactively edited — AGENTS.md Rule 13).
 

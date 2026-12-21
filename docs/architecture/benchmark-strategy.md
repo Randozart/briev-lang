@@ -40,6 +40,15 @@ and Briev versions were computing the same result through different
 algorithms, making the comparison asymmetric. The fix is not to hobble
 either version, but to create a symmetric pair and label them.
 
+## Application qualification
+
+The [Rubedo roadmap](../plans/2026-12-21-185649-rubedo-inference-qualification.md) adds an inference workload
+alongside the C comparisons. Track first-token latency and sustained decode
+separately. Record the actual backend, model and numerical checks with every
+timing. Keep application results outside the C win count. Run small,
+model-independent compiler regressions locally and reserve the full model
+for an explicitly provisioned runner.
+
 ## The Two Categories
 
 Every benchmark belongs to exactly one category:
