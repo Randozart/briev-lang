@@ -1739,9 +1739,9 @@ fn verify_body_contracts(
         }
         _ => 0,
     };
-    let report = briev_compiler::analysis::verify_bodies::verify_bodies_in_universe(
+    let report = briev_compiler::analysis::verify_bodies::verify_checked_bodies_in_universe(
         items, universe, proof_bits,
-    );
+    )?;
     let origin_table = briev_compiler::analysis::verify_bodies::OriginTable::new(
         origins.own.clone(),
         origins.imported.clone(),

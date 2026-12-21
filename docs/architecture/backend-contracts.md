@@ -574,3 +574,16 @@ decision. The raw HIR corpus audit separately requires all pinned Tier 1
 and standard library files to be discovered and parsed. Audit new files
 automatically and update `tests/fixtures/hir_corpus.txt` when deliberately
 moving, adding or retiring corpus members.
+
+The post-annotation census uses the same isolated inputs. Contracts use
+the callable parameters over the global environment before body locals
+enter scope. Each initializer body gets its own scope. The compiler checks
+typed HIR before requested body proofs, including when a late plugin
+requires another proof pass. The prover still reads the AST. Later layout
+rewrites require a fresh checked program before emission.
+
+When an integer cast has an empty or absent route and the machine widths
+differ, LLVM widens a source in the unsigned protocol with `zext` and a
+signed source with `sext`. Narrowing uses `trunc`. The destination's sign
+does not determine how the original high bit is extended. Widen operands
+before arithmetic when the result needs the extra range.

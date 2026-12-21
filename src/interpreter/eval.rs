@@ -4677,6 +4677,34 @@ defn go() -> Int {
     }
 
     #[test]
+    fn test_field_access_named_product_reordered_fields() {
+        let read = Expr::Field(Box::new(Expr::Identifier("p".into())), "age".into());
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        let functions = HashMap::new();
+
+        bindings.insert(
+            "p".into(),
+            Value::named_product(
+                vec![Value::int(36), Value::int(99)],
+                vec!["age".into(), "name".into()],
+            ),
+        );
+        let r = eval_expr(&read, &mut heap, &mut bindings, &functions).unwrap();
+        assert_eq!(r.as_i64(), Some(36));
+
+        bindings.insert(
+            "p".into(),
+            Value::named_product(
+                vec![Value::int(99), Value::int(41)],
+                vec!["name".into(), "age".into()],
+            ),
+        );
+        let r = eval_expr(&read, &mut heap, &mut bindings, &functions).unwrap();
+        assert_eq!(r.as_i64(), Some(41));
+    }
+
+    #[test]
     fn test_field_access_unknown_field_errors() {
         let f = Expr::Field(Box::new(person()), "height".into());
         let err = eval1_err(&f);

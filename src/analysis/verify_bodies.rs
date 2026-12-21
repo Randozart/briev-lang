@@ -175,6 +175,18 @@ pub fn verify_bodies_in_universe(
     verify_bodies_with_types(items, &|ty| model.resolve(ty))
 }
 
+/// 2026-12-21: validate the exact source revision before the AST prover runs,
+/// including after a late plugin. Do not retain it across layout rewrites.
+/// Retire this bridge when the prover consumes a checked program directly.
+pub fn verify_checked_bodies_in_universe(
+    items: &[TopLevel],
+    universe: &TypeUniverse,
+    int_bits: u64,
+) -> Result<BodyReport, String> {
+    crate::hir::lower_checked_typed(items, universe)?;
+    Ok(verify_bodies_in_universe(items, universe, int_bits))
+}
+
 /// The prover's tests construct AST nodes directly.
 
 #[cfg(test)]
@@ -197,6 +209,17 @@ mod tests {
     fn correct_body_holds() {
         let d = parse_defn("defn f(a: Int) [a >= 0][term == a + 1] -> Int { term a + 1; };");
         let r = verify_bodies(&[d]);
+        assert!(r.violated.is_empty(), "violated: {:?}", r.violated);
+        assert!(r.unproven.is_empty(), "unproven: {:?}", r.unproven);
+        assert_eq!(r.proven.len(), 1);
+    }
+
+    #[test]
+    fn checked_body_proving_holds() {
+        let d = parse_defn("defn f(a: Int) [a >= 0][term == a + 1] -> Int { term a + 1; };");
+        let universe = TypeUniverse::new();
+        let r = verify_checked_bodies_in_universe(&[d], &universe, 64)
+            .expect("valid contract must verify");
         assert!(r.violated.is_empty(), "violated: {:?}", r.violated);
         assert!(r.unproven.is_empty(), "unproven: {:?}", r.unproven);
         assert_eq!(r.proven.len(), 1);

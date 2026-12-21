@@ -1,3 +1,20 @@
+## 2026-12-21 — Unsigned widening lost the high bit's value
+
+Widening a `UInt32` parameter holding 4294967295 to `Int64` produced
+−1. The native replay exited 81 instead of 91. LLVM emitted `sext`
+when the graph supplied no conversion steps. Both width fallbacks now
+select extension from the source protocol. The native and wasm32 replay
+in `tests/wasm32_parity.rs` checks the value, its exclusive upper bound
+and narrowing. Adding in 32 bits before widening can still overflow.
+
+## 2026-12-21 — Cast sources outside callable bodies lacked annotations
+
+For a contract parameter shadowing a global, the cast operand had no
+type even though the parameter declared one. Annotation now reaches
+callable contracts before body locals, plus constants, global initializers
+and init blocks. The scope test in `tests/hir_verify_negatives.rs` also
+corrupts the constant and initializer routes independently.
+
 ## 2026-12-21 — HIR missed stale facts outside callable bodies
 
 Typed verification accepted a stale route after its source annotation
@@ -4267,7 +4284,7 @@ sites hold the 24 `Type::Custom(…) ==` comparisons Rule 19 requires at zero.
 **Not fixed here** — this is a campaign, not a patch: making the legacy resolver
 target-aware (i.e. delegating to the casting graph) is a 149-site blast radius
 that must be proven by IR A/B per site, not by reading. Plan with the acceptance
-gates: [target-aware type resolution](../plans/2026-11-24-target-aware-type-resolution.md).
+gates: [target-aware type resolution](docs/plans/2026-11-24-target-aware-type-resolution.md).
 Recorded rather than deferred silently: the corpus sweep is the tool, and it
 runs today as the (`aarch64`) `cross-target` CI case.
 

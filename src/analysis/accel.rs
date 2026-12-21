@@ -3487,6 +3487,20 @@ mod resident_gate_tests {
         );
     }
 
+    #[test]
+    fn host_read_only_blocks_residency_for_shared_buffers() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096), ("other", 4096)]);
+        let accel =
+            std::collections::HashMap::from([("compute".into(), kernel_entry(&["a"], &["b"]))]);
+        for (field, expected) in [("other", None), ("b", Some("b"))] {
+            let items = [make_defn("peek", &[field])];
+            let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+            assert_eq!(verdict.resident_ok, expected.is_none(), "read {field}");
+            assert_eq!(verdict.blocker.as_ref().map(|(f, _)| f.as_str()), expected);
+        }
+    }
+
     /// The gate: a program with NO host-side array access is resident-ok.
     #[test]
     fn kernel_only_program_is_resident_ok() {

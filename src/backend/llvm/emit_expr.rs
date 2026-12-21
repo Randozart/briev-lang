@@ -1591,6 +1591,20 @@ impl LlvmBackend {
         Some(self.emit_expr(out, &ast, indent))
     }
 
+    // 2026-12-21: an absent or identity graph route still has a width
+    // conversion. Preserve the source's sign until typed routes carry it.
+    fn integer_cast_opcode(&self, source: &Type, from: u32, to: u32) -> &'static str {
+        debug_assert_ne!(from, to);
+        if from > to {
+            return "trunc";
+        }
+        if self.is_protocol_member(source, "UInt") {
+            "zext"
+        } else {
+            "sext"
+        }
+    }
+
     /// 2026-11-05 (H4 slice D): the AST Cast arm tail (everything after
     /// operand emission), extracted verbatim so the HIR native family
     /// shares ONE implementation. Takes the operand REGISTER — the HIR
@@ -1708,7 +1722,7 @@ impl LlvmBackend {
             // 2026-11-22 (issues #153/#154/#155): a WIDTH delta is never a
             // bitcast. `bitcast i64 %x to i32` is invalid IR — LLVM rejects
             // the module. Use the width-correct op: fpext/fptrunc inside the
-            // float class, trunc/sext inside the integer class, and bitcast
+            // float class, trunc/sext/zext inside the integer class, and bitcast
             // only for a genuine same-width class change (ptr↔i64).
             let op = match super::fp_cast_op(&src_ll, &target_ll) {
                 Some(op) => op,
@@ -1717,7 +1731,7 @@ impl LlvmBackend {
                         super::int_width(&src_ll).unwrap_or(64),
                         super::int_width(&target_ll).unwrap_or(64),
                     );
-                    if to > from { "sext" } else { "trunc" }
+                    self.integer_cast_opcode(&src.ty, from, to)
                 }
             };
             writeln!(
@@ -14723,13 +14737,13 @@ impl LlvmBackend {
             // 2026-10-25: a same-protocol integer width change (Int → Int64)
             // has an empty graph path but different LLVM widths. Returning the
             // source register made `1000000000 as Int64` stay i32 and broke
-            // wasm `mul i64`. Widening is signed (Int), narrowing is trunc.
+            // wasm `mul i64`. Widen according to the source, narrow by truncation.
             if src_ll.starts_with('i') && target_ll.starts_with('i') && src_ll != target_ll {
                 let src_bits = src_ll[1..].parse::<u32>().ok();
                 let dst_bits = target_ll[1..].parse::<u32>().ok();
                 if let (Some(src_bits), Some(dst_bits)) = (src_bits, dst_bits) {
                     let reg = self.fun.gen_reg();
-                    let op = if src_bits < dst_bits { "sext" } else { "trunc" };
+                    let op = self.integer_cast_opcode(&src.ty, src_bits, dst_bits);
                     writeln!(
                         out,
                         "{}{} = {} {} {} to {}",

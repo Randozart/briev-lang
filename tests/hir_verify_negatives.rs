@@ -2,6 +2,7 @@
 //! P1 negative tests: each verification invariant fails on a crafted
 //! violation (a green suite would mean the checker is asleep).
 
+use briev_compiler::analysis::verify_bodies::verify_checked_bodies_in_universe;
 use briev_compiler::casting::graph::CastingGraph;
 use briev_compiler::hir::expr::{HirExpr, HirExprKind};
 use briev_compiler::hir::stmt::{HirStmt, HirStmtKind};
@@ -268,4 +269,64 @@ fn checked_constructor_rejects_unexpanded_frontend_nodes() {
     let err = lower_checked_typed(&unresolved, &universe)
         .expect_err("unexpanded plugin intercept must not enter checked HIR");
     assert!(err.contains("plugin-intercept"), "{err}");
+}
+
+#[test]
+fn checked_body_verifier_rejects_unresolved_frontend_nodes() {
+    let universe = TypeUniverse::new();
+    let unresolved = parse_items("defn f(x: Int) -> Int { term demo!(x); };");
+    let err = verify_checked_bodies_in_universe(&unresolved, &universe, 64)
+        .err()
+        .expect("unexpanded plugin intercept must not enter body verification");
+    assert!(err.contains("plugin-intercept"), "{err}");
+}
+
+#[test]
+fn cast_sources_use_the_scope_of_each_root() {
+    let mut program = lower(
+        "const N: Int = 7; const C: Float = N as Float;
+         let x: Float = 2.0; let y: Int = x as Int;
+         init z: Float = N as Float;
+         defn f(x: Int) [(x as Float) > 0.0][true] -> Int { term x; }",
+    );
+    annotate(&mut program);
+    let universe = TypeUniverse::new();
+    let graph = CastingGraph::new();
+    verify_typed(&program, &universe, &graph).expect("annotated program");
+    let contract = program.callables[0].contract.as_ref().unwrap();
+    let mut casts = 0;
+    briev_compiler::hir::walk::walk_expr(&contract.pre, &mut |expr| {
+        if let HirExprKind::Cast { inner, via, .. } = &expr.kind {
+            assert_eq!(inner.ty, Some(briev_compiler::ast::Type::int()));
+            assert!(via.as_ref().is_some_and(|steps| !steps.is_empty()));
+            casts += 1;
+        }
+    });
+    assert_eq!(casts, 1);
+    let global = program.globals.iter().find(|g| g.name == "y").unwrap();
+    let HirExprKind::Cast { inner, via, .. } = &global.expr.as_ref().unwrap().kind else {
+        panic!("global cast")
+    };
+    assert_eq!(inner.ty, Some(briev_compiler::ast::Type::float()));
+    assert!(via.as_ref().is_some_and(|steps| !steps.is_empty()));
+
+    for is_init in [false, true] {
+        let mut changed = program.clone();
+        let expr = if is_init {
+            changed.inits[0].value.as_mut().unwrap()
+        } else {
+            &mut changed
+                .const_exprs
+                .iter_mut()
+                .find(|(name, _)| name == "C")
+                .unwrap()
+                .1
+        };
+        let HirExprKind::Cast { via, .. } = &mut expr.kind else {
+            panic!("root cast")
+        };
+        via.as_mut().expect("conversion path")[0].dst_category = "Wrong".into();
+        let err = verify_typed(&changed, &universe, &graph).expect_err("corrupted route");
+        assert!(err.contains("corrupted resolved `via`"), "{err}");
+    }
 }

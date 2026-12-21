@@ -73,11 +73,46 @@ pub fn annotate_types(
     let returns = collect_returns(program);
     let facts = build_type_facts(program);
     let base = collect_binding_types(program);
+    // 2026-12-21: cast resolution also visits contracts and program roots.
+    // Type contracts before local bindings enter scope, and keep init locals
+    // isolated until lexical binding IDs replace these environments.
     for callable in &mut program.callables {
         let mut env = seeded_env(&base, &callable.params);
+        if let Some(contract) = &mut callable.contract {
+            annotate_contract(contract, &env, &returns, &facts);
+        }
         annotate_stmts(&mut callable.body.statements, &mut env, &returns, &facts);
     }
+    for g in &mut program.globals {
+        if let Some(e) = &mut g.expr {
+            annotate_expr(e, &base, &returns, &facts);
+        }
+    }
+    for (_, e) in &mut program.const_exprs {
+        annotate_expr(e, &base, &returns, &facts);
+    }
+    for init in &mut program.inits {
+        if let Some(e) = &mut init.value {
+            annotate_expr(e, &base, &returns, &facts);
+        }
+        annotate_scoped(&mut init.body, &base, &returns, &facts);
+    }
     super::cast_paths::resolve_cast_paths(program, graph, universe)
+}
+
+fn annotate_contract(
+    contract: &mut super::program::HirContract,
+    env: &Env,
+    returns: &Returns,
+    facts: &TypeFacts,
+) {
+    let visit = |expr: &mut HirExpr| annotate_expr(expr, env, returns, facts);
+    visit(&mut contract.pre);
+    visit(&mut contract.post);
+    if let Some(wd) = &mut contract.watchdog {
+        visit(&mut wd.condition);
+        wd.fallback.iter_mut().for_each(visit);
+    }
 }
 
 /// Callable name → declared output types (single-output empty list handled

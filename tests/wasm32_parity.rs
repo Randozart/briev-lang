@@ -868,6 +868,54 @@ node entry [beginprogram][true] {
     replay_native_and_wasm("second_struct_param", source, 31);
 }
 
+/// #332: a 32-bit exclusive 2^32 bound needs widening before the add.
+#[test]
+fn uint32_exclusive_bound_widens_operands_before_add() {
+    if !wasm_available() {
+        eprintln!("wasm32 exclusive-bound gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"let done: Int = 0;
+defn widen(value: UInt32) -> Int64 {
+    term value as Int64;
+};
+defn widen_unsigned(value: UInt32) -> UInt64 { term value as UInt64; }
+defn narrow(value: Int64) -> UInt32 { term value as UInt32; }
+node entry [done == 0][done == 1] {
+    done = 1;
+    let one: UInt32 = 1;
+    let max: UInt32 = 4294967295 as UInt32;
+    let below: Int64 = widen(max);
+    let bound: Int64 = below + widen(one);
+    when below != (65536 as Int64) * (65536 as Int64) - (1 as Int64) { endprogram 81; };
+    when bound != (65536 as Int64) * (65536 as Int64) { endprogram 82; };
+    when bound - below != (1 as Int64) { endprogram 83; };
+    when (widen_unsigned(max) as Int64) != below { endprogram 84; };
+    when narrow(bound + widen(one)) != one { endprogram 85; };
+    endprogram 91;
+};
+"#;
+    replay_native_and_wasm("uint32_exclusive_bound", source, 91);
+}
+
+/// Intermediate widths required by float_fmt, isolated from its native-word ABI.
+#[test]
+fn decimal_width_controls_match_exact_arithmetic() {
+    if !wasm_available() {
+        eprintln!("wasm32 decimal gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"node entry [beginprogram][true] {
+    let billion: Int64 = 1000000000 as Int64;
+    when billion * billion != (1000000000000000000 as Int64) { endprogram 41; }
+    when billion * (10 as Int64) != (10000000000 as Int64) { endprogram 42; }
+    let limb: Int64 = 67108864 as Int64;
+    when limb * limb + (1 as Int64) != (4503599627370497 as Int64) { endprogram 43; }
+    endprogram 7;
+}"#;
+    replay_native_and_wasm("decimal_width", source, 7);
+}
+
 fn replay_native_and_wasm(stem: &str, source: &str, expected: i32) {
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join(format!("{stem}.bv"));
@@ -900,6 +948,42 @@ fn replay_native_and_wasm(stem: &str, source: &str, expected: i32) {
 /// the emitter and the harness read in the same order.
 fn state_slots_match(expected: &[i64], actual: &[i64]) -> bool {
     expected.len() == actual.len() && expected.iter().zip(actual).all(|(e, a)| e == a)
+}
+
+/// Struct and tuple projections must retain value width through returns and
+/// parameters on wasm32.
+#[test]
+fn nested_struct_and_tuple_projections_preserve_width_across_calls() {
+    if !wasm_available() {
+        eprintln!("wasm32 projection gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let nested = r#"struct Leaf { value: Int; }
+struct Holder { tag: Int; leaf: Leaf; }
+
+defn make() -> Leaf { term Leaf { value: 2 }; }
+defn wrap_leaf(tag: Int, leaf: Leaf) -> Holder { term Holder { tag: tag, leaf: leaf }; }
+defn unpack(holder: Holder) -> Leaf { term holder.leaf; }
+
+node entry [beginprogram][true] {
+    let result: Leaf = unpack(wrap_leaf(5, make()));
+    endprogram result.value;
+};
+"#;
+    replay_native_and_wasm("nested_struct_projection_width", nested, 2);
+
+    let tuple = r#"struct Leaf { value: Int; }
+
+defn make() -> Leaf { term Leaf { value: 3 }; }
+defn pair_up() -> (Int, Leaf) { term (5, make()); }
+defn take(pair: (Int, Leaf)) -> Leaf { term pair.1; }
+
+node entry [beginprogram][true] {
+    let result: Leaf = take(pair_up());
+    endprogram result.value;
+};
+"#;
+    replay_native_and_wasm("tuple_projection_width", tuple, 3);
 }
 
 #[test]

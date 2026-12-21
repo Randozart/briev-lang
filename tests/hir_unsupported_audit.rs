@@ -3,8 +3,10 @@
 //! HIR; unsupported syntax is counted. The totals are a downward baseline for
 //! H1 normalization.
 
+use briev_compiler::casting::graph::CastingGraph;
 use briev_compiler::hir::walk::{walk_body, walk_expr};
-use briev_compiler::hir::{lower_program, unsupported_counts, verify};
+use briev_compiler::hir::{annotate_types, lower_program, unsupported_counts, verify};
+use briev_compiler::type_universe::TypeUniverse;
 use std::path::{Path, PathBuf};
 
 const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -28,31 +30,42 @@ const CORPUS: &str = include_str!("fixtures/hir_corpus.txt");
 const RAW_HIR_KNOWN_SOURCE_FLOOR: usize = 1;
 
 #[derive(Default)]
-struct RawCastCensus {
-    known_source: usize,
-    unresolved_source: usize,
+struct CastCensus {
+    sources: usize,
+    missing_sources: usize,
     via_paths: usize,
+    via_without_source: usize,
 }
 
-impl RawCastCensus {
+impl CastCensus {
     fn total(&self) -> usize {
-        self.known_source + self.unresolved_source
+        self.sources + self.missing_sources
+    }
+    fn add(&mut self, other: &Self) {
+        self.sources += other.sources;
+        self.missing_sources += other.missing_sources;
+        self.via_paths += other.via_paths;
+        self.via_without_source += other.via_without_source;
     }
 }
 
-fn raw_cast_census(program: &briev_compiler::hir::HirProgram) -> RawCastCensus {
-    let mut census = RawCastCensus::default();
+fn cast_census(program: &briev_compiler::hir::HirProgram) -> CastCensus {
+    let mut census = CastCensus::default();
     let mut count = |expr: &briev_compiler::hir::expr::HirExpr| {
         let briev_compiler::hir::expr::HirExprKind::Cast { inner, via, .. } = &expr.kind else {
             return;
         };
-        if inner.ty.is_some() {
-            census.known_source += 1;
+        let has_source = inner.ty.is_some();
+        if has_source {
+            census.sources += 1;
         } else {
-            census.unresolved_source += 1;
+            census.missing_sources += 1;
         }
         if via.is_some() {
             census.via_paths += 1;
+            if !has_source {
+                census.via_without_source += 1;
+            }
         }
     };
     for callable in &program.callables {
@@ -152,7 +165,10 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     let mut expressions = 0usize;
     let mut statements = 0usize;
     let mut parsed = 0usize;
-    let mut cast_census = RawCastCensus::default();
+    let mut before_casts = CastCensus::default();
+    let mut after_casts = CastCensus::default();
+    let universe = TypeUniverse::new();
+    let graph = CastingGraph::new();
     let mut worst: Vec<(usize, String)> = Vec::new();
     let mut tags: std::collections::BTreeMap<&'static str, usize> =
         std::collections::BTreeMap::new();
@@ -166,13 +182,12 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
             .parse_program()
             .unwrap_or_else(|err| panic!("{}: parse failed: {err:?}", path.display()));
         parsed += 1;
-        let program = lower_program(&items);
+        let mut program = lower_program(&items);
         verify(&program).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
         let counts = unsupported_counts(&program);
-        let file_casts = raw_cast_census(&program);
-        cast_census.known_source += file_casts.known_source;
-        cast_census.unresolved_source += file_casts.unresolved_source;
-        cast_census.via_paths += file_casts.via_paths;
+        before_casts.add(&cast_census(&program));
+        annotate_types(&mut program, &universe, &graph);
+        after_casts.add(&cast_census(&program));
         expressions += counts.expressions;
         statements += counts.statements;
         for (tag, count) in &counts.expression_tags {
@@ -206,20 +221,32 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     }
     println!(
         "RAW_HIR_CAST_SOURCE files={parsed} total={} known_source={} unresolved_source={} via_paths={}",
-        cast_census.total(),
-        cast_census.known_source,
-        cast_census.unresolved_source,
-        cast_census.via_paths
+        before_casts.total(),
+        before_casts.sources,
+        before_casts.missing_sources,
+        before_casts.via_paths
     );
     assert_eq!(
-        cast_census.via_paths, 0,
+        before_casts.via_paths, 0,
         "raw HIR must not carry checked cast-path resolutions"
     );
     assert!(
-        cast_census.known_source >= RAW_HIR_KNOWN_SOURCE_FLOOR,
+        before_casts.sources >= RAW_HIR_KNOWN_SOURCE_FLOOR,
         "raw HIR known-source cast floor: {} < {RAW_HIR_KNOWN_SOURCE_FLOOR}",
-        cast_census.known_source
+        before_casts.sources
     );
+    // Isolated raw inputs lack import and plugin expansion. A route here
+    // measures annotation coverage only. Checked lowering has its own gate.
+    println!(
+        "ANNOTATED_HIR_CAST_SOURCE files={parsed} total={} known_source={} unresolved_source={} via_paths={}",
+        after_casts.total(),
+        after_casts.sources,
+        after_casts.missing_sources,
+        after_casts.via_paths
+    );
+    assert_eq!(before_casts.total(), after_casts.total());
+    assert_eq!(after_casts.via_without_source, 0);
+    assert!(after_casts.via_paths > 0, "no cast routes observed");
     assert!(
         expressions <= BASELINE_EXPRESSIONS,
         "unsupported expression count grew: {expressions} > {BASELINE_EXPRESSIONS}"
@@ -266,18 +293,18 @@ fn raw_cast_census_separates_known_and_unresolved_sources() {
     let known = lower_program(&parse_items(
         "defn known() -> Float { term 1 as Float; };\n",
     ));
-    let counts = raw_cast_census(&known);
+    let counts = cast_census(&known);
     assert_eq!(counts.total(), 1);
-    assert_eq!(counts.known_source, 1);
-    assert_eq!(counts.unresolved_source, 0);
+    assert_eq!(counts.sources, 1);
+    assert_eq!(counts.missing_sources, 0);
     assert_eq!(counts.via_paths, 0);
 
     let unresolved = lower_program(&parse_items(
         "defn probe(x: Int) -> Float { term unknown(x) as Float; };\n",
     ));
-    let counts = raw_cast_census(&unresolved);
+    let counts = cast_census(&unresolved);
     assert_eq!(counts.total(), 1);
-    assert_eq!(counts.known_source, 0);
-    assert_eq!(counts.unresolved_source, 1);
+    assert_eq!(counts.sources, 0);
+    assert_eq!(counts.missing_sources, 1);
     assert_eq!(counts.via_paths, 0);
 }

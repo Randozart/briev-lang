@@ -308,4 +308,20 @@ mod tests {
         assert!(!cache.is_interface_changed("test.bv", "iface_v1"));
         assert!(cache.is_interface_changed("test.bv", "iface_v2"));
     }
+
+    #[test]
+    fn test_invalidate_importers_marks_only_importers_invalid() {
+        let tmp = TempDir::new().unwrap();
+        let mut cache = CacheManager::new(tmp.path().to_path_buf()).unwrap();
+        cache.update_file_cache("dep.bv".to_string(), "dep", "dep_iface".to_string());
+        cache.update_file_cache("importer.bv".to_string(), "import", "imp_iface".to_string());
+
+        cache.invalidate_importers(&["importer.bv".to_string()]);
+
+        let manifest = cache.manifest();
+        let dep = manifest.files.get("dep.bv").unwrap();
+        assert!(dep.ast_valid && dep.types_valid && dep.proofs_valid);
+        let importer = manifest.files.get("importer.bv").unwrap();
+        assert!(!importer.ast_valid && !importer.types_valid && !importer.proofs_valid);
+    }
 }

@@ -90,6 +90,38 @@ fn curated_defn_liveness_parity() {
     );
 }
 
+#[test]
+fn callable_liveness_closure_is_independent_of_ast() {
+    let src = "defn leaf() -> Int { term 7; };\ndefn helper() -> Int { term leaf(); };\ndefn unused() -> Int { term 9; };\nexport defn entry() -> Int { term helper(); };";
+    let items = parse(src);
+    let program = lower_program(&items);
+    assert_eq!(
+        unsupported_counts(&program).total(),
+        0,
+        "closure test source must lower fully"
+    );
+    let liveness = HirLiveness::build(&program);
+    assert!(!liveness.keep_all, "closure test must not rely on keep-all");
+    assert!(
+        liveness.live.contains("entry"),
+        "exported root `entry` was omitted from the live set"
+    );
+    assert!(
+        liveness.live.contains("helper"),
+        "required callee `helper` was omitted from the live set: {:?}",
+        liveness.live
+    );
+    assert!(
+        liveness.live.contains("leaf"),
+        "required transitive callee `leaf` was omitted from the live set: {:?}",
+        liveness.live
+    );
+    assert!(
+        !liveness.live.contains("unused"),
+        "unused callable `unused` must not be live"
+    );
+}
+
 /// Walk `traceable.bv`-bearing directories for the corpus parity test.
 fn bv_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
