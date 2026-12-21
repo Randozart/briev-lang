@@ -1677,7 +1677,31 @@ Protocol variants exist only when they change semantic interpretation or validit
 
 Every route within one protocol coherence domain must be proven functionally equivalent. The compiler may choose among equivalent routes by target cost.
 
-Each written `as` may traverse:
+#### Cast expressions
+
+A cast evaluates its operand once. Each written cast contributes one
+step with the same proof obligations in every spelling. For a path with
+several steps, prefer the postfix spelling so the types appear in
+evaluation order.
+
+| Form | One step | Through `Int` to `Float` |
+| --- | --- | --- |
+| Postfix | `value.(Float)` | `value.(Int).(Float)` |
+| Infix | `value as Float` | `value as Int as Float` |
+| Prefix | `(Float) value` | `(Float) (Int) value` |
+
+Postfix and infix chains apply from left to right. Nested prefix casts
+apply from the inside out. If `value` is a `Float` holding `3.75`, all
+three two-step expressions produce `3.0`. A direct cast to `Float`
+preserves `3.75`. The compiler must preserve the effect of the intermediate
+conversion even when the initial and final types agree.
+
+Postfix and prefix casts take a single known type name in parentheses.
+Use `as` for compound targets such as `ptr as Ptr<Int>`. A postfix step
+requires a receiver (§9.4.1). Neither `(Float).(Int) value` nor
+`(Int.Float) value` spells a cast path.
+
+Each written step permits the following route through the casting graph.
 
 1. any proven-equivalent path within the source protocol;
 2. at most one explicitly declared cross-protocol edge;
@@ -3438,13 +3462,13 @@ data.parse() into input;      // real local: ty inferred from the call
 input.validate() into valid;
 input.emit(valid);
 
-value.rawParse().(Int).clamp(0, 255);   // `. (Type)` is a cast step
+value.rawParse().(Int).clamp(0, 255);   // `.(Type)` is a cast step
 ```
 
 - `expr into name;` desugars to `let name = expr;` — an ordinary binding with
   the usual scope, shadowing, and inference rules. It works on any expression,
   not only chains.
-- `.(Type)` casts the previous result in place and the chain continues
+- `.(Type)` casts the previous result (§8.7) and the chain continues
   (`.f()` after the cast applies to the cast value).
 - `it` in a dot-call argument list names where the receiver goes:
   `a.f(x, it)` is `f(x, a)`; `a.f(it, x)` is `a.f(x)` (receiver stays
@@ -4475,9 +4499,9 @@ for codegen: a **representation** is modelled as identity on the word, and a
 "prove" claims about parsed text.
 
 **Conversions are not representations, and the *pair* decides which is which.**
-The compiler resolves every `as` through the casting graph (§8.7) and the
-lowering makes the difference visible — a representation emits no call, a
-conversion inserts the converting function:
+The compiler resolves each cast through the casting graph (§8.7),
+regardless of spelling. In the following examples, representation changes
+emit no call and text conversions call the parser or formatter.
 
 | Cast | Emitted IR | Kind | Meaning |
 |---|---|---|---|
