@@ -18,27 +18,77 @@ const PROJECT_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 // unsupported expression fails this test.
 const BASELINE_EXPRESSIONS: usize = 0;
 const BASELINE_STATEMENTS: usize = 0;
+// 2026-12-21: pin identities so an unrelated addition cannot hide a lost
+// file. Update the manifest for deliberate removals and audit additions too.
+const CORPUS: &str = include_str!("fixtures/hir_corpus.txt");
 
-fn bv_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
+fn bv_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries = std::fs::read_dir(root)
+        .map_err(|err| format!("failed to read directory {}: {err}", root.display()))?;
+    for entry in entries {
+        let entry =
+            entry.map_err(|err| format!("failed to read entry in {}: {err}", root.display()))?;
         let path = entry.path();
-        if path.is_dir() {
-            bv_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("bv") {
+        let metadata = entry
+            .file_type()
+            .map_err(|err| format!("failed to inspect {}: {err}", path.display()))?;
+        if metadata.is_symlink() {
+            return Err(format!(
+                "unexpected symbolic link in corpus: {}",
+                path.display()
+            ));
+        }
+        if metadata.is_dir() {
+            bv_files(&path, out)?;
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("bv") {
             out.push(path);
         }
     }
+    Ok(())
+}
+
+fn check_manifest(expected: &str, files: &[PathBuf]) -> Result<(), String> {
+    let known: Vec<_> = expected.lines().collect();
+    if known.is_empty() || known.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err("expected a nonempty, sorted, unique HIR corpus manifest".into());
+    }
+    let missing: Vec<_> = known
+        .into_iter()
+        .filter(|name| {
+            files
+                .binary_search_by(|path| path.as_path().cmp(Path::new(name)))
+                .is_err()
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "known .bv files missing from census:\n{}",
+            missing.join("\n")
+        ));
+    }
+    Ok(())
 }
 
 #[test]
 fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     let root = Path::new(PROJECT_ROOT);
     let mut files = Vec::new();
-    bv_files(&root.join("tests/tier1"), &mut files);
-    bv_files(&root.join("lib/std"), &mut files);
+    for (directory, floor) in [("tests/tier1", 168), ("lib/std", 107)] {
+        let start = files.len();
+        bv_files(&root.join(directory), &mut files).unwrap_or_else(|err| panic!("{err}"));
+        let count = files.len() - start;
+        assert!(
+            count >= floor,
+            "{directory}: discovered {count}, expected at least {floor}"
+        );
+        println!("HIR_DISCOVERED root={directory} files={count}");
+    }
+    let mut relative: Vec<_> = files
+        .iter()
+        .map(|path| path.strip_prefix(root).unwrap().to_path_buf())
+        .collect();
+    relative.sort();
+    check_manifest(CORPUS, &relative).unwrap_or_else(|err| panic!("{err}"));
     files.sort();
 
     let mut expressions = 0usize;
@@ -48,16 +98,14 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     let mut tags: std::collections::BTreeMap<&'static str, usize> =
         std::collections::BTreeMap::new();
     for path in &files {
-        let Ok(source) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        let Ok(tokens) = briev_compiler::lexer::tokenize(&source) else {
-            continue;
-        };
+        let source = std::fs::read_to_string(path)
+            .unwrap_or_else(|err| panic!("{}: read failed: {err}", path.display()));
+        let tokens = briev_compiler::lexer::tokenize(&source)
+            .unwrap_or_else(|err| panic!("{}: lex failed: {err:?}", path.display()));
         let mut parser = briev_compiler::parser::Parser::new(tokens, &source);
-        let Ok(items) = parser.parse_program() else {
-            continue;
-        };
+        let items = parser
+            .parse_program()
+            .unwrap_or_else(|err| panic!("{}: parse failed: {err:?}", path.display()));
         parsed += 1;
         let program = lower_program(&items);
         verify(&program).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
@@ -75,6 +123,11 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
                 .to_string(),
         ));
     }
+    assert_eq!(
+        parsed,
+        files.len(),
+        "not all discovered .bv files were parsed"
+    );
     worst.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     println!(
         "HIR_UNSUPPORTED files={parsed} expressions={expressions} statements={statements} total={}",
@@ -95,5 +148,27 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     assert!(
         statements <= BASELINE_STATEMENTS,
         "unsupported statement count grew: {statements} > {BASELINE_STATEMENTS}"
+    );
+}
+
+#[test]
+fn known_path_omission_is_detected_even_with_an_extra_file() {
+    let files = [
+        PathBuf::from("lib/std/a.bv"),
+        PathBuf::from("tests/tier1/extra.bv"),
+    ];
+    let err = check_manifest("lib/std/a.bv\ntests/tier1/b.bv", &files).unwrap_err();
+    assert!(err.contains("tests/tier1/b.bv"), "{err}");
+    check_manifest("lib/std/a.bv", &files).expect("additional programs must be audited");
+}
+
+#[test]
+fn empty_inputs_are_rejected() {
+    assert!(check_manifest("", &[]).is_err());
+    assert!(check_manifest("lib/std/a.bv", &[]).is_err());
+    assert!(
+        check_manifest("a.bv\na.bv", &[])
+            .unwrap_err()
+            .contains("unique")
     );
 }
