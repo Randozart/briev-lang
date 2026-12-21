@@ -1,0 +1,18 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+defn data_identity(value: Data) -> Data { term value; };
+defn probe_data() -> Bool {
+    let number: Int = -42;
+    let word: Data = number as Data;
+    let returned: Data = data_identity(word);
+    when (returned as Int64) != (-42 as Int64) { term false; };
+    when (returned as Int) != number { term false; };
+    term true;
+};
+test data_integer_roundtrip { expect probe_data(); };
+node main [beginprogram][true] {
+    when !probe_data() { endprogram 1; };
+    println!("data_signed_integer_ok");
+    endprogram;
+};

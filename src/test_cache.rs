@@ -618,6 +618,16 @@ mod tests {
             )]),
         };
         cache.publish();
+        fs::remove_file(&generated).unwrap();
+        assert!(!cache.hit());
+        fs::write(&generated, b"first").unwrap();
+        assert!(cache.hit());
+        let manifest = root.join(super::INPUTS);
+        let recorded = fs::read(&manifest).unwrap();
+        fs::write(&manifest, b"{").unwrap();
+        assert!(!cache.hit());
+        fs::write(&manifest, recorded).unwrap();
+        assert!(cache.hit());
         for path in [generated, target, program] {
             assert!(cache.hit(), "unchanged inputs before {path:?}");
             fs::write(&path, b"other").unwrap();

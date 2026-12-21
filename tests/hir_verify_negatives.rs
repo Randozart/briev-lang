@@ -216,6 +216,52 @@ fn cast_with_missing_integer_refinement_via_is_rejected() {
 }
 
 #[test]
+fn cast_with_stale_route_after_source_changes_from_integer_to_float_is_rejected() {
+    let universe = TypeUniverse::new();
+    let graph = CastingGraph::new();
+
+    let mut original = lower("defn f(x: Int) -> Int { term x as Int; };");
+    annotate(&mut original);
+    verify_typed(&original, &universe, &graph).expect("original route must verify");
+
+    let mut stale_via = None;
+    walk_exprs(&mut original, &mut |expr| {
+        if let HirExprKind::Cast { via, .. } = &mut expr.kind {
+            stale_via = via.take();
+        }
+    });
+    assert!(
+        stale_via.as_ref().is_some_and(|path| path.is_empty()),
+        "expected a checked integer refinement route"
+    );
+
+    let mut edited = lower("defn f(x: Float) -> Int { term x as Int; };");
+    annotate(&mut edited);
+    verify_typed(&edited, &universe, &graph)
+        .expect("freshly annotated floating source must verify");
+
+    let mut changed = 0;
+    walk_exprs(&mut edited, &mut |expr| {
+        if let HirExprKind::Cast { via, .. } = &mut expr.kind {
+            assert!(
+                via.as_ref().is_some_and(|steps| !steps.is_empty()),
+                "floating source needs a conversion"
+            );
+            *via = stale_via.take();
+            changed += 1;
+        }
+    });
+    assert_eq!(
+        changed, 1,
+        "expected exactly one cast to carry the stale route"
+    );
+
+    let err = verify_typed(&edited, &universe, &graph)
+        .expect_err("stale route from the old source must fail");
+    assert!(err.contains("corrupted resolved `via`"), "{err}");
+}
+
+#[test]
 fn unknown_source_with_resolved_via_is_rejected() {
     let mut program = lower("defn f(x: Int) -> Float { term x as Float; };");
     annotate(&mut program);

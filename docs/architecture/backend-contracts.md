@@ -12,6 +12,16 @@ update this document in the same commit and say why.
 
 ---
 
+## Reactive exports and SSA function boundaries (2026-12-21)
+
+The executable's ABI symbol `@main` does not give a Briev node special
+entry semantics. Webstack consumers can call the live wrapper `txn_main`
+just as they can call `txn_entry`. An inlined dispatch body alone cannot
+prove that a wrapper is unused. Each direct SSA emission starts with fresh
+function-local bindings and register facts, including adaptive dispatch.
+This keeps collection handles private to the body that created them.
+Eliminating a wrapper requires evidence about every caller and export.
+
 ## 1. Per-backend charters
 
 | Target | Extension | Charter |

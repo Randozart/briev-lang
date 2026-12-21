@@ -4184,16 +4184,170 @@ define i64 @consume(i64 %arg0) local_unnamed_addr #211 {
   ret i64 %t4001
 }
 
-define internal i8 @pre_main(ptr noundef dereferenceable(33) noalias nocapture align 8 %state) #212 {
+define void @txn_main(ptr noundef dereferenceable(33) noalias nocapture align 8 %state) local_unnamed_addr #212 alwaysinline {
   entry:
-  %t4002 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %t4003 = load i8, ptr %t4004, align 1
-  %t4005 = add i8 0, 0
-  %t4006 = icmp eq i8 %t4007, %t4008
-  %t4009 = zext i1 %t4010 to i8
-  ret i8 %t4011
+  %armm6 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 9, i64 0, i64 65536, i64 3, i64 34, i64 -1, i64 0)
+  %arii5 = add i64 0, %armm6
+  %t4002 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  store i64 %arii5, ptr %t4003, align 8
+  %t4004 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  store i64 %arii5, ptr %t4005, align 8
+  %arie9 = add i64 %arii5, 65536
+  %t4006 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  store i64 %arie9, ptr %t4007, align 8
+  %t4008 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t4009 = load i8, ptr %t4010, align 1
+  %t4011 = add i8 0, 0
+  %t4012 = icmp eq i8 %t4013, %t4014
+  %t4015 = zext i1 %t4016 to i8
+  %pi17 = trunc i8 %t4017 to i1
+  br i1 %pi17, label %ps19, label %pp18
+  pp18:
+    unreachable
+  ps19:
+  call void @llvm.assume(i1 %pi17)
+  %t4018 = call i64 @alloc_handle(ptr %state)
+  %t4019 = call i64 @consume(i64 %t4020)
+  %t4021 = bitcast <{ i64, [20 x i8] }>* @str.34 to ptr
+  %t4022 = call ptr @int_to_str(i64 %t4023)
+  %t4024 = ptrtoint ptr %t4025 to i64
+  %t4026 = ptrtoint ptr %t4027 to i64
+  %cam32 = and i64 %t4028, -4
+  %cbm33 = and i64 %t4029, -4
+  %cha34 = inttoptr i64 %cam32 to ptr
+  %clp35 = getelementptr i64, ptr %cha34, i64 0
+  %cla36 = load i64, ptr %clp35, align 8
+  %chb37 = inttoptr i64 %cbm33 to ptr
+  %clq38 = getelementptr i64, ptr %chb37, i64 0
+  %clb39 = load i64, ptr %clq38, align 8
+  %ctl40 = add i64 %cla36, %clb39
+  %chs41 = add i64 8, %ctl40
+  %cas42 = add i64 %chs41, 1
+  %aalbg45 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  %aalb44 = load i64, ptr %aalbg45
+  %aalz46 = icmp eq i64 %aalb44, 0
+  br i1 %aalz46, label %aalinit_43, label %aalready_43
+  aalinit_43:
+  %armm48 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 9, i64 0, i64 65536, i64 3, i64 34, i64 -1, i64 0)
+  %arii47 = add i64 0, %armm48
+  %t4030 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  store i64 %arii47, ptr %t4031, align 8
+  %t4032 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  store i64 %arii47, ptr %t4033, align 8
+  %arie51 = add i64 %arii47, 65536
+  %t4034 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  store i64 %arie51, ptr %t4035, align 8
+  br label %aalready_43
+  aalready_43:
+  %aacg53 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  %aaci54 = load i64, ptr %aacg53
+  %aacp55 = inttoptr i64 %aaci54 to ptr
+  %aaeg56 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  %aaei57 = load i64, ptr %aaeg56
+  %aaep58 = inttoptr i64 %aaei57 to ptr
+  br label %aacheck_43
+  aacheck_43:
+  %aanew59 = getelementptr i8, ptr %aacp55, i64 %cas42
+  %aaok60 = icmp ule ptr %aanew59, %aaep58
+  br i1 %aaok60, label %aaok_43, label %aagrow_43
+  aagrow_43:
+  %aabgg61 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  %aabgi62 = load i64, ptr %aabgg61
+  %aabgp63 = inttoptr i64 %aabgi62 to ptr
+  %aaegg64 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  %aaegi65 = load i64, ptr %aaegg64
+  %aaegp66 = inttoptr i64 %aaegi65 to ptr
+  %aabi67 = ptrtoint ptr %aabgp63 to i64
+  %aagi68 = ptrtoint ptr %aaegp66 to i64
+  %aaos69 = sub i64 %aagi68, %aabi67
+  %aags70 = shl i64 %cas42, 1
+  %aams71 = add i64 %aags70, 65536
+  %aans72 = add i64 %aaos69, %aams71
+  %aanb73 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 25, i64 %aabi67, i64 %aaos69, i64 %aans72, i64 1, i64 0, i64 0)
+  %aanbp74 = inttoptr i64 %aanb73 to ptr
+  %aabsg75 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  %aabspi76 = ptrtoint ptr %aanbp74 to i64
+  store i64 %aabspi76, ptr %aabsg75, align 8
+  %aane77 = getelementptr i8, ptr %aanbp74, i64 %aans72
+  %aaesg78 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  %aaespi79 = ptrtoint ptr %aane77 to i64
+  store i64 %aaespi79, ptr %aaesg78, align 8
+  %aacurb80 = ptrtoint ptr %aacp55 to i64
+  %aaoff81 = sub i64 %aacurb80, %aabi67
+  %aanbi82 = ptrtoint ptr %aanbp74 to i64
+  %aanc83 = add i64 %aanbi82, %aaoff81
+  %aancp84 = inttoptr i64 %aanc83 to ptr
+  br label %aaok_43
+aaok_43:
+  %aaphi85 = phi ptr [ %aacp55, %aacheck_43 ], [ %aancp84, %aagrow_43 ]
+  %aanbp86 = getelementptr i8, ptr %aaphi85, i64 %cas42
+  %aaps2g87 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  %aaps2pi88 = ptrtoint ptr %aanbp86 to i64
+  store i64 %aaps2pi88, ptr %aaps2g87, align 8
+  %aapi89 = ptrtoint ptr %aaphi85 to i64
+  %t4036 = add i64 0, %aapi89
+  %crp91 = inttoptr i64 %t4037 to ptr
+  %chp92 = bitcast ptr %crp91 to ptr
+  %cls93 = getelementptr i64, ptr %chp92, i64 0
+  store i64 %ctl40, ptr %cls93, align 8
+  %cd194 = getelementptr i8, ptr %crp91, i64 8
+  %cac95 = getelementptr i8, ptr %cha34, i64 8
+  %cds96 = bitcast ptr %cd194 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %cds96, ptr %cac95, i64 %cla36, i1 false)
+  %cd297 = add i64 8, %cla36
+  %cdr98 = getelementptr i8, ptr %crp91, i64 %cd297
+  %cbc99 = getelementptr i8, ptr %chb37, i64 8
+  %cdo100 = bitcast ptr %cdr98 to ptr
+  call void @llvm.memcpy.p0.p0.i64(ptr %cdo100, ptr %cbc99, i64 %clb39, i1 false)
+  %no102 = add i64 8, %ctl40
+  %cnt101 = getelementptr i8, ptr %crp91, i64 %no102
+  store i8 0, ptr %cnt101, align 1
+  %cta103 = and i64 %t4038, 2
+  %cia104 = icmp ne i64 %cta103, 0
+  br i1 %cia104, label %free_a_105, label %af_a_105
+  free_a_105:
+  %cccta106 = and i64 %t4039, -4
+  call i64 @rt_free(i64 %cccta106)
+  br label %af_a_105
+  af_a_105:
+  %ctb107 = and i64 %t4040, 2
+  %cib108 = icmp ne i64 %ctb107, 0
+  br i1 %cib108, label %free_b_109, label %af_b_109
+  free_b_109:
+  %ccctb110 = and i64 %t4041, -4
+  call i64 @rt_free(i64 %ccctb110)
+  br label %af_b_109
+  af_b_109:
+  %t4042 = bitcast ptr %crp91 to ptr
+  %t4043 = call i64 @print_str(ptr %t4044)
+  %t4045 = add i32 0, 10
+  %t4046 = zext i32 %t4047 to i64
+  %t4048 = call i64 @put_char(i64 %t4049)
+  %t4050 = add i8 0, 1
+  %t4051 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i8 %t4052, ptr %t4053, align 1
+  %t4054 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  %t4055 = load i64, ptr %t4056, align 8
+  %t4057 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  %t4058 = load i64, ptr %t4059, align 8
+  %afl121 = sub i64 %t4060, %t4061
+  %afb122 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 11, i64 %t4062, i64 %afl121, i64 0, i64 0, i64 0, i64 0)
+  %afz123 = add i64 0, 0
+  %t4063 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  store i64 %afz123, ptr %t4064, align 8
+  ret void
 }
-define void @init_state(ptr noundef dereferenceable(33) noalias nocapture align 8 %state) local_unnamed_addr #213 {
+
+define internal i8 @pre_main(ptr noundef dereferenceable(33) noalias nocapture align 8 %state) #213 {
+  entry:
+  %t4065 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t4066 = load i8, ptr %t4067, align 1
+  %t4068 = add i8 0, 0
+  %t4069 = icmp eq i8 %t4070, %t4071
+  %t4072 = zext i1 %t4073 to i8
+  ret i8 %t4074
+}
+define void @init_state(ptr noundef dereferenceable(33) noalias nocapture align 8 %state) local_unnamed_addr #214 {
   entry:
   %ip_0 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
   store i8 0, ptr %ip_0, align 1
@@ -4209,7 +4363,7 @@ define void @init_state(ptr noundef dereferenceable(33) noalias nocapture align 
 }
 
 
-define i32 @main(i32 %argc, ptr %argv) local_unnamed_addr #214 {
+define i32 @main(i32 %argc, ptr %argv) local_unnamed_addr #215 {
 entry:
   store i32 %argc, ptr @__briev_argc
   store ptr %argv, ptr @__briev_argv
@@ -4218,16 +4372,16 @@ entry:
   %envp_slot2 = getelementptr ptr, ptr %envp_slot, i64 %argc64
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t4012 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i8 0, ptr %t4013, align 1
-  %t4014 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
-  store i64 0, ptr %t4015, align 8
-  %t4016 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
-  store i64 0, ptr %t4017, align 8
-  %t4018 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
-  store i64 0, ptr %t4019, align 8
-  %t4020 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
-  store i64 0, ptr %t4021, align 8
+  %t4075 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i8 0, ptr %t4076, align 1
+  %t4077 = getelementptr inbounds %State, ptr %state, i32 0, i32 1
+  store i64 0, ptr %t4078, align 8
+  %t4079 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  store i64 0, ptr %t4080, align 8
+  %t4081 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  store i64 0, ptr %t4082, align 8
+  %t4083 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  store i64 0, ptr %t4084, align 8
   %sa5 = alloca i8, align 8
   %sa6 = alloca i64, align 8
   %sa7 = alloca i64, align 8
@@ -4237,29 +4391,29 @@ entry:
   %any_active_10 = alloca i64, align 8
   br label %.ss_main_loop
 .ss_main_loop:
-  %t4022 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
-  %t4023 = load i64, ptr %t4024, align 8
-  %arbp13 = inttoptr i64 %t4025 to ptr
-  %t4026 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
-  store i64 %t4027, ptr %t4028, align 8
+  %t4085 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  %t4086 = load i64, ptr %t4087, align 8
+  %arbp13 = inttoptr i64 %t4088 to ptr
+  %t4089 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  store i64 %t4090, ptr %t4091, align 8
   store i64 0, ptr %any_active_10
-  %t4029 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  %t4030 = load i8, ptr %t4031, align 1
-  %t4032 = add i8 0, 0
-  %t4033 = icmp eq i8 %t4034, %t4035
-  %t4036 = zext i1 %t4037 to i8
-  %tb21 = trunc i8 %t4038 to i1
+  %t4092 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  %t4093 = load i8, ptr %t4094, align 1
+  %t4095 = add i8 0, 0
+  %t4096 = icmp eq i8 %t4097, %t4098
+  %t4099 = zext i1 %t4100 to i8
+  %tb21 = trunc i8 %t4101 to i1
   br i1 %tb21, label %.ssb_main, label %.ssn_main
 .ssb_main:
   store i64 1, ptr %any_active_10
-  %t4039 = call i64 @alloc_handle(ptr %state)
-  %t4040 = call i64 @consume(i64 %t4041)
-  %t4042 = bitcast <{ i64, [20 x i8] }>* @str.34 to ptr
-  %t4043 = call ptr @int_to_str(i64 %t4044)
-  %t4045 = ptrtoint ptr %t4046 to i64
-  %t4047 = ptrtoint ptr %t4048 to i64
-  %cam35 = and i64 %t4049, -4
-  %cbm36 = and i64 %t4050, -4
+  %t4102 = call i64 @alloc_handle(ptr %state)
+  %t4103 = call i64 @consume(i64 %t4104)
+  %t4105 = bitcast <{ i64, [20 x i8] }>* @str.34 to ptr
+  %t4106 = call ptr @int_to_str(i64 %t4107)
+  %t4108 = ptrtoint ptr %t4109 to i64
+  %t4110 = ptrtoint ptr %t4111 to i64
+  %cam35 = and i64 %t4112, -4
+  %cbm36 = and i64 %t4113, -4
   %cha37 = inttoptr i64 %cam35 to ptr
   %clp38 = getelementptr i64, ptr %cha37, i64 0
   %cla39 = load i64, ptr %clp38, align 8
@@ -4276,13 +4430,13 @@ entry:
   aalinit_46:
   %armm51 = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}" (i64 9, i64 0, i64 65536, i64 3, i64 34, i64 -1, i64 0)
   %arii50 = add i64 0, %armm51
-  %t4051 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
-  store i64 %arii50, ptr %t4052, align 8
-  %t4053 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
-  store i64 %arii50, ptr %t4054, align 8
+  %t4114 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
+  store i64 %arii50, ptr %t4115, align 8
+  %t4116 = getelementptr inbounds %State, ptr %state, i32 0, i32 4
+  store i64 %arii50, ptr %t4117, align 8
   %arie54 = add i64 %arii50, 65536
-  %t4055 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
-  store i64 %arie54, ptr %t4056, align 8
+  %t4118 = getelementptr inbounds %State, ptr %state, i32 0, i32 3
+  store i64 %arie54, ptr %t4119, align 8
   br label %aalready_46
   aalready_46:
   %aacg56 = getelementptr inbounds %State, ptr %state, i32 0, i32 2
@@ -4331,8 +4485,8 @@ aaok_46:
   %aaps2pi91 = ptrtoint ptr %aanbp89 to i64
   store i64 %aaps2pi91, ptr %aaps2g90, align 8
   %aapi92 = ptrtoint ptr %aaphi88 to i64
-  %t4057 = add i64 0, %aapi92
-  %crp94 = inttoptr i64 %t4058 to ptr
+  %t4120 = add i64 0, %aapi92
+  %crp94 = inttoptr i64 %t4121 to ptr
   %chp95 = bitcast ptr %crp94 to ptr
   %cls96 = getelementptr i64, ptr %chp95, i64 0
   store i64 %ctl43, ptr %cls96, align 8
@@ -4348,73 +4502,73 @@ aaok_46:
   %no105 = add i64 8, %ctl43
   %cnt104 = getelementptr i8, ptr %crp94, i64 %no105
   store i8 0, ptr %cnt104, align 1
-  %cta106 = and i64 %t4059, 2
+  %cta106 = and i64 %t4122, 2
   %cia107 = icmp ne i64 %cta106, 0
   br i1 %cia107, label %free_a_108, label %af_a_108
   free_a_108:
-  %cccta109 = and i64 %t4060, -4
+  %cccta109 = and i64 %t4123, -4
   call i64 @rt_free(i64 %cccta109)
   br label %af_a_108
   af_a_108:
-  %ctb110 = and i64 %t4061, 2
+  %ctb110 = and i64 %t4124, 2
   %cib111 = icmp ne i64 %ctb110, 0
   br i1 %cib111, label %free_b_112, label %af_b_112
   free_b_112:
-  %ccctb113 = and i64 %t4062, -4
+  %ccctb113 = and i64 %t4125, -4
   call i64 @rt_free(i64 %ccctb113)
   br label %af_b_112
   af_b_112:
-  %t4063 = bitcast ptr %crp94 to ptr
-  %t4064 = call i64 @print_str(ptr %t4065)
-  %t4066 = add i32 0, 10
-  %t4067 = zext i32 %t4068 to i64
-  %t4069 = call i64 @put_char(i64 %t4070)
-  %t4071 = add i8 0, 1
-  %t4072 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i8 %t4073, ptr %t4074, align 1
+  %t4126 = bitcast ptr %crp94 to ptr
+  %t4127 = call i64 @print_str(ptr %t4128)
+  %t4129 = add i32 0, 10
+  %t4130 = zext i32 %t4131 to i64
+  %t4132 = call i64 @put_char(i64 %t4133)
+  %t4134 = add i8 0, 1
+  %t4135 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i8 %t4136, ptr %t4137, align 1
   br label %.ssn_main
 .ssn_main:
-  %t4075 = load i64, ptr %any_active_10
-  %t4076 = icmp eq i64 %t4077, 0
-  br i1 %t4078, label %.end, label %.ss_main_loop
+  %t4138 = load i64, ptr %any_active_10
+  %t4139 = icmp eq i64 %t4140, 0
+  br i1 %t4141, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   ret i32 0
 }
 
 
-attributes #215 = {
+attributes #216 = {
     mustprogress nofree norecurse nosync nounwind memory(readwrite)
 }
-attributes #216 = { nocallback nofree nosync nounwind willreturn memory(readwrite) }
-attributes #217 = { mustprogress nofree norecurse nosync nounwind memory(readwrite) }
-attributes #218 = { nofree norecurse nosync nounwind memory(readwrite) }
-attributes #219 = { nounwind }
-attributes #220 = {
+attributes #217 = { nocallback nofree nosync nounwind willreturn memory(readwrite) }
+attributes #218 = { mustprogress nofree norecurse nosync nounwind memory(readwrite) }
+attributes #219 = { nofree norecurse nosync nounwind memory(readwrite) }
+attributes #220 = { nounwind }
+attributes #221 = {
     mustprogress nofree norecurse nosync nounwind willreturn memory(read)
 }
-attributes #221 = {
-    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
-}
 attributes #222 = {
-    nofree norecurse nosync nounwind memory(readwrite)
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 }
 attributes #223 = {
-    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
+    nofree norecurse nosync nounwind memory(readwrite)
 }
 attributes #224 = {
-    mustprogress nofree norecurse nosync nounwind memory(argmem: readwrite)
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
 }
 attributes #225 = {
-    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
+    mustprogress nofree norecurse nosync nounwind memory(argmem: readwrite)
 }
 attributes #226 = {
-    mustprogress nofree nosync nounwind willreturn memory(readwrite)
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 }
 attributes #227 = {
+    mustprogress nofree nosync nounwind willreturn memory(readwrite)
+}
+attributes #228 = {
     mustprogress nofree nosync nounwind noreturn memory(readwrite)
 }
-attributes #228 = { nounwind memory(readwrite) }
+attributes #229 = { nounwind memory(readwrite) }
 
 !0 = !{!"Briev"}
 !1 = !{!"Int", !0}

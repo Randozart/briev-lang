@@ -404,6 +404,27 @@ async function main() {
         "real WASM kernel executes through worker and adapter",
       );
       checkEqual(realErrors, [], "no page errors or CSP violations on real-kernel fixture");
+
+      await real.locator("textarea").fill('println!("wrong terminator")');
+      await clickAction(real, "run");
+      await real.locator(".briev-playground__diagnostics", { hasText: /.+/ }).waitFor({ state: "visible", timeout: 10000 });
+      check((await real.locator(".briev-playground__diagnostics").textContent()).trim().length > 0, "real kernel reports a diagnostic for invalid source before corrected rerun");
+
+      await real.locator("textarea").fill('println!("corrected real kernel rerun");');
+      await clickAction(real, "run");
+      await real.locator(".briev-playground__output", { hasText: "corrected real kernel rerun" }).waitFor({ state: "visible", timeout: 10000 });
+      checkEqual(
+        await real.locator(".briev-playground__output").textContent(),
+        "corrected real kernel rerun\n",
+        "corrected source reruns successfully through the real kernel without mocks",
+      );
+      await waitStatus(real, "Completed", 10000);
+      checkEqual(
+        await real.locator(".briev-playground__diagnostics").textContent(),
+        "",
+        "corrected rerun clears previous real-kernel diagnostics",
+      );
+      checkEqual(realErrors, [], "no page errors or CSP violations during real-kernel corrected rerun");
       realKernelQualified = true;
       await realPage.close();
     } else {

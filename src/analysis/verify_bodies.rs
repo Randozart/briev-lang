@@ -499,6 +499,38 @@ mod tests {
     }
 
     #[test]
+    fn checked_gate_preserves_violation_across_lowering() {
+        let items = parse_raw_items(
+            "txn control(i: Int) [i == 0][i == 0] -> Int { term i; };
+             txn gated(i: Int) [i == 0][i == 0] -> Int { [i >= 0]; term i; };
+             txn broken(i: Int) [i == 0][i == 1] -> Int { [i >= 0]; term i; };",
+        );
+        let report = verify_checked_bodies_in_universe(&items, &TypeUniverse::new(), 64)
+            .expect("checked gate handoff");
+        assert!(report.proven.iter().any(|name| name == "control"));
+        assert!(
+            report
+                .skipped
+                .iter()
+                .any(|line| line.starts_with("gated: ") && line.contains("convergence gate"))
+        );
+        assert!(
+            report
+                .violated
+                .iter()
+                .any(|line| line.starts_with("broken: ")),
+            "{:?}",
+            report.violated
+        );
+        assert!(
+            report
+                .proven
+                .iter()
+                .all(|name| name != "gated" && name != "broken")
+        );
+    }
+
+    #[test]
     fn checked_gate_never_overrides_txn_violation() {
         let (items, universe) = crate::library::parse_and_check(
             "<test>",

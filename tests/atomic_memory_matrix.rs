@@ -134,6 +134,101 @@ fn native_atomic_width_and_ordering_matrix_runs_and_emits_the_requested_orders()
     }
 }
 
+const SPSC_PROBE_SOURCE: &str = r#"
+import { SpscRing, sring_new, sring_push, sring_pop, sring_free } from "std/atomic";
+import { print_int } from "std/io";
+import { is_ok, unwrap } from "std/result";
+
+node report [beginprogram][true] {
+    let r: SpscRing = sring_new(1024);
+    when r.cap > 0 { PROBE };
+    sring_free(r);
+    endprogram 0;
+};
+"#;
+
+#[test]
+fn spsc_push_and_pop_keep_independent_acquire_release_ordering() {
+    let dir = tempfile::tempdir().unwrap();
+    let push_steps = "\
+    let ok: Bool = sring_push(r, 1);
+    when ok { print_int(1); };";
+    let both_steps = "\
+    let ok: Bool = sring_push(r, 1);
+    when ok { print_int(1); };
+    let item = sring_pop(r);
+    when is_ok(item) { print_int(unwrap(item)); };";
+    let push_source = SPSC_PROBE_SOURCE
+        .replace(", sring_pop", "")
+        .replace("import { is_ok, unwrap } from \"std/result\";\n", "")
+        .replace("PROBE", push_steps);
+    let both_source = SPSC_PROBE_SOURCE.replace("PROBE", both_steps);
+    let push_path = dir.path().join("spsc-push.bv");
+    let both_path = dir.path().join("spsc-both.bv");
+    std::fs::write(&push_path, push_source).unwrap();
+    std::fs::write(&both_path, both_source).unwrap();
+
+    let count_order = |ir: &str, opcode: &str, order: &str| {
+        ir.lines()
+            .filter(|line| {
+                line.contains(opcode)
+                    && line
+                        .split_whitespace()
+                        .any(|word| word.trim_end_matches(',') == order)
+            })
+            .count()
+    };
+
+    for mode in ["0", "1"] {
+        let push_out = dir.path().join(format!("push-{mode}"));
+        let both_out = dir.path().join(format!("both-{mode}"));
+        let push_build = compile(&push_path, &push_out, mode);
+        assert!(
+            push_build.status.success(),
+            "HIR={mode} SPSC push build failed:\n{}",
+            String::from_utf8_lossy(&push_build.stderr)
+        );
+        let both_build = compile(&both_path, &both_out, mode);
+        assert!(
+            both_build.status.success(),
+            "HIR={mode} SPSC push/pop build failed:\n{}",
+            String::from_utf8_lossy(&both_build.stderr)
+        );
+
+        let push_ir = std::fs::read_to_string(push_out.join("spsc-push.ll")).unwrap();
+        let both_ir = std::fs::read_to_string(both_out.join("spsc-both.ll")).unwrap();
+        let push_acquires = count_order(&push_ir, "load atomic", "acquire");
+        let push_releases = count_order(&push_ir, "store atomic", "release");
+        assert!(
+            push_acquires >= 1,
+            "HIR={mode} SPSC producer must acquire consumer progress:\n{push_ir}"
+        );
+        assert!(
+            push_releases >= 1,
+            "HIR={mode} SPSC producer must release published progress:\n{push_ir}"
+        );
+
+        let both_acquires = count_order(&both_ir, "load atomic", "acquire");
+        let both_releases = count_order(&both_ir, "store atomic", "release");
+        assert!(
+            both_acquires > push_acquires,
+            "HIR={mode} SPSC consumer must add its own acquire load:\n{both_ir}"
+        );
+        assert!(
+            both_releases > push_releases,
+            "HIR={mode} SPSC consumer must add its own release store:\n{both_ir}"
+        );
+
+        let run = Command::new(both_out.join("spsc-both")).output().unwrap();
+        assert!(run.status.success(), "HIR={mode} SPSC run: {run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout),
+            "11",
+            "HIR={mode} SPSC"
+        );
+    }
+}
+
 #[test]
 fn atomic_width_and_element_ordering_diagnostics_are_actionable() {
     let dir = tempfile::tempdir().unwrap();

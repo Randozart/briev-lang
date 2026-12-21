@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -50,15 +51,21 @@ def _metric_paths(directory: Path) -> list[Path]:
         ) from exc
 
     paths = []
+    seen_objects = set()
     for entry in entries:
         if entry.suffix != ".json":
             continue
         try:
-            is_file = entry.is_file()
+            file_stat = entry.stat()
         except OSError as exc:
             raise MetricsError(f"{entry}: cannot inspect metric file: {exc}") from exc
-        if not is_file:
+        if not stat.S_ISREG(file_stat.st_mode):
             raise MetricsError(f"{entry}: metric path is not a file")
+        # A link to an existing observation contributes no extra build.
+        object_id = (file_stat.st_dev, file_stat.st_ino)
+        if object_id in seen_objects:
+            continue
+        seen_objects.add(object_id)
         paths.append(entry)
 
     if not paths:

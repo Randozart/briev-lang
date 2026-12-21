@@ -387,3 +387,62 @@ fn diamond_closure_detects_dropped_reachable_callable() {
         "closure check failed to detect the dropped reachable callable"
     );
 }
+
+#[test]
+fn manual_live_set_rejects_dropped_root_and_dependency() {
+    let src = "defn helper() -> Int { term 1; };\ndefn dead_sibling() -> Int { term 2; };\nexport defn root() -> Int { term helper(); };";
+    let items = parse(src);
+    let program = lower_program(&items);
+    assert_eq!(
+        unsupported_counts(&program).total(),
+        0,
+        "manual closure fixture must lower fully"
+    );
+    let liveness = HirLiveness::build(&program);
+    assert!(
+        !liveness.keep_all,
+        "manual closure fixture must not rely on keep-all"
+    );
+
+    let mut expected = std::collections::HashSet::new();
+    expected.insert("root".to_owned());
+    expected.insert("helper".to_owned());
+    assert_eq!(
+        liveness.live, expected,
+        "manual expected live set must contain only the exported root and reachable helper"
+    );
+    assert!(
+        !liveness.is_live("dead_sibling"),
+        "unrelated dead sibling must not be live"
+    );
+
+    let roots = ["root"];
+    let edges = [("root", "helper")];
+    assert_eq!(
+        closure_gaps(&liveness.live, &roots, &edges),
+        Vec::<String>::new(),
+        "manual live set must satisfy fixture roots and edges"
+    );
+
+    let mut dropped_root = liveness.live.clone();
+    assert!(
+        dropped_root.remove("root"),
+        "fixture must make the exported root live before negative mutation"
+    );
+    assert_eq!(
+        closure_gaps(&dropped_root, &roots, &edges),
+        vec!["root `root`".to_owned()],
+        "closure check failed to detect the dropped exported root"
+    );
+
+    let mut dropped_dependency = liveness.live.clone();
+    assert!(
+        dropped_dependency.remove("helper"),
+        "fixture must make the reachable helper live before negative mutation"
+    );
+    assert_eq!(
+        closure_gaps(&dropped_dependency, &roots, &edges),
+        vec!["root -> helper".to_owned()],
+        "closure check failed to detect the dropped reachable dependency"
+    );
+}

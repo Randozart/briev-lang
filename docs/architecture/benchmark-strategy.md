@@ -49,6 +49,20 @@ timing. Keep application results outside the C win count. Run small,
 model-independent compiler regressions locally and reserve the full model
 for an explicitly provisioned runner.
 
+For Rubedo's fixed greedy Q18 fixture, check a saved pair of successful
+runs with `python3 scripts/rubedo_q18.py GOLDEN CPU MIXED DRIVER`. Supply
+the trusted Q18 golden, the two stdout files and mixed-run verbose stderr
+from the same build. Add `--timed` before the paths when both runs used
+`Q16_TIMING=1`. The checker verifies the CPU golden, nine token IDs and
+reply, 225 finite projection sums, EOF and CUDA kernel compilation. The
+timed report separates the first internal interval from the eight later
+decode intervals. It prints rates only after both reports pass.
+
+This is a fixed-fixture log check. A compile message cannot establish
+which launches ran on device. The caller must separately record driver
+execution, binary and model identity, process exit status and wall time.
+Finite sums can differ. This check provides no logit tolerance guarantee.
+
 ## The Two Categories
 
 Every benchmark belongs to exactly one category:

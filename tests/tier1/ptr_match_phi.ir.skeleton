@@ -4692,15 +4692,56 @@ define ptr @idPtr(ptr %arg0) local_unnamed_addr #222 {
   ret ptr %t4566
 }
 
-define internal i8 @pre_main(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) #223 {
+define void @txn_main(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #223 alwaysinline {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
   %t4567 = load i1, ptr @briev_begin_main
   %t4568 = zext i1 %t4569 to i8
-  call void @__briev_region_restore(ptr %briev.region.saved)
-  ret i8 %t4570
+  %pi10 = trunc i8 %t4570 to i1
+  br i1 %pi10, label %ps12, label %pp11
+  pp11:
+    unreachable
+  ps12:
+  call void @llvm.assume(i1 %pi10)
+  %t4571 = add i64 0, 8
+  %t4572_p = call ptr @__briev_region_malloc(i64 %t4573)
+  %t4574 = ptrtoint ptr %t4575_p to i64
+   %t4576 = add i64 %t4577, 0
+  %t4578 = add i64 0, 42
+  %t4579 = inttoptr i64 %t4580 to ptr
+  %t4581 = add i64 0, 0
+  %t4582 = add i64 %t4583, 0
+  %t4584 = getelementptr i64, ptr %t4585, i64 %t4586
+  store i64 %t4587, ptr %t4588
+  %t4589 = inttoptr i64 %t4590 to ptr
+  %t4591 = call ptr @idPtr(ptr %t4592)
+  %t4593 = ptrtoint ptr %t4594 to i64
+  %t4595 = add i64 0, 0
+  %t4596 = inttoptr i64 %t4597 to ptr
+  %t4598 = add i64 %t4599, 0
+  %t4600 = getelementptr i64, ptr %t4601, i64 %t4602
+  %t4603 = load i64, ptr %t4604
+  %t4605 = call ptr @int_to_str(i64 %t4606)
+  %t4607 = call i64 @print_str(ptr %t4608)
+  %t4609 = add i32 0, 10
+  %t4610 = zext i32 %t4611 to i64
+  %t4612 = call i64 @put_char(i64 %t4613)
+  %t4614 = add i64 0, 0
+  call void @__briev_region_finish()
+  ; briev.program_end
+  call i64 @exit_prog(i64 %t4615)
+  unreachable
 }
-define void @init_state(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #224 {
+
+define internal i8 @pre_main(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) #224 {
+  entry:
+  %briev.region.saved = call ptr @__briev_region_suspend()
+  %t4616 = load i1, ptr @briev_begin_main
+  %t4617 = zext i1 %t4618 to i8
+  call void @__briev_region_restore(ptr %briev.region.saved)
+  ret i8 %t4619
+}
+define void @init_state(ptr noundef dereferenceable(8) noalias nocapture align 8 %state) local_unnamed_addr #225 {
   entry:
   %briev.region.saved = call ptr @__briev_region_suspend()
   %ip_0 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
@@ -4710,7 +4751,7 @@ define void @init_state(ptr noundef dereferenceable(8) noalias nocapture align 8
 }
 
 
-define i32 @main(i32 %argc, ptr %argv) local_unnamed_addr #225 {
+define i32 @main(i32 %argc, ptr %argv) local_unnamed_addr #226 {
 entry:
   %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
   call void @__briev_region_enter(ptr %briev.region.frame)
@@ -4723,52 +4764,52 @@ entry:
   call void @__briev_region_export(ptr %envp_slot2)
   store ptr %envp_slot2, ptr @__briev_environ
   %state = alloca %State, align 8
-  %t4571 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
-  store i64 0, ptr %t4572, align 8
+  %t4620 = getelementptr inbounds %State, ptr %state, i32 0, i32 0
+  store i64 0, ptr %t4621, align 8
   %sa1 = alloca i64, align 8
   ; briev.global_init_complete
   %any_active_2 = alloca i64, align 8
   br label %.ss_main_loop
 .ss_main_loop:
   store i64 0, ptr %any_active_2
-  %t4573 = load i1, ptr @briev_begin_main
-  %t4574 = zext i1 %t4575 to i8
-  %tb5 = trunc i8 %t4576 to i1
+  %t4622 = load i1, ptr @briev_begin_main
+  %t4623 = zext i1 %t4624 to i8
+  %tb5 = trunc i8 %t4625 to i1
   br i1 %tb5, label %.ssb_main, label %.ssn_main
 .ssb_main:
   store i64 1, ptr %any_active_2
-  %t4577 = add i64 0, 8
-  %t4578_p = call ptr @__briev_region_malloc(i64 %t4579)
-  %t4580 = ptrtoint ptr %t4581_p to i64
-   %t4582 = add i64 %t4583, 0
-  %t4584 = add i64 0, 42
-  %t4585 = inttoptr i64 %t4586 to ptr
-  %t4587 = add i64 0, 0
-  %t4588 = add i64 %t4589, 0
-  %t4590 = getelementptr i64, ptr %t4591, i64 %t4592
-  store i64 %t4593, ptr %t4594
-  %t4595 = inttoptr i64 %t4596 to ptr
-  %t4597 = call ptr @idPtr(ptr %t4598)
-  %t4599 = ptrtoint ptr %t4600 to i64
-  %t4601 = add i64 0, 0
-  %t4602 = inttoptr i64 %t4603 to ptr
-  %t4604 = add i64 %t4605, 0
-  %t4606 = getelementptr i64, ptr %t4607, i64 %t4608
-  %t4609 = load i64, ptr %t4610
-  %t4611 = call ptr @int_to_str(i64 %t4612)
-  %t4613 = call i64 @print_str(ptr %t4614)
-  %t4615 = add i32 0, 10
-  %t4616 = zext i32 %t4617 to i64
-  %t4618 = call i64 @put_char(i64 %t4619)
-  %t4620 = add i64 0, 0
+  %t4626 = add i64 0, 8
+  %t4627_p = call ptr @__briev_region_malloc(i64 %t4628)
+  %t4629 = ptrtoint ptr %t4630_p to i64
+   %t4631 = add i64 %t4632, 0
+  %t4633 = add i64 0, 42
+  %t4634 = inttoptr i64 %t4635 to ptr
+  %t4636 = add i64 0, 0
+  %t4637 = add i64 %t4638, 0
+  %t4639 = getelementptr i64, ptr %t4640, i64 %t4641
+  store i64 %t4642, ptr %t4643
+  %t4644 = inttoptr i64 %t4645 to ptr
+  %t4646 = call ptr @idPtr(ptr %t4647)
+  %t4648 = ptrtoint ptr %t4649 to i64
+  %t4650 = add i64 0, 0
+  %t4651 = inttoptr i64 %t4652 to ptr
+  %t4653 = add i64 %t4654, 0
+  %t4655 = getelementptr i64, ptr %t4656, i64 %t4657
+  %t4658 = load i64, ptr %t4659
+  %t4660 = call ptr @int_to_str(i64 %t4661)
+  %t4662 = call i64 @print_str(ptr %t4663)
+  %t4664 = add i32 0, 10
+  %t4665 = zext i32 %t4666 to i64
+  %t4667 = call i64 @put_char(i64 %t4668)
+  %t4669 = add i64 0, 0
   call void @__briev_region_finish()
   ; briev.program_end
-  call i64 @exit_prog(i64 %t4621)
+  call i64 @exit_prog(i64 %t4670)
   unreachable
 .ssn_main:
-  %t4622 = load i64, ptr %any_active_2
-  %t4623 = icmp eq i64 %t4624, 0
-  br i1 %t4625, label %.end, label %.ss_main_loop
+  %t4671 = load i64, ptr %any_active_2
+  %t4672 = icmp eq i64 %t4673, 0
+  br i1 %t4674, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
   call void @__briev_region_leave(ptr %briev.region.frame)
@@ -4776,38 +4817,38 @@ entry:
 }
 
 
-attributes #226 = {
+attributes #227 = {
     mustprogress nofree norecurse nosync nounwind memory(readwrite)
 }
-attributes #227 = { nocallback nofree nosync nounwind willreturn memory(readwrite) }
-attributes #228 = { mustprogress nofree norecurse nosync nounwind memory(readwrite) }
-attributes #229 = { nofree norecurse nosync nounwind memory(readwrite) }
-attributes #230 = { nounwind }
-attributes #231 = {
+attributes #228 = { nocallback nofree nosync nounwind willreturn memory(readwrite) }
+attributes #229 = { mustprogress nofree norecurse nosync nounwind memory(readwrite) }
+attributes #230 = { nofree norecurse nosync nounwind memory(readwrite) }
+attributes #231 = { nounwind }
+attributes #232 = {
     mustprogress nofree norecurse nosync nounwind willreturn memory(read)
 }
-attributes #232 = {
-    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
-}
 attributes #233 = {
-    nofree norecurse nosync nounwind memory(readwrite)
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 }
 attributes #234 = {
-    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
+    nofree norecurse nosync nounwind memory(readwrite)
 }
 attributes #235 = {
-    mustprogress nofree norecurse nosync nounwind memory(argmem: readwrite)
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
 }
 attributes #236 = {
-    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
+    mustprogress nofree norecurse nosync nounwind memory(argmem: readwrite)
 }
 attributes #237 = {
-    mustprogress nofree nosync nounwind willreturn memory(readwrite)
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 }
 attributes #238 = {
+    mustprogress nofree nosync nounwind willreturn memory(readwrite)
+}
+attributes #239 = {
     mustprogress nofree nosync nounwind noreturn memory(readwrite)
 }
-attributes #239 = { nounwind memory(readwrite) }
+attributes #240 = { nounwind memory(readwrite) }
 
 !0 = !{!"Briev"}
 !1 = !{!"Int", !0}
@@ -4846,70 +4887,70 @@ attributes #239 = { nounwind memory(readwrite) }
 !34 = !{!"Void", !0}
 !35 = !{!"X86_FP80", !0}
 !36 = distinct !{} ; StateAliasScope
-attributes #240 = {
+attributes #241 = {
     mustprogress  norecurse  nounwind
 }
-attributes #241 = { noinline
+attributes #242 = { noinline
     mustprogress  norecurse  nounwind
 }
-attributes #242 = {    nounwind willreturn  }
-attributes #243 = { noinline    nounwind willreturn  }
-attributes #244 = { mustprogress  norecurse  nounwind  }
-attributes #245 = { noinline mustprogress  norecurse  nounwind  }
-attributes #246 = {  norecurse  nounwind  }
-attributes #247 = { noinline  norecurse  nounwind  }
-attributes #248 = { nounwind }
-attributes #249 = { noinline nounwind }
-attributes #250 = {
+attributes #243 = {    nounwind willreturn  }
+attributes #244 = { noinline    nounwind willreturn  }
+attributes #245 = { mustprogress  norecurse  nounwind  }
+attributes #246 = { noinline mustprogress  norecurse  nounwind  }
+attributes #247 = {  norecurse  nounwind  }
+attributes #248 = { noinline  norecurse  nounwind  }
+attributes #249 = { nounwind }
+attributes #250 = { noinline nounwind }
+attributes #251 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #251 = { noinline
+attributes #252 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #252 = {
+attributes #253 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #253 = { noinline
+attributes #254 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #254 = {
+attributes #255 = {
      norecurse  nounwind
 }
-attributes #255 = { noinline
+attributes #256 = { noinline
      norecurse  nounwind
 }
-attributes #256 = {
+attributes #257 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #257 = { noinline
+attributes #258 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #258 = {
+attributes #259 = {
     mustprogress  norecurse  nounwind
 }
-attributes #259 = { noinline
+attributes #260 = { noinline
     mustprogress  norecurse  nounwind
 }
-attributes #260 = {
+attributes #261 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #261 = { noinline
+attributes #262 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #262 = {
+attributes #263 = {
     mustprogress   nounwind willreturn
 }
-attributes #263 = { noinline
+attributes #264 = { noinline
     mustprogress   nounwind willreturn
 }
-attributes #264 = {
+attributes #265 = {
     mustprogress   nounwind noreturn
 }
-attributes #265 = { noinline
+attributes #266 = { noinline
     mustprogress   nounwind noreturn
 }
-attributes #266 = { nounwind  }
-attributes #267 = { noinline nounwind  }
+attributes #267 = { nounwind  }
+attributes #268 = { noinline nounwind  }
 @__briev_region_current = internal thread_local global ptr null
 @__briev_region_active = internal thread_local global ptr null
 @__briev_region_closed = internal thread_local global ptr null

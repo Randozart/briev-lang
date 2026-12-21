@@ -3639,6 +3639,51 @@ mod resident_gate_tests {
         assert!(!inventory.contains_key("other"));
     }
 
+    /// Diagnostic inventory is sorted by field, retains the first host access
+    /// per field, and diagnostic-off returns an empty inventory with the same
+    /// verdict and first blocker.
+    #[test]
+    fn multi_kernel_inventory_sorted_first_retained_and_diagnostic_toggle() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096), ("y", 64)]);
+        let accel = std::collections::HashMap::from([
+            ("writer".into(), kernel_entry(&["y"], &["b"])),
+            ("reader".into(), kernel_entry(&["a"], &["y"])),
+        ]);
+        let items = [
+            make_defn("peek_b_first", &["b"]),
+            make_defn("peek_a_first", &["a"]),
+            make_defn("peek_b_second", &["b"]),
+            make_defn("peek_a_second", &["a"]),
+        ];
+        let (on_verdict, inventory) =
+            analyze_resident_safety_with_inventory(&items, &accel, &info, &universe, true);
+        let (off_verdict, off_inventory) =
+            analyze_resident_safety_with_inventory(&items, &accel, &info, &universe, false);
+
+        assert!(!on_verdict.resident_ok);
+        assert_eq!(
+            on_verdict
+                .blocker
+                .as_ref()
+                .map(|(f, ctx)| (f.as_str(), ctx.as_str())),
+            Some(("b", "defn peek_b_first"))
+        );
+        let fields: Vec<&str> = inventory.keys().map(String::as_str).collect();
+        assert_eq!(fields, vec!["a", "b"]);
+        assert_eq!(
+            inventory.get("a").map(String::as_str),
+            Some("defn peek_a_first")
+        );
+        assert_eq!(
+            inventory.get("b").map(String::as_str),
+            Some("defn peek_b_first")
+        );
+        assert!(off_inventory.is_empty());
+        assert_eq!(off_verdict.resident_ok, on_verdict.resident_ok);
+        assert_eq!(off_verdict.blocker, on_verdict.blocker);
+    }
+
     #[test]
     fn host_mutation_of_second_kernel_input_vetoes_residency() {
         let universe = crate::type_universe::TypeUniverse::new();

@@ -648,6 +648,31 @@ node entry [done == 0][done == 1] {
     assert_eq!(exit, 7, "explicit integer literal lost precision");
 }
 
+/// Portable replay of #332: direct wide signed literals and widening after
+/// bounded native-word arithmetic must each retain their exact value.
+#[test]
+fn portable_int64_literal_and_post_arithmetic_widening_replay() {
+    if !wasm_available() {
+        eprintln!("wasm32 literal replay gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"let done: Int = 0;
+defn wide_positive() -> Int64 { term 4294967296 as Int64; };
+defn wide_negative() -> Int64 { term (-4294967297) as Int64; };
+defn widened_arithmetic() -> Int64 { term ((-2147483647) - 1) as Int64; };
+node entry [done == 0][done == 1] {
+    done = 1;
+    let one: Int64 = 1 as Int64;
+    let expected_wide: Int64 = (65536 as Int64) * (65536 as Int64);
+    when wide_positive() != expected_wide { endprogram 41; };
+    when wide_negative() != (0 as Int64) - expected_wide - one { endprogram 42; };
+    when widened_arithmetic() != (0 as Int64) - (2147483647 as Int64) - one { endprogram 43; };
+    endprogram 7;
+};
+"#;
+    replay_native_and_wasm("int64_literal_post_widening", source, 7);
+}
+
 /// 2026-12-18 (GAP-08): an sret helper called inside a tail loop must use an
 /// entry-block result slot, not an in-loop `alloca` that decrements the wasm
 /// stack pointer every iteration.
@@ -981,6 +1006,33 @@ node entry [beginprogram][true] {
 };
 "#;
     replay_native_and_wasm("by_value_product_order", source, 61);
+}
+
+#[test]
+fn swapped_projection_arguments_preserve_both_returned_values() {
+    if !wasm_available() {
+        eprintln!("wasm32 swapped projection skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"
+        struct Inner { x: Int; }
+        struct Outer { inner: Inner; other: Inner; value: Int; }
+
+        defn build(inner: Inner, other: Inner, value: Int) -> Outer {
+            term Outer { inner: inner, other: other, value: value };
+        };
+
+        node main [beginprogram][true] {
+            let left: Inner = Inner { x: 7 };
+            let right: Inner = Inner { x: 9 };
+            let forward: Outer = build(left, right, 9);
+            let reverse: Outer = build(right, left, 9);
+            let result: Int = forward.inner.x + 2 * forward.other.x + 4 * reverse.inner.x + 8 * reverse.other.x;
+            endprogram result;
+        };
+    "#;
+    // Observe both calls after the second return, including the first outer value.
+    replay_native_and_wasm("swapped_projection", source, 117);
 }
 
 #[test]

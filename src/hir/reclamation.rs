@@ -953,6 +953,60 @@ defn escape() -> Ptr {
     }
 
     #[test]
+    fn paired_early_returns_keep_overlapping_alias_lifetimes_conservative() {
+        // Two live allocations overlap before a conditional return. Returning
+        // a scalar stays reclaimable; returning an interior alias is an escape
+        // even though it happens only on the early-return path.
+        let plan = plan_parity(
+            r#"
+            defn local_overlapping_early_return(flag: Bool) -> Int {
+                let first: Ptr = Malloc#(32);
+                let first_alias: Ptr = PtrAdd#(first, 8);
+                let second: Ptr = Malloc#(32);
+                let second_alias: Ptr = PtrAdd#(second, 8);
+                Store#(first_alias, 5, 8);
+                Store#(second_alias, 7, 8);
+                when flag {
+                    term 0;
+                };
+                term Load#(first_alias, 8) + Load#(second_alias, 8);
+            }
+            defn escaping_overlapping_alias_on_early_return(flag: Bool, fallback: Ptr) -> Ptr {
+                let first: Ptr = Malloc#(32);
+                let first_alias: Ptr = PtrAdd#(first, 8);
+                let second: Ptr = Malloc#(32);
+                let second_alias: Ptr = PtrAdd#(second, 8);
+                Store#(first_alias, 5, 8);
+                Store#(second_alias, 7, 8);
+                when flag {
+                    term first_alias;
+                };
+                term fallback;
+            }
+            "#,
+        );
+        assert!(
+            plan.regions.contains("local_overlapping_early_return"),
+            "{plan:?}"
+        );
+        assert!(
+            !plan.barriers.contains("local_overlapping_early_return"),
+            "{plan:?}"
+        );
+        assert!(
+            !plan
+                .regions
+                .contains("escaping_overlapping_alias_on_early_return"),
+            "{plan:?}"
+        );
+        assert!(
+            plan.barriers
+                .contains("escaping_overlapping_alias_on_early_return"),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
     fn plan_matches_ast_for_scalars_and_allocations() {
         plan_parity(
             "defn scalar() -> Int { let x: Int = 1; term x; };\n\

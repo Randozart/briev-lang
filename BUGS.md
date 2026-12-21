@@ -1,3 +1,14 @@
+## 2026-12-21 — Webstack dropped a reactive node named main
+
+With either emitter, `node main [beginprogram][true] { endprogram 37; };`
+produced no transaction export. Changing just the identifier to `entry`
+produced `txn_entry`. A native direct-SSA workaround had suppressed
+`txn_main` before the backend knew whether a host needed it. All live
+reactive nodes now follow the same wrapper rule. The adaptive SSA path
+starts a fresh function context to keep the original collection fix.
+See `swapped_projection_arguments_preserve_both_returned_values` and
+`tier2_let_bound_list_construct_then_insert`.
+
 ## 2026-12-21 — Partial specialization, integer routes and fixture working directories
 
 - Specializing `conv<T, U>` with only `T` bound discarded `U`. The HIR now

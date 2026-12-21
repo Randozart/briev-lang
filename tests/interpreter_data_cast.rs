@@ -49,6 +49,7 @@ fn data_casts_and_json_roundtrip_terminate_and_preserve_values() {
     let output = tempfile::tempdir().unwrap();
     for fixture in [
         "data_cast_interpreter",
+        "data_signed_integer_interpreter",
         "json_roundtrip_interpreter",
         "float_bit_patterns",
     ] {
@@ -74,6 +75,13 @@ fn data_casts_and_json_roundtrip_terminate_and_preserve_values() {
             hir,
             "data_cast_interpreter",
             b"data_cast_ok\n",
+        );
+        assert_native_fixture(
+            root,
+            &destination,
+            hir,
+            "data_signed_integer_interpreter",
+            b"data_signed_integer_ok\n",
         );
         assert_native_fixture(
             root,

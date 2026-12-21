@@ -5,15 +5,14 @@
 import argparse
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-_SCRIPTS_DIR = Path(__file__).resolve().parents[1]
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import smoke_link_cost
 
@@ -38,6 +37,42 @@ def _write_metric(directory, name, record):
 
 
 class SmokeLinkCostTests(unittest.TestCase):
+    def test_hardlinked_metric_file_counted_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_metric(root, "01.json", _metric())
+            os.link(root / "01.json", root / "02.json")
+
+            records = smoke_link_cost.load_metrics(root)
+
+        self.assertEqual(len(records), 1)
+
+    def test_symlinked_metric_file_counted_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write_metric(root, "01.json", _metric())
+            try:
+                (root / "02.json").symlink_to("01.json")
+            except OSError as exc:
+                self.skipTest(f"cannot create symlink: {exc}")
+
+            records = smoke_link_cost.load_metrics(root)
+
+        self.assertEqual(len(records), 1)
+
+    def test_distinct_repeated_metric_files_are_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            record = _metric()
+            _write_metric(root, "01.json", record)
+            _write_metric(root, "02.json", record)
+
+            records = smoke_link_cost.load_metrics(root)
+            report = smoke_link_cost.summarize(records, min_records=2)
+
+        self.assertEqual(len(records), 2)
+        self.assertEqual(report["record_count"], 2)
+
     def test_groups_by_fixture_profile_and_ir_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

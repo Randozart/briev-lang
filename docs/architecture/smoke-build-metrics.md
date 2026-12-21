@@ -10,7 +10,10 @@ Use a fresh directory for each run. After collecting a complete run, pass its
 directory and expected record floor to `python3 scripts/smoke_link_cost.py
 "$BRIEV_BUILD_METRICS_DIR" --min-records 222`. Adjust the floor to the
 independently verified selection. The report rejects missing or malformed
-metrics. It cannot detect two copies of the same input record.
+metrics. Hard links or symbolic links to the same file count once, before
+applying the record floor. Distinct files count separately even with equal
+contents, because legitimate repeated builds can produce identical records.
+Use a fresh directory to prevent copied records from inflating the result.
 
 The 20 December sample contained 222 records and 46 excess occurrences
 grouped by fixture, profile and IR hash. Retaining the cheapest link per group

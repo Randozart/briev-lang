@@ -428,3 +428,34 @@ node work [beginprogram][true] {
         "{src}"
     );
 }
+
+#[test]
+fn state_receiver_candidate_survives_shared_same_type_sibling() {
+    let src = r#"
+coll obj Q { data: Ptr<Int>; };
+let good: Q = [0];
+let bad: Q = [0];
+node work [beginprogram][true] {
+    ~<- good; good <- 1;
+    ~<- bad; bad <- 1;
+    term;
+};
+node writer_a [beginprogram][true] {
+    bad <- 1;
+    term;
+};
+node writer_b [beginprogram][true] {
+    bad <- 1;
+    term;
+};
+"#;
+    let items = parse(src);
+    let program = lower_program(&items);
+    let ast = ast_analyze(&items);
+    let hir = hir_analyze(&program);
+    assert_eq!(ast, hir, "{src}");
+    assert!(!hir.contains(&("work".into(), "Q".into())), "{src}");
+    let receivers = hir_state_receivers(&program);
+    assert!(receivers.contains(&("work".into(), "good".into())), "{src}");
+    assert!(!receivers.contains(&("work".into(), "bad".into())), "{src}");
+}
