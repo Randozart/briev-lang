@@ -150,7 +150,7 @@
       "match": "^\\s*[a-zA-Z_][a-zA-Z0-9_.]*"
     },
     "blocks": {
-      "comment": "2026-10-17: block keywords — site/end site (2026-10-01 anonymous dispatch, bad-dialect.md §Sites) and raw <target> [name]/end raw (§Raw blocks). Terminators are EXACT in the parser: src/parser/bad.rs rejects bare `end` with a fix; both are line-head anchored so they win over the generic mnemonic rule.",
+      "comment": "2026-10-17: block keywords — targ/end targ and raw <target> [name]/end raw (§Raw blocks). Terminators are EXACT in the parser: src/parser/bad.rs rejects bare `end` with a fix; both are line-head anchored so they win over the generic mnemonic rule.",
       "patterns": [
         {
           "match": "^\\s*(raw)\\s+(x86_64|aarch64|riscv64|arm|thumb|ptx)(\\s+[a-zA-Z_][a-zA-Z0-9_]*)?",
@@ -168,7 +168,7 @@
           }
         },
         {
-          "match": "^\\s*(end)\\s+(raw|site)\\b",
+          "match": "^\\s*(end)\\s+(raw|targ)\\b",
           "name": "meta.block.end.bad",
           "captures": {
             "1": {
@@ -180,7 +180,7 @@
           }
         },
         {
-          "match": "^\\s*(site)\\b",
+          "match": "^\\s*(targ)\\b",
           "name": "keyword.control.block.bad"
         }
       ]

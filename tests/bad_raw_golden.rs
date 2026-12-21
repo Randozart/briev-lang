@@ -50,10 +50,10 @@ const RAW_SITE: &str = r#"
 section .text
 global _start
 _start:
-    site
+    targ
         default => add r0, r1, 2
         x86_64 => lea r0, [r1 + 2]
-    end site
+    end targ
     ret
 "#;
 

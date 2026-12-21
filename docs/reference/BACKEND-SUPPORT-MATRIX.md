@@ -140,7 +140,7 @@ slt/sltu, the f64 family, `arg` ABI materialization; GPU-only rows
 Kernel units (`bad<ptx> fn`): the lane ABI wraps the body (one
 `.param .b64` state pointer, entry `main`, declared register banks via
 the `declare` row, reserved temps `%p1`/`%rt1`/`%fs1`), target dispatch
-via `site ... end site` blocks, geometry via `.blockthreads`/
+via `targ ... end targ` blocks, geometry via `.blockthreads`/
 `.sharedbytes`, cubin via ptxas (PTX-text JIT fallback). The bridge
 overrides the matched node's CUDA-lane image by name (device gate:
 `benchmarks/bad_ptx_gate.sh`). `brievc bad x.bad --emit-asm` covers the

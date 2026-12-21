@@ -9,7 +9,7 @@
 //
 // Structure mirrors the source's sequence semantics: a label or defn owns
 // every instruction line that follows it until the next top-level item
-// (zero braces, no indentation sensitivity — see plan 2026-09-21).
+// (no indentation sensitivity — see plan 2026-09-21).
 
 use crate::span::Span;
 
@@ -110,7 +110,7 @@ pub struct BadLabel {
 pub enum BadBodyItem {
     Instr(BadInstr),
     Local(BadLocal),
-    /// `site … end site` — an inline target dispatch (2026-10-01,
+    /// `targ … end targ` or `targ { … }` — an inline target dispatch (2026-10-01,
     /// plan `2026-10-01-bad-site-blocks.md`): exactly one row lowers per
     /// family — the matching `target =>` row, else the default row. The
     /// replacement for the retired attached-exception syntax.
@@ -333,7 +333,7 @@ pub struct BadBranch {
     pub span: Span,
 }
 
-/// `site … end site` (2026-10-01, plan
+/// `targ … end targ` or `targ { … }` (original plan
 /// `2026-10-01-bad-site-blocks.md`) — an anonymous branch site: the
 /// branch-defn switch without the defn ceremony. Rows dispatch by
 /// target header in any order; leading bare instruction lines (before
