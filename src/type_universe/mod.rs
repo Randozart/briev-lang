@@ -126,6 +126,34 @@ impl Clone for TypeUniverse {
 }
 
 impl TypeUniverse {
+    /// 2026-11-09 (float-formats plan): canonicalize a declared ALIAS to its
+    /// target (`Float16` -> `Half`, marked by the `alias` fact on the universe
+    /// row). Aliases are the same format with a second spelling; comparisons,
+    /// operator checks and bindings must see one type. Follows chains.
+    pub(crate) fn canonical_alias(&self, ty: &Type) -> Type {
+        let Type::Custom(start) = ty else {
+            return ty.clone();
+        };
+        let mut current = start.clone();
+        for _ in 0..16 {
+            let Some(rt) = self.get(&current) else {
+                break;
+            };
+            let Some(crate::ast::PropertyValue::String(next)) = rt.properties.get("alias") else {
+                break;
+            };
+            if *next == current {
+                break;
+            }
+            current = next.clone();
+        }
+        if &current == start {
+            ty.clone()
+        } else {
+            Type::Custom(current)
+        }
+    }
+
     pub fn new() -> Self {
         let mut universe = TypeUniverse {
             types: HashMap::new(),

@@ -207,25 +207,64 @@ fn only_proven_extractions_can_balance_a_push() {
 
 #[test]
 fn same_type_state_receivers_keep_conservative_proofs() {
-    for (binding, shared, expected) in [
-        ("", false, true),
-        ("", true, false),
-        ("op ExtractFrom: peek(#Rh);", false, false),
+    for (binding, writer_target, good_ops, other_ops, expected) in [
+        (
+            "",
+            None,
+            "~<- good; good <- 1;",
+            "~<- other; other <- 1;",
+            true,
+        ),
+        (
+            "",
+            Some("other"),
+            "~<- good; good <- 1;",
+            "~<- other; other <- 1;",
+            false,
+        ),
+        (
+            "",
+            Some("good"),
+            "~<- good; good <- 1;",
+            "~<- other; other <- 1;",
+            false,
+        ),
+        (
+            "op ExtractFrom: peek(#Rh);",
+            None,
+            "~<- good; good <- 1;",
+            "~<- other; other <- 1;",
+            false,
+        ),
+        ("", None, "~<- good; good <- 1;", "other <- 1;", false),
+        (
+            "",
+            None,
+            "~<- good; good <- 1;",
+            "other <- 1; ~<- other;",
+            true,
+        ),
+        (
+            "",
+            None,
+            "~<- good; good <- 1;",
+            "~<- other; ~<- other; other <- 1;",
+            true,
+        ),
     ] {
-        let writer = if shared {
-            "node writer [true][true] { other <- 1; term; };"
-        } else {
-            ""
+        let writer = match writer_target {
+            Some(target) => {
+                format!("node writer [true][true] {{ {target} <- 1; term; }};")
+            }
+            None => String::new(),
         };
         let src = format!(
             "coll obj Q {{ data: Ptr<Int>; {binding} }};
              let good: Q = [0];
              let other: Q = [0];
              node work [true][true] {{
-                 ~<- good;
-                 good <- 1;
-                 ~<- other;
-                 other <- 1;
+                 {good_ops}
+                 {other_ops}
                  term;
              }};
              {writer}"

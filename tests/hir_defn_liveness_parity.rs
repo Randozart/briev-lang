@@ -327,3 +327,63 @@ fn reactive_root_retains_transitive_calls_without_keep_all() {
         "unreachable `callback_dead` must not be live"
     );
 }
+
+/// Independently verify live-set closure against hardcoded fixture edges.
+fn closure_gaps(
+    live: &std::collections::HashSet<String>,
+    roots: &[&str],
+    edges: &[(&str, &str)],
+) -> Vec<String> {
+    let mut gaps = Vec::new();
+    for root in roots {
+        if !live.contains(*root) {
+            gaps.push(format!("root `{root}`"));
+        }
+    }
+    for (caller, callee) in edges {
+        if live.contains(*caller) && !live.contains(*callee) {
+            gaps.push(format!("{caller} -> {callee}"));
+        }
+    }
+    gaps
+}
+
+#[test]
+fn diamond_closure_detects_dropped_reachable_callable() {
+    let src = "defn shared() -> Int { term 3; };\ndefn left() -> Int { term shared(); };\ndefn right() -> Int { term shared(); };\nexport defn entry_a() -> Int { term left(); };\nexport defn entry_b() -> Int { term right(); };";
+    let items = parse(src);
+    let program = lower_program(&items);
+    assert_eq!(
+        unsupported_counts(&program).total(),
+        0,
+        "diamond closure fixture must lower fully"
+    );
+    let liveness = HirLiveness::build(&program);
+    assert!(
+        !liveness.keep_all,
+        "diamond fixture must not rely on keep-all"
+    );
+    let roots = ["entry_a", "entry_b"];
+    let edges = [
+        ("entry_a", "left"),
+        ("entry_b", "right"),
+        ("left", "shared"),
+        ("right", "shared"),
+    ];
+    assert_eq!(
+        closure_gaps(&liveness.live, &roots, &edges),
+        Vec::<String>::new(),
+        "live set is not closed over fixture edges"
+    );
+
+    let mut dropped = liveness.live.clone();
+    assert!(
+        dropped.remove("shared"),
+        "fixture must make `shared` live before negative mutation"
+    );
+    assert_eq!(
+        closure_gaps(&dropped, &roots, &edges),
+        vec!["left -> shared".to_owned(), "right -> shared".to_owned()],
+        "closure check failed to detect the dropped reachable callable"
+    );
+}

@@ -88,6 +88,20 @@ pub fn report_if_requested(program: &HirProgram) {
     }
 }
 
+fn is_deferred_generic(
+    program: &HirProgram,
+    origin: &super::walk::ExpressionOrigin<'_>,
+    source: &crate::ast::Type,
+    target: &crate::ast::Type,
+) -> bool {
+    let super::walk::ExpressionOrigin::Callable(callable) = origin else {
+        return false;
+    };
+    let params = super::cast_paths::cast_parameters(callable, &program.type_defs);
+    super::cast_paths::is_parameter(source, &params)
+        || super::cast_paths::is_parameter(target, &params)
+}
+
 fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
     let mut events = Vec::new();
     super::walk::walk_program_expressions_with_origins(program, &mut |origin, ordinal, expr| {
@@ -101,6 +115,11 @@ fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
         } else {
             return;
         };
+        let deferred = via.is_none()
+            && inner
+                .ty
+                .as_ref()
+                .is_some_and(|source| is_deferred_generic(program, &origin, source, to));
         let (identifier, callee) = match &inner.kind {
             HirExprKind::Identifier(name) => (Some(name.as_str()), None),
             HirExprKind::Call { callee, .. } => (None, Some(callee.as_str())),
@@ -117,6 +136,7 @@ fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
             "target_type": format!("{to:?}"),
             "identifier": identifier,
             "callee": callee,
+            "deferred": deferred,
         }));
     });
     events
@@ -230,6 +250,21 @@ defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
             (1, 0, 1)
         );
         assert_eq!(unknown.unresolved_kinds["identifier"], 1);
+    }
+
+    #[test]
+    fn deferred_routes_require_generic_endpoints() {
+        let p = parse_and_annotate(
+            "obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };
+             defn convert<V>(x: Int) -> V { term x as V; };
+             let wide: Int64 = 10 as Int64;",
+        );
+        let events = cast_origin_events(&p);
+        assert_eq!(events.len(), 3);
+        for event in events {
+            assert_eq!(event["kind"], "no_route");
+            assert_eq!(event["deferred"], event["root"]["kind"] == "callable");
+        }
     }
 
     #[test]

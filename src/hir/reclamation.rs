@@ -811,6 +811,32 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_allocations_need_independent_escape_checks() {
+        let plan = plan_parity(
+            r#"
+            defn private_pair() -> Int {
+                let first: Ptr = Malloc#(32);
+                let alias: Ptr = PtrAdd#(first, 8);
+                let second: Ptr = Malloc#(32);
+                Store#(alias, 7, 8);
+                Store#(second, 11, 8);
+                term Load#(alias, 8) + Load#(second, 8);
+            }
+            defn escaping_pair() -> Ptr {
+                let first: Ptr = Malloc#(32);
+                let alias: Ptr = PtrAdd#(first, 8);
+                let second: Ptr = Malloc#(32);
+                Store#(second, 11, 8);
+                term alias;
+            }
+            "#,
+        );
+        assert!(plan.regions.contains("private_pair"), "{plan:?}");
+        assert!(!plan.regions.contains("escaping_pair"), "{plan:?}");
+        assert!(plan.barriers.contains("escaping_pair"), "{plan:?}");
+    }
+
+    #[test]
     fn pointer_offsets_preserve_the_base_allocation() {
         let source = r#"
 defn read_byte(base: Ptr, offset: Int) -> Int {

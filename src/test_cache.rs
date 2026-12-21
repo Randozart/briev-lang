@@ -461,4 +461,54 @@ mod tests {
             "changed compile-time environment must invalidate the cache"
         );
     }
+
+    #[test]
+    fn generated_input_config_and_executable_invalidate_published_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("fixture.bv");
+        let generated = root.join("generated.o");
+        let config = root.join("config");
+        fs::create_dir(&config).unwrap();
+        let target = config.join("target.toml");
+        let program = root.join("fixture");
+        for file in [&source, &generated, &target, &program] {
+            fs::write(file, b"first").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let inputs = super::Inputs {
+            files: vec![generated.clone()],
+            absent: vec![root.join("missing.bv")],
+            env: BTreeMap::new(),
+        };
+        fs::write(
+            root.join(super::INPUTS),
+            serde_json::to_vec(&inputs).unwrap(),
+        )
+        .unwrap();
+        let cache = Cache {
+            scratch: root,
+            source: &source,
+            program: program.clone(),
+            key: blake3::Hasher::new(),
+            env: BTreeMap::from([(
+                OsString::from("BRIEV_CONFIG_DIR"),
+                Some(config.into_os_string()),
+            )]),
+        };
+        cache.publish();
+        for path in [generated, target, program] {
+            assert!(cache.hit(), "unchanged inputs before {path:?}");
+            fs::write(&path, b"other").unwrap();
+            assert!(!cache.hit(), "missed change to {path:?}");
+            fs::write(&path, b"first").unwrap();
+        }
+        assert!(cache.hit());
+        fs::write(root.join("missing.bv"), b"new").unwrap();
+        assert!(!cache.hit());
+    }
 }

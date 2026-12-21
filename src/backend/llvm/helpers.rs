@@ -2890,6 +2890,27 @@ impl LlvmBackend {
         })
     }
 
+    // 2026-12-21: tuple and boxed stores require a complete word even when
+    // a cast emitted a narrower integer. Retire with typed slot conversion.
+    fn widen_int_to_i64(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        reg: &TypedRegister,
+        from: &str,
+    ) -> String {
+        let widened = self.fun.gen_reg();
+        let val = &reg.name;
+        let op = if self.is_protocol_member(&reg.ty, "UInt") {
+            "zext"
+        } else {
+            "sext"
+        };
+        writeln!(out, "{indent}{widened} = {op} {from} {val} to i64").ok();
+        self.fun.record_value_width(widened.clone(), BOXED_WORD);
+        widened
+    }
+
     pub(crate) fn adapt_to_i64(
         &mut self,
         out: &mut String,
@@ -2900,21 +2921,8 @@ impl LlvmBackend {
         // load is i64 by ABI even where the bound param's Briev type is Int
         // (i32 on wasm32) — `sext i32 <i64 reg>` was the spawn/echo failure.
         self.harvest_emitted_widths(out);
-        let recorded = self.fun.value_llvm_ty.get(&reg.name).cloned();
-        if let Some(w) = recorded {
-            if w == BOXED_WORD {
-                return reg.name.clone();
-            }
-            if w == "ptr" {
-                // adapt_to_i64's contract: the caller stores into a BOXED
-                // i64 slot. A real ptr register converts to i64 (with
-                // record) — the target-word spelling broke 77 store sites
-                // (accel_lane_report `store i64 %t45`).
-                let conv = self.fun.gen_reg();
-                writeln!(out, "{indent}{conv} = ptrtoint ptr {} to i64", reg.name).ok();
-                self.fun.record_value_width(conv.clone(), BOXED_WORD);
-                return conv;
-            }
+        if let Some(word) = self.box_recorded_value(out, indent, reg) {
+            return word;
         }
         // 2026-07-30: If already i64 (from state load), return as-is.
         // State fields are always stored as i64 regardless of Briev type,
@@ -2947,28 +2955,76 @@ impl LlvmBackend {
                 return widened;
             }
         }
+        self.box_protocol_value(out, indent, reg)
+    }
+
+    fn narrow_box_operand(width: &str) -> bool {
+        width
+            .strip_prefix('i')
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|bits| (1..64).contains(&bits))
+    }
+
+    fn box_recorded_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        reg: &TypedRegister,
+    ) -> Option<String> {
+        let w = self.fun.value_llvm_ty.get(&reg.name)?.clone();
+        if w == BOXED_WORD {
+            return Some(reg.name.clone());
+        }
+        if w == "ptr" {
+            // adapt_to_i64's contract: the caller stores into a BOXED
+            // i64 slot. A real ptr register converts to i64 (with
+            // record) — the target-word spelling broke 77 store sites
+            // (accel_lane_report `store i64 %t45`).
+            let conv = self.fun.gen_reg();
+            writeln!(out, "{indent}{conv} = ptrtoint ptr {} to i64", reg.name).ok();
+            self.fun.record_value_width(conv.clone(), BOXED_WORD);
+            return Some(conv);
+        }
+        if Self::narrow_box_operand(&w)
+            && (self.is_protocol_member(&reg.ty, "Int") || self.is_protocol_member(&reg.ty, "UInt"))
+        {
+            return Some(self.widen_int_to_i64(out, indent, reg, &w));
+        }
+        None
+    }
+
+    fn box_float_bits(&mut self, out: &mut String, indent: &str, reg: &TypedRegister) -> String {
+        let maxbits = self
+            .ctx
+            .type_universe
+            .as_ref()
+            .and_then(|u| reg.ty.universe_key().and_then(|k| u.get(k)))
+            .map(|rt| rt.max_bits)
+            .unwrap_or(32);
+        if maxbits > 32 {
+            let tr = self.fun.gen_reg();
+            writeln!(out, "{}{} = bitcast double {} to i64", indent, tr, reg.name).ok();
+            tr
+        } else {
+            let tr = self.fun.gen_reg();
+            writeln!(out, "{}{} = bitcast float {} to i32", indent, tr, reg.name).ok();
+            let ze = self.fun.gen_reg();
+            writeln!(out, "{}{} = zext i32 {} to i64", indent, ze, tr).ok();
+            ze
+        }
+    }
+
+    fn box_protocol_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        reg: &TypedRegister,
+    ) -> String {
         // 2026-07-26: Protocol-driven dispatch. No name matching.
         let ty = &reg.ty;
         // Float protocol: convert float/double to i64
         if self.is_protocol_member(ty, "Float") {
-            let maxbits = self
-                .ctx
-                .type_universe
-                .as_ref()
-                .and_then(|u| ty.universe_key().and_then(|k| u.get(k)))
-                .map(|rt| rt.max_bits)
-                .unwrap_or(32);
-            if maxbits > 32 {
-                let tr = self.fun.gen_reg();
-                writeln!(out, "{}{} = bitcast double {} to i64", indent, tr, reg.name).ok();
-                return tr;
-            } else {
-                let tr = self.fun.gen_reg();
-                writeln!(out, "{}{} = bitcast float {} to i32", indent, tr, reg.name).ok();
-                let ze = self.fun.gen_reg();
-                writeln!(out, "{}{} = zext i32 {} to i64", indent, ze, tr).ok();
-                return ze;
-            }
+            return self.box_float_bits(out, indent, reg);
         }
         // Bool protocol: zext i8 to i64
         if self.is_protocol_member(ty, "Bool") {
@@ -2995,27 +3051,10 @@ impl LlvmBackend {
             return tr;
         }
         // Int / UInt protocol: widen if narrower than i64
-        if self.is_protocol_member(ty, "Int") {
+        if self.is_protocol_member(ty, "Int") || self.is_protocol_member(ty, "UInt") {
             let llvm_ty = self.llvm_type(ty);
-            if llvm_ty != "i64" && llvm_ty.starts_with('i') {
-                let tr = self.fun.gen_reg();
-                let is_unsigned = self.is_protocol_member(ty, "UInt");
-                if is_unsigned {
-                    writeln!(
-                        out,
-                        "{}{} = zext {} {} to i64",
-                        indent, tr, llvm_ty, reg.name
-                    )
-                    .ok();
-                } else {
-                    writeln!(
-                        out,
-                        "{}{} = sext {} {} to i64",
-                        indent, tr, llvm_ty, reg.name
-                    )
-                    .ok();
-                }
-                return tr;
+            if Self::narrow_box_operand(&llvm_ty) {
+                return self.widen_int_to_i64(out, indent, reg, &llvm_ty);
             }
         }
         // 2026-11-03: pointer handles have target width; boxed storage has

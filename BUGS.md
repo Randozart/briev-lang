@@ -1,3 +1,11 @@
+## 2026-12-21 — Narrow unsigned tuple element produced invalid LLVM
+
+The native replay in `tests/wasm32_parity.rs` passed a tuple containing
+`2 as UInt32`. The conversion emitted an i32 register which the tuple
+constructor stored directly as i64. The shared word adapter now widens
+recorded narrow integer results and includes unsigned protocol members.
+The replay expects exit 14 on native and wasm32 in both emission modes.
+
 ## 2026-12-21 — HIR borrowed outer types for shadowing pattern bindings
 
 Two arms binding `number` from integer and floating payloads both inherited

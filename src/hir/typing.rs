@@ -22,8 +22,8 @@ type Returns = HashMap<String, Vec<Type>>;
 
 /// Struct/object field tables for `Field`/`Index` typing (A2). Generic
 /// parameter lists are kept so a `Box<T>` receiver substitutes at the use site.
-#[derive(Default)]
-pub(super) struct TypeFacts {
+pub(super) struct TypeFacts<'a> {
+    universe: &'a TypeUniverse,
     pub(super) cast_parameters: Vec<String>,
     fields: HashMap<String, (Vec<String>, Vec<(String, Type)>)>,
     /// (owner, method) → declared result types by arity. `owner` is the type
@@ -34,8 +34,17 @@ pub(super) struct TypeFacts {
     enums: HashMap<String, (Vec<String>, HashMap<String, Vec<Type>>)>,
 }
 
-pub(super) fn build_type_facts(program: &HirProgram) -> TypeFacts {
-    let mut facts = TypeFacts::default();
+pub(super) fn build_type_facts<'a>(
+    program: &HirProgram,
+    universe: &'a TypeUniverse,
+) -> TypeFacts<'a> {
+    let mut facts = TypeFacts {
+        universe,
+        cast_parameters: Vec::new(),
+        fields: HashMap::new(),
+        methods: HashMap::new(),
+        enums: HashMap::new(),
+    };
     for def in &program.type_defs {
         let fields = match &def.kind {
             HirTypeDefKind::Object { fields } | HirTypeDefKind::Struct { fields } => fields,
@@ -89,7 +98,7 @@ pub fn annotate_types(
     graph: &CastingGraph,
 ) -> usize {
     let returns = collect_returns(program);
-    let facts = build_type_facts(program);
+    let facts = build_type_facts(program, universe);
     let base = collect_binding_types(program);
     // 2026-12-21: cast resolution also visits contracts and program roots.
     // Type contracts before local bindings enter scope, and keep init locals
@@ -248,8 +257,7 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &T
             item, list, body, ..
         } => {
             annotate_expr(list, env, returns, facts);
-            let mut scoped = env.clone();
-            scoped.remove(item);
+            let mut scoped = foreach_env(env, item, list);
             annotate_stmts(body, &mut scoped, returns, facts);
         }
         HirStmtKind::Match { expr, arms } => {
@@ -264,13 +272,22 @@ fn annotate_stmt(stmt: &mut HirStmt, env: &mut Env, returns: &Returns, facts: &T
     }
 }
 
+/// 2026-12-21: range lowering always binds the Int element. Other
+/// iterables need their At/Current result before we can type the binding.
+pub(super) fn foreach_env(env: &Env, item: &str, list: &HirExpr) -> Env {
+    let mut scoped = env.clone();
+    let ty = matches!(list.kind, HirExprKind::Range { .. }).then(Type::int);
+    bind(&mut scoped, item, ty.as_ref());
+    scoped
+}
+
 fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeFacts) {
     let ty = match &mut expr.kind {
         HirExprKind::Identifier(name) => env.get(name).cloned(),
         HirExprKind::Binary { op, left, right } => {
             annotate_expr(left, env, returns, facts);
             annotate_expr(right, env, returns, facts);
-            binary_type(*op, left.ty.as_ref(), right.ty.as_ref())
+            binary_type(*op, left.ty.as_ref(), right.ty.as_ref(), facts)
         }
         HirExprKind::Unary { op, inner } => {
             annotate_expr(inner, env, returns, facts);
@@ -340,7 +357,7 @@ fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeF
         HirExprKind::Index(a, b) => {
             annotate_expr(a, env, returns, facts);
             annotate_expr(b, env, returns, facts);
-            index_type(a.ty.as_ref(), b.ty.as_ref())
+            index_type(a.ty.as_ref(), b.ty.as_ref(), facts.universe)
         }
         HirExprKind::Match { scrutinee, arms } => {
             annotate_match(scrutinee, arms, env, returns, facts);
@@ -615,12 +632,22 @@ fn field_type(facts: &TypeFacts, receiver: Option<&Type>, name: &str) -> Option<
 }
 
 /// Element type of an indexable container when it is statically known.
-fn index_type(container: Option<&Type>, index: Option<&Type>) -> Option<Type> {
+fn index_type(
+    container: Option<&Type>,
+    index: Option<&Type>,
+    universe: &TypeUniverse,
+) -> Option<Type> {
     // A mask can select a collection. Only project a scalar index here.
     if !matches!(index?, Type::Custom(_) | Type::IndexIn(..) | Type::Bits(_)) {
         return None;
     }
     match container? {
+        ty @ Type::Custom(_)
+            if crate::type_universe::protocol_category(universe, ty).as_deref()
+                == Some("String") =>
+        {
+            Some(Type::int())
+        }
         Type::Applied(_, args) => args.first().cloned(),
         Type::Ptr(inner) | Type::PtrConst(inner) => Some((**inner).clone()),
         Type::Vector(inner, dims) if dims.len() > 1 => {
@@ -650,8 +677,15 @@ fn method_type(
     name: &str,
     argc: usize,
 ) -> Option<Type> {
-    let base = receiver_base(receiver)?;
-    let candidates = facts.methods.get(&(base.to_string(), name.to_string()))?;
+    // 2026-12-21: a declared member wins. Only a fixed intrinsic signature
+    // can supply a missing result, never a guess based on the receiver.
+    let Some(base) = receiver_base(receiver) else {
+        return receiver.and_then(|_| fixed_method_result(name));
+    };
+    let Some(candidates) = facts.methods.get(&(base.to_string(), name.to_string())) else {
+        return fixed_method_result(name);
+    };
+
     let mut results = candidates
         .iter()
         .filter(|(params, _)| *params == argc || *params == argc + 1)
@@ -664,7 +698,21 @@ fn method_type(
     }
 }
 
-fn binary_type(op: BinaryOpKind, left: Option<&Type>, right: Option<&Type>) -> Option<Type> {
+fn fixed_method_result(name: &str) -> Option<Type> {
+    use crate::intrinsic_signatures::{ReturnKind, get_intrinsic_signature};
+    match get_intrinsic_signature(name)?.return_kind {
+        ReturnKind::Native(name) if name != "Void" => Some(Type::Custom(name.into())),
+
+        _ => None,
+    }
+}
+
+fn binary_type(
+    op: BinaryOpKind,
+    left: Option<&Type>,
+    right: Option<&Type>,
+    facts: &TypeFacts,
+) -> Option<Type> {
     match op {
         BinaryOpKind::Eq
         | BinaryOpKind::Neq
@@ -678,20 +726,14 @@ fn binary_type(op: BinaryOpKind, left: Option<&Type>, right: Option<&Type>) -> O
         | BinaryOpKind::Sub
         | BinaryOpKind::Mul
         | BinaryOpKind::Div
-        | BinaryOpKind::Mod => arithmetic_type(left, right),
+        | BinaryOpKind::Mod => {
+            // Checked arithmetic returns the canonical left operand, including
+            // floating-point refinements. A missing input still blocks inference.
+            right?;
+            Some(facts.universe.canonical_alias(left?))
+        }
         _ => None,
     }
-}
-
-/// Numeric result: Float if either side is Float, Int only when both are Int.
-fn arithmetic_type(left: Option<&Type>, right: Option<&Type>) -> Option<Type> {
-    if left == Some(&Type::float()) || right == Some(&Type::float()) {
-        return Some(Type::float());
-    }
-    if left == Some(&Type::int()) && right == Some(&Type::int()) {
-        return Some(Type::int());
-    }
-    None
 }
 
 /// The pointee type of a one-argument typed-pointer call, if that is the
@@ -710,10 +752,7 @@ fn typed_pointer_pointee(args: &[HirExpr]) -> Option<Type> {
 fn unary_type(op: UnaryOpKind, inner: Option<&Type>) -> Option<Type> {
     match op {
         UnaryOpKind::Not => Some(Type::bool_()),
-        UnaryOpKind::Neg | UnaryOpKind::BitNot => match inner {
-            Some(t) if *t == Type::int() || *t == Type::float() => Some(t.clone()),
-            _ => None,
-        },
+        UnaryOpKind::Neg | UnaryOpKind::BitNot => inner.cloned(),
     }
 }
 
@@ -738,6 +777,9 @@ fn call_type(callee: &str, returns: &Returns, args: &[HirExpr]) -> Option<Type> 
         Some(sig) => match sig.return_kind {
             crate::intrinsic_signatures::ReturnKind::Native(name) if name != "Void" => {
                 Some(Type::Custom(name.to_string()))
+            }
+            crate::intrinsic_signatures::ReturnKind::FirstArgument => {
+                args.first().and_then(|arg| arg.ty.clone())
             }
             crate::intrinsic_signatures::ReturnKind::Exact(ty) => Some(ty),
             _ => None,
@@ -814,6 +856,42 @@ mod tests {
             Some(Type::int()),
             "call result type from output_list"
         );
+    }
+
+    #[test]
+    fn inferred_intrinsic_calls_use_argument_types() {
+        let (program, resolved) = annotated(
+            "defn f(x: Int, n: Int) -> Float { term RotateLeft#(x, n) as Float; }; defn g(x: Float, y: Float) -> Float { term Add#(x, y); };",
+        );
+        assert_eq!(resolved, 1, "inferred intrinsic result must resolve casts");
+        let f = body_of(&program, "f");
+        let HirStmtKind::Term(Some(cast)) = &f.body.statements[0].kind else {
+            panic!("term cast expected");
+        };
+        let HirExprKind::Cast { inner, .. } = &cast.kind else {
+            panic!("cast expected");
+        };
+        assert_eq!(inner.ty, Some(Type::int()));
+        let g = body_of(&program, "g");
+        let HirStmtKind::Term(Some(call)) = &g.body.statements[0].kind else {
+            panic!("term call expected");
+        };
+        assert_eq!(call.ty, Some(Type::float()));
+    }
+
+    #[test]
+    fn inferred_operations_do_not_all_preserve_the_receiver() {
+        let returns = Returns::default();
+        for name in ["CallPtr#", "Eq#", "At#"] {
+            let (program, _) = annotated("defn f(x: Int) -> Int { term x; };");
+            let HirStmtKind::Term(Some(arg)) = &program.callables[0].body.statements[0].kind else {
+                panic!("expected typed argument")
+            };
+            assert!(arg.ty.is_some());
+            assert_eq!(call_type(name, &returns, std::slice::from_ref(arg)), None);
+        }
+        assert_eq!(fixed_method_result("Count#"), Some(Type::int()));
+        assert_eq!(fixed_method_result("At#"), None);
     }
 
     #[test]
@@ -979,6 +1057,29 @@ mod tests {
     }
 
     #[test]
+    fn arithmetic_indices_and_ranges_preserve_checked_types() {
+        let (p, _) = annotated(
+            "defn scaled(x: Float64) -> Int { term (-x + x) as Int; };
+             defn lookup(s: String, i: Bool) -> Int {
+                foreach i in 0..3 { let ch: Char = s[i] as Char; };
+                term i as Int;
+             };",
+        );
+        let mut sources = Vec::new();
+        super::super::walk::walk_program_expressions(&p, &mut |expr| {
+            if let HirExprKind::Cast { inner, .. } = &expr.kind {
+                sources.push(inner.ty.clone());
+            }
+        });
+        let wide = body_of(&p, "scaled").params[0].ty.clone();
+        assert_eq!(
+            sources,
+            [Some(wide), Some(Type::int()), Some(Type::bool_())]
+        );
+        super::super::verify::verify_typed(&p, &TypeUniverse::new(), &CastingGraph::new()).unwrap();
+    }
+
+    #[test]
     fn unknown_shapes_stay_untyped() {
         // A field access on a scalar has no declared field type.
         let (program, _) = annotated("defn f(a: Int) -> Int { term a.b; };");
@@ -1030,6 +1131,40 @@ mod tests {
     }
 
     #[test]
+    fn reannotation_after_specialization_replaces_stale_route() {
+        let (mut program, resolved) =
+            annotated("defn conv<T>(x: T) -> Float { term x as Float; };");
+        assert_eq!(resolved, 0, "generic conversion stays unresolved");
+        super::super::walk::walk_body_mut(&mut program.callables[0].body.statements, &mut |e| {
+            if let HirExprKind::Cast { via, .. } = &mut e.kind {
+                *via = Some(Vec::new());
+            }
+        });
+        let mut ids = crate::hir::ids::IdSupply::default();
+        let conv = body_of(&program, "conv");
+        let specialized =
+            crate::hir::specialize::specialize_callable(conv, &[Type::int()], "conv", &mut ids)
+                .expect("specialize");
+        program.callables[0] = specialized;
+        let resolved = annotate_types(&mut program, &TypeUniverse::new(), &CastingGraph::new());
+        assert_eq!(
+            resolved, 1,
+            "concrete conversion must resolve on reannotation"
+        );
+        let mut routes = Vec::new();
+        crate::hir::walk::walk_program_expressions(&program, &mut |e| {
+            if let HirExprKind::Cast { via, .. } = &e.kind {
+                routes.push(via.clone());
+            }
+        });
+        assert_eq!(routes.len(), 1);
+        assert!(
+            routes[0].as_ref().is_some_and(|p| !p.is_empty()),
+            "stale route must be replaced by a freshly resolved concrete route"
+        );
+    }
+
+    #[test]
     fn bare_generic_cast_does_not_use_data_fallback() {
         let (mut program, resolved) =
             annotated("obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };");
@@ -1061,7 +1196,8 @@ mod tests {
             kind: HirPatternKind::TypedBinding("v".into(), ty),
         };
         let outer = Env::from([("v".into(), Type::bool_())]);
-        let facts = TypeFacts::default();
+        let universe = TypeUniverse::new();
+        let facts = build_type_facts(&lower_program(&[]), &universe);
         for (second, expected) in [(Type::int(), Some(Type::int())), (Type::float(), None)] {
             let scope = arm_env(&outer, &[bound(Type::int()), bound(second)], None, &facts);
             assert_eq!(scope.get("v"), expected.as_ref());
@@ -1072,17 +1208,21 @@ mod tests {
     #[test]
     fn scalar_index_preserves_rows_and_pointer_elements() {
         let ptr = Type::Ptr(Box::new(Type::float()));
+        let universe = TypeUniverse::new();
         let index = Type::int();
-        assert_eq!(index_type(Some(&ptr), Some(&index)), Some(Type::float()));
+        assert_eq!(
+            index_type(Some(&ptr), Some(&index), &universe),
+            Some(Type::float())
+        );
         let dims = vec![
             crate::ast::Dimension::Anonymous(2),
             crate::ast::Dimension::Anonymous(3),
         ];
         let grid = Type::Vector(Box::new(Type::float()), dims.clone());
         assert_eq!(
-            index_type(Some(&grid), Some(&index)),
+            index_type(Some(&grid), Some(&index), &universe),
             Some(Type::Vector(Box::new(Type::float()), dims[1..].to_vec()))
         );
-        assert_eq!(index_type(Some(&grid), Some(&grid)), None);
+        assert_eq!(index_type(Some(&grid), Some(&grid), &universe), None);
     }
 }

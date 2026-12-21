@@ -1869,9 +1869,9 @@ pub fn prepare_frontend(
 /// A final typed program together with the checked semantic HIR built from
 /// that exact AST revision. Late AST mutations require a fresh value.
 pub struct CheckedProgram {
-    pub items: Vec<TopLevel>,
-    pub universe: TypeUniverse,
-    pub hir: crate::hir::HirProgram,
+    items: Vec<TopLevel>,
+    universe: TypeUniverse,
+    hir: crate::hir::HirProgram,
 }
 
 impl CheckedProgram {
@@ -1882,6 +1882,49 @@ impl CheckedProgram {
             universe,
             hir,
         })
+    }
+
+    pub fn items(&self) -> &[TopLevel] {
+        &self.items
+    }
+
+    pub fn universe(&self) -> &TypeUniverse {
+        &self.universe
+    }
+
+    pub fn hir(&self) -> &crate::hir::HirProgram {
+        &self.hir
+    }
+
+    /// Consuming the snapshot ends the guarantee that these parts agree.
+    pub fn into_parts(self) -> (Vec<TopLevel>, TypeUniverse, crate::hir::HirProgram) {
+        (self.items, self.universe, self.hir)
+    }
+}
+
+#[cfg(test)]
+mod checked_program_tests {
+    use super::*;
+    #[test]
+    fn checked_snapshot_rebuilds_parameter_bindings() {
+        let source = "defn probe(alpha: Int) -> Int { term alpha; };";
+        let tokens = crate::lexer::tokenize(source).unwrap();
+        let items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .unwrap();
+        let checked = CheckedProgram::from_typed(items, TypeUniverse::new()).unwrap();
+        assert_eq!(checked.hir().callables[0].params[0].name, "alpha");
+        let (mut items, universe, _) = checked.into_parts();
+        let TopLevel::Definition(def) = &mut items[0] else {
+            panic!("expected definition")
+        };
+        def.parameters[0].0 = "beta".into();
+        def.body = vec![crate::ast::Statement::Term(Some(
+            crate::ast::Expr::Identifier("beta".into()),
+        ))];
+        let revised = CheckedProgram::from_typed(items, universe).unwrap();
+        assert_eq!(revised.hir().callables[0].params[0].name, "beta");
+        assert_eq!(revised.items().len(), 1);
     }
 }
 

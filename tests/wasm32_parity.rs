@@ -944,6 +944,47 @@ node entry [beginprogram][true] {
     replay_native_and_wasm("by_value_product_order", source, 61);
 }
 
+#[test]
+fn weighted_by_value_projection_matches_with_nested_result() {
+    if !wasm_available() {
+        eprintln!("wasm32 weighted projection gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"struct Weighted {
+    narrow: Int32;
+    word: Int;
+}
+
+struct WeightedResult {
+    total: Int;
+    nested: Weighted;
+}
+
+defn weighted_narrow(weight: Int, value: Weighted) -> Int {
+    term ((value.narrow as Int) * weight) + value.word;
+}
+
+defn weighted_word(value: Weighted, weight: Int32) -> Int {
+    term (value.word * (weight as Int)) + (value.narrow as Int);
+}
+
+defn build_weighted(left: Int, right: Int32, value: Weighted) -> WeightedResult {
+    term WeightedResult {
+        total: weighted_narrow(left, value) + weighted_word(value, right),
+        nested: Weighted { narrow: value.narrow, word: value.word + left }
+    };
+}
+
+node entry [beginprogram][true] {
+    let seed: Weighted = Weighted { narrow: 3, word: 5 };
+    let result: WeightedResult = build_weighted(7, 4 as Int32, seed);
+    let nested: Weighted = result.nested;
+    endprogram result.total + (nested.narrow as Int) + nested.word;
+};
+"#;
+    replay_native_and_wasm("weighted_by_value_projection", source, 64);
+}
+
 fn replay_native_and_wasm(stem: &str, source: &str, expected: i32) {
     let scratch = tempfile::tempdir().unwrap();
     let fixture = scratch.path().join(format!("{stem}.bv"));
@@ -1012,6 +1053,39 @@ node entry [beginprogram][true] {
 };
 "#;
     replay_native_and_wasm("tuple_projection_width", tuple, 3);
+}
+
+/// Shadowed enum payloads and tuple-destructured bindings must carry their
+/// payload/projection types into casts on native and wasm32 across both HIR
+/// emitters.
+#[test]
+fn shadowed_enum_payload_and_tuple_casts_match_backends() {
+    if !wasm_available() {
+        eprintln!("wasm32 shadowed-payload gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"enum Choice { Whole(Int), Real(Float) };
+
+defn select(choice: Choice, number: Bool) -> Int {
+    term match choice {
+        Whole(number) => number as Int,
+        Real(number) => number as Int
+    };
+};
+
+defn tuple_casts(number: Bool, pair: (Int64, UInt32)) -> Int {
+    let (number, other) = pair;
+    term (number as Int) + (other as Int);
+};
+
+node entry [beginprogram][true] {
+    let choice: Choice = Whole(7);
+    let selected: Int = select(choice, true);
+    let projected: Int = tuple_casts(true, (5 as Int64, 2 as UInt32));
+    endprogram selected + projected;
+};
+"#;
+    replay_native_and_wasm("shadowed_enum_payload_and_tuple_casts", source, 14);
 }
 
 #[test]

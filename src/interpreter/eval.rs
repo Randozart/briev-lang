@@ -4702,6 +4702,22 @@ defn go() -> Int {
         );
         let r = eval_expr(&read, &mut heap, &mut bindings, &functions).unwrap();
         assert_eq!(r.as_i64(), Some(41));
+        bindings.insert(
+            "p".into(),
+            Value::named_product(vec![Value::int(99)], vec!["name".into()]),
+        );
+        let err = eval_expr(&read, &mut heap, &mut bindings, &functions).unwrap_err();
+        assert!(format!("{err:?}").contains("field"), "{err:?}");
+        bindings.insert(
+            "p".into(),
+            Value::named_product(vec![Value::int(17)], vec!["age".into()]),
+        );
+        assert_eq!(
+            eval_expr(&read, &mut heap, &mut bindings, &functions)
+                .unwrap()
+                .as_i64(),
+            Some(17)
+        );
     }
 
     #[test]

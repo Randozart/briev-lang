@@ -3390,6 +3390,24 @@ mod resident_gate_tests {
         })
     }
 
+    fn make_mutation_defn(name: &str, field: &str, zero: bool) -> TopLevel {
+        let mut top = make_defn(name, &[field]);
+        if let TopLevel::Definition(def) = &mut top {
+            let end = if zero { 0 } else { 64 };
+            def.body = vec![Statement::Foreach {
+                item: "j".into(),
+                list: Box::new(Expr::Range {
+                    start: Box::new(Expr::Decimal(0)),
+                    end: Box::new(Expr::Decimal(end)),
+                    inclusive: false,
+                }),
+                body: vec![Statement::Assign(f32_idx(field, "j"), Expr::Decimal(0))],
+                modifiers: vec![],
+            }];
+        }
+        top
+    }
+
     /// An eligible kernel entry over the given arrays.
     fn kernel_entry(reads: &[&str], writes: &[&str]) -> AccelEntry {
         let mut shape = crate::analysis::accel::KernelShape {
@@ -3536,6 +3554,23 @@ mod resident_gate_tests {
         let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
         assert!(!verdict.resident_ok, "second kernel's array must block");
         assert_eq!(verdict.blocker.as_ref().map(|(f, _)| f.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn host_mutation_of_second_kernel_input_vetoes_residency() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096), ("y", 64)]);
+        let accel = std::collections::HashMap::from([
+            ("first".into(), kernel_entry(&["a"], &["y"])),
+            ("second".into(), kernel_entry(&["b"], &["y"])),
+        ]);
+        // The current syntactic scan cannot prove a zero-trip loop dead.
+        for zero in [true, false] {
+            let items = [make_mutation_defn("poke", "b", zero)];
+            let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
+            assert!(!verdict.resident_ok);
+            assert_eq!(verdict.blocker.as_ref().map(|(f, _)| f.as_str()), Some("b"));
+        }
     }
 
     /// No eligible kernel means fallback/full-copy even

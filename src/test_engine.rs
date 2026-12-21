@@ -9,7 +9,7 @@
 
 use crate::ast::{Statement, TopLevel};
 use crate::interpreter::Interpreter;
-use crate::pipeline::{BuildOptions, CheckedProgram, compile_to_typed_checked};
+use crate::pipeline::{BuildOptions, compile_to_typed_checked};
 
 /// Result of compiling a file for tests: `None` means the file declares no
 /// test blocks; `Some` may have an empty report list when `--domain` matched
@@ -53,7 +53,7 @@ pub fn run_tests(
         file_path: file_path.to_string(),
         ..Default::default()
     };
-    let CheckedProgram { items, .. } = compile_to_typed_checked(file_path, source, &opts)?;
+    let (items, _, _) = compile_to_typed_checked(file_path, source, &opts)?.into_parts();
 
     let mut domains: Vec<String> = Vec::new();
     let mut all_tests: Vec<(String, Vec<Statement>)> = Vec::new();

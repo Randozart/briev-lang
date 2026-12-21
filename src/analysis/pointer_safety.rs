@@ -139,7 +139,8 @@ fn call_may_carry_pointer(name: &str, return_carriers: &HashMap<String, bool>) -
         crate::intrinsic_signatures::ReturnKind::Native(_)
         | crate::intrinsic_signatures::ReturnKind::Never => false,
         crate::intrinsic_signatures::ReturnKind::Exact(ty) => type_may_carry_pointer(&ty),
-        crate::intrinsic_signatures::ReturnKind::Inferred => true,
+        crate::intrinsic_signatures::ReturnKind::FirstArgument
+        | crate::intrinsic_signatures::ReturnKind::Inferred => true,
     }
 }
 

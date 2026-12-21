@@ -638,6 +638,24 @@ parameter at either endpoint defers routing until specialization. Such a
 cast may have a source annotation and still count as missing a route.
 The verifier rejects any route attached prematurely, including identity.
 
+### Checked program ownership and boxed integers
+
+`CheckedProgram` provides shared access through `items()`, `hir()` and
+`universe()`. Rust callers that previously read public fields must use these
+methods. Take ownership with `into_parts()` before editing the AST. Rebuild
+the snapshot after rechecking changes. This boundary cannot validate facts
+held separately by downstream consumers.
+
+The signature registry marks operations that preserve their first argument
+as `FirstArgument`. Other inferred operations can depend on a callback,
+collection member or comparison. Checked arithmetic preserves the canonical
+left type. A range introduces an integer binding scoped to its body.
+
+The LLVM boxed-word adapter consumes the emitted width before consulting
+the logical type. It extends narrow integers according to signedness and
+records the new word. The 64-bit slot belongs to this backend representation.
+It imposes no storage rule on Briev tuples.
+
 ### Opt-in measurements
 
 - `BRIEV_PHASE_TIMINGS=1` adds `hir_timings` lines on stderr. The proof and
@@ -656,6 +674,8 @@ The verifier rejects any route attached prematurely, including identity.
   `checked_cast_origin`. Use the callable ID or named root kind and index
   together with the zero-based expression ordinal within that declaration.
   The ordinal counts every visited expression, including the contract.
+  The Boolean `deferred` identifies typed missing routes involving a bare
+  generic endpoint. Count these separately from concrete route gaps.
   IDs and ordinals belong to one lowering. A span, when available, locates
   the declaration. No expression-level source location is implied.
 - The ignored library test `measure_named_field_index_lookup_vs_receiver_eval`

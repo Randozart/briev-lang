@@ -694,32 +694,8 @@ impl<'a> TypecheckContext<'a> {
         }
     }
 
-    /// 2026-11-09 (float-formats plan): canonicalize a declared ALIAS to its
-    /// target (`Float16` -> `Half`, marked by the `alias` fact on the universe
-    /// row). Aliases are the same format with a second spelling; comparisons,
-    /// operator checks and bindings must see one type. Follows chains.
     fn canonical_alias(&self, ty: &Type) -> Type {
-        let Type::Custom(start) = ty else {
-            return ty.clone();
-        };
-        let mut current = start.clone();
-        for _ in 0..16 {
-            let Some(rt) = self.universe.get(&current) else {
-                break;
-            };
-            let Some(crate::ast::PropertyValue::String(next)) = rt.properties.get("alias") else {
-                break;
-            };
-            if *next == current {
-                break;
-            }
-            current = next.clone();
-        }
-        if &current == start {
-            ty.clone()
-        } else {
-            Type::Custom(current)
-        }
+        self.universe.canonical_alias(ty)
     }
 
     /// Does `operand` implement protocol `hw` (e.g. `Int`)? Checks the
@@ -3226,7 +3202,7 @@ fn infer_intrinsic_call(
         ReturnKind::Native("Int") => Type::int(),
         ReturnKind::Native("Float") => Type::float(),
         ReturnKind::Native("Bool") => Type::bool_(),
-        ReturnKind::Inferred => {
+        ReturnKind::FirstArgument | ReturnKind::Inferred => {
             // Infer from first argument's type
             // 2026-08-03: CallPtr#(cb, args...) returns the cb's fn RETURN
             // type (e.g. fn(Int) -> Int → Int), not the fn value itself.

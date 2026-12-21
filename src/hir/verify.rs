@@ -303,7 +303,7 @@ pub fn verify_typed(
     graph: &crate::casting::graph::CastingGraph,
 ) -> Result<(), String> {
     let base = super::typing::collect_binding_types(program);
-    let mut facts = super::typing::build_type_facts(program);
+    let mut facts = super::typing::build_type_facts(program, universe);
     for global in &program.globals {
         if let Some(expr) = &global.expr {
             verify_expr_types(expr, &base, universe, graph, &facts)?;
@@ -380,8 +380,7 @@ fn verify_one_stmt_types(
             item, list, body, ..
         } => {
             verify_expr_types(list, env, universe, graph, facts)?;
-            let mut scoped = env.clone();
-            scoped.remove(item);
+            let mut scoped = super::typing::foreach_env(env, item, list);
             verify_stmt_types(body, &mut scoped, universe, graph, facts)
         }
         HirStmtKind::Match { expr, arms } => {
