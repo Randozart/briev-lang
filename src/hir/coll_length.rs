@@ -46,14 +46,39 @@ impl Track {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ProofScope {
+    All,
+    State,
+}
+
+impl ProofScope {
+    fn includes(self, track: &Track) -> bool {
+        match self {
+            ProofScope::All => true,
+            ProofScope::State => !track.is_local,
+        }
+    }
+}
+
+/// Diagnostic inventory only. A receiver candidate cannot authorize removal
+/// of a type-wide guard or prove that arbitrary aliases are disjoint.
+pub fn analyze_state_receivers(program: &HirProgram) -> HashSet<(String, String)> {
+    analyze_with_scope(program, ProofScope::State)
+}
+
 pub fn analyze(program: &HirProgram) -> HashSet<(String, String)> {
+    analyze_with_scope(program, ProofScope::All)
+}
+
+fn analyze_with_scope(program: &HirProgram, scope: ProofScope) -> HashSet<(String, String)> {
     let coll_obj = scaffolded_bases(program);
     if coll_obj.is_empty() {
         return HashSet::new();
     }
     let state_inits = collect_state_inits(program, &coll_obj);
     let shared = shared_writers(program, &state_inits);
-    collect_safe_pairs(program, &state_inits, &shared, &coll_obj)
+    collect_safe_pairs(program, &state_inits, &shared, &coll_obj, scope)
 }
 
 pub fn analyze_pregrow(program: &HirProgram) -> HashMap<(String, String), i64> {
@@ -201,11 +226,17 @@ fn collect_safe_pairs(
     state_inits: &HashMap<String, (String, i64)>,
     shared: &HashSet<String>,
     coll_obj: &HashSet<String>,
+    scope: ProofScope,
 ) -> HashSet<(String, String)> {
     let mut safe = HashSet::new();
     for t in txns(program) {
-        let proven = prove_txn(&t.body.statements, state_inits, shared, coll_obj);
-        insert_proven(t.name.as_str(), proven, &mut safe);
+        let proven = prove_txn(&t.body.statements, state_inits, shared, coll_obj, scope);
+        match scope {
+            ProofScope::All => insert_proven(t.name.as_str(), proven, &mut safe),
+            ProofScope::State => {
+                safe.extend(proven.into_iter().map(|(name, _)| (t.name.clone(), name)))
+            }
+        }
     }
     safe
 }
@@ -317,6 +348,7 @@ fn prove_txn(
     state_inits: &HashMap<String, (String, i64)>,
     shared: &HashSet<String>,
     coll_obj: &HashSet<String>,
+    scope: ProofScope,
 ) -> Vec<(String, String)> {
     let mut tracks = seed_tracks(state_inits, shared);
     let entry: HashMap<String, i64> = tracks.iter().map(|(k, t)| (k.clone(), t.len)).collect();
@@ -333,17 +365,31 @@ fn prove_txn(
         .collect();
     let mut out = Vec::new();
     for (name, t) in &tracks {
-        if t.known
-            && provably_safe(t, name, body, &entry)
-            && !(t.is_local && state_inits.contains_key(name))
-        {
+        if !scope.includes(t) {
+            continue;
+        }
+        if track_is_proven(t, name, body, &entry, state_inits) {
             out.push((name.clone(), t.base.clone()));
         } else {
             blocked.insert(t.base.as_str());
         }
     }
-    out.retain(|(_, base)| !blocked.contains(base.as_str()));
+    if matches!(scope, ProofScope::All) {
+        out.retain(|(_, base)| !blocked.contains(base.as_str()));
+    }
     out
+}
+
+fn track_is_proven(
+    t: &Track,
+    name: &str,
+    body: &[HirStmt],
+    entry: &HashMap<String, i64>,
+    state_inits: &HashMap<String, (String, i64)>,
+) -> bool {
+    t.known
+        && provably_safe(t, name, body, entry)
+        && !(t.is_local && state_inits.contains_key(name))
 }
 
 fn seed_tracks(

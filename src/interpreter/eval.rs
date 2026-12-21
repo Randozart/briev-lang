@@ -1572,6 +1572,11 @@ fn eval_field(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
+    if let Expr::Identifier(var) = obj {
+        if let Some(value @ Value::Product { .. }) = bindings.get(var) {
+            return eval_product_field(value, name);
+        }
+    }
     let recv = eval_expr(obj, heap, bindings, functions)?;
     let recv = unwrap_alias_value(&recv);
     if let Value::Pointer {
@@ -1584,7 +1589,7 @@ fn eval_field(
         return eval_pointer_field(name, cell, indices, len, readonly);
     }
     match recv {
-        Value::Product { fields, names } => eval_product_field(fields, names, name),
+        value @ Value::Product { .. } => eval_product_field(&value, name),
         // 2026-08-22 (Phase 7b, SPEC §9.5): instance fields — ports yield
         // their SHARED EventQ handle (the wire), slots their current value.
         Value::Instance { fields, .. } => {
@@ -1649,11 +1654,13 @@ fn eval_field(
 /// Project one field from a product value. Named products (struct literals)
 /// resolve by declared field name; unnamed products (tuple/list literals)
 /// resolve a numeric projection `.N` positionally (SPEC tuple access).
-fn eval_product_field(
-    fields: Vec<Value>,
-    names: Option<std::sync::Arc<Vec<String>>>,
-    name: &str,
-) -> Result<Value, RuntimeError> {
+fn eval_product_field(value: &Value, name: &str) -> Result<Value, RuntimeError> {
+    let Value::Product { fields, names } = value else {
+        return Err(RuntimeError::TypeError {
+            expected: format!("a field named '{}'", name),
+            found: describe_value(value),
+        });
+    };
     let index = names
         .as_ref()
         .and_then(|ns| ns.iter().position(|n| n == name))
@@ -1671,7 +1678,7 @@ fn eval_product_field(
             .ok_or_else(|| field_oob(name, fields.len())),
         None => Err(RuntimeError::TypeError {
             expected: format!("a field named '{}'", name),
-            found: describe_value(&Value::Product { fields, names }),
+            found: describe_value(value),
         }),
     }
 }
@@ -4674,6 +4681,59 @@ defn go() -> Int {
         );
         let r = eval_expr(&f, &mut heap, &mut bindings, &HashMap::new()).unwrap();
         assert_eq!(r.as_i64(), Some(36));
+    }
+
+    #[test]
+    fn test_field_access_nested_on_binding() {
+        let read = Expr::Field(
+            Box::new(Expr::Field(
+                Box::new(Expr::Identifier("p".into())),
+                "inner".into(),
+            )),
+            "age".into(),
+        );
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            "p".into(),
+            Value::named_product(
+                vec![Value::named_product(
+                    vec![Value::int(36)],
+                    vec!["age".into()],
+                )],
+                vec!["inner".into()],
+            ),
+        );
+        let r = eval_expr(&read, &mut heap, &mut bindings, &HashMap::new()).unwrap();
+        assert_eq!(r.as_i64(), Some(36));
+    }
+
+    #[test]
+    fn test_field_access_on_binding_reflects_field_mutation() {
+        let read = Expr::Field(Box::new(Expr::Identifier("p".into())), "age".into());
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            "p".into(),
+            Value::named_product(vec![Value::int(36)], vec!["age".into()]),
+        );
+        let functions = HashMap::new();
+        assert_eq!(
+            eval_expr(&read, &mut heap, &mut bindings, &functions)
+                .unwrap()
+                .as_i64(),
+            Some(36)
+        );
+        let Some(Value::Product { fields, .. }) = bindings.get_mut("p") else {
+            panic!("expected product binding");
+        };
+        fields[0] = Value::int(41);
+        assert_eq!(
+            eval_expr(&read, &mut heap, &mut bindings, &functions)
+                .unwrap()
+                .as_i64(),
+            Some(41)
+        );
     }
 
     #[test]

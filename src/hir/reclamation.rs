@@ -914,6 +914,45 @@ defn escape() -> Ptr {
     }
 
     #[test]
+    fn early_return_distinguishes_local_allocation_from_escaping_alias() {
+        // Paired lifetime-proof controls: the functions allocate and alias
+        // identically, and both return early. A scalar result keeps the
+        // allocation private. Returning the interior pointer lets it escape.
+        let plan = plan_parity(
+            r#"
+            defn local_early_return(flag: Bool) -> Int {
+                let base: Ptr = Malloc#(32);
+                let alias: Ptr = PtrAdd#(base, 8);
+                when flag {
+                    term 0;
+                };
+                Store#(alias, 5, 8);
+                term Load#(alias, 8);
+            }
+            defn escaping_alias_on_early_return(flag: Bool, fallback: Ptr) -> Ptr {
+                let base: Ptr = Malloc#(32);
+                let alias: Ptr = PtrAdd#(base, 8);
+                when flag {
+                    term alias;
+                };
+                Store#(alias, 5, 8);
+                term fallback;
+            }
+            "#,
+        );
+        assert!(plan.regions.contains("local_early_return"), "{plan:?}");
+        assert!(!plan.barriers.contains("local_early_return"), "{plan:?}");
+        assert!(
+            !plan.regions.contains("escaping_alias_on_early_return"),
+            "{plan:?}"
+        );
+        assert!(
+            plan.barriers.contains("escaping_alias_on_early_return"),
+            "{plan:?}"
+        );
+    }
+
+    #[test]
     fn plan_matches_ast_for_scalars_and_allocations() {
         plan_parity(
             "defn scalar() -> Int { let x: Int = 1; term x; };\n\

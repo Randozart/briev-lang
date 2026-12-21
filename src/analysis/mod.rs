@@ -1,5 +1,6 @@
 pub mod accel;
 pub mod address_space;
+pub mod advisories;
 pub mod allocation;
 pub mod array_regions;
 pub mod batch_shape;

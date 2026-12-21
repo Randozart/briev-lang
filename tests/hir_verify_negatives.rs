@@ -191,15 +191,27 @@ fn cast_with_bitcast_lane_is_rejected() {
 #[test]
 fn cast_with_stale_empty_via_is_rejected() {
     reject_changed_route(
-        "defn f(x: Int) -> Int64 { term x as Int64; };",
+        "defn f(x: Data) -> Int64 { term x as Int64; };",
         |via| {
-            assert!(
-                via.is_none(),
-                "expected a width refinement without a graph edge"
-            );
+            assert!(via.is_none(), "expected a verified no-route conversion");
             *via = Some(Vec::new());
         },
         "stale resolved `via`",
+    );
+}
+
+#[test]
+fn cast_with_missing_integer_refinement_via_is_rejected() {
+    reject_changed_route(
+        "defn f(x: Int) -> Int64 { term x as Int64; };",
+        |via| {
+            assert!(
+                via.as_ref().is_some_and(|path| path.is_empty()),
+                "expected a resolved empty integer route"
+            );
+            *via = None;
+        },
+        "no resolved `via`",
     );
 }
 

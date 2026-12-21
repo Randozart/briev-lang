@@ -5,7 +5,10 @@ use briev_compiler::analysis::coll_length::{
     analyze as ast_analyze, analyze_pregrow as ast_pregrow,
 };
 use briev_compiler::ast::TopLevel;
-use briev_compiler::hir::coll_length::{analyze as hir_analyze, analyze_pregrow as hir_pregrow};
+use briev_compiler::hir::coll_length::{
+    analyze as hir_analyze, analyze_pregrow as hir_pregrow,
+    analyze_state_receivers as hir_state_receivers,
+};
 use briev_compiler::hir::lower_program;
 use std::path::{Path, PathBuf};
 
@@ -365,4 +368,63 @@ node work [beginprogram][true] {
     assert_eq!(ast, hir_analyze(&lower_program(&items)), "{src}");
     assert!(ast.contains(&("work".into(), "Q".into())), "{src}");
     assert!(!ast.contains(&("work".into(), "R".into())), "{src}");
+}
+
+#[test]
+fn receiver_diagnostic_precedes_conservative_type_veto() {
+    let src = r#"
+coll obj Q { data: Ptr<Int>; };
+let good: Q = [0];
+let other: Q = [0];
+node work [beginprogram][true] {
+    ~<- good; good <- 1;
+    let alias: Q = other;
+    alias <- 1;
+    term;
+};
+"#;
+    let items = parse(src);
+    let program = lower_program(&items);
+    assert!(
+        !hir_analyze(&program).contains(&("work".into(), "Q".into())),
+        "{src}"
+    );
+    let receivers = hir_state_receivers(&program);
+    assert!(receivers.contains(&("work".into(), "good".into())), "{src}");
+    assert!(
+        !receivers.contains(&("work".into(), "other".into())),
+        "{src}"
+    );
+    assert!(
+        !receivers.contains(&("work".into(), "alias".into())),
+        "{src}"
+    );
+}
+
+#[test]
+fn receiver_diagnostic_preserves_shadowing_suppression() {
+    let src = r#"
+coll obj Q { data: Ptr<Int>; };
+let good: Q = [0];
+let other: Q = [0];
+node work [beginprogram][true] {
+    ~<- good; good <- 1;
+    other <- 1;
+    let other: Q = [0];
+    ~<- other; other <- 1;
+    term;
+};
+"#;
+    let items = parse(src);
+    let program = lower_program(&items);
+    assert!(
+        !hir_analyze(&program).contains(&("work".into(), "Q".into())),
+        "{src}"
+    );
+    let receivers = hir_state_receivers(&program);
+    assert!(receivers.contains(&("work".into(), "good".into())), "{src}");
+    assert!(
+        !receivers.contains(&("work".into(), "other".into())),
+        "{src}"
+    );
 }

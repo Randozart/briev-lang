@@ -795,6 +795,58 @@ impl CastingGraph {
 
     // ── Path Resolution ────────────────────────────────────────────────
 
+    /// Find a cast path between typed endpoints. Every route discovered by
+    /// `find_path` is preserved. Proven fixed-width scalar Int/UInt variants of
+    /// the same protocol need no semantic step: `emit_cast_steps` handles width.
+    pub fn find_typed_path(
+        &self,
+        universe: &TypeUniverse,
+        source: &Type,
+        target: &Type,
+    ) -> Option<Vec<CastStep>> {
+        let (src_cat, src_var) = self.type_to_protocol(universe, source);
+        let (dst_cat, dst_var) = self.type_to_protocol(universe, target);
+        if let Some(path) = self.find_path(&src_cat, &src_var, &dst_cat, &dst_var) {
+            return Some(path);
+        }
+        if src_cat != dst_cat || !matches!(src_cat.as_str(), "Int" | "UInt") {
+            return None;
+        }
+        // 2026-12-21: the default integer width belongs to the target.
+        // Permit an empty semantic route only for plain scalar endpoints.
+        // Applied variants may carry separate protocol bindings.
+        let cast_key = format!("Cast.{src_cat}");
+        (Self::is_scalar_cast_endpoint(universe, source, &src_var, &src_cat, &cast_key)
+            && Self::is_scalar_cast_endpoint(universe, target, &dst_var, &src_cat, &cast_key))
+        .then(Vec::new)
+    }
+
+    /// Return whether `ty` is a scalar endpoint eligible for the empty semantic
+    /// Int/UInt cast route.
+    fn is_scalar_cast_endpoint(
+        universe: &TypeUniverse,
+        ty: &Type,
+        variant: &str,
+        src_cat: &str,
+        cast_key: &str,
+    ) -> bool {
+        let Type::Custom(name) = ty else {
+            return false;
+        };
+        let Some(info) = universe.get(name) else {
+            return false;
+        };
+        let width_known = if variant.is_empty() {
+            name.as_str() == src_cat
+        } else {
+            name.as_str() == variant && info.min_bits > 0 && info.min_bits == info.max_bits
+        };
+        width_known
+            && info.fields.is_empty()
+            && info.type_params.is_empty()
+            && info.properties.contains_key(cast_key)
+    }
+
     /// Find a protocol cast path from (src_cat, src_var) to (dst_cat, dst_var).
     ///
     /// Returns the sequence of CastSteps if a path exists. For base→base
@@ -2119,6 +2171,66 @@ mod tests {
         assert!(
             rev.is_none(),
             "B → A has no edges; only A.CastTo and B.CastFrom exist"
+        );
+    }
+
+    #[test]
+    fn test_find_typed_path_width_variants() {
+        let graph = CastingGraph::new();
+        let universe = crate::type_universe::TypeUniverse::new();
+        let int32 = Type::Custom("Int32".to_string());
+        let int64 = Type::Custom("Int64".to_string());
+        assert!(
+            graph
+                .find_typed_path(&universe, &int32, &int64)
+                .is_some_and(|p| p.is_empty())
+        );
+        assert!(
+            graph
+                .find_typed_path(&universe, &int64, &int32)
+                .is_some_and(|p| p.is_empty())
+        );
+
+        assert_eq!(
+            graph.find_typed_path(&universe, &int64, &Type::int()),
+            Some(Vec::new())
+        );
+        assert_eq!(
+            graph.find_typed_path(&universe, &Type::int(), &int64),
+            Some(Vec::new())
+        );
+        let uint32 = Type::Custom("UInt32".to_string());
+        let uint64 = Type::Custom("UInt64".to_string());
+        assert!(
+            graph
+                .find_typed_path(&universe, &uint32, &uint64)
+                .is_some_and(|p| p.is_empty())
+        );
+        assert!(
+            graph
+                .find_typed_path(&universe, &uint64, &uint32)
+                .is_some_and(|p| p.is_empty())
+        );
+    }
+
+    #[test]
+    fn test_find_typed_path_rejects_unproven_and_non_scalar_variants() {
+        let graph = CastingGraph::new();
+        let universe = crate::type_universe::TypeUniverse::new();
+        let int32 = Type::Custom("Int32".to_string());
+        let unknown = Type::Applied("Int".into(), vec![Type::Custom("NoSuchWidth".into())]);
+        assert!(graph.find_typed_path(&universe, &int32, &unknown).is_none());
+        let mut universe = universe;
+        universe
+            .types
+            .get_mut("Int32")
+            .unwrap()
+            .fields
+            .push(("payload".into(), Type::int()));
+        assert!(
+            graph
+                .find_typed_path(&universe, &int32, &Type::int())
+                .is_none()
         );
     }
 

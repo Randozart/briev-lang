@@ -42,19 +42,27 @@ use crate::ast::{Statement, TopLevel};
 /// The AST result stays the fallback and the debug oracle; under the flag a
 /// fresh HIR is lowered at this exact point (the analyses run before the
 /// plugin stages, so the backend HIR cannot be reused yet).
-pub fn analyze_dual(items: &[TopLevel]) -> (Vec<String>, Vec<String>) {
+#[cfg(not(target_arch = "wasm32"))]
+fn analyze_dual_with_hir(
+    items: &[TopLevel],
+    program: Option<&crate::hir::HirProgram>,
+) -> (Vec<String>, Vec<String>) {
     let ast = analyze(items);
+    let Some(program) = program else {
+        return ast;
+    };
+    let hir = crate::hir::termination::analyze(program);
+    debug_assert_eq!(hir, ast, "HIR/AST termination drift");
+    hir
+}
+
+pub fn analyze_dual(items: &[TopLevel]) -> (Vec<String>, Vec<String>) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        if !crate::backend::hir_emit_enabled() {
-            return ast;
-        }
+    if crate::backend::hir_emit_enabled() {
         let program = crate::hir::lower_program(items);
-        let hir = crate::hir::termination::analyze(&program);
-        debug_assert_eq!(hir, ast, "HIR/AST termination drift");
-        return hir;
+        return analyze_dual_with_hir(items, Some(&program));
     }
-    ast
+    analyze(items)
 }
 
 /// Which kind of body the walker is inside — it decides what a bare `term;`
@@ -261,6 +269,16 @@ fn tail_ends_defn(expr: &crate::ast::Expr, post_vacuous: bool) -> bool {
 
 /// Everything the termination family reports: unreachable code, the bare-term
 /// guard hint, and the linear-exit totality rule.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn analyze_all_with_hir(
+    items: &[TopLevel],
+    program: Option<&crate::hir::HirProgram>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut errors, warnings) = analyze_dual_with_hir(items, program);
+    errors.extend(defn_totality_errors(items));
+    (errors, warnings)
+}
+
 pub fn analyze_all(items: &[TopLevel]) -> (Vec<String>, Vec<String>) {
     let (mut errors, warnings) = analyze_dual(items);
     errors.extend(defn_totality_errors(items));

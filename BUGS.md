@@ -1,3 +1,16 @@
+## 2026-12-21 — Partial specialization, integer routes and fixture working directories
+
+- Specializing `conv<T, U>` with only `T` bound discarded `U`. The HIR now
+  retains unbound parameters until the next substitution and reannotation.
+- Registered integer width changes could have no checked route even though
+  LLVM could convert them. The graph now records an empty semantic route
+  when both endpoints prove scalar membership of the same integer protocol.
+  The backend still converts widths. Census tests deliberately clear the
+  route to exercise missing-route diagnostics.
+- A fixture build with an explicit different working directory could use
+  the parent's dependency context. These builds now bypass cache reuse.
+  The regression test also requires an ordinary build to remain cacheable.
+
 ## 2026-12-21 — Shadowed collection, specialized cast and fixture cache
 
 - Both length analyses let a local replace a failed state track. A push to

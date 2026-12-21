@@ -490,9 +490,7 @@ fn verify_cast_path(
             Ok(())
         };
     };
-    let (sc, sv) = graph.type_to_protocol(universe, source);
-    let (dc, dv) = graph.type_to_protocol(universe, to);
-    let expected = graph.find_path(&sc, &sv, &dc, &dv);
+    let expected = graph.find_typed_path(universe, source, to);
     match (expected.as_ref(), via.as_ref()) {
         (None, None) => Ok(()),
         (Some(expected), Some(actual)) if expected == actual => Ok(()),

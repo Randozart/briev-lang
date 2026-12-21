@@ -868,6 +868,45 @@ node entry [beginprogram][true] {
     replay_native_and_wasm("second_struct_param", source, 31);
 }
 
+/// #332: unwrap a nested payload in a global initializer before firing.
+#[test]
+fn result_unwrap_during_boot_preserves_nested_seed() {
+    if !wasm_available() {
+        eprintln!("wasm32 boot gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"import "std/result.bv";
+struct Frame { seed: UInt32; };
+struct Nested { frame: Frame; };
+defn max_from_seed(seed: UInt32) -> UInt32 {
+    let result: Result<Nested, Int64> = Ok(Nested { frame: Frame { seed: seed } });
+    let nested: Nested = unwrap(result);
+    let local_seed: UInt32 = nested.frame.seed;
+    term (local_seed * (65536 as UInt32)) + local_seed;
+};
+defn widen(value: UInt32) -> Int64 {
+    term value as Int64;
+};
+defn widen_unsigned(value: UInt32) -> UInt64 { term value as UInt64; }
+defn narrow(value: Int64) -> UInt32 { term value as UInt32; }
+let done: Int = 0;
+let maximum: UInt32 = max_from_seed(65535 as UInt32);
+node entry [done == 0][done == 1] {
+    done = 1;
+    let one: UInt32 = 1;
+    let below: Int64 = widen(maximum);
+    let bound: Int64 = below + widen(one);
+    when below != (65536 as Int64) * (65536 as Int64) - (1 as Int64) { endprogram 81; };
+    when bound != (65536 as Int64) * (65536 as Int64) { endprogram 82; };
+    when bound - below != (1 as Int64) { endprogram 83; };
+    when (widen_unsigned(maximum) as Int64) != below { endprogram 84; };
+    when narrow(bound + widen(one)) != one { endprogram 85; };
+    endprogram 91;
+};
+"#;
+    replay_native_and_wasm("result_unwrap_boot_bound", source, 91);
+}
+
 /// #332: a 32-bit exclusive 2^32 bound needs widening before the add.
 #[test]
 fn uint32_exclusive_bound_widens_operands_before_add() {

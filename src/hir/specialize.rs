@@ -106,7 +106,7 @@ pub fn specialize_with_substitution(
     out.item = ids.item();
     out.node = ids.node();
     out.name = name.to_string();
-    out.type_params.clear();
+    out.type_params.retain(|p| !subst.contains_key(p));
     out.exported = false;
     out.export_symbol = None;
     out.params = c

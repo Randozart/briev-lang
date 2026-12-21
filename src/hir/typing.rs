@@ -1165,6 +1165,67 @@ mod tests {
     }
 
     #[test]
+    fn partial_explicit_specialization_defers_unbound_generic_until_reannotation() {
+        let (mut program, resolved) =
+            annotated("defn conv<T, U>(x: U) -> Float { term x as Float; };");
+        assert_eq!(resolved, 0, "generic conversion stays unresolved");
+
+        let mut ids = crate::hir::ids::IdSupply::default();
+        let mut partial_subst = std::collections::HashMap::new();
+        partial_subst.insert("T".to_string(), Type::int());
+        let conv = body_of(&program, "conv");
+        let partial = crate::hir::specialize::specialize_with_substitution(
+            conv,
+            &partial_subst,
+            "conv",
+            &std::collections::HashMap::new(),
+            &mut ids,
+        )
+        .expect("partial specialize");
+        assert_eq!(
+            partial.type_params,
+            vec!["U".to_string()],
+            "unbound generic parameter must survive partial substitution"
+        );
+        program.callables[0] = partial;
+        let resolved = annotate_types(&mut program, &TypeUniverse::new(), &CastingGraph::new());
+        assert_eq!(
+            resolved, 0,
+            "deferred route on an unbound generic must not resolve as concrete"
+        );
+
+        let mut remaining_subst = std::collections::HashMap::new();
+        remaining_subst.insert("U".to_string(), Type::int());
+        let conv = body_of(&program, "conv");
+        let full = crate::hir::specialize::specialize_with_substitution(
+            conv,
+            &remaining_subst,
+            "conv",
+            &std::collections::HashMap::new(),
+            &mut ids,
+        )
+        .expect("full specialize");
+        assert!(full.type_params.is_empty());
+        program.callables[0] = full;
+        let resolved = annotate_types(&mut program, &TypeUniverse::new(), &CastingGraph::new());
+        assert_eq!(
+            resolved, 1,
+            "full substitution must resolve on reannotation"
+        );
+        let mut routes = Vec::new();
+        crate::hir::walk::walk_program_expressions(&program, &mut |e| {
+            if let HirExprKind::Cast { via, .. } = &e.kind {
+                routes.push(via.clone());
+            }
+        });
+        assert_eq!(routes.len(), 1);
+        assert!(
+            routes[0].as_ref().is_some_and(|p| !p.is_empty()),
+            "full substitution must produce a concrete route"
+        );
+    }
+
+    #[test]
     fn bare_generic_cast_does_not_use_data_fallback() {
         let (mut program, resolved) =
             annotated("obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };");

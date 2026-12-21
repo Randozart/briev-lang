@@ -461,20 +461,20 @@ fn compile_program(
         file_path, &items, &source,
     )?;
     let strict_profile = briev_compiler::conformance::is_strict(std::path::Path::new(file_path));
-    validate_termination(&items)?;
-    // 2026-08-22 (spec-conformance plan Phase 2): identifier casing advisory
-    // (SPEC §4.1 — user-declared violations warn, never error).
-    for w in briev_compiler::analysis::casing::analyze_dual(&items) {
-        eprintln!("warning: {w}");
-    }
-    // 2026-10-16 (term-semantics plan step 7): the state-purity probe —
-    // observability as liveness. An effective-Void defn/txn whose body
-    // has no observable effect (no FFI/intrinsic call, no state write,
-    // no transitively-effectful call) is dead weight the reactor still
-    // schedules; the author almost certainly meant something else. Born
-    // composite via diagnostics::Block (what/why/fix); warn, never error.
-    for b in briev_compiler::analysis::purity::analyze_dual(&items) {
-        eprintln!("{}", b.render().trim_end());
+    {
+        let advisories = briev_compiler::analysis::advisories::Advisories::new(&items);
+        // 2026-08-22 (spec-conformance plan Phase 2): identifier casing advisory
+        // (SPEC §4.1 — user-declared violations warn, never error).
+        advisories.validate_termination_and_casing()?;
+        // 2026-10-16 (term-semantics plan step 7): the state-purity probe —
+        // observability as liveness. An effective-Void defn/txn whose body
+        // has no observable effect (no FFI/intrinsic call, no state write,
+        // no transitively-effectful call) is dead weight the reactor still
+        // schedules; the author almost certainly meant something else. Born
+        // composite via diagnostics::Block (what/why/fix); warn, never error.
+        for b in advisories.purity() {
+            eprintln!("{}", b.render().trim_end());
+        }
     }
     let write_strict_report = capture_abv.is_none();
     validate_strict_profile(file_path, &items, strict_profile, write_strict_report)?;
@@ -1518,14 +1518,7 @@ fn compile_program(
 // 2026-08-04: unreachable code after a terminating term must be diagnosed on
 // the typed AST, before the backend sees semantics the interpreter unwinds.
 fn validate_termination(items: &[TopLevel]) -> Result<(), String> {
-    let (errors, warnings) = briev_compiler::analysis::termination::analyze_all(items);
-    for warning in &warnings {
-        eprintln!("warning: {warning}");
-    }
-    if errors.is_empty() {
-        return Ok(());
-    }
-    Err(format!("termination errors:\n{}", errors.join("\n")))
+    briev_compiler::analysis::advisories::Advisories::new(items).validate_termination()
 }
 
 // 2026-08-22 (SPEC §3.2): the .s strict profile promotes representation

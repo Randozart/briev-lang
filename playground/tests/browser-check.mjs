@@ -339,6 +339,17 @@ async function main() {
     check(!(await one.locator('button[data-action="stop"]').isEnabled()), "Reset disables Stop");
     checkEqual(await two.locator(".briev-playground__output").textContent(), "two-before-reset", "Reset does not disturb the other embed");
 
+    await clickAction(one, "run");
+    await waitStatus(one, "Completed");
+    checkEqual(
+      [
+        await one.locator(".briev-playground__output").textContent(),
+        await two.locator(".briev-playground__output").textContent(),
+      ],
+      ["first\n", "two-before-reset"],
+      "Run after Reset recovers independently without disturbing the other embed",
+    );
+
     checkEqual(pageErrors, [], "no console/page errors or CSP violations on main fixture");
     await page.close();
 

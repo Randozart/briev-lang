@@ -235,3 +235,100 @@ fn check_hir_reports(off: &str, on: &str) {
         counts["unresolved"] + counts["missing"] + counts["empty"] + counts["routed"]
     );
 }
+
+fn advisory_lines(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.contains("(advisory)"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn check_with_hir_emit(input: &std::path::Path, hir_emit: &str) -> Output {
+    let repo_root = root();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+    cmd.current_dir(&repo_root)
+        .env("BRIEV_HOME", &repo_root)
+        .env("BRIEV_HIR_EMIT", hir_emit)
+        .env_remove("BRIEV_PHASE_TIMINGS")
+        .env_remove("BRIEV_CAST_CENSUS")
+        .arg("check")
+        .arg(input)
+        .arg("--stdlib-path")
+        .arg(repo_root.join("lib"));
+    cmd.output().unwrap()
+}
+
+fn build_with_hir_emit(input: &std::path::Path, out: &std::path::Path, hir_emit: &str) -> Output {
+    let repo_root = root();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+    cmd.current_dir(&repo_root)
+        .env("BRIEV_HOME", &repo_root)
+        .env("BRIEV_HIR_EMIT", hir_emit)
+        .env_remove("BRIEV_PHASE_TIMINGS")
+        .env_remove("BRIEV_CAST_CENSUS")
+        .arg("build")
+        .arg(input)
+        .arg("--llvm")
+        .arg("--verify-bodies")
+        .arg("--stdlib-path")
+        .arg(repo_root.join("lib"))
+        .arg("--out")
+        .arg(out);
+    cmd.output().unwrap()
+}
+
+#[test]
+fn advisories_match_with_hir_emit_on_and_off_for_check_and_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("advisory.bv");
+    std::fs::write(
+        &input,
+        "node BadEntry [beginprogram][true] { let x: Int = 0; endprogram (x as Float) as Int; }",
+    )
+    .unwrap();
+
+    let check_off = check_with_hir_emit(&input, "0");
+    let check_on = check_with_hir_emit(&input, "1");
+    assert!(
+        check_off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check_off.stderr)
+    );
+    assert!(
+        check_on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check_on.stderr)
+    );
+    let check_off_advisories = advisory_lines(&check_off);
+    assert!(
+        !check_off_advisories.is_empty(),
+        "fixture produced no check advisories: {}",
+        String::from_utf8_lossy(&check_off.stderr)
+    );
+    assert_eq!(check_off_advisories, advisory_lines(&check_on));
+
+    let off_dir = dir.path().join("build_off");
+    let on_dir = dir.path().join("build_on");
+    std::fs::create_dir(&off_dir).unwrap();
+    std::fs::create_dir(&on_dir).unwrap();
+    let build_off = build_with_hir_emit(&input, &off_dir, "0");
+    let build_on = build_with_hir_emit(&input, &on_dir, "1");
+    assert!(
+        build_off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build_off.stderr)
+    );
+    assert!(
+        build_on.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build_on.stderr)
+    );
+    let build_off_advisories = advisory_lines(&build_off);
+    assert!(
+        !build_off_advisories.is_empty(),
+        "fixture produced no build advisories: {}",
+        String::from_utf8_lossy(&build_off.stderr)
+    );
+    assert_eq!(build_off_advisories, advisory_lines(&build_on));
+}

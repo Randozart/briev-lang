@@ -1,5 +1,39 @@
 # Compiler correctness gates and execution evidence
 
+## Checked lowering and diagnostics (2026-12-21)
+
+At the typed pre-plugin boundary, `Advisories` borrows the items and lowers
+one HIR snapshot when HIR emission is enabled. Termination and casing share
+it in both check and build. Build also uses it for purity. The AST remains
+the fallback and debug comparison. A plugin that changes a body invalidates
+the snapshot. Revalidation creates a fresh one. This scope does not extend
+to the rest of the pipeline.
+
+Partial HIR substitution removes only bound parameters. Reannotate casts
+after substitution. The annotator, verifier and LLVM graph lookup share
+`CastingGraph::find_typed_path`. Existing routes take precedence. A missing
+route can become an empty semantic path for registered scalar endpoints in
+one signed or unsigned integer protocol with known widths, including the
+target default. LLVM still performs signed or unsigned extension or
+truncation. This rule grants no aggregate representation conversion.
+
+The HIR collection analysis can report state receiver candidates separately
+from the type-wide proof. Only the latter authorizes guard removal. A local
+alias or a shadowed name must never turn a candidate into a proof. Likewise,
+`BRIEV_RESIDENT_BLOCKERS=1` reports the first host access to each eligible
+kernel buffer in field order without changing the whole-program residency
+decision. A field without a reported blocker is insufficient to opt in.
+
+The interpreter borrows a directly bound product for field lookup and
+clones the selected value. Computed receivers and aliases still use ordinary
+evaluation. No field position survives mutation. See the [prior art
+notes](optimization-prior-art.md) for the Goose and Plush comparisons.
+
+Use `python3 scripts/gate_costs.py <manifest.json>` to sum observed command
+durations by label. Multiple inputs count repeated observations. Concurrent
+commands overlap, so the sum does not measure wall time. Failed commands
+also consume time. Inspect the gate verdict separately.
+
 **Implemented 2026-11-15:** A0's first increment. The
 [strategy](../plans/2026-11-14-production-correctness-strategy.md),
 [current-main reassessment](../plans/2026-11-15-production-correctness-reassessment.md),

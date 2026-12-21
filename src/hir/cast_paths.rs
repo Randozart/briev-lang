@@ -107,9 +107,7 @@ fn resolve_one(
     if is_parameter(source, params) || is_parameter(to, params) {
         return 0;
     }
-    let (src_cat, src_var) = graph.type_to_protocol(universe, source);
-    let (dst_cat, dst_var) = graph.type_to_protocol(universe, to);
-    match graph.find_path(&src_cat, &src_var, &dst_cat, &dst_var) {
+    match graph.find_typed_path(universe, source, to) {
         Some(path) => {
             *via = Some(path);
             1

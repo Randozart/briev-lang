@@ -14687,9 +14687,7 @@ impl LlvmBackend {
         }
         let graph = self.ctx.casting_graph.as_ref()?;
         let universe = self.ctx.type_universe.as_ref()?;
-        let (src_cat, src_var) = graph.type_to_protocol(universe, &src.ty);
-        let (dst_cat, dst_var) = graph.type_to_protocol(universe, target);
-        let path = graph.find_path(&src_cat, &src_var, &dst_cat, &dst_var);
+        let path = graph.find_typed_path(universe, &src.ty, target);
 
         match &path {
             Some(p) => self.emit_cast_steps(out, v, src, target, indent, p),

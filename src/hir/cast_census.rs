@@ -296,11 +296,17 @@ defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
 
     #[test]
     fn deferred_routes_require_generic_endpoints() {
-        let p = parse_and_annotate(
+        let mut p = parse_and_annotate(
             "obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };
              defn convert<V>(x: Int) -> V { term x as V; };
              let wide: Int64 = 10 as Int64;",
         );
+        let wide = global_cast_mut(&mut p, "wide");
+        let HirExprKind::Cast { via, .. } = &mut wide.kind else {
+            panic!("cast expected");
+        };
+        assert!(via.as_ref().is_some_and(Vec::is_empty));
+        *via = None;
         let events = cast_origin_events(&p);
         assert_eq!(events.len(), 3);
         for event in events {
@@ -370,24 +376,19 @@ defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
     }
     #[test]
     fn concrete_no_route_origins_include_graph_protocols() {
-        let (program, universe) = parse_and_annotate_with_universe(
+        let (mut program, universe) = parse_and_annotate_with_universe(
             "obj Box<K> { value: K; defn to_int() -> Int { term value as Int; }; };
              defn convert<V>(x: Int) -> V { term x as V; };
              let wide: Int64 = 10 as Int64;
              let unknown: Int = missing as Int;",
         );
         let graph = CastingGraph::new();
-        let wide = program
-            .globals
-            .iter()
-            .find(|global| global.name == "wide")
-            .expect("global wide")
-            .expr
-            .as_ref()
-            .expect("wide expression");
-        let HirExprKind::Cast { inner, to, .. } = &wide.kind else {
+        let wide = global_cast_mut(&mut program, "wide");
+        let HirExprKind::Cast { inner, to, via } = &mut wide.kind else {
             panic!("cast expected");
         };
+        assert!(via.as_ref().is_some_and(Vec::is_empty));
+        *via = None;
         let source = inner.ty.as_ref().expect("checked source");
         let (source_category, source_variant) = graph.type_to_protocol(&universe, source);
         let (target_category, target_variant) = graph.type_to_protocol(&universe, to);

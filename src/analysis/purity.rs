@@ -44,16 +44,26 @@ struct Purity {
 /// 2026-11-10 (H5 port): HIR-first surface for the compile call site. The
 /// AST result remains the fallback and the debug oracle (rendered comparison:
 /// warning order is item order).
-pub fn analyze_dual(items: &[TopLevel]) -> Vec<Block> {
+pub(crate) fn analyze_with_hir(
+    items: &[TopLevel],
+    program: Option<&crate::hir::HirProgram>,
+) -> Vec<Block> {
     let ast = analyze(items);
+    if let Some(program) = program {
+        let hir = crate::hir::purity::analyze(program);
+        let rendered = |blocks: &[Block]| blocks.iter().map(Block::render).collect::<Vec<_>>();
+        debug_assert_eq!(rendered(&hir), rendered(&ast), "HIR/AST purity drift");
+        return hir;
+    }
+    ast
+}
+
+pub fn analyze_dual(items: &[TopLevel]) -> Vec<Block> {
     if !crate::backend::hir_emit_enabled() {
-        return ast;
+        return analyze_with_hir(items, None);
     }
     let program = crate::hir::lower_program(items);
-    let hir = crate::hir::purity::analyze(&program);
-    let rendered = |blocks: &[Block]| blocks.iter().map(Block::render).collect::<Vec<_>>();
-    debug_assert_eq!(rendered(&hir), rendered(&ast), "HIR/AST purity drift");
-    hir
+    analyze_with_hir(items, Some(&program))
 }
 
 pub fn analyze(items: &[TopLevel]) -> Vec<Block> {

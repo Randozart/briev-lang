@@ -28,15 +28,25 @@ use crate::ast::TopLevel;
 /// One advisory line per violating declared name.
 /// 2026-11-10 (H5 port): HIR-first surface for the two pipeline call sites.
 /// AST result remains the fallback and the debug oracle.
-pub fn analyze_dual(items: &[TopLevel]) -> Vec<String> {
+pub(crate) fn analyze_with_hir(
+    items: &[TopLevel],
+    program: Option<&crate::hir::HirProgram>,
+) -> Vec<String> {
     let ast = analyze(items);
-    if !crate::backend::hir_emit_enabled() {
-        return ast;
+    if let Some(program) = program {
+        let hir = crate::hir::casing::analyze(program);
+        debug_assert_eq!(hir, ast, "HIR/AST casing drift");
+        return hir;
     }
-    let program = crate::hir::lower_program(items);
-    let hir = crate::hir::casing::analyze(&program);
-    debug_assert_eq!(hir, ast, "HIR/AST casing drift");
-    hir
+    ast
+}
+
+pub fn analyze_dual(items: &[TopLevel]) -> Vec<String> {
+    if crate::backend::hir_emit_enabled() {
+        let program = crate::hir::lower_program(items);
+        return analyze_with_hir(items, Some(&program));
+    }
+    analyze_with_hir(items, None)
 }
 
 pub fn analyze(items: &[TopLevel]) -> Vec<String> {

@@ -322,12 +322,16 @@ fn add_argument_inputs(args: &[&OsStr], hash: &mut blake3::Hasher) -> io::Result
 impl<'a> Cache<'a> {
     pub fn new(cmd: &Command, scratch: &'a Path, source: &'a Path) -> Option<Self> {
         let compiler = compiler_digest(Path::new(cmd.get_program()))?;
+        let cwd = std::env::current_dir().ok()?;
+        if matches!(cmd.get_current_dir(), Some(dir) if dir != cwd.as_path()) {
+            return None;
+        }
         let mut key = blake3::Hasher::new();
         key.update(compiler.as_bytes());
         let env = effective_build_env(cmd);
         let args: Vec<_> = cmd.get_args().collect();
         let env_entries: Vec<_> = env.iter().collect();
-        key.update(&serde_json::to_vec(&(std::env::current_dir().ok()?, &args, env_entries)).ok()?);
+        key.update(&serde_json::to_vec(&(cwd, &args, env_entries)).ok()?);
         add_argument_inputs(&args, &mut key).ok()?;
         add_file(&mut key, source).ok()?;
         Some(Self {
@@ -455,6 +459,20 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
+    #[test]
+    fn rejects_changed_command_cwd() {
+        let dir = tempfile::tempdir().expect("create temporary command directory");
+        let root = fs::canonicalize(dir.path()).expect("resolve absolute temporary root");
+        let compiler = root.join("compiler");
+        let source = root.join("fixture.bv");
+        fs::write(&compiler, b"compiler").expect("write fake compiler");
+        fs::write(&source, b"source").expect("write source input");
+        let mut cmd = std::process::Command::new(compiler);
+        assert!(Cache::new(&cmd, &root, &source).is_some());
+        cmd.current_dir(&root);
+        assert!(Cache::new(&cmd, &root, &source).is_none());
+    }
+
     #[test]
     fn compiler_key_tracks_changed_executable() {
         let dir = tempfile::tempdir().expect("create temporary compiler directory");

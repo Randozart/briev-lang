@@ -3176,6 +3176,25 @@ pub(crate) fn analyze_resident_safety(
     info: &ProgramInfo,
     universe: &TypeUniverse,
 ) -> ResidentVerdict {
+    let diagnostic = std::env::var("BRIEV_RESIDENT_BLOCKERS").as_deref() == Ok("1");
+    let (verdict, inventory) =
+        analyze_resident_safety_with_inventory(items, accel, info, universe, diagnostic);
+    for (field, owner) in inventory {
+        eprintln!("resident_blocker field={field:?} owner={owner:?}");
+    }
+    verdict
+}
+
+/// Diagnostic companion: returns the verdict plus the first host-side
+/// blocker for each kernel-touched array field. The verdict and its
+/// `blocker` are unchanged; the inventory is diagnostic-only.
+pub(crate) fn analyze_resident_safety_with_inventory(
+    items: &[TopLevel],
+    accel: &HashMap<String, AccelEntry>,
+    info: &ProgramInfo,
+    universe: &TypeUniverse,
+    diagnostic: bool,
+) -> (ResidentVerdict, std::collections::BTreeMap<String, String>) {
     // The arrays any eligible kernel touches — only these matter.
     let mut kernel_arrays: HashSet<String> = HashSet::new();
     for entry in accel.values() {
@@ -3192,15 +3211,27 @@ pub(crate) fn analyze_resident_safety(
         }
     }
     if kernel_arrays.is_empty() {
-        return ResidentVerdict {
-            resident_ok: false,
-            blocker: None,
-        };
+        return (
+            ResidentVerdict {
+                resident_ok: false,
+                blocker: None,
+            },
+            std::collections::BTreeMap::new(),
+        );
     }
 
     let mut blocker: Option<(String, String)> = None;
+    let mut blocker_by_field = std::collections::BTreeMap::new();
     let mut host_touch = |field: &str, ctx_name: &str, blocker: &mut Option<(String, String)>| {
-        if kernel_arrays.contains(field) && blocker.is_none() {
+        if !kernel_arrays.contains(field) {
+            return;
+        }
+        if diagnostic {
+            blocker_by_field
+                .entry(field.to_string())
+                .or_insert_with(|| ctx_name.to_string());
+        }
+        if blocker.is_none() {
             *blocker = Some((field.to_string(), ctx_name.to_string()));
         }
     };
@@ -3225,10 +3256,13 @@ pub(crate) fn analyze_resident_safety(
     }
 
     let _ = universe;
-    ResidentVerdict {
-        resident_ok: blocker.is_none(),
-        blocker,
-    }
+    (
+        ResidentVerdict {
+            resident_ok: blocker.is_none(),
+            blocker,
+        },
+        blocker_by_field,
+    )
 }
 
 /// Host-side accesses of one transaction: eligible kernels contribute their
@@ -3554,6 +3588,55 @@ mod resident_gate_tests {
         let verdict = analyze_resident_safety(&items, &accel, &info, &universe);
         assert!(!verdict.resident_ok, "second kernel's array must block");
         assert_eq!(verdict.blocker.as_ref().map(|(f, _)| f.as_str()), Some("b"));
+    }
+
+    /// Multiple kernels do not reject residency when host code only touches
+    /// fields outside their buffer union.
+    #[test]
+    fn multi_kernel_unrelated_host_access_keeps_resident_ok() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096), ("other", 4096), ("y", 64)]);
+        let accel = std::collections::HashMap::from([
+            ("first".into(), kernel_entry(&["a"], &["y"])),
+            ("second".into(), kernel_entry(&["b"], &["y"])),
+        ]);
+        let items = [make_defn("peek", &["other"])];
+        let (verdict, inventory) =
+            analyze_resident_safety_with_inventory(&items, &accel, &info, &universe, true);
+        assert!(verdict.resident_ok);
+        assert!(verdict.blocker.is_none());
+        assert!(inventory.is_empty());
+    }
+
+    /// Per-field inventory records every kernel-touched array blocked by
+    /// host code while `blocker` keeps the first host access.
+    #[test]
+    fn multi_kernel_blocker_inventory_is_per_field_and_preserves_first() {
+        let universe = crate::type_universe::TypeUniverse::new();
+        let info = build_info(&[("a", 4096), ("b", 4096), ("other", 4096), ("y", 64)]);
+        let accel = std::collections::HashMap::from([
+            ("first".into(), kernel_entry(&["a"], &["y"])),
+            ("second".into(), kernel_entry(&["b"], &["y"])),
+        ]);
+        let items = [
+            make_defn("peek_a", &["a"]),
+            make_defn("peek_b", &["b"]),
+            make_defn("peek_other", &["other"]),
+        ];
+        let (verdict, inventory) =
+            analyze_resident_safety_with_inventory(&items, &accel, &info, &universe, true);
+        assert!(!verdict.resident_ok);
+        assert_eq!(
+            verdict
+                .blocker
+                .as_ref()
+                .map(|(f, ctx)| (f.as_str(), ctx.as_str())),
+            Some(("a", "defn peek_a"))
+        );
+        assert_eq!(inventory.len(), 2);
+        assert_eq!(inventory.get("a").map(String::as_str), Some("defn peek_a"));
+        assert_eq!(inventory.get("b").map(String::as_str), Some("defn peek_b"));
+        assert!(!inventory.contains_key("other"));
     }
 
     #[test]

@@ -2090,20 +2090,14 @@ fn parse_and_check_with_abv(
             eprintln!("warning: {severity}: {message}");
         }
     }
-    // 2026-08-04: term termination diagnostics — `check` must catch
-    // unreachable code after a terminating `term <value>`/`term! <value>`
-    // exactly like `build` does, or the two paths silently diverge.
-    let (term_errors, term_warnings) = crate::analysis::termination::analyze_all(&items);
-    for w in &term_warnings {
-        eprintln!("warning: {w}");
-    }
-    if !term_errors.is_empty() {
-        return Err(format!("termination errors:\n{}", term_errors.join("\n")));
-    }
-    // 2026-08-22 (spec-conformance plan Phase 2): casing advisory — `check`
-    // reports the same advisories as `build` so the two paths never diverge.
-    for w in crate::analysis::casing::analyze_dual(&items) {
-        eprintln!("warning: {w}");
+    {
+        // 2026-08-04: term termination diagnostics — `check` must catch
+        // unreachable code after a terminating `term <value>`/`term! <value>`
+        // exactly like `build` does, or the two paths silently diverge.
+        let advisories = crate::analysis::advisories::Advisories::new(&items);
+        // 2026-08-22 (spec-conformance plan Phase 2): casing advisory — `check`
+        // reports the same advisories as `build` so the two paths never diverge.
+        advisories.validate_termination_and_casing()?;
     }
     // 2026-08-22 (Phase 9): `.s` strict gate in `check` too — acceptance
     // criteria must not diverge between check and build (2026-08-18 lesson).
