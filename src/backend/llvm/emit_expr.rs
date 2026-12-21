@@ -1360,18 +1360,9 @@ impl LlvmBackend {
                 self.emit_tuple(out, &v, &TupleElems::Hir(items), indent)
             }
             HirExprKind::Cast { inner, to, .. } => {
-                let literal = match &inner.kind {
-                    HirExprKind::Literal(HirLiteral::Float(f)) => Some(*f),
-                    HirExprKind::Unary {
-                        op: crate::ast::UnaryOpKind::Neg,
-                        inner,
-                    } => match &inner.kind {
-                        HirExprKind::Literal(HirLiteral::Float(f)) => Some(-f),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(reg) = self.emit_explicit_float_literal(out, literal, to, indent) {
+                if let Some(reg) =
+                    self.emit_numeric_literal_cast(out, ExprView::Hir(inner), to, indent)
+                {
                     return Some(reg);
                 }
                 let Some(src) = self.emit_hir_operand(out, inner, indent) else {
@@ -2950,15 +2941,9 @@ impl LlvmBackend {
             // 2026-07-30: Casting graph resolves protocol→protocol paths.
             // Falls through to LLVM coercion when no graph path exists.
             Expr::Cast(expr, target) => {
-                let literal = match expr.as_ref() {
-                    Expr::Float(f) => Some(*f),
-                    Expr::UnaryOp(crate::ast::UnaryOpKind::Neg, inner) => match inner.as_ref() {
-                        Expr::Float(f) => Some(-f),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(reg) = self.emit_explicit_float_literal(out, literal, target, indent) {
+                if let Some(reg) =
+                    self.emit_numeric_literal_cast(out, ExprView::Ast(expr), target, indent)
+                {
                     return reg;
                 }
                 let src = self.emit_expr(out, expr, indent);
@@ -14419,11 +14404,10 @@ impl LlvmBackend {
     fn emit_explicit_float_literal(
         &mut self,
         out: &mut String,
-        literal: Option<f64>,
+        literal: f64,
         target: &Type,
         indent: &str,
     ) -> Option<TypedRegister> {
-        let literal = literal?;
         let width = self.llvm_type(target);
         if !matches!(width.as_str(), "float" | "double") {
             return None;
@@ -14432,6 +14416,106 @@ impl LlvmBackend {
         let mut emitted = self.emit_float_literal_at(out, &reg, literal, &width, indent);
         emitted.ty = target.clone();
         Some(emitted)
+    }
+
+    /// One dispatch for both views. Only a literal or its direct negation
+    /// inherits the cast width. Never push it into an arithmetic operand.
+    fn emit_numeric_literal_cast(
+        &mut self,
+        out: &mut String,
+        expr: ExprView<'_>,
+        target: &Type,
+        indent: &str,
+    ) -> Option<TypedRegister> {
+        use crate::ast::UnaryOpKind::Neg;
+        use crate::hir::expr::{HirExpr, HirExprKind, HirLiteral};
+        let (leaf, negative) = match expr {
+            ExprView::Ast(Expr::UnaryOp(Neg, inner)) => (ExprView::Ast(inner), true),
+            ExprView::Hir(HirExpr {
+                kind: HirExprKind::Unary { op: Neg, inner },
+                ..
+            }) => (ExprView::Hir(inner), true),
+            _ => (expr, false),
+        };
+        match leaf {
+            ExprView::Ast(Expr::Decimal(n))
+            | ExprView::Hir(HirExpr {
+                kind: HirExprKind::Literal(HirLiteral::Int(n)),
+                ..
+            }) => {
+                let value = if negative { n.checked_neg()? } else { *n };
+                self.emit_explicit_int_literal(out, value, target, indent)
+            }
+            ExprView::Ast(Expr::Float(f))
+            | ExprView::Hir(HirExpr {
+                kind: HirExprKind::Literal(HirLiteral::Float(f)),
+                ..
+            }) => {
+                let value = if negative { -*f } else { *f };
+                self.emit_explicit_float_literal(out, value, target, indent)
+            }
+            _ => None,
+        }
+    }
+
+    fn check_integer_literal(
+        &mut self,
+        literal: crate::typechecker::DecimalValue,
+        width: u32,
+        unsigned: bool,
+    ) {
+        let domain = width.min(crate::typechecker::DecimalValue::BITS) as usize;
+        if !crate::typechecker::value_fits_width(literal, domain, unsigned) {
+            let sign = if unsigned { "unsigned" } else { "signed" };
+            self.errors.push(format!(
+                "Integer literal {literal} does not fit the {sign} {width}-bit target. Choose a wider integer type or a value in range."
+            ));
+        }
+    }
+
+    /// 2026-12-21: a direct integer literal must reach its chosen width before
+    /// LLVM can truncate it to the native word. Retire when contextual literal
+    /// typing reaches both emitters. Never bypass a protocol conversion.
+    fn emit_explicit_int_literal(
+        &mut self,
+        out: &mut String,
+        literal: crate::typechecker::DecimalValue,
+        target: &Type,
+        indent: &str,
+    ) -> Option<TypedRegister> {
+        let llvm_ty = self.llvm_type(target);
+        let width = super::int_width(&llvm_ty)?;
+        let graph = self.ctx.casting_graph.as_ref()?;
+        let universe = self.ctx.type_universe.as_ref()?;
+        let source = graph.type_to_protocol(universe, &Type::int());
+        let dest = graph.type_to_protocol(universe, target);
+        // A width refinement can be a named variant with no graph lane.
+        // Match emit_cast_path's raw width fallback only within this family.
+        let unsigned = target
+            .universe_key()
+            .and_then(|key| universe.get(key))
+            .is_some_and(|ty| ty.properties.contains_key("Cast.UInt"));
+        if source.0 != dest.0 && !unsigned {
+            return None;
+        }
+        let path = graph.find_path(&source.0, &source.1, &dest.0, &dest.1);
+        if path.as_deref().is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|step| !matches!(step.lane, crate::casting::graph::LaneKind::Bitcast))
+        }) {
+            return None;
+        }
+        self.check_integer_literal(literal, width, unsigned);
+        if crate::typechecker::value_fits_width(literal, self.ctx.int_bits as usize, false) {
+            return None;
+        }
+        let reg = self.fun.gen_reg();
+        writeln!(out, "{}{} = add {} 0, {}", indent, reg, llvm_ty, literal).ok();
+        Some(TypedRegister {
+            name: reg,
+            ty: target.clone(),
+        })
     }
 
     /// 2026-11-22 (issue #153): prime the literal width for a DIRECT float

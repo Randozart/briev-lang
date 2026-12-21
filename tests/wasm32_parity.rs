@@ -572,6 +572,33 @@ node entry [done == 0][done == 1] {
     assert_eq!(exit, 0, "statement-match tail recursion did not loop");
 }
 
+/// 2026-12-21 (#332 follow-up): widening after a native-word truncation
+/// loses the high bits. Compare with arithmetic widened before multiplication.
+#[test]
+fn webstack_int64_literals_match_widened_arithmetic() {
+    if !wasm_available() {
+        eprintln!("wasm32 literal gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"let done: Int = 0;
+defn wide() -> Int64 { term 4294967296 as Int64; };
+defn negative() -> Int64 { term (-4294967297) as Int64; };
+defn minimum() -> Int { term -2147483648; };
+defn largest() -> UInt32 { term 4294967295 as UInt32; };
+node entry [done == 0][done == 1] {
+    done = 1;
+    let expected: Int64 = (65536 as Int64) * (65536 as Int64);
+    when wide() != expected { endprogram 41; };
+    when negative() != (0 as Int64) - expected - (1 as Int64) { endprogram 42; };
+    when minimum() != -2147483647 - 1 { endprogram 43; };
+    when (largest() as Int) != -1 { endprogram 44; };
+    endprogram 7;
+};
+"#;
+    let (exit, _) = run_rbv_source("int64-literal", source);
+    assert_eq!(exit, 7, "explicit integer literal lost precision");
+}
+
 /// 2026-12-18 (GAP-08): an sret helper called inside a tail loop must use an
 /// entry-block result slot, not an in-loop `alloca` that decrements the wasm
 /// stack pointer every iteration.
@@ -747,4 +774,37 @@ node entry [done == 0][done == 1] {
 /// the emitter and the harness read in the same order.
 fn state_slots_match(expected: &[i64], actual: &[i64]) -> bool {
     expected.len() == actual.len() && expected.iter().zip(actual).all(|(e, a)| e == a)
+}
+
+#[test]
+fn webstack_rejects_out_of_domain_integer_literals() {
+    if !wasm_available() {
+        eprintln!("wasm32 literal gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    for (ty, expr, reason) in [
+        ("Int", "4294967296 as Int", "signed 32-bit"),
+        ("Int32", "(-2147483649) as Int32", "signed 32-bit"),
+        ("UInt32", "4294967296 as UInt32", "unsigned 32-bit"),
+        ("Int8", "128 as Int8", "signed 8-bit"),
+    ] {
+        let scratch = tempfile::tempdir().unwrap();
+        let fixture = scratch.path().join("outside.rbv");
+        let source = format!(
+            "defn outside() -> {ty} {{ term {expr}; }};\nlet done: Int = 0;\nnode entry [done == 0][done == 1] {{ done = 1; endprogram outside() as Int; }};"
+        );
+        std::fs::write(&fixture, source).unwrap();
+        let output = Command::new(brievc())
+            .arg("build")
+            .arg(fixture)
+            .args(["--backend", "webstack", "--out"])
+            .arg(scratch.path())
+            .output()
+            .unwrap();
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && diagnostics.contains(reason),
+            "{expr}: {diagnostics}"
+        );
+    }
 }

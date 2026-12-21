@@ -1,3 +1,12 @@
+## 2026-12-21 — explicit wide literals lost high bits on wasm32
+
+A function returning `4294967296 as Int64` returned zero. Widening happened
+after emitting an i32 immediate. Both LLVM expression paths now use the
+destination domain for direct integer width casts and diagnose overflow.
+The regression compares both signs against arithmetic widened before
+multiplication and separately checks rejected values and endpoints.
+This is independent of the hosted machine's word-size assumptions in #332.
+
 ## 2026-12-20 — pattern dispatch and unsupported register targets
 
 On wasm32, when_condition_table compared i32 scrutinees as i64. Native

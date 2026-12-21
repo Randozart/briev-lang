@@ -4804,6 +4804,14 @@ behaviour (mask or undefined, per the ISA) until their lowering carries the same
 clamp. A program that needs the total semantics on a device lane must bound the
 count with a range type, which removes the question.
 
+**Direct integer literals.** An explicit integer width on the literal chooses the
+domain before the value is stored. For example, `4294967296 as Int64`
+denotes exactly 4294967296 even on a 32-bit target. Writing
+`4294967296 as Int32` is an error. A leading minus participates in this
+check, so `(-2147483648) as Int32` fits. A cast of a computed value does
+not retroactively widen the computation. Bit-width assertions retain their
+explicit truncation semantics.
+
 **Arithmetic tier.** `MulHigh#(a, b)` / `UMulHigh#(a, b)` return the high half
 of the full-width product (signed / unsigned reading of the same bits); the
 language has no `i128`, so the high half is otherwise unreachable.

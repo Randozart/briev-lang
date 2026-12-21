@@ -4363,22 +4363,28 @@ fn f32_fits_f16(v: f32) -> bool {
     lost == 0 // the sign bit always survives the round trip
 }
 
-fn decimal_value(e: &Expr) -> Option<i64> {
+/// Parsed decimal payload shared with the emitters. Its Rust storage width
+/// is independent of the target word and of any explicit destination width.
+pub(crate) type DecimalValue = i64;
+
+fn decimal_value(e: &Expr) -> Option<DecimalValue> {
     match e {
-        Expr::Decimal(n) => i64::try_from(*n).ok(),
-        Expr::UnaryOp(UnaryOpKind::Neg, inner) => decimal_value(inner).map(|v| -v),
+        Expr::Decimal(n) => Some(*n),
+        Expr::UnaryOp(UnaryOpKind::Neg, inner) => {
+            decimal_value(inner).and_then(DecimalValue::checked_neg)
+        }
         _ => None,
     }
 }
 
 /// Value domain of a w-bit integer: [0, 2^w) unsigned, [-2^(w-1), 2^(w-1))
 /// signed.
-fn value_fits_width(v: i64, w: usize, unsigned: bool) -> bool {
+pub(crate) fn value_fits_width(v: DecimalValue, w: usize, unsigned: bool) -> bool {
     if w == 0 || w > 64 {
         return false;
     }
     if unsigned {
-        return v >= 0 && (w >= 64 || v < (1i64 << w));
+        return v >= 0 && (w >= 63 || v < (1i64 << w));
     }
     if w >= 64 {
         return true;
@@ -11377,6 +11383,16 @@ obj R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_literal_domain_boundaries() {
+        let min = Box::new(Expr::Decimal(i64::MIN));
+        assert_eq!(decimal_value(&Expr::UnaryOp(UnaryOpKind::Neg, min)), None);
+        assert!(value_fits_width(i64::MAX, 63, true));
+        assert!(!value_fits_width(-1, 63, true));
+        assert!(!value_fits_width(i64::MAX, 63, false));
+        assert!(value_fits_width(i64::MIN, 64, false));
+    }
 
     fn check(src: &str) -> Result<(), Vec<TypeError>> {
         let tokens = crate::lexer::tokenize(src).unwrap();

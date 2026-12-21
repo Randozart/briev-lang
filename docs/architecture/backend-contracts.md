@@ -534,3 +534,20 @@ owns new kernel math, and shipping unverified device codegen for ten
 instructions with no device in the working session would be exactly the
 "probably fine" the operating contract forbids. The LLVM lane is complete and
 fixture-pinned; the device lane gets an actionable diagnostic until then.
+
+## 2026-12-21 · Direct integer literals in LLVM and webstack
+
+Both expression emitters check an explicitly cast decimal literal against its
+integer domain before writing an LLVM immediate. Include a directly
+attached minus sign in the check. For a representation-only integer cast,
+resolve the destination through the casting graph and use the typechecker's
+width predicate. A named width refinement can have no registered lane.
+Preserve any conversion with actual conversion steps. Emitting first at the
+native word width and widening afterward can destroy high bits on wasm32.
+
+This check runs during emission. It does not establish a frontend proof
+for unreachable source or change evaluation of arithmetic expressions.
+Uncast native-word literals still lack this check. Migrating the wide
+constants in the standard float conversion helpers is a prerequisite for
+checking every emitted immediate on 32-bit targets.
+See the positive and negative controls in `tests/wasm32_parity.rs`.
