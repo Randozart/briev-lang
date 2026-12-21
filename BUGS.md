@@ -1,3 +1,13 @@
+## 2026-12-21 — Boolean parameters lost their sort during body verification
+
+The verifier reported an ill-sorted contract for
+`defn same(x: Bool) [x == true][term == true] -> Bool { term x; };`.
+It declared the result as Boolean but encoded the input as a 64-bit word.
+Contract checks and solver queries now share the declaration's parameter
+and result sorts. The compiler cross-checks the result against typed HIR.
+`tests/verify_report.rs` covers the example, an alias, mixed inputs,
+a false result and a result that depends on an unconstrained input.
+
 ## 2026-12-21 — HIR traversal missed casts in convergence conditions
 
 The condition `[(x as Float) > 0.0];` contained a typed operand, but

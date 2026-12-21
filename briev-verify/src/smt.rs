@@ -291,24 +291,25 @@ fn encoding_diagnostic() -> String {
 }
 
 fn query_header(names: &std::collections::BTreeSet<String>) -> String {
-    query_header_with_term_sort(names, None)
+    query_header_with_sorts(names, encoding::BodySorts::default())
 }
 
-/// Query header with an explicit sort for `term` (2026-11-15 phase 1b).
-fn query_header_with_term_sort(
+/// Query header sorted from original names before SMT symbol encoding.
+fn query_header_with_sorts(
     names: &std::collections::BTreeSet<String>,
-    term_sort: Option<encoding::Sort>,
+    sorts: encoding::BodySorts<'_>,
 ) -> String {
     let mut query = "(set-option :produce-models true)\n(set-logic QF_BV)\n".to_string();
-    let symbols: std::collections::BTreeSet<_> =
-        names.iter().map(|name| sanitize_name(name)).collect();
-    let term_sym = symbols::encode("term");
-    for symbol in symbols {
-        let sort = if symbol == term_sym && term_sort == Some(encoding::Sort::Boolean) {
-            "Bool"
-        } else {
-            "(_ BitVec 64)"
+    let mut symbols: std::collections::BTreeMap<String, &'static str> =
+        std::collections::BTreeMap::new();
+    for name in names {
+        let sort = match sorts.sort(name) {
+            encoding::Sort::Boolean => "Bool",
+            encoding::Sort::Word => "(_ BitVec 64)",
         };
+        symbols.entry(sanitize_name(name)).or_insert(sort);
+    }
+    for (symbol, sort) in symbols {
         query.push_str(&format!("(declare-const {symbol} {sort})\n"));
     }
     query
@@ -388,6 +389,22 @@ pub fn build_vc_query_with_term_sort(
     post: &Expr,
     term_sort: Option<encoding::Sort>,
 ) -> String {
+    build_vc_query_with_sorts(
+        facts,
+        post,
+        encoding::BodySorts {
+            term: term_sort,
+            bool_params: &[],
+        },
+    )
+}
+
+/// Build a verification-condition query with per-body parameter sorts.
+pub(crate) fn build_vc_query_with_sorts(
+    facts: &[Expr],
+    post: &Expr,
+    sorts: encoding::BodySorts<'_>,
+) -> String {
     // Sorted so the emitted query is byte-identical across processes.
     let mut free = std::collections::BTreeSet::new();
     for fact in facts {
@@ -397,18 +414,17 @@ pub fn build_vc_query_with_term_sort(
     collect_free_idents(post, &mut free);
     collect_length_symbols(post, &mut free);
 
-    let Some(goal) = encoding::expect_with_term_sort(post, encoding::Sort::Boolean, term_sort)
-    else {
+    let Some(goal) = encoding::expect_with_sorts(post, encoding::Sort::Boolean, sorts) else {
         return encoding_diagnostic();
     };
     let Some(encoded_facts): Option<Vec<String>> = facts
         .iter()
-        .map(|fact| encoding::expect_with_term_sort(fact, encoding::Sort::Boolean, term_sort))
+        .map(|fact| encoding::expect_with_sorts(fact, encoding::Sort::Boolean, sorts))
         .collect()
     else {
         return encoding_diagnostic();
     };
-    let mut q = query_header_with_term_sort(&free, term_sort);
+    let mut q = query_header_with_sorts(&free, sorts);
 
     // Assumptions first, then the negated goal.
     for fact in encoded_facts {
@@ -422,6 +438,51 @@ pub fn build_vc_query_with_term_sort(
     q.push_str("(check-sat)\n");
     q.push_str("(get-model)\n");
     q
+}
+
+#[cfg(test)]
+mod body_sort_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn query_header_uses_original_names_for_mixed_sorts() {
+        let names: BTreeSet<String> = ["term", "flag", "x"]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        let bool_params = ["flag".to_owned()];
+        let sorts = encoding::BodySorts {
+            term: Some(encoding::Sort::Boolean),
+            bool_params: &bool_params,
+        };
+        let query = query_header_with_sorts(&names, sorts);
+        let expected = [
+            "(set-option :produce-models true)\n(set-logic QF_BV)\n".to_owned(),
+            format!("(declare-const {} Bool)\n", sanitize_name("flag")),
+            format!("(declare-const {} Bool)\n", sanitize_name("term")),
+            format!("(declare-const {} (_ BitVec 64))\n", sanitize_name("x")),
+        ]
+        .concat();
+        assert_eq!(query, expected);
+    }
+
+    #[test]
+    fn vc_query_threads_bool_params_and_rejects_ill_sorted_words() {
+        let bool_params = ["flag".to_owned()];
+        let sorts = encoding::BodySorts {
+            term: Some(encoding::Sort::Boolean),
+            bool_params: &bool_params,
+        };
+        let fact = Expr::Identifier("flag".to_owned());
+        let post = Expr::Identifier("term".to_owned());
+        let query = build_vc_query_with_sorts(&[fact], &post, sorts);
+        assert!(query.contains(&format!("(declare-const {} Bool)", sanitize_name("flag"))));
+        assert!(query.contains(&format!("(declare-const {} Bool)", sanitize_name("term"))));
+        assert!(query.contains("(check-sat)\n(get-model)\n"));
+        let bad = build_vc_query_with_sorts(&[Expr::Identifier("x".to_owned())], &post, sorts);
+        assert_eq!(bad, encoding_diagnostic());
+    }
 }
 
 /// Collect the free identifiers an expression mentions (sorted, deterministic).
@@ -529,24 +590,21 @@ pub fn try_encode_word_for_proof(expr: &Expr) -> Option<String> {
 }
 
 pub(crate) fn supported_boolean(expr: &Expr) -> bool {
-    supported_boolean_with_term_sort(expr, None)
+    supported_boolean_with_sorts(expr, encoding::BodySorts::default())
 }
 
-/// 2026-11-15 (phase 1b): `supported_boolean` with an explicit sort for
-/// `term`. Bool-typed defns pass `Some(Sort::Boolean)` so postconditions
-/// like `term == (x == 0)` encode as Bool == Bool. Int-typed defns pass
-/// `None` (the word model).
-pub(crate) fn supported_boolean_with_term_sort(
-    expr: &Expr,
-    term_sort: Option<encoding::Sort>,
-) -> bool {
-    encoding::expect_with_term_sort(expr, encoding::Sort::Boolean, term_sort).is_some()
+/// Check a Boolean expression using the body's parameter and `term` sorts.
+pub(crate) fn supported_boolean_with_sorts(expr: &Expr, sorts: encoding::BodySorts<'_>) -> bool {
+    encoding::expect_with_sorts(expr, encoding::Sort::Boolean, sorts).is_some()
 }
 
 /// Fast word-model postconditions may contain directly tracked fields; this
 /// preserves their structural proofs without pretending to encode them in SMT.
-pub(crate) fn supported_word_postcondition(expr: &Expr) -> bool {
-    encoding::postcondition_sort(expr) == Some(encoding::Sort::Boolean)
+pub(crate) fn supported_word_postcondition_with_sorts(
+    expr: &Expr,
+    sorts: encoding::BodySorts<'_>,
+) -> bool {
+    encoding::postcondition_sort_with_sorts(expr, sorts) == Some(encoding::Sort::Boolean)
 }
 
 /// 2026-07-23: Quick check if z3 is on PATH by spawning with --version.

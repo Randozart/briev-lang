@@ -281,3 +281,48 @@ fn caller_verdict_tracks_the_current_callee_contract() {
         }
     }
 }
+
+#[test]
+fn boolean_parameters_and_results_share_the_declared_sort() {
+    for (source, bucket) in [
+        (
+            "defn same(x: Bool) [true][term == x] -> Bool { term x; };",
+            "proven",
+        ),
+        (
+            "defn same(x: Bool) [x == true][term == true] -> Bool { term x; };",
+            "proven",
+        ),
+        (
+            "type Flag: Bool { }; defn same(x: Flag) [true][term == x] -> Flag { term x; };",
+            "proven",
+        ),
+        (
+            "defn same(x: Bool, n: Int) [x == true][term == n] -> Int { term n; };",
+            "proven",
+        ),
+        (
+            "defn same(x: Bool) [true][term == true] -> Bool { term false; };",
+            "violated",
+        ),
+        (
+            "defn same(x: Bool) [true][term == true] -> Bool { term x; };",
+            "unproven",
+        ),
+    ] {
+        let (code, report) = run(source);
+        let value: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let outcomes: Vec<_> = ["proven", "violated", "unproven", "skipped"]
+            .into_iter()
+            .filter(|key| {
+                value[key]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["name"] == "same")
+            })
+            .collect();
+        assert_eq!(outcomes, [bucket], "{source}");
+        assert_eq!(code != 0, bucket == "violated", "{source}");
+    }
+}

@@ -185,11 +185,36 @@ pub fn verify_checked_bodies_in_universe(
 ) -> Result<BodyReport, String> {
     let (program, origins) = crate::hir::lower::lower_checked_with_origins(items, universe)?;
     let model = BodyTypeModel::new(items, universe, int_bits);
-    Ok(verify_bodies_with_gate_facts(
+    Ok(verify_bodies_with_checked_outputs(
         items,
         &|ty| model.resolve(ty),
         &|index: usize| item_has_source_gate(&program, &origins, index),
+        &|index: usize| item_checked_output(&program, &origins, &model, index),
     ))
+}
+
+fn item_checked_output(
+    program: &crate::hir::program::HirProgram,
+    origins: &[std::ops::Range<usize>],
+    model: &BodyTypeModel<'_>,
+    item: usize,
+) -> Option<ScalarModel> {
+    let callables = program.callables.get(origins.get(item)?.clone())?;
+    if callables.len() != 1 {
+        return None;
+    }
+    let callable = &callables[0];
+    if !matches!(
+        callable.kind,
+        crate::hir::HirCallableKind::Defn | crate::hir::HirCallableKind::Transaction
+    ) {
+        return None;
+    }
+    let output = callable.outputs.as_ref()?;
+    let crate::hir::program::HirOutput::Single(ty) = output else {
+        return None;
+    };
+    Some(model.resolve(ty))
 }
 
 fn item_has_source_gate(
@@ -246,12 +271,17 @@ mod tests {
     /// Parse one defn through the real frontend so the AST shapes stay
     /// honest (no hand-rolled Definition construction to drift).
     fn parse_defn(src: &str) -> TopLevel {
-        let (items, _universe) =
+        parse_defn_with_universe(src).0
+    }
+
+    fn parse_defn_with_universe(src: &str) -> (TopLevel, TypeUniverse) {
+        let (items, universe) =
             crate::library::parse_and_check("<test>", src).expect("parse_and_check");
-        items
+        let defn = items
             .into_iter()
             .find(|i| matches!(i, TopLevel::Definition(_)))
-            .expect("expected a Definition top-level")
+            .expect("expected a Definition top-level");
+        (defn, universe)
     }
 
     fn parse_raw_items(src: &str) -> Vec<TopLevel> {
@@ -261,6 +291,56 @@ mod tests {
             .expect("parse")
     }
 
+    fn verify_with_checked_output(
+        items: &[TopLevel],
+        universe: &TypeUniverse,
+        checked: ScalarModel,
+    ) -> BodyReport {
+        let model = BodyTypeModel::new(items, universe, 64);
+        verify_bodies_with_checked_outputs(items, &|ty| model.resolve(ty), &|_| false, &|_| {
+            Some(checked)
+        })
+    }
+
+    #[test]
+    fn checked_output_mismatch_never_proves() {
+        let (d, universe) = parse_defn_with_universe(
+            "defn f(a: Int) [a >= 0][term == a + 1] -> Int { term a + 1; };",
+        );
+        let items = vec![d];
+        let matched =
+            verify_with_checked_output(&items, &universe, ScalarModel::SignedWord { bits: 64 });
+        assert_eq!(matched.proven.len(), 1, "matching control did not prove");
+        assert!(
+            matched.skipped.is_empty(),
+            "matching control skipped: {:?}",
+            matched.skipped
+        );
+
+        let mismatched = verify_with_checked_output(&items, &universe, ScalarModel::Bool);
+        assert!(
+            mismatched.proven.is_empty(),
+            "mismatched model proved a body"
+        );
+        assert!(
+            mismatched
+                .skipped
+                .iter()
+                .any(|why| why.contains("checked output model")),
+            "{:?}",
+            mismatched.skipped
+        );
+    }
+
+    #[test]
+    fn checked_output_mismatch_preserves_a_violation() {
+        let (d, universe) =
+            parse_defn_with_universe("defn f(a: Int) [true][term == 0] -> Int { term 5; };");
+        let report = verify_with_checked_output(&[d], &universe, ScalarModel::Bool);
+        assert!(report.proven.is_empty());
+        assert_eq!(report.violated.len(), 1);
+    }
+
     #[test]
     fn correct_body_holds() {
         let d = parse_defn("defn f(a: Int) [a >= 0][term == a + 1] -> Int { term a + 1; };");
@@ -268,6 +348,30 @@ mod tests {
         assert!(r.violated.is_empty(), "violated: {:?}", r.violated);
         assert!(r.unproven.is_empty(), "unproven: {:?}", r.unproven);
         assert_eq!(r.proven.len(), 1);
+    }
+
+    #[test]
+    fn checked_outputs_follow_origins_for_same_names() {
+        let items = parse_raw_items(
+            "txn same(i: Int) [i >= 0][i >= 0] -> Int { term i; }; txn same(i: Int) [i >= 0][i >= 0] -> Bool { term i == 0; };",
+        );
+        let universe = TypeUniverse::new();
+        let (program, origins) =
+            crate::hir::lower::lower_checked_with_origins(&items, &universe).unwrap();
+        let model = BodyTypeModel::new(&items, &universe, 64);
+        assert_eq!(origins.len(), 2);
+        assert_eq!(
+            program.callables[origins[0].start].name,
+            program.callables[origins[1].start].name
+        );
+        assert_eq!(
+            item_checked_output(&program, &origins, &model, 0),
+            Some(ScalarModel::SignedWord { bits: 64 })
+        );
+        assert_eq!(
+            item_checked_output(&program, &origins, &model, 1),
+            Some(ScalarModel::Bool)
+        );
     }
 
     #[test]

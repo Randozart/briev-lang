@@ -591,6 +591,20 @@ pub fn verify_bodies_with_gate_facts(
     resolve: &crate::domain::TypeResolver<'_>,
     has_checked_gate: &dyn Fn(usize) -> bool,
 ) -> BodyReport {
+    verify_bodies_with_checked_outputs(items, resolve, has_checked_gate, &|_| None)
+}
+
+/// Verify source declarations with compiler-resolved scalar semantics, a
+/// caller-supplied source convergence-gate veto, and independently checked
+/// output models. `checked_output` receives the original top-level item index.
+/// A `Some` model must agree with the resolved AST output; a mismatch is
+/// prevented from proving the body, while source violations remain visible.
+pub fn verify_bodies_with_checked_outputs(
+    items: &[TopLevel],
+    resolve: &crate::domain::TypeResolver<'_>,
+    has_checked_gate: &dyn Fn(usize) -> bool,
+    checked_output: &dyn Fn(usize) -> Option<crate::domain::ScalarModel>,
+) -> BodyReport {
     let mut report = BodyReport::default();
     let globals = crate::domain::global_names(items);
     // C3: value summaries let a body be proved through the helpers it calls.
@@ -646,22 +660,21 @@ pub fn verify_bodies_with_gate_facts(
         // Hoare obligations, not as one straight-line body. Each obligation is
         // loop-free, so the ordinary path walk discharges it.
         // 2026-11-15 (phase 1b): Bool-typed defns declare `term` as `Bool` in
-        // the SMT query. `term_is_bool` reads the declared return type once.
-        let term_sort = if term_is_bool(item) {
-            Some(crate::smt::encoding::Sort::Boolean)
-        } else {
-            None
-        };
+        // the SMT query. Resolve the AST output rather than matching a type name.
+        let (ast_output, bool_params) = signature_models(item, resolve);
         let context = BodyContext {
             item,
             name,
             contract,
             body,
             sums: &sums,
-            term_sort,
+            sorts: crate::smt::encoding::BodySorts {
+                term: None,
+                bool_params: &bool_params,
+            },
             source_has_gate,
         };
-        verify_with_loop_fallback(&mut report, &context);
+        verify_signature(&mut report, context, ast_output, checked_output(item_index));
     }
     // Emit Z3 escalation histogram when profiling is active.
     // This fires once per top-level verify_bodies_with_types call — callers can
@@ -709,8 +722,32 @@ struct BodyContext<'a> {
     contract: &'a Contract,
     body: &'a [Statement],
     sums: &'a HashMap<String, Summary>,
-    term_sort: Option<crate::smt::encoding::Sort>,
+    sorts: crate::smt::encoding::BodySorts<'a>,
     source_has_gate: bool,
+}
+
+/// 2026-12-21: a conflicting result model cannot license a proof. Replay
+/// under the source signature so a known violation still fails the build.
+fn verify_signature(
+    report: &mut BodyReport,
+    mut ctx: BodyContext<'_>,
+    source: Option<crate::domain::ScalarModel>,
+    checked: Option<crate::domain::ScalarModel>,
+) {
+    let mismatch = checked.is_some() && checked != source;
+    let model = if mismatch { source } else { checked.or(source) };
+    ctx.sorts.term = (model == Some(crate::domain::ScalarModel::Bool))
+        .then_some(crate::smt::encoding::Sort::Boolean);
+    if !mismatch {
+        return verify_with_loop_fallback(report, &ctx);
+    }
+    let mut replay = BodyReport::default();
+    verify_with_loop_fallback(&mut replay, &ctx);
+    report.violated.extend(replay.violated);
+    report.skipped.push(format!(
+        "{}: checked output model disagrees with the resolved AST output",
+        ctx.name
+    ));
 }
 
 /// Verify generated loop obligations when present; otherwise run the ordinary
@@ -720,14 +757,14 @@ fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
         .or_else(|| inferred_loop_obligations(ctx.name, ctx.contract, ctx.body))
         .or_else(|| convergent_obligations(ctx.item, ctx.name, ctx.contract, ctx.body));
     if let Some(obligations) = obligations {
-        verify_obligations(report, obligations, ctx.sums, ctx.term_sort);
+        verify_obligations(report, obligations, ctx.sums, ctx.sorts);
         return;
     }
     let outcome = verify_body(
         (&ctx.contract.pre_condition, &ctx.contract.post_condition),
         ctx.body,
         ctx.sums,
-        ctx.term_sort,
+        ctx.sorts,
     );
     if !is_unannotated_callable_txn(ctx.item) {
         record_verified(report, ctx.name, outcome);
@@ -759,7 +796,7 @@ fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
                 ctx.body,
                 ctx.sums,
             ) {
-                verify_obligations(report, obligations, ctx.sums, ctx.term_sort);
+                verify_obligations(report, obligations, ctx.sums, ctx.sorts);
             } else {
                 // The one-pass walk is sound when it succeeds (the loop exits
                 // after one pass), but an Undecided result does not mean the
@@ -782,10 +819,10 @@ fn verify_obligations(
     report: &mut BodyReport,
     obligations: Vec<(String, Expr, Expr, Vec<Statement>)>,
     sums: &HashMap<String, Summary>,
-    term_sort: Option<crate::smt::encoding::Sort>,
+    sorts: crate::smt::encoding::BodySorts<'_>,
 ) {
     for (obligation, pre, post, obligation_body) in obligations {
-        let outcome = verify_body((&pre, &post), &obligation_body, sums, term_sort);
+        let outcome = verify_body((&pre, &post), &obligation_body, sums, sorts);
         record_verified(report, &obligation, outcome);
     }
 }
@@ -822,7 +859,7 @@ fn verify_body(
     contract: (&Expr, &Expr),
     body: &[Statement],
     sums: &HashMap<String, Summary>,
-    term_sort: Option<crate::smt::encoding::Sort>,
+    sorts: crate::smt::encoding::BodySorts<'_>,
 ) -> VerifiedBody {
     let reason = unsupported_reason(body, sums)
         .or_else(|| crate::domain::unsupported_expression(contract.0))
@@ -835,14 +872,8 @@ fn verify_body(
     // `term == (n >= 10)` encodes as Bool == Bool). Int-typed defns keep the
     // word-model gate. Both gates encode to the same SMT-LIB Boolean sort;
     // the difference is only which operand sorts the encoder admits.
-    // 2026-11-15 (phase 1b): Bool-typed defns skip the gate entirely — the
-    // SMT encoding with `term_sort=Some(Boolean)` is the authoritative sort
-    // check (it encodes `term` as `Bool` and `==`/`!=`/`and`/`or`/`not` on
-    // Bool operands produce Boolean terms). The gate is only meaningful for
-    // word-model contracts, where it distinguishes BitVec encodings from
-    // unsupported syntax. Skipping it for Bool defns avoids a false reject
-    // when the standalone API (no type universe) cannot resolve Bool's
-    // protocol category, leaving the SMT encoder to decide.
+    // 2026-12-21: the preflight and solver must share parameter sorts too.
+    // Skipping preflight for Bool would allow ill-sorted symbolic proofs.
     // 2026-11-15 (phase 1b): the PRECONDITION is gated with the term-sort
     // aware encoder (a Bool defn's `[pre]` may mention `term` as Bool);
     // the POSTCONDITION keeps `supported_word_postcondition` for the word
@@ -850,12 +881,12 @@ fn verify_body(
     // `expect` encoder rejects. For Bool defns the postcondition is gated
     // with the term-sort aware encoder instead, since `term` is declared
     // `Bool` and comparisons like `term == (x == 0)` encode as Bool == Bool.
-    let pre_ok = crate::smt::supported_boolean_with_term_sort(contract.0, term_sort);
-    let post_ok = match term_sort {
+    let pre_ok = crate::smt::supported_boolean_with_sorts(contract.0, sorts);
+    let post_ok = match sorts.term {
         Some(crate::smt::encoding::Sort::Boolean) => {
-            crate::smt::supported_boolean_with_term_sort(contract.1, term_sort)
+            crate::smt::supported_boolean_with_sorts(contract.1, sorts)
         }
-        _ => crate::smt::supported_word_postcondition(contract.1),
+        _ => crate::smt::supported_word_postcondition_with_sorts(contract.1, sorts),
     };
     if !pre_ok || !post_ok {
         return VerifiedBody::UnsortedContract;
@@ -864,7 +895,7 @@ fn verify_body(
     let Ok(flattened) = inline_body(body, sums) else {
         return VerifiedBody::Skipped("a call could not be inlined".to_string());
     };
-    match verify_one_with_term_sort(contract.0, contract.1, &flattened, term_sort) {
+    match verify_one_with_sorts(contract.0, contract.1, &flattened, sorts) {
         BodyOutcome::Proven => VerifiedBody::Proven,
         BodyOutcome::Unproven(why) => VerifiedBody::Undecided(why),
         BodyOutcome::Violated(why) => VerifiedBody::Violated(why),
@@ -1577,28 +1608,29 @@ fn normalize_match_body_casts(body: &Expr, types: &HashMap<String, Type>) -> Exp
     }
 }
 
-/// Whether the item's declared return type is Bool, so the SMT query can
-/// declare `term` as `Bool` (2026-11-15 phase 1b).
-///
-/// Only `-> Bool` admits the Bool sort. Structured results (tuples,
-/// unions, arrays) have no single `term` projection, and Int is the word
-/// model. Returning false for everything else keeps Int defns on the
-/// `(_ BitVec 64)` path they have always used.
-fn term_is_bool(item: &TopLevel) -> bool {
-    let item = match item {
-        TopLevel::Export(e) => e.inner.as_ref(),
-        TopLevel::SyncGroup { item, .. } => item.as_ref(),
-        other => other,
+/// Resolve only signature bindings, before any body-local shadowing. Structured
+/// outputs have no single term projection and retain the word-model gate.
+fn signature_models(
+    item: &TopLevel,
+    resolve: &crate::domain::TypeResolver<'_>,
+) -> (Option<crate::domain::ScalarModel>, Vec<String>) {
+    let (output, params) = match item {
+        TopLevel::Export(e) => return signature_models(&e.inner, resolve),
+        TopLevel::SyncGroup { item, .. } => return signature_models(item, resolve),
+        TopLevel::Definition(d) => (&d.output_type, &d.parameters),
+        TopLevel::Transaction(t) => (&t.output_type, &t.parameters),
+        _ => return (None, Vec::new()),
     };
-    let output = match item {
-        TopLevel::Definition(d) => d.output_type.as_ref(),
-        TopLevel::Transaction(t) => t.output_type.as_ref(),
+    let model = match output {
+        Some(OutputType::Single(ty)) => Some(resolve(ty)),
         _ => None,
     };
-    matches!(
-        output,
-        Some(OutputType::Single(Type::Custom(name))) if name == "Bool"
-    )
+    let bool_params = params
+        .iter()
+        .filter(|(_, ty)| resolve(ty) == crate::domain::ScalarModel::Bool)
+        .map(|(name, _)| name.clone())
+        .collect();
+    (model, bool_params)
 }
 
 /// Whether an expression is the literal `true` (nothing to prove).
@@ -1642,18 +1674,18 @@ fn pin_points(state: &mut SymbolicState, fact: &Expr) {
 }
 
 fn verify_one(pre: &Expr, post: &Expr, body: &[Statement]) -> BodyOutcome {
-    verify_one_with_term_sort(pre, post, body, None)
+    verify_one_with_sorts(pre, post, body, Default::default())
 }
 
 /// 2026-11-15 (plan 2026-11-15-value-summaries.md phase 1b): verify with an
 /// explicit sort for `term`. Bool-typed defns pass `Some(Sort::Boolean)` so
 /// the SMT query declares `term` as `Bool` and postconditions like
 /// `term == (x > 5)` are well-sorted. Int-typed defns pass `None`.
-fn verify_one_with_term_sort(
+fn verify_one_with_sorts(
     pre: &Expr,
     post: &Expr,
     body: &[Statement],
-    term_sort: Option<crate::smt::encoding::Sort>,
+    sorts: crate::smt::encoding::BodySorts<'_>,
 ) -> BodyOutcome {
     let mut initial = SymbolicState::new(pre);
     pin_points(&mut initial, pre);
@@ -1679,7 +1711,7 @@ fn verify_one_with_term_sort(
                 // C4: escalate an inconclusive symbolic verdict to the solver
                 // before reporting "could not prove". Only a real `Sat` becomes
                 // a violation; every other answer stays honest and undecided.
-                let smt_result = smt_discharge(post, state, term_sort);
+                let smt_result = smt_discharge(post, state, sorts);
                 z3_profile_record!(post, smt_result);
                 match smt_result {
                     Some(ProofVerdict::Violated) => {
@@ -1780,7 +1812,7 @@ fn path_feasible(state: &SymbolicState) -> Option<bool> {
 fn smt_discharge(
     post: &Expr,
     state: &SymbolicState,
-    term_sort: Option<crate::smt::encoding::Sort>,
+    sorts: crate::smt::encoding::BodySorts<'_>,
 ) -> Option<ProofVerdict> {
     if !crate::smt::is_z3_available() {
         return None;
@@ -1820,7 +1852,7 @@ fn smt_discharge(
         eprintln!("[vc] facts={facts:?}");
         eprintln!("[vc] goal={goal:?}");
     }
-    let query = crate::smt::build_vc_query_with_term_sort(&facts, &goal, term_sort);
+    let query = crate::smt::build_vc_query_with_sorts(&facts, &goal, sorts);
     if std::env::var_os("BRIEV_DIAG_VC").is_some() {
         eprintln!("[vc] query=\n{query}");
     }

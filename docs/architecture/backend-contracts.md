@@ -604,6 +604,20 @@ standalone verifier's AST check. Both checks precede the introduction of
 synthetic assumptions for calls. The prover still constructs its arithmetic
 and contract obligations from the AST.
 
+The second fact is the scalar model of a single declared result. The
+compiler takes it from the declaration's checked HIR range when that
+range identifies exactly one definition or transaction with a single
+output. The verifier resolves the source signature independently. A
+disagreement blocks proof credit and triggers a source-only check for
+violations. Absent a checked model, standalone and structured-result
+verification keep the source rules.
+
+Boolean input parameters come from the resolved declaration signature.
+The verifier uses the same sorts for contract admission, loop obligations,
+symbolic discharge and SMT declarations. Body-local bindings cannot
+reclassify a parameter. A proof sort describes a logical value and places
+no requirement on native storage.
+
 ### Opt-in measurements
 
 - `BRIEV_PHASE_TIMINGS=1` adds `hir_timings` lines on stderr. The proof and
@@ -617,6 +631,13 @@ and contract obligations from the AST.
   operand syntax. The traversal includes callable contracts and bodies,
   globals, constants and initializers. Counts describe the expanded HIR
   presented for analysis. They do not measure backend consumption.
+- `BRIEV_CAST_ORIGINS=1` independently writes one JSON line to stderr for
+  each unresolved operand or missing route. Look for the label
+  `checked_cast_origin`. Use the callable ID or named root kind and index
+  together with the zero-based expression ordinal within that declaration.
+  The ordinal counts every visited expression, including the contract.
+  IDs and ordinals belong to one lowering. A span, when available, locates
+  the declaration. No expression-level source location is implied.
 - The ignored library test `measure_named_field_index_lookup_vs_receiver_eval`
   alternates the order of index lookup and full expression evaluation.
   It checks the results before timing and makes no speed assertion.

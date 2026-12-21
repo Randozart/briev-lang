@@ -70,19 +70,77 @@ fn cast_census(program: &HirProgram) -> CastCensus {
 
 /// Emit the cast census line when `BRIEV_CAST_CENSUS=1`.
 pub fn report_if_requested(program: &HirProgram) {
-    match std::env::var("BRIEV_CAST_CENSUS") {
-        Ok(value) if value == "1" => {}
-        _ => return,
+    if std::env::var("BRIEV_CAST_CENSUS").as_deref() == Ok("1") {
+        let census = cast_census(program);
+        let mut line = format!(
+            "checked_casts total={} unresolved={} missing={} empty={} routed={}",
+            census.total, census.unresolved, census.missing, census.empty, census.routed
+        );
+        for (kind, count) in census.unresolved_kinds {
+            line.push_str(&format!(" unresolved_{kind}={count}"));
+        }
+        eprintln!("{line}");
     }
-    let census = cast_census(program);
-    let mut line = format!(
-        "checked_casts total={} unresolved={} missing={} empty={} routed={}",
-        census.total, census.unresolved, census.missing, census.empty, census.routed
-    );
-    for (kind, count) in census.unresolved_kinds {
-        line.push_str(&format!(" unresolved_{kind}={count}"));
+    if std::env::var("BRIEV_CAST_ORIGINS").as_deref() == Ok("1") {
+        for event in cast_origin_events(program) {
+            eprintln!("{event}");
+        }
     }
-    eprintln!("{line}");
+}
+
+fn cast_origin_events(program: &HirProgram) -> Vec<serde_json::Value> {
+    let mut events = Vec::new();
+    super::walk::walk_program_expressions_with_origins(program, &mut |origin, ordinal, expr| {
+        let HirExprKind::Cast { inner, to, via } = &expr.kind else {
+            return;
+        };
+        let kind = if inner.ty.is_none() {
+            "unresolved_operand"
+        } else if via.is_none() {
+            "no_route"
+        } else {
+            return;
+        };
+        let (identifier, callee) = match &inner.kind {
+            HirExprKind::Identifier(name) => (Some(name.as_str()), None),
+            HirExprKind::Call { callee, .. } => (None, Some(callee.as_str())),
+            HirExprKind::MethodCall { name, .. } => (None, Some(name.as_str())),
+            _ => (None, None),
+        };
+        events.push(serde_json::json!({
+            "label": "checked_cast_origin",
+            "root": origin_root_json(origin),
+            "kind": kind,
+            "operand": operand_bucket(&inner.kind),
+            "ordinal": ordinal,
+            "source_type": inner.ty.as_ref().map(|ty| format!("{ty:?}")),
+            "target_type": format!("{to:?}"),
+            "identifier": identifier,
+            "callee": callee,
+        }));
+    });
+    events
+}
+
+fn origin_root_json(origin: super::walk::ExpressionOrigin<'_>) -> serde_json::Value {
+    match origin {
+        super::walk::ExpressionOrigin::Callable(callable) => {
+            serde_json::json!({
+                "kind": "callable",
+                "owner": callable.owner, "name": callable.name, "item": callable.item.0,
+                "id": callable.id.0,
+                "span": callable.span.as_ref().map(|span| serde_json::json!({
+                    "start": span.start,
+                    "end": span.end,
+                    "line": span.line,
+                    "column": span.column,
+                })),
+            })
+        }
+        super::walk::ExpressionOrigin::Named(kind, index, name) => serde_json::json!({
+            "kind": kind, "index": index, "name": name,
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -172,5 +230,76 @@ defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
             (1, 0, 1)
         );
         assert_eq!(unknown.unresolved_kinds["identifier"], 1);
+    }
+
+    #[test]
+    fn origins_trace_typed_roots_and_include_callable_origin() {
+        let mut program = parse_and_annotate(
+            r#"const N: Int = 7;
+const C: Float = N as Float;
+let x: Float = 2.0;
+let y: Int = x as Int;
+init z: Float = N as Float;
+defn f(x: Int) [(x as Float) > 0.0][true] -> Float { term (x as Float); }"#,
+        );
+
+        let HirExprKind::Cast { inner, .. } = &mut global_cast_mut(&mut program, "y").kind else {
+            panic!("cast expected");
+        };
+        inner.ty = None;
+
+        let constant = program
+            .const_exprs
+            .iter_mut()
+            .find(|(name, _)| name == "C")
+            .map(|(_, expr)| expr)
+            .expect("constant C");
+        let HirExprKind::Cast { via, .. } = &mut constant.kind else {
+            panic!("cast expected");
+        };
+        *via = None;
+
+        let init = program
+            .inits
+            .iter_mut()
+            .find(|init| init.name.as_str() == "z")
+            .expect("init z");
+        let HirExprKind::Cast { via, .. } = &mut init.value.as_mut().expect("init value").kind
+        else {
+            panic!("cast expected");
+        };
+        *via = None;
+
+        let events = cast_origin_events(&program);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0]["label"].as_str(), Some("checked_cast_origin"));
+        assert_eq!(events[0]["kind"].as_str(), Some("unresolved_operand"));
+        assert_eq!(events[0]["root"]["kind"].as_str(), Some("global"));
+        assert_eq!(events[0]["root"]["name"].as_str(), Some("y"));
+        assert_eq!(events[0]["root"]["index"].as_u64(), Some(1));
+        assert!(events[0]["source_type"].is_null());
+        assert_eq!(events[0]["identifier"].as_str(), Some("x"));
+        assert!(events[0]["ordinal"].is_u64());
+
+        assert_eq!(events[1]["kind"].as_str(), Some("no_route"));
+        assert_eq!(events[1]["root"]["kind"].as_str(), Some("constant"));
+        assert_eq!(events[1]["root"]["name"].as_str(), Some("C"));
+        assert!(events[1]["source_type"].is_string());
+        assert!(events[1]["target_type"].is_string());
+
+        assert_eq!(events[2]["kind"].as_str(), Some("no_route"));
+        assert_eq!(events[2]["root"]["kind"].as_str(), Some("init"));
+        assert_eq!(events[2]["root"]["name"].as_str(), Some("z"));
+    }
+    #[test]
+    fn traces_same_named_declarations_separately() {
+        let program = parse_and_annotate(
+            "defn f() -> Int { term unknown as Int; } defn f() -> Int { term other as Int; }",
+        );
+        let events = cast_origin_events(&program);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["root"]["name"], "f");
+        assert_ne!(events[0]["root"]["id"], events[1]["root"]["id"]);
+        assert_eq!(events[0]["ordinal"], events[1]["ordinal"]);
     }
 }

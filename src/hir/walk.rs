@@ -403,10 +403,39 @@ pub fn walk_patterns<F: FnMut(&HirPattern)>(patterns: &[HirPattern], f: &mut F) 
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ExpressionOrigin<'a> {
+    Callable(&'a super::program::HirCallable),
+    Named(&'static str, usize, &'a str),
+}
+
 /// 2026-12-21: keep the isolated and expanded cast audits on the same
 /// expression roots as cast resolution. Visit each root exactly once.
 pub fn walk_program_expressions<F: FnMut(&HirExpr)>(program: &super::HirProgram, visit: &mut F) {
+    walk_program_expressions_with_origins(program, &mut |_, _, expr| visit(expr));
+}
+
+/// The ordinal counts all expression visits within one declaration, including
+/// its contract. It is local to this lowering, like the callable ID.
+pub(super) fn walk_program_expressions_with_origins<'a>(
+    program: &'a super::HirProgram,
+    visit: &mut impl FnMut(ExpressionOrigin<'a>, usize, &HirExpr),
+) {
+    fn scoped<'a, 'v>(
+        origin: ExpressionOrigin<'a>,
+        visitor: &'v mut impl FnMut(ExpressionOrigin<'a>, usize, &HirExpr),
+    ) -> impl FnMut(&HirExpr) + 'v
+    where
+        'a: 'v,
+    {
+        let mut ordinal = 0;
+        move |expr: &HirExpr| {
+            visitor(origin, ordinal, expr);
+            ordinal += 1;
+        }
+    }
     for callable in &program.callables {
+        let visit = &mut scoped(ExpressionOrigin::Callable(callable), visit);
         if let Some(contract) = &callable.contract {
             contract
                 .expressions()
@@ -414,15 +443,21 @@ pub fn walk_program_expressions<F: FnMut(&HirExpr)>(program: &super::HirProgram,
         }
         walk_body(&callable.body.statements, visit);
     }
-    for global in &program.globals {
+    for (index, global) in program.globals.iter().enumerate() {
+        let visit = &mut scoped(
+            ExpressionOrigin::Named("global", index, &global.name),
+            visit,
+        );
         if let Some(expr) = &global.expr {
             walk_expr(expr, visit);
         }
     }
-    for (_, expr) in &program.const_exprs {
+    for (index, (name, expr)) in program.const_exprs.iter().enumerate() {
+        let visit = &mut scoped(ExpressionOrigin::Named("constant", index, name), visit);
         walk_expr(expr, visit);
     }
-    for init in &program.inits {
+    for (index, init) in program.inits.iter().enumerate() {
+        let visit = &mut scoped(ExpressionOrigin::Named("init", index, &init.name), visit);
         if let Some(expr) = &init.value {
             walk_expr(expr, visit);
         }
