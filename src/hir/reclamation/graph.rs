@@ -26,16 +26,20 @@ pub(super) struct Callable {
 pub(super) struct Graph {
     pub(super) universe: std::sync::Arc<TypeUniverse>,
     pub(super) casts: std::sync::Arc<CastingGraph>,
-    pub(super) return_types: BTreeMap<String, std::sync::Arc<ReturnType>>,
-    pub(super) generics: BTreeMap<String, std::sync::Arc<HirCallable>>,
-    pub(super) bodies:
+    // 2026-12-21: owner solves reuse the registered declarations. Detach
+    // on specialization so sibling roots cannot see synthesized entries.
+    // Revisit if registration becomes immutable before solving.
+    pub(super) return_types: std::sync::Arc<BTreeMap<String, std::sync::Arc<ReturnType>>>,
+    pub(super) generics: std::sync::Arc<BTreeMap<String, std::sync::Arc<HirCallable>>>,
+    pub(super) bodies: std::sync::Arc<
         BTreeMap<String, std::sync::Arc<(Vec<(String, Type)>, Vec<super::super::stmt::HirStmt>)>>,
+    >,
     pub(super) built: BTreeSet<String>,
     pub(super) handle_returns: BTreeSet<String>,
     pub(super) default_encoding_targets: BTreeSet<String>,
     pub(super) entry_nodes: BTreeSet<String>,
     pub(super) user_operators: BTreeSet<String>,
-    pub(super) methods: BTreeMap<(String, String), Option<String>>,
+    pub(super) methods: std::sync::Arc<BTreeMap<(String, String), Option<String>>>,
     pub(super) points: Vec<NodeSet>,
     pub(super) constants: Vec<BTreeSet<i64>>,
     pub(super) inexact_constants: BTreeSet<Node>,
@@ -52,9 +56,9 @@ pub(super) struct Graph {
     pub(super) owner_allocations: BTreeMap<String, Vec<Node>>,
     pub(super) callables: BTreeMap<String, Callable>,
     pub(super) globals: BTreeMap<String, Node>,
-    pub(super) global_types: BTreeMap<String, Type>,
+    pub(super) global_types: std::sync::Arc<BTreeMap<String, Type>>,
     pub(super) constructors: BTreeSet<String>,
-    pub(super) variant_types: BTreeMap<String, (Vec<String>, Vec<Type>)>,
+    pub(super) variant_types: std::sync::Arc<BTreeMap<String, (Vec<String>, Vec<Type>)>>,
     pub(super) escaped: BTreeSet<Node>,
     pub(super) unsupported: BTreeSet<String>,
     pub(super) incoming_store_owners: BTreeSet<String>,
@@ -71,7 +75,7 @@ pub(super) struct Graph {
     /// 2026-12-17 (#254): mirror of the AST graph's foreign boundary table.
     /// Each row is `(parameter name, ownership, type)`.
     pub(super) foreign_params:
-        BTreeMap<String, Vec<(String, Option<crate::ast::ForeignOwnership>, Type)>>,
+        std::sync::Arc<BTreeMap<String, Vec<(String, Option<crate::ast::ForeignOwnership>, Type)>>>,
     /// 2026-12-17 (#254): top-level `let` initializers used by the
     /// process-global lifetime proof. Mirrors the AST graph; the HIR proof
     /// reads `HirProgram.globals` rather than the AST declarations.
@@ -101,15 +105,15 @@ impl Default for Graph {
         Self {
             universe: std::sync::Arc::new(TypeUniverse::new()),
             casts: std::sync::Arc::new(CastingGraph::new()),
-            return_types: BTreeMap::new(),
-            generics: BTreeMap::new(),
-            bodies: BTreeMap::new(),
+            return_types: std::sync::Arc::new(BTreeMap::new()),
+            generics: std::sync::Arc::new(BTreeMap::new()),
+            bodies: std::sync::Arc::new(BTreeMap::new()),
             built: BTreeSet::new(),
             handle_returns: BTreeSet::new(),
             default_encoding_targets: BTreeSet::new(),
             entry_nodes: BTreeSet::new(),
             user_operators: BTreeSet::new(),
-            methods: BTreeMap::new(),
+            methods: std::sync::Arc::new(BTreeMap::new()),
             points: Vec::new(),
             constants: Vec::new(),
             inexact_constants: BTreeSet::new(),
@@ -121,9 +125,9 @@ impl Default for Graph {
             owner_allocations: BTreeMap::new(),
             callables: BTreeMap::new(),
             globals: BTreeMap::new(),
-            global_types: BTreeMap::new(),
+            global_types: std::sync::Arc::new(BTreeMap::new()),
             constructors: BTreeSet::new(),
-            variant_types: BTreeMap::new(),
+            variant_types: std::sync::Arc::new(BTreeMap::new()),
             escaped: BTreeSet::new(),
             unsupported: BTreeSet::new(),
             incoming_store_owners: BTreeSet::new(),
@@ -133,7 +137,7 @@ impl Default for Graph {
             publish_call_args: BTreeMap::new(),
             self_tail: BTreeSet::new(),
             implicit_receivers: BTreeMap::new(),
-            foreign_params: BTreeMap::new(),
+            foreign_params: std::sync::Arc::new(BTreeMap::new()),
             initializer_expressions: Vec::new(),
             initializer_unprovable: false,
             unannotated_foreign_args: Vec::new(),
@@ -143,6 +147,41 @@ impl Default for Graph {
             image_nodes: BTreeSet::new(),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn cloned_graph_shares_registration_maps_and_isolates_writes() {
+    let mut original = Graph::default();
+    let cloned = original.clone();
+
+    assert!(std::sync::Arc::ptr_eq(&original.bodies, &cloned.bodies));
+    assert!(std::sync::Arc::ptr_eq(&original.generics, &cloned.generics));
+    assert!(std::sync::Arc::ptr_eq(
+        &original.return_types,
+        &cloned.return_types
+    ));
+    assert!(std::sync::Arc::ptr_eq(&original.methods, &cloned.methods));
+    assert!(std::sync::Arc::ptr_eq(
+        &original.global_types,
+        &cloned.global_types
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &original.variant_types,
+        &cloned.variant_types
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &original.foreign_params,
+        &cloned.foreign_params
+    ));
+
+    std::sync::Arc::make_mut(&mut original.bodies).insert(
+        "owner".to_owned(),
+        std::sync::Arc::new((Vec::new(), Vec::new())),
+    );
+    assert!(!cloned.bodies.contains_key("owner"));
+    assert!(original.bodies.contains_key("owner"));
+    assert!(std::sync::Arc::ptr_eq(&original.methods, &cloned.methods));
 }
 
 #[cfg(test)]

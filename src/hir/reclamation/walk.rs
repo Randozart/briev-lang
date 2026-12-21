@@ -27,7 +27,7 @@ pub(super) fn register(graph: &mut Graph, program: &HirProgram) {
     }
     for (name, ty) in &program.const_types {
         graph.global(name);
-        graph.global_types.insert(name.clone(), ty.clone());
+        std::sync::Arc::make_mut(&mut graph.global_types).insert(name.clone(), ty.clone());
     }
     for definition in &program.type_defs {
         register_typedef(graph, definition);
@@ -54,7 +54,7 @@ pub(super) fn register(graph: &mut Graph, program: &HirProgram) {
                 )
             })
             .collect();
-        graph.foreign_params.insert(foreign.name.clone(), params);
+        std::sync::Arc::make_mut(&mut graph.foreign_params).insert(foreign.name.clone(), params);
     }
     register_defaults(graph, program);
 }
@@ -63,7 +63,8 @@ fn register_globals(graph: &mut Graph, program: &HirProgram) {
     for global in &program.globals {
         graph.global(&global.name);
         if let Some(ty) = &global.ty {
-            graph.global_types.insert(global.name.clone(), ty.clone());
+            std::sync::Arc::make_mut(&mut graph.global_types)
+                .insert(global.name.clone(), ty.clone());
         }
         if let Some(expr) = &global.expr {
             if global.names.len() <= 1 {
@@ -91,8 +92,7 @@ fn register_typedef(graph: &mut Graph, definition: &HirTypeDef) {
     for variant in variants {
         let (name, fields) = variant_fields(variant);
         graph.constructors.insert(name.clone());
-        graph
-            .variant_types
+        std::sync::Arc::make_mut(&mut graph.variant_types)
             .insert(name, (definition.type_params.clone(), fields));
     }
     if definition.has_user_operators {
@@ -143,7 +143,7 @@ fn register_method(
     field_names: &[String],
 ) {
     let key = (definition.name.clone(), callable.name.clone());
-    graph.methods.insert(key.clone(), None);
+    std::sync::Arc::make_mut(&mut graph.methods).insert(key.clone(), None);
     if callable.kind != HirCallableKind::MemberDefn {
         return;
     }
@@ -154,7 +154,7 @@ fn register_method(
         let mut synthetic = callable.clone();
         synthetic.name = format!("{}::{}", definition.name, callable.name);
         register_definition(graph, &synthetic);
-        graph.methods.insert(key, Some(synthetic.name));
+        std::sync::Arc::make_mut(&mut graph.methods).insert(key, Some(synthetic.name));
         return;
     }
     let name = format!("{}::{}", definition.name, callable.name);
@@ -171,7 +171,7 @@ fn register_method(
     graph
         .implicit_receivers
         .insert(name.clone(), field_names.to_vec());
-    graph.methods.insert(key, Some(name));
+    std::sync::Arc::make_mut(&mut graph.methods).insert(key, Some(name));
 }
 
 fn explicit_receiver(
@@ -200,8 +200,7 @@ fn register_free(graph: &mut Graph, callable: &HirCallable) {
     match callable.kind {
         HirCallableKind::Defn => {
             if !callable.type_params.is_empty() {
-                graph
-                    .generics
+                std::sync::Arc::make_mut(&mut graph.generics)
                     .insert(callable.name.clone(), std::sync::Arc::new(callable.clone()));
                 return;
             }
@@ -219,7 +218,7 @@ fn register_definition(graph: &mut Graph, callable: &HirCallable) {
         .iter()
         .map(|param| (param.name.clone(), param.ty.clone()))
         .collect();
-    graph.bodies.insert(
+    std::sync::Arc::make_mut(&mut graph.bodies).insert(
         callable.name.clone(),
         std::sync::Arc::new((params, callable.body.statements.clone())),
     );
@@ -238,8 +237,7 @@ fn register_transaction(graph: &mut Graph, callable: &HirCallable) {
         .iter()
         .map(|param| (param.name.clone(), param.ty.clone()))
         .collect();
-    graph
-        .bodies
+    std::sync::Arc::make_mut(&mut graph.bodies)
         .insert(callable.name.clone(), std::sync::Arc::new((params, body)));
     register_result(
         graph,
@@ -271,8 +269,7 @@ fn register_result(graph: &mut Graph, name: &str, output: Option<&HirOutput>, vo
         _ => false,
     };
     if let Some(ty) = ty {
-        graph
-            .return_types
+        std::sync::Arc::make_mut(&mut graph.return_types)
             .insert(name.into(), std::sync::Arc::new(ty.into()));
     }
     if scalar {
@@ -331,8 +328,7 @@ fn register_defaults(graph: &mut Graph, program: &HirProgram) {
         }
         let mut generic = callable.clone();
         generic.type_params = vec!["Self".into()];
-        graph
-            .generics
+        std::sync::Arc::make_mut(&mut graph.generics)
             .insert(callable.name.clone(), std::sync::Arc::new(generic));
     }
 }

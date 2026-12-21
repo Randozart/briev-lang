@@ -1642,3 +1642,14 @@ image for that case. An address into a caller buffer alone needs no transfer.
 A fresh allocation reaching the result still needs one. Wrapped, inferred
 and aggregate results retain the conservative image analysis. Revisit this
 exception if the raw pointer return ABI starts materializing storage.
+
+## HIR owner analysis (2026-12-21)
+
+Reclamation registers declarations once per program. Each owner starts
+with shared tables for bodies, generic definitions, return types, methods,
+global types, variant fields and foreign parameters. A specialization
+detaches only the tables it writes. This prevents a specialization found
+by one root from changing the inputs to another. Nodes, call edges,
+constraints, escape facts and solver worklists remain private to each
+root. The reducer still consumes results in owner order. No declaration
+table survives into a later compilation.
