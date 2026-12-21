@@ -6,6 +6,9 @@
 *expressible*; this doc: the optimum must not be *hardcoded*
 **Rules fed:** Golden Rules 15, 23, 24
 
+See [optimization research and upstream credits](optimization-prior-art.md)
+for candidate applications to verification, storage, transfers and interpretation.
+
 ---
 
 ## The boundary
