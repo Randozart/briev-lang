@@ -396,3 +396,21 @@ The GPU backends lower them to what each target actually provides:
 These are per-target upper bounds. Do not describe the Vulkan lowering as C++
 `seq_cst`: cross-vendor sequential consistency is not available in the Vulkan
 memory model. Native LLVM output keeps native `seq_cst` instructions.
+
+### Measuring CUDA host waits
+
+For a prepared CUDA workload that launches kernels and copies data in both
+directions, capture a local Nsight Systems trace and inspect the SQLite export.
+
+```sh
+nsys profile --trace=cuda --cuda-graph-trace=node --sample=none --cpuctxsw=none --export=sqlite --output profile ./workload
+python3 scripts/cuda_waits.py profile.sqlite
+python3 scripts/cuda_waits.py --json profile.sqlite
+```
+
+The report sums host time in `cuStreamSynchronize` separately from device
+kernel and copy durations. These intervals can overlap. A wait includes
+useful work in flight, so its duration is no estimate of removable overhead.
+The reader rejects missing or ambiguous wait sources, absent kernels,
+incomplete transfer coverage and invalid durations or byte counts. Validate
+the workload output independently before interpreting a trace.
