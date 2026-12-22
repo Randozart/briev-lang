@@ -435,7 +435,7 @@ fn check_native_frontend(path: &str, src: &str) -> Result<(), String> {
 #[cfg(test)]
 fn conformance_jobs_from(value: Option<&std::ffi::OsStr>) -> Result<usize, String> {
     match value {
-        None => Ok(1),
+        None => Ok(4),
         Some(raw) => {
             let text = raw
                 .to_str()
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn conformance_jobs_parse_is_positive_and_defaulted() {
         use std::ffi::OsStr;
-        assert_eq!(conformance_jobs_from(None), Ok(1));
+        assert_eq!(conformance_jobs_from(None), Ok(4));
         assert_eq!(conformance_jobs_from(Some(OsStr::new("1"))), Ok(1));
         assert_eq!(conformance_jobs_from(Some(OsStr::new("7"))), Ok(7));
         for bad in [
@@ -711,6 +711,32 @@ mod tests {
         let (checked, failures) = summarize_conformance(outcomes);
         assert_eq!(checked, sources.len() - 1);
         assert_eq!(failures.join(","), "fail-3,fail-14,fail-22");
+    }
+
+    #[test]
+    fn conformance_orders_skewed_results_and_checks_each_index_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (size, jobs) in [(0, 4), (1, 4), (31, 1), (31, 8), (3, usize::MAX)] {
+            let sources: Vec<usize> = (0..size).collect();
+            let seen: Vec<_> = sources.iter().map(|_| AtomicUsize::new(0)).collect();
+            let results = run_conformance_jobs(&sources, jobs, &|&index| {
+                seen[index].fetch_add(1, Ordering::Relaxed);
+                if index == 0 {
+                    std::thread::yield_now();
+                }
+                index
+            });
+            assert_eq!(results, sources);
+            assert!(seen.iter().all(|count| count.load(Ordering::Relaxed) == 1));
+        }
+    }
+
+    #[test]
+    fn conformance_worker_panics_are_not_lost() {
+        let run = std::panic::catch_unwind(|| {
+            run_conformance_jobs(&[0, 1, 2, 3], 4, &|index| assert_ne!(*index, 2));
+        });
+        assert!(run.is_err());
     }
 
     #[test]

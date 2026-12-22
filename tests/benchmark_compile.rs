@@ -93,7 +93,7 @@ fn every_benchmark_compiles() {
         }
     }
     let compiled = sources.len();
-    let jobs = bounded::configured_jobs("BRIEV_BENCH_JOBS", 1);
+    let jobs = bounded::configured_jobs("BRIEV_BENCH_JOBS", 4);
     let results = bounded::ordered_map(&sources, jobs, |name| -> Option<String> {
         let source = root().join("benchmarks").join(format!("{name}.bv"));
         let out = match Command::new(env!("CARGO_BIN_EXE_brievc"))
@@ -146,7 +146,7 @@ fn every_benchmark_compiles() {
     );
 }
 
-/// Six benchmarks fix their workload in the source and never read `BOUND`, so
+/// Seven benchmarks fix their workload in the source and never read `BOUND`, so
 /// `BENCH_BOUND` cannot scale them and a step count is meaningless for them. They
 /// are legitimate benchmarks; what the harness owes them is a wall-clock cap, which
 /// `BENCH_TIME_CAP` supplies for every timer invocation.

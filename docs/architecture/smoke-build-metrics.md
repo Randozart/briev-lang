@@ -43,7 +43,7 @@ function. The data parser compares ASCII keyword prefixes directly and keeps
 Unicode lowercase semantics for other inputs.
 
 `BRIEV_CONFORMANCE_JOBS` selects a positive worker count for the library
-sweep. It defaults to one. The sweep caps workers by available parallelism
+sweep. It defaults to four. The sweep caps workers by available parallelism
 and source count, partitions sorted inputs and collects failures in input
 order. Use one worker for comparisons involving shared process state.
 

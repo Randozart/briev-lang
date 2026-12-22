@@ -9,11 +9,12 @@ ordered map and the environment parsing used by the two sweeps.
 | Variable | Consumer | Default |
 | --- | --- | --- |
 | `BRIEV_SWEEP_JOBS` | `tests/daily_use_smoke.rs` fixture sweep | 4 |
-| `BRIEV_BENCH_JOBS` | `tests/benchmark_compile.rs` compile-only sweep | 1 |
+| `BRIEV_BENCH_JOBS` | `tests/benchmark_compile.rs` compile-only sweep | 4 |
 
-The knobs are independent. The benchmark sweep defaults to one so a normal
-gate does not perform parallel LLVM compiles. Set `BRIEV_BENCH_JOBS` to a
-larger value to enable compile parallelism. The smoke sweep defaults to four.
+Each integration sweep defaults to four workers. Set `BRIEV_BENCH_JOBS=1`
+to compile benchmarks serially or `BRIEV_SWEEP_JOBS=1` for serial smoke tests.
+The benchmark sweep still compiles every standalone source into a separate
+output under the test process's scratch directory.
 
 Values are trimmed and parsed as positive `usize`. Missing, empty,
 non-numeric, or zero values fall back to the consumer's default. The resolved
@@ -37,3 +38,11 @@ overlapping sweeps can therefore use more total workers than either knob
 reports. The worker count also does not account for compiler memory use.
 Choose a lower value when several processes run at once. `ordered_map` always
 preserves input order and uses one mutex for result slots.
+
+## Library conformance
+
+The [conformance sweep](smoke-build-metrics.md) also defaults to four
+workers. It divides sorted inputs into contiguous chunks, runs one chunk
+on the calling thread and joins the rest in order. It caps the worker
+count by available CPUs and source count. Set `BRIEV_CONFORMANCE_JOBS=1`
+for serial execution. An explicit invalid value fails the sweep.
