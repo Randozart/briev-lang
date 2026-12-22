@@ -1,0 +1,23 @@
+// Regression: wasm32 callables with discardable allocations must reclaim
+// them through a proof-directed region instead of leaking into linear memory.
+let sink: Int = 0;
+
+defn churn(n: Int) -> Int {
+    let total: Int = 0;
+    foreach i in 0..n {
+        let text: String = "v" + (i as String);
+        total = total + text::Length;
+    };
+    term total;
+};
+
+txn run [true][sink >= 0] {
+    sink = churn(64);
+    term;
+};
+
+<view>
+    <button b-trigger:click="run">Run</button>
+    <span b-text="sink"></span>
+</view>
+hold true { reside; };

@@ -1244,9 +1244,9 @@ facts with the original element-wise transfer rules, and Kani checks word union
 and sparse iteration. Replace only with an exact representation preserving those
 invariants.
 
-The initial consumer targets hosted native Linux x86-64 executables. Library,
-shared-library, embedded, wasm and existing arena paths keep their existing
-lowering. A scope is eligible only if no owned allocation reaches a returned
+Proof-directed regions originally targeted hosted native Linux x86-64
+executables and now also cover wasm32 web builds. Library, shared-library,
+embedded and existing arena paths keep their existing lowering. A scope is eligible only if no owned allocation reaches a returned
 value, incoming storage or an unclassified consumer. Owning result images remain
 with their caller. Global escapes and unknown effects suspend inheritance;
 `keep` remains a lifetime constraint. Conservative reasons remain queryable in

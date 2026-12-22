@@ -8163,14 +8163,16 @@ impl LlvmBackend {
         // stack); hosted targets without the field skip the check.
         self.check_frame_limits(&out);
 
+        let reclaim_target = (self.ctx.int_bits == 64
+            && self.ctx.target_triple.starts_with("x86_64")
+            && self.ctx.target_triple.contains("linux"))
+            || (self.ctx.int_bits == 32 && self.ctx.target_triple.starts_with("wasm32"));
         if self.bootstrap_bad.is_none()
             && !self.ctx.is_embedded
             && !self.ctx.library_mode
             && !self.ctx.is_shared_lib
             && self.ctx.needs_arena.is_empty()
-            && self.ctx.int_bits == 64
-            && self.ctx.target_triple.starts_with("x86_64")
-            && self.ctx.target_triple.contains("linux")
+            && reclaim_target
         {
             if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
                 eprintln!("reclamation: {:?}", analysis.reclamation);
