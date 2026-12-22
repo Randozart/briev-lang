@@ -1,8 +1,25 @@
 # Smoke Build Metrics
 
 Smoke tests emit one JSON file per fixture, profile, and slot when `BRIEV_BUILD_METRICS_DIR` is set.
-Each file records `fixture`, `profile`, `slot`, `compile_us`, `link_us`, and `llvm_ir_blake3` from the `(compile_us, link_us)` tuple.
+Each file records `fixture`, `profile`, `slot`, `compile_us`, `link_us`, `ir_reused` and `llvm_ir_blake3`.
 No metrics are written when the environment variable is unset, so metrics remain env-only.
+
+## Gate-local IR reuse (2026-12-22)
+
+Quick and full gates create a fresh private `BRIEV_SMOKE_IR_DIR` under
+`target` and remove it on shell exit. Direct Cargo runs normally compile
+every fixture. Only the Tier-1 harness and sweep share LLVM output. Each
+consumer copies the IR, links with its own inputs and runs independently.
+Sanitizers and synthetic programs bypass sharing. A build with staged
+persistent writes cannot publish reusable IR.
+
+The fixture lock covers validation through copying. The native fixture
+fingerprint covers the compiler, arguments, source, environment, resolved
+inputs, failed lookups and artifact bytes. An IR entry uses its own key.
+Delete the stamp before rebuilding. A failed build never publishes an
+entry. Without dependency evidence the next consumer must compile again.
+The compile interval includes lock wait, validation and copying on a hit.
+Count `ir_reused` directly when checking saved compiler invocations.
 
 ## Corpus runtime input (2026-12-22)
 

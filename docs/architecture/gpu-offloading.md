@@ -434,3 +434,12 @@ useful work in flight, so its duration is no estimate of removable overhead.
 The reader rejects missing or ambiguous wait sources, absent kernels,
 incomplete transfer coverage and invalid durations or byte counts. Validate
 the workload output independently before interpreting a trace.
+
+### Rust caller safety (22 December 2026)
+
+The C ABI for `briev_accel_push_ranges`, `briev_accel_push_strided` and
+`briev_accel_probe` is unchanged. Direct Rust calls require an unsafe
+block. The caller must establish valid descriptor counts and ranges,
+nonoverlapping copy regions and synchronized device access. Probe callbacks
+must accept independent byte copies of the context and must never retain
+temporary pointers. See the [runtime contracts](../../src/accel_rt.rs).

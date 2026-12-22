@@ -2025,7 +2025,7 @@ schema Bad {
     fn test_value_types() {
         let input = r#"
 as Vals {
-    > string; 42; 3.14; true; false;
+    > string; 42; 3.25; true; false;
 }
 "#;
         let doc = parse_document(input).unwrap();
@@ -2043,7 +2043,7 @@ as Vals {
             _ => panic!("expected an int "),
         }
         match &entry.fields[2] {
-            DataField::Positional(DataValue::Float(f)) => assert!((*f - 3.14).abs() < 1e-10),
+            DataField::Positional(DataValue::Float(f)) => assert!((*f - 3.25).abs() < 1e-10),
             _ => panic!("expected a float "),
         }
         match &entry.fields[3] {

@@ -363,6 +363,10 @@ pub fn compile_source_with_report(
     Ok(report)
 }
 
+fn emitting_llvm_ir(opts: &BuildOptions, extension: &str) -> bool {
+    opts.emit_ir_only && opts.backend == BackendKind::Llvm && extension == ".ll"
+}
+
 fn compile_program(
     file_path: &str,
     source: &str,
@@ -1049,7 +1053,7 @@ fn compile_program(
     // two codegen bugs in one session stayed invisible: the compile step reported
     // success on a module the toolchain rejects, and every downstream gate then
     // measured a program that cannot exist. Verify here too.
-    if opts.emit_ir_only && opts.verify_ir && opts.backend == BackendKind::Llvm && ext == ".ll" {
+    if opts.verify_ir && emitting_llvm_ir(opts, ext) {
         verify_emitted_ir(&out_path)?;
     }
 
@@ -1461,6 +1465,11 @@ fn compile_program(
         // ── Linked stage: binary processing ───────────────────────────
         let bin_path = std::path::Path::new(&binary_path);
         pm.run_bin(bin_path)?;
+    } else if emitting_llvm_ir(opts, ext) && pm.staged_artifacts.is_empty() {
+        // 2026-12-22: a requested smoke IR build needs the same input
+        // evidence as a native test. A copy cannot replay persistent writes.
+        let deps = crate::test_cache::Inputs::requested(opts, &resolver, native_inputs);
+        crate::test_cache::write_requested(deps, opts);
     }
 
     // ── Artifact publication (S2, 2026-12-01 stage-validation plan) ──

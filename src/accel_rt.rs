@@ -1244,8 +1244,13 @@ fn download_images_or_warn(
 /// `ranges` holds TRIPLES: projection offset, host offset, bytes. Contract:
 /// the program must already be seeded through the shared-state resident
 /// path and previous launches synchronized. Returns 0 when unavailable.
+///
+/// # Safety
+/// Provide n readable, aligned triples of usize. Each host range must be
+/// readable from state and disjoint from its writable mapped destination.
+/// All byte offsets and lengths must fit the corresponding allocations.
 #[unsafe(no_mangle)]
-pub extern "C" fn briev_accel_push_ranges(
+pub unsafe extern "C" fn briev_accel_push_ranges(
     state: *mut core::ffi::c_void,
     ranges: *const usize,
     n: u32,
@@ -1285,8 +1290,13 @@ pub extern "C" fn briev_accel_push_ranges(
 /// first (coherence with download/mirror readers), then the driver performs
 /// the pitched host→device copies. Treat 0 as fatal (the mirror may be
 /// partially gathered; the caller aborts).
+///
+/// # Safety
+/// Provide n readable, aligned descriptors. Every row must refer to a
+/// readable source and a disjoint writable mapped destination. All pitch
+/// arithmetic and byte ranges must fit the corresponding allocations.
 #[unsafe(no_mangle)]
-pub extern "C" fn briev_accel_push_strided(descs: *const BrievPushDesc, n: u32) -> i32 {
+pub unsafe extern "C" fn briev_accel_push_strided(descs: *const BrievPushDesc, n: u32) -> i32 {
     let r = rt();
     let Some(d) = driver() else {
         return 0;
@@ -1360,8 +1370,14 @@ pub extern "C" fn briev_accel_shutdown() {
 // Praetor note: the 8-parameter signature is the PUBLISHED C ABI — every
 // consumer (LLVM IR declares, runners) binds it positionally. It cannot be
 // split without breaking the linkage contract this module exists to keep.
+///
+/// # Safety
+/// ctx must point to state_size readable bytes that can be copied and
+/// independently exercised by both callbacks. Callbacks must accept the
+/// temporary byte buffers, respect their bounds and retain no pointer.
+/// The optional comparator must also accept the original context.
 #[unsafe(no_mangle)]
-pub extern "C" fn briev_accel_probe(
+pub unsafe extern "C" fn briev_accel_probe(
     cpu_fn: unsafe extern "C" fn(*mut core::ffi::c_void),
     gpu_fn: unsafe extern "C" fn(*mut core::ffi::c_void),
     ctx: *mut core::ffi::c_void,
@@ -1779,16 +1795,19 @@ mod self_test {
         r.driver = &fake as *const BrievDeviceDriver;
         r.init_done = true;
         let mut pctx: u32 = 4;
-        let verdict = briev_accel_probe(
-            probe_cpu_fn,
-            probe_gpu_fn,
-            &mut pctx as *mut u32 as *mut core::ffi::c_void,
-            4,
-            2,
-            0.001,
-            0.05,
-            Some(probe_reject_ok),
-        );
+        // SAFETY: pctx is live for four bytes and the fake callbacks retain nothing.
+        let verdict = unsafe {
+            briev_accel_probe(
+                probe_cpu_fn,
+                probe_gpu_fn,
+                &mut pctx as *mut u32 as *mut core::ffi::c_void,
+                4,
+                2,
+                0.001,
+                0.05,
+                Some(probe_reject_ok),
+            )
+        };
         assert_eq!(verdict, 0, "rejecting gate forces CPU");
         r.driver = std::ptr::null();
         r.init_done = false;

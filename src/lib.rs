@@ -175,6 +175,9 @@ pub mod signal_graph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ssr;
 #[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod test_cache;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod test_engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view_compiler;

@@ -315,14 +315,14 @@ mod tests {
 
     #[test]
     fn test_values_equal_float() {
-        assert!(values_equal(
-            &Value::Atom(Atom::Float(3.14)),
-            &Value::Atom(Atom::Float(3.1401))
-        ));
-        assert!(!values_equal(
-            &Value::Atom(Atom::Float(3.14)),
-            &Value::Atom(Atom::Float(4.0))
-        ));
+        // Subtracting nearby decimal literals rounded the intended threshold
+        // in either direction. Compare against zero to exercise the strict edge.
+        let float = |x| Value::Atom(Atom::Float(x));
+        let limit = 0.0001_f64;
+        assert!(values_equal(&float(0.0), &float(limit.next_down())));
+        assert!(!values_equal(&float(0.0), &float(limit)));
+        assert!(!values_equal(&float(0.0), &float(-limit)));
+        assert!(!values_equal(&float(3.25), &float(4.0)));
     }
 
     #[test]

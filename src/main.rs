@@ -5,7 +5,7 @@
 
 mod compile;
 mod deps;
-mod test_cache;
+use briev_compiler::test_cache;
 mod test_runner;
 
 use std::collections::{HashMap, HashSet};

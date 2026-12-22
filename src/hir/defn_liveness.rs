@@ -181,8 +181,13 @@ impl<'a> Builder<'a> {
         let callee = match &expr.kind {
             HirExprKind::Call { callee, .. } => callee,
             HirExprKind::MethodCall { name, .. } => name,
+            HirExprKind::Spawn { type_name, .. } => type_name,
             _ => return,
         };
+        self.verify_target(name, callee);
+    }
+
+    fn verify_target(&self, name: &str, callee: &str) {
         if self.defns.contains_key(callee) || self.txns.contains_key(callee) {
             assert!(
                 self.live.contains(callee),
@@ -192,7 +197,16 @@ impl<'a> Builder<'a> {
     }
 
     fn verify_body(&self, name: &str) {
-        let mut check_call = |expr: &HirExpr| self.verify_call(name, expr);
+        // 2026-12-22: check implicit lowering edges independently of
+        // walk_call. Initializer seeding has its own explicit-root policy.
+        let mut check_call = |expr: &HirExpr| {
+            self.verify_call(name, expr);
+            if let HirExprKind::Call { callee, .. } = &expr.kind {
+                for helper in intrinsic_helpers(callee) {
+                    self.verify_target(name, helper);
+                }
+            }
+        };
         if let Some(body) = self.defns.get(name).copied() {
             crate::hir::walk::walk_body(body, &mut check_call);
         }
@@ -803,6 +817,23 @@ let answer: Int = useful();
         assert!(b.roots.remove("useful"));
         b.drain();
         b.verify_globals(&program);
+    }
+
+    #[test]
+    #[should_panic(expected = "live closure for `caller` is missing call target `print_int`")]
+    fn hidden_edges_include_intrinsic_helpers() {
+        let program = lower(
+            "defn print_int(v: Int) -> Int { term v; };
+defn caller() -> Int { Print#(1); term 1; };
+",
+        );
+        let mut b = Builder::empty();
+        b.index_program(&program);
+        b.seed_roots(&program, &HashSet::from(["caller".to_string()]));
+        b.drain();
+        assert!(b.live.remove("print_int"));
+        assert!(!b.roots.contains("print_int"));
+        b.verify_live();
     }
 
     #[test]

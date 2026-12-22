@@ -225,6 +225,137 @@ fn build_link_run_profile(
     .unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
+fn compile_command(fixture: &Path, out: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_brievc"));
+    cmd.arg("build")
+        .arg(fixture)
+        .arg("--llvm")
+        .arg("--out")
+        .arg(out)
+        .arg("--stdlib-path")
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/lib/std"));
+    cmd
+}
+
+fn emit_fixture(mut cmd: Command) -> Result<(), String> {
+    let build = cmd
+        .output()
+        .map_err(|e| format!("failed to spawn brievc build: {e}"))?;
+    if !build.status.success() {
+        return Err(format!(
+            "build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        ));
+    }
+    Ok(())
+}
+
+// 2026-12-22: nextest runs each test in a separate process. Share only
+// verified IR within one gate, under an OS lock released on worker exit.
+// Every consumer gets a private copy and still links and runs independently.
+fn compile_fixture(fixture: &Path, out: &Path, shared: Option<&Path>) -> Result<bool, String> {
+    let Some(root) = shared else {
+        return emit_fixture(compile_command(fixture, out)).map(|_| false);
+    };
+    let stem = fixture.file_stem().ok_or("missing fixture name")?;
+    let entry = root.join(stem);
+    std::fs::create_dir_all(&entry).map_err(|e| format!("IR directory: {e}"))?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(entry.join("lock"))
+        .map_err(|e| format!("IR lock: {e}"))?;
+    lock.lock().map_err(|e| format!("locking IR: {e}"))?;
+    let mut cmd = compile_command(fixture, &entry);
+    cmd.env(briev_compiler::test_cache::REQUEST, &entry);
+    let Some(cache) = briev_compiler::test_cache::Cache::llvm(&cmd, &entry, fixture) else {
+        return emit_fixture(compile_command(fixture, out)).map(|_| false);
+    };
+    let hit = cache.hit();
+    if !hit {
+        cache
+            .invalidate_llvm()
+            .map_err(|e| format!("clearing IR: {e}"))?;
+        emit_fixture(cmd)?;
+        cache.publish();
+    }
+    let file = fixture.with_extension("ll");
+    let file = file.file_name().ok_or("missing IR name")?;
+    std::fs::copy(entry.join(file), out.join(file)).map_err(|e| format!("copying IR: {e}"))?;
+    Ok(hit)
+}
+
+// 2026-12-22: two separate test consumers must each link and execute with
+// their own environment. The compiler should run once for the same source.
+#[test]
+fn gate_ir_reuse_isolated_consumers() {
+    let dir = tempfile::tempdir_in(PROJECT_ROOT).unwrap();
+    let fixture = Path::new(PROJECT_ROOT).join("tests/tier1/daily_use_smoke.bv");
+    let build = |slot: &str| {
+        let out = dir.path().join(slot);
+        std::fs::create_dir(&out).unwrap();
+        let hit = compile_fixture(&fixture, &out, Some(dir.path())).unwrap();
+        let ir = out.join("daily_use_smoke.ll");
+        (hit, ir)
+    };
+    let (a, b) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| build("a"));
+        (build("b"), worker.join().unwrap())
+    });
+    assert_ne!(a.0, b.0, "exactly one worker must compile");
+    let bytes = std::fs::read(&a.1).unwrap();
+    assert!(bytes.len() > 100 && bytes == std::fs::read(&b.1).unwrap());
+    std::fs::write(&a.1, "damaged private output").unwrap();
+    let (hit, third) = build("third");
+    assert!(hit);
+    assert_eq!(std::fs::read(third).unwrap(), bytes);
+    assert_eq!(std::fs::read(b.1).unwrap(), bytes);
+    std::fs::write(
+        dir.path().join("daily_use_smoke/daily_use_smoke.ll"),
+        "damaged shared output",
+    )
+    .unwrap();
+    let (hit, fourth) = build("fourth");
+    assert!(!hit);
+    assert_eq!(std::fs::read(fourth).unwrap(), bytes);
+
+    // A failed rebuild must never make the preceding IR reusable.
+    let local = dir.path().join("local.v1.bv");
+    let out = dir.path().join("a");
+    let compile = || compile_fixture(&local, &out, Some(dir.path()));
+    let source = "let x: Int = 7; endprogram x;";
+    std::fs::write(&local, source).unwrap();
+    assert_eq!(compile(), Ok(false));
+    assert_eq!(compile(), Ok(true));
+    std::fs::write(&local, "let x: Int = ;").unwrap();
+    assert!(compile().is_err());
+    std::fs::write(&local, source).unwrap();
+    assert_eq!(compile(), Ok(false));
+}
+
+#[test]
+fn gate_ir_never_substitutes_for_persistent_writes() {
+    let dir = tempfile::tempdir_in(PROJECT_ROOT).unwrap();
+    let fixture = dir.path().join("writes.bv");
+    let artifact = dir.path().join("published");
+    let source = format!(
+        r#"$(Parsed) {{ FileWrite$("{}", "ok", true); }}; let x: Int = 7; endprogram x;"#,
+        artifact.display().to_string().replace('\\', "/")
+    );
+    std::fs::write(&fixture, source).unwrap();
+    let mut cmd = compile_command(&fixture, dir.path());
+    cmd.arg("--allow-write")
+        .env(briev_compiler::test_cache::REQUEST, dir.path());
+    let cache = briev_compiler::test_cache::Cache::llvm(&cmd, dir.path(), &fixture).unwrap();
+    emit_fixture(cmd).unwrap();
+    assert_eq!(std::fs::read_to_string(artifact).unwrap(), "ok");
+    assert!(dir.path().join("writes.ll").is_file());
+    cache.publish();
+    assert!(!cache.hit(), "a cache hit would skip artifact publication");
+}
+
 /// Non-panicking core: build + link + run one fixture, returning stdout or a
 /// single error string naming the failed stage. The tier1 corpus sweep uses
 /// this to collect EVERY failing fixture and report them together (2026-12-07
@@ -237,33 +368,20 @@ fn try_build_link_run_profile_in(
     env: &[(&str, &str)],
     profile: LinkProfile<'_>,
 ) -> Result<String, String> {
-    let brievc = env!("CARGO_BIN_EXE_brievc");
     let out_dir = scratch_dir(&format!("{}/{name}__{slot}", scope_of(fixture_dir)));
     let _ = std::fs::remove_dir_all(&out_dir);
     std::fs::create_dir_all(&out_dir).unwrap();
 
     let fixture = fixture_dir.join(format!("{name}.bv"));
+    let shared = std::env::var_os("BRIEV_SMOKE_IR_DIR")
+        .map(PathBuf::from)
+        .filter(|_| {
+            fixture_dir == Path::new(PROJECT_ROOT).join("tests/tier1")
+                && matches!(profile, LinkProfile::Harness | LinkProfile::Sweep(_))
+        });
     let compile_start = std::time::Instant::now();
-    let build = Command::new(brievc)
-        .args([
-            "build",
-            &fixture.to_string_lossy(),
-            "--llvm",
-            "--out",
-            &out_dir.to_string_lossy(),
-            "--stdlib-path",
-            &format!("{PROJECT_ROOT}/lib/std"),
-        ])
-        .output()
-        .unwrap_or_else(|e| panic!("{name}: failed to spawn brievc build: {e}"));
+    let reused = compile_fixture(&fixture, &out_dir, shared.as_deref())?;
     let compile_us = compile_start.elapsed().as_micros() as u64;
-    if !build.status.success() {
-        return Err(format!(
-            "build failed:\n{}",
-            String::from_utf8_lossy(&build.stderr)
-        ));
-    }
-
     let ll = out_dir.join(format!("{name}.ll"));
     let exe = out_dir.join(name);
     let link_start = std::time::Instant::now();
@@ -332,7 +450,7 @@ fn try_build_link_run_profile_in(
             &fixture,
             profile_name,
             slot,
-            (compile_us, link_us),
+            (compile_us, link_us, reused),
             &ll,
         );
     }
@@ -359,7 +477,7 @@ fn write_build_metrics(
     fixture: &Path,
     profile: &str,
     slot: &str,
-    timings: (u64, u64),
+    timings: (u64, u64, bool),
     ll: &Path,
 ) {
     std::fs::create_dir_all(dir).unwrap_or_else(|e| panic!("metrics dir: {e}"));
@@ -370,6 +488,7 @@ fn write_build_metrics(
         "slot": slot,
         "compile_us": timings.0,
         "link_us": timings.1,
+        "ir_reused": timings.2,
         "llvm_ir_blake3": blake3::hash(&ir).to_hex().to_string(),
     });
     let mut tmp = tempfile::Builder::new()
@@ -389,7 +508,14 @@ fn build_metrics_emit_one_json_file() {
     let ll = dir.path().join("sample.ll");
     let ir = b"define void @f() { ret void }\n";
     std::fs::write(&ll, ir).unwrap();
-    write_build_metrics(dir.path(), &fixture, "harness", "slot-a", (12, 34), &ll);
+    write_build_metrics(
+        dir.path(),
+        &fixture,
+        "harness",
+        "slot-a",
+        (12, 34, false),
+        &ll,
+    );
     let json_files: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .filter_map(|entry| entry.ok().map(|e| e.path()))

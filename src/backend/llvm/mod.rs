@@ -3922,11 +3922,14 @@ impl LlvmBackend {
             exit_condition.as_deref(),
             &self.ctx.view_bound_fields,
         );
-        for err in crate::analysis::storage_class::storage_assertion_errors(
+        if let Some(err) = crate::analysis::storage_class::storage_assertion_errors(
             items,
             exit_condition.as_deref(),
             &self.ctx.view_bound_fields,
-        ) {
+        )
+        .into_iter()
+        .next()
+        {
             eprintln!("{}", err);
             std::process::exit(1);
         }

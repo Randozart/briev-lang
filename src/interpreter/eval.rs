@@ -1574,6 +1574,14 @@ fn bound_product<'a>(
         let value = bindings.get(var)?;
         return matches!(value, Value::Product { .. }).then_some((value, 0));
     }
+    // 2026-12-22: the innermost step needs no scratch allocation for
+    // p.inner.field. Retain the iterative path for arbitrary depth.
+    if let Expr::Field(parent, field) = obj
+        && let Expr::Identifier(var) = parent.as_ref()
+    {
+        let value = product_field_ref(bindings.get(var)?, field).ok()?;
+        return matches!(value, Value::Product { .. }).then_some((value, 1));
+    }
     let mut fields = Vec::new();
     let mut base = obj;
     while let Expr::Field(parent, field) = base {

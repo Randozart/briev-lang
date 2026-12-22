@@ -42,7 +42,11 @@ struct specifications, plugin receivers and both operands of `within` can
 also contain expressions.
 
 Debug builds and `BRIEV_HIR_AUDIT=1` check indexed direct and method call
-targets with a separate postorder walk. This includes initializer trees
+targets and named spawn targets with a separate postorder walk. For
+callable bodies it also checks indexed helpers from the shared intrinsic
+table. Removing a live helper tests the walk. An omission in the table
+itself still requires an independent emission check. Explicit target
+coverage includes initializer trees
 even when an omitted seed would hide them from the worklist. Shadowed
 callable bodies follow the same index as emission. Keeping everything
 already satisfies reachability. Export checks also run in release builds.

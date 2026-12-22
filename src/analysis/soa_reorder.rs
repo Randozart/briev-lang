@@ -309,7 +309,7 @@ mod tests {
             name: "pi".to_string(),
             ty_explicit: true,
             ty: Type::float(),
-            expr: Expr::Float(3.14),
+            expr: Expr::Float(3.25),
             section: None,
         })];
         let result = reorder_fields(&items);

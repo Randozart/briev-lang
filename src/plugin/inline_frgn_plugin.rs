@@ -61,11 +61,6 @@ impl Plugin for InlineFrgnPlugin {
             .into_iter()
             .map(TopLevel::ForeignBinding)
             .collect();
-        for (i, item) in program.iter_mut().enumerate() {
-            let _ = i;
-            let _ = item;
-            break;
-        }
         let mut new_program: Vec<TopLevel> = Vec::with_capacity(program.len() + bindings.len());
         new_program.extend(bindings);
         new_program.append(program);

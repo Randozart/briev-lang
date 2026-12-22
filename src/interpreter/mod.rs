@@ -1510,9 +1510,9 @@ mod tests {
 
     #[test]
     fn test_value_as_f64() {
-        let v = f64_to_bits(3.14);
+        let v = f64_to_bits(3.25);
         let result = v.as_f64().unwrap();
-        assert!((result - 3.14).abs() < 1e-10);
+        assert!((result - 3.25).abs() < 1e-10);
     }
 
     #[test]

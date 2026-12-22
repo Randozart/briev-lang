@@ -227,11 +227,11 @@ fn corpus_lowers_with_verified_ids_and_bounded_unsupported_syntax() {
     assert_eq!(after_casts.via_without_source, 0);
     assert!(after_casts.via_paths > 0, "no cast routes observed");
     assert!(
-        expressions <= BASELINE_EXPRESSIONS,
+        expressions == BASELINE_EXPRESSIONS,
         "unsupported expression count grew: {expressions} > {BASELINE_EXPRESSIONS}"
     );
     assert!(
-        statements <= BASELINE_STATEMENTS,
+        statements == BASELINE_STATEMENTS,
         "unsupported statement count grew: {statements} > {BASELINE_STATEMENTS}"
     );
 }

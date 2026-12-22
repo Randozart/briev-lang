@@ -1,4 +1,5 @@
-//! Native fixture cache. Only the parent can mark a linked executable reusable.
+//! Fixture cache. Only the parent can mark an artifact reusable.
+use crate as briev_compiler;
 use briev_compiler::{import_resolver::ImportResolver, pipeline::BuildOptions};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -12,7 +13,7 @@ const INPUTS: &str = ".test-inputs.json";
 const STAMP: &str = ".test-fingerprint";
 
 #[derive(serde::Serialize, serde::Deserialize)]
-pub(crate) struct Inputs {
+pub struct Inputs {
     files: Vec<PathBuf>,
     absent: Vec<PathBuf>,
     #[serde(default)]
@@ -71,7 +72,7 @@ impl Inputs {
                 "failed" => self.absent.push(path),
                 // Clang and the LTO plugin remove their temporary objects on exit.
                 "succeeded" if path.extension().is_some_and(|ext| ext == "o") && !path.exists() => {
-                    ()
+                    continue;
                 }
                 "succeeded" => self.files.push(path),
                 _ => return None,
@@ -294,6 +295,7 @@ pub struct Cache<'a> {
     scratch: &'a Path,
     source: &'a Path,
     program: PathBuf,
+    executable: bool,
     key: blake3::Hasher,
     env: BTreeMap<OsString, Option<OsString>>,
 }
@@ -363,9 +365,20 @@ impl<'a> Cache<'a> {
             scratch,
             source,
             program: scratch.join(source.file_stem()?),
+            executable: true,
             key,
             env,
         })
+    }
+
+    /// 2026-12-22: the smoke gate shares IR only. Keep the executable
+    /// permission check for native tests and separate the artifact keys.
+    pub fn llvm(cmd: &Command, scratch: &'a Path, source: &'a Path) -> Option<Self> {
+        let mut cache = Self::new(cmd, scratch, source)?;
+        cache.program = scratch.join(source.with_extension("ll").file_name()?);
+        cache.executable = false;
+        cache.key.update(b"smoke-llvm-v1");
+        Some(cache)
     }
 
     fn env_value(&self, key: &str) -> Option<&OsStr> {
@@ -452,15 +465,40 @@ impl<'a> Cache<'a> {
         for dir in Some(user).into_iter().chain(project) {
             add_tree(&mut hash, &dir)?;
         }
+        self.check_permissions()?;
+        add_file(&mut hash, &self.program)?;
+        Ok(hash.finalize().to_hex().to_string())
+    }
+
+    fn check_permissions(&self) -> io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            if fs::metadata(&self.program)?.permissions().mode() & 0o111 == 0 {
+            if self.executable && fs::metadata(&self.program)?.permissions().mode() & 0o111 == 0 {
                 return Err(io::Error::other("not executable"));
             }
         }
-        add_file(&mut hash, &self.program)?;
-        Ok(hash.finalize().to_hex().to_string())
+        Ok(())
+    }
+
+    /// Called only under the gate's per-fixture lock. Remove the stamp
+    /// first so a failed rebuild cannot publish stale dependency evidence.
+    pub fn invalidate_llvm(&self) -> io::Result<()> {
+        if self.executable {
+            return Err(io::Error::other("expected an IR entry"));
+        }
+        for file in [
+            self.scratch.join(STAMP),
+            self.scratch.join(INPUTS),
+            self.program.clone(),
+        ] {
+            if let Err(e) = fs::remove_file(file)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(e);
+            }
+        }
+        Ok(())
     }
 
     pub fn hit(&self) -> bool {
@@ -648,6 +686,7 @@ mod tests {
             scratch: Path::new(""),
             source: Path::new(""),
             program: PathBuf::new(),
+            executable: true,
             key: blake3::Hasher::new(),
             env,
         };
@@ -696,6 +735,7 @@ mod tests {
             scratch: root,
             source: &source,
             program: program.clone(),
+            executable: true,
             key: blake3::Hasher::new(),
             env: BTreeMap::from([(
                 OsString::from("BRIEV_CONFIG_DIR"),

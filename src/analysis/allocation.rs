@@ -344,6 +344,23 @@ fn expr_alias_set(
     }
 }
 
+// 2026-12-22: the destination of a raw store is borrowed, but a stored
+// address can outlive the tick or be explicitly freed by its new owner.
+// Retain this veto until destination lifetime and ownership are proven.
+fn argument_may_escape(name: &str, index: usize, summaries: &HashMap<String, Vec<bool>>) -> bool {
+    if matches!(name, "Store#" | "VolatileStore#") {
+        return index == 1;
+    }
+    if name == "Alloc#" || is_borrowed_intrinsic(name) {
+        return false;
+    }
+    summaries
+        .get(name)
+        .and_then(|s| s.get(index))
+        .copied()
+        .unwrap_or(true)
+}
+
 fn note_call(
     name: &str,
     args: &[Expr],
@@ -352,24 +369,11 @@ fn note_call(
     state_fields: &HashSet<String>,
     escaped: &mut HashSet<usize>,
 ) {
-    if name == "Alloc#" || is_borrowed_intrinsic(name) || name == "Free#" {
-        return;
-    }
-    match summaries.get(name) {
-        Some(summary) => {
-            for (i, arg) in args.iter().enumerate() {
-                if summary.get(i).copied().unwrap_or(true) {
-                    let bits = expr_alias_set(arg, aliases, summaries, state_fields, escaped);
-                    escaped.extend(bits);
-                }
-            }
-        }
-        None => {
-            // Unknown/foreign/intrinsic: no retention proof.
-            for arg in args {
-                let bits = expr_alias_set(arg, aliases, summaries, state_fields, escaped);
-                escaped.extend(bits);
-            }
+    for (i, arg) in args.iter().enumerate() {
+        // Even a borrowed argument may evaluate a nested escaping call.
+        let origins = expr_alias_set(arg, aliases, summaries, state_fields, escaped);
+        if argument_may_escape(name, i, summaries) {
+            escaped.extend(origins);
         }
     }
 }
@@ -745,6 +749,8 @@ impl<'a> DagBuilder<'a> {
                 }
                 out
             }
+            // Stamped producers also reach sinks without an intervening let.
+            Expr::Call(name, _, Some(id)) if name == "Alloc#" => vec![format!("%alloc_{id}")],
             Expr::Call(name, args, _) => {
                 if name == "Alloc#" || is_borrowed_intrinsic(name) || name == "Free#" {
                     return vec![];
@@ -774,31 +780,6 @@ impl<'a> DagBuilder<'a> {
                 out
             }
             _ => vec![],
-        }
-    }
-
-    /// Does this expression contain an `Alloc#`, possibly under a cast or
-    /// other transparent wrapper? `let p: Int = Alloc#(n) as Int;` parses as
-    /// Cast(Call(Alloc#)), so matching only the top-level Call missed the
-    /// producer link entirely.
-    fn expr_contains_alloc(expr: &Expr) -> bool {
-        match expr {
-            Expr::Call(name, _, _) => name == "Alloc#",
-            Expr::Cast(e, _)
-            | Expr::Consume(e)
-            | Expr::Await(e)
-            | Expr::Deref(e)
-            | Expr::AddrOf(e)
-            | Expr::UnaryOp(_, e)
-            | Expr::Field(e, _) => Self::expr_contains_alloc(e),
-            Expr::BinaryOp(_, l, r) => Self::expr_contains_alloc(l) || Self::expr_contains_alloc(r),
-            Expr::Index(e, i) => Self::expr_contains_alloc(e) || Self::expr_contains_alloc(i),
-            Expr::Tuple(es) | Expr::List(es) => es.iter().any(Self::expr_contains_alloc),
-            Expr::StructLiteral { fields, specs, .. } => fields
-                .iter()
-                .chain(specs.iter())
-                .any(|(_, e)| Self::expr_contains_alloc(e)),
-            _ => false,
         }
     }
 
@@ -926,18 +907,11 @@ impl<'a> DagBuilder<'a> {
                     ..
                 } => {
                     self.walk_expr(e);
-                    let mut srcs = self.return_alias_vars(e);
-                    let is_alloc = Self::expr_contains_alloc(e);
-                    if is_alloc {
-                        for &nid in &self.graph.alloc_nodes {
-                            let DagNode::Alloc { id, producer } = &self.graph.nodes[nid] else {
-                                continue;
-                            };
-                            if self.result.contains_key(id) {
-                                srcs.push(producer.clone());
-                            }
-                        }
-                    }
+                    // 2026-12-22: return_alias_vars already carries the
+                    // stamped Alloc# producer through casts and expressions.
+                    // Adding every allocation in the body here made sibling
+                    // bindings alias one another and forced false escapes.
+                    let srcs = self.return_alias_vars(e);
                     let node = DagNode::Assign {
                         target: name.clone(),
                         source_vars: srcs.clone(),
@@ -1042,24 +1016,11 @@ impl<'a> DagBuilder<'a> {
             // callee can retain (escape summary) force Malloc; a read/store
             // helper no longer turns every pointer argument into an escape.
             Expr::Call(name, args, _) => {
-                for a in args.iter_mut() {
-                    self.walk_expr(a);
-                }
-                let mut escaped_vars: Vec<String> = vec![];
-                if name != "Alloc#" && !is_borrowed_intrinsic(name) && name != "Free#" {
-                    match self.call_escapes.get(name) {
-                        Some(summary) => {
-                            for (i, a) in args.iter().enumerate() {
-                                if summary.get(i).copied().unwrap_or(true) {
-                                    escaped_vars.extend(self.return_alias_vars(a));
-                                }
-                            }
-                        }
-                        None => {
-                            for a in args.iter() {
-                                escaped_vars.extend(self.return_alias_vars(a));
-                            }
-                        }
+                let mut escaped_vars = Vec::new();
+                for (i, arg) in args.iter_mut().enumerate() {
+                    self.walk_expr(arg);
+                    if argument_may_escape(name, i, self.call_escapes) {
+                        escaped_vars.extend(self.return_alias_vars(arg));
                     }
                 }
                 if !escaped_vars.is_empty() {
@@ -1361,6 +1322,32 @@ node entry [beginprogram][true] { let p: Int = Alloc#(1) as Int; Store#(p, 7, 1)
             analyze_alloc_strategies(&mut items).into_values().collect();
         out.sort_by_key(|s| format!("{s:?}"));
         out
+    }
+
+    #[test]
+    fn stored_addresses_escape_but_destinations_stay_borrowed() {
+        let src = r#"
+defn put(dst: Int, value: Int) { Store#(dst, value, 8); term; };
+defn relay(dst: Int, value: Int) { put(dst, value); term; };
+node entry [beginprogram][true] {
+    let dst: Int = Alloc#(16) as Int;
+    let payload: Int = Alloc#(32) as Int;
+    relay(dst, payload);
+    Store#(dst + 8, Alloc#(64) as Int, 8);
+    endprogram;
+};
+"#;
+        let summaries = summarize_escapes(&parse_program(src));
+        assert_eq!(summaries["put"], [false, true]);
+        assert_eq!(summaries["relay"], [false, true]);
+        assert_eq!(
+            strategies(src),
+            [
+                AllocStrategy::Arena,
+                AllocStrategy::Malloc,
+                AllocStrategy::Malloc
+            ]
+        );
     }
 
     #[test]

@@ -21,24 +21,13 @@ impl AddressSpaceAnalyzer {
     }
 
     fn classify_address(addr: u64) -> AddressSpace {
-        // FPGA Internal BRAM: typically 0x40A80000+
-        if addr >= 0x40A80000 && addr < 0x50000000 {
+        // 2026-12-22: UltraRAM at 0x40B00000 is already inside the
+        // internal window. Split only if its access policy changes.
+        if (0x40A80000..0x50000000).contains(&addr) {
             return AddressSpace::FpgaInternal;
         }
 
-        // UltraRAM: 0x40B00000+
-        if addr >= 0x40B00000 && addr < 0x5000000 {
-            return AddressSpace::FpgaInternal;
-        }
-
-        // MMIO ranges (common for AXI4-Lite)
-        // 0x4000A000 - 0x4000AFFF (first AXI slave)
-        // 0x8000A000 - 0x8000AFFF (second AXI slave - KV260)
-        if (0x4000A000..=0x4000AFFF).contains(&addr) || (0x8000A000..=0x8000AFFF).contains(&addr) {
-            return AddressSpace::Mmio(addr);
-        }
-
-        // Other MMIO ranges
+        // Includes the AXI4-Lite slaves at 0x4000A000 and 0x8000A000.
         if (0x40000000..=0x4FFFFFFF).contains(&addr) || (0x80000000..=0x8FFFFFFF).contains(&addr) {
             return AddressSpace::Mmio(addr);
         }
@@ -97,6 +86,20 @@ mod tests {
 
     #[test]
     fn test_address_classification() {
+        for addr in [0x40B00000, 0x4FFFFFFF] {
+            assert_eq!(
+                AddressSpaceAnalyzer::classify_address(addr),
+                AddressSpace::FpgaInternal
+            );
+        }
+        assert_eq!(
+            AddressSpaceAnalyzer::classify_address(0x40A7FFFF),
+            AddressSpace::Mmio(0x40A7FFFF)
+        );
+        assert_eq!(
+            AddressSpaceAnalyzer::classify_address(0x50000000),
+            AddressSpace::Ddr4
+        );
         // FPGA internal
         assert!(matches!(
             AddressSpaceAnalyzer::classify_address(0x40A80000),

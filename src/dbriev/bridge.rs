@@ -506,9 +506,9 @@ mod tests {
             _ => panic!("expected int"),
         }
 
-        let dv = DataValue::Float(3.14);
+        let dv = DataValue::Float(3.25);
         match data_value_to_expr(&dv) {
-            ast::Expr::Float(f) => assert!((f - 3.14).abs() < 1e-10),
+            ast::Expr::Float(f) => assert!((f - 3.25).abs() < 1e-10),
             _ => panic!("expected float"),
         }
 

@@ -87,56 +87,50 @@ pub fn hoist_swan_song(
         }
     }
     let mut hoist: Vec<Vec<Statement>> = Vec::new();
-    while let Some(last_idx) = stmts.len().checked_sub(1) {
-        if let Statement::Guarded(_, statements) = &stmts[last_idx] {
-            let is_terminating = statements
-                .iter()
-                .any(|s| matches!(s, Statement::EndProgram(..)));
-            if !is_terminating {
-                break;
+    // Only the final guard can move without reordering earlier effects.
+    if let Some(Statement::Guarded(_, statements)) = stmts.last()
+        && statements
+            .iter()
+            .any(|s| matches!(s, Statement::EndProgram(..)))
+    {
+        // Hoist the entire guard body (all statements before the term!)
+        // into a Vec<Statement> that the post-loop block can re-emit.
+        // This handles both simple field-print patterns (original hoisting)
+        // and let-binding-based patterns (nbody: energy computation + print).
+        let mut body_stmts: Vec<Statement> = statements
+            .iter()
+            .filter(|s| !matches!(s, Statement::EndProgram(..)))
+            .cloned()
+            .collect();
+        // Remap let binding references to state field names in hoisted body.
+        for s in &mut body_stmts {
+            remap_stmt_identifiers(s, &let_to_field);
+        }
+        let swan_song_stmt = statements.iter().find_map(|s| {
+            if let Statement::EndProgram(Some(ss)) = s {
+                Some(ss.clone())
+            } else {
+                None
             }
-            // Hoist the entire guard body (all statements before the term!)
-            // into a Vec<Statement> that the post-loop block can re-emit.
-            // This handles both simple field-print patterns (original hoisting)
-            // and let-binding-based patterns (nbody: energy computation + print).
-            let mut body_stmts: Vec<Statement> = statements
-                .iter()
-                .filter(|s| !matches!(s, Statement::EndProgram(..)))
-                .cloned()
-                .collect();
-            // Remap let binding references to state field names in hoisted body.
-            for s in &mut body_stmts {
-                remap_stmt_identifiers(s, &let_to_field);
+        });
+        // Remap swan song identifiers too.
+        let swan_song_stmt = swan_song_stmt.map(|mut ss| {
+            remap_expr_into(&mut ss, &let_to_field);
+            ss
+        });
+        // 2026-07-04: Hoist even when body_stmts is empty — the
+        // guard may be just `term! -> print_int#(result)` with no
+        // preceding statements. Previously we only hoisted when
+        // body_stmts was non-empty, leaving the swan song in the
+        // body and blocking Path A (no-dead-stores) because
+        // pending_post_hoist was empty.
+        if !body_stmts.is_empty() || swan_song_stmt.is_some() {
+            let mut full_body = body_stmts;
+            if let Some(sw) = swan_song_stmt {
+                full_body.push(Statement::Expression(sw));
             }
-            let swan_song_stmt = statements.iter().find_map(|s| {
-                if let Statement::EndProgram(Some(ss)) = s {
-                    Some(ss.clone())
-                } else {
-                    None
-                }
-            });
-            // Remap swan song identifiers too.
-            let swan_song_stmt = swan_song_stmt.map(|mut ss| {
-                remap_expr_into(&mut ss, &let_to_field);
-                ss
-            });
-            // 2026-07-04: Hoist even when body_stmts is empty — the
-            // guard may be just `term! -> print_int#(result)` with no
-            // preceding statements. Previously we only hoisted when
-            // body_stmts was non-empty, leaving the swan song in the
-            // body and blocking Path A (no-dead-stores) because
-            // pending_post_hoist was empty.
-            if !body_stmts.is_empty() || swan_song_stmt.is_some() {
-                let mut full_body = body_stmts;
-                if let Some(sw) = swan_song_stmt {
-                    full_body.push(Statement::Expression(sw));
-                }
-                hoist.push(full_body);
-                stmts.pop();
-            }
-            break;
-        } else {
-            break;
+            hoist.push(full_body);
+            stmts.pop();
         }
     }
     let body_vec: Vec<Statement> = stmts.into_iter().cloned().collect();

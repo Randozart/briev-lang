@@ -182,3 +182,20 @@ statements for one fixed point. The Rust lifetime prevents a mutable body
 rewrite from sharing the old index. The compiler recomputes summaries
 afterward. No persistent cache or syntax change is involved.
 See [measurements and remaining questions](../plans/2026-12-22-203100-batch-fifteen.md).
+
+## 22 December — Batch 16
+
+* **Rattle** inspired the negative control that removes an implicit print
+  helper from the live set. The HIR audit must catch it. Arena leaf
+  analysis separately uses the exhaustive AST visitor for calls, including
+  guards and wait expressions.
+* **Goose** motivates preserving the receiver identity check. A shared
+  element type alone cannot prove that a sibling's capacity is sufficient.
+* **Vx** motivates tracing synchronization alongside transfers. Batching
+  waits requires evidence that host reads, buffer reuse and error handling
+  remain ordered across every skipped wait.
+* **Plush** inspired avoiding temporary storage for a single intervening
+  product field. Deeper chains still use iterative traversal and evaluation
+  charges the same fuel. No cached offset survives a change of binding.
+
+See the [Batch 16 checks](../plans/2026-12-22-223031-batch-sixteen.md).

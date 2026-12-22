@@ -20,6 +20,11 @@ mode=${1:-quick}
 # freshness. Retire this build when the suite obtains its own verified binary.
 if [[ "$mode" == "quick" || "$mode" == "full" ]]; then
   cargo build --release --bin brievc --target-dir "$PWD/target"
+  # 2026-12-22: a private directory binds IR reuse to one gate invocation.
+  # Keep the shell alive for cleanup even when the runner fails.
+  smoke_dir=$(mktemp -d "$PWD/target/smoke-ir.XXXXXXXX")
+  trap 'rm -rf -- "$smoke_dir"' EXIT
+  export BRIEV_SMOKE_IR_DIR="$smoke_dir"
 fi
 case "$mode" in
   quick|verifier)
@@ -34,7 +39,7 @@ case "$mode" in
       echo "gate: FAILED — 'cargo check --all-targets' (a target does not compile)" >&2
       exit 1
     fi
-    exec python3 -B scripts/gate.py "$@"
+    python3 -B scripts/gate.py "$@"
     ;;
   full)
     if [ "$#" -gt 1 ]; then

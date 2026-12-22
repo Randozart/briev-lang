@@ -1,3 +1,26 @@
+## 2026-12-22 — Stored addresses escaped as arena (fixed)
+
+The allocation DAG treated `Store#` and `VolatileStore#` as wholly
+borrowed. A raw store's destination is borrowed, but the stored address
+can outlive the tick or be freed by its new owner. A value stored through
+a raw pointer could therefore remain arena-allocated after the destination
+escaped; `reclamation_coll_resize` crashed with signal 11 once the
+completed call graph exposed the path. Model the stored operand
+independently from the borrowed destination in parameter summaries and
+allocation flow. The regression fixture, direct/nested/forwarded payloads
+and a borrowed destination now pass, and all 42 runtime benchmark modules
+remain byte-identical.
+
+## 2026-12-22 — Incomplete call and helper checks (fixed)
+
+Arena leaf analysis missed a predicate call in a guard and a receiver
+call in a wait. It could also overlook the indirect dispatch itself.
+The shared AST visitor now finds both calls and vetoes the leaf shortcut
+for unresolved dispatch. Separately, deliberately removing `print_int`
+from a live callable closure used to pass the HIR audit. The audit now
+checks implicit intrinsic helpers and named spawn targets. These probes
+demonstrate analysis gaps. No native miscompile was reproduced here.
+
 ## 2026-12-22 — Match guards missing from HIR liveness (fixed)
 
 A call used only by a match guard was absent from the HIR worklist.
