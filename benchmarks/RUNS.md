@@ -104,3 +104,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-22T08:28:01+01:00 | 9d79ba8fb-dirty | gate:quick | infrastructure_error | 0/0 tests, runner=nextest | target/gate-results/20261222T072801Z-355ba15cd15d/manifest.json |
 | 2026-12-22T08:35:51+01:00 | 9d79ba8fb-dirty | gate:quick | fail | 4734/4833 tests, runner=nextest | target/gate-results/20261222T072818Z-d6ae79a8ae2d/manifest.json |
 | 2026-12-22T08:44:09+01:00 | 9d79ba8fb-dirty | gate:quick | pass | 4833/4833 tests, runner=nextest | target/gate-results/20261222T073635Z-3f1bad037bc6/manifest.json |
+| 2026-12-22T10:24:14+01:00 | 93d8ee7a5-dirty | gate:quick | pass | 4833/4833 tests, runner=nextest | target/gate-results/20261222T091114Z-28015a6deb07/manifest.json |

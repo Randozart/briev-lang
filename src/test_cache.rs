@@ -499,6 +499,27 @@ mod tests {
     }
 
     #[test]
+    fn explicit_fixture_environment_changes_the_cache_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let compiler = root.join("compiler");
+        let source = root.join("fixture.bv");
+        fs::write(&compiler, b"compiler").unwrap();
+        fs::write(&source, b"source").unwrap();
+        let mut cmd = std::process::Command::new(compiler);
+        let key =
+            |cmd: &std::process::Command| Cache::new(cmd, &root, &source).unwrap().key.finalize();
+        // 2026-12-22: fixture overrides matter even for names excluded from
+        // the ambient environment. Revisit if the driver records every read.
+        let name = "BRIEV_TEST_CASE";
+        assert!(!super::relevant_build_env(name.as_ref()));
+        let first = key(cmd.env(name, "a"));
+        assert_ne!(first, key(cmd.env(name, "b")));
+        assert_ne!(first, key(cmd.env_remove(name)));
+        assert_eq!(first, key(cmd.env(name, "a")));
+    }
+
+    #[test]
     fn compiler_key_tracks_changed_executable() {
         let dir = tempfile::tempdir().expect("create temporary compiler directory");
         let root = fs::canonicalize(dir.path()).expect("resolve absolute temporary root");
