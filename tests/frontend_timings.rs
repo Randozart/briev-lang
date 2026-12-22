@@ -160,6 +160,7 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
     let off_stderr = String::from_utf8_lossy(&off_output.stderr);
     let on_stderr = String::from_utf8_lossy(&on_output.stderr);
     check_hir_reports(&off_stderr, &on_stderr);
+    check_codegen_report(&off_stderr, &on_stderr);
     for label in [
         "frontend",
         "verification",
@@ -190,6 +191,41 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
             lines[0]
         );
     }
+}
+
+fn check_codegen_report(off: &str, on: &str) {
+    let prefix = "codegen_timings ";
+    assert!(!off.contains(prefix));
+    let reports: Vec<_> = on
+        .lines()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .collect();
+    assert_eq!(reports.len(), 1, "expected one codegen report: {on}");
+    let mut fields = reports[0].split_whitespace();
+    let mut total = 0u128;
+    for name in ["setup", "analysis", "validation", "backend"] {
+        let field = fields.next().expect("missing codegen interval");
+        let (key, duration) = field.split_once('=').unwrap();
+        assert_eq!(key, name);
+        total += duration
+            .strip_suffix("us")
+            .unwrap()
+            .parse::<u128>()
+            .unwrap();
+    }
+    assert!(fields.next().is_none());
+    let outer: u128 = on
+        .lines()
+        .find_map(|line| line.strip_prefix("codegen: "))
+        .unwrap()
+        .strip_suffix(" us")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        total > 0 && total <= outer,
+        "substeps {total} us, codegen {outer} us"
+    );
 }
 
 fn check_hir_reports(off: &str, on: &str) {

@@ -59,3 +59,20 @@ slowest sources on stderr from the library conformance sweep. Use
 `cargo test -p briev-compiler --lib conformance_sweep -- --nocapture`
 to see successful runs. Ties follow discovery order. Timing is off by
 default. The worker count, failure order and minimum coverage stay unchanged.
+
+## Separating shared analysis from backend work
+
+With `BRIEV_PHASE_TIMINGS=1`, a successful driver codegen call also
+prints one `codegen_timings` line. The four fields use microseconds.
+
+| Field | Includes |
+| --- | --- |
+| `setup` | Operator bindings, target selection and initial checks |
+| `analysis` | Shared analysis of the prepared HIR and remaining AST inputs |
+| `validation` | Ownership diagnostics, worker planning and capability checks |
+| `backend` | Target configuration, generation and target-specific finalization |
+
+These intervals sit inside `codegen`. Adding them to the enclosing value
+would count the same work twice. Rounding and the caller's work can leave
+a small difference. Failed calls can exit before the report. Compare runs
+with the same compiler profile, target, source and verification options.

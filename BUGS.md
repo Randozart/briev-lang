@@ -1,3 +1,12 @@
+## 2026-12-22 — Guard elision test passed with no emitted function
+
+The LLVM test for an impossible loop trap checked only for absent branches
+and traps. Liveness removed the unused definition entirely. Exporting it
+also emits an ABI wrapper, so the test now requires the implementation
+body and checks reachable traps there as controls. Linked programs with
+bounds 0, 1, 3 and 4 distinguished the impossible guard, the always-true
+loop guard and the guard that first fires at index 3.
+
 ## 2026-12-22 — Release HIR audits missed liveness and reclamation drift
 
 Definition liveness ran both producers but compared their results only

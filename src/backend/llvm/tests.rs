@@ -2219,26 +2219,35 @@ fn record_reg_def(t: &str, def_ty: &mut std::collections::HashMap<String, String
     def_ty.insert(reg, def);
 }
 
-/// 2026-10-05 (Phase 0.6a): `[*]` desugars to the declaration-order lift
-/// BEFORE the backend — the emitter sees plain per-element statements and
-/// the old wildcard panic (emit_expr, "not a codegen value") is
-/// unreachable for lifted programs. The composition (pass + generate) is
-/// what compile_source runs.
-#[test]
-fn proven_guard_is_elided_from_ir() {
-    let src = r#"
-defn f(n: Int) [n >= 0] -> Int {
-    foreach i in 0..n { when !(i >= 0) { trap; }; };
-    term 0;
-};
-"#;
-    let tokens = crate::lexer::tokenize(src).unwrap();
-    let mut p = crate::parser::Parser::new(tokens, src);
-    let mut items = p.parse_program().unwrap();
+// 2026-12-22: a missing function would make both absence checks pass.
+// Keep a reachable control until a replacement proof gate covers both paths.
+fn guarded_loop_body(condition: &str) -> String {
+    let src = format!(
+        "export defn f(n: Int) [n >= 0] -> Int {{
+             foreach i in 0..n {{ when {condition} {{ trap; }}; }};
+             term 0;
+         }};"
+    );
+    let mut items = parse_bv_source(&src);
     let universe = crate::type_universe::TypeUniverse::new();
     crate::typechecker::check_program(&mut items, &universe).expect("checks");
-    let mut backend = LlvmBackend::new();
-    let ir = backend.generate(&items, None);
+    let ir = LlvmBackend::new().generate(&items, None);
+    let signature = "@f__briev_internal(";
+    let body = ir.split("\n}").find_map(|section| {
+        let (_, definition) = section.rsplit_once("define ")?;
+        definition
+            .lines()
+            .next()?
+            .contains(signature)
+            .then_some(definition)
+    });
+    body.expect("missing exported loop implementation")
+        .to_owned()
+}
+
+#[test]
+fn proven_guard_is_elided_from_ir() {
+    let ir = guarded_loop_body("!(i >= 0)");
     assert!(
         !ir.contains("guard.then"),
         "proven guard emitted a branch:\n{ir}"
@@ -2249,6 +2258,22 @@ defn f(n: Int) [n >= 0] -> Int {
     );
 }
 
+#[test]
+fn reachable_loop_trap_survives_guard_elision() {
+    for condition in ["i >= 0", "i == 3"] {
+        let ir = guarded_loop_body(condition);
+        assert!(
+            ir.contains("call void @llvm.trap"),
+            "lost reachable trap under {condition}:\n{ir}"
+        );
+    }
+}
+
+/// 2026-10-05 (Phase 0.6a): `[*]` desugars to the declaration-order lift
+/// BEFORE the backend — the emitter sees plain per-element statements and
+/// the old wildcard panic (emit_expr, "not a codegen value") is
+/// unreachable for lifted programs. The composition (pass + generate) is
+/// what compile_source runs.
 #[test]
 fn test_wildcard_lift_reaches_codegen_as_plain_elements() {
     let src = r#"

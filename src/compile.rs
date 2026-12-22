@@ -2480,6 +2480,29 @@ fn check_backend_errors(errors: &[String]) -> Result<(), String> {
     Err("compile failed: hard backend error(s) — see diagnostics above".to_string())
 }
 
+// 2026-12-22: isolate shared HIR analysis from target emission inside the
+// existing codegen interval. Remove these checkpoints together if the
+// driver replaces phase timings with a structured trace.
+fn report_codegen_timings(marks: [Option<std::time::Instant>; 5]) {
+    let [
+        Some(start),
+        Some(analysis),
+        Some(validation),
+        Some(backend),
+        Some(end),
+    ] = marks
+    else {
+        return;
+    };
+    eprintln!(
+        "codegen_timings setup={}us analysis={}us validation={}us backend={}us",
+        (analysis - start).as_micros(),
+        (validation - analysis).as_micros(),
+        (backend - validation).as_micros(),
+        (end - backend).as_micros(),
+    );
+}
+
 fn codegen(
     items: &[briev_compiler::ast::TopLevel],
     universe: &mut TypeUniverse,
@@ -2517,6 +2540,10 @@ fn codegen(
     // liveness indexes it, so its callees must be re-rooted here.
     init_roots: &std::collections::HashSet<String>,
 ) -> Result<(String, &'static str), String> {
+    let timed =
+        std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let mark = || timed.then(std::time::Instant::now);
+    let start = mark();
     // 2026-07-20: Extract operator definitions from AST for backend dispatch.
     let mut operator_defs: std::collections::HashMap<
         String,
@@ -2678,6 +2705,7 @@ fn codegen(
     {
         return Err("ordered worker guards require a hosted native Linux executable with CPU worker bodies. Build for that target or put the dependent nodes on one worker".into());
     }
+    let analysis_start = mark();
     let mut analysis = briev_compiler::backend::analyze_program_with_hir(
         items,
         checked_hir,
@@ -2689,6 +2717,7 @@ fn codegen(
             accel_mode: effective_accel_mode,
         },
     );
+    let validation_start = mark();
     reject_unresolved_ownership_errors(&analysis.reclamation)?;
     if opts.explain_reclaim {
         explain_reclamation(&analysis.reclamation);
@@ -2802,6 +2831,7 @@ fn codegen(
         }
     }
 
+    let backend_start = mark();
     let output;
     let ext: &str = match opts.backend {
         BackendKind::Llvm => {
@@ -3308,6 +3338,13 @@ fn codegen(
         }
     };
 
+    report_codegen_timings([
+        start,
+        analysis_start,
+        validation_start,
+        backend_start,
+        mark(),
+    ]);
     Ok((output, ext))
 }
 
