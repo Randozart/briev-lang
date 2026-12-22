@@ -193,27 +193,68 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
     }
 }
 
-fn check_codegen_report(off: &str, on: &str) {
-    let prefix = "codegen_timings ";
+fn intervals(off: &str, on: &str, prefix: &str, names: &[&str]) -> Vec<u128> {
     assert!(!off.contains(prefix));
     let reports: Vec<_> = on
         .lines()
         .filter_map(|line| line.strip_prefix(prefix))
         .collect();
-    assert_eq!(reports.len(), 1, "expected one codegen report: {on}");
-    let mut fields = reports[0].split_whitespace();
-    let mut total = 0u128;
-    for name in ["setup", "analysis", "validation", "backend"] {
-        let field = fields.next().expect("missing codegen interval");
-        let (key, duration) = field.split_once('=').unwrap();
-        assert_eq!(key, name);
-        total += duration
-            .strip_suffix("us")
-            .unwrap()
-            .parse::<u128>()
-            .unwrap();
-    }
-    assert!(fields.next().is_none());
+    assert_eq!(reports.len(), 1, "expected one {prefix}report: {on}");
+    let fields: Vec<_> = reports[0].split_whitespace().collect();
+    assert_eq!(fields.len(), names.len());
+    fields
+        .iter()
+        .zip(names)
+        .map(|(field, name)| {
+            let (key, duration) = field.split_once('=').unwrap();
+            assert_eq!(key, *name);
+            duration.strip_suffix("us").unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+fn check_codegen_report(off: &str, on: &str) {
+    let codegen = intervals(
+        off,
+        on,
+        "codegen_timings ",
+        &["setup", "analysis", "validation", "backend"],
+    );
+    let analysis = intervals(
+        off,
+        on,
+        "analysis_timings ",
+        &[
+            "transitions",
+            "dependencies",
+            "loops",
+            "swan_songs",
+            "density",
+            "modulo",
+            "inlining",
+            "batches",
+            "lifetime",
+            "collections",
+            "workers",
+            "accelerator",
+            "liveness",
+            "boundary",
+            "reclamation",
+            "overwrite",
+            "escapes",
+            "releases",
+            "destinations",
+            "parallel",
+            "tail",
+            "finalize",
+        ],
+    );
+    let measured = analysis.iter().sum::<u128>();
+    assert!(
+        measured > 0 && measured <= codegen[1],
+        "shared analysis {measured} us outside {codegen:?}"
+    );
+    let total = codegen.iter().sum::<u128>();
     let outer: u128 = on
         .lines()
         .find_map(|line| line.strip_prefix("codegen: "))

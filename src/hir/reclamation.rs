@@ -3,8 +3,8 @@
 //!
 //! The full port translates the AST `Graph`/solver in
 //! `analysis::reclamation` behind a parity gate. This module starts with the
-//! closed-initializer predicate the entry-region decision reads; AST remains
-//! authoritative until the port is complete.
+//! closed-initializer predicate the entry-region decision reads. HIR now
+//! drives reclamation by default, with AST parity and opt-out controls.
 
 use super::program::HirProgram;
 use crate::analysis::reclamation::owner_jobs::RootFacts;
@@ -133,7 +133,18 @@ fn solve_owner(
     walk::build_owner(&mut graph, owner);
     graph.solve();
     let calls = call_graph::RootCalls::new(&graph);
-    let plan = graph.plan(&calls);
+    let mut plan = graph.plan(&calls);
+    // 2026-12-22: registration is append-only within a solve. A specialization
+    // can add names that no sibling sees. Keep only the delta for the reducer.
+    if graph.callables.len() != index.callables.len() {
+        plan.known.extend(
+            graph
+                .callables
+                .keys()
+                .filter(|name| !index.callables.contains_key(*name))
+                .cloned(),
+        );
+    }
     if std::env::var_os("BRIEV_DRIFT_DIR").is_some() {
         eprintln!(
             "ABSORB owner={owner} barriers={:?} escape={:?} unsupported={:?} publishers={:?}",
@@ -186,6 +197,13 @@ pub fn analyze(
     let initializer = initializer_privacy(&index);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
+    // 2026-12-22: each root starts with the same declarations, so copying
+    // them into every partial plan made the ordered merge quadratic. Preserve
+    // the empty union when there are no roots. Revisit if roots can unregister
+    // an indexed callable instead of only adding specializations.
+    if !owners.is_empty() {
+        result.known.extend(index.callables.keys().cloned());
+    }
     let mut accumulator = Accumulator::default();
     crate::analysis::reclamation::owner_jobs::for_each_ordered(
         &owners,
@@ -1090,6 +1108,28 @@ defn escape() -> Ptr {
     }
 
     #[test]
+    fn known_callables_include_distinct_specializations_from_independent_roots() {
+        let generic = "defn keep_value<T>(x: T) -> T { term x; };";
+        assert!(plan_parity(generic).known.is_empty());
+        let src = format!(
+            "{generic}
+             defn first(x: Int) -> Int {{ term keep_value(x); }};
+             defn second(y: Float) -> Float {{ term keep_value(y); }};"
+        );
+        let known = plan_parity(&src).known;
+        let instance = |ty| {
+            crate::analysis::generic_specialization::mangle_specialization("keep_value", &[ty])
+        };
+        let expected = [
+            "first".into(),
+            "second".into(),
+            instance(crate::ast::Type::int()),
+            instance(crate::ast::Type::float()),
+        ];
+        assert_eq!(known, expected.into());
+    }
+
+    #[test]
     fn plan_matches_ast_for_publish_methods_and_generics() {
         plan_parity(
             "obj T { key: String; flag: Int; };\n\
@@ -1529,8 +1569,7 @@ mod tmp_drift {
         // Post-compile_to_typed stages from compile_source (the AST oracle
         // sees these; mirror them to reproduce the backend drift).
         crate::analysis::narrow_slice::narrow_slices(&mut items);
-        let _strategies = crate::analysis::allocation::analyze_alloc_strategies(&mut items);
-        let _arena = crate::analysis::allocation::analyze_arena_need(&mut items);
+        let _allocation = crate::analysis::allocation::analyze_allocations(&mut items);
         let ast = crate::analysis::reclamation::analyze(&items, &Default::default(), Some(&u));
         let program = crate::hir::lower_program(&items);
         let hir = analyze(&program, &items, Some(&u));

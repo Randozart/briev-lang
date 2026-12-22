@@ -1,26 +1,29 @@
-// hash_ops — hash-indexed table ops via a flat Malloc# bucket array.
-// Hashes each key i into a bucket, stores i+1, then reads the same bucket
-// back (the found-value sum is the observable output). Direct hash — no
-// probing loop (Briev's loops are reactive/countdown, not imperative).
-// Mirrors C step-for-step. A nested-obj HashMap<K, V> via collections.bv
-// needs the Ptr-deref method-call machinery (deferred — plan D3 note).
-//
+// hash_ops — hash-indexed table operations on a flat bucket array.
+// Each key updates a bucket and contributes its new value to the sum.
+// The idiomatic collections variant lives in hash_ops_idio.bv.
 // C reference: hash_ops_c.c
+
+// 2026-12-22: first visits read the previous value. Match calloc even
+// when Malloc# returns reused memory. Keep until storage is zeroed by contract.
+defn zeroed_table(size: Int) -> Ptr<Int> {
+    let buckets: Ptr<Int> = Malloc#(size * 8) as Ptr<Int>;
+    foreach j in size {
+        buckets[j] = 0;
+    }
+    buckets
+}
 
 const CAP: Int = 16777216;
 
 let N: Int = get_env_int!("BOUND");
-let table: Ptr<Int> = Malloc#(CAP * 8) as Ptr<Int>;
+let table: Ptr<Int> = zeroed_table(CAP);
 let i: Int = 0;
 let found: Int = 0;
 
 node hash [i < N][i == N] {
     let h: Int = (i * 2654435761) % CAP;
-    // read-modify-write: table[h] was last written at a PREVIOUS iteration
-    // (the hash maps each i to a distinct slot), so the RHS read is a genuine
-    // memory dependency neither compiler can forward-propagate away. This keeps
-    // the benchmark honest — the scheduler's free would otherwise leave only
-    // Briev's writes observable while C's dead-code elimination ran free.
+    // The odd multiplier permutes the power-of-two table. After CAP
+    // iterations, each bucket carries a dependency on its previous visit.
     table[h] = table[h] + i + 1;
     found = found + table[h];
     i = i + 1;

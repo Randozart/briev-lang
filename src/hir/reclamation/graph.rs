@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! 2026-11-12: HIR mirror of `analysis::reclamation::Graph`. The AST graph is
-//! authoritative until a consumer flips; this port keeps the solver and plan
-//! shapes identical so the parity gate compares only Builder output.
+//! retained for parity checks and the opt-out path. The default HIR port
+//! produces the same merged plan with independent root-local solver state.
 
 use super::super::expr::HirExpr;
 use super::super::program::HirCallable;
@@ -437,10 +437,9 @@ impl Graph {
             .values()
             .flat_map(|node| self.points[*node].iter());
         let escaped = self.reachable(global_roots.chain(self.escaped.iter().copied()));
-        let mut plan = ReclamationPlan {
-            known: self.callables.keys().cloned().collect(),
-            ..Default::default()
-        };
+        // The reducer seeds registered names once. solve_owner adds names
+        // synthesized while building this root before publishing the plan.
+        let mut plan = ReclamationPlan::default();
         for root in &escaped {
             // 2026-12-06: mirror of the AST skip — a synthesized call image is
             // not storage the owner allocates.

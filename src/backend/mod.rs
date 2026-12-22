@@ -388,11 +388,51 @@ pub fn analyze_program_with_hir(
     analyze_program_with_prepared_hir(items, hir, params)
 }
 
+// 2026-12-22: split the driver's shared-analysis time at pass boundaries.
+// Keep one clock per invocation, including nested builds. Retire this report
+// when the driver has a trace covering individual passes.
+#[derive(Default)]
+struct AnalysisTimings {
+    last: Option<std::time::Instant>,
+    intervals: Vec<(&'static str, u128)>,
+}
+
+impl AnalysisTimings {
+    fn start() -> Self {
+        let enabled =
+            std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
+        Self {
+            last: enabled.then(std::time::Instant::now),
+            ..Self::default()
+        }
+    }
+
+    fn finish(&mut self, pass: &'static str) {
+        let Some(last) = &mut self.last else { return };
+        let now = std::time::Instant::now();
+        self.intervals.push((pass, (now - *last).as_micros()));
+        *last = now;
+    }
+
+    fn report(self) {
+        if self.intervals.is_empty() {
+            return;
+        }
+        use std::fmt::Write;
+        let mut line = String::from("analysis_timings");
+        for (pass, us) in self.intervals {
+            write!(line, " {pass}={us}us").expect("writing to a string");
+        }
+        eprintln!("{line}");
+    }
+}
+
 fn analyze_program_with_prepared_hir(
     items: &[TopLevel],
     mut hir: crate::hir::HirProgram,
     params: AnalysisParams<'_>,
 ) -> AnalysisResults {
+    let mut timings = AnalysisTimings::start();
     let AnalysisParams {
         optimize,
         min_width,
@@ -401,6 +441,7 @@ fn analyze_program_with_prepared_hir(
     } = params;
     let transition_graph =
         crate::analysis::transition_graph::ReactorTransitionGraph::build(items, &None, &vec![]);
+    timings.finish("transitions");
     let empty_dependency_graph = || crate::analysis::dependency_graph::DependencyGraph {
         topo_order: Vec::new(),
         bit_index: std::collections::HashMap::new(),
@@ -423,6 +464,7 @@ fn analyze_program_with_prepared_hir(
         || crate::analysis::dependency_graph::DependencyGraph::build(items).map_err(|e| e.cycle),
     )
     .unwrap_or_else(|_| empty_dependency_graph());
+    timings.finish("dependencies");
     // 2026-11-05 (H4 slice A): loop shapes come from typed HIR under the
     // flag — LoopShape is AST-free, so this is a direct consumer flip with a
     // debug equality cross-check.
@@ -437,7 +479,9 @@ fn analyze_program_with_prepared_hir(
         },
         || crate::analysis::loop_shape::build_loop_shapes(&transition_graph, items, min_width),
     );
+    timings.finish("loops");
     let swan_songs = build_swan_songs(items, Some(&hir));
+    timings.finish("swan_songs");
     // 2026-07-31: Phase 2 measurement passes (plan §7). Computed once here so
     // every backend consumer reads frontend analysis instead of re-walking
     // bodies. See docs/plans/2026-07-31-frontend-driven-dispatch.md §7.
@@ -450,6 +494,7 @@ fn analyze_program_with_prepared_hir(
         || crate::hir::density::compute_densities(&hir),
         || crate::analysis::density::compute_densities(items),
     );
+    timings.finish("density");
     // 2026-11-05 (H5 inventory port 2): modulo partition from typed HIR under
     // the flag; debug builds and explicit audits assert exact AST equality.
     let modulo_partition = select_analysis(
@@ -459,6 +504,7 @@ fn analyze_program_with_prepared_hir(
         || crate::hir::modulo_partition::detect_modulo_partition(&hir),
         || crate::analysis::modulo_partition::detect_modulo_partition(items),
     );
+    timings.finish("modulo");
     let inline_decisions = build_inline_decisions(items);
     let node_inline_decisions = if hir_emit_enabled() {
         let ast = build_node_inline_decisions(items);
@@ -488,6 +534,7 @@ fn analyze_program_with_prepared_hir(
     } else {
         build_node_inline_decisions(items)
     };
+    timings.finish("inlining");
     let has_unguarded_ffi = transition_graph.has_unguarded_ffi.clone();
     // 2026-07-31: Batch-loop decomposition derived from the swan-song-stripped
     // bodies (what the backend emits). The io boundary is the guard's
@@ -506,6 +553,7 @@ fn analyze_program_with_prepared_hir(
     } else {
         crate::analysis::batch_shape::detect_batch_shapes(&swan_songs)
     };
+    timings.finish("batches");
     // 2026-08-01 (D2): garbage scheduling — prove each heap-backed field's
     // reactor-ordered last consumer. Field initializers come from StateDecl +
     // top-level `let f: T = expr` (mirrors build_field_index); the node order
@@ -573,6 +621,7 @@ fn analyze_program_with_prepared_hir(
             crate::analysis::global_lifetime::analyze(items, &field_inits, &node_order, &foldable)
         },
     );
+    timings.finish("lifetime");
     let observable_names = collect_observable_names(items);
     // 2026-11-05 (H4.1): first consumer flip. By default (BRIEV_HIR_EMIT=0 opts out) the coll
     // grow-guard / pre-grow proofs come from typed HIR; the AST proofs are
@@ -611,6 +660,7 @@ fn analyze_program_with_prepared_hir(
     // terms, so the HIR analysis is directly consumable. Debug builds assert
     // exact AST equality; emission rebuilds the bound expression from the
     // neutral shape (byte-identical IR).
+    timings.finish("collections");
     let (spawn_pools, dependent_pools, _spawn_errors, spawn_storage) = if hir_emit_enabled() {
         let (ast_pools, ast_dep, ast_err, ast_storage) =
             crate::analysis::spawn_pool::analyze(items);
@@ -650,6 +700,7 @@ fn analyze_program_with_prepared_hir(
     } else {
         ast_task_segments(items, &spawn_targets)
     };
+    timings.finish("workers");
     let module_metadata = collect_module_metadata(items);
     let accel = if hir_emit_enabled() {
         let ast = crate::analysis::accel::analyze(items, type_universe, accel_mode);
@@ -752,6 +803,7 @@ fn analyze_program_with_prepared_hir(
             crate::config_tuning::ir_lowering().spirv_image_storage,
         )
     };
+    timings.finish("accelerator");
     // 2026-08-31 (boundary ownership plan): classify every export/frgn
     // parameter and return. The calling convention is defaulted to c_abi here
     // (the glue config lives in compile.rs); the GLUE wiring refines
@@ -776,6 +828,7 @@ fn analyze_program_with_prepared_hir(
         },
     );
     let defn_liveness = crate::analysis::defn_liveness::DefnLiveness { live, keep_all };
+    timings.finish("liveness");
     let boundary_ownership = select_analysis(
         use_hir,
         audit,
@@ -793,6 +846,7 @@ fn analyze_program_with_prepared_hir(
             )
         },
     );
+    timings.finish("boundary");
     let ast_analysis =
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
     let reclamation = if use_hir {
@@ -813,21 +867,21 @@ fn analyze_program_with_prepared_hir(
     } else {
         ast_analysis.reclamation()
     };
+    timings.finish("reclamation");
     let overwrite_loops = ast_analysis.overwrite_loops(&reclamation);
-    let mut owned_tail_params = crate::hir::owned_storage::OwnedTailLoopPlan::new();
-    let mut static_returns = crate::hir::owned_storage::StaticReturnSummary::new();
+    timings.finish("overwrite");
     // 2026-11-14 (A/B byte-identity, recommender): owned-storage releases are
     // statements (`ReleaseOwned`/`TempTransfer`) that the HIR statement walk
     // emits natively in BOTH modes; gating the insertion on HIR mode made the
     // AST-expression path skip every release, so the two emissions diverged
     // (HIR freed a consumed substring, AST leaked it). The insertion is an
     // analysis result, not an emission choice: run it unconditionally.
-    {
+    let (owned_tail_params, static_returns) = {
         let escapes = crate::analysis::allocation::summarize_escapes(items);
-        let plan = crate::hir::owned_storage::insert_releases(&mut hir, &escapes);
-        owned_tail_params = plan.0;
-        static_returns = plan.1;
-    }
+        timings.finish("escapes");
+        crate::hir::owned_storage::insert_releases(&mut hir, &escapes)
+    };
+    timings.finish("releases");
     let mut destination_ownership = crate::analysis::destination_ownership::analyze(items);
     // D6: LoopShape.local_fields is the canonical Local proof and joins the
     // destination plan directly; no body is re-walked and no duplicate map is
@@ -836,11 +890,14 @@ fn analyze_program_with_prepared_hir(
         &mut destination_ownership.generalized,
         &loop_shapes,
     );
+    timings.finish("destinations");
     // 2026-12-17 (issue #301): compute once in the frontend; the LLVM emitter
     // only consumes the result (or the same proof for a cloned body).
     let parallel_loops = crate::analysis::parallel_loop::analyze(items);
+    timings.finish("parallel");
     let (tail_plan, tail_loop) = crate::hir::tail_recursion::build_tail_plans(&hir);
-    AnalysisResults {
+    timings.finish("tail");
+    let result = AnalysisResults {
         overwrite_loops,
         reclamation,
         static_returns,
@@ -926,7 +983,10 @@ fn analyze_program_with_prepared_hir(
         dyn_collection_info,
         parallel_loops,
         hir,
-    }
+    };
+    timings.finish("finalize");
+    timings.report();
+    result
 }
 
 /// 2026-11-05 (H4.1): lower the post-desugar AST to typed HIR exactly once per

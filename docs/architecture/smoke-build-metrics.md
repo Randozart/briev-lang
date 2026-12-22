@@ -76,3 +76,25 @@ These intervals sit inside `codegen`. Adding them to the enclosing value
 would count the same work twice. Rounding and the caller's work can leave
 a small difference. Failed calls can exit before the report. Compare runs
 with the same compiler profile, target, source and verification options.
+
+### Shared analysis substeps
+
+With `BRIEV_PHASE_TIMINGS=1`, each invocation of the shared analysis
+pipeline emits one `analysis_timings` line. The fields are consecutive
+microsecond intervals. Read them in execution order.
+
+- `transitions`, `dependencies`, `loops`, `swan_songs`, `density` and
+  `modulo` cover graph construction and loop decisions.
+- `inlining`, `batches`, `lifetime`, `collections`, `workers` and
+  `accelerator` include the related planning and metadata work.
+- `liveness`, `boundary`, `reclamation`, `overwrite`, `escapes`,
+  `releases` and `destinations` separate ownership analysis and insertion.
+- `parallel`, `tail` and `finalize` cover parallel-loop decisions, tail
+  planning and final result construction, including region analysis.
+
+The driver's shared analysis intervals fit inside its `analysis` field
+in `codegen_timings`. Debug builds can also reconstruct HIR before the
+first checkpoint. Keep alternate emission modes and parity audits separate
+when comparing measurements. Multiple invocations can produce multiple
+lines. These measurements provide no evidence that results are reusable
+across program revisions.

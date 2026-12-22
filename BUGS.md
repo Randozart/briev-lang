@@ -1,3 +1,22 @@
+## 2026-12-22 — Flat hash benchmark depended on allocator contents
+
+The first update of each bucket in `benchmarks/hash_ops.bv` read the
+uninitialized result of `Malloc#`. The C reference used `calloc`.
+With glibc `MALLOC_PERTURB_=42`, the first checksum was
+-7595705647999727136 instead of 12500002500000. Explicit typed zeroing
+now establishes the same initial state. The native regression checks
+four output boundaries, including the first wrap of the table. Treat
+older timing comparisons for this benchmark as unverified.
+
+## 2026-12-22 — Arena requirements skipped cell bodies
+
+The arena-only query selected top-level transaction and definition names
+before inspecting bodies, so its cell arm never ran. Cell transactions also
+failed to seed reachability for helper definitions. A cell containing an
+allocating node, an explicit arena helper and its caller reported no arena
+requirements. The shared allocation walk now includes all three, resets
+the direct flag between siblings and preserves IDs on a later query.
+
 ## 2026-12-22 — Guard elision test passed with no emitted function
 
 The LLVM test for an impossible loop trap checked only for absent branches

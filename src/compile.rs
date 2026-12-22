@@ -1791,8 +1791,8 @@ fn analyze_allocation_and_threads(
     items: &mut [TopLevel],
     opts: &BuildOptions,
 ) -> Result<AllocationThreadFacts, String> {
-    let alloc_strategies = briev_compiler::analysis::allocation::analyze_alloc_strategies(items);
-    let needs_arena = briev_compiler::analysis::allocation::analyze_arena_need(items);
+    let (alloc_strategies, needs_arena) =
+        briev_compiler::analysis::allocation::analyze_allocations(items);
     let resources =
         briev_compiler::analysis::resource_effects::analyze_resource_effects(items, &needs_arena);
     let gate = briev_compiler::analysis::thread_plan::run_thread_gate(items, &resources);

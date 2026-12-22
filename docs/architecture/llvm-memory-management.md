@@ -1665,3 +1665,32 @@ for each non-base variant. Keep the existing conservative treatment of
 unclassified variants. Changing width cannot establish that an address
 encoded in an integer has stopped escaping. The returned-address and
 unknown-call controls exercise this distinction.
+
+## Allocation and arena analysis (2026-12-22)
+
+The native driver calls `analysis::allocation::analyze_allocations` once
+before resource effects and thread placement. A single call graph supplies
+both transaction reachability and propagation of arena requirements back
+to callers. The allocation walk shares one parameter-escape summary and
+one sequence of allocation IDs. Each transaction and definition, including
+those inside cells, starts a new dataflow graph and a fresh direct arena
+flag. A request for arena storage is recorded before escape analysis can
+promote the allocation to the heap. This preserves the conservative runtime
+initialization rule.
+
+`analyze_arena_need` remains available to callers that only query arena
+requirements. It leaves existing allocation IDs untouched. The checked
+HIR release pass derives its own escape facts after later transformations.
+A summary from an earlier program revision cannot establish those facts.
+
+### HIR reclamation and registered names
+
+Each independent ownership solve starts with the same callable index.
+Registration is append-only during a solve. When at least one root exists,
+the ordered reducer seeds the known names once from that index. Each
+root then contributes any specializations it introduced. A program with
+no roots retains an empty set. Graph nodes, escape decisions and diagnostic
+ordering remain local to the same solves as before. Removing or renaming
+an indexed callable during a solve would invalidate this optimization.
+The AST parity test covers two roots specializing the same generic at
+different types and a generic declaration without a root.

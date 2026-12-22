@@ -51,35 +51,28 @@ fn arena_leaf_safe(d: &Definition) -> bool {
         && !crate::analysis::call_graph::body_has_indirect_call(&d.body)
 }
 
-fn arena_reachable_defns(items: &[TopLevel]) -> HashSet<String> {
-    let mut cg = crate::analysis::call_graph::CallGraph::new();
-    cg.build_from_program(items);
-    let mut txns: Vec<String> = vec![];
+fn arena_reachable_defns(
+    items: &[TopLevel],
+    cg: &crate::analysis::call_graph::CallGraph,
+) -> HashSet<String> {
+    let mut stack = Vec::new();
     for item in items {
-        if let TopLevel::Transaction(t) = item {
-            txns.push(t.name.clone());
+        match item {
+            TopLevel::Transaction(t) => stack.push(t.name.clone()),
+            TopLevel::Cell(c) => stack.extend(c.transactions.iter().map(|t| t.name.clone())),
+            _ => {}
         }
     }
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut stack: Vec<String> = txns;
+    let mut seen = HashSet::new();
     while let Some(cur) = stack.pop() {
         if !seen.insert(cur.clone()) {
             continue;
         }
-        let callees = cg
-            .edges_from(&cur)
-            .or_else(|| cg.defn_edges_from(&cur))
-            .cloned()
-            .unwrap_or_default();
-        for c in callees {
-            stack.push(c);
+        if let Some(callees) = cg.edges_from(&cur).or_else(|| cg.defn_edges_from(&cur)) {
+            stack.extend(callees.iter().cloned());
         }
     }
-    seen.retain(|n| {
-        !items
-            .iter()
-            .any(|i| matches!(i, TopLevel::Transaction(t) if &t.name == n))
-    });
+    seen.retain(|name| cg.is_defn(name) && cg.edges_from(name).is_none());
     seen
 }
 
@@ -658,9 +651,6 @@ struct DagBuilder<'a> {
     /// 2026-11-10: per-callee parameter escape summary. A call argument
     /// escapes only at positions the callee can retain/return/store.
     call_escapes: &'a HashMap<String, Vec<bool>>,
-    /// True when this defn is reachable from a transaction; non-escaping
-    /// allocations may use the tick arena.
-    arena_context: bool,
     /// Names of defns in arena context (looked up while walking items).
     arena_context_set: HashSet<String>,
 }
@@ -672,7 +662,6 @@ impl<'a> DagBuilder<'a> {
         in_txn: bool,
         in_bounded: bool,
         call_escapes: &'a HashMap<String, Vec<bool>>,
-        arena_context: bool,
     ) -> Self {
         DagBuilder {
             graph: DataflowGraph::new(),
@@ -683,7 +672,6 @@ impl<'a> DagBuilder<'a> {
             stamp_ids: true,
             needs_arena: false,
             call_escapes,
-            arena_context,
             arena_context_set: HashSet::new(),
         }
     }
@@ -861,53 +849,54 @@ impl<'a> DagBuilder<'a> {
         result
     }
 
-    fn analyze(&mut self, items: &mut [TopLevel]) {
-        for item in items.iter_mut() {
-            self.graph = DataflowGraph::new();
+    // 2026-12-22: collect direct arena requests during the stamping walk.
+    // Keep this conservative pre-escape signal until all arena consumers use
+    // final strategies. Reset per body, including siblings inside one cell.
+    fn analyze(&mut self, items: &mut [TopLevel]) -> HashSet<String> {
+        let mut direct = HashSet::new();
+        for item in items {
             match item {
-                TopLevel::Transaction(txn) => {
-                    self.in_txn = true;
-                    self.in_bounded = !matches!(txn.contract.post_condition, Expr::Bool(true));
-                    self.walk_stmts(&mut txn.body);
-                    self.compute_reaching_allocs();
-                }
-                TopLevel::Definition(defn) => {
-                    // Until return-alias/destination threading is complete, only
-                    // scalar/void-returning helpers may use the tick arena.
-                    // Aggregate/Result/String returns can carry the allocation
-                    // out (read_file's growing buffer), and treating them as
-                    // tick-local corrupts live pointers.
-                    self.arena_context =
-                        self.arena_context_set.contains(&defn.name) && arena_leaf_safe(defn);
-                    self.in_txn = self.arena_context;
-                    self.in_bounded = false;
-                    self.walk_stmts(&mut defn.body);
-                    self.compute_reaching_allocs();
-                }
-                // A node/cell owns transactions and definitions. Its body is
-                // a transaction: plain Alloc# there must select the tick arena
-                // so the runtime can hand a single arena block to helpers.
+                TopLevel::Transaction(txn) => self.transaction(txn, &mut direct),
+                TopLevel::Definition(defn) => self.definition(defn, &mut direct),
                 TopLevel::Cell(cell) => {
-                    for txn in cell.transactions.iter_mut() {
-                        self.graph = DataflowGraph::new();
-                        self.arena_context = false;
-                        self.in_txn = true;
-                        self.in_bounded = !matches!(txn.contract.post_condition, Expr::Bool(true));
-                        self.walk_stmts(&mut txn.body);
-                        self.compute_reaching_allocs();
+                    for txn in &mut cell.transactions {
+                        self.transaction(txn, &mut direct);
                     }
-                    for defn in cell.definitions.iter_mut() {
-                        self.graph = DataflowGraph::new();
-                        self.arena_context =
-                            self.arena_context_set.contains(&defn.name) && arena_leaf_safe(defn);
-                        self.in_txn = self.arena_context;
-                        self.in_bounded = false;
-                        self.walk_stmts(&mut defn.body);
-                        self.compute_reaching_allocs();
+                    for defn in &mut cell.definitions {
+                        self.definition(defn, &mut direct);
                     }
                 }
                 _ => {}
             }
+        }
+        direct
+    }
+
+    fn transaction(&mut self, txn: &mut crate::ast::Transaction, direct: &mut HashSet<String>) {
+        // A cell transaction uses the tick arena like a top-level node.
+        self.in_txn = true;
+        self.in_bounded = !matches!(txn.contract.post_condition, Expr::Bool(true));
+        self.analyze_body(&txn.name, &mut txn.body, direct);
+    }
+
+    fn definition(&mut self, defn: &mut Definition, direct: &mut HashSet<String>) {
+        // Until return-alias/destination threading is complete, only scalar/void
+        // leaf helpers can use the tick arena. Aggregate returns can carry a
+        // live pointer out, as with read_file's growing buffer.
+        self.in_txn = self.arena_context_set.contains(&defn.name) && arena_leaf_safe(defn);
+        self.in_bounded = false;
+        self.analyze_body(&defn.name, &mut defn.body, direct);
+    }
+
+    fn analyze_body(&mut self, name: &str, body: &mut [Statement], direct: &mut HashSet<String>) {
+        self.graph = DataflowGraph::new();
+        self.needs_arena = false;
+        self.walk_stmts(body);
+        if self.needs_arena {
+            direct.insert(name.to_owned());
+        }
+        if self.stamp_ids {
+            self.compute_reaching_allocs();
         }
     }
 
@@ -1151,7 +1140,7 @@ impl<'a> DagBuilder<'a> {
             | Expr::DerivationBlock(_)
             | Expr::FormattingAnnotation(_)
             | Expr::StructLiteral { .. } => {}
-            Expr::Field(recv, _) | Expr::Reflect(recv, _, _) => {
+            Expr::Reflect(recv, _, _) => {
                 self.walk_expr(recv);
             }
             Expr::MethodCall(recv, _, args, _) => {
@@ -1169,9 +1158,8 @@ impl<'a> DagBuilder<'a> {
                 unreachable!("fn? only in stage eval")
             }
             Expr::Slice { .. } => {}
-            Expr::Slice { .. } => {}
             Expr::Range { .. } => {}
-            Expr::Spawn { args, .. } => {}
+            Expr::Spawn { .. } => {}
             Expr::UnitLiteral { .. } => {}
         }
     }
@@ -1193,15 +1181,15 @@ impl<'a> DagBuilder<'a> {
 /// the Inline variant remains for config/Custom strategies, unreachable from
 /// this pass.
 pub fn analyze_alloc_strategies(items: &mut [TopLevel]) -> HashMap<usize, AllocStrategy> {
-    let summaries = summarize_escapes(items);
-    let arena_defns = arena_reachable_defns(items);
-    let mut counter = 0usize;
-    let mut result = HashMap::new();
-    let mut builder = DagBuilder::new(&mut counter, &mut result, false, false, &summaries, false);
-    builder.arena_context_set = arena_defns;
-    builder.analyze(items);
+    analyze_allocations(items).0
+}
 
-    result
+/// Derive strategies and transitive arena needs for the same program revision.
+/// Only the strategy-producing query stamps allocation IDs.
+pub fn analyze_allocations(
+    items: &mut [TopLevel],
+) -> (HashMap<usize, AllocStrategy>, HashSet<String>) {
+    allocation_facts(items, true)
 }
 
 /// 2026-07-27: Compute which transactions/definitions need arena initialization.
@@ -1213,75 +1201,27 @@ pub fn analyze_alloc_strategies(items: &mut [TopLevel]) -> HashMap<usize, AllocS
 /// Propagation rule: if function A calls function B, and B needs arena,
 /// then A also needs arena. Repeat until fixed point.
 pub fn analyze_arena_need(items: &mut [TopLevel]) -> HashSet<String> {
+    allocation_facts(items, false).1
+}
+
+fn allocation_facts(
+    items: &mut [TopLevel],
+    stamp_ids: bool,
+) -> (HashMap<usize, AllocStrategy>, HashSet<String>) {
     let mut cg = crate::analysis::call_graph::CallGraph::new();
     cg.build_from_program(items);
-
     let summaries = summarize_escapes(items);
-    let arena_defns = arena_reachable_defns(items);
-    let mut direct_needs: HashSet<String> = HashSet::new();
-    for item in items.iter_mut() {
-        let name = match item {
-            TopLevel::Transaction(txn) => Some(txn.name.clone()),
-            TopLevel::Definition(defn) => Some(defn.name.clone()),
-            _ => None,
-        };
-        let Some(name) = name else { continue };
-
-        let mut counter = 0usize;
-        let mut result_map = HashMap::new();
-        let mut builder = DagBuilder::new(
-            &mut counter,
-            &mut result_map,
-            false,
-            false,
-            &summaries,
-            false,
-        );
-        builder.arena_context_set = arena_defns.clone();
-        // 2026-11-03: this pass only needs `needs_arena`; it must not overwrite
-        // the ids stamped by analyze_alloc_strategies (codegen reads those).
-        builder.stamp_ids = false;
-        match item {
-            TopLevel::Transaction(txn) => {
-                builder.in_txn = true;
-                builder.in_bounded = !matches!(txn.contract.post_condition, Expr::Bool(true));
-                builder.walk_stmts(&mut txn.body);
-            }
-            TopLevel::Definition(defn) => {
-                builder.arena_context = arena_defns.contains(&defn.name) && arena_leaf_safe(defn);
-                builder.in_txn = builder.arena_context;
-                builder.in_bounded = false;
-                builder.walk_stmts(&mut defn.body);
-            }
-            TopLevel::Cell(cell) => {
-                for txn in cell.transactions.iter_mut() {
-                    builder.in_txn = true;
-                    builder.in_bounded = !matches!(txn.contract.post_condition, Expr::Bool(true));
-                    builder.walk_stmts(&mut txn.body);
-                    if builder.needs_arena {
-                        direct_needs.insert(txn.name.clone());
-                    }
-                }
-                for defn in cell.definitions.iter_mut() {
-                    builder.arena_context =
-                        arena_defns.contains(&defn.name) && arena_leaf_safe(defn);
-                    builder.in_txn = builder.arena_context;
-                    builder.in_bounded = false;
-                    builder.walk_stmts(&mut defn.body);
-                    if builder.needs_arena {
-                        direct_needs.insert(defn.name.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
-        if builder.needs_arena {
-            direct_needs.insert(name);
-        }
-    }
-
+    let mut counter = 0;
+    let mut result = HashMap::new();
+    let mut builder = DagBuilder::new(&mut counter, &mut result, false, false, &summaries);
+    builder.arena_context_set = arena_reachable_defns(items, &cg);
+    builder.stamp_ids = stamp_ids;
+    let direct_needs = builder.analyze(items);
     // Propagate transitively through call graph
-    crate::analysis::call_graph::propagate_arena_need(&direct_needs, &cg)
+    (
+        result,
+        crate::analysis::call_graph::propagate_arena_need(&direct_needs, &cg),
+    )
 }
 
 #[cfg(all(feature = "kani", feature = "kani_full"))]
@@ -1299,8 +1239,7 @@ mod kani_full_tests {
         let mut counter = 0;
         let mut result = HashMap::new();
         let summaries = HashMap::new();
-        let mut builder =
-            DagBuilder::new(&mut counter, &mut result, true, false, &summaries, false);
+        let mut builder = DagBuilder::new(&mut counter, &mut result, true, false, &summaries);
         let binding = |name: &str, expr: Expr| Statement::Let {
             names: vec![],
             name: name.into(),
@@ -1633,6 +1572,66 @@ mod arena_reachability_probe {
         let tokens = crate::lexer::tokenize(src).unwrap();
         let mut p = crate::parser::Parser::new(tokens, src);
         p.parse_program().unwrap()
+    }
+
+    #[test]
+    fn cell_arena_need_is_local_to_each_body_and_propagates_to_callers() {
+        let mut program = items(
+            "cell Worker {
+                node active [beginprogram][true] { let p = Alloc#(8); };
+                node idle [false][true] { let q = Alloc#(8, Malloc); };
+                defn produce() { let r = Alloc#(8, Arena); };
+                defn forward() { produce(); };
+                defn other() { let s = Alloc#(8, Alloca); };
+            };",
+        );
+        let before = format!("{program:?}");
+        let needed = analyze_arena_need(&mut program);
+        assert_eq!(
+            before,
+            format!("{program:?}"),
+            "arena-only query stamped IDs"
+        );
+        assert_eq!(
+            needed,
+            ["active", "produce", "forward"].map(String::from).into()
+        );
+    }
+
+    #[test]
+    fn combined_walk_preserves_global_ids_and_cell_helper_reachability() {
+        let mut program = items(
+            "cell Worker {
+                node active [beginprogram][true] { let p = Alloc#(8, Malloc); helper(); };
+                defn helper() { let q = Alloc#(16); };
+            };
+            defn outside() { let r = Alloc#(32, Alloca); };",
+        );
+        let (strategies, needs) = super::analyze_allocations(&mut program);
+        assert_eq!(strategies.len(), 3);
+        assert_eq!(strategies[&0], AllocStrategy::Malloc);
+        assert_eq!(strategies[&1], AllocStrategy::Arena);
+        assert_eq!(strategies[&2], AllocStrategy::Alloca);
+        assert_eq!(needs, ["active", "helper"].map(String::from).into());
+        assert_eq!(analyze_arena_need(&mut program), needs);
+        let [TopLevel::Cell(cell), TopLevel::Definition(outside)] = program.as_slice() else {
+            panic!("expected cell and definition");
+        };
+        let bodies = [
+            &cell.transactions[0].body,
+            &cell.definitions[0].body,
+            &outside.body,
+        ];
+        for (index, body) in bodies.into_iter().enumerate() {
+            let crate::ast::Statement::Let {
+                expr: Some(crate::ast::Expr::Call(_, _, id)),
+                ..
+            } = &body[0]
+            else {
+                panic!("expected a direct allocation");
+            };
+            assert_eq!(*id, Some(index));
+        }
     }
 
     /// 2026-11-16: characterise the "bump arena unreachable" report (BUGS.md).
