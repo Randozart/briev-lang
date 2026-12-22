@@ -495,3 +495,51 @@ fn struct_spec_cast_reaches_both_walkers_and_verification() {
         .expect_err("missing spec route");
     assert!(err.contains("no resolved `via`"), "{err}");
 }
+
+#[test]
+fn branch_join_needs_agreement_and_rejects_stale_types() {
+    let universe = TypeUniverse::new();
+    let graph = CastingGraph::new();
+    for conditional in [true, false] {
+        let mut program = lower("defn f(x: Int) -> Int { term match x { 0 => 10, _ => 20 }; };");
+        let HirStmtKind::Term(Some(join)) = &mut program.callables[0].body.statements[0].kind
+        else {
+            panic!("expected term");
+        };
+        if conditional {
+            let HirExprKind::Match { scrutinee, arms } = &join.kind else {
+                panic!("expected match")
+            };
+            join.kind = HirExprKind::If {
+                condition: scrutinee.clone(),
+                then_branch: Box::new(arms[0].body.clone()),
+                else_branch: Some(Box::new(arms[1].body.clone())),
+            };
+        }
+        annotate(&mut program);
+        verify_typed(&program, &universe, &graph).unwrap();
+        let HirStmtKind::Term(Some(join)) = &mut program.callables[0].body.statements[0].kind
+        else {
+            panic!("expected term");
+        };
+        assert_eq!(join.ty, Some(briev_compiler::ast::Type::int()));
+        let other = match &mut join.kind {
+            HirExprKind::If {
+                else_branch: Some(other),
+                ..
+            } => other.as_mut(),
+            HirExprKind::Match { arms, .. } => &mut arms[1].body,
+            _ => panic!("expected a join"),
+        };
+        other.kind = HirExprKind::Literal(briev_compiler::hir::expr::HirLiteral::Bool(true));
+        other.ty = Some(briev_compiler::ast::Type::Custom("Bool".into()));
+        let err = verify_typed(&program, &universe, &graph).expect_err("stale join");
+        assert!(err.contains("branch result"), "{err}");
+        annotate(&mut program);
+        verify_typed(&program, &universe, &graph).unwrap();
+        let HirStmtKind::Term(Some(join)) = &program.callables[0].body.statements[0].kind else {
+            panic!("expected term")
+        };
+        assert!(join.ty.is_none());
+    }
+}

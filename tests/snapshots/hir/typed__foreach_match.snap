@@ -15,7 +15,7 @@ program
           expr#NodeId(7) ty=Custom("Int") ident acc
           expr#NodeId(8) ty=- ident v
     term#NodeId(19)
-      expr#NodeId(18) ty=- match
+      expr#NodeId(18) ty=Custom("Int") match
         expr#NodeId(12) ty=Custom("Int") ident acc
         expr-arm
           pattern#NodeId(14) "literal"

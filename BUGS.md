@@ -1,3 +1,14 @@
+## 2026-12-22 — Conditional type facts and fixture cache identity
+
+The typed verifier accepted an integer conditional annotation after one
+arm became Boolean. The annotator also propagated the first arm alone
+and discarded unanimous match types. Branch results now require all arms
+to agree. A mutation test exercises both forms.
+
+Two compiler installs with identical executable bytes produced the same
+native fixture key. The key now includes both compiler paths. The test
+keeps executable contents equal to isolate the location dependency.
+
 ## 2026-12-21 — Rubedo timing record boundaries
 
 A Unicode line separator between tokens and timing fields passed the

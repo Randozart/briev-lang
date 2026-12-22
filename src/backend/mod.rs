@@ -223,6 +223,25 @@ fn check_hir_parity() -> bool {
     cfg!(debug_assertions) || std::env::var_os("BRIEV_HIR_AUDIT").is_some()
 }
 
+/// 2026-12-22: build only the selected facts unless an audit needs
+/// both. Keep the AST closure lazy, including any initializer copies.
+fn select_analysis<T: PartialEq + std::fmt::Debug>(
+    use_hir: bool,
+    audit: bool,
+    family: &str,
+    hir: impl FnOnce() -> T,
+    ast: impl FnOnce() -> T,
+) -> T {
+    if !use_hir {
+        return ast();
+    }
+    let result = hir();
+    if audit {
+        assert_eq!(result, ast(), "HIR/AST {family} drift");
+    }
+    result
+}
+
 /// Typed HIR emission is the default. The AST mode remains a parity control.
 pub fn hir_emit_enabled() -> bool {
     // 2026-11-09 (H5 default flip, owner sign-off): typed-HIR emission is the
@@ -372,59 +391,54 @@ fn analyze_program_with_prepared_hir(
     };
     // 2026-11-10 (H5 port): variable dependency graph from typed HIR by
     // default; the AST result is the fallback and the debug oracle.
-    let dependency_graph = if hir_emit_enabled() {
-        let ast = crate::analysis::dependency_graph::DependencyGraph::build(items)
-            .unwrap_or_else(|_| empty_dependency_graph());
-        let h =
-            crate::hir::dependency_graph::build(&hir).unwrap_or_else(|_| empty_dependency_graph());
-        debug_assert_eq!(h, ast, "HIR/AST dependency-graph drift");
-        h
-    } else {
-        crate::analysis::dependency_graph::DependencyGraph::build(items)
-            .unwrap_or_else(|_| empty_dependency_graph())
-    };
+    let use_hir = hir_emit_enabled();
+    let audit = check_hir_parity();
+    // Compare the actual cycle before either error is projected to an
+    // empty graph. A successful empty graph and a cycle are distinct.
+    let dependency_graph = select_analysis(
+        use_hir,
+        audit,
+        "dependency-graph",
+        || crate::hir::dependency_graph::build(&hir).map_err(|e| e.cycle),
+        || crate::analysis::dependency_graph::DependencyGraph::build(items).map_err(|e| e.cycle),
+    )
+    .unwrap_or_else(|_| empty_dependency_graph());
     // 2026-11-05 (H4 slice A): loop shapes come from typed HIR under the
     // flag — LoopShape is AST-free, so this is a direct consumer flip with a
     // debug equality cross-check.
-    let loop_shapes = if hir_emit_enabled() {
-        let hir_graph =
-            crate::hir::transition_graph::HirReactorTransitionGraph::build(&hir, None, &[]);
-        let ast =
-            crate::analysis::loop_shape::build_loop_shapes(&transition_graph, items, min_width);
-        let h = crate::hir::loop_shape::build_loop_shapes(&hir, &hir_graph, min_width);
-        debug_assert_eq!(h, ast, "HIR/AST loop-shape drift");
-        h
-    } else {
-        crate::analysis::loop_shape::build_loop_shapes(&transition_graph, items, min_width)
-    };
+    let loop_shapes = select_analysis(
+        use_hir,
+        audit,
+        "loop-shape",
+        || {
+            let hir_graph =
+                crate::hir::transition_graph::HirReactorTransitionGraph::build(&hir, None, &[]);
+            crate::hir::loop_shape::build_loop_shapes(&hir, &hir_graph, min_width)
+        },
+        || crate::analysis::loop_shape::build_loop_shapes(&transition_graph, items, min_width),
+    );
     let swan_songs = build_swan_songs(items, Some(&hir));
     // 2026-07-31: Phase 2 measurement passes (plan §7). Computed once here so
     // every backend consumer reads frontend analysis instead of re-walking
     // bodies. See docs/plans/2026-07-31-frontend-driven-dispatch.md §7.
     // 2026-11-05 (H5 inventory port 3): density from typed HIR under the
     // flag; debug builds and explicit audits assert exact AST equality.
-    let density = if hir_emit_enabled() {
-        let hir = crate::hir::density::compute_densities(&hir);
-        if check_hir_parity() {
-            let ast = crate::analysis::density::compute_densities(items);
-            assert_eq!(hir, ast, "HIR/AST density drift");
-        }
-        hir
-    } else {
-        crate::analysis::density::compute_densities(items)
-    };
+    let density = select_analysis(
+        use_hir,
+        audit,
+        "density",
+        || crate::hir::density::compute_densities(&hir),
+        || crate::analysis::density::compute_densities(items),
+    );
     // 2026-11-05 (H5 inventory port 2): modulo partition from typed HIR under
     // the flag; debug builds and explicit audits assert exact AST equality.
-    let modulo_partition = if hir_emit_enabled() {
-        let hir = crate::hir::modulo_partition::detect_modulo_partition(&hir);
-        if check_hir_parity() {
-            let ast = crate::analysis::modulo_partition::detect_modulo_partition(items);
-            assert_eq!(hir, ast, "HIR/AST modulo-partition drift");
-        }
-        hir
-    } else {
-        crate::analysis::modulo_partition::detect_modulo_partition(items)
-    };
+    let modulo_partition = select_analysis(
+        use_hir,
+        audit,
+        "modulo-partition",
+        || crate::hir::modulo_partition::detect_modulo_partition(&hir),
+        || crate::analysis::modulo_partition::detect_modulo_partition(items),
+    );
     let inline_decisions = build_inline_decisions(items);
     let node_inline_decisions = if hir_emit_enabled() {
         let ast = build_node_inline_decisions(items);
@@ -476,20 +490,6 @@ fn analyze_program_with_prepared_hir(
     // reactor-ordered last consumer. Field initializers come from StateDecl +
     // top-level `let f: T = expr` (mirrors build_field_index); the node order
     // is the transition graph's deterministic firing order.
-    let mut field_inits: HashMap<String, crate::ast::Expr> = HashMap::new();
-    for item in items {
-        if let TopLevel::StateDecl(s) = item {
-            field_inits
-                .entry(s.name.clone())
-                .or_insert(crate::ast::Expr::Decimal(0));
-        } else if let TopLevel::Statement(stmt) = item {
-            if let crate::ast::Statement::Let { name, expr, .. } = stmt.as_ref() {
-                if let Some(e) = expr {
-                    field_inits.entry(name.clone()).or_insert_with(|| e.clone());
-                }
-            }
-        }
-    }
     let node_order: Vec<String> = transition_graph
         .nodes
         .iter()
@@ -505,59 +505,74 @@ fn analyze_program_with_prepared_hir(
         .collect();
     // 2026-11-05 (H5 inventory port 6): garbage scheduling from typed HIR
     // under the flag; debug builds assert exact AST equality. The field
-    // initializer map is dual-built: Int-0 default image for state decls,
+    // initializer maps use the same rules: Int-0 default image for state decls,
     // the declared initializer for top-level lets (mirroring the AST
     // builder exactly). node_order/foldable stay transition-graph-derived
     // (already proven equal).
-    let global_lifetime = if hir_emit_enabled() {
-        let mut field_inits_hir: HashMap<String, crate::hir::expr::HirExpr> = HashMap::new();
-        for g in &hir.globals {
-            if g.is_state_decl {
-                field_inits_hir.entry(g.name.clone()).or_insert_with(|| {
-                    crate::hir::expr::HirExpr {
-                        id: crate::hir::ids::NodeId(0),
-                        span: None,
-                        ty: None,
-                        kind: crate::hir::expr::HirExprKind::Literal(
-                            crate::hir::expr::HirLiteral::Int(0),
-                        ),
-                    }
-                });
-            } else if let Some(e) = &g.expr {
-                field_inits_hir
-                    .entry(g.name.clone())
-                    .or_insert_with(|| e.clone());
+    let global_lifetime = select_analysis(
+        use_hir,
+        audit,
+        "global-lifetime",
+        || {
+            let mut field_inits_hir: HashMap<String, crate::hir::expr::HirExpr> = HashMap::new();
+            for g in &hir.globals {
+                if g.is_state_decl {
+                    field_inits_hir.entry(g.name.clone()).or_insert_with(|| {
+                        crate::hir::expr::HirExpr {
+                            id: crate::hir::ids::NodeId(0),
+                            span: None,
+                            ty: None,
+                            kind: crate::hir::expr::HirExprKind::Literal(
+                                crate::hir::expr::HirLiteral::Int(0),
+                            ),
+                        }
+                    });
+                } else if let Some(e) = &g.expr {
+                    field_inits_hir
+                        .entry(g.name.clone())
+                        .or_insert_with(|| e.clone());
+                }
             }
-        }
-        let ast =
-            crate::analysis::global_lifetime::analyze(items, &field_inits, &node_order, &foldable);
-        let hir_lt =
-            crate::hir::global_lifetime::analyze(&hir, &field_inits_hir, &node_order, &foldable);
-        debug_assert_eq!(hir_lt, ast, "HIR/AST global-lifetime drift");
-        hir_lt
-    } else {
-        crate::analysis::global_lifetime::analyze(items, &field_inits, &node_order, &foldable)
-    };
+            crate::hir::global_lifetime::analyze(&hir, &field_inits_hir, &node_order, &foldable)
+        },
+        || {
+            let mut field_inits: HashMap<String, crate::ast::Expr> = HashMap::new();
+            for item in items {
+                if let TopLevel::StateDecl(s) = item {
+                    field_inits
+                        .entry(s.name.clone())
+                        .or_insert(crate::ast::Expr::Decimal(0));
+                } else if let TopLevel::Statement(stmt) = item {
+                    if let crate::ast::Statement::Let { name, expr, .. } = stmt.as_ref() {
+                        if let Some(e) = expr {
+                            field_inits.entry(name.clone()).or_insert_with(|| e.clone());
+                        }
+                    }
+                }
+            }
+            crate::analysis::global_lifetime::analyze(items, &field_inits, &node_order, &foldable)
+        },
+    );
     let observable_names = collect_observable_names(items);
     // 2026-11-05 (H4.1): first consumer flip. By default (BRIEV_HIR_EMIT=0 opts out) the coll
     // grow-guard / pre-grow proofs come from typed HIR; the AST proofs are
     // still computed in debug builds and must agree exactly (parity suites
     // pin this over the corpus). Emission is unchanged, so IR must stay
     // byte-identical — benchmarks/hir_emit_ab.sh is the gate.
-    let (coll_safe_txns, coll_pregrow) = if hir_emit_enabled() {
-        let ast_safe = crate::analysis::coll_length::analyze(items);
-        let ast_pregrow = crate::analysis::coll_length::analyze_pregrow(items);
-        let hir_safe = crate::hir::coll_length::analyze(&hir);
-        let hir_pregrow = crate::hir::coll_length::analyze_pregrow(&hir);
-        debug_assert_eq!(hir_safe, ast_safe, "HIR/AST coll safe-pair drift");
-        debug_assert_eq!(hir_pregrow, ast_pregrow, "HIR/AST coll pre-grow drift");
-        (hir_safe, hir_pregrow)
-    } else {
-        (
-            crate::analysis::coll_length::analyze(items),
-            crate::analysis::coll_length::analyze_pregrow(items),
-        )
-    };
+    let coll_safe_txns = select_analysis(
+        use_hir,
+        audit,
+        "coll safe-pair",
+        || crate::hir::coll_length::analyze(&hir),
+        || crate::analysis::coll_length::analyze(items),
+    );
+    let coll_pregrow = select_analysis(
+        use_hir,
+        audit,
+        "coll pre-grow",
+        || crate::hir::coll_length::analyze_pregrow(&hir),
+        || crate::analysis::coll_length::analyze_pregrow(items),
+    );
     // 2026-10-12 (SPEC §8.6.1 Option B): per-`Collection<dyn Trait>`-binding
     // concrete sets + the dispatch form each use-site may use. Computed once
     // in the frontend; the backend reads it at element read-sites (never
@@ -738,26 +753,23 @@ fn analyze_program_with_prepared_hir(
     } else {
         crate::analysis::defn_liveness::DefnLiveness::build(items)
     };
-    let boundary_ownership = if hir_emit_enabled() {
-        let ast = crate::analysis::boundary_ownership::compute_boundary_ownership(
-            items,
-            type_universe,
-            &|_| None,
-        );
-        let h = crate::hir::boundary_ownership::compute_boundary_ownership(
-            &hir,
-            type_universe,
-            &|_| None,
-        );
-        debug_assert_eq!(h, ast, "HIR/AST boundary-ownership drift");
-        h
-    } else {
-        crate::analysis::boundary_ownership::compute_boundary_ownership(
-            items,
-            type_universe,
-            &|_| None,
-        )
-    };
+    let boundary_ownership = select_analysis(
+        use_hir,
+        audit,
+        "boundary-ownership",
+        || {
+            crate::hir::boundary_ownership::compute_boundary_ownership(&hir, type_universe, &|_| {
+                None
+            })
+        },
+        || {
+            crate::analysis::boundary_ownership::compute_boundary_ownership(
+                items,
+                type_universe,
+                &|_| None,
+            )
+        },
+    );
     let ast_analysis =
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
     let reclamation = if hir_emit_enabled() {
@@ -1959,6 +1971,46 @@ mod checked_hir_revision_tests {
             type_universe: None,
             accel_mode: None,
         }
+    }
+
+    #[test]
+    fn only_audits_run_both_analyses() {
+        for (hir, audit, expected) in [
+            (true, false, (1, 0)),
+            (false, false, (0, 1)),
+            (true, true, (1, 1)),
+            (false, true, (0, 1)),
+        ] {
+            let (mut h, mut a) = (0, 0);
+            let result = select_analysis(
+                hir,
+                audit,
+                "probe",
+                || {
+                    h += 1;
+                    42
+                },
+                || {
+                    a += 1;
+                    42
+                },
+            );
+            assert_eq!(result, 42);
+            assert_eq!((h, a), expected);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "HIR/AST dependency-graph drift")]
+    fn empty_success_cannot_mask_dependency_cycle() {
+        select_analysis(
+            true,
+            true,
+            "dependency-graph",
+            || Ok(()),
+            || Err(vec!["cycle"]),
+        )
+        .unwrap();
     }
 
     #[test]

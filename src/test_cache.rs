@@ -329,7 +329,15 @@ fn add_argument_inputs(args: &[&OsStr], hash: &mut blake3::Hasher) -> io::Result
 
 impl<'a> Cache<'a> {
     pub fn new(cmd: &Command, scratch: &'a Path, source: &'a Path) -> Option<Self> {
-        let compiler = compiler_digest(Path::new(cmd.get_program()))?;
+        let program = Path::new(cmd.get_program());
+        if !program.is_absolute() {
+            return None;
+        }
+        // 2026-12-22: identical drivers can resolve different adjacent resources.
+        // Include both the invocation and resolved path until all such inputs
+        // are independently recorded by the driver.
+        let compiler_location = fs::canonicalize(program).ok()?;
+        let compiler = compiler_digest(&compiler_location)?;
         let cwd = std::env::current_dir().ok()?;
         if matches!(cmd.get_current_dir(), Some(dir) if dir != cwd.as_path()) {
             return None;
@@ -339,7 +347,16 @@ impl<'a> Cache<'a> {
         let env = effective_build_env(cmd);
         let args: Vec<_> = cmd.get_args().collect();
         let env_entries: Vec<_> = env.iter().collect();
-        key.update(&serde_json::to_vec(&(cwd, &args, env_entries)).ok()?);
+        key.update(
+            &serde_json::to_vec(&(
+                cwd,
+                cmd.get_program(),
+                &compiler_location,
+                &args,
+                env_entries,
+            ))
+            .ok()?,
+        );
         add_argument_inputs(&args, &mut key).ok()?;
         add_file(&mut key, source).ok()?;
         Some(Self {
@@ -489,7 +506,7 @@ mod tests {
         let second_program = root.join("second-compiler");
         let source = root.join("fixture.bv");
         fs::write(&first_program, b"first compiler").expect("write first fake compiler");
-        fs::write(&second_program, b"second compiler").expect("write second fake compiler");
+        fs::write(&second_program, b"first compiler").expect("write second fake compiler");
         fs::write(&source, b"source").expect("write source input");
 
         let first_cmd = std::process::Command::new(&first_program);

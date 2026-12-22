@@ -470,7 +470,7 @@ fn verify_expr_types(
             verify_expr_types(receiver, env, universe, graph, facts)?;
             verify_expr_types_in(args, env, universe, graph, facts)
         }
-        other => verify_container_types(other, env, universe, graph, facts),
+        _ => verify_container_types(expr, env, universe, graph, facts),
     }
 }
 
@@ -520,13 +520,24 @@ fn verify_expr_types_in(
 }
 
 fn verify_container_types(
-    kind: &HirExprKind,
+    expr: &HirExpr,
     env: &std::collections::HashMap<String, crate::ast::Type>,
     universe: &crate::type_universe::TypeUniverse,
     graph: &crate::casting::graph::CastingGraph,
     facts: &super::typing::TypeFacts,
 ) -> Result<(), String> {
-    match kind {
+    if matches!(
+        expr.kind,
+        HirExprKind::If { .. } | HirExprKind::Match { .. }
+    ) && expr.ty.is_some()
+        && expr.ty.as_ref() != super::typing::branch_result(&expr.kind)
+    {
+        return Err(format!(
+            "branch result {:?} is not supported by every arm",
+            expr.ty
+        ));
+    }
+    match &expr.kind {
         HirExprKind::Index(a, b) => {
             verify_expr_types(a, env, universe, graph, facts)?;
             verify_expr_types(b, env, universe, graph, facts)

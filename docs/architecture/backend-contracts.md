@@ -748,3 +748,23 @@ With HIR emission enabled, debug builds and `BRIEV_HIR_AUDIT` compare both
 decisions with the reordered AST and compare density and modulo partition
 with the original analysis input. Ordinary release emission skips those
 three redundant AST analyses. `BRIEV_HIR_EMIT=0` keeps the AST control.
+
+### Shared analysis selection and branch results (2026-12-22)
+
+Dependency graphs, loop shapes, density, modulo partition, global lifetime,
+collection growth and pre-growth, and boundary ownership use one selector.
+Default release builds evaluate only the HIR producer. Debug and explicit
+HIR audits compare both producers. AST mode calls only the AST producer.
+The dependency comparison includes cycle members before the existing
+empty-graph fallback. Each lifetime producer constructs its own initializer
+map only when selected.
+
+An expression-level conditional or match carries a branch result type
+only when every arm supplies the same known type. A missing alternative,
+unknown arm or disagreement leaves the result unknown. Typed verification
+rejects an unsupported annotation. This is a conservative input to cast
+resolution and does not add a language-level coercion.
+
+Native test cache keys include the absolute invocation and resolved
+compiler paths alongside the executable digest. Identical driver bytes
+can select different installation-relative resources.

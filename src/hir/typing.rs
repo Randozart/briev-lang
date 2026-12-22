@@ -361,13 +361,35 @@ fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeF
         }
         HirExprKind::Match { scrutinee, arms } => {
             annotate_match(scrutinee, arms, env, returns, facts);
-            None
+            branch_result(&expr.kind).cloned()
         }
         HirExprKind::UnitLiteral { .. } => None,
         HirExprKind::Literal(_) | HirExprKind::Other(_) => expr.ty.clone(),
         other => annotate_container(other, env, returns, facts),
     };
     expr.ty = ty;
+}
+
+/// 2026-12-22: a cast consuming a conditional needs a source type on
+/// every arm. Until coercions are explicit, only propagate exact agreement.
+pub(super) fn branch_result(kind: &HirExprKind) -> Option<&Type> {
+    match kind {
+        HirExprKind::If {
+            then_branch,
+            else_branch: Some(other),
+            ..
+        } => {
+            let ty = then_branch.ty.as_ref()?;
+            (other.ty.as_ref() == Some(ty)).then_some(ty)
+        }
+        HirExprKind::Match { arms, .. } => {
+            let ty = arms.first()?.body.ty.as_ref()?;
+            arms.iter()
+                .all(|arm| arm.body.ty.as_ref() == Some(ty))
+                .then_some(ty)
+        }
+        _ => None,
+    }
 }
 
 fn annotate_match(
@@ -422,7 +444,7 @@ fn annotate_container(
             if let Some(e) = else_branch {
                 annotate_expr(e, env, returns, facts);
             }
-            then_branch.ty.clone()
+            branch_result(kind).cloned()
         }
         HirExprKind::Lambda { params, body } => {
             let mut scoped = env.clone();
