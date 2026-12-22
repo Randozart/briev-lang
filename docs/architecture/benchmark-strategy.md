@@ -40,6 +40,19 @@ and Briev versions were computing the same result through different
 algorithms, making the comparison asymmetric. The fix is not to hobble
 either version, but to create a symmetric pair and label them.
 
+### Queue and arena observables (2026-12-22)
+
+The unsuffixed `queue_drain` pair starts with one zero. Tick `i` pushes
+`i` and removes the oldest entry. After `n` ticks the occupancy is one
+and the checksum is `(n - 2) * (n - 1) / 2` for positive `n`.
+The historical `_sym` and `_idio` pair has a different observable,
+the counter alone. Keep those comparisons separate.
+
+In `arena_churn`, each 64-byte request expires at the end of its tick.
+The C side reuses one slot. Both sides can forward the load and remove
+unobservable storage. The observable sum is `n * (n - 1) / 2`. This
+comparison cannot establish throughput for retained allocations.
+
 ## Application qualification
 
 The [Rubedo roadmap](../plans/2026-12-21-185649-rubedo-inference-qualification.md) adds an inference workload

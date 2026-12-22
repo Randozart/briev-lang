@@ -161,6 +161,7 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
     let on_stderr = String::from_utf8_lossy(&on_output.stderr);
     check_hir_reports(&off_stderr, &on_stderr);
     check_codegen_report(&off_stderr, &on_stderr);
+    check_owner_report(&off_stderr, &on_stderr);
     for label in [
         "frontend",
         "verification",
@@ -211,6 +212,26 @@ fn intervals(off: &str, on: &str, prefix: &str, names: &[&str]) -> Vec<u128> {
             duration.strip_suffix("us").unwrap().parse().unwrap()
         })
         .collect()
+}
+
+fn check_owner_report(off: &str, on: &str) {
+    let prefix = "owner_timings ";
+    assert!(!off.contains(prefix));
+    let reports: Vec<_> = on
+        .lines()
+        .filter_map(|line| line.strip_prefix(prefix))
+        .collect();
+    assert_eq!(reports.len(), 1, "expected one HIR ownership report: {on}");
+    let (roots, rest) = reports[0].split_once(' ').unwrap();
+    let count: usize = roots.strip_prefix("roots=").unwrap().parse().unwrap();
+    assert!(count > 0);
+    let stages = intervals(
+        off,
+        &format!("{prefix}{rest}"),
+        prefix,
+        &["clone", "build", "solve", "plan", "reduce"],
+    );
+    assert!(stages.iter().sum::<u128>() > 0);
 }
 
 fn check_codegen_report(off: &str, on: &str) {

@@ -1,9 +1,6 @@
-// arena_churn — bump-arena exhaustion stress.
-// Each iteration Alloc#s 64 bytes from the per-txn arena. The arena bumps
-// until its 64KB buffer is exhausted, then must realloc-grow (never realloc
-// non-heap memory). The Store#/Load# keep the allocation observable.
-//
-// C reference: arena_churn_c.c
+// 2026-12-22: each tick requests 64 bytes whose lifetime ends at term.
+// The arena resets between ticks. Only the sum is observable, so the
+// optimizer may forward the load and remove storage. See arena_churn_c.c.
 
 let N: Int = get_env_int!("BOUND");
 let ops: Int = 0;

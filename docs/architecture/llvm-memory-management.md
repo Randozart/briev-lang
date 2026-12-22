@@ -1629,8 +1629,32 @@ root can have different outgoing edges.
 The HIR worklist subscribes reads to storage roots as aliases become known.
 Writes wake subscribers only on growth. A reader can skip older writes
 only while its aliases are unchanged. The AST solver shares the write
-operation and its modification epoch. Release HIR emission still requests
-the AST overwrite-loop proof even when full AST comparison is disabled.
+operation and its modification epoch. The registered HIR index borrows the
+program and source items until overwrite planning finishes, before
+release insertion. Roots share immutable callable declarations. A new
+specialization detaches that root's declaration table. Each root records
+its own resolved call edges and private solver state.
+
+### Overwrite evidence (2026-12-22)
+
+The source filter still identifies adjacent declarations and loops. HIR
+emission requires an unambiguous transaction and the same statement pair
+at the same position. The HIR walker solves a fresh iteration using the
+registered declarations. It records reads, receiver forwarding and opaque
+helper inputs. A synthetic store represents the previous payload. Only
+a later field store counts as a write. This is a may-write check, not a
+guarantee that every path writes. At runtime, `__briev_region_replace`
+retires the prior batch only if the published pointer matches a fresh
+record exactly. Foreign borrowing permits reading the receiver, so it
+cannot establish write-only forwarding without an effect model.
+The shared predicate also rejects old
+payload reads, escaped roots, unknown effects and other receiver writes.
+
+Debug and `BRIEV_HIR_AUDIT=1` runs compare both plans. AST mode still
+constructs its own graph. LLVM checks the source witnesses again before
+using a result. Until binding identity survives all rewrites, ambiguous
+or shadowed bindings cannot license reuse. Escape results remain local
+to the analyzed revision.
 
 ## Direct raw pointer results (2026-12-20)
 

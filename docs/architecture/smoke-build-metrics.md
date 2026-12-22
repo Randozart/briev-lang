@@ -98,3 +98,15 @@ first checkpoint. Keep alternate emission modes and parity audits separate
 when comparing measurements. Multiple invocations can produce multiple
 lines. These measurements provide no evidence that results are reusable
 across program revisions.
+
+### Ownership worker costs (2026-12-22)
+
+With `BRIEV_PHASE_TIMINGS=1`, HIR reclamation reports `owner_timings`.
+`roots` counts owners. The remaining fields sum elapsed microseconds
+per owner. `clone` copies the registered graph, `build` seeds inputs
+and visits the body, `solve` propagates constraints, `plan` constructs
+call summaries and ownership facts, and `reduce` merges results in
+owner order. Parallel intervals overlap. Compare a field across builds
+with the same inputs and worker count. Use `analysis_timings reclamation`
+for elapsed time. Registration and final reclassification lie outside
+the worker totals.

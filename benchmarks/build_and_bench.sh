@@ -224,7 +224,7 @@ BENCHMARKS=(
     "series_converge"   # watchdog liveliness — fires print_best(x) on convergence
     "global_lifetime"   # garbage-scheduled heap buffer (free after last consumer)
     "deep_recursion"    # runtime-depth recursion
-    "arena_churn"       # bump-arena exhaustion + realloc-grow
+    "arena_churn"       # tick-local 64-byte allocation and reuse
     "linked_list"       # Malloc# heap nodes + pointer chasing
     "hash_ops"          # hash-indexed flat table ops
     "hash_ops_idio"     # idiomatic HashMap via std/collections.bv — restored
@@ -286,7 +286,6 @@ build_bench() {
     fi
 
     local budget=256
-    local gpu_flag=""
     case "$name" in
         nbody_newton) budget=2048 ;;
         nbody_newton_accel) budget=2048 ;;
@@ -321,7 +320,7 @@ build_bench() {
     # name, not an env assignment, so the direct `BOUND=.. $EXP cmd` form
     # fails with "BODYCOUNT=2048: command not found". `env` handles it.
     env BOUND="$bound" ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} ./target/release/brievc build "benchmarks/${name}.bv" \
-        --out benchmarks --optimize-budget "$budget" $gpu_flag 2>&1 \
+        --out benchmarks --optimize-budget "$budget" 2>&1 \
         || return 1
 
     if [ ! -f "$bin" ]; then
@@ -408,7 +407,10 @@ build_c() {
     # Fast math changed the Kalman and sweep results at the timed bound.
     # Keep target optimization while preserving source order and rounding.
     echo "  Building C reference..."
-    if ! clang -O3 -march=native -o "benchmarks/${name}_c" "$src" ${extra_flags:-} -fno-fast-math -ffp-contract=off -lm 2>&1; then
+    # 2026-12-22: split optional flags once without expanding filename globs.
+    local -a flags=()
+    read -r -a flags <<< "${extra_flags:-}"
+    if ! clang -O3 -march=native -o "benchmarks/${name}_c" "$src" "${flags[@]}" -fno-fast-math -ffp-contract=off -lm 2>&1; then
         return 1
     fi
     echo "  C binary ready."

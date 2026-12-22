@@ -336,14 +336,7 @@ fn register_defaults(graph: &mut Graph, program: &HirProgram) {
 fn register_callable(graph: &mut Graph, name: &str, count: usize) {
     let params = (0..count).map(|_| graph.root()).collect();
     let result = graph.node();
-    graph.callables.insert(
-        name.into(),
-        Callable {
-            params,
-            result,
-            calls: BTreeSet::new(),
-        },
-    );
+    std::sync::Arc::make_mut(&mut graph.callables).insert(name.into(), Callable { params, result });
 }
 
 pub(super) fn build_owner(graph: &mut Graph, owner: &str) {
@@ -540,6 +533,10 @@ impl Builder<'_> {
                 let value = self.binding(name);
                 self.capture(&[value]);
             }
+            HirStmtKind::FreeHint(name) if self.graph.loop_observations.is_some() => {
+                let node = self.binding(name);
+                self.observe(node, false);
+            }
             HirStmtKind::Break
             | HirStmtKind::Trap
             | HirStmtKind::Halt
@@ -729,7 +726,7 @@ impl Builder<'_> {
         }
         if let Some((root, path)) = projection_root_and_path(target) {
             self.record_incoming_store(allocating, root);
-            let base = self.expression(root);
+            let base = self.forwarded_value(root);
             self.graph
                 .constraints
                 .push(Constraint::FieldStore(base, path, value));
@@ -877,7 +874,34 @@ impl Builder<'_> {
         root
     }
 
+    // 2026-12-22: only a bare identifier passed to a modeled helper
+    // or used as the base of a field store may forward the receiver.
+    fn forwarded_value(&mut self, expression: &HirExpr) -> Node {
+        if let HirExprKind::Identifier(name) = &expression.kind {
+            let node = self.binding(name);
+            self.observe(node, true);
+            return node;
+        }
+        self.expression(expression)
+    }
+
+    fn observe(&mut self, node: Node, forwarded: bool) {
+        let Some(obs) = &mut self.graph.loop_observations else {
+            return;
+        };
+        obs.reads.push(node);
+        if !forwarded {
+            obs.non_forwarded.push(node);
+        }
+    }
+
     fn expression(&mut self, expression: &HirExpr) -> Node {
+        let node = self.expression_value(expression);
+        self.observe(node, false);
+        node
+    }
+
+    fn expression_value(&mut self, expression: &HirExpr) -> Node {
         match &expression.kind {
             HirExprKind::Identifier(name) => self.binding(name),
             HirExprKind::Literal(HirLiteral::Int(value)) => {
@@ -1611,8 +1635,16 @@ impl Builder<'_> {
         if let Some(result) = self.borrowing_syscall(name, arguments) {
             return result;
         }
-        let args: Vec<_> = arguments.iter().map(|arg| self.expression(arg)).collect();
+        let args: Vec<_> = arguments
+            .iter()
+            .map(|arg| self.forwarded_value(arg))
+            .collect();
         if let Some(params) = self.graph.foreign_params.get(name).cloned() {
+            // 2026-12-22: a borrow prevents retention but permits reading
+            // the old payload. Only a modeled body can prove write-only use.
+            if let Some(obs) = &mut self.graph.loop_observations {
+                obs.non_forwarded.extend_from_slice(&args);
+            }
             return self.foreign_call(name, &args, &params);
         }
         if let Some(generic) = self.graph.generics.get(name).cloned() {
@@ -1688,12 +1720,10 @@ impl Builder<'_> {
             self.graph.unmodeled_helpers.insert(self.owner.into());
             return;
         };
-        self.graph
-            .callables
-            .get_mut(self.owner)
-            .unwrap()
-            .calls
-            .insert(helper.into());
+        if let Some(obs) = &mut self.graph.loop_observations {
+            obs.opaque_params.extend(&callable.params);
+        }
+        self.graph.record_call(self.owner, helper);
         self.graph.copy(callable.result, result);
         build_owner(self.graph, helper);
     }
@@ -1813,12 +1843,12 @@ impl Builder<'_> {
             return root;
         }
         if let Some(callable) = self.graph.callables.get(name).cloned() {
-            self.graph
-                .callables
-                .get_mut(self.owner)
-                .unwrap()
-                .calls
-                .insert(name.into());
+            if self.graph.loop_observations.is_some()
+                && (args.len() != callable.params.len() || !self.graph.bodies.contains_key(name))
+            {
+                self.graph.unmodeled_helpers.insert(self.owner.into());
+            }
+            self.graph.record_call(self.owner, name);
             for (arg, param) in args.iter().zip(&callable.params) {
                 self.graph.copy(*arg, *param);
             }
@@ -1900,6 +1930,9 @@ impl Builder<'_> {
     }
 
     fn intrinsic_or_unknown(&mut self, name: &str, args: &[Node]) -> Node {
+        if let Some(obs) = &mut self.graph.loop_observations {
+            obs.non_forwarded.extend_from_slice(args);
+        }
         let result = self.graph.unknown_value();
         self.intrinsic_helper_effects(name, result);
         match name {
@@ -1974,39 +2007,37 @@ impl Builder<'_> {
             "StringConcat#" | "StringBitAnd#" | "StringBitOr#" | "StringBitXor#" => {
                 return self.graph.allocation(self.owner);
             }
-            _ => {
-                if crate::intrinsic_signatures::get_intrinsic_signature(name)
-                    .is_some_and(|signature| !signature.observable)
-                {
-                    for arg in args {
-                        self.graph.copy(*arg, result);
-                    }
-                    let signature =
-                        crate::intrinsic_signatures::get_intrinsic_signature(name).unwrap();
-                    if !matches!(
-                        signature.return_kind,
-                        crate::intrinsic_signatures::ReturnKind::Native(_)
-                            | crate::intrinsic_signatures::ReturnKind::Never
-                    ) {
-                        let allocation = self.graph.allocation(self.owner);
-                        self.graph.copy(allocation, result);
-                    }
-                    return result;
-                }
-                if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                    eprintln!(
-                        "reclamation HIR unclassified call in {}: {name}",
-                        self.owner
-                    );
-                }
-                self.capture(args);
-                self.unsupported();
-                if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
-                    eprintln!("reclamation HIR unsupported {}", self.owner);
-                }
-            }
+            _ => self.signature_effects(name, args, result),
         }
         result
+    }
+
+    fn signature_effects(&mut self, name: &str, args: &[Node], result: Node) {
+        use crate::intrinsic_signatures::{ReturnKind, get_intrinsic_signature};
+        let Some(signature) = get_intrinsic_signature(name).filter(|s| !s.observable) else {
+            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                eprintln!(
+                    "reclamation HIR unclassified call in {}: {name}",
+                    self.owner
+                );
+            }
+            self.capture(args);
+            self.unsupported();
+            if std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some() {
+                eprintln!("reclamation HIR unsupported {}", self.owner);
+            }
+            return;
+        };
+        for arg in args {
+            self.graph.copy(*arg, result);
+        }
+        if !matches!(
+            signature.return_kind,
+            ReturnKind::Native(_) | ReturnKind::Never
+        ) {
+            let allocation = self.graph.allocation(self.owner);
+            self.graph.copy(allocation, result);
+        }
     }
 
     fn capture(&mut self, args: &[Node]) {

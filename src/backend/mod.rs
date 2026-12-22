@@ -849,12 +849,14 @@ fn analyze_program_with_prepared_hir(
     timings.finish("boundary");
     let ast_analysis =
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
-    let reclamation = if use_hir {
+    let registered =
+        use_hir.then(|| crate::hir::reclamation::Registered::new(&hir, items, type_universe));
+    let reclamation = if let Some(index) = &registered {
         let drift_dir = std::env::var_os("BRIEV_DRIFT_DIR");
         let check_ast =
             audit || drift_dir.is_some() || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
         let ast = check_ast.then(|| ast_analysis.reclamation());
-        let h = crate::hir::reclamation::analyze(&hir, items, type_universe);
+        let h = index.solve();
         if let Some(ast) = ast {
             check_reclamation(
                 &h,
@@ -868,7 +870,16 @@ fn analyze_program_with_prepared_hir(
         ast_analysis.reclamation()
     };
     timings.finish("reclamation");
-    let overwrite_loops = ast_analysis.overwrite_loops(&reclamation);
+    let overwrite_loops = match registered {
+        Some(index) => select_analysis(
+            true,
+            audit,
+            "overwrite plan",
+            || index.overwrite_loops(&reclamation),
+            || ast_analysis.overwrite_loops(&reclamation),
+        ),
+        None => ast_analysis.overwrite_loops(&reclamation),
+    };
     timings.finish("overwrite");
     // 2026-11-14 (A/B byte-identity, recommender): owned-storage releases are
     // statements (`ReleaseOwned`/`TempTransfer`) that the HIR statement walk

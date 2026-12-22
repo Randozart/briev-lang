@@ -1583,6 +1583,11 @@ impl Builder<'_> {
             .map(|arg| self.forwarded_value(arg))
             .collect();
         if let Some(params) = self.graph.foreign_params.get(name).cloned() {
+            // 2026-12-22: a borrow prevents retention but permits reading
+            // the old payload. Only a modeled body can prove write-only use.
+            if let Some(obs) = &mut self.graph.loop_observations {
+                obs.non_forwarded.extend_from_slice(&args);
+            }
             return self.foreign_call(name, &args, &params);
         }
         if let Some(generic) = self.graph.generics.get(name).cloned() {

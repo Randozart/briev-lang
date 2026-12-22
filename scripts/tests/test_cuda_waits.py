@@ -95,6 +95,28 @@ class CudaWaitsTest(unittest.TestCase):
         self.assertEqual((1, 1024), (summary["d2h"]["count"], summary["d2h"]["bytes"]))
         self.assertAlmostEqual(0.2, summary["d2h"]["total_ms"])
 
+    def test_transfer_union_spans_gaps_and_nested_final_events(self):
+        path = make_db(
+            self.tmp.name,
+            strings=((1, "cuStreamSynchronize"),),
+            waits=((0, 20, 1),),
+            kernels=((2, 6), (4, 8), (12, 14)),
+            copies=(
+                (10, 20, 1, 16),
+                (0, 4, 1, 4),
+                (3, 5, 2, 8),
+                (11, 12, 2, 2),
+                (1, 100, 8, 999),
+            ),
+        )
+        result = cuda_waits.summarize_database(path)
+        self.assertEqual(20, result["h2d"]["bytes"])
+        self.assertEqual(10, result["d2h"]["bytes"])
+        self.assertEqual(15 / 1e6, result["transfer_busy_ms"])
+        self.assertEqual(20 / 1e6, result["transfer_span_ms"])
+        self.assertEqual(8 / 1e6, result["kernel_busy_ms"])
+        self.assertEqual(5 / 1e6, result["kernel_transfer_overlap_ms"])
+
     def test_driver_schema_is_supported(self):
         path = make_db(
             self.tmp.name,
@@ -194,6 +216,8 @@ class CudaWaitsTest(unittest.TestCase):
         )
         text = cuda_waits.format_summary(path, cuda_waits.summarize_database(path))
         self.assertIn("GPU kernels: count=1", text)
+        self.assertEqual(20 / 1e6, payload["transfer_busy_ms"])
+        self.assertIn("busy_ms=0.000020", text)
         self.assertIn("not additive", text)
 
 

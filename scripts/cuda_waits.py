@@ -48,6 +48,32 @@ def _wait_rows(connection):
     return found[0]
 
 
+def _busy_ns(intervals):
+    """Union of validated half-open intervals on the export's common clock."""
+    ordered = sorted(intervals)
+    start, right = ordered[0]
+    busy = right - start
+    for start, end in ordered[1:]:
+        busy += max(0, end - max(start, right))
+        right = max(right, end)
+    return busy
+
+
+def _device_activity(kernels, transfers):
+    # 2026-12-22: overlap is intersection of unions. Pairwise sums double
+    # count concurrent streams. Preserve integer ns until conversion to ms.
+    kernel_ns = _busy_ns(kernels)
+    transfer_ns = _busy_ns(transfers)
+    overlap_ns = kernel_ns + transfer_ns - _busy_ns(kernels + transfers)
+    span_ns = max(end for _, end in transfers) - min(start for start, _ in transfers)
+    return {
+        "kernel_busy_ms": kernel_ns / 1e6,
+        "transfer_busy_ms": transfer_ns / 1e6,
+        "transfer_span_ms": span_ns / 1e6,
+        "kernel_transfer_overlap_ms": overlap_ns / 1e6,
+    }
+
+
 def summarize_connection(connection):
     """Return a summary for an open SQLite connection to an nsys export."""
     source, waits = _wait_rows(connection)
@@ -59,12 +85,14 @@ def summarize_connection(connection):
     kernel_ns = sum(_duration(s, e, "CUPTI_ACTIVITY_KIND_KERNEL") for s, e in kernels)
     h2d_count = h2d_bytes = h2d_ns = 0
     d2h_count = d2h_bytes = d2h_ns = 0
+    transfers = []
     for kind, size, start, end in connection.execute(_MEMCPY_SQL):
         if kind not in (COPY_H2D, COPY_D2H):
             continue
         duration = _duration(start, end, "CUPTI_ACTIVITY_KIND_MEMCPY")
         if not isinstance(size, int) or size <= 0:
             raise ValueError(f"CUPTI_ACTIVITY_KIND_MEMCPY: invalid byte count {size}")
+        transfers.append((start, end))
         if kind == COPY_H2D:
             h2d_count, h2d_bytes, h2d_ns = (
                 h2d_count + 1,
@@ -87,6 +115,7 @@ def summarize_connection(connection):
             "total_ms": sync_ns / 1e6,
             "max_ms": sync_max / 1e6,
         },
+        **_device_activity(kernels, transfers),
         "kernel_count": len(kernels),
         "kernel_total_ms": kernel_ns / 1e6,
         "h2d": {"count": h2d_count, "bytes": h2d_bytes, "total_ms": h2d_ns / 1e6},
@@ -113,6 +142,8 @@ def format_summary(database, summary):
         f"  GPU kernels: count={summary['kernel_count']} total_ms={summary['kernel_total_ms']:.6f}\n"
         f"  HtoD: count={h2d['count']} bytes={h2d['bytes']} total_ms={h2d['total_ms']:.6f}\n"
         f"  DtoH: count={d2h['count']} bytes={d2h['bytes']} total_ms={d2h['total_ms']:.6f}\n"
+        f"  GPU kernel busy_ms={summary['kernel_busy_ms']:.6f}\n"
+        f"  Transfers: busy_ms={summary['transfer_busy_ms']:.6f} span_ms={summary['transfer_span_ms']:.6f} kernel_overlap_ms={summary['kernel_transfer_overlap_ms']:.6f}\n"
         "  host synchronization time and GPU kernel time are not additive"
     )
 

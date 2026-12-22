@@ -14,6 +14,7 @@ use crate::analysis::reclamation::{
 
 mod call_graph;
 mod graph;
+mod overwrite;
 mod walk;
 mod worklist;
 
@@ -109,8 +110,14 @@ fn dump_constraints(index: &graph::Graph) -> std::collections::BTreeMap<String, 
             .extend(calls_graph.callables[owner].params.iter().copied());
         walk::build_owner(&mut calls_graph, owner);
     }
-    for (name, callable) in &calls_graph.callables {
-        let calls = callable.calls.iter().cloned().collect();
+    for name in calls_graph.callables.keys() {
+        let calls = calls_graph
+            .calls
+            .get(name)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
         dumped.insert(format!("calls:{name}"), calls);
     }
     dumped
@@ -121,17 +128,67 @@ type OwnerFacts = RootFacts<(
     std::collections::BTreeSet<String>,
 )>;
 
+// 2026-12-22: isolate parallel owner costs without synchronizing workers.
+// Sum elapsed intervals in owner order. They can overlap across threads,
+// so only compare them with other worker totals, never with wall time.
+#[derive(Default)]
+struct OwnerTiming {
+    clone: u128,
+    build: u128,
+    solve: u128,
+    plan: u128,
+    reduce: u128,
+}
+
+fn lap(clock: &mut Option<std::time::Instant>) -> u128 {
+    let Some(last) = clock else { return 0 };
+    let now = std::time::Instant::now();
+    let elapsed = (now - *last).as_nanos();
+    *last = now;
+    elapsed
+}
+
+impl OwnerTiming {
+    fn add(&mut self, other: Self) {
+        self.clone += other.clone;
+        self.build += other.build;
+        self.solve += other.solve;
+        self.plan += other.plan;
+        self.reduce += other.reduce;
+    }
+
+    fn report(self, roots: usize) {
+        eprintln!(
+            "owner_timings roots={roots} clone={}us build={}us solve={}us plan={}us reduce={}us",
+            self.clone / 1000,
+            self.build / 1000,
+            self.solve / 1000,
+            self.plan / 1000,
+            self.reduce / 1000
+        );
+    }
+}
+
 fn solve_owner(
     index: &graph::Graph,
     owner: &str,
-) -> (OwnerFacts, crate::analysis::reclamation::ReclamationPlan) {
+    timed: bool,
+) -> (
+    OwnerFacts,
+    crate::analysis::reclamation::ReclamationPlan,
+    OwnerTiming,
+) {
+    let mut clock = timed.then(std::time::Instant::now);
     let mut graph = index.clone();
+    let clone = lap(&mut clock);
     graph
         .inexact_constants
         .extend(graph.callables[owner].params.iter().copied());
     graph.seed_incoming_storage(owner);
     walk::build_owner(&mut graph, owner);
+    let build = lap(&mut clock);
     graph.solve();
+    let solve = lap(&mut clock);
     let calls = call_graph::RootCalls::new(&graph);
     let mut plan = graph.plan(&calls);
     // 2026-12-22: registration is append-only within a solve. A specialization
@@ -162,7 +219,18 @@ fn solve_owner(
         publish_exports: graph.publish_exports,
         publish_uncovered: graph.publish_uncovered,
     };
-    (facts, plan)
+    let plan_time = lap(&mut clock);
+    (
+        facts,
+        plan,
+        OwnerTiming {
+            clone,
+            build,
+            solve,
+            plan: plan_time,
+            reduce: 0,
+        },
+    )
 }
 
 /// HIR mirror of `analysis::reclamation::analyze`: register, build each body
@@ -172,6 +240,46 @@ pub fn analyze(
     items: &[crate::ast::TopLevel],
     universe: Option<&crate::type_universe::TypeUniverse>,
 ) -> crate::analysis::reclamation::ReclamationPlan {
+    let index = declaration_index(program, items, universe);
+    solve_registered(program, &index)
+}
+
+use crate::analysis::reclamation::{ReclamationPlan, overwrite_loop};
+
+/// Keep the declaration index tied to its source revision until release insertion.
+pub(crate) struct Registered<'a> {
+    index: graph::Graph,
+    program: &'a HirProgram,
+    items: &'a [crate::ast::TopLevel],
+}
+
+impl<'a> Registered<'a> {
+    pub(crate) fn new(
+        program: &'a HirProgram,
+        items: &'a [crate::ast::TopLevel],
+        universe: Option<&crate::type_universe::TypeUniverse>,
+    ) -> Self {
+        Self {
+            index: declaration_index(program, items, universe),
+            program,
+            items,
+        }
+    }
+
+    pub(crate) fn solve(&self) -> ReclamationPlan {
+        solve_registered(self.program, &self.index)
+    }
+
+    pub(crate) fn overwrite_loops(&self, plan: &ReclamationPlan) -> overwrite_loop::Plan {
+        overwrite::analyze(self.program, &self.index, self.items, plan)
+    }
+}
+
+fn declaration_index(
+    program: &HirProgram,
+    items: &[crate::ast::TopLevel],
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) -> graph::Graph {
     let mut index = graph::Graph::default();
     if let Some(universe) = universe {
         index.universe = std::sync::Arc::new(universe.clone());
@@ -194,7 +302,11 @@ pub fn analyze(
         .map(|(name, _)| name)
         .collect();
     walk::register(&mut index, program);
-    let initializer = initializer_privacy(&index);
+    index
+}
+
+fn solve_registered(program: &HirProgram, index: &graph::Graph) -> ReclamationPlan {
+    let initializer = initializer_privacy(index);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
     // 2026-12-22: each root starts with the same declarations, so copying
@@ -205,13 +317,24 @@ pub fn analyze(
         result.known.extend(index.callables.keys().cloned());
     }
     let mut accumulator = Accumulator::default();
+    let timed =
+        std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
+    let mut total = OwnerTiming::default();
     crate::analysis::reclamation::owner_jobs::for_each_ordered(
         &owners,
-        |owner| solve_owner(&index, owner),
-        |owner, (facts, plan)| {
+        |owner| solve_owner(index, owner, timed),
+        |owner, (facts, plan, mut timing)| {
+            let mut clock = timed.then(std::time::Instant::now);
             accumulator.absorb(owner, facts, plan, &mut result);
+            if timed {
+                timing.reduce = lap(&mut clock);
+                total.add(timing);
+            }
         },
     );
+    if timed {
+        total.report(owners.len());
+    }
     accumulator.reclassify_safe_publishers(&mut result);
     // 2026-12-06 (escape partitioning): mirror of the AST publisher demotion.
     result.barriers.retain(|name| {

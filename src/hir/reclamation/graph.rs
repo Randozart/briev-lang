@@ -19,7 +19,6 @@ pub(super) type Node = usize;
 pub(super) struct Callable {
     pub(super) params: Vec<Node>,
     pub(super) result: Node,
-    pub(super) calls: BTreeSet<String>,
 }
 
 #[derive(Clone)]
@@ -54,12 +53,18 @@ pub(super) struct Graph {
     pub(super) constraints: Vec<Constraint>,
     pub(super) allocation_owner: BTreeMap<Node, String>,
     pub(super) owner_allocations: BTreeMap<String, Vec<Node>>,
-    pub(super) callables: BTreeMap<String, Callable>,
+    // 2026-12-22: declarations are shared until specialization, while
+    // resolved edges depend on this root. Keep writes to edges independent
+    // so building a call never detaches the entire declaration index.
+    pub(super) callables: std::sync::Arc<BTreeMap<String, Callable>>,
+    pub(super) calls: BTreeMap<String, BTreeSet<String>>,
     pub(super) globals: BTreeMap<String, Node>,
     pub(super) global_types: std::sync::Arc<BTreeMap<String, Type>>,
     pub(super) constructors: BTreeSet<String>,
     pub(super) variant_types: std::sync::Arc<BTreeMap<String, (Vec<String>, Vec<Type>)>>,
     pub(super) escaped: BTreeSet<Node>,
+    pub(super) loop_observations:
+        Option<crate::analysis::reclamation::overwrite_loop::Observations>,
     pub(super) unsupported: BTreeSet<String>,
     pub(super) incoming_store_owners: BTreeSet<String>,
     pub(super) unmodeled_helpers: BTreeSet<String>,
@@ -123,12 +128,14 @@ impl Default for Graph {
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
             owner_allocations: BTreeMap::new(),
-            callables: BTreeMap::new(),
+            callables: Default::default(),
+            calls: BTreeMap::new(),
             globals: BTreeMap::new(),
             global_types: std::sync::Arc::new(BTreeMap::new()),
             constructors: BTreeSet::new(),
             variant_types: std::sync::Arc::new(BTreeMap::new()),
             escaped: BTreeSet::new(),
+            loop_observations: None,
             unsupported: BTreeSet::new(),
             incoming_store_owners: BTreeSet::new(),
             unmodeled_helpers: BTreeSet::new(),
@@ -201,6 +208,14 @@ fn cloned_graph_shares_universe_and_keeps_mutable_state_independent() {
 }
 
 impl Graph {
+    pub(super) fn record_call(&mut self, owner: &str, callee: &str) {
+        debug_assert!(self.callables.contains_key(owner));
+        self.calls
+            .entry(owner.into())
+            .or_default()
+            .insert(callee.into());
+    }
+
     pub(super) fn constructor_key(&self, name: &str) -> Option<String> {
         // 2026-12-04: parity with the AST walk — a variant constructor is
         // qualified with `::` (`Role::Assistant`), not `.`. See the AST note.
@@ -480,7 +495,7 @@ impl Graph {
             .collect();
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
-        for (name, callable) in &self.callables {
+        for (name, callable) in self.callables.iter() {
             self.classify(name, callable, calls.reach(name, self), &mut plan);
         }
         plan.publish_sites = self.publish_safety(&escaped);
@@ -723,8 +738,8 @@ impl Graph {
             if barriers.contains(&name) || !found.insert(name.clone()) {
                 continue;
             }
-            if let Some(callable) = self.callables.get(&name) {
-                pending.extend(callable.calls.iter().cloned());
+            if let Some(calls) = self.calls.get(&name) {
+                pending.extend(calls.iter().cloned());
             }
         }
         found

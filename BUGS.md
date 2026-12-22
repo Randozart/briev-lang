@@ -1,3 +1,29 @@
+## 2026-12-22 — Foreign borrowing did not prove write-only access
+
+Passing the receiver to a borrowing foreign function followed by
+a fresh payload write qualified for overwrite reclamation. The foreign
+code can read the previous payload. Both walkers now count those
+arguments as observable uses for this proof. A separate borrowed
+allocation remains eligible. Ordinary borrow semantics are unchanged.
+
+## 2026-12-22 — An input field counted as a loop write
+
+The overwrite proof seeded a field with its previous payload and then
+counted that seed as evidence of replacement. A helper that allocated
+without assigning passed the proof. Both solvers now require a field
+store after the seed. The regression pairs that helper with a real
+write and checks both plans. This is a proof defect. No native corruption
+was established by the reproducer.
+
+## 2026-12-22 — Queue drain only read the front
+
+The ring grew to 258 and 515 entries at ticks 257 and 514. Printing the
+tick count hid the missing pop. The benchmark now extracts with `~<-`
+and checks both occupancy and the sum of removed values against a seeded
+C ring and an independent arithmetic oracle. The arena churn reference
+also kept allocations across ticks despite the generated arena reset.
+Treat earlier timings of both workloads as historical only.
+
 ## 2026-12-22 — Flat hash benchmark depended on allocator contents
 
 The first update of each bucket in `benchmarks/hash_ops.bv` read the

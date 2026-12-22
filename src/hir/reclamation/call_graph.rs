@@ -33,11 +33,9 @@ impl<'a> RootEdges<'a> {
     fn new(graph: &'a Graph, allocating: &BTreeSet<&'a str>) -> Self {
         let mut names: BTreeSet<&str> = graph.built.iter().map(String::as_str).collect();
         names.extend(allocating.iter().copied());
-        for (name, body) in &graph.callables {
-            if !body.calls.is_empty() {
-                names.insert(name);
-                names.extend(body.calls.iter().map(String::as_str));
-            }
+        for (name, calls) in &graph.calls {
+            names.insert(name);
+            names.extend(calls.iter().map(String::as_str));
         }
         let names: Vec<_> = names.into_iter().collect();
         let indices: HashMap<_, _> = names
@@ -49,10 +47,10 @@ impl<'a> RootEdges<'a> {
             .iter()
             .map(|name| {
                 graph
-                    .callables
+                    .calls
                     .get(*name)
                     .into_iter()
-                    .flat_map(|body| &body.calls)
+                    .flatten()
                     .map(|next| indices[next.as_str()])
                     .collect()
             })
@@ -204,15 +202,26 @@ mod tests {
         let mut graph = Graph::default();
         for &(name, calls) in edges {
             graph.built.insert(name.into());
-            graph.callables.insert(
+            std::sync::Arc::make_mut(&mut graph.callables).insert(name.into(), Callable::default());
+            graph.calls.insert(
                 name.into(),
-                Callable {
-                    calls: calls.iter().map(|&name| name.to_owned()).collect(),
-                    ..Default::default()
-                },
+                calls.iter().copied().map(String::from).collect(),
             );
         }
         graph
+    }
+
+    #[test]
+    fn resolving_edges_does_not_detach_or_mutate_sibling_declarations() {
+        let index = graph(&[("a", &[]), ("b", &[])]);
+        let mut root = index.clone();
+        root.record_call("a", "b");
+        assert!(std::sync::Arc::ptr_eq(&index.callables, &root.callables));
+        assert_eq!(root.call_closure("a", &BTreeSet::new()).len(), 2);
+        assert_eq!(index.call_closure("a", &BTreeSet::new()).len(), 1);
+        std::sync::Arc::make_mut(&mut root.callables).insert("extra".into(), Callable::default());
+        assert_eq!(root.callables.len(), 3);
+        assert!(!index.callables.contains_key("extra"));
     }
 
     #[test]

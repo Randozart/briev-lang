@@ -1,34 +1,24 @@
-// queue_drain — Collection drain benchmark (push/pop cycle)
-//
-// Tests: compiler proves convergence via counter (`count < N`), while the
-// body exercises the collection drain analysis. The ring buffer starts with
-// a single element [0] allocated via init().
-// Each tick: pop from head slot, push to tail slot — O(1) via head/tail
-// pointer arithmetic with bitwise wrap (mask = capacity - 1).
-//
-// The counter is runtime-determined (__get_env_int) so the compiler
-// cannot precompute the 50M-iteration loop. The collection ops are a
-// side exercise that tests the LLVM backend's op InsertAt/ExtractFrom path.
-//
-// Build:
-//   ./target/release/brievc build --llvm benchmarks/queue_drain.bv \
-//       --out benchmarks --optimize-budget 256
-//
-// C reference: queue_drain_c.c
-
+// 2026-12-22: compare the FIFO with queue_drain_c.c across cursor wraps.
+// Init seeds one zero. Each tick pushes the counter and consumes the
+// oldest element. A plain read would fill the ring after 255 pushes.
+// Keep the checksum and size visible even if storage is optimized away.
+import { RingBuffer } from "std/collections.bv";
 
 let N: Int = get_env_int!("BOUND");
-import { RingBuffer } from "std/collections.bv";
-let queue: RingBuffer<Int> = 0;    // op Init: init(#Lh, #Rh)
+let queue: RingBuffer<Int> = 0;
 let count: Int = 0;
+let sum: Int = 0;
 
 node work [count < N][count == N] {
-    queue <- count;                 // op InsertAt: push(#Lh, #Rh)
-    <- queue;                       // op ExtractFrom: pop(#Rh) — discard
-count = count + 1;
+    queue <- count;
+    let value: Int;
+    value ~<- queue;
+    sum = sum + value;
+    count = count + 1;
 
     when count % 5000000 == 0 {
-        println!(count);
+        println!(sum);
+        println!(queue.size());
     };
 
     term;

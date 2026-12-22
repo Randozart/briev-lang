@@ -408,6 +408,15 @@ python3 scripts/cuda_waits.py profile.sqlite
 python3 scripts/cuda_waits.py --json profile.sqlite
 ```
 
+The JSON fields `transfer_busy_ms` and `kernel_busy_ms` count the union
+of the respective activity intervals across the export. Concurrent streams
+count once. `transfer_span_ms` includes the gaps from the first transfer
+start to the last transfer end. `kernel_transfer_overlap_ms` counts time
+covered by both unions. Only HtoD and DtoH copies contribute. Directional
+counts, bytes and summed durations still include each copy. Use a trace
+scoped to the workload and device of interest. Cross-device overlap in a
+combined export cannot establish concurrency on one GPU.
+
 The report sums host time in `cuStreamSynchronize` separately from device
 kernel and copy durations. These intervals can overlap. A wait includes
 useful work in flight, so its duration is no estimate of removable overhead.

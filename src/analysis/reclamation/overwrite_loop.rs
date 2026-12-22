@@ -7,13 +7,13 @@ use crate::ast::{Expr, Statement, TopLevel, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Observations {
-    pub(super) opaque_params: BTreeSet<Node>,
-    pub(super) reads: Vec<Node>,
-    pub(super) non_forwarded: Vec<Node>,
+pub(crate) struct Observations {
+    pub(crate) opaque_params: BTreeSet<Node>,
+    pub(crate) reads: Vec<Node>,
+    pub(crate) non_forwarded: Vec<Node>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Output {
     pub receiver: String,
     pub ty: String,
@@ -31,6 +31,18 @@ pub(super) fn analyze(
     analysis: &AstAnalysis<'_>,
     plan: &ReclamationPlan,
 ) -> Plan {
+    select(items, plan, |_, _, output| {
+        independent(analysis.index(), output)
+    })
+}
+
+// Keep the source statements as witnesses for the LLVM emission check.
+// Neither solver may authorize a different declaration or loop at this site.
+pub(crate) fn select(
+    items: &[TopLevel],
+    plan: &ReclamationPlan,
+    mut prove: impl FnMut(&str, usize, &Output) -> bool,
+) -> Plan {
     let mut loops = Plan::new();
     if !(plan.entry_region || plan.post_init_entry_region) {
         return loops;
@@ -38,14 +50,18 @@ pub(super) fn analyze(
     for item in items {
         if let TopLevel::Transaction(txn) = item {
             if txn.is_reactive && txn.contract.pre_condition == Expr::BeginProgram {
-                collect_loops(txn, analysis, &mut loops);
+                collect_loops(txn, &mut prove, &mut loops);
             }
         }
     }
     loops
 }
 
-fn collect_loops(txn: &crate::ast::Transaction, analysis: &AstAnalysis<'_>, loops: &mut Plan) {
+fn collect_loops(
+    txn: &crate::ast::Transaction,
+    prove: &mut impl FnMut(&str, usize, &Output) -> bool,
+    loops: &mut Plan,
+) {
     for (i, pair) in txn.body.windows(2).enumerate() {
         let Some(output) = candidate(
             pair,
@@ -55,7 +71,7 @@ fn collect_loops(txn: &crate::ast::Transaction, analysis: &AstAnalysis<'_>, loop
         ) else {
             continue;
         };
-        if independent(analysis.index(), &output) {
+        if prove(&txn.name, i + 1, &output) {
             loops.insert((txn.name.clone(), i + 1), output);
         }
     }
@@ -196,7 +212,7 @@ fn simple_expressions(body: &[Statement]) -> bool {
     simple
 }
 
-fn local_body(body: &[Statement], names: &mut BTreeSet<String>) -> bool {
+pub(crate) fn local_body(body: &[Statement], names: &mut BTreeSet<String>) -> bool {
     body.iter().all(|s| match s {
         Statement::Let {
             name,
@@ -229,15 +245,26 @@ fn independent(index: &Graph, out: &Output) -> bool {
     let counter = g.root();
     g.external_storage(counter);
     g.inexact_constants.insert(counter);
+    let seed = g.constraints.len();
     build_body(&mut g, out, item, body, [receiver, old, counter]);
     let opaque = seed_helper_inputs(&mut g);
     g.solve();
-    known_effects(&g)
-        && write_only(&g, receiver, old, &out.field)
-        && isolated_roots(&g, &opaque, receiver, old, counter)
+    Solved {
+        points: &g.points,
+        memory: &g.memory,
+        constraints: &g.constraints,
+        observations: g.loop_observations.as_ref().unwrap(),
+        globals: &g.globals,
+        escaped: &g.escaped,
+        allocation_owner: &g.allocation_owner,
+        built: &g.built,
+        unsupported: &g.unsupported,
+        unmodeled_helpers: &g.unmodeled_helpers,
+    }
+    .proves(&opaque, [receiver, old, counter], &out.field, seed)
 }
 
-const ITERATION: &str = "$overwrite.iteration";
+pub(crate) const ITERATION: &str = "$overwrite.iteration";
 
 fn build_body(g: &mut Graph, out: &Output, item: &str, body: &[Statement], roots: [Node; 3]) {
     let [receiver, old, counter] = roots;
@@ -293,19 +320,54 @@ fn seed_helper_inputs(g: &mut Graph) -> BTreeSet<Node> {
     opaque
 }
 
-fn write_only(g: &Graph, receiver: Node, old: Node, field: &str) -> bool {
-    let observations = g.loop_observations.as_ref().unwrap();
+// Both walkers supply independent graphs. Only the safety predicate is shared.
+use super::{node_set::NodeSet, storage};
+
+pub(crate) struct Solved<'a> {
+    pub points: &'a [NodeSet],
+    pub memory: &'a [storage::RootMemory<NodeSet>],
+    pub constraints: &'a [Constraint],
+    pub observations: &'a Observations,
+    pub globals: &'a BTreeMap<String, Node>,
+    pub escaped: &'a BTreeSet<Node>,
+    pub allocation_owner: &'a BTreeMap<Node, String>,
+    pub built: &'a BTreeSet<String>,
+    pub unsupported: &'a BTreeSet<String>,
+    pub unmodeled_helpers: &'a BTreeSet<String>,
+}
+
+impl Solved<'_> {
+    pub(crate) fn proves(
+        &self,
+        opaque: &BTreeSet<Node>,
+        roots: [Node; 3],
+        field: &str,
+        seed: usize,
+    ) -> bool {
+        let [receiver, old, counter] = roots;
+        known_effects(self)
+            && write_only(self, receiver, old, field, seed)
+            && isolated_roots(self, opaque, receiver, old, counter)
+    }
+
+    fn reachable(&self, roots: impl IntoIterator<Item = Node>) -> BTreeSet<Node> {
+        storage::reachable(self.memory, roots)
+    }
+}
+
+fn write_only(g: &Solved<'_>, receiver: Node, old: Node, field: &str, seed: usize) -> bool {
+    let observations = g.observations;
     let has = |node: Node, root: Node| g.points[node].contains(&root);
     if observations.reads.iter().any(|n| has(*n, old))
         || observations.non_forwarded.iter().any(|n| has(*n, receiver))
     {
         return false;
     }
-    isolated_field(g, receiver, field)
+    isolated_field(g, receiver, field, seed)
 }
 
 fn isolated_roots(
-    g: &Graph,
+    g: &Solved<'_>,
     opaque: &BTreeSet<Node>,
     receiver: Node,
     old: Node,
@@ -332,9 +394,9 @@ fn isolated_roots(
         })
 }
 
-fn known_effects(g: &Graph) -> bool {
-    g.built.is_disjoint(&g.unsupported)
-        && g.built.is_disjoint(&g.unmodeled_helpers)
+fn known_effects(g: &Solved<'_>) -> bool {
+    g.built.is_disjoint(g.unsupported)
+        && g.built.is_disjoint(g.unmodeled_helpers)
         && g.constraints.iter().all(|effect| match effect {
             // A raw store to an unknown address, or a call out to the operating
             // system, cannot establish an isolated scratch heap.
@@ -348,17 +410,19 @@ fn known_effects(g: &Graph) -> bool {
         })
 }
 
-fn isolated_field(g: &Graph, receiver: Node, field: &str) -> bool {
+fn isolated_field(g: &Solved<'_>, receiver: Node, field: &str, seed: usize) -> bool {
     let aliases = |node: Node| g.points[node].contains(&receiver);
     let mut written = false;
-    for constraint in &g.constraints {
+    for (index, constraint) in g.constraints.iter().enumerate() {
         let ok = match constraint {
             Constraint::FieldStore(base, f, v) => {
                 if aliases(*base) {
                     if f != field {
                         return false;
                     }
-                    written = true;
+                    // 2026-12-22: the seed models the old input. Only a
+                    // subsequent body effect can establish a replacement.
+                    written |= index > seed;
                 }
                 !aliases(*v)
             }
@@ -385,6 +449,8 @@ mod tests {
         let source = format!(
             r#"
             obj Cell {{ payload: Ptr; }};
+            frgn observe(borrow value: Ptr) -> Int from "observer";
+            frgn inspect(borrow value: Cell) -> Int from "observer";
             let shared: Ptr = Malloc#(8);
             defn replace(cell: Cell) [true][true] -> Int {{
                 let fresh: Ptr = Malloc#(8); {action} term 7;
@@ -412,7 +478,12 @@ mod tests {
                 .is_empty()
         );
         assert!(analysis.index.get().is_none());
-        !analysis.overwrite_loops(&plan).is_empty()
+        let expected = analysis.overwrite_loops(&plan);
+        let program = crate::hir::lower_program(&items);
+        let actual =
+            crate::hir::reclamation::Registered::new(&program, &items, None).overwrite_loops(&plan);
+        assert_eq!(actual, expected, "{source}");
+        !actual.is_empty()
     }
 
     #[test]
@@ -430,6 +501,37 @@ mod tests {
     #[test]
     fn one_write_only_field_can_publish_a_fresh_batch() {
         assert!(proven("cell.payload = fresh;", "", ""));
+    }
+
+    #[test]
+    fn seeded_payload_is_not_a_body_write() {
+        assert!(!proven("", "", ""));
+    }
+
+    #[test]
+    fn foreign_borrow_can_observe_the_previous_payload() {
+        assert!(proven(
+            "let seen = observe(fresh); cell.payload = fresh;",
+            "",
+            ""
+        ));
+        assert!(!proven(
+            "let seen = inspect(cell); cell.payload = fresh;",
+            "",
+            ""
+        ));
+    }
+
+    #[test]
+    fn shadowed_iteration_bindings_are_not_private() {
+        for body in [
+            "let c = 1;",
+            "let i = 3;",
+            "when true { let c = 2; }",
+            "let shared = 2;",
+        ] {
+            assert!(!proven("cell.payload = fresh;", body, ""), "{body}");
+        }
     }
 
     #[test]
