@@ -46,11 +46,18 @@ fn walk_stmt(stmt: &HirStmt, f: &mut dyn FnMut(&HirExpr)) {
         HirStmtKind::Block(b)
         | HirStmtKind::SyncBlock(b)
         | HirStmtKind::Defer(b)
-        | HirStmtKind::Mutex(b)
-        | HirStmtKind::Foreach { body: b, .. } => walk_stmts(b, f),
+        | HirStmtKind::Mutex(b) => walk_stmts(b, f),
+        HirStmtKind::Foreach { list, body, .. } => {
+            rec(list, f);
+            walk_stmts(body, f);
+        }
+        HirStmtKind::TempTransfer { expr, .. } | HirStmtKind::LetInsert { expr, .. } => {
+            rec(expr, f)
+        }
         HirStmtKind::Match { expr: e, arms } => {
             rec(e, f);
             for a in arms {
+                a.patterns.iter().for_each(|p| walk_pattern(p, f));
                 walk_stmts(&a.body, f);
             }
         }
@@ -59,7 +66,21 @@ fn walk_stmt(stmt: &HirStmt, f: &mut dyn FnMut(&HirExpr)) {
             rec(l, f);
             rec(r, f);
         }
-        _ => {}
+        HirStmtKind::Let { expr: None, .. }
+        | HirStmtKind::Term(None)
+        | HirStmtKind::EndProgram(None)
+        | HirStmtKind::Rollback(None)
+        | HirStmtKind::ReleaseOwned { .. }
+        | HirStmtKind::Break
+        | HirStmtKind::Trap
+        | HirStmtKind::Halt
+        | HirStmtKind::Yield
+        | HirStmtKind::FreeHint(_)
+        | HirStmtKind::KeepHint(_)
+        | HirStmtKind::MetadataAssignment(..)
+        | HirStmtKind::InlineAsm { .. }
+        | HirStmtKind::InlineDefn(_)
+        | HirStmtKind::Other(_) => {}
     }
 }
 
@@ -95,7 +116,7 @@ pub(crate) fn walk_expr(expr: &HirExpr, f: &mut dyn FnMut(&HirExpr)) {
             receiver: inner, ..
         }
         | HirExprKind::Lambda { body: inner, .. } => walk_expr(inner, f),
-        HirExprKind::Index(a, b) => {
+        HirExprKind::Index(a, b) | HirExprKind::Within(a, b) => {
             walk_expr(a, f);
             walk_expr(b, f);
         }
@@ -139,15 +160,10 @@ pub(crate) fn walk_expr(expr: &HirExpr, f: &mut dyn FnMut(&HirExpr)) {
         }
         HirExprKind::Match { scrutinee, arms } => {
             walk_expr(scrutinee, f);
-            for a in arms {
-                if let Some(guard) = &a.guard {
-                    walk_expr(guard, f);
-                }
-                walk_expr(&a.body, f);
-            }
+            arms.iter().for_each(|arm| walk_arm(arm, f));
         }
-        HirExprKind::StructLiteral { fields, .. } => {
-            for (_, e) in fields {
+        HirExprKind::StructLiteral { fields, specs, .. } => {
+            for (_, e) in fields.iter().chain(specs) {
                 walk_expr(e, f);
             }
         }
@@ -159,6 +175,96 @@ pub(crate) fn walk_expr(expr: &HirExpr, f: &mut dyn FnMut(&HirExpr)) {
                 walk_expr(r, f);
             }
         }
-        _ => {}
+        HirExprKind::Literal(_)
+        | HirExprKind::Identifier(_)
+        | HirExprKind::Wildcard
+        | HirExprKind::UnitLiteral { .. }
+        | HirExprKind::Exists(_)
+        | HirExprKind::FormattingAnnotation(_)
+        | HirExprKind::Other(_) => {}
+    }
+}
+
+fn walk_arm(arm: &super::expr::HirMatchArm, f: &mut dyn FnMut(&HirExpr)) {
+    walk_pattern(&arm.pattern, f);
+    if let Some(guard) = &arm.guard {
+        walk_expr(guard, f);
+    }
+    walk_expr(&arm.body, f);
+}
+
+// Keep the original preorder for analyses which record first uses.
+// Literal and range endpoints are expressions even inside nested patterns.
+fn walk_pattern(pattern: &super::pattern::HirPattern, f: &mut dyn FnMut(&HirExpr)) {
+    use super::pattern::HirPatternKind::*;
+    super::walk::walk_pattern(pattern, &mut |p| match &p.kind {
+        Literal(e) => walk_expr(e, f),
+        Range(a, b) | RangeInclusive(a, b) => {
+            walk_expr(a, f);
+            walk_expr(b, f);
+        }
+        Wildcard | Binding(_) | TypedBinding(..) | EnumVariant(..) | Tuple(_) | Multi(_) => {}
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hir::{expr::HirLiteral, ids::NodeId};
+
+    #[test]
+    fn preorder_includes_bounds_specs_and_inserted_expressions_once() {
+        let leaf = |i| HirExpr {
+            id: NodeId(i),
+            span: None,
+            ty: None,
+            kind: HirExprKind::Literal(HirLiteral::Int(i.into())),
+        };
+        let stmt = |i, kind| HirStmt {
+            id: NodeId(i),
+            span: None,
+            kind,
+        };
+        let mut list = leaf(1);
+        list.kind = HirExprKind::Within(Box::new(leaf(2)), Box::new(leaf(3)));
+        let mut init = leaf(4);
+        init.kind = HirExprKind::StructLiteral {
+            type_name: "Cell".into(),
+            fields: vec![("value".into(), leaf(5))],
+            specs: vec![("size".into(), leaf(6))],
+        };
+        let body = vec![stmt(
+            8,
+            HirStmtKind::LetInsert {
+                name: "x".into(),
+                ty: None,
+                expr: Box::new(init),
+            },
+        )];
+        let statements = [stmt(
+            7,
+            HirStmtKind::Foreach {
+                item: "i".into(),
+                list,
+                body,
+                modifiers: vec![],
+            },
+        )];
+        let mut seen = Vec::new();
+        walk_stmts(&statements, &mut |e| seen.push(e.id.0));
+        assert_eq!(seen, [1, 2, 3, 4, 5, 6]);
+        let mut reference = Vec::new();
+        crate::hir::walk::walk_body(&statements, &mut |e| reference.push(e.id.0));
+        reference.sort_unstable();
+        assert_eq!(seen, reference);
+        let mut pattern = super::super::pattern::HirPattern {
+            id: NodeId(9),
+            kind: super::super::pattern::HirPatternKind::Range(leaf(10), leaf(11)),
+        };
+        seen.clear();
+        walk_pattern(&pattern, &mut |e| seen.push(e.id.0));
+        pattern.kind = super::super::pattern::HirPatternKind::Literal(leaf(12));
+        walk_pattern(&pattern, &mut |e| seen.push(e.id.0));
+        assert_eq!(seen, [10, 11, 12]);
     }
 }

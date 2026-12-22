@@ -1729,9 +1729,18 @@ registered allocating owners once when at least one root exists, then
 merges per-root additions without sharing specialization state.
 
 HIR selects adjacent declaration and foreach pairs in eligible reactive
-entry bodies. The shared eligibility predicate still consumes projected
-statements. Because LLVM looks up the site by name and position, a
+entry bodies. Eligibility now uses HIR expressions and statement IDs within
+the owner. The receiver, loop counter and local declarations must have
+distinct names and IDs. A use outside the iteration is checked against
+that declaration table. The solver still refuses shadowing. Because LLVM looks up the site by name and position, a
 different top-level declaration of that name, a changed contract or a
 different projected body prevents authorization. The AST analysis
 retains its own site discovery for comparison. This check covers the
 entry scope and does not resolve every variable use to a binding ID.
+
+The per-root graph shares registration sets and global indices until
+mutation. Points-to sets, memory and call edges remain independent.
+The constraint queue allocates load and subscriber sets only for memory
+bases and reader sets only for reached roots. A later points-to union
+subscribes newly discovered roots to all loads of that base. Queue order
+and saturation behavior are unchanged.

@@ -225,7 +225,7 @@ mod tests {
         let mut g = graph(&[("active", &[])]);
         for name in ["active", "inactive"] {
             let root = g.allocation(name);
-            g.image_nodes.insert(root);
+            std::sync::Arc::make_mut(&mut g.image_nodes).insert(root);
         }
         let calls = RootCalls::new(&g);
         assert!(calls.reach("inactive", &g).allocates);

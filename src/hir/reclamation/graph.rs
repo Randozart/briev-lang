@@ -34,10 +34,10 @@ pub(super) struct Graph {
         BTreeMap<String, std::sync::Arc<(Vec<(String, Type)>, Vec<super::super::stmt::HirStmt>)>>,
     >,
     pub(super) built: BTreeSet<String>,
-    pub(super) handle_returns: BTreeSet<String>,
+    pub(super) handle_returns: std::sync::Arc<BTreeSet<String>>,
     pub(super) default_encoding_targets: BTreeSet<String>,
-    pub(super) entry_nodes: BTreeSet<String>,
-    pub(super) user_operators: BTreeSet<String>,
+    pub(super) entry_nodes: std::sync::Arc<BTreeSet<String>>,
+    pub(super) user_operators: std::sync::Arc<BTreeSet<String>>,
     pub(super) methods: std::sync::Arc<BTreeMap<(String, String), Option<String>>>,
     pub(super) points: Vec<NodeSet>,
     pub(super) constants: Vec<BTreeSet<i64>>,
@@ -58,9 +58,9 @@ pub(super) struct Graph {
     // so building a call never detaches the entire declaration index.
     pub(super) callables: std::sync::Arc<BTreeMap<String, Callable>>,
     pub(super) calls: BTreeMap<String, BTreeSet<String>>,
-    pub(super) globals: BTreeMap<String, Node>,
+    pub(super) globals: std::sync::Arc<BTreeMap<String, Node>>,
     pub(super) global_types: std::sync::Arc<BTreeMap<String, Type>>,
-    pub(super) constructors: BTreeSet<String>,
+    pub(super) constructors: std::sync::Arc<BTreeSet<String>>,
     pub(super) variant_types: std::sync::Arc<BTreeMap<String, (Vec<String>, Vec<Type>)>>,
     pub(super) escaped: BTreeSet<Node>,
     pub(super) loop_observations:
@@ -73,10 +73,10 @@ pub(super) struct Graph {
     pub(super) publish_call_args: BTreeMap<String, Vec<(String, Option<Node>)>>,
     /// 2026-12-05 (#223): mirror of the AST graph field — top-level defns
     /// whose direct self-calls are all in tail position.
-    pub(super) self_tail: BTreeSet<String>,
+    pub(super) self_tail: std::sync::Arc<BTreeSet<String>>,
     /// 2026-12-06: mirror of the AST graph field — synthetic callables for
     /// implicit-receiver member defns, mapped to the receiver field names.
-    pub(super) implicit_receivers: BTreeMap<String, Vec<String>>,
+    pub(super) implicit_receivers: std::sync::Arc<BTreeMap<String, Vec<String>>>,
     /// 2026-12-17 (#254): mirror of the AST graph's foreign boundary table.
     /// Each row is `(parameter name, ownership, type)`.
     pub(super) foreign_params:
@@ -102,7 +102,7 @@ pub(super) struct Graph {
     pub(super) publish_uncovered: BTreeSet<String>,
     /// 2026-12-06: mirror of the AST graph field — synthesized call images,
     /// excluded from the escape proof.
-    pub(super) image_nodes: BTreeSet<Node>,
+    pub(super) image_nodes: std::sync::Arc<BTreeSet<Node>>,
 }
 
 impl Default for Graph {
@@ -114,10 +114,10 @@ impl Default for Graph {
             generics: std::sync::Arc::new(BTreeMap::new()),
             bodies: std::sync::Arc::new(BTreeMap::new()),
             built: BTreeSet::new(),
-            handle_returns: BTreeSet::new(),
+            handle_returns: Default::default(),
             default_encoding_targets: BTreeSet::new(),
-            entry_nodes: BTreeSet::new(),
-            user_operators: BTreeSet::new(),
+            entry_nodes: Default::default(),
+            user_operators: Default::default(),
             methods: std::sync::Arc::new(BTreeMap::new()),
             points: Vec::new(),
             constants: Vec::new(),
@@ -130,9 +130,9 @@ impl Default for Graph {
             owner_allocations: BTreeMap::new(),
             callables: Default::default(),
             calls: BTreeMap::new(),
-            globals: BTreeMap::new(),
+            globals: Default::default(),
             global_types: std::sync::Arc::new(BTreeMap::new()),
-            constructors: BTreeSet::new(),
+            constructors: Default::default(),
             variant_types: std::sync::Arc::new(BTreeMap::new()),
             escaped: BTreeSet::new(),
             loop_observations: None,
@@ -142,8 +142,8 @@ impl Default for Graph {
             growers: BTreeSet::new(),
             publication: Default::default(),
             publish_call_args: BTreeMap::new(),
-            self_tail: BTreeSet::new(),
-            implicit_receivers: BTreeMap::new(),
+            self_tail: Default::default(),
+            implicit_receivers: Default::default(),
             foreign_params: std::sync::Arc::new(BTreeMap::new()),
             initializer_expressions: Default::default(),
             initializer_unprovable: false,
@@ -151,7 +151,7 @@ impl Default for Graph {
             initializer_proof: false,
             publish_exports: BTreeMap::new(),
             publish_uncovered: BTreeSet::new(),
-            image_nodes: BTreeSet::new(),
+            image_nodes: Default::default(),
         }
     }
 }
@@ -160,7 +160,12 @@ impl Default for Graph {
 #[test]
 fn cloned_graph_shares_registration_maps_and_isolates_writes() {
     let mut original = Graph::default();
+    original.global("shared");
     let cloned = original.clone();
+    assert!(std::sync::Arc::ptr_eq(&original.globals, &cloned.globals));
+    original.global("local");
+    assert!(!cloned.globals.contains_key("local"));
+    assert_eq!(original.globals["shared"], cloned.globals["shared"]);
     assert!(std::sync::Arc::ptr_eq(
         &original.initializer_expressions,
         &cloned.initializer_expressions
@@ -298,7 +303,7 @@ impl Graph {
         // HIR classified a growing member as a region while the AST barred it.
         self.external_storage(node);
         self.inexact_constants.insert(node);
-        self.globals.insert(name.into(), node);
+        std::sync::Arc::make_mut(&mut self.globals).insert(name.into(), node);
         node
     }
 

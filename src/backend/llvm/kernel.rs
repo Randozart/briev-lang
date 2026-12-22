@@ -508,11 +508,11 @@ fn emit_one_kernel_desc(
         txn.len() + 1,
         txn
     ));
-    // Per-txn auto-tuning verdict (Probe decisions): 0 = CPU, 1 = GPU.
-    // The emitted run_probe sets it once at startup; the dispatch wrapper gates
+    // Per-txn auto-tuning verdict (Probe decisions): -1 pending, 0 CPU, 1 GPU.
+    // The emitted run_probe sets it once on first use; the dispatch wrapper gates
     // on it. Per-txn so independent accel bodies can commit independently.
     out.push_str(&format!(
-        "@briev_accel_verdict_{} = private global i32 0\n",
+        "@briev_accel_verdict_{} = private global i32 -1\n",
         txn
     ));
     format!(

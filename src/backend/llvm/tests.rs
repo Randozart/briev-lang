@@ -4231,6 +4231,48 @@ fn test_kernel_desc_abi_layout() {
 }
 
 #[test]
+fn ready_device_still_checks_each_unmeasured_kernel() {
+    let mut backend = LlvmBackend::new();
+    backend.ctx.field_index_map.insert("i".into(), 0);
+    backend.ctx.field_types.push("i64".into());
+    backend.ctx.field_briev_types.push(Type::int());
+    for (idx, name) in ["first", "second"].into_iter().enumerate() {
+        backend.accel_kernel_idx.insert(name.into(), idx as _);
+        backend
+            .accel_entries
+            .insert(name.into(), accel_test_entry("a", false));
+    }
+    for name in ["first", "second"] {
+        let mut out = String::new();
+        backend.emit_accel_dispatch_wrapper(&mut out, name, false);
+        let wrapper = out.split_once("\n}").unwrap().0;
+        let ready = wrapper
+            .lines()
+            .find(|line| line.contains("br i1 %need,"))
+            .unwrap();
+        let target = ready.rsplit_once("label %").unwrap().1;
+        let after_ready = wrapper.split_once(&format!("\n{target}:")).unwrap().1;
+        let (before, after) = after_ready
+            .split_once(&format!("call void @briev_accel_run_probe_{name}("))
+            .expect("ready edge must reach this kernel's probe");
+        assert!(before.contains(&format!("load i32, ptr @briev_accel_verdict_{name}")));
+        assert!(before.contains("icmp eq i32") && before.contains(", -1"));
+        assert!(
+            after
+                .split_once("accel_gate:")
+                .unwrap()
+                .0
+                .contains("call void @briev_accel_invalidate_resident()")
+        );
+    }
+    backend.accel_entries.get_mut("first").unwrap().forced = true;
+    let mut forced = String::new();
+    backend.emit_accel_dispatch_wrapper(&mut forced, "first", false);
+    assert!(forced.contains("call i32 @briev_accel_available()"));
+    assert!(!forced.contains("run_probe"));
+}
+
+#[test]
 fn test_accel_wrapper_emits_dispatch() {
     // 2026-08-06 (accel plan): the reactor calls @txn_<name> by name; an accel
     // body's @txn_<name> is a dispatch wrapper (lazy init + gate → launch,

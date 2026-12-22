@@ -7889,6 +7889,48 @@ impl LlvmBackend {
         }
     }
 
+    fn emit_accel_first_use(out: &mut String, name: &str, forced: bool, n_kernels: usize) {
+        writeln!(out, "  %ready = load i32, ptr @briev_accel_ready").ok();
+        writeln!(out, "  %need = icmp eq i32 %ready, 0").ok();
+        let next = if forced { "accel_gate" } else { "probe_check" };
+        writeln!(out, "  br i1 %need, label %accel_init, label %{next}").ok();
+        writeln!(out, "accel_init:").ok();
+        writeln!(
+            out,
+            "  %ok = call i32 @briev_accel_init(ptr @briev_accel_descs, i32 {})",
+            n_kernels
+        )
+        .ok();
+        writeln!(out, "  store i32 1, ptr @briev_accel_ready").ok();
+        writeln!(out, "  br label %{next}").ok();
+        // 2026-12-22: registration is process-wide. The first call of
+        // each Probe body measures that body's current inputs, even if
+        // another (possibly forced) body already initialized the device.
+        if !forced {
+            writeln!(out, "probe_check:").ok();
+            writeln!(out, "  %prior = load i32, ptr @briev_accel_verdict_{name}").ok();
+            writeln!(out, "  %pending = icmp eq i32 %prior, -1").ok();
+            writeln!(out, "  br i1 %pending, label %probe_run, label %accel_gate").ok();
+            writeln!(out, "probe_run:").ok();
+            writeln!(out, "  call void @briev_accel_run_probe_{name}(ptr %state)").ok();
+            // The copying probe can overwrite a device buffer with its
+            // sandbox output. Mixed wrappers download writes on every
+            // launch, so the real host state can safely seed the next one.
+            writeln!(out, "  call void @briev_accel_invalidate_resident()").ok();
+            writeln!(out, "  br label %accel_gate").ok();
+        }
+        writeln!(out, "accel_gate:").ok();
+        // Gpu decision → gate on device availability. Probe → gate on the
+        // committed verdict global (set by briev_accel_run_probe_<name>).
+        if forced {
+            writeln!(out, "  %dev = call i32 @briev_accel_available()").ok();
+        } else {
+            writeln!(out, "  %dev = load i32, ptr @briev_accel_verdict_{}", name).ok();
+        }
+        writeln!(out, "  %use = icmp ne i32 %dev, 0").ok();
+        writeln!(out, "  br i1 %use, label %accel_gpu, label %accel_cpu").ok();
+    }
+
     /// 2026-08-06 (accel plan): emit `@txn_<name>` as the dispatch wrapper for
     /// an accel body. The reactor calls `@txn_<name>` by name at every
     /// dispatch site (loop_engine counter/ssa paths), so the wrapper — lazy
@@ -7916,40 +7958,7 @@ impl LlvmBackend {
         )
         .ok();
         writeln!(out, "entry:").ok();
-        writeln!(out, "  %ready = load i32, ptr @briev_accel_ready").ok();
-        writeln!(out, "  %need = icmp eq i32 %ready, 0").ok();
-        writeln!(out, "  br i1 %need, label %accel_init, label %accel_gate").ok();
-        writeln!(out, "accel_init:").ok();
-        writeln!(
-            out,
-            "  %ok = call i32 @briev_accel_init(ptr @briev_accel_descs, i32 {})",
-            n_kernels
-        )
-        .ok();
-        writeln!(out, "  store i32 1, ptr @briev_accel_ready").ok();
-        // 2026-08-06 (Design A / probe): a Probe-decision body runs the
-        // auto-tuning probe once here (device + workload measurement, output
-        // equality gate), committing its own verdict global. Gpu-decision
-        // bodies skip the probe (static crossover already decided).
-        if !forced {
-            writeln!(
-                out,
-                "  call void @briev_accel_run_probe_{}(ptr %state)",
-                name
-            )
-            .ok();
-        }
-        writeln!(out, "  br label %accel_gate").ok();
-        writeln!(out, "accel_gate:").ok();
-        // Gpu decision → gate on device availability. Probe → gate on the
-        // committed verdict global (set by briev_accel_run_probe_<name>).
-        if forced {
-            writeln!(out, "  %dev = call i32 @briev_accel_available()").ok();
-        } else {
-            writeln!(out, "  %dev = load i32, ptr @briev_accel_verdict_{}", name).ok();
-        }
-        writeln!(out, "  %use = icmp ne i32 %dev, 0").ok();
-        writeln!(out, "  br i1 %use, label %accel_gpu, label %accel_cpu").ok();
+        Self::emit_accel_first_use(out, name, forced, n_kernels);
         writeln!(out, "accel_gpu:").ok();
         let work = self.emit_work_item_count(out, name);
         // 2026-09-02 (--accel-cpu-fallback N, plan 2026-09-02-gpu-portfolio-and-fallback):

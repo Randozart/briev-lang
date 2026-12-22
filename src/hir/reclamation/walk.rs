@@ -85,18 +85,18 @@ fn register_globals(graph: &mut Graph, program: &HirProgram) {
 fn register_typedef(graph: &mut Graph, definition: &HirTypeDef) {
     let HirTypeDefKind::Enum { variants } = &definition.kind else {
         if definition.has_user_operators {
-            graph.user_operators.insert(definition.name.clone());
+            std::sync::Arc::make_mut(&mut graph.user_operators).insert(definition.name.clone());
         }
         return;
     };
     for variant in variants {
         let (name, fields) = variant_fields(variant);
-        graph.constructors.insert(name.clone());
+        std::sync::Arc::make_mut(&mut graph.constructors).insert(name.clone());
         std::sync::Arc::make_mut(&mut graph.variant_types)
             .insert(name, (definition.type_params.clone(), fields));
     }
     if definition.has_user_operators {
-        graph.user_operators.insert(definition.name.clone());
+        std::sync::Arc::make_mut(&mut graph.user_operators).insert(definition.name.clone());
     }
 }
 
@@ -168,8 +168,7 @@ fn register_method(
         },
     );
     register_definition(graph, &synthetic);
-    graph
-        .implicit_receivers
+    std::sync::Arc::make_mut(&mut graph.implicit_receivers)
         .insert(name.clone(), field_names.to_vec());
     std::sync::Arc::make_mut(&mut graph.methods).insert(key, Some(name));
 }
@@ -246,7 +245,7 @@ fn register_transaction(graph: &mut Graph, callable: &HirCallable) {
         callable.is_reactive,
     );
     if callable.is_reactive {
-        graph.entry_nodes.insert(callable.name.clone());
+        std::sync::Arc::make_mut(&mut graph.entry_nodes).insert(callable.name.clone());
     }
     if callable.is_async {
         graph.unsupported.insert(callable.name.clone());
@@ -275,7 +274,7 @@ fn register_result(graph: &mut Graph, name: &str, output: Option<&HirOutput>, vo
     if scalar {
         return;
     }
-    graph.handle_returns.insert(name.into());
+    std::sync::Arc::make_mut(&mut graph.handle_returns).insert(name.into());
     // 2026-12-20: a direct pointer result carries the address itself. Keep
     // real allocation edges and transfer checks. Restore the image if the
     // raw pointer ABI ever materializes storage at the return boundary.
@@ -283,7 +282,7 @@ fn register_result(graph: &mut Graph, name: &str, output: Option<&HirOutput>, vo
         return;
     }
     let image = graph.allocation(name);
-    graph.image_nodes.insert(image);
+    std::sync::Arc::make_mut(&mut graph.image_nodes).insert(image);
     let result = graph.callables[name].result;
     graph.copy(image, result);
 }

@@ -119,8 +119,47 @@ fn is_library_surface(src: &str) -> bool {
     code.contains("export defn") && !code.contains("node ") && !code.contains("txn ")
 }
 
+const HARNESS_FLAGS: &[&str] = &[
+    "-O3",
+    "-flto",
+    "-march=native",
+    "-ffast-math",
+    "-fdata-sections",
+    "-ffunction-sections",
+];
+
+// 2026-12-22: one immutable LTO object per sweep. Retain the C input
+// for single-fixture and sanitizer profiles. The temporary file outlives
+// every worker and cannot be reused across invocations or flag changes.
+fn sweep_runtime() -> Result<tempfile::TempPath, String> {
+    let path = tempfile::Builder::new()
+        .suffix(".o")
+        .tempfile()
+        .map_err(|e| format!("runtime scratch file: {e}"))?
+        .into_temp_path();
+    let output = Command::new("clang")
+        .args(HARNESS_FLAGS)
+        .arg("-c")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/lib/runtime/briev_rt.c"
+        ))
+        .arg("-o")
+        .arg(&path)
+        .output()
+        .map_err(|e| format!("compiling runtime: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "runtime compilation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(path)
+}
+
 #[derive(Clone, Copy)]
-enum LinkProfile {
+enum LinkProfile<'a> {
+    Sweep(&'a Path),
     Harness,
     Asan,
     /// ASan with inlining disabled: exposes stack-image use-after-return that
@@ -174,7 +213,7 @@ fn build_link_run_profile(
     name: &str,
     slot: &str,
     env: &[(&str, &str)],
-    profile: LinkProfile,
+    profile: LinkProfile<'_>,
 ) -> String {
     try_build_link_run_profile_in(
         &Path::new(PROJECT_ROOT).join("tests/tier1"),
@@ -196,7 +235,7 @@ fn try_build_link_run_profile_in(
     name: &str,
     slot: &str,
     env: &[(&str, &str)],
-    profile: LinkProfile,
+    profile: LinkProfile<'_>,
 ) -> Result<String, String> {
     let brievc = env!("CARGO_BIN_EXE_brievc");
     let out_dir = scratch_dir(&format!("{}/{name}__{slot}", scope_of(fixture_dir)));
@@ -230,16 +269,8 @@ fn try_build_link_run_profile_in(
     let link_start = std::time::Instant::now();
     let mut link = Command::new("clang");
     match profile {
-        LinkProfile::Harness => {
-            link.args([
-                "-O3",
-                "-flto",
-                "-march=native",
-                "-ffast-math",
-                "-fdata-sections",
-                "-ffunction-sections",
-                "-Wl,--gc-sections",
-            ]);
+        LinkProfile::Harness | LinkProfile::Sweep(_) => {
+            link.args(HARNESS_FLAGS).arg("-Wl,--gc-sections");
         }
         LinkProfile::Asan => {
             link.args([
@@ -261,9 +292,16 @@ fn try_build_link_run_profile_in(
             ]);
         }
     }
+    let runtime = match profile {
+        LinkProfile::Sweep(object) => object,
+        _ => Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/lib/runtime/briev_rt.c"
+        )),
+    };
     let link = link
         .arg(&ll)
-        .arg(format!("{PROJECT_ROOT}/lib/runtime/briev_rt.c"))
+        .arg(runtime)
         // 2026-12-05: libm, so this harness matches what `brievc build` links
         // (src/compile.rs adds -lm -ldl for every non-freestanding target) and
         // what benchmarks/build_and_bench.sh already passes. Without it a
@@ -285,7 +323,7 @@ fn try_build_link_run_profile_in(
 
     if let Some(dir) = std::env::var_os("BRIEV_BUILD_METRICS_DIR") {
         let profile_name = match profile {
-            LinkProfile::Harness => "harness",
+            LinkProfile::Harness | LinkProfile::Sweep(_) => "harness",
             LinkProfile::Asan => "asan",
             LinkProfile::AsanNoInline => "asan_no_inline",
         };
@@ -603,6 +641,20 @@ fn spawn_await_interpreter_matches_native() {
 }
 
 #[test]
+fn sweep_runtime_failure_is_named_and_does_not_skip_programs() {
+    let runtime = std::sync::OnceLock::from(Err("runtime compilation failed".to_owned()));
+    let dir = Path::new(PROJECT_ROOT).join("tests/tier1");
+    for name in ["arena_smoke", "daily_use_smoke"] {
+        let result = sweep_one_fixture(&dir, name, &runtime);
+        assert_eq!(
+            result.error,
+            Some(format!("{name}: runtime compilation failed"))
+        );
+        assert_eq!(result.pinned, 0);
+    }
+}
+
+#[test]
 fn tier1_corpus_compiles_links_and_runs() {
     if !has("clang") {
         eprintln!("SKIP: clang not available");
@@ -719,7 +771,11 @@ struct FixtureResult {
 }
 
 /// Build + link + run one fixture, returning the result.
-fn sweep_one_fixture(dir: &std::path::Path, name: &str) -> FixtureResult {
+fn sweep_one_fixture(
+    dir: &Path,
+    name: &str,
+    runtime: &std::sync::OnceLock<Result<tempfile::TempPath, String>>,
+) -> FixtureResult {
     // 2026-12-13 (plan 2026-12-13-scratch-isolation): an unreadable fixture must
     // be a NAMED failure, not a panic. When this was `.unwrap()` a vanished file
     // (another run's cleanup, or a corpus deleted under a slow worker) panicked
@@ -753,7 +809,20 @@ fn sweep_one_fixture(dir: &std::path::Path, name: &str) -> FixtureResult {
         }
     } else {
         // BOUND exercises the env lane (get_env_int!) where used.
-        match try_build_link_run_in(dir, name, "corpus", &[("BOUND", "5")]) {
+        let output = runtime
+            .get_or_init(sweep_runtime)
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|object| {
+                try_build_link_run_profile_in(
+                    dir,
+                    name,
+                    "corpus",
+                    &[("BOUND", "5")],
+                    LinkProfile::Sweep(object),
+                )
+            });
+        match output {
             Ok(out) => {
                 // F3 golden convention (2026-11-19): a fixture with a sidecar
                 // <name>.golden must print exactly that stdout. The same
@@ -821,8 +890,10 @@ fn sweep_fixtures(dir: &std::path::Path, fixtures: &[String]) -> Sweep {
     let mut pinned = 0;
     let mut failures: Vec<String> = Vec::new();
     let jobs = bounded::configured_jobs("BRIEV_SWEEP_JOBS", 4);
-    let results =
-        bounded::ordered_map(fixtures, jobs, |name| sweep_one_fixture(dir, name.as_str()));
+    let runtime = std::sync::OnceLock::new();
+    let results = bounded::ordered_map(fixtures, jobs, |name| {
+        sweep_one_fixture(dir, name.as_str(), &runtime)
+    });
 
     for (name, result) in fixtures.iter().zip(results) {
         match result {

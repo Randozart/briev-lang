@@ -4,6 +4,16 @@ Smoke tests emit one JSON file per fixture, profile, and slot when `BRIEV_BUILD_
 Each file records `fixture`, `profile`, `slot`, `compile_us`, `link_us`, and `llvm_ir_blake3` from the `(compile_us, link_us)` tuple.
 No metrics are written when the environment variable is unset, so metrics remain env-only.
 
+## Corpus runtime input (2026-12-22)
+
+Each daily-use corpus sweep compiles the runtime C file once to an
+ephemeral LTO object on the first program fixture. Workers share that
+result through the end of the sweep. A runtime compilation failure is
+reported against each affected program. Library fixtures remain independent.
+The per-fixture link interval excludes this shared step. Single-fixture
+and sanitizer tests still compile the runtime with their own flags.
+Compare whole sweep elapsed time when assessing this change.
+
 ## Estimating repeated link work
 
 Use a fresh directory for each run. After collecting a complete run, pass its

@@ -183,7 +183,7 @@ backend, never a glue change.
 3. **Workgroup sizing**: tunable in the drivers; the kernel's global-id is the
    work-item counter.
 4. **Probe overhead**: bounded by `accel_probe_k` full-map runs, once per
-   process; Gpu-decision bodies skip the probe.
+   reached Probe kernel in a process. Forced kernels skip the probe.
 
 ---
 
@@ -242,6 +242,17 @@ the device runtime until shutdown. The native launch wrappers check readback
 at each dispatch boundary so later projection reuse cannot overwrite a
 previously observed array. The wrapper publishes caller outputs only after
 the reactor finishes successfully.
+
+### First use in mixed programs (2026-12-22)
+
+The single-threaded wrapper initializes the descriptor registry once.
+Both the ready edge and the initialization edge then check the current
+kernel's verdict. Only a pending verdict (-1) measures the two lanes.
+CPU (0) and GPU (1) are both final. A forced kernel checks availability
+directly. A copying probe may overwrite a device buffer using sandbox
+inputs, so it clears the resident seeds. The mixed wrapper downloads
+writes after each real resident launch, leaving the host ready to seed
+the next real launch. This rule depends on that readback contract.
 
 ### Resident-launch soundness gate for `.bv` (Track B)
 

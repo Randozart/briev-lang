@@ -35,20 +35,6 @@ fn opt_ref(e: &Option<&HirExpr>) -> Option<Option<crate::ast::Expr>> {
     }
 }
 
-fn method_call(
-    receiver: &HirExpr,
-    name: &str,
-    args: &[HirExpr],
-    analysis_id: Option<usize>,
-) -> crate::ast::Expr {
-    crate::ast::Expr::MethodCall(
-        Box::new(expr(receiver).unwrap()),
-        name.to_string(),
-        args.iter().map(expr).collect::<Option<Vec<_>>>().unwrap(),
-        analysis_id,
-    )
-}
-
 fn literal(lit: &HirLiteral) -> crate::ast::Expr {
     use crate::ast::Expr;
     match lit {
@@ -90,7 +76,12 @@ pub fn expr(e: &HirExpr) -> Option<crate::ast::Expr> {
             name,
             args,
             analysis_id,
-        } => method_call(receiver, name, args, *analysis_id),
+        } => Expr::MethodCall(
+            Box::new(expr(receiver)?),
+            name.clone(),
+            args.iter().map(expr).collect::<Option<Vec<_>>>()?,
+            *analysis_id,
+        ),
         HirExprKind::Reflect {
             receiver,
             name,
@@ -345,4 +336,30 @@ pub fn stmt(s: &HirStmt) -> Option<Statement> {
 
 pub fn stmt_body(body: &[HirStmt]) -> Option<Vec<Statement>> {
     body.iter().map(stmt).collect()
+}
+
+#[test]
+fn method_projection_propagates_unsupported_children() {
+    let make = |kind| HirExpr {
+        id: super::ids::NodeId(1),
+        span: None,
+        ty: None,
+        kind,
+    };
+    let valid = || make(HirExprKind::Identifier("value".into()));
+    let opaque = || make(HirExprKind::Other("unsupported"));
+    let project = |receiver, arg| {
+        expr(&make(HirExprKind::MethodCall {
+            receiver: Box::new(receiver),
+            name: "observe".into(),
+            args: vec![arg],
+            analysis_id: Some(7),
+        }))
+    };
+    assert!(matches!(
+        project(valid(), valid()),
+        Some(crate::ast::Expr::MethodCall(_, _, _, Some(7)))
+    ));
+    assert_eq!(project(opaque(), valid()), None);
+    assert_eq!(project(valid(), opaque()), None);
 }

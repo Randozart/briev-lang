@@ -39,12 +39,47 @@ impl Ready {
     }
 }
 
+// 2026-12-22: registration numbers every declaration, but one solve
+// touches few memory bases. Allocate the exact sets only for subscribed
+// nodes. Keep indices dense and stable while backing vectors grow.
+struct Slots<T> {
+    index: Vec<usize>,
+    values: Vec<T>,
+}
+
+impl<T: Default> Slots<T> {
+    fn new(nodes: usize) -> Self {
+        Self {
+            index: vec![usize::MAX; nodes],
+            values: Vec::new(),
+        }
+    }
+
+    fn entry(&mut self, node: Node) -> &mut T {
+        let slot = &mut self.index[node];
+        if *slot == usize::MAX {
+            *slot = self.values.len();
+            self.values.push(T::default());
+        }
+        &mut self.values[*slot]
+    }
+
+    fn get(&self, node: Node) -> Option<&T> {
+        self.values.get(self.index[node])
+    }
+}
+
+#[derive(Default)]
+struct Subscription {
+    loads: NodeSet,
+    roots: NodeSet,
+}
+
 pub(super) struct Worklist {
     ready: Ready,
     consumers: Vec<Vec<usize>>,
-    loads: Vec<NodeSet>,
-    subscribed_roots: Vec<NodeSet>,
-    readers: Vec<NodeSet>,
+    subscriptions: Slots<Subscription>,
+    readers: Slots<NodeSet>,
     new_roots: Vec<Node>,
 }
 
@@ -56,9 +91,8 @@ impl Worklist {
                 cursor: 0,
             },
             consumers: vec![Vec::new(); nodes],
-            loads: vec![NodeSet::new(); nodes],
-            subscribed_roots: vec![NodeSet::new(); nodes],
-            readers: vec![NodeSet::new(); nodes],
+            subscriptions: Slots::new(nodes),
+            readers: Slots::new(nodes),
             new_roots: Vec::new(),
         };
         for (id, constraint) in constraints.iter().enumerate() {
@@ -79,7 +113,7 @@ impl Worklist {
                 Syscall(..) | BorrowingSyscall { .. } | EscapeContents(_) => continue,
             }
             if let Load(base, _) | FieldLoad(base, _, _) | CopyMemory(base, _) = *constraint {
-                queue.loads[base].insert(id);
+                queue.subscriptions.entry(base).loads.insert(id);
             }
             queue.ready.insert(id);
         }
@@ -87,13 +121,19 @@ impl Worklist {
     }
 
     fn subscribe(&mut self, base: Node, points: &NodeSet) {
-        let seen = &mut self.subscribed_roots[base];
+        let Subscription { loads, roots: seen } = self.subscriptions.entry(base);
         if seen.len() == points.len() {
             return;
         }
         seen.extend_pending(points, &mut self.new_roots);
         for root in self.new_roots.drain(..) {
-            self.readers[root].union_with(&self.loads[base]);
+            self.readers.entry(root).union_with(loads);
+        }
+    }
+
+    fn wake_readers(&mut self, root: Node) {
+        if let Some(readers) = self.readers.get(root) {
+            self.ready.extend(readers);
         }
     }
 
@@ -121,9 +161,7 @@ impl Worklist {
             if let Load(base, _) | FieldLoad(base, _, _) | CopyMemory(base, _) = *rule {
                 queue.subscribe(base, &graph.points[base]);
             }
-            if !graph.apply(rule, after, epoch + 1, |root| {
-                queue.ready.extend(&queue.readers[root])
-            }) {
+            if !graph.apply(rule, after, epoch + 1, |root| queue.wake_readers(root)) {
                 continue;
             }
             match *rule {
@@ -143,6 +181,26 @@ impl Worklist {
 mod tests {
     use super::*;
     use crate::ast::BinaryOpKind;
+
+    #[test]
+    fn late_roots_wake_all_loads_without_materializing_unrelated_nodes() {
+        let rules = [Constraint::Load(9999, 2), Constraint::Load(9999, 3)];
+        let mut queue = Worklist::new(10000, &rules);
+        assert_eq!(queue.subscriptions.values.len(), 1);
+        assert_eq!(queue.ready.pop(), Some(0));
+        assert_eq!(queue.ready.pop(), Some(1));
+        let mut roots = NodeSet::new();
+        for root in [1, 9000] {
+            roots.insert(root);
+            queue.subscribe(9999, &roots);
+            queue.wake_readers(root);
+            assert_eq!(queue.ready.pop(), Some(0));
+            assert_eq!(queue.ready.pop(), Some(1));
+            assert_eq!(queue.ready.pop(), None);
+        }
+        assert_eq!(queue.readers.values.len(), 2);
+        assert!(queue.readers.get(2).is_none());
+    }
 
     // Upstream main visits every rule in order and reads the full storage
     // contents on every pass. Timestamp writes here reveal ordering changes.

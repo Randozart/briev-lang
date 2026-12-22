@@ -13,6 +13,7 @@ use crate::analysis::reclamation::{
 };
 
 mod call_graph;
+mod eligibility;
 mod graph;
 mod overwrite;
 mod walk;
@@ -297,14 +298,15 @@ fn declaration_index(
         }
     }
     // 2026-12-05 (#223): mirror of the AST iteration-region prerequisite.
-    index.self_tail = crate::hir::tail_recursion::build_tail_recursion_plan(program)
-        .defns
-        .into_iter()
-        .filter(|(_, class)| {
-            *class == crate::analysis::tail_recursion::TailRecursionClass::TailRecursive
-        })
-        .map(|(name, _)| name)
-        .collect();
+    *std::sync::Arc::make_mut(&mut index.self_tail) =
+        crate::hir::tail_recursion::build_tail_recursion_plan(program)
+            .defns
+            .into_iter()
+            .filter(|(_, class)| {
+                *class == crate::analysis::tail_recursion::TailRecursionClass::TailRecursive
+            })
+            .map(|(name, _)| name)
+            .collect();
     walk::register(&mut index, program);
     index
 }

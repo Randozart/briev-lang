@@ -9,7 +9,7 @@ use super::{
 };
 use crate::analysis::reclamation::{
     Constraint, ReclamationPlan,
-    overwrite_loop::{self, ITERATION, Observations, Output, Plan, Solved},
+    overwrite_loop::{ITERATION, Observations, Output, Plan, Solved},
 };
 use crate::ast::{TopLevel, Type};
 use crate::hir::{
@@ -56,21 +56,26 @@ fn collect_owner(
     if pairs.peek().is_none() {
         return;
     }
-    let Some((scope, post)) = witness(owner, program, items) else {
+    let Some(scope) = witness(owner, program, items) else {
         return;
     };
-    for (i, pair) in pairs {
-        let Some(output) =
-            overwrite_loop::candidate(&scope[i..i + 2], &scope[..i], &scope[i + 2..], &post)
-        else {
+    for (i, _) in pairs {
+        let Some(site) = super::eligibility::candidate(owner, i, index) else {
             continue;
         };
-        let HirStmtKind::Foreach { item, body, .. } = &pair[1].kind else {
+        if !independent(index, &site) {
             continue;
-        };
-        if independent(index, &output, item, body) {
-            loops.insert((owner.name.clone(), i + 1), output);
         }
+        loops.insert(
+            (owner.name.clone(), i + 1),
+            Output {
+                receiver: site.receiver.into(),
+                ty: site.ty.into(),
+                field: site.field.into(),
+                declaration: scope[i].clone(),
+                statement: scope[i + 1].clone(),
+            },
+        );
     }
 }
 
@@ -88,15 +93,15 @@ fn entry(c: &HirCallable) -> bool {
         })
 }
 
-// 2026-12-22: discover sites on the checked HIR. Project into the shared
-// safety predicate only for actual let/foreach pairs. The LLVM consumer
+// 2026-12-22: discover sites on the checked HIR. Project only to check
+// the source witness for actual let/foreach pairs. The LLVM consumer
 // still keys by name and position, so demand a unique source witness for
 // the whole scope, including the postcondition. Retire on DefId emission.
 fn witness(
     owner: &HirCallable,
     program: &HirProgram,
     items: &[TopLevel],
-) -> Option<(Vec<crate::ast::Statement>, crate::ast::Expr)> {
+) -> Option<Vec<crate::ast::Statement>> {
     if program
         .callables
         .iter()
@@ -120,24 +125,10 @@ fn witness(
     if body != txn.body || post != txn.contract.post_condition {
         return None;
     }
-    Some((body, post))
+    Some(body)
 }
 
-fn independent(
-    index: &Graph,
-    out: &Output,
-    item: &str,
-    body: &[crate::hir::stmt::HirStmt],
-) -> bool {
-    let crate::ast::Statement::Foreach { body: source, .. } = &out.statement else {
-        return false;
-    };
-    let mut locals = BTreeSet::from([out.receiver.clone(), item.into()]);
-    if !overwrite_loop::local_body(source, &mut locals)
-        || locals.iter().any(|name| index.globals.contains_key(name))
-    {
-        return false;
-    }
+fn independent(index: &Graph, site: &super::eligibility::Candidate<'_>) -> bool {
     let mut g = index.clone();
     let receiver = g.root();
     let old = g.root();
@@ -153,13 +144,13 @@ fn independent(
         },
     );
     let params = vec![
-        (out.receiver.clone(), Type::Custom(out.ty.clone())),
-        (item.into(), Type::int()),
+        (site.receiver.into(), Type::Custom(site.ty.into())),
+        (site.item.into(), Type::int()),
     ];
-    Arc::make_mut(&mut g.bodies).insert(ITERATION.into(), Arc::new((params, body.to_vec())));
+    Arc::make_mut(&mut g.bodies).insert(ITERATION.into(), Arc::new((params, site.body.to_vec())));
     let seed = g.constraints.len();
     g.constraints
-        .push(Constraint::FieldStore(receiver, out.field.clone(), old));
+        .push(Constraint::FieldStore(receiver, site.field.into(), old));
     g.loop_observations = Some(Observations::default());
     walk::build_owner(&mut g, ITERATION);
     let opaque = seed_helper_inputs(&mut g);
@@ -176,7 +167,7 @@ fn independent(
         unsupported: &g.unsupported,
         unmodeled_helpers: &g.unmodeled_helpers,
     }
-    .proves(&opaque, [receiver, old, counter], &out.field, seed)
+    .proves(&opaque, [receiver, old, counter], site.field, seed)
 }
 
 fn seed_helper_inputs(g: &mut Graph) -> BTreeSet<Node> {
@@ -231,6 +222,16 @@ mod tests {
             super::super::Registered::new(program, &items, None).overwrite_loops(&plan)
         };
         assert_eq!(sites(&program).len(), 1);
+        let mut collision = program.clone();
+        let body = &mut collision
+            .callables
+            .iter_mut()
+            .find(|c| c.name == "entry")
+            .unwrap()
+            .body
+            .statements;
+        body[1].id = body[0].id;
+        assert!(sites(&collision).is_empty());
         let mut duplicate = program
             .callables
             .iter()

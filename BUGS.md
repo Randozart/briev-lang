@@ -1,15 +1,25 @@
-## 2026-12-22 — Later accelerator probes skipped (open)
+## 2026-12-22 — HIR traversal and method projection
 
-In a mixed program, the wrapper which initializes the device also
-runs its own optional probe. Later wrappers see the shared ready bit
-and bypass their probes, leaving their verdicts at CPU. In
+The preorder walker skipped loop bounds, inserted expressions, pattern
+expressions, struct specs and both operands of `within`. A nested traversal
+control saw zero of six expressions. Both walkers now reach those children.
+Reconstructing a method with an unsupported receiver or argument could
+also panic. It now returns the same unavailable result as other calls,
+so the caller can refuse a proof or use its existing fallback.
+
+## 2026-12-22 — Later accelerator probes skipped (fixed)
+
+Previously, only the wrapper that initialized the device ran its
+optional probe. Later wrappers saw the shared ready bit and bypassed
+their probes, leaving their verdicts at CPU. In
 `nbody_newton_accel` at 2048 bodies and 50000 steps, verbose tracing
 showed one verdict. Giving the step kernel a separate first-use bit
 in experimental IR produced two CPU verdicts with the same C result.
-This alone does not explain the slowdown. Before enabling more probes,
-verify isolation of device state across a resident producer and its
-consumer, CPU fallback, and a forced first kernel. See
-[Batch 13](docs/plans/2026-12-22-171500-batch-thirteen.md).
+This alone does not explain the slowdown. Each probe now has a pending
+verdict distinct from CPU and GPU. A copying probe invalidates resident seeds before
+real dispatch. Forced kernels bypass measurement. See
+[Batch 13](docs/plans/2026-12-22-171500-batch-thirteen.md) and
+[Batch 14](docs/plans/2026-12-22-190900-batch-fourteen.md).
 
 ## 2026-12-22 — Sibling imports and stale overwrite eligibility
 
