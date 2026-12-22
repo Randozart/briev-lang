@@ -1,3 +1,11 @@
+## 2026-12-22 — Release HIR audits missed liveness and reclamation drift
+
+Definition liveness ran both producers but compared their results only
+in debug builds. Reclamation omitted the explicit audit switch and used
+a debug-only assertion. Release audits now check both verdicts. Regression
+controls change only the reflection fallback or the entry-region decision
+and require the corresponding mismatch to be reported.
+
 ## 2026-12-22 — Conditional type facts and fixture cache identity
 
 The typed verifier accepted an integer conditional annotation after one

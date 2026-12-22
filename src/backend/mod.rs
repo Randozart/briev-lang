@@ -242,6 +242,26 @@ fn select_analysis<T: PartialEq + std::fmt::Debug>(
     result
 }
 
+/// 2026-12-22: preserve diagnostic-only release runs while making an
+/// explicit HIR audit enforce equality even without debug assertions.
+fn check_reclamation(
+    h: &crate::analysis::reclamation::ReclamationPlan,
+    ast: &crate::analysis::reclamation::ReclamationPlan,
+    audit: bool,
+    drift_dir: Option<&std::path::Path>,
+) {
+    if h == ast {
+        return;
+    }
+    if let Some(dir) = drift_dir.filter(|path| !path.as_os_str().is_empty()) {
+        let _ = std::fs::write(dir.join("left.json"), format!("{h:#?}"));
+        let _ = std::fs::write(dir.join("right.json"), format!("{ast:#?}"));
+    }
+    if audit {
+        assert_eq!(h, ast, "HIR/AST reclamation-plan drift");
+    }
+}
+
 /// Typed HIR emission is the default. The AST mode remains a parity control.
 pub fn hir_emit_enabled() -> bool {
     // 2026-11-09 (H5 default flip, owner sign-off): typed-HIR emission is the
@@ -738,21 +758,24 @@ fn analyze_program_with_prepared_hir(
     // lto/wasm_import when it consumes the result.
     // 2026-11-05 (H4.1): second and third consumer flips. HIR and AST produce
     // the same consumer-facing types for boundary ownership and defn
-    // liveness; the HIR result is used by default (BRIEV_HIR_EMIT=0 opts out), and debug
-    // builds still assert exact AST equality. The reclamation plan shares the
-    // same liveness set (one source of truth per run).
-    let defn_liveness = if hir_emit_enabled() {
-        let ast = crate::analysis::defn_liveness::DefnLiveness::build(items);
-        let h = crate::hir::defn_liveness::DefnLiveness::build(&hir);
-        debug_assert_eq!(h.live, ast.live, "HIR/AST defn-liveness drift");
-        debug_assert_eq!(h.keep_all, ast.keep_all, "HIR/AST keep_all drift");
-        crate::analysis::defn_liveness::DefnLiveness {
-            live: h.live,
-            keep_all: h.keep_all,
-        }
-    } else {
-        crate::analysis::defn_liveness::DefnLiveness::build(items)
-    };
+    // liveness. HIR is the default, with BRIEV_HIR_EMIT=0 as the AST
+    // control. The reclamation plan shares the selected liveness set.
+    // 2026-12-22: compare both fields even when reflection keeps all
+    // definitions. Keep the pair until both producers share a verdict type.
+    let (live, keep_all) = select_analysis(
+        use_hir,
+        audit,
+        "defn-liveness",
+        || {
+            let h = crate::hir::defn_liveness::DefnLiveness::build(&hir);
+            (h.live, h.keep_all)
+        },
+        || {
+            let ast = crate::analysis::defn_liveness::DefnLiveness::build(items);
+            (ast.live, ast.keep_all)
+        },
+    );
+    let defn_liveness = crate::analysis::defn_liveness::DefnLiveness { live, keep_all };
     let boundary_ownership = select_analysis(
         use_hir,
         audit,
@@ -772,20 +795,19 @@ fn analyze_program_with_prepared_hir(
     );
     let ast_analysis =
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
-    let reclamation = if hir_emit_enabled() {
-        let check_ast = cfg!(debug_assertions)
-            || std::env::var_os("BRIEV_DRIFT_DIR").is_some()
-            || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
+    let reclamation = if use_hir {
+        let drift_dir = std::env::var_os("BRIEV_DRIFT_DIR");
+        let check_ast =
+            audit || drift_dir.is_some() || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
         let ast = check_ast.then(|| ast_analysis.reclamation());
         let h = crate::hir::reclamation::analyze(&hir, items, type_universe);
         if let Some(ast) = ast {
-            if h != ast {
-                if let Ok(dir) = std::env::var("BRIEV_DRIFT_DIR") {
-                    let _ = std::fs::write(format!("{dir}/left.json"), format!("{h:#?}"));
-                    let _ = std::fs::write(format!("{dir}/right.json"), format!("{ast:#?}"));
-                }
-                debug_assert_eq!(h, ast, "HIR/AST reclamation-plan drift");
-            }
+            check_reclamation(
+                &h,
+                &ast,
+                audit,
+                drift_dir.as_deref().map(std::path::Path::new),
+            );
         }
         h
     } else {
@@ -1906,10 +1928,9 @@ mod tests {
 mod liveness_oracle_tests {
     use super::*;
 
-    /// The HIR and AST liveness analyses must agree — `debug_assert_eq!` guards
-    /// this during a build, but that is invisible in release (where the HIR set
-    /// is the one actually used) and only fires when a whole stdlib file is
-    /// compiled. This pins the invariant on a small program with the shapes that
+    /// The HIR and AST liveness analyses must agree. Debug builds and
+    /// explicit audits check this while compiling the full program.
+    /// This pins the invariant on a small program with the shapes that
     /// `lib/std/os/dir.bv` uses: calls inside `let`, inside a `when` block, and
     /// in a `term`, plus a self-recursive txn.
     #[test]
@@ -1951,6 +1972,50 @@ node sink() [true][n >= 0] {
             only_ast.is_empty() && only_hir.is_empty(),
             "HIR/AST defn-liveness drift\n  AST only: {only_ast:?}\n  HIR only: {only_hir:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod analysis_audit_tests {
+    use super::{check_reclamation, select_analysis};
+    use crate::analysis::reclamation::ReclamationPlan;
+
+    #[test]
+    #[should_panic(expected = "HIR/AST defn-liveness drift")]
+    fn differing_keep_all_is_not_masked_by_equal_live_sets() {
+        let _ = select_analysis(
+            true,
+            true,
+            "defn-liveness",
+            || (["caller"], true),
+            || (["caller"], false),
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "HIR/AST reclamation-plan drift")]
+    fn audit_rejects_an_unjustified_entry_region() {
+        let ast = ReclamationPlan::default();
+        let mut h = ast.clone();
+        h.entry_region = !ast.entry_region;
+        check_reclamation(&h, &ast, true, None);
+    }
+
+    #[test]
+    fn diagnostic_only_dump_distinguishes_plans_and_skips_agreement() {
+        let dir = tempfile::tempdir().unwrap();
+        let ast = ReclamationPlan::default();
+        let mut h = ast.clone();
+        check_reclamation(&h, &ast, true, Some(dir.path()));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        h.entry_region = !ast.entry_region;
+        check_reclamation(&h, &ast, false, Some(dir.path()));
+        for (file, plan) in [("left.json", h), ("right.json", ast)] {
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(file)).unwrap(),
+                format!("{plan:#?}")
+            );
+        }
     }
 }
 

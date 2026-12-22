@@ -768,3 +768,17 @@ resolution and does not add a language-level coercion.
 Native test cache keys include the absolute invocation and resolved
 compiler paths alongside the executable digest. Identical driver bytes
 can select different installation-relative resources.
+
+### Liveness and reclamation audits (2026-12-22)
+
+Default HIR emission selects the HIR definition-liveness verdict directly.
+Debug and `BRIEV_HIR_AUDIT` builds compare both the reachable names and
+the conservative `keep_all` flag. They also require the complete HIR
+reclamation plan to match the AST control. Setting `BRIEV_HIR_EMIT=0`
+selects AST analysis. Overwrite-loop planning still uses the AST index.
+
+In release builds without an audit, `BRIEV_DIAG_RECLAMATION` and
+`BRIEV_DRIFT_DIR` retain the nonfatal comparison. A mismatch writes
+the HIR and AST debug representations to `left.json` and `right.json`
+when a nonempty dump directory is supplied and writable. An audit fails
+on mismatch even if writing the diagnostic files fails.
