@@ -30,9 +30,11 @@ struct RootEdges<'a> {
 }
 
 impl<'a> RootEdges<'a> {
-    fn new(graph: &'a Graph, allocating: &BTreeSet<&'a str>) -> Self {
+    fn new(graph: &'a Graph) -> Self {
         let mut names: BTreeSet<&str> = graph.built.iter().map(String::as_str).collect();
-        names.extend(allocating.iter().copied());
+        // 2026-12-22: registration creates return images before building
+        // any owner. A vertex with no edges and no built member contributes
+        // no mutating dependency. Preserve its allocation in reach() below.
         for (name, calls) in &graph.calls {
             names.insert(name);
             names.extend(calls.iter().map(String::as_str));
@@ -64,7 +66,6 @@ impl<'a> RootEdges<'a> {
         component_of: &[usize],
         summaries: &[Reach],
         graph: &Graph,
-        allocating: &BTreeSet<&str>,
     ) -> (Reach, BTreeSet<usize>) {
         let mut successors = BTreeSet::new();
         let mutual = vertices.len() > 1;
@@ -75,7 +76,7 @@ impl<'a> RootEdges<'a> {
         };
         for &v in vertices {
             reach.unsupported |= graph.unsupported.contains(self.names[v]);
-            reach.allocates |= allocating.contains(self.names[v]);
+            reach.allocates |= graph.owner_allocations.contains_key(self.names[v]);
             for &w in &self.edges[v] {
                 reach.recursive |= v == w;
                 if component_of[w] != component_of[v] {
@@ -93,12 +94,7 @@ impl<'a> RootEdges<'a> {
 
 impl<'a> RootCalls<'a> {
     pub fn new(graph: &'a Graph) -> Self {
-        let allocating = graph
-            .allocation_owner
-            .values()
-            .map(String::as_str)
-            .collect();
-        let edges = RootEdges::new(graph, &allocating);
+        let edges = RootEdges::new(graph);
         let mut component_of = vec![usize::MAX; edges.names.len()];
         let mut components = Vec::new();
         let mut summaries: Vec<Reach> = Vec::new();
@@ -109,8 +105,7 @@ impl<'a> RootCalls<'a> {
             for &v in &vertices {
                 component_of[v] = id;
             }
-            let (reach, successors) =
-                edges.summarize(&vertices, &component_of, &summaries, graph, &allocating);
+            let (reach, successors) = edges.summarize(&vertices, &component_of, &summaries, graph);
             let mut members = Vec::with_capacity(vertices.len());
             for v in vertices {
                 facts.insert(edges.names[v], reach);
@@ -129,6 +124,7 @@ impl<'a> RootCalls<'a> {
     pub fn reach(&self, name: &str, graph: &Graph) -> Reach {
         self.facts.get(name).copied().unwrap_or_else(|| Reach {
             unsupported: graph.unsupported.contains(name),
+            allocates: graph.owner_allocations.contains_key(name),
             ..Default::default()
         })
     }
@@ -225,10 +221,24 @@ mod tests {
     }
 
     #[test]
+    fn isolated_images_keep_allocation_facts_without_dependency_work() {
+        let mut g = graph(&[("active", &[])]);
+        for name in ["active", "inactive"] {
+            let root = g.allocation(name);
+            g.image_nodes.insert(root);
+        }
+        let calls = RootCalls::new(&g);
+        assert!(calls.reach("inactive", &g).allocates);
+        assert!(calls.reach("active", &g).allocates);
+        assert_eq!(calls.components.len(), 1);
+        assert_eq!(calls.components[0].members, ["active"]);
+    }
+
+    #[test]
     fn specialization_edges_stay_with_their_own_root() {
         let a = graph(&[("a", &["shared"]), ("shared", &[])]);
         let mut b = graph(&[("shared", &["cycle"]), ("cycle", &["shared", "alloc"])]);
-        b.allocation_owner.insert(0, "alloc".into());
+        b.allocation("alloc");
         b.unsupported.insert("alloc".into());
         let mut dependencies = Dependencies::default();
         let calls = RootCalls::new(&a);

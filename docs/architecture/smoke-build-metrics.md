@@ -110,3 +110,11 @@ owner order. Parallel intervals overlap. Compare a field across builds
 with the same inputs and worker count. Use `analysis_timings reclamation`
 for elapsed time. Registration and final reclassification lie outside
 the worker totals.
+
+### Interpreting sparse ownership timings (2026-12-22)
+
+Isolated unbuilt return images no longer require their own component in
+`plan`. The cost of seeding registered allocating owners once lies outside
+`reduce`. Compare both worker totals with elapsed reclamation and whole
+process time. Check emitted LLVM equality for each fixture before treating
+a difference as a compiler speed change.

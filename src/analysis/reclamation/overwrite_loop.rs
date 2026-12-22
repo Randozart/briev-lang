@@ -31,18 +31,6 @@ pub(super) fn analyze(
     analysis: &AstAnalysis<'_>,
     plan: &ReclamationPlan,
 ) -> Plan {
-    select(items, plan, |_, _, output| {
-        independent(analysis.index(), output)
-    })
-}
-
-// Keep the source statements as witnesses for the LLVM emission check.
-// Neither solver may authorize a different declaration or loop at this site.
-pub(crate) fn select(
-    items: &[TopLevel],
-    plan: &ReclamationPlan,
-    mut prove: impl FnMut(&str, usize, &Output) -> bool,
-) -> Plan {
     let mut loops = Plan::new();
     if !(plan.entry_region || plan.post_init_entry_region) {
         return loops;
@@ -50,18 +38,14 @@ pub(crate) fn select(
     for item in items {
         if let TopLevel::Transaction(txn) = item {
             if txn.is_reactive && txn.contract.pre_condition == Expr::BeginProgram {
-                collect_loops(txn, &mut prove, &mut loops);
+                collect_loops(txn, analysis, &mut loops);
             }
         }
     }
     loops
 }
 
-fn collect_loops(
-    txn: &crate::ast::Transaction,
-    prove: &mut impl FnMut(&str, usize, &Output) -> bool,
-    loops: &mut Plan,
-) {
+fn collect_loops(txn: &crate::ast::Transaction, analysis: &AstAnalysis<'_>, loops: &mut Plan) {
     for (i, pair) in txn.body.windows(2).enumerate() {
         let Some(output) = candidate(
             pair,
@@ -71,7 +55,7 @@ fn collect_loops(
         ) else {
             continue;
         };
-        if prove(&txn.name, i + 1, &output) {
+        if independent(analysis.index(), &output) {
             loops.insert((txn.name.clone(), i + 1), output);
         }
     }
@@ -110,7 +94,7 @@ fn fresh_receiver(stmt: &Statement) -> Option<(&str, &str, &str)> {
     Some((name, type_name, field))
 }
 
-fn candidate(
+pub(crate) fn candidate(
     pair: &[Statement],
     before: &[Statement],
     after: &[Statement],

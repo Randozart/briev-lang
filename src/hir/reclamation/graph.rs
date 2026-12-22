@@ -84,7 +84,7 @@ pub(super) struct Graph {
     /// 2026-12-17 (#254): top-level `let` initializers used by the
     /// process-global lifetime proof. Mirrors the AST graph; the HIR proof
     /// reads `HirProgram.globals` rather than the AST declarations.
-    pub(super) initializer_expressions: Vec<(String, Option<Type>, HirExpr)>,
+    pub(super) initializer_expressions: std::sync::Arc<Vec<(String, Option<Type>, HirExpr)>>,
     pub(super) initializer_unprovable: bool,
     /// Calls to unannotated object-pointer foreign parameters. After the
     /// initializer provenance solve, any argument carrying initializer
@@ -145,7 +145,7 @@ impl Default for Graph {
             self_tail: BTreeSet::new(),
             implicit_receivers: BTreeMap::new(),
             foreign_params: std::sync::Arc::new(BTreeMap::new()),
-            initializer_expressions: Vec::new(),
+            initializer_expressions: Default::default(),
             initializer_unprovable: false,
             unannotated_foreign_args: Vec::new(),
             initializer_proof: false,
@@ -161,6 +161,10 @@ impl Default for Graph {
 fn cloned_graph_shares_registration_maps_and_isolates_writes() {
     let mut original = Graph::default();
     let cloned = original.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        &original.initializer_expressions,
+        &cloned.initializer_expressions
+    ));
 
     assert!(std::sync::Arc::ptr_eq(&original.bodies, &cloned.bodies));
     assert!(std::sync::Arc::ptr_eq(&original.generics, &cloned.generics));
@@ -495,8 +499,24 @@ impl Graph {
             .collect();
         plan.barriers = plan.escape_barriers.clone();
         plan.barriers.extend(publishers.iter().cloned());
-        for (name, callable) in self.callables.iter() {
-            self.classify(name, callable, calls.reach(name, self), &mut plan);
+        // 2026-12-22: every resolved edge visits both endpoints. Outside
+        // that walk only handle results have images or transfer reasons.
+        // Unsupported declarations already have barriers. Keep sorted
+        // order since classification itself can add barriers.
+        debug_assert!(
+            self.calls.iter().all(
+                |(owner, targets)| self.built.contains(owner) && targets.is_subset(&self.built)
+            )
+        );
+        debug_assert!(
+            self.owner_allocations
+                .keys()
+                .all(|owner| self.built.contains(owner) || self.handle_returns.contains(owner))
+        );
+        for name in self.built.union(&self.handle_returns) {
+            if let Some(callable) = self.callables.get(name) {
+                self.classify(name, callable, calls.reach(name, self), &mut plan);
+            }
         }
         plan.publish_sites = self.publish_safety(&escaped);
         plan.closed_regions = self.closed_regions(&plan, &escaped);

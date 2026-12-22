@@ -26,8 +26,6 @@ use crate::dbriev::v2 as dbriev_v2;
 use crate::import_names::{
     is_private_symbol, private_identity, private_symbol_name, rewrite_item_references,
 };
-use crate::lexer::Token;
-use logos::Logos;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -76,16 +74,54 @@ pub struct ModuleRecord {
     pub kind: Option<SourceKind>,
 }
 
+// 2026-12-22: a literal spelling identifies a module only within its
+// lookup scope. Asset loaders also bind the projected name at load time.
+// Keep paths lossless, including non-UTF8 parent directories.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct ModuleKey {
+    specifier: String,
+    directory: Option<PathBuf>,
+    binding: Option<String>,
+}
+
+impl ModuleKey {
+    fn new(import: &Import, source: &Path) -> Self {
+        let path = import.path();
+        let projected = [".svg", ".dbv", ".dbvl"]
+            .iter()
+            .any(|ext| path.ends_with(ext));
+        let local = projected
+            || path.ends_with(".css")
+            || path.ends_with(".bad")
+            || relative_code_path(path);
+        Self {
+            specifier: path.to_owned(),
+            directory: source.parent().filter(|_| local).map(Path::to_path_buf),
+            binding: import
+                .symbols
+                .first()
+                .filter(|_| projected)
+                .map(|(name, _)| name.clone()),
+        }
+    }
+}
+
+fn relative_code_path(path: &str) -> bool {
+    path.starts_with("./") || path.starts_with("../")
+}
+
 pub struct ImportResolver {
-    loaded_modules: HashMap<String, (Vec<TopLevel>, Vec<String>, Vec<Option<u32>>, PublicAliases)>,
+    canonical_modules: HashMap<PathBuf, ModuleKey>,
+    loaded_modules:
+        HashMap<ModuleKey, (Vec<TopLevel>, Vec<String>, Vec<Option<u32>>, PublicAliases)>,
     search_paths: Vec<PathBuf>,
     root_path: PathBuf,
     stdlib_path: Option<PathBuf>,
     /// Board name for `import "target"` resolution (e.g., "stm32f407").
     board_name: Option<String>,
     // 2026-07-01: Cycle detection for import resolution.
-    // Tracks path strings currently being resolved to detect A→B→A cycles.
-    in_progress: HashSet<String>,
+    // Tracks physical files currently being resolved to detect A→B→A cycles.
+    in_progress: HashSet<PathBuf>,
     /// Registry mapping from module names to filesystem paths.
     /// Loaded from config/module-registry.toml or hardcoded fallback.
     /// 2026-07-15: Phase 7i — import <name> resolution.
@@ -206,6 +242,8 @@ fn always_imported(item: &TopLevel) -> bool {
     matches!(
         item,
         TopLevel::ForeignBinding { .. }
+            | TopLevel::Stylesheet(_)
+            | TopLevel::SvgComponent { .. }
             | TopLevel::LinkDependency(_)
             | TopLevel::StageBlock(_)
             | TopLevel::CompileTimeDefn(_)
@@ -395,6 +433,7 @@ fn bad_import_candidates(
 impl ImportResolver {
     pub fn new() -> Self {
         ImportResolver {
+            canonical_modules: HashMap::new(),
             loaded_modules: HashMap::new(),
             search_paths: vec![
                 PathBuf::from("lib"),
@@ -594,6 +633,19 @@ impl ImportResolver {
         items: Vec<TopLevel>,
         file_path: &PathBuf,
     ) -> Result<Vec<TopLevel>, String> {
+        // The resolver records dependencies for one compilation. A new
+        // root must repeat lookup even if an earlier resolution failed.
+        self.loaded_modules.clear();
+        self.canonical_modules.clear();
+        self.in_progress.clear();
+        self.modules.clear();
+        self.item_origins.clear();
+        self.resolved_paths.clear();
+        self.missing_candidates.clear();
+        self.bad_imports.clear();
+        self.input_files.clear();
+        self.accelerated_module = None;
+        self.root_path = file_path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let root_origins = vec![None; items.len()];
         let (mut items, origins, _aliases) =
             self.resolve_imports_inner(items, root_origins, file_path)?;
@@ -620,18 +672,14 @@ impl ImportResolver {
         origins: Vec<Option<u32>>,
         file_path: &PathBuf,
     ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
-        // Set root path from the main file's directory on first call
-        if self.root_path == PathBuf::from(".") {
-            self.root_path = file_path
-                .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| PathBuf::from("."));
-        }
-
         let mut items = items;
         let mut origins = origins;
         let mut aliases = PublicAliases::new();
         let importer_origin = origins.first().copied().flatten();
+        // Own declarations survive splicing. Only generated items sharing
+        // this origin (for example target imports) can change their scope.
+        let mut references = None;
+        let empty = HashSet::new();
 
         let mut index = 0;
 
@@ -651,9 +699,18 @@ impl ImportResolver {
                 index += 1;
                 continue;
             };
-            let importer_refs = importer_reference_names(&items, &origins, importer_origin);
+            let importer_refs = if import.symbols.is_empty() {
+                &empty
+            } else {
+                references.get_or_insert_with(|| {
+                    importer_reference_names(&items, &origins, importer_origin)
+                })
+            };
             let (resolved, resolved_origins, resolved_aliases) =
-                self.resolve_import(&import, file_path, &importer_refs)?;
+                self.resolve_import(&import, file_path, importer_refs)?;
+            if resolved_origins.contains(&importer_origin) {
+                references = None;
+            }
             self.merge_public_aliases(&mut aliases, resolved_aliases)?;
             items.remove(index);
             origins.remove(index);
@@ -1146,10 +1203,17 @@ impl ImportResolver {
             ));
         }
 
-        // Cache check
+        let cache_key = ModuleKey::new(import, source_file);
         if let Some((cached, sed_names, cached_origins, cached_aliases)) =
-            self.loaded_modules.get(import.path())
+            self.loaded_modules.get(&cache_key)
         {
+            if cache_key.binding.is_some() {
+                return Ok((
+                    cached.clone(),
+                    cached_origins.clone(),
+                    cached_aliases.clone(),
+                ));
+            }
             return self.filter_items_with_origins(
                 cached,
                 cached_origins,
@@ -1227,11 +1291,10 @@ impl ImportResolver {
                 .first()
                 .map(|(local, _)| local.clone())
                 .unwrap_or_else(|| {
-                    let fname = dbriev_path
+                    dbriev_path
                         .file_stem()
                         .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "data".to_string());
-                    fname
+                        .unwrap_or_else(|| "data".to_string())
                 });
 
             let mut dbriev_items =
@@ -1242,7 +1305,7 @@ impl ImportResolver {
             let m_id = self.push_module(import.path(), &dbriev_path);
             let origins = vec![Some(m_id); dbriev_items.len()];
             self.loaded_modules.insert(
-                import.path().to_string(),
+                cache_key,
                 (
                     program_for_cache,
                     vec![],
@@ -1293,10 +1356,8 @@ impl ImportResolver {
             if !self.bad_imports.contains(&bad_path) {
                 self.bad_imports.push(bad_path);
             }
-            self.loaded_modules.insert(
-                import.path().to_string(),
-                (vec![], vec![], vec![], PublicAliases::new()),
-            );
+            self.loaded_modules
+                .insert(cache_key, (vec![], vec![], vec![], PublicAliases::new()));
             return Ok((vec![], vec![], PublicAliases::new()));
         }
 
@@ -1314,7 +1375,7 @@ impl ImportResolver {
         // TypeScript-style import resolution:
         //   "./foo" or "../foo" → relative to importing file
         //   "foo/bar"           → relative to project root
-        let is_relative = import.path().starts_with("./") || import.path().starts_with("../");
+        let is_relative = relative_code_path(import.path());
         let source_dir = if is_relative {
             source_file
                 .parent()
@@ -1356,35 +1417,26 @@ impl ImportResolver {
         // and a shared module state cannot split into two copies. The exact
         // specifier cache above remains the fast path; this catches aliases
         // after resolution has identified the file.
-        if let Ok(canonical_path) = resolved_path.canonicalize() {
-            let existing_specifier = self
-                .modules
-                .iter()
-                .find(|record| {
-                    record
-                        .source_path
-                        .canonicalize()
-                        .map_or(false, |path| path == canonical_path)
-                })
-                .map(|record| record.specifier.clone());
-            if let Some(specifier) = existing_specifier {
-                if let Some((cached, sed_names, cached_origins, cached_aliases)) =
-                    self.loaded_modules.get(&specifier)
-                {
-                    return self.filter_items_with_origins(
-                        cached,
-                        cached_origins,
-                        sed_names,
-                        &import.symbols,
-                        importer_refs,
-                        cached_aliases,
-                    );
-                }
-            }
+        let identity = resolved_path
+            .canonicalize()
+            .map_err(|error| format!("Cannot resolve {}: {error}", resolved_path.display()))?;
+        if let Some((cached, sed_names, origins, aliases)) = self
+            .canonical_modules
+            .get(&identity)
+            .and_then(|key| self.loaded_modules.get(key))
+        {
+            return self.filter_items_with_origins(
+                cached,
+                origins,
+                sed_names,
+                &import.symbols,
+                importer_refs,
+                aliases,
+            );
         }
 
-        // 2026-07-01: Cycle detection
-        if !self.in_progress.insert(import.path().to_string()) {
+        // Aliases of an active file must also trigger cycle detection.
+        if !self.in_progress.insert(identity.clone()) {
             return Err(format!(
                 "Circular import detected: '{}' is already being resolved \
                  (direct or transitive self-import).",
@@ -1478,7 +1530,6 @@ impl ImportResolver {
             resolved.splice(0..0, component);
             resolved_origins.splice(0..0, vec![Some(m_id); n]);
         }
-        if import.path().contains("glue/c") {}
 
         // 2026-10-12 (daily-driver quick wins): a module's `export defn`/
         // `export let` items — the export marker publishes the item as the
@@ -1504,8 +1555,10 @@ impl ImportResolver {
         // Cache the fully resolved program (origins and alias provenance
         // ride along — a cache hit must attribute items to the SAME module
         // id and keep the same public alias mapping: diamond test).
+        self.in_progress.remove(&identity);
+        self.canonical_modules.insert(identity, cache_key.clone());
         self.loaded_modules.insert(
-            import.path().to_string(),
+            cache_key,
             (
                 resolved.clone(),
                 vec![],
@@ -1514,17 +1567,14 @@ impl ImportResolver {
             ),
         );
 
-        let result = self.filter_items_with_origins(
+        self.filter_items_with_origins(
             &resolved,
             &resolved_origins,
             &[],
             &import.symbols,
             importer_refs,
             &resolved_aliases,
-        );
-
-        self.in_progress.remove(import.path());
-        result
+        )
     }
 
     fn resolve_accelerated_import(
@@ -1632,7 +1682,7 @@ impl ImportResolver {
         let css_for_cache = css_content.clone();
         let m_id = self.push_module(import.path(), &css_path);
         self.loaded_modules.insert(
-            import.path().to_string(),
+            ModuleKey::new(import, source_file),
             (
                 vec![TopLevel::Stylesheet(css_for_cache)],
                 vec![],
@@ -1688,7 +1738,7 @@ impl ImportResolver {
         let svg_for_cache = svg_content.clone();
         let m_id = self.push_module(import.path(), &svg_path);
         self.loaded_modules.insert(
-            import.path().to_string(),
+            ModuleKey::new(import, source_file),
             (
                 vec![TopLevel::SvgComponent {
                     name: component_name.clone(),
@@ -2004,85 +2054,9 @@ impl ImportResolver {
         }
     }
 
-    /// Resolve an import from the stdlib path.
-    fn resolve_stdlib_import(
-        &mut self,
-        module: &str,
-    ) -> Result<(Vec<TopLevel>, Vec<Option<u32>>, PublicAliases), String> {
-        let stdlib_root = self.resolve_stdlib_root().ok_or_else(|| {
-            format!(
-                "Cannot resolve import '{}': no stdlib path configured. \
-                 Use --stdlib-path or set BRIEV_STDLIB_PATH.",
-                module
-            )
-        })?;
-
-        let relative_path: PathBuf = module.split('/').collect();
-        let full_path = stdlib_root.join(&relative_path);
-
-        // Try with .bv extension if the path doesn't have one
-        let candidate = if full_path.extension().is_some() {
-            full_path.clone()
-        } else {
-            full_path.with_extension("bv")
-        };
-
-        // Use a distinct cache key for stdlib imports
-        let cache_key = format!("stdlib:{}", module);
-        if let Some((cached, sed_names, cached_origins, cached_aliases)) =
-            self.loaded_modules.get(&cache_key)
-        {
-            return self.filter_items_with_origins(
-                cached,
-                cached_origins,
-                sed_names,
-                &[],
-                &HashSet::new(),
-                cached_aliases,
-            );
-        }
-
-        if !candidate.exists() {
-            return Err(format!(
-                "Cannot find module '{}' at stdlib path: {}",
-                module,
-                candidate.display()
-            ));
-        }
-
-        let source = std::fs::read_to_string(&candidate)
-            .map_err(|e| format!("Failed to read '{}': {}", candidate.display(), e))?;
-
-        // Wave 1 C1: stdlib modules carry provenance like any other module.
-        let m_id = self.push_module(module, &candidate);
-
-        let tokens = lex_source(&source)?;
-        let mut parser = crate::parser::Parser::new(tokens, &source);
-        let imported_program = parser.parse_program().unwrap_or_default();
-        let module_len = imported_program.len();
-
-        let (resolved, resolved_origins, resolved_aliases) =
-            self.resolve_imports_inner(imported_program, vec![Some(m_id); module_len], &candidate)?;
-
-        self.loaded_modules.insert(
-            cache_key,
-            (
-                resolved.clone(),
-                vec![],
-                resolved_origins.clone(),
-                resolved_aliases.clone(),
-            ),
-        );
-
-        self.filter_items_with_origins(
-            &resolved,
-            &resolved_origins,
-            &[],
-            &[],
-            &HashSet::new(),
-            &resolved_aliases,
-        )
-    }
+    // 2026-12-22: stdlib code goes through the normal search, prelude,
+    // cycle and provenance paths. The unused second loader silently
+    // converted parser errors into empty modules.
 }
 
 fn code_module_path(raw_base: &str) -> String {
@@ -2090,7 +2064,7 @@ fn code_module_path(raw_base: &str) -> String {
     // module names. Preserve ./, ../ and filename dots; replacing them
     // turned ../examples into ///examples. Keep namespace expansion for
     // bare specifiers; remove this distinction only with a new path grammar.
-    if raw_base.starts_with("./") || raw_base.starts_with("../") {
+    if relative_code_path(raw_base) {
         return raw_base.to_string();
     }
     raw_base.replace('.', "/")
@@ -2284,17 +2258,6 @@ fn sbv_field_pins(
             span: None,
         });
     }
-}
-
-fn lex_source(source: &str) -> Result<Vec<(Token, std::ops::Range<usize>)>, String> {
-    let lexer = Token::lexer(source);
-    let mut tokens = Vec::new();
-    for result in lexer {
-        let token = result.map_err(|_| "lex error".to_string())?;
-        let range = 0..0;
-        tokens.push((token, range));
-    }
-    Ok(tokens)
 }
 
 fn item_key(item: &TopLevel) -> Option<(String, String)> {
@@ -2520,6 +2483,100 @@ mod tests {
     }
 
     #[test]
+    fn sibling_relative_imports_keep_distinct_origins() {
+        let dir = TempDir::new().unwrap();
+        let mut items = Vec::new();
+        for side in ["left", "right"] {
+            let folder = dir.path().join(side);
+            fs::create_dir(&folder).unwrap();
+            fs::write(
+                folder.join("entry.bv"),
+                "import \"./helper\"; import \"theme.css\";",
+            )
+            .unwrap();
+            fs::write(
+                folder.join("helper.bv"),
+                format!("defn {side} -> Int {{ term 1; }};"),
+            )
+            .unwrap();
+            fs::write(folder.join("theme.css"), side).unwrap();
+            items.extend(import_program(&format!("{side}/entry"), vec![]));
+        }
+        let mut resolver = ImportResolver::new();
+        let output = resolver
+            .resolve_imports(items, &dir.path().join("main.bv"))
+            .unwrap();
+        for side in ["right", "left"] {
+            let origin = definition_origin(&output, &resolver.item_origins, side)
+                .flatten()
+                .expect(side);
+            assert!(
+                resolver.modules[origin as usize]
+                    .source_path
+                    .ends_with(format!("{side}/helper.bv"))
+            );
+            assert!(
+                resolver
+                    .modules
+                    .iter()
+                    .any(|record| record.source_path.ends_with(format!("{side}/theme.css")))
+            );
+        }
+        assert_eq!(resolver.modules.len(), 6);
+        for side in ["left", "right"] {
+            assert!(
+                output
+                    .iter()
+                    .any(|item| matches!(item, TopLevel::Stylesheet(css) if css == side))
+            );
+        }
+    }
+
+    #[test]
+    fn new_root_rechecks_nested_stdlib_dependencies_and_cycles() {
+        let dir = TempDir::new().unwrap();
+        let std = dir.path().join("lib/std");
+        fs::create_dir_all(&std).unwrap();
+        let root = dir.path().join("main.bv");
+        let nested = std.join("dependency.bv");
+        fs::write(std.join("entry.bv"), "import \"./dependency\";").unwrap();
+        let mut resolver = ImportResolver::new();
+        fs::write(&nested, "import \"../std/entry.bv\";").unwrap();
+        let load = |resolver: &mut ImportResolver| {
+            resolver.resolve_imports(import_program("std/entry", vec![]), &root)
+        };
+        assert!(load(&mut resolver).unwrap_err().contains("Circular import"));
+        for name in ["previous", "current"] {
+            fs::write(&nested, format!("defn {name} -> Int {{ term 1; }};")).unwrap();
+            let result = load(&mut resolver).unwrap();
+            assert!(
+                definition_origin(&result, &resolver.item_origins, name)
+                    .flatten()
+                    .is_some()
+            );
+            assert_eq!(resolver.modules.len(), 2);
+        }
+    }
+
+    #[test]
+    fn repeated_asset_imports_preserve_projection_and_origin() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("icon.svg"), "<svg/>").unwrap();
+        let mut resolver = ImportResolver::new();
+        let root = dir.path().join("main.bv");
+        for name in ["First", "Second", "First"] {
+            let import = Import::literal("icon.svg", vec![(name.to_owned(), "icon".into())]);
+            let (items, origins, _) = resolver
+                .resolve_import(&import, &root, &HashSet::new())
+                .unwrap();
+            assert!(
+                matches!(items.as_slice(), [TopLevel::SvgComponent { name: actual, .. }] if actual == name)
+            );
+            assert_eq!(origins, [Some(u32::from(name == "Second"))]);
+        }
+    }
+
+    #[test]
     fn test_resolve_checked_cached_modules() {
         let dir = TempDir::new().unwrap();
         let bv_path = dir.path().join("cache_test.bv");
@@ -2531,7 +2588,8 @@ mod tests {
         resolver.add_search_path(dir.path().to_path_buf());
         let items = import_program("cache_test", vec![]);
         resolver.resolve_imports(items, &src).unwrap();
-        assert!(resolver.loaded_modules.contains_key("cache_test"));
+        assert_eq!(resolver.modules.len(), 1);
+        assert_eq!(resolver.modules[0].specifier, "cache_test");
     }
 
     #[test]
@@ -3410,7 +3468,7 @@ mod tests {
         fs::write(&src, "").unwrap();
 
         let root_src = "defn root_fn -> Int { term 0; };";
-        let tokens = lex_source(root_src).unwrap();
+        let tokens = crate::lexer::tokenize(root_src).unwrap();
         let mut parser = crate::parser::Parser::new(tokens, root_src);
         let mut root_items = parser.parse_program().unwrap();
         root_items.push(TopLevel::Import(Import::literal(
@@ -4749,7 +4807,7 @@ obj Shape { w: Int; };
 
         let mut resolver = ImportResolver::new();
         resolver.loaded_modules.insert(
-            "helper.bv".to_string(),
+            ModuleKey::new(&Import::literal("helper.bv", vec![]), Path::new("root.bv")),
             (items, vec![], vec![], PublicAliases::new()),
         );
 

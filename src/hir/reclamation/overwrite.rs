@@ -13,7 +13,8 @@ use crate::analysis::reclamation::{
 };
 use crate::ast::{TopLevel, Type};
 use crate::hir::{
-    program::{HirCallableKind, HirProgram},
+    expr::{HirExprKind, HirLiteral},
+    program::{HirCallable, HirCallableKind, HirProgram},
     stmt::HirStmtKind,
     to_ast,
 };
@@ -26,37 +27,100 @@ pub(super) fn analyze(
     items: &[TopLevel],
     plan: &ReclamationPlan,
 ) -> Plan {
-    overwrite_loop::select(items, plan, |owner, position, output| {
-        let mut candidates = program.callables.iter().filter(|c| {
-            c.kind == HirCallableKind::Transaction
-                && c.name == owner
-                && c.is_reactive
-                && c.owner.is_none()
-                && !c.exported
-                && c.sync_domains.is_empty()
-        });
-        let Some(callable) = candidates.next() else {
-            return false;
+    let mut loops = Plan::new();
+    if !(plan.entry_region || plan.post_init_entry_region) {
+        return loops;
+    }
+    for owner in program.callables.iter().filter(|c| entry(c)) {
+        collect_owner(owner, program, items, index, &mut loops);
+    }
+    loops
+}
+
+fn collect_owner(
+    owner: &HirCallable,
+    program: &HirProgram,
+    items: &[TopLevel],
+    index: &Graph,
+    loops: &mut Plan,
+) {
+    let statements = &owner.body.statements;
+    let mut pairs = statements
+        .windows(2)
+        .enumerate()
+        .filter(|(_, pair)| {
+            matches!(pair[0].kind, HirStmtKind::Let { .. })
+                && matches!(pair[1].kind, HirStmtKind::Foreach { .. })
+        })
+        .peekable();
+    if pairs.peek().is_none() {
+        return;
+    }
+    let Some((scope, post)) = witness(owner, program, items) else {
+        return;
+    };
+    for (i, pair) in pairs {
+        let Some(output) =
+            overwrite_loop::candidate(&scope[i..i + 2], &scope[..i], &scope[i + 2..], &post)
+        else {
+            continue;
         };
-        if candidates.next().is_some() {
-            return false;
-        }
-        let statements = &callable.body.statements;
-        let Some(pair) = statements.get(position - 1..=position) else {
-            return false;
-        };
-        // 2026-12-22: the backend can rewrite the enclosing loop. Require
-        // the same pair here and again at emission, until both consume IDs.
-        if to_ast::stmt(&pair[0]).as_ref() != Some(&output.declaration)
-            || to_ast::stmt(&pair[1]).as_ref() != Some(&output.statement)
-        {
-            return false;
-        }
         let HirStmtKind::Foreach { item, body, .. } = &pair[1].kind else {
-            return false;
+            continue;
         };
-        independent(index, output, item, body)
-    })
+        if independent(index, &output, item, body) {
+            loops.insert((owner.name.clone(), i + 1), output);
+        }
+    }
+}
+
+fn entry(c: &HirCallable) -> bool {
+    c.kind == HirCallableKind::Transaction
+        && c.is_reactive
+        && c.owner.is_none()
+        && !c.exported
+        && c.sync_domains.is_empty()
+        && c.contract.as_ref().is_some_and(|contract| {
+            matches!(
+                contract.pre.kind,
+                HirExprKind::Literal(HirLiteral::BeginProgram)
+            )
+        })
+}
+
+// 2026-12-22: discover sites on the checked HIR. Project into the shared
+// safety predicate only for actual let/foreach pairs. The LLVM consumer
+// still keys by name and position, so demand a unique source witness for
+// the whole scope, including the postcondition. Retire on DefId emission.
+fn witness(
+    owner: &HirCallable,
+    program: &HirProgram,
+    items: &[TopLevel],
+) -> Option<(Vec<crate::ast::Statement>, crate::ast::Expr)> {
+    if program
+        .callables
+        .iter()
+        .any(|other| other.name == owner.name && other.owner.is_none() && other.id != owner.id)
+    {
+        return None;
+    }
+    let mut matches = items.iter().filter_map(|item| match item {
+        TopLevel::Transaction(txn) if txn.name == owner.name => Some(txn),
+        _ => None,
+    });
+    let txn = matches.next()?;
+    if matches.next().is_some()
+        || !txn.is_reactive
+        || txn.contract.pre_condition != crate::ast::Expr::BeginProgram
+    {
+        return None;
+    }
+    let body = to_ast::stmt_body(&owner.body.statements)?;
+    let post = to_ast::expr(&owner.contract.as_ref()?.post)?;
+    if body != txn.body || post != txn.contract.post_condition {
+        return None;
+    }
+    Some((body, post))
 }
 
 fn independent(
@@ -134,4 +198,55 @@ fn seed_helper_inputs(g: &mut Graph) -> BTreeSet<Node> {
         opaque.insert(root);
     }
     opaque
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_entry_contract_invalidates_the_overwrite_site() {
+        let src = r#"
+          obj Cell { payload: Ptr; };
+          let shared: Ptr = Malloc#(8);
+          defn replace(cell: Cell) -> Int {
+              let fresh: Ptr = Malloc#(8); cell.payload = fresh; term 7;
+          };
+          node entry [beginprogram][true] {
+              let c = Cell { payload: shared };
+              foreach i in 0..5 { let status = replace(c); };
+              endprogram 0;
+          };
+        "#;
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let items = crate::parser::Parser::new(tokens, src)
+            .parse_program()
+            .unwrap();
+        let mut program = crate::hir::lower_program(&items);
+        let plan = ReclamationPlan {
+            post_init_entry_region: true,
+            ..Default::default()
+        };
+        let sites = |program: &HirProgram| {
+            super::super::Registered::new(program, &items, None).overwrite_loops(&plan)
+        };
+        assert_eq!(sites(&program).len(), 1);
+        let mut duplicate = program
+            .callables
+            .iter()
+            .find(|c| c.name == "entry")
+            .unwrap()
+            .clone();
+        duplicate.id = crate::hir::ids::DefId(u32::MAX);
+        program.callables.push(duplicate);
+        assert!(sites(&program).is_empty());
+        program.callables.pop();
+        let entry = program
+            .callables
+            .iter_mut()
+            .find(|c| c.name == "entry")
+            .unwrap();
+        entry.contract.as_mut().unwrap().pre.kind = HirExprKind::Literal(HirLiteral::Bool(true));
+        assert!(sites(&program).is_empty());
+    }
 }

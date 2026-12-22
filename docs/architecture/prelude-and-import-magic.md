@@ -237,3 +237,16 @@ the importing source file: directory traversal and filename dots are preserved
 after removing a recognized code extension. Bare specifiers retain dotted
 namespace expansion. Import-resolver regression tests cover parent/current
 paths, extensionless imports, dotted filenames, and bare dotted namespaces.
+
+## Scope of resolved imports (2026-12-22)
+
+Each root resolution starts a new module and dependency record. Relative
+code imports and local assets include the importer directory in their
+lookup key. Ordinary project imports remain rooted at the project.
+SVG and DBriev loaders also depend on the requested binding. Code aliases
+share a canonical file index after lookup, and cycle detection follows
+that same identity. A failed root cannot populate the next root's cache.
+
+Named imports share a scan of references owned by the importing module.
+Splicing new items with that origin invalidates the scan. A whole-module
+import needs no such scan. Nested CSS and SVG items survive filtering.

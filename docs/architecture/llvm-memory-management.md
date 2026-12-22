@@ -1718,3 +1718,20 @@ ordering remain local to the same solves as before. Removing or renaming
 an indexed callable during a solve would invalidate this optimization.
 The AST parity test covers two roots specializing the same generic at
 different types and a generic declaration without a root.
+
+## HIR ownership analysis (2026-12-22)
+
+Per-owner graphs share immutable initializer expressions. The component
+walk visits built owners and call endpoints. Isolated return images still
+contribute allocation facts through the owner index. Classification
+visits built owners and handle returns in sorted order. The reducer seeds
+registered allocating owners once when at least one root exists, then
+merges per-root additions without sharing specialization state.
+
+HIR selects adjacent declaration and foreach pairs in eligible reactive
+entry bodies. The shared eligibility predicate still consumes projected
+statements. Because LLVM looks up the site by name and position, a
+different top-level declaration of that name, a changed contract or a
+different projected body prevents authorization. The AST analysis
+retains its own site discovery for comparison. This check covers the
+entry scope and does not resolve every variable use to a binding ID.

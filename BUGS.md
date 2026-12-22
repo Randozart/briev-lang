@@ -1,3 +1,29 @@
+## 2026-12-22 — Later accelerator probes skipped (open)
+
+In a mixed program, the wrapper which initializes the device also
+runs its own optional probe. Later wrappers see the shared ready bit
+and bypass their probes, leaving their verdicts at CPU. In
+`nbody_newton_accel` at 2048 bodies and 50000 steps, verbose tracing
+showed one verdict. Giving the step kernel a separate first-use bit
+in experimental IR produced two CPU verdicts with the same C result.
+This alone does not explain the slowdown. Before enabling more probes,
+verify isolation of device state across a resident producer and its
+consumer, CPU fallback, and a forced first kernel. See
+[Batch 13](docs/plans/2026-12-22-171500-batch-thirteen.md).
+
+## 2026-12-22 — Sibling imports and stale overwrite eligibility
+
+Two modules importing `./helper` could share the first file even when
+their directories differed. Nested stylesheet items could also disappear
+during filtering. Resolution now scopes those lookups to each importer,
+retains asset items and rechecks dependencies on the next root.
+
+An overwrite candidate selected from source remained eligible after
+its checked HIR entry precondition changed. Selection now starts at the
+HIR entry and checks the corresponding source scope before authorizing
+reclamation. A synthetic contract mismatch and a second declaration
+with the same spelling both suppress the optimization.
+
 ## 2026-12-22 — Foreign borrowing did not prove write-only access
 
 Passing the receiver to a borrowing foreign function followed by

@@ -213,7 +213,11 @@ fn solve_owner(
     // until the reducer interns components across independent roots.
     let dependencies = (calls.dependencies(), graph.built);
     let facts = RootFacts {
-        allocating: graph.owner_allocations.into_keys().collect(),
+        allocating: graph
+            .owner_allocations
+            .into_keys()
+            .filter(|name| !index.owner_allocations.contains_key(name))
+            .collect(),
         dependencies,
         default_encoding_targets: graph.default_encoding_targets,
         publish_exports: graph.publish_exports,
@@ -309,14 +313,19 @@ fn solve_registered(program: &HirProgram, index: &graph::Graph) -> ReclamationPl
     let initializer = initializer_privacy(index);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
+    let mut accumulator = Accumulator::default();
     // 2026-12-22: each root starts with the same declarations, so copying
     // them into every partial plan made the ordered merge quadratic. Preserve
     // the empty union when there are no roots. Revisit if roots can unregister
     // an indexed callable instead of only adding specializations.
     if !owners.is_empty() {
         result.known.extend(index.callables.keys().cloned());
+        // Registered return images contribute to every root. Seed their
+        // owners once, retaining the zero-root case and specialization delta.
+        accumulator
+            .allocating
+            .extend(index.owner_allocations.keys().cloned());
     }
-    let mut accumulator = Accumulator::default();
     let timed =
         std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mut total = OwnerTiming::default();
@@ -411,7 +420,7 @@ fn initializer_privacy(index: &graph::Graph) -> GlobalInitializerAnalysis {
 
 fn initializer_expressions_are_provable(index: &graph::Graph) -> bool {
     let mut direct_allocation = false;
-    for (_, ty, expr) in &index.initializer_expressions {
+    for (_, ty, expr) in index.initializer_expressions.iter() {
         if initializer_type_is_scalar(ty.as_ref(), &index.universe)
             || initializer_is_static_literal(expr)
         {

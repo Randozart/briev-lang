@@ -68,7 +68,7 @@ fn register_globals(graph: &mut Graph, program: &HirProgram) {
         }
         if let Some(expr) = &global.expr {
             if global.names.len() <= 1 {
-                graph.initializer_expressions.push((
+                std::sync::Arc::make_mut(&mut graph.initializer_expressions).push((
                     global.name.clone(),
                     global.ty.clone(),
                     expr.clone(),
