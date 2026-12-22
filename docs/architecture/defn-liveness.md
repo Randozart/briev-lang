@@ -31,8 +31,23 @@ pillar, applied to functions instead of values).
 | compiler-generated `__reset_*` lifecycle txns | the DOM shim fires them by name (`_txn('__reset_' + inst)`), never from a Briev call edge |
 | **view-surface external roots** (webstack only) — `b-trigger` handler txns (top-level and `b-each` item triggers) + the sole-writer txn of each `b-bind:value` field | the DOM shim resolves them against the wasm export table; with no Briev call edge they are invisible to the call-graph closure. Supplied via `DefnLiveness::build_with_roots` — the webstack path in `compile.rs` computes them (`pipeline::view_external_roots`) from the parsed bindings + `resolve_bind_routes`. Only `b-bind` fields qualify — a display-only field (`b-text`/`b-when`/`b-class`) never fires its writer, so rooting every sole writer would mute the unfired-txn warning. |
 
-Everything else is live iff reachable through the call graph (explicit
-`Expr::Call` edges) plus the intrinsic→helper table.
+## Checked reachability
+
+HIR supplies the default emission set. The AST pass remains a separate
+control. Each uses its own shared expression visitor to seed global
+initializer calls, including method syntax and construction. The worklist
+examines callable bodies and contracts for explicit calls and implied
+helpers. A guard may be the only use of a definition. Pattern endpoints,
+struct specifications, plugin receivers and both operands of `within` can
+also contain expressions.
+
+Debug builds and `BRIEV_HIR_AUDIT=1` check indexed direct and method call
+targets with a separate postorder walk. This includes initializer trees
+even when an omitted seed would hide them from the worklist. Shadowed
+callable bodies follow the same index as emission. Keeping everything
+already satisfies reachability. Export checks also run in release builds.
+The audit does not independently reconstruct every implicit helper edge.
+See the [Batch 15 controls](../plans/2026-12-22-203100-batch-fifteen.md).
 
 **Without the view-surface roots** a `b-trigger`-bound txn is dropped: the
 compiled button resolves a missing wasm export and the click throws at

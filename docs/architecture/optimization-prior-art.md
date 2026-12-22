@@ -158,3 +158,27 @@ prevents automatic preallocation from bypassing that operation. The
 prepared GPU regression changes host inputs after upload, then checks the
 original result after 100 executions. This checks which values are visible.
 It does not measure transfer bytes or dispatch time.
+
+## 22 December — Batch 15
+
+* **Rattle** inspired the independent [reachability check](defn-liveness.md#checked-reachability).
+  A guard-only dependency exposed an actual omission. The negative control
+  also removes an initializer seed before the worklist starts.
+* **Goose** motivates tying capacity evidence to the exact receiver. Keep
+  same-type siblings conservative until the emitter consumes the same
+  binding identity as the proof. A diagnostic candidate alone cannot
+  authorize removing a guard.
+* **Vx** motivates measuring transfers across launches. A prepared buffer
+  can stay resident while a changing scalar still needs an upload. Device
+  traces must count both directions, including initial upload and readback.
+* **Plush** motivates cheap interpreter projections. Borrow uninterrupted
+  product fields from the current binding and clone only the selected
+  value. Charge fuel for every field expression. An alias, port, pointer
+  or computed receiver takes the ordinary evaluation path. Never retain a
+  position across reads or infer a type-wide layout from one product.
+
+Escape and retention analysis now borrow the current parameters and
+statements for one fixed point. The Rust lifetime prevents a mutable body
+rewrite from sharing the old index. The compiler recomputes summaries
+afterward. No persistent cache or syntax change is involved.
+See [measurements and remaining questions](../plans/2026-12-22-203100-batch-fifteen.md).

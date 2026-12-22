@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //! H3.2 — `defn_liveness` over typed HIR.
 //!
-//! Mirror of `analysis::defn_liveness` (AST, still authoritative until parity):
+//! Default emission analysis. The AST implementation remains an audit control for
 //! emission-gating reachability with the same roots and the same shape-keyed
 //! helper markings, reusing the single `intrinsic_helpers` table.
 
@@ -31,6 +31,9 @@ impl DefnLiveness {
         b.index_program(program);
         b.seed_roots(program, extra_roots);
         b.drain();
+        if cfg!(debug_assertions) || std::env::var_os("BRIEV_HIR_AUDIT").is_some() {
+            b.verify_globals(program);
+        }
         let result = DefnLiveness {
             live: b.live,
             keep_all: b.keep_all,
@@ -161,19 +164,35 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn verify_body(&self, name: &str) {
-        let mut check_call = |expr: &HirExpr| {
-            let HirExprKind::Call { callee, .. } = &expr.kind else {
-                return;
-            };
-            if !self.defns.contains_key(callee) && !self.txns.contains_key(callee) {
-                return;
+    // 2026-12-22: inspect initializers independently of the seed set. A
+    // missing seed is invisible to verify_live even with a complete drain.
+    fn verify_globals(&self, program: &HirProgram) {
+        if self.keep_all {
+            return;
+        }
+        for g in &program.globals {
+            if let Some(e) = &g.expr {
+                super::walk::walk_expr(e, &mut |e| self.verify_call(&g.name, e));
             }
+        }
+    }
+
+    fn verify_call(&self, name: &str, expr: &HirExpr) {
+        let callee = match &expr.kind {
+            HirExprKind::Call { callee, .. } => callee,
+            HirExprKind::MethodCall { name, .. } => name,
+            _ => return,
+        };
+        if self.defns.contains_key(callee) || self.txns.contains_key(callee) {
             assert!(
                 self.live.contains(callee),
                 "live closure for `{name}` is missing call target `{callee}`"
             );
-        };
+        }
+    }
+
+    fn verify_body(&self, name: &str) {
+        let mut check_call = |expr: &HirExpr| self.verify_call(name, expr);
         if let Some(body) = self.defns.get(name).copied() {
             crate::hir::walk::walk_body(body, &mut check_call);
         }
@@ -349,21 +368,27 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn mark_output(&self, target: &HirExpr, queue: &mut Vec<String>) {
+        let HirExprKind::Identifier(name) = &target.kind else {
+            return;
+        };
+        match name.as_str() {
+            "#StdOut" => {
+                for h in intrinsic_helpers("Print#") {
+                    self.mark(h, queue);
+                }
+                self.mark("print_str", queue);
+            }
+            "#StdErr" => self.mark("eprint_str", queue),
+            _ => {}
+        }
+    }
+
     fn walk_stmt(&mut self, stmt: &'a HirStmt, queue: &mut Vec<String>) {
         match &stmt.kind {
             HirStmtKind::ArrowAssign { target, value, .. } => {
                 if let Some(t) = target {
-                    if let HirExprKind::Identifier(name) = &t.kind {
-                        if name == "#StdOut" {
-                            for h in intrinsic_helpers("Print#") {
-                                self.mark(h, queue);
-                            }
-                            self.mark("print_str", queue);
-                        }
-                        if name == "#StdErr" {
-                            self.mark("eprint_str", queue);
-                        }
-                    }
+                    self.mark_output(t, queue);
                     self.walk_expr(t, queue);
                 }
                 self.walk_expr(value, queue);
@@ -382,6 +407,9 @@ impl<'a> Builder<'a> {
             HirStmtKind::FreeHint(_) => {
                 self.mark("rt_free", queue);
                 self.mark("briev_task_cancel_impl", queue);
+            }
+            HirStmtKind::TempTransfer { expr: e, .. } | HirStmtKind::LetInsert { expr: e, .. } => {
+                self.walk_expr(e, queue)
             }
             HirStmtKind::Let { expr: Some(e), .. } => self.walk_expr(e, queue),
             HirStmtKind::Assign(l, r) => {
@@ -405,6 +433,7 @@ impl<'a> Builder<'a> {
             HirStmtKind::Match { expr, arms } => {
                 self.walk_expr(expr, queue);
                 for a in arms {
+                    a.patterns.iter().for_each(|p| self.walk_pattern(p, queue));
                     self.walk_stmts(&a.body, queue);
                 }
             }
@@ -414,8 +443,40 @@ impl<'a> Builder<'a> {
                 self.walk_expr(l, queue);
                 self.walk_expr(r, queue);
             }
+            HirStmtKind::MetadataAssignment(_, value) => {
+                let mut names = Vec::new();
+                crate::analysis::defn_liveness::collect_binding_fns(value, &mut names);
+                names.iter().for_each(|name| self.mark(name, queue));
+            }
             HirStmtKind::Other(_) => self.keep_all = true,
-            _ => {}
+            HirStmtKind::Let { expr: None, .. }
+            | HirStmtKind::Term(None)
+            | HirStmtKind::Rollback(None)
+            | HirStmtKind::ReleaseOwned { .. }
+            | HirStmtKind::Break
+            | HirStmtKind::Trap
+            | HirStmtKind::Halt
+            | HirStmtKind::Yield
+            | HirStmtKind::KeepHint(_)
+            | HirStmtKind::InlineAsm { .. }
+            | HirStmtKind::InlineDefn(_) => {}
+        }
+    }
+
+    fn walk_pattern(&mut self, pattern: &'a super::pattern::HirPattern, queue: &mut Vec<String>) {
+        use super::pattern::HirPatternKind::*;
+        match &pattern.kind {
+            Literal(e) => self.walk_expr(e, queue),
+            Range(a, b) | RangeInclusive(a, b) => {
+                self.walk_expr(a, queue);
+                self.walk_expr(b, queue);
+            }
+            EnumVariant(_, children) | Tuple(children) | Multi(children) => {
+                for child in children {
+                    self.walk_pattern(child, queue);
+                }
+            }
+            Wildcard | Binding(_) | TypedBinding(..) => {}
         }
     }
 
@@ -428,7 +489,12 @@ impl<'a> Builder<'a> {
                 args,
                 ..
             } => self.walk_method_call(receiver, name, args, queue),
-            HirExprKind::PluginIntercept { args, .. } => self.walk_lists(args, queue),
+            HirExprKind::PluginIntercept { args, receiver, .. } => {
+                self.walk_lists(args, queue);
+                if let Some(r) = receiver {
+                    self.walk_expr(r, queue);
+                }
+            }
             HirExprKind::Spawn {
                 type_name, args, ..
             } => self.walk_spawn(type_name, args, queue),
@@ -446,10 +512,12 @@ impl<'a> Builder<'a> {
                 stride,
             } => self.walk_slice(array, (start, end, stride), queue),
             HirExprKind::StructLiteral {
-                type_name, fields, ..
+                type_name,
+                fields,
+                specs,
             } => {
                 self.on_construction(type_name, queue);
-                for (_, e) in fields {
+                for (_, e) in fields.iter().chain(specs) {
                     self.walk_expr(e, queue);
                 }
             }
@@ -464,7 +532,7 @@ impl<'a> Builder<'a> {
                 receiver: inner, ..
             }
             | HirExprKind::Lambda { body: inner, .. } => self.walk_expr(inner, queue),
-            HirExprKind::Range { start, end, .. } => {
+            HirExprKind::Within(start, end) | HirExprKind::Range { start, end, .. } => {
                 self.walk_expr(start, queue);
                 self.walk_expr(end, queue);
             }
@@ -483,12 +551,21 @@ impl<'a> Builder<'a> {
             HirExprKind::Match { scrutinee, arms } => {
                 self.walk_expr(scrutinee, queue);
                 for a in arms {
+                    self.walk_pattern(&a.pattern, queue);
+                    if let Some(g) = &a.guard {
+                        self.walk_expr(g, queue);
+                    }
                     self.walk_expr(&a.body, queue);
                 }
             }
             HirExprKind::Tuple(items) | HirExprKind::List(items) => self.walk_lists(items, queue),
             HirExprKind::Other(_) => self.keep_all = true,
-            _ => {}
+            HirExprKind::Literal(_)
+            | HirExprKind::Identifier(_)
+            | HirExprKind::Wildcard
+            | HirExprKind::UnitLiteral { .. }
+            | HirExprKind::Exists(_)
+            | HirExprKind::FormattingAnnotation(_) => {}
         }
     }
 
@@ -653,169 +730,20 @@ impl<'a> Builder<'a> {
     }
 }
 
-/// Collect callable names referenced from a global initializer (AST roots
-/// top-level statement callees; `mark` filters to known callables).
+/// Seed initializer callees, including UFCS and constructor names. The
+/// worklist expands bodies only after all definitions have been indexed.
 fn collect_call_names_expr(expr: &HirExpr, out: &mut Vec<String>) {
-    match &expr.kind {
-        HirExprKind::PluginIntercept { args, .. } => {
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
+    super::expr_walk::walk_expr(expr, &mut |e| match &e.kind {
+        HirExprKind::Call { callee: name, .. }
+        | HirExprKind::MethodCall { name, .. }
+        | HirExprKind::Spawn {
+            type_name: name, ..
         }
-        HirExprKind::Call { callee, args, .. } => {
-            out.push(callee.clone());
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        HirExprKind::MethodCall {
-            receiver,
-            name,
-            args,
-            ..
-        } => {
-            out.push(name.clone());
-            collect_call_names_expr(receiver, out);
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        HirExprKind::Spawn {
-            type_name, args, ..
-        } => {
-            out.push(type_name.clone());
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        HirExprKind::StructLiteral {
-            type_name, fields, ..
-        } => {
-            out.push(type_name.clone());
-            for (_, e) in fields {
-                collect_call_names_expr(e, out);
-            }
-        }
-        HirExprKind::Binary { left, right, .. } => {
-            collect_call_names_expr(left, out);
-            collect_call_names_expr(right, out);
-        }
-        HirExprKind::Unary { inner, .. }
-        | HirExprKind::Field {
-            receiver: inner, ..
-        }
-        | HirExprKind::Deref(inner)
-        | HirExprKind::AddrOf(inner)
-        | HirExprKind::Consume(inner)
-        | HirExprKind::Await(inner)
-        | HirExprKind::IsType { inner, .. }
-        | HirExprKind::Cast { inner, .. }
-        | HirExprKind::Lambda { body: inner, .. } => collect_call_names_expr(inner, out),
-        HirExprKind::Index(a, b) => {
-            collect_call_names_expr(a, out);
-            collect_call_names_expr(b, out);
-        }
-        HirExprKind::Slice {
-            array,
-            start,
-            end,
-            stride,
-        } => {
-            collect_call_names_expr(array, out);
-            if let Some(s) = start {
-                collect_call_names_expr(s, out);
-            }
-            if let Some(e) = end {
-                collect_call_names_expr(e, out);
-            }
-            if let Some(s) = stride {
-                collect_call_names_expr(s, out);
-            }
-        }
-        HirExprKind::Range { start, end, .. } => {
-            collect_call_names_expr(start, out);
-            collect_call_names_expr(end, out);
-        }
-        HirExprKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            collect_call_names_expr(condition, out);
-            collect_call_names_expr(then_branch, out);
-            if let Some(e) = else_branch {
-                collect_call_names_expr(e, out);
-            }
-        }
-        HirExprKind::Match { scrutinee, arms } => {
-            collect_call_names_expr(scrutinee, out);
-            for a in arms {
-                collect_call_names_expr(&a.body, out);
-            }
-        }
-        HirExprKind::Tuple(items) | HirExprKind::List(items) => {
-            for e in items {
-                collect_call_names_expr(e, out);
-            }
-        }
-        HirExprKind::Block(stmts) => collect_call_names_stmts(stmts, out),
-        HirExprKind::Reflect { receiver, .. } => collect_call_names_expr(receiver, out),
+        | HirExprKind::StructLiteral {
+            type_name: name, ..
+        } => out.push(name.clone()),
         _ => {}
-    }
-}
-
-fn collect_call_names_stmts(stmts: &[HirStmt], out: &mut Vec<String>) {
-    for s in stmts {
-        collect_stmt_call_names(s, out);
-    }
-}
-
-fn collect_stmt_call_names(s: &HirStmt, out: &mut Vec<String>) {
-    match &s.kind {
-        HirStmtKind::Let { expr: Some(e), .. } => collect_call_names_expr(e, out),
-        HirStmtKind::Assign(l, r) => {
-            collect_call_names_expr(l, out);
-            collect_call_names_expr(r, out);
-        }
-        HirStmtKind::ArrowAssign { target, value, .. } => {
-            if let Some(t) = target {
-                collect_call_names_expr(t, out);
-            }
-            collect_call_names_expr(value, out);
-        }
-        HirStmtKind::Term(Some(e))
-        | HirStmtKind::EndProgram(Some(e))
-        | HirStmtKind::Rollback(Some(e))
-        | HirStmtKind::Tail(e)
-        | HirStmtKind::Check(e)
-        | HirStmtKind::Gate(e)
-        | HirStmtKind::Wait(e)
-        | HirStmtKind::Expression(e) => collect_call_names_expr(e, out),
-        HirStmtKind::Guarded(c, body) => {
-            collect_call_names_expr(c, out);
-            collect_call_names_stmts(body, out);
-        }
-        HirStmtKind::Foreach { list, body, .. } => {
-            collect_call_names_expr(list, out);
-            collect_call_names_stmts(body, out);
-        }
-        HirStmtKind::Match { expr, arms } => {
-            collect_call_names_expr(expr, out);
-            for a in arms {
-                collect_call_names_stmts(&a.body, out);
-            }
-        }
-        HirStmtKind::Block(b)
-        | HirStmtKind::SyncBlock(b)
-        | HirStmtKind::Defer(b)
-        | HirStmtKind::Mutex(b) => collect_call_names_stmts(b, out),
-        HirStmtKind::TrgBinding { instance, .. } => collect_call_names_expr(instance, out),
-        HirStmtKind::Open(l, r) => {
-            collect_call_names_expr(l, out);
-            collect_call_names_expr(r, out);
-        }
-        _ => {}
-    }
+    });
 }
 
 #[cfg(test)]
@@ -859,5 +787,50 @@ mod tests {
         assert!(b.live.contains("callee"));
         b.live.remove("callee");
         b.verify_live();
+    }
+
+    #[test]
+    #[should_panic(expected = "live closure for `answer` is missing call target `useful`")]
+    fn dropped_initializer_seed_fails_live_closure_check() {
+        let program = lower(
+            "defn useful() -> Int { term 42; };
+let answer: Int = useful();
+",
+        );
+        let mut b = Builder::empty();
+        b.index_program(&program);
+        b.seed_roots(&program, &HashSet::new());
+        assert!(b.roots.remove("useful"));
+        b.drain();
+        b.verify_globals(&program);
+    }
+
+    #[test]
+    fn guard_only_dependency() {
+        for entry in [
+            "defn caller(n: Int) -> Int { term match n { value when useful(value) => 1, _ => 0 }; };",
+            "let answer: Int = match 3 { value when useful(value) => 1, _ => 0 };",
+        ] {
+            let src = format!(
+                "defn useful(v: Int) -> Bool {{ term v > 0; }};
+defn unused() -> Int {{ term 42; }};
+{entry}
+"
+            );
+            let tokens = crate::lexer::tokenize(&src).unwrap();
+            let items = crate::parser::Parser::new(tokens, &src)
+                .parse_program()
+                .unwrap();
+            let program = crate::hir::lower_program(&items);
+            let ast = crate::analysis::defn_liveness::DefnLiveness::build_with_roots(
+                &items,
+                &HashSet::from(["caller".to_string()]),
+            );
+            let live =
+                DefnLiveness::build_with_roots(&program, &HashSet::from(["caller".to_string()]));
+            assert_eq!(live.live, ast.live);
+            assert!(live.is_live("useful"), "{entry}");
+            assert!(!live.is_live("unused"), "{entry}");
+        }
     }
 }

@@ -1,3 +1,12 @@
+## 2026-12-22 — Match guards missing from HIR liveness (fixed)
+
+A call used only by a match guard was absent from the HIR worklist.
+With HIR auditing enabled, compiling a caller whose only dependency was
+`value when useful(value)` failed the closure assertion. The ordinary
+release build of this example still produced the right output. The defect
+was in analysis and the audit caught it. The regression covers a callable
+and a global initializer and requires an unrelated definition to stay dead.
+
 ## 2026-12-22 — HIR traversal and method projection
 
 The preorder walker skipped loop bounds, inserted expressions, pattern

@@ -1562,6 +1562,38 @@ fn describe_value(v: &Value) -> String {
     }
 }
 
+// 2026-12-22: borrow only uninterrupted product projections. Other
+// receivers need ordinary evaluation (alias resolution, byte refresh or
+// suspension). The probe has no effects, so failure can take that path.
+// Charge each skipped field expression before returning the selected value.
+fn bound_product<'a>(
+    obj: &Expr,
+    bindings: &'a HashMap<String, Value>,
+) -> Option<(&'a Value, usize)> {
+    if let Expr::Identifier(var) = obj {
+        let value = bindings.get(var)?;
+        return matches!(value, Value::Product { .. }).then_some((value, 0));
+    }
+    let mut fields = Vec::new();
+    let mut base = obj;
+    while let Expr::Field(parent, field) = base {
+        fields.push(field);
+        base = parent;
+    }
+    let Expr::Identifier(var) = base else {
+        return None;
+    };
+    let mut value = bindings.get(var)?;
+    let depth = fields.len();
+    for field in fields.into_iter().rev() {
+        let Value::Product { .. } = value else {
+            return None;
+        };
+        value = product_field_ref(value, field).ok()?;
+    }
+    matches!(value, Value::Product { .. }).then_some((value, depth))
+}
+
 /// 2026-08-06 (Slice D): field access on a struct value. The receiver must be
 /// a named product (built by a struct literal); the field index is resolved
 /// from the value's declared field-name map — no type registry involved.
@@ -1572,10 +1604,11 @@ fn eval_field(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
-    if let Expr::Identifier(var) = obj {
-        if let Some(value @ Value::Product { .. }) = bindings.get(var) {
-            return eval_product_field(value, name);
+    if let Some((value, depth)) = bound_product(obj, bindings) {
+        for _ in 0..depth {
+            charge_fuel()?;
         }
+        return product_field_ref(value, name).cloned();
     }
     let recv = eval_expr(obj, heap, bindings, functions)?;
     let recv = unwrap_alias_value(&recv);
@@ -1589,7 +1622,7 @@ fn eval_field(
         return eval_pointer_field(name, cell, indices, len, readonly);
     }
     match recv {
-        value @ Value::Product { .. } => eval_product_field(&value, name),
+        value @ Value::Product { .. } => product_field_ref(&value, name).cloned(),
         // 2026-08-22 (Phase 7b, SPEC §9.5): instance fields — ports yield
         // their SHARED EventQ handle (the wire), slots their current value.
         Value::Instance { fields, .. } => {
@@ -1654,7 +1687,7 @@ fn eval_field(
 /// Project one field from a product value. Named products (struct literals)
 /// resolve by declared field name; unnamed products (tuple/list literals)
 /// resolve a numeric projection `.N` positionally (SPEC tuple access).
-fn eval_product_field(value: &Value, name: &str) -> Result<Value, RuntimeError> {
+fn product_field_ref<'a>(value: &'a Value, name: &str) -> Result<&'a Value, RuntimeError> {
     let Value::Product { fields, names } = value else {
         return Err(RuntimeError::TypeError {
             expected: format!("a field named '{}'", name),
@@ -1672,10 +1705,7 @@ fn eval_product_field(value: &Value, name: &str) -> Result<Value, RuntimeError> 
             }
         });
     match index {
-        Some(i) => fields
-            .get(i)
-            .cloned()
-            .ok_or_else(|| field_oob(name, fields.len())),
+        Some(i) => fields.get(i).ok_or_else(|| field_oob(name, fields.len())),
         None => Err(RuntimeError::TypeError {
             expected: format!("a field named '{}'", name),
             found: describe_value(value),
@@ -4684,6 +4714,42 @@ defn go() -> Int {
     }
 
     #[test]
+    #[ignore = "opt-in timing for nested product reads"]
+    fn measure_nested_field_access() {
+        let mut heap = VirtualHeap::new();
+        let functions = HashMap::new();
+        let read = Expr::Field(
+            Box::new(Expr::Field(
+                Box::new(Expr::Identifier("p".into())),
+                "inner".into(),
+            )),
+            "0".into(),
+        );
+        let mut measure = |width| {
+            let inner = Value::Product {
+                fields: vec![Value::int(42); width],
+                names: None,
+            };
+            let mut bindings = HashMap::from([(
+                "p".into(),
+                Value::named_product(vec![inner], vec!["inner".into()]),
+            )]);
+            let start = std::time::Instant::now();
+            for _ in 0..4096 {
+                assert_eq!(
+                    eval_expr(&read, &mut heap, &mut bindings, &functions)
+                        .unwrap()
+                        .as_i64(),
+                    Some(42)
+                );
+            }
+            eprintln!("nested-field width={width} elapsed={:?}", start.elapsed());
+        };
+        measure(2);
+        measure(128);
+    }
+
+    #[test]
     fn test_field_access_nested_on_binding() {
         let read = Expr::Field(
             Box::new(Expr::Field(
@@ -4706,6 +4772,49 @@ defn go() -> Int {
         );
         let r = eval_expr(&read, &mut heap, &mut bindings, &HashMap::new()).unwrap();
         assert_eq!(r.as_i64(), Some(36));
+    }
+
+    #[test]
+    fn nested_field_access_respects_fuel_and_rebinding() {
+        use crate::interpreter::{ExecutionLimits, fuel_remaining, install_execution_limits};
+        let read = Expr::Field(
+            Box::new(Expr::Field(
+                Box::new(Expr::Identifier("p".into())),
+                "inner".into(),
+            )),
+            "age".into(),
+        );
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        for (steps, names, expected) in [
+            (1, ["age", "other"], None),
+            (2, ["other", "age"], Some(9)),
+            (2, ["age", "other"], Some(7)),
+        ] {
+            let inner = Value::named_product(
+                vec![Value::int(7), Value::int(9)],
+                names.map(String::from).into(),
+            );
+            bindings.insert(
+                "p".into(),
+                Value::named_product(vec![inner], vec!["inner".into()]),
+            );
+            let old = install_execution_limits(Some(ExecutionLimits {
+                fuel_steps: steps,
+                max_call_depth: 4,
+            }));
+            let result = eval_expr(&read, &mut heap, &mut bindings, &HashMap::new());
+            let remaining = fuel_remaining();
+            install_execution_limits(old);
+            assert_eq!(remaining, Some(0));
+            match expected {
+                Some(n) => assert_eq!(result.unwrap().as_i64(), Some(n)),
+                None => assert!(matches!(
+                    result,
+                    Err(RuntimeError::FuelExhausted { limit: 1 })
+                )),
+            }
+        }
     }
 
     #[test]

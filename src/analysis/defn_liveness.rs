@@ -667,12 +667,18 @@ impl<'a> Builder<'a> {
     fn walk_stmt_rest(&mut self, stmt: &'a Statement, queue: &mut Vec<String>) {
         match stmt {
             Statement::Let { expr: Some(e), .. } => self.walk_expr(e, queue),
+            Statement::Open(lhs, rhs) => {
+                self.walk_expr(lhs, queue);
+                self.walk_expr(rhs, queue);
+            }
             Statement::Assign(lhs, rhs) => {
                 self.walk_expr(lhs, queue);
                 self.walk_expr(rhs, queue);
             }
             Statement::Term(Some(e)) | Statement::Tail(e) => self.walk_expr(e, queue),
-            Statement::Check(e) => self.walk_expr(e, queue),
+            Statement::Check(e) | Statement::Wait(e) | Statement::Expect(e) => {
+                self.walk_expr(e, queue)
+            }
             Statement::Guarded(cond, body) => {
                 self.walk_expr(cond, queue);
                 self.walk_stmts(body, queue);
@@ -703,9 +709,29 @@ impl<'a> Builder<'a> {
     }
 
     fn walk_match_arms(&mut self, arms: &'a [crate::ast::StmtMatchArm], queue: &mut Vec<String>) {
-        arms.iter()
-            .flat_map(|arm| arm.body.iter())
-            .for_each(|s| self.walk_stmt(s, queue));
+        for arm in arms {
+            arm.patterns
+                .iter()
+                .for_each(|p| self.walk_pattern(p, queue));
+            self.walk_stmts(&arm.body, queue);
+        }
+    }
+
+    fn walk_pattern(&mut self, pattern: &'a crate::ast::Pattern, queue: &mut Vec<String>) {
+        use crate::ast::Pattern::*;
+        match pattern {
+            Literal(e) => self.walk_expr(e, queue),
+            Range(a, b) | RangeInclusive(a, b) => {
+                self.walk_expr(a, queue);
+                self.walk_expr(b, queue);
+            }
+            EnumVariant(_, children) | Tuple(children) | Multi(children) => {
+                for child in children {
+                    self.walk_pattern(child, queue);
+                }
+            }
+            Wildcard | Binding(_) | TypedBinding(..) => {}
+        }
     }
 
     fn walk_expr(&mut self, expr: &'a Expr, queue: &mut Vec<String>) {
@@ -918,6 +944,7 @@ impl<'a> Builder<'a> {
             Expr::Match(scrutinee, arms) => {
                 self.walk_expr(scrutinee, queue);
                 for arm in arms {
+                    self.walk_pattern(&arm.pattern, queue);
                     if let Some(g) = &arm.guard {
                         self.walk_expr(g, queue);
                     }
@@ -986,7 +1013,10 @@ impl<'a> Builder<'a> {
             | Expr::AddrOf(inner)
             | Expr::Consume(inner)
             | Expr::Await(inner) => self.walk_expr(inner, queue),
-            Expr::PluginIntercept { args, .. } => {
+            Expr::PluginIntercept { args, receiver, .. } => {
+                if let Some(r) = receiver {
+                    self.walk_expr(r, queue);
+                }
                 for a in args {
                     self.walk_expr(a, queue);
                 }
@@ -1107,178 +1137,21 @@ pub(crate) fn collect_binding_fns(pv: &PropertyValue, out: &mut impl Extend<Stri
 /// statement seeding — names only, no body walking: their bodies join the
 /// closure through the worklist when the callee is a defn/txn).
 fn collect_call_names_stmt(stmt: &Statement, out: &mut Vec<String>) {
-    let mut exprs = Vec::new();
-    let mut substmts: Vec<&Statement> = Vec::new();
-    match stmt {
-        Statement::Let { expr: Some(e), .. } => exprs.push(e),
-        Statement::Assign(l, r) => {
-            exprs.push(l);
-            exprs.push(r);
-        }
-        Statement::ArrowAssign { target, value, .. } => {
-            if let Some(t) = target {
-                exprs.push(t);
+    crate::ast::visit::walk_stmts(std::slice::from_ref(stmt), &mut |e| {
+        // 2026-09-16 (Bug F): a UFCS call can target a top-level defn
+        // (`a.f(x)` → `f(a, x)`). Seed that name alongside direct calls.
+        match e {
+            Expr::Call(name, ..)
+            | Expr::MethodCall(_, name, ..)
+            | Expr::Spawn {
+                type_name: name, ..
             }
-            exprs.push(value);
+            | Expr::StructLiteral {
+                type_name: name, ..
+            } => out.push(name.clone()),
+            _ => {}
         }
-        Statement::Term(Some(e))
-        | Statement::Tail(e)
-        | Statement::Check(e)
-        | Statement::Expression(e) => exprs.push(e),
-        Statement::EndProgram(e) => {
-            if let Some(e) = e {
-                exprs.push(e);
-            }
-        }
-        Statement::Guarded(c, body) => {
-            let cond: &Expr = c;
-            let mut found2 = Vec::new();
-            collect_call_names_expr(cond, &mut found2);
-            out.extend(found2);
-            for s in body {
-                collect_call_names_stmt(s, out);
-            }
-        }
-        Statement::Foreach { list, body, .. } => {
-            collect_call_names_expr(list, out);
-            for s in body {
-                collect_call_names_stmt(s, out);
-            }
-        }
-        Statement::Gate(e) | Statement::Rollback(Some(e)) => exprs.push(e),
-        Statement::Block(body)
-        | Statement::Defer(body)
-        | Statement::Mutex(body)
-        | Statement::SyncBlock(body) => substmts.extend(body.iter()),
-        Statement::Match { expr, arms } => {
-            exprs.push(expr);
-            arms.iter()
-                .flat_map(|arm| arm.body.iter())
-                .for_each(|s| substmts.push(s));
-        }
-        Statement::TrgBinding { instance, .. } => exprs.push(instance),
-        _ => {}
-    }
-    for e in exprs {
-        collect_call_names_expr(e, out);
-    }
-    for s in substmts {
-        collect_call_names_stmt(s, out);
-    }
-}
-
-fn collect_call_names_expr(expr: &Expr, out: &mut Vec<String>) {
-    match expr {
-        Expr::Call(name, args, _) => {
-            out.push(name.clone());
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        Expr::MethodCall(recv, name, args, _) => {
-            // 2026-09-16 (Bug F): a UFCS method call targets a top-level defn
-            // (`a.f(x)` → `f(a, x)`); collect the name so the defn is rooted.
-            out.push(name.clone());
-            collect_call_names_expr(recv, out);
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        Expr::Spawn {
-            type_name, args, ..
-        } => {
-            out.push(type_name.clone());
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        Expr::BinaryOp(_, l, r) => {
-            collect_call_names_expr(l, out);
-            collect_call_names_expr(r, out);
-        }
-        Expr::UnaryOp(_, i) => collect_call_names_expr(i, out),
-        Expr::Reflect(receiver, _, _) => collect_call_names_expr(receiver, out),
-        Expr::Field(o, _)
-        | Expr::Deref(o)
-        | Expr::AddrOf(o)
-        | Expr::Consume(o)
-        | Expr::Await(o)
-        | Expr::IsType(o, _)
-        | Expr::Cast(o, _) => collect_call_names_expr(o, out),
-        Expr::Index(o, i) => {
-            collect_call_names_expr(o, out);
-            collect_call_names_expr(i, out);
-        }
-        Expr::Slice {
-            array,
-            start,
-            end,
-            stride,
-            ..
-        } => {
-            collect_call_names_expr(array, out);
-            if let Some(s) = start {
-                collect_call_names_expr(s, out);
-            }
-            if let Some(e) = end {
-                collect_call_names_expr(e, out);
-            }
-            if let Some(s) = stride {
-                collect_call_names_expr(s, out);
-            }
-        }
-        Expr::Range { start, end, .. } => {
-            collect_call_names_expr(start, out);
-            collect_call_names_expr(end, out);
-        }
-        Expr::Block(b) => {
-            for s in b {
-                collect_call_names_stmt(s, out);
-            }
-        }
-        Expr::If(c, t, e) => {
-            collect_call_names_expr(c, out);
-            collect_call_names_expr(t, out);
-            if let Some(e) = e {
-                collect_call_names_expr(e, out);
-            }
-        }
-        Expr::Match(s, arms) => {
-            collect_call_names_expr(s, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_call_names_expr(g, out);
-                }
-                collect_call_names_expr(&arm.body, out);
-            }
-        }
-        Expr::Tuple(es) | Expr::List(es) => {
-            for e in es {
-                collect_call_names_expr(e, out);
-            }
-        }
-        Expr::StructLiteral {
-            type_name,
-            fields,
-            specs,
-        } => {
-            out.push(type_name.clone());
-            for (_, e) in fields.iter().chain(specs.iter()) {
-                collect_call_names_expr(e, out);
-            }
-        }
-        Expr::Lambda(_, body) => collect_call_names_expr(body, out),
-        Expr::Within(a, b) => {
-            collect_call_names_expr(a, out);
-            collect_call_names_expr(b, out);
-        }
-        Expr::PluginIntercept { args, .. } => {
-            for a in args {
-                collect_call_names_expr(a, out);
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 #[cfg(test)]
@@ -1675,7 +1548,7 @@ mod tests {
         assert!(!plan.is_live("unrelated"));
         assert!(!plan.keep_all);
         let mut calls = Vec::new();
-        collect_call_names_expr(&expression, &mut calls);
+        collect_call_names_stmt(&Statement::Expression(expression), &mut calls);
         assert_eq!(calls, ["receiver"]);
     }
 

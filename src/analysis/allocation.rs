@@ -88,10 +88,11 @@ fn arena_reachable_defns(
 // Borrowing intrinsics read/write through the pointer without retaining it.
 // Everything else unknown escapes.
 
-#[derive(Clone)]
-struct EscapeBody {
-    params: Vec<String>,
-    body: Vec<Statement>,
+// 2026-12-22: escape and retention fixed points read the current revision.
+// Borrow through this pass only. Rebuild the index after any body rewrite.
+struct EscapeBody<'a> {
+    params: &'a [(String, Type)],
+    body: &'a [Statement],
 }
 
 // ── Escape/free contradiction (W3′, 2026-12-10) ──────────────────────────
@@ -183,41 +184,21 @@ fn is_borrowed_intrinsic(name: &str) -> bool {
     )
 }
 
-fn collect_escape_bodies(items: &[TopLevel]) -> HashMap<String, EscapeBody> {
+fn collect_escape_bodies(items: &[TopLevel]) -> HashMap<String, EscapeBody<'_>> {
     let mut out = HashMap::new();
     for item in items {
-        match item {
-            TopLevel::Definition(d) => {
-                out.insert(
-                    d.name.clone(),
-                    EscapeBody {
-                        params: d.parameters.iter().map(|(n, _)| n.clone()).collect(),
-                        body: d.body.clone(),
-                    },
-                );
-            }
-            TopLevel::Transaction(t) => {
-                out.insert(
-                    t.name.clone(),
-                    EscapeBody {
-                        params: t.parameters.iter().map(|(n, _)| n.clone()).collect(),
-                        body: t.body.clone(),
-                    },
-                );
-            }
+        let (name, params, body) = match item {
+            TopLevel::Definition(d) => (&d.name, &d.parameters, &d.body),
+            TopLevel::Transaction(t) => (&t.name, &t.parameters, &t.body),
             TopLevel::Export(e) => {
-                if let TopLevel::Definition(d) = e.inner.as_ref() {
-                    out.insert(
-                        d.name.clone(),
-                        EscapeBody {
-                            params: d.parameters.iter().map(|(n, _)| n.clone()).collect(),
-                            body: d.body.clone(),
-                        },
-                    );
-                }
+                let TopLevel::Definition(d) = e.inner.as_ref() else {
+                    continue;
+                };
+                (&d.name, &d.parameters, &d.body)
             }
-            _ => {}
-        }
+            _ => continue,
+        };
+        out.insert(name.clone(), EscapeBody { params, body });
     }
     out
 }
@@ -518,13 +499,13 @@ pub(crate) fn summarize_escapes(items: &[TopLevel]) -> HashMap<String, Vec<bool>
         changed = false;
         for (name, body) in &bodies {
             let mut aliases: HashMap<String, HashSet<usize>> = HashMap::new();
-            for (i, param) in body.params.iter().enumerate() {
+            for (i, (param, _)) in body.params.iter().enumerate() {
                 let mut bits = HashSet::new();
                 bits.insert(i);
                 aliases.insert(param.clone(), bits);
             }
             let mut escaped = HashSet::new();
-            for stmt in &body.body {
+            for stmt in body.body {
                 stmt_aliases(stmt, &mut aliases, &summaries, &state_fields, &mut escaped);
             }
             let mut next = vec![false; body.params.len()];
@@ -1522,6 +1503,25 @@ node entry [beginprogram][true] { Print#(make(16)); endprogram; };
     }
 
     #[test]
+    fn escape_summaries_borrow_current_bodies() {
+        let mut items = parse_program("defn project(x: Int) -> Int { term x; };");
+        let TopLevel::Definition(d) = &mut items[0] else {
+            panic!("expected definition")
+        };
+        let original = d.body.as_ptr();
+        assert_eq!(
+            collect_escape_bodies(&items)["project"].body.as_ptr(),
+            original
+        );
+        assert_eq!(summarize_escapes(&items)["project"], [true]);
+        let TopLevel::Definition(d) = &mut items[0] else {
+            panic!("expected definition")
+        };
+        d.body[0] = Statement::Term(Some(Expr::Decimal(7)));
+        assert_eq!(summarize_escapes(&items)["project"], [false]);
+    }
+
+    #[test]
     fn arrow_assign_propagates_parameter_origin_to_returned_container() {
         let items = parse_program(
             r#"
@@ -2041,17 +2041,17 @@ pub(crate) fn summarize_retains(items: &[TopLevel]) -> HashMap<String, Vec<bool>
 
 /// One body's contribution: which parameters provably reach program state.
 fn retains_of_body(
-    body: &EscapeBody,
+    body: &EscapeBody<'_>,
     retains: &HashMap<String, Vec<bool>>,
     state_fields: &HashSet<String>,
 ) -> Vec<bool> {
     let mut aliases: HashMap<String, HashSet<usize>> = HashMap::new();
-    for (i, param) in body.params.iter().enumerate() {
+    for (i, (param, _)) in body.params.iter().enumerate() {
         aliases.insert(param.clone(), HashSet::from([i]));
     }
     let mut retained: HashSet<usize> = HashSet::new();
     retain_stmts(
-        &body.body,
+        body.body,
         &mut aliases,
         retains,
         state_fields,
