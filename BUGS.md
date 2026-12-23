@@ -13,7 +13,8 @@ initializers now route through the same checked-binding surface as `let` (they
 previously skipped inference entirely), and the compile-time `$` evaluator
 returns a division-by-zero diagnostic instead of panicking on `1 / 0`. The 21
 high-risk IR skeleton pins were refreshed for the new direct emission, and the
-quick and conformance gates cover the migrated sources.
+quick and conformance gates cover the migrated sources; the final full gate
+passed 5,608 tests with 24 skipped.
 
 ## 2026-12-22 — Stored addresses escaped as arena (fixed)
 

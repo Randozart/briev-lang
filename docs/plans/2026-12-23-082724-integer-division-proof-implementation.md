@@ -103,3 +103,15 @@ compile-time expression (`$let x = 1 / 0;`) panicked in `src/macros/eval.rs`.
 Its integer `/` and `%` arms now use `checked_div`/`checked_rem` and return
 actionable compile-time diagnostics for zero or overflow. A unit test covers
 both operators.
+
+## Final verification
+
+- Focused: `float_division_ieee` 8/8 (including const/init rejection and
+  direct-emission checks); `short_circuit_division` 1/1; prover guard-flow
+  8/8; `compile_time_integer_division_zero_is_diagnosed` 1/1.
+- Quick gate after top-level const/init typechecking:
+  `target/gate-results/20261223T105129Z-1a06984055b4/manifest.json` — 4,878
+  passed, 0 failed.
+- Full workspace gate after the `$` evaluator diagnostic fix:
+  `bash scripts/gate.sh full` — 5,608 passed, 0 failed, 24 skipped
+  (839.272 s). The full run has no manifest; its result is recorded here.
