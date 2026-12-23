@@ -33,6 +33,14 @@ BENCH_TIME_CAP=${BENCH_TIME_CAP:-120}
     echo "BENCH_TIME_CAP must be a positive number of seconds" >&2
     exit 1
 }
+# 2026-12-23: exact toolchain flags shared by the builders and per-row records.
+BRIEV_LINK_FLAGS=(
+    -O3 -flto -march=native -ffp-contract=off
+    -fdata-sections -ffunction-sections -Wl,--gc-sections
+)
+C_OPT_FLAGS=(-O3 -march=native)
+C_FP_FLAGS=(-fno-fast-math -ffp-contract=off)
+
 MODE="all"
 SELECTED_BENCH=""
 FUZZ_N=""
@@ -52,7 +60,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ── RESULT COLLECTION ───────────────────────────────────────────
-# Collected as "name|briev|c|ratio|winner|correctness"
+# Collected as "name|briev|c|ratio|winner|correctness|geometry|flags|bsys|csys|bwall|cwall".
 declare -a RESULTS=()
 # 2026-10-17 (suite tolerance): one broken benchmark must never abort the
 # suite (the bridge_glue build failure silently ended every full run from
@@ -71,24 +79,43 @@ build_failed() {
     return 1
 }
 record_result() {
-    case "$6" in
+    local correct="$6"
+    local geometry="${7:-}" flags="${8:-}"
+    local bsys="${9:-}" csys="${10:-}" bwall="${11:-}" cwall="${12:-}"
+    case "$correct" in
         MATCH|PASS) ;;
-        *) build_failed "$1" || record_build_fail "$1: $6" ;;
+        *) build_failed "$1" || record_build_fail "$1: $correct" ;;
     esac
-    RESULTS+=("$1|$2|$3|$4|$5|$6")
+    RESULTS+=("$1|$2|$3|$4|$5|$correct|$geometry|$flags|$bsys|$csys|$bwall|$cwall")
 }
 
 print_summary_table() {
+    local has_metadata=false
     echo ""
     echo "╔═══════════════════════════╦════════════╦════════════╦══════════╦════════╦═══════════╗"
     echo "║ Benchmark                 ║ Briev      ║ C          ║ Ratio    ║ Winner ║ Correct   ║"
     echo "╠═══════════════════════════╬════════════╬════════════╬══════════╬════════╬═══════════╣"
     for entry in "${RESULTS[@]}"; do
-        IFS='|' read -r name briev c ratio winner correct <<< "$entry"
+        IFS='|' read -r name briev c ratio winner correct geometry flags bsys csys bwall cwall <<< "$entry"
         printf "║ %-25s ║ %-10s ║ %-10s ║ %-8s ║ %-6s ║ %-9s ║\n" \
             "$name" "$briev" "$c" "$ratio" "$winner" "$correct"
+        if [[ -n $geometry || -n $flags || -n $bsys ]]; then has_metadata=true; fi
     done
     echo "╚═══════════════════════════╩════════════╩════════════╩══════════╩════════╩═══════════╝"
+    if [[ $has_metadata == true ]]; then
+        echo ""
+        echo "  Row metadata (geometry, flags, mean user/system/wall timing):"
+        for entry in "${RESULTS[@]}"; do
+            IFS='|' read -r name briev c ratio winner correct geometry flags bsys csys bwall cwall <<< "$entry"
+            if [[ -z $geometry && -z $flags && -z $bsys ]]; then continue; fi
+            echo "  $name"
+            if [[ -n $geometry ]]; then echo "    geometry: $geometry"; fi
+            if [[ -n $flags ]]; then echo "    flags: $flags"; fi
+            if [[ -n $bsys ]]; then
+                echo "    timing: Briev user=$briev sys=$bsys wall=$bwall; C user=$c sys=$csys wall=$cwall"
+            fi
+        done
+    fi
 }
 
 # ── TAGS ──────────────────────────────────────────────────────────────
@@ -113,6 +140,13 @@ declare -A BENCH_ENV
 BENCH_ENV[nbody_newton_accel]="BODYCOUNT=2048"
 declare -A BENCH_BOUND
 BENCH_BOUND[nbody_newton_accel]=50000
+# Per-benchmark compile-time normalization budget used by build_bench and the
+# recorded row flags.
+declare -A BENCH_BUDGET
+BENCH_BUDGET[nbody_newton]=2048
+BENCH_BUDGET[nbody_newton_accel]=2048
+BENCH_BUDGET[nbody_sqrt]=2048
+BENCH_BUDGET[nbody_sqrt_idio]=2048
 TAG[iir_filter]=optimizer
 TAG[precompute_sum]=optimizer
 TAG[const_heavy]=optimizer
@@ -285,13 +319,7 @@ build_bench() {
         return 0
     fi
 
-    local budget=256
-    case "$name" in
-        nbody_newton) budget=2048 ;;
-        nbody_newton_accel) budget=2048 ;;
-        nbody_sqrt)   budget=2048 ;;
-        nbody_sqrt_idio) budget=2048 ;;
-    esac
+    local budget=${BENCH_BUDGET[$name]:-256}
 
     # 2026-07-10: Set BOUND so getenv_int# at module init evaluates correctly.
     # Without this, benchmarks using getenv_int#("BOUND") get N=0 and all loops
@@ -327,8 +355,7 @@ build_bench() {
         # 2026-07-26: One-step link with briev_rt.c (no pre-compiled .o files).
         # This avoids duplicate symbol conflicts between FFI cache objects
         # and the harness's separate briev_rt.o.
-        clang -O3 -flto -march=native -ffp-contract=off -fdata-sections -ffunction-sections \
-            -Wl,--gc-sections "benchmarks/${name}.ll" "lib/runtime/briev_rt.c" \
+        clang "${BRIEV_LINK_FLAGS[@]}" "benchmarks/${name}.ll" "lib/runtime/briev_rt.c" \
             -o "$bin" -lm 2>&1 \
             || return 1
     fi
@@ -368,8 +395,7 @@ build_derive_bench() {
 
     local bin="benchmarks/${name}_mcmc"
     if [ -f "benchmarks/${name}.ll" ]; then
-        clang -O3 -flto -march=native -ffp-contract=off -fdata-sections -ffunction-sections \
-            -Wl,--gc-sections "benchmarks/${name}.ll" "lib/runtime/briev_rt.c" \
+        clang "${BRIEV_LINK_FLAGS[@]}" "benchmarks/${name}.ll" "lib/runtime/briev_rt.c" \
             -o "$bin" -lm 2>&1 | sed 's/^/    /'
     fi
 
@@ -410,7 +436,7 @@ build_c() {
     # 2026-12-22: split optional flags once without expanding filename globs.
     local -a flags=()
     read -r -a flags <<< "${extra_flags:-}"
-    if ! clang -O3 -march=native -o "benchmarks/${name}_c" "$src" "${flags[@]}" -fno-fast-math -ffp-contract=off -lm 2>&1; then
+    if ! clang "${C_OPT_FLAGS[@]}" -o "benchmarks/${name}_c" "$src" "${flags[@]}" "${C_FP_FLAGS[@]}" -lm 2>&1; then
         return 1
     fi
     echo "  C binary ready."
@@ -429,11 +455,21 @@ cat > "$work/timer.c" << 'CEOF'
 #include <stdio.h>
 #include <sys/wait.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 
-// 2026-07-21: wait4 measures child user CPU only, excluding parent
-// fork/wait. The warmup preheats the dynamic linker and cache.
-static int run(char **argv, struct rusage *usage) {
+// 2026-07-21: wait4 excludes parent fork/wait CPU. The warmup preheats the
+// dynamic linker and cache.
+// 2026-12-23: report user CPU (the comparison metric), system CPU, and
+// monotonic wall time so page-fault/IO cost and scheduling are visible.
+static double seconds_between(const struct timespec *start, const struct timespec *end) {
+    return (double)(end->tv_sec - start->tv_sec)
+        + (double)(end->tv_nsec - start->tv_nsec) / 1e9;
+}
+
+static int run(char **argv, struct rusage *usage, double *wall) {
+    struct timespec begin, end;
+    if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) { perror("clock_gettime"); return 1; }
     pid_t pid = fork();
     if (pid < 0) { perror("fork"); return 1; }
     if (pid == 0) {
@@ -445,6 +481,8 @@ static int run(char **argv, struct rusage *usage) {
     pid_t result;
     do { result = wait4(pid, &status, 0, usage); } while (result < 0 && errno == EINTR);
     if (result != pid) { perror("wait4"); return 1; }
+    if (clock_gettime(CLOCK_MONOTONIC, &end) != 0) { perror("clock_gettime"); return 1; }
+    *wall = seconds_between(&begin, &end);
     if (WIFSIGNALED(status)) {
         fprintf(stderr, "%s died from signal %d\n", argv[0], WTERMSIG(status));
         return 1;
@@ -455,9 +493,13 @@ static int run(char **argv, struct rusage *usage) {
 int main(int argc, char **argv) {
     if (argc < 2) return 1;
     struct rusage usage;
-    if (run(argv + 1, &usage)) { fputs("warmup failed\n", stderr); return 1; }
-    if (run(argv + 1, &usage)) { fputs("measurement failed\n", stderr); return 1; }
-    printf("%.6f\n", usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6);
+    double wall = 0;
+    if (run(argv + 1, &usage, &wall)) { fputs("warmup failed\n", stderr); return 1; }
+    if (run(argv + 1, &usage, &wall)) { fputs("measurement failed\n", stderr); return 1; }
+    printf("%.6f %.6f %.6f\n",
+        usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6,
+        usage.ru_stime.tv_sec + usage.ru_stime.tv_usec / 1e6,
+        wall);
     return 0;
 }
 CEOF
@@ -510,6 +552,27 @@ is_precompute_ok() {
 declare -A BRIEV_CROSS_REF
 BRIEV_CROSS_REF["queue_drain_idio"]="queue_drain_sym"
 
+# Describe the effective run geometry and the exact build/link flags for each
+# result row. Geometry includes values that override BOUND or scale the work.
+benchmark_geometry() {
+    local name=$1 bound=$2
+    local geometry="BOUND=$bound"
+    if [[ -n ${BENCH_ENV[$name]:-} ]]; then geometry+=" ENV=[${BENCH_ENV[$name]}]"; fi
+    geometry+=" REPS=${BENCH_REPS:-5} CAP=${BENCH_TIME_CAP}s"
+    if [[ -n ${BRIEV_CROSS_REF[$name]:-} ]]; then geometry+=" C_REF=${BRIEV_CROSS_REF[$name]}"; fi
+    printf '%s' "$geometry"
+}
+
+benchmark_flags() {
+    local name=$1
+    local budget=${BENCH_BUDGET[$name]:-256}
+    local cflags="${C_OPT_FLAGS[*]}"
+    if [[ -n ${extra_flags:-} ]]; then cflags+=" ${extra_flags}"; fi
+    cflags+=" ${C_FP_FLAGS[*]} -lm"
+    printf 'Briev[optimize-budget=%s, link=%s -lm]; C[%s]' \
+        "$budget" "${BRIEV_LINK_FLAGS[*]}" "$cflags"
+}
+
 # ── CORRECTNESS CHECK ────────────────────────────────────────────────
 
 LAST_CORRECTNESS=""
@@ -548,58 +611,79 @@ telemetry_only() {
 }
 
 time_sample() {
-    local name=$1 bound=$2 bin=$3 side=$4 elapsed
-    elapsed=$(env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "$BENCH_TIME_CAP" "$TIMER_BIN" "$bin" 2>"$work/err") || {
+    local name=$1 bound=$2 bin=$3 side=$4 sample
+    sample=$(env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "$BENCH_TIME_CAP" "$TIMER_BIN" "$bin" 2>"$work/err") || {
         head -c 200 "$work/err" >&2
         return 1
     }
     if [[ $side == C && -s "$work/err" ]]; then return 1; fi
     telemetry_only "$work/err" || return 1
-    [[ $elapsed =~ ^[0-9]+[.][0-9]+$ ]] || return 1
-    echo "$elapsed"
+    [[ $sample =~ ^[0-9]+[.][0-9]{6}[[:space:]]+[0-9]+[.][0-9]{6}[[:space:]]+[0-9]+[.][0-9]{6}$ ]] || return 1
+    echo "$sample"
 }
 
 run_pair() {
     local name=$1 bin=$2 ref=$3 label=$4 bound=$5
     local reps=${BENCH_REPS:-5} cap=$BENCH_TIME_CAP
+    local geometry flags
+    geometry=$(benchmark_geometry "$name" "$bound")
+    flags=$(benchmark_flags "$name")
     if ! check_pair "$name" "$bin" "$ref" 5 10 ||
        ! check_pair "$name" "$bin" "$ref" "$bound" "$cap"; then
         echo "  correctness: $LAST_CORRECTNESS"
-        record_result "$name" "" "" "" "" "$LAST_CORRECTNESS"
+        record_result "$name" "" "" "" "" "$LAST_CORRECTNESS" "$geometry" "$flags"
         return
     fi
     if [[ $label == precomputed ]]; then
-        record_result "$name" precomputed "" "" "" MATCH
+        record_result "$name" precomputed "" "" "" MATCH "$geometry" "$flags"
         return
     fi
     if [[ $CORRECTNESS_ONLY == true ]]; then
-        record_result "$name" "" "" "" "" MATCH
+        record_result "$name" "" "" "" "" MATCH "$geometry" "$flags"
         return
     fi
-    local i bt ct sum=0 csum=0
+    local briev_samples="$work/briev.samples" c_samples="$work/c.samples"
+    : > "$briev_samples"
+    : > "$c_samples"
+    local i sample
     for ((i=0;i<reps;i++)); do
-        if ! bt=$(time_sample "$name" "$bound" "$bin" "$label") ||
-           ! ct=$(time_sample "$name" "$bound" "$ref" C); then
+        if ! sample=$(time_sample "$name" "$bound" "$bin" "$label"); then
             echo "  timing failed at BOUND=$bound, pair $((i+1))"
-            record_result "$name" "" "" "" "" FAIL
+            record_result "$name" "" "" "" "" FAIL "$geometry" "$flags"
             return
         fi
-        sum=$(bc <<<"$sum + $bt")
-        csum=$(bc <<<"$csum + $ct")
+        printf '%s\n' "$sample" >> "$briev_samples"
+        if ! sample=$(time_sample "$name" "$bound" "$ref" C); then
+            echo "  timing failed at BOUND=$bound, pair $((i+1))"
+            record_result "$name" "" "" "" "" FAIL "$geometry" "$flags"
+            return
+        fi
+        printf '%s\n' "$sample" >> "$c_samples"
     done
-    local avg cavg ratio winner
-    avg=$(bc <<<"scale=6; $sum / $reps")
-    cavg=$(bc <<<"scale=6; $csum / $reps")
-    if (( $(bc <<<"$sum == 0 || $csum == 0") )); then
-        record_result "$name" "${avg}s" "${cavg}s" N/A "" UNRESOLVED
+    local stats b_u b_s b_w c_u c_s c_w ratio winner status
+    if ! stats=$(python3 benchmarks/bench_stats.py "$briev_samples" "$c_samples" "$label"); then
+        echo "  timing statistics failed at BOUND=$bound"
+        record_result "$name" "" "" "" "" FAIL "$geometry" "$flags"
         return
     fi
-    ratio=$(bc <<<"scale=4; $sum / $csum")
-    winner="~tie"
-    if (( $(bc <<<"$sum < $csum") )); then winner=$label; fi
-    if (( $(bc <<<"$sum > $csum") )); then winner=C; fi
-    echo "  $label: ${avg}s  C: ${cavg}s  Ratio: ${ratio}x"
-    record_result "$name" "${avg}s" "${cavg}s" "${ratio}x" "$winner" MATCH
+    IFS=$'\t' read -r b_u b_s b_w c_u c_s c_w ratio winner status <<< "$stats"
+    if [[ $status == UNRESOLVED ]]; then
+        echo "  $label: ${b_u}s user, ${b_s}s sys, ${b_w}s wall"
+        echo "  C:     ${c_u}s user, ${c_s}s sys, ${c_w}s wall"
+        echo "  Ratio: unresolved (zero user CPU on at least one side)"
+        echo "  Geometry: $geometry"
+        echo "  Flags: $flags"
+        record_result "$name" "${b_u}s" "${c_u}s" N/A "" UNRESOLVED "$geometry" "$flags" \
+            "${b_s}s" "${c_s}s" "${b_w}s" "${c_w}s"
+        return
+    fi
+    echo "  $label: ${b_u}s user, ${b_s}s sys, ${b_w}s wall"
+    echo "  C:     ${c_u}s user, ${c_s}s sys, ${c_w}s wall"
+    echo "  Ratio: ${ratio}x  →  ${winner} wins"
+    echo "  Geometry: $geometry"
+    echo "  Flags: $flags"
+    record_result "$name" "${b_u}s" "${c_u}s" "${ratio}x" "$winner" MATCH "$geometry" "$flags" \
+        "${b_s}s" "${c_s}s" "${b_w}s" "${c_w}s"
 }
 
 # ── BENCHMARK RUNNER ─────────────────────────────────────────────────
@@ -845,9 +929,11 @@ echo ""
 echo "================================================"
 echo "  SUMMARY"
 echo "================================================"
-echo "  ${BENCH_REPS:-5} samples per timed benchmark, mean child user CPU via wait4."
-echo "  Default BOUND=${BOUND:-50000000}, validated per row."
-echo "  C reference: -O3 -march=native -ffp-contract=off."
+echo "  ${BENCH_REPS:-5} samples per timed benchmark; mean child user/system CPU via wait4"
+echo "  and monotonic wall time. Ratios use user CPU; zero user time is UNRESOLVED."
+echo "  Default BOUND=${BOUND:-50000000}; effective bound/env/reps/cap and flags are per row."
+echo "  C reference: ${C_OPT_FLAGS[*]} ${C_FP_FLAGS[*]} -lm."
+echo "  Briev link: ${BRIEV_LINK_FLAGS[*]} -lm."
 echo "  Tags: runtime=FFI in hot loop, optimizer=precompute_ok."
 echo "================================================"
 

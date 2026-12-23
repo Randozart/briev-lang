@@ -38,15 +38,19 @@ def close_decimal(a, b):
 def compare(left, right):
     # 2026-07-03: vectorized f32 association can differ slightly. Only
     # all-decimal streams qualify, even when the nondecimal lines agree.
+    # 2026-12-23: two empty streams are not equal evidence -- a crashing
+    # benchmark must not satisfy correctness by printing nothing on both sides.
     exact = numeric = True
+    saw_output = False
     for a, b in zip_longest(lines(left), lines(right)):
         if a is None or b is None:
             return False
+        saw_output = True
         exact &= a == b
         numeric = numeric and close_decimal(a, b)
         if not (exact or numeric):
             return False
-    return True
+    return saw_output
 
 
 if __name__ == "__main__":

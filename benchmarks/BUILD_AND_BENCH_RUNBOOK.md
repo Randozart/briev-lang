@@ -47,6 +47,11 @@ intentional alternate baseline requires `ALLOW_BASELINE_MISMATCH=1`.
 
 ## Policy
 
+- Each timed row reports mean child user/system CPU and wall time; the
+  Briev/C ratio and winner use user CPU. A zero user mean is `UNRESOLVED`
+  (no ratio or winner). Per-row metadata records the effective `BOUND`,
+  benchmark environment, repetitions, timeout cap, cross-reference, and
+  exact Briev/C flags.
 - If a benchmark fails correctness: **stop and fix** — the compiler is producing wrong output.
 - If a benchmark is slower: **do not revert** — discuss the best codegen for that pattern.
   The DAG analysis and Memory by Proof system should inform the correct strategy.

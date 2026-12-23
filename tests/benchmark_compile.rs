@@ -206,7 +206,7 @@ fn the_harness_caps_every_timed_run() {
         .expect("the harness must be readable");
     let build = regex::Regex::new(r#"^gcc\s+\S+\s+-o\s+"\$TIMER_BIN"\s+"[^"]+"$"#).unwrap();
     let timed = regex::Regex::new(
-        r#"^elapsed=\$\(env .+ BOUND="\$bound" timeout -k [1-9][0-9]* "\$BENCH_TIME_CAP" "\$TIMER_BIN" "\$bin" 2>"[^"]+"\) \|\| \{$"#,
+        r#"^sample=\$\(env .+ BOUND="\$bound" timeout -k [1-9][0-9]* "\$BENCH_TIME_CAP" "\$TIMER_BIN" "\$bin" 2>"[^"]+"\) \|\| \{$"#,
     )
     .unwrap();
     let mut builds = 0;
