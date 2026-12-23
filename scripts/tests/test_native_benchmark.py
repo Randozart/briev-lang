@@ -129,7 +129,7 @@ class NativeBenchmark(unittest.TestCase):
         )
 
     def test_periodic_smoke_may_be_empty_but_timed_output_must_not(self):
-        body = "if ((BOUND>5)); then echo ok; fi"
+        body = "i=0; while ((i<20000)); do ((i++)); done; if ((BOUND>5)); then echo ok; fi"
         result = self.run_pair(body, body, timed=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("║ MATCH", result.stdout)
