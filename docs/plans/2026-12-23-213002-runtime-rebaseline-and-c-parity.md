@@ -266,3 +266,54 @@ results record.
   observability and symmetric reclamation) and quarantine/classify
   `queue_drain_idio` rather than treating its counter ratio as C parity. No
   C weakening or user strategy keywords. Verify outputs at small bounds first.
+
+
+## Implementation and final verification (2026-12-24)
+
+Implemented by DeepSeek v4.1 Flash subagents and integrated/verified by root:
+
+- **WP-A (compiler):** `9ca632aa9` — AST/HIR reclamation now models generic
+  member methods and member transactions, exposes per-tuple non-escape
+  placement, and HIR/LLVM tuple materialization uses a frame `alloca` for
+  proven sites (heap/region allocation stays the default). Direct linked-IR
+  control: `hash_ops_idio` hot loop uses `alloca i8, i64 32, align 8`, no
+  tuple `malloc`; at BOUND=5,000,000 with one harness sample the Briev output
+  matched C, `0.084021s` vs `0.085129s` (0.9869x). The C reference still has
+  the documented 2N/char vs N/i64 mismatch, so this is not a final C-parity
+  claim.
+- **WP-B (harness):** `29aa326ec` + `56cb1684a` + `cc122a447` — replaced `bc`
+  boolean checks with `benchmarks/bench_stats.py` (zero user time is
+  `UNRESOLVED`), rejects empty/blank output at timed bounds while allowing
+  only the BOUND=5 smoke check to be empty, records user/system/wall timing,
+  effective geometry and exact flags, and runs `queue_drain_idio` native-only
+  with no C ratio.
+- **WP-C (workloads):** `a9a8fcdd9` — `arena_bump` checksums initialized
+  backing slots on both sides; `linked_list` traverses/checksums and reclaims
+  symmetrically; `stack_push_pop` observes popped values; `queue_drain_idio`
+  is explicitly quarantined from C-parity timing.
+- **Integration:** `631c18bad` strips the owned `_start` in the foreach
+  destructure plain-clang test and refreshes the nested-dominance skeleton;
+  `d446e8cee` lowers the width-literal budget `emit_expr.rs` 417 -> 416.
+
+Post-fix validation (single sample at BOUND=5,000,000 for the changed rows,
+provisional, not the formal 50M baseline): `arena_bump` 0.049925s vs C
+0.020655s (2.417x C), `linked_list` 0.403609s vs C 0.202887s (1.989x C),
+`stack_push_pop` 0.008586s vs C 0.006652s (1.291x C), `queue_drain_idio`
+native-only 0.024470s PASS with no ratio. The arena C reference now retains
+real stores/checksum work, so the earlier bogus 6.9x ratio is gone.
+
+Final gates: `bash scripts/gate.sh quick` pass (4901/4901,
+manifest `20261223T230421Z-3eca933b8829`); complementary conformance
+selection 1 passed; Python harness tests 89 passed; `cargo fmt --all --
+--check` clean; `bash scripts/gate.sh full` 5641 passed, 24 skipped.
+
+### Remaining work after this leg
+
+- Re-run the full runtime suite on the new host/current tip with the repaired
+  workloads and harness (the old 42-row table is now partly superseded).
+- Resolve the remaining benchmark-validity audit items: `global_lifetime`
+  reclamation observation, `ring_buffer` single-producer coverage,
+  `deep_recursion`/`series_converge`/`bit_clear` timing, `nbody_newton_accel`
+  geometry/output, `hash_ops_idio` matched-capacity C reference, and
+  `bridge_multi` clean-checkout dependency/mismatch exit behavior.
+- Continue compilation/test speed and HIR-authority work from the roadmap.

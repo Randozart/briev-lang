@@ -122,3 +122,13 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-23T18:46:52+01:00 | c47b5225b-dirty | gate:quick | pass | 4893/4893 tests, runner=nextest | target/gate-results/20261223T173827Z-30566a9bc50a/manifest.json |
 | 2026-12-23T21:49:25+01:00 | 66e988357 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
 | 2026-12-23T21:51:28+01:00 | 66e988357-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-23T22:23:06+01:00 | a30a38a2e-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-23T22:23:07+01:00 | a30a38a2e-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-23T22:23:08+01:00 | a30a38a2e-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |
+| 2026-12-23T22:33:00+01:00 | a9a8fcdd9-dirty | gate:quick | fail | 0/4893 tests, runner=nextest | target/gate-results/20261223T213145Z-0374db3de40b/manifest.json |
+| 2026-12-23T23:17:51+01:00 | 29aa326ec-dirty | gate:quick | fail | 4573/4901 tests, runner=nextest | target/gate-results/20261223T221450Z-87adea4df0b5/manifest.json |
+| 2026-12-23T23:44:08+01:00 | 9ca632aa9-dirty | gate:quick | fail | 4806/4901 tests, runner=nextest | target/gate-results/20261223T224013Z-62f90522c9f3/manifest.json |
+| 2026-12-23T23:48:57+01:00 | 9ca632aa9-dirty | gate:quick | fail | 4806/4901 tests, runner=nextest | target/gate-results/20261223T224512Z-256a645020b0/manifest.json |
+| 2026-12-23T23:54:33+01:00 | 9ca632aa9-dirty | gate:quick | pass | 4901/4901 tests, runner=nextest | target/gate-results/20261223T225048Z-26c9847db1b4/manifest.json |
+| 2026-12-24T00:03:30+01:00 | 631c18bad-dirty | gate:quick | fail | 4806/4901 tests, runner=nextest | target/gate-results/20261223T225918Z-05c5a7239d77/manifest.json |
+| 2026-12-24T00:08:05+01:00 | cc122a447-dirty | gate:quick | pass | 4901/4901 tests, runner=nextest | target/gate-results/20261223T230421Z-3eca933b8829/manifest.json |

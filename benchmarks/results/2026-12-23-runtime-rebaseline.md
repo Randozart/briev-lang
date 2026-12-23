@@ -146,3 +146,24 @@ C-parity target:
 These are benchmark-infrastructure findings, not language decisions. The
 `hash_ops_idio` tuple-allocation fix remains a valid general compiler target;
 the invalid/mismatched comparators are queued for repair/quarantine.
+
+
+## Post-fix smoke validation (2026-12-24, provisional)
+
+Single-sample harness checks at BOUND=5,000,000 after the benchmark-validity
+and tuple-placement changes (not the formal 50M baseline; use only to confirm
+the repaired workloads ran and matched):
+
+| Benchmark | Briev | C | Ratio | Correct |
+| --- | ---: | ---: | ---: | --- |
+| hash_ops_idio | 0.084021s | 0.085129s | 0.9869x | MATCH |
+| arena_bump | 0.049925s | 0.020655s | 2.4170x | MATCH |
+| linked_list | 0.403609s | 0.202887s | 1.9893x | MATCH |
+| stack_push_pop | 0.008586s | 0.006652s | 1.2907x | MATCH |
+| queue_drain_idio | 0.024470s | n/a (native-only) | N/A | PASS |
+
+`hash_ops_idio`'s C reference still uses capacity 2N and byte occupancy while
+the Briev stdlib uses capacity N and i64 occupancy; a matched-capacity
+diagnostic remains required before claiming C parity. `arena_bump`'s C
+reference now performs real stores/checksum work, so its old 6.90x ratio was
+invalid and the repaired ratio is C-favored.

@@ -137,3 +137,16 @@ per-iteration heap call and whether output is identical.
   complexity findings in large untouched functions (for example
   `expression_composite` and `graph::solve`). The new/changed helper functions
   were kept within the local parameter/complexity limits.
+
+
+## Final integration verification (2026-12-24)
+
+- `631c18bad` fixed the foreach-destructure standalone link (strip owned
+  `_start` when the optimization makes the module libc-free) and refreshed
+  `tests/tier1/nested_local_dominance.ir.skeleton` for the proven frame alloca
+  and matching main region entry/leave.
+- `d446e8cee` lowered the width-literal ratchet for `emit_expr.rs` from 417 to
+  416 after the unified materialization removed one literal.
+- Final gates: `bash scripts/gate.sh quick` pass (4901/4901), conformance
+  selection 1 passed, `bash scripts/gate.sh full` 5641 passed / 24 skipped,
+  `cargo fmt --all -- --check` clean, Python harness tests 89 passed.

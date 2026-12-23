@@ -95,3 +95,14 @@ No benchmark names, language syntax, strategy keywords, or C flags are changed.
   `benchmarks/intel_ptl/harness.py` complexity findings. Full workspace gates
   were left to integration because the shared tree contained concurrent harness
   edits.
+
+
+## Integration follow-up (2026-12-24)
+
+- `56cb1684a` completes the harness side of the `queue_drain_idio`
+  quarantine: native-only build path, no C reference build, no ratio/winner;
+  the row reports Briev timing and `PASS`.
+- Post-fix single-sample BOUND=5,000,000 harness checks matched outputs for
+  `arena_bump`, `linked_list`, and `stack_push_pop`; the repaired arena C
+  reference now retains the allocated stores and checksum work. Final full
+  gate: 5641 passed / 24 skipped.

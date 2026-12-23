@@ -60,3 +60,14 @@ Record actual outcomes, affected contracts/docs, commits and evidence links as w
   behavior controls for the changed harness.
 
 - 2026-12-23T22:34:53+01:00 — Implemented the harness-validity fixes: compare_output.py rejects streams with no non-empty output; new bench_stats.py aggregates user/system/wall timer samples with decimal arithmetic and classifies zero-resolution user time as UNRESOLVED; build_and_bench.sh records effective bound/env/reps/cap/C-ref and exact Briev/C flags per row, reports all three clocks, and removes bc from decisions. Verification: benchmark harness controls 9/9 pass; full scripts unittest discovery 87/87 pass; benchmark_compile targeted cap test passed; actual temp-worktree ring_buffer run produced all three clocks plus geometry/flags; forced-zero timer control produced UNRESOLVED with no winner and exit 1. bash -n and ruff passed; Praetor target benchmarks reported no findings in the new file (11 pre-existing findings remain in rbv_ir_check.py and intel_ptl/harness.py). scripts/gate.sh quick was attempted and blocked before its library suite by a concurrent uncommitted WP-A compile error at src/hir/reclamation/graph.rs:304 (NodeSet::extend); failure is unrelated to these files.
+
+
+## Integration follow-up (2026-12-24)
+
+- `56cb1684a` adds a smoke-only `--allow-empty` path for BOUND=5 while keeping
+  the timed bound strict, and makes `queue_drain_idio` native-only (no C build
+  or ratio). `cc122a447` gives the periodic smoke/timed test a real CPU busy
+  loop so its timed row cannot become UNRESOLVED.
+- Final gates: Python harness controls 89/89, `benchmark_compile` 3/3,
+  `bash scripts/gate.sh quick` 4901/4901, `bash scripts/gate.sh full` 5641
+  passed / 24 skipped.
