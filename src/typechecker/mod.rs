@@ -704,6 +704,9 @@ impl<'a> TypecheckContext<'a> {
     /// is not in the typechecker's fresh universe). 2026-08-03: protocol
     /// membership, never type-name matching.
     fn operand_implements_protocol(&self, operand: &Type, hw: &str) -> bool {
+        if let Type::Constrained(base, _) = operand {
+            return self.operand_implements_protocol(base, hw);
+        }
         // Universe membership (registered primordials + registered types).
         // 2026-08-15 (fundamentals): property keys are `Cast.<Cat>` — strip a
         // `#` from the hashword so `Int` matches `Cast.Int`.
@@ -4480,6 +4483,50 @@ fn shift_count_error(kind: &BinaryOpKind, width: u64, count: &str) -> TypeError 
     }
 }
 
+/// SPEC §2.4 (2026-12-23): integer `/` and `%` require a nonzero divisor
+/// proven on every path where the operation executes. A mixed numeric
+/// operation with a Float operand lowers as float division and keeps IEEE
+/// semantics. The proof uses the same dominating facts, constants and guards
+/// as every other frontend obligation.
+fn require_proven_nonzero_integer_divisor(
+    kind: &BinaryOpKind,
+    rhs: &Expr,
+    lhs_ty: &Type,
+    rhs_ty: &Type,
+    ctx: &TypecheckContext,
+) -> Result<(), TypeError> {
+    if !matches!(kind, BinaryOpKind::Div | BinaryOpKind::Mod) {
+        return Ok(());
+    }
+    // Mixed numeric operations with a Float operand lower as float division.
+    // A declared user `op` has its own semantics and is elaborated to a call;
+    // only the protocol integer operator takes this proof obligation.
+    if ctx.operand_implements_protocol(lhs_ty, "Float")
+        || ctx.operand_implements_protocol(rhs_ty, "Float")
+    {
+        return Ok(());
+    }
+    if !matches!(
+        ctx.resolve_binary_op_binding(kind, lhs_ty, rhs_ty),
+        Some(crate::ast::OpBinding::Intrinsic(_))
+    ) {
+        return Ok(());
+    }
+    let nonzero = Expr::BinaryOp(
+        BinaryOpKind::Neq,
+        Box::new(rhs.clone()),
+        Box::new(Expr::Decimal(0)),
+    );
+    if prove_with_constants(&nonzero, ctx) == crate::proof_engine::callgate::Verdict::Proven {
+        return Ok(());
+    }
+    Err(TypeError::UnprovenIntegerDivision {
+        operation: format!("{}", kind),
+        divisor: format!("{}", rhs),
+        literal_zero: matches!(rhs, Expr::Decimal(0)),
+    })
+}
+
 /// Infer the type of a binary operation.
 fn infer_binary_op(
     kind: &BinaryOpKind,
@@ -4513,7 +4560,24 @@ fn infer_binary_op(
         }
     }
     let lhs_ty = infer_type_only(lhs, ctx)?;
-    let rhs_ty = infer_type_only(rhs, ctx)?;
+    // 2026-12-23 (SPEC §2.4 proof obligation): `&&` and `||` short-circuit, so
+    // the right operand can use facts established by the left one. This is
+    // what lets `when e != 0 && n / e > 0` and `e == 0 || n / e > 0` prove
+    // their divisor without changing the runtime lowering.
+    let rhs_ty = if matches!(kind, BinaryOpKind::And | BinaryOpKind::Or) {
+        let base = ctx.known_facts.len();
+        let extra = if matches!(kind, BinaryOpKind::And) {
+            crate::proof_engine::callgate::facts_of(lhs)
+        } else {
+            crate::proof_engine::callgate::fallthrough_facts(lhs)
+        };
+        ctx.known_facts.extend(extra);
+        let inferred = infer_type_only(rhs, ctx);
+        ctx.known_facts.truncate(base);
+        inferred?
+    } else {
+        infer_type_only(rhs, ctx)?
+    };
     // 2026-11-09: aliases compare as their canonical format (Float16 == Half).
     let lhs_ty = ctx.canonical_alias(&lhs_ty);
     let rhs_ty = ctx.canonical_alias(&rhs_ty);
@@ -4525,26 +4589,6 @@ fn infer_binary_op(
     // `<<`, sign fill for `>>`), so no program is ever UB.
     if matches!(kind, BinaryOpKind::Shl | BinaryOpKind::Shr) {
         check_shift_count(kind, &lhs_ty, &rhs_ty, rhs, ctx)?;
-    }
-
-    // SPEC 2.4 (2026-12-13): an INTEGER divisor of literal zero has no defined
-    // quotient, and LLVM's `sdiv … 0` is poison rather than a trap — the
-    // optimiser is free to delete the division (measured: a program computing
-    // `1 / 0` exited 0 having printed one junk byte). A runtime guard cannot
-    // recover a constant, so the program is rejected here. Float division by
-    // zero is IEEE and stays legal; the LHS test keeps that case away from this
-    // diagnostic.
-    if matches!(kind, BinaryOpKind::Div | BinaryOpKind::Mod)
-        && matches!(rhs, Expr::Decimal(0))
-        && ctx.operand_implements_protocol(&lhs_ty, "Int")
-    {
-        return Err(TypeError::InvalidOperation {
-            operation: format!("'{}'", kind),
-            type_name: "the divisor is the literal 0 — integer division by zero \
-                        has no defined quotient. Guard the divisor, or make it a \
-                        float: float / 0 is ±inf (IEEE)"
-                .to_string(),
-        });
     }
 
     // Check type compatibility
@@ -4628,6 +4672,10 @@ fn infer_binary_op(
             });
         }
     }
+
+    // SPEC 2.4 (2026-12-23): a well-typed integer `/` or `%` carries a
+    // nonzero-divisor proof obligation. Float operations keep IEEE semantics.
+    require_proven_nonzero_integer_divisor(kind, rhs, &lhs_ty, &rhs_ty, ctx)?;
 
     Ok(result_ty)
 }
@@ -9625,6 +9673,46 @@ fn check_top_level<'a>(
         TopLevel::Statement(stmt) => {
             if let Statement::Let { .. } = stmt.as_ref() {
                 return infer_statement(stmt, &mut ctx);
+            }
+            Ok(())
+        }
+        // 2026-12-23: route `const` and `init` payloads through the same
+        // checked-binding machinery as `let`. Without these arms their
+        // initializers skipped inference entirely, so type errors and the
+        // integer-divisor proof obligation could not reach them.
+        TopLevel::Constant(c) => {
+            let binding = Statement::Let {
+                name: c.name.clone(),
+                names: vec![c.name.clone()],
+                ty: Some(c.ty.clone()),
+                expr: Some(c.expr.clone()),
+                modifiers: Vec::new(),
+            };
+            infer_statement(&binding, &mut ctx)
+        }
+        TopLevel::Init(init) => {
+            if let Some(value) = &init.value {
+                // The seeding expression is the one legal initialization of
+                // this name; the generic `let` check would see the name in
+                // `init_names` and reject it as a shadow. Lift only that
+                // protection for the duration of the initializer check.
+                let was_init = ctx.init_names.remove(&init.name);
+                let binding = Statement::Let {
+                    name: init.name.clone(),
+                    names: vec![init.name.clone()],
+                    ty: Some(init.ty.clone()),
+                    expr: Some(value.clone()),
+                    modifiers: Vec::new(),
+                };
+                let checked = infer_statement(&binding, &mut ctx);
+                if was_init {
+                    ctx.init_names.insert(init.name.clone());
+                }
+                checked?;
+            }
+            ctx.current_output_type = Some(init.ty.clone());
+            for stmt in &init.body {
+                infer_statement(stmt, &mut ctx)?;
             }
             Ok(())
         }
@@ -15228,6 +15316,7 @@ obj MiniMap {
         count = 0;
     };
     txn insert(p: Pair) [count < cap][count <= cap] {
+        when cap <= 0 { trap; };
         let h: Int = (p.key as Int) % cap;
         keys[h] = p.key;
         vals[h] = p.val;
@@ -15235,10 +15324,12 @@ obj MiniMap {
         count = count + 1;
     };
     defn get(key: Int) -> Int [count > 0][count >= 0] {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         term vals[h];
     };
     defn contains(key: Int) -> Bool {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         term occupied[h] == 1;
     };
@@ -15280,6 +15371,7 @@ obj MiniMap {
         count = 0;
     };
     txn insert(p: Pair) [count < cap][count <= cap] {
+        when cap <= 0 { trap; };
         let h: Int = (p.key as Int) % cap;
         keys[h] = p.key;
         vals[h] = p.val;
@@ -15371,6 +15463,7 @@ obj MiniMap<K, V> {
         count = 0;
     };
     txn insert(e: (K, V)) [count < cap][count <= cap] {
+        when cap <= 0 { trap; };
         let (k, v) = e;
         let h: Int = (k as Int) % cap;
         keys[h] = k;
@@ -15379,10 +15472,12 @@ obj MiniMap<K, V> {
         count = count + 1;
     };
     defn get(key: K) -> V [count > 0][count >= 0] {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         term vals[h];
     };
     defn contains(key: K) -> Bool {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         term occupied[h] == 1;
     };

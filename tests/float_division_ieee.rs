@@ -1,23 +1,23 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-//! Float division is IEEE; integer division traps at runtime and is rejected at
-//! compile time when the divisor is a literal zero.
-//! (`.opencode/plans/2026-12-13-float-division-ieee-plan.md`,
-//! `.opencode/plans/2026-12-13-division-and-bug-fix-pipeline.md`.)
+//! Float division is IEEE. Integer `/` and `%` require a compile-time proof
+//! that the divisor is nonzero (SPEC §2.4, 2026-12-23); an unproven divisor is
+//! rejected before code generation, and a proven integer division lowers
+//! directly with no runtime zero-divisor guard.
 //!
 //! The 2026-11-14 backend emitted a `fcmp oeq den, 0.0` + trap before every
 //! float division to match the interpreter. Measured on `nbody_newton` that cost
-//! 3.2x, because an observed divisor cannot be algebraically simplified. SPEC now
-//! says float `/0` is IEEE (`±inf`/`NaN`) and integer `/0` is `DivisionByZero`.
+//! 3.2x, because an observed divisor cannot be algebraically simplified. Float
+//! `/0` remains IEEE (`±inf`/`NaN`).
 //!
-//! Integer division is the other half: `sdiv`/`srem` at a zero divisor is poison
-//! in LLVM, so without a guard the optimiser deletes the division (measured: a
-//! program computing `1 / 0` exited 0 having printed one junk byte).
+//! Integer `sdiv`/`srem` at zero is poison in LLVM: the old runtime guard was a
+//! repair after the fact. The compiler now rejects every integer operation whose
+//! divisor is not proven nonzero, so surviving divisions need no guard.
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 /// The directory every arm builds into.
@@ -91,9 +91,9 @@ fn float_division_emits_no_zero_check_and_yields_infinity() {
 }
 
 #[test]
-fn integer_division_by_a_runtime_zero_fails_at_runtime() {
-    // The divisor is read from the environment, so it is not a literal and the
-    // compile-time rejection must not fire — this arm is about the emitted guard.
+fn unproven_integer_division_is_a_compile_error() {
+    // The divisor is read from the environment, so the compiler cannot prove it
+    // nonzero. It must reject the program before emitting a runtime break.
     let src = r#"import "std/env.bv";
 
 node main [beginprogram][true] {
@@ -103,24 +103,108 @@ node main [beginprogram][true] {
     endprogram 0;
 };
 "#;
-    let ir = build_ok("int_div_dynamic", src);
-    // Positive floor: the guard is what we are testing, so require the division.
+    let out = build("int_div_unproven", src);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !out.status.success(),
+        "an unproven integer divisor must be rejected at compile time"
+    );
+    assert!(
+        stderr.contains("integer division by zero"),
+        "the diagnostic must name the failure (SPEC 2.4), got: {stderr}"
+    );
+    assert!(
+        stderr.contains("not proven nonzero") && stderr.contains("when z != 0"),
+        "the diagnostic must state the missing proof and the fix, got: {stderr}"
+    );
+}
+
+#[test]
+fn constrained_integer_lhs_still_requires_divisor_proof() {
+    let src = r#"import "std/env.bv";
+
+node main [beginprogram][true] {
+    let z: Int = get_env_int("DEN");
+    let x: Int in 0..10 = 5;
+    let d: Int = x / z;
+    Print#(d as String);
+    endprogram 0;
+};
+"#;
+    let out = build("int_div_constrained", src);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        !out.status.success(),
+        "a constrained integer lhs must still require a divisor proof"
+    );
+    assert!(
+        stderr.contains("not proven nonzero") && stderr.contains("`z`"),
+        "the constrained operation must name the unproven divisor, got: {stderr}"
+    );
+}
+
+#[test]
+fn proven_integer_division_emits_no_runtime_guard() {
+    // The contract discharges the divisor proof for `100 / z`; the emitted
+    // function therefore contains the division and no zero-divisor branch.
+    let src = r#"defn div_by(z: Int) [z != 0][true] -> Int {
+    term 100 / z;
+};
+node main [beginprogram][true] {
+    Print#(div_by(4));
+    endprogram 0;
+};
+"#;
+    let ir = build_ok("int_div_proven", src);
     assert!(
         ir.contains(" = sdiv "),
         "the fixture emitted no integer division:\n{ir}"
     );
     assert!(
-        ir.contains(" = icmp eq i64 ") || ir.contains(" = icmp eq i32 "),
-        "integer division must emit a zero-divisor compare:\n{ir}"
+        !ir.contains("divzero") && !ir.contains("divcont"),
+        "a proven integer division must not emit a runtime zero guard:\n{ir}"
     );
-    let run = Command::new(root().join("int_div_dynamic"))
+    let run = Command::new(root().join("int_div_proven"))
+        .output()
+        .expect("spawn binary");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "25");
+}
+
+#[test]
+fn explicit_trap_path_discharges_integer_division() {
+    // `when z == 0 { trap; };` establishes `z != 0` on the fall-through path.
+    let src = r#"import "std/env.bv";
+
+node main [beginprogram][true] {
+    let z: Int = get_env_int("DEN");
+    when z == 0 { trap; };
+    let d: Int = 1 / z;
+    Print#(d as String);
+    endprogram 0;
+};
+"#;
+    let ir = build_ok("int_div_trap_guard", src);
+    assert!(
+        ir.contains(" = sdiv "),
+        "the fixture emitted no division:\n{ir}"
+    );
+    assert!(
+        !ir.contains("divzero") && !ir.contains("divcont"),
+        "the explicit trap path must replace, not duplicate, the runtime guard:\n{ir}"
+    );
+    let ok = Command::new(root().join("int_div_trap_guard"))
+        .env("DEN", "2")
+        .output()
+        .expect("spawn binary");
+    assert!(ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "0");
+    let trapped = Command::new(root().join("int_div_trap_guard"))
         .env("DEN", "0")
         .output()
         .expect("spawn binary");
     assert!(
-        !run.status.success(),
-        "integer 1/0 must not exit successfully; stdout was {:?}",
-        String::from_utf8_lossy(&run.stdout)
+        !trapped.status.success(),
+        "the explicit trap path must abort when the divisor is zero"
     );
 }
 
@@ -146,11 +230,33 @@ fn literal_zero_divisor_is_a_compile_error() {
 }
 
 #[test]
+fn constant_and_init_initializers_obey_integer_division_obligation() {
+    // Top-level const/init initializers are expressions too. They must reach
+    // the same checked-binding surface as `let`, not bypass inference.
+    for (tag, declaration) in [
+        ("int_div_const_init_const", "const Z: Int = 1 / 0;"),
+        ("int_div_const_init_init", "init Z: Int = 1 / 0;"),
+    ] {
+        let src = format!(
+            "{declaration}\nnode main [beginprogram][true] {{\n    endprogram 0;\n}};\n"
+        );
+        let out = build(tag, &src);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(
+            !out.status.success(),
+            "`{declaration}` must be rejected at compile time"
+        );
+        assert!(
+            stderr.contains("integer division by zero"),
+            "the declaration initializer must obey SPEC 2.4, got: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn constant_divisor_still_divides() {
-    // The emitter cannot see that a register holds 4, so it emits the guard; the
-    // optimiser then folds it (measured: the linked binary has no `idiv` and no
-    // trap branch for `100 / 4` — the division itself folds to 25). What must hold
-    // is the value, and that no guard compares against a literal divisor.
+    // The compiler proves the literal 4 nonzero, so the division lowers without
+    // a zero-divisor compare or trap; the optimiser then folds 100 / 4 to 25.
     let src = r#"node main [beginprogram][true] {
     let d: Int = 100 / 4;
     Print#(d as String);
@@ -163,8 +269,11 @@ fn constant_divisor_still_divides() {
         "the fixture emitted no integer division:\n{ir}"
     );
     assert!(
-        !ir.contains(" = icmp eq i64 4, 0") && !ir.contains(" = icmp eq i32 4, 0"),
-        "the guard must compare the divisor, not a literal zero:\n{ir}"
+        !ir.contains(" = icmp eq i64 4, 0")
+            && !ir.contains(" = icmp eq i32 4, 0")
+            && !ir.contains("divzero")
+            && !ir.contains("divcont"),
+        "a literal nonzero divisor must lower without a guard:\n{ir}"
     );
     let run = Command::new(root().join("int_div_const"))
         .output()

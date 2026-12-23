@@ -22,11 +22,14 @@ O0/O3 and interpreter regression is `tests/contextual_enum_collections.rs`.
 
 
 2026-11-15 (integration boundary): scalar floating division normalizes
-integer-spelled operands before checking the promoted divisor for zero. The
-check's LLVM type comes from that divisor's Float protocol, including Float64.
-Actual Int variables still require the language's explicit cast/overload rules.
-`tests/cli_args_test.rs` covers allowed literal combinations, zero traps and
-Float64 printing at O3 under AST/HIR; the quick gate includes that binary.
+integer-spelled operands through the shared promotion adapter. Its LLVM type
+comes from that operand's Float protocol, including Float64; actual Int
+variables still require the language's explicit cast/overload rules. The
+zero-divisor compare this adapter originally fed was retired on 2026-12-13
+(float `/0` is IEEE). Integer `/` and `%` now carry a source-level nonzero proof
+obligation (2026-12-23) and lower directly once discharged. `tests/cli_args_test.rs`
+covers allowed literal combinations and Float64 printing at O3 under AST/HIR;
+the quick gate includes that binary.
 C-backed printer declarations defer to program/foreign providers. Float64's
 retained C printf must flush before returning to interoperate with direct
 Briev writes and endprogram's raw exit. Its existing format is unchanged.

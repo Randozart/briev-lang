@@ -282,6 +282,12 @@ pub enum TypeError {
         operation: String,
         type_name: String,
     },
+    /// SPEC §2.4 (2026-12-23): integer `/` and `%` require a proven nonzero divisor.
+    UnprovenIntegerDivision {
+        operation: String,
+        divisor: String,
+        literal_zero: bool,
+    },
     FFIError {
         message: String,
     },
@@ -344,6 +350,25 @@ impl fmt::Display for TypeError {
                 ..
             } => {
                 write!(f, "invalid operation '{}' on type {}", operation, type_name)
+            }
+            TypeError::UnprovenIntegerDivision {
+                operation,
+                divisor,
+                literal_zero,
+            } => {
+                if *literal_zero {
+                    write!(
+                        f,
+                        "integer division by zero: the divisor for '{}' is the literal 0 — no quotient or remainder is defined. Guard the divisor (`when divisor != 0`), state a contract (`[divisor != 0]`), or make it a float: float / 0 is ±inf/NaN (IEEE)",
+                        operation
+                    )
+                } else {
+                    write!(
+                        f,
+                        "integer division by zero cannot be ruled out: the divisor `{}` for '{}' is not proven nonzero. Guard it (`when {} != 0`), state a contract (`[{} != 0]`), or use an explicit trap path",
+                        divisor, operation, divisor, divisor
+                    )
+                }
             }
             TypeError::FFIError { message, .. } => {
                 write!(f, "FFI error: {}", message)

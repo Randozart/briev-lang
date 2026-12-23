@@ -417,8 +417,9 @@ node run [n == 0][n == 1] {
 // cost 3.2x on nbody_newton (the compare + trap block kept the loop from being
 // vectorised) and stated a rule the language never had.
 //
-// Integer division by zero still fails loudly: a literal divisor is rejected at
-// compile time, a dynamic one traps at runtime (tests/float_division_ieee.rs).
+// Integer division by zero is a compile-time proof obligation (SPEC §2.4,
+// 2026-12-23): a literal zero or an unproven dynamic divisor is rejected, while
+// a proven divisor lowers without a runtime guard (tests/float_division_ieee.rs).
 // These arms prove the float side yields IEEE values and exits 0.
 
 const FDIV_SRC: &str = r#"

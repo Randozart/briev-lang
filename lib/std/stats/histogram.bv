@@ -20,6 +20,7 @@ defn histogram_new(width: Int, buckets: Int) -> Histogram {
 defn histogram_record(histogram: Histogram, value: Int) -> Histogram {
     when value < 0 || histogram.count == I64_MAX { trap; };
     let next: Histogram = histogram;
+    when next.width <= 0 { trap; };
     let bucket: Int = value / next.width;
     when bucket < next.bins::Length { next.bins[bucket] = next.bins[bucket] + 1; };
     when bucket >= next.bins::Length { next.overflow += 1; };

@@ -1,3 +1,20 @@
+## 2026-12-23 — Unproven integer divisor is a compile-time error (fixed)
+
+Supersedes the 2026-12-13 OPEN integer `/0` entry. SPEC §2.4 now requires a
+proven nonzero divisor for integer `/` and `%`. Literal zero and unproven
+dynamic divisors are compile-time errors with the fix stated; proven divisions
+lower directly with no runtime guard; an explicit trap path remains opt-in;
+float division stays IEEE-754. The typechecker consumes guards, contracts,
+bounds, let equalities and short-circuit `&&`/`||` facts, and the linear prover
+now derives reversed-difference nonzeroness from strict order. Existing stdlib
+and fixture sites that intentionally divide by a caller-provided positive value
+state the positive precondition or guard. Top-level `const` and `init`
+initializers now route through the same checked-binding surface as `let` (they
+previously skipped inference entirely), and the compile-time `$` evaluator
+returns a division-by-zero diagnostic instead of panicking on `1 / 0`. The 21
+high-risk IR skeleton pins were refreshed for the new direct emission, and the
+quick and conformance gates cover the migrated sources.
+
 ## 2026-12-22 — Stored addresses escaped as arena (fixed)
 
 The allocation DAG treated `Store#` and `VolatileStore#` as wholly

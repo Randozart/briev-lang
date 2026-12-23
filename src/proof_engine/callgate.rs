@@ -344,6 +344,24 @@ fn fact_entails(fact: &LinC, goal: &LinC) -> bool {
     if fact.terms == goal.terms {
         return entail_same_terms(fact, goal);
     }
+    // A strict ordering proves the reversed difference is nonzero:
+    // `lo < hi` gives `hi - lo != 0`. The same-term rule cannot see this
+    // because the two sides are negated atoms.
+    if fact.op == BinaryOpKind::Lt && goal.op == BinaryOpKind::Neq {
+        let Some(neg_const) = fact.const_.checked_neg() else {
+            return false;
+        };
+        let mut reversed = Vec::with_capacity(fact.terms.len());
+        for (atom, coeff) in &fact.terms {
+            let Some(neg_coeff) = coeff.checked_neg() else {
+                return false;
+            };
+            reversed.push((atom.clone(), neg_coeff));
+        }
+        if reversed == goal.terms && neg_const == goal.const_ {
+            return true;
+        }
+    }
     if fact.op == BinaryOpKind::Eq {
         let neg_terms: Vec<(String, i128)> =
             fact.terms.iter().map(|(a, k)| (a.clone(), -k)).collect();
@@ -2845,5 +2863,30 @@ mod guard_flow_tests {
             neg.as_slice(),
             [Expr::BinaryOp(BinaryOpKind::Neq, _, _)]
         ));
+    }
+
+    #[test]
+    fn strict_order_proves_reversed_difference_nonzero() {
+        let facts = vec![bin(BinaryOpKind::Lt, id("lo"), id("hi"))];
+        let goal = bin(
+            BinaryOpKind::Neq,
+            bin(BinaryOpKind::Sub, id("hi"), id("lo")),
+            Expr::Decimal(0),
+        );
+        assert_eq!(prove_precondition(&goal, &facts), Verdict::Proven);
+    }
+
+    #[test]
+    fn let_span_equality_keeps_reversed_difference_nonzero() {
+        let facts = vec![
+            Expr::BinaryOp(
+                BinaryOpKind::Eq,
+                Box::new(id("span")),
+                Box::new(bin(BinaryOpKind::Sub, id("hi"), id("lo"))),
+            ),
+            bin(BinaryOpKind::Lt, id("lo"), id("hi")),
+        ];
+        let goal = bin(BinaryOpKind::Neq, id("span"), Expr::Decimal(0));
+        assert_eq!(prove_precondition(&goal, &facts), Verdict::Proven);
     }
 }

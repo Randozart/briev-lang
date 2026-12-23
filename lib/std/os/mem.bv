@@ -119,7 +119,7 @@ export defn view(m: Mapping, off: Int, len: Int) [off >= 0 && off + len <= m.len
 // view_aligned — like view but the offset must satisfy align (R3: a contract,
 // not a runtime check). Misaligned use fails the contract at the call site.
 export defn view_aligned(m: Mapping, off: Int, len: Int, align: Int)
-    [off >= 0 && off + len <= m.len && off % align == 0][term.len == len] -> View {
+    [align > 0 && off >= 0 && off + len <= m.len && off % align == 0][term.len == len] -> View {
     term View { ptr: PtrAdd#(m.ptr, off); len: len };
 };
 

@@ -88,7 +88,9 @@ defn collect_stride(env: List<Tensor>, stride: Int, threshold: Float, dets: List
 };
 
 defn collect_ready(cls: Tensor, obt: Tensor, bbox: Tensor, stride: Int, threshold: Float, dets: List<Detection>) -> Void {
+    when stride <= 0 { trap; };
     let cols: Int = 640 / stride;
+    when cols <= 0 { trap; };
     foreach idx in 0..cls.n {
         let score: Float = Sqrt#(clamp01(tensor_get(cls, idx) * tensor_get(obt, idx)));
         when score >= threshold {

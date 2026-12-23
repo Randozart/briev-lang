@@ -200,6 +200,7 @@ obj HashMap<K, V> {
     };
 
     defn hash(key: K) -> Int {
+        when cap <= 0 { trap; };
         term (key as Int) % cap;
     };
 
@@ -217,6 +218,7 @@ obj HashMap<K, V> {
     // foreach-in-if pattern was blocked by the emit_member_body state leak
     // (BUGS.md limitation #1, fixed this slice).
     txn insert(e: (K, V)) [count <= cap][true] {
+        when cap <= 0 { trap; };
         // Rehash when full: allocate new arrays at 2x, re-insert, free old.
         when count >= cap {
             let new_cap: Int = cap * 2;
@@ -247,6 +249,9 @@ obj HashMap<K, V> {
             occupied = new_occ;
             cap = new_cap;
         };
+        // The rehash branch rewrites `cap`; re-establish the positive-capacity
+        // invariant before the probe arithmetic uses it as a divisor.
+        when cap <= 0 { trap; };
         let (k, v) = e;
         let h: Int = (k as Int) % cap;
         let done_slot: Bool = false;
@@ -266,6 +271,7 @@ obj HashMap<K, V> {
     };
 
     defn get(key: K) -> V [count > 0][count >= 0] {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         let r: V = 0 as V;
         foreach q in 0..cap {
@@ -279,6 +285,7 @@ obj HashMap<K, V> {
     };
 
     defn contains(key: K) -> Bool {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         let found_slot: Bool = false;
         foreach q in 0..cap {
@@ -328,6 +335,7 @@ obj HashMap<K, V> {
     };
 
     txn remove(key: K) -> V [count > 0][count >= 0] {
+        when cap <= 0 { trap; };
         let h: Int = (key as Int) % cap;
         let r: V = 0 as V;
         let found_slot: Bool = false;

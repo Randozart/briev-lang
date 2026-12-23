@@ -624,8 +624,32 @@ pub fn eval_nav_chain(
                 },
                 BinaryOpKind::Sub => Ok(NavValue::Int(li - ri)),
                 BinaryOpKind::Mul => Ok(NavValue::Int(li * ri)),
-                BinaryOpKind::Div => Ok(NavValue::Int(li / ri)),
-                BinaryOpKind::Mod => Ok(NavValue::Int(li % ri)),
+                BinaryOpKind::Div => match li.checked_div(ri) {
+                    Some(v) => Ok(NavValue::Int(v)),
+                    None if ri == 0 => Err(concat!(
+                        "compile-time integer division by zero in a `$` expression — ",
+                        "use a nonzero divisor or guard it before evaluation"
+                    )
+                    .into()),
+                    None => Err(concat!(
+                        "compile-time integer division overflow in a `$` expression — ",
+                        "change the operands or use an explicit width"
+                    )
+                    .into()),
+                },
+                BinaryOpKind::Mod => match li.checked_rem(ri) {
+                    Some(v) => Ok(NavValue::Int(v)),
+                    None if ri == 0 => Err(concat!(
+                        "compile-time integer remainder by zero in a `$` expression — ",
+                        "use a nonzero divisor or guard it before evaluation"
+                    )
+                    .into()),
+                    None => Err(concat!(
+                        "compile-time integer remainder overflow in a `$` expression — ",
+                        "change the operands or use an explicit width"
+                    )
+                    .into()),
+                },
                 BinaryOpKind::Eq => Ok(NavValue::Bool(li == ri)),
                 BinaryOpKind::Neq => Ok(NavValue::Bool(li != ri)),
                 BinaryOpKind::Gt => Ok(NavValue::Bool(li > ri)),
@@ -4746,6 +4770,33 @@ mod tests {
             "last write wins per path"
         );
         let _ = std::fs::remove_file("/tmp/briev-s2-lw.txt");
+    }
+
+    #[test]
+    fn compile_time_integer_division_zero_is_diagnosed() {
+        for op in [BinaryOpKind::Div, BinaryOpKind::Mod] {
+            let expr = Expr::BinaryOp(
+                op,
+                Box::new(Expr::Decimal(1)),
+                Box::new(Expr::Decimal(0)),
+            );
+            let mut program = vec![];
+            let mut universe = TypeUniverse::new();
+            let err = eval_nav_chain(
+                &expr,
+                &mut program,
+                &mut universe,
+                StageKind::Parsed,
+                &empty_scope(),
+                &mut test_sandbox(),
+                &mut None,
+            )
+            .unwrap_err();
+            assert!(
+                err.contains("by zero"),
+                "compile-time division by zero must diagnose, not panic: {err}"
+            );
+        }
     }
 
     /// S3: no arm matching is an error (statement form silently ends Void).

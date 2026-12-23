@@ -109,6 +109,7 @@ defn patch_row(pp_addr: Int, out_off: Int, xp_addr: Int, ni: Int, ci: Int, ih: I
 };
 
 defn patch_channel(pp_addr: Int, pbase: Int, xp_addr: Int, ni: Int, ci: Int, oh: Int, ow: Int, sh: Int, sw: Int, pt: Int, pl: Int, dh: Int, dw: Int, karea: Int, kw: Int, c: Int, h: Int, w: Int) -> Void {
+    when kw <= 0 { trap; };
     foreach r in 0..(karea / kw) {
         let ih: Int = oh * sh - pt + r * dh;
         patch_row(pp_addr, pbase + r * kw, xp_addr, ni, ci, ih, ow * sw - pl, dw, kw, c, h, w);
@@ -149,18 +150,22 @@ defn conv1d(node: OnnxNode, x: Tensor, wt: Tensor, bias: Result<Tensor, String>)
     let oc: Int = wd[0];
     let ic: Int = wd[1];
     let group: Int = attr_int(node, "group", 1);
+    when group <= 0 { term Err("Conv1d group must be positive"); };
     when ic * group != c { term Err("Conv1d channel mismatch"); };
     let ocg: Int = oc / group;
+    when ocg <= 0 { term Err("Conv1d output/group must be positive"); };
     when ocg * group != oc { term Err("Conv1d output/group mismatch"); };
     let k: Int = wd[2];
     let strides: List<Int> = ints_or(attr_ints(node, "strides", [1]), [1]);
     let pads: List<Int> = ints_or(attr_ints(node, "pads", [0, 0]), [0, 0]);
     let dils: List<Int> = ints_or(attr_ints(node, "dilations", [1]), [1]);
     let stride: Int = strides[0];
+    when stride <= 0 { term Err("Conv1d stride must be positive"); };
     let pad_l: Int = pads[0];
     let pad_r: Int = pads[1];
     let dil: Int = dils[0];
     let out_len: Int = (len + pad_l + pad_r - ((k - 1) * dil + 1)) / stride + 1;
+    when out_len <= 0 { term Err("Conv1d output length must be positive"); };
     let positions: Int = n * out_len;
     let kdim: Int = c * k;
     let krow: Int = ic * k;
@@ -202,8 +207,10 @@ defn conv2d(node: OnnxNode, x: Tensor, wt: Tensor, bias: Result<Tensor, String>)
     let oc: Int = wd[0];
     let ic: Int = wd[1];
     let group: Int = attr_int(node, "group", 1);
+    when group <= 0 { term Err("Conv group must be positive"); };
     when ic * group != c { term Err("Conv channel mismatch"); };
     let ocg: Int = oc / group;
+    when ocg <= 0 { term Err("Conv output channel/group must be positive"); };
     when ocg * group != oc { term Err("Conv output channel/group mismatch"); };
     let kh: Int = wd[2];
     let kw: Int = wd[3];
@@ -212,15 +219,18 @@ defn conv2d(node: OnnxNode, x: Tensor, wt: Tensor, bias: Result<Tensor, String>)
     let dils: List<Int> = ints_or(attr_ints(node, "dilations", [1, 1]), [1, 1]);
     let sh: Int = strides[0];
     let sw: Int = strides[1];
+    when sh <= 0 || sw <= 0 { term Err("Conv strides must be positive"); };
     let pt: Int = pads[0];
     let pl: Int = pads[1];
     let out_h: Int = (h + pt + pads[2] - ((kh - 1) * dils[0] + 1)) / sh + 1;
     let out_w: Int = (w + pl + pads[3] - ((kw - 1) * dils[1] + 1)) / sw + 1;
+    when out_h <= 0 || out_w <= 0 { term Err("Conv output dimensions must be positive"); };
     let karea: Int = kh * kw;
     let kdim: Int = c * karea;
     let krow: Int = ic * karea;
     let positions: Int = n * out_h * out_w;
     let out_plane: Int = out_h * out_w;
+    when out_plane <= 0 { term Err("Conv output plane must be positive"); };
 
     // im2col: one contiguous [positions x kdim] patch matrix. The dot loop
     // then reads both operands contiguously, which is the shape LLVM
@@ -336,8 +346,10 @@ defn maxpool(node: OnnxNode, x: Tensor) -> Result<Tensor, String> {
     let kw: Int = ks[1];
     let sh: Int = ss[0];
     let sw: Int = ss[1];
+    when sh <= 0 || sw <= 0 { term Err("MaxPool strides must be positive"); };
     let oh: Int = (h + ps[0] + ps[2] - kh) / sh + 1;
     let ow: Int = (w + ps[1] + ps[3] - kw) / sw + 1;
+    when oh <= 0 || ow <= 0 { term Err("MaxPool output dimensions must be positive"); };
     let od: List<Int> = [n, c, oh, ow];
     let total: Int = n * c * oh * ow;
     let result: Tensor = tensor_take("", od, total);
@@ -395,8 +407,10 @@ defn tensor_reduce_mean(node: OnnxNode, x: Tensor, axes_t: Result<Tensor, String
         let oi: Int = 0;
         foreach k in 0..rank {
             let axis: Int = rank - 1 - k;
-            let coord: Int = rem % x.dims[axis];
-            rem = rem / x.dims[axis];
+            let extent: Int = x.dims[axis];
+            when extent <= 0 { term Err("Reduce axis extent must be positive"); };
+            let coord: Int = rem % extent;
+            rem = rem / extent;
             let reduced: Bool = false;
             foreach j in 0..ax.Count#() {
                 let a: Int = ax[j];
@@ -408,6 +422,7 @@ defn tensor_reduce_mean(node: OnnxNode, x: Tensor, axes_t: Result<Tensor, String
         };
         tensor_set(sums, oi, tensor_get(sums, oi) + tensor_get(x, idx));
     };
+    when on <= 0 { term Err("Reduce output size must be positive"); };
     let count: Int = x.n / on;
     let result: Tensor = tensor_take("", od, on);
     foreach i in 0..on {
@@ -455,7 +470,10 @@ defn reshape(node: OnnxNode, x: Tensor, shape_t: Tensor) -> Result<Tensor, Strin
     foreach i in 0..wanted.Count#() {
         let v: Int = wanted[i];
         when v == 0 && i < src.Count#() { v = src[i]; };
-        when v == -1 { v = x.n / known; };
+        when v == -1 {
+            when known <= 0 { term Err("Reshape known extent must be positive"); };
+            v = x.n / known;
+        };
         dims <- v;
     };
     let result: Tensor = tensor_take("", dims, x.n);
@@ -481,7 +499,9 @@ defn batchnorm(node: OnnxNode, x: Tensor, scale: Tensor, bias: Tensor, mean: Ten
     when xd.Count#() < 2 { term Err("BatchNormalization expects rank >= 2"); };
     let n: Int = xd[0];
     let c: Int = xd[1];
-    let plane: Int = x.n / (n * c);
+    let batch_channels: Int = n * c;
+    when batch_channels <= 0 { term Err("BatchNorm batch*channels must be positive"); };
+    let plane: Int = x.n / batch_channels;
     let eps: Float = attr_float(node, "epsilon", 0.00001);
     let result: Tensor = tensor_take("", xd, x.n);
     let xp: Ptr<Float> = x.ptr as Ptr<Float>;
@@ -515,7 +535,10 @@ defn axis_channel(idx: Int, dims: List<Int>, axis: Int) -> Int {
     foreach i in 0..dims.Count#() {
         when i > axis { stride = stride * dims[i]; };
     };
-    term (idx / stride) % dims[axis];
+    let extent: Int = dims[axis];
+    when stride <= 0 { trap; };
+    when extent <= 0 { trap; };
+    term (idx / stride) % extent;
 };
 
 defn quantize_linear(node: OnnxNode, x: Tensor, scale: Tensor, zp: Result<Tensor, String>) -> Tensor {
@@ -653,7 +676,9 @@ defn tensor_slice(node: OnnxNode, x: Tensor, starts: Tensor, ends_t: Tensor, axe
     };
     let od: List<Int> = [];
     foreach i in 0..rank {
-        let d: Int = (hi[i] - lo[i] + step[i] - 1) / step[i];
+        let st: Int = step[i];
+        when st <= 0 { term Err("Slice step must be positive"); };
+        let d: Int = (hi[i] - lo[i] + st - 1) / st;
         when d < 0 { d = 0; };
         od <- d;
     };
@@ -665,8 +690,10 @@ defn tensor_slice(node: OnnxNode, x: Tensor, starts: Tensor, ends_t: Tensor, axe
         let stride: Int = 1;
         foreach k in 0..rank {
             let axis: Int = rank - 1 - k;
-            let coord: Int = rem % od[axis];
-            rem = rem / od[axis];
+            let extent: Int = od[axis];
+            when extent <= 0 { term Err("Slice output dimension must be positive"); };
+            let coord: Int = rem % extent;
+            rem = rem / extent;
             in_idx = in_idx + (lo[axis] + coord * step[axis]) * stride;
             stride = stride * x.dims[axis];
         };
@@ -692,8 +719,10 @@ defn bcast_index(idx: Int, out_dims: List<Int>, dims: List<Int>) -> Int {
     let stride: Int = 1;
     foreach k in 0..rank {
         let axis: Int = rank - 1 - k;
-        let coord: Int = rem % out_dims[axis];
-        rem = rem / out_dims[axis];
+        let extent: Int = out_dims[axis];
+        when extent <= 0 { trap; };
+        let coord: Int = rem % extent;
+        rem = rem / extent;
         let ia: Int = axis - (rank - in_rank);
         let ic: Int = 0;
         when ia >= 0 && dims[ia] != 1 { ic = coord; };
@@ -761,8 +790,10 @@ defn tensor_gather(node: OnnxNode, x: Tensor, idx_t: Tensor) -> Result<Tensor, S
         let idx_idx: Int = 0;
         foreach k in 0..orank {
             let ax: Int = orank - 1 - k;
-            let coord: Int = rem % od[ax];
-            rem = rem / od[ax];
+            let extent: Int = od[ax];
+            when extent <= 0 { term Err("Gather output dimension must be positive"); };
+            let coord: Int = rem % extent;
+            rem = rem / extent;
             when ax < an { data_idx = data_idx + coord * dst[ax]; };
             when ax >= an + ir { data_idx = data_idx + coord * dst[ax - ir + 1]; };
             when ax >= an && ax < an + ir { idx_idx = idx_idx + coord * ist[ax - an]; };
@@ -781,6 +812,7 @@ defn split_into(node: OnnxNode, x: Tensor, sizes: Result<Tensor, String>, env0: 
     let an: Int = axis;
     when an < 0 { an = an + rank; };
     let parts: Int = node.outs.Count#();
+    when parts <= 0 { term Err("Split requires at least one output"); };
     let dst: List<Int> = strides_of(x.dims);
     let env: List<Tensor> = env0;
     let offset: Int = 0;
@@ -802,8 +834,10 @@ defn split_into(node: OnnxNode, x: Tensor, sizes: Result<Tensor, String>, env0: 
             let in_idx: Int = 0;
             foreach k in 0..rank {
                 let ax: Int = rank - 1 - k;
-                let coord: Int = rem % od[ax];
-                rem = rem / od[ax];
+                let extent: Int = od[ax];
+                when extent <= 0 { term Err("Split output dimension must be positive"); };
+                let coord: Int = rem % extent;
+                rem = rem / extent;
                 let src: Int = coord;
                 when ax == an { src = coord + offset; };
                 in_idx = in_idx + src * dst[ax];
@@ -840,8 +874,10 @@ defn tensor_concat(node: OnnxNode, parts: List<Tensor>) -> Result<Tensor, String
             let in_idx: Int = 0;
             foreach kk in 0..rank {
                 let ax: Int = rank - 1 - kk;
-                let coord: Int = rem % od[ax];
-                rem = rem / od[ax];
+                let extent: Int = od[ax];
+                when extent <= 0 { term Err("Concat output dimension must be positive"); };
+                let coord: Int = rem % extent;
+                rem = rem / extent;
                 when ax == an { coord_axis = coord; };
                 when ax != an { in_idx = in_idx + coord * src[ax]; };
             };
@@ -872,8 +908,10 @@ defn tensor_pad(node: OnnxNode, x: Tensor, pads: Tensor, value: Float) -> Tensor
         let ok: Bool = true;
         foreach k in 0..rank {
             let axis: Int = rank - 1 - k;
-            let coord: Int = rem % od[axis];
-            rem = rem / od[axis];
+            let extent: Int = od[axis];
+            when extent <= 0 { trap; };
+            let coord: Int = rem % extent;
+            rem = rem / extent;
             let ic: Int = coord - (tensor_get(pads, axis) as Int);
             when ic < 0 || ic >= x.dims[axis] { ok = false; };
             in_idx = in_idx + ic * stride;
@@ -915,15 +953,21 @@ defn transpose4(node: OnnxNode, x: Tensor) -> Result<Tensor, String> {
     when p.Count#() != 4 || x.dims.Count#() != 4 { term Err("Transpose expects 4-D perm"); };
     let d: List<Int> = x.dims;
     let od: List<Int> = [d[p[0]], d[p[1]], d[p[2]], d[p[3]]];
+    let d1: Int = od[1];
+    let d2: Int = od[2];
+    let d3: Int = od[3];
+    when d1 <= 0 { term Err("Transpose dimensions must be positive"); };
+    when d2 <= 0 { term Err("Transpose dimensions must be positive"); };
+    when d3 <= 0 { term Err("Transpose dimensions must be positive"); };
     let n: Int = x.n;
     let result: Tensor = tensor_take("", od, n);
     foreach idx in 0..n {
-        let o3: Int = idx % od[3];
-        let r3: Int = idx / od[3];
-        let o2: Int = r3 % od[2];
-        let r2: Int = r3 / od[2];
-        let o1: Int = r2 % od[1];
-        let o0: Int = r2 / od[1];
+        let o3: Int = idx % d3;
+        let r3: Int = idx / d3;
+        let o2: Int = r3 % d2;
+        let r2: Int = r3 / d2;
+        let o1: Int = r2 % d1;
+        let o0: Int = r2 / d1;
         let i0: Int = 0;
         let i1: Int = 0;
         let i2: Int = 0;
@@ -955,7 +999,11 @@ defn resize_nearest(node: OnnxNode, x: Tensor, scales: Tensor) -> Result<Tensor,
     when d.Count#() != 4 || scales.n != 4 { term Err("Resize expects 4-D input + 4 scales"); };
     let oh: Int = (d[2] as Float * tensor_get(scales, 2)) as Int;
     let ow: Int = (d[3] as Float * tensor_get(scales, 3)) as Int;
-    let od: List<Int> = [d[0], d[1], oh, ow];
+    when oh <= 0 { term Err("Resize output height must be positive"); };
+    when ow <= 0 { term Err("Resize output width must be positive"); };
+    let channels: Int = d[1];
+    when channels <= 0 { term Err("Resize channel count must be positive"); };
+    let od: List<Int> = [d[0], channels, oh, ow];
     let result: Tensor = tensor_take("", od, d[0] * d[1] * oh * ow);
     let sh: Float = tensor_get(scales, 2);
     let sw: Float = tensor_get(scales, 3);
@@ -964,8 +1012,8 @@ defn resize_nearest(node: OnnxNode, x: Tensor, scales: Tensor) -> Result<Tensor,
         let r1: Int = idx / ow;
         let oy: Int = r1 % oh;
         let r2: Int = r1 / oh;
-        let ci: Int = r2 % d[1];
-        let ni: Int = r2 / d[1];
+        let ci: Int = r2 % channels;
+        let ni: Int = r2 / channels;
         let iy: Int = (oy as Float / sh) as Int;
         let ix: Int = (ox as Float / sw) as Int;
         let src: Int = ((ni * d[1] + ci) * d[2] + iy) * d[3] + ix;

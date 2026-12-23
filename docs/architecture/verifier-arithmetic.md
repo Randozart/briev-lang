@@ -71,16 +71,33 @@ of every lowering or optimization pass.
 
 ## Floating integration regressions
 
-The incoming Float zero-divisor guard exposed a physical-type boundary: an
-integer-spelled literal can be accepted in a Float expression while its emitted
-register still needs numeric promotion. The guard now runs after the shared
-promotion adapter and compares the divisor using its actual Float LLVM type.
+The 2026-11-14 Float zero-divisor guard exposed a physical-type boundary: an
+integer-spelled literal could be accepted in a Float expression while its
+emitted register still needed numeric promotion. The guard was retired on
+2026-12-13 when float division became IEEE; the shared promotion adapter it
+motivated remains and resolves the promoted operand's actual Float LLVM type.
 The language's explicit-cast rule for Int variables is retained. Float64 binary
-division/printing regressions cover the double guard/declaration ABI and stdout
-flush ordering with raw exit. The CLI integration binary runs in the quick gate.
+division/printing regressions cover the declaration ABI and stdout flush
+ordering with raw exit. The CLI integration binary runs in the quick gate.
 These are native regressions; the Lean integer VC model contains no floating
 semantics or precision guarantee. Direct intrinsic division and exceptional
 integer division remain separate obligations.
+
+## Source integer division proof obligation (2026-12-23)
+
+SPEC §2.4 now makes a nonzero divisor a compile-time proof obligation for
+integer `/` and `%`. The checked frontend discharges it from dominating guards
+and contracts, bounded ranges, let equalities, and short-circuit `&&`/`||`
+facts; the linear prover also proves a reversed difference nonzero from a strict
+order (`lo < hi` gives `hi - lo != 0`). Top-level `const` and `init` initializers
+reach the same checked-binding surface as `let`, so they cannot bypass the
+obligation. A discharged operation lowers directly and the LLVM backend emits no
+2026-12-13 runtime zero-divisor guard. A literal zero or unproven dynamic
+divisor is rejected with the missing proof and fix; an explicit `trap` path
+remains opt-in. Float `/` stays IEEE-754. Compile-time `$` expression evaluation
+returns a division-by-zero diagnostic instead of panicking. This source
+obligation is separate from the body prover's conservative literal-domain
+restriction and from raw `Div#`/`Rem#` intrinsic use.
 
 ## Typed admission and exceptional domains
 

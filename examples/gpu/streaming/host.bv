@@ -11,6 +11,7 @@ let period: Int = get_env_int!("BRIEV_OBSERVE_EVERY");
 let deferred: Int = get_env_int!("BRIEV_DEFER");
 let timing: Int = get_env_int!("BRIEV_STREAM_TIMING");
 when period != 1 && period != 10 { endprogram 1; };
+when period <= 0 { endprogram 1; };
 let session = gpu.prepare();
 when session <= 0 { endprogram 2; };
 when gpu.upload_background(session, &reference) != 0 { endprogram 3; };

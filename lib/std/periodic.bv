@@ -25,13 +25,13 @@ defn periodic_elapsed_ms(previous: Int, current: Int) -> Int {
 
 // Carry the remainder from the last observation to preserve phase without
 // a sum that can overflow wasm32. The carry is in [0, period_ms).
-defn periodic_due_ms(elapsed_ms: Int, carry_ms: Int, period_ms: Int) -> Int {
+defn periodic_due_ms(elapsed_ms: Int, carry_ms: Int, period_ms: Int) [period_ms > 0] -> Int {
     let count: Int = elapsed_ms / period_ms;
     when elapsed_ms % period_ms >= period_ms - carry_ms { term count + 1; };
     term count;
 };
 
-defn periodic_carry_ms(elapsed_ms: Int, carry_ms: Int, period_ms: Int) -> Int {
+defn periodic_carry_ms(elapsed_ms: Int, carry_ms: Int, period_ms: Int) [period_ms > 0] -> Int {
     let remainder: Int = elapsed_ms % period_ms;
     let left: Int = period_ms - carry_ms;
     when remainder >= left { term remainder - left; };
