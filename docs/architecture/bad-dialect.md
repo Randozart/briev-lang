@@ -254,6 +254,53 @@ width-token register rows (x86 `%al`, aarch64 `w`-regs). Template refs:
 `$N.w8` = width-qualified register; `$N!` = raw substitute (no imm
 prefix — x86 displacements are bare).
 
+## Portability Ledger
+
+The compiler-backed **Portability Ledger** is the readable and machine-readable
+contract for strict default lowering:
+
+```sh
+brievc bad --portability > docs/architecture/bad-portability-ledger.md
+brievc bad --portability --format json
+brievc bad --portability --target x86_64-unknown-linux-gnu
+```
+
+The generated reference is
+[bad-portability-ledger.md](bad-portability-ledger.md). It is built from the same
+`config/bad-isa.dbvl`, `config/bad-registers.dbvl` and
+`config/bad-portability.dbvl` data the compiler validates before lowering, so
+the document cannot silently drift from emitted code. It lists every core
+operation's semantic contract and flags, per-target register/immediate
+templates, input-order annotations, clobbers, availability gaps, portable
+register bindings (including width views, `sp`/`pc` and FP registers), target
+scratch/ABI scalars, and the current allocator policy.
+
+Key contract rules:
+
+- **Strict and deterministic.** With no immediate operand, the reg form is
+  emitted. With any immediate operand, the distinct imm form is used when the
+  row defines one; otherwise the shared reg form when it accepts immediates;
+  otherwise each immediate is materialized through `scratch_int` /
+  `scratch_int2` and the reg form is emitted. A float immediate in a template
+  with no immediate form is a loud error because no generic float scratch
+  exists.
+- **No silent fallback.** A missing target row, register mapping, feature or
+  operand constraint is a compile error. The ledger's availability gaps are
+  authoritative: `.bad` never remaps a target or register implicitly.
+- **Declared rewrites are inactive.** The Ledger records proposed
+  canonicalisation, including low-product `mul` by a positive power of two,
+  as intent only. Strict lowering does not apply it.
+- **Backend boundary.** CPU assemblers and linkers encode and relax the emitted
+  machine assembly; they are not general optimizing compilers. PTX final SASS
+  is produced by `ptxas` and is outside the `.bad` contract. No external
+  optimizer adapter (`--optimizer=llvm` or similar) is advertised until a
+  verified `.bad` → IR lowering exists.
+- **Portable allocator window.** The assembly+ allocator uses the portable
+  `r0`–`r15` and `f0`–`f15` rows that exist on the target, excluding return
+  registers `r0`/`f0`, reserved ABI parameters and declared clobbers, and
+  reserves up to two spill scratches per class from the callee-saved tail. It
+  does not automatically select target-only architectural registers.
+
 ## Bootstrap entry
 
 ```bad
@@ -806,9 +853,10 @@ blocks it). No silent remaps, no silent substitutions.
 |---|---|
 | AST | `src/ast/bad.rs` |
 | Parser | `src/parser/bad.rs` |
-| Config registries | `src/backend/bad/registry.rs` + `config/bad-isa.dbvl` + `config/bad-registers.dbvl` |
+| Config registries | `src/backend/bad/registry.rs` + `config/bad-isa.dbvl` + `config/bad-registers.dbvl` + `config/bad-portability.dbvl` |
 | Comptime evaluator | `src/backend/bad/comptime.rs` |
 | Lowerer | `src/backend/bad/lower.rs` |
+| Portability Ledger | `src/backend/bad/portability.rs` + `docs/architecture/bad-portability-ledger.md` |
 | Stdlib | `std/bad/string.bad` |
 | Contract proofs | `src/backend/bad/contracts.rs` |
 | Entry + assembler path | `src/backend/bad/mod.rs`, `brievc bad` in `src/main.rs` |

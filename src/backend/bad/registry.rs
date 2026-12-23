@@ -29,11 +29,45 @@ pub enum ImmHandling {
     Illegal,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum InputOrder {
     Independent,
     Commute,
     Ordered,
+}
+
+/// The concrete form selected for one lowered instruction. This is the
+/// single selection decision shared by the lowerer and the Portability
+/// Ledger, so a reported default cannot drift from emitted code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoweringForm {
+    /// The register form, including a shared spelling that also accepts
+    /// immediate operands.
+    Reg,
+    /// A distinct immediate-form template.
+    Imm,
+    /// No immediate form exists: the lowerer materializes each immediate
+    /// through a configured scratch register, then emits the register form.
+    Materialize,
+}
+
+impl LoweringForm {
+    pub fn label(self) -> &'static str {
+        match self {
+            LoweringForm::Reg => "register form",
+            LoweringForm::Imm => "immediate form",
+            LoweringForm::Materialize => {
+                "materialize immediate through scratch, then register form"
+            }
+        }
+    }
+}
+
+/// A selected template plus the form classification that picked it.
+#[derive(Debug, Clone, Copy)]
+pub struct LoweringSelection<'a> {
+    pub form: LoweringForm,
+    pub template: &'a str,
 }
 
 #[derive(Debug, Clone)]
@@ -42,6 +76,41 @@ pub struct BadIsaLowering {
     pub target: String,
     pub reg_form: String,
     pub imm: ImmHandling,
+}
+
+impl BadIsaLowering {
+    /// Select the lowering form exactly as the strict lowerer does.
+    pub fn select(&self, has_imm: bool) -> LoweringSelection<'_> {
+        if !has_imm {
+            return LoweringSelection {
+                form: LoweringForm::Reg,
+                template: &self.reg_form,
+            };
+        }
+        match &self.imm {
+            ImmHandling::Shared => LoweringSelection {
+                form: LoweringForm::Reg,
+                template: &self.reg_form,
+            },
+            ImmHandling::Form(template) => LoweringSelection {
+                form: LoweringForm::Imm,
+                template,
+            },
+            ImmHandling::Illegal => LoweringSelection {
+                form: LoweringForm::Materialize,
+                template: &self.reg_form,
+            },
+        }
+    }
+
+    /// Human-readable immediate policy from the same enum.
+    pub fn immediate_policy(&self) -> &'static str {
+        match self.imm {
+            ImmHandling::Shared => "shared register/immediate form",
+            ImmHandling::Form(_) => "distinct immediate form",
+            ImmHandling::Illegal => "no immediate form; scratch materialization",
+        }
+    }
 }
 
 /// Operand roles for one op: which operands it defines / reads. Indices
@@ -137,6 +206,30 @@ impl BadIsa {
         let mut v: Vec<String> = self.ops.keys().cloned().collect();
         v.sort();
         v
+    }
+
+    /// Sorted core descriptors for read-only projections such as the
+    /// Portability Ledger. Callers must not rely on HashMap iteration.
+    pub fn descriptors(&self) -> Vec<(&str, &BadIsaOp)> {
+        let mut v: Vec<(&str, &BadIsaOp)> = self
+            .ops
+            .iter()
+            .map(|(key, op)| (key.as_str(), op))
+            .collect();
+        v.sort_by_key(|(key, _)| *key);
+        v
+    }
+
+    /// Sorted target families that have at least one core lowering.
+    pub fn targets(&self) -> Vec<String> {
+        let mut targets: Vec<String> = self
+            .ops
+            .values()
+            .flat_map(|op| op.lowerings.iter().map(|l| l.target.clone()))
+            .collect();
+        targets.sort();
+        targets.dedup();
+        targets
     }
 
     /// Operand roles for `op`, if the row declares them.
@@ -569,6 +662,32 @@ impl BadRegisters {
         self.resolve(reg, family).is_some()
     }
 
+    /// Sorted portable register rows (including width views and FP
+    /// registers) with their per-target tokens/properties. Deterministic
+    /// for ledger projection; callers must not use the returned keys as
+    /// a map.
+    pub fn register_rows(&self) -> Vec<(&str, &[BadRegEntry])> {
+        let mut rows: Vec<(&str, &[BadRegEntry])> = self
+            .regs
+            .iter()
+            .map(|(key, entries)| (key.as_str(), entries.as_slice()))
+            .collect();
+        rows.sort_by(|(a, _), (b, _)| natural_reg_key(a).cmp(&natural_reg_key(b)));
+        rows
+    }
+
+    /// Sorted target families that appear in register rows.
+    pub fn register_targets(&self) -> Vec<String> {
+        let mut targets: Vec<String> = self
+            .regs
+            .values()
+            .flat_map(|entries| entries.iter().map(|e| e.target.clone()))
+            .collect();
+        targets.sort();
+        targets.dedup();
+        targets
+    }
+
     /// Every target this register maps to — diagnostics for unmapped regs.
     pub fn known_targets(&self, reg: &str) -> Vec<String> {
         self.regs
@@ -732,6 +851,35 @@ impl BadRegisters {
             None => "#",
         }
     }
+}
+
+/// Portable register display order: each `rN` followed by its width views,
+/// then `sp`, `pc`, and `f0`..`f15`. Lexicographic sorting would put r10
+/// before r2.
+fn natural_reg_key(name: &str) -> (u8, u32, u8, String) {
+    let (base, width) = match name.split_once(".w") {
+        Some((base, suffix)) if suffix.is_empty() => (base, 255),
+        Some((base, suffix)) => (base, suffix.parse::<u8>().unwrap_or(254)),
+        None => (name, 0),
+    };
+    let (class, index) = register_class_rank(base);
+    (class, index, width, name.to_string())
+}
+
+fn register_class_rank(base: &str) -> (u8, u32) {
+    if let Some(rest) = base.strip_prefix('r') {
+        return (0, rest.parse::<u32>().unwrap_or(u32::MAX));
+    }
+    if base == "sp" {
+        return (1, 0);
+    }
+    if base == "pc" {
+        return (2, 0);
+    }
+    if let Some(rest) = base.strip_prefix('f') {
+        return (3, rest.parse::<u32>().unwrap_or(u32::MAX));
+    }
+    (4, 0)
 }
 
 fn parse_prop(s: &str) -> RegProp {

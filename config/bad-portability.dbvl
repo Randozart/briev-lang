@@ -1,0 +1,208 @@
+// ── .bad Portability Ledger metadata ─────────────────────────────────
+// Long-lived facts for the Portability Ledger. Concrete lowerings stay
+// in bad-isa.dbvl and register bindings in bad-registers.dbvl; this file
+// adds semantic contracts, target policy and declared rewrite intent.
+// Every core op must appear here exactly once and every target lowering
+// must have a target_<family> row. Generated docs: brievc bad --portability.
+// To undo: delete this file and src/backend/bad/portability.rs, revert
+// the --portability CLI arm and its tests, and remove the Ledger sections
+// from SPEC 20.1 and docs/architecture/bad-dialect.md.
+
+// Selection policy implemented by the strict lowering path (no optimizer).
+policy: "rule target block: matching family row, else explicit default row, else compile error"; "rule core form: reg form without immediates; shared reg form accepts immediates; distinct imm form when any immediate operand is present"; "rule illegal immediate: materialize each immediate through scratch_int then scratch_int2 and emit the reg form; no free scratch is a compile error"; "rule input order: independent by default; @commute permits swapping equal-order inputs for overlap; @ordered rejects right overlap"; "rule availability: absent target row is a compile error; no implicit fallback or target remap"; "rule allocator: portable r0-r15 and f0-f15 rows only; exclude return registers r0/f0, reserved ABI parameters and op clobbers; reserve up to two spill scratches per class; exhaustion spills to a frame or is a compile error"; "strict default: declared rewrites are not applied; emitted target assembly is the selected config recipe"; "rule float immediate: no generic float scratch exists; a float immediate in a template without an immediate form is a compile error - load it into an FP register first"; "backend boundary: CPU assemblers and linkers encode and relax machine assembly but do not generally optimize it; PTX final SASS is ptxas-defined";
+
+// Target policy and final-code boundary. word_bits is the portable word
+// width; allocator describes the current symbolic allocator pool.
+target_x86_64: "word_bits 64"; "allocator portable r0-r15 window minus return r0, reserved/clobbered and unavailable rows; reserves up to two spill scratches per class from the callee-saved tail; no automatic extra architectural registers"; "backend GNU as plus ld from cross_as/cross_ld; no general optimizing pass"; "evidence assembled and executed by existing BAD backend fixtures";
+target_aarch64: "word_bits 64"; "allocator portable r0-r15 window minus return r0, reserved/clobbered rows; reserves up to two spill scratches per class from the callee-saved tail; no automatic extra architectural registers"; "backend GNU as plus ld; cross QEMU fixtures exercise declared lowerings"; "evidence executed by existing BAD backend cross fixtures";
+target_riscv64: "word_bits 64"; "allocator portable r0-r15 window minus return r0, reserved/clobbered rows; reserves up to two spill scratches per class from the callee-saved tail; no automatic extra architectural registers"; "backend GNU as plus ld with --no-relax; no general optimizing pass"; "evidence executed by existing BAD backend cross fixtures";
+target_thumb: "word_bits 32"; "allocator portable r0-r12 available window minus return r0, reserved/clobbered rows; reserves up to two spill scratches per class from the callee-saved tail; no automatic extra architectural registers"; "backend arm-none-eabi-as or clang integrated assembler fallback; no optimizing pass"; "evidence assembled and boot-executed by existing Thumb fixtures";
+target_ptx: "word_bits 64"; "allocator portable virtual r0-r15 and f0-f15 minus return r0/f0 and reserved/clobbered rows; ptxas allocates final physical registers"; "backend PTX text is input to ptxas when available; final SASS is backend-defined and may be optimized"; "evidence PTX lowering and ptxas gating exist; final SASS is not promised by .bad";
+
+arg: "category abi"; "contract Materialize the Nth C-ABI argument into destination using abi_args within abi_reg_args; stack arguments load from abi_stack_arg_base."; "flags none";
+
+mov: "category data movement"; "contract Copy a register or immediate into destination at target word width; replaces the old value."; "flags none";
+
+addr: "category data movement"; "contract Write the address of a symbol into destination without dereferencing it; uses a target-safe address sequence."; "flags none";
+
+add: "category arithmetic"; "contract destination = lhs + rhs modulo target word width; both inputs are read before the destination write."; "flags no portable flag result; target rows may write incidental flags";
+
+sub: "category arithmetic"; "contract destination = lhs - rhs modulo target word width in authored operand order; both inputs are read before write."; "flags no portable flag result; target rows may write incidental flags";
+
+mul: "category arithmetic"; "contract destination = low target-word product of lhs and rhs; both inputs are read before write."; "flags no portable flag result"; "rewrite declared only, not enabled in strict mode: a positive power-of-two immediate factor 2^k with 1 <= k < target word_bits and only the low target-word result observable is equivalent to shl by k; negative factors, k >= word_bits, high-half or flag observers are excluded";
+
+div: "category arithmetic"; "contract Integer quotient into destination; x86_64, AArch64 and RV64 rows signed, PTX row currently uses unsigned div.u64; division by zero is not portable and remains target-defined."; "flags no portable flag result"; "caution PTX div.u64 disagrees with the signed x86_64/AArch64/RV64 rows; record a target-specific exception or fix the PTX row separately";
+
+load: "category memory"; "contract Load one target-word value from the address in the second operand; no bounds or alignment check, target byte order."; "flags none";
+
+store: "category memory"; "contract Store one target-word value to the address in the second operand; no bounds or alignment check, target byte order."; "flags none";
+
+jmp: "category control"; "contract Unconditional control transfer to a named label or symbol; writes no register."; "flags none";
+
+jz: "category control"; "contract Compare-and-branch to the label when lhs equals rhs; no portable condition flags are written."; "flags none";
+
+jnz: "category control"; "contract Compare-and-branch to the label when lhs does not equal rhs; no portable condition flags are written."; "flags none";
+
+cmp: "category control"; "contract Target flag-setting comparison; unavailable on riscv64. A following raw or target instruction owns the condition flags."; "flags target condition flags";
+
+call: "category control"; "contract Call a label or symbol through the target call instruction; stack and callee-save effects follow the target ABI and caller obligation."; "flags target-defined";
+
+ret: "category control"; "contract Return from a callable target routine; stack effects follow the target ABI."; "flags target-defined";
+
+push: "category stack"; "contract Push one target word onto the target stack; stack decrement follows the target push_width and memory effects are exact target behavior."; "flags none";
+
+pop: "category stack"; "contract Pop one target word from the target stack into destination; stack increment follows the target push_width."; "flags none";
+
+nop: "category system"; "contract No operation; writes no register or memory."; "flags none";
+
+int: "category system"; "contract x86 BIOS software interrupt with immediate vector; other targets have no row and fail loudly."; "flags target-defined";
+
+syscall: "category system"; "contract Named kernel call with three argument operands; the number resolves through syscall_nums and args route into the target ABI."; "flags target-defined";
+
+halt: "category system"; "contract Halt or wait the target processor according to its row; no portable return or wake guarantee."; "flags target-defined";
+
+jlt: "category control"; "contract Signed compare-and-branch when lhs is less than rhs."; "flags none";
+
+jle: "category control"; "contract Signed compare-and-branch when lhs is less than or equal to rhs."; "flags none";
+
+jgt: "category control"; "contract Signed compare-and-branch when lhs is greater than rhs."; "flags none";
+
+jge: "category control"; "contract Signed compare-and-branch when lhs is greater than or equal to rhs."; "flags none";
+
+jlo: "category control"; "contract Unsigned compare-and-branch when lhs is lower than rhs."; "flags none";
+
+jls: "category control"; "contract Unsigned compare-and-branch when lhs is lower than or equal to rhs."; "flags none";
+
+jhi: "category control"; "contract Unsigned compare-and-branch when lhs is higher than rhs."; "flags none";
+
+jhs: "category control"; "contract Unsigned compare-and-branch when lhs is higher than or equal to rhs."; "flags none";
+
+and: "category logic"; "contract Bitwise AND of lhs and rhs into destination, within target word width; both inputs read before write."; "flags no portable flag result";
+
+or: "category logic"; "contract Bitwise OR of lhs and rhs into destination, within target word width; both inputs read before write."; "flags no portable flag result";
+
+xor: "category logic"; "contract Bitwise XOR of lhs and rhs into destination, within target word width; both inputs read before write."; "flags no portable flag result";
+
+shl: "category shift"; "contract Logical left shift of lhs by rhs count in the target word; .bad core does not insert a portable count-range guard."; "flags no portable flag result";
+
+shr: "category shift"; "contract Logical right shift of lhs by rhs count in the target word; .bad core does not insert a portable count-range guard."; "flags no portable flag result";
+
+sar: "category shift"; "contract Arithmetic right shift of lhs by rhs count, filling from the target word sign bit; no portable count-range guard."; "flags no portable flag result";
+
+zextb: "category conversion"; "contract Zero-extend the low byte of source into destination at target word width."; "flags none";
+
+sextb: "category conversion"; "contract Sign-extend the low byte of source into destination at target word width."; "flags none";
+
+zexth: "category conversion"; "contract Zero-extend the low 16 bits of source into destination at target word width."; "flags none";
+
+sexth: "category conversion"; "contract Sign-extend the low 16 bits of source into destination at target word width."; "flags none";
+
+not: "category logic"; "contract Bitwise complement of source within target word width into destination."; "flags no portable flag result";
+
+neg: "category arithmetic"; "contract Two's-complement negation of source modulo target word width into destination."; "flags no portable flag result";
+
+mod: "category arithmetic"; "contract Integer remainder into destination; x86_64, AArch64 and RV64 rows signed, no PTX row; divisor zero is not portable."; "flags no portable flag result"; "caution no PTX row exists; AArch64 lowers via sdiv plus msub and clobbers r8/r9";
+
+mulhi: "category arithmetic"; "contract High target-word half of the signed full-word product of lhs and rhs."; "flags no portable flag result";
+
+mulhiu: "category arithmetic"; "contract High target-word half of the unsigned full-word product of lhs and rhs."; "flags no portable flag result";
+
+slt: "category comparison"; "contract Signed set-less-than into a register: destination is 1 when lhs is less than rhs, else 0."; "flags none";
+
+sltu: "category comparison"; "contract Unsigned set-less-than into a register: destination is 1 when lhs is lower than rhs, else 0."; "flags none";
+
+ldb: "category memory"; "contract Load one byte at address and sign-extend it to target word width into destination."; "flags none";
+
+ldub: "category memory"; "contract Load one byte at address and zero-extend it to target word width into destination."; "flags none";
+
+ldh: "category memory"; "contract Load one target-order 16-bit halfword and sign-extend it to target word width."; "flags none";
+
+lduh: "category memory"; "contract Load one target-order 16-bit halfword and zero-extend it to target word width."; "flags none";
+
+stb: "category memory"; "contract Store the low byte of value at address; no bounds or alignment check."; "flags none";
+
+sth: "category memory"; "contract Store the low 16 bits of value at address in target byte order; no bounds or alignment check."; "flags none";
+
+loadoff: "category memory"; "contract Load one target-word value from base plus an immediate displacement; displacement range is target-owned and unchecked."; "flags none";
+
+storeoff: "category memory"; "contract Store one target-word value to base plus an immediate displacement; displacement range is target-owned and unchecked."; "flags none";
+
+push2: "category stack"; "contract Push two target words; first operand is the higher-address word; stack movement is target-specific."; "flags none";
+
+pop2: "category stack"; "contract Pop two target words; first operand is the higher-address word; stack movement is target-specific."; "flags none";
+
+fload: "category floating point"; "contract Load one double-precision value from the address operand into an FP register."; "flags none";
+
+fstore: "category floating point"; "contract Store one double-precision FP register value to the address operand."; "flags none";
+
+fmov: "category floating point"; "contract Move a double-precision FP register or literal-pool value into destination."; "flags none";
+
+fadd: "category floating point"; "contract IEEE-754 double addition of lhs and rhs into destination."; "flags none";
+
+fsub: "category floating point"; "contract IEEE-754 double subtraction of lhs and rhs into destination."; "flags none";
+
+fmul: "category floating point"; "contract IEEE-754 double multiplication of lhs and rhs into destination."; "flags none";
+
+fdiv: "category floating point"; "contract IEEE-754 double division of lhs by rhs into destination, including float divide-by-zero semantics."; "flags none";
+
+fneg: "category floating point"; "contract Flip the sign bit of a double-precision source into destination."; "flags none";
+
+fabs: "category floating point"; "contract Clear the sign bit of a double-precision source into destination."; "flags none";
+
+fcmp: "category floating point"; "contract Target flag-setting double comparison; riscv64 has no row because it has no flag register."; "flags target condition flags";
+
+fjz: "category control"; "contract Double compare-and-branch when equal; unordered/NaN treatment is target-row defined."; "flags none";
+
+fjnz: "category control"; "contract Double compare-and-branch when not equal; unordered/NaN treatment is target-row defined."; "flags none";
+
+fjlt: "category control"; "contract Double compare-and-branch when lhs is less than rhs; unordered/NaN treatment is target-row defined."; "flags none";
+
+fjle: "category control"; "contract Double compare-and-branch when lhs is less than or equal to rhs; unordered/NaN treatment is target-row defined."; "flags none";
+
+fjgt: "category control"; "contract Double compare-and-branch when lhs is greater than rhs; unordered/NaN treatment is target-row defined."; "flags none";
+
+fjge: "category control"; "contract Double compare-and-branch when lhs is greater than or equal to rhs; unordered/NaN treatment is target-row defined."; "flags none";
+
+itof: "category conversion"; "contract Convert a signed target-word integer to IEEE-754 double in an FP register."; "flags none";
+
+ftoi: "category conversion"; "contract Convert a double to a signed target-word integer by truncation toward zero; out-of-range inputs are target-defined."; "flags none";
+
+csrr: "category system"; "contract riscv64-only read of a named CSR into destination."; "flags none";
+
+csrw: "category system"; "contract riscv64-only write of a named CSR from a value operand."; "flags none";
+
+csrs: "category system"; "contract riscv64-only set bits in a named CSR from a value operand."; "flags none";
+
+csrc: "category system"; "contract riscv64-only clear bits in a named CSR from a value operand."; "flags none";
+
+mret: "category system"; "contract riscv64-only return from M-mode trap."; "flags target-defined";
+
+outb: "category io"; "contract x86_64-only byte port output; stages value and port through fixed hardware registers and clobbers r0 and r2."; "flags target-defined";
+
+inb: "category io"; "contract x86_64-only byte port input into destination; stages port through fixed hardware registers and clobbers r0 and r2."; "flags target-defined";
+
+rdtid: "category gpu"; "contract ptx-only read of thread.x through the reserved temporary and convert to 64-bit destination."; "flags none";
+
+rdctaid: "category gpu"; "contract ptx-only read of ctaid.x through the reserved temporary and convert to 64-bit destination."; "flags none";
+
+barrier: "category gpu"; "contract ptx-only CTA barrier bar.sync 0 with no operands."; "flags target-defined";
+
+readcr: "category system"; "contract Read control or status register number into destination; number must be a compile-time constant spliced into the opcode text."; "flags none";
+
+writecr: "category system"; "contract Write a control or status register; x86_64 stages through %rax and riscv64 stages through t1, clobbering r0 or r9."; "flags target-defined";
+
+cli: "category system"; "contract x86_64-only clear interrupt flag."; "flags target-defined";
+
+sti: "category system"; "contract x86_64-only set interrupt flag."; "flags target-defined";
+
+wfi: "category system"; "contract Wait for interrupt intent: x86_64 hlt, AArch64 wfi, riscv64 wfi."; "flags target-defined";
+
+lgdt: "category system"; "contract x86_64-only load GDTR from the memory operand address."; "flags target-defined";
+
+invlpg: "category system"; "contract x86_64-only invalidate the TLB entry for the memory operand address."; "flags target-defined";
+
+tlbflush: "category system"; "contract Flush the TLB using the target sequence; x86_64 reloads CR3 and clobbers r0."; "flags target-defined";
+
+ljmp: "category control"; "contract x86_64-only far jump to a constant segment:offset immediate pair."; "flags none";
+
+fence: "category system"; "contract Full memory barrier using the target fence instruction."; "flags target-defined";

@@ -1,5 +1,7 @@
 # Plan Index — START HERE (current status)
 
+**`.bad` portability ledger (2026-12-23).** The [portability ledger plan](2026-12-23-110125-bad-portability-ledger.md) makes strict `.bad` lowerings, register bindings, allocator policy and declared inactive rewrites inspectable with `brievc bad --portability`; the generated reference lives at `docs/architecture/bad-portability-ledger.md`.
+
 **Rubedo inference (2026-12-21).** The [compiler qualification roadmap](2026-12-21-185649-rubedo-inference-qualification.md)
 starts with reproducible CPU and mixed CUDA runs, multi-prompt logit checks
 and a profile of the extra 10.4 seconds before the first token. It tracks

@@ -19,6 +19,7 @@ pub mod contracts;
 pub mod lint;
 pub mod lower;
 pub mod notices;
+pub mod portability;
 pub mod registry;
 pub mod symbolic;
 

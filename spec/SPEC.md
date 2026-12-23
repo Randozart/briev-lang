@@ -5389,6 +5389,24 @@ registers `r0`-`r15`, `sp`, `pc`, `f0`-`f15` map through
 `config/bad-registers.dbvl` with caller/callee/ro proof properties and
 width tokens (`.w8`/`.w16`/`.w32`). A branch `defn` selects a row by target family and inlines it at each call.
 
+The compiler's **Portability Ledger** (`brievc bad --portability`, generated at
+`docs/architecture/bad-portability-ledger.md`; `--format json` for tooling, and
+`--target <triple>` to narrow it) is the inspectable contract for strict default
+lowering. For each core operation it records the semantic contract and flags,
+per-target reg/imm templates, roles and clobbers, availability gaps, portable
+register bindings, and the current allocator policy. Selection is deterministic:
+with no immediate operand the reg form is used; with any immediate, a distinct
+imm form is used when the row defines one, otherwise the shared reg form when it
+accepts immediates, otherwise each immediate is materialized through
+`scratch_int`/`scratch_int2` and the reg form is emitted. A missing target row,
+register binding, feature or operand constraint is a compile error: `.bad`
+never silently falls back or remaps. Declared rewrites (such as low-product
+`mul` by a positive power of two) are recorded as inactive canonicalisation
+intent and are not applied in strict mode. Downstream CPU assemblers and linkers
+encode and relax machine assembly but are not general optimizing compilers; PTX
+final SASS is `ptxas`-defined. No external optimizing adapter such as
+`--optimizer=llvm` is exposed until a verified `.bad` → IR lowering exists.
+
 #### Target blocks
 
 A target block selects instructions at compile time inside a label or a

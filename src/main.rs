@@ -166,6 +166,20 @@ fn print_usage(mut out: impl std::io::Write, program: &str) {
         "  {} test <file|dir>                 Run *.bv tests (exit 0 passes; <name>.golden pins stdout)",
         name
     );
+    let _ = writeln!(
+        out,
+        "  {} bad <file.bad> [--target <triple>]  Compile a .bad portable assembly program",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "  {} bad --portability [--target <triple>] [--format markdown|json]",
+        name
+    );
+    let _ = writeln!(
+        out,
+        "                                       Print the compiler-backed .bad Portability Ledger"
+    );
     writeln!(
         out,
         "  {} build <file.bv> --llvm           Emit LLVM IR only, no binary",
@@ -1318,6 +1332,9 @@ fn run_bad_binary(bin_path: &std::path::Path, family: &str) -> Result<(), String
 }
 
 fn run_bad(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--portability") {
+        return run_bad_portability(args);
+    }
     let cli = parse_bad_cli(args)?;
     let source = std::fs::read_to_string(&cli.file_path)
         .map_err(|e| format!("bad: cannot read '{}': {}", cli.file_path, e))?;
@@ -1354,6 +1371,63 @@ fn run_bad(args: &[String]) -> Result<(), String> {
     };
 
     emit_asm_artifacts(asm, &cli)
+}
+
+/// `brievc bad --portability [--target <triple>] [--format markdown|json]`
+/// — print the compiler-backed `.bad` Portability Ledger. This command
+/// takes no `.bad` input file; it reads the same registries the lowerer
+/// uses and renders the strict default contract.
+fn run_bad_portability(args: &[String]) -> Result<(), String> {
+    let mut target: Option<String> = None;
+    let mut format = "markdown".to_string();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--portability" {
+            i += 1;
+            continue;
+        }
+        if arg == "--target" {
+            i += 1;
+            target = Some(
+                args.get(i)
+                    .cloned()
+                    .ok_or("bad --portability: --target needs a triple or family")?,
+            );
+        } else if let Some(value) = arg.strip_prefix("--target=") {
+            target = Some(value.to_string());
+        } else if arg == "--format" {
+            i += 1;
+            format = args
+                .get(i)
+                .cloned()
+                .ok_or("bad --portability: --format needs `markdown` or `json`")?;
+        } else if let Some(value) = arg.strip_prefix("--format=") {
+            format = value.to_string();
+        } else {
+            return Err(format!(
+                "bad --portability: unexpected argument `{arg}` - it takes no .bad input file; \
+                 usage: brievc bad --portability [--target <triple>] [--format markdown|json]"
+            ));
+        }
+        i += 1;
+    }
+    let ledger = briev_compiler::backend::bad::portability::PortabilityLedger::load_filtered(
+        target.as_deref(),
+    )?;
+    match format.as_str() {
+        "markdown" | "md" => {
+            print!("{}", ledger.to_markdown());
+            Ok(())
+        }
+        "json" => {
+            println!("{}", ledger.to_json_pretty()?);
+            Ok(())
+        }
+        other => Err(format!(
+            "bad --portability: unknown format `{other}` - use `markdown` or `json`"
+        )),
+    }
 }
 
 /// The artifact tail shared by the dialect CLIs: write the .s, assemble,

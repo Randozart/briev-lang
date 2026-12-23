@@ -16,7 +16,7 @@
 
 use super::comptime;
 use super::contracts;
-use super::registry::{BadIsa, BadRegisters, ImmHandling};
+use super::registry::{BadIsa, BadRegisters, LoweringForm};
 use crate::ast::bad::*;
 use crate::parser::bad::parse_bad;
 use std::collections::HashMap;
@@ -1333,23 +1333,24 @@ impl<'a> Lowerer<'a> {
                 ));
             }
         };
-        self.select_input_order(instr, env, lowering.order)?;
+        self.select_input_order(instr, env, lowering.order.clone())?;
         let has_imm = instr
             .operands
             .iter()
             .any(|op| self.operand_is_immediate(op, env, instr));
-        let template = match (&lowering.imm, has_imm) {
-            (ImmHandling::Form(t), true) => t,
-            (ImmHandling::Illegal, true) => {
-                // Predictable ceremony: materialize each immediate through
-                // the configured caller-saved scratch, then use the reg form.
-                self.materialize_illegal_imms(instr, env, depth)?;
-                &lowering.reg_form
-            }
-            _ => &lowering.reg_form,
-        };
+        let selection = lowering.select(has_imm);
+        if selection.form == LoweringForm::Materialize {
+            // Predictable ceremony: materialize each immediate through
+            // the configured caller-saved scratch, then use the reg form.
+            self.materialize_illegal_imms(instr, env, depth)?;
+        }
 
-        let text = self.substitute(template, instr, env, self.isa.is_sym(&instr.mnemonic))?;
+        let text = self.substitute(
+            selection.template,
+            instr,
+            env,
+            self.isa.is_sym(&instr.mnemonic),
+        )?;
         if self.trace {
             let form = if has_imm { "imm" } else { "reg" };
             eprintln!(
