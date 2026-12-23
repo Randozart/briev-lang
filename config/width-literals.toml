@@ -76,6 +76,9 @@
 # constants moved from llvm/mod.rs and llvm/context.rs into llvm/type_encoding.rs.
 # The same three i64 literals moved with them; budgets are redistributed, not
 # increased: mod.rs 185 -> 183, context.rs 9 -> 8, type_encoding.rs 0 -> 3.
+# 2026-12-23 (WP-A): frame/escape-aware tuple materialization unifies its
+# allocation path and no longer spells the removed hardcoded i64 literal;
+# emit_expr 417 -> 416 (ratchet lowered).
 
 [files]
 "builder.rs" = 14
@@ -83,7 +86,7 @@
 "collection_assignment.rs" = 10
 "context.rs" = 8
 "dispatch.rs" = 16
-"emit_expr.rs" = 417
+"emit_expr.rs" = 416
 "emit_hir_stmt.rs" = 5
 "emit_stmt.rs" = 67
 "emit_toplevel.rs" = 294
