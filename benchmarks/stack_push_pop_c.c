@@ -8,17 +8,22 @@
 int main(void) {
     const char* env = getenv("BOUND");
     long N = env ? atol(env) : 50000000L;
-    long count = 0;
+    long count = 0, sum = 0;
     long st[256];
     long len = 1;
     st[0] = 0;
 
     for (; count < N; ) {
         st[len] = count; len++;
-        len--; (void) st[len];
+        len--;
+        long value = st[len];
+        sum += value;
         count++;
-        if (count % 5000000 == 0)
-            fprintf(stdout, "%ld\n", count);
+        // 2026-12-23 (WP-C, benchmark validity): observe the destructive pop
+        // at both the periodic and completion boundaries, without repeating a
+        // record when BOUND lands exactly on a periodic boundary.
+        if (count % 5000000 == 0 || count == N)
+            fprintf(stdout, "%ld\n", sum);
     }
 
     return 0;

@@ -7,20 +7,28 @@
 // (ExtractFrom) honestly. The counter is runtime-determined
 // (get_env_int) so the compiler cannot precompute the loop.
 //
+// 2026-12-23 (WP-C, benchmark validity): the popped value now feeds an
+// observable checksum instead of being discarded. Both sides print the
+// checksum at the periodic boundaries and once at completion, so small bounds
+// and the destructive extract itself are checked.
+//
 // C reference: stack_push_pop_c.c
 
 let N: Int = get_env_int!("BOUND");
 import { Stack } from "std/collections.bv";
 let st: Stack<Int, 256> = 0;
 let count: Int = 0;
+let sum: Int = 0;
 
 node work [count < N][count == N] {
     st <- count;
-    ~<- st;
+    let value: Int;
+    value ~<- st;
+    sum = sum + value;
     count = count + 1;
 
-    when count % 5000000 == 0 {
-        println!(count);
+    when count % 5000000 == 0 || count == N {
+        println!(sum);
     };
 
     term;

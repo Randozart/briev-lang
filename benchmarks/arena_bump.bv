@@ -5,10 +5,17 @@
 // The recursive driver is tail-shaped; the contract-proven allocator stays in
 // the hot loop (no per-call capacity branch in the allocator itself).
 //
+// 2026-12-23 (WP-C, benchmark validity): after the loop both sides checksum
+// the initialized 8-byte header of every 64-byte arena slot and print it.
+// Observing the backing storage prevents Clang from folding the C loop to
+// `sum += i` while Briev still performs the allocator stores.
+//
 // C reference: arena_bump_c.c
 import { Arena, arena_init, arena_alloc, arena_reset } from "std/memory/arena";
 
 const CAP: Int = 1048576;
+const SLOTS: Int = 16384;
+const SLOT_BYTES: Int = 64;
 let N: Int = get_env_int!("BOUND");
 
 defn bump_fill(a: Arena, count: Int, i: Int, sum: Int) -> Int {
@@ -31,9 +38,29 @@ defn bump_fill(a: Arena, count: Int, i: Int, sum: Int) -> Int {
     term bump_fill(a, count - 1, i + 1, next_sum);
 };
 
+defn arena_checksum(a: Arena, limit: Int, offset: Int, sum: Int) -> Int {
+    when offset >= limit {
+        term sum;
+    };
+    let base: Int = a.base as Int;
+    let value: Int = Load#(base + offset, 8);
+    term arena_checksum(a, limit, offset + SLOT_BYTES, sum + value);
+};
+
+// A full cycle initializes every slot. Before that, only the slots through
+// the current bump offset have ever been written, so never read malloc-direct
+// bytes the workload did not initialize.
+defn arena_observe(a: Arena, count: Int) -> Int {
+    when count >= SLOTS {
+        term arena_checksum(a, CAP, 0, 0);
+    };
+    term arena_checksum(a, count * SLOT_BYTES, 0, 0);
+};
+
 node run [beginprogram][true] {
-    let a: Arena = arena_init(1048576);
+    let a: Arena = arena_init(CAP);
     let total: Int = bump_fill(a, N, 0, 0);
     println!("{}", total);
+    println!("{}", arena_observe(a, N));
     endprogram 0;
 };

@@ -12,8 +12,14 @@
 //   ./target/release/briev-compiler build --llvm benchmarks/queue_drain_idio.bv \
 //       --out benchmarks --optimize-budget 256
 //
-// No C reference — this is a Briev-native pattern. Correctness is compared
-// against the symmetric variant's C reference.
+// 2026-12-23 (WP-C, benchmark validity): QUARANTINED from C-parity timing.
+// This is a Briev-native collection-drain correctness workload, not an
+// implementation of queue_drain_sym_c's counter-only loop. The cross-reference
+// is useful only as a smoke check after its own output is observed; a timing
+// ratio against that counter is not C parity. Remove the quarantine only when a
+// semantically matched C reference exists.
+//
+// No matched C reference.
 
 
 import { List } from "std/collections.bv";

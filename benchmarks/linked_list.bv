@@ -1,26 +1,47 @@
 // linked_list — Malloc# heap nodes + pointer chasing.
-// Each iteration allocates a 2-slot heap node (value, next) and links it onto
-// the front of the list (the classic pointer-chasing pattern). The running
-// sum of node values keeps the allocations observable. The Free#-after-
-// last-consumer is global-lifetime inference's target (like global_lifetime);
-// here the Malloc#/Store#/Load# machinery is exercised with C parity.
+//
+// Each step allocates a 2-slot heap node (value, next) and links it onto the
+// front of the list. After the build, both sides walk the list and reclaim
+// every node, printing the build sum and the traversal checksum so allocation,
+// linking, reading, and reclamation are all observable.
+//
+// 2026-12-23 (WP-C, benchmark validity): the old workload freed the list only
+// in C and printed nothing at small bounds. The build and release are now
+// symmetric (explicit Free# in Briev, free() in C) and observed.
 //
 // C reference: linked_list_c.c
 
 let N: Int = get_env_int!("BOUND");
-let head: Ptr<Int>;
-let count: Int = 0;
-let sum: Int = 0;
 
-node build [count < N][count == N] {
-    let node: Ptr<Int> = Malloc#(16) as Ptr<Int>;
-    node[0] = count;
-    node[1] = head as Int;
-    head = node;
-    sum = sum + node[0];
-    count = count + 1;
-    when count % 5000000 == 0 {
-        println!(sum);
+defn release_nodes(node: Ptr<Int>, walked: Int) -> Int {
+    when (node as Int) == 0 {
+        term walked;
     };
-    term;
+    let next: Ptr<Int> = node[1] as Ptr<Int>;
+    let value: Int = node[0];
+    Free#(node as Ptr<Bit<8>>);
+    term release_nodes(next, walked + value);
+};
+
+defn build_nodes(count: Int, value: Int, head: Ptr<Int>, sum: Int) -> Int {
+    when count <= 0 {
+        let walked: Int = release_nodes(head, 0);
+        println!("{}", sum);
+        println!("{}", walked);
+        term sum + walked;
+    };
+    let node: Ptr<Int> = Malloc#(16) as Ptr<Int>;
+    node[0] = value;
+    node[1] = head as Int;
+    let next_sum: Int = sum + value;
+    let next_value: Int = value + 1;
+    when next_value % 5000000 == 0 {
+        println!("{}", next_sum);
+    };
+    term build_nodes(count - 1, next_value, node, next_sum);
+};
+
+node run [beginprogram][true] {
+    let final: Int = build_nodes(N, 0, 0 as Ptr<Int>, 0);
+    endprogram 0;
 };
