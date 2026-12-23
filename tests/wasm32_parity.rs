@@ -498,6 +498,58 @@ fn webstack_string_to_int_uses_target_width_bounds() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// 2026-12-23: browser/webstack String-to-float lanes must preserve the sign
+/// of negative zero and negative exponent underflow/overflow, matching the
+/// native `cast_lanes.bv` parser.
+#[test]
+fn webstack_float_parsers_preserve_negative_zero_and_exponent_sign() {
+    if !wasm_available() {
+        eprintln!("wasm32 float-parse gate: skipped (node, llc or wasm-ld unavailable)");
+        return;
+    }
+    let source = r#"let done: Int = 0;
+
+defn signed_zero32(s: String) -> Bool {
+    let v: Float = s as Float;
+    term (1.0 / v) < 0.0;
+};
+
+defn signed_zero64(s: String) -> Bool {
+    let v: Float64 = s as Float64;
+    term ((1.0 as Float64) / v) < 0.0;
+};
+
+defn failures() -> Int {
+    let n: Int = 0;
+    when !signed_zero32("-0") { n = n + 1; };
+    when !signed_zero32("-0.0") { n = n + 1; };
+    when !signed_zero32("-1e-50") { n = n + 1; };
+    when !signed_zero64("-0") { n = n + 1; };
+    when !signed_zero64("-0.0") { n = n + 1; };
+    when !signed_zero64("-1e-400") { n = n + 1; };
+    when !(("-1e50" as Float) < 0.0) { n = n + 1; };
+    when !(("-1e400" as Float64) < 0.0) { n = n + 1; };
+    when signed_zero32("0") { n = n + 1; };
+    when signed_zero32("1e-50") { n = n + 1; };
+    when signed_zero64("0") { n = n + 1; };
+    when signed_zero64("1e-400") { n = n + 1; };
+    when ("1e50" as Float) < 0.0 { n = n + 1; };
+    when ("1e400" as Float64) < 0.0 { n = n + 1; };
+    term n;
+};
+
+node entry [done == 0][done == 1] {
+    done = 1;
+    endprogram failures();
+};
+"#;
+    let (exit, _) = run_rbv_source("float-parse-sign", source);
+    assert_eq!(
+        exit, 0,
+        "webstack String-to-float parser lost a negative zero or exponent sign"
+    );
+}
+
 /// Compile one `.rbv` source through the webstack backend and run it via the
 /// same Node host contract as the parity fixtures. Each test gets a unique
 /// scratch root so nextest's concurrent processes cannot collide.

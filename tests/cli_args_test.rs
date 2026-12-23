@@ -509,10 +509,9 @@ fn float64_division_and_printing_preserve_the_runtime_abi() {
         // 2026-12-13 (SPEC 2.4): Float64 division by zero is IEEE. `1/0` is +inf
         // and `1/-0` is -inf; both print and exit 0. The old assertion pinned the
         // interpreter's trap, which the language never specified.
-        // `--denom -0` reaches the program as +0: the argv float parser drops the
-        // sign of a negative zero, so this arm asserts the parsed value's quotient
-        // rather than a sign the parser never produced. (Recorded in BUGS.md.)
-        for (zero, expected) in [("0", "inf\n"), ("-0", "inf\n")] {
+        // 2026-12-23: arg_float preserves the negative-zero sign, so the -0 arm
+        // now reaches IEEE's negative-infinity quotient instead of +inf.
+        for (zero, expected) in [("0", "inf\n"), ("-0", "-inf\n")] {
             let (out, code) = build_link_run_argv_hir(&name, &source, &["--denom", zero], hir);
             assert_eq!(
                 (out.as_str(), code),
@@ -520,6 +519,55 @@ fn float64_division_and_printing_preserve_the_runtime_abi() {
                 "{name}: {zero} divisor"
             );
         }
+    }
+}
+
+/// 2026-12-23: the argv parser and both String-to-float lanes must preserve
+/// negative zero, including negative exponent underflow and overflow.
+/// `arg_float` exercises binary32; `s as Float` and `s as Float64` exercise
+/// the two stdlib lanes directly and print the raw IEEE sign-preserving bits.
+#[test]
+fn float_parsers_preserve_negative_zero_and_exponent_sign() {
+    let source = r#"
+import "std/io.bv";
+
+defn bits32(x: Float) -> Int { term (x as Data) as Int; };
+defn bits64(x: Float64) -> Int { term (x as Data) as Int; };
+
+node main [beginprogram][true] {
+    let left: String = arg(2);
+    let right: String = arg(3);
+    println!(bits32(arg_float("--value")));
+    println!(bits32(left as Float));
+    println!(bits64(right as Float64));
+    endprogram 0;
+};
+"#;
+    for (name, argv, expected) in [
+        (
+            "float_parse_negzero_zero",
+            ["--value", "-0", "-0"],
+            "2147483648\n2147483648\n-9223372036854775808\n",
+        ),
+        (
+            "float_parse_negzero_underflow",
+            ["--value", "-1e-50", "-1e-400"],
+            "2147483648\n2147483648\n-9223372036854775808\n",
+        ),
+        (
+            "float_parse_negative_infinity",
+            ["--value", "-1e50", "-1e400"],
+            "4286578688\n4286578688\n-4503599627370496\n",
+        ),
+        (
+            "float_parse_positive_control",
+            ["--value", "0", "0"],
+            "0\n0\n0\n",
+        ),
+    ] {
+        let (stdout, status) = build_link_run_argv(name, source, &argv);
+        assert_eq!(status, 0, "{name}");
+        assert_eq!(stdout, expected, "{name}");
     }
 }
 
