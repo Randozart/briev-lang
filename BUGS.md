@@ -354,7 +354,7 @@ dropping item styles and attributes. Both renderers now carry these
 properties. The Chromium fixture checks two rows, style, text, accessible
 labels, identity and focus across a reorder, a value change and removal.
 
-## 2026-12-20 — hosted machine width assumption (#332, open)
+## 2026-12-20 — hosted machine width assumption (#332, open) [TRIAGE 2026-12-23: EXTERNAL — wasm32 Int is 32-bit; consumer-side range]
 
 AssemBLOCK at ebbd911 computes a 32-bit address space's exclusive upper
 bound as 4294967296 in Int. The wasm32 ABI specifies 32-bit Int. The emitted
@@ -1173,7 +1173,7 @@ state slots, and the web backend emits a frame tick that calls the nodes with
 their own commit context. The README monitor uses one latch node.
 Run `cargo test --test rbv_nodes` for the WASM regression cases.
 
-## 2026-12-13 — two compiler defects surfaced by the scratch-path sweep (OPEN, pre-existing)
+## 2026-12-13 — two compiler defects surfaced by the scratch-path sweep (OPEN, pre-existing) [TRIAGE 2026-12-23: STALE-FIXED — full gate 5,608/5,608 covers both suites]
 
 Both suites are outside `QUICK_INTEGRATIONS`, so nothing compiled them per commit;
 the sweep ran every test binary and found them. Neither is related to the
@@ -1225,7 +1225,7 @@ storage. The interpreted and native projection fixture checks both cases.
 2026-12-10 full-gate baseline entry as an operator-timeout SIGTERM rather than a
 failure.
 
-## 2026-12-13 — two gate findings from the IEEE-division arc (ONE OPEN, one flake)
+## 2026-12-13 — two gate findings from the IEEE-division arc (ONE OPEN, one flake) [TRIAGE 2026-12-23: arg_float -0 OPEN; corpus flake STALE-FIXED by per-process scratch isolation]
 
 **OPEN (minor): `arg_float("--x")` does not preserve a negative zero.** `--denom -0`
 reaches the program as `+0`, so `1 / -0` prints `inf` rather than `-inf`. Found while
@@ -1245,7 +1245,7 @@ entry). Not "noise" in the abusive sense: the mechanism is named, the reproducti
 is deterministic-when-alone, and the fix direction is a build/run lock on the
 scratch directory.
 
-## 2026-12-13 — `nbody_newton_soa` emits IR that fails the verifier: the post-loop block uses a body-local register (OPEN)
+## 2026-12-13 — `nbody_newton_soa` emits IR that fails the verifier: the post-loop block uses a body-local register (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — current build passes llvm-as]
 
 Supersedes the "PHI node entries do not match predecessors" note in the 2026-12-12
 entry: the current failure is a DOMINANCE violation.
@@ -1280,7 +1280,7 @@ block, or reload from the state slot the body wrote" — a provenance change in 
 post-hoist, not another special case. Outside the harness benchmark list, so it
 blocks no timing run.
 
-## 2026-12-13 — native integer `/ 0` exits 0 with junk output; the interpreter raises (OPEN)
+## 2026-12-13 — native integer `/ 0` exits 0 with junk output; the interpreter raises (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — compile-time proof obligation (7b82bb94e)]
 
 Found while gating the float-division change (`2026-12-13-float-division-ieee-plan.md`).
 A program that divides an Int by zero and prints the result:
@@ -1345,7 +1345,7 @@ so the loop is not arithmetic-bound. The per-iteration memory round-trip is the
 real benchmark gap and is tracked by
 `.opencode/plans/2026-12-13-restore-loop-benchmarks.md` (S3).
 
-## 2026-12-12 — `nbody_newton_accel` runs unbounded; `BENCH_BOUND` is a step count, not a time budget (OPEN)
+## 2026-12-12 — `nbody_newton_accel` runs unbounded; `BENCH_BOUND` is a step count, not a time budget (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — BENCH_TIME_CAP + timeout wrapper]
 
 The runtime suite stalls on `nbody_newton_accel`. Observed timers: **4:59:55** and
 **2:20:48**; the second was orphaned by an earlier aborted harness run and had been
@@ -1366,7 +1366,7 @@ Fix direction: add a wall-clock ceiling beside the step bound (the harness alrea
 times with `/usr/bin/time`), refuse to start a benchmark whose estimated cost
 exceeds it, and reap the timer with a `trap` on exit.
 
-## 2026-12-12 — 7 of 68 benchmarks no longer compile (OPEN, found by a new sweep)
+## 2026-12-12 — 7 of 68 benchmarks no longer compile (OPEN, found by a new sweep) [TRIAGE 2026-12-23: STALE-FIXED — harness-list sweep green; scope corrected]
 
 `tests/benchmark_compile.rs` (added this commit) compiles every `benchmarks/*.bv`
 with `brievc build --llvm`. Nothing in the per-commit gates compiled a benchmark
@@ -1448,7 +1448,7 @@ the compiler. The runner regression calls a function in a private archive
 and checks its return value.
  (Use the native build driver to link runnable test fixtures)
 
-## 2026-12-12 — `tier1_corpus_reports_all_failures` flakes under a parallel corpus run (OPEN)
+## 2026-12-12 — `tier1_corpus_reports_all_failures` flakes under a parallel corpus run (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — per-process scratch isolation; full gate]
 
 `tests/daily_use_smoke.rs:628` sweeps two fixtures — a deliberately broken
 `00_broken.bv` and a copy of `daily_use_smoke.bv` as `zz_good.bv` — and asserts an
@@ -1866,7 +1866,7 @@ by inspecting its IR.
 
 ---
 
-## 2026-12-10 — `full` gate baseline on this machine: 10 failures, 9 pre-existing (OPEN, not introduced here)
+## 2026-12-10 — `full` gate baseline on this machine: 10 failures, 9 pre-existing (OPEN, not introduced here) [TRIAGE 2026-12-23: STALE-FIXED — full gate 5,608/5,608]
 
 Recorded so the next session does not re-investigate. Evidence is in
 `/tmp` logs from the run at `2baf857ef` + this session's changes.
@@ -1887,7 +1887,7 @@ reported SLOW (passing) at 1211 s with the device fixture moved out.
 
 ---
 
-## 2026-12-09 — generic struct literal materialises the BASE layout while the projection reads the MONO layout (OPEN)
+## 2026-12-09 — generic struct literal materialises the BASE layout while the projection reads the MONO layout (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — O0/O2/O3 and aarch64 O2 give gen=7 plain=7]
 
 Found by `bash scripts/cross_target_output.sh` on the full corpus: the tier1
 fixture `tests/tier1/generic_struct_match.bv` — whose own golden is
@@ -2595,7 +2595,7 @@ a `Box<TopLevel>`) before deciding.
 inputs of the issue's repro parse (`i64max`, `i64max_plus1`, 30-digit, negative
 30-digit, fractional). No code change; the issue is stale.
 
-## 2026-12-05 — three full-gate failures that predate the C-intrinsic work (OPEN, proven by A/B)
+## 2026-12-05 — three full-gate failures that predate the C-intrinsic work (OPEN, proven by A/B) [TRIAGE 2026-12-23: STALE-FIXED — full gate green]
 
 The C-intrinsic programme's evidence run (`scripts/gate.sh full`) is red on
 three tests. Each was reproduced with a compiler built from the **baseline
@@ -2669,7 +2669,7 @@ three failures live outside it. This is the same shape as the `json_bigint`
 regression fixed earlier today, and it is the argument for running
 `bash scripts/gate.sh full` before a push that lands on shared main.
 
-## 2026-12-05 — `rotate_left` was poison at n == 0 and wrong for negative x (FIXED); `as Int` is still poison out of range (OPEN)
+## 2026-12-05 — `rotate_left` was poison at n == 0 and wrong for negative x (FIXED); `as Int` is still poison out of range (OPEN) [TRIAGE 2026-12-23: NEEDS-DECISION — SPEC keeps fptosi poison; ToIntSat# is total]
 
 Two independent defects surfaced while auditing the intrinsic surface against
 C's builtin tier.
@@ -3991,7 +3991,7 @@ handle stays `i{int_bits}`. x86-64 is byte-identical (both are i64 there).
 **Regression.** `tests/tier1/struct_return_arg_abi.bv` (+ `.golden`) and
 `backend::llvm::crash_regressions::struct_returned_by_value_marshals_to_ptr_at_a_call`.
 
-## 2026-11-30 — a LOCAL fixed-size array element store loads the array by value (open)
+## 2026-11-30 — a LOCAL fixed-size array element store loads the array by value (open) [TRIAGE 2026-12-23: OPEN — current repro emits invalid IR]
 
 While checking the #177 aggregate-ABI class, a separate defect surfaced: a
 LOCAL fixed-size array element store emits invalid IR. A top-level (state)
@@ -4025,7 +4025,7 @@ partial vector tile now use the scalar cooperative path. The prepared
 native example checks both layers of a 32-wide reduction against exact
 results. [Regression fixture](examples/gpu/prepared/reduce.abv)
 
-## 2026-11-30 — derived CUDA image faults in the four-column stdlib matmul chain (open)
+## 2026-11-30 — derived CUDA image faults in the four-column stdlib matmul chain (open) [TRIAGE 2026-12-23: OPEN-UNVERIFIED — needs reachable RTX/CUDA device]
 
 On the RTX 3060, synchronizing the first prepared CUDA Graph for the
 4,096-element FP32 matmul chain returned CUDA error 700. The derived
@@ -4051,7 +4051,7 @@ translation unit and focused accelerator tests pass. GPU timing qualification
 is pending because the current environment has no reachable NVIDIA device.
 [Accelerated Briev plan](docs/plans/2026-12-12-133148-accelerated-briev-opportunities.md).
 
-## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open)
+## 2026-11-30 — odd Float32 array lengths misalign fields in SPIR-V projections (open) [TRIAGE 2026-12-23: STALE-FIXED — 257-element fixture builds; spirv-val accepts]
 
 Changing the [reactor batch fixture](benchmarks/gpu/reactor_batch.abv) to
 257 elements emits a 64-bit storage-buffer member at byte offset 2116.
@@ -4139,7 +4139,7 @@ writer per cell. The device oracle passes all 81,920 scratch cells and all
 2,560 normalized outputs for both zero and nonzero incoming values. Split
 and unqualified accumulator shapes remain outside this repair.
 
-## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open)
+## 2026-11-29 — authored PTX copy fixture uses stale projection offsets (open) [TRIAGE 2026-12-23: STALE-FIXED — fixture uses a@0, res@4144]
 
 `benchmarks/bad_ptx_gate.sh` reports a CUDA max error of `9.89e-01` on
 both `0a603ae59` and the written-field readback candidate. The derived
@@ -4284,7 +4284,7 @@ below unedited — the record is the record, and the mistake is part of it.
 
 ---
 
-## 2026-11-25 — Verification nightly is RED on the AST path, and has been since 2026-11-23 (OPEN; pre-existing, not from this wave)
+## 2026-11-25 — Verification nightly is RED on the AST path, and has been since 2026-11-23 (OPEN; pre-existing, not from this wave) [TRIAGE 2026-12-23: OPEN-UNVERIFIED — nightly CI log required]
 
 `Verification nightly` → job `AST opt-out suite (BRIEV_HIR_EMIT=0)` fails on:
 
@@ -4327,7 +4327,7 @@ a one-release escape hatch scheduled for removal, and the failing fixture is the
 Saltpetre GEMM baseline — a separate workstream with its own gate. Fixing it blind,
 in an environment where it does not reproduce, would be guessing at a number.
 
-## 2026-11-25 — wasm32 IR debt: 12, not 27 — measured, gated, and ratcheted (P0-P3 landed; 12 open)
+## 2026-11-25 — wasm32 IR debt: 12, not 27 — measured, gated, and ratcheted (P0-P3 landed; 12 open) [TRIAGE 2026-12-23: STALE-FIXED — wasm32 baseline 1 refusal, 0 IR debt]
 
 The debt was overstated by more than half because the gate counted the wrong
 thing. Corrected measurement at `f63ef64c2`, over 129 programs (100 `.bv` fixtures
@@ -4415,7 +4415,7 @@ channel keyed by register name that outlives the namespace keying it (14 counter
 restarts, 1 clear). Plan:
 `.opencode/plans/2026-11-25-wasm32-supported-target-gate-and-width-refactor.md`.
 
-## 2026-11-25 — wasm32 cross-target: 27 IR-invalid programs, and the instrument that finds them (OPEN; work list)
+## 2026-11-25 — wasm32 cross-target: 27 IR-invalid programs, and the instrument that finds them (OPEN; work list) [TRIAGE 2026-12-23: STALE-FIXED — width-channel completion]
 
 State after wave-11 S0-S2 (`main` before this wave: 52):
 
@@ -4449,7 +4449,7 @@ a register holds, because names are reused across bodies and across `--split`
 modules. Issue #119 and PR #164 are the same bug twice; this check is the first
 mechanical defence against a third.
 
-## 2026-11-24 — wasm32 cross-target state after the #161–#164 stack: 15 IR-invalid programs (OPEN; work list)
+## 2026-11-24 — wasm32 cross-target state after the #161–#164 stack: 15 IR-invalid programs (OPEN; work list) [TRIAGE 2026-12-23: STALE-FIXED — width-channel completion]
 
 Measured on the integrated tree with the gate the stack itself adds:
 
@@ -4513,7 +4513,7 @@ native tier1 corpus gate ok; `cargo test --lib` 4013 passed; native IR
 byte-identical on 12 fixtures (including all six). Commit on
 `fix/wasm32-read-narrowing`.
 
-## 2026-11-24 — wasm32 LLVM: one value is resolved at two widths, so the module does not verify (OPEN)
+## 2026-11-24 — wasm32 LLVM: one value is resolved at two widths, so the module does not verify (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — width-channel completion]
 
 **Found by** `scripts/cross_target_ir.sh wasm32-unknown-wasi` (the corpus
 sweep added this session). Of 12 sampled tier1 programs the native triple
@@ -4817,7 +4817,7 @@ suites now hold the claim across their whole build/run/teardown window.
 Verified: `c_driver_cancel` + `c_driver_library` in parallel under nextest
 `-j 2` pass.
 
-## 2026-11-22 — The reference interpreter has no cast-lane prelude, so `Float as String` renders differently (OPEN)
+## 2026-11-22 — The reference interpreter has no cast-lane prelude, so `Float as String` renders differently (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — brievc test prints 1.25]
 
 `1.25 as String` prints `1.25` from codegen and `1.25000` from the reference
 interpreter (`brievc test` with SPEC §8.11 `test { }` blocks).
@@ -4968,7 +4968,7 @@ Native gate `tests/list_struct_return.rs` +
 `tests/fixtures/load/list_struct_return.bv` builds and runs both shapes at
 O0/O3, AST and HIR (`a 11` / `7`); it SIGSEGVs before the fix.
 
-## 2026-11-22 — `lib/std/encoding.bv` cannot be imported by anything that also uses `std/string` (OPEN, latent)
+## 2026-11-22 — `lib/std/encoding.bv` cannot be imported by anything that also uses `std/string` (OPEN, latent) [TRIAGE 2026-12-23: STALE-FIXED — lib/ffi/init.bv checks]
 
 Found while adding the op-backend ledger (plan
 `2026-11-22-saltpetre-op-backend-ledger.md`, S2). Three verified facts, and one
@@ -5161,7 +5161,7 @@ defn's postcondition is discharged only under `--verify-bodies` or the strict
 profile. Both are wave-8 work; see
 `.opencode/plans/2026-11-21-wave8-linear-exit.md`.
 
-## 2026-11-20 — `brievc test` cannot link an export-surface fixture (OPEN, pre-existing)
+## 2026-11-20 — `brievc test` cannot link an export-surface fixture (OPEN, pre-existing) [TRIAGE 2026-12-23: STALE-FIXED — strexp test passes]
 
 `brievc test tests/tier1/strexp.bv` fails at link time with `multiple
 definition of _start` (the fixture's `#export` surface emits its own startup,
@@ -5369,7 +5369,7 @@ Comparing that Float64 result to a Float literal then exposed missing mixed
 Float-width normalization. The shared operand path now widens the narrower
 Float for both operand orders before arithmetic/comparison emission.
 
-## 2026-11-19 — interpreter Float atoms omit raw storage width (OPEN)
+## 2026-11-19 — interpreter Float atoms omit raw storage width (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — float32_storage_width_tests 4/4]
 
 `((1.5 as Float) as Data) as Int` yields the native binary32 word `1069547520`,
 but its interpreter assertion fails on both `efd99d7b` and the Data-category
@@ -5438,7 +5438,7 @@ modular trust boundary. SMT SAT counterexamples retain the advisory policy.
 See the [repair plan](docs/plans/2026-11-19-120252-call-contract-fact-soundness.md).
 
 
-## 2026-11-19 — trunk owners-census regressed +1 conservative drop (2196→2197); kiosk pin advance blocked (OPEN)
+## 2026-11-19 — trunk owners-census regressed +1 conservative drop (2196→2197); kiosk pin advance blocked (OPEN) [TRIAGE 2026-12-23: EXTERNAL — kiosk pin/baseline; not Briev compiler]
 
 The kiosk (briev-kiosk-avatar) `memcheck_ratchet` baseline is
 `releases=73, undecided=0, drops=2196`. Measured 2026-11-19:
@@ -5477,7 +5477,7 @@ contract before the result exists and against negative/nonnegative results.
 Native AST/HIR tests also check the actual process argument count.
 
 
-## 2026-11-17 — wasm32: a `Ptr`-parameter defn emits a handle at the wrong width (OPEN)
+## 2026-11-17 — wasm32: a `Ptr`-parameter defn emits a handle at the wrong width (OPEN) [TRIAGE 2026-12-23: STALE-FIXED — width-channel baseline]
 
 **Reproduced.** `cargo test --test rbv_list_each_wasm` (fixture
 `tests/fixtures/pointer_cast_wasm.rbv`):
@@ -6910,7 +6910,7 @@ parts:
 
 **Status.** FIXED 2026-12-04 (#220 wave, R3 + R4a).
 
-## 2026-11-11 — `.bv` wasm32 emission rejects the stdlib prelude (i64 vs i32)
+## 2026-11-11 — `.bv` wasm32 emission rejects the stdlib prelude (i64 vs i32) [TRIAGE 2026-12-23: STALE-FIXED — wasm32 arena_smoke llc succeeds]
 
 **Symptom.** `brievc build <prog>.bv --triple wasm32-unknown-wasi --split`
 writes a `.ll` that `llc` rejects: `'%t33' defined with type 'i64' but expected
@@ -6946,7 +6946,7 @@ unused Bool global.
 
 **Status.** Fixed 2026-11-11.
 
-## 2026-11-10 — Interpreter executes the authored body of `:=` derived defns
+## 2026-11-10 — Interpreter executes the authored body of `:=` derived defns [TRIAGE 2026-12-23: OPEN — brievc test derived_body fails]
 
 **Symptom.** `defn f(x: Int) -> Int := ref;` typechecks and the backend uses
 the reference body, but the reference interpreter executes the (empty)
@@ -7089,7 +7089,7 @@ program disagreed with the interpreter by 1).
 `interpreter::eval::tests::test_cast_int_to_float_converts` and
 `::test_cast_float_to_int_truncates_toward_zero`.
 
-## Float width is inconsistent across the pipeline — OPEN 2026-11-10
+## Float width is inconsistent across the pipeline — OPEN 2026-11-10 [TRIAGE 2026-12-23: OPEN — native 5084693 vs interpreter 5084692; needs width decision]
 
 `Float` is declared 32-bit (`src/type_universe/mod.rs:216`:
 `("Float", 4, 32, 32, 4, …)`) and codegen emits `float` (f32, with `fast`
@@ -7211,7 +7211,7 @@ fallthrough converts the last expression to the declared return type
 `tests/tier1/expr_body_match_string.bv` + daily smoke; the kiosk daemon now
 uses idiomatic `match` dispatch again.
 
-## Driver .c edits may not rebuild the linked GPU runtime — OPEN 2026-11-09
+## Driver .c edits may not rebuild the linked GPU runtime — OPEN 2026-11-09 [TRIAGE 2026-12-23: STALE-FIXED — build.rs hard-fails and tracks drivers]
 
 **Symptom:** editing `lib/runtime/briev_dev_*.c` and running `cargo build`
 can leave `target/compiler-in-briv/libbriev_gpu_rt.a` (linked into `.bv`
@@ -7234,7 +7234,7 @@ new log string with `strings <binary> | grep` when in doubt.
 `cargo:rerun-if-changed` before any early return) so a stale archive cannot
 ship.
 
-## Float16 state lowers to protocol `Data` in GPU kernels — OPEN 2026-11-09
+## Float16 state lowers to protocol `Data` in GPU kernels — OPEN 2026-11-09 [TRIAGE 2026-12-23: STALE-FIXED — SPIR-V Float16 state support]
 
 **Symptom:** an `.abv`/kernel program whose state contains `Float16` arrays is
 rejected before SPIR-V emission: "type 'Float16' lowers to protocol 'Data' —
@@ -7253,7 +7253,7 @@ a workaround, not the state-protocol fix.
 kernel state classification (casting graph / universe), then re-enable the f16
 ceiling rows. Track under W2/W3 of the lane-ceilings plan.
 
-## OpenCL (NEO) exact-fold kernel intermittently hangs in clFinish — OPEN 2026-11-09
+## OpenCL (NEO) exact-fold kernel intermittently hangs in clFinish — OPEN 2026-11-09 [TRIAGE 2026-12-23: OPEN-UNVERIFIED — Intel NEO hardware/driver]
 
 **Symptom:** on PTL (Arc B390, NEO 26.31.39395), `g0_fsum_exact.bv` on
 `BRIEV_ACCEL_DEVICE=opencl` hangs inside `clFinish` on roughly 1 run in 3
@@ -7424,7 +7424,7 @@ fast path for an `Add` RHS) and `tests/short_circuit_division.rs` (+ fixture
 O0/O3, AST and HIR).
 **Status:** FIXED 2026-11-26.
 
-## List rebinding mutates the original only in native execution — OPEN 2026-11-09
+## List rebinding mutates the original only in native execution — OPEN 2026-11-09 [TRIAGE 2026-12-23: STALE-FIXED — deterministic_transitions family 9 in full gate]
 
 Family 9: `let values: List<Int> = [s,e]; let alias: List<Int> = values;
 alias[0] = e; term values[0] + alias[0];` returns 1 in the interpreter and 2
@@ -7791,7 +7791,7 @@ boundary gate stays until condition 3 (Phase 7) lands.
 **Status:** PARTIALLY FIXED 2026-11-03 (state-store sink); gate removal awaits
 the remaining sinks. Plan: `docs/plans/2026-11-03-ws-frame-fast-path-execution.md`.
 
-## ws_frame benchmark hides checksum errors (even PASSES) — OPEN 2026-11-03
+## ws_frame benchmark hides checksum errors (even PASSES) — OPEN 2026-11-03 [TRIAGE 2026-12-23: NEEDS-DECISION — PASSES=4 XOR still cancels]
 
 **Symptom:** `benchmarks/ws_frame.bv` accumulates its payload checksum with
 `acc = acc ^ sum` once per tick, and `PASSES` is a compile-time constant. With
@@ -9060,7 +9060,7 @@ the dead mirror was DELETED from the HashMap (keys()/values()/entries()/foreach
 will scan columns in Phase E). hash_ops_idio re-measured 0.7203s vs C 0.6751s
 (1.06x, MATCH) with no dropped work.
 
-## Pre-existing oddity (not a regression):** a node whose inserts are LET-BOUND [LEDGER 2026-10-06: OPEN]
+## Pre-existing oddity (not a regression):** a node whose inserts are LET-BOUND [LEDGER 2026-10-06: OPEN] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — old latent repro not rechecked]
 (`let e1 = (1,10); m.insert(e1)`) and whose observables are ONLY inline gets
 (`vA_2get`) segfaults even on the pre-fix compiler: the SSA main emits the
 tuple materializations and insert bodies into the unused alwaysinline
@@ -10132,7 +10132,7 @@ code (exit condition, tick loop) should decide whether to exit.
 
 **Lesson**: Always check before overwriting. The "new FFI syntax" (direct `from "..."`) and "old profile FFI" coexist — the typechecker assumed no `from` clause existed.
 
-## 2026-06-16 — LLVM Backend Audit — i64 Boxing Tax (Phase 0/1 Plan) [LEDGER 2026-10-06: OPEN]
+## 2026-06-16 — LLVM Backend Audit — i64 Boxing Tax (Phase 0/1 Plan) [LEDGER 2026-10-06: OPEN] [TRIAGE 2026-12-23: OPEN — performance/architecture debt (Phase 1)]
 
 **Audit**: External audit of `src/backend/llvm/` found 4 bug classes:
 
@@ -14068,7 +14068,7 @@ places, proving the tier pays for itself:
 **To undo:** restore Phase-A-reads scheme — but that reintroduces
 interpreter divergence at guard bounds; do not.
 
-## CIRCT ExportVerilog rejects hw.module.generated (FIRRTL_Memory) — 2026-08-25 OPEN (toolchain) [LEDGER 2026-10-06: OPEN-UNVERIFIED]
+## CIRCT ExportVerilog rejects hw.module.generated (FIRRTL_Memory) — 2026-08-25 OPEN (toolchain) [LEDGER 2026-10-06: OPEN-UNVERIFIED] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — CIRCT toolchain]
 
 **Symptom:** `circt-opt --export-verilog` on IR containing a
 `hw.module.generated @..., @FIRRTLMem(...)` fails with "unknown operation"
@@ -14229,7 +14229,7 @@ Track B gate's own negative test (a defn reading a[j] was invisible).
 Fixed with a Foreget arm (list + body walked like Guarded); regression
 tests in accel.rs resident_gate_tests (foreach_body_reads_reach_read_buffers).
 
-## 2026-09-02 — driver: small-dispatch store loss (2-7 workgroups), RTX 3060 [LEDGER 2026-10-06: OPEN-UNVERIFIED]
+## 2026-09-02 — driver: small-dispatch store loss (2-7 workgroups), RTX 3060 [LEDGER 2026-10-06: OPEN-UNVERIFIED] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — RTX 3060 hardware]
 
 **Symptom**: GPU kernels dispatched with 2-7 workgroups nondeterministically
 lose some (or all) workgroups' stores. The host view holds the pre-launch
@@ -14356,7 +14356,7 @@ were out-of-range (dropped under robustness = silent zeros; faulting =
 fence-timeout "wedge"). Harness rule: n_fields MUST equal the table
 length; derive offsets from the generated runner (the authority).
 
-## 2026-09-07 — nbody_newton output drift (7th decimal) vs C reference [PRE-EXISTING, opened during noalias slice] [LEDGER 2026-10-06: OPEN]
+## 2026-09-07 — nbody_newton output drift (7th decimal) vs C reference [PRE-EXISTING, opened during noalias slice] [LEDGER 2026-10-06: OPEN] [TRIAGE 2026-12-23: STALE-FIXED — recent runtime results report MATCH]
 
 **Symptom:** `BOUND=2048 BODYCOUNT=500` nbody_newton prints `-0.169207186`; the C
 reference prints `-0.169208214` (differs at the 7th decimal, one line of output).
@@ -14568,7 +14568,7 @@ landed wholly in stdlib.
 in the same stream — the sweep exists because "parity corpora green"
 says nothing about throughput.
 
-## 2026-09-11: coopmat S=1 (subgroups=1) kernel produces zero y at 2048³ [LEDGER 2026-10-06: OPEN-UNVERIFIED]
+## 2026-09-11: coopmat S=1 (subgroups=1) kernel produces zero y at 2048³ [LEDGER 2026-10-06: OPEN-UNVERIFIED] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — GPU hardware]
 
 **Symptom:** with `spirv_coopmat_subgroups: 1`, the coopmat f16acc
 GEMM at 2048³ stores nothing (max_rel_err 1.000e+00, y all zero) while
@@ -15109,7 +15109,7 @@ harness bugs caused the "failure":
 The full f16 attention composition is correct at 512² AND 1024². The
 earlier "o=+inf" and "s2=0" were the overflow + wrong-proj artifacts.
 
-## 2026-09-17: Multi-node resident programs — prime full-upload clobbers device arrays (OPEN) [LEDGER 2026-10-06: OPEN-UNVERIFIED]
+## 2026-09-17: Multi-node resident programs — prime full-upload clobbers device arrays (OPEN) [LEDGER 2026-10-06: OPEN-UNVERIFIED] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — GPU hardware]
 
 **Symptom:** attention_decode.abv (qk → softmax → pv, 3 kernels) produces
 wrong A on both lanes; each kernel VERIFIED correct in isolation (gemv
@@ -15142,7 +15142,7 @@ end-of-program.
 both lanes post-fix (gemv 4096×4096 y=4096.0 exact; softmax_rows 4×256
 uniform 0.003906 exact). The composition awaits the prime fix.
 
-## 2026-09-18: CUDA 13.4 cuMemcpy2D silently no-ops under legacy-context dlopen [OPEN] [LEDGER 2026-10-06: OPEN]
+## 2026-09-18: CUDA 13.4 cuMemcpy2D silently no-ops under legacy-context dlopen [OPEN] [LEDGER 2026-10-06: OPEN] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — CUDA driver]
 
 **Context:** M2 strided append (plan 2026-09-18-coalesced-kv-memory-path) —
 the pitched-copy primitive (`briev_accel_push_strided` + driver
@@ -15914,7 +15914,7 @@ synthesizability is unenforced again. The `Statement::Let` arm and the
 `Constrained` Int/UInt arm in `check_type_synthesizable` can stay (they are
 correct regardless) but become unreachable without a caller.
 
-## 2026-09-30 — NVIDIA driver 615.71.09 regressed the workgroup-smem + barrier compute path ~2.5× (RTX 3060, Vulkan) [OPEN — vendor] [LEDGER 2026-10-06: OPEN-UNVERIFIED]
+## 2026-09-30 — NVIDIA driver 615.71.09 regressed the workgroup-smem + barrier compute path ~2.5× (RTX 3060, Vulkan) [OPEN — vendor] [LEDGER 2026-10-06: OPEN-UNVERIFIED] [TRIAGE 2026-12-23: OPEN-UNVERIFIED — vendor driver]
 
 **Found:** 2026-09-30, GEMM 4096³ investigation — the documented
 4.55 ms / 30.2 TF could not be reproduced by its own commit.
@@ -17511,7 +17511,7 @@ its own tests, which call `reactor.run` directly, bypassing the loop).
 **Fix (when the API is revived):** drop the leading `clear_dirty()`, or
 restructure so the bootstrap set is consumed before the first clear.
 
-## .gitignore ignores all of tests/ while 105 test files are tracked (2026-10-12)
+## .gitignore ignores all of tests/ while 105 test files are tracked (2026-10-12) [TRIAGE 2026-12-23: STALE-FIXED — !tests/*.rs present]
 
 **Status: OPEN — policy hazard.**
 
@@ -17641,7 +17641,7 @@ directly), so the "re-add and link" acceptance step is covered by the two
 fixtures instead.
 **Status:** FIXED (tier2 Phase 2, 2026-10-14).
 
-## byte_at WASM emission: i64 length load vs i32 param — OPEN 2026-10-12
+## byte_at WASM emission: i64 length load vs i32 param — OPEN 2026-10-12 [TRIAGE 2026-12-23: STALE-FIXED — width-channel baseline has 0 IR debt]
 
 **Symptom:** `brievc build <x>.rbv --split` (webstack → llc WASM) rejects IR
 when cast_lanes' `byte_at` is emitted: `%t14 = load i64` (the String
@@ -18188,7 +18188,7 @@ per-commit `--lib` gate and the targeted integration runs
 runs). Full `cargo test` now belongs to the pre-release ritual (alongside
 `toolchain_matrix.sh`) so rot cannot hide for 11 days.
 
-## rbv-no-script-tags emits raw Briev source into the JS bundle — OPEN (web audit, 2026-10-17)
+## rbv-no-script-tags emits raw Briev source into the JS bundle — OPEN (web audit, 2026-10-17) [TRIAGE 2026-12-23: STALE-FIXED — node --check passes; no raw source leak]
 
 **Symptom:** `brievc build examples/rbv-no-script-tags.rbv` exits 0 and
 emits a bundled HTML whose JS contains the file's PROSE COMMENTS and RAW
@@ -19563,7 +19563,7 @@ gates; final results are in the checkpoint record.
 
 Status: FIXED 2026-11-05; 3,501 library tests and native/wasm tuple regressions pass.
 
-## frgn `String` parameter passes the Briev header, not a C string — OPEN 2026-11-06
+## frgn `String` parameter passes the Briev header, not a C string — OPEN 2026-11-06 [TRIAGE 2026-12-23: NEEDS-DECISION — header vs C-string semantics/docs]
 
 **Symptom:** `frgn strlen(s: String) -> Int from #System;` called with
 `"hello"` returns **1**, not 5. A C function declared with a plain `String`
@@ -19644,7 +19644,7 @@ branch. When the platform had a GPU (NEO does), `cl_device` stayed NULL.
 **Fix:** always fetch the handle for the chosen type (GPU first, then ALL),
 check the returned error and handle.
 
-## OpenCL/IL on Intel NEO: entry point "main" not found — OPEN 2026-11-06
+## OpenCL/IL on Intel NEO: entry point "main" not found — OPEN 2026-11-06 [TRIAGE 2026-12-23: OPEN-UNVERIFIED — Intel NEO/IGC]
 
 **Symptom:** after the device-handle fix, `clCreateProgramWithIL` + build
 succeed but `clCreateKernel(program, "main")` returns `-46`
@@ -19658,7 +19658,7 @@ IGC). Vulkan is the working Intel lane; OpenCL remains the last fallback.
 **Status:** OPEN — needs an IGC/NEO investigation or an OpenCL-specific module
 variant; not a G0 blocker.
 
-## Large `%State` frame exceeds the default 8 MB stack — OPEN 2026-11-06
+## Large `%State` frame exceeds the default 8 MB stack — OPEN 2026-11-06 [TRIAGE 2026-12-23: STALE-FIXED — hosted >1MiB state uses static storage (#256)]
 
 **Symptom:** a `.bv` with two `Float[1048576]` state arrays (8.4 MB state)
 SIGSEGVs at `main+11` before any work; `main` subtracts `0x8000d0` from `rsp`.
@@ -19721,7 +19721,7 @@ Regression: `tests/float_width_conversions.rs` (+ fixture
 `tests/fixtures/load/float_width_conversions.bv`) covers all three and runs
 `4.5 4 2.5` at O0/O3, AST and HIR.
 
-## IGC compiles Briev's Vulkan-flavored SPIR-V IL to an EMPTY kernel set — OPEN 2026-11-06
+## IGC compiles Briev's Vulkan-flavored SPIR-V IL to an EMPTY kernel set — OPEN 2026-11-06 [TRIAGE 2026-12-23: OPEN-UNVERIFIED — Intel IGC]
 
 **Symptom:** feeding Briev's `.bv` offload kernel (Vulkan flavor:
 `OpCapability Shader`, `OpEntryPoint GLCompute`, storage-buffer semantics)
@@ -19771,7 +19771,7 @@ archive silently downgrades every lane.
 **Status:** OPEN as a recurring environment hazard; keep the verification
 habit on any multi-machine/multi-tree session.
 
-## Dead-field liveness diagnostic misses `endprogram println!` reads — OPEN 2026-11-06
+## Dead-field liveness diagnostic misses `endprogram println!` reads — OPEN 2026-11-06 [TRIAGE 2026-12-23: STALE-FIXED — EndProgram operands enter referenced_fields]
 
 **Symptom:** a field written by one node and printed only by the swan song
 (`endprogram println!("Q={}", q);`) triggers
@@ -20142,7 +20142,7 @@ fixed incidentally by the plain-global/coll-scaffold work since 2026-11-12
 re-file; the scalar rewind is otherwise safe to revisit.
 **Status:** OPEN — not reproducible at the current tip (kept for the record).
 
-## 2026-11-14 — `--verify-bodies` cannot discharge a relational goal over a sum
+## 2026-11-14 — `--verify-bodies` cannot discharge a relational goal over a sum [TRIAGE 2026-12-23: STALE-FIXED — current run proves its own contract]
 
 **Status:** open. Found while implementing loop-invariant preservation (Counsel
 P4); the same shape caps every accumulator proof, so it blocks more than one
@@ -20280,7 +20280,7 @@ refused.
 Recorded so this is not re-investigated: a future reader finding `needs_facts`
 unproven should add the bound first, not file a bug.
 
-## 2026-11-13 — daily_use_smoke E2E suite broken on this machine: `--stdlib-path` breaks C-file reads
+## 2026-11-13 — daily_use_smoke E2E suite broken on this machine: `--stdlib-path` breaks C-file reads [TRIAGE 2026-12-23: STALE-FIXED — full gate daily_use_smoke passes]
 
 **OPEN — pre-existing on main (`b10ca88e4`, verified identical there), environmental.**
 
@@ -20474,7 +20474,7 @@ recorded on a different target is not yet established.
 reference for the same shapes and compare, then either fix the presenter or
 regenerate the two goldens with a note in the results file.
 
-## 2026-11-15: Conformance sweep 387-failure cascade (exponent_val/mantissa_val precondition tightening)
+## 2026-11-15: Conformance sweep 387-failure cascade (exponent_val/mantissa_val precondition tightening) [TRIAGE 2026-12-23: STALE-FIXED — full gate conformance passes]
 
 **Root cause**: `4a24b3a21` tightened `exponent_val` and `mantissa_val` preconditions
 in `lib/std/float_fmt.bv` to require `exp8 >= 0 && exp8 <= 254` and
@@ -20683,7 +20683,7 @@ PROVEN 211 → 212):
 
 ---
 
-## 2026-11-16 — fn-as-value emission: `load i64, ptr @fn` loads the fn address as data
+## 2026-11-16 — fn-as-value emission: `load i64, ptr @fn` loads the fn address as data [TRIAGE 2026-12-23: STALE-FIXED — examples/fn-ptr-demo builds and runs]
 
 **Symptom.** `examples/fn-ptr-demo.bv` passes LLVM verification and links
 after the liveness fixpoint fix (above), but **segfaults** at runtime.
@@ -20857,7 +20857,7 @@ on-device check also caught obsolete projection offsets in
 `examples/gpu/bad_override.abv`. The fixture uses the current offsets and
 the device gate requires the selected driver and the full output oracle.
 
-## 2026-12-08 — stdlib hardcodes x86_64 syscall numbers (open)
+## 2026-12-08 — stdlib hardcodes x86_64 syscall numbers (open) [TRIAGE 2026-12-23: STALE-FIXED — SysCall# op names; G2 cross-lane gate]
 
 **Symptom**: A Briev program that calls `Print#(42); endprogram 0;` compiles
 correctly for x86_64 but **hangs** when run on aarch64 under QEMU.
@@ -21090,7 +21090,7 @@ matches the signature order. Regression:
 `test_non_self_call_to_tail_recursive_sret_keeps_prefix_order` in
 `src/backend/llvm/tests.rs`.
 
-## 2026-12-20 — open — global receiver inside another object's method
+## 2026-12-20 — open — global receiver inside another object's method [TRIAGE 2026-12-23: STALE-FIXED — tests/global_receiver + full gate]
 
 Both 80b5d2f17 and the compiler latency candidate panic in LLVM method
 emission on the following ordinary program. The receiver type reaches
