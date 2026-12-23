@@ -76,6 +76,15 @@ struct MaskIndexOperands<'a> {
     source: MaskSource,
 }
 
+/// 2026-12-23: a fixed-array value being stored through a destination pointer.
+/// The declared array type travels beside the value so a pointer-to-array place
+/// and a by-value aggregate image share one store path.
+pub(crate) struct FixedArrayStoreValue<'a> {
+    pub value: &'a TypedRegister,
+    pub array_ty: &'a Type,
+    pub destination: &'a str,
+}
+
 /// 2026-08-07 (object instance pools): everything a member body needs — the
 /// receiver (a boxed struct address OR an unpacked instance prefix), the
 /// member top-level, and the bound argument registers. Bundled so
@@ -950,7 +959,7 @@ impl LlvmBackend {
         // Pointer/slice/deref base: evaluate once, then GEP through its data
         // pointer. A row-view base arrives as an LLVM ptr already.
         let base_reg = self.emit_expr(out, base, indent);
-        self.emit_pointer_index_addr(out, indent, &base_reg, &gep_idx)
+        self.emit_pointer_index_addr(out, indent, base, &base_reg, &gep_idx)
     }
 
     fn emit_array_index_addr(
@@ -988,6 +997,7 @@ impl LlvmBackend {
         &mut self,
         out: &mut String,
         indent: &str,
+        base: &Expr,
         base_reg: &TypedRegister,
         gep_idx: &str,
     ) -> Option<TypedRegister> {
@@ -995,12 +1005,15 @@ impl LlvmBackend {
             Type::Vector(inner, dims) if !dims.is_empty() => {
                 let row_ty = Type::Vector(inner.clone(), dims.clone());
                 let agg_ty = self.vector_array_llvm_type(&row_ty)?;
+                // 2026-12-23: by-value array results arrive as aggregates;
+                // derive a real pointer before the GEP, including when this
+                // address-of path receives a call result or other temporary.
+                let base_ptr = self.index_base_address(out, indent, base, base_reg);
                 let gep = self.fun.gen_reg();
                 writeln!(
                     out,
-                    "{indent}{gep} = getelementptr {agg_ty}, ptr {}, \
-                     {GEP_INDEX_WORD} 0, {GEP_INDEX_WORD} {gep_idx}",
-                    base_reg.name
+                    "{indent}{gep} = getelementptr {agg_ty}, ptr {base_ptr}, \
+                     {GEP_INDEX_WORD} 0, {GEP_INDEX_WORD} {gep_idx}"
                 )
                 .ok();
                 let elem = (**inner).clone();
@@ -4090,25 +4103,165 @@ impl LlvmBackend {
         array_reg
     }
 
-    /// The storage address to GEP through when indexing.
+    /// The aggregate image a fixed-array register actually carries.
     ///
-    /// A local aggregate binding's operand register holds the loaded VALUE (a
-    /// `load [N x T]`), and a GEP base must be a pointer. Globals already
-    /// carry their address, and state fields are handled by the state-GEP
-    /// branches above, so only a caller-scoped local aggregate needs the slot
-    /// substituted (2026-12-12, D2: local arrays emitted invalid IR).
-    pub(crate) fn index_base_address(&self, obj: &Expr, obj_reg: &TypedRegister) -> String {
-        let value = obj_reg.name.clone();
-        let Expr::Identifier(name) = obj else {
-            return value;
+    /// A fixed array can arrive as an address (`ptr`) or as a by-value
+    /// aggregate (`[N x T]`). Storage and copy sites need the value image, so
+    /// load through an address and pass an aggregate through unchanged.
+    /// 2026-12-23: shared by local-array binding and transient indexing; undo
+    /// when every fixed-array register uniformly carries one representation.
+    pub(crate) fn fixed_array_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        value: &TypedRegister,
+        agg_ty: &str,
+    ) -> String {
+        self.harvest_emitted_widths(out);
+        if self.fun.value_width(&value.name) != Some("ptr") {
+            return value.name.clone();
+        }
+        let image = self.fun.gen_reg();
+        writeln!(
+            out,
+            "{indent}{image} = load {agg_ty}, ptr {}, align 8",
+            value.name
+        )
+        .ok();
+        image
+    }
+
+    /// Store a fixed-array value image through a destination pointer.
+    ///
+    /// Returns `false` when `value` is not a fixed-size vector, leaving the
+    /// generic field-store path untouched. 2026-12-23: shared by struct-field
+    /// stores and array elements that receive another array place; undo with a
+    /// uniform fixed-array value representation.
+    pub(crate) fn store_fixed_array_value(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        store: FixedArrayStoreValue<'_>,
+    ) -> bool {
+        let Some(agg_ty) = self.vector_array_llvm_type(store.array_ty) else {
+            return false;
         };
-        if self.ctx.field_index_map.contains_key(name) {
-            return value; // a %State field: its own branch already ran
+        let image = self.fixed_array_value(out, indent, store.value, &agg_ty);
+        writeln!(
+            out,
+            "{indent}store {agg_ty} {image}, ptr {}",
+            store.destination
+        )
+        .ok();
+        true
+    }
+
+    /// Materialize a fixed-array value into its own stack slot.
+    ///
+    /// Local arrays are mutable places, so an array-typed binding must own
+    /// storage even when its initializer was a by-value call result or an
+    /// exposed aggregate address. Copying an address into a fresh slot also
+    /// gives Briev's value semantics. Loop bodies defer the allocation through
+    /// the existing preheader-flush channel. 2026-12-23: fixes the local-array
+    /// part of BUGS.md 2026-11-30, where indexing re-materialized every read
+    /// and lost writes. Undo with a uniform address representation for arrays.
+    pub(crate) fn materialize_fixed_array_storage(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        value: &TypedRegister,
+        array_ty: &Type,
+    ) -> String {
+        let Some(agg_ty) = self.vector_array_llvm_type(array_ty) else {
+            return value.name.clone();
+        };
+        let slot = self.fun.gen_reg();
+        if self.fun.defer_struct_allocas {
+            self.fun
+                .pending_struct_allocas
+                .push(format!("  {slot} = alloca {agg_ty}, align 8"));
+        } else {
+            writeln!(out, "{indent}{slot} = alloca {agg_ty}, align 8").ok();
         }
-        if !matches!(self.fun.let_binding_types.get(name), Some(Type::Vector(..))) {
-            return value; // scalar / non-aggregate binding
+        let image = self.fixed_array_value(out, indent, value, &agg_ty);
+        writeln!(out, "{indent}store {agg_ty} {image}, ptr {slot}").ok();
+        slot
+    }
+
+    /// A named local fixed-array binding whose register is already storage.
+    ///
+    /// 2026-12-23: extracted from `index_base_address` so the indexing path
+    /// stays flat and the storage-marker policy lives in one place. Undo with
+    /// the unified array-value representation.
+    fn bound_array_storage(&mut self, out: &mut String, name: &str) -> Option<String> {
+        let slot = self.fun.let_bindings.get(name)?.clone();
+        let known_storage = self.fun.let_binding_allocas.contains(&slot)
+            || self.fun.native_parameter_slots.contains(&slot)
+            || self.fun.param_slots.values().any(|param| param == &slot);
+        if known_storage {
+            return Some(slot);
         }
-        self.fun.let_bindings.get(name).cloned().unwrap_or(value)
+        self.harvest_emitted_widths(out);
+        (self.fun.value_width(&slot) == Some("ptr")).then_some(slot)
+    }
+
+    /// The storage address to GEP through when indexing a fixed-size array.
+    ///
+    /// A fixed array can arrive as an address (`ptr`) or as a by-value
+    /// aggregate (`[N x T]`): locals and array fields normally name storage,
+    /// while a by-value defn result (and a local bound to one) carries the
+    /// aggregate value. A GEP base must be a pointer, so reuse a known
+    /// identifier slot when one exists and otherwise materialize the aggregate
+    /// into a stack slot. The emitted representation fact decides which form
+    /// arrived, rather than the AST shape alone (Rule 26).
+    ///
+    /// 2026-12-23: fixes BUGS.md 2026-11-30 (`mk()[0]` emitted a GEP over
+    /// `[4 x i64]`). This generalizes the 2026-12-12 identifier-only
+    /// substitution, which left every by-value array result invalid. Undo:
+    /// make all array values uniformly carry an address, then pass
+    /// `obj_reg.name` directly at both callers.
+    pub(crate) fn index_base_address(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        obj: &Expr,
+        obj_reg: &TypedRegister,
+    ) -> String {
+        if self.vector_array_llvm_type(&obj_reg.ty).is_none() {
+            return obj_reg.name.clone();
+        }
+        let identifier = match obj {
+            Expr::Identifier(name) => Some(name),
+            _ => None,
+        };
+        // A local identifier's binding may already be the backing slot. Use it
+        // instead of the aggregate load that the ordinary identifier read
+        // emitted, preserving the local's storage identity and avoiding a copy.
+        if let Some(name) = identifier
+            && let Some(slot) = self.bound_array_storage(out, name)
+        {
+            return slot;
+        }
+        self.harvest_emitted_widths(out);
+        if self.fun.value_width(&obj_reg.name) == Some("ptr") {
+            return obj_reg.name.clone();
+        }
+        // An aggregate value (a call result, match phi, copy, or row image)
+        // cannot be a GEP base. If it is the value of a named local, persist
+        // the slot in the binding so later writes and reads address the same
+        // storage; a temporary expression gets a transient slot.
+        if let Some(name) = identifier
+            && matches!(self.fun.let_binding_types.get(name), Some(Type::Vector(..)))
+        {
+            let slot = self.materialize_fixed_array_storage(out, indent, obj_reg, &obj_reg.ty);
+            self.fun.let_bindings.insert(name.clone(), slot.clone());
+            self.fun.let_binding_allocas.insert(slot.clone());
+            return slot;
+        }
+        // A temporary aggregate needs a real slot for the duration of this
+        // access; the shared helper defers it to the loop preheader when
+        // required, so the stack does not grow per iteration.
+        self.materialize_fixed_array_storage(out, indent, obj_reg, &obj_reg.ty)
     }
 
     pub(crate) fn emit_index_with_obj(
@@ -4363,7 +4516,7 @@ impl LlvmBackend {
                 // pointer. Globals carry their address already, which is why
                 // only local arrays emitted invalid IR. Index through the
                 // binding slot for locals.
-                let base = self.index_base_address(obj, &obj_reg);
+                let base = self.index_base_address(out, indent, obj, &obj_reg);
                 let elem = self.fun.gen_reg();
                 let gep_idx = self.gep_index(out, indent, &idx_clone);
                 writeln!(
@@ -5537,8 +5690,22 @@ impl LlvmBackend {
         let field_ty = self
             .struct_field_type(slot.type_name, slot.name)
             .unwrap_or_else(|| val.ty.clone());
-        let stored = self.coerce_register_value(out, indent, val, &field_ty);
         let fty = self.llvm_type(&field_ty);
+        let field_indent = format!("{indent}  ");
+        if matches!(field_ty, Type::Vector(..))
+            && self.store_fixed_array_value(
+                out,
+                &field_indent,
+                FixedArrayStoreValue {
+                    value: val,
+                    array_ty: &field_ty,
+                    destination: ptr_reg,
+                },
+            )
+        {
+            return;
+        }
+        let stored = self.coerce_register_value(out, indent, val, &field_ty);
         if self.emit_non_scalar_store(out, indent, (ptr_reg, &field_ty, &fty), &stored) {
             return;
         }
@@ -8429,13 +8596,29 @@ impl LlvmBackend {
                     .ok();
                     writeln!(out, "{}  store ptr {}, ptr {}", indent, conv, ptr_reg).ok();
                 } else {
-                    let fty = self.llvm_type(&val.ty);
-                    writeln!(
-                        out,
-                        "{}  store {} {}, ptr {}",
-                        indent, fty, val.name, ptr_reg
-                    )
-                    .ok();
+                    let field_ty = self
+                        .struct_field_type(type_name, field_name)
+                        .unwrap_or_else(|| val.ty.clone());
+                    let field_indent = format!("{indent}  ");
+                    if !matches!(field_ty, Type::Vector(..))
+                        || !self.store_fixed_array_value(
+                            out,
+                            &field_indent,
+                            FixedArrayStoreValue {
+                                value: &val,
+                                array_ty: &field_ty,
+                                destination: &ptr_reg,
+                            },
+                        )
+                    {
+                        let fty = self.llvm_type(&val.ty);
+                        writeln!(
+                            out,
+                            "{}  store {} {}, ptr {}",
+                            indent, fty, val.name, ptr_reg
+                        )
+                        .ok();
+                    }
                 }
             }
         }
@@ -11335,6 +11518,15 @@ impl LlvmBackend {
                     call_args.push(format!("{} {}", param_llvm_ty, conv));
                     continue;
                 }
+                // 2026-12-23: an array place (a struct field or local slot)
+                // reaches a by-value array parameter as `ptr`; the callee's
+                // parameter ABI is the aggregate image. Load it at the call
+                // boundary instead of forwarding a pointer as an aggregate.
+                if matches!(reg.ty, Type::Vector(..)) && param_llvm_ty.starts_with('[') {
+                    let image = self.fixed_array_value(out, indent, reg, &param_llvm_ty);
+                    call_args.push(format!("{param_llvm_ty} {image}"));
+                    continue;
+                }
                 if param_llvm_ty == "ptr"
                     && value_llvm_ty == "i64"
                     && matches!(reg.ty, Type::Ptr(_))
@@ -11438,6 +11630,14 @@ impl LlvmBackend {
                     )
                     .ok();
                     call_args.push(format!("{} {}", expected_ty, conv));
+                    continue;
+                }
+                // 2026-12-23: the stateless/non-defn lane has the same
+                // array-place-to-by-value-parameter boundary as the stateful
+                // lane above.
+                if matches!(reg.ty, Type::Vector(..)) && expected_ty.starts_with('[') {
+                    let image = self.fixed_array_value(out, indent, reg, &expected_ty);
+                    call_args.push(format!("{expected_ty} {image}"));
                     continue;
                 }
                 if matches!(reg.ty, Type::Ptr(_)) && !reg_is_ptr {

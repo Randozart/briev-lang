@@ -4262,6 +4262,24 @@ impl LlvmBackend {
     /// Conversions, in order: a float width difference (fpext/fptrunc), the
     /// integer word to a `ptr` ABI (inttoptr), a `Ptr` value to its `ptr` ABI,
     /// then any remaining integer width difference (zext/trunc).
+    fn land_fixed_array_operand(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        reg: &TypedRegister,
+        val_ty: String,
+    ) -> (String, String) {
+        let ret_ty = self.fun.fn_ret_ty.clone();
+        // 2026-12-23: a fixed-array place (a struct field or local storage)
+        // reaches the return edge as its address, while the array return ABI
+        // is the aggregate image. Load the image before `ret`.
+        if matches!(reg.ty, Type::Vector(..)) && val_ty == "ptr" && ret_ty.starts_with('[') {
+            let image = self.fixed_array_value(out, indent, reg, &ret_ty);
+            return (image, ret_ty);
+        }
+        (reg.name.clone(), val_ty)
+    }
+
     pub(super) fn land_return_value(
         &mut self,
         out: &mut String,
@@ -4269,16 +4287,17 @@ impl LlvmBackend {
         reg: &TypedRegister,
     ) -> String {
         let val_ty = self.emitted_operand_width(out, reg);
+        let (name, val_ty) = self.land_fixed_array_operand(out, indent, reg, val_ty);
         let ret_ty = self.fun.fn_ret_ty.clone();
         if val_ty == ret_ty {
             // A `Ptr` value stored as the target word needs the inttoptr even
             // when `llvm_type(Ptr) == "ptr"` already matches the ABI.
             if val_ty == "ptr" && matches!(reg.ty, Type::Ptr(_)) {
                 let c = self.fun.gen_reg();
-                self.inttoptr_word(out, indent, &c, &reg.name);
+                self.inttoptr_word(out, indent, &c, &name);
                 return c;
             }
-            return reg.name.clone();
+            return name.clone();
         }
         if let Some(op) = super::fp_cast_op(&val_ty, &ret_ty) {
             // 2026-11-22 (#153): a Float-category value at a different float
@@ -4288,14 +4307,14 @@ impl LlvmBackend {
             writeln!(
                 out,
                 "{}{} = {} {} {} to {}",
-                indent, c, op, val_ty, reg.name, ret_ty
+                indent, c, op, val_ty, name, ret_ty
             )
             .ok();
             return c;
         }
         if val_ty == "i64" && ret_ty == "ptr" {
             let c = self.fun.gen_reg();
-            self.inttoptr_word(out, indent, &c, &reg.name);
+            self.inttoptr_word(out, indent, &c, &name);
             return c;
         }
         // 2026-12-07 (wasm32 re-baseline): the target word at a `ptr` ABI —
@@ -4306,7 +4325,7 @@ impl LlvmBackend {
         // through the same record-first inttoptr as the i64 case.
         if ret_ty == "ptr" && val_ty.starts_with('i') {
             let c = self.fun.gen_reg();
-            self.inttoptr_word(out, indent, &c, &reg.name);
+            self.inttoptr_word(out, indent, &c, &name);
             return c;
         }
         if val_ty == "ptr" && ret_ty.starts_with('i') {
@@ -4314,19 +4333,14 @@ impl LlvmBackend {
             // landing in an integer ABI slot — the reverse of the inttoptr
             // above (the callable-txn lane's original `ptr` → `i64` arm).
             let c = self.fun.gen_reg();
-            writeln!(
-                out,
-                "{}{} = ptrtoint ptr {} to {}",
-                indent, c, reg.name, ret_ty
-            )
-            .ok();
+            writeln!(out, "{}{} = ptrtoint ptr {} to {}", indent, c, name, ret_ty).ok();
             self.fun.record_value_width(c.clone(), ret_ty.clone());
             return c;
         }
-        if let Some(c) = self.convert_int_width(out, indent, &reg.name, &val_ty, &ret_ty) {
+        if let Some(c) = self.convert_int_width(out, indent, &name, &val_ty, &ret_ty) {
             return c;
         }
-        reg.name.clone()
+        name.clone()
     }
 
     /// Convert a value register to the LLVM type of the local slot it is

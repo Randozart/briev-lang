@@ -4020,31 +4020,46 @@ handle stays `i{int_bits}`. x86-64 is byte-identical (both are i64 there).
 **Regression.** `tests/tier1/struct_return_arg_abi.bv` (+ `.golden`) and
 `backend::llvm::crash_regressions::struct_returned_by_value_marshals_to_ptr_at_a_call`.
 
-## 2026-11-30 — a LOCAL fixed-size array element store loads the array by value (open) [TRIAGE 2026-12-23: OPEN — current repro emits invalid IR]
+## 2026-11-30 — fixed-size array places and by-value results disagree on address vs aggregate (fixed 2026-12-23)
 
-While checking the #177 aggregate-ABI class, a separate defect surfaced: a
-LOCAL fixed-size array element store emits invalid IR. A top-level (state)
-array works; a local array does not:
+A fixed-size array has two honest LLVM representations: a place holds an
+address (`ptr`), while a by-value defn result carries an aggregate image
+(`[N x T]`). The backend did not reconcile them at every boundary, so valid
+Briev programs emitted invalid IR or lost writes. The first failures found in
+the original local-array repro were already removed by the 2026-12-12
+identifier-slot substitution, leaving these current cases:
 
 ```briev
 defn mk() -> Int[4] { let a: Int[4]; a[0] = 7; term a; };
+node main [beginprogram][true] { Print#(mk()[0] as String); endprogram 0; };
 ```
 
 ```llvm
-%t0 = alloca [4 x i64]
-%t3 = load [4 x i64], ptr %t0, align 8      ; the array loaded BY VALUE
-%t5 = getelementptr [4 x i64], ptr %t3, ... ; the loaded value used as a ptr
+%t17 = call [4 x i64] @mk()
+%t19 = getelementptr [4 x i64], ptr %t17, i64 0, i64 %t18  ; aggregate used as ptr
 ```
 
-**Cause.** `emit_expr` on an array-typed local identifier returns a by-value
-`load [N x i64]` of the alloca instead of the alloca pointer, so the
-`Expr::Index` store path (`emit_stmt.rs`) GEPs the loaded value. This is NOT
-the #177 return/parameter ABI mismatch — the array return/parameter ABI is
-consistent (`llvm_ret_abi_type == llvm_type == [N x i64]`). It is a
-representation bug in local-array identifier reads.
+The same class appeared when a local was bound to an array result
+(`let a: Int[4] = mk(); a[1] = 11;` lost the write because every indexed access
+materialized a fresh temporary), and at call/return boundaries when an array
+place (for example a struct field) crossed a by-value array ABI as `ptr` rather
+than `[N x T]`.
 
-**Status.** Open; out of scope for #177 (different code path — identifier
-reads / index stores, not the call marshaler).
+**Fix.** `fixed_array_value` derives the aggregate image from the emitted
+representation fact (pointer loads the image; aggregate passes through).
+`materialize_fixed_array_storage` gives a fixed-array local its own mutable slot
+and copies by value, and `index_base_address` uses that slot or materializes a
+transient value before every GEP. Local array bindings now own storage from
+binding time, while call arguments and return edges load an array place into the
+aggregate ABI. Loop-local materializations defer to the existing preheader
+alloca flush.
+
+**Regression.** `tests/local_array_aggregate_ir.rs` covers direct call-result
+indexing, local bound results and copy/mutation semantics, multi-dimensional
+results, field-array value copy, whole-field array assignment, struct-literal
+array-field sourcing, direct field-to-parameter marshal, field-array returns,
+call results inside a `foreach`, and both AST/HIR emitters linked at `-O0` and
+`-O3`.
 
 ## 2026-11-30 — cooperative SPIR-V reduction dropped incomplete vector tiles (fixed)
 

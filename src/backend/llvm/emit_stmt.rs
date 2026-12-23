@@ -4085,8 +4085,13 @@ pub(crate) fn emit_assign_statement(
                 let store_ty = backend.llvm_type(&coerced.ty);
                 // The slot holds the value representation: a struct value is
                 // the boxed word handle, the slot is the `ptr` image address
-                // (issue #205).
-                let store_val = backend.adapt_emitted_to_slot(out, indent, &coerced, &store_ty);
+                // (issue #205). A fixed-array RHS may be an exposed place
+                // address; load the aggregate image before storing the value.
+                let store_val = if matches!(bind_ty, Type::Vector(..)) {
+                    backend.fixed_array_value(out, indent, &coerced, &store_ty)
+                } else {
+                    backend.adapt_emitted_to_slot(out, indent, &coerced, &store_ty)
+                };
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
@@ -4186,7 +4191,7 @@ pub(crate) fn emit_assign_statement(
                     // 2026-12-12 (D2): the receiver's register is the loaded
                     // aggregate VALUE for a local fixed array; a GEP base must
                     // be a pointer. Same substitution as the read path.
-                    let base = backend.index_base_address(obj, &obj_reg);
+                    let base = backend.index_base_address(out, indent, obj, &obj_reg);
                     let elem = backend.fun.gen_reg();
                     let gep_idx = backend.gep_index(out, indent, &idx_reg);
                     writeln!(
@@ -4427,6 +4432,22 @@ pub(crate) fn emit_assign_statement(
                 // over-read 4-byte wasm pointers and desynchronized the
                 // List data field from its read path.
                 let llvm_ty = backend.llvm_type(&field_ty);
+                if matches!(field_ty, Type::Vector(..))
+                    && backend.store_fixed_array_value(
+                        out,
+                        indent,
+                        super::emit_expr::FixedArrayStoreValue {
+                            value: &val,
+                            array_ty: &field_ty,
+                            destination: &gep,
+                        },
+                    )
+                {
+                    return TypedRegister {
+                        name: val.name,
+                        ty: Type::void(),
+                    };
+                }
                 if backend.emit_non_scalar_store(out, indent, (&gep, &field_ty, &llvm_ty), &val) {
                     return TypedRegister {
                         name: val.name,
@@ -5110,8 +5131,14 @@ pub(crate) fn emit_let_statement(
                 let store_ty = backend.llvm_type(&val.ty);
                 // The slot holds the value representation: a struct value is
                 // the boxed word handle, the slot is the `ptr` image address
-                // (issue #205).
-                let store_val = backend.adapt_emitted_to_slot(out, indent, &val, &store_ty);
+                // (issue #205). Fixed arrays may arrive as an aggregate value
+                // or as a pointer to another array's storage; normalize both
+                // to the aggregate image that the declared slot stores.
+                let store_val = if matches!(val.ty, Type::Vector(..)) {
+                    backend.fixed_array_value(out, indent, &val, &store_ty)
+                } else {
+                    backend.adapt_emitted_to_slot(out, indent, &val, &store_ty)
+                };
                 writeln!(
                     out,
                     "{}store {} {}, ptr {}",
@@ -5141,6 +5168,25 @@ pub(crate) fn emit_let_statement(
                 ty: val.ty.clone(),
             };
         }
+    }
+    // 2026-12-23: a fixed-array local is a mutable place. An initializer that
+    // arrived as a by-value aggregate (a defn result) or as another array's
+    // storage address must be copied into this binding's own slot before the
+    // first indexed access; otherwise each access would materialize a fresh
+    // temporary and writes would disappear. Bare declarations and the literal
+    // constructor already allocated their slot above.
+    let storage_ty = ty.cloned().unwrap_or_else(|| val.ty.clone());
+    if expr.is_some()
+        && !via_local_fixed_vector
+        && !via_scaffolded_construction
+        && matches!(storage_ty, Type::Vector(..))
+    {
+        let slot = backend.materialize_fixed_array_storage(out, indent, &val, &storage_ty);
+        backend.fun.let_binding_allocas.insert(slot.clone());
+        val = crate::backend::llvm::TypedRegister {
+            name: slot,
+            ty: storage_ty,
+        };
     }
     // 2026-07-18: Track alloca bindings so identifier codegen loads values.
     // 2026-10-14 (tier2 phase 1): ONLY the naked alloca is an alloca

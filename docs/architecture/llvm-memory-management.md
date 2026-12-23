@@ -101,13 +101,21 @@ D6j removes the reconstructed recursive-carrier ABI view. Carrier eligibility,
 hidden slots, seeding, and image copies read proof-approved
 `recursive_carrier_obligations` directly.
 
-## Fixed-array parameters
+## Fixed-array values and storage
 
 A fixed-array argument can cross an internal LLVM call as an aggregate value.
 The callee can materialize it in the typed local parameter slot for indexed
 access and load the aggregate again when forwarding it by value. Changes to
 the local slot do not modify the caller's value. LLVM may eliminate the slot
 when its address has no observable uses.
+
+A fixed array therefore has two representations: a storage place is a `ptr`,
+while a by-value result is `[N x T]`. Indexing, call arguments, return edges,
+and struct-field stores reconcile them using the emitted representation fact,
+not the syntactic expression shape. A pointer loads the aggregate image; an
+aggregate value is materialized into its own local slot when a mutable place
+is required. Loop-local materializations are deferred to the preheader so the
+stack does not grow per iteration.
 
 Plain-global assignments commit to their storage slot. They leave no cached
 RHS for later reads across loops, branches, or calls. LLVM can forward the
