@@ -64,6 +64,9 @@ pub fn marshal_value(v: &Value) -> Marshalled {
         Value::Ref(inner) => marshal_value(inner),
         Value::Closure { .. } => Marshalled::Void,
         Value::Range { .. } => Marshalled::Void,
+        // The placeholder is not readable in the evaluator; if a raw binding
+        // map reaches this boundary, marshalling it has no value payload.
+        Value::UninitializedFloat(_) => Marshalled::Void,
         Value::Void => Marshalled::Void,
     }
 }

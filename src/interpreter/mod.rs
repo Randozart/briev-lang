@@ -352,6 +352,7 @@ impl Interpreter {
                 _ => {}
             }
         }
+        self.resolve_derived_definitions(program);
         self.seed_constants(program);
         // 2026-08-09 (init kind, Phase 2): seed each init exactly once, before
         // any transaction runs. A seeding failure (or a duplicate init) is a
@@ -373,6 +374,66 @@ impl Interpreter {
                     self.state.insert(c.name.clone(), v);
                 }
             }
+        }
+    }
+
+    /// 2026-12-23: a reference-only `defn f(...) := ref` has no authored
+    /// body.  Register a wrapper that calls the selected reference with `f`'s
+    /// own parameter names, so aliases work even when the two signatures name
+    /// their parameters differently (`defn f(y) := g`)
+    /// The wrapper also makes a derived chain (`f := g`, `g := ref`) follow
+    /// naturally through the normal function registry.  Only `Definition`
+    /// items are rewritten here: transaction convergence is a separate
+    /// evaluation loop, so a derived `txn` keeps its authored body until that
+    /// rule is specified rather than being silently turned into a defn call.
+    /// Missing references are left as a call to the named target, making the
+    /// failure explicit as `UndefinedFunction` at the call site instead of
+    /// silently returning the empty body's zero.  Undo: remove this pass to
+    /// restore the authored-body-only registration.
+    fn resolve_derived_definitions(&mut self, program: &[TopLevel]) {
+        for item in program {
+            let TopLevel::Definition(d) = item else {
+                continue;
+            };
+            if !d.body.is_empty() {
+                continue;
+            }
+            let Some(block) = d.derivation.as_ref() else {
+                continue;
+            };
+            let mut refs: Vec<&str> = block
+                .chain
+                .iter()
+                .filter_map(|segment| match segment {
+                    crate::ast::ChainSegment::Ref(name) => Some(name.as_str()),
+                    crate::ast::ChainSegment::Derivation(_) => None,
+                })
+                .collect();
+            if let Some(name) = block.ref_name.as_deref() {
+                if !refs.contains(&name) {
+                    refs.push(name);
+                }
+            }
+            let Some(target) = refs
+                .iter()
+                .copied()
+                .find(|name| self.functions.contains_key(*name))
+                .or_else(|| refs.first().copied())
+            else {
+                continue;
+            };
+            let args = d
+                .parameters
+                .iter()
+                .map(|(name, _)| Expr::Identifier(name.clone()))
+                .collect();
+            let mut def = FunctionDef::from_defn(d);
+            def.body = vec![Statement::Term(Some(Expr::Call(
+                target.to_string(),
+                args,
+                None,
+            )))];
+            self.functions.insert(d.name.clone(), def);
         }
     }
 
@@ -848,6 +909,14 @@ pub enum Value {
     /// storage the caller observes.
     Alias(Rc<RefCell<Value>>),
 
+    /// 2026-12-23: a bare float local (`let d: Double;`) whose first
+    /// assignment has not happened yet.  The slot was declared with static
+    /// width W, so the first assignment must encode its RHS at W (the same
+    /// conversion the backend performs at the declaration slot).  Ordinary
+    /// identifier reads reject this placeholder rather than exposing a zero.
+    /// Undo: drop the variant once interpreter operands retain static types.
+    UninitializedFloat(u32),
+
     /// 2026-12-18 (#274): a live typed pointer/slice. `cell` is the backing
     /// binding storage and `indices` is the exact path to the pointee (empty
     /// for a whole value or slice container). `len` is present for a slice
@@ -1051,6 +1120,7 @@ impl Value {
             ) => fa == fb && na == nb,
             (Void, Void) => true,
             (Ref(a), Ref(b)) => a == b,
+            (UninitializedFloat(a), UninitializedFloat(b)) => a == b,
             (Alias(a), Alias(b)) => Rc::ptr_eq(a, b),
             (
                 Pointer {

@@ -134,3 +134,111 @@ test math { expect true; };
     let (ok, log) = suite(&[("derivation.bv", src)], &[]);
     assert!(ok, "the derivation suffix still parses/typechecks:\n{log}");
 }
+
+#[test]
+fn derived_reference_body_uses_the_reference_call_shape() {
+    let src = r#"
+defn ref(x: Int) -> Int { term x + 1; };
+defn g(alpha: Int) -> Int := ref;
+defn f(beta: Int) -> Int := g;
+test derived_body {
+    expect f(2) == 3;
+    expect g(5) == 6;
+};
+"#;
+    let (ok, log) = suite(&[("derived_body.bv", src)], &[]);
+    assert!(
+        ok,
+        "reference-only and chained `:=` defns must execute the reference:\n{log}"
+    );
+    assert!(log.contains("1/1 tests passed"), "{log}");
+}
+
+#[test]
+fn derived_missing_reference_fails_explicitly() {
+    let src = r#"
+defn f(x: Int) -> Int := missing_ref;
+test missing_target { expect f(2) == 0; };
+"#;
+    let (ok, log) = suite(&[("derived_missing.bv", src)], &[]);
+    assert!(
+        !ok,
+        "a missing derived reference must not silently return 0:\n{log}"
+    );
+    assert!(
+        log.contains("undefined function 'missing_ref'"),
+        "the diagnostic names the missing derivation target:\n{log}"
+    );
+}
+
+#[test]
+fn bare_float_local_keeps_declared_width_at_first_assignment() {
+    let src = r#"
+defn probe() -> Int {
+    let d: Double;
+    d = 1.1;
+    term ((d * 1.1) * 10000000000.0) as Int;
+};
+test uninitialized_float_width { expect probe() == 12100000000; };
+"#;
+    let (ok, log) = suite(&[("uninit_float_width.bv", src)], &[]);
+    assert!(
+        ok,
+        "the bare Double declaration must stay binary64 when assigned:\n{log}"
+    );
+    assert!(log.contains("1/1 tests passed"), "{log}");
+}
+
+#[test]
+fn bare_float_local_is_not_readable_before_assignment() {
+    let src = r#"
+defn read_before_assignment() -> Int {
+    let d: Double;
+    term d as Int;
+};
+test uninitialized_read { expect read_before_assignment() == 0; };
+"#;
+    let (ok, log) = suite(&[("uninit_read.bv", src)], &[]);
+    assert!(
+        !ok,
+        "reading the placeholder must fail, not return zero:\n{log}"
+    );
+    assert!(
+        log.contains("variable 'd' is read before it is assigned"),
+        "the diagnostic identifies the unassigned local:\n{log}"
+    );
+}
+
+#[test]
+fn bare_float_placeholder_width_crosses_a_pointer_write() {
+    let src = r#"
+let d: Double;
+test pointer_write {
+    let p = &d;
+    *p = 1.1;
+    expect (((d * 1.1) * 10000000000.0) as Int) == 12100000000;
+};
+"#;
+    let (ok, log) = suite(&[("uninit_ptr_write.bv", src)], &[]);
+    assert!(
+        ok,
+        "the first pointer write must preserve the declared Double width:\n{log}"
+    );
+
+    let read_src = r#"
+let d: Double;
+test pointer_read {
+    let p = &d;
+    expect ((*p) as Int) == 0;
+};
+"#;
+    let (ok, log) = suite(&[("uninit_ptr_read.bv", read_src)], &[]);
+    assert!(
+        !ok,
+        "dereferencing an uninitialized slot must fail explicitly:\n{log}"
+    );
+    assert!(
+        log.contains("is read before it is assigned"),
+        "the pointer read reports the uninitialized slot:\n{log}"
+    );
+}

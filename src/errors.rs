@@ -1207,6 +1207,13 @@ pub enum RuntimeError {
     UndefinedVariable {
         name: String,
     },
+    /// 2026-12-23: a read of a declared local before its first assignment.
+    /// The interpreter carries the declared float width in the slot; this
+    /// error keeps the read from silently observing that placeholder. Undo:
+    /// fold back into `UndefinedVariable` when all bare locals are initialized.
+    UninitializedVariable {
+        name: String,
+    },
     UndefinedFunction(String),
     DivisionByZero,
     HeapError(String),
@@ -1275,6 +1282,9 @@ impl fmt::Display for RuntimeError {
         match self {
             RuntimeError::UndefinedVariable { name } => {
                 write!(f, "undefined variable '{}'", name)
+            }
+            RuntimeError::UninitializedVariable { name } => {
+                write!(f, "variable '{}' is read before it is assigned", name)
             }
             RuntimeError::UndefinedFunction(name) => {
                 write!(f, "undefined function '{}'", name)

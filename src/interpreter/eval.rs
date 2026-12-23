@@ -92,10 +92,7 @@ pub(super) fn eval_expr_with_width(
         }),
 
         // ── References ──────────────────────────────────────────
-        Expr::Identifier(name) => bindings
-            .get(name)
-            .map(unwrap_alias_value)
-            .ok_or_else(|| RuntimeError::UndefinedVariable { name: name.clone() }),
+        Expr::Identifier(name) => read_binding(name, bindings),
 
         // ── Calls ───────────────────────────────────────────────
         Expr::Call(name, args, _) => {
@@ -783,6 +780,40 @@ fn declared_float_width_u32(ty: &crate::ast::Type) -> Option<u32> {
     declared_float_bits(ty).and_then(|bits| u32::try_from(bits).ok())
 }
 
+/// The declared float width carried by a binding, including the width-only
+/// placeholder for an unassigned bare local. Unlike `float_width_bits`, this
+/// answers for the placeholder too, because the first assignment needs the
+/// declaration width before a value exists. Undo: remove with the placeholder.
+fn binding_float_width(value: &Value) -> Option<u32> {
+    match value {
+        Value::Alias(cell) => binding_float_width(&cell.borrow()),
+        Value::UninitializedFloat(width) => Some(*width),
+        _ => value.float_width_bits(),
+    }
+}
+
+/// Width needed to evaluate the RHS of an assignment before the target is
+/// overwritten. Direct bindings carry it in the value; a pointer cell carries
+/// the same placeholder after `&d` aliases a bare float local. Undo: remove
+/// with the placeholder and static first-assignment coercion.
+fn assignment_float_width(lhs: &Expr, bindings: &HashMap<String, Value>) -> Option<u32> {
+    match lhs {
+        Expr::Identifier(name) => bindings.get(name).and_then(binding_float_width),
+        Expr::Deref(ptr) => match ptr.as_ref() {
+            Expr::Identifier(name) => match bindings.get(name) {
+                Some(Value::Pointer { cell, .. }) => binding_float_width(&cell.borrow()),
+                _ => None,
+            },
+            Expr::AddrOf(inner) => match inner.as_ref() {
+                Expr::Identifier(name) => bindings.get(name).and_then(binding_float_width),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn next_task_id() -> u64 {
     TASK_ID_COUNTER.with(|c| {
         let id = c.get();
@@ -1167,6 +1198,24 @@ fn unwrap_alias_value(value: &Value) -> Value {
     }
 }
 
+/// Read a binding through its alias cell and reject a declared-but-unassigned
+/// float slot. The placeholder exists only to carry the declaration width to
+/// the first assignment; it must never be observable as a numeric value. Undo:
+/// follow the placeholder removal above.
+fn read_binding(name: &str, bindings: &HashMap<String, Value>) -> Result<Value, RuntimeError> {
+    let value = bindings.get(name).map(unwrap_alias_value).ok_or_else(|| {
+        RuntimeError::UndefinedVariable {
+            name: name.to_string(),
+        }
+    })?;
+    if matches!(value, Value::UninitializedFloat(_)) {
+        return Err(RuntimeError::UninitializedVariable {
+            name: name.to_string(),
+        });
+    }
+    Ok(value)
+}
+
 /// Convert a binding to shared storage if it is not already shared, preserving
 /// the value that was there. `&name` then returns a pointer/slice to this
 /// cell; parameter passing clones the Rc, so callee writes reach the caller.
@@ -1433,7 +1482,14 @@ pub(crate) fn read_pointer(pointer: &Value, extra: usize) -> Result<Value, Runti
     };
     let path = indexed_pointer_indices(indices, *len, extra)?;
     let borrow = cell.borrow();
-    Ok(value_at_path(&borrow, &path)?.clone())
+    let value = value_at_path(&borrow, &path)?.clone();
+    if matches!(value, Value::UninitializedFloat(_)) {
+        // Undo: remove with the placeholders; pointer reads must stay strict.
+        return Err(RuntimeError::UninitializedVariable {
+            name: "pointer target".into(),
+        });
+    }
+    Ok(value)
 }
 
 fn write_pointer_at_path(
@@ -1670,6 +1726,7 @@ fn describe_value(v: &Value) -> String {
         Value::Closure { .. } => "closure".into(),
         Value::Sum { .. } => "sum".into(),
         Value::Range { .. } => "range".into(),
+        Value::UninitializedFloat(_) => "uninitialized float".into(),
     }
 }
 
@@ -2330,6 +2387,9 @@ fn reflect_type_code(v: &Value) -> i64 {
         Value::Closure { .. } => 8,
         Value::Range { .. } => 10,
         Value::Void => 9,
+        // A placeholder never escapes a binding read; this branch keeps
+        // reflection total if a caller inspects the raw binding map.
+        Value::UninitializedFloat(_) => 9,
     }
 }
 
@@ -3558,6 +3618,13 @@ pub fn eval_statement(
             if let Some(expr) = expr {
                 let val = eval_let_binding(ty.as_ref(), expr, heap, bindings, functions)?;
                 bind_let_binding(name, names, val, bindings)?;
+            } else if names.len() <= 1 {
+                // A bare float local still has a static storage width. Carry
+                // it in a non-readable slot so the first assignment encodes
+                // its RHS at that width (e.g. `let d: Double; d = 1.1;`).
+                if let Some(width) = ty.as_ref().and_then(declared_float_width_u32) {
+                    bindings.insert(name.clone(), Value::UninitializedFloat(width));
+                }
             }
             Ok(Value::Void)
         }
@@ -3566,10 +3633,7 @@ pub fn eval_statement(
             // that binding's width. A direct literal RHS is encoded there in
             // one step; a float value from another width is converted at the
             // slot boundary, mirroring the backend's coerce_register_value.
-            let expected_width = match lhs {
-                Expr::Identifier(name) => bindings.get(name).and_then(Value::float_width_bits),
-                _ => None,
-            };
+            let expected_width = assignment_float_width(lhs, bindings);
             let val = eval_expr_with_width(rhs, expected_width, heap, bindings, functions)?;
             let val = match expected_width {
                 Some(width) => coerce_value_to_float_width(val, width as u64),
