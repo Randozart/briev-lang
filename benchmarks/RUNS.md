@@ -120,3 +120,5 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-23T17:56:07+01:00 | ef430cc1d-dirty | gate:quick | fail | 4797/4892 tests, runner=nextest | target/gate-results/20261223T164613Z-c10b95f94e53/manifest.json |
 | 2026-12-23T18:06:33+01:00 | df30dfe88-dirty | gate:quick | pass | 4892/4892 tests, runner=nextest | target/gate-results/20261223T165807Z-e996f69d5a3d/manifest.json |
 | 2026-12-23T18:46:52+01:00 | c47b5225b-dirty | gate:quick | pass | 4893/4893 tests, runner=nextest | target/gate-results/20261223T173827Z-30566a9bc50a/manifest.json |
+| 2026-12-23T21:49:25+01:00 | 66e988357 | bench:build_and_bench | fail | rows=44 failures=1 | benchmarks/results/ |
+| 2026-12-23T21:51:28+01:00 | 66e988357-dirty | bench:build_and_bench | pass | rows=1 failures=0 | benchmarks/results/ |

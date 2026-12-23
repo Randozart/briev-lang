@@ -104,3 +104,106 @@ is planned. No benchmark may be weakened, dropped, or special-cased by name.
   directory `praetor validate --warn`, and `bash scripts/gate.sh full` before
   pushing shared analysis changes.
 - Record worker model/contribution separately from verified repository results.
+
+
+---
+
+## Baseline at `66e988357` (2026-12-23, new host)
+
+Fresh clean detached worktree, release build, `BENCH_REPS=5 --runtime`, default
+BOUND=50000000. Absolute times are new-host only; ratios are Briev/C.
+The complete record is [the runtime re-baseline](../../benchmarks/results/2026-12-23-runtime-rebaseline.md)
+and the full log is private at `/home/randozart/.cache/briev-c-parity-2026-12-23/`.
+
+## Results
+
+| Benchmark | Briev | C | Ratio | Winner | Correct |
+| --- | ---: | ---: | ---: | --- | --- |
+| ring_buffer | 0.059883s | 0.060066s | 0.9970x | Briev | MATCH |
+| float_math | 0.059569s | 0.099994s | 0.5957x | Briev | MATCH |
+| float_math_nonzero | 0.193890s | 0.194798s | 0.9953x | Briev | MATCH |
+| sparse_dispatch | 0.061383s | 0.054763s | 1.1209x | C | MATCH |
+| print_loop | 0.033908s | 0.062016s | 0.5468x | Briev | MATCH |
+| nbody_newton | 4.819548s | 7.400354s | 0.6513x | Briev | MATCH |
+| nbody_newton_accel | 1.355045s | 0.129064s | 10.4990x | C | MATCH |
+| nbody_sqrt | 2.464362s | 3.313201s | 0.7438x | Briev | MATCH |
+| nbody_sqrt_idio | 2.839966s | 2.056893s | 1.3807x | C | MATCH |
+| fasta | 0.231399s | 0.299571s | 0.7724x | Briev | MATCH |
+| fannkuch_redux | 0.064815s | 0.061289s | 1.0575x | C | MATCH |
+| mandelbrot | 0.706115s | 0.662099s | 1.0665x | C | MATCH |
+| kalman_filter_runtime | 0.475611s | 0.482715s | 0.9853x | Briev | MATCH |
+| knucleotide | 0.221945s | 0.221107s | 1.0038x | C | MATCH |
+| cancel_math | 0.063599s | 0.068142s | 0.9333x | Briev | MATCH |
+| bit_clear | 0.000693s | 0.000166s | 4.1824x | C | MATCH |
+| queue_drain | 0.100602s | 0.083646s | 1.2027x | C | MATCH |
+| queue_drain_sym | 0.034220s | 0.057394s | 0.5962x | Briev | MATCH |
+| queue_drain_idio | 0.220865s | 0.055370s | 3.9889x | C | MATCH |
+| stack_push_pop | 0.026953s | 0.055609s | 0.4847x | Briev | MATCH |
+| interval_step | 0.067568s | 0.068661s | 0.9841x | Briev | MATCH |
+| telemetry_stream | 0.164178s | 0.171730s | 0.9560x | Briev | MATCH |
+| pid_control | 0.383008s | 0.363177s | 1.0546x | C | MATCH |
+| matrix_pipeline | 0.300840s | 0.286872s | 1.0487x | C | MATCH |
+| accumulator_flush | 0.096795s | 0.156898s | 0.6169x | Briev | MATCH |
+| sweep_sparse | 0.188072s | 0.176212s | 1.0673x | C | MATCH |
+| sweep_mid | 0.178571s | 0.180773s | 0.9878x | Briev | MATCH |
+| sweep_dense | 0.379115s | 0.392145s | 0.9668x | Briev | MATCH |
+| sweep_arr | 0.383268s | 0.386297s | 0.9922x | Briev | MATCH |
+| series_converge | 0.000000s | 0.000319s | 0.0000x | Briev | MATCH |
+| global_lifetime | 0.030803s | 0.070614s | 0.4362x | Briev | MATCH |
+| deep_recursion | 0.000000s | 0.000389s | 0.0000x | Briev | MATCH |
+| arena_churn | 0.040009s | 0.069587s | 0.5749x | Briev | MATCH |
+| linked_list | 0.943829s | 1.796363s | 0.5254x | Briev | MATCH |
+| hash_ops | 0.698229s | 0.680366s | 1.0263x | C | MATCH |
+| hash_ops_idio | 1.883110s | 0.724074s | 2.6007x | C | MATCH |
+| enemy_swarm | 0.114110s | 0.131302s | 0.8691x | Briev | MATCH |
+| recommender | 0.015182s | 0.015883s | 0.9559x | Briev | MATCH |
+| ws_frame | 0.015692s | 0.014189s | 1.1059x | C | MATCH |
+| fsm_dispatch | 0.170945s | 0.194574s | 0.8786x | Briev | MATCH |
+| arena_bump | 0.420444s | 0.060939s | 6.8994x | C | MATCH |
+| spsc_ring | 0.202256s | 0.088354s | 2.2892x | C | MATCH |
+| bridge_glue | done |  |  |  | MATCH |
+| bridge_multi | done |  |  |  | FAIL |
+
+Counts: **23 Briev wins, 17 C wins, 2 unresolved short-run rows** across
+the 42 timed rows. Both bridge checks pass (`bridge_glue` MATCH; `bridge_multi`
+PASS on the isolated rerun after linking the cached `koffi` package into the
+clean worktree; the first pass failed only because that worktree lacked the
+untracked `node_modules` dependency).
+
+## C wins to investigate
+
+- **Allocation / movement:** `arena_bump` 6.90x, `queue_drain_idio` 3.99x,
+  `hash_ops_idio` 2.60x, `queue_drain` 1.20x, `hash_ops` 1.03x.
+- **Ordered handoff:** `spsc_ring` 2.29x.
+- **Device / numeric:** `nbody_newton_accel` 10.50x, `nbody_sqrt_idio` 1.38x,
+  `mandelbrot` 1.07x, `matrix_pipeline` 1.05x.
+- **Dispatch / iteration:** `sparse_dispatch` 1.12x, `ws_frame` 1.11x,
+  `sweep_sparse` 1.07x, `fannkuch_redux` 1.06x, `pid_control` 1.05x,
+  `knucleotide` 1.004x.
+- **Short measurements:** `bit_clear` 4.18x (both very short);
+  `series_converge` and `deep_recursion` are unresolved by the timer.
+
+## Investigation state after baseline
+
+- DeepSeek memos (via `vitriol-delegate`/OpenCode Go, model
+  `deepseek-v4.1-flash`) ranked the likely causes. These are hypotheses, not
+  verified fixes:
+  - `hash_ops_idio`: non-escaping 32-byte `(K,V)` tuple allocation per tick,
+    runtime `srem` in inlined probes, i64 occupancy column, and a C reference
+    using 2N capacity and 1-byte occupancy. Local linked disassembly of the
+    benchmark confirms a `malloc(0x20)` in the hot loop before the probe, so
+    the tuple-allocation hypothesis is the first general target; the other
+    costs remain unmeasured.
+  - `arena_bump`: per-iteration region enter/leave, tail-recursion parameter
+    allocas, and repeated `Arena` field loads. `__briev_region_enter/leave`
+    appear in the lowered tail loop; need dynamic counts and proof obligations
+    before removing them.
+  - `spsc_ring`: non-inlined push/pop, `Result` sret, separate `is_ok`/`unwrap`,
+    and possible region-bookkeeping cost.
+- `queue_drain_idio` is 3.99x slower than its cross-reference C counter; the
+  C reference performs no queue work, so workload validity is part of the
+  investigation before calling this a compiler miss.
+- Decided next implementation target: eliminate the non-escaping aggregate
+  allocation generally (escape/SROA proof), then re-run the affected rows and
+  a controlled A/B. Arena/SPSC region elision remains a larger proof-first
+  follow-up. No code changes have been made yet.
