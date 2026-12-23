@@ -207,3 +207,62 @@ untracked `node_modules` dependency).
   allocation generally (escape/SROA proof), then re-run the affected rows and
   a controlled A/B. Arena/SPSC region elision remains a larger proof-first
   follow-up. No code changes have been made yet.
+
+
+## 2026-12-23 post-baseline reconciliation (DeepSeek investigations)
+
+Three read-only DeepSeek investigations (`deepseek-v4.1-flash`) reported:
+
+1. **`hash_ops_idio` / nonescaping aggregate allocation — confirmed target.**
+   The hot loop materializes `(i, i*2)` via `emit_tuple_materialize`
+   (`src/backend/llvm/emit_expr.rs:4997`), which becomes
+   `__briev_region_malloc(32)` in the linked loop. Direct IR A/B at BOUND=20M:
+   current 1.1151s, tuple via `alloca` 0.3338s (3.34x), C reference 0.3258s,
+   identical output. Reclamation's AST/HIR method resolution currently skips
+   generic member methods and `MemberTransaction`; generic method calls are
+   reported unsupported and the escape plan is discarded. The general fix is:
+   extend method/reclamation modeling in AST/HIR parity, expose per-allocation
+   non-escape facts, and consume them as stack/SSA placement for provably
+   nonescaping aggregates, with escaping controls remaining heap-backed.
+2. **`arena_bump` — invalid C reference, not an allocator gap.**
+   `arena_bump_c` has no malloc/free; Clang removed the unobserved arena work,
+   leaving a 10-instruction `sum += i` loop. Briev still performs the real
+   stores/loads plus per-iteration region enter/leave and field reloads. Fix
+   the reference by adding symmetric post-loop observation before timing; then
+   investigate path-sensitive region enter/leave and private-state
+   scalarization.
+3. **`spsc_ring` — valid row; actual remaining costs.** Reclamation walkers do
+   not model `AtomicStore#`, so `sring_push`/`sring_pop` are barriers and
+   `region_suspend/restore` stay in the loop (3 instructions removed in a
+   diagnostic). `sring_push`, `sring_pop`, `is_ok`, and `unwrap` are already
+   inlined; atomic ordering adds no x86 fences; the remaining gap is private
+   `SpscRing` header/cell scalarization (42 vs 18 C instructions; a local-scalar
+   diagnostic reaches 19). The proof-safe order is: model atomic effects, then
+   consume private-allocation scalarization while preserving shared/atomic
+   cases.
+
+Benchmark-validity audit additionally found invalid/mismatched rows and
+harness defects: `queue_drain_idio` uses a counter-only C reference; C
+`arena_bump` folds away the advertised work; `linked_list`, `stack_push_pop`,
+`global_lifetime`, `deep_recursion`, `series_converge`, and `bit_clear` have
+observability/DCE/short-timer issues; `hash_ops_idio` C uses 2N/char vs Briev
+N/i64; `compare_output.py` accepts two empty streams; the local `bc` shim
+breaks the zero-time `UNRESOLVED` guard; and the timer reports only user CPU.
+The raw baseline table stays historical; corrections are appended to the
+results record.
+
+### Next work packages (delegated, disjoint files)
+
+- **WP-A (compiler, DeepSeek):** implement the general nonescaping aggregate
+  allocation placement proof/consumption for the tuple case, with positive and
+  escaping negative controls; do not change benchmark names or language syntax.
+  Focused tests and a direct linked-IR correctness control; no runtime suite.
+- **WP-B (harness, DeepSeek):** fix unresolved detection without relying on
+  `bc` boolean operators, reject empty-output correctness, record geometry and
+  flags, and report system/wall timing alongside user CPU without losing the
+  existing harness tests. Do not alter benchmark workloads.
+- **WP-C (benchmark validity, DeepSeek):** repair the unambiguous invalid
+  workloads (`arena_bump` symmetric checksum, `linked_list`/`stack_push_pop`
+  observability and symmetric reclamation) and quarantine/classify
+  `queue_drain_idio` rather than treating its counter ratio as C parity. No
+  C weakening or user strategy keywords. Verify outputs at small bounds first.

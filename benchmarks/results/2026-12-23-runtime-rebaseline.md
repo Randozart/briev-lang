@@ -103,3 +103,46 @@ untracked `node_modules` dependency).
     Briev uses N/i64), to be solved by fair controls, not weakening C.
 - Memos are in `/home/randozart/.cache/briev-c-parity-2026-12-23/`
   (`answer-hashmap.txt`, `answer-arena-spsc.txt`).
+
+
+## Correction and benchmark-validity audit (2026-12-23, post-commit)
+
+The table above is the raw harness output and is not edited. Follow-up audit
+found that several rows/columns need qualification before using them as a
+C-parity target:
+
+- **Winner column for the two zero-time rows is wrong.** `build_and_bench.sh`
+  evaluates `bc <<<"$sum == 0 || $csum == 0"`; the local `bc` shim does not
+  support `||` and returns an empty result on this host, so the guard is false
+  and `series_converge`/`deep_recursion` were recorded as Briev wins. The
+  externally corrected tally is **23 Briev wins, 17 C wins, 2 unresolved**.
+- **`arena_bump` C reference has no observable work.** `arena_bump_c` contains
+  no `malloc`/`free` and its hot loop is 10 instructions (`sum += i`): Clang
+  removed the allocation and all backing-store writes because nothing observes
+  them. The 6.90x ratio is not an allocator gap. The benchmark needs a
+  symmetric post-loop checksum/observation on both sides before timing.
+- **`hash_ops_idio` is structurally mismatched.** C uses `CAP = 2*N` and
+  `char` occupancy; Briev HashMap uses capacity `N` and 8-byte `Int` occupancy.
+  A direct IR A/B isolated the real compiler target: replacing the per-tick
+  32-byte heap tuple materialization with stack/SSA storage changed a
+  `BOUND=20M` run from 1.1151s to 0.3338s (3.34x within-Briev, identical
+  output), close to the current C reference at 0.3258s. The alloca A/B is a
+  compiler fix; the C reference still needs a matched-capacity diagnostic.
+- **`queue_drain_idio` is compared to a counter-only C reference**
+  (`queue_drain_sym_c.c`), so its ratio is not a queue-work comparison. Its
+  output only prints `count`.
+- **`linked_list` / `stack_push_pop` / `global_lifetime` correctness checks
+  do not observe all advertised work**; the audit found asymmetric reclamation
+  (C frees nodes, Briev does not in the timed binary), discarded popped values,
+  or missing free-count observation. Verify and repair symmetrically before
+  treating their ratios as wins.
+- **`deep_recursion`, `series_converge`, `bit_clear`** are too short or folded
+  for the timer/check; move to correctness-only or redesign with scaled
+  observable work.
+- `compare_output.py` accepts two empty streams, so an empty crash output can
+  pass a correctness check; the harness also only records `ru_utime` (missing
+  system/page-fault time) and does not record per-row geometry/flags.
+
+These are benchmark-infrastructure findings, not language decisions. The
+`hash_ops_idio` tuple-allocation fix remains a valid general compiler target;
+the invalid/mismatched comparators are queued for repair/quarantine.
