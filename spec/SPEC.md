@@ -152,23 +152,17 @@ The compiler reads the whole program — the reactive node DAG, the contracts, t
 
 The **numeric ambiguity pair** `approx` / `exact` (node/txn prefix modifiers, and per-fold statement modifiers `approx foreach` / `exact foreach`) is the second canonical class. Floating-point addition and multiplication are not associative: reassociating a reduction changes its rounding versus source-order evaluation. The default is therefore **precise**: float operations evaluate in source order, and a fold is not reassociated. `approx` declares that the node's numeric result may deviate within floating-point rounding — the fold may be reassociated (a parallel reduction lane). `exact` asserts that the precise sequential result is required: the node's floats are neither reassociated nor contracted, and the parallel fold lane is suppressed. The two contradict and cannot appear together. `exact` is an assertion, not a requirement — the default is already precise. A per-fold declaration overrides the node-level pair for that fold; precedence is `seq` > `exact foreach` > `approx foreach` > node `exact` > node `approx` > precise default (same-level `approx`+`exact` is a contradiction error, at either level). Both are disclosed in diagnostics; neither is a speed keyword, and neither weakens a contract. A float fold is licensed without either keyword only when the compiler *proves* reassociation exact (e.g. bounding facts keep every partial sum representable). *Staged:* the category and its resolution machinery are normative; individual ambiguity keywords are admitted through the process below.
 
-**Float division by zero is IEEE (2026-12-13).** The two numeric domains carry
-different guarantees, because their quotients are different objects:
+**Integer division requires a nonzero proof (2026-12-23); float division by zero is IEEE-754 (2026-12-13).** The two numeric domains carry different guarantees, because their quotients are different objects:
 
-- **Integer** division and remainder by zero raise `DivisionByZero` (and trap
-  natively). The quotient is undefined, and the hardware raises for free.
-- **Float** division by zero yields IEEE-754's defined results: `±infinity` for a
-  nonzero dividend and `NaN` for `0.0 / 0.0`. It is not an error and there is no
-  runtime check. The check is not merely a few instructions: a compare, branch
-  and trap block between every division is a branch target inside the loop body,
-  which keeps the loop from being vectorised at all. Measured on `nbody_newton`:
-  with the check, 118 scalar and 1 vector division in 1464 instructions; without
-  it, 22 scalar and 25 vector (four-lane) divisions in 669.
+- **Integer** `/` and `%` have no defined quotient or remainder when the divisor is zero. The default is a compile-time proof obligation: the compiler must prove the divisor nonzero on every path where the operation executes.
+  - **Discharged** by a nonzero literal, a dominating guard (`when divisor != 0`), a contract (`[divisor != 0]`), a bounded range, or another checked fact. Lowering may then emit integer division/remainder directly, with no runtime guard.
+  - **Unproven** dynamic divisors are compile-time errors. The diagnostic names the divisor and asks the author to guard it, state the contract, or select an explicit strategy.
+  - A **literal zero** divisor is always a compile-time error.
+  - **Explicit fallback** is opt-in: an explicit `trap` path or a documented total-result intrinsic requests intentional abort or a total result. Bare `/` and `%` never silently choose a fallback value.
+  For example, `when divisor == 0 { trap; };` discharges the obligation for the following division; a `when divisor != 0 { ... }` block discharges it inside the block.
+- **Float** division by zero yields IEEE-754's defined results: `±infinity` for a nonzero dividend and `NaN` for `0.0 / 0.0`. It is not an error and there is no runtime check. The check is not merely a few instructions: a compare, branch and trap block between every division is a branch target inside the loop body, which keeps the loop from being vectorised at all. Measured on `nbody_newton`: with the check, 118 scalar and 1 vector division in 1464 instructions; without it, 22 scalar and 25 vector (four-lane) divisions in 669.
 
-A program that requires a finite result says so: `IsFinite#` / `IsNaN#` test the
-value, and a contract asserting finiteness is a fact the compiler may consume
-when optimising. A float result that becomes `NaN` is a value to be checked where
-the author cares, never a trap inside every division.
+A program that requires a finite result says so: `IsFinite#` / `IsNaN#` test the value, and a contract asserting finiteness is a fact the compiler may consume when optimising. A float result that becomes `NaN` is a value to be checked where the author cares, never a trap inside every division.
 
 **The `seq` contract (2026-11-08).** `seq` asserts that the **declared order is part of the observable semantics**:
 
@@ -2802,7 +2796,7 @@ intrinsic, all of which are exact rather than heuristic:
 |---|---|---|
 | mask range | `x & M ∈ [0, M]` for literal `M >= 0` | the AND cannot set a bit above the mask |
 | masked-plus-offset | `(x & M) + n ∈ [n, M+n]` for `n >= 0` | interval translation |
-| literal-shift bounds | `1 << 24` folds to an exact word | pure-literal folding; out-of-range shifts and division by zero do **not** fold |
+| literal-shift bounds | `1 << 24` folds to an exact word | pure-literal folding; out-of-range shifts do **not** fold, and an integer zero divisor is rejected by the proof obligation |
 | explicit-width raw `Load#(addr, w)` | `∈ [0, 2^(8w)-1]` for literal `w` in `1..=3` | the backend emits `load i{8w}` then zero-extends (`emit_load`) |
 
 `Load#` stops at 3 bytes on purpose: at `w = 4` the load equals the word width
