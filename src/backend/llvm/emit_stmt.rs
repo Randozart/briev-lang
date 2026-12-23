@@ -801,8 +801,22 @@ pub fn emit_statement(
                 } else {
                     None
                 };
-                let mut reg =
-                    returned_collection.unwrap_or_else(|| backend.emit_expr(out, val, indent));
+                // 2026-12-23: a direct float literal returned from a
+                // declared-width defn (`-> Double` / `-> Float64`) is encoded
+                // at that width in one step. A compound return expression
+                // keeps its own operand width, matching the declared-context
+                // admission rule.
+                let mut reg = match returned_collection {
+                    Some(reg) => reg,
+                    None => {
+                        let return_ty = backend.fun.item_return_type.clone();
+                        backend.fun.pending_float_width = None;
+                        backend.prime_float_literal_width(return_ty.as_ref(), val);
+                        let reg = backend.emit_expr(out, val, indent);
+                        backend.fun.pending_float_width = None;
+                        reg
+                    }
+                };
                 // 2026-12-03 (#214): flush defers AFTER the boundary
                 // expression's side effects (interpreter: eval value, then
                 // run_body_once drains the defer stack). A pending defer keeps
@@ -3660,6 +3674,10 @@ pub(crate) fn emit_assign_statement(
             }),
         _ => None,
     };
+    // 2026-12-23: assignment to a declared float binding/field lands a direct
+    // literal at the target width in one step (the same rule as a `let`).
+    backend.fun.pending_float_width = None;
+    backend.prime_float_literal_width(target_ty.as_ref(), rhs);
     let val = if let (Some(ty), crate::ast::Expr::List(_)) = (target_ty.as_ref(), rhs) {
         if let Some((value, _)) = backend.construct_local_collection(out, indent, ty, rhs) {
             value
@@ -3669,6 +3687,7 @@ pub(crate) fn emit_assign_statement(
     } else {
         emit_assign_value(backend, out, indent, value)
     };
+    backend.fun.pending_float_width = None;
     match lhs {
         Expr::Identifier(name) => {
             // 2026-08-07 (object instance pools): a bare member

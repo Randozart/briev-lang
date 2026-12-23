@@ -706,6 +706,11 @@ pub enum Atom {
     /// on any wider operand, mirroring the backend's declared-type
     /// lowering.
     Float32(f32),
+    /// 2026-12-23: a value whose declared storage width is binary16. The f32
+    /// field holds the exactly half-rounded value (a binary16 value is always
+    /// representable in f32), so arithmetic can promote it exactly and code
+    /// generated at `half` gets the same value domain.
+    Float16(f32),
     Bool(bool),
     Char(char),
 }
@@ -1125,6 +1130,32 @@ impl Value {
         Value::Atom(Atom::Float32(f))
     }
 
+    /// A binary16 value: `f` is rounded to IEEE-754 binary16 first, then
+    /// stored exactly in the f32 field.
+    pub fn float16(f: f32) -> Self {
+        Value::Atom(Atom::Float16(f16_bits_to_f32(f32_to_f16_bits(f))))
+    }
+
+    /// Build a float value at a declared storage width (bits).
+    pub fn float_at_width(f: f64, bits: u64) -> Self {
+        match bits {
+            0..=16 => Value::Atom(Atom::Float16(round_f64_to_f16(f))),
+            17..=32 => Value::Atom(Atom::Float32(f as f32)),
+            _ => Value::Atom(Atom::Float(f)),
+        }
+    }
+
+    /// Declared/dynamic float storage width in bits, if this is a float.
+    pub fn float_width_bits(&self) -> Option<u32> {
+        match self {
+            Value::Alias(cell) => cell.borrow().float_width_bits(),
+            Value::Atom(Atom::Float16(_)) => Some(16),
+            Value::Atom(Atom::Float32(_)) => Some(32),
+            Value::Atom(Atom::Float(_)) => Some(64),
+            _ => None,
+        }
+    }
+
     pub fn bool(b: bool) -> Self {
         Value::Atom(Atom::Bool(b))
     }
@@ -1194,6 +1225,7 @@ impl Value {
             Value::Data(bits) => Some(f64::from_bits(*bits)),
             Value::Atom(Atom::Float(f)) => Some(*f),
             Value::Atom(Atom::Float32(f)) => Some(*f as f64),
+            Value::Atom(Atom::Float16(f)) => Some(*f as f64),
             Value::Atom(Atom::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
             Value::Atom(Atom::Char(c)) => Some(*c as i64 as f64),
             Value::Bits(bytes) if bytes.len() >= 8 => {
@@ -1213,7 +1245,9 @@ impl Value {
             Value::Alias(cell) => cell.borrow().is_float(),
             _ => matches!(
                 self,
-                Value::Atom(Atom::Float(_)) | Value::Atom(Atom::Float32(_))
+                Value::Atom(Atom::Float(_))
+                    | Value::Atom(Atom::Float32(_))
+                    | Value::Atom(Atom::Float16(_))
             ),
         }
     }
@@ -1225,6 +1259,7 @@ impl Value {
             Value::Alias(cell) => cell.borrow().as_number_f64(),
             Value::Atom(Atom::Float(f)) => Some(*f),
             Value::Atom(Atom::Float32(f)) => Some(*f as f64),
+            Value::Atom(Atom::Float16(f)) => Some(*f as f64),
             Value::Atom(Atom::Int(n)) => Some(*n as f64),
             Value::Atom(Atom::Bool(b)) => Some(if *b { 1.0 } else { 0.0 }),
             Value::Atom(Atom::Char(c)) => Some(*c as i64 as f64),
@@ -1309,13 +1344,93 @@ pub fn zero_bits(size: usize) -> Value {
     Value::bits(vec![0u8; size])
 }
 
+/// IEEE-754 binary16 ↔ binary32 conversion helpers for the reference
+/// interpreter. Binary16 values are stored exactly in f32; the direct f64
+/// conversion avoids an intermediate rounding when a decimal literal or
+/// arithmetic result lands in a Half slot.
+pub(crate) fn f16_bits_to_f32(bits: u16) -> f32 {
+    let sign = ((bits & 0x8000) as u32) << 16;
+    let exp = ((bits >> 10) & 0x1f) as u32;
+    let mant = (bits & 0x03ff) as u32;
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let value = (mant as f32) * 2f32.powi(-24);
+        return if sign != 0 { -value } else { value };
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7f80_0000 | (mant << 13));
+    }
+    f32::from_bits(sign | ((exp + 112) << 23) | (mant << 13))
+}
+
+pub(crate) fn f64_to_f16_bits(value: f64) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 48) & 0x8000) as u16;
+    let exp = ((bits >> 52) & 0x7ff) as i32;
+    let mant = bits & 0x000f_ffff_ffff_ffff;
+    if exp == 0x7ff {
+        if mant == 0 {
+            return sign | 0x7c00;
+        }
+        let payload = ((mant >> 42) as u16).max(1);
+        return sign | 0x7c00 | payload;
+    }
+    let unbiased = exp - 1023;
+    if unbiased > 15 {
+        return sign | 0x7c00;
+    }
+    if unbiased >= -14 {
+        let h_exp = (unbiased + 15) as u16;
+        let mut h_mant = (mant >> 42) as u16;
+        let remainder = mant & ((1u64 << 42) - 1);
+        let halfway = 1u64 << 41;
+        if remainder > halfway || (remainder == halfway && (h_mant & 1) != 0) {
+            h_mant += 1;
+            if h_mant == 0x400 {
+                h_mant = 0;
+                let next_exp = h_exp + 1;
+                if next_exp >= 0x1f {
+                    return sign | 0x7c00;
+                }
+                return sign | (next_exp << 10);
+            }
+        }
+        return sign | (h_exp << 10) | h_mant;
+    }
+    if unbiased < -24 {
+        return sign;
+    }
+    let full = (1u64 << 52) | mant;
+    let shift = (28 - unbiased) as u32;
+    let mut m = (full >> shift) as u16;
+    let remainder = full & ((1u64 << shift) - 1);
+    let halfway = 1u64 << (shift - 1);
+    if remainder > halfway || (remainder == halfway && (m & 1) != 0) {
+        m += 1;
+    }
+    if m >= 0x400 {
+        return sign | (1 << 10);
+    }
+    sign | m
+}
+
+pub(crate) fn round_f64_to_f16(value: f64) -> f32 {
+    f16_bits_to_f32(f64_to_f16_bits(value))
+}
+
+pub(crate) fn f32_to_f16_bits(value: f32) -> u16 {
+    f64_to_f16_bits(value as f64)
+}
+
 /// 2026-07-28: Phase B.0 — Compare two values within relative tolerance.
 /// Used by derivation assertion verification for FP relaxed equivalence.
 /// For Float values, checks relative error: |a - e| / max(|e|, 1e-10) <= tol.
 /// Non-float values must match exactly.
 pub fn values_within_tolerance(actual: &Value, expected: &Value, tol: f64) -> bool {
-    match (actual, expected) {
-        (Value::Atom(Atom::Float(a)), Value::Atom(Atom::Float(e))) => {
+    match (actual.as_f64(), expected.as_f64()) {
+        (Some(a), Some(e)) if actual.is_float() && expected.is_float() => {
             let diff = (a - e).abs();
             let mag = e.abs().max(1e-10);
             diff / mag <= tol

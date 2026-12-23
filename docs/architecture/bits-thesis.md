@@ -305,7 +305,7 @@ direct lane from `Data`:
 
 ```
 type Int:     Data;       // Int is-a Data → i64 LLVM type
-type Float:   Data;       // Float is-a Data → double
+type Float:   Data;       // Float is-a Data → float (binary32 default)
 type Bool:    Data;       // Bool is-a Data → i8
 type Char:    Data;       // Char is-a Data → i32
 type String:  Data;       // String is-a Data → ptr to [len][bytes]
@@ -650,11 +650,12 @@ Bit (root protocol, compiler axiom)
   │     ├── type Int64: Int { !> bits: 64; }
   │     └── type Data:  Int  { !> bits: 64; }  (pointer-width alias)
   │
-  ├── Float     → double (default 64-bit), Add = native fadd
-  │     ├── type Float:  Float
-  │     ├── type Float32: Float { !> bits: 32; }
+  ├── Float     → float (default binary32), Add = native fadd
+  │     ├── type Float:  Float                    (binary32 default)
+  │     ├── type Float32: Float { !> bits: 32; }  (alias)
+  │     ├── type Float64: Float { !> bits: 64; }  (alias Double)
   │     ├── type Double:  Float { !> bits: 64; }
-  │     └── type Half:    Float { !> bits: 16; }
+  │     └── type Half:    Float { !> bits: 16; }  (alias Float16)
   │
   ├── String    → {i64, i64}, Add = concat
   │     ├── type String: String
@@ -850,7 +851,7 @@ system feature:
 
 ```rust
 ReturnKind::Native("Int")   // backend: "emit 64-bit integer ops"
-ReturnKind::Native("Float") // backend: "emit 64-bit float ops"
+ReturnKind::Native("Float") // backend: "emit the operand's float ops" (binary32 default)
 ReturnKind::Native("Bool")  // backend: "emit 1-bit bool ops"
 ```
 
@@ -876,10 +877,11 @@ LLVM backend to resolve cast paths between types.
 
 **No.** The type checker compares types structurally by width. Protocol
 membership (`Int`, `Float`, etc.) is **not part of the comparison key**.
-An `Int` and a `Float` both have 64-bit width, so the type checker sees
-them as compatible at the structural level. Coercion only matters at the
-LLVM codegen level, where `is_protocol_member(ty, "Int")` vs
-`is_protocol_member(ty, "Float")` determines which ALU instruction to emit.
+`Int` and `Float` are different protocol categories (`Int` defaults to the
+target word, `Float` to binary32), so arithmetic between them requires an
+explicit cast or a declared overload. `is_protocol_member(ty, "Int")` vs
+`is_protocol_member(ty, "Float")` selects the ALU instruction; declared float
+widths (`Float32`, `Float64`, `Half`) determine the lane width.
 
 The exception is explicit `meld` (FFI) declarations, where C's type system
 requires specific layout guarantees. That's an opt-in mechanism, not the

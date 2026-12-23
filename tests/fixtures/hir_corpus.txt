@@ -154,6 +154,7 @@ tests/tier1/float64_to_string.bv
 tests/tier1/float_bit_reinterpret.bv
 tests/tier1/float_int_element_assignment.bv
 tests/tier1/float_special_values.bv
+tests/tier1/float_width_contexts.bv
 tests/tier1/fmt_frame_accessor.bv
 tests/tier1/fn_param_defn_call.bv
 tests/tier1/fn_param_shapes.bv

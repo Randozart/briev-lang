@@ -206,7 +206,7 @@ without importing any Briev source code.
 |------|---------|----------------|
 | `String` | UTF-8 text, any length | `Alice Smith`, `hello world` |
 | `Int` | Signed integer | `42`, `-7`, `0` |
-| `Float` | IEEE 754 double-precision | `3.14`, `-0.5`, `1e10` |
+| `Float` | IEEE 754 binary32 (aliases `Float32`/`F32`); `Double`/`Float64` is binary64; `Half`/`Float16` is binary16 | `3.14`, `-0.5`, `1e10` |
 | `Bool` | Boolean | `true`, `false` |
 | `Map` | Unschematicated key-value pairs | `{ key: val; k2: v2; }` |
 | `Array<T>` | Ordered list of type `T` | `String[]`, `Int[]`, `Person[]` |

@@ -1,0 +1,114 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// Float width defaults and context propagation (2026-12-23).
+//
+// `Float`/`Float32` is binary32 and is the default for an unsuffixed float
+// literal; `Double`/`Float64` is binary64; `Half`/`Float16` is binary16.
+// A direct literal passed to a declared wider context must be encoded there
+// in one step, not rounded through binary32 first. The interpreter `test`
+// blocks and the native output below pin the same values; run through both
+// AST and HIR emitters at O0/O3.
+import "std/io.bv";
+
+defn default_pair() -> Int {
+    let a = 0.1;
+    let b = 0.2;
+    term ((a + b) * 100000000.0) as Int;
+};
+
+defn f32_pair() -> Int {
+    let a: Float = 0.1;
+    let b: Float32 = 0.2;
+    term ((a + b) * 100000000.0) as Int;
+};
+
+defn f64_pair() -> Int {
+    let a: Double = 0.1;
+    let b: Float64 = 0.2;
+    term ((a + b) * 100000000.0) as Int;
+};
+
+defn d_plus_lit(d: Double) -> Int {
+    term ((d + 0.1) * 1000000000.0) as Int;
+};
+
+defn lit_plus_d(d: Double) -> Int {
+    term ((0.1 + d) * 1000000000.0) as Int;
+};
+
+defn return_lit() -> Double { term 0.1; };
+defn return_lit64() -> Float64 { term 0.1; };
+
+defn take_d(d: Double) -> Int { term (d * 1000000000.0) as Int; };
+defn call_literal() -> Int { term take_d(0.1); };
+
+defn assign_literal() -> Int {
+    let d: Double = 0.0;
+    d = 0.1;
+    term (d * 1000000000.0) as Int;
+};
+
+defn cast_literal() -> Int {
+    term ((0.1 as Double) * 1000000000.0) as Int;
+};
+
+defn half_mul(h: Half) -> Half { term h * h; };
+defn half_ret() -> Half { term 1.5; };
+defn take_h(h: Float16) -> Half { term h; };
+
+test default_pair_is_binary32 {
+    expect default_pair() == 30000002;
+};
+
+test float_alias_is_binary32 {
+    expect f32_pair() == 30000002;
+};
+
+test double_and_float64_are_binary64 {
+    expect f64_pair() == 30000000;
+};
+
+test double_arithmetic_literal_operand {
+    let d: Double = 1.1;
+    expect d_plus_lit(d) == 1200000000;
+    expect lit_plus_d(d) == 1200000000;
+};
+
+test return_and_call_literal_width {
+    expect take_d(return_lit()) == 100000000;
+    expect take_d(return_lit64()) == 100000000;
+    expect call_literal() == 100000000;
+};
+
+test assignment_and_cast_literal_width {
+    expect assign_literal() == 100000000;
+    expect cast_literal() == 100000000;
+};
+
+test half_and_float16_values {
+    let h: Half = 2.0;
+    expect (half_mul(h) as Double) == 4.0;
+    expect (half_ret() as Double) == 1.5;
+    expect (take_h(3.0) as Double) == 3.0;
+};
+
+node main [beginprogram][true] {
+    let d: Double = 1.1;
+    let h: Half = 2.0;
+    Print#(default_pair() as String); Print#("|");
+    Print#(f32_pair() as String); Print#("|");
+    Print#(f64_pair() as String); Print#("|");
+    Print#(d_plus_lit(d) as String); Print#("|");
+    Print#(lit_plus_d(d) as String); Print#("|");
+    Print#(take_d(return_lit()) as String); Print#("|");
+    Print#(take_d(return_lit64()) as String); Print#("|");
+    Print#(call_literal() as String); Print#("|");
+    Print#(assign_literal() as String); Print#("|");
+    Print#(cast_literal() as String); Print#("|");
+    Print#((half_mul(h) as Double) as String); Print#("|");
+    Print#((half_ret() as Double) as String); Print#("|");
+    Print#((take_h(3.0) as Double) as String);
+    Print#("\n");
+    endprogram 0;
+};

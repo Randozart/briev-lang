@@ -240,6 +240,29 @@ pub(crate) enum ExprView<'a> {
     Hir(&'a crate::hir::expr::HirExpr),
 }
 
+/// 2026-12-23: a direct float literal (or its negation) is the one shape a
+/// declared float width may prime before emission. Compound expressions have
+/// their own operand type and must not inherit an enclosing declaration.
+fn is_direct_float_literal_ast(expr: &Expr) -> bool {
+    match expr {
+        Expr::Float(_) => true,
+        Expr::UnaryOp(UnaryOpKind::Neg, inner) => matches!(inner.as_ref(), Expr::Float(_)),
+        _ => false,
+    }
+}
+
+fn is_direct_float_literal_hir(expr: &crate::hir::expr::HirExpr) -> bool {
+    use crate::hir::expr::{HirExprKind, HirLiteral};
+    match &expr.kind {
+        HirExprKind::Literal(HirLiteral::Float(_)) => true,
+        HirExprKind::Unary {
+            op: UnaryOpKind::Neg,
+            inner,
+        } => matches!(inner.kind, HirExprKind::Literal(HirLiteral::Float(_))),
+        _ => false,
+    }
+}
+
 impl ExprView<'_> {
     /// The bare identifier this expression names, if any.
     fn identifier(&self) -> Option<&str> {
@@ -1502,12 +1525,7 @@ impl LlvmBackend {
                         ty: Type::int(),
                     });
                 }
-                let Some(l) = self.emit_hir_operand(out, left, indent) else {
-                    return None;
-                };
-                let Some(r) = self.emit_hir_operand(out, right, indent) else {
-                    return None;
-                };
+                let (l, r) = self.emit_binary_operands_hir(out, left, right, indent)?;
                 // 2026-07-21: operand type mix (float/int), mirrored verbatim.
                 let (conv_l, conv_r) =
                     if l.ty != r.ty && (l.ty == Type::float() || r.ty == Type::float()) {
@@ -2148,20 +2166,38 @@ impl LlvmBackend {
                     TypedRegister { name: t, ty }
                 } else if self.is_protocol_member(&ty, "Float") {
                     // 2026-10-05 (json.bv): a Float param is boxed into
-                    // its i64 slot (bitcast float→i32, zext to i64).
-                    // Unbox at the read — a raw i64 in a float operand
-                    // (`fmul fast float <i64>`) is invalid IR.
+                    // its i64 slot (bitcast <float width> → integer, zext to
+                    // i64). Unbox at the read — a raw i64 in a float operand
+                    // (`fmul fast float <i64>`) is invalid IR. 2026-12-23:
+                    // derive the element width from the declared type so
+                    // Half/Float16 params unbox as half, not float.
                     let lt = self.llvm_type(&ty);
-                    if lt == "double" {
-                        let d = self.fun.gen_reg();
-                        writeln!(out, "{}{} = bitcast i64 {} to double", indent, d, loaded).ok();
-                        TypedRegister { name: d, ty }
-                    } else {
-                        let t = self.fun.gen_reg();
-                        let f = self.fun.gen_reg();
-                        writeln!(out, "{}{} = trunc i64 {} to i32", indent, t, loaded).ok();
-                        writeln!(out, "{}{} = bitcast i32 {} to float", indent, f, t).ok();
-                        TypedRegister { name: f, ty }
+                    match lt.as_str() {
+                        "double" => {
+                            let d = self.fun.gen_reg();
+                            writeln!(out, "{}{} = bitcast i64 {} to double", indent, d, loaded)
+                                .ok();
+                            TypedRegister { name: d, ty }
+                        }
+                        "half" | "bfloat" => {
+                            let t = self.fun.gen_reg();
+                            let f = self.fun.gen_reg();
+                            writeln!(
+                                out,
+                                "{}{} = trunc {BOXED_WORD} {} to i16",
+                                indent, t, loaded
+                            )
+                            .ok();
+                            writeln!(out, "{}{} = bitcast i16 {} to {}", indent, f, t, lt).ok();
+                            TypedRegister { name: f, ty }
+                        }
+                        _ => {
+                            let t = self.fun.gen_reg();
+                            let f = self.fun.gen_reg();
+                            writeln!(out, "{}{} = trunc i64 {} to i32", indent, t, loaded).ok();
+                            writeln!(out, "{}{} = bitcast i32 {} to float", indent, f, t).ok();
+                            TypedRegister { name: f, ty }
+                        }
                     }
                 } else {
                     // 2026-08-11 (Phase 2a2 fix): a narrow INTEGER
@@ -2196,7 +2232,7 @@ impl LlvmBackend {
                 // read of the local must yield the NATIVE float, else a
                 // `f as String` cast emits `call float_to_str(float %boxed_i64)`
                 // (a type mismatch). Unbox through the cache.
-                if (ty == Type::float() || ty == Type::float64())
+                if self.is_protocol_member(&ty, "Float")
                     && let Some(cached) = self.fun.reg_float_cache.get(&reg)
                 {
                     TypedRegister {
@@ -2815,8 +2851,7 @@ impl LlvmBackend {
                         ty: Type::int(),
                     }
                 } else {
-                    let l = self.emit_expr(out, lhs, indent);
-                    let r = self.emit_expr(out, rhs, indent);
+                    let (l, r) = self.emit_binary_operands_ast(out, lhs, rhs, indent);
                     // 2026-07-21: Convert operands to matching types before emission.
                     // 2026-11-15: share numeric promotion with binary dispatch and
                     // type the zero check from the promoted divisor.
@@ -10663,10 +10698,21 @@ impl LlvmBackend {
                     // The call's own preallocated image is also unavailable
                     // to its arguments. Restore it even on a declined HIR path.
                     let destination = self.fun.sret_call_slot.take();
+                    // 2026-12-23: a direct float literal passed to a
+                    // declared-width parameter (`take_d(0.1)`) must be encoded
+                    // at that width in one step. The parameter type is known
+                    // here; `adapt_arg_to_param` below only widens an
+                    // already-rounded register, which cannot recover a
+                    // binary64 decimal from a binary32 hop.
+                    self.fun.pending_float_width = None;
+                    if let Some(pt) = fn_params.as_ref().and_then(|p| p.get(i)) {
+                        self.prime_float_literal_width(Some(pt), a);
+                    }
                     let emitted = self.with_enum_input(|backend| match hir_args {
                         Some(h) => backend.emit_hir_operand(out, &h[i], indent),
                         None => Some(backend.emit_expr(out, a, indent)),
                     });
+                    self.fun.pending_float_width = None;
                     self.fun.sret_call_slot = destination;
                     self.fun.expected_enum_type = saved_expected;
                     let emitted = emitted?;
@@ -13452,6 +13498,76 @@ impl LlvmBackend {
             ll[1..].parse::<u32>().ok()
         } else {
             None
+        }
+    }
+
+    /// 2026-12-23: prime a direct float literal operand with the LLVM floating
+    /// width of its peer. The pending width is consumed only by a literal leaf
+    /// and cleared immediately after that operand emits.
+    fn prime_float_literal_for_register(&mut self, other: &TypedRegister) {
+        let ll = self.llvm_type(&other.ty);
+        if super::fp_width(&ll).is_some() {
+            self.fun.pending_float_width = Some(ll);
+        } else {
+            self.fun.pending_float_width = None;
+        }
+    }
+
+    /// 2026-12-23: emit both operands while giving a direct float literal the
+    /// width of its non-literal peer. When the literal is on the left, its
+    /// pure leaf may be emitted after the peer; no observable side effect
+    /// changes order because the literal has none.
+    fn emit_binary_operands_ast(
+        &mut self,
+        out: &mut String,
+        lhs: &Expr,
+        rhs: &Expr,
+        indent: &str,
+    ) -> (TypedRegister, TypedRegister) {
+        let lhs_lit = is_direct_float_literal_ast(lhs);
+        let rhs_lit = is_direct_float_literal_ast(rhs);
+        self.fun.pending_float_width = None;
+        if lhs_lit && !rhs_lit {
+            let r = self.emit_expr(out, rhs, indent);
+            self.prime_float_literal_for_register(&r);
+            let l = self.emit_expr(out, lhs, indent);
+            self.fun.pending_float_width = None;
+            (l, r)
+        } else {
+            let l = self.emit_expr(out, lhs, indent);
+            if rhs_lit && !lhs_lit {
+                self.prime_float_literal_for_register(&l);
+            }
+            let r = self.emit_expr(out, rhs, indent);
+            self.fun.pending_float_width = None;
+            (l, r)
+        }
+    }
+
+    fn emit_binary_operands_hir(
+        &mut self,
+        out: &mut String,
+        left: &crate::hir::expr::HirExpr,
+        right: &crate::hir::expr::HirExpr,
+        indent: &str,
+    ) -> Option<(TypedRegister, TypedRegister)> {
+        let lhs_lit = is_direct_float_literal_hir(left);
+        let rhs_lit = is_direct_float_literal_hir(right);
+        self.fun.pending_float_width = None;
+        if lhs_lit && !rhs_lit {
+            let r = self.emit_hir_operand(out, right, indent)?;
+            self.prime_float_literal_for_register(&r);
+            let l = self.emit_hir_operand(out, left, indent)?;
+            self.fun.pending_float_width = None;
+            Some((l, r))
+        } else {
+            let l = self.emit_hir_operand(out, left, indent)?;
+            if rhs_lit && !lhs_lit {
+                self.prime_float_literal_for_register(&l);
+            }
+            let r = self.emit_hir_operand(out, right, indent)?;
+            self.fun.pending_float_width = None;
+            Some((l, r))
         }
     }
 

@@ -868,10 +868,18 @@ fn emit_term_value_expr(
             }
         }
     }
-    match backend.emit_hir_operand(out, v, indent) {
+    // 2026-12-23: mirror the AST term seam — a direct float literal returned
+    // from a declared-width defn is encoded at the return width before any
+    // conversion. Compound expressions are not primed.
+    let return_ty = backend.fun.item_return_type.clone();
+    backend.fun.pending_float_width = None;
+    backend.prime_float_literal_width(return_ty.as_ref(), ast_v);
+    let result = match backend.emit_hir_operand(out, v, indent) {
         Some(r) => r,
         None => backend.emit_expr(out, ast_v, indent),
-    }
+    };
+    backend.fun.pending_float_width = None;
+    result
 }
 
 /// H4 slice D dispatch group: statement Match (phi chain).

@@ -64,6 +64,18 @@ The frontend decides meaning. LLVM, SPIR-V, CIRCT, Webstack, and future backends
 
 Every runtime value selected for a concrete target must be materializable by that target. Failure to resolve a representation is a compile-time error; there is no generic integer fallback.
 
+> **2026-12-23 (Float width defaults).** `Float` is IEEE 754 binary32 and is
+> the default width of a floating value and an unsuffixed float literal.
+> `Float32` and `F32` are aliases for it. `Double` is IEEE 754 binary64;
+> `Float64` and `F64` are aliases for it. `Half` is IEEE 754 binary16;
+> `Float16` is its alias. These are widths of the one Float protocol, not
+> separate numeric domains. A direct float literal in a declared float
+> context (binding, parameter, return, cast, assignment, element) is encoded
+> once at that declared width. A compound expression keeps the widths of its
+> operands; float arithmetic promotes to the wider operand. The compiler may
+> choose an equivalent internal representation, but must preserve this width
+> semantics at every observation.
+
 > **2026-08-13 (Deferred Layout).** When a type must pin its physical
 > representation — a C-exposed record, a register file, a packed bitfield —
 > the author declares that layout explicitly with the **`spec`** keyword
@@ -1524,7 +1536,9 @@ The relationship list after `:` may contain:
 > is a complete float-typed declaration: its arithmetic lowers
 > shape-driven (`fadd half`) from `(Float, 16)`. A literal is admitted
 > only when it round-trips through the declared width exactly — the
-> precision contract narrows explicitly, never silently.
+> precision contract narrows explicitly, never silently. An unsuffixed
+> float literal otherwise defaults to binary32; a declared wider float
+> context encodes that literal once at the wider width.
 
 ### 8.6 `trait`
 

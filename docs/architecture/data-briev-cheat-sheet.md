@@ -32,7 +32,7 @@ schema Name (key_field) {
 |------|---------|
 | `String` | Text of any length |
 | `Int` | Signed integer |
-| `Float` | IEEE 754 double |
+| `Float` | IEEE 754 binary32 (default; `Double`/`Float64` binary64, `Half`/`Float16` binary16) |
 | `Bool` | `true` or `false` |
 | `T[]` | Array of type T (e.g. `String[]`, `Int[]`) |
 | `Map` | Key-value pairs (`{ k: v; k: v; }`) |

@@ -1,3 +1,32 @@
+## 2026-12-23 — Float width default, literal context, and Half parameter IR (fixed)
+
+`Float`/`Float32` is binary32, `Double`/`Float64` is binary64, and
+`Half`/`Float16` is binary16. Default-width float expressions disagreed
+between engines: an unsuffixed literal was binary64 in the reference
+interpreter and binary32 natively, so `(0.1 + 0.2) * 1e8` truncated to
+`30000000` in the interpreter and `30000002` natively. Direct literal
+contexts also lost the admitted decimal: `defn f() -> Double { term 0.1; }`,
+`take_d(0.1)`, `d * 0.1`, and assignment/cast literals emitted a binary32
+literal and widened it, producing `100000001` where binary64 yields
+`100000000`.
+
+The interpreter now carries binary16 alongside binary32/64, defaults a direct
+unsuffixed float literal to binary32, encodes a direct literal once at a
+declared float width, and promotes float arithmetic to the wider operand.
+The LLVM call/return/binary/assignment seams prime direct literal operands
+from their peer/declaration width; typechecker and HIR arithmetic types
+likewise choose the wider float operand. A `Half` parameter previously
+emitted invalid IR (`bitcast float %arg0 to i32` for a `half` argument);
+parameter boxing/unboxing and storage conversion now derive the actual LLVM
+type from `(protocol, metadata)`.
+
+Regression: `tests/tier1/float_width_contexts.bv` + `.golden` pins default
+binary32, explicit `Float`/`Float32`/`Double`/`Float64`/`Half`/`Float16`,
+call/return/arithmetic/assignment/cast literal propagation, and Half
+parameter/return values. Interpreter test blocks and native O0/O3 output
+agree under both AST and HIR emission. The existing focused float suites and
+the refreshed high-risk IR skeleton pins cover the emission changes.
+
 ## 2026-12-23 — Unproven integer divisor is a compile-time error (fixed)
 
 Supersedes the 2026-12-13 OPEN integer `/0` entry. SPEC §2.4 now requires a

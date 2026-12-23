@@ -113,8 +113,12 @@ commitments intact.
 | `UInt32` | 4 | 4 | unsigned | i32 | |
 | `Int64` | 8 | 8 | signed | i64 | |
 | `UInt64` | 8 | 8 | unsigned | i64 | |
-| `Float` | 4 | 4 | float | float | Alias `Float32` |
-| `Float64` | 8 | 8 | float | double | Alias `Double` |
+| `Float` | 4 | 4 | float | float | Default binary32; aliases `Float32`, `F32` |
+| `Float32` | 4 | 4 | float | float | Alias of `Float` |
+| `Float64` | 8 | 8 | float | double | Alias `Double` / `F64` |
+| `Double` | 8 | 8 | float | double | Alias of `Float64` |
+| `Half` | 2 | 2 | float | half | IEEE binary16; alias `Float16` |
+| `Float16` | 2 | 2 | float | half | Alias of `Half` |
 | `Bool` | 1 | 1 | unsigned | i8 | |
 | `Char` | 4 | 4 | unsigned | i32 | |
 | `String` | 16 | 8 | struct | %String | 2 fields: data, len |
@@ -123,6 +127,12 @@ commitments intact.
 | `UTF8View` | 16 | 8 | struct | `{ i64, i64 }` | Borrowed UTF-8 view (fat ptr: data, len) |
 | `StaticString` | 16 | 8 | struct | `{ i64, i64 }` | ROM string (ptr + len) |
 | `SmallString64` | 72 | 8 | struct | `{ i64 x 9 }` | 64-byte inline buffer, zero heap |
+
+**Float widths.** `Float` (and `Float32`) is the default binary32 width;
+`Double`/`Float64` is binary64; `Half`/`Float16` is binary16. Unsuffixed
+float literals are binary32 unless a declared float context carries a
+different width. The compiler may select an equivalent internal
+representation, but observations follow these declared widths.
 
 **String** is a 2-field struct (`data: Int, len: Int`) with `encoding <~ "UTF-8"`
 property. With SSO (feature flag `feature_sso_strings`), the handle is

@@ -3607,12 +3607,46 @@ fn arithmetic_result_ty(
 ) -> Result<Type, TypeError> {
     let binding = ctx.resolve_binary_op_binding(kind, lhs_ty, rhs_ty);
     match binding {
-        Some(_) => Ok(lhs_ty.clone()),
+        Some(_) => {
+            // 2026-12-23: an unsuffixed Float literal is binary32, but when
+            // it meets a wider Float operand (Double/Float64), the arithmetic
+            // result is the wider variant. This mirrors the backend's
+            // `adapt_float_width_operands` promotion and keeps source-order
+            // from choosing the width.
+            let lhs_bits = float_storage_bits(ctx, lhs_ty);
+            let rhs_bits = float_storage_bits(ctx, rhs_ty);
+            match (lhs_bits, rhs_bits) {
+                (Some(l), Some(r)) if l != r => Ok(if l > r {
+                    lhs_ty.clone()
+                } else {
+                    rhs_ty.clone()
+                }),
+                _ => Ok(lhs_ty.clone()),
+            }
+        }
         None => Err(TypeError::InvalidOperation {
             operation: format!("'{}'", kind),
             type_name: lhs_str.to_string(),
         }),
     }
+}
+
+/// 2026-12-23: storage width of a Float-category type (binary16/32/64/80/128),
+/// used only to choose the wider operand in Float arithmetic. None for
+/// non-float types or unknown widths.
+fn float_storage_bits(ctx: &TypecheckContext, ty: &Type) -> Option<u64> {
+    if !ctx.operand_implements_protocol(ty, "Float") {
+        return None;
+    }
+    let key = ty.universe_key()?;
+    ctx.universe
+        .get(key)
+        .and_then(|rt| {
+            ctx.casting_graph
+                .compute_bits(ctx.universe, ty)
+                .or(Some(rt.max_bits))
+        })
+        .or_else(|| ctx.type_max_bits.get(key).copied())
 }
 
 /// 2026-12-05 (issue #213): type-check a contract's two expressions.

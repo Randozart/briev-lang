@@ -7,7 +7,8 @@ use crate::ast::*;
 use crate::errors::RuntimeError;
 use crate::interpreter::{
     Atom, Value, VirtualHeap, bool_to_bits, charge_fuel, emit_output_bytes, emit_output_text,
-    enter_call, execute_intrinsic, f64_to_bits, i64_to_bits, zero_bits,
+    enter_call, execute_intrinsic, f16_bits_to_f32, f32_to_f16_bits, f64_to_bits, i64_to_bits,
+    round_f64_to_f16, zero_bits,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -22,10 +23,46 @@ pub struct EvalScope<'a> {
     pub functions: &'a HashMap<String, crate::interpreter::FunctionDef>,
 }
 
+/// 2026-12-23: unsuffixed float literals default to binary32. A direct
+/// literal in a declared wider float context is encoded at that width in one
+/// step; compound expressions keep their own operand width (mirroring
+/// `prime_float_literal_width` and `emit_float_literal_at` in LLVM codegen).
+fn float_literal_value(value: f64, expected_float_width: Option<u32>) -> Value {
+    match expected_float_width {
+        Some(16) => Value::Atom(Atom::Float16(round_f64_to_f16(value))),
+        Some(32) | None => Value::float32(value as f32),
+        _ => Value::float(value),
+    }
+}
+
+/// The one shape that may consume an enclosing declared float width: a direct
+/// float literal or its negation. A cast target and a `let`/parameter/return
+/// annotation use this same predicate so a compound expression is never
+/// accidentally narrowed or widened as a whole.
+fn is_direct_float_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Float(_) => true,
+        Expr::UnaryOp(UnaryOpKind::Neg, inner) => matches!(inner.as_ref(), Expr::Float(_)),
+        _ => false,
+    }
+}
+
 /// Evaluate an expression to a Value.
 /// Flat dispatch: one match arm per Expr variant.
 pub fn eval_expr(
     expr: &Expr,
+    heap: &mut VirtualHeap,
+    bindings: &mut HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    eval_expr_with_width(expr, None, heap, bindings, functions)
+}
+
+/// Evaluate an expression with an optional declared float width that applies
+/// ONLY to a direct float literal leaf (see `is_direct_float_literal`).
+pub(super) fn eval_expr_with_width(
+    expr: &Expr,
+    expected_float_width: Option<u32>,
     heap: &mut VirtualHeap,
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
@@ -35,7 +72,7 @@ pub fn eval_expr(
         // ── Literals ────────────────────────────────────────────
         Expr::Decimal(n) => Ok(i64_to_bits(*n)),
         Expr::TaggedLiteral(n, _) => Ok(i64_to_bits(*n)),
-        Expr::Float(f) => Ok(f64_to_bits(*f)),
+        Expr::Float(f) => Ok(float_literal_value(*f, expected_float_width)),
         // 2026-08-01 (audit): first-class Bool/Char values — the codegen
         // dispatches Print# by protocol category, so the interpreter must carry
         // char/bool-ness to print characters / true-false. as_i64/as_f64
@@ -86,7 +123,9 @@ pub fn eval_expr(
         ),
 
         // ── Unary operators ──────────────────────────────────────
-        Expr::UnaryOp(kind, expr) => eval_unary_op(kind, expr, heap, bindings, functions),
+        Expr::UnaryOp(kind, expr) => {
+            eval_unary_op(kind, expr, expected_float_width, heap, bindings, functions)
+        }
 
         // ── Block ────────────────────────────────────────────────
         Expr::Block(stmts) => eval_block(stmts, heap, bindings, functions),
@@ -138,7 +177,11 @@ pub fn eval_expr(
         // resolve to "Bit" (identity reinterpretation, matching codegen's
         // fallback).
         Expr::Cast(expr, ty) => {
-            let v = eval_expr(expr, heap, bindings, functions)?;
+            let cast_width = is_direct_float_literal(expr)
+                .then(|| declared_float_bits(ty))
+                .flatten()
+                .and_then(|b| u32::try_from(b).ok());
+            let v = eval_expr_with_width(expr, cast_width, heap, bindings, functions)?;
             // 2026-08-13 (pack): `x as Bits<N>` is a width assertion — the
             // category fallback below was identity for sub-byte widths
             // (`16 as Bits<4>` held 16). Truncate an integer source to exactly
@@ -160,6 +203,9 @@ pub fn eval_expr(
                         // the i64 carrier (the native store-f32/load-i64 ABI);
                         // binary64 keeps its full pattern.
                         Value::Atom(Atom::Float32(f)) => Ok(Value::Data(f.to_bits() as u64)),
+                        Value::Atom(Atom::Float16(f)) => {
+                            Ok(Value::Data(f32_to_f16_bits(*f) as u64))
+                        }
                         Value::Atom(Atom::Float(number)) => Ok(Value::Data(number.to_bits())),
                         Value::Atom(_) => Ok(Value::Data(v.as_i64().unwrap_or(0) as u64)),
                         _ => Ok(v),
@@ -191,6 +237,7 @@ pub fn eval_expr(
                     // Float (LLVM fptosi), not fall through to identity — the
                     // backend converts, so the reference must too (Rule 5).
                     Value::Atom(Atom::Float32(f)) => Ok(Value::int(f as i64)),
+                    Value::Atom(Atom::Float16(f)) => Ok(Value::int(f as i64)),
                     Value::Atom(Atom::Float(f)) => Ok(Value::Atom(Atom::Int(f as i64))),
                     _ => Ok(v),
                 },
@@ -251,7 +298,9 @@ pub fn eval_expr(
                     let lane = match &v {
                         Value::Atom(Atom::Char(_)) => "char_to_str",
                         Value::Atom(Atom::Int(_)) => "int_to_str",
-                        Value::Atom(Atom::Float(_) | Atom::Float32(_)) => "float_to_str",
+                        Value::Atom(Atom::Float(_) | Atom::Float32(_) | Atom::Float16(_)) => {
+                            "float_to_str"
+                        }
                         Value::Atom(Atom::Bool(_)) => "bool_to_str",
                         // Already String-like (Value::Bits) — identity.
                         _ => return Ok(v),
@@ -705,6 +754,33 @@ fn run_task_segment(
 use std::cell::Cell;
 thread_local! {
     static TASK_ID_COUNTER: Cell<u64> = const { Cell::new(0) };
+    /// Declared return width of the innermost user callable currently
+    /// evaluating. `term 0.1` inside a `-> Double` defn reads this so the
+    /// direct literal is encoded at binary64 rather than rounded to binary32
+    /// first. A guard restores the previous value on every exit path.
+    static RETURN_FLOAT_WIDTH: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+struct ReturnFloatWidthGuard(Option<u32>);
+
+impl Drop for ReturnFloatWidthGuard {
+    fn drop(&mut self) {
+        RETURN_FLOAT_WIDTH.with(|c| c.set(self.0));
+    }
+}
+
+fn with_return_float_width<T>(width: Option<u32>, body: impl FnOnce() -> T) -> T {
+    let saved = RETURN_FLOAT_WIDTH.with(|c| c.replace(width));
+    let _guard = ReturnFloatWidthGuard(saved);
+    body()
+}
+
+fn current_return_float_width() -> Option<u32> {
+    RETURN_FLOAT_WIDTH.with(|c| c.get())
+}
+
+fn declared_float_width_u32(ty: &crate::ast::Type) -> Option<u32> {
+    declared_float_bits(ty).and_then(|bits| u32::try_from(bits).ok())
 }
 
 fn next_task_id() -> u64 {
@@ -725,9 +801,27 @@ fn eval_call(
 ) -> Result<Value, RuntimeError> {
     charge_fuel()?;
     let _call_depth = enter_call()?;
+    // 2026-12-23: a direct literal argument is encoded at the callee's
+    // declared float width, not rounded at binary32 first.
+    let param_widths: Option<Vec<Option<u32>>> = if name.ends_with('#') {
+        None
+    } else {
+        functions.get(name).map(|fd| {
+            fd.param_types
+                .iter()
+                .map(declared_float_width_u32)
+                .collect()
+        })
+    };
     let evaluated: Vec<Value> = args
         .iter()
-        .map(|a| eval_expr(a, heap, bindings, functions))
+        .enumerate()
+        .map(|(i, a)| {
+            let width = param_widths
+                .as_ref()
+                .and_then(|widths| widths.get(i).copied().flatten());
+            eval_expr_with_width(a, width, heap, bindings, functions)
+        })
         .collect::<Result<Vec<_>, _>>()?;
 
     if name.ends_with('#') {
@@ -799,18 +893,26 @@ fn eval_call(
                         // not in a dispatch loop). Mirrors the backend (Rule 5).
                         if fn_def.kind == crate::interpreter::FnKind::Defn {
                             let block = Expr::Block(fn_def.body.clone());
-                            return match eval_expr(&block, heap, &mut local, functions) {
-                                // 2026-11-19 (issue #137): a Float32 return
-                                // type narrows the term value at the boundary
-                                // (the backend fpexts/truncs at the call ABI).
-                                Ok(v) => {
-                                    Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
+                            let return_width = fn_def
+                                .return_type
+                                .as_ref()
+                                .and_then(declared_float_width_u32);
+                            return with_return_float_width(return_width, || {
+                                match eval_expr(&block, heap, &mut local, functions) {
+                                    // 2026-11-19 (issue #137): a declared
+                                    // return width lands the term value at the
+                                    // boundary (the backend fpexts/truncs at
+                                    // the call ABI).
+                                    Ok(v) => Ok(coerce_declared_float_width(
+                                        fn_def.return_type.as_ref(),
+                                        v,
+                                    )),
+                                    Err(RuntimeError::TermReturn(v)) => Ok(
+                                        coerce_declared_float_width(fn_def.return_type.as_ref(), v),
+                                    ),
+                                    Err(e) => Err(e),
                                 }
-                                Err(RuntimeError::TermReturn(v)) => {
-                                    Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
-                                }
-                                Err(e) => Err(e),
-                            };
+                            });
                         }
                         let mut result = Value::Atom(Atom::Int(0));
                         loop {
@@ -903,12 +1005,18 @@ fn call_user_fn(
         local.insert(p.clone(), coerce_declared_float_width(declared, v));
     }
     let block = Expr::Block(fn_def.body.clone());
-    Some(match eval_expr(&block, heap, &mut local, functions) {
-        Err(RuntimeError::TermReturn(v)) => {
-            Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
+    let return_width = fn_def
+        .return_type
+        .as_ref()
+        .and_then(declared_float_width_u32);
+    Some(with_return_float_width(return_width, || {
+        match eval_expr(&block, heap, &mut local, functions) {
+            Err(RuntimeError::TermReturn(v)) => {
+                Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
+            }
+            other => other,
         }
-        other => other,
-    })
+    }))
 }
 
 /// Native briev_bits_to_str copies the length-prefixed payload into a fresh
@@ -1512,7 +1620,7 @@ fn value_has_type_shape(ty: &crate::ast::Type, val: &Value) -> bool {
     match ty {
         crate::ast::Type::Custom(name) => match name.as_str() {
             "Int" | "UInt" => matches!(val, Value::Atom(Atom::Int(_))),
-            "Float" | "Float64" => matches!(val, Value::Atom(Atom::Float(_))),
+            "Float" | "Float32" | "Float64" | "Double" | "Half" | "Float16" => val.is_float(),
             "Bool" => matches!(val, Value::Atom(Atom::Bool(_))),
             "Char" => matches!(val, Value::Atom(Atom::Char(_))),
             // String values live as Bits in the interpreter.
@@ -1529,7 +1637,9 @@ fn default_for_type(ty: &crate::ast::Type) -> Value {
     match ty {
         Type::Custom(n) => match n.as_str() {
             "Bool" => Value::Atom(Atom::Bool(false)),
-            "Float" | "Float32" => Value::Atom(Atom::Float(0.0)),
+            "Float" | "Float32" => Value::float32(0.0),
+            "Float64" | "Double" => Value::float(0.0),
+            "Half" | "Float16" => Value::float16(0.0),
             _ => Value::Atom(Atom::Int(0)),
         },
         Type::Bits(_) => Value::bits(vec![0; ((ty.bit_width() as usize) + 7) / 8]),
@@ -1542,6 +1652,7 @@ fn describe_value(v: &Value) -> String {
         Value::Atom(Atom::Int(n)) => format!("integer {}", n),
         Value::Atom(Atom::Float(f)) => format!("float {}", f),
         Value::Atom(Atom::Float32(f)) => format!("float32 {}", f),
+        Value::Atom(Atom::Float16(f)) => format!("float16 {}", f),
         Value::Atom(Atom::Bool(b)) => format!("boolean {}", b),
         Value::Atom(Atom::Char(c)) => format!("character '{}'", c),
         Value::Bits(_) => "raw bits".into(),
@@ -1780,11 +1891,49 @@ fn eval_method_call(
     scope: &mut EvalScope,
 ) -> Result<Value, RuntimeError> {
     let recv_val = eval_expr(recv, heap, scope.bindings, scope.functions)?;
+    // 2026-12-23: a direct float literal argument to an instance/dyn method
+    // keeps the declared parameter width, matching plain calls.
+    let widths = method_param_widths(&recv_val, name, args.len(), scope.functions);
     let arg_vals: Result<Vec<Value>, _> = args
         .iter()
-        .map(|a| eval_expr(a, heap, scope.bindings, scope.functions))
+        .enumerate()
+        .map(|(i, a)| {
+            eval_expr_with_width(
+                a,
+                widths.get(i).copied().flatten(),
+                heap,
+                scope.bindings,
+                scope.functions,
+            )
+        })
         .collect();
     dispatch_method_value(recv_val, name, arg_vals?, heap, scope)
+}
+
+/// Declared parameter float widths for a method receiver, skipping an
+/// explicit Self-first parameter. Empty when the receiver shape has no
+/// registered callable.
+fn method_param_widths(
+    recv: &Value,
+    name: &str,
+    argc: usize,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Vec<Option<u32>> {
+    let key = match recv {
+        Value::Instance { type_name, .. } => format!("{}::{}", type_name, name),
+        Value::Dyn { concrete, .. } => format!("{}::{}", concrete, name),
+        _ => return Vec::new(),
+    };
+    let Some(fn_def) = functions.get(&key) else {
+        return Vec::new();
+    };
+    let self_first = fn_def.parameters.len() == argc + 1;
+    fn_def
+        .param_types
+        .iter()
+        .skip(usize::from(self_first))
+        .map(declared_float_width_u32)
+        .collect()
 }
 
 /// 2026-09-16: dispatch a method call given the already-evaluated receiver and
@@ -1821,7 +1970,8 @@ fn dispatch_method_value(
         // Receiver threading by shape: one more parameter than call-site
         // arguments means the trait fn is Self-first — the object goes in
         // as that parameter.
-        if params.len() == arg_vals.len() + 1 {
+        let self_first = params.len() == arg_vals.len() + 1;
+        if self_first {
             let recv_param = params.remove(0);
             local.insert(recv_param, (**inner).clone());
         }
@@ -1831,14 +1981,23 @@ fn dispatch_method_value(
                 found: format!("{} arguments", arg_vals.len()),
             });
         }
-        for (p, v) in params.iter().zip(arg_vals.into_iter()) {
-            local.insert(p.clone(), v);
+        for (i, (p, v)) in params.iter().zip(arg_vals.into_iter()).enumerate() {
+            let declared = fn_def.param_types.get(i + usize::from(self_first));
+            local.insert(p.clone(), coerce_declared_float_width(declared, v));
         }
         let block = Expr::Block(fn_def.body.clone());
-        return match eval_expr(&block, heap, &mut local, scope.functions) {
-            Err(RuntimeError::TermReturn(v)) => Ok(v),
-            other => other,
-        };
+        let return_width = fn_def
+            .return_type
+            .as_ref()
+            .and_then(declared_float_width_u32);
+        return with_return_float_width(return_width, || {
+            match eval_expr(&block, heap, &mut local, scope.functions) {
+                Err(RuntimeError::TermReturn(v)) => {
+                    Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
+                }
+                other => other,
+            }
+        });
     }
     // 2026-08-22 (Phase 7b, SPEC §9.5): INSTANCE member dispatch — the body
     // runs with the instance's slots and ports bound as names (the same
@@ -1859,7 +2018,8 @@ fn dispatch_method_value(
             }
         }
         // A Self-first signature receives the instance itself.
-        if params.len() == arg_vals.len() + 1 {
+        let self_first = params.len() == arg_vals.len() + 1;
+        if self_first {
             let recv_param = params.remove(0);
             local.insert(recv_param, recv_val.clone());
         }
@@ -1869,14 +2029,23 @@ fn dispatch_method_value(
                 found: format!("{} arguments", arg_vals.len()),
             });
         }
-        for (p, v) in params.iter().zip(arg_vals.into_iter()) {
-            local.insert(p.clone(), v);
+        for (i, (p, v)) in params.iter().zip(arg_vals.into_iter()).enumerate() {
+            let declared = fn_def.param_types.get(i + usize::from(self_first));
+            local.insert(p.clone(), coerce_declared_float_width(declared, v));
         }
         let block = Expr::Block(fn_def.body.clone());
-        let result = match eval_expr(&block, heap, &mut local, scope.functions) {
-            Err(RuntimeError::TermReturn(v)) => Ok(v),
-            other => other,
-        };
+        let return_width = fn_def
+            .return_type
+            .as_ref()
+            .and_then(declared_float_width_u32);
+        let result = with_return_float_width(return_width, || {
+            match eval_expr(&block, heap, &mut local, scope.functions) {
+                Err(RuntimeError::TermReturn(v)) => {
+                    Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
+                }
+                other => other,
+            }
+        });
         // Write back slot values (ports are EventQ handles — never rebound).
         {
             let mut f = fields.borrow_mut();
@@ -2131,6 +2300,7 @@ fn reflect_type_code(v: &Value) -> i64 {
         Value::Atom(Atom::Int(_)) => 0,
         Value::Atom(Atom::Float(_)) => 1,
         Value::Atom(Atom::Float32(_)) => 1,
+        Value::Atom(Atom::Float16(_)) => 1,
         Value::Atom(Atom::Bool(_)) => 2,
         Value::Atom(Atom::Char(_)) => 3,
         Value::Bits(_) => 4,
@@ -2358,7 +2528,7 @@ fn literal_pattern_value(lit: &Expr) -> Option<Value> {
     match lit {
         Expr::Decimal(n) => Some(Value::int(*n)),
         Expr::TaggedLiteral(n, _) => Some(Value::int(*n)),
-        Expr::Float(f) => Some(Value::float(*f)),
+        Expr::Float(f) => Some(float_literal_value(*f, None)),
         Expr::Bool(b) => Some(Value::bool(*b)),
         Expr::Char(c) => Some(Value::char(*c)),
         Expr::Quoted(bytes) | Expr::TaggedQuotedLiteral(bytes, _) => {
@@ -2485,6 +2655,7 @@ fn print_value(value: &Value, heap: &mut VirtualHeap) -> Result<(), RuntimeError
         // 2026-11-19 (issue #137): a Float32 prints its f32 value (the
         // backend formats the narrowed storage, not a re-widened f64).
         Value::Atom(Atom::Float32(f)) => emit_output_text(&f.to_string())?,
+        Value::Atom(Atom::Float16(f)) => emit_output_text(&f.to_string())?,
         Value::Atom(Atom::Int(n)) => emit_output_text(&n.to_string())?,
         Value::Atom(Atom::Bool(b)) => emit_output_text(if *b { "true" } else { "false" })?,
         Value::Atom(Atom::Char(c)) => emit_output_text(&c.to_string())?,
@@ -2566,14 +2737,33 @@ fn target_protocol_category(ty: &Type) -> String {
 /// at the static-width positions: `let` bindings, parameter binding, cast
 /// targets, and returns.
 pub(super) fn coerce_declared_float_width(ty: Option<&Type>, val: Value) -> Value {
+    let Some(bits) = ty.and_then(declared_float_bits) else {
+        return val;
+    };
+    coerce_value_to_float_width(val, bits)
+}
+
+/// Convert a numeric value to a declared float storage width. Float literals
+/// are already encoded at the target width at the leaf; this handles named
+/// values and the one sanctioned integer-literal construction (`let f: Float =
+/// 5`). It widens or narrows an existing float exactly as the backend's
+/// `fp_cast_op`/`fpext`/`fptrunc` lane does.
+fn coerce_value_to_float_width(val: Value, bits: u64) -> Value {
+    // A same-width conversion must be an identity: f32↔f64 round trips quiet
+    // signaling NaN payloads (the interpreter's f32 carrier is proof, not an
+    // operation). Preserve the stored atom exactly when it already has the
+    // target width.
+    if val
+        .float_width_bits()
+        .is_some_and(|current| u64::from(current) == bits)
+    {
+        return val;
+    }
     match val {
-        Value::Atom(Atom::Float(f))
-            if ty
-                .and_then(declared_float_bits)
-                .is_some_and(|bits| bits <= 32) =>
-        {
-            Value::float32(f as f32)
-        }
+        Value::Atom(Atom::Float(f)) => Value::float_at_width(f, bits),
+        Value::Atom(Atom::Float32(f)) => Value::float_at_width(f as f64, bits),
+        Value::Atom(Atom::Float16(f)) => Value::float_at_width(f as f64, bits),
+        Value::Atom(Atom::Int(n)) => Value::float_at_width(n as f64, bits),
         other => other,
     }
 }
@@ -2589,10 +2779,11 @@ fn declared_float_bits(ty: &Type) -> Option<u64> {
 // as binary64 before narrowing rounds ordinary words to zero and loses
 // NaN payloads. Retire this helper when typed casts own the raw-word lane.
 fn reinterpret_float_word(bits: u64, ty: &Type) -> Value {
-    if declared_float_bits(ty) == Some(32) {
-        return Value::float32(f32::from_bits(bits as u32));
+    match declared_float_bits(ty) {
+        Some(16) => Value::float16(f16_bits_to_f32(bits as u16)),
+        Some(32) => Value::float32(f32::from_bits(bits as u32)),
+        _ => Value::float(f64::from_bits(bits)),
     }
-    Value::float(f64::from_bits(bits))
 }
 
 /// Preserve the distinction between a registered Data category and an unknown
@@ -2683,15 +2874,14 @@ fn eval_binary_op(
     heap: &mut VirtualHeap,
     scope: &mut EvalScope,
 ) -> Result<Value, RuntimeError> {
-    let lv = eval_expr(lhs, heap, scope.bindings, scope.functions)?;
     // 2026-10-06 (BUGS.md "json.bv array parsing hangs in the interpreter"):
     // `&&`/`||` SHORT-CIRCUIT — the backend and the C reference do, and
     // contracts rely on it (`[pos >= CharCount#(s) || !is_digit(char_at(s,pos))]`
-    // must not read past the end). Evaluating `rhs` eagerly made every such
-    // guard raise an index error in the reference (Rule 5). The And/Or arms in
-    // the match below are therefore unreachable and were removed.
+    // must not read past the end). This must happen BEFORE the RHS is
+    // evaluated for width priming below.
     match kind {
         BinaryOpKind::And => {
+            let lv = eval_expr(lhs, heap, scope.bindings, scope.functions)?;
             if !lv.is_true() {
                 return Ok(Value::Atom(Atom::Bool(false)));
             }
@@ -2699,6 +2889,7 @@ fn eval_binary_op(
             return Ok(Value::Atom(Atom::Bool(rv.is_true())));
         }
         BinaryOpKind::Or => {
+            let lv = eval_expr(lhs, heap, scope.bindings, scope.functions)?;
             if lv.is_true() {
                 return Ok(Value::Atom(Atom::Bool(true)));
             }
@@ -2707,7 +2898,27 @@ fn eval_binary_op(
         }
         _ => {}
     }
-    let rv = eval_expr(rhs, heap, scope.bindings, scope.functions)?;
+    // 2026-12-23: a direct float literal next to a float-typed peer is
+    // evaluated at that peer's declared width (matching the backend's
+    // operand priming). Evaluate the non-literal side once and prime the
+    // pure literal; when both are literals the default binary32 applies.
+    let lhs_lit = is_direct_float_literal(lhs);
+    let rhs_lit = is_direct_float_literal(rhs);
+    let (lv, rv) = if lhs_lit && !rhs_lit {
+        let rv = eval_expr(rhs, heap, scope.bindings, scope.functions)?;
+        let width = rv.float_width_bits();
+        let lv = eval_expr_with_width(lhs, width, heap, scope.bindings, scope.functions)?;
+        (lv, rv)
+    } else {
+        let lv = eval_expr(lhs, heap, scope.bindings, scope.functions)?;
+        let rv = if rhs_lit && !lhs_lit {
+            let width = lv.float_width_bits();
+            eval_expr_with_width(rhs, width, heap, scope.bindings, scope.functions)?
+        } else {
+            eval_expr(rhs, heap, scope.bindings, scope.functions)?
+        };
+        (lv, rv)
+    };
 
     match kind {
         BinaryOpKind::Add => {
@@ -2877,11 +3088,12 @@ fn eval_binary_op(
 fn eval_unary_op(
     kind: &UnaryOpKind,
     expr: &Expr,
+    expected_float_width: Option<u32>,
     heap: &mut VirtualHeap,
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
-    let val = eval_expr(expr, heap, bindings, functions)?;
+    let val = eval_expr_with_width(expr, expected_float_width, heap, bindings, functions)?;
     match kind {
         UnaryOpKind::Neg => {
             // 2026-11-10 (fuzz finding): a Float must negate to a Float.
@@ -2895,6 +3107,9 @@ fn eval_unary_op(
             // its sign bit, not fall through to the integer arm.
             if let Value::Atom(Atom::Float32(f)) = &val {
                 return Ok(Value::float32(-f));
+            }
+            if let Value::Atom(Atom::Float16(f)) = &val {
+                return Ok(Value::float16(-f));
             }
             let n = val.as_i64().unwrap_or(0);
             Ok(i64_to_bits(n.wrapping_neg()))
@@ -3252,7 +3467,8 @@ fn eval_let_binding(
         }
         return Ok(Value::product(elems));
     }
-    let val = eval_expr(expr, heap, bindings, functions)?;
+    let declared_width = ty.and_then(declared_float_width_u32);
+    let val = eval_expr_with_width(expr, declared_width, heap, bindings, functions)?;
     // 2026-11-19 (issue #137): a declared float width coerces AT THE
     // BINDING — `let x: Float32 = ...` stores binary32, so every later
     // read (named operand, the raw-word door) sees the narrow value even
@@ -3346,7 +3562,19 @@ pub fn eval_statement(
             Ok(Value::Void)
         }
         Statement::Assign(lhs, rhs) => {
-            let val = eval_expr(rhs, heap, bindings, functions)?;
+            // 2026-12-23: an assignment to an existing float binding keeps
+            // that binding's width. A direct literal RHS is encoded there in
+            // one step; a float value from another width is converted at the
+            // slot boundary, mirroring the backend's coerce_register_value.
+            let expected_width = match lhs {
+                Expr::Identifier(name) => bindings.get(name).and_then(Value::float_width_bits),
+                _ => None,
+            };
+            let val = eval_expr_with_width(rhs, expected_width, heap, bindings, functions)?;
+            let val = match expected_width {
+                Some(width) => coerce_value_to_float_width(val, width as u64),
+                None => val,
+            };
             match lhs {
                 Expr::Identifier(name) => {
                     if let Some(Value::Alias(cell)) = bindings.get(name) {
@@ -3464,7 +3692,15 @@ pub fn eval_statement(
             match val {
                 Some(val) => {
                     // 2026-07-28: Term with value signals early return.
-                    let result = eval_expr(val, heap, bindings, functions)?;
+                    // 2026-12-23: a direct float literal carries the callable's
+                    // declared return width.
+                    let result = eval_expr_with_width(
+                        val,
+                        current_return_float_width(),
+                        heap,
+                        bindings,
+                        functions,
+                    )?;
                     Err(RuntimeError::TermReturn(result))
                 }
                 None => {
@@ -3476,7 +3712,8 @@ pub fn eval_statement(
         // 2026-10-16 (tails plan §2): a defn-body tail is an
         // UNCONDITIONAL value return (distinct from P-gated bare `term;`).
         Statement::Tail(e) => {
-            let result = eval_expr(e, heap, bindings, functions)?;
+            let result =
+                eval_expr_with_width(e, current_return_float_width(), heap, bindings, functions)?;
             Err(RuntimeError::TermReturn(result))
         }
         Statement::Guarded(cond, body) => {

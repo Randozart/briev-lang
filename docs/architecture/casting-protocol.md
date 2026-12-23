@@ -100,7 +100,7 @@ representations of the same semantic concept:
 | Hashword | Protocol variants | Default (`.bv`) | Default (`.ebv`) |
 |---|---|---|---|
 | `String` | `UTF8`, `ASCII`, `hex`, `base64` | `UTF8` | `ASCII` |
-| `Float` | `IEEE754`, `bin32`, `bin64` | `IEEE754` (backends choose width) | *(same)* |
+| `Float` | `IEEE754`, `bin32`, `bin64`, `bin16` | `IEEE754` (binary32 default; `Double`/`Float64` binary64, `Half`/`Float16` binary16) | *(same)* |
 | `Int` | (no variants — width is target-dependent) | (intrinsic) | (intrinsic) |
 | `Bool` | (no variants) | (intrinsic) | (intrinsic) |
 | `Char` | `unicode`, `ASCII` | `unicode` | `ASCII` |
@@ -201,9 +201,10 @@ backends must be able to produce and consume:
 | Hashword | Variant | Representation | Required ops |
 |---|---|---|---|
 | `Int` | *(none)* | `i{target_width}` | Add, Sub, Mul, Div, And, Or, Xor, Not, Shl, Shr |
-| `Float` | `IEEE754` | binary32 or binary64 | Add, Sub, Mul, Div, Sqrt, FMA, `Cast(Float64)` |
-| `Float` | `bin32` | binary32 | Same as IEEE754, fixed at 32-bit |
-| `Float` | `bin64` | binary64 | Same as IEEE754, fixed at 64-bit |
+| `Float` | `IEEE754` | binary32 (default), binary64, binary16 | Add, Sub, Mul, Div, Sqrt, FMA, `Cast(Float64)` |
+| `Float` | `bin32` | binary32 (`Float`/`Float32`) | Same as IEEE754, fixed at 32-bit |
+| `Float` | `bin64` | binary64 (`Double`/`Float64`) | Same as IEEE754, fixed at 64-bit |
+| `Float` | `bin16` | binary16 (`Half`/`Float16`) | Same as IEEE754, fixed at 16-bit |
 | `Bool` | *(none)* | `i1` (stored i8) | And, Or, Not |
 | `Char` | `unicode` | `i32` code point 0–0x10FFFF | `Cast(Int)`, Eq, Lt |
 | `Char` | `ASCII` | `i8` code point 0–127 | `Cast(Int)`, Eq, Lt |
@@ -212,6 +213,12 @@ backends must be able to produce and consume:
 | `String` | `hex` | Hex-encoded bytes (`0-9a-f` pairs) | Same as UTF8 |
 | `String` | `base64` | Base64-encoded bytes | Same as UTF8 |
 | `Bits` | *(none)* | Raw `iN` | And, Or, Xor, Not, Shl, Shr |
+
+For the `Float` protocol, binary32 is the default representation;
+`Double`/`Float64` names the binary64 variant and `Half`/`Float16` the
+binary16 variant. An unsuffixed float literal defaults to binary32; a
+declared wider float context encodes a direct literal at that width, and
+mixed float arithmetic promotes to the wider operand.
 
 The protocol ops (`Extract(Char)`, `InsertAt(Char)`, etc.) are the same
 regardless of variant. The backend's protocol handler translates between

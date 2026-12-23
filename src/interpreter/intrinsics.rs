@@ -204,9 +204,9 @@ pub fn execute_intrinsic(
             }
         }
         // ── Arithmetic (type-polymorphic) ───────────────────────────
-        "Add#" => exec_binop(args, |a, b| a + b, |a, b| a + b),
-        "Sub#" => exec_binop(args, |a, b| a - b, |a, b| a - b),
-        "Mul#" => exec_binop(args, |a, b| a * b, |a, b| a * b),
+        "Add#" => exec_binop(args, |a, b| a + b, |a, b| a + b, |a, b| a + b),
+        "Sub#" => exec_binop(args, |a, b| a - b, |a, b| a - b, |a, b| a - b),
+        "Mul#" => exec_binop(args, |a, b| a * b, |a, b| a * b, |a, b| a * b),
         "Div#" => exec_div(args),
         "Rem#" | "Mod#" => exec_rem(args),
         "Neg#" => {
@@ -1060,6 +1060,8 @@ pub fn execute_intrinsic(
             // character; an explicit cast to Int is what yields 1/0.
             match args.get(0).cloned().unwrap_or(Value::Void) {
                 Value::Atom(Atom::Float(f)) => emit_output_text(&f.to_string())?,
+                Value::Atom(Atom::Float32(f)) => emit_output_text(&f.to_string())?,
+                Value::Atom(Atom::Float16(f)) => emit_output_text(&f.to_string())?,
                 Value::Bits(bytes) => emit_output_bytes(&bytes)?,
                 Value::Atom(Atom::Int(n)) => emit_output_text(&n.to_string())?,
                 Value::Atom(Atom::Bool(b)) => emit_output_text(if b { "true" } else { "false" })?,
@@ -1075,50 +1077,45 @@ pub fn execute_intrinsic(
 
 // ── Polymorphic operation dispatchers ──────────────────────────────────
 
+/// Widest float storage width among the operands, or None when no operand
+/// carries a float value. 2026-12-23: the interpreter mirrors the backend's
+/// `adapt_float_width_operands` — binary64 wins over binary32, which wins over
+/// binary16; a narrower float never narrows a wider peer.
+fn float_result_width(args: &[Value]) -> Option<u32> {
+    args.iter().filter_map(Value::float_width_bits).max()
+}
+
+/// Evaluate a float binary op at the operands' promoted width and return a
+/// value carrying that width. Integer operands are widened to the float width
+/// (the caller has already admitted the mixed expression).
+fn exec_float_binop(
+    args: &[Value],
+    float_op: fn(f64, f64) -> f64,
+    f32_op: fn(f32, f32) -> f32,
+) -> Option<Result<Value, RuntimeError>> {
+    let width = float_result_width(args)?;
+    let a = args.first()?.as_number_f64()?;
+    let b = args.get(1)?.as_number_f64()?;
+    Some(Ok(match width {
+        0..=16 => Value::float_at_width(float_op(a, b), 16),
+        17..=32 => Value::float32(f32_op(a as f32, b as f32)),
+        _ => Value::float(float_op(a, b)),
+    }))
+}
+
 /// Execute a binary arithmetic operation. Tries float first, then int.
 fn exec_binop(
     args: &[Value],
     int_op: fn(i64, i64) -> i64,
     float_op: fn(f64, f64) -> f64,
+    f32_op: fn(f32, f32) -> f32,
 ) -> Result<Value, RuntimeError> {
-    // 2026-11-19 (issue #137): a Float32 operand keeps binary32 — the
-    // backend computes f32 locals in f32 with literals adapting to the
-    // context width, so a binary32 operand makes the WHOLE op binary32:
-    // wide float operands narrow in (a literal's width comes from its
-    // context). Two binary64 operands promote to f64 (fpext).
-    let a32 = arg_as_f32(args, 0);
-    let b32 = arg_as_f32(args, 1);
-    if a32.is_some() || b32.is_some() {
-        let fa = a32.or_else(|| {
-            args.get(0)
-                .and_then(|v| v.as_number_f64())
-                .map(|n| n as f32)
-        });
-        let fb = b32.or_else(|| {
-            args.get(1)
-                .and_then(|v| v.as_number_f64())
-                .map(|n| n as f32)
-        });
-        if let (Some(fa), Some(fb)) = (fa, fb) {
-            return Ok(Value::float32(float_op(fa as f64, fb as f64) as f32));
-        }
-    }
-    if let (Ok(a), Ok(b)) = (arg_as_f64(args, 0), arg_as_f64(args, 1)) {
-        return Ok(f64_to_bits(float_op(a, b)));
+    if let Some(result) = exec_float_binop(args, float_op, f32_op) {
+        return result;
     }
     let a = arg_as_i64(args, 0)?;
     let b = arg_as_i64(args, 1)?;
     Ok(i64_to_bits(int_op(a, b)))
-}
-
-/// Extract a binary32-stored operand (issue #137). A binary64 Float is
-/// deliberately NOT accepted here: mixing widths promotes to f64, which the
-/// `arg_as_f64` arm above handles.
-fn arg_as_f32(args: &[Value], index: usize) -> Option<f32> {
-    match args.get(index)? {
-        Value::Atom(Atom::Float32(f)) => Some(*f),
-        _ => None,
-    }
 }
 
 /// Execute a comparison. Tries float first, then int.
@@ -1137,37 +1134,12 @@ fn exec_cmp(
 
 /// Division with zero check. Tries float first, then int.
 fn exec_div(args: &[Value]) -> Result<Value, RuntimeError> {
-    // 2026-11-19 (issue #137): a binary32 operand keeps the whole op binary32
-    // (same rule as exec_binop — see there).
-    let a32 = arg_as_f32(args, 0);
-    let b32 = arg_as_f32(args, 1);
-    if a32.is_some() || b32.is_some() {
-        let fa = a32.or_else(|| {
-            args.get(0)
-                .and_then(|v| v.as_number_f64())
-                .map(|n| n as f32)
-        });
-        let fb = b32.or_else(|| {
-            args.get(1)
-                .and_then(|v| v.as_number_f64())
-                .map(|n| n as f32)
-        });
-        if let (Some(fa), Some(fb)) = (fa, fb) {
-            // 2026-12-13 (plan 2026-12-13-float-division-ieee): IEEE 754 DEFINES
-            // float division by zero — `±inf` or `NaN` — so it is not an error.
-            // Trapping here borrowed the INTEGER guarantee for a domain where the
-            // quotient is well-defined, and Rule 5 then forced the backend to emit
-            // a compare + branch per division: measured 3.2x on nbody_newton. The
-            // branch block also kept the loop from vectorising at all (118 scalar
-            // and 1 vector division in 1464 instructions, against 22 scalar and 25
-            // four-lane in 669 without it). Integer division still raises (below)
-            // — there the quotient really is undefined.
-            return Ok(Value::float32(fa / fb));
-        }
-    }
-    if let (Ok(a), Ok(b)) = (arg_as_f64(args, 0), arg_as_f64(args, 1)) {
-        // Same ruling as the f32 arm above: IEEE semantics, no error.
-        return Ok(f64_to_bits(a / b));
+    // 2026-12-13 (plan 2026-12-13-float-division-ieee): IEEE 754 DEFINES float
+    // division by zero — `±inf` or `NaN` — so it is not an error. The
+    // interpreter promotes to the widest float operand (2026-12-23) and
+    // returns that width.
+    if let Some(result) = exec_float_binop(args, |a, b| a / b, |a, b| a / b) {
+        return result;
     }
     let a = arg_as_i64(args, 0)?;
     let b = arg_as_i64(args, 1)?;

@@ -796,8 +796,9 @@ Phase 1b; the EMISSION remains dormant for the reasons below.
 | `Bit` | `i64` | 8 |
 | `Int` | `i64` | 8 |
 | `UInt` | `i64` | 8 |
-| `Float` | `double` (default 64-bit) | 8 |
-| `#Float32` | `float` | 4 |
+| `Float` / `Float32` | `float` (default binary32) | 4 |
+| `Double` / `Float64` | `double` | 8 |
+| `Half` / `Float16` | `half` | 2 |
 | `String` | `{ i64, i64 }` | 16 |
 | `Bool` | `i8` | 1 |
 | `Char` | `i32` | 4 |

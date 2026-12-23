@@ -113,3 +113,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-23T10:30:12+01:00 | 28d6556d0-dirty | gate:quick | pass | 4877/4877 tests, runner=nextest | target/gate-results/20261223T092254Z-f1ee772daed6/manifest.json |
 | 2026-12-23T11:04:27+01:00 | 28d6556d0-dirty | gate:quick | pass | 4877/4877 tests, runner=nextest | target/gate-results/20261223T095552Z-4ff8968236d9/manifest.json |
 | 2026-12-23T12:00:40+01:00 | 28d6556d0-dirty | gate:quick | pass | 4878/4878 tests, runner=nextest | target/gate-results/20261223T105129Z-1a06984055b4/manifest.json |
+| 2026-12-23T15:53:50+01:00 | b26477ff7-dirty | gate:quick | pass | 4886/4886 tests, runner=nextest | target/gate-results/20261223T144654Z-dd6dcc81445a/manifest.json |

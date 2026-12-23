@@ -1810,13 +1810,53 @@ impl LlvmBackend {
         } else if self.is_protocol_member(ty, "String") || self.is_protocol_member(ty, "Blob") {
             writeln!(out, "{}{} = ptrtoint ptr {} to i64", indent, conv, raw).ok();
         } else if self.is_protocol_member(ty, "Float") {
-            writeln!(
-                out,
-                "{}{} = bitcast float {} to i32",
-                indent, float_tmp, raw
-            )
-            .ok();
-            writeln!(out, "{}{} = zext i32 {} to i64", indent, conv, float_tmp).ok();
+            // 2026-12-23: boxing writes an i64 word for any boxed float width.
+            // Derive the source LLVM width from the type's own metadata
+            // (Half/Float16 -> half), never assume binary32.
+            match self.llvm_type(ty).as_str() {
+                "double" => {
+                    writeln!(out, "{}{} = bitcast double {} to i64", indent, conv, raw).ok();
+                }
+                "float" => {
+                    writeln!(
+                        out,
+                        "{}{} = bitcast float {} to i32",
+                        indent, float_tmp, raw
+                    )
+                    .ok();
+                    writeln!(out, "{}{} = zext i32 {} to i64", indent, conv, float_tmp).ok();
+                }
+                "half" | "bfloat" => {
+                    writeln!(
+                        out,
+                        "{}{} = bitcast {} {} to i16",
+                        indent,
+                        float_tmp,
+                        self.llvm_type(ty),
+                        raw
+                    )
+                    .ok();
+                    writeln!(
+                        out,
+                        "{}{} = zext i16 {} to {BOXED_WORD}",
+                        indent, conv, float_tmp
+                    )
+                    .ok();
+                }
+                _ => {
+                    let ll = self.llvm_type(ty);
+                    let bits = self.float_category_bits(ty).unwrap_or(32);
+                    let spelling = Self::float_spelling(bits);
+                    if ll == spelling {
+                        writeln!(
+                            out,
+                            "{}{} = bitcast {} {} to {BOXED_WORD}",
+                            indent, conv, spelling, raw
+                        )
+                        .ok();
+                    }
+                }
+            }
         }
     }
 

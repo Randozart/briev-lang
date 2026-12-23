@@ -66,9 +66,10 @@ float, and String alike.
   the same reason: its value *is* a pointer to `[len][bytes]`, so its storage
   width must follow the machine word, not a hardcoded constant.
 - **Fixed-width types** are **absolute** and never follow the machine word:
-  `Int32` is always 32 bits, `Int64` always 64, `Float` always 32, `Float64`
-  always 64. They carry `attr bits: N` (or a fixed primordial) and their width does
-  not change between targets.
+  `Int32` is always 32 bits, `Int64` always 64, `Float`/`Float32` always 32,
+  `Float64`/`Double` always 64, and `Half`/`Float16` always 16. They carry
+  `attr bits: N` (or a fixed primordial) and their width does not change
+  between targets. Binary32 is the default for an unsuffixed float literal.
 - **Explicit metadata always wins.** `attr bits: N` fixes the exact width;
   `attr maxbits: N` sets a ceiling; `attr minbits: N` sets a floor. Without any of
   them the type is flexible and derives to the machine word.

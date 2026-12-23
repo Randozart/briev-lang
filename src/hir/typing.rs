@@ -364,6 +364,13 @@ fn annotate_expr(expr: &mut HirExpr, env: &Env, returns: &Returns, facts: &TypeF
             branch_result(&expr.kind).cloned()
         }
         HirExprKind::UnitLiteral { .. } => None,
+        // 2026-12-23: an unsuffixed float literal is binary32 by default.
+        // Keeping the type here lets downstream HIR consumers (and the
+        // binary promotion below) see the same default the typechecker and
+        // emitters use.
+        HirExprKind::Literal(super::expr::HirLiteral::Float(_)) => {
+            expr.ty.clone().or(Some(Type::float()))
+        }
         HirExprKind::Literal(_) | HirExprKind::Other(_) => expr.ty.clone(),
         other => annotate_container(other, env, returns, facts),
     };
@@ -750,9 +757,15 @@ fn binary_type(
         | BinaryOpKind::Div
         | BinaryOpKind::Mod => {
             // Checked arithmetic returns the canonical left operand, including
-            // floating-point refinements. A missing input still blocks inference.
-            right?;
-            Some(facts.universe.canonical_alias(left?))
+            // floating-point refinements. A missing input still blocks
+            // inference. 2026-12-23: when both operands are Float-category,
+            // the wider variant wins (matching the typechecker and backend).
+            let left = facts.universe.canonical_alias(left?);
+            let right = facts.universe.canonical_alias(right?);
+            match (hir_float_bits(facts, &left), hir_float_bits(facts, &right)) {
+                (Some(lb), Some(rb)) if lb != rb => Some(if lb > rb { left } else { right }),
+                _ => Some(left),
+            }
         }
         _ => None,
     }
@@ -769,6 +782,23 @@ fn typed_pointer_pointee(args: &[HirExpr]) -> Option<Type> {
         Type::Ptr(inner) | Type::PtrConst(inner) => Some((**inner).clone()),
         _ => None,
     }
+}
+
+/// 2026-12-23: storage width of a Float-category type from the universe
+/// metadata. Used only to pick the wider operand of a HIR binary expression.
+fn hir_float_bits(facts: &TypeFacts<'_>, ty: &Type) -> Option<u64> {
+    let rt = facts.universe.get(ty.universe_key()?)?;
+    if !rt.properties.contains_key("Cast.Float") {
+        return None;
+    }
+    rt.properties
+        .iter()
+        .find_map(|(k, v)| match (k.as_str(), v) {
+            ("bits", crate::ast::PropertyValue::Int(n))
+            | ("maxbits", crate::ast::PropertyValue::Int(n)) => Some(*n as u64),
+            _ => None,
+        })
+        .or(Some(rt.max_bits))
 }
 
 fn unary_type(op: UnaryOpKind, inner: Option<&Type>) -> Option<Type> {

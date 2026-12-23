@@ -745,6 +745,27 @@ fn float32_storage_width_interpreter_matches_native() {
     );
 }
 
+/// 2026-12-23: Float width defaults and literal-context propagation — the
+/// reference engine's test blocks and the native golden must agree on
+/// binary32 default, binary64 Double/Float64, binary16 Half/Float16, and
+/// direct-literal width propagation at calls, returns, assignments and casts.
+#[test]
+fn float_width_contexts_interpreter_matches_native() {
+    let brievc = env!("CARGO_BIN_EXE_brievc");
+    let fixture = Path::new(PROJECT_ROOT).join("tests/tier1/float_width_contexts.bv");
+    let run = Command::new(brievc)
+        .arg("test")
+        .arg(fixture.to_string_lossy().as_ref())
+        .output()
+        .expect("failed to spawn brievc test");
+    assert!(
+        run.status.success(),
+        "float width contexts: interpreter/native test failed:\n{}\n{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// 2026-11-19 (wave-4 E1): SPEC §12.2 spawn/await — the interpreter's
 /// segment execution (spawn captures, await drives round-robin, parameters
 /// carry) must agree with native on the pinned values. The test-block file
