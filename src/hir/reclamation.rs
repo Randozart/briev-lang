@@ -129,6 +129,90 @@ type OwnerFacts = RootFacts<(
     std::collections::BTreeSet<String>,
 )>;
 
+/// Frontend placement decisions consumed by LLVM tuple materialization.
+/// Keys are `(producer owner, HIR expression id)`; only allocations proven
+/// unreachable from every frame-exit/external root appear in the set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TuplePlacementPlan {
+    frame_safe: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
+    frame_safe_owners: std::collections::BTreeSet<String>,
+}
+
+impl TuplePlacementPlan {
+    pub(crate) fn is_frame_safe(&self, owner: &str, expression: crate::hir::ids::NodeId) -> bool {
+        self.frame_safe
+            .get(owner)
+            .is_some_and(|expressions| expressions.contains(&expression.0))
+            || self.is_owner_frame_safe(owner)
+    }
+
+    /// Owner-wide fallback for AST emitters that do not carry a HIR
+    /// expression id, and for re-id'd HIR specializations. True only when
+    /// every tuple allocation proven for every specialization of this owner
+    /// is frame-safe.
+    pub(crate) fn is_owner_frame_safe(&self, owner: &str) -> bool {
+        self.frame_safe_owners.contains(owner)
+            || owner
+                .split_once('$')
+                .is_some_and(|(base, _)| self.frame_safe_owners.contains(base))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.frame_safe
+            .values()
+            .map(std::collections::BTreeSet::len)
+            .sum()
+    }
+}
+
+#[derive(Default)]
+struct PlacementAccumulator {
+    frame_safe: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
+    owners_with_tuples: std::collections::BTreeSet<String>,
+    unsafe_owners: std::collections::BTreeSet<String>,
+}
+
+impl PlacementAccumulator {
+    fn absorb(
+        &mut self,
+        (safe, owners, unsafe_owners): (
+            std::collections::BTreeSet<(String, u32)>,
+            std::collections::BTreeSet<String>,
+            std::collections::BTreeSet<String>,
+        ),
+    ) {
+        for (owner, expression) in safe {
+            self.frame_safe.entry(owner).or_default().insert(expression);
+        }
+        self.owners_with_tuples.extend(owners);
+        self.unsafe_owners.extend(unsafe_owners);
+    }
+
+    fn finish(self) -> TuplePlacementPlan {
+        // Collapse generic specializations to their base owner: the AST inliner
+        // knows `HashMap::insert`, not `HashMap::insert$Int$Int`. One unsafe
+        // specialization keeps the whole base owner heap-backed.
+        let base = |owners: &std::collections::BTreeSet<String>| {
+            owners
+                .iter()
+                .map(|owner| {
+                    owner
+                        .split_once('$')
+                        .map_or(owner.as_str(), |(base, _)| base)
+                        .to_string()
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let base_owners = base(&self.owners_with_tuples);
+        let base_unsafe = base(&self.unsafe_owners);
+        TuplePlacementPlan {
+            frame_safe: self.frame_safe,
+            frame_safe_owners: base_owners.difference(&base_unsafe).cloned().collect(),
+        }
+    }
+}
+
 // 2026-12-22: isolate parallel owner costs without synchronizing workers.
 // Sum elapsed intervals in owner order. They can overlap across threads,
 // so only compare them with other worker totals, never with wall time.
@@ -177,6 +261,11 @@ fn solve_owner(
 ) -> (
     OwnerFacts,
     crate::analysis::reclamation::ReclamationPlan,
+    (
+        std::collections::BTreeSet<(String, u32)>,
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    ),
     OwnerTiming,
 ) {
     let mut clock = timed.then(std::time::Instant::now);
@@ -191,6 +280,7 @@ fn solve_owner(
     graph.solve();
     let solve = lap(&mut clock);
     let calls = call_graph::RootCalls::new(&graph);
+    let tuple_placement = graph.tuple_placement_facts();
     let mut plan = graph.plan(&calls);
     // 2026-12-22: registration is append-only within a solve. A specialization
     // can add names that no sibling sees. Keep only the delta for the reducer.
@@ -228,6 +318,7 @@ fn solve_owner(
     (
         facts,
         plan,
+        tuple_placement,
         OwnerTiming {
             clone,
             build,
@@ -275,6 +366,10 @@ impl<'a> Registered<'a> {
         solve_registered(self.program, &self.index)
     }
 
+    pub(crate) fn solve_with_placements(&self) -> (ReclamationPlan, TuplePlacementPlan) {
+        solve_registered_with_placements(self.program, &self.index)
+    }
+
     pub(crate) fn overwrite_loops(&self, plan: &ReclamationPlan) -> overwrite_loop::Plan {
         overwrite::analyze(self.program, &self.index, self.items, plan)
     }
@@ -312,9 +407,17 @@ fn declaration_index(
 }
 
 fn solve_registered(program: &HirProgram, index: &graph::Graph) -> ReclamationPlan {
+    solve_registered_with_placements(program, index).0
+}
+
+fn solve_registered_with_placements(
+    program: &HirProgram,
+    index: &graph::Graph,
+) -> (ReclamationPlan, TuplePlacementPlan) {
     let initializer = initializer_privacy(index);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
+    let mut placement = PlacementAccumulator::default();
     let mut accumulator = Accumulator::default();
     // 2026-12-22: each root starts with the same declarations, so copying
     // them into every partial plan made the ordered merge quadratic. Preserve
@@ -334,8 +437,9 @@ fn solve_registered(program: &HirProgram, index: &graph::Graph) -> ReclamationPl
     crate::analysis::reclamation::owner_jobs::for_each_ordered(
         &owners,
         |owner| solve_owner(index, owner, timed),
-        |owner, (facts, plan, mut timing)| {
+        |owner, (facts, plan, tuple_facts, mut timing)| {
             let mut clock = timed.then(std::time::Instant::now);
+            placement.absorb(tuple_facts);
             accumulator.absorb(owner, facts, plan, &mut result);
             if timed {
                 timing.reduce = lap(&mut clock);
@@ -346,6 +450,7 @@ fn solve_registered(program: &HirProgram, index: &graph::Graph) -> ReclamationPl
     if timed {
         total.report(owners.len());
     }
+    let placement = placement.finish();
     accumulator.reclassify_safe_publishers(&mut result);
     // 2026-12-06 (escape partitioning): mirror of the AST publisher demotion.
     result.barriers.retain(|name| {
@@ -393,7 +498,7 @@ fn solve_registered(program: &HirProgram, index: &graph::Graph) -> ReclamationPl
         .retain(|owner| result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     crate::analysis::reclamation::assert_plan_soundness(&result);
-    result
+    (result, placement)
 }
 
 /// Prove process-global initializer ownership from the HIR program graph.
@@ -1463,6 +1568,103 @@ defn escape() -> Ptr {
              };",
         );
     }
+
+    fn placement_plan(src: &str) -> TuplePlacementPlan {
+        let tokens = crate::lexer::tokenize(src).expect("tokenize");
+        let mut parser = crate::parser::Parser::new(tokens, src);
+        let items = parser.parse_program().expect("parse");
+        let program = crate::hir::lower_program(&items);
+        Registered::new(&program, &items, None)
+            .solve_with_placements()
+            .1
+    }
+
+    #[test]
+    fn generic_member_transactions_are_modeled_in_both_frontends() {
+        // The motivating shape: a generic owner's member transaction receives
+        // a tuple and unpacks it. Before 2026-12-23 the transaction was only a
+        // shadow entry, so every caller argument was conservatively captured.
+        let src = "obj Cell<T> {\n\
+                 value: T;\n\
+                 txn put(e: (T, T)) [true][true] {\n\
+                     let (a, b) = e;\n\
+                     value = a;\n\
+                 };\n\
+                 defn read() -> T { term value; };\n\
+             };\n\
+             defn run(c: Cell<Int>) -> Int {\n\
+                 c.put((1, 2));\n\
+                 term c.read();\n\
+             };";
+        parity_facts(src);
+        plan_parity(src);
+        let placements = placement_plan(src);
+        assert!(
+            placements.is_owner_frame_safe("run"),
+            "non-escaping tuple argument must be frame-safe: {placements:?}"
+        );
+    }
+
+    #[test]
+    fn local_tuple_is_frame_safe_and_returned_tuple_stays_heap() {
+        let local = placement_plan(
+            "defn local(x: Int) -> Int {\n\
+                 let pair = (x, x + 1);\n\
+                 term pair.0 + pair.1;\n\
+             };",
+        );
+        assert!(local.is_owner_frame_safe("local"), "{local:?}");
+
+        let returned = placement_plan("defn returned(x: Int) -> (Int, Int) { term (x, x + 1); };");
+        assert!(
+            !returned.is_owner_frame_safe("returned"),
+            "returned tuple must keep its heap lifetime: {returned:?}"
+        );
+        assert_eq!(returned.len(), 0);
+    }
+
+    #[test]
+    fn opaque_calls_and_foreach_bodies_block_frame_tuple_placement() {
+        let placements = placement_plan(
+            "defn consume(e: (Int, Int)) -> Int {\n\
+                 let (a, b) = e;\n\
+                 term a + b;\n\
+             };\n\
+             defn direct(x: Int) -> Int { term consume((x, x + 1)); };\n\
+             defn looped() -> Int {\n\
+                 let total: Int = 0;\n\
+                 foreach i in 0..4 {\n\
+                     let pair = (i, i + 1);\n\
+                     total = total + pair.0;\n\
+                 };\n\
+                 term total;\n\
+             };",
+        );
+        assert!(
+            !placements.is_owner_frame_safe("direct"),
+            "tuple crossing an opaque call boundary must remain heap-backed: {placements:?}"
+        );
+        assert!(
+            !placements.is_owner_frame_safe("looped"),
+            "tuple created inside a foreach must remain heap-backed: {placements:?}"
+        );
+        assert_eq!(placements.len(), 0);
+    }
+
+    #[test]
+    fn tuple_published_into_receiver_stays_heap() {
+        let placements = placement_plan(
+            "obj Sink<T> {\n\
+                 saved: (T, T);\n\
+                 txn keep(e: (T, T)) [true][true] { saved = e; };\n\
+             };\n\
+             defn leak(s: Sink<Int>) { s.keep((1, 2)); };",
+        );
+        assert!(
+            !placements.is_owner_frame_safe("leak"),
+            "a tuple stored through an incoming receiver escapes: {placements:?}"
+        );
+    }
 }
 
 /// R2 (2026-11-11): structural registration facts the reclamation walker needs
@@ -1561,66 +1763,97 @@ fn member_callable(c: &super::program::HirCallable) -> bool {
         )
 }
 
-/// Explicit-receiver methods register as `Owner::method` synthetic callables;
-/// implicit-receiver members only shadow the key (AST parity).
+/// Mirror of the production registration for member callables: generic
+/// owners/members become `generics`, concrete member definitions and
+/// transactions become `Owner::method` bodies (with the receiver prepended
+/// for implicit-receiver members).
 fn register_type_methods(
     def: &super::program::HirTypeDef,
     program: &HirProgram,
     facts: &mut RegistrationFacts,
 ) {
-    let fields = match &def.kind {
-        super::program::HirTypeDefKind::Object { fields }
-        | super::program::HirTypeDefKind::Struct { fields } => fields,
-        super::program::HirTypeDefKind::Enum { .. } => return,
+    let (super::program::HirTypeDefKind::Object { fields }
+    | super::program::HirTypeDefKind::Struct { fields }) = &def.kind
+    else {
+        return;
     };
     let field_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
-    let members = program
+    for callable in program
         .callables
         .iter()
-        .filter(|c| c.owner.as_deref() == Some(def.name.as_str()) && member_callable(c));
-    for callable in members {
+        .filter(|c| c.owner.as_deref() == Some(def.name.as_str()) && member_callable(c))
+    {
         let key = (def.name.clone(), callable.name.clone());
         facts.methods.insert(key.clone(), None);
-        if callable.kind != super::program::HirCallableKind::MemberDefn
-            || !def.type_params.is_empty()
-            || !callable.type_params.is_empty()
-        {
-            continue;
-        }
-        let explicit = !uses_implicit_receiver(callable, &field_names)
-            && callable
-                .params
-                .first()
-                .is_some_and(|first| first.ty.universe_key() == Some(def.name.as_str()));
         let synthetic = format!("{}::{}", def.name, callable.name);
-        facts.methods.insert(key, Some(synthetic.clone()));
-        let params = if explicit {
-            callable
-                .params
-                .iter()
-                .map(|p| (p.name.clone(), p.ty.clone()))
-                .collect()
+        if !def.type_params.is_empty() || !callable.type_params.is_empty() {
+            facts.generics.insert(synthetic.clone());
         } else {
-            // 2026-12-06: implicit-receiver member — receiver = params[0].
-            let mut params: Vec<(String, crate::ast::Type)> = vec![(
-                "self".to_string(),
-                crate::ast::Type::Custom(def.name.clone()),
-            )];
-            params.extend(
-                callable
-                    .params
-                    .iter()
-                    .map(|p| (p.name.clone(), p.ty.clone())),
-            );
-            params
-        };
-        facts
-            .bodies
-            .insert(synthetic.clone(), (params, callable.body.statements.len()));
-        if let Some(ty) = &callable.result {
-            facts.return_types.insert(synthetic, ty.clone());
+            register_member_fact(def, callable, &field_names, &synthetic, facts);
         }
+        facts.methods.insert(key, Some(synthetic));
     }
+}
+
+fn register_member_fact(
+    def: &super::program::HirTypeDef,
+    callable: &super::program::HirCallable,
+    field_names: &[String],
+    synthetic: &str,
+    facts: &mut RegistrationFacts,
+) {
+    let params = member_registration_params(def, callable, field_names);
+    let contract = if callable.kind == super::program::HirCallableKind::MemberTransaction {
+        usize::from(callable.contract.is_some()) * 2
+    } else {
+        0
+    };
+    facts.bodies.insert(
+        synthetic.to_string(),
+        (params, callable.body.statements.len() + contract),
+    );
+    if let Some(ty) = &callable.result {
+        facts.return_types.insert(synthetic.to_string(), ty.clone());
+    }
+    if callable.kind != super::program::HirCallableKind::MemberTransaction {
+        return;
+    }
+    if callable.is_reactive {
+        facts.entry_nodes.insert(synthetic.to_string());
+    }
+    if callable.is_async {
+        facts.unsupported.insert(synthetic.to_string());
+    }
+}
+
+fn member_registration_params(
+    def: &super::program::HirTypeDef,
+    callable: &super::program::HirCallable,
+    field_names: &[String],
+) -> Vec<(String, crate::ast::Type)> {
+    let explicit = !uses_implicit_receiver(callable, field_names)
+        && callable.params.first().is_some_and(|first| {
+            first.ty.universe_key() == Some(def.name.as_str())
+                || matches!(&first.ty, crate::ast::Type::Custom(name) if name == "Self")
+        });
+    if explicit {
+        return callable
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect();
+    }
+    let mut params: Vec<(String, crate::ast::Type)> = vec![(
+        "self".to_string(),
+        crate::ast::Type::Custom(def.name.clone()),
+    )];
+    params.extend(
+        callable
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone())),
+    );
+    params
 }
 
 fn synthetic_method(

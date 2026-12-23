@@ -268,6 +268,10 @@ struct Graph {
     casts: std::sync::Arc<crate::casting::graph::CastingGraph>,
     return_types: BTreeMap<String, std::sync::Arc<ReturnType>>,
     generics: BTreeMap<String, std::sync::Arc<crate::ast::Definition>>,
+    /// Generic member transactions are stored as definitions in `generics`
+    /// (the shared generic carrier); this map preserves their transaction
+    /// registration flags at specialization.
+    generic_transactions: BTreeMap<String, (bool, bool)>,
     bodies: BTreeMap<String, std::sync::Arc<(Vec<(String, crate::ast::Type)>, Vec<Statement>)>>,
     built: BTreeSet<String>,
     handle_returns: BTreeSet<String>,
@@ -383,6 +387,7 @@ impl Default for Graph {
             casts: std::sync::Arc::new(crate::casting::graph::CastingGraph::new()),
             return_types: BTreeMap::new(),
             generics: BTreeMap::new(),
+            generic_transactions: BTreeMap::new(),
             bodies: BTreeMap::new(),
             built: BTreeSet::new(),
             handle_returns: BTreeSet::new(),

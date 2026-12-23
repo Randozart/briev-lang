@@ -36,6 +36,10 @@ use std::collections::HashMap;
 pub struct AnalysisResults {
     pub(crate) overwrite_loops: crate::analysis::reclamation::overwrite_loop::Plan,
     pub reclamation: crate::analysis::reclamation::ReclamationPlan,
+    /// HIR tuple allocations proven unreachable from every frame-exit and
+    /// external root. Consumed by LLVM tuple materialization; empty means the
+    /// conservative heap path for every tuple.
+    pub tuple_placements: crate::hir::reclamation::TuplePlacementPlan,
     pub call_graph: CallGraph,
     pub param_ranges: ParameterRanges,
     pub fusable_pairs: Vec<(String, String)>,
@@ -851,12 +855,12 @@ fn analyze_program_with_prepared_hir(
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
     let registered =
         use_hir.then(|| crate::hir::reclamation::Registered::new(&hir, items, type_universe));
-    let reclamation = if let Some(index) = &registered {
+    let (reclamation, tuple_placements) = if let Some(index) = &registered {
         let drift_dir = std::env::var_os("BRIEV_DRIFT_DIR");
         let check_ast =
             audit || drift_dir.is_some() || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
         let ast = check_ast.then(|| ast_analysis.reclamation());
-        let h = index.solve();
+        let (h, placements) = index.solve_with_placements();
         if let Some(ast) = ast {
             check_reclamation(
                 &h,
@@ -865,9 +869,12 @@ fn analyze_program_with_prepared_hir(
                 drift_dir.as_deref().map(std::path::Path::new),
             );
         }
-        h
+        (h, placements)
     } else {
-        ast_analysis.reclamation()
+        (
+            ast_analysis.reclamation(),
+            crate::hir::reclamation::TuplePlacementPlan::default(),
+        )
     };
     timings.finish("reclamation");
     let overwrite_loops = match registered {
@@ -911,6 +918,7 @@ fn analyze_program_with_prepared_hir(
     let result = AnalysisResults {
         overwrite_loops,
         reclamation,
+        tuple_placements,
         static_returns,
         tail_plan,
         tail_loop,

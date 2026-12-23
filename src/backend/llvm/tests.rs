@@ -488,6 +488,119 @@ defn read(x: Int) -> Int {
 /// fix the escape walk only recognized `x.field = …` (base = bare identifier),
 /// so this store produced `alloca i8` and the caller read a dead frame.
 #[test]
+fn proven_non_escaping_tuple_uses_frame_image() {
+    let src = r#"
+defn local(x: Int) -> Int {
+    let pair = (x, x + 1);
+    term pair.0 + pair.1;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).expect("tokenize");
+    let mut parser = crate::parser::Parser::new(tokens, src);
+    let items = parser.parse_program().expect("parse");
+    let mut backend = LlvmBackend::new()
+        .with_force_emit_all(true)
+        .with_type_universe(crate::type_universe::TypeUniverse::new());
+    let output = backend.generate(&items, None);
+    let function = function_body(&output, "@local(");
+    assert!(
+        function.contains("alloca i8, i64 32"),
+        "proven non-escaping tuple must use a frame image:\n{function}"
+    );
+    assert!(
+        !contains_heap_allocation(&function, 32),
+        "proven non-escaping tuple must not heap allocate:\n{function}"
+    );
+}
+
+#[test]
+fn escaping_tuple_remains_heap_backed() {
+    let src = r#"
+defn returned(x: Int) -> (Int, Int) { term (x, x + 1); };
+"#;
+    let tokens = crate::lexer::tokenize(src).expect("tokenize");
+    let mut parser = crate::parser::Parser::new(tokens, src);
+    let items = parser.parse_program().expect("parse");
+    let mut backend = LlvmBackend::new()
+        .with_force_emit_all(true)
+        .with_type_universe(crate::type_universe::TypeUniverse::new());
+    let output = backend.generate(&items, None);
+    let function = function_body(&output, "@returned(");
+    assert!(
+        contains_heap_allocation(&function, 32),
+        "returned tuple must keep heap lifetime:\n{function}"
+    );
+    assert!(
+        !function.contains("alloca i8, i64 32"),
+        "returned tuple must not use a dead frame image:\n{function}"
+    );
+}
+
+#[test]
+fn non_escaping_tuple_in_counted_loop_uses_frame_image() {
+    let src = r#"
+obj Consumer {
+    total: Int;
+    txn add(e: (Int, Int)) [true][true] {
+        let (a, b) = e;
+        total = total + a + b;
+    };
+};
+let i: Int = 0;
+node work [i < 8][i == 8] {
+    let c: Consumer = Consumer { total: 0 };
+    c.add((i, i + 1));
+    i = i + 1;
+    term;
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).expect("tokenize");
+    let mut parser = crate::parser::Parser::new(tokens, src);
+    let items = parser.parse_program().expect("parse");
+    let mut backend = LlvmBackend::new()
+        .with_force_emit_all(true)
+        .with_type_universe(crate::type_universe::TypeUniverse::new());
+    let output = backend.generate(&items, None);
+    assert!(
+        output.contains("alloca i8, i64 32"),
+        "counted-loop tuple must use a frame image:\n{output}"
+    );
+    assert!(
+        !contains_heap_allocation(&output, 32),
+        "counted-loop non-escaping tuple must not heap allocate:\n{output}"
+    );
+}
+
+#[test]
+fn tuple_passed_to_opaque_call_stays_heap_backed() {
+    let src = r#"
+defn consume(e: (Int, Int)) -> Int {
+    let (a, b) = e;
+    term a + b;
+};
+defn run_direct(x: Int) -> Int {
+    term consume((x, x + 1));
+};
+"#;
+    let tokens = crate::lexer::tokenize(src).expect("tokenize");
+    let mut parser = crate::parser::Parser::new(tokens, src);
+    let items = parser.parse_program().expect("parse");
+    let mut backend = LlvmBackend::new()
+        .with_force_emit_all(true)
+        .with_type_universe(crate::type_universe::TypeUniverse::new());
+    let output = backend.generate(&items, None);
+    let function = function_body(&output, "@run_direct(");
+    assert!(
+        contains_heap_allocation(&function, 32),
+        "tuple crossing an opaque call boundary must keep its heap lifetime:\n{function}"
+    );
+    assert!(
+        !function.contains("alloca i8, i64 32"),
+        "an opaque call can pin a loop alloca and must not stack-place the tuple:\n{function}"
+    );
+}
+
+#[test]
 fn nested_field_object_store_escapes_to_heap() {
     let src = r#"
 obj Inner { fd: Int; };

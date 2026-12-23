@@ -207,7 +207,7 @@ use std::fmt::Write;
 /// allocates first, so a mid-loop fallback would double-emit.
 pub(crate) enum TupleElems<'a> {
     Ast(&'a [Expr]),
-    Hir(&'a [crate::hir::expr::HirExpr]),
+    Hir(&'a [crate::hir::expr::HirExpr], crate::hir::ids::NodeId),
     Contextual(&'a [Expr], &'a [Type]),
 }
 
@@ -1392,8 +1392,9 @@ impl LlvmBackend {
             HirExprKind::Tuple(items) => {
                 // 2026-11-13 (H5 phase C): elements emit through the operand
                 // path; coverage proved the whole tuple lossless before the
-                // materializer allocates.
-                self.emit_tuple(out, &v, &TupleElems::Hir(items), indent)
+                // materializer allocates. The expression id binds this site to
+                // the frontend's frame-placement proof.
+                self.emit_tuple(out, &v, &TupleElems::Hir(items, expr.id), indent)
             }
             HirExprKind::Cast { inner, to, .. } => {
                 if let Some(reg) =
@@ -4981,7 +4982,7 @@ impl LlvmBackend {
             TupleElems::Ast(exprs) | TupleElems::Contextual(exprs, _) => {
                 exprs.iter().all(is_compile_time_const)
             }
-            TupleElems::Hir(items) => items.iter().all(is_hir_compile_time_const),
+            TupleElems::Hir(items, _) => items.iter().all(is_hir_compile_time_const),
         };
         if self.fun.defer_struct_allocas && const_elements {
             let mut tmp = String::new();
@@ -4994,9 +4995,38 @@ impl LlvmBackend {
         self.emit_tuple_materialize(out, v, elems, indent)
     }
 
-    /// The shared tuple materialization: malloc a `(2 + count) * 8` image,
+    /// Whether the frontend proved this tuple materialization safe for a frame
+    /// slot. HIR sites use the per-expression fact; AST-only seams (loop
+    /// engine and inlined members) use the conservative owner-wide fact.
+    fn tuple_frame_safe(&self, elems: &TupleElems<'_>) -> bool {
+        let Some(owner) = self.current_reclamation_owner() else {
+            return false;
+        };
+        match elems {
+            TupleElems::Hir(_, expression) => {
+                self.ctx.tuple_placements.is_frame_safe(owner, *expression)
+            }
+            TupleElems::Ast(_) | TupleElems::Contextual(_, _) => {
+                self.ctx.tuple_placements.is_owner_frame_safe(owner)
+            }
+        }
+    }
+
+    /// The reclamation owner key without its destination prefix (`defn:foo`
+    /// and `txn:foo` both name the source callable `foo`). The frontend's
+    /// placement set is keyed by source callable + HIR expression id.
+    fn current_reclamation_owner(&self) -> Option<&str> {
+        self.fun
+            .destination_owner
+            .as_deref()
+            .map(|owner| owner.split_once(':').map_or(owner, |(_, name)| name))
+    }
+
+    /// The shared tuple materialization: allocate a `(2 + count) * 8` image,
     /// store the element count header, store each element at slot i+1, and
-    /// return the boxed handle (ptrtoint) in `v`.
+    /// return the boxed handle (ptrtoint) in `v`. A frontend-proven
+    /// non-escaping tuple uses a frame `alloca`; every other tuple keeps the
+    /// heap allocation (rewritten to the region allocator later).
     fn emit_tuple_materialize(
         &mut self,
         out: &mut String,
@@ -5004,62 +5034,52 @@ impl LlvmBackend {
         elems: &TupleElems<'_>,
         indent: &str,
     ) -> TypedRegister {
+        let frame_safe = self.tuple_frame_safe(elems);
         let count = match elems {
             TupleElems::Ast(exprs) | TupleElems::Contextual(exprs, _) => exprs.len(),
-            TupleElems::Hir(items) => items.len(),
+            TupleElems::Hir(items, _) => items.len(),
         };
+        let total = if count == 0 { 16 } else { (2 + count) * 8 };
         let mut element_types = Vec::with_capacity(count);
-        if count == 0 {
-            let raw = self.fun.gen_reg();
-            writeln!(out, "{}{} = call ptr @malloc(i64 16)", indent, raw).ok();
-            let hdr = self.fun.gen_reg();
-            writeln!(out, "{}{} = bitcast ptr {} to ptr", indent, hdr, raw).ok();
-            writeln!(out, "{}store i64 0, ptr {}", indent, hdr).ok();
-            let hw = format!("i{}", self.ctx.int_bits);
-            writeln!(out, "{}{} = ptrtoint ptr {} to {}", indent, v, hdr, hw).ok();
-        } else {
-            let total = (2 + count) * 8;
-            let raw = self.fun.gen_reg();
-            writeln!(out, "{}{} = call ptr @malloc(i64 {})", indent, raw, total).ok();
-            let hdr = self.fun.gen_reg();
-            writeln!(out, "{}{} = bitcast ptr {} to ptr", indent, hdr, raw).ok();
-            writeln!(out, "{}store i64 {}, ptr {}", indent, count as i64, hdr).ok();
-            for i in 0..count {
-                let e = match elems {
-                    TupleElems::Ast(exprs) => self.emit_expr(out, &exprs[i], indent),
-                    TupleElems::Contextual(exprs, types) => {
-                        self.emit_contextual_operand(out, &exprs[i], types.get(i), indent)
-                    }
-                    TupleElems::Hir(items) => self
-                        .emit_hir_operand(out, &items[i], indent)
-                        .expect("lossless tuple element"),
-                };
-                // 2026-11-03 (Proof 3 condition 2): a tuple element stored as a
-                // handle must not point at the producing callable's stack image,
-                // which dies before the (heap) tuple image is read. Own enum
-                // elements (no-op for non-enum types). Nested aggregates are
-                // owned recursively by their own materializers.
-                let e = self.own_enum_value(out, indent, &e);
-                element_types.push(e.ty.clone());
-                let slot = self.fun.gen_reg();
-                writeln!(
-                    out,
-                    "{}{} = getelementptr i64, ptr {}, i64 {}",
-                    indent,
-                    slot,
-                    hdr,
-                    i + 1
-                )
-                .ok();
-                // 2026-08-04 (compiler-in-Briev): list slots are i64 — a
-                // String element (a ptr to [len][bytes]) must be ptrtoint'd
-                // before the store, or `store i64 <ptr>, ptr` is invalid IR.
-                let e64 = self.adapt_to_i64(out, indent, &e);
-                writeln!(out, "{}store i64 {}, ptr {}", indent, e64, slot).ok();
-            }
-            let hw = format!("i{}", self.ctx.int_bits);
-            writeln!(out, "{}{} = ptrtoint ptr {} to {}", indent, v, hdr, hw).ok();
+        let raw = self.emit_tuple_image_alloc(out, indent, total, frame_safe);
+        let hdr = self.fun.gen_reg();
+        writeln!(out, "{}{} = bitcast ptr {} to ptr", indent, hdr, raw).ok();
+        writeln!(out, "{}store i64 {}, ptr {}", indent, count as i64, hdr).ok();
+        for i in 0..count {
+            let e = match elems {
+                TupleElems::Ast(exprs) => self.emit_expr(out, &exprs[i], indent),
+                TupleElems::Contextual(exprs, types) => {
+                    self.emit_contextual_operand(out, &exprs[i], types.get(i), indent)
+                }
+                TupleElems::Hir(items, _) => self
+                    .emit_hir_operand(out, &items[i], indent)
+                    .expect("lossless tuple element"),
+            };
+            // 2026-11-03 (Proof 3 condition 2): a tuple element stored as a
+            // handle must not point at the producing callable's stack image,
+            // which dies before the (heap) tuple image is read. Own enum
+            // elements (no-op for non-enum types). Nested aggregates are
+            // owned recursively by their own materializers.
+            let e = self.own_enum_value(out, indent, &e);
+            element_types.push(e.ty.clone());
+            let slot = self.fun.gen_reg();
+            writeln!(
+                out,
+                "{}{} = getelementptr i64, ptr {}, i64 {}",
+                indent,
+                slot,
+                hdr,
+                i + 1
+            )
+            .ok();
+            // 2026-08-04 (compiler-in-Briev): list slots are i64 — a String
+            // element (a ptr to [len][bytes]) must be ptrtoint'd before the
+            // store, or `store i64 <ptr>, ptr` is invalid IR.
+            let e64 = self.adapt_to_i64(out, indent, &e);
+            writeln!(out, "{}store i64 {}, ptr {}", indent, e64, slot).ok();
         }
+        let hw = format!("i{}", self.ctx.int_bits);
+        writeln!(out, "{}{} = ptrtoint ptr {} to {}", indent, v, hdr, hw).ok();
         // 2026-08-13 (obj value ABI): the seq value is a BOXED i64 handle
         // (ptrtoint'd above), so its physical register is integer, NOT Ptr. A Ptr
         // type made the defn-call arg coercion (`param i64, reg ptr`) re-ptrtoint
@@ -5071,6 +5091,24 @@ impl LlvmBackend {
             name: v.to_string(),
             ty: Type::Tuple(element_types),
         }
+    }
+
+    fn emit_tuple_image_alloc(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        total: usize,
+        frame_safe: bool,
+    ) -> String {
+        let raw = self.fun.gen_reg();
+        if frame_safe {
+            // The source proof excludes return/global/incoming escape, opaque
+            // calls and foreach-loop creation. Keep the header i64-aligned.
+            writeln!(out, "{}{} = alloca i8, i64 {}, align 8", indent, raw, total).ok();
+        } else {
+            writeln!(out, "{}{} = call ptr @malloc(i64 {})", indent, raw, total).ok();
+        }
+        raw
     }
 
     /// 2026-07-25: Emit an integer constant. All intermediate values use i64 —

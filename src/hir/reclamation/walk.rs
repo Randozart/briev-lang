@@ -144,33 +144,81 @@ fn register_method(
 ) {
     let key = (definition.name.clone(), callable.name.clone());
     std::sync::Arc::make_mut(&mut graph.methods).insert(key.clone(), None);
-    if callable.kind != HirCallableKind::MemberDefn {
-        return;
+    // Member transactions participate in the same receiver/call model as
+    // member definitions: `m.insert((k, v))` is a call whose body may unpack
+    // and use the argument without retaining its tuple image. Generic
+    // owner/method parameters are specialized at the call site exactly like
+    // free generic defns. Undo: treat transactions and generic members as
+    // shadowing barriers (the pre-2026-12-23 shape).
+    let (name, synthetic, implicit) = method_callable(definition, callable, field_names);
+    let generic = !synthetic.type_params.is_empty();
+    if implicit {
+        std::sync::Arc::make_mut(&mut graph.implicit_receivers)
+            .insert(name.clone(), field_names.to_vec());
     }
-    if !definition.type_params.is_empty() || !callable.type_params.is_empty() {
-        return;
-    }
-    if explicit_receiver(definition, callable, field_names) {
-        let mut synthetic = callable.clone();
-        synthetic.name = format!("{}::{}", definition.name, callable.name);
+    if generic {
+        std::sync::Arc::make_mut(&mut graph.generics)
+            .insert(name.clone(), std::sync::Arc::new(synthetic));
+    } else if callable.kind == HirCallableKind::MemberTransaction {
+        register_transaction(graph, &synthetic);
+    } else {
         register_definition(graph, &synthetic);
-        std::sync::Arc::make_mut(&mut graph.methods).insert(key, Some(synthetic.name));
-        return;
     }
+    std::sync::Arc::make_mut(&mut graph.methods).insert(key, Some(name));
+}
+
+fn method_callable(
+    definition: &HirTypeDef,
+    callable: &HirCallable,
+    field_names: &[String],
+) -> (String, HirCallable, bool) {
     let name = format!("{}::{}", definition.name, callable.name);
+    let implicit = !explicit_receiver(definition, callable, field_names);
     let mut synthetic = callable.clone();
     synthetic.name = name.clone();
-    synthetic.params.insert(
-        0,
-        super::super::program::HirParam {
-            name: "self".to_string(),
-            ty: Type::Custom(definition.name.clone()),
-        },
-    );
-    register_definition(graph, &synthetic);
-    std::sync::Arc::make_mut(&mut graph.implicit_receivers)
-        .insert(name.clone(), field_names.to_vec());
-    std::sync::Arc::make_mut(&mut graph.methods).insert(key, Some(name));
+    synthetic.owner = None;
+    synthetic.is_impl_fn = false;
+    synthetic.trait_default = false;
+    synthetic.is_isr = false;
+    if !definition.type_params.is_empty() || !callable.type_params.is_empty() {
+        synthetic.type_params = member_type_params(definition, callable);
+    }
+    if implicit {
+        synthetic.params.insert(
+            0,
+            super::super::program::HirParam {
+                name: "self".to_string(),
+                ty: receiver_type(definition),
+            },
+        );
+    }
+    (name, synthetic, implicit)
+}
+
+fn member_type_params(definition: &HirTypeDef, callable: &HirCallable) -> Vec<String> {
+    let mut params = definition.type_params.clone();
+    for param in &callable.type_params {
+        if !params.contains(param) {
+            params.push(param.clone());
+        }
+    }
+    params
+}
+
+fn receiver_type(definition: &HirTypeDef) -> Type {
+    if definition.type_params.is_empty() {
+        Type::Custom(definition.name.clone())
+    } else {
+        Type::Applied(
+            definition.name.clone(),
+            definition
+                .type_params
+                .iter()
+                .cloned()
+                .map(Type::Custom)
+                .collect(),
+        )
+    }
 }
 
 fn explicit_receiver(
@@ -178,17 +226,36 @@ fn explicit_receiver(
     callable: &HirCallable,
     field_names: &[String],
 ) -> bool {
-    if callable.kind != HirCallableKind::MemberDefn
-        || !definition.type_params.is_empty()
-        || !callable.type_params.is_empty()
-        || super::uses_implicit_receiver(callable, field_names)
+    if !matches!(
+        callable.kind,
+        HirCallableKind::MemberDefn | HirCallableKind::MemberTransaction
+    ) || super::uses_implicit_receiver(callable, field_names)
     {
         return false;
     }
-    callable
-        .params
-        .first()
-        .is_some_and(|receiver| receiver.ty.universe_key() == Some(definition.name.as_str()))
+    callable.params.first().is_some_and(|receiver| {
+        receiver.ty.universe_key() == Some(definition.name.as_str())
+            || matches!(&receiver.ty, Type::Custom(name) if name == "Self")
+    })
+}
+
+fn register_specialized(
+    graph: &mut Graph,
+    generic: &HirCallable,
+    definition: &HirCallable,
+    name: &str,
+) {
+    if let Some(fields) = graph.implicit_receivers.get(&generic.name).cloned() {
+        std::sync::Arc::make_mut(&mut graph.implicit_receivers).insert(name.to_string(), fields);
+    }
+    if matches!(
+        definition.kind,
+        HirCallableKind::Transaction | HirCallableKind::MemberTransaction
+    ) {
+        register_transaction(graph, definition);
+    } else {
+        register_definition(graph, definition);
+    }
 }
 
 fn register_free(graph: &mut Graph, callable: &HirCallable) {
@@ -401,6 +468,7 @@ fn body(graph: &mut Graph, owner: &str, params: &[(String, Type)], statements: &
         alloc_bindings: BTreeSet::new(),
         implicit_receiver: None,
         implicit_fields: BTreeSet::new(),
+        loop_depth: 0,
     };
     builder.bind_implicit_receiver();
     builder.statements(statements);
@@ -418,6 +486,7 @@ struct Builder<'a> {
     /// member. Mirrors the AST Builder fields.
     implicit_receiver: Option<Node>,
     implicit_fields: BTreeSet<String>,
+    loop_depth: usize,
 }
 
 impl Builder<'_> {
@@ -502,7 +571,9 @@ impl Builder<'_> {
                 let source = self.expression(list);
                 let target = self.local(item);
                 self.load(source, target);
+                self.loop_depth += 1;
                 self.statements(body);
+                self.loop_depth -= 1;
             }
             HirStmtKind::Match { expr, arms } => self.statement_match(expr, arms),
             HirStmtKind::ArrowAssign { target, value, .. } => {
@@ -862,8 +933,14 @@ impl Builder<'_> {
         }
     }
 
-    fn tuple(&mut self, values: &[HirExpr]) -> Node {
+    fn tuple(&mut self, expression: NodeId, values: &[HirExpr]) -> Node {
         let root = self.graph.allocation(self.owner);
+        self.graph
+            .tuple_sites
+            .insert(root, (self.owner.to_string(), expression));
+        if self.loop_depth > 0 {
+            self.graph.loop_tuple_sites.insert(root);
+        }
         for (index, expression) in values.iter().enumerate() {
             let value = self.expression(expression);
             self.graph
@@ -871,6 +948,10 @@ impl Builder<'_> {
                 .push(Constraint::FieldStore(root, index.to_string(), value));
         }
         root
+    }
+
+    fn mark_opaque_call_args(&mut self, args: &[Node]) {
+        self.graph.opaque_call_args.extend(args.iter().copied());
     }
 
     // 2026-12-22: only a bare identifier passed to a modeled helper
@@ -1029,7 +1110,7 @@ impl Builder<'_> {
                 }
                 root
             }
-            HirExprKind::Tuple(values) => self.tuple(values),
+            HirExprKind::Tuple(values) => self.tuple(expression.id, values),
             HirExprKind::Slice {
                 array,
                 start,
@@ -1572,8 +1653,18 @@ impl Builder<'_> {
         let key = (ty.universe_key()?.to_string(), name.to_string());
         if let Some(target) = self.graph.methods.get(&key) {
             let target = target.as_ref()?;
-            return (self.graph.callables[target].params.len() == supplied + 1)
-                .then(|| target.clone());
+            let arity = self
+                .graph
+                .callables
+                .get(target)
+                .map(|callable| callable.params.len())
+                .or_else(|| {
+                    self.graph
+                        .generics
+                        .get(target)
+                        .map(|generic| generic.params.len())
+                })?;
+            return (arity == supplied + 1).then(|| target.clone());
         }
         (self.graph.callables.contains_key(name) || self.graph.generics.contains_key(name))
             .then(|| name.to_string())
@@ -1584,7 +1675,14 @@ impl Builder<'_> {
         let mut arguments = vec![receiver.clone()];
         arguments.extend_from_slice(args);
         if let Some(target) = target {
-            return self.call(&target, &arguments);
+            // Concrete member bodies are inlined by the AST and HIR emitters;
+            // a free fallback is an actual call and remains opaque.
+            let member = self
+                .graph
+                .methods
+                .values()
+                .any(|entry| entry.as_deref() == Some(target.as_str()));
+            return self.call_with_boundary(&target, &arguments, !member);
         }
         let values = arguments
             .iter()
@@ -1623,6 +1721,7 @@ impl Builder<'_> {
             .iter()
             .map(|argument| self.expression(argument))
             .collect();
+        self.mark_opaque_call_args(&buffers);
         self.graph.constraints.push(Constraint::BorrowingSyscall {
             args: buffers,
             mask,
@@ -1631,6 +1730,10 @@ impl Builder<'_> {
     }
 
     fn call(&mut self, name: &str, arguments: &[HirExpr]) -> Node {
+        self.call_with_boundary(name, arguments, true)
+    }
+
+    fn call_with_boundary(&mut self, name: &str, arguments: &[HirExpr], opaque: bool) -> Node {
         if let Some(result) = self.borrowing_syscall(name, arguments) {
             return result;
         }
@@ -1638,6 +1741,9 @@ impl Builder<'_> {
             .iter()
             .map(|arg| self.forwarded_value(arg))
             .collect();
+        if opaque {
+            self.mark_opaque_call_args(&args);
+        }
         if let Some(params) = self.graph.foreign_params.get(name).cloned() {
             // 2026-12-22: a borrow prevents retention but permits reading
             // the old payload. Only a modeled body can prove write-only use.
@@ -1822,7 +1928,7 @@ impl Builder<'_> {
                 .iter()
                 .map(|ty| crate::typechecker::substitute_type(ty, &substitution))
                 .collect();
-            register_definition(self.graph, &definition);
+            register_specialized(self.graph, generic, &definition, &name);
             build_owner(self.graph, &name);
         }
         self.record_publish_call(&name, arguments);

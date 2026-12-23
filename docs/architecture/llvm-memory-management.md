@@ -1,7 +1,7 @@
 # LLVM Backend Memory Management
 
 **Date:** 2026-06-23
-**Last updated:** 2026-10-30
+**Last updated:** 2026-12-23
 **Status:** Current, with active destination-ownership migration
 
 ## Value destination ownership (2026-10-30)
@@ -1436,6 +1436,29 @@ Ownership analysis omitted trait default bodies and concrete free-call member re
 ## Tuple field ownership provenance (2026-11-06)
 
 Tuple construction and destructuring merged unrelated fields. A scalar/string key inherited pointer contents from its paired value, making a synchronous send appear to publish the entire graph. Preserve index-labelled tuple fields through construction, let destructuring, and tuple patterns; raw memory loads remain conservative. Regressions exercise safe unselected fields and genuinely escaping selected/raw fields.
+
+## Non-escaping tuple frame placement (2026-12-23)
+
+The reclamation walkers now register generic member methods and member
+transactions as synthetic callables, specializing owner and method type
+parameters through the same concrete identity used by codegen. This lets an
+argument such as `m.insert((i, i * 2))` be analyzed through the callee body
+instead of being conservatively captured as an unknown call.
+
+After each owner's fixed point, `TuplePlacementPlan` records every tuple
+allocation that is unreachable from that producer owner's frame-exit and
+external roots: globals, external captures, returned values and incoming
+parameters. A tuple reaching an opaque call boundary (top-level, foreign or
+intrinsic call; concrete member methods are inlined) also stays heap-backed,
+as does a tuple created inside a `foreach` loop, because an unoptimized
+iteration-local `alloca` would otherwise grow the stack. HIR emission consumes
+the per-expression fact. AST-only emission paths (the countdown loop engine
+and inlined member bodies) lack a HIR expression id at that seam and consume
+an owner-wide fact that is true only when every tuple allocation for every
+specialization of the owner is safe. Proven sites materialize with an aligned
+stack `alloca`; every other tuple keeps the heap/region allocation. The escape
+graph remains the sole authority; the backend does not re-derive alias or
+lifetime proofs.
 
 For storage published through an incoming receiver, the AST and HIR walks
 record the parameter position of each receiver and the corresponding arguments

@@ -250,69 +250,212 @@ fn register_methods(graph: &mut Graph, definition: &crate::ast::TypeDef) {
         .map(|slot| slot.name.clone())
         .collect();
     for member in &definition.body.members {
-        if let TopLevel::Transaction(method) = member {
-            graph
-                .methods
-                .insert((definition.name.clone(), method.name.clone()), None);
+        match member {
+            TopLevel::Definition(method) => {
+                register_member_definition(graph, definition, method, &field_names);
+            }
+            TopLevel::Transaction(method) => {
+                register_member_transaction(graph, definition, method, &field_names);
+            }
+            _ => {}
         }
-        let TopLevel::Definition(method) = member else {
-            continue;
-        };
-        let key = (definition.name.clone(), method.name.clone());
-        graph.methods.insert(key.clone(), None);
-        if !definition.type_params.is_empty() || !method.type_params.is_empty() {
-            continue;
-        }
-        // 2026-12-06: explicit receiver (`defn get(b: Owner, …)`, no
-        // implicit use) participates as before; every other member defn is an
-        // implicit-receiver method and gets a synthetic receiver-parameter
-        // callable. A member with no parameters at all is implicit too.
-        let explicit =
-            method.parameters.first().is_some_and(|(_, receiver)| {
-                receiver.universe_key() == Some(definition.name.as_str())
-            }) && !uses_implicit_receiver(definition, member);
-        if !explicit {
-            let synthetic = format!("{}::{}", definition.name, method.name);
-            register_implicit_method(graph, definition, method, &field_names, &synthetic);
-            graph.methods.insert(key, Some(synthetic));
-            continue;
-        }
-        let mut callable = method.clone();
-        callable.name = format!("{}::{}", definition.name, method.name);
-        register_definition(graph, &callable);
-        graph.methods.insert(key, Some(callable.name));
     }
 }
 
-/// 2026-12-06: register the synthetic receiver-parameter callable for an
-/// implicit-receiver member. The receiver is prepended as `self`, so the
-/// call-site argument list (`receiver + args`) lines up with the callee's
-/// parameters and the ordinary call/copy machinery applies.
-fn register_implicit_method(
+fn receiver_type(definition: &crate::ast::TypeDef) -> crate::ast::Type {
+    if definition.type_params.is_empty() {
+        crate::ast::Type::Custom(definition.name.clone())
+    } else {
+        crate::ast::Type::Applied(
+            definition.name.clone(),
+            definition
+                .type_params
+                .iter()
+                .map(|param| crate::ast::Type::Custom(param.name.clone()))
+                .collect(),
+        )
+    }
+}
+
+fn member_explicit_receiver(
+    definition: &crate::ast::TypeDef,
+    parameters: &[(String, crate::ast::Type)],
+    uses_implicit: bool,
+) -> bool {
+    parameters.first().is_some_and(|(_, receiver)| {
+        receiver.universe_key() == Some(definition.name.as_str())
+            || matches!(receiver, crate::ast::Type::Custom(name) if name == "Self")
+    }) && !uses_implicit
+}
+
+fn member_type_params(
+    definition: &crate::ast::TypeDef,
+    method_params: &[crate::ast::TypeParam],
+) -> Vec<crate::ast::TypeParam> {
+    let mut params = definition.type_params.clone();
+    for param in method_params {
+        if !params.iter().any(|existing| existing.name == param.name) {
+            params.push(param.clone());
+        }
+    }
+    params
+}
+
+fn register_member_definition(
     graph: &mut Graph,
     definition: &crate::ast::TypeDef,
     method: &crate::ast::Definition,
     field_names: &[String],
-    name: &str,
 ) {
-    let mut callable = method.clone();
-    callable.name = name.to_string();
-    callable.parameters.insert(
-        0,
-        (
-            "self".to_string(),
-            crate::ast::Type::Custom(definition.name.clone()),
-        ),
+    let key = (definition.name.clone(), method.name.clone());
+    graph.methods.insert(key.clone(), None);
+    let name = format!("{}::{}", definition.name, method.name);
+    let implicit = !member_explicit_receiver(
+        definition,
+        &method.parameters,
+        uses_implicit_receiver_definition(definition, method),
     );
-    register_definition(graph, &callable);
-    graph
-        .implicit_receivers
-        .insert(name.to_string(), field_names.to_vec());
+    let mut callable = method.clone();
+    callable.name = name.clone();
+    if implicit {
+        callable
+            .parameters
+            .insert(0, ("self".into(), receiver_type(definition)));
+    }
+    if !definition.type_params.is_empty() || !method.type_params.is_empty() {
+        callable.type_params = member_type_params(definition, &method.type_params);
+        graph
+            .generics
+            .insert(name.clone(), std::sync::Arc::new(callable));
+    } else {
+        register_definition(graph, &callable);
+    }
+    if implicit {
+        graph
+            .implicit_receivers
+            .insert(name.clone(), field_names.to_vec());
+    }
+    graph.methods.insert(key, Some(name));
 }
 
-fn uses_implicit_receiver(definition: &crate::ast::TypeDef, member: &TopLevel) -> bool {
+fn register_member_transaction(
+    graph: &mut Graph,
+    definition: &crate::ast::TypeDef,
+    method: &crate::ast::Transaction,
+    field_names: &[String],
+) {
+    let key = (definition.name.clone(), method.name.clone());
+    graph.methods.insert(key.clone(), None);
+    let name = format!("{}::{}", definition.name, method.name);
+    let implicit = !member_explicit_receiver(
+        definition,
+        &method.parameters,
+        uses_implicit_receiver_transaction(definition, method),
+    );
+    let mut callable = method.clone();
+    callable.name = name.clone();
+    if implicit {
+        callable
+            .parameters
+            .insert(0, ("self".into(), receiver_type(definition)));
+    }
+    if !definition.type_params.is_empty() || !method.type_params.is_empty() {
+        callable.type_params = member_type_params(definition, &method.type_params);
+        graph
+            .generic_transactions
+            .insert(name.clone(), (method.is_reactive, method.is_async));
+        graph.generics.insert(
+            name.clone(),
+            std::sync::Arc::new(transaction_as_definition(&callable)),
+        );
+    } else {
+        register_transaction(graph, &callable);
+    }
+    if implicit {
+        graph
+            .implicit_receivers
+            .insert(name.clone(), field_names.to_vec());
+    }
+    graph.methods.insert(key, Some(name));
+}
+
+fn transaction_as_definition(transaction: &crate::ast::Transaction) -> crate::ast::Definition {
+    crate::ast::Definition {
+        name: transaction.name.clone(),
+        type_params: transaction.type_params.clone(),
+        parameters: transaction.parameters.clone(),
+        output_type: transaction.output_type.clone(),
+        outputs: transaction.outputs.clone(),
+        contract: transaction.contract.clone(),
+        body: transaction.body.clone(),
+        metadata: transaction.metadata.clone(),
+        derivation: transaction.derivation.clone(),
+        modifiers: transaction.modifiers.clone(),
+        annotations: Vec::new(),
+        span: transaction.span,
+        variadic_param: transaction.variadic_param.clone(),
+        doc: transaction.doc.clone(),
+    }
+}
+
+fn definition_as_transaction(definition: &crate::ast::Definition) -> crate::ast::Transaction {
+    crate::ast::Transaction {
+        name: definition.name.clone(),
+        is_reactive: false,
+        is_async: false,
+        type_params: definition.type_params.clone(),
+        parameters: definition.parameters.clone(),
+        output_type: definition.output_type.clone(),
+        outputs: definition.outputs.clone(),
+        contract: definition.contract.clone(),
+        body: definition.body.clone(),
+        metadata: definition.metadata.clone(),
+        derivation: definition.derivation.clone(),
+        modifiers: definition.modifiers.clone(),
+        span: definition.span,
+        variadic_param: definition.variadic_param.clone(),
+        doc: definition.doc.clone(),
+    }
+}
+
+fn register_specialized_definition(
+    graph: &mut Graph,
+    generic_name: &str,
+    definition: &crate::ast::Definition,
+    name: &str,
+) {
+    if let Some(fields) = graph.implicit_receivers.get(generic_name).cloned() {
+        graph.implicit_receivers.insert(name.to_string(), fields);
+    }
+    if let Some((is_reactive, is_async)) = graph.generic_transactions.get(generic_name).copied() {
+        let mut transaction = definition_as_transaction(definition);
+        transaction.is_reactive = is_reactive;
+        transaction.is_async = is_async;
+        register_transaction(graph, &transaction);
+    } else {
+        let item = TopLevel::Definition(definition.clone());
+        let live = [name.to_string()].into_iter().collect();
+        register(graph, std::slice::from_ref(&item), &live);
+    }
+}
+
+fn uses_implicit_receiver_transaction(
+    definition: &crate::ast::TypeDef,
+    transaction: &crate::ast::Transaction,
+) -> bool {
+    body_uses_implicit_receiver(definition, &transaction.body)
+}
+
+fn uses_implicit_receiver_definition(
+    definition: &crate::ast::TypeDef,
+    method: &crate::ast::Definition,
+) -> bool {
+    body_uses_implicit_receiver(definition, &method.body)
+}
+
+fn body_uses_implicit_receiver(definition: &crate::ast::TypeDef, body: &[Statement]) -> bool {
     let mut implicit = false;
-    crate::ast::visit::walk_toplevel(member, &mut |expression| {
+    crate::ast::visit::walk_stmts(body, &mut |expression| {
         if let Expr::Identifier(name) = expression {
             implicit |=
                 name == "self" || definition.body.slots.iter().any(|slot| slot.name == *name);
@@ -320,6 +463,7 @@ fn uses_implicit_receiver(definition: &crate::ast::TypeDef, member: &TopLevel) -
     });
     implicit
 }
+
 fn register_callable(graph: &mut Graph, name: &str, count: usize) {
     let params = (0..count).map(|_| graph.root()).collect();
     let result = graph.node();
@@ -1524,8 +1668,18 @@ impl Builder<'_> {
         let key = (ty.universe_key()?.to_string(), name.to_string());
         if let Some(target) = self.graph.methods.get(&key) {
             let target = target.as_ref()?;
-            return (self.graph.callables[target].params.len() == supplied + 1)
-                .then(|| target.clone());
+            let arity = self
+                .graph
+                .callables
+                .get(target)
+                .map(|callable| callable.params.len())
+                .or_else(|| {
+                    self.graph
+                        .generics
+                        .get(target)
+                        .map(|generic| generic.parameters.len())
+                })?;
+            return (arity == supplied + 1).then(|| target.clone());
         }
         (self.graph.callables.contains_key(name) || self.graph.generics.contains_key(name))
             .then(|| name.to_string())
@@ -1743,9 +1897,7 @@ impl Builder<'_> {
             if let Some(output) = &mut definition.output_type {
                 traits::substitute_output(output, &substitution);
             }
-            let item = TopLevel::Definition(definition.clone());
-            let live = [name.clone()].into_iter().collect();
-            register(self.graph, std::slice::from_ref(&item), &live);
+            register_specialized_definition(self.graph, &generic.name, &definition, &name);
             build_owner(self.graph, &name);
         }
         self.record_publish_call(&name, arguments);

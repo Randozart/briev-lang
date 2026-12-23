@@ -103,6 +103,20 @@ pub(super) struct Graph {
     /// 2026-12-06: mirror of the AST graph field — synthesized call images,
     /// excluded from the escape proof.
     pub(super) image_nodes: std::sync::Arc<BTreeSet<Node>>,
+    /// Tuple allocations mapped to their producer owner and HIR expression id.
+    /// Frame placement is decided only after the escape fixed point: the
+    /// allocation must be unreachable from globals, external captures, the
+    /// owner return and incoming parameters.
+    pub(super) tuple_sites: BTreeMap<Node, (String, crate::hir::ids::NodeId)>,
+    /// Argument nodes passed to a call boundary LLVM cannot see through (a
+    /// top-level/foreign/intrinsic call). A tuple reaching one of these must
+    /// stay heap-backed so an opaque boundary cannot pin a stack alloca.
+    pub(super) opaque_call_args: BTreeSet<Node>,
+    /// Tuple allocations created inside a source `foreach` body. They are
+    /// never frame-placed: an alloca re-executed on each iteration would grow
+    /// the stack unless LLVM fully promoted it, and the proof does not carry
+    /// loop-carried-liveness evidence.
+    pub(super) loop_tuple_sites: BTreeSet<Node>,
 }
 
 impl Default for Graph {
@@ -152,6 +166,9 @@ impl Default for Graph {
             publish_exports: BTreeMap::new(),
             publish_uncovered: BTreeSet::new(),
             image_nodes: Default::default(),
+            tuple_sites: BTreeMap::new(),
+            opaque_call_args: BTreeSet::new(),
+            loop_tuple_sites: BTreeSet::new(),
         }
     }
 }
@@ -284,6 +301,69 @@ impl Graph {
             .flatten()
             .copied()
             .collect()
+    }
+
+    /// Classify every tuple allocation observed in this solved root by its
+    /// producer owner's frame-exit/external reachability. The group result is
+    /// `(frame-safe sites, owners with tuples, owners with escaping tuples)`.
+    /// Reachability is evaluated per producer owner because a callee's return
+    /// and incoming parameters are not the caller's boundaries.
+    pub(super) fn tuple_placement_facts(
+        &self,
+    ) -> (BTreeSet<(String, u32)>, BTreeSet<String>, BTreeSet<String>) {
+        let mut safe = BTreeSet::new();
+        let mut owners_with_tuples = BTreeSet::new();
+        let mut unsafe_owners = BTreeSet::new();
+        let mut by_owner: BTreeMap<&str, Vec<(Node, crate::hir::ids::NodeId)>> = BTreeMap::new();
+        for (node, (owner, expression)) in &self.tuple_sites {
+            owners_with_tuples.insert(owner.clone());
+            by_owner
+                .entry(owner.as_str())
+                .or_default()
+                .push((*node, *expression));
+        }
+        for (owner, sites) in by_owner {
+            self.classify_tuple_owner(owner, &sites, &mut safe, &mut unsafe_owners);
+        }
+        (safe, owners_with_tuples, unsafe_owners)
+    }
+
+    fn tuple_escape_roots(&self, owner: &str) -> NodeSet {
+        let mut roots = NodeSet::new();
+        for node in self.globals.values() {
+            roots.union_with(&self.points[*node]);
+        }
+        for node in &self.escaped {
+            roots.insert(*node);
+        }
+        for node in &self.opaque_call_args {
+            roots.union_with(&self.points[*node]);
+        }
+        if let Some(callable) = self.callables.get(owner) {
+            roots.union_with(&self.points[callable.result]);
+            for param in &callable.params {
+                roots.union_with(&self.points[*param]);
+            }
+        }
+        roots
+    }
+
+    fn classify_tuple_owner(
+        &self,
+        owner: &str,
+        sites: &[(Node, crate::hir::ids::NodeId)],
+        safe: &mut BTreeSet<(String, u32)>,
+        unsafe_owners: &mut BTreeSet<String>,
+    ) {
+        let roots = self.tuple_escape_roots(owner);
+        let escaped = self.reachable(roots.iter());
+        for (node, expression) in sites {
+            if escaped.contains(node) || self.loop_tuple_sites.contains(node) {
+                unsafe_owners.insert(owner.to_string());
+            } else {
+                safe.insert((owner.to_string(), expression.0));
+            }
+        }
     }
 
     pub(super) fn copy(&mut self, source: Node, target: Node) {
