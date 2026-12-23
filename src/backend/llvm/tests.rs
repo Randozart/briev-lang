@@ -10871,6 +10871,22 @@ node go [done == false][done == true] {
     } else {
         format!("{prelude}{ir}")
     };
+    // 2026-12-23 (WP-A): once the tuple allocation moved to the frame, this
+    // module no longer references a kept runtime/libc symbol, so the backend
+    // emits its owned `_start` entry. A plain clang link also supplies the
+    // crt `_start`; strip the owned entry (same convention as the sibling
+    // printf-stub tests) and let crt call @main. The behavior under test is
+    // unchanged.
+    let ir = match ir.find("define void @_start()") {
+        Some(pos) => {
+            let end = ir[pos..]
+                .find("\n}\n")
+                .map(|e| pos + e + 3)
+                .unwrap_or(ir.len());
+            format!("{}{}", &ir[..pos], &ir[end..])
+        }
+        None => ir,
+    };
     std::fs::write(&ll, &ir).expect("write .ll");
     let compile = Command::new("clang")
         .arg("-O0")

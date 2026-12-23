@@ -4622,7 +4622,7 @@ member.exit.t37:
   %t4561 = zext i32 %t4562 to i64
   %t4563 = call i64 @put_char(i64 %t4564)
   %t4565 = add i64 0, 0
-  %t4566 = call ptr @__briev_region_malloc(i64 32)
+  %t4566 = alloca i8, i64 32, align 8
   %t4567 = bitcast ptr %t4568 to ptr
   store i64 2, ptr %t4569
   %t4570 = add i64 0, 1
@@ -5197,7 +5197,8 @@ member.exit.t2:
 
 define i32 @main(i32 %argc, ptr %argv) local_unnamed_addr #225 {
 entry:
-  %briev.region.saved = call ptr @__briev_region_suspend()
+  %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
+  call void @__briev_region_enter(ptr %briev.region.frame)
   store i32 %argc, ptr @__briev_argc
   call void @__briev_region_export(ptr %argv)
   store ptr %argv, ptr @__briev_argv
@@ -5281,7 +5282,7 @@ member.exit.t10:
   %sa58 = alloca i64, align 8
   ; briev.global_init_complete
   %any_active_59 = alloca i64, align 8
-  %t5457 = call ptr @__briev_region_malloc(i64 32)
+  %t5457 = alloca i8, i64 32, align 8
   %t5458 = bitcast ptr %t5459 to ptr
   store i64 2, ptr %t5460
   %t5461 = add i64 0, 1
@@ -5805,7 +5806,7 @@ member.exit.t496:
   br i1 %t6229, label %.end, label %.ss_main_loop
 .end:
   %__flush = call i64 @stdout_flush()
-  call void @__briev_region_restore(ptr %briev.region.saved)
+  call void @__briev_region_leave(ptr %briev.region.frame)
   ret i32 0
 }
 
