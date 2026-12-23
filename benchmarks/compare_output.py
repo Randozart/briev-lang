@@ -35,11 +35,12 @@ def close_decimal(a, b):
         return abs(Decimal(a.decode()) - Decimal(b.decode())) < EPSILON
 
 
-def compare(left, right):
+def compare(left, right, allow_empty=False):
     # 2026-07-03: vectorized f32 association can differ slightly. Only
     # all-decimal streams qualify, even when the nondecimal lines agree.
-    # 2026-12-23: two empty streams are not equal evidence -- a crashing
-    # benchmark must not satisfy correctness by printing nothing on both sides.
+    # 2026-12-23: two empty streams are not equal evidence at the timed bound;
+    # only the BOUND=5 smoke call opts into allow_empty because periodic
+    # benchmarks legitimately have not printed yet.
     exact = numeric = True
     saw_output = False
     for a, b in zip_longest(lines(left), lines(right)):
@@ -50,9 +51,14 @@ def compare(left, right):
         numeric = numeric and close_decimal(a, b)
         if not (exact or numeric):
             return False
-    return saw_output
+    return saw_output or allow_empty
 
 
 if __name__ == "__main__":
-    with open(sys.argv[1], "rb") as left, open(sys.argv[2], "rb") as right:
-        sys.exit(0 if compare(left, right) else 2)
+    raw = sys.argv[1:]
+    allow_empty = "--allow-empty" in raw
+    args = [arg for arg in raw if arg != "--allow-empty"]
+    if len(args) != 2:
+        sys.exit("usage: compare_output.py [--allow-empty] LEFT RIGHT")
+    with open(args[0], "rb") as left, open(args[1], "rb") as right:
+        sys.exit(0 if compare(left, right, allow_empty) else 2)

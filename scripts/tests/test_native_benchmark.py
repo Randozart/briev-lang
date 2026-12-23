@@ -128,6 +128,21 @@ class NativeBenchmark(unittest.TestCase):
             result.stdout,
         )
 
+    def test_periodic_smoke_may_be_empty_but_timed_output_must_not(self):
+        body = "if ((BOUND>5)); then echo ok; fi"
+        result = self.run_pair(body, body, timed=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("║ MATCH", result.stdout)
+
+    def test_native_only_row_has_no_c_ratio(self):
+        body = "if ((BOUND>5)); then echo ok; fi"
+        result = self.run_pair(body, reference="echo ok", name="queue_drain_idio", timed=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("C_REF=native-only", result.stdout)
+        self.assertIn("Briev-native (no C parity)", result.stdout)
+        self.assertIn("║ native", result.stdout)
+        self.assertNotIn("Ratio: ", result.stdout)
+
     def test_zero_user_timing_is_unresolved_without_a_winner(self):
         stats = (
             "print('0.000000\\t0.001000\\t0.002000\\t0.000000\\t0.001000\\t0.002000"

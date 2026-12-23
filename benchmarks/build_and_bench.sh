@@ -444,6 +444,62 @@ build_c() {
 
 # ── TIMING HARNESS ────────────────────────────────────────────────────
 
+# Native-only correctness: run the Briev binary at a smoke and timed bound,
+# require a clean exit (and non-empty timed output), never a C comparison.
+check_native() {
+    local name=$1 bin=$2 bound=$3 cap=$4 require_output=${5:-0}
+    LAST_CORRECTNESS=FAIL
+    echo "  checking BOUND=$bound"
+    if ! env ${BENCH_ENV[$name]:+"${BENCH_ENV[$name]}"} BOUND="$bound" timeout -k 2 "$cap" "$bin" >"$work/briev" 2>"$work/err"; then
+        echo "  Briev failed or timed out"
+        head -c 200 "$work/err" >&2
+        return 1
+    fi
+    telemetry_only "$work/err" || return 1
+    if [[ $require_output == 1 && ! -s "$work/briev" ]]; then
+        echo "  timed output is empty"
+        return 1
+    fi
+    LAST_CORRECTNESS=PASS
+    return 0
+}
+
+# Run a Briev-native benchmark with no C reference. It never records a
+# winner/ratio; timing is reported for observation only.
+run_native_only() {
+    local name=$1 bin=$2 bound=$3 reps=${BENCH_REPS:-5} cap=$BENCH_TIME_CAP
+    local geometry flags
+    geometry=$(benchmark_geometry "$name" "$bound")
+    flags=$(benchmark_flags "$name")
+    if ! check_native "$name" "$bin" 5 10 0 ||
+       ! check_native "$name" "$bin" "$bound" "$cap" 1; then
+        echo "  correctness: $LAST_CORRECTNESS"
+        record_result "$name" "" "" "" "native" "$LAST_CORRECTNESS" "$geometry" "$flags"
+        return
+    fi
+    if [[ $CORRECTNESS_ONLY == true ]]; then
+        record_result "$name" "" "" "" "native" PASS "$geometry" "$flags"
+        return
+    fi
+    local samples="$work/native.samples" i sample
+    : > "$samples"
+    for ((i=0;i<reps;i++)); do
+        if ! sample=$(time_sample "$name" "$bound" "$bin" native); then
+            echo "  timing failed at BOUND=$bound, sample $((i+1))"
+            record_result "$name" "" "" "" "native" FAIL "$geometry" "$flags"
+            return
+        fi
+        printf '%s\n' "$sample" >> "$samples"
+    done
+    local b_u b_s b_w
+    b_u=$(awk '{u+=$1} END {printf "%.6f", u/NR}' "$samples")
+    b_s=$(awk '{s+=$2} END {printf "%.6f", s/NR}' "$samples")
+    b_w=$(awk '{w+=$3} END {printf "%.6f", w/NR}' "$samples")
+    echo "  Briev-native (no C parity): ${b_u}s user, ${b_s}s sys, ${b_w}s wall"
+    record_result "$name" "${b_u}s" "-" "N/A" "native" PASS "$geometry" "$flags" \
+        "${b_s}s" "-" "${b_w}s" "-"
+}
+
 # 2026-12-14: use a fresh timer in a private directory. Never reuse
 # unchecked binaries or fall back to cleaning the shared temporary root.
 work=$(mktemp -d)
@@ -550,7 +606,14 @@ is_precompute_ok() {
 # they are compared against a different benchmark's C reference (e.g.
 # queue_drain_sym_c). The BRIEV_CROSS_REF array maps (benchmark, c_ref).
 declare -A BRIEV_CROSS_REF
-BRIEV_CROSS_REF["queue_drain_idio"]="queue_drain_sym"
+
+# 2026-12-23 (WP-B/C): benchmarks with no semantically matched C reference.
+# They run Briev correctness/timing only and never produce a C ratio. The
+# former queue_drain_idio -> queue_drain_sym cross-reference compared a real
+# List drain against a counter-only C loop; classify it native-only until a
+# matched C queue implementation exists.
+declare -A BRIEV_NATIVE_ONLY
+BRIEV_NATIVE_ONLY["queue_drain_idio"]=1
 
 # Describe the effective run geometry and the exact build/link flags for each
 # result row. Geometry includes values that override BOUND or scale the work.
@@ -559,7 +622,11 @@ benchmark_geometry() {
     local geometry="BOUND=$bound"
     if [[ -n ${BENCH_ENV[$name]:-} ]]; then geometry+=" ENV=[${BENCH_ENV[$name]}]"; fi
     geometry+=" REPS=${BENCH_REPS:-5} CAP=${BENCH_TIME_CAP}s"
-    if [[ -n ${BRIEV_CROSS_REF[$name]:-} ]]; then geometry+=" C_REF=${BRIEV_CROSS_REF[$name]}"; fi
+    if [[ -n ${BRIEV_NATIVE_ONLY[$name]:-} ]]; then
+        geometry+=" C_REF=native-only"
+    elif [[ -n ${BRIEV_CROSS_REF[$name]:-} ]]; then
+        geometry+=" C_REF=${BRIEV_CROSS_REF[$name]}"
+    fi
     printf '%s' "$geometry"
 }
 
@@ -580,7 +647,7 @@ LAST_CORRECTNESS=""
 # 2026-12-14: share validation and timing across native and derive paths.
 # Check the smoke case and actual geometry. Only compare successful children.
 check_pair() {
-    local name=$1 bin=$2 ref=$3 bound=$4 cap=$5 rc
+    local name=$1 bin=$2 ref=$3 bound=$4 cap=$5 allow_empty=${6:-0} rc
     LAST_CORRECTNESS=FAIL
     echo "  checking BOUND=$bound"
     # 2026-08-09 (Bug 5): diagnostics must never match as output. Since
@@ -596,7 +663,9 @@ check_pair() {
         head -c 200 "$work/err" >&2
         return 1
     fi
-    if python3 benchmarks/compare_output.py "$work/briev" "$work/c"; then
+    local -a compare_args=()
+    if [[ $allow_empty == 1 ]]; then compare_args+=(--allow-empty); fi
+    if python3 benchmarks/compare_output.py "${compare_args[@]}" "$work/briev" "$work/c"; then
         LAST_CORRECTNESS=MATCH
         return 0
     else
@@ -628,8 +697,10 @@ run_pair() {
     local geometry flags
     geometry=$(benchmark_geometry "$name" "$bound")
     flags=$(benchmark_flags "$name")
-    if ! check_pair "$name" "$bin" "$ref" 5 10 ||
-       ! check_pair "$name" "$bin" "$ref" "$bound" "$cap"; then
+    # BOUND=5 is a smoke/exit check: many periodic-output benchmarks have not
+    # printed yet, so only that call allows empty matching streams.
+    if ! check_pair "$name" "$bin" "$ref" 5 10 1 ||
+       ! check_pair "$name" "$bin" "$ref" "$bound" "$cap" 0; then
         echo "  correctness: $LAST_CORRECTNESS"
         record_result "$name" "" "" "" "" "$LAST_CORRECTNESS" "$geometry" "$flags"
         return
@@ -759,6 +830,11 @@ bench_self_term() {
         esac
     fi
 
+    if [[ -n ${BRIEV_NATIVE_ONLY[$name]:-} ]]; then
+        run_native_only "$name" "$briev_bin" "$bound"
+        return
+    fi
+
     local label=Briev
     if build_failed "$ref_name"; then
         record_result "$name" "" "" "" "" FAIL
@@ -853,6 +929,8 @@ for name in "${BENCHMARKS[@]}"; do
             record_build_fail "$name"
             echo "  BUILD-FAIL: bridge_multi make (recorded — suite continues)"
         fi
+    elif [[ -n ${BRIEV_NATIVE_ONLY[$name]:-} ]]; then
+        echo "  $name: Briev-native only (no matched C reference — C build skipped)"
     else
         ref_name="${BRIEV_CROSS_REF[$name]:-$name}"
         if [[ $MODE == single && $ref_name != "$name" ]]; then
