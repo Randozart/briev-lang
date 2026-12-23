@@ -237,9 +237,8 @@ fn constant_and_init_initializers_obey_integer_division_obligation() {
         ("int_div_const_init_const", "const Z: Int = 1 / 0;"),
         ("int_div_const_init_init", "init Z: Int = 1 / 0;"),
     ] {
-        let src = format!(
-            "{declaration}\nnode main [beginprogram][true] {{\n    endprogram 0;\n}};\n"
-        );
+        let src =
+            format!("{declaration}\nnode main [beginprogram][true] {{\n    endprogram 0;\n}};\n");
         let out = build(tag, &src);
         let stderr = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(

@@ -166,7 +166,7 @@ test missing_target { expect f(2) == 0; };
         "a missing derived reference must not silently return 0:\n{log}"
     );
     assert!(
-        log.contains("undefined function 'missing_ref'"),
+        log.contains("missing_ref") && log.contains("not defined in this program"),
         "the diagnostic names the missing derivation target:\n{log}"
     );
 }

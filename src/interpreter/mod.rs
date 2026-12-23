@@ -49,7 +49,7 @@ pub(crate) fn emit_output_bytes(bytes: &[u8]) -> Result<(), RuntimeError> {
 
 use crate::ast::*;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -110,6 +110,18 @@ impl FunctionDef {
         }
     }
 
+    /// 2026-12-23: registration path for a loaded `defn`, resolving a
+    /// reference-only `:=` derivation into its call body so direct AST
+    /// loading agrees with the native frontend rewrite. Keep `from_defn` as
+    /// the pure AST conversion for callers that do not have a callable scope.
+    fn from_loaded_defn(d: &Definition, callables: &HashSet<String>) -> Self {
+        let mut def = Self::from_defn(d);
+        if let Some(body) = derived_body_for(d, callables) {
+            def.body = body;
+        }
+        def
+    }
+
     pub fn from_txn(t: &Transaction) -> Self {
         FunctionDef {
             name: t.name.clone(),
@@ -131,6 +143,12 @@ fn output_type_single(o: &crate::ast::OutputType) -> Option<crate::ast::Type> {
         crate::ast::OutputType::Single(t) => Some(t.clone()),
         _ => None,
     }
+}
+
+/// 2026-12-23: the derived body for one loaded `defn`, if it has no authored
+/// body and its `:=` chain names a callable in the top-level scope.
+fn derived_body_for(d: &Definition, callables: &HashSet<String>) -> Option<Vec<Statement>> {
+    crate::analysis::desugar::derived_defn_call_body(d, |name| callables.contains(name))
 }
 
 /// 2026-08-22 (Phase 7b, SPEC §9.5): an obj's PORT/FIELD surface for the
@@ -240,6 +258,9 @@ impl Interpreter {
     /// 2026-07-28: Phase B.1 — Load all definitions and transactions from
     /// a parsed program into the function registry for call_function().
     pub fn load_program(&mut self, program: &[TopLevel]) {
+        // Derivation references resolve in the top-level callable scope (the
+        // same scope a member body sees), computed before any registration.
+        let derived_callables = crate::analysis::desugar::top_level_callable_names(program);
         // 2026-08-22 (Phase 5b): impl bodies become callables under the
         // qualified key `Concrete::fn_name` for dyn member dispatch. Whether
         // the receiver threads as the first argument is decided AT THE CALL
@@ -270,7 +291,8 @@ impl Interpreter {
                     match m {
                         TopLevel::Definition(d) => {
                             let key = format!("{}::{}", td.name, d.name);
-                            self.functions.insert(key, FunctionDef::from_defn(d));
+                            self.functions
+                                .insert(key, FunctionDef::from_loaded_defn(d, &derived_callables));
                         }
                         TopLevel::Transaction(t) => {
                             let key = format!("{}::{}", td.name, t.name);
@@ -301,11 +323,12 @@ impl Interpreter {
                 }
                 for d in &c.definitions {
                     let key = format!("{}::{}", c.name, d.name);
-                    self.functions.insert(key, FunctionDef::from_defn(d));
+                    self.functions
+                        .insert(key, FunctionDef::from_loaded_defn(d, &derived_callables));
                 }
             }
         }
-        self.register_trait_defaults(program);
+        self.register_trait_defaults(program, &derived_callables);
         // 2026-08-23 (enum construction): variant registry for constructors.
         // 2026-08-26 (qualified enum paths): BOTH bare and `Enum::Variant`
         // keys register; construction stores the BARE name in the Sum so
@@ -335,15 +358,18 @@ impl Interpreter {
             if let TopLevel::Impl(i) = item {
                 for d in &i.functions {
                     let key = format!("{}::{}", i.target, d.name);
-                    self.functions.insert(key, FunctionDef::from_defn(d));
+                    self.functions
+                        .insert(key, FunctionDef::from_loaded_defn(d, &derived_callables));
                 }
             }
         }
         for item in program {
             match item {
                 TopLevel::Definition(d) => {
-                    self.functions
-                        .insert(d.name.clone(), FunctionDef::from_defn(d));
+                    self.functions.insert(
+                        d.name.clone(),
+                        FunctionDef::from_loaded_defn(d, &derived_callables),
+                    );
                 }
                 TopLevel::Transaction(t) => {
                     self.functions
@@ -352,7 +378,6 @@ impl Interpreter {
                 _ => {}
             }
         }
-        self.resolve_derived_definitions(program);
         self.seed_constants(program);
         // 2026-08-09 (init kind, Phase 2): seed each init exactly once, before
         // any transaction runs. A seeding failure (or a duplicate init) is a
@@ -377,66 +402,6 @@ impl Interpreter {
         }
     }
 
-    /// 2026-12-23: a reference-only `defn f(...) := ref` has no authored
-    /// body.  Register a wrapper that calls the selected reference with `f`'s
-    /// own parameter names, so aliases work even when the two signatures name
-    /// their parameters differently (`defn f(y) := g`)
-    /// The wrapper also makes a derived chain (`f := g`, `g := ref`) follow
-    /// naturally through the normal function registry.  Only `Definition`
-    /// items are rewritten here: transaction convergence is a separate
-    /// evaluation loop, so a derived `txn` keeps its authored body until that
-    /// rule is specified rather than being silently turned into a defn call.
-    /// Missing references are left as a call to the named target, making the
-    /// failure explicit as `UndefinedFunction` at the call site instead of
-    /// silently returning the empty body's zero.  Undo: remove this pass to
-    /// restore the authored-body-only registration.
-    fn resolve_derived_definitions(&mut self, program: &[TopLevel]) {
-        for item in program {
-            let TopLevel::Definition(d) = item else {
-                continue;
-            };
-            if !d.body.is_empty() {
-                continue;
-            }
-            let Some(block) = d.derivation.as_ref() else {
-                continue;
-            };
-            let mut refs: Vec<&str> = block
-                .chain
-                .iter()
-                .filter_map(|segment| match segment {
-                    crate::ast::ChainSegment::Ref(name) => Some(name.as_str()),
-                    crate::ast::ChainSegment::Derivation(_) => None,
-                })
-                .collect();
-            if let Some(name) = block.ref_name.as_deref() {
-                if !refs.contains(&name) {
-                    refs.push(name);
-                }
-            }
-            let Some(target) = refs
-                .iter()
-                .copied()
-                .find(|name| self.functions.contains_key(*name))
-                .or_else(|| refs.first().copied())
-            else {
-                continue;
-            };
-            let args = d
-                .parameters
-                .iter()
-                .map(|(name, _)| Expr::Identifier(name.clone()))
-                .collect();
-            let mut def = FunctionDef::from_defn(d);
-            def.body = vec![Statement::Term(Some(Expr::Call(
-                target.to_string(),
-                args,
-                None,
-            )))];
-            self.functions.insert(d.name.clone(), def);
-        }
-    }
-
     /// 2026-10-20 (interpreter parity trio): register TRAIT DEFAULTS per
     /// conforming concrete type — the interpreter's counterpart of the
     /// backend's monomorphization (`put_u16_be` -> GrowBuf). A default is
@@ -444,17 +409,22 @@ impl Interpreter {
     /// member set covers the trait's required (empty-body) functions; a
     /// concrete member of the same name keeps precedence. Split out of
     /// `load_program` (Praetor complexity).
-    fn register_trait_defaults(&mut self, program: &[TopLevel]) {
+    fn register_trait_defaults(&mut self, program: &[TopLevel], callables: &HashSet<String>) {
         let mut traits: Vec<(Vec<String>, Vec<(String, FunctionDef)>)> = Vec::new();
         for item in program {
             if let TopLevel::Trait(tr) = item {
                 let mut required: Vec<String> = Vec::new();
                 let mut defaults: Vec<(String, FunctionDef)> = Vec::new();
                 for f in &tr.functions {
-                    if f.body.is_empty() {
+                    let derived = derived_body_for(f, callables);
+                    if f.body.is_empty() && derived.is_none() {
                         required.push(f.name.clone());
                     } else {
-                        defaults.push((f.name.clone(), FunctionDef::from_defn(f)));
+                        let mut def = FunctionDef::from_defn(f);
+                        if let Some(body) = derived {
+                            def.body = body;
+                        }
+                        defaults.push((f.name.clone(), def));
                     }
                 }
                 if !defaults.is_empty() {
@@ -1831,6 +1801,33 @@ mod tests {
         let tokens = crate::lexer::tokenize(src).unwrap();
         let mut p = crate::parser::Parser::new(tokens, src);
         p.parse_program().unwrap()
+    }
+
+    #[test]
+    fn loaded_derived_defns_resolve_in_top_level_and_member_scopes() {
+        let program = parse_program(
+            "defn ref(x: Int) -> Int { term x + 1; };\n\
+             defn g(a: Int) -> Int := ref;\n\
+             defn f(b: Int) -> Int := g;\n\
+             defn helper(a: Box, x: Int) -> Int { term x + 100; };\n\
+             obj Box { v: Int; defn add(this: Box, x: Int) -> Int := helper; };\n",
+        );
+        let mut interp = Interpreter::new();
+        interp.load_program(&program);
+        let two = [Value::Atom(Atom::Int(2))];
+        assert_eq!(
+            interp.call_function("f", &two).unwrap().as_i64(),
+            Some(3),
+            "a derived chain executes the reference body"
+        );
+        let five = [Value::Atom(Atom::Int(5))];
+        assert_eq!(interp.call_function("g", &five).unwrap().as_i64(), Some(6));
+        let method = interp.functions.get("Box::add").expect("member registered");
+        assert_eq!(
+            method.body.len(),
+            1,
+            "a derived member body resolves to its reference call"
+        );
     }
 
     /// 2026-10-05 (callable-txn convergence): a `txn` LOOPS until its

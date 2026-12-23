@@ -4775,11 +4775,7 @@ mod tests {
     #[test]
     fn compile_time_integer_division_zero_is_diagnosed() {
         for op in [BinaryOpKind::Div, BinaryOpKind::Mod] {
-            let expr = Expr::BinaryOp(
-                op,
-                Box::new(Expr::Decimal(1)),
-                Box::new(Expr::Decimal(0)),
-            );
+            let expr = Expr::BinaryOp(op, Box::new(Expr::Decimal(1)), Box::new(Expr::Decimal(0)));
             let mut program = vec![];
             let mut universe = TypeUniverse::new();
             let err = eval_nav_chain(

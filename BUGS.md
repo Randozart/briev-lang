@@ -1254,15 +1254,17 @@ storage. The interpreted and native projection fixture checks both cases.
 2026-12-10 full-gate baseline entry as an operator-timeout SIGTERM rather than a
 failure.
 
-## 2026-12-13 — two gate findings from the IEEE-division arc (ONE OPEN, one flake) [TRIAGE 2026-12-23: arg_float -0 OPEN; corpus flake STALE-FIXED by per-process scratch isolation]
+## 2026-12-13 — two gate findings from the IEEE-division arc (BOTH FIXED; corpus flake stale-fixed) [TRIAGE 2026-12-23: arg_float -0 FIXED 2026-12-23 by 2d3f3a841; corpus flake STALE-FIXED by per-process scratch isolation]
 
-**OPEN (minor): `arg_float("--x")` does not preserve a negative zero.** `--denom -0`
-reaches the program as `+0`, so `1 / -0` prints `inf` rather than `-inf`. Found while
-updating `tests/cli_args_test.rs` for the new float semantics (the arm asserts the
-quotient of the value the parser actually produced, with the reason in a comment).
-Effect is limited to the sign of a zero read from argv; the compiler's own `-0.0`
-literal keeps its sign. Fix direction: parse the sign separately from the magnitude
-in the argv float path.
+**FIXED 2026-12-23: `arg_float("--x")` did not preserve a negative zero.**
+`--denom -0` reached the program as `+0`, so `1 / -0` printed `inf` rather
+than `-inf`. The root cause was the sign application in `str_to_float` /
+`str_to_float64` (`term 0.0 - r`), which canonicalizes IEEE `-0.0` to `+0.0`.
+Both main and portable stdlib lanes now negate the parsed magnitude with unary
+`-r`, preserving zero sign and exponent-underflow/overflow signs. Regression:
+`float_parsers_preserve_negative_zero_and_exponent_sign` (argv, direct String
+casts, Float/Float64 bit patterns) and
+`webstack_float_parsers_preserve_negative_zero_and_exponent_sign`.
 
 **FLAKE (known family, now with a second member): `tier1_corpus_reports_stdout_drift`
 failed once in a `gate.sh quick` run** — `ran == 1` against the expected 2, after
@@ -6990,18 +6992,35 @@ unused Bool global.
 
 **Status.** Fixed 2026-11-11.
 
-## 2026-11-10 — Interpreter executes the authored body of `:=` derived defns [TRIAGE 2026-12-23: OPEN — brievc test derived_body fails]
+## 2026-11-10 — Reference-only `:=` derived defns execute an empty body [FIXED 2026-12-23]
 
-**Symptom.** `defn f(x: Int) -> Int := ref;` typechecks and the backend uses
-the reference body, but the reference interpreter executes the (empty)
-authored body: `f(2)` returns Void/0 instead of `ref(2)`.
+**Symptom.** `defn f(x: Int) -> Int := ref;` typechecks, but both engines
+previously ran the empty authored body: `f(2)` returned 0 instead of
+`ref(2)`. The triage's claim that the native backend resolved it was wrong;
+the backend also ignored derivation references. A derived obj member with a
+non-void return type reached LLVM emission as an empty body and panicked on a
+void-to-i64 bitcast.
 
-**Cause.** The derivation suffix lands as an empty body plus a reference; the
-interpreter's function registration does not resolve the reference.
+**Cause.** The parser records the reference in the derivation chain and leaves
+the authored body empty. No frontend lowering or interpreter registration
+turned that chain into a call.
 
-**Status.** OPEN (pre-existing; found while writing `test` blocks — the test
-suite avoids exercising derived defns). Fix by resolving the derivation target
-on load, matching the backend.
+**Fix.** `analysis::desugar::rewrite_derived_defn_bodies` rewrites a
+reference-only derived `defn` into `term target(params...)` before variadic
+specialization, typing, and HIR lowering (so AST and HIR native codegen share
+one body). The same traversal covers obj/type members, cells, impls, traits,
+exported and cfg/sync/fuzzed items. The interpreter's `load_program` uses the
+same shared `derived_defn_call_body` helper for direct AST loading, including
+aliases with different parameter names, chained derived defns, and member
+registrations. Missing targets lower to the named call and fail explicitly as
+an undefined function; missing references no longer silently return zero.
+Derived txns remain authored-body-only until their convergence semantics are
+specified.
+
+**Regression.** `tests/unit_test_blocks.rs` derived-body, chain and
+missing-target tests, `tests/derived_defn_parity.rs` for native AST/HIR O0/O3
+execution plus a derived method, and the interpreter unit test
+`loaded_derived_defns_resolve_in_top_level_and_member_scopes`.
 
 ## 2026-11-10 — Bool list pushes emitted an i8 element into an i64 payload
 
@@ -7133,7 +7152,7 @@ program disagreed with the interpreter by 1).
 `interpreter::eval::tests::test_cast_int_to_float_converts` and
 `::test_cast_float_to_int_truncates_toward_zero`.
 
-## Float width is inconsistent across the pipeline — OPEN 2026-11-10 [TRIAGE 2026-12-23: OPEN — native 5084693 vs interpreter 5084692; needs width decision]
+## Float width is inconsistent across the pipeline — FIXED 2026-12-23 (default binary32) [TRIAGE 2026-12-23: resolved by 7b2afa123]
 
 `Float` is declared 32-bit (`src/type_universe/mod.rs:216`:
 `("Float", 4, 32, 32, 4, …)`) and codegen emits `float` (f32, with `fast`
@@ -7144,10 +7163,21 @@ comparison drifts for values not exactly representable in f32 — e.g.
 `(2033878 as Float) * 2.5 - (10 as Float) / 4.0 + 0.25` is `5084692` in the
 interpreter and at `-O3`, but `5084693` at `-O0` (f32 rounds 5084692.75 up).
 
-This blocks an exact-equality **native float differential family**; it needs
-either one width end-to-end or a tolerance-aware trace channel. Reported, not
-fixed — the correct resolution (make `Float` f64, or make the interpreter and
-the operator bindings f32) is a design decision.
+This blocked an exact-equality **native float differential family**; it needed
+either one width end-to-end or a tolerance-aware trace channel.
+
+**Resolution 2026-12-23 (owner decision: industry-standard binary32 default).**
+`Float`/`Float32`/`F32` is binary32; `Double`/`Float64`/`F64` is binary64;
+`Half`/`Float16` is binary16. Unsuffixed float literals default to binary32 and
+direct literals are encoded once at a declared float width. The interpreter now
+carries binary16/binary32/binary64 values and promotes float arithmetic to the
+wider operand; backend call/return/binary/assignment/cast seams prime direct
+literal widths, and the typechecker/HIR result type follows the wide operand.
+Bare uninitialized float locals carry their declared width through the first
+assignment while remaining unreadable until assigned. Regression:
+`tests/tier1/float_width_contexts.bv` + `.golden`,
+`daily_use_smoke::float_width_contexts_interpreter_matches_native`, and the
+interpreter tests for derived uninitialized Float/Double locals.
 
 ## Counted bare terms returned without publishing state — FIX IMPLEMENTED 2026-11-10
 

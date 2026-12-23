@@ -15,14 +15,154 @@
 //! (unknown base, non-shape type, arity mismatch) is a compile error —
 //! fail closed, never a silent miscompile.
 
-use crate::ast::Expr;
-use crate::ast::Type;
 use crate::ast::top::{Statement, TopLevel};
+use crate::ast::{Definition, Expr, Type};
 use crate::type_universe::TypeUniverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The internal marker name (parser + this pass must agree).
 pub const MULTIINDEX_MARKER: &str = "__briev_multiindex__";
+
+/// Rewrite every reference-only derived `defn` (`defn f(x) := ref`) into an
+/// ordinary call body before typing and HIR lowering. The parser records the
+/// reference in the derivation chain; without this pass the backend emits the
+/// empty authored body and returns zero, while the interpreter resolves it.
+/// Nested methods (obj/type bodies, cells, impls, traits) share this lowering.
+/// Derived `txn`s are deliberately untouched until their convergence
+/// semantics are specified. Missing targets are still lowered to the call so
+/// the compiler reports an undefined function instead of silently returning 0.
+pub fn rewrite_derived_defn_bodies(items: &mut [TopLevel]) -> Result<(), String> {
+    let callables = top_level_callable_names(items);
+    rewrite_derived_items(items, &callables);
+    Ok(())
+}
+
+/// Return the call body denoted by a reference-only derived `defn`, or `None`
+/// when the definition has an authored body or no reference. Shared with the
+/// interpreter so direct AST loading and native frontend expansion agree.
+pub fn derived_defn_call_body(
+    d: &Definition,
+    is_callable: impl Fn(&str) -> bool,
+) -> Option<Vec<Statement>> {
+    if !d.body.is_empty() {
+        return None;
+    }
+    let block = d.derivation.as_ref()?;
+    let target = derived_call_target(block, is_callable)?;
+    let args = d
+        .parameters
+        .iter()
+        .map(|(name, _)| Expr::Identifier(name.clone()))
+        .collect();
+    Some(vec![Statement::Term(Some(Expr::Call(target, args, None)))])
+}
+
+fn derived_call_target(
+    block: &crate::ast::DerivationBlock,
+    is_callable: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let mut refs: Vec<&str> = block
+        .chain
+        .iter()
+        .filter_map(|segment| match segment {
+            crate::ast::ChainSegment::Ref(name) => Some(name.as_str()),
+            crate::ast::ChainSegment::Derivation(_) => None,
+        })
+        .collect();
+    if let Some(name) = block.ref_name.as_deref() {
+        if !refs.contains(&name) {
+            refs.push(name);
+        }
+    }
+    refs.iter()
+        .copied()
+        .find(|name| is_callable(name))
+        .or_else(|| refs.first().copied())
+        .map(str::to_string)
+}
+
+/// Top-level callable names a derivation reference can resolve to. The
+/// interpreter's registry uses the same scope, so a derived method calling a
+/// free function behaves identically in both engines.
+pub fn top_level_callable_names(items: &[TopLevel]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for item in items {
+        collect_top_level_callables(item, &mut names);
+    }
+    names
+}
+
+fn collect_top_level_callables(item: &TopLevel, names: &mut HashSet<String>) {
+    match item {
+        TopLevel::Definition(d) | TopLevel::TypeDefOperator(d) | TopLevel::CompileTimeDefn(d) => {
+            names.insert(d.name.clone());
+        }
+        TopLevel::Transaction(t) | TopLevel::CompileTimeTxn(t) => {
+            names.insert(t.name.clone());
+        }
+        TopLevel::AsmFn(a) => {
+            names.insert(a.name.clone());
+        }
+        TopLevel::BadFn(b) => {
+            names.insert(b.name.clone());
+        }
+        TopLevel::IsrHandler(h) => {
+            names.insert(h.name.clone());
+        }
+        TopLevel::Export(export) => collect_top_level_callables(&export.inner, names),
+        TopLevel::Fuzzed { item, .. } | TopLevel::SyncGroup { item, .. } => {
+            collect_top_level_callables(item, names);
+        }
+        TopLevel::Cfg(guard) => {
+            for item in &guard.items {
+                collect_top_level_callables(item, names);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_derived_items(items: &mut [TopLevel], callables: &HashSet<String>) {
+    for item in items {
+        rewrite_derived_item(item, callables);
+    }
+}
+
+fn rewrite_derived_item(item: &mut TopLevel, callables: &HashSet<String>) {
+    match item {
+        TopLevel::Definition(d) | TopLevel::TypeDefOperator(d) | TopLevel::CompileTimeDefn(d) => {
+            rewrite_derived_definition(d, callables)
+        }
+        TopLevel::TypeDef(td) => rewrite_derived_items(&mut td.body.members, callables),
+        TopLevel::Cell(cell) => {
+            for d in &mut cell.definitions {
+                rewrite_derived_definition(d, callables);
+            }
+        }
+        TopLevel::Trait(trait_def) => {
+            for d in &mut trait_def.functions {
+                rewrite_derived_definition(d, callables);
+            }
+        }
+        TopLevel::Impl(impl_def) => {
+            for d in &mut impl_def.functions {
+                rewrite_derived_definition(d, callables);
+            }
+        }
+        TopLevel::Export(export) => rewrite_derived_item(&mut export.inner, callables),
+        TopLevel::Fuzzed { item, .. } | TopLevel::SyncGroup { item, .. } => {
+            rewrite_derived_item(item, callables);
+        }
+        TopLevel::Cfg(guard) => rewrite_derived_items(&mut guard.items, callables),
+        _ => {}
+    }
+}
+
+fn rewrite_derived_definition(d: &mut Definition, callables: &HashSet<String>) {
+    if let Some(body) = derived_defn_call_body(d, |name| callables.contains(name)) {
+        d.body = body;
+    }
+}
 
 /// Rewrite every multi-index marker in `items` to 1D row-major arithmetic.
 pub fn rewrite_multi_index(items: &mut Vec<TopLevel>) -> Result<(), String> {

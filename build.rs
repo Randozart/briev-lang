@@ -37,7 +37,10 @@ fn main() {
     // tree, so track it recursively here for config-only rebuilds. Avoid a
     // per-file missing-path loop. Remove once runtime freshness stops scanning
     // all of config.
-    println!("cargo:rerun-if-changed={}", manifest.join("config").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        manifest.join("config").display()
+    );
     // 2026-12-19 (#289 Slice 1): the browser kernel target is no-OS and has
     // no host C toolchain, GPU runtime, or dynamic loader. Skip the native
     // briefc/gpu-rt bootstrap entirely so the wasm artifact has zero host

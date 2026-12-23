@@ -517,6 +517,9 @@ pub fn expand_resolved_program(
     // Composites consume compile-time references and can introduce calls.
     resolve_comptime_refs(plugins, items)?;
     crate::plugin::composite::expand_composites(items, plugins)?;
+    // Resolve reference-only derived defn bodies before specialization and
+    // typing so native and reference execution share the same call body.
+    crate::analysis::desugar::rewrite_derived_defn_bodies(items)?;
     // Specialization appends instances and retargets the expanded calls.
     crate::analysis::variadic_specialize::specialize_variadic(items)?;
     // #207: qualified imported variants must be rewritten before typing.
