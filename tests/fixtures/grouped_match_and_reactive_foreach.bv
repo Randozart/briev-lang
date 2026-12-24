@@ -1,0 +1,44 @@
+// Native closing regression for C4:
+//   - grouped string `match` arms select each alternative and the fallback;
+//   - a `foreach` directly over a list-returning call executes correctly.
+
+struct Choice {
+    label: String;
+    value: Int;
+};
+
+defn classify(kind: String) -> Int {
+    term match kind {
+        "inspect,repair,replay" | "inspect,repair,5,replay" => 3,
+        "inspect" | "repair" => 1,
+        _ => 0,
+    };
+};
+
+defn searchableBlocks() -> List<Choice> {
+    let items: List<Choice> = [];
+    items <- Choice { label: "alpha", value: 1 };
+    items <- Choice { label: "beta", value: 2 };
+    term items;
+};
+
+test grouped_string_match_selects_each_alternative_and_fallback {
+    let first: String = "inspect,repair,replay";
+    let second: String = "inspect,repair,5,replay";
+    expect classify(first) == 3;
+    expect classify(second) == 3;
+    expect classify("inspect") == 1;
+    expect classify("repair") == 1;
+    expect classify("unlisted") == 0;
+};
+
+test reactive_foreach_over_list_returning_call {
+    let total: Int = 0;
+    let labels: String = "";
+    foreach choice in searchableBlocks() {
+        total = total + choice.value;
+        labels = labels + choice.label;
+    };
+    expect total == 3;
+    expect labels == "alphabeta";
+};

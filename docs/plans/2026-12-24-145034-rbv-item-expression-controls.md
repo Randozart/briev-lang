@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-24T14:50:34+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "completed"
 baseline_commit: "34d11132bdeb16c78791cba1a877996bd52388b4"
 supersedes: []
 superseded_by: []
@@ -68,8 +68,8 @@ Preserve existing keyed reconciliation, item key expressions, trigger parameter 
 | String item triggers (#303) | Existing regression passed, including typed String marshalling/browser probe. | Already fixed; no new code change. |
 | `b-show`/`b-hide` negation and conjunctions (#304) | Existing regression passed. | Already fixed; no new code change. |
 | Nested same-tag siblings in `b-each` (#305) | Existing regression passed. | Already fixed; no new code change. |
-| Grouped string `match` arms | Temporary RBV fixture built; Chromium rendered `3` for the grouped arm with no page errors. | Already fixed; no new code change. |
-| Reactive `foreach` over a list-returning call | Temporary RBV fixture built; Chromium rendered `2` after iterating the returned list with no page errors. | Already fixed; no new code change. |
+| Grouped string `match` arms | Temporary RBV fixture built; Chromium rendered `3` for the grouped arm with no page errors. | Already fixed; permanent native + RBV/Chromium closing regression added. |
+| Reactive `foreach` over a list-returning call | Temporary RBV fixture built; Chromium rendered `2` after iterating the returned list with no page errors. | Already fixed; permanent native + RBV/Chromium closing regression added. |
 
 ### Implementation
 
@@ -77,6 +77,7 @@ Preserve existing keyed reconciliation, item key expressions, trigger parameter 
 - `src/glue/web_generator.rs`: one bounded item evaluator is shared by vector and collection `b-each` renderers; it supports quoted literals, quote-aware comparison/conjunction parsing, leading negation and item-field reads without JavaScript `eval`.
 - `spec/SPEC.md` and `docs/architecture/features/rendered-briev-wasm.md` document item-scoped expression semantics.
 - New regression: `tests/fixtures/rbv_item_expression_controls.rbv`, `tests/rbv_item_expression_controls.rs`, and `tests/rbv_item_expression_controls_browser.mjs`.
+- Closing C4 regressions: `tests/fixtures/grouped_match_and_reactive_foreach.bv`, `tests/fixtures/rbv_match_and_reactive_foreach.rbv`, `tests/rbv_match_and_reactive_foreach.rs`, and `tests/rbv_match_and_reactive_foreach_browser.mjs`. The fixtures exercise grouped string alternatives and fallback from runtime state, plus `foreach` directly over a list-returning call in initial and update transactions.
 
 ### Verification
 
@@ -86,13 +87,15 @@ Preserve existing keyed reconciliation, item key expressions, trigger parameter 
 - `PLAYWRIGHT_MODULE=... cargo test --test rbv_issue_303_305 -- --nocapture` — **1/1 passed** (existing #303/#304/#305 browser regression).
 - `bash scripts/gate.sh quick` — **passed**; manifest `target/gate-results/20261224T142007Z-00c36ccb8e5b/manifest.json` (the gate recorded its pass in `benchmarks/RUNS.md`).
 - `cargo nextest run -p briev-compiler --lib -E 'test(~conformance_sweep)' --no-tests fail` — **1 passed, 4591 skipped** (complementary selection).
-- `cargo build` — passed; warnings are the repository's pre-existing warning baseline. `cargo fmt --check`, `node --check tests/rbv_item_expression_controls_browser.mjs`, and `git diff --check` passed.
+- `PLAYWRIGHT_MODULE=... cargo test --test rbv_match_and_reactive_foreach -- --nocapture` — **2/2 passed** (native fixture 2/2 tests plus bundled RBV Chromium initial/update assertions).
+- `cargo build` — passed; warnings are the repository's pre-existing warning baseline. `cargo fmt --check`, `node --check tests/rbv_item_expression_controls_browser.mjs`, `node --check tests/rbv_match_and_reactive_foreach_browser.mjs`, and `git diff --check` passed.
 - `praetor validate --warn --target src` — repository-wide baseline reports many pre-existing diagnostics (exit non-zero); no new diagnostic named the added item-evaluator/validator helpers. Existing `emit_collection_each` parameter-count warning predates this change.
 
-No blockers remain for the confirmed item-expression gap. The grouped-match and reactive-foreach items are confirmed already fixed but do not yet have permanent closing regressions in this branch; their probe evidence is recorded above.
+No blockers remain for the confirmed item-expression gap. The grouped-match and reactive-foreach items now have permanent native and RBV/Chromium closing regressions in addition to the original probe evidence.
 
 ## Change history
 
 - 2026-12-24T14:50:34+01:00 — Plan created before implementation.
 - 2026-12-24T14:50:34+01:00 — Expanded with confirmed repro matrix, bounded grammar decision, scope and verification.
 - 2026-12-24T14:50:34+01:00 — Implementation and evidence recorded; item expression fixes verified by unit, browser, quick gate and complementary compiler tests.
+- 2026-12-24T15:58:30+01:00 — Added permanent grouped-match and list-returning reactive-foreach closing regressions; native fixture 2/2 and Chromium regression passed.
