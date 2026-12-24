@@ -53,11 +53,22 @@ pub(super) struct Graph {
     pub(super) constraints: Vec<Constraint>,
     pub(super) allocation_owner: BTreeMap<Node, String>,
     pub(super) owner_allocations: BTreeMap<String, Vec<Node>>,
+    /// 2026-12-24 (PE-4 W1): HIR expression identity of each real allocation.
+    /// Call images and other modeling artifacts carry no site. Frame
+    /// inheritance is keyed by `(owner DefId, allocation NodeId)`.
+    pub(super) allocation_sites: BTreeMap<Node, crate::hir::ids::NodeId>,
+    /// Stable DefId for each registered callable name (generic specialized
+    /// names retain their declaration's DefId).
+    pub(super) owner_ids: BTreeMap<String, crate::hir::ids::DefId>,
     // 2026-12-22: declarations are shared until specialization, while
     // resolved edges depend on this root. Keep writes to edges independent
     // so building a call never detaches the entire declaration index.
     pub(super) callables: std::sync::Arc<BTreeMap<String, Callable>>,
     pub(super) calls: BTreeMap<String, BTreeSet<String>>,
+    /// 2026-12-24 (PE-4 W1): actual source/lowering call edges only. Intrinsic
+    /// helper modelling edges stay in `calls` for escape closure but do not
+    /// make the caller's frame own a helper's internal allocations.
+    pub(super) frame_calls: BTreeMap<String, BTreeSet<String>>,
     pub(super) globals: std::sync::Arc<BTreeMap<String, Node>>,
     pub(super) global_types: std::sync::Arc<BTreeMap<String, Type>>,
     pub(super) constructors: std::sync::Arc<BTreeSet<String>>,
@@ -142,8 +153,11 @@ impl Default for Graph {
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
             owner_allocations: BTreeMap::new(),
+            allocation_sites: BTreeMap::new(),
+            owner_ids: BTreeMap::new(),
             callables: Default::default(),
             calls: BTreeMap::new(),
+            frame_calls: BTreeMap::new(),
             globals: Default::default(),
             global_types: std::sync::Arc::new(BTreeMap::new()),
             constructors: Default::default(),
@@ -242,6 +256,14 @@ impl Graph {
             .insert(callee.into());
     }
 
+    pub(super) fn record_frame_call(&mut self, owner: &str, callee: &str) {
+        debug_assert!(self.callables.contains_key(owner));
+        self.frame_calls
+            .entry(owner.into())
+            .or_default()
+            .insert(callee.into());
+    }
+
     pub(super) fn constructor_key(&self, name: &str) -> Option<String> {
         // 2026-12-04: parity with the AST walk — a variant constructor is
         // qualified with `::` (`Role::Assistant`), not `.`. See the AST note.
@@ -285,7 +307,18 @@ impl Graph {
     }
 
     pub(super) fn allocation(&mut self, owner: &str) -> Node {
+        self.allocation_at(owner, None)
+    }
+
+    pub(super) fn allocation_at(
+        &mut self,
+        owner: &str,
+        site: Option<crate::hir::ids::NodeId>,
+    ) -> Node {
         let root = self.root();
+        if let Some(site) = site {
+            self.allocation_sites.insert(root, site);
+        }
         self.allocation_owner.insert(root, owner.into());
         self.owner_allocations
             .entry(owner.into())

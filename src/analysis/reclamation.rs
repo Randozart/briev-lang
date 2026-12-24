@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use owner_jobs::RootFacts;
 
 mod closed;
+pub(crate) mod frame;
 pub(crate) mod node_set;
 pub(crate) mod overwrite_loop;
 pub(crate) mod owner_jobs;
@@ -91,6 +92,13 @@ pub struct ReclamationPlan {
     /// of `regions`. Undo by dropping this field and the classification
     /// branch; the callables fall back to the recursion refusal (INHERIT).
     pub iteration_regions: BTreeSet<String>,
+    /// 2026-12-24 (PE-4 W1): owners whose region frame has no allocation that
+    /// can adopt into it. LLVM emission elides their frame alloca/enter/leave;
+    /// the fact is computed only after barriers and iteration regions settle,
+    /// and absence from this set keeps the conservative frame. Undo by
+    /// dropping the consumer in `backend/llvm/reclamation.rs` (classification
+    /// remains conservative).
+    pub frame_elided: BTreeSet<String>,
     /// 2026-12-07: allocations that are not region-owned and have no provable
     /// owner. The closed untracked set: every allocation in the program is
     /// either region-owned or in this set with a recorded reason. Extends D31
@@ -293,6 +301,17 @@ struct Graph {
     constraints: Vec<Constraint>,
     allocation_owner: BTreeMap<Node, String>,
     owner_allocations: BTreeMap<String, Vec<Node>>,
+    /// 2026-12-24 (PE-4 W1): deterministic per-owner allocation ordinal used
+    /// as the stable site identity for frame-inheritance summaries. The AST
+    /// has no expression NodeId; rebuilds of the same body visit allocation
+    /// sites in the same order, so the ordinal is stable across owner roots.
+    allocation_site: BTreeMap<Node, u32>,
+    next_allocation_site: BTreeMap<String, u32>,
+    /// 2026-12-24 (PE-4 W1): actual source/lowering call edges only. The
+    /// ordinary `Callable::calls` closure also carries intrinsic-helper
+    /// modelling edges for escape proofs; those helpers are not necessarily
+    /// invoked directly and must not make the caller own their frames.
+    frame_calls: BTreeMap<String, BTreeSet<String>>,
     callables: BTreeMap<String, Callable>,
     globals: BTreeMap<String, Node>,
     global_types: BTreeMap<String, crate::ast::Type>,
@@ -403,6 +422,9 @@ impl Default for Graph {
             constraints: Vec::new(),
             allocation_owner: BTreeMap::new(),
             owner_allocations: BTreeMap::new(),
+            allocation_site: BTreeMap::new(),
+            next_allocation_site: BTreeMap::new(),
+            frame_calls: BTreeMap::new(),
             callables: BTreeMap::new(),
             globals: BTreeMap::new(),
             global_types: BTreeMap::new(),
@@ -481,6 +503,9 @@ impl Graph {
 
     fn allocation(&mut self, owner: &str) -> Node {
         let root = self.root();
+        let next = self.next_allocation_site.entry(owner.into()).or_insert(0);
+        self.allocation_site.insert(root, *next);
+        *next += 1;
         self.allocation_owner.insert(root, owner.into());
         self.owner_allocations
             .entry(owner.into())
@@ -1529,6 +1554,7 @@ fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = ReclamationPlan::default();
     let mut accumulator = Accumulator::default();
+    let mut frames = frame::FrameSummary::default();
     owner_jobs::for_each_ordered(
         &owners,
         |owner| {
@@ -1547,6 +1573,7 @@ fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
                     graph.unsupported
                 );
             }
+            let frame_summary = graph.frame_summary();
             let dependencies = graph
                 .built
                 .iter()
@@ -1559,9 +1586,10 @@ fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
                 publish_exports: graph.publish_exports,
                 publish_uncovered: graph.publish_uncovered,
             };
-            (facts, plan)
+            (facts, plan, frame_summary)
         },
-        |owner, (facts, plan)| {
+        |owner, (facts, plan, frame_summary)| {
+            frames.absorb(frame_summary);
             accumulator.absorb(owner, facts, plan, &mut result);
         },
     );
@@ -1607,6 +1635,7 @@ fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
     apply_initializer_entry(items, index, &mut result);
+    let _ = settle_frame_inheritance(&mut result, &frames, &index.entry_nodes);
     result
         .regions
         .retain(|owner| !index.entry_nodes.contains(owner));
@@ -1619,9 +1648,58 @@ fn solve_reclamation(items: &[TopLevel], index: &Graph) -> ReclamationPlan {
     result
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
+    result
+        .frame_elided
+        .retain(|owner| owner == "main" || result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     assert_plan_soundness(&result);
     result
+}
+
+/// Apply the proven-empty frame fact after the merged plan settles:
+/// iteration regions with no inheriting allocation fall back to the ordinary
+/// recursive refusal, and every remaining empty region (plus the entry frame)
+/// is recorded for LLVM frame elision. Both frontends call the same helper so
+/// their `ReclamationPlan` parity remains exact.
+pub(crate) fn settle_frame_inheritance(
+    plan: &mut ReclamationPlan,
+    summary: &frame::FrameSummary,
+    entry_nodes: &BTreeSet<String>,
+) -> frame::FrameInheritanceEvidence {
+    let mut evidence = frame::analyze(summary, plan);
+    let mut pruned = Vec::new();
+    for name in plan.iteration_regions.clone() {
+        if evidence.proven_empty(&name) {
+            pruned.push(name);
+        }
+    }
+    for name in &pruned {
+        plan.iteration_regions.remove(name);
+        plan.regions.remove(name);
+        plan.closed_regions.remove(name);
+        plan.transfer_returns.remove(name);
+        plan.reasons
+            .entry(name.clone())
+            .or_insert_with(|| "recursive region needs an iteration-boundary consumer".into());
+    }
+    if !pruned.is_empty() {
+        evidence = frame::analyze(summary, plan);
+    }
+    let empty: BTreeSet<String> = plan
+        .regions
+        .iter()
+        .filter(|name| evidence.proven_empty(name))
+        .cloned()
+        .collect();
+    if (plan.entry_region || plan.post_init_entry_region) && entry_nodes.len() == 1 {
+        if let Some(entry) = entry_nodes.iter().next() {
+            if evidence.proven_empty(entry) {
+                plan.frame_elided.insert("main".into());
+            }
+        }
+    }
+    plan.frame_elided.extend(empty);
+    evidence
 }
 
 /// Per-owner accumulation of the plan inputs `analyze` unions across roots.
@@ -2137,7 +2215,50 @@ mod tests {
         );
         assert!(plan.regions.contains("drop_at"), "{plan:?}");
         assert!(plan.iteration_regions.contains("drop_at"), "{plan:?}");
+        assert!(!plan.frame_elided.contains("drop_at"), "{plan:?}");
         assert!(!plan.reasons.contains_key("drop_at"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_child_region_does_not_keep_a_self_tail_frame() {
+        let plan = derive(
+            r#"
+            defn step(x: Int) -> Int {
+                let p: Ptr = Malloc#(8);
+                Store#(p, x, 8);
+                term Load#(p, 8);
+            };
+            defn loop(i: Int) -> Int {
+                when i <= 0 { term 0; };
+                let value: Int = step(i);
+                term loop(i - 1);
+            };
+        "#,
+        );
+        assert!(plan.regions.contains("step"), "{plan:?}");
+        assert!(!plan.iteration_regions.contains("loop"), "{plan:?}");
+        assert!(!plan.regions.contains("loop"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_non_region_callees_allocation_keeps_the_self_tail_frame() {
+        let plan = derive(
+            r#"
+            defn make(x: Int) -> Ptr {
+                let p: Ptr = Malloc#(8);
+                Store#(p, x, 8);
+                term p;
+            };
+            defn loop(i: Int) -> Int {
+                when i <= 0 { term 0; };
+                let p: Ptr = make(i);
+                Store#(p, i, 8);
+                term loop(i - 1);
+            };
+        "#,
+        );
+        assert!(plan.iteration_regions.contains("loop"), "{plan:?}");
+        assert!(!plan.frame_elided.contains("loop"), "{plan:?}");
     }
 
     #[test]

@@ -12,6 +12,44 @@ update this document in the same commit and say why.
 
 ---
 
+## PE-4 frame-inheriting allocation fact (2026-12-24)
+
+The HIR reclamation solver exposes `RegionFrameFacts`, keyed canonically by
+`(owner DefId, allocation NodeId)`, plus `ReclamationPlan.frame_elided` as the
+AST-parity adapter for emitted LLVM function names. The fact answers one
+question per owner: which allocation sites can actually adopt into that
+owner's active region frame?
+
+- Direct allocations of the owner are included.
+- Calls to ordinary/barrier callees stop inheritance (`Mode::Region` owns its
+  frame; `Mode::Barrier` suspends the current frame).
+- A non-region, non-barrier callee is transparent and its inheriting
+  allocations flow to the caller. A concrete member body that the emitter
+  inlines is transparent in the same way even if its standalone callable was
+  classified as a region, because no child frame exists at runtime.
+- A transfer region's returned allocation is re-homed into the caller frame
+  by `__briev_region_transfer`, so that result joins the caller's set.
+- A closed owner keeps ownership through ordinary descendant regions and
+  barriers until an independently closed child replaces it; a transfer from
+  that child is still re-homed to the caller.
+- Intrinsic-helper modelling edges (`Callable::calls` for escape closure) are
+  deliberately not the frame call graph: a caller does not own a helper
+  body's internal allocations merely because the liveness table mentions it.
+  `Graph::frame_calls` records actual source/lowering call edges.
+
+The fact is evaluated only after the ordered owner merge and publisher/escape
+barrier settlement; recomputing the plan invalidates it automatically (no
+name-keyed cache survives a source revision). Iteration-region eligibility
+requires a non-empty set in both frontends, so a self-tail loop whose closure
+only reaches region-owning helpers falls back to the ordinary recursive
+refusal. Remaining empty regions and an empty `main` entry frame appear in
+`frame_elided`; `backend/llvm/reclamation.rs` suppresses their frame alloca,
+enter, and leave. Missing/unknown facts keep the historical conservative
+frame. The HIR sidecar is consumed by the LLVM pass; AST mode uses the same
+`frame_elided` verdict to preserve byte-identical emitter parity.
+
+---
+
 ## PE-2 effect-summary consumers (2026-12-24)
 
 The LLVM backend consumes the PE-1 `HirFactLayer` through one revision-bound

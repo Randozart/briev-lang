@@ -278,7 +278,12 @@ fn register_free(graph: &mut Graph, callable: &HirCallable) {
 }
 
 fn register_definition(graph: &mut Graph, callable: &HirCallable) {
-    register_callable(graph, &callable.name, callable.params.len());
+    register_callable(
+        graph,
+        &callable.name,
+        callable.params.len(),
+        Some(callable.id),
+    );
     let params: Vec<(String, Type)> = callable
         .params
         .iter()
@@ -292,7 +297,12 @@ fn register_definition(graph: &mut Graph, callable: &HirCallable) {
 }
 
 fn register_transaction(graph: &mut Graph, callable: &HirCallable) {
-    register_callable(graph, &callable.name, callable.params.len());
+    register_callable(
+        graph,
+        &callable.name,
+        callable.params.len(),
+        Some(callable.id),
+    );
     let mut body = callable.body.statements.clone();
     if let Some(contract) = &callable.contract {
         body.push(contract_statement(contract.pre.clone()));
@@ -399,9 +409,17 @@ fn register_defaults(graph: &mut Graph, program: &HirProgram) {
     }
 }
 
-fn register_callable(graph: &mut Graph, name: &str, count: usize) {
+fn register_callable(
+    graph: &mut Graph,
+    name: &str,
+    count: usize,
+    id: Option<crate::hir::ids::DefId>,
+) {
     let params = (0..count).map(|_| graph.root()).collect();
     let result = graph.node();
+    if let Some(id) = id {
+        graph.owner_ids.insert(name.into(), id);
+    }
     std::sync::Arc::make_mut(&mut graph.callables).insert(name.into(), Callable { params, result });
 }
 
@@ -438,7 +456,12 @@ pub(super) fn build_global_initializers(graph: &mut Graph) {
             }
         })
         .collect();
-    register_callable(graph, crate::analysis::reclamation::GLOBAL_INIT_OWNER, 0);
+    register_callable(
+        graph,
+        crate::analysis::reclamation::GLOBAL_INIT_OWNER,
+        0,
+        None,
+    );
     body(
         graph,
         crate::analysis::reclamation::GLOBAL_INIT_OWNER,
@@ -469,6 +492,7 @@ fn body(graph: &mut Graph, owner: &str, params: &[(String, Type)], statements: &
         implicit_receiver: None,
         implicit_fields: BTreeSet::new(),
         loop_depth: 0,
+        expression_sites: Vec::new(),
     };
     builder.bind_implicit_receiver();
     builder.statements(statements);
@@ -487,9 +511,22 @@ struct Builder<'a> {
     implicit_receiver: Option<Node>,
     implicit_fields: BTreeSet<String>,
     loop_depth: usize,
+    /// 2026-12-24 (PE-4 W1): expression ids currently being evaluated, so an
+    /// allocation created by a call/intrinsic keeps the call expression's
+    /// stable HIR identity after its argument walks return.
+    expression_sites: Vec<NodeId>,
 }
 
 impl Builder<'_> {
+    fn allocate(&mut self) -> Node {
+        let site = self.expression_sites.last().copied();
+        self.graph.allocation_at(self.owner, site)
+    }
+
+    fn allocate_at(&mut self, site: Option<NodeId>) -> Node {
+        self.graph.allocation_at(self.owner, site)
+    }
+
     /// 2026-12-06: mirror of the AST `bind_implicit_receiver`.
     fn bind_implicit_receiver(&mut self) {
         let Some(fields) = self.graph.implicit_receivers.get(self.owner).cloned() else {
@@ -580,7 +617,7 @@ impl Builder<'_> {
                 let value = self.expression(value);
                 if let Some(target) = target {
                     let target = self.expression(target);
-                    let backing = self.graph.allocation(self.owner);
+                    let backing = self.allocate_at(Some(statement.id));
                     self.graph.growers.insert(self.owner.into());
                     // 2026-11-12: mark the proxy as container storage, not an
                     // element value. Element reads exclude it; container escape
@@ -934,7 +971,7 @@ impl Builder<'_> {
     }
 
     fn tuple(&mut self, expression: NodeId, values: &[HirExpr]) -> Node {
-        let root = self.graph.allocation(self.owner);
+        let root = self.allocate();
         self.graph
             .tuple_sites
             .insert(root, (self.owner.to_string(), expression));
@@ -976,7 +1013,9 @@ impl Builder<'_> {
     }
 
     fn expression(&mut self, expression: &HirExpr) -> Node {
+        self.expression_sites.push(expression.id);
         let node = self.expression_value(expression);
+        self.expression_sites.pop();
         self.observe(node, false);
         node
     }
@@ -1094,7 +1133,7 @@ impl Builder<'_> {
     fn expression_composite(&mut self, expression: &HirExpr, kind: &HirExprKind) -> Node {
         match kind {
             HirExprKind::StructLiteral { fields, specs, .. } => {
-                let root = self.graph.allocation(self.owner);
+                let root = self.allocate();
                 for (field, value) in fields.iter().chain(specs) {
                     let value = self.expression(value);
                     self.graph
@@ -1104,7 +1143,7 @@ impl Builder<'_> {
                 root
             }
             HirExprKind::List(values) => {
-                let root = self.graph.allocation(self.owner);
+                let root = self.allocate();
                 for value in values {
                     self.store_expression(root, value);
                 }
@@ -1121,7 +1160,7 @@ impl Builder<'_> {
                 for bound in [start, end, stride].into_iter().flatten() {
                     self.expression(bound);
                 }
-                let result = self.graph.allocation(self.owner);
+                let result = self.allocate();
                 self.graph.copy(base, result);
                 self.graph
                     .constraints
@@ -1138,7 +1177,7 @@ impl Builder<'_> {
             HirExprKind::Field { receiver, name } => {
                 let base = self.expression(receiver);
                 let result = if self.graph.constructor_key(name).is_some() {
-                    self.graph.allocation(self.owner)
+                    self.allocate()
                 } else {
                     self.graph.node()
                 };
@@ -1180,7 +1219,7 @@ impl Builder<'_> {
             HirExprKind::Consume(value) => self.expression(value),
             HirExprKind::AddrOf(value) => {
                 let value = self.expression(value);
-                let result = self.graph.allocation(self.owner);
+                let result = self.allocate();
                 self.graph
                     .constraints
                     .push(Constraint::Store(result, value));
@@ -1275,7 +1314,7 @@ impl Builder<'_> {
             || self.allocating_operator(lhs, operator)
             || self.allocating_operator(rhs, operator)
         {
-            let allocation = self.graph.allocation(self.owner);
+            let allocation = self.allocate();
             self.graph.copy(allocation, result);
         }
         result
@@ -1349,7 +1388,7 @@ impl Builder<'_> {
         if operator == UnaryOpKind::BitNot
             && self.allocating_operator(expression, BinaryOpKind::BitXor)
         {
-            let fresh = self.graph.allocation(self.owner);
+            let fresh = self.allocate();
             self.graph.copy(value, fresh);
             return fresh;
         }
@@ -1638,7 +1677,7 @@ impl Builder<'_> {
                     return value;
                 };
                 self.graph.default_encoding_targets.insert(target.into());
-                let fresh = self.graph.allocation(self.owner);
+                let fresh = self.allocate();
                 self.graph
                     .constraints
                     .push(Constraint::CopyMemory(value, fresh));
@@ -1937,7 +1976,7 @@ impl Builder<'_> {
 
     fn call_nodes(&mut self, name: &str, args: &[Node]) -> Node {
         if let Some(variant) = self.graph.constructor_key(name) {
-            let root = self.graph.allocation(self.owner);
+            let root = self.allocate();
             for arg in args {
                 self.graph.constraints.push(Constraint::FieldStore(
                     root,
@@ -1954,6 +1993,7 @@ impl Builder<'_> {
                 self.graph.unmodeled_helpers.insert(self.owner.into());
             }
             self.graph.record_call(self.owner, name);
+            self.graph.record_frame_call(self.owner, name);
             for (arg, param) in args.iter().zip(&callable.params) {
                 self.graph.copy(*arg, *param);
             }
@@ -2052,7 +2092,7 @@ impl Builder<'_> {
                         eprintln!("reclamation HIR unsupported {}", self.owner);
                     }
                 }
-                return self.graph.allocation(self.owner);
+                return self.allocate();
             }
             "Free#" => {}
             "Load#" => {
@@ -2110,7 +2150,7 @@ impl Builder<'_> {
                 self.graph.points[result].insert(result);
             }
             "StringConcat#" | "StringBitAnd#" | "StringBitOr#" | "StringBitXor#" => {
-                return self.graph.allocation(self.owner);
+                return self.allocate();
             }
             _ => self.signature_effects(name, args, result),
         }
@@ -2140,7 +2180,7 @@ impl Builder<'_> {
             signature.return_kind,
             ReturnKind::Native(_) | ReturnKind::Never
         ) {
-            let allocation = self.graph.allocation(self.owner);
+            let allocation = self.allocate();
             self.graph.copy(allocation, result);
         }
     }

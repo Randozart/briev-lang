@@ -40,6 +40,11 @@ pub struct AnalysisResults {
     /// external root. Consumed by LLVM tuple materialization; empty means the
     /// conservative heap path for every tuple.
     pub tuple_placements: crate::hir::reclamation::TuplePlacementPlan,
+    /// PE-4 W1: typed HIR frame-inheriting allocation facts, keyed by owner
+    /// DefId and allocation NodeId. The LLVM frame placement consumer reads
+    /// `is_proven_empty`; the name-indexed `ReclamationPlan.frame_elided` is
+    /// the AST parity adapter.
+    pub region_frames: crate::hir::reclamation::RegionFrameFacts,
     pub call_graph: CallGraph,
     pub param_ranges: ParameterRanges,
     pub fusable_pairs: Vec<(String, String)>,
@@ -865,12 +870,12 @@ fn analyze_program_with_prepared_hir(
         crate::analysis::reclamation::AstAnalysis::new(items, &defn_liveness.live, type_universe);
     let registered =
         use_hir.then(|| crate::hir::reclamation::Registered::new(&hir, items, type_universe));
-    let (reclamation, tuple_placements) = if let Some(index) = &registered {
+    let (reclamation, tuple_placements, region_frames) = if let Some(index) = &registered {
         let drift_dir = std::env::var_os("BRIEV_DRIFT_DIR");
         let check_ast =
             audit || drift_dir.is_some() || std::env::var_os("BRIEV_DIAG_RECLAMATION").is_some();
         let ast = check_ast.then(|| ast_analysis.reclamation());
-        let (h, placements) = index.solve_with_placements();
+        let (h, placements, frames) = index.solve_with_plans();
         if let Some(ast) = ast {
             check_reclamation(
                 &h,
@@ -879,11 +884,12 @@ fn analyze_program_with_prepared_hir(
                 drift_dir.as_deref().map(std::path::Path::new),
             );
         }
-        (h, placements)
+        (h, placements, frames)
     } else {
         (
             ast_analysis.reclamation(),
             crate::hir::reclamation::TuplePlacementPlan::default(),
+            crate::hir::reclamation::RegionFrameFacts::default(),
         )
     };
     timings.finish("reclamation");
@@ -935,6 +941,7 @@ fn analyze_program_with_prepared_hir(
         overwrite_loops,
         reclamation,
         tuple_placements,
+        region_frames,
         static_returns,
         tail_plan,
         tail_loop,

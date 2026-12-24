@@ -1581,3 +1581,26 @@ result to the LLVM backend.
   reduction/SLP/tail/coalescing fields and the GPU work-item path remain on
   their existing producers; `LoopShape` stays as the parity control until
   those consumers migrate.
+
+
+### 5.11 PE-4 W1 — frame-inheriting allocations (2026-12-24)
+
+- **Fact.** `RegionFrameFacts` is produced by the HIR reclamation solver and
+  keyed by `(owner DefId, allocation NodeId)`; `ReclamationPlan.frame_elided`
+  is the byte-identical AST/HIR adapter consumed by LLVM placement. The fact
+  follows direct allocations, transparent non-region callees, and transfer
+  results, and stops at child regions/barriers (`closed_regions` intentionally
+  override that boundary). It is settled after publisher demotion and escape
+  barriers, so a source revision cannot reuse a stale verdict.
+- **Consumers.** Iteration-region eligibility now requires a non-empty
+  frame-inheriting set; empty candidates fall back to the recursive refusal.
+  LLVM emission omits the frame alloca/enter/leave for any remaining proven-
+  empty owner; absent/unknown facts keep the conservative frame.
+- **Evidence.** `arena_bump` at baseline `1bc0f9dd6` emitted
+  `%briev.region.frame` plus an enter at `@bump_fill`'s `.tail_header_0` and
+  a leave at its backedge; after the fact it emits none and no longer marks
+  `bump_fill` as an iteration region. `drop_at` keeps its direct-allocation
+  frame, and a forced case whose non-region callee returns an allocation
+  keeps the caller frame. `linked_list` output and explicit frees are
+  unchanged; native output for `arena_bump` matched the baseline at
+  `BOUND=10`, `1000`, and `5,000,000`.

@@ -95,6 +95,34 @@ fn pure_attributes_and_quoted_values_survive_scoped_cloning() {
 }
 
 #[test]
+fn a_proven_empty_region_elides_its_frame_and_keeps_conservative_without_the_fact() {
+    // PE-4 W1: a frame with no allocation that can adopt into it is dead
+    // scaffolding. With the fact present the pass must not create a frame or
+    // append the region runtime; without it the historical conservative frame
+    // returns (forced negative control).
+    let module = "declare ptr @malloc(i64)\ndefine void @empty() {\nentry:\n  %value = call ptr @malloc(i64 8)\n  ret void\n}\n";
+    let mut plan = ReclamationPlan::default();
+    plan.known.insert("empty".into());
+    plan.regions.insert("empty".into());
+    plan.frame_elided.insert("empty".into());
+    let elided = lower(module.into(), &plan, &BTreeSet::new());
+    assert!(!elided.contains("%briev.region.frame"), "{elided}");
+    assert!(!elided.contains("__briev_region_enter"), "{elided}");
+    assert!(!elided.contains("__briev_region_leave"), "{elided}");
+
+    plan.frame_elided.clear();
+    let conservative = lower(module.into(), &plan, &BTreeSet::new());
+    assert!(
+        conservative.contains("%briev.region.frame = alloca"),
+        "{conservative}"
+    );
+    assert!(
+        conservative.contains("call void @__briev_region_enter(ptr %briev.region.frame)"),
+        "{conservative}"
+    );
+}
+
+#[test]
 fn allocator_text_alone_does_not_enable_regions() {
     let module = "@message = constant [17 x i8] c\"call ptr @malloc(\"\n";
     let mut plan = ReclamationPlan::default();

@@ -482,8 +482,6 @@ define ptr @uint_to_str(i64 %arg0) local_unnamed_addr #143 {
 
 define ptr @bool_to_str(i64 %arg0) local_unnamed_addr #144 {
   entry:
-  %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
-  call void @__briev_region_enter(ptr %briev.region.frame)
   %t328 = add i64 0, 0
   %t329 = icmp ne i64 %arg0, %t330
   %t331 = zext i1 %t332 to i8
@@ -492,12 +490,10 @@ define ptr @bool_to_str(i64 %arg0) local_unnamed_addr #144 {
   guard.then4:
   %t336 = bitcast <{ i64, [5 x i8] }>* @str.2 to ptr
   call void @__briev_region_transfer(ptr %t337)
-  call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t338
   guard.end4:
   %t339 = bitcast <{ i64, [6 x i8] }>* @str.3 to ptr
   call void @__briev_region_transfer(ptr %t340)
-  call void @__briev_region_leave(ptr %briev.region.frame)
   ret ptr %t341
 }
 
@@ -1465,13 +1461,10 @@ define i64 @print_int(i64 %arg0) local_unnamed_addr #169 {
 
 define i64 @print_bool(i64 %arg0) local_unnamed_addr #170 {
   entry:
-  %briev.region.frame = alloca { ptr, ptr, ptr }, align 8
-  call void @__briev_region_enter(ptr %briev.region.frame)
   %t1567 = add i64 0, 1
   %t1568 = call ptr @bool_to_str(i64 %arg0)
   %t1569 = call i64 @write_all(i64 %t1570, ptr %t1571)
   %t1572 = add i64 0, 0
-  call void @__briev_region_leave(ptr %briev.region.frame)
   ret i64 %t1573
 }
 
