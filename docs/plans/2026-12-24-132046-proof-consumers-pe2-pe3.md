@@ -136,3 +136,46 @@ is attributable.
 ## Change history
 
 - 2026-12-24T13:20:46+01:00 — Plan created from PE-1 completion and baseline `99bb10a87`.
+- 2026-12-24T13:33:20+01:00 — Census baseline (shared pre-step). Command:
+  `BRIEV_HIR_AUDIT=1 BRIEV_HIR_FACT_AUDIT=1 python3 scripts/proof_census_sweep.py
+  <corpus> --brievc target/release/brievc --stdlib lib/std --jobs 4`, with
+  `target/release/brievc` built at `99bb10a87` (sources older than the binary;
+  no source changed). `tests/tier1` + `lib/std` is the HIR representative
+  corpus (`tests/hir_unsupported_audit.rs`: floors 168 + 107); the labeled
+  accel detector is reported separately and never ranked.
+
+  | corpus | files | compiled | obligations | consumed | missing_fact | proven_unconsumed | genuinely_needed | unknown | `hir.effects` | `hir.loop` | loop_structure | region_frame |
+  |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | `tests/tier1` + `lib/std` | 276 | 272 | 153,583 | 61,048 | 0 | 0 | 0 | 92,535 | 61,044 consumed | 4 consumed | 8 | 11,194 |
+  | `tests/tier1` only (PE-0 comparable) | 169 | 169 | 129,596 | 40,133 | 0 | 0 | 0 | 89,463 | 40,129 consumed | 4 consumed | 8 | 11,013 |
+  | `benchmarks/nbody_newton_accel.bv` (detector) | 1 | 1 | 1,020 | 228 | 0 | 2 | 0 | 790 | 226 consumed | 0 | 6 | 70 |
+
+  - `tests/tier1` + `lib/std`: 64,348 records / 992,295 site counts, 274
+    complete / 2 aborted. Four build failures, all in `lib/std`:
+    `cast_portable.bv` (import-name conflict with `std/cast_lanes.bv`) and
+    `image/stb_image.bv` (missing `std/c/stb_image/stb_image.c` — the sweep
+    builds from the repo root rather than the module directory) completed the
+    census before failing; `posix/io.bv` and `posix/process.bv` aborted on the
+    `HIR/AST dependency-graph drift` assertion that `BRIEV_HIR_AUDIT=1` enables
+    in the release binary. Those two files compile normally in a release build
+    without the audit environment.
+  - Accel detector: `proven_unconsumed=2` on
+    `accel.work_item_map.cpu_counted_loop` (`fact=accel.work_item_map`); the
+    228 consumed are 226 `hir.effects` audit records + 2 `accel_gpu_dispatch`
+    records. This is the PE-3 target delta: the CPU-lane
+    `proven_unconsumed` count should go to 0 (consumed) after the counted
+    loop lands.
+  - `missing_fact=0` is structural to the current PE-1 audit path: it calls
+    `consume_hir_fact` only for `FactStatus::Proven`, so defeated/unknown
+    loop/effect facts are not yet recorded as `missing_fact`. A consumer
+    change that starts recording defeats must expect a nonzero `missing_fact`
+    delta rather than compare against a proof-complete zero.
+  - All consumed obligation counts in both corpora come from `hir-audit`
+    (`hir.effects` + `hir.loop`); no other consumer is active in this
+    baseline. Raw JSONL, aggregate JSON, and logs are outside the checkout:
+    `~/.cache/briev-pe2-pe3/tier1-stdlib-pe1-audit.{json,log}` +
+    `~/.cache/briev-pe2-pe3/tier1-stdlib-pe1-raw/`,
+    `~/.cache/briev-pe2-pe3/tier1-pe1-audit.{json,log}` +
+    `~/.cache/briev-pe2-pe3/tier1-pe1-raw/`, and
+    `~/.cache/briev-pe2-pe3/accel-detector-pe1-audit.{json,log}` +
+    `~/.cache/briev-pe2-pe3/accel-detector-raw/`.
