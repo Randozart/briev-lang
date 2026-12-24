@@ -459,6 +459,11 @@ invalid/truncated/duplicate reports, selection parity, and retained artifacts.
 ordinary integration suite. Run them directly with
 `python3 -B scripts/tests/test_gate.py`.
 
+For release-candidate compiler upgrades, `scripts/verify_compiler_upgrade.py`
+exports an unchanged AssemBLOCK commit and requires `brievc check`, browser
+build and the full Chromium smoke to pass with the candidate compiler. See
+[the compiler upgrade gate guide](../guides/compiler-upgrade-gate.md).
+
 `scripts/tests/test_ci.py` adds aggregate-status and compiler-transfer controls.
 The Rust wrapper and CI discover both Python control modules:
 
