@@ -4990,6 +4990,60 @@ node go [done == false][done == true] {
         assert!(signals.contains("guard"), "{signals:?}");
     }
 
+    fn bind_test_node(
+        name: &str,
+        field: &str,
+    ) -> briev_compiler::analysis::transition_graph::ReactorNode {
+        use std::collections::HashSet;
+        briev_compiler::analysis::transition_graph::ReactorNode {
+            name: name.to_string(),
+            is_reactive: false,
+            precondition: briev_compiler::ast::Expr::Bool(true),
+            body: vec![],
+            bounded_pre: None,
+            increments: None,
+            is_pure_body: true,
+            write_set: HashSet::from([field.to_string()]),
+            is_effectively_pure: false,
+            lexicographic_vars: vec![],
+        }
+    }
+
+    fn bind_test_transaction(name: &str) -> briev_compiler::ast::TopLevel {
+        briev_compiler::ast::TopLevel::Transaction(briev_compiler::ast::Transaction {
+            name: name.to_string(),
+            is_reactive: false,
+            is_async: false,
+            type_params: vec![],
+            parameters: vec![("next".to_string(), briev_compiler::ast::Type::int())],
+            output_type: None,
+            outputs: Vec::new(),
+            contract: briev_compiler::ast::Contract::new(
+                briev_compiler::ast::Expr::Bool(true),
+                briev_compiler::ast::Expr::Bool(true),
+            ),
+            body: vec![],
+            metadata: std::collections::HashMap::new(),
+            derivation: None,
+            modifiers: vec![],
+            variadic_param: None,
+            span: None,
+            doc: None,
+        })
+    }
+
+    fn bind_test_graph(
+        nodes: Vec<briev_compiler::analysis::transition_graph::ReactorNode>,
+    ) -> briev_compiler::analysis::transition_graph::ReactorTransitionGraph {
+        use std::collections::HashSet;
+        briev_compiler::analysis::transition_graph::ReactorTransitionGraph {
+            nodes,
+            has_triggers: false,
+            live_fields: HashSet::new(),
+            has_unguarded_ffi: HashSet::new(),
+        }
+    }
+
     #[test]
     fn test_resolve_bind_routes_unique_writer() {
         // 2026-08-11 (Phase 2a2): a field written by exactly one transaction
@@ -5050,6 +5104,69 @@ node go [done == false][done == true] {
             .expect("no error");
         assert_eq!(route.txn, "set_name");
         assert_eq!(route.param_kind, ParamKind::String);
+    }
+
+    /// C5 component scope: each expanded mount owns its qualified binding
+    /// (`Counter.0.count`, `Counter.1.count`). Equal source names in different
+    /// mounts must not collapse into one route or conflict.
+    #[test]
+    fn component_mount_bind_scopes_are_independent() {
+        use briev_compiler::glue::web_generator::ParamKind;
+
+        let graph = bind_test_graph(vec![
+            bind_test_node("set_count_0", "Counter.0.count"),
+            bind_test_node("set_count_1", "Counter.1.count"),
+        ]);
+        let items = vec![
+            bind_test_transaction("set_count_0"),
+            bind_test_transaction("set_count_1"),
+        ];
+        let mut universe = TypeUniverse::new();
+        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe);
+
+        let first = routes
+            .get("Counter.0.count")
+            .expect("mount 0 route")
+            .as_ref()
+            .expect("mount 0 has one writer");
+        let second = routes
+            .get("Counter.1.count")
+            .expect("mount 1 route")
+            .as_ref()
+            .expect("mount 1 has one writer");
+        assert_eq!(first.txn, "set_count_0");
+        assert_eq!(second.txn, "set_count_1");
+        assert_eq!(first.param_kind, ParamKind::Number);
+        assert_eq!(second.param_kind, ParamKind::Number);
+        assert!(
+            !routes.contains_key("count"),
+            "the bare source name is not a scope key"
+        );
+    }
+
+    /// Two user transactions writing the same qualified component binding are
+    /// still ambiguous; mount isolation does not weaken the one-writer rule.
+    #[test]
+    fn same_component_mount_rejects_two_writers() {
+        let graph = bind_test_graph(vec![
+            bind_test_node("set_a_0", "Counter.0.count"),
+            bind_test_node("set_b_0", "Counter.0.count"),
+        ]);
+        let items = vec![
+            bind_test_transaction("set_a_0"),
+            bind_test_transaction("set_b_0"),
+        ];
+        let mut universe = TypeUniverse::new();
+        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe);
+        let err = routes
+            .get("Counter.0.count")
+            .expect("qualified binding has a resolution")
+            .as_ref()
+            .expect_err("two writers in one component scope must fail");
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(err.contains("Counter.0.count"), "{err}");
+        assert!(err.contains("set_a_0"), "{err}");
+        assert!(err.contains("set_b_0"), "{err}");
     }
 
     #[test]

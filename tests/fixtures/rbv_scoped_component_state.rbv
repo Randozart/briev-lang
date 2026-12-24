@@ -1,0 +1,19 @@
+// C5 component scope: two mounts own independent `count` state and writer
+// routes, while the source fragment binds only its obj's slot and member txn.
+obj Counter {
+    count: Int;
+    txn set_count(next: Int) [true][count == next] {
+        count = next;
+        term;
+    };
+};
+
+render Counter {
+    <input class="counter-input" b-bind:value="count" />
+    <span class="counter-value" b-text="count">0</span>
+};
+
+render Root {
+    <Counter />
+    <Counter />
+};

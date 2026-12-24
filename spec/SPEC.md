@@ -5721,6 +5721,25 @@ fields; each mount owns its own copy of the fields its fragment references,
 plus per-mount variants of the member transactions that write them —
 incrementing one counter does not move another.
 
+**State ownership and writer scope.** The expanded qualified symbol is the
+binding key: `count` in the root scope, `c1.count` for a Briev-side instance,
+and `Counter.0.count`/`Counter.1.count` for HTML-side mounts. A component
+member transaction may write only locals/parameters and its owning `obj`'s
+slots; assigning to surrounding global state is a compile error because every
+mount variant would otherwise duplicate that write outside its scope. A
+`b-bind:value` binding must resolve to exactly one non-reset transaction whose
+write set contains its qualified key; synthetic `__reset_*` lifecycle
+transactions are excluded from that uniqueness count.
+
+Module imports are the module boundary. An unselected dependency's state
+receives a deterministic module-private identity and cannot be named or written
+by the importer; exported transactions act as controllers over that private
+state. Selecting a state declaration for import makes it an explicit shared
+cell whose qualified scope must still have one writer when it is bound. If a
+feature needs private UI state, export an `obj` + `render` component and mount
+it. Persistence is explicit application state, never implicit component
+retention.
+
 `b-when` unmounting a subtree releases the component instances inside it: the
 shim fires each instance's **reset txn** (`__reset_c1`, `__reset_Counter_0`),
 a callable transaction that re-applies the instance's initial state (the Briev

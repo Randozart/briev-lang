@@ -4226,6 +4226,72 @@ mod tests {
         );
     }
 
+    /// C5 module scope: an unselected module state cell receives a
+    /// distinct, compiler-private owner identity, while exported controller
+    /// transactions keep their public names. The importer can call the
+    /// controllers but cannot name either module's private state.
+    #[test]
+    fn module_private_state_is_owner_qualified_and_controller_public() {
+        let dir = TempDir::new().unwrap();
+        let module = |name: &str| {
+            format!(
+                "let count: Int = 0;\n                 txn bump(next: Int) [true][count == next] {{ count = next; term; }};\n                 defn read_{name}() -> Int [true][term == count] {{ term count; }};\n"
+            )
+        };
+        fs::write(dir.path().join("a.bv"), module("a")).unwrap();
+        fs::write(dir.path().join("b.bv"), module("b")).unwrap();
+        let src = dir.path().join("main.bv");
+        let root = "import { bump, read_a } from \"./a.bv\";\n                    import { bump_b: bump, read_b } from \"./b.bv\";\n                    test module_controllers { expect read_a() == 0 && read_b() == 0; };\n";
+        fs::write(&src, root).unwrap();
+
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root);
+        let root_items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        let result = resolver.resolve_imports(root_items, &src).unwrap();
+
+        let names: Vec<String> = result
+            .iter()
+            .filter_map(|item| ImportResolver::item_name(item).map(str::to_string))
+            .collect();
+        let state_names: Vec<&String> =
+            names.iter().filter(|name| name.contains("count")).collect();
+        assert_eq!(
+            state_names.len(),
+            2,
+            "each module keeps its own count state: {names:?}"
+        );
+        assert!(
+            state_names.iter().all(|name| is_private_symbol(name)),
+            "unselected module state must be compiler-private: {state_names:?}"
+        );
+        assert_ne!(
+            state_names[0], state_names[1],
+            "module owners must not collide"
+        );
+        assert!(
+            !names.iter().any(|name| name == "count"),
+            "private state must not leak publicly"
+        );
+        assert!(
+            names.iter().any(|name| name == "bump"),
+            "module A controller stays public"
+        );
+        assert!(
+            names.iter().any(|name| name == "bump_b"),
+            "module B controller is renamed"
+        );
+        assert!(
+            names.iter().any(|name| name == "read_a"),
+            "module A reader stays public"
+        );
+        assert!(
+            names.iter().any(|name| name == "read_b"),
+            "module B reader stays public"
+        );
+    }
+
     /// 2026-12-18 (#307): two modules may each keep a private helper with the
     /// same source name. Selective imports request only the public callers;
     /// the helpers receive different origin-qualified identities and each
