@@ -90,6 +90,11 @@ pub struct FunctionDef {
     /// lowering (the defn itself stays linear via `kind`).
     pub contract: Option<crate::ast::Contract>,
     pub kind: FnKind,
+    /// Names copied from the caller's dynamic scope when this callable runs.
+    /// The reference interpreter used to clone the complete binding map on
+    /// every call; dependency-scoped copies preserve dynamic lookup while
+    /// avoiding an O(global-state) copy per call.
+    pub binding_deps: std::sync::Arc<Vec<String>>,
 }
 
 impl FunctionDef {
@@ -99,14 +104,20 @@ impl FunctionDef {
     /// both kinds (a defn's post feeds the term-site gate; a txn's also
     /// drives the convergence loop), and the kind records the shape.
     pub fn from_defn(d: &Definition) -> Self {
+        let body = eval::lower_bare_terms(&d.body, &d.contract.post_condition);
+        let contract = Some(d.contract.clone());
+        let binding_deps = std::sync::Arc::new(
+            collect_direct_binding_dependencies(&body, contract.as_ref()).names,
+        );
         FunctionDef {
             name: d.name.clone(),
             parameters: d.parameters.iter().map(|(n, _)| n.clone()).collect(),
             param_types: d.parameters.iter().map(|(_, t)| t.clone()).collect(),
             return_type: d.output_type.as_ref().and_then(output_type_single),
-            body: eval::lower_bare_terms(&d.body, &d.contract.post_condition),
-            contract: Some(d.contract.clone()),
+            body,
+            contract,
             kind: FnKind::Defn,
+            binding_deps,
         }
     }
 
@@ -118,19 +129,37 @@ impl FunctionDef {
         let mut def = Self::from_defn(d);
         if let Some(body) = derived_body_for(d, callables) {
             def.body = body;
+            def.binding_deps = std::sync::Arc::new(
+                collect_direct_binding_dependencies(&def.body, def.contract.as_ref()).names,
+            );
         }
         def
     }
 
+    /// Recompute the direct dynamic-scope dependencies from the current body
+    /// and contract. Used by manual test/embedding constructors before the
+    /// interpreter's whole-program transitive finalization.
+    pub fn refresh_binding_deps(&mut self) {
+        self.binding_deps = std::sync::Arc::new(
+            collect_direct_binding_dependencies(&self.body, self.contract.as_ref()).names,
+        );
+    }
+
     pub fn from_txn(t: &Transaction) -> Self {
+        let body = eval::lower_bare_terms(&t.body, &t.contract.post_condition);
+        let contract = Some(t.contract.clone());
+        let binding_deps = std::sync::Arc::new(
+            collect_direct_binding_dependencies(&body, contract.as_ref()).names,
+        );
         FunctionDef {
             name: t.name.clone(),
             parameters: t.parameters.iter().map(|(n, _)| n.clone()).collect(),
             param_types: t.parameters.iter().map(|(_, t)| t.clone()).collect(),
             return_type: t.output_type.as_ref().and_then(output_type_single),
-            body: eval::lower_bare_terms(&t.body, &t.contract.post_condition),
-            contract: Some(t.contract.clone()),
+            body,
+            contract,
             kind: FnKind::Txn,
+            binding_deps,
         }
     }
 }
@@ -142,6 +171,53 @@ fn output_type_single(o: &crate::ast::OutputType) -> Option<crate::ast::Type> {
     match o {
         crate::ast::OutputType::Single(t) => Some(t.clone()),
         _ => None,
+    }
+}
+
+/// Direct dynamic-scope names referenced by one callable body/contract, plus
+/// callee/method names used to compute the transitive closure in `load_program`.
+struct DirectBindingDependencies {
+    names: Vec<String>,
+    calls: Vec<String>,
+    methods: Vec<String>,
+}
+
+fn collect_direct_binding_dependencies(
+    body: &[Statement],
+    contract: Option<&Contract>,
+) -> DirectBindingDependencies {
+    let mut names = std::collections::BTreeSet::new();
+    let mut calls = std::collections::BTreeSet::new();
+    let mut methods = std::collections::BTreeSet::new();
+    let mut visit = |expr: &Expr| match expr {
+        Expr::Identifier(name) => {
+            names.insert(name.clone());
+        }
+        Expr::Call(name, _, _) => {
+            // The callee may be a function (transitive deps) or a closure held
+            // in a binding (the name itself must be copied into the callee).
+            names.insert(name.clone());
+            calls.insert(name.clone());
+        }
+        Expr::MethodCall(_, name, _, _) => {
+            methods.insert(name.clone());
+        }
+        Expr::Cast(_, ty) => {
+            for lane in eval::implicit_cast_lanes(ty) {
+                names.insert((*lane).to_string());
+                calls.insert((*lane).to_string());
+            }
+        }
+        _ => {}
+    };
+    crate::ast::visit::walk_stmts(body, &mut visit);
+    if let Some(contract) = contract {
+        crate::ast::visit::walk_contract(contract, &mut visit);
+    }
+    DirectBindingDependencies {
+        names: names.into_iter().collect(),
+        calls: calls.into_iter().collect(),
+        methods: methods.into_iter().collect(),
     }
 }
 
@@ -378,11 +454,86 @@ impl Interpreter {
                 _ => {}
             }
         }
+        // Finalize callable dependency scopes before any initializer can call
+        // into the registry. Constants and inits execute through eval_expr and
+        // must see the same transitive scope as later calls.
+        self.finalize_binding_dependencies();
         self.seed_constants(program);
         // 2026-08-09 (init kind, Phase 2): seed each init exactly once, before
         // any transaction runs. A seeding failure (or a duplicate init) is a
         // runtime error — the interpreter is the reference codegen must match.
         let _ = self.seed_inits(program);
+    }
+
+    /// Compute the transitive dynamic-scope dependency closure after every
+    /// function/method is registered. A callee called by a function may read a
+    /// caller binding; propagating those names ensures the dependency-scoped
+    /// call frame exposes everything the full clone used to expose.
+    fn finalize_binding_dependencies(&mut self) {
+        let mut keys: Vec<String> = self.functions.keys().cloned().collect();
+        keys.sort();
+        let direct: Vec<DirectBindingDependencies> = keys
+            .iter()
+            .map(|key| {
+                let def = &self.functions[key];
+                collect_direct_binding_dependencies(&def.body, def.contract.as_ref())
+            })
+            .collect();
+        let key_index: HashMap<String, usize> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (key.clone(), index))
+            .collect();
+        let mut method_index: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, key) in keys.iter().enumerate() {
+            if let Some((_, method)) = key.rsplit_once("::") {
+                method_index
+                    .entry(method.to_string())
+                    .or_default()
+                    .push(index);
+            }
+        }
+        let mut deps: Vec<std::collections::BTreeSet<String>> = direct
+            .iter()
+            .map(|entry| entry.names.iter().cloned().collect())
+            .collect();
+        loop {
+            let mut changed = false;
+            for index in 0..keys.len() {
+                let mut additions: Vec<String> = Vec::new();
+                for call in &direct[index].calls {
+                    if let Some(callee) = key_index.get(call) {
+                        additions.extend(deps[*callee].iter().cloned());
+                    } else if let Some(callees) = method_index.get(call) {
+                        // UFCS form `method(receiver, ...)`: no bare function is
+                        // registered, so propagate member-method dependencies.
+                        for callee in callees {
+                            additions.extend(deps[*callee].iter().cloned());
+                        }
+                    }
+                }
+                for method in &direct[index].methods {
+                    if let Some(callees) = method_index.get(method) {
+                        for callee in callees {
+                            additions.extend(deps[*callee].iter().cloned());
+                        }
+                    }
+                }
+                for name in additions {
+                    if deps[index].insert(name) {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (index, key) in keys.iter().enumerate() {
+            if let Some(def) = self.functions.get_mut(key) {
+                def.binding_deps = std::sync::Arc::new(deps[index].iter().cloned().collect());
+            }
+        }
     }
 
     /// 2026-10-20 (interpreter parity trio): module constants resolve as
@@ -842,7 +993,9 @@ pub enum Value {
     /// the name→index map is carried with the value rather than resolved from
     /// type context (which eval has none of).
     Product {
-        fields: Vec<Value>,
+        /// Shared immutable field storage; mutations copy on write so both
+        /// interpreter value semantics and cheap dynamic-scope binding copies hold.
+        fields: Rc<Vec<Value>>,
         names: Option<std::sync::Arc<Vec<String>>>,
     },
 
@@ -924,7 +1077,7 @@ pub enum Value {
     /// the value is a tagged compound, not a constructor expression).
     Sum {
         name: String,
-        payload: Vec<Value>,
+        payload: Rc<Vec<Value>>,
     },
 
     /// 2026-08-07 (Phase 7): an iterable range — `start..end` (half-open) or
@@ -1218,20 +1371,23 @@ impl Value {
 
     pub fn product(fields: Vec<Value>) -> Self {
         Value::Product {
-            fields,
+            fields: Rc::new(fields),
             names: None,
         }
     }
 
     pub fn named_product(fields: Vec<Value>, names: Vec<String>) -> Self {
         Value::Product {
-            fields,
+            fields: Rc::new(fields),
             names: Some(std::sync::Arc::new(names)),
         }
     }
 
     pub fn sum(name: String, payload: Vec<Value>) -> Self {
-        Value::Sum { name, payload }
+        Value::Sum {
+            name,
+            payload: Rc::new(payload),
+        }
     }
 
     pub fn void() -> Self {
@@ -2825,7 +2981,7 @@ mod json_interpreter_tests {
             panic!("json_parse must return a Result");
         };
         assert_eq!(name, "Ok", "json_parse(\"[1,2,3]\") must succeed");
-        let v = payload.into_iter().next().unwrap();
+        let v = payload.first().cloned().unwrap();
         assert_eq!(
             interp
                 .call_function("json_length", &[v.clone()])

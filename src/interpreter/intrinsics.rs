@@ -165,7 +165,9 @@ pub fn execute_intrinsic(
                     let lo = args[1].as_i64().unwrap_or(0) as usize;
                     let hi = args[2].as_i64().unwrap_or(fields.len() as i64) as usize;
                     Ok(Value::Product {
-                        fields: fields[lo.min(fields.len())..hi.min(fields.len())].to_vec(),
+                        fields: std::rc::Rc::new(
+                            fields[lo.min(fields.len())..hi.min(fields.len())].to_vec(),
+                        ),
                         names: None,
                     })
                 }
@@ -1654,7 +1656,7 @@ mod tests {
         // codegen's op-member dispatch. A collection is a Product of elements.
         let mut heap = VirtualHeap::new();
         let coll = Value::Product {
-            fields: vec![Value::int(10), Value::int(20), Value::int(30)],
+            fields: std::rc::Rc::new(vec![Value::int(10), Value::int(20), Value::int(30)]),
             names: None,
         };
         assert_eq!(
@@ -1796,7 +1798,7 @@ mod tests {
     fn capacity_intrinsics_on_product() {
         let mut heap = VirtualHeap::new();
         let coll = Value::Product {
-            fields: vec![Value::int(10), Value::int(20), Value::int(30)],
+            fields: std::rc::Rc::new(vec![Value::int(10), Value::int(20), Value::int(30)]),
             names: None,
         };
         let cap = execute_intrinsic("Capacity#", &[coll.clone()], &mut heap).unwrap();
