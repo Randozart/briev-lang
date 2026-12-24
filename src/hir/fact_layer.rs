@@ -1438,8 +1438,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
 
     fn assign_to(&mut self, lhs: &HirExpr, info: ExprInfo) {
         let HirExprKind::Identifier(name) = &lhs.kind else {
-            self.state.effect.writes.insert(MemoryAccess::Unknown);
-            self.state.effect.observable = true;
+            self.record_composite_assignment(lhs);
             return;
         };
         if let Some(key) = self.state.lookup(name) {
@@ -1477,6 +1476,42 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         }
         self.state.effect.writes.insert(MemoryAccess::Unknown);
         self.state.effect.observable = true;
+    }
+
+    fn record_composite_assignment(&mut self, lhs: &HirExpr) {
+        if let Some(declaration) = self.global_root_declaration(lhs) {
+            self.state
+                .effect
+                .writes
+                .insert(MemoryAccess::Global { declaration });
+            self.state.effect.observable = true;
+            return;
+        }
+        self.state.effect.writes.insert(MemoryAccess::Unknown);
+        self.state.effect.observable = true;
+    }
+
+    /// A field/index write whose storage root is a state global is a known
+    /// write to that global. Pointer dereferences and local/parameter storage
+    /// stay unresolved and therefore remain `MemoryAccess::Unknown`.
+    fn global_root_declaration(&self, expr: &HirExpr) -> Option<NodeId> {
+        match &expr.kind {
+            HirExprKind::Identifier(name) => self.lookup_global_declaration(name),
+            HirExprKind::Index(base, _) | HirExprKind::Field { receiver: base, .. } => {
+                self.global_root_declaration(base)
+            }
+            _ => None,
+        }
+    }
+
+    fn lookup_global_declaration(&self, name: &str) -> Option<NodeId> {
+        if let Some(key) = self.state.lookup(name) {
+            return match key {
+                HirValueKey::Global { declaration } => Some(declaration),
+                _ => None,
+            };
+        }
+        self.globals.get(name).copied()
     }
 
     fn visit_expr(&mut self, expr: &HirExpr) -> ExprInfo {
@@ -2653,6 +2688,34 @@ mod tests {
         assert!(summary.reads.contains(&MemoryAccess::Global {
             declaration: global.node
         }));
+        assert!(summary.observable);
+    }
+
+    #[test]
+    fn composite_global_writes_record_the_storage_root() {
+        let program = lower(
+            "let a: Int[4];\n\
+             let g: Int = 1;\n\
+             defn update(i: Int) -> Int { a[i] = g; term a[0]; };\n",
+        );
+        let view = FactView::new(&program);
+        let id = callable_id(&program, "update");
+        let array = program
+            .globals
+            .iter()
+            .find(|global| global.name == "a")
+            .expect("global a");
+        let FactStatus::Proven(record) = view.effects_for_callable(id) else {
+            panic!("effect summary");
+        };
+        let summary = record.value().unwrap();
+        assert!(summary.writes.contains(&MemoryAccess::Global {
+            declaration: array.node
+        }));
+        assert!(summary.reads.contains(&MemoryAccess::Global {
+            declaration: array.node
+        }));
+        assert!(!summary.writes.contains(&MemoryAccess::Unknown));
         assert!(summary.observable);
     }
 

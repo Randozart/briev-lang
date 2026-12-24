@@ -267,6 +267,19 @@ contract == tamer behavior.
 - State = ONE Block-decorated StorageBuffer: fields sorted by name,
   explicit MemberOffset layout, ArrayStride on arrays, descriptor set 0
   binding 0. Reads/writes via AccessChain (+Load/Store).
+- **CPU lane counted batch** (2026-12-24, PE-3): when the canonical loop
+  descriptor for `@txn_<name>` is `Proven`, increasing, parity-equal to the
+  legacy `LoopShape`, and has a resolvable bound, the CPU lane resets the
+  work-item counter to zero, iterates while the counter is below the bound,
+  calls `@txn_<name>_cpu` per work item, clamps the counter to the bound on
+  completion (a non-progressing body exits without clamping), and invalidates
+  the resident working set once after the loop. The counter
+  is loaded/stored in its native field width (sext/zext or trunc at the
+  i64 comparison boundary), and the loop carries no fast-math/reassociation
+  flag. A
+  `Defeated`, `Unknown`, parity-mismatched, or non-increasing descriptor
+  keeps the historical one-call CPU lane. The GPU lane and its single
+  dispatch are unchanged; CPU and GPU claims name their lane.
 - **`.bv` dispatch wrapper gate** (2026-09-02,
   `--accel-cpu-fallback N`): the `@txn_<name>` wrapper's GPU lane checks
   the WORK-ITEM count (not workgroup count — the wrapper runs before the
@@ -813,9 +826,11 @@ on the outermost compile.
   excluded from `obligations` and from obligation status totals.
 - Semantic sites currently recorded: guard branches, trap statements, region
   frame enter/leave/iteration sites, accel verdict gates, accel resident
-  invalidations, accel work-item-map GPU consumption (`consumed`) and CPU
-  lane lowering (`proven_unconsumed`) — the first real producer/consumer
-  gap — plus structural dispatch/loop observations. `guard.proven` is
+  invalidations, accel work-item-map GPU dispatch (`consumed`, `gpu` in the
+  obligation) and CPU batch lowering (canonical `FactId` `consumed` when a
+  proven loop descriptor gates the loop; `missing_fact` with the typed
+  defeated term otherwise) — plus structural dispatch/loop observations.
+  `guard.proven` is
   recorded as consumed by `guard-elimination` and as `proven_unconsumed`
   when a proven guard was not eliminated. The IR scan supplies floor counts
   for loads/stores/div-rem/atomics/allocator/free/adoption across `define`
@@ -862,3 +877,39 @@ unchanged. The layer does not emit IR or authorize an optimization by itself.
   queries record `missing_fact` rather than claiming consumption. The guarded
   `BRIEV_HIR_AUDIT=1 BRIEV_HIR_FACT_AUDIT=1` path exercises this without
   changing emitted IR.
+
+
+### Canonical loop descriptor and accel CPU batch (PE-3) — 2026-12-24
+
+`src/hir/loop_descriptor.rs` builds one descriptor per uniquely named
+reactive transaction from the final HIR revision's fact layer. The
+descriptor carries the loop `FactId`, proven/defeated/unknown status, and a
+parity copy of the legacy `LoopShape`; it is keyed by stable `DefId` in the
+fact layer and mapped to the AST emitter by unique source name only at the
+consumer boundary.
+
+- **Parity control.** `LoopDescriptor::canonical_shape()` returns the shape
+  only when the loop fact is `Proven`, every settled field agrees with the
+  shape (counter, bound, direction, counter-only-writes, purity, swan song,
+  carried values), and the shape exists. Mismatch is a conservative
+  fallback and is reported as `loop-shape-parity-mismatch`, never silently
+  treated as proven.
+- **Consumers.** Countdown-loop eligibility and internal counted-loop
+  folding use the canonical descriptor whenever its fact and shape agree;
+  an explicit mismatch fails closed. Non-accel loops retain the legacy
+  `LoopShape` when the loop fact is `Defeated`/`Unknown` because the fact
+  still conservatively treats observable calls as potential effects, while
+  the accel CPU lane requires proven agreement and otherwise keeps the
+  single-item fallback. `LoopShape` remains the parity/lowering
+  representation until the remaining loop consumers migrate.
+- **Accel CPU batch.** The CPU wrapper resets the counter, loops to the
+  canonical bound, calls the single-item `@txn_<name>_cpu` body, stops on a
+  non-progressing body, clamps the counter to the bound on completion, and
+  performs one resident invalidation after the batch. GPU dispatch stays
+  one launch; lane-specific census obligations include `cpu` or `gpu`.
+- **Effects prerequisite.** Global array/field writes whose storage root is
+  a known state global are recorded as `MemoryAccess::Global`, not
+  `MemoryAccess::Unknown`; pointer dereferences and local/parameter storage
+  remain unknown. This keeps a loop with array-element writes and an
+  independent global bound provable while still defeating a real bound
+  write.

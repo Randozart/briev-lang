@@ -74,6 +74,16 @@ fn sum_obligation(records: &[SiteRecord], obligation: &str) -> u64 {
         .sum()
 }
 
+fn extract_function<'a>(ir: &'a str, name: &str) -> &'a str {
+    let needle = format!("define void @{name}(");
+    let start = ir
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing function {name}"));
+    let rest = &ir[start..];
+    let end = rest.find("\n}\n").expect("function end") + 3;
+    &rest[..end]
+}
+
 const GUARDED: &str = r#"
 let x: Int = 0;
 let j: Int = 0;
@@ -202,7 +212,7 @@ fn unguarded_control_has_no_guard_branch_records() {
 }
 
 #[test]
-fn accel_cpu_lane_reports_unconsumed_work_item_map() {
+fn accel_cpu_lane_consumes_loop_fact_and_batches_the_map() {
     let dir = scratch("accel");
     let src = root().join("benchmarks/nbody_newton_accel.bv");
     let out_dir = dir.join("accel-out");
@@ -218,28 +228,88 @@ fn accel_cpu_lane_reports_unconsumed_work_item_map() {
             .any(|record| record.kind == SiteKind::AccelGate),
         "accel wrapper must record its verdict/probe gate: {records:?}"
     );
-    assert!(
-        records
-            .iter()
-            .any(|record| record.kind == SiteKind::AccelInvalidate),
-        "accel CPU path must record resident invalidation: {records:?}"
+    let invalidates: u64 = records
+        .iter()
+        .filter(|record| record.kind == SiteKind::AccelInvalidate)
+        .map(|record| record.count)
+        .sum();
+    assert_eq!(
+        invalidates, 2,
+        "one resident invalidation per accel CPU lane: {records:?}"
     );
+
+    let gpu_claims: Vec<_> = records
+        .iter()
+        .filter(|record| record.obligation == "accel.work_item_map.gpu_dispatch")
+        .collect();
+    assert_eq!(gpu_claims.len(), 2, "two GPU dispatch claims");
+    assert!(gpu_claims.iter().all(|record| {
+        record.status == Status::Consumed
+            && record.fact.as_deref() == Some("accel.work_item_map")
+            && record.obligation.contains("gpu")
+    }));
+
+    let cpu_claims: Vec<_> = records
+        .iter()
+        .filter(|record| record.obligation == "accel.work_item_map.cpu_counted_loop")
+        .collect();
+    assert_eq!(cpu_claims.len(), 2, "two CPU counted-loop claims");
+    assert!(cpu_claims.iter().all(|record| {
+        record.status == Status::Consumed
+            && record
+                .fact
+                .as_deref()
+                .is_some_and(|fact| fact.starts_with("loop/callable/"))
+            && record.consumer.as_deref() == Some("llvm.accel_cpu_counted_batch")
+            && record.obligation.contains("cpu")
+    }));
     assert!(
-        records.iter().any(|record| {
-            record.status == Status::Consumed
-                && record.fact.as_deref() == Some("accel.work_item_map")
-                && record.obligation == "accel.work_item_map.gpu_dispatch"
+        !records.iter().any(|record| {
+            record.obligation == "accel.work_item_map.cpu_counted_loop"
+                && record.status == Status::ProvenUnconsumed
         }),
-        "GPU dispatch must record consumption of the work-item map fact: {records:?}"
+        "CPU work-item map must be consumed, not proven-unconsumed: {records:?}"
     );
-    assert!(
-        records.iter().any(|record| {
-            record.status == Status::ProvenUnconsumed
-                && record.fact.as_deref() == Some("accel.work_item_map")
-                && record.obligation == "accel.work_item_map.cpu_counted_loop"
-        }),
-        "CPU lane must record the unconsumed work-item-map fact: {records:?}"
-    );
+
+    let ll_path = out_dir.join("nbody_newton_accel.ll");
+    let ir = std::fs::read_to_string(&ll_path).expect("read emitted IR");
+    for name in ["init_bodies", "step_bodies"] {
+        let wrapper = extract_function(&ir, &format!("txn_{name}"));
+        let (_, after_gpu_label) = wrapper
+            .split_once("\naccel_gpu:\n")
+            .expect("wrapper must contain the GPU lane");
+        let (gpu_lane, cpu_part) = after_gpu_label
+            .split_once("\naccel_cpu:\n")
+            .expect("wrapper must contain the CPU lane");
+        let cpu_lane = cpu_part.split("\n}\n").next().expect("cpu lane body");
+        assert_eq!(
+            gpu_lane.matches("briev_accel_launch").count(),
+            1,
+            "GPU lane must dispatch once for {name}: {gpu_lane}"
+        );
+        assert!(
+            !gpu_lane.contains("accel_cpu.cond"),
+            "GPU claim must stay GPU-only for {name}: {gpu_lane}"
+        );
+        assert_eq!(
+            cpu_lane
+                .matches(&format!("call void @txn_{name}_cpu(ptr %state)"))
+                .count(),
+            1,
+            "CPU loop body must call the single-item body for {name}: {cpu_lane}"
+        );
+        assert!(
+            cpu_lane.contains("accel_cpu.cond:"),
+            "CPU lane must emit its counted loop for {name}: {cpu_lane}"
+        );
+        assert_eq!(
+            cpu_lane
+                .matches("call void @briev_accel_invalidate_resident()")
+                .count(),
+            1,
+            "CPU batch must invalidate once after the batch for {name}: {cpu_lane}"
+        );
+    }
 
     // Negative control: a non-accel build records no accel sites.
     let guarded_src = dir.join("guarded.bv");
@@ -258,6 +328,129 @@ fn accel_cpu_lane_reports_unconsumed_work_item_map() {
             .iter()
             .any(|record| matches!(record.kind, SiteKind::AccelGate | SiteKind::AccelInvalidate)),
         "non-accel program must not record accel sites: {control_records:?}"
+    );
+}
+
+#[test]
+fn countdown_eligibility_consumes_the_canonical_loop_fact() {
+    let dir = scratch("countdown-descriptor");
+    let src = dir.join("countdown.bv");
+    std::fs::write(
+        &src,
+        r#"let count: Int = 0;
+node tick [count < 10][count == 10] {
+    count = count + 1;
+    when count % 5 == 0 {
+        println!(count);
+    };
+    term;
+};
+"#,
+    )
+    .expect("write countdown fixture");
+    let out_dir = dir.join("out");
+    let jsonl = dir.join("countdown.jsonl");
+    let run = compile_fixture(&src, &out_dir, &census_env(&jsonl));
+    let stderr = String::from_utf8_lossy(&run.stderr).to_string();
+    assert!(run.status.success(), "countdown build failed:\n{stderr}");
+
+    let records = parse_records(&jsonl);
+    let claim = records
+        .iter()
+        .find(|record| record.obligation == "loop.countdown.eligibility")
+        .unwrap_or_else(|| panic!("missing countdown descriptor claim: {records:?}"));
+    assert_eq!(claim.status, Status::Consumed);
+    assert!(
+        claim
+            .fact
+            .as_deref()
+            .is_some_and(|fact| fact.starts_with("loop/callable/")),
+        "countdown must consume a canonical FactId: {claim:?}"
+    );
+    assert_eq!(
+        claim.consumer.as_deref(),
+        Some("llvm.countdown_eligibility")
+    );
+    assert!(
+        records.iter().any(|record| {
+            record.obligation == "loop.countdown" && record.source == SiteSource::Structural
+        }),
+        "positive floor: the countdown lowering itself must be observed: {records:?}"
+    );
+}
+
+#[test]
+fn defeated_loop_fact_keeps_single_item_accel_cpu_lane() {
+    let dir = scratch("accel-defeated");
+    let src = dir.join("fallback.bv");
+    std::fs::write(
+        &src,
+        r#"let bound: Int = 4;
+let i: Int = 0;
+let a: Int[8];
+
+async accel node fill [i < bound][i == bound] {
+    a[i] = i;
+    when i == 999 {
+        bound = bound + 1;
+    };
+    i = i + 1;
+    term;
+};
+
+async node done [i == bound][true] {
+    endprogram 0;
+};
+"#,
+    )
+    .expect("write defeated fallback fixture");
+    let out_dir = dir.join("out");
+    let jsonl = dir.join("accel-defeated.jsonl");
+    let run = compile_fixture(&src, &out_dir, &census_env(&jsonl));
+    let stderr = String::from_utf8_lossy(&run.stderr).to_string();
+    assert!(
+        run.status.success(),
+        "defeated accel build failed:\n{stderr}"
+    );
+
+    let records = parse_records(&jsonl);
+    let claim = records
+        .iter()
+        .find(|record| record.obligation == "accel.work_item_map.cpu_counted_loop")
+        .unwrap_or_else(|| panic!("missing CPU loop claim: {records:?}"));
+    assert_eq!(claim.status, Status::MissingFact);
+    assert!(
+        claim
+            .defeated_term
+            .as_deref()
+            .is_some_and(|term| term.contains("loop-bound-written")),
+        "defeated term must name the loop-bound write: {claim:?}"
+    );
+
+    let ir = std::fs::read_to_string(out_dir.join("fallback.ll")).expect("read fallback IR");
+    let wrapper = extract_function(&ir, "txn_fill");
+    let (_, after_gpu_label) = wrapper
+        .split_once("\naccel_gpu:\n")
+        .expect("GPU lane label");
+    let (gpu_lane, cpu_part) = after_gpu_label
+        .split_once("\naccel_cpu:\n")
+        .expect("CPU lane label");
+    let cpu_lane = cpu_part.split("\n}\n").next().expect("CPU body");
+    assert_eq!(
+        gpu_lane.matches("briev_accel_launch").count(),
+        1,
+        "GPU gate must not be weakened by a defeated loop fact: {gpu_lane}"
+    );
+    assert_eq!(
+        cpu_lane
+            .matches("call void @txn_fill_cpu(ptr %state)")
+            .count(),
+        1,
+        "defeated loop fact must keep the single-item CPU call: {cpu_lane}"
+    );
+    assert!(
+        !cpu_lane.contains("accel_cpu.cond:"),
+        "defeated loop fact must not emit a counted CPU loop: {cpu_lane}"
     );
 }
 

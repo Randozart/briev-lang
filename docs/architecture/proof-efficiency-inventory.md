@@ -1524,3 +1524,60 @@ than duplicating their logic.
 
 - **2026-12-24 (PE-0)** — Proof-deficit census instrumentation implemented: `src/proof_census.rs`, emitter hooks (guards, traps, region frames, accel lanes, dispatch/loop observations), read-only LLVM-IR scan, `BRIEV_PROOF_CENSUS`/`BRIEV_PROOF_CENSUS_OUT`, and tests `tests/proof_census.rs`. See the [PE-0 plan](../plans/2026-12-24-104435-proof-census-pe0.md).
 - **2026-12-24** — Initial canonical inventory (this document). Establishes the proof-family catalogue F1–F17, HIR fact-layer blueprint, proof-deficit census design, win catalogue, prior-art mapping, soundness rules, 2026-12-24 evidence snapshot, and machinery map. Seeded by the 2026-12-24 benchmark re-baseline and the `nbody_newton_accel` CPU-twin experiment.
+
+### 5.10 PE-3 first loop consumer — implementation record (2026-12-24)
+
+The canonical loop descriptor slice is in `src/hir/loop_descriptor.rs`.
+`build_loop_descriptors` runs once in the frontend over the final HIR
+revision's fact layer, and `AnalysisResults.loop_descriptors` carries the
+result to the LLVM backend.
+
+- **Descriptor identity and parity.** Each descriptor maps a uniquely named
+  reactive transaction to its `DefId`, canonical `FactId`, `Proven` /
+  `Defeated` / `Unknown` status, and a parity copy of `LoopShape`.
+  `LoopDescriptor::canonical_shape()` admits the shape only when the fact is
+  `Proven` and every settled field agrees: counter, bound, direction,
+  counter-only-writes, purity, swan song, and carried values. A mismatch is
+  reported as `loop-shape-parity-mismatch` and falls back conservatively.
+- **Consumers.** Countdown-loop eligibility, multi-node internal counted-loop
+  folding, and the accel CPU lane use the same descriptor whenever its fact
+  and shape agree; an explicit mismatch fails closed. Non-accel loops retain
+  `LoopShape` when the fact is `Defeated`/`Unknown` (the fact treats
+  observable calls conservatively), while the accel CPU lane requires proven
+  agreement. Countdown consumption is recorded only when the canonical
+  descriptor supplied the shape, using `loop.countdown.eligibility` with the
+  canonical `FactId`; the accel CPU loop records
+  `accel.work_item_map.cpu_counted_loop` as `consumed` with
+  `llvm.accel_cpu_counted_batch`.
+- **Accel CPU batch.** A proven increasing descriptor with a resolvable bound
+  makes `@txn_<name>` reset the work-item counter to zero, iterate while the
+  counter is below the bound, call the single-item `@txn_<name>_cpu` body,
+  stop if the body does not advance the counter, clamp the counter to the
+  bound on completion (without clamping a stalled body), and invalidate the
+  resident working set once after the batch. The counter uses its native storage width with sign/zero extension
+  at the i64 comparison boundary; no reassociation flag is added. GPU
+  dispatch is unchanged and still performs one launch. A
+  `Defeated`/`Unknown` descriptor, a parity mismatch, or a non-increasing
+  descriptor keeps the historical one-call CPU lane and records the typed
+  defeat reason as `missing_fact`.
+- **Effects prerequisite.** The fact layer now records a field/index write
+  whose storage root is a known state global as `MemoryAccess::Global`
+  instead of `MemoryAccess::Unknown`; pointer dereferences and local or
+  parameter storage remain unknown. This lets an accel body with disjoint
+  array-element writes and an independent global bound prove its loop fact,
+  while a real write to the bound still produces `LoopBoundWritten`.
+- **Evidence (2026-12-24).** Descriptor unit tests cover proven/parity,
+  defeated unknown-effect, forced shape mismatch, missing-record
+  `Unknown`, and global-array writes with a bound-write control. The proof
+  census integration tests show the nbody accel CPU claims as `consumed`
+  with `loop/callable/...@r...` tokens and the GPU claims as `consumed` with
+  GPU-only obligations; a defeated-loop fixture keeps the single-item CPU
+  call and records `missing_fact: loop-bound-written/...`. Native equality
+  between `nbody_newton_accel.bv` and the identical source without `accel`
+  matched at `(BOUND, BODYCOUNT)` = `(0,0)`, `(0,7)`, `(1,1)`, `(3,5)`,
+  `(4,7)`, `(5,16)`, and `(50,16)`.
+- **Limits.** This slice covers the counter/bound/direction/carried/effect
+  facts needed by countdown and accel CPU batching. Full header/latch/stride/
+  reduction/SLP/tail/coalescing fields and the GPU work-item path remain on
+  their existing producers; `LoopShape` stays as the parity control until
+  those consumers migrate.
