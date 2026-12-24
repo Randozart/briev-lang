@@ -1,0 +1,87 @@
+// Regression: grouped string `match` arms dispatch from runtime state in RBV,
+// and a transaction can iterate a list returned directly by a function.
+struct Choice {
+    label: String;
+    value: Int;
+};
+
+let kindA: String = "inspect,repair,replay";
+let kindB: String = "inspect,repair,5,replay";
+let kindSingle: String = "repair";
+let kindFallback: String = "unlisted";
+let phase: Int = 0;
+let ready: Bool = false;
+let matchA: Int = -1;
+let matchB: Int = -1;
+let matchSingle: Int = -1;
+let matchFallback: Int = -1;
+let reactiveSum: Int = -1;
+let reactiveText: String = "";
+
+defn classify(kind: String) -> Int {
+    term match kind {
+        "inspect,repair,replay" | "inspect,repair,5,replay" => 3,
+        "inspect" | "repair" => 1,
+        _ => 0,
+    };
+};
+
+defn searchableBlocks(round: Int) -> List<Choice> {
+    let items: List<Choice> = [];
+    items <- Choice { label: "alpha", value: 1 };
+    items <- Choice { label: "beta", value: 2 };
+    when round == 1 {
+        items <- Choice { label: "gamma", value: 4 };
+    };
+    term items;
+};
+
+txn initial [phase == 0 && !ready][ready && phase == 0] {
+    matchA = classify(kindA);
+    matchB = classify(kindB);
+    matchSingle = classify(kindSingle);
+    matchFallback = classify(kindFallback);
+    let total: Int = 0;
+    let labels: String = "";
+    foreach choice in searchableBlocks(phase) {
+        total = total + choice.value;
+        labels = labels + choice.label;
+    };
+    reactiveSum = total;
+    reactiveText = labels;
+    ready = true;
+    term;
+};
+
+txn rotate [ready && phase == 0][phase == 1] {
+    phase = 1;
+    kindA = "unlisted";
+    kindB = "repair";
+    kindSingle = "inspect,repair,replay";
+    kindFallback = "inspect,repair,5,replay";
+    matchA = classify(kindA);
+    matchB = classify(kindB);
+    matchSingle = classify(kindSingle);
+    matchFallback = classify(kindFallback);
+    let total: Int = 0;
+    let labels: String = "";
+    foreach choice in searchableBlocks(phase) {
+        total = total + choice.value;
+        labels = labels + choice.label;
+    };
+    reactiveSum = total;
+    reactiveText = labels;
+    term;
+};
+
+<view>
+<main b-window:load="initial">
+<button id="advance" b-trigger:click="rotate">Advance</button>
+<span id="match-a" b-text="matchA"></span>
+<span id="match-b" b-text="matchB"></span>
+<span id="match-single" b-text="matchSingle"></span>
+<span id="match-fallback" b-text="matchFallback"></span>
+<span id="reactive-sum" b-text="reactiveSum"></span>
+<span id="reactive-text" b-text="reactiveText"></span>
+</main>
+</view>
