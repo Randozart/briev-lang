@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-24T12:41:37+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "active"
 baseline_commit: "34d11132bdeb16c78791cba1a877996bd52388b4"
 supersedes: []
 superseded_by: []
@@ -237,7 +237,18 @@ Do not claim a full green run if a formerly hanging suite was only skipped. If a
 
 Record actual outcomes, affected contracts/docs, commits, before/after measurements, and evidence links as work completes. If a package changes the published language semantics, update the specification in the same commit series.
 
+## Results and evidence (interim)
+
+- **C0/C1 — done, commit `483b92498` (`Fix interpreter scaling for list-heavy test suites`).** The >50-minute stall was interpreter execution, not compile time: `tests/academy-store.bv` compiled in roughly 2–3 seconds, then repeated owned-`Vec` and binding-map clones dominated the reference interpreter. Product/Sum payloads now use copy-on-write `Rc<Vec<Value>>`; indexed field/reflection paths borrow live places; call frames and closure capture are dependency-scoped; pattern arms stop cloning the full binding map. Verification: `cargo test --release --lib interpreter::` 205 passed (2 ignored), `interpreter_indexed_product` + `unit_test_blocks` 12/12, `cargo check --release --all-targets`, `cargo fmt --check`, and `git diff --check` passed. A 1,000-row/100-round scan completed in 0.222 s after timing out at 20 s on the old binary; a 414-row migration-like scan completed in 0.290 s after timing out at 15 s. Under a temporary diagnostic build with only the unfinished division-proof check bypassed, the full `tests/academy-store.bv` suite passed 5/5 in 51.570 s at ~413 MiB RSS; no bypass was committed.
+- **C2 — done, commit `54f1a7b71` (`Add AssemBLOCK compiler upgrade gate`).** Added `scripts/verify_compiler_upgrade.py`, guides/tests (8/8 controls), honest passed/failed/unavailable reporting, and clean `git archive` baselines. End-to-end with the validated Dec 22 compiler against unchanged AssemBLOCK `75fcd13`: check passed in 138.0 s, build passed in 617.3 s, and full Chromium smoke passed in 428.6 s. The current candidate compiler still rejects unchanged AssemBLOCK because the separate integer-division proof migration is unfinished; promotion remains blocked until that migration lands or the false positive is fixed.
+- **C3 — done, commit `094cda70a` (`Fix b-each iterable case and reject invalid loops`).** Preserves iterable identifier case while matching directive names case-insensitively; unresolved/non-iterable iterables now raise `SRBV009`/`SRBV012` instead of silently rendering empty. Verification: 4,588 library tests passed, 12/12 `b_each_` tests passed, `rbv_camel_iterable_each` passed with bundled/split and Playwright browser assertions, and spec/iterable architecture docs were updated.
+- **C4 — substantially done, closure in progress.** `60d0fc396` fixed item-scoped `b-class`/`b-show` comparison/conjunction/negation defects (`view_compiler::tests` 58/58, `web_generator::tests` 37/37, new Chromium regression and #303–#305 regression passed, quick gate passed). Re-probes confirmed #327, #331, #333, string triggers, nested siblings, grouped string `match`, and reactive `foreach` were already fixed; `7395d292f` added a hosted-machine #332 regression passed in Chromium. Permanent closing regressions for grouped string `match` and reactive `foreach` are the remaining C4 work.
+- **CSS prerequisite — done, commit `9a56fb3d7` (`Wire imported CSS assets into RBV output`).** Discovered while starting AssemBLOCK R1: imported `.css` assets resolved but were dropped from emitted output. Imported CSS is now deduplicated by module origin, emitted before inline CSS, and covered for bundled/split builds.
+- **Integration:** compiler `main` contains the merged work above. `cargo fmt --check`, imported-stylesheet, `b_each_`, `rbv_css_import`, and `rbv_camel_iterable_each` focused integration checks passed after merging.
+- **Remaining:** C4 permanent closing regressions; C5 scoped reactive state design/implementation; division-proof migration/promotion gate and full AssemBLOCK `tests/academy-store.bv` run under the promoted compiler.
+
 ## Change history
 
 - 2026-12-24T12:41:37+01:00 — Plan created before implementation.
 - 2026-12-24T12:41:37+01:00 — Expanded into ordered compiler work packages C0–C5 with baselines, guardrails, acceptance tests, dependencies, and rollback criteria.
+- 2026-12-24 — Recorded interim results for C0–C4, CSS prerequisite, integration verification, and remaining C5/proof-migration work.
