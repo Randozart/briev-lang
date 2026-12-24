@@ -4428,6 +4428,9 @@ attributes #226 = {
     mustprogress nofree nosync nounwind noreturn memory(readwrite)
 }
 attributes #227 = { nounwind memory(readwrite) }
+attributes #228 = {
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
+}
 
 !0 = !{!"Briev"}
 !1 = !{!"Int", !0}
@@ -4467,70 +4470,76 @@ attributes #227 = { nounwind memory(readwrite) }
 !35 = !{!"Void", !0}
 !36 = !{!"X86_FP80", !0}
 !37 = distinct !{} ; StateAliasScope
-attributes #228 = {
+attributes #229 = {
     mustprogress  norecurse  nounwind
 }
-attributes #229 = { noinline
+attributes #230 = { noinline
     mustprogress  norecurse  nounwind
 }
-attributes #230 = {    nounwind willreturn  }
-attributes #231 = { noinline    nounwind willreturn  }
-attributes #232 = { mustprogress  norecurse  nounwind  }
-attributes #233 = { noinline mustprogress  norecurse  nounwind  }
-attributes #234 = {  norecurse  nounwind  }
-attributes #235 = { noinline  norecurse  nounwind  }
-attributes #236 = { nounwind }
-attributes #237 = { noinline nounwind }
-attributes #238 = {
+attributes #231 = {    nounwind willreturn  }
+attributes #232 = { noinline    nounwind willreturn  }
+attributes #233 = { mustprogress  norecurse  nounwind  }
+attributes #234 = { noinline mustprogress  norecurse  nounwind  }
+attributes #235 = {  norecurse  nounwind  }
+attributes #236 = { noinline  norecurse  nounwind  }
+attributes #237 = { nounwind }
+attributes #238 = { noinline nounwind }
+attributes #239 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #239 = { noinline
+attributes #240 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #240 = {
+attributes #241 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #241 = { noinline
+attributes #242 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #242 = {
+attributes #243 = {
      norecurse  nounwind
 }
-attributes #243 = { noinline
+attributes #244 = { noinline
      norecurse  nounwind
 }
-attributes #244 = {
+attributes #245 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #245 = { noinline
+attributes #246 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #246 = {
+attributes #247 = {
     mustprogress  norecurse  nounwind
 }
-attributes #247 = { noinline
+attributes #248 = { noinline
     mustprogress  norecurse  nounwind
 }
-attributes #248 = {
+attributes #249 = {
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #249 = { noinline
+attributes #250 = { noinline
     mustprogress  norecurse  nounwind willreturn
 }
-attributes #250 = {
+attributes #251 = {
     mustprogress   nounwind willreturn
 }
-attributes #251 = { noinline
+attributes #252 = { noinline
     mustprogress   nounwind willreturn
 }
-attributes #252 = {
+attributes #253 = {
     mustprogress   nounwind noreturn
 }
-attributes #253 = { noinline
+attributes #254 = { noinline
     mustprogress   nounwind noreturn
 }
-attributes #254 = { nounwind  }
-attributes #255 = { noinline nounwind  }
+attributes #255 = { nounwind  }
+attributes #256 = { noinline nounwind  }
+attributes #257 = {
+    mustprogress  norecurse  nounwind willreturn
+}
+attributes #258 = { noinline
+    mustprogress  norecurse  nounwind willreturn
+}
 @__briev_region_current = internal thread_local global ptr null
 @__briev_region_active = internal thread_local global ptr null
 @__briev_region_closed = internal thread_local global ptr null

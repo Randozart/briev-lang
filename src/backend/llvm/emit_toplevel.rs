@@ -30,6 +30,44 @@ fn peel_column_type(ty: &crate::ast::Type) -> Option<(String, Vec<crate::ast::Ty
     }
 }
 
+/// A loop-bound expression plus the emission facts needed to compare it
+/// against a counter without assuming a target word width. `llvm_ty` is None
+/// for an integer literal (its type is supplied by the comparison context);
+/// `unsigned` controls extension when a typed bound is widened.
+struct LoopBoundValue {
+    value: String,
+    llvm_ty: Option<String>,
+    unsigned: bool,
+}
+
+/// A source integer operand for loop arithmetic: its LLVM width and
+/// signedness (used to choose between `sext` and `zext`).
+struct LoopInt<'a> {
+    ty: &'a str,
+    unsigned: bool,
+}
+
+/// A counter store's target slot, value, and value width. Grouped so the
+/// store helper keeps a small parameter list.
+struct LoopCounterStore<'a> {
+    native_ty: &'a str,
+    value: &'a str,
+    value_ty: &'a str,
+}
+
+/// Shared state for the accel CPU counted-loop block emission. The fields are
+/// borrowed from the enclosing function so the three block emitters can stay
+/// small without repeating width resolution.
+struct AccelCpuLoopCtx<'a> {
+    name: &'a str,
+    cfidx: usize,
+    native_ty: &'a str,
+    unsigned: bool,
+    word_ty: &'a str,
+    bound: &'a str,
+    cptr: &'a str,
+}
+
 /// One array group of the probe output-equality gate (loop emission).
 struct ProbeArrayLoop<'a> {
     gi: usize,
@@ -6347,7 +6385,12 @@ impl LlvmBackend {
             ORIGIN,
             &key,
         );
-        if consumed { "#16" } else { "#8" }
+        if consumed {
+            self.used_argmem_read_attr = true;
+            "#16"
+        } else {
+            "#8"
+        }
     }
 
     /// 2026-09-09 (Family C, briev-native runtime): does this defn body DIRECTLY
@@ -8211,8 +8254,17 @@ impl LlvmBackend {
                     .field_types
                     .get(cfidx)
                     .cloned()
-                    .unwrap_or_else(|| "i64".to_string());
-                self.emit_loop_counter_store(out, &gp, &counter_ty, &work);
+                    .unwrap_or_else(|| self.ptr_int_ty());
+                let abi_ty = self.accel_work_abi_ty();
+                self.emit_loop_counter_store(
+                    out,
+                    &gp,
+                    LoopCounterStore {
+                        native_ty: &counter_ty,
+                        value: &work,
+                        value_ty: abi_ty,
+                    },
+                );
             }
             writeln!(out, "  ret void").ok();
         } // folded_to_cpu else
@@ -8295,17 +8347,23 @@ impl LlvmBackend {
         );
     }
 
-    /// Resolve the canonical loop bound into an i64 register or literal. The
-    /// descriptor shape is parity-gated against the typed fact before callers
-    /// reach this helper.
+    /// Resolve the canonical loop bound into a value plus its emission facts.
+    /// The descriptor shape is parity-gated against the typed fact before
+    /// callers reach this helper. A literal carries no type — the comparison
+    /// word supplies it. Field/init bounds carry their native LLVM width and
+    /// signedness so the caller can pick a common word without truncation.
     fn emit_loop_shape_bound(
         &mut self,
         out: &mut String,
         shape: &crate::analysis::loop_shape::LoopShape,
-    ) -> Option<String> {
+    ) -> Option<LoopBoundValue> {
         use crate::analysis::loop_shape::Bound;
         match &shape.bound {
-            Bound::Literal(n) => Some(n.to_string()),
+            Bound::Literal(n) => Some(LoopBoundValue {
+                value: n.to_string(),
+                llvm_ty: None,
+                unsigned: false,
+            }),
             Bound::Field(name) => {
                 let idx = *self.ctx.field_index_map.get(name)?;
                 Some(self.emit_loop_bound_field(out, idx))
@@ -8315,46 +8373,83 @@ impl LlvmBackend {
         }
     }
 
-    fn emit_named_loop_bound(&mut self, out: &mut String, name: &str) -> Option<String> {
+    fn emit_named_loop_bound(&mut self, out: &mut String, name: &str) -> Option<LoopBoundValue> {
         if let Some((_, Expr::Decimal(n))) = self.ctx.constants.get(name) {
-            return Some(n.to_string());
+            return Some(LoopBoundValue {
+                value: n.to_string(),
+                llvm_ty: None,
+                unsigned: false,
+            });
         }
         if let Some(&idx) = self.ctx.field_index_map.get(name) {
             return Some(self.emit_loop_bound_field(out, idx));
         }
-        if self.ctx.inits.contains_key(name) {
+        if let Some(init) = self.ctx.inits.get(name).cloned() {
+            let llvm_ty = protocol_llvm_type(&init.ty, self.ctx.type_universe.as_ref());
+            if super::int_width(&llvm_ty).is_none() {
+                return None;
+            }
             let reg = self.fun.next_reg_with_prefix("acb");
-            writeln!(out, "  {} = load i64, ptr @{}, align 8", reg, name).ok();
-            return Some(reg);
+            writeln!(out, "  {} = load {}, ptr @{}, align 8", reg, llvm_ty, name).ok();
+            self.fun.record_value_width(reg.clone(), llvm_ty.clone());
+            return Some(LoopBoundValue {
+                value: reg,
+                llvm_ty: Some(llvm_ty),
+                unsigned: self.is_protocol_member(&init.ty, "UInt"),
+            });
         }
         None
     }
 
-    fn emit_loop_bound_field(&mut self, out: &mut String, idx: usize) -> String {
+    fn emit_loop_bound_field(&mut self, out: &mut String, idx: usize) -> LoopBoundValue {
         let (raw, briev_ty) = self.emit_state_load_i64_by_idx(out, "  ", idx);
         let native_ty = self
             .ctx
             .field_types
             .get(idx)
             .cloned()
-            .unwrap_or_else(|| "i64".to_string());
-        let unsigned = self.is_protocol_member(&briev_ty, "UInt");
-        self.widen_loop_value(out, &raw, &native_ty, unsigned)
+            .unwrap_or_else(|| self.ptr_int_ty());
+        LoopBoundValue {
+            value: raw,
+            llvm_ty: Some(native_ty),
+            unsigned: self.is_protocol_member(&briev_ty, "UInt"),
+        }
     }
 
+    /// Choose a common comparison word for a loop counter and bound: the
+    /// widest of the target Int word and every typed operand, so a 32-bit
+    /// target never truncates an i64 field and x86-64 keeps its i64 compare.
+    fn loop_word_ty(&self, operand_tys: &[&str], extra: Option<&str>) -> String {
+        let mut bits = self.ctx.int_bits.max(1);
+        for ty in operand_tys.iter().copied().chain(extra) {
+            if let Some(width) = super::int_width(ty) {
+                bits = bits.max(width as u64);
+            }
+        }
+        format!("i{}", bits)
+    }
+
+    /// Widen `raw` from its native integer width to the common comparison
+    /// word. Callers pick a word at least as wide as every operand, so this
+    /// is always an extension, never a truncation.
     fn widen_loop_value(
         &mut self,
         out: &mut String,
         raw: &str,
-        native_ty: &str,
-        unsigned: bool,
+        from: &LoopInt<'_>,
+        target_ty: &str,
     ) -> String {
-        if native_ty == "i64" {
+        if from.ty == target_ty {
             return raw.to_string();
         }
         let wide = self.fun.next_reg_with_prefix("acv");
-        let op = if unsigned { "zext" } else { "sext" };
-        writeln!(out, "  {} = {} {} {} to i64", wide, op, native_ty, raw).ok();
+        let op = if from.unsigned { "zext" } else { "sext" };
+        writeln!(
+            out,
+            "  {} = {} {} {} to {}",
+            wide, op, from.ty, raw, target_ty
+        )
+        .ok();
         wide
     }
 
@@ -8362,22 +8457,59 @@ impl LlvmBackend {
         &mut self,
         out: &mut String,
         ptr: &str,
-        native_ty: &str,
-        value: &str,
+        store: LoopCounterStore<'_>,
     ) {
-        let align = self.align_of(native_ty);
-        if native_ty == "i64" {
-            writeln!(out, "  store i64 {}, ptr {}, align {}", value, ptr, align).ok();
+        let align = self.align_of(store.native_ty);
+        if store.native_ty == store.value_ty {
+            writeln!(
+                out,
+                "  store {} {}, ptr {}, align {}",
+                store.native_ty, store.value, ptr, align
+            )
+            .ok();
             return;
         }
         let narrowed = self.fun.next_reg_with_prefix("acs");
-        writeln!(out, "  {} = trunc i64 {} to {}", narrowed, value, native_ty).ok();
+        writeln!(
+            out,
+            "  {} = trunc {} {} to {}",
+            narrowed, store.value_ty, store.value, store.native_ty
+        )
+        .ok();
         writeln!(
             out,
             "  store {} {}, ptr {}, align {}",
-            native_ty, narrowed, ptr, align
+            store.native_ty, narrowed, ptr, align
         )
         .ok();
+    }
+
+    /// Fixed-width C ABI word for the accel runtime's work-item count. This
+    /// is deliberately not the target word: briev_accel_launch takes a C
+    /// `long long` on every triple.
+    fn accel_work_abi_ty(&self) -> &'static str {
+        "i64" // briev_accel_launch C ABI: work-item count is a 64-bit integer
+    }
+
+    /// Convert a typed bound to the accel runtime's fixed ABI word. Literals
+    /// remain contextual so the consuming call supplies the ABI type.
+    fn loop_value_to_work_abi(&mut self, out: &mut String, value: LoopBoundValue) -> String {
+        let Some(ty) = value.llvm_ty else {
+            return value.value;
+        };
+        let abi_ty = self.accel_work_abi_ty();
+        if ty == abi_ty {
+            return value.value;
+        }
+        let wide = self.fun.next_reg_with_prefix("acw");
+        let op = if value.unsigned { "zext" } else { "sext" };
+        writeln!(
+            out,
+            "  {} = {} {} {} to {}",
+            wide, op, ty, value.value, abi_ty
+        )
+        .ok();
+        wide
     }
 
     /// The batch calls the exact single-item body in increasing work-item
@@ -8388,14 +8520,14 @@ impl LlvmBackend {
         out: &mut String,
         name: &str,
         cfidx: usize,
-        bound: &str,
+        bound: &LoopBoundValue,
     ) {
         let native_ty = self
             .ctx
             .field_types
             .get(cfidx)
             .cloned()
-            .unwrap_or_else(|| "i64".to_string());
+            .unwrap_or_else(|| self.ptr_int_ty());
         let briev_ty = self
             .ctx
             .field_briev_types
@@ -8403,9 +8535,8 @@ impl LlvmBackend {
             .cloned()
             .unwrap_or_else(Type::int);
         let unsigned = self.is_protocol_member(&briev_ty, "UInt");
-        let cmp_op = if unsigned { "ult" } else { "slt" };
-        let progress_op = if unsigned { "ugt" } else { "sgt" };
-        let reached_op = if unsigned { "uge" } else { "sge" };
+        let word_ty = self.loop_word_ty(&[native_ty.as_str()], bound.llvm_ty.as_deref());
+        let bound_value = self.widen_loop_bound(out, bound, &word_ty);
         let cptr = self.emit_state_gep(out, "  ", "acp", "%state", cfidx);
         writeln!(
             out,
@@ -8416,15 +8547,58 @@ impl LlvmBackend {
         )
         .ok();
         writeln!(out, "  br label %accel_cpu.cond").ok();
+        let ctx = AccelCpuLoopCtx {
+            name,
+            cfidx,
+            native_ty: &native_ty,
+            unsigned,
+            word_ty: &word_ty,
+            bound: &bound_value,
+            cptr: &cptr,
+        };
+        let current = self.emit_accel_cpu_loop_cond(out, &ctx);
+        self.emit_accel_cpu_loop_body(out, &ctx, &current);
+        self.emit_accel_cpu_loop_done(out, &ctx);
+    }
+
+    fn widen_loop_bound(
+        &mut self,
+        out: &mut String,
+        bound: &LoopBoundValue,
+        word_ty: &str,
+    ) -> String {
+        let Some(bound_ty) = bound.llvm_ty.as_deref() else {
+            return bound.value.clone();
+        };
+        if bound_ty == word_ty {
+            return bound.value.clone();
+        }
+        let from = LoopInt {
+            ty: bound_ty,
+            unsigned: bound.unsigned,
+        };
+        self.widen_loop_value(out, &bound.value, &from, word_ty)
+    }
+
+    fn emit_accel_cpu_loop_cond(&mut self, out: &mut String, ctx: &AccelCpuLoopCtx<'_>) -> String {
         writeln!(out, "accel_cpu.cond:").ok();
         self.fun.invalidate_state_value_cache();
-        let (raw_current, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
-        let current = self.widen_loop_value(out, &raw_current, &native_ty, unsigned);
+        let (raw, _) = self.emit_state_load_i64_by_idx(out, "  ", ctx.cfidx);
+        let current = self.widen_loop_value(
+            out,
+            &raw,
+            &LoopInt {
+                ty: ctx.native_ty,
+                unsigned: ctx.unsigned,
+            },
+            ctx.word_ty,
+        );
         let cmp = self.fun.next_reg_with_prefix("acc");
+        let op = if ctx.unsigned { "ult" } else { "slt" };
         writeln!(
             out,
-            "  {} = icmp {} i64 {}, {}",
-            cmp, cmp_op, current, bound
+            "  {} = icmp {} {} {}, {}",
+            cmp, op, ctx.word_ty, current, ctx.bound
         )
         .ok();
         writeln!(
@@ -8433,16 +8607,34 @@ impl LlvmBackend {
             cmp
         )
         .ok();
+        current
+    }
+
+    fn emit_accel_cpu_loop_body(
+        &mut self,
+        out: &mut String,
+        ctx: &AccelCpuLoopCtx<'_>,
+        current: &str,
+    ) {
         writeln!(out, "accel_cpu.body:").ok();
-        writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
+        writeln!(out, "  call void @txn_{}_cpu(ptr %state)", ctx.name).ok();
         self.fun.invalidate_state_value_cache();
-        let (raw_next, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
-        let next = self.widen_loop_value(out, &raw_next, &native_ty, unsigned);
+        let (raw, _) = self.emit_state_load_i64_by_idx(out, "  ", ctx.cfidx);
+        let next = self.widen_loop_value(
+            out,
+            &raw,
+            &LoopInt {
+                ty: ctx.native_ty,
+                unsigned: ctx.unsigned,
+            },
+            ctx.word_ty,
+        );
         let progress = self.fun.next_reg_with_prefix("acg");
+        let op = if ctx.unsigned { "ugt" } else { "sgt" };
         writeln!(
             out,
-            "  {} = icmp {} i64 {}, {}",
-            progress, progress_op, next, current
+            "  {} = icmp {} {} {}, {}",
+            progress, op, ctx.word_ty, next, current
         )
         .ok();
         writeln!(
@@ -8451,15 +8643,27 @@ impl LlvmBackend {
             progress
         )
         .ok();
+    }
+
+    fn emit_accel_cpu_loop_done(&mut self, out: &mut String, ctx: &AccelCpuLoopCtx<'_>) {
         writeln!(out, "accel_cpu.done:").ok();
         self.fun.invalidate_state_value_cache();
-        let (raw_final, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
-        let final_counter = self.widen_loop_value(out, &raw_final, &native_ty, unsigned);
+        let (raw, _) = self.emit_state_load_i64_by_idx(out, "  ", ctx.cfidx);
+        let final_counter = self.widen_loop_value(
+            out,
+            &raw,
+            &LoopInt {
+                ty: ctx.native_ty,
+                unsigned: ctx.unsigned,
+            },
+            ctx.word_ty,
+        );
         let reached = self.fun.next_reg_with_prefix("acr");
+        let op = if ctx.unsigned { "uge" } else { "sge" };
         writeln!(
             out,
-            "  {} = icmp {} i64 {}, {}",
-            reached, reached_op, final_counter, bound
+            "  {} = icmp {} {} {}, {}",
+            reached, op, ctx.word_ty, final_counter, ctx.bound
         )
         .ok();
         writeln!(
@@ -8469,7 +8673,15 @@ impl LlvmBackend {
         )
         .ok();
         writeln!(out, "accel_cpu.complete:").ok();
-        self.emit_loop_counter_store(out, &cptr, &native_ty, bound);
+        self.emit_loop_counter_store(
+            out,
+            ctx.cptr,
+            LoopCounterStore {
+                native_ty: ctx.native_ty,
+                value: ctx.bound,
+                value_ty: ctx.word_ty,
+            },
+        );
         writeln!(out, "  br label %accel_cpu.after").ok();
         writeln!(out, "accel_cpu.after:").ok();
     }
@@ -8508,36 +8720,34 @@ impl LlvmBackend {
     /// shape at analysis time).
     fn emit_work_item_count(&mut self, out: &mut String, name: &str) -> String {
         self.fun.invalidate_state_value_cache();
-        let entry = &self.accel_entries[name];
-        match &entry.shape.count_expr {
-            Some(Expr::Decimal(n)) => n.to_string(),
-            Some(Expr::Identifier(f)) => {
-                if let Some(&fidx) = self.ctx.field_index_map.get(f) {
-                    return self.emit_loop_bound_field(out, fidx);
-                }
-                // 2026-08-31: a CONST bound is not a state field — inline its
-                // literal value so the dispatch isn't silently 0 workgroups.
-                if let Some((_, Expr::Decimal(n))) = self.ctx.constants.get(f) {
-                    return n.to_string();
-                }
-                if self.ctx.inits.contains_key(f) {
-                    let reg = self.fun.next_reg_with_prefix("acb");
-                    writeln!(out, "  {} = load i64, ptr @{}, align 8", reg, f).ok();
-                    return reg;
-                }
-                "0".to_string()
-            }
-            Some(expr) => {
-                // 2026-08-31: a literal-valued const EXPRESSION (`const N:
-                // Int = 64 * 64;` folded by the typechecker to a Decimal)
-                // arrives here pre-folded; anything else is 0.
-                if let Expr::Decimal(n) = expr {
-                    n.to_string()
-                } else {
-                    "0".to_string()
-                }
-            }
-            _ => "0".to_string(),
+        let value = self.emit_work_item_count_value(out, name);
+        self.loop_value_to_work_abi(out, value)
+    }
+
+    fn emit_work_item_count_value(&mut self, out: &mut String, name: &str) -> LoopBoundValue {
+        let zero = || LoopBoundValue {
+            value: "0".to_string(),
+            llvm_ty: None,
+            unsigned: false,
+        };
+        let count_expr = self
+            .accel_entries
+            .get(name)
+            .and_then(|entry| entry.shape.count_expr.clone());
+        match count_expr {
+            Some(Expr::Decimal(n)) => LoopBoundValue {
+                value: n.to_string(),
+                llvm_ty: None,
+                unsigned: false,
+            },
+            // A state field, a compile-time constant, or an init global all
+            // share one typed resolver; the dispatch reads it in typed form
+            // and converts only where the C ABI requires the fixed word.
+            Some(Expr::Identifier(f)) => self.emit_named_loop_bound(out, &f).unwrap_or_else(zero),
+            // 2026-08-31: a literal-valued const EXPRESSION (`const N:
+            // Int = 64 * 64;` folded by the typechecker to a Decimal)
+            // arrives here pre-folded; anything else is 0.
+            _ => zero(),
         }
     }
 
@@ -8574,7 +8784,7 @@ impl LlvmBackend {
             .field_types
             .get(cfidx)
             .cloned()
-            .unwrap_or_else(|| "i64".to_string());
+            .unwrap_or_else(|| self.ptr_int_ty());
         let counter_briev = self
             .ctx
             .field_briev_types
@@ -8601,11 +8811,20 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "  br label %pc.cond").ok();
         writeln!(out, "pc.cond:").ok();
+        let abi_ty = self.accel_work_abi_ty();
         let (raw_ic, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
-        let ic = self.widen_loop_value(out, &raw_ic, &counter_ty, counter_unsigned);
+        let ic = self.widen_loop_value(
+            out,
+            &raw_ic,
+            &LoopInt {
+                ty: &counter_ty,
+                unsigned: counter_unsigned,
+            },
+            abi_ty,
+        );
         let n = self.emit_work_item_count(out, name);
         let cmp = self.fun.next_reg_with_prefix("pcc");
-        writeln!(out, "  {} = icmp {} i64 {}, {}", cmp, cmp_op, ic, n).ok();
+        writeln!(out, "  {} = icmp {} {} {}, {}", cmp, cmp_op, abi_ty, ic, n).ok();
         writeln!(out, "  br i1 {}, label %pc.body, label %pc.done", cmp).ok();
         writeln!(out, "pc.body:").ok();
         writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
@@ -8640,7 +8859,16 @@ impl LlvmBackend {
             idx, ng
         )
         .ok();
-        self.emit_loop_counter_store(out, &cg2, &counter_ty, &ng);
+        let abi_ty = self.accel_work_abi_ty();
+        self.emit_loop_counter_store(
+            out,
+            &cg2,
+            LoopCounterStore {
+                native_ty: &counter_ty,
+                value: &ng,
+                value_ty: abi_ty,
+            },
+        );
         writeln!(out, "  ret void").ok();
         writeln!(out, "}}").ok();
 

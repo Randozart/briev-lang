@@ -87,6 +87,9 @@ QUICK_INTEGRATIONS = (
     # the header arithmetic it replaces.
     "projections",
     "proof_census",
+    # 2026-12-24 (PE-2): linked-assembly + interpreter parity for the
+    # effect-summary consumers (read-only attr and state-load reuse).
+    "pe2_effect_consumer",
     # 2026-12-11: layout-arithmetic ratchet (ceiling + stale-record + exemption audit).
     "layout_arithmetic_census",
     # 2026-12-12: the run register's writer and its markdown contract.

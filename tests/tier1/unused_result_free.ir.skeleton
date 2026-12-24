@@ -4461,6 +4461,9 @@ attributes #228 = {
     mustprogress nofree nosync nounwind noreturn memory(readwrite)
 }
 attributes #229 = { nounwind memory(readwrite) }
+attributes #230 = {
+    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)
+}
 
 !0 = !{!"Briev"}
 !1 = !{!"Int", !0}

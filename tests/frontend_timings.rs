@@ -264,6 +264,8 @@ fn check_codegen_report(off: &str, on: &str) {
             "overwrite",
             "escapes",
             "releases",
+            "facts",
+            "loop-descriptors",
             "destinations",
             "parallel",
             "tail",

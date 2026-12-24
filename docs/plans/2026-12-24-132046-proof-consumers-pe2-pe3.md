@@ -225,3 +225,55 @@ is attributable.
 - **Docs/contracts:** update `docs/architecture/backend-contracts.md` and
   `docs/architecture/proof-efficiency-inventory.md` in the same commit as
   the implementation.
+
+## Final integration and gate evidence — 2026-12-24T17:51:44+01:00 (Europe/Amsterdam)
+
+- Merged PE-3 (`fe3a463e0`) and PE-2 (`fac0ece66`) into `main`; final merge commits
+  are `a5feaf765` and `5716a55a1`. The two follow-up fixes in this section are
+  recorded on `main` after those merges.
+- **#16 emission is demand-driven.** `LlvmBackend::used_argmem_read_attr` is set
+  only when `proven_readonly_defn_attr` actually selects `#16`; the group is
+  emitted only then. Modules with no proven read-only defn keep their historical
+  attribute numbering. Fixtures that do select `#16` (pure stdlib helpers such
+  as `str_len_bytes`, `when_raw`, `float_bits`, `int_digit_count`, and the
+  fixture-local `idPtr`/`narrow`/`wide`) were inspected and are acyclic,
+  non-trapping, and read-only; their 21 `.ir.skeleton` pins were refreshed.
+- **Recursion guard regression fixed in the test.** `daily_use_smoke`'s
+  `group_lines` scanner stopped only on a bare `}` and swallowed the following
+  one-line attribute group, so `#16`'s `willreturn` looked like `#15`'s. It now
+  stops at any line ending in `}`, and `loop2` remains on `#15`.
+- **Gate wiring.** `pe2_effect_consumer` was added to `QUICK_INTEGRATIONS`.
+  `frontend_timings` now names the PE-1/PE-3 analysis stages `facts` and
+  `loop-descriptors` (22 → 24 fields).
+- **Width-literal ratchet.** The PE-3 accel CPU batch derived its comparison
+  word from the target and operand widths instead of hardcoding `i64`; the
+  C-ABI work-count conversion is explicitly named and documented. The
+  `emit_toplevel.rs` budget was lowered 294 → 288. Compiling
+  `benchmarks/nbody_newton_accel.bv --llvm` before and after the refactor
+  produced byte-identical IR.
+- **Focused tests.** `pe2_effect_consumer` 2/2, `proof_census` 9/9,
+  `ir_skeleton` 3/3, `frontend_timings` 3/3, `width_literal_ratchet` 3/3,
+  `accel_cpu` 2/2, `gate_census` 2/2.
+- **Gates.** `bash scripts/gate.sh quick` passed 4962/4962 tests (manifest
+  `target/gate-results/20261224T163416Z-f748c4973941/manifest.json`).
+  `bash scripts/gate.sh full` passed 5707/5707 tests with 24 skipped across
+  247 binaries (workspace nextest run `81e1bc1b-9308-4732-8907-1327b6b87e79`).
+- **Historical failed quick run.** `target/gate-results/20261224T153407Z-f115c0c5dc3a/`
+  records the pre-fix run (4864/4960) whose two failures are fixed above; it is
+  preserved in `benchmarks/RUNS.md` as run history.
+
+## Final helper refactor gate record — 2026-12-24T18:19:34+01:00 (Europe/Amsterdam)
+
+- The accel CPU counted-loop block emission was split into
+  `emit_accel_cpu_loop_cond`, `emit_accel_cpu_loop_body`, and
+  `emit_accel_cpu_loop_done` so `emit_accel_cpu_counted_loop` stays under the
+  100-line function budget. `praetor validate --warn --target
+  src/backend/llvm` reports no new finding for the refactored helpers.
+- Pre/post refactor `benchmarks/nbody_newton_accel.bv --llvm` is byte-identical
+  on x86-64; the two accel CPU unit tests still pass.
+- Final gates, after the refactor:
+  - `bash scripts/gate.sh quick`: 4962/4962 passed, manifest
+    `target/gate-results/20261224T170021Z-4998a30f4a19/manifest.json`.
+  - `bash scripts/gate.sh full`: 5707/5707 passed, 24 skipped across 247
+    binaries (workspace nextest run
+    `5bdb84cc-32a6-4701-9181-48346f7f7067`).

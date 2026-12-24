@@ -158,3 +158,7 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-24T15:08:24+01:00 | ea8b2a9f1-dirty | gate:quick | pass | 4939/4939 tests, runner=nextest | target/gate-results/20261224T140321Z-73e5d0547a43/manifest.json |
 | 2026-12-24T15:09:30+01:00 | ea8b2a9f1-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
 | 2026-12-24T15:24:56+01:00 | 34d11132b-dirty | gate:quick | pass | 4921/4921 tests, runner=nextest | target/gate-results/20261224T142007Z-00c36ccb8e5b/manifest.json |
+| 2026-12-24T16:38:31+01:00 | 5716a55a1 | gate:quick | fail | 4864/4960 tests, runner=nextest | target/gate-results/20261224T153407Z-f115c0c5dc3a/manifest.json |
+| 2026-12-24T16:54:13+01:00 | 5716a55a1-dirty | gate:quick | pass | 4962/4962 tests, runner=nextest | target/gate-results/20261224T154910Z-d6b1c380bbcc/manifest.json |
+| 2026-12-24T17:38:40+01:00 | 5716a55a1-dirty | gate:quick | pass | 4962/4962 tests, runner=nextest | target/gate-results/20261224T163416Z-f748c4973941/manifest.json |
+| 2026-12-24T18:05:05+01:00 | 5716a55a1-dirty | gate:quick | pass | 4962/4962 tests, runner=nextest | target/gate-results/20261224T170021Z-4998a30f4a19/manifest.json |

@@ -2024,6 +2024,10 @@ pub struct LlvmBackend {
     /// True when at least one SPIR-V kernel blob was embedded → link
     /// briev_accel_rt.c.
     pub(crate) has_accel_kernels: bool,
+    /// PE-2: emit the read-only `#16` attribute group only when a definition
+    /// actually selected it, so untouched modules keep their historical
+    /// attribute numbering (IR skeleton pins) and carry no dead group.
+    pub(crate) used_argmem_read_attr: bool,
 
     // ── Arena Allocator (cross-function) ────────────────────
     // 2026-07-19: Arena system field indices in %State. Set during generate(),
@@ -2213,6 +2217,7 @@ impl LlvmBackend {
             loop_descriptors: HashMap::new(),
             accel_kernel_idx: HashMap::new(),
             has_accel_kernels: false,
+            used_argmem_read_attr: false,
             trg_unresolved_action: TrgUnresolvedAction::Warn,
             arena_ptr_idx: None,
             arena_end_idx: None,
@@ -7592,13 +7597,17 @@ impl LlvmBackend {
         // settled HIR EffectSummary proves no writes, observable/unknown
         // effects, may-escape, or non-argument reads. Existing #8/#13/#15
         // groups remain unchanged and are the conservative fallback.
-        writeln!(out, "attributes #16 = {{").ok();
-        writeln!(
-            out,
-            "    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)"
-        )
-        .ok();
-        writeln!(out, "}}").ok();
+        // Emitted only when selected so unused modules preserve their
+        // historical attribute numbering and IR skeleton pins.
+        if self.used_argmem_read_attr {
+            writeln!(out, "attributes #16 = {{").ok();
+            writeln!(
+                out,
+                "    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)"
+            )
+            .ok();
+            writeln!(out, "}}").ok();
+        }
         // Range metadata
         if !range_meta.is_empty() {
             writeln!(out).ok();

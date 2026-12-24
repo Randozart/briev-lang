@@ -699,7 +699,12 @@ fn divergent_cycle_defns_lack_willreturn() {
         let mut body = String::new();
         for line in ll.lines().skip(start) {
             body.push_str(line);
-            if line.trim_end() == "}" {
+            // One-line groups (`attributes #15 = { ... }`) close on their
+            // own line; multi-line groups close on a bare `}`. Checking only
+            // for the bare brace let a one-line group swallow the following
+            // group's body, so an unrelated `willreturn` appeared to belong
+            // to the recursion-cycle defn.
+            if line.trim_end().ends_with('}') {
                 break;
             }
         }
