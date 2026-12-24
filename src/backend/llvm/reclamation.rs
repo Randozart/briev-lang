@@ -5,6 +5,7 @@
 //! 2026-11-04: unknown callables suspend inheritance. Explicit free/realloc
 //! update private records, preserving borrowed storage and allocator ABI.
 use crate::analysis::reclamation::ReclamationPlan;
+use crate::hir::allocation_lifetime::AllocationLifetimePlan;
 use crate::hir::reclamation::RegionFrameFacts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -14,11 +15,12 @@ pub(super) fn lower(
     plan: &ReclamationPlan,
     iteration_lowered: &BTreeSet<String>,
 ) -> String {
-    lower_with_frames(
+    lower_with_frames_and_allocations(
         module,
         plan,
         iteration_lowered,
         &RegionFrameFacts::default(),
+        &AllocationLifetimePlan::default(),
     )
 }
 
@@ -27,6 +29,37 @@ pub(super) fn lower_with_frames(
     plan: &ReclamationPlan,
     iteration_lowered: &BTreeSet<String>,
     frames: &RegionFrameFacts,
+) -> String {
+    lower_with_frames_and_allocations(
+        module,
+        plan,
+        iteration_lowered,
+        frames,
+        &AllocationLifetimePlan::default(),
+    )
+}
+
+pub(super) fn lower_with_allocations(
+    module: String,
+    plan: &ReclamationPlan,
+    iteration_lowered: &BTreeSet<String>,
+    allocation_lifetimes: &AllocationLifetimePlan,
+) -> String {
+    lower_with_frames_and_allocations(
+        module,
+        plan,
+        iteration_lowered,
+        &RegionFrameFacts::default(),
+        allocation_lifetimes,
+    )
+}
+
+pub(super) fn lower_with_frames_and_allocations(
+    module: String,
+    plan: &ReclamationPlan,
+    iteration_lowered: &BTreeSet<String>,
+    frames: &RegionFrameFacts,
+    allocation_lifetimes: &AllocationLifetimePlan,
 ) -> String {
     // 2026-12-06: entry exports are meaningful only when frames can exist, but
     // the calls still need the runtime appended, so the gate must run whenever
@@ -42,7 +75,7 @@ pub(super) fn lower_with_frames(
         || module.contains("musttail ")
         || (!has_heap_calls(&module) && !exports_declared)
     {
-        return module;
+        return strip_alloc_site_markers(module);
     }
     let groups = EffectGroups::build(&module);
     let mut lowering = ModuleLowering {
@@ -50,6 +83,7 @@ pub(super) fn lower_with_frames(
         groups: &groups,
         iteration_lowered,
         frames,
+        explicit_free_sites: allocation_lifetimes.sites(),
         output: String::with_capacity(module.len()),
         mode: None,
         entry: false,
@@ -66,7 +100,7 @@ pub(super) fn lower_with_frames(
             continue;
         }
         let Some(header) = definition_header(line, &mut lines) else {
-            return module;
+            return strip_alloc_site_markers(module);
         };
         lowering.definition(&header);
     }
@@ -77,7 +111,7 @@ pub(super) fn lower_with_frames(
     {
         writeln!(lowering.output, "{line}").ok();
     }
-    lowering.output
+    strip_alloc_site_markers(lowering.output)
 }
 
 /// Signatures, including dynamic-dispatch thunks, may span multiple lines.
@@ -135,6 +169,7 @@ struct ModuleLowering<'a> {
     /// An iteration region outside this set is handled as an ordinary region
     /// (never an unscoped frame).
     iteration_lowered: &'a BTreeSet<String>,
+    explicit_free_sites: &'a BTreeSet<u32>,
     output: String,
     mode: Option<Mode>,
     entry: bool,
@@ -208,7 +243,7 @@ impl ModuleLowering<'_> {
             }
         }
         let line = if self.mode.is_some() {
-            rewrite_allocator_call(line)
+            rewrite_allocator_call_for(line, self.explicit_free_sites)
         } else {
             line.to_string()
         };
@@ -732,7 +767,22 @@ fn owned_call(line: &str) -> Option<(&str, &str, &str)> {
     ))
 }
 
-fn rewrite_allocator_call(line: &str) -> String {
+fn rewrite_allocator_call_for(line: &str, explicit_free_sites: &BTreeSet<u32>) -> String {
+    if let Some(site) = alloc_site_marker(line) {
+        let unmarked = strip_alloc_site_marker(line);
+        if explicit_free_sites.contains(&site) {
+            // The frontend proved every path explicitly frees this allocation.
+            // Leave the allocation plain `malloc`; its `Free#` still lowers to
+            // `__briev_region_free`, which falls through to `free` with no
+            // adoption record present.
+            return unmarked;
+        }
+        return rewrite_allocator_call_text(&unmarked);
+    }
+    rewrite_allocator_call_text(line)
+}
+
+fn rewrite_allocator_call_text(line: &str) -> String {
     // The encoding provider allocates outside this module. Adopt its owned
     // result at the ABI boundary, after the call and before any possible use.
     if let Some((indent, register, instruction)) = owned_call(line) {
@@ -745,6 +795,45 @@ fn rewrite_allocator_call(line: &str) -> String {
             format!("{}@__briev_region_{}(", &captures[1], &captures[2])
         })
         .into_owned()
+}
+
+fn alloc_site_marker(line: &str) -> Option<u32> {
+    if !allocator_pattern()
+        .captures(line)
+        .is_some_and(|captures| &captures[2] == "malloc")
+    {
+        return None;
+    }
+    let (_, tail) = line.rsplit_once("; briev.alloc_site=")?;
+    tail.split_whitespace().next()?.parse().ok()
+}
+
+fn strip_alloc_site_marker(line: &str) -> String {
+    match line.rfind(" ; briev.alloc_site=") {
+        Some(index) => line[..index].to_string(),
+        None => line.to_string(),
+    }
+}
+
+fn strip_alloc_site_markers(module: String) -> String {
+    if !module.contains("; briev.alloc_site=") {
+        return module;
+    }
+    let mut out = String::with_capacity(module.len());
+    for (index, line) in module.lines().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if alloc_site_marker(line).is_some() {
+            out.push_str(&strip_alloc_site_marker(line));
+        } else {
+            out.push_str(line);
+        }
+    }
+    if module.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {

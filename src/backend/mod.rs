@@ -36,6 +36,10 @@ use std::collections::HashMap;
 pub struct AnalysisResults {
     pub(crate) overwrite_loops: crate::analysis::reclamation::overwrite_loop::Plan,
     pub reclamation: crate::analysis::reclamation::ReclamationPlan,
+    /// PE-4: heap allocation sites proven explicitly reclaimed on every
+    /// normal path. Consumed by LLVM allocation emission to omit the
+    /// per-allocation adoption record without removing the source `Free#`.
+    pub allocation_lifetimes: crate::hir::allocation_lifetime::AllocationLifetimePlan,
     /// HIR tuple allocations proven unreachable from every frame-exit and
     /// external root. Consumed by LLVM tuple materialization; empty means the
     /// conservative heap path for every tuple.
@@ -916,6 +920,7 @@ fn analyze_program_with_prepared_hir(
         crate::hir::owned_storage::insert_releases(&mut hir, &escapes)
     };
     timings.finish("releases");
+    let allocation_lifetimes = crate::hir::allocation_lifetime::analyze(&hir);
     let hir_fact_layer =
         crate::hir::build_fact_layer_with_universe(&hir, fact_context, type_universe);
     timings.finish("facts");
@@ -940,6 +945,7 @@ fn analyze_program_with_prepared_hir(
     let result = AnalysisResults {
         overwrite_loops,
         reclamation,
+        allocation_lifetimes,
         tuple_placements,
         region_frames,
         static_returns,

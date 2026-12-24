@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//! PE-4: explicit-free allocation sites omit only the adoption record; the
+//! conditional, escaping, and linked-list controls keep the proof honest.
+
+use std::path::Path;
+use std::process::Command;
+
+fn compile_ir(source: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe.bv");
+    std::fs::write(&path, source).unwrap();
+    let out = dir.path().join("out");
+    let result = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args(["build", "--llvm", "--out"])
+        .arg(&out)
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "compile failed:\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    std::fs::read_to_string(out.join("probe.ll")).unwrap()
+}
+
+fn function_body<'a>(ir: &'a str, name: &str) -> &'a str {
+    let marker = format!("@{name}(");
+    let start = ir.find(&marker).unwrap_or_else(|| panic!("missing {name}"));
+    let define = ir[..start].rfind("define ").expect("function header");
+    let end = ir[start..].find("\n}").expect("function end") + start + 2;
+    &ir[define..end]
+}
+
+#[test]
+fn explicit_free_leaves_the_allocation_untracked() {
+    let ir = compile_ir(
+        "defn work() -> Void {\n\
+         let p: Ptr = Malloc#(16);\n\
+         Free#(p);\n\
+         term;\n\
+         };\n\
+         node start [beginprogram][true] { work(); endprogram 0; };\n",
+    );
+    let body = function_body(&ir, "work");
+    assert_eq!(body.matches("call ptr @malloc(").count(), 1, "{body}");
+    assert!(!body.contains("@__briev_region_malloc"), "{body}");
+    assert!(body.contains("@__briev_region_free"), "{body}");
+    assert!(!ir.contains("briev.alloc_site"), "{ir}");
+}
+
+#[test]
+fn a_conditional_free_keeps_the_adoption_record() {
+    let ir = compile_ir(
+        "defn maybe(flag: Bool) -> Void {\n\
+         let p: Ptr = Malloc#(16);\n\
+         when flag { Free#(p); };\n\
+         term;\n\
+         };\n\
+         node start [beginprogram][true] { maybe(true); endprogram 0; };\n",
+    );
+    let body = function_body(&ir, "maybe");
+    assert!(body.contains("@__briev_region_malloc(i64"), "{body}");
+}
+
+#[test]
+fn publishing_a_pointer_keeps_the_adoption_record() {
+    let ir = compile_ir(
+        "let slot: Int = 0;\n\
+         defn work() -> Void {\n\
+         let p: Ptr = Malloc#(16);\n\
+         slot = p as Int;\n\
+         Free#(p);\n\
+         term;\n\
+         };\n\
+         node start [beginprogram][true] { work(); endprogram 0; };\n",
+    );
+    let body = function_body(&ir, "work");
+    assert!(body.contains("@__briev_region_malloc(i64"), "{body}");
+}
+
+#[test]
+fn linked_list_nodes_use_one_malloc_and_still_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let result = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .args(["build", "--llvm", "--out"])
+        .arg(&out)
+        .arg(root.join("benchmarks/linked_list.bv"))
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "compile failed:\n{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let ir = std::fs::read_to_string(out.join("linked_list.ll")).unwrap();
+    let build = function_body(&ir, "build_nodes");
+    assert_eq!(build.matches("call ptr @malloc(").count(), 1, "{build}");
+    assert!(!build.contains("@__briev_region_malloc"), "{build}");
+    let release = function_body(&ir, "release_nodes");
+    assert!(release.contains("@__briev_region_free"), "{release}");
+}

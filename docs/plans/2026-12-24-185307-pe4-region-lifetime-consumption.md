@@ -146,3 +146,5 @@ that is the next broad producer after the region/lifetime slice.
 
 - 2026-12-24T18:53:07+01:00 — Plan created from the PE-2/PE-3 completion and
   the 2026-12-24 proof-efficiency inventory observations.
+- 2026-12-24T20:07:54+01:00 — WS-C implemented in `src/hir/allocation_lifetime.rs` and the LLVM reclamation/emission handoff: explicit-free sites keyed by HIR `NodeId`, conditional/escape controls fail closed, and `linked_list` emits one `malloc` per node while retaining `__briev_region_free`. Focused unit, backend, and integration tests pass; full gate and integration reconciliation remain with the primary agent.
+- 2026-12-24T20:58:43+01:00 — WS-C validation: `scripts/gate.sh quick` passed; `scripts/gate.sh full` passed (5729 passed, 24 skipped); complementary `conformance_sweep` selection passed (1/1); `ll_determinism_check.sh --quick` reported byte-identical IR; focused allocation-lifetime/reclamation tests passed. Release `linked_list` IR has one plain `@malloc` and zero `__briev_region_malloc` in `build_nodes`, one `__briev_region_free` in `release_nodes`, no leftover marker comments; native output at `BOUND=1000` matched the C reference.

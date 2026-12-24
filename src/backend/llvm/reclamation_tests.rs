@@ -230,13 +230,19 @@ fn a_loop_lowered_iteration_region_enters_at_the_header_and_leaves_at_the_backed
 #[test]
 fn rewriting_allocator_calls_preserves_constants_and_inline_assembly() {
     assert_eq!(
-        rewrite_allocator_call("  %value = call ptr @malloc(i64 32)"),
+        rewrite_allocator_call_for("  %value = call ptr @malloc(i64 32)", &BTreeSet::new()),
         "  %value = call ptr @__briev_region_malloc(i64 32)"
     );
     let assembly = "  call void asm sideeffect \"call ptr @malloc(\", \"\"()";
-    assert_eq!(rewrite_allocator_call(assembly), assembly);
+    assert_eq!(
+        rewrite_allocator_call_for(assembly, &BTreeSet::new()),
+        assembly
+    );
     let constant = "@message = constant [17 x i8] c\"call ptr @malloc(\"";
-    assert_eq!(rewrite_allocator_call(constant), constant);
+    assert_eq!(
+        rewrite_allocator_call_for(constant, &BTreeSet::new()),
+        constant
+    );
 }
 
 #[test]
@@ -321,4 +327,40 @@ fn parameter_registers_handle_multiline_aggregate_signatures() {
     assert_eq!(params[0].0, "%a");
     assert_eq!(params[1].0, "%b");
     assert_eq!(params[1].1, "i64");
+}
+
+#[test]
+fn explicit_free_marker_leaves_the_malloc_untracked() {
+    let module = "declare ptr @malloc(i64)\ndefine void @f() {\nentry:\n  %p = call ptr @malloc(i64 16) ; briev.alloc_site=7\n  ret void\n}\n";
+    let lifetimes = AllocationLifetimePlan::from_sites([7]);
+    let plan = ReclamationPlan {
+        entry_region: true,
+        ..Default::default()
+    };
+    let ir = lower_with_allocations(module.into(), &plan, &BTreeSet::new(), &lifetimes);
+    assert!(ir.contains("%p = call ptr @malloc(i64 16)\n"), "{ir}");
+    assert!(!ir.contains("%p = call ptr @__briev_region_malloc"), "{ir}");
+    assert!(!ir.contains("briev.alloc_site"), "{ir}");
+}
+
+#[test]
+fn an_unproven_marked_site_still_rewrites_and_drops_the_marker() {
+    let module = "declare ptr @malloc(i64)\ndefine void @f() {\nentry:\n  %p = call ptr @malloc(i64 16) ; briev.alloc_site=7\n  ret void\n}\n";
+    let lifetimes = AllocationLifetimePlan::from_sites([8]);
+    let plan = ReclamationPlan {
+        entry_region: true,
+        ..Default::default()
+    };
+    let ir = lower_with_allocations(module.into(), &plan, &BTreeSet::new(), &lifetimes);
+    assert!(
+        ir.contains("%p = call ptr @__briev_region_malloc(i64 16)\n"),
+        "{ir}"
+    );
+    assert!(!ir.contains("briev.alloc_site"), "{ir}");
+}
+
+#[test]
+fn alloc_site_text_outside_a_malloc_call_is_not_stripped() {
+    let line = "  call void asm sideeffect \"; briev.alloc_site=7\", \"\"()";
+    assert_eq!(strip_alloc_site_markers(line.to_string()), line);
 }

@@ -106,6 +106,50 @@ introduce any new language keyword or user-visible syntax.
 
 ---
 
+## PE-4 explicit-free adoption-record consumer (2026-12-24)
+
+The frontend computes `AllocationLifetimePlan` once from the final HIR
+(`src/hir/allocation_lifetime.rs`) and carries it on `AnalysisResults`. The
+fact is keyed by the allocation expression's stable HIR `NodeId`, never by a
+function, type, or benchmark name.
+
+A site is admitted only when every modeled returning path either explicitly
+reclaims the allocation (`Free#`, an owned-release sink, or a callee parameter
+whose summary proves reclamation) or proves the pointer null, and no path
+publishes it through an escaping store or opaque call. Interprocedural
+parameter summaries reach a greatest fixed point; raw-pointer field coverage
+is tracked as direct/recursive field chains with cycle guards, so a linked
+structure is admitted only when the traversal genuinely reclaims every node.
+Conditional or missing frees, escaping stores, aggregate construction, lambdas,
+unknown calls, and unresolved syntax fail closed.
+
+### LLVM handoff and lowering
+
+HIR call emission carries an explicit `IntrinsicSite { analysis_id,
+allocation }` down the intrinsic call arguments; allocation sites are never
+inferred from ambient state. For a planned `Malloc#`/`Alloc#` expression the
+emitter appends the internal comment `; briev.alloc_site=<NodeId>` to the exact
+`@malloc` instruction. The reclamation pass consumes that marker and:
+
+- leaves the marked `@malloc` untracked (no `__briev_region_malloc` and no
+  16-byte adoption record);
+- still lowers the source `Free#` to `__briev_region_free`, which walks active
+  frames and falls through to `free` when no record exists; and
+- strips the marker from emitted IR.
+
+Every unproven or unmarked allocation keeps the existing
+`__briev_region_malloc`/adoption path. The consumer is deliberately
+fail-closed: an inconclusive HIR construct, an ambiguous callee name, or a
+summary that does not converge yields an empty plan.
+
+Evidence: `tests/allocation_lifetime.rs` covers unconditional free (untracked),
+conditional skip (tracked), escaping publication (tracked), and the
+`linked_list` shape (one `malloc` in `build_nodes`; explicit
+`__briev_region_free` retained in `release_nodes`). Backend unit tests cover
+the marker present/absent handoff and marker stripping.
+
+---
+
 ## Reactive exports and SSA function boundaries (2026-12-21)
 
 The executable's ABI symbol `@main` does not give a Briev node special

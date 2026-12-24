@@ -1614,3 +1614,35 @@ result to the LLVM backend.
   keeps the caller frame. `linked_list` output and explicit frees are
   unchanged; native output for `arena_bump` matched the baseline at
   `BOUND=10`, `1000`, and `5,000,000`.
+### 5.12 PE-4 explicit-free adoption-record consumer — implementation record (2026-12-24)
+
+The explicit-free lifetime fact is implemented in
+`src/hir/allocation_lifetime.rs` as `AllocationLifetimePlan`, keyed by the
+stable HIR allocation-expression `NodeId`. It is computed once from the final
+HIR (after compiler-inserted owned releases) and stored on `AnalysisResults`.
+
+- **Fact.** Every modeled returning path either explicitly reclaims the
+  allocation (direct `Free#`/owned release or a must-reclaim callee parameter)
+  or proves the pointer null. Escaping stores, conditional/absent frees,
+  aggregate/lambda captures, unknown calls, and unresolved constructs fail
+  closed. Interprocedural parameter summaries use a greatest fixed point and
+  raw-pointer field chains (direct and recursively covered fields, with cycle
+  guards) so a linked-list traversal is admitted only when its fields are
+  actually reclaimed.
+- **Consumer.** `emit_call_hir` passes an explicit `IntrinsicSite` to the
+  allocation intrinsics. Marked sites append `; briev.alloc_site=<NodeId>` to
+  the exact `@malloc`; `reclamation::lower_with_allocations` leaves marked
+  allocations untracked and strips the marker. `Free#` remains lowered to
+  `__briev_region_free`, which falls through to `free` when no record is
+  present. Unproven sites keep `__briev_region_malloc` and the 16-byte record.
+- **Evidence (2026-12-24).** `tests/allocation_lifetime.rs` passes: an
+  unconditional free emits one plain `@malloc` and retains
+  `__briev_region_free`; a conditional skip and an escaping global store both
+  keep `__briev_region_malloc`; and the `linked_list` fixture emits one
+  `@malloc` in `build_nodes` (no `__briev_region_malloc`) while
+  `release_nodes` retains `__briev_region_free`. Native `linked_list` output at
+  `BOUND=1000` matched the C reference byte-for-byte.
+- **Limits.** The slice covers explicit malloc/allocation sites only; aggregate
+  element allocations, lambdas, unknown-call retention, and conditionally
+  freed sites remain on the adoption-record path. No benchmark name, type name,
+  or algorithm shape is matched.
