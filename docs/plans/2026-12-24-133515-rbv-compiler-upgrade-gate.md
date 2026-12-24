@@ -54,6 +54,15 @@ Compiler repository tooling only: scripts, tests, and short documentation. No co
   HTML, and smoke verifies the actual browser artifact. The live source checkout
   remained unchanged throughout.
 
+- **2026-12-24 — migrated-baseline promotion pass.** Candidate compiler main
+  `5716a55a1` passed the complete gate against AssemBLOCK
+  `2c4c7506cf56ab99f8e277ca423117a07e832aec` after the source-side integer
+  division proof migration: check 134.1 s, build 625.8 s, Chromium smoke
+  442.9 s. The script default baseline was moved to the passing migrated
+  commit and a behavioral control asserts the pin. Evidence:
+  `/home/randozart/briev-evidence/promotion2-20261224-gate2/logs/`; report:
+  `docs/reports/2026-12-24-compiler-upgrade-gate-promotion.md`.
+
 ## Change history
 
 - 2026-12-24T13:35:15+01:00 — Plan created before implementation.

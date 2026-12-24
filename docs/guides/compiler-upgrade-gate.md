@@ -17,8 +17,9 @@ edits cannot affect the result.
 - A candidate `brievc` executable and its Briev source tree containing
   `lib/std` (or `--briev-home`).
 - A local git checkout of AssemBLOCK (`--assemblock-repo`). The default pinned
-  commit is `75fcd13208d83b306ee6d83f2954423bf092cb2b`; override deliberately
-  with `--assemblock-ref`.
+  commit is `2c4c7506cf56ab99f8e277ca423117a07e832aec`, the baseline after the
+  integer-division proof migration; override deliberately with
+  `--assemblock-ref`.
 - `git`, `node`, `llc`, `wasm-ld`.
 - GNU cross-binutils for AArch64 and RV64 (`aarch64-linux-gnu-as`,
   `aarch64-linux-gnu-ld`, `riscv64-linux-gnu-as`, `riscv64-linux-gnu-ld`)
