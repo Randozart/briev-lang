@@ -13,6 +13,7 @@ use super::loop_shape::build_loop_shapes;
 use super::ownership::{HirOwnershipClass, HirValueKey};
 use super::pattern::{HirPattern, HirPatternKind};
 use super::program::{HirCallable, HirCallableKind, HirProgram};
+use super::range::Interval;
 use super::stmt::{HirStmt, HirStmtKind};
 use super::transition_graph::HirReactorTransitionGraph;
 use crate::analysis::loop_shape::Bound;
@@ -20,6 +21,8 @@ use crate::analysis::transition_graph::ConvergeDirection;
 use crate::ast::{BinaryOpKind, UnaryOpKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+
+pub use super::range::RangeFact;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RevisionId(pub [u8; 32]);
@@ -237,12 +240,6 @@ pub struct AliasFact {
 pub struct OwnershipFact {
     pub class: HirOwnershipClass,
     pub escaped: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct RangeFact {
-    pub min: i64,
-    pub max: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -710,11 +707,22 @@ pub fn revision_id(program: &HirProgram, context: &FactContext) -> RevisionId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct AffineSource {
+    version: ValueVersion,
+    offset: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ExprInfo {
     alias: AliasStatus,
     ownership: HirOwnershipClass,
     escaped: bool,
-    range: Option<(i64, i64)>,
+    range: Option<RangeFact>,
+    /// When the expression is provably a value version plus a constant
+    /// offset, carry that relation to the producing statement so the new
+    /// version can record a difference constraint. Offsets are only attached
+    /// after a checked, non-overflowing interval translation.
+    affine: Option<AffineSource>,
 }
 
 impl ExprInfo {
@@ -724,16 +732,22 @@ impl ExprInfo {
             ownership: HirOwnershipClass::Unknown,
             escaped: false,
             range: None,
+            affine: None,
         }
     }
 
-    fn fresh(range: Option<(i64, i64)>) -> Self {
+    fn fresh(range: Option<RangeFact>) -> Self {
         Self {
             alias: AliasStatus::Unique,
             ownership: HirOwnershipClass::Owned,
             escaped: false,
             range,
+            affine: None,
         }
+    }
+
+    fn point_value(&self) -> Option<i64> {
+        self.range.as_ref()?.point_value()
     }
 }
 
@@ -902,7 +916,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         );
     }
 
-    fn add_range_record(&mut self, version: ValueVersion, min: i64, max: i64, producer: &str) {
+    fn add_range_record(&mut self, version: ValueVersion, fact: RangeFact, producer: &str) {
         let key = FactKey::Range {
             value: version.clone(),
         };
@@ -912,7 +926,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             key,
             FactRecord {
                 id,
-                status: FactStatus::Proven(RangeFact { min, max }),
+                status: FactStatus::Proven(fact),
                 provenance,
             },
         );
@@ -937,7 +951,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn add_value_generation(
         &mut self,
         key: HirValueKey,
-        info: ExprInfo,
+        mut info: ExprInfo,
         producer: &str,
     ) -> ValueVersion {
         let generation = self.state.allocate_generation(&key);
@@ -951,8 +965,17 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         }
         self.add_alias_record(version.clone(), info.alias, escaped, producer);
         self.add_ownership_record(version.clone(), info.ownership, escaped, producer);
-        if let Some((min, max)) = info.range {
-            self.add_range_record(version.clone(), min, max, producer);
+        if let Some(affine) = info.affine.take() {
+            let range = info.range.get_or_insert_with(RangeFact::unknown);
+            // Keep only the immediate difference for the new version. Older
+            // relations remain reachable through the source version's own
+            // fact, so copying them into every generation would make a long
+            // assignment chain quadratic without adding proof power.
+            range.differences.clear();
+            range.add_exact_difference(affine.version, affine.offset);
+        }
+        if let Some(range) = info.range.as_ref().filter(|range| !range.is_unknown()) {
+            self.add_range_record(version.clone(), range.clone(), producer);
         }
         self.layer.value_versions.latest.insert(key, generation);
         version
@@ -988,14 +1011,6 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 .map(|fact| fact.class)
                 .unwrap_or(HirOwnershipClass::Unknown),
             _ => HirOwnershipClass::Unknown,
-        }
-    }
-
-    fn current_range(&self, key: &HirValueKey) -> Option<(i64, i64)> {
-        let version = self.current_version(key)?;
-        match self.layer.range(&version) {
-            FactStatus::Proven(record) => record.value().map(|fact| (fact.min, fact.max)),
-            _ => None,
         }
     }
 
@@ -1173,6 +1188,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     }
 
     fn bind_params(&mut self, callable: &HirCallable) {
+        let contract_ranges = contract_param_intervals(callable);
         for (index, param) in callable.params.iter().enumerate() {
             let key = HirValueKey::Param {
                 callable: callable.id,
@@ -1191,11 +1207,18 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 "hir.alias.param.v1",
             );
             self.add_ownership_record(
-                version,
+                version.clone(),
                 HirOwnershipClass::Unknown,
                 false,
                 "hir.ownership.param.v1",
             );
+            if let Some(interval) = contract_ranges.get(&param.name) {
+                self.add_range_record(
+                    version,
+                    RangeFact::from_interval(*interval),
+                    "hir.range.contract.pre.v1",
+                );
+            }
             self.layer.value_versions.latest.insert(key, generation);
         }
     }
@@ -1639,9 +1662,20 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     // precondition.
                     self.state.effect.reads.insert(MemoryAccess::Unknown);
                 }
-                literal_info(literal)
+                let mut info = literal_info(literal);
+                if !self.is_integer_type(expr.ty.as_ref()) {
+                    info.range = None;
+                }
+                info
             }
-            HirExprKind::Identifier(name) => self.visit_identifier(expr.id, name),
+            HirExprKind::Identifier(name) => {
+                let mut info = self.visit_identifier(expr.id, name);
+                if !self.is_integer_type(expr.ty.as_ref()) {
+                    info.range = None;
+                    info.affine = None;
+                }
+                info
+            }
             HirExprKind::Call { callee, args, .. } => self.visit_call_expr(expr.id, callee, args),
             HirExprKind::Binary { op, left, right } => self.visit_binary_expr(*op, left, right),
             HirExprKind::Unary { op, inner } => self.visit_unary_expr(*op, inner),
@@ -1824,15 +1858,19 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                     .expression_uses
                     .insert(node, version.clone());
                 let escaped = self.current_escaped(&key);
-                let range = self.current_range(&key);
+                let range = match self.layer.range(&version) {
+                    FactStatus::Proven(record) => record.value().cloned(),
+                    _ => None,
+                };
                 self.record_read(&key);
                 return ExprInfo {
                     // Reading an identifier may copy or share storage; only a
                     // fresh producer is allowed to claim Unique.
-                    alias: AliasStatus::MayAlias(BTreeSet::from([version])),
+                    alias: AliasStatus::MayAlias(BTreeSet::from([version.clone()])),
                     ownership: HirOwnershipClass::Unknown,
                     escaped,
                     range,
+                    affine: Some(AffineSource { version, offset: 0 }),
                 };
             }
         }
@@ -1907,16 +1945,30 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             // are not HIR call edges.
             self.state.effect.unknown_effect_sites.insert(left.id);
         }
-        let range = match op {
-            BinaryOpKind::Add => interval_add(left_info.range, right_info.range),
-            BinaryOpKind::Sub => interval_sub(left_info.range, right_info.range),
-            BinaryOpKind::Mul => interval_mul(left_info.range, right_info.range),
-            _ => None,
-        };
+        let (range, affine) =
+            if self.is_integer_type(left.ty.as_ref()) && self.is_integer_type(right.ty.as_ref()) {
+                arithmetic_range_and_affine(op, &left_info, &right_info)
+            } else {
+                (None, None)
+            };
         ExprInfo {
             range,
+            affine,
             ..ExprInfo::unknown()
         }
+    }
+
+    fn is_integer_type(&self, ty: Option<&crate::ast::Type>) -> bool {
+        let Some(ty) = ty else {
+            return true;
+        };
+        let Some(universe) = self.semantics.universe else {
+            return true;
+        };
+        matches!(
+            crate::type_universe::protocol_category(universe, ty).as_deref(),
+            Some("Int")
+        )
     }
 
     fn visit_unary_expr(&mut self, op: UnaryOpKind, inner: &HirExpr) -> ExprInfo {
@@ -1927,7 +1979,11 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             self.state.effect.unknown_effect_sites.insert(inner.id);
         }
         let range = match op {
-            UnaryOpKind::Neg => inner_info.range.and_then(interval_neg),
+            UnaryOpKind::Neg if self.is_integer_type(inner.ty.as_ref()) => inner_info
+                .range
+                .as_ref()
+                .map(RangeFact::neg)
+                .filter(|range| !range.is_unknown()),
             _ => None,
         };
         ExprInfo {
@@ -2022,6 +2078,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             ownership: HirOwnershipClass::Borrowed,
             escaped: false,
             range: None,
+            affine: None,
         }
     }
 
@@ -2037,6 +2094,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             },
             escaped: info.escaped,
             range: info.range,
+            affine: info.affine,
         }
     }
 
@@ -2141,10 +2199,10 @@ impl<'a, 'b> Analyzer<'a, 'b> {
 
 fn literal_info(literal: &HirLiteral) -> ExprInfo {
     match literal {
-        HirLiteral::Int(value) => ExprInfo::fresh(Some((*value, *value))),
+        HirLiteral::Int(value) => ExprInfo::fresh(Some(RangeFact::point(*value))),
         HirLiteral::Char(value) => {
             let value = *value as i64;
-            ExprInfo::fresh(Some((value, value)))
+            ExprInfo::fresh(Some(RangeFact::point(value)))
         }
         HirLiteral::Bool(_)
         | HirLiteral::Float(_)
@@ -2155,31 +2213,165 @@ fn literal_info(literal: &HirLiteral) -> ExprInfo {
     }
 }
 
-fn interval_add(left: Option<(i64, i64)>, right: Option<(i64, i64)>) -> Option<(i64, i64)> {
-    let ((a, b), (c, d)) = (left?, right?);
-    Some((a.checked_add(c)?, b.checked_add(d)?))
+fn arithmetic_range_and_affine(
+    op: BinaryOpKind,
+    left: &ExprInfo,
+    right: &ExprInfo,
+) -> (Option<RangeFact>, Option<AffineSource>) {
+    let left_range = left.range.clone().unwrap_or_else(RangeFact::unknown);
+    let right_range = right.range.clone().unwrap_or_else(RangeFact::unknown);
+    let range = match op {
+        BinaryOpKind::Add => Some(left_range.add(&right_range)),
+        BinaryOpKind::Sub => Some(left_range.sub(&right_range)),
+        BinaryOpKind::Mul => Some(left_range.mul(&right_range)),
+        BinaryOpKind::Div => right_range
+            .point_value()
+            .map(|divisor| left_range.div_const(divisor)),
+        BinaryOpKind::Mod => right_range
+            .point_value()
+            .map(|divisor| left_range.rem_const(divisor)),
+        BinaryOpKind::BitAnd => right_range
+            .point_value()
+            .map(|mask| left_range.bitand_const(mask)),
+        BinaryOpKind::Shl => right_range
+            .point_value()
+            .and_then(|shift| u32::try_from(shift).ok())
+            .map(|shift| left_range.shl_const(shift)),
+        _ => None,
+    }
+    .filter(|range| !range.is_unknown());
+
+    let affine = match op {
+        BinaryOpKind::Add => right
+            .point_value()
+            .and_then(|delta| affine_shifted(left, delta))
+            .or_else(|| {
+                left.point_value()
+                    .and_then(|delta| affine_shifted(right, delta))
+            }),
+        BinaryOpKind::Sub => right
+            .point_value()
+            .and_then(|value| value.checked_neg())
+            .and_then(|delta| affine_shifted(left, delta)),
+        _ => None,
+    };
+    (range, affine)
 }
 
-fn interval_sub(left: Option<(i64, i64)>, right: Option<(i64, i64)>) -> Option<(i64, i64)> {
-    let ((a, b), (c, d)) = (left?, right?);
-    Some((a.checked_sub(d)?, b.checked_sub(c)?))
+/// Preserve `expr = source + offset` only when the interval arithmetic proves
+/// that adding `delta` cannot overflow. `delta == 0` is always safe (the
+/// expression is unchanged), even for an unbounded source.
+fn affine_shifted(info: &ExprInfo, delta: i64) -> Option<AffineSource> {
+    let affine = info.affine.as_ref()?;
+    if delta == 0 {
+        return Some(affine.clone());
+    }
+    let interval = info.range.as_ref()?.interval;
+    if interval.lower.is_none() || interval.upper.is_none() {
+        return None;
+    }
+    interval.add(&Interval::point(delta))?;
+    let offset = affine.offset.checked_add(delta)?;
+    Some(AffineSource {
+        version: affine.version.clone(),
+        offset,
+    })
 }
 
-fn interval_mul(left: Option<(i64, i64)>, right: Option<(i64, i64)>) -> Option<(i64, i64)> {
-    let ((a, b), (c, d)) = (left?, right?);
-    let products = [
-        a.checked_mul(c)?,
-        a.checked_mul(d)?,
-        b.checked_mul(c)?,
-        b.checked_mul(d)?,
-    ];
-    let min = products.iter().copied().min()?;
-    let max = products.iter().copied().max()?;
-    Some((min, max))
+fn contract_param_intervals(callable: &HirCallable) -> BTreeMap<String, Interval> {
+    if !matches!(
+        callable.kind,
+        HirCallableKind::Transaction
+            | HirCallableKind::MemberTransaction
+            | HirCallableKind::CompileTimeTxn
+    ) {
+        return BTreeMap::new();
+    }
+    let Some(contract) = callable.contract.as_ref() else {
+        return BTreeMap::new();
+    };
+    let mut state: BTreeMap<String, Option<Interval>> = callable
+        .params
+        .iter()
+        .map(|param| (param.name.clone(), Some(Interval::UNBOUNDED)))
+        .collect();
+    apply_contract_bounds(&contract.pre, &mut state);
+    state
+        .into_iter()
+        .filter_map(|(name, interval)| {
+            interval
+                .filter(Interval::has_bound)
+                .map(|interval| (name, interval))
+        })
+        .collect()
 }
 
-fn interval_neg(range: (i64, i64)) -> Option<(i64, i64)> {
-    Some((range.1.checked_neg()?, range.0.checked_neg()?))
+fn apply_contract_bounds(expr: &HirExpr, state: &mut BTreeMap<String, Option<Interval>>) {
+    match &expr.kind {
+        HirExprKind::Binary {
+            op: BinaryOpKind::And,
+            left,
+            right,
+        } => {
+            apply_contract_bounds(left, state);
+            apply_contract_bounds(right, state);
+        }
+        HirExprKind::Binary { op, left, right }
+            if matches!(
+                op,
+                BinaryOpKind::Gt
+                    | BinaryOpKind::Ge
+                    | BinaryOpKind::Lt
+                    | BinaryOpKind::Le
+                    | BinaryOpKind::Eq
+            ) =>
+        {
+            let Some((name, interval)) = comparison_interval(*op, left, right) else {
+                return;
+            };
+            if let Some(slot) = state.get_mut(&name) {
+                let current = slot.take();
+                *slot = current.and_then(|current| current.intersect(&interval));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn constant_int_expr(expr: &HirExpr) -> Option<i64> {
+    match &expr.kind {
+        HirExprKind::Literal(HirLiteral::Int(value)) => Some(*value),
+        HirExprKind::Unary {
+            op: UnaryOpKind::Neg,
+            inner,
+        } => constant_int_expr(inner)?.checked_neg(),
+        _ => None,
+    }
+}
+
+fn comparison_interval(
+    op: BinaryOpKind,
+    left: &HirExpr,
+    right: &HirExpr,
+) -> Option<(String, Interval)> {
+    let (name, value, reversed) = match (&left.kind, &right.kind) {
+        (HirExprKind::Identifier(name), _) => (name.clone(), constant_int_expr(right)?, false),
+        (_, HirExprKind::Identifier(name)) => (name.clone(), constant_int_expr(left)?, true),
+        _ => return None,
+    };
+    let interval = match (op, reversed) {
+        (BinaryOpKind::Gt, false) => Interval::new(Some(value.checked_add(1)?), None),
+        (BinaryOpKind::Ge, false) => Interval::new(Some(value), None),
+        (BinaryOpKind::Lt, false) => Interval::new(None, Some(value.checked_sub(1)?)),
+        (BinaryOpKind::Le, false) => Interval::new(None, Some(value)),
+        (BinaryOpKind::Eq, _) => Interval::point(value),
+        (BinaryOpKind::Gt, true) => Interval::new(None, Some(value.checked_sub(1)?)),
+        (BinaryOpKind::Ge, true) => Interval::new(None, Some(value)),
+        (BinaryOpKind::Lt, true) => Interval::new(Some(value.checked_add(1)?), None),
+        (BinaryOpKind::Le, true) => Interval::new(Some(value), None),
+        _ => return None,
+    };
+    Some((name, interval))
 }
 
 fn global_nodes(program: &HirProgram) -> BTreeMap<String, NodeId> {
@@ -2886,6 +3078,7 @@ mod tests {
     use crate::hir::lower_program;
     use crate::hir::ownership::HirValueKey;
     use crate::hir::program::HirProgram;
+    use crate::hir::range::{DifferenceConstraint, Divisibility, Interval};
     use crate::hir::stmt::HirStmtKind;
 
     fn parse(src: &str) -> Vec<crate::ast::TopLevel> {
@@ -3149,13 +3342,21 @@ mod tests {
         let FactStatus::Proven(old_range) = view.range(&old_x) else {
             panic!("initial x range");
         };
-        assert_eq!(old_range.value(), Some(&RangeFact { min: 1, max: 1 }));
+        assert_eq!(
+            old_range.value().map(|fact| fact.interval),
+            Some(Interval::point(1))
+        );
         assert!(!view.is_current(&old_range.id));
 
         let FactStatus::Proven(y_range) = view.range_at_current(&y_key) else {
             panic!("y range");
         };
-        assert_eq!(y_range.value(), Some(&RangeFact { min: 3, max: 3 }));
+        let y_fact = y_range.value().expect("proven y fact");
+        assert_eq!(y_fact.interval, Interval::point(3));
+        assert_eq!(
+            y_fact.differences.get(&old_x),
+            Some(&DifferenceConstraint::exact(2))
+        );
 
         let current_x = view.current_version(&x_key).expect("current x");
         assert!(current_x.generation >= 2);
@@ -3379,5 +3580,174 @@ mod tests {
         // Forced-failure control: the fact isn't proven in the other view's
         // own revision, so a consumer cannot launder the old id into it.
         assert!(!other.is_current(&record.id));
+    }
+
+    #[test]
+    fn range_domain_covers_negative_remainder_powers_of_two_and_overflow() {
+        let program = lower(
+            "defn neg_rem() -> Int { let x: Int = -7; let y: Int = x % 4; term y; };\n\
+             defn pos_neg_rem() -> Int { let x: Int = 7; let y: Int = x % -4; term y; };\n\
+             defn unknown_rem(n: Int) -> Int { let y: Int = n % 8; term y; };\n\
+             defn unknown_mask(n: Int) -> Int { let y: Int = n & 7; term y; };\n\
+             defn scaled(n: Int) -> Int { let y: Int = n * 4; term y; };\n\
+             defn shifted(n: Int) -> Int { let y: Int = n << 3; term y; };\n\
+             defn overflow() -> Int { let x: Int = 9223372036854775807; let y: Int = x + 1; term y; };\n",
+        );
+        let view = FactView::new(&program);
+
+        let neg_y = let_key(&program, "neg_rem", 1, 0);
+        let pos_neg_y = let_key(&program, "pos_neg_rem", 1, 0);
+        let unknown_rem_y = let_key(&program, "unknown_rem", 0, 0);
+        let unknown_mask_y = let_key(&program, "unknown_mask", 0, 0);
+        let scaled_y = let_key(&program, "scaled", 0, 0);
+        let shifted_y = let_key(&program, "shifted", 0, 0);
+        let overflow_x = let_key(&program, "overflow", 0, 0);
+        let overflow_y = let_key(&program, "overflow", 1, 0);
+
+        assert_eq!(prove_range(&view, &neg_y).interval, Interval::point(-3));
+        assert_eq!(prove_range(&view, &pos_neg_y).interval, Interval::point(3));
+        assert_eq!(
+            prove_range(&view, &unknown_rem_y).interval,
+            Interval::new(Some(-7), Some(7))
+        );
+        assert_eq!(
+            prove_range(&view, &unknown_mask_y).interval,
+            Interval::new(Some(0), Some(7))
+        );
+        assert_eq!(
+            prove_range(&view, &scaled_y).divisibility,
+            Divisibility::from_divisor(4)
+        );
+        assert_eq!(
+            prove_range(&view, &shifted_y).divisibility,
+            Divisibility::from_divisor(8)
+        );
+        assert_eq!(
+            prove_range(&view, &overflow_x).interval,
+            Interval::point(i64::MAX)
+        );
+        assert!(matches!(
+            view.range_at_current(&overflow_y),
+            FactStatus::Unknown
+        ));
+    }
+
+    #[test]
+    fn range_fact_is_invalidated_by_write_and_unknown_call() {
+        let written =
+            lower("defn f() -> Int { let x: Int = 4; let y: Int = x * 2; x = 9; term y; };\n");
+        let view = FactView::new(&written);
+        let x_key = let_key(&written, "f", 0, 0);
+        let y_key = let_key(&written, "f", 1, 0);
+        let old_x = ValueVersion {
+            value: x_key.clone(),
+            generation: 0,
+        };
+        let FactStatus::Proven(old_range) = view.range(&old_x) else {
+            panic!("initial x range");
+        };
+        assert!(!view.is_current(&old_range.id));
+        assert_eq!(prove_range(&view, &x_key).interval, Interval::point(9));
+        assert_eq!(prove_range(&view, &y_key).interval, Interval::point(8));
+
+        let escaped = lower("defn g() -> Int { let x: Int = 4; mystery(x); term x; };\n");
+        let escaped_view = FactView::new(&escaped);
+        let escaped_x = let_key(&escaped, "g", 0, 0);
+        assert!(matches!(
+            escaped_view.range_at_current(&escaped_x),
+            FactStatus::Defeated(terms)
+                if terms.contains(&DefeatTerm::AddressEscape(escaped_x.clone()))
+        ));
+    }
+
+    #[test]
+    fn hir_range_domain_matches_ast_parameter_ranges_for_contract_bounds() {
+        let source = "txn parity_check(x: Int) [x > 0 && x < 100] { term x; };\n";
+        let items = parse(source);
+        let mut ast_ranges = crate::analysis::range::ParameterRanges::new();
+        ast_ranges.analyze(&items);
+
+        let program = lower(source);
+        let view = FactView::new(&program);
+        let callable = callable_id(&program, "parity_check");
+        let key = HirValueKey::Param { callable, index: 0 };
+        let fact = prove_range(&view, &key);
+        assert_eq!(
+            fact.interval.lower,
+            ast_ranges.min_value("parity_check", "x")
+        );
+        assert_eq!(
+            fact.interval.upper,
+            ast_ranges.max_value("parity_check", "x")
+        );
+        assert_eq!(fact.interval, Interval::new(Some(1), Some(99)));
+
+        let neg_source = "txn neg_bound(x: Int) [x > -5 && x <= 12] { term x; };\n";
+        let neg_program = lower(neg_source);
+        let neg_view = FactView::new(&neg_program);
+        let neg_callable = callable_id(&neg_program, "neg_bound");
+        let neg_key = HirValueKey::Param {
+            callable: neg_callable,
+            index: 0,
+        };
+        assert_eq!(
+            prove_range(&neg_view, &neg_key).interval,
+            Interval::new(Some(-4), Some(12))
+        );
+
+        let parity_cases = [
+            (
+                "reverse_bound",
+                "txn reverse_bound(x: Int) [0 < x && 100 >= x] { term x; };\n",
+                Interval::new(Some(1), Some(100)),
+            ),
+            (
+                "exclusive_bound",
+                "txn exclusive_bound(x: Int) [x >= 7 && x < 17] { term x; };\n",
+                Interval::new(Some(7), Some(16)),
+            ),
+            (
+                "missing_lower",
+                "txn missing_lower(x: Int) [x < 100] { term x; };\n",
+                Interval::new(None, Some(99)),
+            ),
+        ];
+        for (name, source, expected) in parity_cases {
+            let items = parse(source);
+            let mut ast = crate::analysis::range::ParameterRanges::new();
+            ast.analyze(&items);
+            let program = lower(source);
+            let view = FactView::new(&program);
+            let callable = callable_id(&program, name);
+            let key = HirValueKey::Param { callable, index: 0 };
+            let fact = prove_range(&view, &key);
+            assert_eq!(fact.interval, expected, "HIR bound for {name}");
+            assert_eq!(fact.interval.lower, ast.min_value(name, "x"));
+            assert_eq!(fact.interval.upper, ast.max_value(name, "x"));
+        }
+
+        let unbounded = lower("txn no_bound(y: Int) [true] { term y; };\n");
+        let unbounded_ast_items = parse("txn no_bound(y: Int) [true] { term y; };\n");
+        let mut unbounded_ast = crate::analysis::range::ParameterRanges::new();
+        unbounded_ast.analyze(&unbounded_ast_items);
+        let unbounded_view = FactView::new(&unbounded);
+        let unbounded_callable = callable_id(&unbounded, "no_bound");
+        let unbounded_key = HirValueKey::Param {
+            callable: unbounded_callable,
+            index: 0,
+        };
+        assert!(matches!(
+            unbounded_view.range_at_current(&unbounded_key),
+            FactStatus::Unknown
+        ));
+        assert_eq!(unbounded_ast.min_value("no_bound", "y"), None);
+        assert_eq!(unbounded_ast.max_value("no_bound", "y"), None);
+    }
+
+    fn prove_range<'view>(view: &'view FactView<'_>, key: &HirValueKey) -> &'view RangeFact {
+        match view.range_at_current(key) {
+            FactStatus::Proven(record) => record.value().expect("proven range value"),
+            other => panic!("expected proven range for {key}, got {other:?}"),
+        }
     }
 }

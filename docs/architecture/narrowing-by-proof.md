@@ -1,6 +1,18 @@
 # Narrowing by Proof — Width Inference Architecture
 ## 2026-07-25
 
+> **2026-12-24 status annex.** This is a design-intent record from
+> 2026-07-25, not a description of the current tree. The `src/optimizer/`
+> pass named below does not exist and no integer-width narrowing consumer is
+> active. The current producer is the HIR-native range domain in
+> `src/hir/range.rs`, keyed by `ValueVersion` in `HirFactLayer::ranges` with
+> interval, difference, and divisibility members. `src/analysis/range.rs`
+> remains the AST transaction-precondition parameter-range parity reference.
+> Consumers named by the PE-5 programme (bounds-check elision,
+> division/remainder strength reduction, private-width narrowing, array-size
+> formulas) are PENDING in the proof-consumption ledger. The body below is
+> retained as historical rationale for those consumers.
+
 ### Overview
 
 Every `Int`-typed value in Briev is a *range*, not a fixed-width word.

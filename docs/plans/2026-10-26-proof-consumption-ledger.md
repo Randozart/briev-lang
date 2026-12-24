@@ -25,6 +25,7 @@ Source guards stay in the program. The compiler elides them when proven.
 | Constructor postconditions | call post-facts | `v.len == n`, matrix dims | guard elimination; bounds/dimension simplification | removed guards in A/B IR | app gate A/B | PARTIAL |
 | Constant folding | typechecker constant table | `SYS_*`, literal relations | call gate and guard elimination | guard branches removed | fold tests | PARTIAL |
 | Difference/linear facts | difference closure, Fourier–Motzkin | transitive bounds | guard elimination | removed guards | proof tests | PARTIAL |
+| HIR-native range domain (PE-5 skeleton) | `src/hir/range.rs` / `HirFactLayer::ranges` | interval, difference, divisibility per `ValueVersion` | PENDING — bounds-check elision, division/remainder strength reduction, private-width narrowing, array-size formulas | none yet (producer only) | `hir::range` unit tests; contract parity in `hir::fact_layer` | PENDING |
 | Contract preconditions | call gate | callee precondition | NONE — static typecheck-only | no runtime check emitted | ledger count | NONE (static) |
 | Bounds checks at accessors | contract gate | `i < len` | NONE — direct load, no check | `ivec_get`/`vec_get`/`mat_get` IR | IR inspection | NONE (static) |
 | `check` assertions | check dialogue | condition true | NONE — compile-time dialogue | no runtime check emitted | ledger count | NONE (static) |
@@ -89,6 +90,11 @@ PROOF_LEDGER family=check consumer=typecheck-only count=1
 
 ## Validation log
 
+- 2026-12-24: PE-5 range-domain skeleton landed as `src/hir/range.rs`
+  (value-version keyed intervals, difference constraints, and
+  divisibility/congruence) with contract-bound parity against
+  `src/analysis/range.rs`. Codegen consumers remain PENDING per the ledger
+  row above; no IR change is claimed.
 - 2026-10-27: `BRIEV_PROOF_LEDGER=1` on `server.bv`: proven=176, lowered=176,
   unconsumed=0. A/B IR against the manual-removal branch: structurally
   identical.

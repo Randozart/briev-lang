@@ -225,8 +225,16 @@ the representation is not observed/pinned.
 comparison/branch, reduced `sizeof`/stride; tests for overflow/wrap and
 negative values; forced-failure control removing a range premise.
 
-**Status.** AST parameter-range analysis exists; HIR range projection and
-emitter consumption are missing.
+**Status (2026-12-24).** The AST parameter-range pass remains the parity
+reference at `src/analysis/range.rs`. The HIR-native range-domain skeleton now
+lives at `src/hir/range.rs` and is stored per `ValueVersion` in
+`HirFactLayer::ranges`: inclusive intervals, difference constraints relative
+to other value versions, and divisibility/congruence, with checked
+overflow boundaries and wrapping-safe power-of-two congruences. Transaction
+precondition bounds have a parity control against the AST pass. No codegen
+consumer uses the domain yet; bounds-check elision, division/remainder
+strength reduction, private-width narrowing, and array-size formulas remain
+PENDING in the proof-consumption ledger.
 
 ### F2 — Arithmetic and algebraic facts (overflow, signs, FP width, order)
 
@@ -1465,8 +1473,10 @@ than duplicating their logic.
 
 - [`narrowing-by-proof.md`](narrowing-by-proof.md) (2026-07-25) describes a
   `src/optimizer/narrow_int.rs` pass that is not present at `ecc7beb9c`;
-  `src/analysis/range.rs` is the current AST parameter-range analysis, and
-  there is no `src/hir/range.rs`. Do not cite the old path as current.
+  the document now carries a 2026-12-24 status annex. `src/analysis/range.rs`
+  is the AST parameter-range parity reference, and `src/hir/range.rs` is the
+  current HIR-native range-domain producer (skeleton; no codegen consumer
+  yet). Do not cite the old optimizer path as current.
 - [`effect-shape-selection.md`](effect-shape-selection.md) records a
   program-level selection; per-loop/per-field specialization is marked as a
   planned refinement (the `nbody_newton`/`nbody_sqrt_idio` compile notes

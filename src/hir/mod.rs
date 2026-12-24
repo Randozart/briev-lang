@@ -46,6 +46,7 @@ pub mod ownership;
 pub mod pattern;
 pub mod program;
 pub mod purity;
+pub mod range;
 pub mod reclamation;
 pub mod region;
 pub mod sinks;
@@ -101,6 +102,7 @@ pub use ownership::{
     HirDestinationClass, HirOwnershipClass, HirValueFacts, HirValueKey, build_value_facts,
 };
 pub use program::{HirCallable, HirCallableKind, HirOutput, HirProgram, ThreadPin};
+pub use range::{DifferenceConstraint, Divisibility, Interval};
 pub use render::{render_callable, render_program};
 pub use sinks::{HirAggregateKind, HirSinkFacts, HirSinkKey, build_sink_facts};
 pub use stats::{UnsupportedCounts, unsupported_counts};
