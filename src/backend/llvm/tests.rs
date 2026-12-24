@@ -4042,7 +4042,7 @@ fn test_atomic_add_at_lowers_to_element_atomicrmw() {
             Expr::Decimal(0),
             Expr::Decimal(1),
         ],
-        None,
+        crate::backend::llvm::intrinsics::IntrinsicSite::default(),
         "  ",
     );
     assert_eq!(reg.ty, Type::int());
@@ -4067,7 +4067,7 @@ fn test_atomic_add_at_lowers_to_element_atomicrmw() {
             Expr::Decimal(0),
             Expr::Decimal(1),
         ],
-        None,
+        crate::backend::llvm::intrinsics::IntrinsicSite::default(),
         "  ",
     );
     assert!(
@@ -4086,7 +4086,7 @@ fn test_atomic_add_at_lowers_to_element_atomicrmw() {
             Expr::Decimal(0),
             Expr::Decimal(1),
         ],
-        None,
+        crate::backend::llvm::intrinsics::IntrinsicSite::default(),
         "  ",
     );
     assert!(
@@ -4106,7 +4106,7 @@ fn test_atomic_add_at_lowers_to_element_atomicrmw() {
             Expr::Decimal(5),
             Expr::Decimal(50),
         ],
-        None,
+        crate::backend::llvm::intrinsics::IntrinsicSite::default(),
         "  ",
     );
     assert!(

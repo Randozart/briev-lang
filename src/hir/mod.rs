@@ -7,6 +7,7 @@
 //! callable surface. No consumer uses it yet.
 
 pub mod accel;
+pub mod allocation_lifetime;
 pub mod batch_shape;
 pub mod boundary_ownership;
 pub mod casing;

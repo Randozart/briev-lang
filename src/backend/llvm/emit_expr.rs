@@ -1426,8 +1426,12 @@ impl LlvmBackend {
                     .iter()
                     .map(crate::hir::to_ast::expr)
                     .collect::<Option<Vec<_>>>()?;
-                let Some(reg) =
-                    self.emit_call_hir(out, &v, callee, args, &ast_args, *analysis_id, indent)
+                let site = crate::backend::llvm::intrinsics::IntrinsicSite {
+                    analysis_id: *analysis_id,
+                    allocation: matches!(callee.as_str(), "Malloc#" | "Alloc#")
+                        .then_some(expr.id.0),
+                };
+                let Some(reg) = self.emit_call_hir(out, &v, callee, args, &ast_args, site, indent)
                 else {
                     return None;
                 };
@@ -1607,6 +1611,20 @@ impl LlvmBackend {
     /// just this leaf to AST and emit it. Callers guard whole expressions with
     /// `hir_expr_family_covered` (deep), so a `None` here means an
     /// unreconstructable node — never partial emission.
+    fn transparent_marked_allocation(&self, expr: &crate::hir::expr::HirExpr) -> bool {
+        use crate::hir::expr::HirExprKind;
+        match &expr.kind {
+            HirExprKind::Cast { inner, .. } | HirExprKind::Consume(inner) => {
+                self.transparent_marked_allocation(inner)
+            }
+            HirExprKind::Call { callee, .. } => {
+                (callee == "Malloc#" || callee == "Alloc#")
+                    && self.explicit_free_sites.contains(&expr.id.0)
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn emit_hir_operand(
         &mut self,
         out: &mut String,
@@ -1621,7 +1639,12 @@ impl LlvmBackend {
         // statement seam keeps its `.smt_*` routing for discarded expression
         // matches, so `hir_expr_family_covered` excludes it).
         let match_native = matches!(&expr.kind, crate::hir::expr::HirExprKind::Match { .. });
-        if match_native || hir_expr_family_covered(expr) {
+        // PE-4: a transparent wrapper around an explicit-free allocation
+        // must go through the HIR call seam so its stable NodeId reaches the
+        // intrinsic emitter as an explicit parameter. The AST fallback has no
+        // site identity, and ambient state would misattribute nested calls.
+        let marked_allocation = self.transparent_marked_allocation(expr);
+        if match_native || marked_allocation || hir_expr_family_covered(expr) {
             if let Some(reg) = self.emit_hir_expr(out, expr, indent) {
                 return Some(reg);
             }
@@ -2809,8 +2832,17 @@ impl LlvmBackend {
 
             Expr::Call(name, args, analysis_id) => {
                 if name.ends_with('#') {
-                    let reg =
-                        self.emit_intrinsic_call_dispatch(out, v, name, args, *analysis_id, indent);
+                    let reg = self.emit_intrinsic_call_dispatch(
+                        out,
+                        v,
+                        name,
+                        args,
+                        crate::backend::llvm::intrinsics::IntrinsicSite {
+                            analysis_id: *analysis_id,
+                            allocation: None,
+                        },
+                        indent,
+                    );
                     self.fun.invalidate_state_value_cache();
                     reg
                 }
@@ -11269,13 +11301,12 @@ impl LlvmBackend {
         name: &str,
         hir_args: &[crate::hir::expr::HirExpr],
         ast_args: &[Expr],
-        analysis_id: Option<usize>,
+        site: crate::backend::llvm::intrinsics::IntrinsicSite,
         indent: &str,
     ) -> Option<TypedRegister> {
         if name.ends_with('#') {
             self.fun.invalidate_state_value_cache();
-            let reg =
-                self.emit_intrinsic_call_dispatch(out, v, name, ast_args, analysis_id, indent);
+            let reg = self.emit_intrinsic_call_dispatch(out, v, name, ast_args, site, indent);
             self.fun.invalidate_state_value_cache();
             return Some(reg);
         }
@@ -14746,10 +14777,10 @@ impl LlvmBackend {
         v: &str,
         name: &str,
         args: &[Expr],
-        analysis_id: Option<usize>,
+        site: crate::backend::llvm::intrinsics::IntrinsicSite,
         indent: &str,
     ) -> TypedRegister {
-        emit_intrinsic_call(self, out, v, name, args, analysis_id, indent)
+        emit_intrinsic_call(self, out, v, name, args, site, indent)
     }
 
     /// 2026-07-14: Emit bit-shift/mask for layout field access (value.#fieldname).

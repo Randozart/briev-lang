@@ -2050,6 +2050,11 @@ pub struct LlvmBackend {
     // 2026-07-18: Pre-computed strategies from analysis pass.
     // Keyed by analysis_id on Expr::Call("Alloc#", ..., Some(id)).
     pub analysis_alloc_strategies: Option<std::collections::HashMap<usize, AllocStrategy>>,
+    /// PE-4: HIR allocation expression ids proven explicitly reclaimed on
+    /// every normal path. Only these sites receive the internal
+    /// `; briev.alloc_site=<id>` handoff marker that the reclamation pass
+    /// consumes to leave their `malloc` untracked.
+    pub(crate) explicit_free_sites: std::collections::BTreeSet<u32>,
 
     // ── SVO List Optimization ────────────────────────────────
     // 2026-08-15 (coll plan §3.5): SVO (feature_svo) REMOVED — never enabled
@@ -2225,6 +2230,7 @@ impl LlvmBackend {
             arena_workers: Vec::new(),
             current_worker: 0,
             analysis_alloc_strategies: None,
+            explicit_free_sites: std::collections::BTreeSet::new(),
             resolved_frgns: None,
             precomputed_analysis: None,
             static_returns: std::collections::HashMap::new(),
@@ -3846,6 +3852,7 @@ impl LlvmBackend {
         // Red-proven: without the reset, test_trap_frame_survives_fixpoint_round
         // fails on the missing global.
         self.trap_frame_emitted = false;
+        self.explicit_free_sites = analysis.allocation_lifetimes.sites().clone();
         // 2026-11-05 (H4.2), 2026-11-12 (H5 phase A): the HIR bodies that
         // can be emitted live in a LOCAL name→body lookup (unique top-level
         // defn/txn names qualify; duplicates and unsupported nodes fall back
@@ -8377,7 +8384,12 @@ impl LlvmBackend {
                     .any(|key| graph.get_cast_from_bit(key).is_some())
             });
             if !overridden {
-                return reclamation::lower(out, &analysis.reclamation, &self.ctx.iteration_regions);
+                return reclamation::lower_with_allocations(
+                    out,
+                    &analysis.reclamation,
+                    &self.ctx.iteration_regions,
+                    &analysis.allocation_lifetimes,
+                );
             }
         }
         out
