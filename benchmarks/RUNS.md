@@ -152,3 +152,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-24T12:41:30+01:00 | 34d11132b-dirty | gate:quick | fail | 4832/4927 tests, runner=nextest | target/gate-results/20261224T113447Z-99faf23be77f/manifest.json |
 | 2026-12-24T13:00:35+01:00 | 34d11132b-dirty | gate:quick | pass | 4928/4928 tests, runner=nextest | target/gate-results/20261224T115454Z-c92bcf9e03ca/manifest.json |
 | 2026-12-24T13:49:32+01:00 | 34d11132b-dirty | gate:quick | pass | 4921/4921 tests, runner=nextest | target/gate-results/20261224T124453Z-47eba3a6be65/manifest.json |
+| 2026-12-24T15:24:56+01:00 | 34d11132b-dirty | gate:quick | pass | 4921/4921 tests, runner=nextest | target/gate-results/20261224T142007Z-00c36ccb8e5b/manifest.json |

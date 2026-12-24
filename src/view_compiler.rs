@@ -850,7 +850,7 @@ impl ViewCompiler {
                 }
             } else if attr.starts_with("b-show") {
                 if let Some(expr) = self.extract_attr_value(tag, "b-show") {
-                    match self.check_item_expr(&expr, item_name) {
+                    match self.check_item_condition(&expr, item_name) {
                         Ok(()) => out.push(ItemBinding {
                             marker,
                             directive: ItemDirective::Show { expr },
@@ -1008,47 +1008,44 @@ impl ViewCompiler {
             || Self::is_quoted_literal(value)
     }
 
-    /// 2026-08-11 (Phase 2a3): validate a scalar item expression. Accepted:
-    /// the bare item (`item`) and `item <op> <literal>` comparisons. Anything
-    /// else (state-field comparisons, calls) is rejected — the item renderer
-    /// cannot evaluate it, and a silently dead directive is a contract
-    /// violation.
-    fn check_item_expr(&self, expr: &str, item_name: &str) -> Result<(), String> {
-        let e = expr.trim();
-        if e == item_name
-            || Self::is_item_field(e, item_name)
-            || e.parse::<f64>().is_ok()
-            || e == "true"
-            || e == "false"
-        {
-            return Ok(());
-        }
-        // Find the operator by scanning for its first character (no loop —
-        // keeps capture_item_directives single-level for Praetor).
-        if let Some(i) = e.find(['=', '!', '<', '>']) {
-            let op = if e[i..].starts_with("==") {
-                "=="
-            } else if e[i..].starts_with("!=") {
-                "!="
-            } else if e[i..].starts_with("<=") {
-                "<="
-            } else if e[i..].starts_with(">=") {
-                ">="
-            } else if e[i..].starts_with('<') {
-                "<"
-            } else if e[i..].starts_with('>') {
-                ">"
-            } else {
+    /// Validate the field list shared by scalar item expressions and full
+    /// item visibility conditions. Every referenced field must be the current
+    /// item or one of its direct fields.
+    fn check_item_condition_fields(
+        &self,
+        condition: &ViewCondition,
+        expr: &str,
+        item_name: &str,
+    ) -> Result<(), String> {
+        for field in condition.fields() {
+            if field != item_name && !Self::is_item_field(field, item_name) {
                 return Err(self.unsupported_item_msg(expr, item_name));
-            };
-            let (l, r) = (e[..i].trim(), e[i + op.len()..].trim());
-            let ok_lit = |s: &str| s.parse::<f64>().is_ok() || s == "true" || s == "false";
-            let item_side = |s: &str| s == item_name || Self::is_item_field(s, item_name);
-            if (item_side(l) && ok_lit(r)) || (item_side(r) && ok_lit(l)) {
-                return Ok(());
             }
         }
-        Err(self.unsupported_item_msg(expr, item_name))
+        Ok(())
+    }
+
+    /// Validate a scalar item expression used by `b-text`, `b-class`, `b-when`
+    /// and trigger arguments. This preserves the global single-field grammar:
+    /// the current item, its direct fields, literals, and field/literal
+    /// comparisons, but not negation or conjunctions. Global state fields
+    /// remain unsupported until component-scoped state lands.
+    fn check_item_expr(&self, expr: &str, item_name: &str) -> Result<(), String> {
+        let condition =
+            parse_view_condition(expr).map_err(|_| self.unsupported_item_msg(expr, item_name))?;
+        if matches!(condition, ViewCondition::Not(_) | ViewCondition::And(_)) {
+            return Err(self.unsupported_item_msg(expr, item_name));
+        }
+        self.check_item_condition_fields(&condition, expr, item_name)
+    }
+
+    /// Validate an item-scoped `b-show` condition with the same bounded
+    /// grammar as global visibility: fields, literals, comparisons, leading
+    /// `!`, and `&&` conjunctions, all rooted at the current item.
+    fn check_item_condition(&self, expr: &str, item_name: &str) -> Result<(), String> {
+        let condition =
+            parse_view_condition(expr).map_err(|_| self.unsupported_item_msg(expr, item_name))?;
+        self.check_item_condition_fields(&condition, expr, item_name)
     }
 
     /// Is `expr` a direct field projection of the current b-each item
@@ -1064,10 +1061,11 @@ impl ViewCompiler {
 
     fn unsupported_item_msg(&self, expr: &str, item_name: &str) -> String {
         format!(
-            "item-scoped expression '{}' is unsupported in b-each (Phase 2a3) — \
-             only `{}` or `{} <op> <literal>` comparisons are rendered per item; \
-             state-field expressions land with the Phase 2b component plan",
-            expr, item_name, item_name
+            "item-scoped expression '{}' is unsupported in b-each — expected `{}`, \
+             `{}.field`, a literal, or a bounded `field <op> <literal>` comparison \
+             rooted at `{}` (b-show also accepts `!` and `&&`); global state \
+             fields remain unsupported until component-scoped state lands",
+            expr, item_name, item_name, item_name
         )
     }
 
@@ -1746,17 +1744,29 @@ impl ViewCompiler {
     }
 
     fn parse_class_expr(&self, expr: &str) -> Vec<(String, String)> {
+        self.parse_class_expr_raw(expr)
+            .into_iter()
+            .map(|(signal, class)| {
+                (
+                    signal,
+                    class.trim_matches('"').trim_matches('\'').to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Parse `name: condition` pairs without rewriting the right-hand side.
+    /// `b-class` conditions may end in a quoted string literal
+    /// (`row.kind == 'read'`); stripping quotes there would corrupt the
+    /// expression before the bounded validator sees it.
+    fn parse_class_expr_raw(&self, expr: &str) -> Vec<(String, String)> {
         let mut pairs = Vec::new();
 
         for part in expr.split(',') {
             let part = part.trim();
             if let Some(colon_pos) = part.find(':') {
                 let signal = part[..colon_pos].trim().to_string();
-                let class = part[colon_pos + 1..]
-                    .trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .to_string();
+                let class = part[colon_pos + 1..].trim().to_string();
                 pairs.push((signal, class));
             }
         }
@@ -1778,7 +1788,7 @@ impl ViewCompiler {
             // with an empty class name (validated by the caller).
             return vec![("".to_string(), v.trim().to_string())];
         }
-        self.parse_class_expr(&v)
+        self.parse_class_expr_raw(&v)
             .into_iter()
             .map(|(name, expr)| {
                 (
@@ -3073,6 +3083,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn b_each_item_expressions_accept_strings_negation_and_conjunctions() {
+        let mut vc = ViewCompiler::new();
+        let (bindings, _, diagnostics) = vc.compile(
+            r#"<div b-each:row="rows" b-key="row.id">
+                <span b-class="{ 'read': row.kind == 'read', 'write': row.kind != 'read' }"
+                      b-show="row.kind == 'read' && !row.hidden">x</span>
+            </div>"#,
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let item_bindings = bindings
+            .iter()
+            .find_map(|binding| match &binding.directive {
+                Directive::Each { item_bindings, .. } => Some(item_bindings),
+                _ => None,
+            })
+            .expect("b-each binding");
+        assert!(item_bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            ItemDirective::Show { expr } if expr == "row.kind == 'read' && !row.hidden"
+        )));
+        assert!(item_bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            ItemDirective::Class { pairs }
+                if pairs.iter().any(|(name, expr)| name == "read" && expr == "row.kind == 'read'")
+        )));
+    }
+
+    #[test]
+    fn b_each_item_class_keeps_the_single_field_grammar() {
+        let mut vc = ViewCompiler::new();
+        let (_, _, diagnostics) = vc.compile(
+            r#"<div b-each:row="rows" b-key="row.id"><span b-class="{ 'ready': row.visible && row.allowed }">x</span></div>"#,
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.contains("unsupported in b-each")
+                    && d.contains("row.visible && row.allowed")),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn b_each_item_expression_rejects_global_state_fields() {
+        let mut vc = ViewCompiler::new();
+        let (_, _, diagnostics) =
+            vc.compile(r#"<div b-each:row="rows" b-key="row.id"><span b-show="row.visible && other">x</span></div>"#);
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.contains("unsupported in b-each") && d.contains("row.visible && other")),
+            "{:?}",
+            diagnostics
+        );
+    }
+
     // ── 2026-08-11 (Phase 2b, SPEC 21.3): component fragment mounting ──
 
     #[test]
@@ -3233,6 +3300,19 @@ mod tests {
                     .any(|b| matches!(&b.directive, Directive::Attr { .. })),
             "class/style/attr bindings extracted: {bindings:?}"
         );
+    }
+
+    #[test]
+    fn global_class_accepts_string_literal_condition() {
+        let mut vc = ViewCompiler::new();
+        let (bindings, _, diagnostics) =
+            vc.compile(r#"<div b-class="{ 'read': kind == 'read' }">x</div>"#);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(bindings.iter().any(|binding| matches!(
+            &binding.directive,
+            Directive::Class { pairs }
+                if pairs.iter().any(|(name, expr)| name == "read" && expr == "kind == 'read'")
+        )));
     }
 
     #[test]

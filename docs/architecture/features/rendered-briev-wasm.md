@@ -158,6 +158,11 @@ evaluate their item expressions and then pass every argument through the same
 `&&`). The shim registers an effect for every distinct referenced field and
 re-evaluates the whole condition when any one flushes, so a two-field
 conjunction cannot leave stale visibility when its second field changes.
+Inside a `b-each` row, item expressions use the same bounded grammar rooted at
+the current item (`row`, `row.field`, literals); string-literal comparisons,
+leading negation and conjunctions are evaluated without JavaScript `eval` by
+the generated item evaluator. Global state references remain outside that
+item evaluator until component-scoped state is available.
 
 The key property: **no JS runs unless a transaction actually commits.** Briev's convergence semantics guarantee that if the pre-condition is false, the transaction body does not execute and `__web_flush_state` is never called. Zero overhead in the idle state.
 
