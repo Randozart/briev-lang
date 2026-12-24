@@ -330,3 +330,9 @@ fn an_unproven_marked_site_still_rewrites_and_drops_the_marker() {
     );
     assert!(!ir.contains("briev.alloc_site"), "{ir}");
 }
+
+#[test]
+fn alloc_site_text_outside_a_malloc_call_is_not_stripped() {
+    let line = "  call void asm sideeffect \"; briev.alloc_site=7\", \"\"()";
+    assert_eq!(strip_alloc_site_markers(line.to_string()), line);
+}

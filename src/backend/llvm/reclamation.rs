@@ -741,6 +741,12 @@ fn rewrite_allocator_call_text(line: &str) -> String {
 }
 
 fn alloc_site_marker(line: &str) -> Option<u32> {
+    if !allocator_pattern()
+        .captures(line)
+        .is_some_and(|captures| &captures[2] == "malloc")
+    {
+        return None;
+    }
     let (_, tail) = line.rsplit_once("; briev.alloc_site=")?;
     tail.split_whitespace().next()?.parse().ok()
 }
@@ -761,7 +767,11 @@ fn strip_alloc_site_markers(module: String) -> String {
         if index > 0 {
             out.push('\n');
         }
-        out.push_str(&strip_alloc_site_marker(line));
+        if alloc_site_marker(line).is_some() {
+            out.push_str(&strip_alloc_site_marker(line));
+        } else {
+            out.push_str(line);
+        }
     }
     if module.ends_with('\n') {
         out.push('\n');
