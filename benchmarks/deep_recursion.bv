@@ -1,4 +1,9 @@
 // deep_recursion — recursion with a runtime-determined depth.
+//
+// Correctness-only (non-timed): the measured work is tiny and the result is
+// dominated by process startup and recursion stack behavior, so a C-parity
+// ratio is noise. The runtime BOUND drives the termination and output checks;
+// the harness must not publish a timing winner for this row.
 // `sum(n)` recurses to sum 1..n; the depth is the runtime BOUND, so the
 // compiler cannot fold it. Validates the proof engine's termination proof
 // against a non-constant bound (the defn contract `[n >= 0][n == 0]` proves

@@ -1,8 +1,8 @@
 // ws_frame — C reference for the WebSocket frame-codec benchmark.
 //
-// Same LCG, same corpus builder, same per-frame validation, same per-byte
-// payload checksum as ws_frame.bv. Prints acc, invalid, F_TOTAL*PASSES —
-// the harness's correctness gate compares all three.
+// Same LCG, same corpus builder, same per-frame validation, same
+// non-cancelling positional checksum as ws_frame.bv. Prints acc, invalid,
+// F_TOTAL*PASSES — the harness's correctness gate compares all three.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +11,7 @@
 #define F_TOTAL 4096
 #define PASSES  4
 #define LCG_MOD 2147483647LL
+#define CHECKSUM_MASK 0x7FFFFFFFLL
 
 static int64_t ws_len_field_len(int64_t plen) {
     if (plen <= 125) return 2;
@@ -158,13 +159,14 @@ int main(void) {
                 } else {
                     sum = 0;
                     for (int64_t i = 0; i < f.payload_len; i++)
-                        sum += ws_payload_byte(buf, offs[t], &f, i);
+                        sum = (sum * 31 + ws_payload_byte(buf, offs[t], &f, i))
+                            & CHECKSUM_MASK;
                 }
             }
             if (sum == -1) {
                 invalid++;  // one count per failed decode-or-validate tick
             } else {
-                acc ^= sum;
+                acc = (acc * 31 + sum) & CHECKSUM_MASK;
             }
             ticks++;
         }

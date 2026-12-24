@@ -1,4 +1,9 @@
 // series_converge — watchdog liveliness benchmark.
+//
+// Correctness-only (non-timed): the watchdog normally fires in a few
+// iterations before the runtime bound, and the measured work is dominated by
+// process startup, so a C-parity ratio is noise. Preserve the watchpoint and
+// output check; the harness must not publish a timing winner for this row.
 // The series `x = x * 0.9999 + 0.0001` converges toward 1.0. The liveliness
 // watchdog `?[(x - last)^2 > eps]` fires when the series stops changing
 // (|x - last| <= sqrt(eps)), calling `print_best(x)` with the converged value.

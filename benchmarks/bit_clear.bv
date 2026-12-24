@@ -1,5 +1,9 @@
 // bit_clear — Popcount decay benchmark
 //
+// Correctness-only (non-timed): INT64_MAX clears exactly 63 bits, so the
+// workload is at the timer noise floor. Preserve the convergence and printed
+// observables; the harness must not publish a timing winner for this row.
+//
 // Tests: compiler proves convergence for `reg_addr = reg_addr & (reg_addr - 1)` via
 // `detect_popcount_decay`. Each iteration clears exactly one bit,
 // so the ranking function `popcount(reg_addr) → 0` converges in at most

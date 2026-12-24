@@ -1,21 +1,35 @@
 // global_lifetime — the garbage scheduler (docs/plans/2026-08-01-global-lifetime-design.md).
-// A heap Ptr buffer is allocated and written each iteration; the scheduler
-// PROVES the `life` node is the buffer's last consumer and emits a Free# (via
-// __briev_free) exactly after the loop completes — there is NO manual free in
-// this file. The `__briev_free_count` runtime counter lets a test assert
-// frees == allocs (no premature free, no leak).
+// A heap Ptr buffer is allocated once and written every iteration. The
+// scheduler PROVES the bounded `life` node is the buffer's last consumer and
+// emits the scheduled free after that loop completes — there is NO manual free
+// in this file.
+//
+// 2026-12-24 (WP-E, benchmark validity): each store is immediately read back
+// into an integer checksum, so no buffer slot write can be treated as dead on
+// either side. The scheduled free lowers to `rt_free` in the emitted IR; under
+// the standard arena backing `rt_free` is a no-op because the enclosing region
+// reclaims the allocation, while the C reference keeps its matching explicit
+// `free()`. The scheduler guarantee is therefore verified in emitted IR
+// (post-loop scheduled call), not with the removed `__briev_free_count`
+// runtime counter.
 //
 // C reference: global_lifetime_c.c
 
 let N: Int = get_env_int!("BOUND");
 let buf: Ptr<Int> = Malloc#(64 * 8) as Ptr<Int>;
 let sum: Int = 0;
+let checksum: Int = 0;
 
 node life [sum < N][sum == N] {
-    buf[sum % 64] = sum;
+    let slot: Int = sum % 64;
+    buf[slot] = sum;
+    checksum = checksum + buf[slot];
     sum = sum + 1;
     when sum % 5000000 == 0 {
         println!(buf[sum % 64]);
+    };
+    when sum == N {
+        println!(checksum);
     };
     term;
 };

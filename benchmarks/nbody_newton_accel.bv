@@ -4,21 +4,50 @@
 //
 // Each step: an O(N) per-body velocity + position update (softened
 // central-force field). The per-body work is a pure, disjoint, flat-typed
-// map, so the accel analysis proves it and the GPU path coalesces the
-// counted loop into one dispatch of `nb` work-items. Phase/counter flags
-// sequence the nodes (no sync group — the reactor's unequal-schedule
-// barrier is not involved); every node is `async` to classify the pairs
-// (the flags make the actual order deterministic). `nb`/`bound` are read
-// only in CONTRACTS (get_env_int! lets are runtime state, safe there).
+// map, so the accel analysis proves it and can coalesce the counted loop into
+// one dispatch of `nb` work-items. Phase/counter flags sequence the nodes (no
+// sync group — the reactor's unequal-schedule barrier is not involved); every
+// node is `async` to classify the pairs (the flags make the actual order
+// deterministic). `nb`/`bound` are read only in CONTRACTS (get_env_int! lets
+// are runtime state, safe there).
 //
-// The printed observable is body 0's x-position after BOUND steps, which
-// the C reference (nbody_newton_accel_c.c) computes identically.
+// 2026-12-24 (WP-E, benchmark validity): BODYCOUNT is clamped to [0, MAXB]
+// identically on both sides, and the report prints the squared norm summed
+// over every final body position and velocity. That makes all `nb` bodies
+// observable instead of only body 0.
+//
+// Lane disclosure: the default benchmark build emits SPIR-V kernels and
+// probes them at startup, but try-mode may select the CPU fallback (the
+// recorded 2026-12-23 host did). A CPU-lane run is a CPU number, not device
+// throughput; use BRIEV_ACCEL_VERBOSE=1 to see the selected lane. The C
+// reference (nbody_newton_accel_c.c) mirrors the same clamped geometry and
+// aggregate on the CPU.
 
 const MAXB: Int = 4096;
-let nb: Int = get_env_int!("BODYCOUNT");
-let bound: Int = get_env_int!("BOUND");
 const dt: Float = 0.001;
 const eps: Float = 0.01;
+
+// Keep the runtime geometry inside the fixed flat-state arrays on both the
+// CPU and device lanes. The C reference applies the same clamps.
+defn clamp_bodies(n: Int) -> Int {
+    when n < 0 {
+        term 0;
+    };
+    when n > MAXB {
+        term MAXB;
+    };
+    term n;
+};
+
+defn clamp_steps(n: Int) -> Int {
+    when n < 0 {
+        term 0;
+    };
+    term n;
+};
+
+let nb: Int = clamp_bodies(get_env_int!("BODYCOUNT"));
+let bound: Int = clamp_steps(get_env_int!("BOUND"));
 
 let px: Float[MAXB];
 let py: Float[MAXB];
@@ -29,7 +58,7 @@ let vz: Float[MAXB];
 
 let i: Int = 0;
 let count: Int = 0;
-let phase: Int = 0;   // 0 = init, 1 = step, 2 = step-complete, 3 = done
+let phase: Int = 0;   // 0 = init, 1 = step, 2 = step-complete/report-ready
 
 // init_bodies: the program entry (beginprogram) — one parallel pass seeding
 // positions/velocities. The entry flag @briev_begin_init_bodies is cleared when
@@ -62,14 +91,23 @@ async accel node step_bodies [phase == 1 && i < nb][true] {
     term;
 };
 
-// init_complete: init pass done → step phase.
-async node init_complete [phase == 0 && i == nb][phase == 1] {
+// init_complete: init pass done with steps to run → step phase.
+async node init_complete [phase == 0 && i == nb && bound > 0][phase == 1] {
     phase = 1;
     i = 0;
     term;
 };
 
-// step_complete: bodies updated → bump the step count, then the report gate.
+// zero_bound_done: BOUND=0 must skip the step body entirely, matching the C
+// reference's zero-iteration outer loop.
+async node zero_bound_done [phase == 0 && i == nb && bound == 0][phase == 2] {
+    phase = 2;
+    i = 0;
+    term;
+};
+
+// step_complete: bodies updated (or zero bodies) → bump the step count, then
+// the report gate.
 async node step_complete [phase == 1 && i == nb][phase == 2] {
     phase = 2;
     i = 0;
@@ -83,8 +121,23 @@ async node next_step [phase == 2 && count < bound][phase == 1] {
     term;
 };
 
-// report: print body 0's final x-position — `endprogram` genuinely exits the
-// process, so the always-true-after-count==bound precondition cannot re-fire.
-async node report [count == bound][true] {
-    endprogram println!(px[0]);
+// report: aggregate all final bodies. Squaring each coordinate and velocity
+// keeps every term non-negative, so no body can cancel another in the
+// checksum. `endprogram` genuinely exits the process, so the report
+// precondition cannot re-fire after the final step.
+async node report [phase == 2 && count >= bound][true] {
+    let checksum: Float = 0.0;
+    foreach body in 0..nb {
+        let bx: Float = px[body];
+        let by: Float = py[body];
+        let bz: Float = pz[body];
+        let bvx: Float = vx[body];
+        let bvy: Float = vy[body];
+        let bvz: Float = vz[body];
+        checksum = checksum
+            + bx * bx + by * by + bz * bz
+            + bvx * bvx + bvy * bvy + bvz * bvz;
+    };
+    println!(checksum);
+    endprogram;
 };
