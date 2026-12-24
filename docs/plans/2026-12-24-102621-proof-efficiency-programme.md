@@ -764,3 +764,4 @@ fact view. Deliverables for the first batch:
 ## Change history
 
 - 2026-12-24T10:26:21+01:00 — Plan created from the 2026-12-24 proof-efficiency inventory and the baseline evidence snapshot. No implementation has started; PE-0 is the first package.
+- 2026-12-24T11:20:00+01:00 — PE-0 completed: census instrumentation, hooks, IR scan, sweep tool and tests land; see the [PE-0 plan](2026-12-24-104435-proof-census-pe0.md). PE-1 is next.

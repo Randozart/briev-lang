@@ -375,6 +375,9 @@ fn compile_program(
     read_only: bool,
     mut build_report: Option<&mut BuildReport>,
 ) -> Result<(), String> {
+    // 2026-12-24 (PE-0 proof-deficit census): diagnostic scope; inert unless
+    // BRIEV_PROOF_CENSUS is set, and it never changes emitted IR.
+    let _proof_census = briev_compiler::proof_census::scope();
     briev_compiler::plugin::env_plugin::clear_compile_env_reads();
     // 2026-09-14 (machine-entry plan): effective mechanism — CLI override,
     // else the target profile's row (keyed by triple, longest prefix).

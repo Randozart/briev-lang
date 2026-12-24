@@ -1017,9 +1017,21 @@ Existing toggles to leverage/extend (not duplicate): `BRIEV_PROOF_LEDGER`,
 `BRIEV_ACCEL_DEVICE`, `BRIEV_PROBE_WORK`, `BRIEV_CHECKED_PROFILE`,
 `BRIEV_CROSS_TARGET_CHECK`, `BRIEV_CONFORMANCE_TIMINGS`.
 
-Proposed unified entry (name illustrative): `BRIEV_PROOF_CENSUS=1` for the
-human/JSONL report, with per-family detail levels; the ledger remains the
-summary and the census is the per-site evidence.
+PE-0 proof-deficit census (2026-12-24): `BRIEV_PROOF_CENSUS`
+(`summary` / `jsonl` / `both`), `BRIEV_PROOF_CENSUS_OUT`; see
+[backend-contracts.md](backend-contracts.md).
+
+**Implemented PE-0 (2026-12-24):** `BRIEV_PROOF_CENSUS=summary|jsonl|both`
+(also `1`/`true`/`on` → `summary`; unset/`0`/`off`/`false` → off) drives the
+per-compile census; `BRIEV_PROOF_CENSUS_OUT=<path>` writes JSONL (otherwise
+JSONL lines go to stderr with a `PROOF_CENSUS_JSONL ` prefix). Summary lines
+start `PROOF_CENSUS ` and end with `PROOF_CENSUS status=complete|aborted`.
+Records have schema 1, kind, source (`semantic`/`ir_scan`/`structural`),
+obligation, origin, key, status, optional fact/consumer/defeated_term, and
+count. `module_summary` and `structural` records are liveness/observation
+evidence, excluded from `obligations` totals. The ledger remains the family
+summary; the census is the per-site evidence. Contract:
+[backend-contracts.md](backend-contracts.md).
 
 ### 6.6 Don't measure what you can't act on
 
@@ -1437,4 +1449,5 @@ than duplicating their logic.
 
 ## Change log
 
+- **2026-12-24 (PE-0)** — Proof-deficit census instrumentation implemented: `src/proof_census.rs`, emitter hooks (guards, traps, region frames, accel lanes, dispatch/loop observations), read-only LLVM-IR scan, `BRIEV_PROOF_CENSUS`/`BRIEV_PROOF_CENSUS_OUT`, and tests `tests/proof_census.rs`. See the [PE-0 plan](../plans/2026-12-24-104435-proof-census-pe0.md).
 - **2026-12-24** — Initial canonical inventory (this document). Establishes the proof-family catalogue F1–F17, HIR fact-layer blueprint, proof-deficit census design, win catalogue, prior-art mapping, soundness rules, 2026-12-24 evidence snapshot, and machinery map. Seeded by the 2026-12-24 benchmark re-baseline and the `nbody_newton_accel` CPU-twin experiment.

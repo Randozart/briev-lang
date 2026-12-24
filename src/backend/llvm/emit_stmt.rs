@@ -915,6 +915,12 @@ pub fn emit_statement(
                 indent, cond_i1, then_lbl, end_lbl
             )
             .ok();
+            crate::proof_census::record_obligation(
+                crate::proof_census::SiteKind::GuardBranch,
+                "when-guard branch",
+                &then_lbl,
+                "",
+            );
             writeln!(out, "{}{}:", indent, then_lbl).ok();
             backend.fun.terminated = false;
             for stmt in body {
@@ -1164,6 +1170,12 @@ pub fn emit_statement(
             ty: Type::void(),
         },
         Statement::Trap => {
+            crate::proof_census::record_obligation(
+                crate::proof_census::SiteKind::Trap,
+                "trap statement",
+                "stmt.trap",
+                "",
+            );
             writeln!(out, "{}call void @llvm.trap()", indent).ok();
             writeln!(out, "{}unreachable", indent).ok();
             backend.fun.terminated = true;

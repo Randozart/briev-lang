@@ -8000,6 +8000,12 @@ impl LlvmBackend {
         writeln!(out, "entry:").ok();
         Self::emit_accel_first_use(out, name, forced, n_kernels);
         writeln!(out, "accel_gpu:").ok();
+        crate::proof_census::record_obligation(
+            crate::proof_census::SiteKind::AccelGate,
+            "accel.verdict_gate",
+            name,
+            "",
+        );
         let work = self.emit_work_item_count(out, name);
         // 2026-09-02 (--accel-cpu-fallback N, plan 2026-09-02-gpu-portfolio-and-fallback):
         // shapes below the work-item threshold fall to the CPU loop. The
@@ -8037,6 +8043,15 @@ impl LlvmBackend {
             // counter fast-forward below still stores the ROW count. The
             // resident path is skipped: its flat fallback would under-dispatch
             // a row-form kernel 32×.
+            // PE-0: the work-item-map shape is consumed by the GPU dispatch.
+            crate::proof_census::record_consumed(
+                crate::proof_census::SiteKind::LoopStructure,
+                "accel.work_item_map.gpu_dispatch",
+                name,
+                "work_item_map",
+                "accel.work_item_map",
+                "accel_gpu_dispatch",
+            );
             let idiom_lane = self.accel_entries[name].shape.idiom_lane;
             if idiom_lane {
                 writeln!(out, "  %wn = mul i64 {}, 32", work).ok();
@@ -8082,6 +8097,21 @@ impl LlvmBackend {
             writeln!(out, "  ret void").ok();
         } // folded_to_cpu else
         writeln!(out, "accel_cpu:").ok();
+        // PE-0: the map fact exists, but the CPU lane calls the single-item
+        // body per reactor firing instead of emitting the counted loop.
+        crate::proof_census::record_proven_unconsumed(
+            crate::proof_census::SiteKind::LoopStructure,
+            "accel.work_item_map.cpu_counted_loop",
+            name,
+            "work_item_map",
+            "accel.work_item_map",
+        );
+        crate::proof_census::record_obligation(
+            crate::proof_census::SiteKind::AccelInvalidate,
+            "accel.invalidate_resident",
+            name,
+            "cpu_path",
+        );
         writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
         // Track B coherence: the CPU body wrote HOST state — the VRAM
         // working set is stale. Clear the seed so the next resident launch

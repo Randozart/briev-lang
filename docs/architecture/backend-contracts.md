@@ -782,3 +782,48 @@ In release builds without an audit, `BRIEV_DIAG_RECLAMATION` and
 the HIR and AST debug representations to `left.json` and `right.json`
 when a nonempty dump directory is supplied and writable. An audit fails
 on mismatch even if writing the diagnostic files fails.
+
+### Proof-deficit census (PE-0) — 2026-12-24
+
+`src/proof_census.rs` is diagnostic instrumentation; it must never change
+emitted IR or an optimization decision. A per-compile scope is opened at the
+start of `compile_program`; the outermost scope reads the environment and
+clears the accumulator, and dropping it flushes the report. Nested scopes
+join the outer compile and their records are suppressed, keeping attribution
+on the outermost compile.
+
+- `BRIEV_PROOF_CENSUS=summary|jsonl|both` (also `1`/`true`/`on` → summary;
+  unset/`0`/`off`/`false` → off). Unknown non-empty values enable `summary`.
+- `BRIEV_PROOF_CENSUS_OUT=<path>`: JSONL is written to this path (truncated).
+  If unset, JSONL lines go to stderr prefixed `PROOF_CENSUS_JSONL `. A write
+  failure is a `PROOF_CENSUS warning:` diagnostic, not a compile failure.
+- Summary: one line `PROOF_CENSUS schema=1 records=… sites=… obligations=…
+  consumed=… proven_unconsumed=… missing_fact=… genuinely_needed=… unknown=…`,
+  one `PROOF_CENSUS kind=<k> …` line per observed kind, and a final
+  `PROOF_CENSUS status=complete|aborted` line.
+- JSONL: one flat `SiteRecord` per line with `schema: 1`, `kind`, `source`
+  (`semantic`/`ir_scan`/`structural`), `obligation`, `origin`, `key`,
+  `status` (`consumed`/`proven_unconsumed`/`missing_fact`/`genuinely_needed`/
+  `unknown`), optional `fact`, `consumer`, `defeated_term`, and `count`.
+  Records aggregate by `(identity, evidence)` where identity is
+  `(kind, source, obligation, origin, key)`; PE-1 groups by identity.
+- `module_summary` records are liveness/floor markers (`ir.functions`,
+  `ir.lines`, `census.complete`/`census.aborted`) and `structural` records
+  are dispatch/loop observations. Neither is an obligation; both are
+  excluded from `obligations` and from obligation status totals.
+- Semantic sites currently recorded: guard branches, trap statements, region
+  frame enter/leave/iteration sites, accel verdict gates, accel resident
+  invalidations, accel work-item-map GPU consumption (`consumed`) and CPU
+  lane lowering (`proven_unconsumed`) — the first real producer/consumer
+  gap — plus structural dispatch/loop observations. `guard.proven` is
+  recorded as consumed by `guard-elimination` and as `proven_unconsumed`
+  when a proven guard was not eliminated. The IR scan supplies floor counts
+  for loads/stores/div-rem/atomics/allocator/free/adoption across `define`
+  bodies; module totals include inlined stdlib/helper bodies and are a floor,
+  not per-source attribution.
+- The scan is read-only and matches instruction-position tokens inside
+  `define` bodies only (declarations, comments and global strings ignored;
+  exact callee names; `tail`/`notail`/`musttail`/`invoke` handled).
+- The completion marker makes partial output distinguishable: a normal scope
+  drop appends `census.complete` (structural `module_summary`); a panicking
+  drop appends `census.aborted`.

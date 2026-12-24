@@ -3705,6 +3705,7 @@ impl LlvmBackend {
             .is_some()
             .then(emit_hir_stmt::HirCoverage::default);
         let ir = self.generate_with_analysis(items, exit_condition, analysis, entry_warnings);
+        crate::proof_census::scan_llvm_ir(&ir);
         if let Some(coverage) = &self.hir_coverage {
             eprintln!("{coverage}");
         }
@@ -7014,6 +7015,12 @@ impl LlvmBackend {
                         "info: program dispatched via enum trigger dispatch ({} trigger keys)",
                         enum_keys.len()
                     ));
+                    crate::proof_census::record_structural(
+                        crate::proof_census::SiteKind::Dispatch,
+                        "program.dispatch",
+                        "enum-trigger",
+                        "",
+                    );
                     self.reject_bootstrap_off_ssa("enum trigger dispatch");
                     if has_wake_triggers {
                         writeln!(out, "declare void @__rt_wait() local_unnamed_addr").ok();
@@ -7053,6 +7060,12 @@ impl LlvmBackend {
                     // identity), so it takes the reactor path with one tick per
                     // worker and the runtime's thread pool.
                     self.reject_bootstrap_off_ssa("threaded reactor loop");
+                    crate::proof_census::record_structural(
+                        crate::proof_census::SiteKind::Dispatch,
+                        "program.dispatch",
+                        "threaded-reactor",
+                        "",
+                    );
                     self.emit_threaded_dispatch(&mut out, &txns, &fusable, has_wake_triggers);
                 } else if !txns.is_empty()
                     && self.async_txn_names.is_empty()
@@ -7067,6 +7080,12 @@ impl LlvmBackend {
                     }
                     self.warnings
                         .push("info: program dispatched via direct SSA loop".into());
+                    crate::proof_census::record_structural(
+                        crate::proof_census::SiteKind::Dispatch,
+                        "program.dispatch",
+                        "direct-ssa",
+                        "",
+                    );
                     let boot = self.bootstrap_txn_of(items);
                     self.fun.begin_function();
                     self.emit_ssa_main(&mut out, &txns, has_wake_triggers, boot);
@@ -7081,6 +7100,15 @@ impl LlvmBackend {
                             DispatchMode::Sequential => "sequential tick loop",
                         }
                     ));
+                    crate::proof_census::record_structural(
+                        crate::proof_census::SiteKind::Dispatch,
+                        "program.dispatch",
+                        match dispatch_mode {
+                            DispatchMode::Parallel => "reactor-parallel",
+                            DispatchMode::Sequential => "reactor-sequential",
+                        },
+                        "",
+                    );
                     match dispatch_mode {
                         DispatchMode::Parallel => {
                             self.build_write_masks(items);
@@ -7243,6 +7271,12 @@ impl LlvmBackend {
                         msg.push_str(&format!("\n  info: dead fields: {}", dead_list.join(", ")));
                     }
                     self.warnings.push(msg);
+                    crate::proof_census::record_structural(
+                        crate::proof_census::SiteKind::LoopStructure,
+                        "loop.folded_o1",
+                        &node.name,
+                        "",
+                    );
                 }
             }
         }
@@ -9375,6 +9409,12 @@ impl LlvmBackend {
                         batch.batch_size,
                         node.write_set.len()
                     ));
+                    crate::proof_census::record_structural(
+                        crate::proof_census::SiteKind::LoopStructure,
+                        "loop.countdown",
+                        &node.name,
+                        "",
+                    );
                     self.emit_countable_countdown_main(
                         out,
                         &node.name,

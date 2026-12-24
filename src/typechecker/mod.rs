@@ -9501,6 +9501,17 @@ fn eliminate_proven_guards(
             );
         }
     }
+    // PE-0 census: a proven guard that was not eliminated is an unconsumed
+    // proof (fact exists, no consumer). Record regardless of the ledger gate.
+    for (fn_name, ord, _cond) in proven.difference(&lowered) {
+        crate::proof_census::record_proven_unconsumed(
+            crate::proof_census::SiteKind::GuardBranch,
+            "proven guard not eliminated",
+            fn_name,
+            &format!("guarded#{ord}"),
+            "guard.proven",
+        );
+    }
 }
 
 fn lower_guards(
@@ -9527,6 +9538,14 @@ fn lower_guards(
                     lowered.insert(key);
                     *stmt = Statement::Block(Vec::new());
                     crate::proof_engine::ledger::record("guard", "guard-elimination");
+                    crate::proof_census::record_consumed(
+                        crate::proof_census::SiteKind::GuardBranch,
+                        "proven guard",
+                        fn_name,
+                        &format!("guarded#{this}"),
+                        "guard.proven",
+                        "guard-elimination",
+                    );
                 }
             }
             Statement::Block(body)

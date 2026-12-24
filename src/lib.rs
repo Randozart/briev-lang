@@ -45,6 +45,8 @@ pub mod macros;
 pub mod meta_vocab;
 pub mod parser;
 pub mod plugin;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod proof_census;
 pub mod proof_engine;
 pub mod target;
 #[cfg(not(target_arch = "wasm32"))]

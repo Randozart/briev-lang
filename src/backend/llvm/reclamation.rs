@@ -94,6 +94,18 @@ enum Mode {
     Inherit,
 }
 
+fn mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Region => "region",
+        Mode::PostInitRegion => "post_init_region",
+        Mode::ClosedRegion => "closed_region",
+        Mode::Iteration => "iteration",
+        Mode::ClosedIteration => "closed_iteration",
+        Mode::Barrier => "barrier",
+        Mode::Inherit => "inherit",
+    }
+}
+
 struct ModuleLowering<'a> {
     plan: &'a ReclamationPlan,
     groups: &'a EffectGroups,
@@ -151,6 +163,12 @@ impl ModuleLowering<'_> {
                 "  call void @__briev_region_leave(ptr %briev.region.frame)"
             )
             .ok();
+            crate::proof_census::record_obligation(
+                crate::proof_census::SiteKind::RegionFrame,
+                "region.iteration_backedge_leave",
+                "iteration",
+                "",
+            );
         }
         // 2026-12-06 (escape partitioning): a pointer value stored into module
         // global storage outlives every frame; unlink it so no frame teardown
@@ -188,6 +206,16 @@ impl ModuleLowering<'_> {
                 )
                 .ok();
             }
+            crate::proof_census::record_obligation(
+                crate::proof_census::SiteKind::RegionFrame,
+                "region.iteration_enter",
+                if self.iteration_closed {
+                    "closed_iteration"
+                } else {
+                    "iteration"
+                },
+                "",
+            );
         }
     }
 
@@ -686,6 +714,17 @@ fn rewrite_allocator_call(line: &str) -> String {
 
 fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
     match mode {
+        Mode::Region | Mode::PostInitRegion | Mode::ClosedRegion => {
+            crate::proof_census::record_obligation(
+                crate::proof_census::SiteKind::RegionFrame,
+                "region.enter",
+                mode_name(mode),
+                "",
+            );
+        }
+        _ => {}
+    }
+    match mode {
         Mode::Region | Mode::PostInitRegion => {
             writeln!(
                 output,
@@ -750,6 +789,21 @@ fn emit_entry(output: &mut String, mode: Mode, closed_iteration: bool) {
 }
 
 fn emit_exit(output: &mut String, mode: Mode) {
+    match mode {
+        Mode::Region
+        | Mode::PostInitRegion
+        | Mode::ClosedRegion
+        | Mode::Iteration
+        | Mode::ClosedIteration => {
+            crate::proof_census::record_obligation(
+                crate::proof_census::SiteKind::RegionFrame,
+                "region.leave",
+                mode_name(mode),
+                "",
+            );
+        }
+        _ => {}
+    }
     match mode {
         Mode::Region
         | Mode::PostInitRegion
