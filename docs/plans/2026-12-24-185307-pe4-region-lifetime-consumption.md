@@ -178,3 +178,20 @@ that is the next broad producer after the region/lifetime slice.
   timestamped run rows), `src/hir/mod.rs` (both re-exports), and the
   reclamation/backend call boundary (both frame and allocation-lifetime inputs
   passed to one `lower_with_frames_and_allocations` entry point).
+
+## Post-budget-refactor gate record — 2026-12-24T22:07:01+01:00 (Europe/Amsterdam)
+
+- After extracting the frame-summary, plan-settlement, and reclamation-gate
+  helpers to satisfy the function complexity/length budgets, re-ran focused
+  reclamation and range tests (168 reclamation, 4 allocation-lifetime,
+  5 range, 14 fact-layer — all passed) and the full gates:
+  - `bash scripts/gate.sh quick`: 4997/4997 passed — manifest
+    `target/gate-results/20261224T204735Z-9a607448ef40/manifest.json`
+    on `4166b0976`.
+  - `bash scripts/gate.sh full`: 5751/5751 passed, 24 skipped across 250
+    binaries — workspace nextest run
+    `1b91f147-6391-4247-a903-ec9dc447493c`.
+- `benchmarks/ll_determinism_check.sh --quick`: ALL DETERMINISTIC.
+- Post-merge release IR still shows: `@bump_fill` has no frame/enter/leave;
+  `@build_nodes` uses plain `@malloc` with no adoption record;
+  `@release_nodes` retains `__briev_region_free`.

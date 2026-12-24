@@ -170,3 +170,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-24T20:42:56+01:00 | 1bc0f9dd6-dirty | gate:quick | pass | 4975/4975 tests, runner=nextest | target/gate-results/20261224T193819Z-f0bd5864e578/manifest.json |
 | 2026-12-24T20:47:03+01:00 | 1bc0f9dd6-dirty | gate:quick | pass | 4980/4980 tests, runner=nextest | target/gate-results/20261224T194146Z-6ebd1af56d48/manifest.json |
 | 2026-12-24T21:20:14+01:00 | 4dccd4711 | gate:quick | pass | 4997/4997 tests, runner=nextest | target/gate-results/20261224T201544Z-45a2c217f1f0/manifest.json |
+| 2026-12-24T21:52:01+01:00 | 4166b0976 | gate:quick | pass | 4997/4997 tests, runner=nextest | target/gate-results/20261224T204735Z-9a607448ef40/manifest.json |
