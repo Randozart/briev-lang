@@ -837,7 +837,7 @@ pub fn compile_view(
             _ => None,
         })
         .collect();
-    let mut warnings: Vec<String> = diagnostics.iter().skip(validation_count).cloned().collect();
+    let warnings: Vec<String> = diagnostics.iter().skip(validation_count).cloned().collect();
     let mut collection_iterables: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     let mut collection_string_iterables: std::collections::HashSet<String> =
@@ -846,74 +846,71 @@ pub fn compile_view(
         String,
         Vec<crate::glue::web_generator::CollectionElementField>,
     > = std::collections::HashMap::new();
+    let mut each_errors: Vec<String> = Vec::new();
     for binding in &bindings {
-        if let crate::view_compiler::Directive::Each { iterable, .. } = &binding.directive {
-            let ty = field_types.get(iterable);
-            let is_vector = ty
-                .map(|t| matches!(t, crate::ast::Type::Vector(..)))
+        if let crate::view_compiler::Directive::Each {
+            iterable,
+            item_name,
+            ..
+        } = &binding.directive
+        {
+            let Some(ty) = field_types.get(iterable) else {
+                each_errors.push(format!(
+                    "error[SRBV009]: view b-each:{item_name}=\"{iterable}\" references undefined iterable '{iterable}'"
+                ));
+                continue;
+            };
+            let is_vector = matches!(ty, crate::ast::Type::Vector(..));
+            if is_vector {
+                continue;
+            }
+            // 2026-08-12 (Iterable protocol, slice 4): a generic collection
+            // iterable gets a snapshot materializer. Anything else is a
+            // compile error: an unsupported b-each must never render empty.
+            let crate::ast::Type::Applied(_, args) = ty else {
+                each_errors.push(format!(
+                    "error[SRBV012]: view b-each:{item_name}=\"{iterable}\" has a non-iterable or web-unsupported type {ty:?}; expected a vector or collection"
+                ));
+                continue;
+            };
+            collection_iterables.insert(iterable.clone());
+            // 2026-08-12 (slice 4, String elements): a collection whose
+            // element type is String materializes string POINTERS in the
+            // snapshot — the shim decodes them as `[len][bytes]`.
+            let is_string_elem = args
+                .first()
+                .map(|a| *a == crate::ast::Type::string())
                 .unwrap_or(false);
-            if !is_vector {
-                // 2026-08-12 (Iterable protocol, slice 4): a generic collection
-                // iterable gets a snapshot materializer; the vector-only skip
-                // warning is replaced by the materializer path.
-                let is_collection = ty
-                    .map(|t| matches!(t, crate::ast::Type::Applied(..)))
-                    .unwrap_or(false);
-                if is_collection {
-                    collection_iterables.insert(iterable.clone());
-                    // 2026-08-12 (slice 4, String elements): a collection whose
-                    // element type is String materializes string POINTERS in the
-                    // snapshot — the shim decodes them as `[len][bytes]`.
-                    let is_string_elem = ty
-                        .map(|t| match t {
-                            crate::ast::Type::Applied(_, args) => args
-                                .first()
-                                .map(|a| *a == crate::ast::Type::string())
-                                .unwrap_or(false),
-                            _ => false,
+            if is_string_elem {
+                collection_string_iterables.insert(iterable.clone());
+            }
+            let elem_base = args.first().and_then(|elem| match elem {
+                crate::ast::Type::Custom(base) | crate::ast::Type::Applied(base, _) => {
+                    Some(base.clone())
+                }
+                _ => None,
+            });
+            if let Some(fields) = elem_base.and_then(|base| struct_fields.get(&base)) {
+                let projected: Vec<_> = fields
+                    .iter()
+                    .filter_map(|(name, field_ty)| {
+                        crate::glue::web_generator::web_view_field_tag(field_ty).map(|type_tag| {
+                            crate::glue::web_generator::CollectionElementField {
+                                name: name.clone(),
+                                type_tag,
+                            }
                         })
-                        .unwrap_or(false);
-                    if is_string_elem {
-                        collection_string_iterables.insert(iterable.clone());
-                    }
-                    let elem_base = ty.and_then(|t| match t {
-                        crate::ast::Type::Applied(_, args) => {
-                            args.first().and_then(|elem| match elem {
-                                crate::ast::Type::Custom(base)
-                                | crate::ast::Type::Applied(base, _) => Some(base.clone()),
-                                _ => None,
-                            })
-                        }
-                        _ => None,
-                    });
-                    if let Some(fields) = elem_base.and_then(|base| struct_fields.get(&base)) {
-                        let projected: Vec<_> = fields
-                            .iter()
-                            .filter_map(|(name, field_ty)| {
-                                crate::glue::web_generator::web_view_field_tag(field_ty).map(
-                                    |type_tag| crate::glue::web_generator::CollectionElementField {
-                                        name: name.clone(),
-                                        type_tag,
-                                    },
-                                )
-                            })
-                            .collect();
-                        if !projected.is_empty() {
-                            collection_struct_iterables.insert(iterable.clone(), projected);
-                        }
-                    }
-                } else {
-                    warnings.push(format!(
-                        "b-each iterable '{}' is neither a static vector field (Int[N]/Bool[N]) \
-                         nor a collection — the each is skipped",
-                        iterable
-                    ));
+                    })
+                    .collect();
+                if !projected.is_empty() {
+                    collection_struct_iterables.insert(iterable.clone(), projected);
                 }
             }
         }
     }
-    let directive_errors: Vec<String> =
+    let mut directive_errors: Vec<String> =
         diagnostics.iter().take(validation_count).cloned().collect();
+    directive_errors.extend(each_errors);
     if !directive_errors.is_empty() {
         return Err(format!(
             "{}: view directive errors:\n{}",
@@ -2568,6 +2565,63 @@ mod tests {
     use super::*;
     use crate::glue::web_generator::{BindRoute, ParamKind};
     use crate::view_compiler::{Binding, Directive, ItemBinding, ItemDirective};
+
+    fn compile_probe_view(source: &str, html: &str) -> Result<CompiledView, String> {
+        let tokens = crate::lexer::tokenize(source).expect("tokenize probe");
+        let items = crate::parser::Parser::new(tokens, source)
+            .parse_program()
+            .expect("parse probe");
+        let opts = BuildOptions::default();
+        let preprocessed = PreprocessedSource {
+            briev_source: source.to_string(),
+            style_css: None,
+            view_html: Some(html.to_string()),
+            head: None,
+        };
+        let specs = ViewMountSpecs {
+            pools: std::collections::HashMap::new(),
+            instances: std::collections::HashMap::new(),
+            top_level_variants: std::collections::HashMap::new(),
+        };
+        compile_view("probe.rbv", &items, &opts, &preprocessed, &specs)
+    }
+
+    #[test]
+    fn b_each_camel_case_collection_is_materialized() {
+        let html = r#"<ul><li b-each:cell="memorySidecarCells" b-key="cell"><span b-text="cell">x</span></li></ul>"#;
+        let compiled = compile_probe_view("let memorySidecarCells: List<Int> = [];", html)
+            .expect("camelCase collection iterable must compile");
+        assert!(
+            compiled.collection_iterables.contains("memorySidecarCells"),
+            "materializer must keep the exact field name: {:?}",
+            compiled.collection_iterables
+        );
+        assert!(
+            !compiled.collection_iterables.contains("memorysidecarcells"),
+            "case-folded lookup must not leak into metadata"
+        );
+    }
+
+    #[test]
+    fn b_each_undefined_iterable_is_a_compile_error() {
+        let html = r#"<ul><li b-each:cell="memorySidecarCells" b-key="cell">x</li></ul>"#;
+        let err = compile_probe_view("let count: Int = 0;", html)
+            .expect_err("undefined iterable must not compile to an empty loop");
+        assert!(err.contains("b-each:cell=\"memorySidecarCells\""), "{err}");
+        assert!(
+            err.contains("undefined iterable 'memorySidecarCells'"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn b_each_non_iterable_field_is_a_compile_error() {
+        let html = r#"<ul><li b-each:cell="count" b-key="cell">x</li></ul>"#;
+        let err = compile_probe_view("let count: Int = 0;", html)
+            .expect_err("scalar iterable must not compile to an empty loop");
+        assert!(err.contains("b-each:cell=\"count\""), "{err}");
+        assert!(err.contains("non-iterable"), "{err}");
+    }
 
     #[test]
     fn formula_array_extents_refresh_after_constant_edits() {

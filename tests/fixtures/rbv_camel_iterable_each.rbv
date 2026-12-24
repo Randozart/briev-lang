@@ -1,0 +1,30 @@
+// Regression: b-each must preserve the case of user iterable identifiers.
+struct Cell {
+    id: String;
+    ordinal: Int;
+};
+
+let memorySidecarCells: List<Cell> = [];
+let memorySidecarCellCount: Int = 0;
+
+defn makeCells() -> List<Cell> {
+    let cells: List<Cell> = [];
+    cells <- Cell { id: "alpha", ordinal: 7 };
+    cells <- Cell { id: "beta", ordinal: 9 };
+    term cells;
+};
+
+txn init [memorySidecarCellCount == 0][memorySidecarCellCount == 2] {
+    memorySidecarCells = makeCells();
+    memorySidecarCellCount = memorySidecarCells::Length;
+    term;
+};
+
+<view>
+<main b-window:load="init">
+  <div b-each:cell="memorySidecarCells" b-key="cell.id">
+    <span class="cell-id" b-text="cell.id">x</span>
+    <span class="cell-ordinal" b-text="cell.ordinal">0</span>
+  </div>
+</main>
+</view>

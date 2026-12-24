@@ -734,9 +734,12 @@ impl ViewCompiler {
                     let has_each = tag_lower.contains("b-each:");
 
                     if has_each {
-                        let each_attr = tag_lower
+                        // Recover the raw attribute so user identifiers in the
+                        // iterable expression keep their source case. The
+                        // lowercase copy is only for directive-name matching.
+                        let each_attr = tag_str
                             .split_whitespace()
-                            .find(|s| s.contains("b-each:"))
+                            .find(|s| s.to_ascii_lowercase().contains("b-each:"))
                             .unwrap_or("");
                         if let Some((item_name, iterable)) = self.extract_each_value(each_attr) {
                             // 2026-08-11 (Phase 2a3): use the id inject_ids put
@@ -1910,7 +1913,7 @@ impl ViewCompiler {
     }
 
     fn extract_each_value(&self, attr: &str) -> Option<(String, String)> {
-        let after_prefix = attr.strip_prefix("b-each:")?;
+        let after_prefix = strip_prefix_ascii_case(attr, "b-each:")?;
         let (item_name, after_item) = after_item_name(after_prefix)?;
         if !after_item.starts_with('=') {
             return None;
@@ -1969,6 +1972,14 @@ fn binding_member_suffix(prefix: &str) -> bool {
 fn after_item_name(s: &str) -> Option<(&str, &str)> {
     let end = s.find(|c: char| !c.is_alphanumeric() && c != '_')?;
     Some((&s[..end], &s[end..]))
+}
+
+/// Strip an ASCII directive prefix without folding the remainder of the
+/// attribute. Directive names are case-insensitive; signal/field names are not.
+fn strip_prefix_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = value.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &value[prefix.len()..])
 }
 
 impl Default for ViewCompiler {
@@ -2632,6 +2643,29 @@ mod tests {
             "{:?}",
             diagnostics
         );
+    }
+
+    #[test]
+    fn b_each_preserves_case_of_iterable_and_accepts_uppercase_directive() {
+        let mut vc = ViewCompiler::new();
+        let (bindings, _, diagnostics) =
+            vc.compile(r#"<ul><li B-EACH:row="memorySidecarCells" B-KEY="row.id">x</li></ul>"#);
+        assert!(
+            !diagnostics.iter().any(|d| d.contains("`b-key`")),
+            "uppercase directive name must still be recognized: {diagnostics:?}"
+        );
+        let each = bindings
+            .iter()
+            .find_map(|binding| match &binding.directive {
+                Directive::Each {
+                    item_name,
+                    iterable,
+                    ..
+                } => Some((item_name.as_str(), iterable.as_str())),
+                _ => None,
+            })
+            .expect("b-each binding");
+        assert_eq!(each, ("row", "memorySidecarCells"));
     }
 
     #[test]

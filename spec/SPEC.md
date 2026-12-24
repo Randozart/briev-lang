@@ -5785,7 +5785,7 @@ does not map to DOM reality). A per-item trigger uses `b-trigger:event`/
 
 `b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state; `b-hide` is its inverse polarity. Both accept a bounded pure condition: a field, `field <op> <literal>`, a literal, `!condition`, or a conjunction of those terms with `&&`. Every referenced field is watched, so a conjunct changing updates visibility. Calls, ternaries, disjunction, and string concatenation remain compile errors, never silently dead DOM. `b-class`, `b-attr`, and `b-style` retain their existing single-field grammar.
 
-Dynamic repetition requires a stable `b-key` whenever children may be inserted, removed, or reordered.
+Dynamic repetition requires a stable `b-key` whenever children may be inserted, removed, or reordered. Directive names are matched ASCII-case-insensitively; the item name and iterable identifier are user symbols and retain their source case. An unresolved or non-iterable `b-each` iterable is a compile error naming the directive, never a silently empty render.
 
 `b-each` templates are bounded by the balanced matching close tag, including
 nested same-tag wrappers, so every sibling subtree and its item bindings are
