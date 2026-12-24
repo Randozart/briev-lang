@@ -211,6 +211,10 @@ pub struct AnalysisResults {
     /// PE-1 revision-bound sidecar built once from the final HIR. LLVM
     /// consumers query it by `DefId`; no consumer rebuilds it per call site.
     pub hir_fact_layer: crate::hir::HirFactLayer,
+    /// PE-5 C1: guard statements whose complete condition is proven false from
+    /// the final HIR range facts. The emitter consumes these HIR statement IDs
+    /// to omit the bounds-check branch while preserving the source guard.
+    pub range_guard_elisions: crate::hir::RangeGuardElisionPlan,
     /// HIR tail-recursion and tail-loop plans, built once from the final HIR
     /// revision. HIR emission consumes these directly; AST fallback still
     /// builds plans from the reordered items.
@@ -924,6 +928,8 @@ fn analyze_program_with_prepared_hir(
     let hir_fact_layer =
         crate::hir::build_fact_layer_with_universe(&hir, fact_context, type_universe);
     timings.finish("facts");
+    let range_guard_elisions = crate::hir::build_range_guard_elision_plan(&hir, &hir_fact_layer);
+    timings.finish("range-guards");
     let loop_descriptors =
         crate::hir::build_loop_descriptors_from_layer(&hir, &loop_shapes, &hir_fact_layer);
     timings.finish("loop-descriptors");
@@ -1033,6 +1039,7 @@ fn analyze_program_with_prepared_hir(
         parallel_loops,
         hir,
         hir_fact_layer,
+        range_guard_elisions,
     };
     timings.finish("finalize");
     timings.report();

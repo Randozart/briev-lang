@@ -48,6 +48,7 @@ pub mod pattern;
 pub mod program;
 pub mod purity;
 pub mod range;
+pub mod range_guard_elision;
 pub mod reclamation;
 pub mod region;
 pub mod sinks;
@@ -104,6 +105,7 @@ pub use ownership::{
 };
 pub use program::{HirCallable, HirCallableKind, HirOutput, HirProgram, ThreadPin};
 pub use range::{DifferenceConstraint, Divisibility, Interval};
+pub use range_guard_elision::{RangeGuardElisionPlan, build_range_guard_elision_plan};
 pub use reclamation::{RegionFrameFacts, TuplePlacementPlan};
 pub use render::{render_callable, render_program};
 pub use sinks::{HirAggregateKind, HirSinkFacts, HirSinkKey, build_sink_facts};

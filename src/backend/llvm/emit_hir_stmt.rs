@@ -542,6 +542,9 @@ fn emit_guarded_statement(
     if !pair_counts_ok(backend, body, ast_children) {
         return None;
     }
+    if backend.range_guard_elisions.is_elided(stmt.id) {
+        return emit_elided_range_guard(backend, stmt.id);
+    }
     let cond_reg = backend.emit_hir_operand(out, cond, indent)?;
     let saved_lvt = backend.fun.last_val_temps.clone();
     let saved_lvt_types = backend.fun.last_val_types.clone();
@@ -578,6 +581,27 @@ fn emit_guarded_statement(
     backend.fun.terminated = false;
     backend.fun.tail_loop_backedge = false;
     backend.fun.cur_block = Some(end_lbl.clone());
+    Some(TypedRegister {
+        name: backend.fun.gen_reg(),
+        ty: crate::ast::Type::void(),
+    })
+}
+
+/// PE-5 C1: omit a guard whose complete condition is proven false by the
+/// frontend range-fact plan. The source guard remains in HIR; codegen emits no
+/// branch and no body, so no bounds-check trap survives on this path.
+fn emit_elided_range_guard(
+    backend: &mut LlvmBackend,
+    statement: crate::hir::ids::NodeId,
+) -> Option<TypedRegister> {
+    crate::proof_census::record_consumed(
+        crate::proof_census::SiteKind::BoundsCheck,
+        "range-proven guard",
+        &backend.fun.txn_name,
+        &format!("guard#{}", statement.0),
+        "hir.range.guard_false",
+        "hir.range-guard-elision",
+    );
     Some(TypedRegister {
         name: backend.fun.gen_reg(),
         ty: crate::ast::Type::void(),

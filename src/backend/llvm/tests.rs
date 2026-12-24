@@ -2382,6 +2382,69 @@ fn reachable_loop_trap_survives_guard_elision() {
     }
 }
 
+/// PE-5 C1: the HIR range facts prove a bounds guard false after a constant
+/// reassignment. The source guard stays in HIR; only its emitted branch goes.
+fn range_guarded_index_body(seed: &str) -> String {
+    let src = format!(
+        "export defn f(a: Int[4]) -> Int {{\n\
+             let i: Int = 0;\n\
+             i = {seed};\n\
+             when i < 0 || i >= 4 {{ trap; }};\n\
+             term a[i];\n\
+         }};"
+    );
+    let mut items = parse_bv_source(&src);
+    let universe = crate::type_universe::TypeUniverse::new();
+    crate::typechecker::check_program(&mut items, &universe).expect("checks");
+    let ir = LlvmBackend::new().generate(&items, None);
+    let signature = "@f__briev_internal(";
+    ir.split("\n}")
+        .find_map(|section| {
+            let (_, definition) = section.rsplit_once("define ")?;
+            definition
+                .lines()
+                .next()?
+                .contains(signature)
+                .then_some(definition)
+        })
+        .expect("missing exported index function")
+        .to_owned()
+}
+
+#[test]
+fn hir_range_proven_bounds_guard_is_elided_from_ir() {
+    let ir = range_guarded_index_body("i + 2");
+    assert!(
+        ir.contains("getelementptr [4 x i64]"),
+        "index body was not emitted (positive floor):\n{ir}"
+    );
+    assert!(
+        !ir.contains("guard.then"),
+        "range-proven bounds guard emitted a branch:\n{ir}"
+    );
+    assert!(
+        !ir.contains("call void @llvm.trap"),
+        "range-proven bounds guard emitted a trap:\n{ir}"
+    );
+}
+
+#[test]
+fn hir_range_false_premise_keeps_bounds_guard_in_ir() {
+    let ir = range_guarded_index_body("i + 4");
+    assert!(
+        ir.contains("getelementptr [4 x i64]"),
+        "index body was not emitted (positive floor):\n{ir}"
+    );
+    assert!(
+        ir.contains("guard.then"),
+        "reachable bounds guard lost its branch:\n{ir}"
+    );
+    assert!(
+        ir.contains("call void @llvm.trap"),
+        "reachable bounds guard lost its trap:\n{ir}"
+    );
+}
+
 /// 2026-10-05 (Phase 0.6a): `[*]` desugars to the declaration-order lift
 /// BEFORE the backend — the emitter sees plain per-element statements and
 /// the old wildcard panic (emit_expr, "not a codegen value") is

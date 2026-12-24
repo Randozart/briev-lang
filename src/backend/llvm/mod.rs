@@ -2085,6 +2085,9 @@ pub struct LlvmBackend {
     /// from the final HIR in `generate_with_analysis` (or its self-computed
     /// fallback); consumers never rebuild it per function or call site.
     pub(crate) hir_fact_layer: crate::hir::HirFactLayer,
+    /// PE-5 C1: HIR guard statement IDs proven unreachable from range facts.
+    /// Consumed by the HIR guard emitter to omit the bounds-check branch.
+    pub(crate) range_guard_elisions: crate::hir::RangeGuardElisionPlan,
     /// Name → HIR `DefId` for *unique* top-level definitions only. This is
     /// the one mapping from the AST emitter's spelling to the stable identity
     /// all fact keys use; absent/ambiguous names yield no fact claim.
@@ -2235,6 +2238,7 @@ impl LlvmBackend {
             precomputed_analysis: None,
             static_returns: std::collections::HashMap::new(),
             hir_fact_layer: crate::hir::HirFactLayer::default(),
+            range_guard_elisions: crate::hir::RangeGuardElisionPlan::default(),
             hir_top_level_defn_ids: std::collections::HashMap::new(),
             hir_global_nodes: std::collections::HashMap::new(),
             hir_consumer_registry: crate::hir::ConsumerRegistry::default(),
@@ -3873,6 +3877,7 @@ impl LlvmBackend {
         // any function emission begins. The name → DefId map is construction
         // input only; every consumer query below is keyed by DefId.
         self.hir_fact_layer = std::mem::take(&mut analysis.hir_fact_layer);
+        self.range_guard_elisions = analysis.range_guard_elisions.clone();
         self.hir_top_level_defn_ids = unique_top_level_defn_ids(&analysis.hir);
         self.hir_global_nodes = global_nodes_by_name(&analysis.hir);
         self.hir_pointer_param_indices = pointer_param_indices(&analysis.hir);
