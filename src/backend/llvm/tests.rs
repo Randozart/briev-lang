@@ -4427,6 +4427,195 @@ fn test_accel_wrapper_emits_dispatch() {
         out.contains("call void @txn_force_cpu(ptr %state)"),
         "cpu fallback"
     );
+    let wrapper = out.split("\n}\n").next().expect("wrapper function");
+    let cpu_lane = wrapper
+        .split_once("\naccel_cpu:\n")
+        .expect("CPU lane label")
+        .1;
+    assert_eq!(
+        cpu_lane
+            .matches("call void @txn_force_cpu(ptr %state)")
+            .count(),
+        1,
+        "missing descriptor must keep one single-item CPU call: {cpu_lane}"
+    );
+    assert!(
+        !cpu_lane.contains("accel_cpu.cond:"),
+        "missing descriptor must not emit a counted CPU loop: {cpu_lane}"
+    );
+
+    backend.loop_descriptors.insert(
+        "force".to_string(),
+        crate::hir::LoopDescriptor {
+            callable: crate::hir::ids::DefId(1),
+            fact_id: None,
+            status: crate::hir::LoopDescriptorStatus::Unknown,
+            shape: None,
+        },
+    );
+    let mut unknown_out = String::new();
+    backend.emit_accel_dispatch_wrapper(&mut unknown_out, "force", false);
+    let unknown_wrapper = unknown_out
+        .split("\n}\n")
+        .next()
+        .expect("unknown-descriptor wrapper");
+    let unknown_cpu = unknown_wrapper
+        .split_once("\naccel_cpu:\n")
+        .expect("unknown CPU lane label")
+        .1;
+    assert_eq!(
+        unknown_cpu
+            .matches("call void @txn_force_cpu(ptr %state)")
+            .count(),
+        1,
+        "unknown descriptor must keep the single-item fallback: {unknown_cpu}"
+    );
+    assert!(
+        !unknown_cpu.contains("accel_cpu.cond:"),
+        "unknown descriptor must not emit a counted loop: {unknown_cpu}"
+    );
+}
+
+#[test]
+fn test_accel_cpu_lane_batches_proven_loop_descriptor() {
+    let mut backend = LlvmBackend::new();
+    backend.accel_kernel_idx.insert("force".to_string(), 0);
+    backend.ctx.field_index_map.insert("i".to_string(), 0);
+    backend.ctx.field_types.push("i64".to_string());
+    backend.ctx.field_briev_types.push(Type::int());
+    backend
+        .accel_entries
+        .insert("force".to_string(), accel_test_entry("a", false));
+    backend
+        .loop_descriptors
+        .insert("force".to_string(), proven_accel_descriptor());
+    let mut out = String::new();
+    backend.emit_accel_dispatch_wrapper(&mut out, "force", false);
+    let wrapper = out.split("\n}\n").next().expect("wrapper function");
+    let cpu_lane = wrapper
+        .split_once("\naccel_cpu:\n")
+        .expect("CPU lane label")
+        .1;
+    assert!(
+        cpu_lane.contains("accel_cpu.cond:"),
+        "proven descriptor must emit a counted loop: {cpu_lane}"
+    );
+    assert!(
+        cpu_lane.contains("icmp slt i64"),
+        "counted loop must compare the work-item counter with the canonical bound: {cpu_lane}"
+    );
+    assert_eq!(
+        cpu_lane
+            .matches("call void @txn_force_cpu(ptr %state)")
+            .count(),
+        1,
+        "counted loop must call the single-item body exactly once syntactically: {cpu_lane}"
+    );
+    assert!(
+        cpu_lane.contains("store i64 16, ptr"),
+        "batch completion must leave the counter at the bound: {cpu_lane}"
+    );
+    assert_eq!(
+        cpu_lane
+            .matches("call void @briev_accel_invalidate_resident()")
+            .count(),
+        1,
+        "batch must invalidate the resident set once after the loop: {cpu_lane}"
+    );
+    assert!(
+        !cpu_lane.contains("reassoc") && !cpu_lane.contains(" fast "),
+        "the batch loop must not add an FP reassociation licence: {cpu_lane}"
+    );
+}
+
+#[test]
+fn test_accel_cpu_batch_respects_narrow_counter_width() {
+    let mut backend = LlvmBackend::new();
+    backend.accel_kernel_idx.insert("force".to_string(), 0);
+    backend.ctx.field_index_map.insert("i".to_string(), 0);
+    backend.ctx.field_types.push("i32".to_string());
+    backend
+        .ctx
+        .field_briev_types
+        .push(Type::Custom("Int32".to_string()));
+    backend
+        .accel_entries
+        .insert("force".to_string(), accel_test_entry("a", false));
+    backend
+        .loop_descriptors
+        .insert("force".to_string(), proven_accel_descriptor());
+    let mut out = String::new();
+    backend.emit_accel_dispatch_wrapper(&mut out, "force", false);
+    let wrapper = out.split("\n}\n").next().expect("wrapper function");
+    let (gpu_lane, cpu_lane) = wrapper
+        .split_once("\naccel_cpu:\n")
+        .expect("CPU lane label");
+    assert!(
+        gpu_lane.contains("trunc i64 16 to i32"),
+        "GPU fast-forward must also store the narrow counter width: {gpu_lane}"
+    );
+    assert!(
+        cpu_lane.contains("sext i32"),
+        "narrow counter must widen before the i64 loop compare: {cpu_lane}"
+    );
+    assert!(
+        cpu_lane.contains("trunc i64 16 to i32"),
+        "canonical bound must narrow back to the counter slot: {cpu_lane}"
+    );
+    assert!(
+        cpu_lane.contains("store i32 %acs"),
+        "batch completion must store the bound in the counter's native width: {cpu_lane}"
+    );
+}
+
+fn proven_accel_descriptor() -> crate::hir::LoopDescriptor {
+    use crate::analysis::loop_shape::{Bound, Convergence, LoopShape};
+    use crate::analysis::transition_graph::ConvergeDirection;
+    use crate::hir::fact_layer::{FactId, FactKey, LoopBound, LoopDirection, LoopFact, RevisionId};
+    use crate::hir::ids::{DefId, NodeId};
+    use crate::hir::ownership::HirValueKey;
+    let shape = LoopShape {
+        txn_name: "force".to_string(),
+        counter: "i".to_string(),
+        bound: Bound::Literal(16),
+        direction: ConvergeDirection::Increasing,
+        counter_only_writes: true,
+        field_classes: Default::default(),
+        carried_fields: vec!["i".to_string()],
+        local_fields: Vec::new(),
+        vector_groups: Vec::new(),
+        carried_float_count: 0,
+        carried_scalar_count: 1,
+        carried_aggregate_count: 0,
+        temp_mediated_float_count: 0,
+        has_swan_song: false,
+        is_pure: true,
+        convergence: Convergence::CounterGeBound {
+            counter: "i".to_string(),
+            bound: Bound::Literal(16),
+        },
+    };
+    let fact = LoopFact {
+        counter: Some(HirValueKey::Global {
+            declaration: NodeId(1),
+        }),
+        bound: LoopBound::Literal(16),
+        direction: LoopDirection::Increasing,
+        counter_only_writes: true,
+        carried: Default::default(),
+        writes: Default::default(),
+        is_pure: true,
+        has_swan_song: false,
+    };
+    crate::hir::LoopDescriptor {
+        callable: DefId(1),
+        fact_id: Some(FactId::new(
+            FactKey::Loop { callable: DefId(1) },
+            RevisionId([7; 32]),
+        )),
+        status: crate::hir::LoopDescriptorStatus::Proven { fact, parity: true },
+        shape: Some(shape),
+    }
 }
 
 fn accel_test_entry(buffer: &str, write: bool) -> crate::analysis::accel::AccelEntry {

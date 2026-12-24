@@ -1933,6 +1933,8 @@ pub struct LlvmBackend {
     // 2026-08-06 (accel plan): frontend accel analysis (SPEC §9.7), copied
     // from AnalysisResults so emit_toplevel can emit dispatch wrappers.
     pub(crate) accel_entries: HashMap<String, crate::analysis::accel::AccelEntry>,
+    /// PE-3: revision-bound canonical loop descriptors from the frontend.
+    pub(crate) loop_descriptors: HashMap<String, crate::hir::LoopDescriptor>,
     /// txn name → descriptor index into @briev_accel_descs.
     pub(crate) accel_kernel_idx: HashMap<String, u32>,
     /// True when at least one SPIR-V kernel blob was embedded → link
@@ -2107,6 +2109,7 @@ impl LlvmBackend {
             llvm_extra_flags: Vec::new(),
             pending_async_await_count: 0,
             accel_entries: HashMap::new(),
+            loop_descriptors: HashMap::new(),
             accel_kernel_idx: HashMap::new(),
             has_accel_kernels: false,
             trg_unresolved_action: TrgUnresolvedAction::Warn,
@@ -3856,6 +3859,7 @@ impl LlvmBackend {
         // To undo: revert to registering accel_kernel_idx after collection
         // (and accept that no wrapper is ever emitted).
         self.accel_entries = analysis.accel.clone();
+        self.loop_descriptors = analysis.loop_descriptors.clone();
         {
             let mut candidates: Vec<&String> = self
                 .accel_entries
@@ -6568,7 +6572,7 @@ impl LlvmBackend {
                         // (build_loop_shapes mirrors this gate); a missing shape
                         // falls through to the conservative reactor path.
                         // See docs/plans/2026-07-31-frontend-driven-dispatch.md §6.5.
-                        match analysis.loop_shapes.get(&node.name) {
+                        match self.loop_shape_for_lowering(&analysis, &node.name) {
                             None => {
                                 // 2026-08-06 (diagnostics): a scheduled free
                                 // whose last consumer has no bounded-loop shape
@@ -8927,6 +8931,30 @@ impl LlvmBackend {
         writeln!(out, "}}").ok();
         writeln!(out).ok();
     }
+    /// PE-3 loop-shape selection for lowering. The canonical descriptor wins
+    /// whenever its fact and shape agree. An accel node requires that proven
+    /// agreement; non-accel loops retain the legacy shape when the fact is
+    /// defeated/unknown (the fact does not yet model every observable call),
+    /// while an explicit provenance/shape mismatch always fails closed.
+    fn loop_shape_for_lowering<'a>(
+        &self,
+        analysis: &'a crate::backend::AnalysisResults,
+        name: &str,
+    ) -> Option<&'a crate::analysis::loop_shape::LoopShape> {
+        if let Some(descriptor) = analysis.loop_descriptors.get(name) {
+            if let Some(shape) = descriptor.canonical_shape() {
+                return Some(shape);
+            }
+            if descriptor.parity_mismatch() {
+                return None;
+            }
+        }
+        if self.accel_kernel_idx.contains_key(name) {
+            return None;
+        }
+        analysis.loop_shapes.get(name)
+    }
+
     /// emission strategy from its frontend-computed `LoopShape`.
     ///
     /// Returns `true` when a folded `main()` was emitted; `false` when the shape
@@ -9010,10 +9038,7 @@ impl LlvmBackend {
         if !node.is_reactive {
             return None;
         }
-        let shape = match analysis.loop_shapes.get(name) {
-            Some(s) => s,
-            None => return None,
-        };
+        let shape = self.loop_shape_for_lowering(analysis, name)?;
         let bp = match node.bounded_pre.as_ref() {
             Some(b) => b,
             None => return None,
@@ -9373,8 +9398,11 @@ impl LlvmBackend {
         let forced_engine = std::env::var("BRIEV_DIAG_LOOP_ENGINE").ok();
         let allow_countdown = forced_engine.as_deref() != Some("version")
             && forced_engine.as_deref() != Some("perfield");
+        let canonical_shape = self.loop_shape_for_lowering(analysis, &node.name);
         if !is_decreasing_vd && allow_countdown {
-            if let Some(batch) = analysis.batch_shapes.get(&node.name) {
+            if let (Some(batch), Some(shape)) =
+                (analysis.batch_shapes.get(&node.name), canonical_shape)
+            {
                 if batch.counter == bp.var {
                     self.fun.pending_post_hoist = post_hoist.clone();
                     let carry_env = std::env::var("BRIEV_DIAG_EFFECT_CARRY").ok();
@@ -9415,6 +9443,27 @@ impl LlvmBackend {
                         &node.name,
                         "",
                     );
+                    if analysis
+                        .loop_descriptors
+                        .get(&node.name)
+                        .and_then(|descriptor| descriptor.canonical_shape())
+                        .is_some()
+                    {
+                        if let Some(token) = analysis
+                            .loop_descriptors
+                            .get(&node.name)
+                            .and_then(|descriptor| descriptor.fact_token())
+                        {
+                            crate::proof_census::record_consumed(
+                                crate::proof_census::SiteKind::LoopStructure,
+                                "loop.countdown.eligibility",
+                                &node.name,
+                                "countdown",
+                                &token,
+                                "llvm.countdown_eligibility",
+                            );
+                        }
+                    }
                     self.emit_countable_countdown_main(
                         out,
                         &node.name,

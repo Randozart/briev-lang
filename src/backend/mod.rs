@@ -54,6 +54,10 @@ pub struct AnalysisResults {
     // instead of re-deriving them with body re-walks. See
     // docs/plans/2026-07-31-frontend-driven-dispatch.md §6.
     pub loop_shapes: HashMap<String, LoopShape>,
+    /// PE-3: canonical loop descriptor built once from the final HIR fact
+    /// layer. Backend countdown and accel CPU lowering consume this view;
+    /// `loop_shapes` remains the parity control.
+    pub loop_descriptors: HashMap<String, crate::hir::LoopDescriptor>,
     pub swan_songs: HashMap<String, (Vec<Statement>, Vec<Vec<Statement>>)>,
     // 2026-07-31: Phase 2 measurement passes (plan §7). Computed once in the
     // frontend, consumed by the LLVM backend instead of re-walking bodies:
@@ -900,6 +904,8 @@ fn analyze_program_with_prepared_hir(
         crate::hir::owned_storage::insert_releases(&mut hir, &escapes)
     };
     timings.finish("releases");
+    let loop_descriptors = crate::hir::build_loop_descriptors(&hir, &loop_shapes);
+    timings.finish("loop-descriptors");
     let mut destination_ownership = crate::analysis::destination_ownership::analyze(items);
     // D6: LoopShape.local_fields is the canonical Local proof and joins the
     // destination plan directly; no body is re-walked and no duplicate map is
@@ -928,6 +934,7 @@ fn analyze_program_with_prepared_hir(
         dataflow_errors: Vec::new(),
         optimize_mode: optimize,
         transition_graph,
+        loop_descriptors,
         // 2026-11-15 (thread-assignment plan): the `on thread <N>` plan. The
         // refusal gate lives in compile.rs (which owns the interprocedural
         // effect summary); here only the assignment map is needed, so the

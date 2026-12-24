@@ -8092,38 +8092,292 @@ impl LlvmBackend {
             let counter_var = self.accel_entries[name].shape.index_var.clone();
             if let Some(&cfidx) = self.ctx.field_index_map.get(&counter_var) {
                 let gp = self.emit_state_gep(out, "  ", "ff", "%state", cfidx);
-                writeln!(out, "  store i64 {}, ptr {}, align 8", work, gp).ok();
+                let counter_ty = self
+                    .ctx
+                    .field_types
+                    .get(cfidx)
+                    .cloned()
+                    .unwrap_or_else(|| "i64".to_string());
+                self.emit_loop_counter_store(out, &gp, &counter_ty, &work);
             }
             writeln!(out, "  ret void").ok();
         } // folded_to_cpu else
         writeln!(out, "accel_cpu:").ok();
-        // PE-0: the map fact exists, but the CPU lane calls the single-item
-        // body per reactor firing instead of emitting the counted loop.
-        crate::proof_census::record_proven_unconsumed(
-            crate::proof_census::SiteKind::LoopStructure,
-            "accel.work_item_map.cpu_counted_loop",
-            name,
-            "work_item_map",
-            "accel.work_item_map",
-        );
-        crate::proof_census::record_obligation(
-            crate::proof_census::SiteKind::AccelInvalidate,
-            "accel.invalidate_resident",
-            name,
-            "cpu_path",
-        );
-        writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
-        // Track B coherence: the CPU body wrote HOST state — the VRAM
-        // working set is stale. Clear the seed so the next resident launch
-        // re-pushes ALL fields from the host.
-        writeln!(out, "  call void @briev_accel_invalidate_resident()").ok();
-        writeln!(out, "  ret void").ok();
+        self.emit_accel_cpu_lane(out, name);
         writeln!(out, "}}").ok();
         // Probe-decision bodies (not forced) get the auto-tuning probe
         // functions: CPU lane, GPU lane, output-equality gate, run_probe.
         if !forced {
             self.emit_accel_probe_functions(out, name, has_beginprogram);
         }
+    }
+
+    /// Emit the CPU lane. A settled increasing loop descriptor batches the
+    /// whole work-item map; every non-proven or non-applicable descriptor
+    /// retains the historical single-item call.
+    fn emit_accel_cpu_lane(&mut self, out: &mut String, name: &str) {
+        let accel_counter = self.accel_entries[name].shape.index_var.clone();
+        let descriptor = self.loop_descriptors.get(name).cloned();
+        let shape = descriptor
+            .as_ref()
+            .and_then(|descriptor| descriptor.canonical_shape())
+            .cloned();
+        let fallback = self.accel_cpu_fallback_detail(descriptor.as_ref(), &shape, &accel_counter);
+        if fallback.is_none() {
+            if let Some(shape) = shape.as_ref() {
+                if let Some(cfidx) = self.ctx.field_index_map.get(&shape.counter).copied() {
+                    if let Some(bound) = self.emit_loop_shape_bound(out, shape) {
+                        self.record_accel_cpu_consumed(name, descriptor.as_ref());
+                        self.emit_accel_cpu_counted_loop(out, name, cfidx, &bound);
+                        Self::emit_accel_cpu_invalidate(out, name);
+                        return;
+                    }
+                }
+            }
+        }
+        let detail = fallback.unwrap_or_else(|| "unresolved-loop-bound".to_string());
+        self.emit_accel_cpu_single_item(out, name, &detail);
+    }
+
+    fn accel_cpu_fallback_detail(
+        &self,
+        descriptor: Option<&crate::hir::LoopDescriptor>,
+        shape: &Option<crate::analysis::loop_shape::LoopShape>,
+        accel_counter: &str,
+    ) -> Option<String> {
+        if let Some(reason) = descriptor.and_then(crate::hir::LoopDescriptor::fallback_reason) {
+            return Some(reason);
+        }
+        let Some(shape) = shape else {
+            return Some("no-canonical-loop-shape".to_string());
+        };
+        if shape.direction != crate::analysis::transition_graph::ConvergeDirection::Increasing {
+            return Some("loop-direction-not-increasing".to_string());
+        }
+        if shape.counter != accel_counter {
+            return Some("accel-counter-descriptor-mismatch".to_string());
+        }
+        None
+    }
+
+    fn record_accel_cpu_consumed(
+        &self,
+        name: &str,
+        descriptor: Option<&crate::hir::LoopDescriptor>,
+    ) {
+        let Some(token) = descriptor.and_then(crate::hir::LoopDescriptor::fact_token) else {
+            return;
+        };
+        crate::proof_census::record_consumed(
+            crate::proof_census::SiteKind::LoopStructure,
+            "accel.work_item_map.cpu_counted_loop",
+            name,
+            "work_item_map",
+            &token,
+            "llvm.accel_cpu_counted_batch",
+        );
+    }
+
+    /// Resolve the canonical loop bound into an i64 register or literal. The
+    /// descriptor shape is parity-gated against the typed fact before callers
+    /// reach this helper.
+    fn emit_loop_shape_bound(
+        &mut self,
+        out: &mut String,
+        shape: &crate::analysis::loop_shape::LoopShape,
+    ) -> Option<String> {
+        use crate::analysis::loop_shape::Bound;
+        match &shape.bound {
+            Bound::Literal(n) => Some(n.to_string()),
+            Bound::Field(name) => {
+                let idx = *self.ctx.field_index_map.get(name)?;
+                Some(self.emit_loop_bound_field(out, idx))
+            }
+            Bound::Const(name) | Bound::Init(name) => self.emit_named_loop_bound(out, name),
+            Bound::Unknown(_) => None,
+        }
+    }
+
+    fn emit_named_loop_bound(&mut self, out: &mut String, name: &str) -> Option<String> {
+        if let Some((_, Expr::Decimal(n))) = self.ctx.constants.get(name) {
+            return Some(n.to_string());
+        }
+        if let Some(&idx) = self.ctx.field_index_map.get(name) {
+            return Some(self.emit_loop_bound_field(out, idx));
+        }
+        if self.ctx.inits.contains_key(name) {
+            let reg = self.fun.next_reg_with_prefix("acb");
+            writeln!(out, "  {} = load i64, ptr @{}, align 8", reg, name).ok();
+            return Some(reg);
+        }
+        None
+    }
+
+    fn emit_loop_bound_field(&mut self, out: &mut String, idx: usize) -> String {
+        let (raw, briev_ty) = self.emit_state_load_i64_by_idx(out, "  ", idx);
+        let native_ty = self
+            .ctx
+            .field_types
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| "i64".to_string());
+        let unsigned = self.is_protocol_member(&briev_ty, "UInt");
+        self.widen_loop_value(out, &raw, &native_ty, unsigned)
+    }
+
+    fn widen_loop_value(
+        &mut self,
+        out: &mut String,
+        raw: &str,
+        native_ty: &str,
+        unsigned: bool,
+    ) -> String {
+        if native_ty == "i64" {
+            return raw.to_string();
+        }
+        let wide = self.fun.next_reg_with_prefix("acv");
+        let op = if unsigned { "zext" } else { "sext" };
+        writeln!(out, "  {} = {} {} {} to i64", wide, op, native_ty, raw).ok();
+        wide
+    }
+
+    fn emit_loop_counter_store(
+        &mut self,
+        out: &mut String,
+        ptr: &str,
+        native_ty: &str,
+        value: &str,
+    ) {
+        let align = self.align_of(native_ty);
+        if native_ty == "i64" {
+            writeln!(out, "  store i64 {}, ptr {}, align {}", value, ptr, align).ok();
+            return;
+        }
+        let narrowed = self.fun.next_reg_with_prefix("acs");
+        writeln!(out, "  {} = trunc i64 {} to {}", narrowed, value, native_ty).ok();
+        writeln!(
+            out,
+            "  store {} {}, ptr {}, align {}",
+            native_ty, narrowed, ptr, align
+        )
+        .ok();
+    }
+
+    /// The batch calls the exact single-item body in increasing work-item
+    /// order and never adds a fast-math or reassociation flag, so FP order is
+    /// whatever the source body's numeric licence already permits.
+    fn emit_accel_cpu_counted_loop(
+        &mut self,
+        out: &mut String,
+        name: &str,
+        cfidx: usize,
+        bound: &str,
+    ) {
+        let native_ty = self
+            .ctx
+            .field_types
+            .get(cfidx)
+            .cloned()
+            .unwrap_or_else(|| "i64".to_string());
+        let briev_ty = self
+            .ctx
+            .field_briev_types
+            .get(cfidx)
+            .cloned()
+            .unwrap_or_else(Type::int);
+        let unsigned = self.is_protocol_member(&briev_ty, "UInt");
+        let cmp_op = if unsigned { "ult" } else { "slt" };
+        let progress_op = if unsigned { "ugt" } else { "sgt" };
+        let reached_op = if unsigned { "uge" } else { "sge" };
+        let cptr = self.emit_state_gep(out, "  ", "acp", "%state", cfidx);
+        writeln!(
+            out,
+            "  store {} 0, ptr {}, align {}",
+            native_ty,
+            cptr,
+            self.align_of(&native_ty)
+        )
+        .ok();
+        writeln!(out, "  br label %accel_cpu.cond").ok();
+        writeln!(out, "accel_cpu.cond:").ok();
+        let (raw_current, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
+        let current = self.widen_loop_value(out, &raw_current, &native_ty, unsigned);
+        let cmp = self.fun.next_reg_with_prefix("acc");
+        writeln!(
+            out,
+            "  {} = icmp {} i64 {}, {}",
+            cmp, cmp_op, current, bound
+        )
+        .ok();
+        writeln!(
+            out,
+            "  br i1 {}, label %accel_cpu.body, label %accel_cpu.done",
+            cmp
+        )
+        .ok();
+        writeln!(out, "accel_cpu.body:").ok();
+        writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
+        let (raw_next, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
+        let next = self.widen_loop_value(out, &raw_next, &native_ty, unsigned);
+        let progress = self.fun.next_reg_with_prefix("acg");
+        writeln!(
+            out,
+            "  {} = icmp {} i64 {}, {}",
+            progress, progress_op, next, current
+        )
+        .ok();
+        writeln!(
+            out,
+            "  br i1 {}, label %accel_cpu.cond, label %accel_cpu.done",
+            progress
+        )
+        .ok();
+        writeln!(out, "accel_cpu.done:").ok();
+        let (raw_final, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
+        let final_counter = self.widen_loop_value(out, &raw_final, &native_ty, unsigned);
+        let reached = self.fun.next_reg_with_prefix("acr");
+        writeln!(
+            out,
+            "  {} = icmp {} i64 {}, {}",
+            reached, reached_op, final_counter, bound
+        )
+        .ok();
+        writeln!(
+            out,
+            "  br i1 {}, label %accel_cpu.complete, label %accel_cpu.after",
+            reached
+        )
+        .ok();
+        writeln!(out, "accel_cpu.complete:").ok();
+        self.emit_loop_counter_store(out, &cptr, &native_ty, bound);
+        writeln!(out, "  br label %accel_cpu.after").ok();
+        writeln!(out, "accel_cpu.after:").ok();
+    }
+
+    fn emit_accel_cpu_single_item(&mut self, out: &mut String, name: &str, reason: &str) {
+        crate::proof_census::record_missing_fact(
+            crate::proof_census::SiteKind::LoopStructure,
+            "accel.work_item_map.cpu_counted_loop",
+            name,
+            "work_item_map",
+            reason,
+        );
+        writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
+        Self::emit_accel_cpu_invalidate(out, name);
+    }
+
+    fn emit_accel_cpu_invalidate(out: &mut String, name: &str) {
+        crate::proof_census::record_obligation(
+            crate::proof_census::SiteKind::AccelInvalidate,
+            "accel.invalidate_resident",
+            name,
+            "cpu_path",
+        );
+        // Track B coherence: the CPU body wrote HOST state — the VRAM
+        // working set is stale. Clear the seed so the next resident launch
+        // re-pushes ALL fields from the host.
+        writeln!(out, "  call void @briev_accel_invalidate_resident()").ok();
+        writeln!(out, "  ret void").ok();
     }
 
     /// The kernel's work-item count (the `[i < N]` bound) as an i64 register
@@ -8138,13 +8392,17 @@ impl LlvmBackend {
             Some(Expr::Decimal(n)) => n.to_string(),
             Some(Expr::Identifier(f)) => {
                 if let Some(&fidx) = self.ctx.field_index_map.get(f) {
-                    let (reg, _) = self.emit_state_load_i64_by_idx(out, "  ", fidx);
-                    return reg;
+                    return self.emit_loop_bound_field(out, fidx);
                 }
                 // 2026-08-31: a CONST bound is not a state field — inline its
                 // literal value so the dispatch isn't silently 0 workgroups.
                 if let Some((_, Expr::Decimal(n))) = self.ctx.constants.get(f) {
                     return n.to_string();
+                }
+                if self.ctx.inits.contains_key(f) {
+                    let reg = self.fun.next_reg_with_prefix("acb");
+                    writeln!(out, "  {} = load i64, ptr @{}, align 8", reg, f).ok();
+                    return reg;
                 }
                 "0".to_string()
             }
@@ -8188,6 +8446,20 @@ impl LlvmBackend {
 
         // ── CPU lane: reset the counter to 0, then run the counted loop to
         //    completion (each @txn_<name>_cpu firing advances `i`).
+        let counter_ty = self
+            .ctx
+            .field_types
+            .get(cfidx)
+            .cloned()
+            .unwrap_or_else(|| "i64".to_string());
+        let counter_briev = self
+            .ctx
+            .field_briev_types
+            .get(cfidx)
+            .cloned()
+            .unwrap_or_else(Type::int);
+        let counter_unsigned = self.is_protocol_member(&counter_briev, "UInt");
+        let cmp_op = if counter_unsigned { "ult" } else { "slt" };
         writeln!(
             out,
             "define void @briev_accel_probe_cpu_{}(ptr %state) {{",
@@ -8196,14 +8468,21 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "entry:").ok();
         let cg = self.emit_state_gep(out, "  ", "pc", "%state", cfidx);
-        writeln!(out, "  store i64 0, ptr {}", cg).ok();
+        writeln!(
+            out,
+            "  store {} 0, ptr {}, align {}",
+            counter_ty,
+            cg,
+            self.align_of(&counter_ty)
+        )
+        .ok();
         writeln!(out, "  br label %pc.cond").ok();
         writeln!(out, "pc.cond:").ok();
-        let ic = self.fun.gen_reg();
-        writeln!(out, "  {} = load i64, ptr {}", ic, cg).ok();
+        let (raw_ic, _) = self.emit_state_load_i64_by_idx(out, "  ", cfidx);
+        let ic = self.widen_loop_value(out, &raw_ic, &counter_ty, counter_unsigned);
         let n = self.emit_work_item_count(out, name);
-        let cmp = self.fun.gen_reg();
-        writeln!(out, "  {} = icmp ult i64 {}, {}", cmp, ic, n).ok();
+        let cmp = self.fun.next_reg_with_prefix("pcc");
+        writeln!(out, "  {} = icmp {} i64 {}, {}", cmp, cmp_op, ic, n).ok();
         writeln!(out, "  br i1 {}, label %pc.body, label %pc.done", cmp).ok();
         writeln!(out, "pc.body:").ok();
         writeln!(out, "  call void @txn_{}_cpu(ptr %state)", name).ok();
@@ -8222,7 +8501,14 @@ impl LlvmBackend {
         .ok();
         writeln!(out, "entry:").ok();
         let cg2 = self.emit_state_gep(out, "  ", "pg", "%state", cfidx);
-        writeln!(out, "  store i64 0, ptr {}", cg2).ok();
+        writeln!(
+            out,
+            "  store {} 0, ptr {}, align {}",
+            counter_ty,
+            cg2,
+            self.align_of(&counter_ty)
+        )
+        .ok();
         let ng = self.emit_work_item_count(out, name);
         writeln!(
             out,
@@ -8230,7 +8516,7 @@ impl LlvmBackend {
             idx, ng
         )
         .ok();
-        writeln!(out, "  store i64 {}, ptr {}", ng, cg2).ok();
+        self.emit_loop_counter_store(out, &cg2, &counter_ty, &ng);
         writeln!(out, "  ret void").ok();
         writeln!(out, "}}").ok();
 

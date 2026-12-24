@@ -36,6 +36,7 @@ pub mod ids;
 pub mod image_storage;
 pub mod inline_cost;
 pub mod loop_carried;
+pub mod loop_descriptor;
 pub mod loop_shape;
 pub mod lower;
 pub mod modulo_partition;
@@ -86,6 +87,9 @@ pub use fact_layer::{
 };
 pub use facts::{FactView, HirFacts, build_facts};
 pub use frontend::lower_program_after_frontend;
+pub use loop_descriptor::{
+    LoopDescriptor, LoopDescriptorStatus, build_loop_descriptors, build_loop_descriptors_from_layer,
+};
 pub use lower::{
     HirLowerIssue, lower_body_statements, lower_checked_typed, lower_program,
     lower_program_checked, lower_standalone_expr,
