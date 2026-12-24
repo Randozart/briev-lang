@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-24T07:58:23+01:00"
 timezone: "Europe/Amsterdam"
-status: "in_progress"
+status: "completed"
 baseline_commit: "5f8a6714c585d42c9f4a3b9659aed6e30e179cb7"
 supersedes: []
 superseded_by: []
@@ -122,4 +122,70 @@ only; ratios are the comparison metric.
   `docs/plans/2026-12-24-080800-map-ring-workloads-wp-d.md`.
 - W2 (observable workloads): committed in `387100063`.
 - W3 (harness classification and bridge honesty): committed in `8ccd987c3`.
-- W4 (authoritative clean runtime re-baseline): pending integration gates.
+- W4 (authoritative clean runtime re-baseline): complete; see below and
+  `benchmarks/results/2026-12-24-runtime-rebaseline.md`.
+
+## W4 results — authoritative runtime re-baseline (2026-12-24)
+
+Clean detached worktree at `7f9e21fed55b5d3f2a4935cd3a564e64b3490251`;
+`cargo build --locked --release --bin brievc` (sha256
+`9fc31c4a55b00dee69075c521d6ca44be0c590f9cd1f6d3352905b3fb1f7128d`);
+`BENCH_REPS=5 bash benchmarks/build_and_bench.sh --runtime`. Host: Intel Xeon
+E5-2697A v4, 16 cores / 32 threads, Linux 7.3.5-2-cachyos x86_64; rustc 1.94.1,
+clang 23.1.5. Another session's headless-Chromium smoke loop was active
+(about one logical CPU); ratios use interleaved child user CPU via `wait4`
+and remain the same-host baseline pending quiet-host confirmation of close
+candidates.
+
+| Benchmark | Briev | C | Ratio | Winner | Correct |
+| --- | ---: | ---: | ---: | --- | --- |
+| ring_buffer | 0.078418s | 0.082499s | 0.9505x | Briev | MATCH |
+| float_math | 0.059721s | 0.098485s | 0.6063x | Briev | MATCH |
+| float_math_nonzero | 0.172747s | 0.179704s | 0.9612x | Briev | MATCH |
+| sparse_dispatch | 0.063086s | 0.058607s | 1.0764x | C | MATCH |
+| print_loop | 0.033885s | 0.061839s | 0.5479x | Briev | MATCH |
+| nbody_newton | 4.806271s | 7.307303s | 0.6577x | Briev | MATCH |
+| nbody_newton_accel | 1.459515s | 0.127613s | 11.4370x | C | MATCH |
+| nbody_sqrt | 2.419486s | 3.302043s | 0.7327x | Briev | MATCH |
+| nbody_sqrt_idio | 2.516253s | 2.005026s | 1.2549x | C | MATCH |
+| fasta | 0.245930s | 0.309275s | 0.7951x | Briev | MATCH |
+| fannkuch_redux | 0.062398s | 0.063005s | 0.9903x | Briev | MATCH |
+| mandelbrot | 0.704544s | 0.652291s | 1.0801x | C | MATCH |
+| kalman_filter_runtime | 0.463480s | 0.479875s | 0.9658x | Briev | MATCH |
+| knucleotide | 0.224535s | 0.224294s | 1.0010x | C | MATCH |
+| cancel_math | 0.066735s | 0.067316s | 0.9913x | Briev | MATCH |
+| bit_clear | — | — | — | correctness-only | MATCH |
+| queue_drain | 0.100680s | 0.082010s | 1.2276x | C | MATCH |
+| queue_drain_sym | 0.033817s | 0.057172s | 0.5914x | Briev | MATCH |
+| queue_drain_idio | 0.219799s | - | N/A | native | PASS |
+| stack_push_pop | 0.071530s | 0.068302s | 1.0472x | C | MATCH |
+| interval_step | 0.069131s | 0.067572s | 1.0230x | C | MATCH |
+| telemetry_stream | 0.158282s | 0.172663s | 0.9167x | Briev | MATCH |
+| pid_control | 0.359317s | 0.353582s | 1.0162x | C | MATCH |
+| matrix_pipeline | 0.309870s | 0.300662s | 1.0306x | C | MATCH |
+| accumulator_flush | 0.098910s | 0.150316s | 0.6580x | Briev | MATCH |
+| sweep_sparse | 0.191298s | 0.177739s | 1.0762x | C | MATCH |
+| sweep_mid | 0.169933s | 0.181159s | 0.9380x | Briev | MATCH |
+| sweep_dense | 0.369329s | 0.399685s | 0.9240x | Briev | MATCH |
+| sweep_arr | 0.376091s | 0.383120s | 0.9816x | Briev | MATCH |
+| series_converge | — | — | — | correctness-only | MATCH |
+| global_lifetime | 0.069942s | 0.076977s | 0.9086x | Briev | MATCH |
+| deep_recursion | — | — | — | correctness-only | MATCH |
+| arena_churn | 0.039770s | 0.067950s | 0.5852x | Briev | MATCH |
+| linked_list | 3.788486s | 1.873463s | 2.0221x | C | MATCH |
+| hash_ops | 0.727433s | 0.708208s | 1.0271x | C | MATCH |
+| hash_ops_idio | 0.651732s | 0.627384s | 1.0388x | C | MATCH |
+| enemy_swarm | 0.113612s | 0.132490s | 0.8575x | Briev | MATCH |
+| recommender | 0.015587s | 0.016121s | 0.9668x | Briev | MATCH |
+| ws_frame | 0.072004s | 0.069047s | 1.0428x | C | MATCH |
+| fsm_dispatch | 0.161854s | 0.178981s | 0.9043x | Briev | MATCH |
+| arena_bump | 0.414857s | 0.176310s | 2.3529x | C | MATCH |
+| spsc_ring | 0.195519s | 0.088026s | 2.2211x | C | MATCH |
+| bridge_glue | — | — | — | bridge | PASS |
+| bridge_multi | — | — | — | bridge | UNAVAILABLE |
+
+Counts: **21 Briev wins, 17 C wins, 0 unresolved** across 38 timed rows; 3
+correctness-only rows MATCH (`bit_clear`, `deep_recursion`, `series_converge`);
+`queue_drain_idio` native PASS; `bridge_glue` PASS; `bridge_multi` UNAVAILABLE
+(Node/koffi absent). Full log and attempt-1 record:
+`/home/randozart/.cache/briev-runtime-rebaseline-2026-12-24/`.
