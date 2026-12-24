@@ -250,6 +250,13 @@ Do not claim a full green run if a formerly hanging suite was only skipped. If a
 - **Integration:** compiler `main` contains the merged work above. `cargo fmt --check`, imported-stylesheet, `b_each_`, `rbv_css_import`, and `rbv_camel_iterable_each` focused integration checks passed after merging.
 - **Remaining:** C4 permanent closing regressions; C5 scoped reactive state design/implementation; division-proof migration/promotion gate and full AssemBLOCK `tests/academy-store.bv` run under the promoted compiler.
 
+- **2026-12-24 — compiler promotion gate passed on migrated baseline.**
+  Candidate main `5716a55a1` (binary SHA-256 `35132d6e...e2b65b28`) passed the
+  complete upgrade gate against AssemBLOCK `2c4c7506` after the division-proof
+  migration: check 134.1 s, build 625.8 s, full Chromium smoke 442.9 s. The
+  gate default baseline now pins `2c4c7506`; this supersedes the earlier
+  blocked C2 promotion note.
+
 ## Change history
 
 - 2026-12-24T12:41:37+01:00 — Plan created before implementation.
