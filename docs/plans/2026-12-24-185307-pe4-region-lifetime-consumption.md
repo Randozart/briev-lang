@@ -195,3 +195,23 @@ that is the next broad producer after the region/lifetime slice.
 - Post-merge release IR still shows: `@bump_fill` has no frame/enter/leave;
   `@build_nodes` uses plain `@malloc` with no adoption record;
   `@release_nodes` retains `__briev_region_free`.
+
+## A/B record — 2026-12-24T22:47+01:00 (Europe/Amsterdam)
+
+`bash benchmarks/compare_baseline.sh <name>` against locked baseline
+`42279aaf` (`../briev-compiler-baseline`), 5 runs, wall time,
+`BOUND=500000000`:
+
+- `arena_bump`: baseline 3.5278s → current 3.4258s (0.9711, within tolerance).
+- `linked_list`: baseline 14.6098s → current 23.3168s (1.5960, **WARNING** >10%
+  slower). This is one benchmark against a 2266-commit baseline window
+  (`42279aaf..fb3ba7538`), not a PE-4-specific regression: the runtime
+  rebaseline (2026-12-24, same-host, 2.02x C) shows `linked_list` at parity
+  with C's effort. Requires a de-novo controlled A/B before claiming a
+  PE-4-attributed regression.
+
+IR evidence after rebuild (`./target/release/brievc build benchmarks/linked_list.bv`):
+`@build_nodes` emits plain `@malloc` (no `__briev_region_malloc`/`adopt`);
+`@release_nodes` retains `__briev_region_free`. `@bump_fill` (arena_bump)
+emits no frame/enter/leave. No eighteen-line interior regression to fix here;
+the recorded warning is for follow-up.
