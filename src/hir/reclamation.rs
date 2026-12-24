@@ -310,66 +310,88 @@ fn frame_summary(graph: &graph::Graph) -> FrameSummary {
         .collect::<std::collections::BTreeSet<_>>();
     for name in &graph.built {
         summary.owners.insert(name.clone());
-        let mut direct = std::collections::BTreeSet::new();
-        for node in graph.owner_allocations.get(name).into_iter().flatten() {
-            if graph.image_nodes.contains(node) {
-                continue;
-            }
-            match graph.allocation_sites.get(node) {
-                Some(site) => {
-                    direct.insert(FrameAllocation::new(name.clone(), site.0));
-                }
-                None => {
-                    summary.unresolved.insert(name.clone());
-                }
-            }
-        }
-        if !direct.is_empty() {
-            summary.direct.insert(name.clone(), direct);
-        }
-        if let Some(callees) = graph.frame_calls.get(name) {
-            let mut direct = std::collections::BTreeSet::new();
-            let mut inlined = std::collections::BTreeSet::new();
-            for callee in callees {
-                if is_inlined_member_target(callee, &method_targets) {
-                    inlined.insert(callee.clone());
-                } else {
-                    direct.insert(callee.clone());
-                }
-            }
-            if !direct.is_empty() {
-                summary.calls.insert(name.clone(), direct);
-            }
-            if !inlined.is_empty() {
-                summary.inline_calls.insert(name.clone(), inlined);
-            }
-        }
-        let Some(callable) = graph.callables.get(name) else {
-            continue;
-        };
-        let reached = graph.reachable(graph.points[callable.result].iter());
-        let mut returned = std::collections::BTreeSet::new();
-        for node in &reached {
-            if graph.image_nodes.contains(node) {
-                continue;
-            }
-            let Some(owner) = graph.allocation_owner.get(node) else {
-                continue;
-            };
-            match graph.allocation_sites.get(node) {
-                Some(site) => {
-                    returned.insert(FrameAllocation::new(owner.clone(), site.0));
-                }
-                None => {
-                    summary.unresolved.insert(name.clone());
-                }
-            }
-        }
-        if !returned.is_empty() {
-            summary.returned.insert(name.clone(), returned);
-        }
+        collect_direct_frame_allocations(graph, name, &mut summary);
+        collect_frame_calls(graph, name, &method_targets, &mut summary);
+        collect_returned_frame_allocations(graph, name, &mut summary);
     }
     summary
+}
+
+fn collect_direct_frame_allocations(graph: &graph::Graph, name: &str, summary: &mut FrameSummary) {
+    let mut direct = std::collections::BTreeSet::new();
+    for node in graph.owner_allocations.get(name).into_iter().flatten() {
+        if graph.image_nodes.contains(node) {
+            continue;
+        }
+        match graph.allocation_sites.get(node) {
+            Some(site) => {
+                direct.insert(FrameAllocation::new(name, site.0));
+            }
+            None => {
+                summary.unresolved.insert(name.to_string());
+            }
+        }
+    }
+    if !direct.is_empty() {
+        summary.direct.insert(name.to_string(), direct);
+    }
+}
+
+fn collect_frame_calls(
+    graph: &graph::Graph,
+    name: &str,
+    method_targets: &std::collections::BTreeSet<String>,
+    summary: &mut FrameSummary,
+) {
+    let Some(callees) = graph.frame_calls.get(name) else {
+        return;
+    };
+    let mut direct = std::collections::BTreeSet::new();
+    let mut inlined = std::collections::BTreeSet::new();
+    for callee in callees {
+        if is_inlined_member_target(callee, method_targets) {
+            inlined.insert(callee.clone());
+        } else {
+            direct.insert(callee.clone());
+        }
+    }
+    if !direct.is_empty() {
+        summary.calls.insert(name.to_string(), direct);
+    }
+    if !inlined.is_empty() {
+        summary.inline_calls.insert(name.to_string(), inlined);
+    }
+}
+
+fn collect_returned_frame_allocations(
+    graph: &graph::Graph,
+    name: &str,
+    summary: &mut FrameSummary,
+) {
+    let Some(callable) = graph.callables.get(name) else {
+        return;
+    };
+    let reached = graph.reachable(graph.points[callable.result].iter());
+    let mut returned = std::collections::BTreeSet::new();
+    for node in &reached {
+        if graph.image_nodes.contains(node) {
+            continue;
+        }
+        let Some(owner) = graph.allocation_owner.get(node) else {
+            continue;
+        };
+        match graph.allocation_sites.get(node) {
+            Some(site) => {
+                returned.insert(FrameAllocation::new(owner, site.0));
+            }
+            None => {
+                summary.unresolved.insert(name.to_string());
+            }
+        }
+    }
+    if !returned.is_empty() {
+        summary.returned.insert(name.to_string(), returned);
+    }
 }
 
 fn solve_owner(
@@ -621,19 +643,39 @@ fn solve_registered_with_plans(
         .retain(|owner| result.regions.contains(owner));
     result.initializer_reclamation_private = initializer.reclaimable;
     result.ownership_errors = initializer.errors;
+    let settlement = FrameSettlement {
+        entry_nodes: &index.entry_nodes,
+        closed_initializer: closed_initializers(program),
+    };
+    let evidence = settle_frame_plan(settlement, &mut result, accumulator, &frames);
+    let frame_facts = region_frame_facts(&evidence, &frame_owner_ids, &result);
+    (result, placement, frame_facts)
+}
+
+struct FrameSettlement<'a> {
+    entry_nodes: &'a std::collections::BTreeSet<String>,
+    closed_initializer: bool,
+}
+
+fn settle_frame_plan(
+    settlement: FrameSettlement<'_>,
+    result: &mut ReclamationPlan,
+    accumulator: Accumulator,
+    frames: &FrameSummary,
+) -> FrameInheritanceEvidence {
     result.classify_entry(
-        &index.entry_nodes,
-        || closed_initializers(program),
-        initializer.reclaimable,
+        settlement.entry_nodes,
+        || settlement.closed_initializer,
+        result.initializer_reclamation_private,
     );
     let evidence = crate::analysis::reclamation::settle_frame_inheritance(
-        &mut result,
-        &frames,
-        &index.entry_nodes,
+        result,
+        frames,
+        settlement.entry_nodes,
     );
     result
         .regions
-        .retain(|owner| !index.entry_nodes.contains(owner));
+        .retain(|owner| !settlement.entry_nodes.contains(owner));
     result
         .closed_regions
         .retain(|owner| result.regions.contains(owner));
@@ -646,10 +688,9 @@ fn solve_registered_with_plans(
     result
         .frame_elided
         .retain(|owner| owner == "main" || result.regions.contains(owner));
-    accumulator.finish_mutating(&mut result);
-    crate::analysis::reclamation::assert_plan_soundness(&result);
-    let frame_facts = region_frame_facts(&evidence, &frame_owner_ids, &result);
-    (result, placement, frame_facts)
+    accumulator.finish_mutating(result);
+    crate::analysis::reclamation::assert_plan_soundness(result);
+    evidence
 }
 
 fn region_frame_facts(

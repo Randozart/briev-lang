@@ -61,20 +61,7 @@ pub(super) fn lower_with_frames_and_allocations(
     frames: &RegionFrameFacts,
     allocation_lifetimes: &AllocationLifetimePlan,
 ) -> String {
-    // 2026-12-06: entry exports are meaningful only when frames can exist, but
-    // the calls still need the runtime appended, so the gate must run whenever
-    // a publisher export is declared.
-    let exports_declared = !plan.publish_exports.is_empty();
-    // 2026-12-24 (PE-4 W1): a frame proven to have no allocation that can
-    // adopt into it is dead scaffolding. Keep the conservative frame when the
-    // fact is absent/unknown; only proven-empty owners are suppressed.
-    let elided = |name: &str| plan.frame_elided.contains(name) || frames.is_proven_empty(name);
-    let entry_scope = (plan.entry_region || plan.post_init_entry_region) && !elided("main");
-    let has_scopes = entry_scope || plan.regions.iter().any(|owner| !elided(owner));
-    if (!has_scopes && !exports_declared)
-        || module.contains("musttail ")
-        || (!has_heap_calls(&module) && !exports_declared)
-    {
+    if !needs_reclamation_pass(&module, plan, frames) {
         return strip_alloc_site_markers(module);
     }
     let groups = EffectGroups::build(&module);
@@ -112,6 +99,22 @@ pub(super) fn lower_with_frames_and_allocations(
         writeln!(lowering.output, "{line}").ok();
     }
     strip_alloc_site_markers(lowering.output)
+}
+
+/// Whether any live frame scope exists and the module has heap work to reclaim.
+/// A frame proven to have no allocation that can adopt into it is dead
+/// scaffolding; absent/unknown facts keep the conservative frame.
+fn needs_reclamation_pass(module: &str, plan: &ReclamationPlan, frames: &RegionFrameFacts) -> bool {
+    // 2026-12-06: entry exports are meaningful only when frames can exist, but
+    // the calls still need the runtime appended, so the gate must run whenever
+    // a publisher export is declared.
+    let exports_declared = !plan.publish_exports.is_empty();
+    let elided = |name: &str| plan.frame_elided.contains(name) || frames.is_proven_empty(name);
+    let entry_scope = (plan.entry_region || plan.post_init_entry_region) && !elided("main");
+    let has_scopes = entry_scope || plan.regions.iter().any(|owner| !elided(owner));
+    (has_scopes || exports_declared)
+        && !module.contains("musttail ")
+        && (has_heap_calls(module) || exports_declared)
 }
 
 /// Signatures, including dynamic-dispatch thunks, may span multiple lines.
@@ -443,18 +446,10 @@ fn effective_mode(
     if plan.iteration_regions.contains(name) && !iteration_lowered.contains(name) {
         return refused_mode(plan, name);
     }
-    mode_for(plan, frames, name, iteration_lowered)
+    mode_for(plan, name, iteration_lowered)
 }
 
-fn mode_for(
-    plan: &ReclamationPlan,
-    frames: &RegionFrameFacts,
-    name: &str,
-    iteration_lowered: &BTreeSet<String>,
-) -> Mode {
-    if plan.frame_elided.contains(name) || frames.is_proven_empty(name) {
-        return Mode::Inherit;
-    }
+fn mode_for(plan: &ReclamationPlan, name: &str, iteration_lowered: &BTreeSet<String>) -> Mode {
     // 2026-12-05 (#223): an iteration region is scoped to the loop only when
     // this compilation lowered that loop. Outside the set the ordinary region
     // handling applies (closure reasons still hold; no recursive frame).

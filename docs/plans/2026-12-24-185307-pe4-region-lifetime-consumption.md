@@ -148,3 +148,33 @@ that is the next broad producer after the region/lifetime slice.
   the 2026-12-24 proof-efficiency inventory observations.
 - 2026-12-24T20:07:54+01:00 — WS-C implemented in `src/hir/allocation_lifetime.rs` and the LLVM reclamation/emission handoff: explicit-free sites keyed by HIR `NodeId`, conditional/escape controls fail closed, and `linked_list` emits one `malloc` per node while retaining `__briev_region_free`. Focused unit, backend, and integration tests pass; full gate and integration reconciliation remain with the primary agent.
 - 2026-12-24T20:58:43+01:00 — WS-C validation: `scripts/gate.sh quick` passed; `scripts/gate.sh full` passed (5729 passed, 24 skipped); complementary `conformance_sweep` selection passed (1/1); `ll_determinism_check.sh --quick` reported byte-identical IR; focused allocation-lifetime/reclamation tests passed. Release `linked_list` IR has one plain `@malloc` and zero `__briev_region_malloc` in `build_nodes`, one `__briev_region_free` in `release_nodes`, no leftover marker comments; native output at `BOUND=1000` matched the C reference.
+
+## Integration record — 2026-12-24T21:20:00+01:00 (Europe/Amsterdam)
+
+- Merged the three workstreams into `main`:
+  - PE-5 range domain skeleton (`6a63786dd`).
+  - PE-4 W1 region frame-inheritance consumer (`7890f5117`, merge `b669e2c6a`).
+  - PE-4 explicit-free adoption-record consumer (`0c582fec4` + `6c710fb53`,
+    merge `4dccd4711`).
+- Merged IR evidence on `main` with the release compiler:
+  - `benchmarks/arena_bump.bv`: `@bump_fill` emits no
+    `%briev.region.frame`, `__briev_region_enter`, or
+    `__briev_region_leave` in its tail loop.
+  - `benchmarks/linked_list.bv`: `@build_nodes` emits plain `@malloc` (no
+    `__briev_region_malloc`, no `__briev_region_adopt`), while
+    `@release_nodes` retains `__briev_region_free`.
+- Focused validation after reconciliation:
+  - `cargo test -p briev-compiler --lib reclamation`: 168 passed.
+  - `cargo test -p briev-compiler --test allocation_lifetime`: 4 passed.
+  - `cargo test -p briev-compiler --lib hir::range`: 5 passed.
+  - `cargo test -p briev-compiler --lib hir::fact_layer`: 14 passed.
+- Final gates on `main`:
+  - `bash scripts/gate.sh quick`: 4997/4997 passed — manifest
+    `target/gate-results/20261224T201544Z-45a2c217f1f0/manifest.json`.
+  - `bash scripts/gate.sh full`: 5751/5751 passed, 24 skipped across 250
+    binaries — workspace nextest run
+    `d151fc1d-d05c-450d-bf47-03c618f66ca6`.
+- The PE-4 plan merge conflicts were limited to `benchmarks/RUNS.md` (union of
+  timestamped run rows), `src/hir/mod.rs` (both re-exports), and the
+  reclamation/backend call boundary (both frame and allocation-lifetime inputs
+  passed to one `lower_with_frames_and_allocations` entry point).
