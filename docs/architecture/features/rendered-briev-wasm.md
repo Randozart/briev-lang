@@ -359,7 +359,19 @@ For a `.rbv` file `app.rbv`, the compiler produces:
 | `app.wasm` | Compiled Briev logic, WASM32 | `LlvmBackend(wasm32)` |
 | `dom-shim.mjs` | ES module: `WasmDomRuntime` class + handle table + state binding | `GlueWebGenerator` |
 | `app.d.ts` | TypeScript declarations for `WasmDomRuntime` exports | `GlueWebGenerator` |
-| `app.css` | Extracted `<style>` block (passthrough) | `RbvFile::parse()` |
+| `app.css` | Imported `.css` assets in first-import order, then the inline `<style>` block (passthrough) | `ImportResolver` + `take_imported_stylesheets` / `RbvFile::parse()` |
+
+### Stylesheet imports
+
+`import "theme.css";` loads the file during import resolution. Before
+resolved-stage plugins and type checking, `take_imported_stylesheets` removes
+the resolved `TopLevel::Stylesheet` pseudo-items from the AST and places their
+CSS in `PreprocessedSource.style_css` ahead of any inline `<style>` block.
+First-import order is preserved so later rules and the application's inline
+style keep their cascade precedence. Each resolved stylesheet module contributes
+once, including alias and diamond imports; distinct files with identical bytes
+remain distinct. Default bundle output inlines the combined CSS, while
+`--split` writes it to the sibling `<stem>.css` and links it from `<stem>.html`.
 
 For a `.bv` file `logic.bv` compiled with `--backend webstack`:
 
