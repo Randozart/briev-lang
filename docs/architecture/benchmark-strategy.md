@@ -131,7 +131,7 @@ and matched.
 | `bit_clear` | Bitwise ops + popcount | FFI `__print_int` conditionally; now correctness-only (no timing) |
 | `queue_drain` | Collection push/pop + dispatch | FFI `__print_int` every 5M iters |
 | `interval_step` | Interval arithmetic stepping | FFI `__print_int` every 5M iters |
-| `ring_buffer` | Folded while-loop with periodic output | FFI `__print_int` every 5M iters |
+| `ring_buffer` | BOUND-driven symmetric ring dequeue+enqueue, head/tail wrap independently | FFI `__print_int` every 5M iters |
 
 Sources: `async_counters`, `async_counters_runtime`, `iir_filter_runtime`,
 `precompute_sum_runtime`, `ring_buffer_runtime` also runtime-bound

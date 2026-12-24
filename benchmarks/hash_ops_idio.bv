@@ -12,9 +12,14 @@
 import { HashMap } from "std/collections.bv";
 
 let N: Int = get_env_int!("BOUND");
-// 2026-09-08: capacity set to N (was 2*N to avoid rehash). The HashMap now
-// rehashes automatically when full, so a realistic capacity triggers real
-// growth. The C reference should be updated to match (N capacity, rehash).
+// 2026-09-08: capacity set to N (was 2*N to avoid rehash). The HashMap
+// rehashes at 2x when an insert arrives with count >= cap; this benchmark
+// performs exactly N inserts into a capacity-N seed, so the branch exists
+// but is not taken (the Nth insert still sees count = N-1).
+// 2026-12-24 (benchmark validity W1): hash_ops_idio_c.c now mirrors this
+// constructor capacity N and rehash-on-full path. Its occupancy column stays
+// 1 byte, so the remaining Briev i64 occupancy width (24 vs 17 bytes/slot) is
+// an explicit compiler target rather than a hidden comparator mismatch.
 let m: HashMap<Int, Int> = N;
 let i: Int = 0;
 let sum: Int = 0;

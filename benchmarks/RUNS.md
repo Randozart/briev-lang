@@ -132,3 +132,16 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-23T23:54:33+01:00 | 9ca632aa9-dirty | gate:quick | pass | 4901/4901 tests, runner=nextest | target/gate-results/20261223T225048Z-26c9847db1b4/manifest.json |
 | 2026-12-24T00:03:30+01:00 | 631c18bad-dirty | gate:quick | fail | 4806/4901 tests, runner=nextest | target/gate-results/20261223T225918Z-05c5a7239d77/manifest.json |
 | 2026-12-24T00:08:05+01:00 | cc122a447-dirty | gate:quick | pass | 4901/4901 tests, runner=nextest | target/gate-results/20261223T230421Z-3eca933b8829/manifest.json |
+| 2026-12-24T08:14:06+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:14:14+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:15:15+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:15:16+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:15:18+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:15:27+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:15:27+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:15:27+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:19:31+01:00 | 9ef08370b-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:24:27+01:00 | 9ef08370b-dirty | gate:quick | pass | 4902/4902 tests, runner=nextest | target/gate-results/20261224T071941Z-45c12e6e3050/manifest.json |
+| 2026-12-24T08:34:27+01:00 | 387100063-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:34:35+01:00 | 387100063-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
+| 2026-12-24T08:40:20+01:00 | 387100063-dirty | gate:quick | pass | 4902/4902 tests, runner=nextest | target/gate-results/20261224T073608Z-4cb93332577c/manifest.json |

@@ -164,17 +164,16 @@ fn every_benchmark_compiles() {
     );
 }
 
-/// Seven benchmarks fix their workload in the source and never read `BOUND`, so
+/// Six benchmarks fix their workload in the source and never read `BOUND`, so
 /// `BENCH_BOUND` cannot scale them and a step count is meaningless for them. They
 /// are legitimate benchmarks; what the harness owes them is a wall-clock cap, which
 /// `BENCH_TIME_CAP` supplies for every timer invocation.
-const FIXED_WORK: [&str; 7] = [
+const FIXED_WORK: [&str; 6] = [
     "async_counters_idio",
     "bit_clear",
     "iir_filter",
     "precompute_sum",
     "recommender",
-    "ring_buffer",
     "ws_frame",
 ];
 

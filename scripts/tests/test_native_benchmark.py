@@ -114,7 +114,7 @@ class NativeBenchmark(unittest.TestCase):
 
     def test_timing_records_all_clocks_geometry_and_flags(self):
         busy = "i=0; while ((i<20000)); do ((i++)); done; echo ok"
-        result = self.run_pair(busy, busy, timed=True)
+        result = self.run_pair(busy, busy, name="ws_frame", timed=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(" user, ", result.stdout)
         self.assertIn(" sys, ", result.stdout)
@@ -252,6 +252,15 @@ if ((BOUND > 5)); then echo ok; else echo smoke; fi"""
         self.assertIn("║ MISMATCH", result.stdout)
         self.assertIn("correctness-only", result.stdout)
         self.assertNotIn("Ratio:", result.stdout)
+
+    def test_bound_driven_row_reports_effective_bound(self):
+        # 2026-12-24 (W1 integration): ring_buffer became BOUND-driven, so a
+        # BOUND-reading row must report the effective bound, not fixed-work.
+        busy = "i=0; while ((i<20000)); do ((i++)); done; echo ok"
+        result = self.run_pair(busy, busy, timed=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Geometry: BOUND=50 REPS=1 CAP=1s", result.stdout)
+        self.assertNotIn("WORK=fixed", result.stdout)
 
     def test_fixed_work_geometry_reports_work_not_bound(self):
         busy = "i=0; while ((i<20000)); do ((i++)); done; echo ok"

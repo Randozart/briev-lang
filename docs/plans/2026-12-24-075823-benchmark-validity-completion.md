@@ -2,7 +2,7 @@
 schema: "codex-work-plan/v1"
 created_at: "2026-12-24T07:58:23+01:00"
 timezone: "Europe/Amsterdam"
-status: "planned"
+status: "in_progress"
 baseline_commit: "5f8a6714c585d42c9f4a3b9659aed6e30e179cb7"
 supersedes: []
 superseded_by: []
@@ -115,3 +115,11 @@ only; ratios are the comparison metric.
   conformance; `bash scripts/gate.sh full` before push.
 - One clean runtime campaign only after integration; record every row's
   geometry and result and use no concurrent build/timing load.
+
+## Status (2026-12-24)
+
+- W1 (map/ring workload matching): integrated; see
+  `docs/plans/2026-12-24-080800-map-ring-workloads-wp-d.md`.
+- W2 (observable workloads): committed in `387100063`.
+- W3 (harness classification and bridge honesty): committed in `8ccd987c3`.
+- W4 (authoritative clean runtime re-baseline): pending integration gates.

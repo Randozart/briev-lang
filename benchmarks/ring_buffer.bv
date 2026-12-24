@@ -1,43 +1,62 @@
-// Ring Buffer — Tests Malloc# + pointer indexing + concurrent enqueue/dequeue
+// Ring Buffer — Tests Malloc# + pointer indexing + symmetric FIFO traffic
 //
-// Allocates a 1024-slot buffer via Malloc#. Two reactive transactions
-// enqueue and dequeue from opposite ends, advancing head/tail pointers.
-// The buffer wraps around using modular arithmetic.
+// Allocates a 1024-slot buffer via Malloc#. A fill helper initializes the first
+// half; the work node then dequeues the oldest value (head) and enqueues the
+// next payload (tail) once per iteration. Head and tail therefore address
+// different slots and wrap independently at CAP, so each dequeued payload is a
+// value written HALF steps earlier rather than a same-iteration store. The
+// dequeued payloads accumulate into a checksum printed every 5M operations,
+// and a final checksum also reads live ring slots so small and non-multiple
+// bounds produce non-empty output.
 //
 // The compiler must:
 //   1. Lower Malloc# to ptrtoint + allow state storage as i64
 //   2. Lower data[idx] to inttoptr + GEP + load/store (not extractelement)
-//   3. Detect that enqueue and dequeue write different fields (data[] writes
-//      via pointer are invisible to the name-based write-set analysis, but
-//      head vs tail writes are disjoint) → async dispatch if both marked rct async
+//   3. Keep the head load and tail store in the hot loop: the dequeued
+//      payloads feed the printed checksums, and enqueued values are observed
+//      by later dequeues, so the backing storage cannot be dropped
+//
+// 2026-12-24 (benchmark validity W1): the old pair only enqueued, so head
+// never moved and wraparound was producer-only. The workload is now
+// BOUND-driven and performs a symmetric dequeue+enqueue per step.
 //
 // C reference: ring_buffer_c.c
 
 import { print_int } from "std/io.bv";
 
 const CAP: Int = 1024;
-const TOTAL: Int = 50000000;
+const HALF: Int = CAP / 2;
 
+// One-time half-ring initialization before the reactive loop. The C reference
+// runs the same HALF stores before its work loop.
+defn fill_ring(store: Ptr<Int>) -> Int {
+    foreach i in HALF {
+        store[i] = i;
+    };
+    term HALF;
+};
+
+let total: Int = get_env_int!("BOUND");
 let data: Ptr<Int> = Malloc#(CAP * 8) as Ptr<Int>;
 let head: Int = 0;
-let tail: Int = 0;
+let tail: Int = fill_ring(data);
 let ops: Int = 0;
+let sum: Int = 0;
 
-node enqueue [ops < TOTAL][ops == TOTAL] {
+node work [ops < total][ops == total] {
+    // Half-full ring: consume the oldest slot at head and append at the
+    // independent tail slot. Both wrap independently at CAP.
+    let value: Int = data[head % CAP];
+    sum = sum + value;
     data[tail % CAP] = ops;
+    head = head + 1;
     tail = tail + 1;
     ops = ops + 1;
     when ops % 5000000 == 0 {
-        // 2026-07-21: Print a value DERIVED FROM the buffer to prevent
-        // LLVM from DCEing the data store. Without this, LLVM proves
-        // the buffer writes have no observable effect and eliminates
-        // them (and the loop) entirely.
-        let filled: Int = tail - head;
-        let buf_val: Int = data[tail % CAP];
-        println!(filled + buf_val);
+        println!(sum);
     };
-    when ops == TOTAL {
-        let chk: Int = data[0] + data[512];
+    when ops == total {
+        let chk: Int = sum + data[head % CAP] + data[(head + CAP - 1) % CAP];
         println!(chk);
     };
     term;

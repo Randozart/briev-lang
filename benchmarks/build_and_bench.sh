@@ -131,9 +131,9 @@ declare -A TAG
 # nbody_newton_accel needs BODYCOUNT (get_env_int! default 0 → empty sim) and a
 # modest bound (each step is O(BODYCOUNT); 50M steps × 2048 bodies is ~1e11).
 declare -A BENCH_ENV
-# 2026-12-12 (measured): SEVEN benchmarks ignore BOUND — their workload is fixed in
-# the source (ring_buffer: `const TOTAL: Int = 50_000_000`): ring_buffer,
-# async_counters_idio, recommender, ws_frame, precompute_sum, bit_clear, iir_filter.
+# 2026-12-12 (measured): SIX benchmarks ignore BOUND — their workload is fixed in
+# the source: async_counters_idio, recommender, ws_frame, precompute_sum,
+# bit_clear, iir_filter. (ring_buffer became BOUND-driven on 2026-12-24.)
 # BENCH_BOUND cannot scale them; their measured runtime is the truth and
 # BENCH_TIME_CAP is the only bound that applies.
 #
@@ -657,7 +657,6 @@ BENCH_FIXED_WORK[bit_clear]=1
 BENCH_FIXED_WORK[iir_filter]=1
 BENCH_FIXED_WORK[precompute_sum]=1
 BENCH_FIXED_WORK[recommender]=1
-BENCH_FIXED_WORK[ring_buffer]=1
 BENCH_FIXED_WORK[ws_frame]=1
 
 # Describe the effective run geometry and the exact build/link flags for each
