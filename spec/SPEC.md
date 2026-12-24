@@ -1055,7 +1055,9 @@ Ordinary imports are private to the importing module.
 export import { PublicName } from "./internal.bv";
 ```
 
-`export import` is the only re-export form.
+`export import` is the only re-export form. `export txn` is the explicit module
+controller annotation; see §21.3 for the per-private-state controller
+uniqueness rule.
 
 ### 7.4 Import graph
 
@@ -5734,7 +5736,12 @@ transactions are excluded from that uniqueness count.
 Module imports are the module boundary. An unselected dependency's state
 receives a deterministic module-private identity and cannot be named or written
 by the importer; exported transactions act as controllers over that private
-state. Selecting a state declaration for import makes it an explicit shared
+state. An `export txn` is the explicit controller annotation: a module may
+declare at most one exported controller transaction for each of its
+non-exported states, checked at module resolution even when no root
+`b-bind:value` exists. Exporting the state itself (`export let`) makes it an
+explicit shared cell instead, governed by the one-writer rule when bound.
+Selecting a state declaration for import makes it an explicit shared
 cell whose qualified scope must still have one writer when it is bound. If a
 feature needs private UI state, export an `obj` + `render` component and mount
 it. Persistence is explicit application state, never implicit component

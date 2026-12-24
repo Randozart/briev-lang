@@ -921,6 +921,7 @@ fn compile_program(
         &view_bindings,
         &collection_iterables,
         &mut bind_routes,
+        &resolver.modules,
         &component_initializers,
         &init_roots,
     )?;
@@ -1273,8 +1274,11 @@ fn compile_program(
                             .cloned()
                             .unwrap_or_else(|| {
                                 Err(format!(
-                                    "no transaction writes '{}' — b-bind:value needs a proven write contract (SPEC 21.4)",
-                                    root
+                                    "no transaction writes {} — b-bind:value needs a proven write contract (SPEC 21.4)",
+                                    briev_compiler::pipeline::bind_route_label(
+                                        root,
+                                        &resolver.modules,
+                                    )
                                 ))
                             });
                         if let Err(reason) = resolution {
@@ -2546,6 +2550,7 @@ fn codegen(
             Result<briev_compiler::glue::web_generator::BindRoute, String>,
         >,
     >,
+    bind_route_modules: &[briev_compiler::import_resolver::ModuleRecord],
     component_initializers: &std::collections::HashMap<String, briev_compiler::ast::Expr>,
     // 2026-10-07 (member-txn-on-plain-obj-var): call names inside a consumed
     // instance `let`'s initializer — the `let` is removed from `items` before
@@ -2931,8 +2936,12 @@ fn codegen(
             // the same transition-graph write sets `resolve_bind_routes`
             // uses later for the shim (deterministic — the early run and the
             // post-generate run return the identical map).
-            let route_map =
-                resolve_bind_routes(&Some(analysis.transition_graph.clone()), items, universe);
+            let route_map = resolve_bind_routes(
+                &Some(analysis.transition_graph.clone()),
+                items,
+                universe,
+                bind_route_modules,
+            );
             let web_roots = view_external_roots(view_bindings, &route_map);
             // 2026-10-07 (member-txn-on-plain-obj-var): a consumed instance
             // `let` (e.g. `let router: Router = Router { path: current_path() }`)
@@ -3018,6 +3027,7 @@ fn codegen(
                 &b.ctx.transition_graph,
                 items,
                 universe,
+                bind_route_modules,
             ));
             ".ll"
         }
@@ -5091,7 +5101,7 @@ node go [done == false][done == true] {
             },
         )];
         let mut universe = TypeUniverse::new();
-        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe);
+        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe, &[]);
         let route = routes
             .get("name")
             .expect("name resolves")
@@ -5117,7 +5127,7 @@ node go [done == false][done == true] {
             bind_test_transaction("set_count_1"),
         ];
         let mut universe = TypeUniverse::new();
-        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe);
+        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe, &[]);
 
         let first = routes
             .get("Counter.0.count")
@@ -5152,7 +5162,7 @@ node go [done == false][done == true] {
             bind_test_transaction("set_b_0"),
         ];
         let mut universe = TypeUniverse::new();
-        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe);
+        let routes = resolve_bind_routes(&Some(graph), &items, &mut universe, &[]);
         let err = routes
             .get("Counter.0.count")
             .expect("qualified binding has a resolution")
@@ -5191,7 +5201,7 @@ node go [done == false][done == true] {
             has_unguarded_ffi: HashSet::new(),
         };
         let mut universe = TypeUniverse::new();
-        let routes = resolve_bind_routes(&Some(graph), &[], &mut universe);
+        let routes = resolve_bind_routes(&Some(graph), &[], &mut universe, &[]);
         let err = routes
             .get("count")
             .expect("count has a resolution")

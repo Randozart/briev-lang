@@ -1090,10 +1090,25 @@ pub fn resolve_view_callable_params(
     out
 }
 
+/// Source-facing label for a reactive route key. Compiler-private module
+/// symbols encode their origin id; display them as `module '<path>'::<name>`
+/// while keeping the encoded key as the semantic map key. Component mount
+/// keys such as `Counter.0.count` are already user-facing and stay unchanged.
+pub fn bind_route_label(field: &str, modules: &[crate::import_resolver::ModuleRecord]) -> String {
+    let Some((origin, original)) = crate::import_names::private_identity(field) else {
+        return field.to_string();
+    };
+    match modules.get(origin as usize) {
+        Some(module) => format!("module '{}'::{}", module.specifier, original),
+        None => format!("module #{origin}::{original}"),
+    }
+}
+
 pub fn resolve_bind_routes(
     graph: &Option<crate::analysis::transition_graph::ReactorTransitionGraph>,
     items: &[crate::ast::TopLevel],
     universe: &TypeUniverse,
+    modules: &[crate::import_resolver::ModuleRecord],
 ) -> std::collections::HashMap<String, Result<crate::glue::web_generator::BindRoute, String>> {
     use crate::glue::web_generator::BindRoute;
     use std::collections::HashMap;
@@ -1134,9 +1149,9 @@ pub fn resolve_bind_routes(
             out.insert(
                 field.clone(),
                 Err(format!(
-                    "ambiguous — transactions {} write '{}'; b-bind:value needs exactly one writer",
+                    "ambiguous — transactions {} write {}; b-bind:value needs exactly one writer",
                     txns.join(", "),
-                    field
+                    bind_route_label(&field, modules)
                 )),
             );
             continue;
@@ -2732,6 +2747,52 @@ mod tests {
         assert!(error.contains("stylesheet provenance desync"), "{error}");
         assert_eq!(items.len(), 1);
         assert!(origins.is_empty());
+    }
+
+    fn bind_route_node(name: &str, field: &str) -> crate::analysis::transition_graph::ReactorNode {
+        crate::analysis::transition_graph::ReactorNode {
+            name: name.to_string(),
+            is_reactive: false,
+            precondition: Expr::Bool(true),
+            body: Vec::new(),
+            bounded_pre: None,
+            increments: None,
+            is_pure_body: true,
+            write_set: std::collections::HashSet::from([field.to_string()]),
+            is_effectively_pure: false,
+            lexicographic_vars: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn bind_route_diagnostics_show_private_module_owner() {
+        let private = crate::import_names::private_symbol_name(0, "count");
+        let modules = vec![crate::import_resolver::ModuleRecord {
+            specifier: "./a.bv".to_string(),
+            source_path: std::path::PathBuf::from("/tmp/a.bv"),
+            kind: None,
+        }];
+        let graph = crate::analysis::transition_graph::ReactorTransitionGraph {
+            nodes: vec![
+                bind_route_node("set_a", &private),
+                bind_route_node("set_b", &private),
+            ],
+            has_triggers: false,
+            live_fields: std::collections::HashSet::new(),
+            has_unguarded_ffi: std::collections::HashSet::new(),
+        };
+        let routes = resolve_bind_routes(&Some(graph), &[], &TypeUniverse::new(), &modules);
+        let error = routes
+            .get(&private)
+            .expect("private route key remains the semantic map key")
+            .as_ref()
+            .expect_err("two writers must be ambiguous");
+        assert!(error.contains("module './a.bv'::count"), "{error}");
+        assert!(!error.contains(&private), "encoded key leaked: {error}");
+        assert_eq!(
+            bind_route_label("Counter.0.count", &modules),
+            "Counter.0.count"
+        );
     }
 
     #[test]
