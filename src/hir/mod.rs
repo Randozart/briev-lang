@@ -26,6 +26,7 @@ pub mod electronics_laws;
 pub mod enum_repr;
 pub mod expr;
 pub mod expr_walk;
+pub mod fact_layer;
 pub mod facts;
 pub mod free_vars;
 pub mod frontend;
@@ -75,6 +76,13 @@ pub mod typing;
 pub use cast_paths::resolve_cast_paths;
 pub use constructors::{
     HirConstructorFacts, HirVariantFact, HirVariantRef, build_constructor_facts,
+};
+pub use fact_layer::{
+    AliasFact, AliasStatus, CallTarget, ConsumeOutcome, ConsumerId, ConsumerOutcome,
+    ConsumerRegistry, DefeatTerm, EffectSummary, FactConsumption, FactContext, FactDomain, FactId,
+    FactKey, FactPremise, FactProvenance, FactRecord, FactStatus, HirFactLayer, HirValueVersions,
+    LoopBound, LoopDirection, LoopFact, MemoryAccess, OwnershipFact, RangeFact, RevisionId,
+    ValueVersion, build_fact_layer, revision_id,
 };
 pub use facts::{FactView, HirFacts, build_facts};
 pub use frontend::lower_program_after_frontend;

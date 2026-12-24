@@ -1,0 +1,2912 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//! PE-1 typed HIR fact layer: value versions, domains, provenance,
+//! invalidation, and consumer registration.
+//!
+//! This is a revision-bound sidecar to the existing `HirFacts` projection. It
+//! does not mutate the HIR or emit IR. The first domains are alias/effects and
+//! loops; range and ownership carry the invalidation controls required by the
+//! PE-1 programme (writes, unknown calls, address escape, branch joins).
+
+use super::expr::{HirExpr, HirExprKind, HirLiteral};
+use super::ids::{DefId, NodeId};
+use super::loop_shape::build_loop_shapes;
+use super::ownership::{HirOwnershipClass, HirValueKey};
+use super::pattern::{HirPattern, HirPatternKind};
+use super::program::{HirCallable, HirCallableKind, HirProgram};
+use super::stmt::{HirStmt, HirStmtKind};
+use super::transition_graph::HirReactorTransitionGraph;
+use crate::analysis::loop_shape::Bound;
+use crate::analysis::transition_graph::ConvergeDirection;
+use crate::ast::{BinaryOpKind, UnaryOpKind};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RevisionId(pub [u8; 32]);
+
+impl fmt::Display for RevisionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FactContext {
+    pub target: Option<String>,
+    pub config: Option<String>,
+    pub abi: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ValueVersion {
+    pub value: HirValueKey,
+    pub generation: u32,
+}
+
+impl fmt::Display for ValueVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/g{}", self.value, self.generation)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FactDomain {
+    Alias,
+    Ownership,
+    Range,
+    Effects,
+    Loop,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FactKey {
+    Alias { value: ValueVersion },
+    Ownership { value: ValueVersion },
+    Range { value: ValueVersion },
+    Effects { callable: DefId },
+    Loop { callable: DefId },
+}
+
+impl FactKey {
+    pub fn domain(&self) -> FactDomain {
+        match self {
+            FactKey::Alias { .. } => FactDomain::Alias,
+            FactKey::Ownership { .. } => FactDomain::Ownership,
+            FactKey::Range { .. } => FactDomain::Range,
+            FactKey::Effects { .. } => FactDomain::Effects,
+            FactKey::Loop { .. } => FactDomain::Loop,
+        }
+    }
+}
+
+impl fmt::Display for FactKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FactKey::Alias { value } => write!(f, "alias/{value}"),
+            FactKey::Ownership { value } => write!(f, "ownership/{value}"),
+            FactKey::Range { value } => write!(f, "range/{value}"),
+            FactKey::Effects { callable } => write!(f, "effects/callable/{}", callable.0),
+            FactKey::Loop { callable } => write!(f, "loop/callable/{}", callable.0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FactId {
+    pub key: FactKey,
+    pub revision: RevisionId,
+}
+
+impl FactId {
+    pub fn new(key: FactKey, revision: RevisionId) -> Self {
+        Self { key, revision }
+    }
+}
+
+impl fmt::Display for FactId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@r{}", self.key, self.revision)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FactPremise {
+    Fact(FactId),
+    Atom(&'static str),
+    Value(ValueVersion),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FactProvenance {
+    pub producer: String,
+    pub premises: Vec<FactPremise>,
+    pub revision: RevisionId,
+    pub target: Option<String>,
+    pub config: Option<String>,
+    pub abi: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DefeatTerm {
+    UnknownCallAt(NodeId),
+    UnknownEffectAt(NodeId),
+    WriteToValue(HirValueKey),
+    AddressEscape(HirValueKey),
+    BranchJoin(HirValueKey),
+    LoopJoin(HirValueKey),
+    NoBoundedPrecondition(DefId),
+    NoCanonicalIncrement(DefId),
+    NonCanonicalExit(DefId),
+    LoopBoundWritten(DefId),
+    UnresolvedLoopCounter(DefId),
+    UnresolvedLoopBound(DefId),
+    UnresolvedLoopValue(DefId),
+    ContextMismatch,
+    RevisionMismatch,
+    StaleValueVersion(HirValueKey),
+    UnknownFact,
+}
+
+impl fmt::Display for DefeatTerm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DefeatTerm::UnknownCallAt(node) => write!(f, "unknown-call@{}", node.0),
+            DefeatTerm::UnknownEffectAt(node) => write!(f, "unknown-effect@{}", node.0),
+            DefeatTerm::WriteToValue(value) => write!(f, "write/{value}"),
+            DefeatTerm::AddressEscape(value) => write!(f, "address-escape/{value}"),
+            DefeatTerm::BranchJoin(value) => write!(f, "branch-join/{value}"),
+            DefeatTerm::LoopJoin(value) => write!(f, "loop-join/{value}"),
+            DefeatTerm::NoBoundedPrecondition(callable) => {
+                write!(f, "no-bounded-precondition/callable/{}", callable.0)
+            }
+            DefeatTerm::NoCanonicalIncrement(callable) => {
+                write!(f, "no-canonical-increment/callable/{}", callable.0)
+            }
+            DefeatTerm::NonCanonicalExit(callable) => {
+                write!(f, "non-canonical-exit/callable/{}", callable.0)
+            }
+            DefeatTerm::LoopBoundWritten(callable) => {
+                write!(f, "loop-bound-written/callable/{}", callable.0)
+            }
+            DefeatTerm::UnresolvedLoopCounter(callable) => {
+                write!(f, "unresolved-loop-counter/callable/{}", callable.0)
+            }
+            DefeatTerm::UnresolvedLoopBound(callable) => {
+                write!(f, "unresolved-loop-bound/callable/{}", callable.0)
+            }
+            DefeatTerm::UnresolvedLoopValue(callable) => {
+                write!(f, "unresolved-loop-value/callable/{}", callable.0)
+            }
+            DefeatTerm::ContextMismatch => f.write_str("context-mismatch"),
+            DefeatTerm::RevisionMismatch => f.write_str("revision-mismatch"),
+            DefeatTerm::StaleValueVersion(value) => write!(f, "stale-value/{value}"),
+            DefeatTerm::UnknownFact => f.write_str("unknown-fact"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FactStatus<T> {
+    Proven(T),
+    Defeated(BTreeSet<DefeatTerm>),
+    Unknown,
+}
+
+impl<T> FactStatus<T> {
+    pub fn is_proven(&self) -> bool {
+        matches!(self, FactStatus::Proven(_))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FactRecord<T> {
+    pub id: FactId,
+    pub status: FactStatus<T>,
+    pub provenance: FactProvenance,
+}
+
+impl<T> FactRecord<T> {
+    pub fn value(&self) -> Option<&T> {
+        match &self.status {
+            FactStatus::Proven(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AliasStatus {
+    /// No other live value may share this value's storage. Emitted only for
+    /// fresh, non-escaping producers in PE-1.
+    Unique,
+    /// This value may share storage with the listed versions.
+    MayAlias(BTreeSet<ValueVersion>),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AliasFact {
+    pub status: AliasStatus,
+    pub escaped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OwnershipFact {
+    pub class: HirOwnershipClass,
+    pub escaped: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RangeFact {
+    pub min: i64,
+    pub max: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MemoryAccess {
+    Global { declaration: NodeId },
+    Param { callable: DefId, index: u32 },
+    Local { value: HirValueKey },
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EffectSummary {
+    pub reads: BTreeSet<MemoryAccess>,
+    pub writes: BTreeSet<MemoryAccess>,
+    pub observable: bool,
+    pub may_escape: bool,
+    pub unknown_effect_sites: BTreeSet<NodeId>,
+}
+
+impl EffectSummary {
+    /// True only when no observable, unknown, or externally visible write is
+    /// present. Reads are allowed; local writes are not in the summary.
+    pub fn is_pure(&self) -> bool {
+        !self.observable && self.unknown_effect_sites.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CallTarget {
+    Callable(DefId),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoopDirection {
+    Increasing,
+    Decreasing,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoopBound {
+    Literal(i64),
+    Global { declaration: NodeId },
+    Constant { value: NodeId },
+    Init { value: Option<NodeId> },
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LoopFact {
+    pub counter: Option<HirValueKey>,
+    pub bound: LoopBound,
+    pub direction: LoopDirection,
+    pub counter_only_writes: bool,
+    pub carried: BTreeSet<HirValueKey>,
+    pub writes: BTreeSet<HirValueKey>,
+    pub is_pure: bool,
+    pub has_swan_song: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HirValueVersions {
+    pub latest: BTreeMap<HirValueKey, u32>,
+    pub expression_uses: BTreeMap<NodeId, ValueVersion>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConsumerId(pub String);
+
+impl ConsumerId {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConsumerOutcome {
+    Consumed,
+    EmittedAnyway { reason: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FactConsumption {
+    pub fact: FactId,
+    pub consumer: ConsumerId,
+    pub obligation: String,
+    pub outcome: ConsumerOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumerRegistry {
+    pub revision: RevisionId,
+    allowed: BTreeMap<ConsumerId, BTreeSet<FactDomain>>,
+    entries: BTreeMap<FactId, Vec<FactConsumption>>,
+}
+
+impl ConsumerRegistry {
+    pub fn new(revision: RevisionId) -> Self {
+        Self {
+            revision,
+            allowed: BTreeMap::new(),
+            entries: BTreeMap::new(),
+        }
+    }
+
+    pub fn register(&mut self, consumer: ConsumerId, domains: &[FactDomain]) {
+        self.allowed
+            .entry(consumer)
+            .or_default()
+            .extend(domains.iter().copied());
+    }
+
+    pub fn allows(&self, consumer: &ConsumerId, domain: FactDomain) -> bool {
+        self.allowed
+            .get(consumer)
+            .is_some_and(|domains| domains.contains(&domain))
+    }
+
+    pub fn records(&self, fact: &FactId) -> &[FactConsumption] {
+        self.entries.get(fact).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn all_records(&self) -> Vec<&FactConsumption> {
+        self.entries.values().flatten().collect()
+    }
+
+    pub fn record_emitted_anyway(
+        &mut self,
+        fact: FactId,
+        consumer: ConsumerId,
+        obligation: &str,
+        reason: &str,
+    ) -> bool {
+        if fact.revision != self.revision || !self.allows(&consumer, fact.key.domain()) {
+            return false;
+        }
+        self.record(FactConsumption {
+            fact,
+            consumer,
+            obligation: obligation.to_string(),
+            outcome: ConsumerOutcome::EmittedAnyway {
+                reason: reason.to_string(),
+            },
+        });
+        true
+    }
+
+    fn record(&mut self, consumption: FactConsumption) {
+        self.entries
+            .entry(consumption.fact.clone())
+            .or_default()
+            .push(consumption);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsumeOutcome {
+    Consumed,
+    Stale,
+    Unregistered,
+    Defeated(BTreeSet<DefeatTerm>),
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HirFactLayer {
+    pub revision: RevisionId,
+    pub context: FactContext,
+    pub value_versions: HirValueVersions,
+    pub aliases: BTreeMap<FactKey, FactRecord<AliasFact>>,
+    pub ownership: BTreeMap<FactKey, FactRecord<OwnershipFact>>,
+    pub ranges: BTreeMap<FactKey, FactRecord<RangeFact>>,
+    pub effects: BTreeMap<FactKey, FactRecord<EffectSummary>>,
+    pub calls: BTreeMap<NodeId, CallTarget>,
+    pub loops: BTreeMap<FactKey, FactRecord<LoopFact>>,
+}
+
+impl HirFactLayer {
+    pub fn revision(&self) -> RevisionId {
+        self.revision
+    }
+
+    pub fn context(&self) -> &FactContext {
+        &self.context
+    }
+
+    pub fn alias(&self, value: &ValueVersion) -> FactStatus<&FactRecord<AliasFact>> {
+        query_record(self.aliases.get(&FactKey::Alias {
+            value: value.clone(),
+        }))
+    }
+
+    pub fn ownership(&self, value: &ValueVersion) -> FactStatus<&FactRecord<OwnershipFact>> {
+        query_record(self.ownership.get(&FactKey::Ownership {
+            value: value.clone(),
+        }))
+    }
+
+    pub fn range(&self, value: &ValueVersion) -> FactStatus<&FactRecord<RangeFact>> {
+        query_record(self.ranges.get(&FactKey::Range {
+            value: value.clone(),
+        }))
+    }
+
+    pub fn effects_for_callable(&self, callable: DefId) -> FactStatus<&FactRecord<EffectSummary>> {
+        query_record(self.effects.get(&FactKey::Effects { callable }))
+    }
+
+    pub fn effects_for_call(&self, call: NodeId) -> FactStatus<&FactRecord<EffectSummary>> {
+        match self.calls.get(&call).copied() {
+            Some(CallTarget::Callable(callable)) => self.effects_for_callable(callable),
+            Some(CallTarget::Unknown) | None => {
+                FactStatus::Defeated(BTreeSet::from([DefeatTerm::UnknownCallAt(call)]))
+            }
+        }
+    }
+
+    pub fn purity_for_callable(&self, callable: DefId) -> FactStatus<bool> {
+        match self.effects_for_callable(callable) {
+            FactStatus::Proven(record) => match record.value() {
+                Some(summary) if summary.unknown_effect_sites.is_empty() => {
+                    FactStatus::Proven(summary.is_pure())
+                }
+                Some(summary) => FactStatus::Defeated(
+                    summary
+                        .unknown_effect_sites
+                        .iter()
+                        .map(|node| DefeatTerm::UnknownEffectAt(*node))
+                        .collect(),
+                ),
+                None => FactStatus::Unknown,
+            },
+            FactStatus::Defeated(terms) => FactStatus::Defeated(terms),
+            FactStatus::Unknown => FactStatus::Unknown,
+        }
+    }
+
+    pub fn loop_fact(&self, callable: DefId) -> FactStatus<&FactRecord<LoopFact>> {
+        query_record(self.loops.get(&FactKey::Loop { callable }))
+    }
+
+    pub fn current_version(&self, value: &HirValueKey) -> Option<ValueVersion> {
+        self.value_versions
+            .latest
+            .get(value)
+            .map(|generation| ValueVersion {
+                value: value.clone(),
+                generation: *generation,
+            })
+    }
+
+    pub fn alias_at_current(&self, value: &HirValueKey) -> FactStatus<&FactRecord<AliasFact>> {
+        let Some(version) = self.current_version(value) else {
+            return FactStatus::Unknown;
+        };
+        self.alias(&version)
+    }
+
+    pub fn ownership_at_current(
+        &self,
+        value: &HirValueKey,
+    ) -> FactStatus<&FactRecord<OwnershipFact>> {
+        let Some(version) = self.current_version(value) else {
+            return FactStatus::Unknown;
+        };
+        self.ownership(&version)
+    }
+
+    pub fn range_at_current(&self, value: &HirValueKey) -> FactStatus<&FactRecord<RangeFact>> {
+        let Some(version) = self.current_version(value) else {
+            return FactStatus::Unknown;
+        };
+        self.range(&version)
+    }
+
+    pub fn is_current(&self, id: &FactId) -> bool {
+        if id.revision != self.revision {
+            return false;
+        }
+        match &id.key {
+            FactKey::Alias { value } | FactKey::Ownership { value } | FactKey::Range { value } => {
+                self.value_versions
+                    .latest
+                    .get(&value.value)
+                    .is_some_and(|generation| *generation == value.generation)
+            }
+            FactKey::Effects { .. } | FactKey::Loop { .. } => true,
+        }
+    }
+
+    pub fn status_of(&self, id: &FactId) -> FactStatus<()> {
+        if id.revision != self.revision {
+            return FactStatus::Defeated(BTreeSet::from([DefeatTerm::RevisionMismatch]));
+        }
+        if !self.is_current(id) {
+            let term = match &id.key {
+                FactKey::Alias { value }
+                | FactKey::Ownership { value }
+                | FactKey::Range { value } => DefeatTerm::StaleValueVersion(value.value.clone()),
+                _ => DefeatTerm::RevisionMismatch,
+            };
+            return FactStatus::Defeated(BTreeSet::from([term]));
+        }
+        let status = match &id.key {
+            FactKey::Alias { .. } => query_status(self.aliases.get(&id.key)),
+            FactKey::Ownership { .. } => query_status(self.ownership.get(&id.key)),
+            FactKey::Range { .. } => query_status(self.ranges.get(&id.key)),
+            FactKey::Effects { .. } => query_status(self.effects.get(&id.key)),
+            FactKey::Loop { .. } => query_status(self.loops.get(&id.key)),
+        };
+        status
+    }
+
+    pub fn consume(
+        &self,
+        registry: &mut ConsumerRegistry,
+        consumer: &ConsumerId,
+        id: &FactId,
+        obligation: &str,
+    ) -> ConsumeOutcome {
+        if registry.revision != self.revision || id.revision != self.revision {
+            return ConsumeOutcome::Stale;
+        }
+        if !registry.allows(consumer, id.key.domain()) {
+            return ConsumeOutcome::Unregistered;
+        }
+        match self.status_of(id) {
+            FactStatus::Proven(()) => {
+                registry.record(FactConsumption {
+                    fact: id.clone(),
+                    consumer: consumer.clone(),
+                    obligation: obligation.to_string(),
+                    outcome: ConsumerOutcome::Consumed,
+                });
+                ConsumeOutcome::Consumed
+            }
+            FactStatus::Defeated(terms) => ConsumeOutcome::Defeated(terms),
+            FactStatus::Unknown => ConsumeOutcome::Unknown,
+        }
+    }
+}
+
+fn query_record<T>(record: Option<&FactRecord<T>>) -> FactStatus<&FactRecord<T>> {
+    match record {
+        Some(record) => match &record.status {
+            FactStatus::Proven(_) => FactStatus::Proven(record),
+            FactStatus::Defeated(terms) => FactStatus::Defeated(terms.clone()),
+            FactStatus::Unknown => FactStatus::Unknown,
+        },
+        None => FactStatus::Unknown,
+    }
+}
+
+fn query_status<T>(record: Option<&FactRecord<T>>) -> FactStatus<()> {
+    match record {
+        Some(record) => match &record.status {
+            FactStatus::Proven(_) => FactStatus::Proven(()),
+            FactStatus::Defeated(terms) => FactStatus::Defeated(terms.clone()),
+            FactStatus::Unknown => FactStatus::Unknown,
+        },
+        None => FactStatus::Unknown,
+    }
+}
+
+impl HirFactLayer {
+    /// Deterministic line-oriented snapshot for evidence and tests. All maps
+    /// are `BTreeMap`s; the final sort makes domain grouping order irrelevant.
+    pub fn stable_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for record in self.aliases.values() {
+            push_stable_line(&mut lines, record);
+        }
+        for record in self.ownership.values() {
+            push_stable_line(&mut lines, record);
+        }
+        for record in self.ranges.values() {
+            push_stable_line(&mut lines, record);
+        }
+        for record in self.effects.values() {
+            push_stable_line(&mut lines, record);
+        }
+        for record in self.loops.values() {
+            push_stable_line(&mut lines, record);
+        }
+        lines.sort();
+        lines
+    }
+}
+
+fn push_stable_line<T>(lines: &mut Vec<String>, record: &FactRecord<T>) {
+    let status = match &record.status {
+        FactStatus::Proven(_) => "proven".to_string(),
+        FactStatus::Defeated(terms) => format!(
+            "defeated:{}",
+            terms
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        FactStatus::Unknown => "unknown".to_string(),
+    };
+    lines.push(format!("{} {}", record.id, status));
+}
+
+pub fn build_fact_layer(program: &HirProgram, context: FactContext) -> HirFactLayer {
+    let revision = revision_id(program, &context);
+    let mut layer = HirFactLayer {
+        revision,
+        context: context.clone(),
+        ..HirFactLayer::default()
+    };
+    build_value_and_effect_domains(program, &mut layer);
+    build_loop_domain(program, &mut layer);
+    layer
+}
+
+pub fn revision_id(program: &HirProgram, context: &FactContext) -> RevisionId {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"briev-hir-fact-layer-v1|");
+    hasher.update(format!("{program:?}").as_bytes());
+    hasher.update(b"|target=");
+    hasher.update(context.target.as_deref().unwrap_or("").as_bytes());
+    hasher.update(b"|config=");
+    hasher.update(context.config.as_deref().unwrap_or("").as_bytes());
+    hasher.update(b"|abi=");
+    hasher.update(context.abi.as_deref().unwrap_or("").as_bytes());
+    RevisionId(*hasher.finalize().as_bytes())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExprInfo {
+    alias: AliasStatus,
+    ownership: HirOwnershipClass,
+    escaped: bool,
+    range: Option<(i64, i64)>,
+}
+
+impl ExprInfo {
+    fn unknown() -> Self {
+        Self {
+            alias: AliasStatus::Unknown,
+            ownership: HirOwnershipClass::Unknown,
+            escaped: false,
+            range: None,
+        }
+    }
+
+    fn fresh(range: Option<(i64, i64)>) -> Self {
+        Self {
+            alias: AliasStatus::Unique,
+            ownership: HirOwnershipClass::Owned,
+            escaped: false,
+            range,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct LocalEffect {
+    reads: BTreeSet<MemoryAccess>,
+    writes: BTreeSet<MemoryAccess>,
+    observable: bool,
+    may_escape: bool,
+    unknown_effect_sites: BTreeSet<NodeId>,
+    callees: BTreeSet<DefId>,
+}
+
+impl Default for LocalEffect {
+    fn default() -> Self {
+        Self {
+            reads: BTreeSet::new(),
+            writes: BTreeSet::new(),
+            observable: false,
+            may_escape: false,
+            unknown_effect_sites: BTreeSet::new(),
+            callees: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct AnalysisState {
+    scopes: Vec<BTreeMap<String, HirValueKey>>,
+    current: BTreeMap<HirValueKey, u32>,
+    next: BTreeMap<HirValueKey, u32>,
+    escaped_versions: BTreeSet<ValueVersion>,
+    effect: LocalEffect,
+}
+
+impl AnalysisState {
+    fn push_scope(&mut self) {
+        self.scopes.push(BTreeMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn bind(&mut self, name: &str, key: HirValueKey) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), key);
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<HirValueKey> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).cloned())
+    }
+
+    fn allocate_generation(&mut self, key: &HirValueKey) -> u32 {
+        let next = self.next.entry(key.clone()).or_insert(0);
+        let generation = *next;
+        *next += 1;
+        self.current.insert(key.clone(), generation);
+        generation
+    }
+
+    fn generation(&self, key: &HirValueKey) -> Option<u32> {
+        self.current.get(key).copied()
+    }
+}
+
+struct Analyzer<'a, 'b> {
+    globals: &'a BTreeMap<String, NodeId>,
+    callables_by_name: &'a BTreeMap<String, Vec<DefId>>,
+    layer: &'b mut HirFactLayer,
+    callable: Option<DefId>,
+    effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
+    state: AnalysisState,
+}
+
+impl<'a, 'b> Analyzer<'a, 'b> {
+    fn new(
+        globals: &'a BTreeMap<String, NodeId>,
+        callables_by_name: &'a BTreeMap<String, Vec<DefId>>,
+        layer: &'b mut HirFactLayer,
+        callable: Option<DefId>,
+        effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
+    ) -> Self {
+        Self {
+            globals,
+            callables_by_name,
+            layer,
+            callable,
+            effects,
+            state: AnalysisState::default(),
+        }
+    }
+
+    fn provenance(&self, producer: &str, premises: Vec<FactPremise>) -> FactProvenance {
+        FactProvenance {
+            producer: producer.to_string(),
+            premises,
+            revision: self.layer.revision,
+            target: self.layer.context.target.clone(),
+            config: self.layer.context.config.clone(),
+            abi: self.layer.context.abi.clone(),
+        }
+    }
+
+    fn add_alias_record(
+        &mut self,
+        version: ValueVersion,
+        status: AliasStatus,
+        escaped: bool,
+        producer: &str,
+    ) {
+        let key = FactKey::Alias {
+            value: version.clone(),
+        };
+        let id = FactId::new(key.clone(), self.layer.revision);
+        let provenance = self.provenance(producer, vec![FactPremise::Value(version)]);
+        self.layer.aliases.insert(
+            key,
+            FactRecord {
+                id,
+                status: FactStatus::Proven(AliasFact { status, escaped }),
+                provenance,
+            },
+        );
+    }
+
+    fn add_ownership_record(
+        &mut self,
+        version: ValueVersion,
+        class: HirOwnershipClass,
+        escaped: bool,
+        producer: &str,
+    ) {
+        let key = FactKey::Ownership {
+            value: version.clone(),
+        };
+        let id = FactId::new(key.clone(), self.layer.revision);
+        let provenance = self.provenance(producer, vec![FactPremise::Value(version)]);
+        self.layer.ownership.insert(
+            key,
+            FactRecord {
+                id,
+                status: FactStatus::Proven(OwnershipFact { class, escaped }),
+                provenance,
+            },
+        );
+    }
+
+    fn add_range_record(&mut self, version: ValueVersion, min: i64, max: i64, producer: &str) {
+        let key = FactKey::Range {
+            value: version.clone(),
+        };
+        let id = FactId::new(key.clone(), self.layer.revision);
+        let provenance = self.provenance(producer, vec![FactPremise::Value(version)]);
+        self.layer.ranges.insert(
+            key,
+            FactRecord {
+                id,
+                status: FactStatus::Proven(RangeFact { min, max }),
+                provenance,
+            },
+        );
+    }
+
+    fn add_range_defeated(&mut self, version: ValueVersion, terms: BTreeSet<DefeatTerm>) {
+        let key = FactKey::Range {
+            value: version.clone(),
+        };
+        let id = FactId::new(key.clone(), self.layer.revision);
+        let provenance = self.provenance("hir.range.join.v1", vec![FactPremise::Value(version)]);
+        self.layer.ranges.insert(
+            key,
+            FactRecord {
+                id,
+                status: FactStatus::Defeated(terms),
+                provenance,
+            },
+        );
+    }
+
+    fn add_value_generation(
+        &mut self,
+        key: HirValueKey,
+        info: ExprInfo,
+        producer: &str,
+    ) -> ValueVersion {
+        let generation = self.state.allocate_generation(&key);
+        let version = ValueVersion {
+            value: key.clone(),
+            generation,
+        };
+        let escaped = info.escaped;
+        if escaped {
+            self.state.escaped_versions.insert(version.clone());
+        }
+        self.add_alias_record(version.clone(), info.alias, escaped, producer);
+        self.add_ownership_record(version.clone(), info.ownership, escaped, producer);
+        if let Some((min, max)) = info.range {
+            self.add_range_record(version.clone(), min, max, producer);
+        }
+        self.layer.value_versions.latest.insert(key, generation);
+        version
+    }
+
+    fn current_version(&self, key: &HirValueKey) -> Option<ValueVersion> {
+        self.state.generation(key).map(|generation| ValueVersion {
+            value: key.clone(),
+            generation,
+        })
+    }
+
+    fn current_alias_status(&self, key: &HirValueKey) -> AliasStatus {
+        let Some(version) = self.current_version(key) else {
+            return AliasStatus::Unknown;
+        };
+        match self.layer.alias(&version) {
+            FactStatus::Proven(record) => record
+                .value()
+                .map(|fact| fact.status.clone())
+                .unwrap_or(AliasStatus::Unknown),
+            _ => AliasStatus::Unknown,
+        }
+    }
+
+    fn current_ownership(&self, key: &HirValueKey) -> HirOwnershipClass {
+        let Some(version) = self.current_version(key) else {
+            return HirOwnershipClass::Unknown;
+        };
+        match self.layer.ownership(&version) {
+            FactStatus::Proven(record) => record
+                .value()
+                .map(|fact| fact.class)
+                .unwrap_or(HirOwnershipClass::Unknown),
+            _ => HirOwnershipClass::Unknown,
+        }
+    }
+
+    fn current_range(&self, key: &HirValueKey) -> Option<(i64, i64)> {
+        let version = self.current_version(key)?;
+        match self.layer.range(&version) {
+            FactStatus::Proven(record) => record.value().map(|fact| (fact.min, fact.max)),
+            _ => None,
+        }
+    }
+
+    fn current_escaped(&self, key: &HirValueKey) -> bool {
+        let Some(version) = self.current_version(key) else {
+            return false;
+        };
+        self.state.escaped_versions.contains(&version)
+    }
+
+    fn escape_value(&mut self, key: &HirValueKey) -> Option<ValueVersion> {
+        let previous_ownership = self.current_ownership(key);
+        self.state.effect.may_escape = true;
+        let generation = self.state.allocate_generation(key);
+        let version = ValueVersion {
+            value: key.clone(),
+            generation,
+        };
+        self.state.escaped_versions.insert(version.clone());
+        let class = if previous_ownership == HirOwnershipClass::Owned {
+            HirOwnershipClass::Shared
+        } else {
+            previous_ownership
+        };
+        // Address-of creates an alias even when the value was fresh; a
+        // Unique claim cannot survive escape.
+        self.add_alias_record(
+            version.clone(),
+            AliasStatus::Unknown,
+            true,
+            "hir.alias.escape.v1",
+        );
+        self.add_ownership_record(version.clone(), class, true, "hir.ownership.escape.v1");
+        self.add_range_defeated(
+            version.clone(),
+            BTreeSet::from([DefeatTerm::AddressEscape(key.clone())]),
+        );
+        self.layer
+            .value_versions
+            .latest
+            .insert(key.clone(), generation);
+        Some(version)
+    }
+
+    fn invalidate_released_binding(&mut self, name: &str) {
+        let Some(key) = self.state.lookup(name) else {
+            return;
+        };
+        let generation = self.state.allocate_generation(&key);
+        let version = ValueVersion {
+            value: key.clone(),
+            generation,
+        };
+        self.state.escaped_versions.insert(version.clone());
+        self.add_alias_record(
+            version.clone(),
+            AliasStatus::Unknown,
+            true,
+            "hir.alias.release.v1",
+        );
+        self.add_ownership_record(
+            version.clone(),
+            HirOwnershipClass::Consumed,
+            true,
+            "hir.ownership.release.v1",
+        );
+        self.add_range_defeated(
+            version,
+            BTreeSet::from([DefeatTerm::WriteToValue(key.clone())]),
+        );
+        self.layer.value_versions.latest.insert(key, generation);
+    }
+
+    fn join_versions(
+        &mut self,
+        snapshot: BTreeMap<HirValueKey, u32>,
+        changed: BTreeSet<HirValueKey>,
+        loop_join: bool,
+    ) {
+        if changed.is_empty() {
+            self.state.current = snapshot;
+            return;
+        }
+        let escaped = self.escaped_join_keys(&snapshot, &changed);
+        self.state.current = snapshot;
+        for key in changed {
+            let is_escaped = escaped.contains(&key);
+            self.insert_join_generation(key, is_escaped, loop_join);
+        }
+    }
+
+    fn escaped_join_keys(
+        &self,
+        snapshot: &BTreeMap<HirValueKey, u32>,
+        changed: &BTreeSet<HirValueKey>,
+    ) -> BTreeSet<HirValueKey> {
+        changed
+            .iter()
+            .filter(|key| self.join_key_was_escaped(snapshot, key))
+            .cloned()
+            .collect()
+    }
+
+    fn join_key_was_escaped(
+        &self,
+        snapshot: &BTreeMap<HirValueKey, u32>,
+        key: &HirValueKey,
+    ) -> bool {
+        let branch_escaped = self
+            .current_version(key)
+            .is_some_and(|version| self.state.escaped_versions.contains(&version));
+        let snapshot_escaped = snapshot.get(key).is_some_and(|generation| {
+            self.state.escaped_versions.contains(&ValueVersion {
+                value: key.clone(),
+                generation: *generation,
+            })
+        });
+        branch_escaped || snapshot_escaped
+    }
+
+    fn insert_join_generation(&mut self, key: HirValueKey, is_escaped: bool, loop_join: bool) {
+        let generation = self.state.allocate_generation(&key);
+        let version = ValueVersion {
+            value: key.clone(),
+            generation,
+        };
+        let term = if loop_join {
+            DefeatTerm::LoopJoin(key.clone())
+        } else {
+            DefeatTerm::BranchJoin(key.clone())
+        };
+        if is_escaped {
+            self.state.escaped_versions.insert(version.clone());
+        }
+        self.add_alias_record(
+            version.clone(),
+            AliasStatus::Unknown,
+            is_escaped,
+            "hir.alias.join.v1",
+        );
+        self.add_ownership_record(
+            version.clone(),
+            if is_escaped {
+                HirOwnershipClass::Shared
+            } else {
+                HirOwnershipClass::Unknown
+            },
+            is_escaped,
+            "hir.ownership.join.v1",
+        );
+        self.add_range_defeated(version, BTreeSet::from([term]));
+        self.layer.value_versions.latest.insert(key, generation);
+    }
+
+    fn changed_since(&self, snapshot: &BTreeMap<HirValueKey, u32>) -> BTreeSet<HirValueKey> {
+        self.state
+            .current
+            .iter()
+            .filter_map(|(key, generation)| {
+                snapshot
+                    .get(key)
+                    .filter(|old| *old != generation)
+                    .map(|_| key.clone())
+            })
+            .collect()
+    }
+
+    fn visit_branch_body(&mut self, body: impl FnOnce(&mut Self), loop_join: bool) {
+        let snapshot = self.state.current.clone();
+        self.state.push_scope();
+        body(self);
+        self.state.pop_scope();
+        let changed = self.changed_since(&snapshot);
+        self.join_versions(snapshot, changed, loop_join);
+    }
+
+    fn bind_params(&mut self, callable: &HirCallable) {
+        for (index, param) in callable.params.iter().enumerate() {
+            let key = HirValueKey::Param {
+                callable: callable.id,
+                index: index as u32,
+            };
+            self.state.bind(&param.name, key.clone());
+            let generation = self.state.allocate_generation(&key);
+            let version = ValueVersion {
+                value: key.clone(),
+                generation,
+            };
+            self.add_alias_record(
+                version.clone(),
+                AliasStatus::Unknown,
+                false,
+                "hir.alias.param.v1",
+            );
+            self.add_ownership_record(
+                version,
+                HirOwnershipClass::Unknown,
+                false,
+                "hir.ownership.param.v1",
+            );
+            self.layer.value_versions.latest.insert(key, generation);
+        }
+    }
+
+    fn visit_stmts(&mut self, stmts: &[HirStmt]) {
+        for stmt in stmts {
+            self.visit_stmt(stmt);
+        }
+    }
+
+    fn visit_stmt(&mut self, stmt: &HirStmt) {
+        match &stmt.kind {
+            HirStmtKind::Let {
+                name, names, expr, ..
+            } => self.visit_let_stmt(stmt.id, name, names, expr.as_ref()),
+            HirStmtKind::Assign(lhs, rhs) => self.visit_assign_stmt(lhs, rhs),
+            HirStmtKind::ArrowAssign { target, value, .. } => {
+                self.visit_arrow_assign(target.as_ref(), value);
+            }
+            HirStmtKind::Term(expr) => self.visit_optional_expr(expr.as_ref()),
+            HirStmtKind::Tail(expr)
+            | HirStmtKind::Check(expr)
+            | HirStmtKind::Expression(expr)
+            | HirStmtKind::Gate(expr) => {
+                self.visit_expr(expr);
+            }
+            HirStmtKind::Wait(expr) => {
+                self.visit_expr(expr);
+                self.state.effect.observable = true;
+            }
+            HirStmtKind::Guarded(condition, body) => {
+                self.visit_guarded_stmt(condition, body);
+            }
+            HirStmtKind::Block(body) | HirStmtKind::SyncBlock(body) => {
+                self.visit_scoped_stmts(body);
+            }
+            HirStmtKind::Mutex(body) => {
+                self.state.effect.observable = true;
+                self.visit_branch_body(|analyzer| analyzer.visit_stmts(body), false);
+            }
+            HirStmtKind::Defer(body) => {
+                self.visit_branch_body(|analyzer| analyzer.visit_stmts(body), false);
+            }
+            HirStmtKind::Foreach {
+                item, list, body, ..
+            } => self.visit_foreach_stmt(stmt.id, item, list, body),
+            HirStmtKind::Match { expr, arms } => self.visit_match_stmt(expr, arms),
+            HirStmtKind::EndProgram(expr) => {
+                self.visit_optional_expr(expr.as_ref());
+                self.state.effect.observable = true;
+            }
+            HirStmtKind::Trap
+            | HirStmtKind::Halt
+            | HirStmtKind::Rollback(_)
+            | HirStmtKind::Yield
+            | HirStmtKind::FreeHint(_)
+            | HirStmtKind::KeepHint(_)
+            | HirStmtKind::MetadataAssignment(_, _) => {
+                self.state.effect.observable = true;
+            }
+            HirStmtKind::ReleaseOwned { name, .. } => {
+                self.state.effect.observable = true;
+                self.invalidate_released_binding(name);
+            }
+            HirStmtKind::Break => {}
+            HirStmtKind::LetInsert { name, expr, .. } => {
+                self.visit_insert_stmt(stmt.id, name, expr, "hir.value.letinsert.v1");
+            }
+            HirStmtKind::TempTransfer { name, expr, .. } => {
+                self.visit_insert_stmt(stmt.id, name, expr, "hir.value.temptransfer.v1");
+            }
+            HirStmtKind::Open(instance, value) => self.visit_open_stmt(instance, value),
+            HirStmtKind::TrgBinding { instance, .. } => {
+                self.visit_expr(instance);
+                self.state.effect.observable = true;
+            }
+            HirStmtKind::InlineAsm { .. } => {
+                self.state.effect.unknown_effect_sites.insert(stmt.id);
+                self.state.effect.observable = true;
+            }
+            HirStmtKind::InlineDefn(_) | HirStmtKind::Other(_) => {
+                self.state.effect.unknown_effect_sites.insert(stmt.id);
+            }
+        }
+    }
+
+    fn visit_optional_expr(&mut self, expr: Option<&HirExpr>) {
+        if let Some(expr) = expr {
+            self.visit_expr(expr);
+        }
+    }
+
+    fn visit_let_stmt(
+        &mut self,
+        statement: NodeId,
+        name: &str,
+        names: &[String],
+        expr: Option<&HirExpr>,
+    ) {
+        let info = expr
+            .map(|expr| self.visit_expr(expr))
+            .unwrap_or_else(ExprInfo::unknown);
+        let count = if names.is_empty() { 1 } else { names.len() };
+        for binding in 0..count {
+            let key = HirValueKey::Let {
+                statement,
+                binding: binding as u32,
+            };
+            let bound = if count == 1 {
+                info.clone()
+            } else {
+                ExprInfo::unknown()
+            };
+            self.add_value_generation(key.clone(), bound, "hir.value.let.v1");
+            let bound_name = names.get(binding).map(String::as_str).unwrap_or(name);
+            self.state.bind(bound_name, key);
+        }
+    }
+
+    fn visit_assign_stmt(&mut self, lhs: &HirExpr, rhs: &HirExpr) {
+        self.visit_lvalue_reads(lhs);
+        let info = self.visit_expr(rhs);
+        self.assign_to(lhs, info);
+    }
+
+    fn visit_arrow_assign(&mut self, target: Option<&HirExpr>, value: &HirExpr) {
+        let info = self.visit_expr(value);
+        if let Some(target) = target {
+            self.visit_lvalue_reads(target);
+            self.assign_to(target, info);
+        }
+    }
+
+    fn visit_guarded_stmt(&mut self, condition: &HirExpr, body: &[HirStmt]) {
+        self.visit_expr(condition);
+        self.visit_branch_body(|analyzer| analyzer.visit_stmts(body), false);
+    }
+
+    fn visit_scoped_stmts(&mut self, body: &[HirStmt]) {
+        self.state.push_scope();
+        self.visit_stmts(body);
+        self.state.pop_scope();
+    }
+
+    fn visit_foreach_stmt(
+        &mut self,
+        statement: NodeId,
+        item: &str,
+        list: &HirExpr,
+        body: &[HirStmt],
+    ) {
+        self.visit_expr(list);
+        let snapshot = self.state.current.clone();
+        self.state.push_scope();
+        let key = HirValueKey::ForeachItem { statement };
+        self.state.bind(item, key.clone());
+        let generation = self.state.allocate_generation(&key);
+        let version = ValueVersion {
+            value: key.clone(),
+            generation,
+        };
+        self.add_alias_record(
+            version.clone(),
+            AliasStatus::Unknown,
+            false,
+            "hir.alias.foreach.v1",
+        );
+        self.add_ownership_record(
+            version,
+            HirOwnershipClass::Unknown,
+            false,
+            "hir.ownership.foreach.v1",
+        );
+        self.visit_stmts(body);
+        self.state.pop_scope();
+        let changed = self.changed_since(&snapshot);
+        self.state
+            .current
+            .retain(|key, _| snapshot.contains_key(key));
+        self.join_versions(snapshot, changed, true);
+    }
+
+    fn visit_match_stmt(&mut self, expr: &HirExpr, arms: &[super::stmt::HirStmtMatchArm]) {
+        self.visit_expr(expr);
+        let arm_refs: Vec<(&[HirPattern], &[HirStmt])> = arms
+            .iter()
+            .map(|arm| (arm.patterns.as_slice(), arm.body.as_slice()))
+            .collect();
+        self.visit_match_arms(&arm_refs);
+    }
+
+    fn visit_insert_stmt(&mut self, statement: NodeId, name: &str, expr: &HirExpr, producer: &str) {
+        let info = self.visit_expr(expr);
+        let key = HirValueKey::Let {
+            statement,
+            binding: 0,
+        };
+        self.add_value_generation(key.clone(), info, producer);
+        self.state.bind(name, key);
+    }
+
+    fn visit_open_stmt(&mut self, instance: &HirExpr, value: &HirExpr) {
+        self.visit_expr(instance);
+        self.visit_expr(value);
+        self.state.effect.observable = true;
+    }
+
+    fn visit_match_arms(&mut self, arms: &[(&[HirPattern], &[HirStmt])]) {
+        let base = self.state.current.clone();
+        let mut changed = BTreeSet::new();
+        for (patterns, body) in arms {
+            self.state.current = base.clone();
+            self.state.push_scope();
+            self.bind_patterns(patterns);
+            self.visit_stmts(body);
+            self.state.pop_scope();
+            changed.extend(self.changed_since(&base));
+            self.state.current.retain(|key, _| base.contains_key(key));
+        }
+        self.join_versions(base, changed, false);
+    }
+
+    fn bind_patterns(&mut self, patterns: &[HirPattern]) {
+        for pattern in patterns {
+            self.bind_pattern(pattern);
+        }
+    }
+
+    fn bind_pattern(&mut self, pattern: &HirPattern) {
+        match &pattern.kind {
+            HirPatternKind::Binding(name) | HirPatternKind::TypedBinding(name, _) => {
+                let key = HirValueKey::PatternBinding {
+                    pattern: pattern.id,
+                    binding: 0,
+                };
+                self.state.bind(name, key.clone());
+                let generation = self.state.allocate_generation(&key);
+                let version = ValueVersion {
+                    value: key.clone(),
+                    generation,
+                };
+                self.add_alias_record(
+                    version.clone(),
+                    AliasStatus::Unknown,
+                    false,
+                    "hir.alias.pattern.v1",
+                );
+                self.add_ownership_record(
+                    version,
+                    HirOwnershipClass::Unknown,
+                    false,
+                    "hir.ownership.pattern.v1",
+                );
+            }
+            HirPatternKind::EnumVariant(_, patterns)
+            | HirPatternKind::Tuple(patterns)
+            | HirPatternKind::Multi(patterns) => {
+                for pattern in patterns {
+                    self.bind_pattern(pattern);
+                }
+            }
+            HirPatternKind::Wildcard
+            | HirPatternKind::Literal(_)
+            | HirPatternKind::Range(_, _)
+            | HirPatternKind::RangeInclusive(_, _) => {}
+        }
+    }
+
+    fn visit_lvalue_reads(&mut self, expr: &HirExpr) {
+        match &expr.kind {
+            HirExprKind::Identifier(_) => {}
+            HirExprKind::Field { receiver, .. } => {
+                self.visit_expr(receiver);
+            }
+            HirExprKind::Index(base, index) => {
+                self.visit_expr(base);
+                self.visit_expr(index);
+            }
+            HirExprKind::Deref(inner) => {
+                self.visit_expr(inner);
+            }
+            _ => {
+                self.visit_expr(expr);
+            }
+        };
+    }
+
+    fn assign_to(&mut self, lhs: &HirExpr, info: ExprInfo) {
+        let HirExprKind::Identifier(name) = &lhs.kind else {
+            self.state.effect.writes.insert(MemoryAccess::Unknown);
+            self.state.effect.observable = true;
+            return;
+        };
+        if let Some(key) = self.state.lookup(name) {
+            match &key {
+                HirValueKey::Global { .. } => {
+                    self.state.effect.writes.insert(MemoryAccess::Global {
+                        declaration: match key {
+                            HirValueKey::Global { declaration } => declaration,
+                            _ => unreachable!(),
+                        },
+                    });
+                    self.state.effect.observable = true;
+                }
+                HirValueKey::Param { callable, index } => {
+                    self.state.effect.writes.insert(MemoryAccess::Param {
+                        callable: *callable,
+                        index: *index,
+                    });
+                    self.state.effect.observable = true;
+                    self.add_value_generation(key, info, "hir.value.assign.v1");
+                }
+                _ => {
+                    self.add_value_generation(key, info, "hir.value.assign.v1");
+                }
+            }
+            return;
+        }
+        if let Some(declaration) = self.globals.get(name).copied() {
+            self.state
+                .effect
+                .writes
+                .insert(MemoryAccess::Global { declaration });
+            self.state.effect.observable = true;
+            return;
+        }
+        self.state.effect.writes.insert(MemoryAccess::Unknown);
+        self.state.effect.observable = true;
+    }
+
+    fn visit_expr(&mut self, expr: &HirExpr) -> ExprInfo {
+        match &expr.kind {
+            HirExprKind::Literal(literal) => literal_info(literal),
+            HirExprKind::Identifier(name) => self.visit_identifier(expr.id, name),
+            HirExprKind::Call { callee, args, .. } => self.visit_call_expr(expr.id, callee, args),
+            HirExprKind::Binary { op, left, right } => self.visit_binary_expr(*op, left, right),
+            HirExprKind::Unary { op, inner } => self.visit_unary_expr(*op, inner),
+            HirExprKind::Field { receiver, .. }
+            | HirExprKind::Cast {
+                inner: receiver, ..
+            }
+            | HirExprKind::Reflect { receiver, .. }
+            | HirExprKind::Deref(receiver)
+            | HirExprKind::IsType {
+                inner: receiver, ..
+            } => {
+                self.visit_expr(receiver);
+                ExprInfo::unknown()
+            }
+            HirExprKind::MethodCall { receiver, args, .. } => {
+                self.visit_method_call(expr.id, receiver, args)
+            }
+            HirExprKind::Index(base, index) => {
+                self.visit_expr(base);
+                self.visit_expr(index);
+                ExprInfo::unknown()
+            }
+            HirExprKind::Wildcard | HirExprKind::UnitLiteral { .. } => ExprInfo::unknown(),
+            HirExprKind::Slice {
+                array,
+                start,
+                end,
+                stride,
+            } => {
+                self.visit_expr(array);
+                for part in [start, end, stride].into_iter().flatten() {
+                    self.visit_expr(part);
+                }
+                ExprInfo::unknown()
+            }
+            HirExprKind::Range { start, end, .. } => {
+                self.visit_expr(start);
+                self.visit_expr(end);
+                ExprInfo::unknown()
+            }
+            HirExprKind::Spawn { args, .. } => self.visit_spawn_expr(expr.id, args),
+            HirExprKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => self.visit_if_expr(condition, then_branch, else_branch.as_deref()),
+            HirExprKind::Lambda { .. } | HirExprKind::Other(_) => self.visit_opaque_expr(expr.id),
+            HirExprKind::AddrOf(inner) => self.visit_addr_of_expr(inner),
+            HirExprKind::Consume(inner) => self.visit_consume_expr(inner, false),
+            HirExprKind::Await(inner) => self.visit_consume_expr(inner, true),
+            HirExprKind::Tuple(items) | HirExprKind::List(items) => self.visit_sequence_expr(items),
+            HirExprKind::PluginIntercept { args, .. } => {
+                self.visit_unknown_call_expr(expr.id, args)
+            }
+            HirExprKind::StructLiteral { fields, specs, .. } => {
+                for (_, value) in fields.iter().chain(specs.iter()) {
+                    self.visit_expr(value);
+                }
+                ExprInfo::fresh(None)
+            }
+            HirExprKind::Match { scrutinee, arms } => self.visit_match_expr(scrutinee, arms),
+            HirExprKind::Block(stmts) => {
+                self.state.push_scope();
+                self.visit_stmts(stmts);
+                self.state.pop_scope();
+                ExprInfo::unknown()
+            }
+            HirExprKind::Within(left, right) => {
+                self.visit_expr(left);
+                self.visit_expr(right);
+                ExprInfo::unknown()
+            }
+            HirExprKind::Exists(_) | HirExprKind::FormattingAnnotation(_) => ExprInfo::unknown(),
+        }
+    }
+
+    fn visit_identifier(&mut self, node: NodeId, name: &str) -> ExprInfo {
+        if let Some(key) = self.state.lookup(name) {
+            if let Some(version) = self.current_version(&key) {
+                self.layer
+                    .value_versions
+                    .expression_uses
+                    .insert(node, version.clone());
+                let escaped = self.current_escaped(&key);
+                let range = self.current_range(&key);
+                self.record_read(&key);
+                return ExprInfo {
+                    // Reading an identifier may copy or share storage; only a
+                    // fresh producer is allowed to claim Unique.
+                    alias: AliasStatus::MayAlias(BTreeSet::from([version])),
+                    ownership: HirOwnershipClass::Unknown,
+                    escaped,
+                    range,
+                };
+            }
+        }
+        if let Some(declaration) = self.globals.get(name).copied() {
+            self.state
+                .effect
+                .reads
+                .insert(MemoryAccess::Global { declaration });
+        }
+        ExprInfo::unknown()
+    }
+
+    fn visit_call_expr(&mut self, node: NodeId, callee: &str, args: &[HirExpr]) -> ExprInfo {
+        for arg in args {
+            self.visit_expr(arg);
+        }
+        self.resolve_call(node, callee);
+        match self.layer.calls.get(&node).copied() {
+            Some(CallTarget::Unknown) => self.escape_arguments(args),
+            Some(CallTarget::Callable(target)) => self.apply_callee_effects(target, args),
+            None => {}
+        }
+        ExprInfo::unknown()
+    }
+
+    fn apply_callee_effects(&mut self, callee: DefId, args: &[HirExpr]) {
+        let Some(summary) = self.effects.and_then(|effects| effects.get(&callee)) else {
+            return;
+        };
+        if summary.may_escape
+            || !summary.unknown_effect_sites.is_empty()
+            || summary.writes.contains(&MemoryAccess::Unknown)
+        {
+            self.escape_arguments(args);
+            return;
+        }
+        for (index, arg) in args.iter().enumerate() {
+            if summary.writes.contains(&MemoryAccess::Param {
+                callable: callee,
+                index: index as u32,
+            }) {
+                if let HirExprKind::Identifier(name) = &arg.kind {
+                    if let Some(key) = self.state.lookup(name) {
+                        self.escape_value(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    fn escape_arguments(&mut self, args: &[HirExpr]) {
+        for arg in args {
+            if let HirExprKind::Identifier(name) = &arg.kind {
+                if let Some(key) = self.state.lookup(name) {
+                    self.escape_value(&key);
+                }
+            }
+        }
+    }
+
+    fn visit_binary_expr(&mut self, op: BinaryOpKind, left: &HirExpr, right: &HirExpr) -> ExprInfo {
+        let left_info = self.visit_expr(left);
+        let right_info = self.visit_expr(right);
+        let range = match op {
+            BinaryOpKind::Add => interval_add(left_info.range, right_info.range),
+            BinaryOpKind::Sub => interval_sub(left_info.range, right_info.range),
+            BinaryOpKind::Mul => interval_mul(left_info.range, right_info.range),
+            _ => None,
+        };
+        ExprInfo {
+            range,
+            ..ExprInfo::unknown()
+        }
+    }
+
+    fn visit_unary_expr(&mut self, op: UnaryOpKind, inner: &HirExpr) -> ExprInfo {
+        let inner_info = self.visit_expr(inner);
+        let range = match op {
+            UnaryOpKind::Neg => inner_info.range.and_then(interval_neg),
+            _ => None,
+        };
+        ExprInfo {
+            range,
+            ..ExprInfo::unknown()
+        }
+    }
+
+    fn visit_method_call(
+        &mut self,
+        node: NodeId,
+        receiver: &HirExpr,
+        args: &[HirExpr],
+    ) -> ExprInfo {
+        self.visit_expr(receiver);
+        for arg in args {
+            self.visit_expr(arg);
+        }
+        self.layer.calls.insert(node, CallTarget::Unknown);
+        self.state.effect.unknown_effect_sites.insert(node);
+        if let HirExprKind::Identifier(name) = &receiver.kind {
+            if let Some(key) = self.state.lookup(name) {
+                self.escape_value(&key);
+            }
+        }
+        self.escape_arguments(args);
+        ExprInfo::unknown()
+    }
+
+    fn visit_spawn_expr(&mut self, node: NodeId, args: &[HirExpr]) -> ExprInfo {
+        for arg in args {
+            self.visit_expr(arg);
+        }
+        self.layer.calls.insert(node, CallTarget::Unknown);
+        self.state.effect.unknown_effect_sites.insert(node);
+        self.state.effect.observable = true;
+        self.escape_arguments(args);
+        ExprInfo::unknown()
+    }
+
+    fn visit_if_expr(
+        &mut self,
+        condition: &HirExpr,
+        then_branch: &HirExpr,
+        else_branch: Option<&HirExpr>,
+    ) -> ExprInfo {
+        self.visit_expr(condition);
+        let snapshot = self.state.current.clone();
+        let mut changed = self.visit_expression_branch(then_branch, &snapshot);
+        if let Some(else_branch) = else_branch {
+            changed.extend(self.visit_expression_branch(else_branch, &snapshot));
+        }
+        self.join_versions(snapshot, changed, false);
+        ExprInfo::unknown()
+    }
+
+    fn visit_expression_branch(
+        &mut self,
+        branch: &HirExpr,
+        snapshot: &BTreeMap<HirValueKey, u32>,
+    ) -> BTreeSet<HirValueKey> {
+        self.state.current = snapshot.clone();
+        self.state.push_scope();
+        self.visit_expr(branch);
+        self.state.pop_scope();
+        let changed = self.changed_since(snapshot);
+        self.state
+            .current
+            .retain(|key, _| snapshot.contains_key(key));
+        changed
+    }
+
+    fn visit_addr_of_expr(&mut self, inner: &HirExpr) -> ExprInfo {
+        self.visit_expr(inner);
+        self.state.effect.may_escape = true;
+        let mut aliases = BTreeSet::new();
+        if let HirExprKind::Identifier(name) = &inner.kind {
+            if let Some(key) = self.state.lookup(name) {
+                if let Some(version) = self.escape_value(&key) {
+                    aliases.insert(version);
+                }
+            }
+        }
+        ExprInfo {
+            alias: if aliases.is_empty() {
+                AliasStatus::Unknown
+            } else {
+                AliasStatus::MayAlias(aliases)
+            },
+            ownership: HirOwnershipClass::Borrowed,
+            escaped: false,
+            range: None,
+        }
+    }
+
+    fn visit_consume_expr(&mut self, inner: &HirExpr, awaited: bool) -> ExprInfo {
+        let info = self.visit_expr(inner);
+        self.state.effect.observable = true;
+        ExprInfo {
+            alias: AliasStatus::Unknown,
+            ownership: if awaited {
+                HirOwnershipClass::Unknown
+            } else {
+                info.ownership
+            },
+            escaped: info.escaped,
+            range: info.range,
+        }
+    }
+
+    fn visit_sequence_expr(&mut self, items: &[HirExpr]) -> ExprInfo {
+        for item in items {
+            self.visit_expr(item);
+        }
+        ExprInfo::fresh(None)
+    }
+
+    fn visit_unknown_call_expr(&mut self, node: NodeId, args: &[HirExpr]) -> ExprInfo {
+        for arg in args {
+            self.visit_expr(arg);
+        }
+        self.layer.calls.insert(node, CallTarget::Unknown);
+        self.state.effect.unknown_effect_sites.insert(node);
+        self.escape_arguments(args);
+        ExprInfo::unknown()
+    }
+
+    fn visit_match_expr(
+        &mut self,
+        scrutinee: &HirExpr,
+        arms: &[super::expr::HirMatchArm],
+    ) -> ExprInfo {
+        self.visit_expr(scrutinee);
+        let base = self.state.current.clone();
+        let mut changed = BTreeSet::new();
+        for arm in arms {
+            self.state.current = base.clone();
+            self.state.push_scope();
+            self.bind_pattern(&arm.pattern);
+            if let Some(guard) = &arm.guard {
+                self.visit_expr(guard);
+            }
+            self.visit_expr(&arm.body);
+            self.state.pop_scope();
+            changed.extend(self.changed_since(&base));
+            self.state.current.retain(|key, _| base.contains_key(key));
+        }
+        self.join_versions(base, changed, false);
+        ExprInfo::unknown()
+    }
+
+    fn visit_opaque_expr(&mut self, node: NodeId) -> ExprInfo {
+        self.state.effect.unknown_effect_sites.insert(node);
+        ExprInfo::unknown()
+    }
+
+    fn record_read(&mut self, key: &HirValueKey) {
+        match key {
+            HirValueKey::Global { declaration } => {
+                self.state.effect.reads.insert(MemoryAccess::Global {
+                    declaration: *declaration,
+                });
+            }
+            HirValueKey::Param { callable, index } => {
+                self.state.effect.reads.insert(MemoryAccess::Param {
+                    callable: *callable,
+                    index: *index,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve_call(&mut self, call: NodeId, callee: &str) {
+        if let Some(callables) = self.callables_by_name.get(callee) {
+            if callables.len() == 1 {
+                let target = callables[0];
+                self.layer.calls.insert(call, CallTarget::Callable(target));
+                self.state.effect.callees.insert(target);
+                return;
+            }
+        }
+        self.layer.calls.insert(call, CallTarget::Unknown);
+        self.state.effect.unknown_effect_sites.insert(call);
+    }
+
+    fn finish(mut self) -> LocalEffect {
+        for (key, generation) in &self.state.current {
+            self.layer
+                .value_versions
+                .latest
+                .insert(key.clone(), *generation);
+        }
+        self.state.effect
+    }
+}
+
+fn literal_info(literal: &HirLiteral) -> ExprInfo {
+    match literal {
+        HirLiteral::Int(value) => ExprInfo::fresh(Some((*value, *value))),
+        HirLiteral::Char(value) => {
+            let value = *value as i64;
+            ExprInfo::fresh(Some((value, value)))
+        }
+        HirLiteral::Bool(_)
+        | HirLiteral::Float(_)
+        | HirLiteral::Bytes(_)
+        | HirLiteral::TaggedInt(_, _)
+        | HirLiteral::TaggedBytes(_, _) => ExprInfo::fresh(None),
+        HirLiteral::BeginProgram => ExprInfo::unknown(),
+    }
+}
+
+fn interval_add(left: Option<(i64, i64)>, right: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    let ((a, b), (c, d)) = (left?, right?);
+    Some((a.checked_add(c)?, b.checked_add(d)?))
+}
+
+fn interval_sub(left: Option<(i64, i64)>, right: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    let ((a, b), (c, d)) = (left?, right?);
+    Some((a.checked_sub(d)?, b.checked_sub(c)?))
+}
+
+fn interval_mul(left: Option<(i64, i64)>, right: Option<(i64, i64)>) -> Option<(i64, i64)> {
+    let ((a, b), (c, d)) = (left?, right?);
+    let products = [
+        a.checked_mul(c)?,
+        a.checked_mul(d)?,
+        b.checked_mul(c)?,
+        b.checked_mul(d)?,
+    ];
+    let min = products.iter().copied().min()?;
+    let max = products.iter().copied().max()?;
+    Some((min, max))
+}
+
+fn interval_neg(range: (i64, i64)) -> Option<(i64, i64)> {
+    Some((range.1.checked_neg()?, range.0.checked_neg()?))
+}
+
+fn global_nodes(program: &HirProgram) -> BTreeMap<String, NodeId> {
+    let mut globals = BTreeMap::new();
+    for global in &program.globals {
+        globals.entry(global.name.clone()).or_insert(global.node);
+    }
+    globals
+}
+
+fn top_callables_by_name(program: &HirProgram) -> BTreeMap<String, Vec<DefId>> {
+    let mut callables_by_name: BTreeMap<String, Vec<DefId>> = BTreeMap::new();
+    for callable in &program.callables {
+        if callable.owner.is_none() && !callable.is_isr {
+            callables_by_name
+                .entry(callable.name.clone())
+                .or_default()
+                .push(callable.id);
+        }
+    }
+    callables_by_name
+}
+
+fn build_value_and_effect_domains(program: &HirProgram, layer: &mut HirFactLayer) {
+    let globals = global_nodes(program);
+    let callables_by_name = top_callables_by_name(program);
+    // Phase 1: effect summaries. This pass needs only the call graph and
+    // expression effects; its value facts are discarded with the scratch
+    // layer so phase 2 can consume the settled summaries.
+    let mut scratch = HirFactLayer {
+        revision: layer.revision,
+        context: layer.context.clone(),
+        ..HirFactLayer::default()
+    };
+    let locals = collect_local_effects(program, &mut scratch, &globals, &callables_by_name);
+    let summaries = propagate_effect_summaries(&locals);
+    register_global_value_facts(program, layer);
+    insert_effect_records(layer, &locals, &summaries);
+    collect_value_facts(program, layer, &globals, &callables_by_name, &summaries);
+}
+
+/// Global values are identities, but their mutations are represented by
+/// per-callable effects rather than a cross-callable generation sequence.
+fn register_global_value_facts(program: &HirProgram, layer: &mut HirFactLayer) {
+    for global in &program.globals {
+        let key = HirValueKey::Global {
+            declaration: global.node,
+        };
+        let version = ValueVersion {
+            value: key.clone(),
+            generation: 0,
+        };
+        layer.value_versions.latest.insert(key, 0);
+        let alias_key = FactKey::Alias {
+            value: version.clone(),
+        };
+        layer.aliases.insert(
+            alias_key.clone(),
+            FactRecord {
+                id: FactId::new(alias_key, layer.revision),
+                status: FactStatus::Proven(AliasFact {
+                    status: AliasStatus::Unknown,
+                    escaped: false,
+                }),
+                provenance: fact_provenance(
+                    layer,
+                    "hir.alias.global.v1",
+                    vec![FactPremise::Value(version.clone())],
+                ),
+            },
+        );
+        let ownership_key = FactKey::Ownership {
+            value: version.clone(),
+        };
+        layer.ownership.insert(
+            ownership_key.clone(),
+            FactRecord {
+                id: FactId::new(ownership_key, layer.revision),
+                status: FactStatus::Proven(OwnershipFact {
+                    class: HirOwnershipClass::Unknown,
+                    escaped: false,
+                }),
+                provenance: fact_provenance(
+                    layer,
+                    "hir.ownership.global.v1",
+                    vec![FactPremise::Value(version)],
+                ),
+            },
+        );
+    }
+}
+
+fn collect_local_effects(
+    program: &HirProgram,
+    layer: &mut HirFactLayer,
+    globals: &BTreeMap<String, NodeId>,
+    callables_by_name: &BTreeMap<String, Vec<DefId>>,
+) -> BTreeMap<DefId, LocalEffect> {
+    let mut locals = BTreeMap::new();
+    for callable in &program.callables {
+        let mut analyzer =
+            Analyzer::new(globals, callables_by_name, layer, Some(callable.id), None);
+        analyzer.state.push_scope();
+        analyzer.bind_params(callable);
+        analyzer.visit_stmts(&callable.body.statements);
+        analyzer.state.pop_scope();
+        locals.insert(callable.id, analyzer.finish());
+    }
+    locals
+}
+
+fn collect_value_facts(
+    program: &HirProgram,
+    layer: &mut HirFactLayer,
+    globals: &BTreeMap<String, NodeId>,
+    callables_by_name: &BTreeMap<String, Vec<DefId>>,
+    summaries: &BTreeMap<DefId, EffectSummary>,
+) {
+    for callable in &program.callables {
+        let mut analyzer = Analyzer::new(
+            globals,
+            callables_by_name,
+            layer,
+            Some(callable.id),
+            Some(summaries),
+        );
+        analyzer.state.push_scope();
+        analyzer.bind_params(callable);
+        analyzer.visit_stmts(&callable.body.statements);
+        analyzer.state.pop_scope();
+        let _ = analyzer.finish();
+    }
+}
+
+fn propagate_effect_summaries(
+    locals: &BTreeMap<DefId, LocalEffect>,
+) -> BTreeMap<DefId, EffectSummary> {
+    let mut summaries: BTreeMap<DefId, EffectSummary> = locals
+        .iter()
+        .map(|(id, effect)| (*id, local_summary(effect)))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (id, effect) in locals {
+            let merged = merged_with_callees(*id, effect, &summaries);
+            if summaries.get(id) != Some(&merged) {
+                summaries.insert(*id, merged);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summaries
+}
+
+fn local_summary(effect: &LocalEffect) -> EffectSummary {
+    EffectSummary {
+        reads: effect.reads.clone(),
+        writes: effect.writes.clone(),
+        observable: effect.observable,
+        may_escape: effect.may_escape,
+        unknown_effect_sites: effect.unknown_effect_sites.clone(),
+    }
+}
+
+fn merged_with_callees(
+    id: DefId,
+    effect: &LocalEffect,
+    summaries: &BTreeMap<DefId, EffectSummary>,
+) -> EffectSummary {
+    let mut merged = summaries.get(&id).cloned().unwrap_or_default();
+    for callee in &effect.callees {
+        merge_callee_summary(&mut merged, summaries.get(callee));
+    }
+    merged
+}
+
+fn merge_callee_summary(merged: &mut EffectSummary, callee: Option<&EffectSummary>) {
+    let Some(callee) = callee else {
+        merged.unknown_effect_sites.insert(NodeId(0));
+        return;
+    };
+    merged.reads.extend(callee.reads.iter().cloned());
+    merged.writes.extend(callee.writes.iter().cloned());
+    merged.observable |= callee.observable;
+    merged.may_escape |= callee.may_escape;
+    merged
+        .unknown_effect_sites
+        .extend(callee.unknown_effect_sites.iter().copied());
+}
+
+fn insert_effect_records(
+    layer: &mut HirFactLayer,
+    locals: &BTreeMap<DefId, LocalEffect>,
+    summaries: &BTreeMap<DefId, EffectSummary>,
+) {
+    for (id, effect) in locals {
+        let key = FactKey::Effects { callable: *id };
+        let premises = effect
+            .callees
+            .iter()
+            .map(|callee| {
+                FactPremise::Fact(FactId::new(
+                    FactKey::Effects { callable: *callee },
+                    layer.revision,
+                ))
+            })
+            .collect();
+        layer.effects.insert(
+            key.clone(),
+            FactRecord {
+                id: FactId::new(key, layer.revision),
+                status: FactStatus::Proven(summaries.get(id).cloned().unwrap_or_default()),
+                provenance: fact_provenance(layer, "hir.effects.v1", premises),
+            },
+        );
+    }
+}
+
+fn fact_provenance(
+    layer: &HirFactLayer,
+    producer: &str,
+    premises: Vec<FactPremise>,
+) -> FactProvenance {
+    FactProvenance {
+        producer: producer.to_string(),
+        premises,
+        revision: layer.revision,
+        target: layer.context.target.clone(),
+        config: layer.context.config.clone(),
+        abi: layer.context.abi.clone(),
+    }
+}
+
+fn build_loop_domain(program: &HirProgram, layer: &mut HirFactLayer) {
+    let graph = HirReactorTransitionGraph::build(program, None, &[]);
+    let shapes = build_loop_shapes(program, &graph, 1);
+    let globals = global_nodes(program);
+    let callables_by_name = loop_callables_by_name(program);
+    for node in &graph.nodes {
+        let Some(callable) = unique_loop_callable(&callables_by_name, &node.name) else {
+            continue;
+        };
+        if !matches!(callable.kind, HirCallableKind::Transaction) || !node.is_reactive {
+            continue;
+        }
+        let effects = match layer.effects_for_callable(callable.id) {
+            FactStatus::Proven(record) => record.value().cloned(),
+            _ => None,
+        };
+        let status = build_loop_status(
+            program,
+            &globals,
+            callable,
+            node,
+            shapes.get(&node.name),
+            effects.as_ref(),
+        );
+        let key = FactKey::Loop {
+            callable: callable.id,
+        };
+        layer.loops.insert(
+            key.clone(),
+            FactRecord {
+                id: FactId::new(key, layer.revision),
+                status,
+                provenance: fact_provenance(
+                    layer,
+                    "hir.loop_fact.v1",
+                    vec![
+                        FactPremise::Atom("transition_graph"),
+                        FactPremise::Atom("loop_shape"),
+                    ],
+                ),
+            },
+        );
+    }
+}
+
+fn loop_callables_by_name(program: &HirProgram) -> BTreeMap<&str, Vec<&HirCallable>> {
+    let mut by_name: BTreeMap<&str, Vec<&HirCallable>> = BTreeMap::new();
+    for callable in program
+        .callables
+        .iter()
+        .filter(|callable| callable.owner.is_none() && !callable.is_isr)
+    {
+        by_name
+            .entry(callable.name.as_str())
+            .or_default()
+            .push(callable);
+    }
+    by_name
+}
+
+fn unique_loop_callable<'a>(
+    by_name: &BTreeMap<&str, Vec<&'a HirCallable>>,
+    name: &str,
+) -> Option<&'a HirCallable> {
+    let callables = by_name.get(name)?;
+    let [callable] = callables.as_slice() else {
+        return None;
+    };
+    Some(*callable)
+}
+
+fn build_loop_status(
+    program: &HirProgram,
+    globals: &BTreeMap<String, NodeId>,
+    callable: &HirCallable,
+    node: &super::transition_graph::HirReactorNode,
+    shape: Option<&crate::analysis::loop_shape::LoopShape>,
+    effects: Option<&EffectSummary>,
+) -> FactStatus<LoopFact> {
+    let Some(shape) = shape else {
+        return FactStatus::Defeated(defeated_loop_terms(node, callable.id));
+    };
+    let mut terms = BTreeSet::new();
+    let counter = resolve_loop_value(shape.counter.as_str(), program, callable, globals);
+    if counter.is_none() {
+        terms.insert(DefeatTerm::UnresolvedLoopCounter(callable.id));
+    }
+    let bound = resolve_loop_bound(&shape.bound, program, callable, globals, &mut terms);
+    check_loop_bound_write(node, callable.id, &shape.bound, &mut terms);
+    check_loop_bound_effects(callable.id, &bound, effects, &mut terms);
+    let carried = resolve_loop_fields(
+        &shape.carried_fields,
+        program,
+        callable,
+        globals,
+        &mut terms,
+    );
+    let writes = resolve_loop_fields(
+        node.write_set.iter(),
+        program,
+        callable,
+        globals,
+        &mut BTreeSet::new(),
+    );
+    let fact = LoopFact {
+        counter,
+        bound,
+        direction: loop_direction(shape.direction),
+        counter_only_writes: shape.counter_only_writes,
+        carried,
+        writes,
+        is_pure: shape.is_pure,
+        has_swan_song: shape.has_swan_song,
+    };
+    if terms.is_empty() {
+        FactStatus::Proven(fact)
+    } else {
+        FactStatus::Defeated(terms)
+    }
+}
+
+fn check_loop_bound_effects(
+    callable: DefId,
+    bound: &LoopBound,
+    effects: Option<&EffectSummary>,
+    terms: &mut BTreeSet<DefeatTerm>,
+) {
+    let (LoopBound::Global { declaration }, Some(effects)) = (bound, effects) else {
+        return;
+    };
+    if effects.writes.contains(&MemoryAccess::Global {
+        declaration: *declaration,
+    }) || effects.writes.contains(&MemoryAccess::Unknown)
+    {
+        terms.insert(DefeatTerm::LoopBoundWritten(callable));
+    }
+    if let Some(site) = effects.unknown_effect_sites.iter().next() {
+        terms.insert(DefeatTerm::UnknownEffectAt(*site));
+    }
+}
+
+fn defeated_loop_terms(
+    node: &super::transition_graph::HirReactorNode,
+    callable: DefId,
+) -> BTreeSet<DefeatTerm> {
+    let term = if node.bounded_pre.is_none() {
+        DefeatTerm::NoBoundedPrecondition(callable)
+    } else if node.increments.is_none() {
+        DefeatTerm::NoCanonicalIncrement(callable)
+    } else {
+        DefeatTerm::NonCanonicalExit(callable)
+    };
+    BTreeSet::from([term])
+}
+
+fn check_loop_bound_write(
+    node: &super::transition_graph::HirReactorNode,
+    callable: DefId,
+    bound: &Bound,
+    terms: &mut BTreeSet<DefeatTerm>,
+) {
+    if let Bound::Field(name) = bound {
+        if node.write_set.contains(name) {
+            terms.insert(DefeatTerm::LoopBoundWritten(callable));
+        }
+    }
+}
+
+fn loop_direction(direction: ConvergeDirection) -> LoopDirection {
+    match direction {
+        ConvergeDirection::Increasing => LoopDirection::Increasing,
+        ConvergeDirection::Decreasing => LoopDirection::Decreasing,
+    }
+}
+
+fn resolve_loop_fields<'a>(
+    fields: impl IntoIterator<Item = &'a String>,
+    program: &HirProgram,
+    callable: &HirCallable,
+    globals: &BTreeMap<String, NodeId>,
+    terms: &mut BTreeSet<DefeatTerm>,
+) -> BTreeSet<HirValueKey> {
+    let mut out = BTreeSet::new();
+    for field in fields {
+        match resolve_loop_value(field, program, callable, globals) {
+            Some(value) => {
+                out.insert(value);
+            }
+            None => {
+                terms.insert(DefeatTerm::UnresolvedLoopValue(callable.id));
+            }
+        }
+    }
+    out
+}
+
+fn resolve_loop_value(
+    name: &str,
+    program: &HirProgram,
+    callable: &HirCallable,
+    globals: &BTreeMap<String, NodeId>,
+) -> Option<HirValueKey> {
+    if let Some(declaration) = globals.get(name).copied() {
+        return Some(HirValueKey::Global { declaration });
+    }
+    for (index, param) in callable.params.iter().enumerate() {
+        if param.name == name {
+            return Some(HirValueKey::Param {
+                callable: callable.id,
+                index: index as u32,
+            });
+        }
+    }
+    find_local_binding(&callable.body.statements, name)
+}
+
+fn find_local_binding(stmts: &[HirStmt], name: &str) -> Option<HirValueKey> {
+    stmts
+        .iter()
+        .find_map(|stmt| find_binding_in_stmt(stmt, name))
+}
+
+fn find_binding_in_stmt(stmt: &HirStmt, name: &str) -> Option<HirValueKey> {
+    match &stmt.kind {
+        HirStmtKind::Let {
+            name: binding,
+            names,
+            ..
+        } => let_binding_key(stmt.id, binding, names, name),
+        HirStmtKind::Foreach { item, body, .. } => {
+            if item == name {
+                return Some(HirValueKey::ForeachItem { statement: stmt.id });
+            }
+            find_local_binding(body, name)
+        }
+        HirStmtKind::Block(body)
+        | HirStmtKind::SyncBlock(body)
+        | HirStmtKind::Guarded(_, body)
+        | HirStmtKind::Mutex(body)
+        | HirStmtKind::Defer(body) => find_local_binding(body, name),
+        HirStmtKind::Match { arms, .. } => arms
+            .iter()
+            .find_map(|arm| find_local_binding(&arm.body, name)),
+        _ => None,
+    }
+}
+
+fn let_binding_key(
+    statement: NodeId,
+    binding: &str,
+    names: &[String],
+    name: &str,
+) -> Option<HirValueKey> {
+    let index = if names.is_empty() {
+        if binding == name { Some(0) } else { None }
+    } else {
+        names.iter().position(|candidate| candidate == name)
+    }?;
+    Some(HirValueKey::Let {
+        statement,
+        binding: index as u32,
+    })
+}
+
+fn resolve_loop_bound(
+    bound: &Bound,
+    program: &HirProgram,
+    callable: &HirCallable,
+    globals: &BTreeMap<String, NodeId>,
+    terms: &mut BTreeSet<DefeatTerm>,
+) -> LoopBound {
+    match bound {
+        Bound::Literal(value) => LoopBound::Literal(*value),
+        Bound::Field(name) => match resolve_loop_value(name, program, callable, globals) {
+            Some(HirValueKey::Global { declaration }) => LoopBound::Global { declaration },
+            Some(_) => {
+                terms.insert(DefeatTerm::UnresolvedLoopBound(callable.id));
+                LoopBound::Unknown
+            }
+            None => {
+                terms.insert(DefeatTerm::UnresolvedLoopBound(callable.id));
+                LoopBound::Unknown
+            }
+        },
+        Bound::Const(name) => match program
+            .const_exprs
+            .iter()
+            .find(|(candidate, _)| candidate == name)
+        {
+            Some((_, expr)) => LoopBound::Constant { value: expr.id },
+            None => {
+                terms.insert(DefeatTerm::UnresolvedLoopBound(callable.id));
+                LoopBound::Unknown
+            }
+        },
+        Bound::Init(name) => {
+            let value = program
+                .inits
+                .iter()
+                .find(|init| init.name == *name)
+                .and_then(|init| init.value.as_ref().map(|expr| expr.id));
+            LoopBound::Init { value }
+        }
+        Bound::Unknown(_) => {
+            terms.insert(DefeatTerm::UnresolvedLoopBound(callable.id));
+            LoopBound::Unknown
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hir::facts::FactView;
+    use crate::hir::lower_program;
+    use crate::hir::ownership::HirValueKey;
+    use crate::hir::program::HirProgram;
+    use crate::hir::stmt::HirStmtKind;
+
+    fn parse(src: &str) -> Vec<crate::ast::TopLevel> {
+        let tokens = crate::lexer::tokenize(src).expect("tokenize");
+        let mut parser = crate::parser::Parser::new(tokens, src);
+        parser.parse_program().expect("parse")
+    }
+
+    fn lower(src: &str) -> HirProgram {
+        lower_program(&parse(src))
+    }
+
+    fn callable_id(program: &HirProgram, name: &str) -> DefId {
+        program
+            .callables
+            .iter()
+            .find(|callable| callable.name == name && callable.owner.is_none())
+            .unwrap_or_else(|| panic!("missing callable {name}"))
+            .id
+    }
+
+    fn let_key(program: &HirProgram, callable: &str, index: usize, binding: u32) -> HirValueKey {
+        let stmt = &program
+            .callables
+            .iter()
+            .find(|candidate| candidate.name == callable && candidate.owner.is_none())
+            .unwrap_or_else(|| panic!("missing callable {callable}"))
+            .body
+            .statements[index];
+        assert!(matches!(stmt.kind, HirStmtKind::Let { .. }));
+        HirValueKey::Let {
+            statement: stmt.id,
+            binding,
+        }
+    }
+
+    fn term_expr<'a>(program: &'a HirProgram, callable: &str) -> &'a HirExpr {
+        let body = &program
+            .callables
+            .iter()
+            .find(|candidate| candidate.name == callable && candidate.owner.is_none())
+            .unwrap_or_else(|| panic!("missing callable {callable}"))
+            .body;
+        match &body.statements.last().expect("body").kind {
+            HirStmtKind::Term(Some(expr)) => expr,
+            other => panic!("expected term expr, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fact_layer_is_deterministic_and_revision_bound() {
+        let program = lower("defn f(x: Int) -> Int { let y: Int = x + 1; term y; };\n");
+        let a = FactView::new(&program);
+        let b = FactView::new(&program);
+        assert_eq!(a.revision(), b.revision());
+        assert_eq!(a.revision().to_string().len(), 64);
+        assert_eq!(a.layer(), b.layer());
+        assert_eq!(a.layer().stable_lines(), b.layer().stable_lines());
+        assert_eq!(a.facts(), b.facts());
+        assert!(a.layer().value_versions.latest.len() >= 2);
+        assert!(
+            a.layer()
+                .aliases
+                .keys()
+                .all(|key| !format!("{key:?}").contains("\"x\"")
+                    && !format!("{key:?}").contains("\"y\""))
+        );
+
+        let other_context = FactContext {
+            target: Some("wasm32".to_string()),
+            ..FactContext::default()
+        };
+        let other = FactView::with_context(&program, other_context);
+        assert_ne!(a.revision(), other.revision());
+        assert_ne!(a.layer(), other.layer());
+
+        let id = callable_id(&program, "f");
+        let FactStatus::Proven(record) = a.effects_for_callable(id) else {
+            panic!("effect summary must be proven");
+        };
+        assert_eq!(record.id.revision, a.revision());
+        assert_eq!(record.provenance.revision, a.revision());
+        assert!(!other.is_current(&record.id));
+        assert!(matches!(
+            other.status_of(&record.id),
+            FactStatus::Defeated(_)
+        ));
+
+        let changed_program = lower("defn f(x: Int) -> Int { let y: Int = x + 2; term y; };\n");
+        let changed = FactView::new(&changed_program);
+        assert_ne!(a.revision(), changed.revision());
+        let changed_id = callable_id(&changed_program, "f");
+        let FactStatus::Proven(changed_record) = changed.effects_for_callable(changed_id) else {
+            panic!("changed effect summary");
+        };
+        assert!(!a.is_current(&changed_record.id));
+        assert!(matches!(
+            a.status_of(&changed_record.id),
+            FactStatus::Defeated(_)
+        ));
+    }
+
+    #[test]
+    fn address_escape_invalidates_ownership_and_records_alias() {
+        let program = lower("defn f() -> Int { let x: Int = 1; let p: Int = &x; term x; };\n");
+        let view = FactView::new(&program);
+        let x_key = let_key(&program, "f", 0, 0);
+        let p_key = let_key(&program, "f", 1, 0);
+
+        let x_old = ValueVersion {
+            value: x_key.clone(),
+            generation: 0,
+        };
+        let FactStatus::Proven(old_record) = view.ownership(&x_old) else {
+            panic!("initial ownership fact must exist");
+        };
+        assert_eq!(old_record.value().unwrap().class, HirOwnershipClass::Owned);
+        assert!(!old_record.value().unwrap().escaped);
+        assert!(!view.is_current(&old_record.id));
+
+        let current = view.current_version(&x_key).expect("x generation");
+        assert_eq!(current.generation, 1);
+        let FactStatus::Proven(record) = view.ownership_at_current(&x_key) else {
+            panic!("escaped ownership fact must exist");
+        };
+        let ownership = record.value().unwrap();
+        assert!(ownership.escaped);
+        assert_ne!(ownership.class, HirOwnershipClass::Owned);
+        assert!(matches!(
+            view.alias_at_current(&x_key),
+            FactStatus::Proven(alias) if alias.value().is_some_and(|fact| fact.escaped)
+        ));
+
+        assert!(matches!(
+            view.range_at_current(&x_key),
+            FactStatus::Defeated(terms)
+                if terms.contains(&DefeatTerm::AddressEscape(x_key.clone()))
+        ));
+        let FactStatus::Proven(p_alias) = view.alias_at_current(&p_key) else {
+            panic!("pointer alias fact must exist");
+        };
+        let AliasStatus::MayAlias(targets) = &p_alias.value().unwrap().status else {
+            panic!("address-of must record a may-alias edge");
+        };
+        assert!(targets.contains(&current));
+
+        // Forced-failure control: if escape were skipped, the latest x
+        // generation would still be generation 0 and this assertion fails.
+        assert_eq!(view.current_version(&x_key).unwrap().generation, 1);
+    }
+
+    #[test]
+    fn effects_inherit_direct_callees_and_unknown_calls_defeat_purity() {
+        let program = lower(
+            "defn pure() -> Int { term 1; };\n\
+             defn calls_pure() -> Int { term pure(); };\n\
+             defn calls_unknown() -> Int { term mystery(); };\n",
+        );
+        let view = FactView::new(&program);
+        let pure = callable_id(&program, "pure");
+        let calls_pure = callable_id(&program, "calls_pure");
+        let calls_unknown = callable_id(&program, "calls_unknown");
+
+        assert!(matches!(
+            view.purity_for_callable(pure),
+            FactStatus::Proven(true)
+        ));
+        assert!(matches!(
+            view.purity_for_callable(calls_pure),
+            FactStatus::Proven(true)
+        ));
+        let call = term_expr(&program, "calls_unknown");
+        let HirExprKind::Call { .. } = &call.kind else {
+            panic!("expected call expression");
+        };
+        match view.purity_for_callable(calls_unknown) {
+            FactStatus::Defeated(terms) => {
+                assert!(terms.contains(&DefeatTerm::UnknownEffectAt(call.id)));
+            }
+            other => panic!("unknown call must defeat purity, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn effects_record_global_reads_and_writes() {
+        let program = lower(
+            "let g: Int = 0;\n\
+             defn update() -> Int { g = 7; term g; };\n",
+        );
+        let view = FactView::new(&program);
+        let id = callable_id(&program, "update");
+        let global = program
+            .globals
+            .iter()
+            .find(|global| global.name == "g")
+            .expect("global g");
+        let FactStatus::Proven(record) = view.effects_for_callable(id) else {
+            panic!("effect summary");
+        };
+        let summary = record.value().unwrap();
+        assert!(summary.writes.contains(&MemoryAccess::Global {
+            declaration: global.node
+        }));
+        assert!(summary.reads.contains(&MemoryAccess::Global {
+            declaration: global.node
+        }));
+        assert!(summary.observable);
+    }
+
+    #[test]
+    fn writes_create_versions_and_branch_joins_defeat_ranges() {
+        let program = lower(
+            "defn f(flag: Int) -> Int {\n\
+             let x: Int = 1;\n\
+             let y: Int = x + 2;\n\
+             x = 9;\n\
+             when flag == 0 { x = 2; };\n\
+             term y;\n\
+             };\n",
+        );
+        let view = FactView::new(&program);
+        let x_key = let_key(&program, "f", 0, 0);
+        let y_key = let_key(&program, "f", 1, 0);
+
+        let old_x = ValueVersion {
+            value: x_key.clone(),
+            generation: 0,
+        };
+        let FactStatus::Proven(old_range) = view.range(&old_x) else {
+            panic!("initial x range");
+        };
+        assert_eq!(old_range.value(), Some(&RangeFact { min: 1, max: 1 }));
+        assert!(!view.is_current(&old_range.id));
+
+        let FactStatus::Proven(y_range) = view.range_at_current(&y_key) else {
+            panic!("y range");
+        };
+        assert_eq!(y_range.value(), Some(&RangeFact { min: 3, max: 3 }));
+
+        let current_x = view.current_version(&x_key).expect("current x");
+        assert!(current_x.generation >= 2);
+        match view.range_at_current(&x_key) {
+            FactStatus::Defeated(terms) => {
+                assert!(
+                    terms
+                        .iter()
+                        .any(|term| matches!(term, DefeatTerm::BranchJoin(_)))
+                );
+            }
+            other => panic!("branch join must defeat range, got {other:?}"),
+        }
+        assert!(matches!(
+            view.status_of(&old_range.id),
+            FactStatus::Defeated(_)
+        ));
+    }
+
+    #[test]
+    fn loop_domain_is_typed_and_bound_writes_defeat_the_fact() {
+        let program = lower(
+            "let count: Int = 0;\n\
+             let bound: Int = 8;\n\
+             node tick [count < bound][true] { count = count + 1; term; };\n",
+        );
+        let view = FactView::new(&program);
+        let id = callable_id(&program, "tick");
+        let status = view.loop_fact(id);
+        let FactStatus::Proven(record) = status else {
+            panic!("expected a proven loop fact, got {status:?}");
+        };
+        let fact = record.value().unwrap();
+        assert!(matches!(fact.counter, Some(HirValueKey::Global { .. })));
+        assert!(matches!(fact.bound, LoopBound::Global { .. }));
+        assert_eq!(fact.direction, LoopDirection::Increasing);
+        assert!(fact.counter_only_writes);
+
+        let mutated_bound = lower(
+            "let count: Int = 0;\n\
+             let bound: Int = 8;\n\
+             node tick [count < bound][true] { count = count + 1; bound = 9; term; };\n",
+        );
+        let mutated_view = FactView::new(&mutated_bound);
+        let id = callable_id(&mutated_bound, "tick");
+        match mutated_view.loop_fact(id) {
+            FactStatus::Defeated(terms) => {
+                assert!(terms.contains(&DefeatTerm::LoopBoundWritten(id)));
+            }
+            other => panic!("mutated loop bound must defeat the fact, got {other:?}"),
+        }
+
+        let unknown_call = lower(
+            "let count: Int = 0;\n\
+             let bound: Int = 8;\n\
+             node tick [count < bound][true] { count = count + 1; mystery(); term; };\n",
+        );
+        let unknown_view = FactView::new(&unknown_call);
+        let id = callable_id(&unknown_call, "tick");
+        match unknown_view.loop_fact(id) {
+            FactStatus::Defeated(terms) => {
+                assert!(
+                    terms
+                        .iter()
+                        .any(|term| matches!(term, DefeatTerm::UnknownEffectAt(_)))
+                );
+            }
+            other => panic!("unknown call must defeat the loop fact, got {other:?}"),
+        }
+
+        let unbounded = lower(
+            "let count: Int = 0;\n\
+             node tick [count < 8][true] { term; };\n",
+        );
+        let unbounded_view = FactView::new(&unbounded);
+        let id = callable_id(&unbounded, "tick");
+        assert!(matches!(
+            unbounded_view.loop_fact(id),
+            FactStatus::Defeated(_)
+        ));
+    }
+
+    #[test]
+    fn unknown_call_escapes_argument_ownership_and_range() {
+        let program =
+            lower("defn f() -> Int { let x: Int = 5; let y: Int = mystery(x); term y; };\n");
+        let view = FactView::new(&program);
+        let x_key = let_key(&program, "f", 0, 0);
+        let current = view.current_version(&x_key).expect("x generation");
+        assert_eq!(current.generation, 1);
+        let FactStatus::Proven(ownership) = view.ownership_at_current(&x_key) else {
+            panic!("escaped argument ownership");
+        };
+        assert!(ownership.value().unwrap().escaped);
+        assert_ne!(ownership.value().unwrap().class, HirOwnershipClass::Owned);
+        assert!(matches!(
+            view.range_at_current(&x_key),
+            FactStatus::Defeated(terms)
+                if terms.contains(&DefeatTerm::AddressEscape(x_key.clone()))
+        ));
+    }
+
+    #[test]
+    fn known_callee_param_write_invalidates_caller_argument() {
+        let program = lower(
+            "defn bump(p: Int) -> Int { p = p + 1; term p; };\n\
+             defn caller() -> Int { let x: Int = 1; let y: Int = bump(x); term y; };\n",
+        );
+        let view = FactView::new(&program);
+        let x_key = let_key(&program, "caller", 0, 0);
+        let current = view.current_version(&x_key).expect("caller x generation");
+        assert_eq!(current.generation, 1);
+        let FactStatus::Proven(ownership) = view.ownership_at_current(&x_key) else {
+            panic!("caller argument ownership");
+        };
+        assert!(ownership.value().unwrap().escaped);
+        assert_ne!(ownership.value().unwrap().class, HirOwnershipClass::Owned);
+        assert!(matches!(
+            view.range_at_current(&x_key),
+            FactStatus::Defeated(terms)
+                if terms.contains(&DefeatTerm::AddressEscape(x_key.clone()))
+        ));
+        let callee = callable_id(&program, "bump");
+        let FactStatus::Proven(record) = view.effects_for_callable(callee) else {
+            panic!("bump effect summary");
+        };
+        assert!(
+            record
+                .value()
+                .unwrap()
+                .writes
+                .contains(&MemoryAccess::Param {
+                    callable: callee,
+                    index: 0,
+                })
+        );
+    }
+
+    #[test]
+    fn release_invalidates_ownership_and_range() {
+        use crate::hir::ids::NodeId;
+        use crate::hir::stmt::{HirStmt, HirStmtKind, StorageKind};
+
+        let mut program = lower("defn f() -> Int { let x: Int = 7; term x; };\n");
+        program.callables[0].body.statements.insert(
+            1,
+            HirStmt {
+                id: NodeId(9000),
+                span: None,
+                kind: HirStmtKind::ReleaseOwned {
+                    storage: StorageKind::Str,
+                    name: "x".to_string(),
+                },
+            },
+        );
+        let view = FactView::new(&program);
+        let x_key = let_key(&program, "f", 0, 0);
+        let FactStatus::Proven(ownership) = view.ownership_at_current(&x_key) else {
+            panic!("released ownership");
+        };
+        let ownership = ownership.value().unwrap();
+        assert_eq!(ownership.class, HirOwnershipClass::Consumed);
+        assert!(ownership.escaped);
+        assert!(matches!(
+            view.range_at_current(&x_key),
+            FactStatus::Defeated(terms)
+                if terms.contains(&DefeatTerm::WriteToValue(x_key.clone()))
+        ));
+    }
+
+    #[test]
+    fn consumer_registry_only_records_registered_current_proven_facts() {
+        let program = lower("defn f() -> Int { let x: Int = 1; term x; };\n");
+        let view = FactView::new(&program);
+        let id = callable_id(&program, "f");
+        let FactStatus::Proven(record) = view.effects_for_callable(id) else {
+            panic!("effect fact");
+        };
+        let consumer = ConsumerId::new("test-consumer");
+        let mut registry = ConsumerRegistry::new(view.revision());
+        assert_eq!(
+            view.consume(&mut registry, &consumer, &record.id, "effect:test"),
+            ConsumeOutcome::Unregistered
+        );
+        registry.register(consumer.clone(), &[FactDomain::Effects]);
+        assert_eq!(
+            view.consume(&mut registry, &consumer, &record.id, "effect:test"),
+            ConsumeOutcome::Consumed
+        );
+        assert_eq!(registry.records(&record.id).len(), 1);
+        assert!(view.record_emitted_anyway(
+            &mut registry,
+            &consumer,
+            &record.id,
+            "effect:kept",
+            "consumer chose to emit anyway",
+        ));
+        assert!(matches!(
+            registry
+                .records(&record.id)
+                .last()
+                .map(|entry| &entry.outcome),
+            Some(ConsumerOutcome::EmittedAnyway { .. })
+        ));
+
+        let other = FactView::with_context(
+            &program,
+            FactContext {
+                config: Some("other".to_string()),
+                ..FactContext::default()
+            },
+        );
+        let mut stale = ConsumerRegistry::new(other.revision());
+        stale.register(consumer.clone(), &[FactDomain::Effects]);
+        assert_eq!(
+            other.consume(&mut stale, &consumer, &record.id, "effect:test"),
+            ConsumeOutcome::Stale
+        );
+        assert!(stale.all_records().is_empty());
+
+        // Forced-failure control: the fact isn't proven in the other view's
+        // own revision, so a consumer cannot launder the old id into it.
+        assert!(!other.is_current(&record.id));
+    }
+}

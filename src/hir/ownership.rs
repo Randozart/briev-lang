@@ -17,9 +17,28 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HirValueKey {
     Param { callable: DefId, index: u32 },
-    Let { statement: NodeId },
+    Global { declaration: NodeId },
+    Let { statement: NodeId, binding: u32 },
     ForeachItem { statement: NodeId },
-    PatternBinding { pattern: NodeId, name: String },
+    PatternBinding { pattern: NodeId, binding: u32 },
+}
+
+impl std::fmt::Display for HirValueKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            HirValueKey::Param { callable, index } => {
+                write!(f, "param/{}/{}", callable.0, index)
+            }
+            HirValueKey::Global { declaration } => write!(f, "global/{}", declaration.0),
+            HirValueKey::Let { statement, binding } => {
+                write!(f, "let/{}/{}", statement.0, binding)
+            }
+            HirValueKey::ForeachItem { statement } => write!(f, "foreach/{}", statement.0),
+            HirValueKey::PatternBinding { pattern, binding } => {
+                write!(f, "pattern/{}/{}", pattern.0, binding)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -92,13 +111,38 @@ fn collect_body(facts: &mut HirValueFacts, body: &[HirStmt]) {
 
 fn collect_stmt(facts: &mut HirValueFacts, stmt: &HirStmt) {
     match &stmt.kind {
-        HirStmtKind::Let { ty, expr, .. } => {
-            insert(
-                facts,
-                HirValueKey::Let { statement: stmt.id },
-                ty.clone()
-                    .or_else(|| expr.as_ref().and_then(|expr| expr.ty.clone())),
-            );
+        HirStmtKind::Let {
+            name,
+            names,
+            ty,
+            expr,
+            ..
+        } => {
+            let bound_ty = ty
+                .clone()
+                .or_else(|| expr.as_ref().and_then(|expr| expr.ty.clone()));
+            if names.is_empty() {
+                insert(
+                    facts,
+                    HirValueKey::Let {
+                        statement: stmt.id,
+                        binding: 0,
+                    },
+                    bound_ty,
+                );
+            } else {
+                for binding in 0..names.len() as u32 {
+                    insert(
+                        facts,
+                        HirValueKey::Let {
+                            statement: stmt.id,
+                            binding,
+                        },
+                        bound_ty.clone(),
+                    );
+                }
+            }
+            let _ = name;
         }
         HirStmtKind::Foreach { body, .. } => {
             insert(facts, HirValueKey::ForeachItem { statement: stmt.id }, None);
@@ -136,22 +180,22 @@ fn collect_expr_patterns(facts: &mut HirValueFacts, stmt: &HirStmt) {
 
 fn collect_pattern(facts: &mut HirValueFacts, pattern: &HirPattern) {
     match &pattern.kind {
-        HirPatternKind::Binding(name) => {
+        HirPatternKind::Binding(_) => {
             insert(
                 facts,
                 HirValueKey::PatternBinding {
                     pattern: pattern.id,
-                    name: name.clone(),
+                    binding: 0,
                 },
                 None,
             );
         }
-        HirPatternKind::TypedBinding(name, ty) => {
+        HirPatternKind::TypedBinding(_, ty) => {
             insert(
                 facts,
                 HirValueKey::PatternBinding {
                     pattern: pattern.id,
-                    name: name.clone(),
+                    binding: 0,
                 },
                 Some(ty.clone()),
             );

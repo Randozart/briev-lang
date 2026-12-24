@@ -827,3 +827,38 @@ on the outermost compile.
 - The completion marker makes partial output distinguishable: a normal scope
   drop appends `census.complete` (structural `module_summary`); a panicking
   drop appends `census.aborted`.
+
+
+### HIR fact layer (PE-1) — 2026-12-24
+
+`src/hir/fact_layer.rs` is a revision-bound, sidecar projection owned by
+`FactView`; `HirFacts` and `build_facts` remain the legacy projection and are
+unchanged. The layer does not emit IR or authorize an optimization by itself.
+
+- A schema-tagged `RevisionId` (BLAKE3) covers the canonical HIR plus
+  `FactContext { target, config, abi }`. Every `FactRecord` carries a typed
+  `FactId { key, revision }` and provenance (producer, premises, revision,
+  target/config/abi). A record from another revision is rejected by
+  `is_current`/`status_of` and cannot be consumed.
+- Keys are typed (`FactKey::Alias/Ownership/Range { value: ValueVersion }`,
+  `Effects/Loop { callable: DefId }`); value keys use stable HIR bindings and
+  generations, never bare identifier or type strings.
+- `FactStatus` is `Proven | Defeated(BTreeSet<DefeatTerm>) | Unknown`.
+  Defeats name the blocking premise (`BranchJoin`, `UnknownCallAt`,
+  `LoopBoundWritten`, `RevisionMismatch`, …), and consumers must treat
+  `Defeated`/`Unknown` as unavailable facts rather than assuming the
+  positive case.
+- PE-1 reports conservative alias/ownership/range/effects/loop facts only:
+  `Unique`/`Owned` is limited to fresh non-escaping producers; unknown calls
+  defeat purity and escape identifier arguments, and settled callee parameter
+  writes/escapes project onto caller arguments; address escape and explicit
+  `ReleaseOwned` invalidate ownership and range; writes and branch/loop joins
+  create new generations (older generations are stale); a loop bound write,
+  unknown write/call with a global bound, or non-canonical exit defeats the
+  loop fact.
+- `ConsumerRegistry` requires an allowed `FactDomain` and current revision.
+  `ProofCensus::consume_hir_fact` is the first user: its schema-v1 `fact`
+  string is the canonical `FactId` token, and failed/stale/unregistered
+  queries record `missing_fact` rather than claiming consumption. The guarded
+  `BRIEV_HIR_AUDIT=1 BRIEV_HIR_FACT_AUDIT=1` path exercises this without
+  changing emitted IR.

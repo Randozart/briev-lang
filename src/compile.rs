@@ -3425,6 +3425,43 @@ fn emit_typed_hir_diagnostics(
     emit_hir_snapshot_for_program(file_path, "typed", &program, opts)
 }
 
+fn audit_hir_fact_layer(view: &briev_compiler::hir::FactView<'_>) {
+    use briev_compiler::hir::{
+        ConsumerId, ConsumerRegistry, FactDomain, FactStatus, HirCallableKind,
+    };
+    let mut registry = ConsumerRegistry::new(view.revision());
+    let consumer = ConsumerId::new("hir-audit");
+    registry.register(consumer.clone(), &[FactDomain::Effects, FactDomain::Loop]);
+    for callable in &view.program().callables {
+        if let FactStatus::Proven(record) = view.effects_for_callable(callable.id) {
+            briev_compiler::proof_census::consume_hir_fact(
+                view,
+                &mut registry,
+                &consumer,
+                &record.id,
+                briev_compiler::proof_census::SiteKind::Other,
+                "hir.effects",
+                "hir_fact_audit",
+                &callable.id.0.to_string(),
+            );
+        }
+        if matches!(callable.kind, HirCallableKind::Transaction) && callable.is_reactive {
+            if let FactStatus::Proven(record) = view.loop_fact(callable.id) {
+                briev_compiler::proof_census::consume_hir_fact(
+                    view,
+                    &mut registry,
+                    &consumer,
+                    &record.id,
+                    briev_compiler::proof_census::SiteKind::LoopStructure,
+                    "hir.loop",
+                    "hir_fact_audit",
+                    &callable.id.0.to_string(),
+                );
+            }
+        }
+    }
+}
+
 fn audit_typed_hir(program: &briev_compiler::hir::HirProgram) {
     let issues = briev_compiler::hir::lower::frontend_issues(program);
     if !issues.is_empty() {
@@ -3439,6 +3476,9 @@ fn audit_typed_hir(program: &briev_compiler::hir::HirProgram) {
         return;
     }
     let view = briev_compiler::hir::FactView::new(program);
+    if std::env::var_os("BRIEV_HIR_FACT_AUDIT").is_some() {
+        audit_hir_fact_layer(&view);
+    }
     let program = view.program();
     let facts = view.facts();
     let counts = briev_compiler::hir::unsupported_counts(program);

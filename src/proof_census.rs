@@ -699,6 +699,69 @@ pub fn record_genuinely_needed(kind: SiteKind, obligation: &str, origin: &str, k
     ));
 }
 
+/// First verified consumer of the PE-1 HIR fact layer: record a fact only
+/// when the revision-bound `FactView` proves it and the registered consumer
+/// is allowed to read that domain. Failed/stale/defeated queries become
+/// `MISSING_FACT` with a deterministic defeated term, never a false
+/// `CONSUMED` claim.
+pub fn consume_hir_fact(
+    view: &crate::hir::FactView<'_>,
+    registry: &mut crate::hir::ConsumerRegistry,
+    consumer: &crate::hir::ConsumerId,
+    fact: &crate::hir::FactId,
+    kind: SiteKind,
+    obligation: &str,
+    origin: &str,
+    key: &str,
+) -> bool {
+    use crate::hir::ConsumeOutcome;
+    let token = fact.to_string();
+    match view.consume(registry, consumer, fact, obligation) {
+        ConsumeOutcome::Consumed => {
+            record_consumed(kind, obligation, origin, key, &token, consumer.as_str());
+            true
+        }
+        ConsumeOutcome::Defeated(terms) => {
+            record_missing_fact(
+                kind,
+                obligation,
+                origin,
+                key,
+                &terms
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+            false
+        }
+        ConsumeOutcome::Stale => {
+            record_missing_fact(
+                kind,
+                obligation,
+                origin,
+                key,
+                "stale fact revision or value version",
+            );
+            false
+        }
+        ConsumeOutcome::Unregistered => {
+            record_missing_fact(
+                kind,
+                obligation,
+                origin,
+                key,
+                "consumer not registered for fact domain",
+            );
+            false
+        }
+        ConsumeOutcome::Unknown => {
+            record_missing_fact(kind, obligation, origin, key, "unknown fact");
+            false
+        }
+    }
+}
+
 /// Read-only post-emission scan of the final LLVM module. The semantic hooks
 /// cover guard/trap/region-frame/accel/dispatch sites; this scan supplies a
 /// deterministic aggregate floor for load/store/div/atomic/allocator traffic.
@@ -1143,6 +1206,95 @@ define void @helper() {\n\
         assert_eq!(call_callee("call void @llvm.trap()"), Some("llvm.trap"));
         assert_eq!(call_callee("load i64, ptr %p"), None);
         assert_eq!(call_callee("store i64 %x, ptr %p"), None);
+    }
+
+    #[test]
+    fn hir_fact_consumer_records_schema_v1_and_stale_facts_as_missing() {
+        use crate::hir::{
+            ConsumerId, ConsumerRegistry, FactContext, FactDomain, FactStatus, FactView,
+            lower_program,
+        };
+
+        let tokens = crate::lexer::tokenize("defn f() -> Int { term 1; };\n").expect("tokenize");
+        let mut parser = crate::parser::Parser::new(tokens, "defn f() -> Int { term 1; };\n");
+        let items = parser.parse_program().expect("parse");
+        let program = lower_program(&items);
+        let view = FactView::new(&program);
+        let callable = program.callables[0].id;
+        let FactStatus::Proven(record) = view.effects_for_callable(callable) else {
+            panic!("effect fact must be proven");
+        };
+        let consumer = ConsumerId::new("proof-census-test");
+        let mut registry = ConsumerRegistry::new(view.revision());
+        registry.register(consumer.clone(), &[FactDomain::Effects]);
+
+        let out = temp_out("hir-fact-consumed");
+        {
+            let _scope = scope_with_config(Mode::Jsonl, Some(out.clone()));
+            assert!(consume_hir_fact(
+                &view,
+                &mut registry,
+                &consumer,
+                &record.id,
+                SiteKind::Other,
+                "effect:test",
+                "hir.fact_layer",
+                "f",
+            ));
+        }
+        let text = std::fs::read_to_string(&out).expect("jsonl written");
+        let _ = std::fs::remove_file(&out);
+        let records: Vec<SiteRecord> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let consumed = records
+            .iter()
+            .find(|record| record.obligation == "effect:test")
+            .expect("consumed record");
+        assert_eq!(consumed.schema, 1);
+        assert_eq!(consumed.status, Status::Consumed);
+        assert_eq!(consumed.consumer.as_deref(), Some("proof-census-test"));
+        assert_eq!(
+            consumed.fact.as_deref(),
+            Some(record.id.to_string().as_str())
+        );
+
+        let stale_view = FactView::with_context(
+            &program,
+            FactContext {
+                target: Some("wasm32".to_string()),
+                ..FactContext::default()
+            },
+        );
+        let mut stale_registry = ConsumerRegistry::new(stale_view.revision());
+        stale_registry.register(consumer.clone(), &[FactDomain::Effects]);
+        let stale_out = temp_out("hir-fact-stale");
+        {
+            let _scope = scope_with_config(Mode::Jsonl, Some(stale_out.clone()));
+            assert!(!consume_hir_fact(
+                &stale_view,
+                &mut stale_registry,
+                &consumer,
+                &record.id,
+                SiteKind::Other,
+                "effect:stale",
+                "hir.fact_layer",
+                "f",
+            ));
+        }
+        let stale_text = std::fs::read_to_string(&stale_out).expect("jsonl written");
+        let _ = std::fs::remove_file(&stale_out);
+        let stale_records: Vec<SiteRecord> = stale_text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let stale = stale_records
+            .iter()
+            .find(|record| record.obligation == "effect:stale")
+            .expect("stale record");
+        assert_eq!(stale.status, Status::MissingFact);
+        assert!(stale.defeated_term.is_some());
     }
 
     #[test]

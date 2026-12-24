@@ -765,3 +765,5 @@ fact view. Deliverables for the first batch:
 
 - 2026-12-24T10:26:21+01:00 — Plan created from the 2026-12-24 proof-efficiency inventory and the baseline evidence snapshot. No implementation has started; PE-0 is the first package.
 - 2026-12-24T11:20:00+01:00 — PE-0 completed: census instrumentation, hooks, IR scan, sweep tool and tests land; see the [PE-0 plan](2026-12-24-104435-proof-census-pe0.md). PE-1 is next.
+- 2026-12-24T12:00:56+01:00 — PE-1 started from baseline `34d11132b`: HIR fact-layer sidecar (`src/hir/fact_layer.rs`), typed keys/provenance/defeats, alias/ownership/range/effects/loop domains, version/revision invalidation, and the `proof_census::consume_hir_fact` consumer. Initial tests are green; full gate and reconciliation follow in [the PE-1 plan](2026-12-24-120056-hir-fact-layer-pe1.md).
+- 2026-12-24T13:30:00+01:00 — PE-1 completed: sidecar fact layer with revision/value invalidation, alias/ownership/range/effects/loop domains, guarded consumer-registry/census use, and unit/census tests; quick+full gates pass (5668 passed, 24 skipped). See the [PE-1 plan](2026-12-24-120056-hir-fact-layer-pe1.md).

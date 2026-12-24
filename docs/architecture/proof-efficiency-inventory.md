@@ -928,6 +928,79 @@ the same revision, preserve standalone proof behavior").
 - No caches keyed by a variable name; no frozen layout read back as a
   decision input (type-facts R3).
 
+### 5.9 PE-1 first slice — implementation record (2026-12-24)
+
+The first revision-bound fact layer is in `src/hir/fact_layer.rs`, exposed as
+a sidecar through `FactView::layer()` and the typed query methods on
+`FactView`. `HirFacts`/`build_facts` remain unchanged so existing consumers
+do not inherit PE-1 fields in their equality projections.
+
+- **Revision and identity.** `RevisionId` is a schema-tagged BLAKE3 digest
+  of the HIR plus `FactContext { target, config, abi }`.
+  `FactKey` uses typed subjects only: `DefId`, `NodeId`, and
+  `ValueVersion { HirValueKey, generation }`; `FactId` pairs the key with the
+  revision, and `Display` is the stable token used by census records. A
+  context or revision change rejects a `FactId` from another view. Binding
+  keys are now indexed (`Let { statement, binding }`,
+  `PatternBinding { pattern, binding }`, plus `Global { declaration }`), so no
+  fact key is a bare identifier or type name.
+- **Records and provenance.** Every record carries `FactId`,
+  `FactStatus<T> = Proven(T) | Defeated(BTreeSet<DefeatTerm>) | Unknown`, and
+  `FactProvenance { producer, premises, revision, target, config, abi }`.
+  Defeats are typed terms (`UnknownCallAt`, `BranchJoin`, `LoopBoundWritten`,
+  `RevisionMismatch`, etc.) rather than free-form strings. All maps/sets are
+  `BTree*`; `HirFactLayer::stable_lines()` is the deterministic evidence
+  snapshot.
+- **Value generations.** Each parameter/let/foreach/pattern binding starts at
+  generation 0. A write allocates a new generation; conditional, match and
+  loop joins allocate a fresh unknown generation and record `BranchJoin` or
+  `LoopJoin` in the range domain. Old generations remain historical records
+  but fail `is_current`, and `status_of` reports a stale-value defeat.
+- **Domains landed.** `AliasStatus` is conservative (`Unique` only for a
+  fresh non-escaping producer, `MayAlias` for identifier copies/pointers,
+  `Unknown` otherwise). `AddrOf` marks the target generation escaped,
+  defeats its range with `AddressEscape`, and records a may-alias edge;
+  `AddrOf` of a non-local still poisons `may_escape`, and an unknown call
+  escapes identifier arguments because it may retain/mutate them; after
+  effect summaries settle, known-callee parameter writes, unknown writes and
+  `may_escape` project back onto caller arguments in a second value pass.
+  `OwnershipFact` records `Owned` only for fresh allocations and downgrades
+  on escape or an explicit compiler-inserted `ReleaseOwned` (which moves the
+  current generation to `Consumed`). `RangeFact` carries checked
+  literal/negate/add/sub/mul intervals only; `EffectSummary` records reads,
+  external writes, observable effects, may-escape, and unknown call sites,
+  with a deterministic call-graph fixed point. A `DefId` with an unknown call
+  has a `Defeated` purity query naming the call site. `LoopFact` bridges
+  `transition_graph` and `loop_shape` into a `DefId`-keyed fact with
+  counter/bound identities, direction, carried/written values, purity and
+  swan-song flags; unresolved counter/bound, a written bound, a non-canonical
+  exit, an unknown write, or an unknown call in a loop with a global bound
+  produces a defeated fact. These are producers only; PE-2/PE-3 still own
+  optimization consumers.
+- **Consumer registry.** `ConsumerRegistry` is revision-bound and registers
+  allowed `FactDomain`s per `ConsumerId`. `FactView::consume` records only a
+  current, proven fact for a registered consumer; stale, unregistered,
+  defeated and unknown facts never become `CONSUMED`. A caller can also record
+  an explicit `EmittedAnyway` obligation with a reason. The first verified
+  user is `proof_census::consume_hir_fact`: it writes schema-v1 `consumed`
+  records with the canonical `FactId` token, or `missing_fact` with the
+  defeated/stale reason. `BRIEV_HIR_AUDIT=1 BRIEV_HIR_FACT_AUDIT=1` drives
+  the guarded binary audit path; ordinary emission is unchanged.
+- **Evidence and limits.** Unit tests cover deterministic revision/context
+  rejection, write/version invalidation, branch joins, address escape,
+  unknown-call purity defeat, global read/write effects, loop bound-write
+  defeat, and registry refusal of stale/unregistered facts; the census test
+  pins the schema-v1 token path and the stale-fact `missing_fact` control.
+  Still absent by design: strong alias/disjointness claims, a full range or
+  ownership contract domain, target-specific width costs, and any optimizer
+  consumption. Those remain PE-2 through PE-9.
+- **Validation (2026-12-24).** `fact_layer` 10/10 and `proof_census` 10/10
+  unit tests, Python 104/104, quick gate pass (manifest
+  `target/gate-results/20261224T115454Z-c92bcf9e03ca/manifest.json`), full
+  gate 5668 passed / 24 skipped, conformance selection 1 passed. The guarded
+  audit on a bounded-node fixture reported 219 consumed facts (1 loop fact,
+  218 effect summaries) with zero missing facts; see the [PE-1 plan](../plans/2026-12-24-120056-hir-fact-layer-pe1.md).
+
 ---
 
 ## 6. The proof-deficit census (how the worklist is derived)
