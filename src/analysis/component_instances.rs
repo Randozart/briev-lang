@@ -162,13 +162,16 @@ pub fn expand_component_instances(
             .map_err(|message| component_error(fragment_source, fragment.span, message))?;
         let mount_count = count_component_mounts(view_html, component, &render_blocks);
         let mut per_mount: Vec<MountSpec> = Vec::with_capacity(mount_count);
-        // for_each (not a `for`) keeps expand single-level for Praetor.
-        (0..mount_count).for_each(|i| {
-            let (spec, slot_types) = build_pool_mount(items, obj, &refs, component, i);
-            pending_resets.push((format!("{}.{}", component, i), slot_types));
-            per_mount.push(spec);
-            plan.instances.push((component.clone(), i));
-        });
+        // try_for_each (not a `for`) keeps expand single-level for Praetor.
+        (0..mount_count)
+            .try_for_each(|i| -> Result<(), String> {
+                let (spec, slot_types) = build_pool_mount(items, obj, &refs, component, i)?;
+                pending_resets.push((format!("{}.{}", component, i), slot_types));
+                per_mount.push(spec);
+                plan.instances.push((component.clone(), i));
+                Ok(())
+            })
+            .map_err(|message| component_error(source, None, message))?;
         plan.mounts.insert(component.clone(), per_mount);
     }
     // 2026-08-12 (2b3 slice 3): trg-based resets for the HTML-side pool
@@ -318,7 +321,7 @@ fn build_plain_var_instance(
             None
         }
     };
-    let variant_txns = build_txn_variants(items, obj, var_name, refs, &qualifier);
+    let variant_txns = build_txn_variants(items, obj, component, var_name, refs, &qualifier)?;
     // The literal's field values seed the instance slots (Briev source).
     if let Some(literal) = literal {
         for (field, value) in literal {
@@ -421,7 +424,7 @@ fn build_pool_mount(
     refs: &FragmentRefs,
     component: &str,
     i: usize,
-) -> (MountSpec, HashMap<String, Type>) {
+) -> Result<(MountSpec, HashMap<String, Type>), String> {
     let prefix = format!("{}.{}", component, i);
     // Instance slots = the fragment's fields ∪ every slot a variant member
     // references — all typed by the obj (never `Type::int()` guessed). The
@@ -435,7 +438,7 @@ fn build_pool_mount(
             None
         }
     };
-    let variant_txns = build_txn_variants(items, obj, &i.to_string(), refs, &qualifier);
+    let variant_txns = build_txn_variants(items, obj, component, &i.to_string(), refs, &qualifier)?;
     let slot_types = slot_set
         .iter()
         .map(|f| {
@@ -459,7 +462,7 @@ fn build_pool_mount(
         fields,
         txn_variants: variant_txns,
     };
-    (spec, slot_types)
+    Ok((spec, slot_types))
 }
 
 /// Build a Briev-side instance's spec: slots + variants routed to the
@@ -482,7 +485,7 @@ fn build_instance_spec(
             None
         }
     };
-    let variant_txns = build_txn_variants(items, obj, var_name, refs, &qualifier);
+    let variant_txns = build_txn_variants(items, obj, component, var_name, refs, &qualifier)?;
     // The literal's field values seed the instance slots (Briev source — the
     // frontend invents nothing).
     if let Some(literal) = literal {
@@ -989,10 +992,11 @@ fn collect_txn_slots(txn: &Transaction, slots: &HashMap<String, Type>, out: &mut
 fn build_txn_variants(
     items: &mut Vec<TopLevel>,
     obj: &ObjInfo,
+    owner: &str,
     suffix: &str,
     refs: &FragmentRefs,
     qualifier: &dyn Fn(&str) -> Option<String>,
-) -> HashMap<String, String> {
+) -> Result<HashMap<String, String>, String> {
     let mut variants = HashMap::new();
     // Snapshot the members to variant-ize (those triggered by the fragment or
     // referencing the fragment's fields).
@@ -1006,6 +1010,11 @@ fn build_txn_variants(
     // snapshot so variant txns are appended to `items` in a stable order.
     // To undo: remove the sort (reintroduces per-process IR variance).
     members.sort_by(|a, b| a.0.cmp(&b.0));
+    // Validate every selected member before mutating `items`, so a rejected
+    // write never leaves a partially expanded component behind.
+    for (_, t) in &members {
+        validate_member_transaction_scope(owner, obj, t)?;
+    }
     for (name, mut t) in members {
         let variant_name = format!("{}_{}", name, suffix);
         // A mount changes slot addresses and the symbol, never the firing
@@ -1024,7 +1033,93 @@ fn build_txn_variants(
         items.push(TopLevel::Transaction(t));
         variants.insert(name, variant_name);
     }
-    variants
+    Ok(variants)
+}
+
+/// Enforce lexical state ownership for component member transactions. A member
+/// transaction belongs to its obj's slots; it may read surrounding globals,
+/// but writing any non-local identifier outside those slots would escape the
+/// per-mount scope once the transaction is specialized. Such a write is a
+/// compile error, never a silently shared global mutation.
+fn validate_member_transaction_scope(
+    owner: &str,
+    obj: &ObjInfo,
+    txn: &Transaction,
+) -> Result<(), String> {
+    let locals = crate::analysis::provenance::collect_local_names(&txn.body, &txn.parameters);
+    let mut assigned = HashSet::new();
+    collect_assigned_roots(&txn.body, &mut assigned);
+    let mut foreign: Vec<&str> = assigned
+        .iter()
+        .map(String::as_str)
+        .filter(|root| !locals.contains(*root) && !obj.slots.contains_key(*root))
+        .collect();
+    foreign.sort_unstable();
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    let mut slots: Vec<&str> = obj.slots.keys().map(String::as_str).collect();
+    slots.sort_unstable();
+    Err(format!(
+        "component '{}' member transaction '{}' writes state {} outside its component scope; \
+         member transactions may write only obj '{}' slots ({}); pass the value through a \
+         parameter or expose an owning controller instead",
+        owner,
+        txn.name,
+        foreign
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        owner,
+        slots
+            .iter()
+            .map(|name| format!("'{name}'"))
+            .collect::<Vec<_>>()
+            .join(", "),
+    ))
+}
+
+/// Collect the root identifiers of every state assignment a component member
+/// transaction performs, including guarded/block/loop/match/deferred bodies.
+fn collect_assigned_roots(stmts: &[Statement], out: &mut HashSet<String>) {
+    for stmt in stmts {
+        match stmt {
+            Statement::Assign(lhs, _) => {
+                if let Some(root) = assigned_lhs_root(lhs) {
+                    out.insert(root);
+                }
+            }
+            Statement::ArrowAssign {
+                target: Some(lhs), ..
+            } => {
+                if let Some(root) = assigned_lhs_root(lhs) {
+                    out.insert(root);
+                }
+            }
+            Statement::Guarded(_, body)
+            | Statement::Block(body)
+            | Statement::SyncBlock(body)
+            | Statement::Defer(body)
+            | Statement::Mutex(body)
+            | Statement::Foreach { body, .. } => collect_assigned_roots(body, out),
+            Statement::Match { arms, .. } => {
+                for arm in arms {
+                    collect_assigned_roots(&arm.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Resolve an assignment target to the state/root identifier it mutates.
+fn assigned_lhs_root(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Identifier(name) => Some(name.clone()),
+        Expr::Field(base, _) | Expr::Index(base, _) => assigned_lhs_root(base),
+        _ => None,
+    }
 }
 
 /// 2026-10-07 (member-txn-on-plain-obj-var): collect the call names in an
@@ -1707,6 +1802,37 @@ let router: Router = Router { path: "/" };
         );
         // The instance spec is registered (keyed by the var name).
         assert!(plan.instance_specs.contains_key("router"));
+    }
+
+    /// C5 component scope: a member transaction may read surrounding state,
+    /// but an assignment to a non-local, non-slot identifier escapes the
+    /// per-mount owner and would be duplicated by every mount variant. Reject
+    /// it before any variant is emitted.
+    #[test]
+    fn member_transaction_cannot_write_global_state() {
+        let src = r#"
+let shared: Int = 0;
+obj Counter {
+    count: Int;
+    txn set_shared(next: Int) [true][shared == next] {
+        shared = next;
+        term;
+    };
+};
+render Counter {
+    <button b-trigger:click="set_shared">go</button>
+};
+render Root {
+    <Counter />
+    <Counter />
+};
+"#;
+        let err = check(src).expect_err("member txn writing global state must fail");
+        assert!(err.contains("component 'Counter'"), "{err}");
+        assert!(err.contains("member transaction 'set_shared'"), "{err}");
+        assert!(err.contains("writes state 'shared'"), "{err}");
+        assert!(err.contains("outside its component scope"), "{err}");
+        assert!(err.contains("obj 'Counter' slots ('count')"), "{err}");
     }
 
     /// 2026-10-07 (member-txn-on-plain-obj-var): the consumed `let`'s

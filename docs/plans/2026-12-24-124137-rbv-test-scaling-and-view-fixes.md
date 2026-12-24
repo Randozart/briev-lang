@@ -235,7 +235,10 @@ Do not claim a full green run if a formerly hanging suite was only skipped. If a
 
 ## Results and evidence
 
-Record actual outcomes, affected contracts/docs, commits, before/after measurements, and evidence links as work completes. If a package changes the published language semantics, update the specification in the same commit series.
+- **C0–C4:** landed on `main` as the interpreter scaling fix, CSS-import support, `b-each` case/error fix, upgrade gate, aggregate regressions, and item-expression controls. Issue re-probes found #327/#331/#332/#333 and grouped string `match`/reactive `foreach` already fixed; closing regressions were added where still missing. Focused and browser evidence is recorded on the individual work-package commits.
+- **C5 first slice (2026-12-24):** design record added at `docs/architecture/scoped-reactive-state-decision-record.md`; SPEC §21.3 now records qualified ownership, component member write scope, module controller boundaries, bound-scope one-writer rules, and explicit persistence. Enforcement added in `src/analysis/component_instances.rs` rejects a component member transaction that assigns outside its obj slots before emitting variants. Tests added for independent mount bind routes, same-mount ambiguity, module-private state identities, and browser-isolated two-mount updates. Follow-ups remain: source-facing owner diagnostics, exported-controller uniqueness beyond bindings, and general module public-state write barriers.
+- **C5 follow-up slice (2026-12-24):** added source-facing bind-route owner labels (`module '<specifier>'::<original>` for compiler-private keys; component mount keys unchanged) through `pipeline::bind_route_label`, threaded resolver module metadata through codegen to `resolve_bind_routes` and the no-writer build diagnostic. Defined `export txn` as the explicit controller annotation and enforced at most one exported controller per non-exported module state at module resolution, independent of root `b-bind`; exported state remains an explicit shared cell. Added resolver controls, a bind-route diagnostic test, and an end-to-end no-`b-bind` controller-conflict build check. The general module public-state write barrier remains deliberately deferred as a breaking rule change.
+- **C2 dependency:** unchanged AssemBLOCK still must be validated through the upgrade gate once the separate integer-division proof migration and current PE changes are reconciled with a candidate release binary.
 
 ## Results and evidence (interim)
 
@@ -247,8 +250,17 @@ Record actual outcomes, affected contracts/docs, commits, before/after measureme
 - **Integration:** compiler `main` contains the merged work above. `cargo fmt --check`, imported-stylesheet, `b_each_`, `rbv_css_import`, and `rbv_camel_iterable_each` focused integration checks passed after merging.
 - **Remaining:** C4 permanent closing regressions; C5 scoped reactive state design/implementation; division-proof migration/promotion gate and full AssemBLOCK `tests/academy-store.bv` run under the promoted compiler.
 
+- **2026-12-24 — compiler promotion gate passed on migrated baseline.**
+  Candidate main `5716a55a1` (binary SHA-256 `35132d6e...e2b65b28`) passed the
+  complete upgrade gate against AssemBLOCK `2c4c7506` after the division-proof
+  migration: check 134.1 s, build 625.8 s, full Chromium smoke 442.9 s. The
+  gate default baseline now pins `2c4c7506`; this supersedes the earlier
+  blocked C2 promotion note.
+
 ## Change history
 
 - 2026-12-24T12:41:37+01:00 — Plan created before implementation.
 - 2026-12-24T12:41:37+01:00 — Expanded into ordered compiler work packages C0–C5 with baselines, guardrails, acceptance tests, dependencies, and rollback criteria.
 - 2026-12-24 — Recorded interim results for C0–C4, CSS prerequisite, integration verification, and remaining C5/proof-migration work.
+- 2026-12-24T16:24:00+01:00 — Recorded C0–C4 landing/re-probe outcomes and C5 first-slice design/enforcement status.
+- 2026-12-24 — Recorded C5 controller-uniqueness and owner-aware diagnostic follow-up implementation and tests.

@@ -161,8 +161,10 @@ conjunction cannot leave stale visibility when its second field changes.
 Inside a `b-each` row, item expressions use the same bounded grammar rooted at
 the current item (`row`, `row.field`, literals); string-literal comparisons,
 leading negation and conjunctions are evaluated without JavaScript `eval` by
-the generated item evaluator. Global state references remain outside that
-item evaluator until component-scoped state is available.
+the generated item evaluator. The item evaluator intentionally stays
+item-field-only: component mounts are rewritten to qualified state keys and
+resolved through the ordinary binding table before rendering, while an item
+expression cannot reach surrounding global state.
 
 The key property: **no JS runs unless a transaction actually commits.** Briev's convergence semantics guarantee that if the pre-condition is false, the transaction body does not execute and `__web_flush_state` is never called. Zero overhead in the idle state.
 

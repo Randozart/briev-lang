@@ -1055,7 +1055,9 @@ Ordinary imports are private to the importing module.
 export import { PublicName } from "./internal.bv";
 ```
 
-`export import` is the only re-export form.
+`export import` is the only re-export form. `export txn` is the explicit module
+controller annotation; see §21.3 for the per-private-state controller
+uniqueness rule.
 
 ### 7.4 Import graph
 
@@ -5720,6 +5722,30 @@ Every instance is created at compile time as a fixed pool of dotted state
 fields; each mount owns its own copy of the fields its fragment references,
 plus per-mount variants of the member transactions that write them —
 incrementing one counter does not move another.
+
+**State ownership and writer scope.** The expanded qualified symbol is the
+binding key: `count` in the root scope, `c1.count` for a Briev-side instance,
+and `Counter.0.count`/`Counter.1.count` for HTML-side mounts. A component
+member transaction may write only locals/parameters and its owning `obj`'s
+slots; assigning to surrounding global state is a compile error because every
+mount variant would otherwise duplicate that write outside its scope. A
+`b-bind:value` binding must resolve to exactly one non-reset transaction whose
+write set contains its qualified key; synthetic `__reset_*` lifecycle
+transactions are excluded from that uniqueness count.
+
+Module imports are the module boundary. An unselected dependency's state
+receives a deterministic module-private identity and cannot be named or written
+by the importer; exported transactions act as controllers over that private
+state. An `export txn` is the explicit controller annotation: a module may
+declare at most one exported controller transaction for each of its
+non-exported states, checked at module resolution even when no root
+`b-bind:value` exists. Exporting the state itself (`export let`) makes it an
+explicit shared cell instead, governed by the one-writer rule when bound.
+Selecting a state declaration for import makes it an explicit shared
+cell whose qualified scope must still have one writer when it is bound. If a
+feature needs private UI state, export an `obj` + `render` component and mount
+it. Persistence is explicit application state, never implicit component
+retention.
 
 `b-when` unmounting a subtree releases the component instances inside it: the
 shim fires each instance's **reset txn** (`__reset_c1`, `__reset_Counter_0`),

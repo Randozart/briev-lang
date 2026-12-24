@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-DEFAULT_ASSEMBLOCK_REF = "75fcd13208d83b306ee6d83f2954423bf092cb2b"
+DEFAULT_ASSEMBLOCK_REF = "2c4c7506cf56ab99f8e277ca423117a07e832aec"
 SMOKE_COMPLETION = "Passed portrait editor and shipment.bad on AArch64 and RV64"
 
 REQUIRED_TOOLS = (

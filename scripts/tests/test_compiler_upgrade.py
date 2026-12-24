@@ -149,6 +149,12 @@ class CompilerUpgradeGateTests(unittest.TestCase):
         )
         self.assertEqual(status.strip(), "?? local-only.txt")
 
+    def test_default_baseline_is_the_migrated_assemblock_commit(self):
+        self.assertEqual(
+            gate.DEFAULT_ASSEMBLOCK_REF,
+            "2c4c7506cf56ab99f8e277ca423117a07e832aec",
+        )
+
     def test_candidate_check_failure_is_a_failed_gate(self):
         self.harness.env["FAKE_CHECK_RC"] = "7"
         result = self.run_gate()
