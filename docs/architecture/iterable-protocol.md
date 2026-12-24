@@ -222,6 +222,10 @@ Implementation notes:
 - `signal_type_for` classifies `Applied` vs `Vector` fields structurally so
   the materializer knows whether the iteration ops exist at all; a
   non-iterable `b-each` iterable is a compile error, never a skipped render.
+- The `b-each:` directive name is matched ASCII-case-insensitively, but the
+  item name and iterable identifier are user symbols and retain source case.
+  An unresolved identifier or a type the web materializer cannot iterate is a
+  compile error naming the `b-each:<item>="<iterable>"` directive.
 
 ## 10a. Local collection construction
 
