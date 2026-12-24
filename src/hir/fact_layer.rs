@@ -337,7 +337,7 @@ pub struct FactConsumption {
     pub outcome: ConsumerOutcome,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConsumerRegistry {
     pub revision: RevisionId,
     allowed: BTreeMap<ConsumerId, BTreeSet<FactDomain>>,
@@ -454,6 +454,20 @@ impl HirFactLayer {
 
     pub fn effects_for_callable(&self, callable: DefId) -> FactStatus<&FactRecord<EffectSummary>> {
         query_record(self.effects.get(&FactKey::Effects { callable }))
+    }
+
+    /// Consumer-facing status query keyed by the stable callable identity.
+    /// Callers obtain the `DefId` from the final HIR; names are never fact
+    /// keys.
+    pub fn effect_summary_for_callable(&self, callable: DefId) -> FactStatus<&EffectSummary> {
+        match self.effects_for_callable(callable) {
+            FactStatus::Proven(record) => match record.value() {
+                Some(summary) => FactStatus::Proven(summary),
+                None => FactStatus::Unknown,
+            },
+            FactStatus::Defeated(terms) => FactStatus::Defeated(terms),
+            FactStatus::Unknown => FactStatus::Unknown,
+        }
     }
 
     pub fn effects_for_call(&self, call: NodeId) -> FactStatus<&FactRecord<EffectSummary>> {
@@ -654,13 +668,30 @@ fn push_stable_line<T>(lines: &mut Vec<String>, record: &FactRecord<T>) {
 }
 
 pub fn build_fact_layer(program: &HirProgram, context: FactContext) -> HirFactLayer {
+    build_fact_layer_with_universe(program, context, None)
+}
+
+/// Build the revision-bound fact layer with the same resolved type universe
+/// the backend emits against.  The universe is evidence only: when it is
+/// absent (detached projections and untyped audits), the default seeded
+/// primordial universe proves bootstrap types and leaves every user-defined
+/// type conservative rather than guessing whether an operation lowered to a
+/// runtime helper.
+pub fn build_fact_layer_with_universe(
+    program: &HirProgram,
+    context: FactContext,
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) -> HirFactLayer {
     let revision = revision_id(program, &context);
     let mut layer = HirFactLayer {
         revision,
         context: context.clone(),
         ..HirFactLayer::default()
     };
-    build_value_and_effect_domains(program, &mut layer);
+    let default_universe = universe
+        .is_none()
+        .then(crate::type_universe::TypeUniverse::new);
+    build_value_and_effect_domains(program, &mut layer, universe.or(default_universe.as_ref()));
     build_loop_domain(program, &mut layer);
     layer
 }
@@ -773,9 +804,27 @@ impl AnalysisState {
     }
 }
 
-struct Analyzer<'a, 'b> {
+struct EffectSemantics<'a> {
     globals: &'a BTreeMap<String, NodeId>,
     callables_by_name: &'a BTreeMap<String, Vec<DefId>>,
+    /// Atomic field identities come from declared type metadata, never from
+    /// a built-in type name. Kept as (owner, field) pairs; an untyped
+    /// receiver falls back to the field name and therefore over-defeats.
+    atomic_fields: &'a BTreeSet<(String, String)>,
+    /// Call spellings that the backend lowers without a direct user-call
+    /// target: constructors, enum variants, foreign bindings, and opaque
+    /// asm/bad functions.  A same-named top-level defn must not be mistaken
+    /// for the actual callee.
+    opaque_call_names: &'a BTreeSet<String>,
+    /// Types whose `op Count`/`op At` surface can inline a user-defined
+    /// method under `Index`/`Foreach`.  Their lowered reads/writes are not
+    /// represented as HIR calls, so consumers must stay conservative.
+    user_tier2_types: &'a BTreeSet<String>,
+    universe: Option<&'a crate::type_universe::TypeUniverse>,
+}
+
+struct Analyzer<'a, 'b> {
+    semantics: &'a EffectSemantics<'a>,
     layer: &'b mut HirFactLayer,
     callable: Option<DefId>,
     effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
@@ -784,15 +833,13 @@ struct Analyzer<'a, 'b> {
 
 impl<'a, 'b> Analyzer<'a, 'b> {
     fn new(
-        globals: &'a BTreeMap<String, NodeId>,
-        callables_by_name: &'a BTreeMap<String, Vec<DefId>>,
+        semantics: &'a EffectSemantics<'a>,
         layer: &'b mut HirFactLayer,
         callable: Option<DefId>,
         effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
     ) -> Self {
         Self {
-            globals,
-            callables_by_name,
+            semantics,
             layer,
             callable,
             effects,
@@ -1159,11 +1206,62 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         }
     }
 
+    fn visit_callable_contract(&mut self, contract: Option<&super::program::HirContract>) {
+        let Some(contract) = contract else {
+            return;
+        };
+        self.visit_expr(&contract.pre);
+        self.visit_expr(&contract.post);
+        if let Some(watchdog) = &contract.watchdog {
+            self.visit_expr(&watchdog.condition);
+            if let Some(fallback) = &watchdog.fallback {
+                self.visit_expr(fallback);
+            }
+        }
+    }
+
+    fn atomic_field_access(&self, receiver: &HirExpr, field: &str) -> bool {
+        let owner = receiver.ty.as_ref().and_then(|ty| match ty {
+            crate::ast::Type::Custom(name) | crate::ast::Type::Applied(name, _) => {
+                Some(name.as_str())
+            }
+            _ => None,
+        });
+        match owner {
+            Some(owner) => self
+                .semantics
+                .atomic_fields
+                .contains(&(owner.to_string(), field.to_string())),
+            None => self
+                .semantics
+                .atomic_fields
+                .iter()
+                .any(|(_, name)| name == field),
+        }
+    }
+
+    fn mark_observable_unknown(&mut self, site: NodeId) {
+        self.state.effect.observable = true;
+        self.state.effect.unknown_effect_sites.insert(site);
+    }
+
     fn visit_stmt(&mut self, stmt: &HirStmt) {
         match &stmt.kind {
             HirStmtKind::Let {
-                name, names, expr, ..
-            } => self.visit_let_stmt(stmt.id, name, names, expr.as_ref()),
+                name,
+                names,
+                expr,
+                modifiers,
+                ..
+            } => {
+                if modifiers
+                    .iter()
+                    .any(|m| matches!(m.name.as_str(), "vol" | "atomic"))
+                {
+                    self.mark_observable_unknown(stmt.id);
+                }
+                self.visit_let_stmt(stmt.id, name, names, expr.as_ref())
+            }
             HirStmtKind::Assign(lhs, rhs) => self.visit_assign_stmt(lhs, rhs),
             HirStmtKind::ArrowAssign { target, value, .. } => {
                 self.visit_arrow_assign(target.as_ref(), value);
@@ -1177,7 +1275,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             }
             HirStmtKind::Wait(expr) => {
                 self.visit_expr(expr);
-                self.state.effect.observable = true;
+                self.mark_observable_unknown(stmt.id);
             }
             HirStmtKind::Guarded(condition, body) => {
                 self.visit_guarded_stmt(condition, body);
@@ -1186,7 +1284,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 self.visit_scoped_stmts(body);
             }
             HirStmtKind::Mutex(body) => {
-                self.state.effect.observable = true;
+                self.mark_observable_unknown(stmt.id);
                 self.visit_branch_body(|analyzer| analyzer.visit_stmts(body), false);
             }
             HirStmtKind::Defer(body) => {
@@ -1202,15 +1300,17 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             }
             HirStmtKind::Trap
             | HirStmtKind::Halt
-            | HirStmtKind::Rollback(_)
-            | HirStmtKind::Yield
-            | HirStmtKind::FreeHint(_)
             | HirStmtKind::KeepHint(_)
             | HirStmtKind::MetadataAssignment(_, _) => {
                 self.state.effect.observable = true;
             }
+            HirStmtKind::Rollback(_) | HirStmtKind::Yield | HirStmtKind::FreeHint(_) => {
+                // Scheduler/allocator boundaries: no straight-line state fact
+                // survives them.
+                self.mark_observable_unknown(stmt.id);
+            }
             HirStmtKind::ReleaseOwned { name, .. } => {
-                self.state.effect.observable = true;
+                self.mark_observable_unknown(stmt.id);
                 self.invalidate_released_binding(name);
             }
             HirStmtKind::Break => {}
@@ -1218,17 +1318,16 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 self.visit_insert_stmt(stmt.id, name, expr, "hir.value.letinsert.v1");
             }
             HirStmtKind::TempTransfer { name, expr, .. } => {
+                // The trailing releases are emitted frees.
+                self.mark_observable_unknown(stmt.id);
                 self.visit_insert_stmt(stmt.id, name, expr, "hir.value.temptransfer.v1");
             }
             HirStmtKind::Open(instance, value) => self.visit_open_stmt(instance, value),
             HirStmtKind::TrgBinding { instance, .. } => {
                 self.visit_expr(instance);
-                self.state.effect.observable = true;
+                self.mark_observable_unknown(stmt.id);
             }
-            HirStmtKind::InlineAsm { .. } => {
-                self.state.effect.unknown_effect_sites.insert(stmt.id);
-                self.state.effect.observable = true;
-            }
+            HirStmtKind::InlineAsm { .. } => self.mark_observable_unknown(stmt.id),
             HirStmtKind::InlineDefn(_) | HirStmtKind::Other(_) => {
                 self.state.effect.unknown_effect_sites.insert(stmt.id);
             }
@@ -1276,6 +1375,9 @@ impl<'a, 'b> Analyzer<'a, 'b> {
 
     fn visit_arrow_assign(&mut self, target: Option<&HirExpr>, value: &HirExpr) {
         let info = self.visit_expr(value);
+        // `<-`/`~<-` can lower to a collection operator method (`op InsertAt`,
+        // `op ExtractFrom`) whose body is not a HIR call edge.
+        self.state.effect.unknown_effect_sites.insert(value.id);
         if let Some(target) = target {
             self.visit_lvalue_reads(target);
             self.assign_to(target, info);
@@ -1301,6 +1403,18 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         body: &[HirStmt],
     ) {
         self.visit_expr(list);
+        let is_range = matches!(list.kind, HirExprKind::Range { .. });
+        let lowered_ops = !is_range
+            && (type_may_be_protocol(self.semantics.universe, list.ty.as_ref(), "String")
+                || list.ty.is_none()
+                || list
+                    .ty
+                    .as_ref()
+                    .and_then(nominal_type_name)
+                    .is_some_and(|name| self.semantics.user_tier2_types.contains(name)));
+        if lowered_ops {
+            self.state.effect.unknown_effect_sites.insert(statement);
+        }
         let snapshot = self.state.current.clone();
         self.state.push_scope();
         let key = HirValueKey::ForeachItem { statement };
@@ -1353,7 +1467,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn visit_open_stmt(&mut self, instance: &HirExpr, value: &HirExpr) {
         self.visit_expr(instance);
         self.visit_expr(value);
-        self.state.effect.observable = true;
+        self.mark_observable_unknown(instance.id);
     }
 
     fn visit_match_arms(&mut self, arms: &[(&[HirPattern], &[HirStmt])]) {
@@ -1467,7 +1581,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             }
             return;
         }
-        if let Some(declaration) = self.globals.get(name).copied() {
+        if let Some(declaration) = self.semantics.globals.get(name).copied() {
             self.state
                 .effect
                 .writes
@@ -1481,17 +1595,24 @@ impl<'a, 'b> Analyzer<'a, 'b> {
 
     fn visit_expr(&mut self, expr: &HirExpr) -> ExprInfo {
         match &expr.kind {
-            HirExprKind::Literal(literal) => literal_info(literal),
+            HirExprKind::Literal(literal) => {
+                if matches!(literal, HirLiteral::BeginProgram) {
+                    // Reads the reactor's per-node begin flag global, which is
+                    // outside the function's parameter arguments.
+                    self.state.effect.unknown_effect_sites.insert(expr.id);
+                }
+                literal_info(literal)
+            }
             HirExprKind::Identifier(name) => self.visit_identifier(expr.id, name),
             HirExprKind::Call { callee, args, .. } => self.visit_call_expr(expr.id, callee, args),
             HirExprKind::Binary { op, left, right } => self.visit_binary_expr(*op, left, right),
             HirExprKind::Unary { op, inner } => self.visit_unary_expr(*op, inner),
-            HirExprKind::Field { receiver, .. }
-            | HirExprKind::Cast {
-                inner: receiver, ..
+            HirExprKind::Field { receiver, name } => self.visit_field_expr(expr.id, receiver, name),
+            HirExprKind::Cast { inner, via, .. } => self.visit_cast_expr(expr.id, inner, via),
+            HirExprKind::Reflect { receiver, name, .. } => {
+                self.visit_reflect_expr(expr.id, receiver, name)
             }
-            | HirExprKind::Reflect { receiver, .. }
-            | HirExprKind::Deref(receiver)
+            HirExprKind::Deref(receiver)
             | HirExprKind::IsType {
                 inner: receiver, ..
             } => {
@@ -1501,24 +1622,18 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             HirExprKind::MethodCall { receiver, args, .. } => {
                 self.visit_method_call(expr.id, receiver, args)
             }
-            HirExprKind::Index(base, index) => {
-                self.visit_expr(base);
-                self.visit_expr(index);
-                ExprInfo::unknown()
-            }
+            HirExprKind::Index(base, index) => self.visit_index_expr(expr.id, base, index),
             HirExprKind::Wildcard | HirExprKind::UnitLiteral { .. } => ExprInfo::unknown(),
             HirExprKind::Slice {
                 array,
                 start,
                 end,
                 stride,
-            } => {
-                self.visit_expr(array);
-                for part in [start, end, stride].into_iter().flatten() {
-                    self.visit_expr(part);
-                }
-                ExprInfo::unknown()
-            }
+            } => self.visit_slice_expr(
+                expr.id,
+                array,
+                [start.as_deref(), end.as_deref(), stride.as_deref()],
+            ),
             HirExprKind::Range { start, end, .. } => {
                 self.visit_expr(start);
                 self.visit_expr(end);
@@ -1533,16 +1648,19 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             HirExprKind::Lambda { .. } | HirExprKind::Other(_) => self.visit_opaque_expr(expr.id),
             HirExprKind::AddrOf(inner) => self.visit_addr_of_expr(inner),
             HirExprKind::Consume(inner) => self.visit_consume_expr(inner, false),
-            HirExprKind::Await(inner) => self.visit_consume_expr(inner, true),
-            HirExprKind::Tuple(items) | HirExprKind::List(items) => self.visit_sequence_expr(items),
+            HirExprKind::Await(inner) => {
+                let info = self.visit_consume_expr(inner, true);
+                self.state.effect.unknown_effect_sites.insert(expr.id);
+                info
+            }
+            HirExprKind::Tuple(items) | HirExprKind::List(items) => {
+                self.visit_sequence_alloc_expr(expr.id, items)
+            }
             HirExprKind::PluginIntercept { args, .. } => {
                 self.visit_unknown_call_expr(expr.id, args)
             }
             HirExprKind::StructLiteral { fields, specs, .. } => {
-                for (_, value) in fields.iter().chain(specs.iter()) {
-                    self.visit_expr(value);
-                }
-                ExprInfo::fresh(None)
+                self.visit_struct_literal_expr(expr.id, fields, specs)
             }
             HirExprKind::Match { scrutinee, arms } => self.visit_match_expr(scrutinee, arms),
             HirExprKind::Block(stmts) => {
@@ -1558,6 +1676,106 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             }
             HirExprKind::Exists(_) | HirExprKind::FormattingAnnotation(_) => ExprInfo::unknown(),
         }
+    }
+
+    fn visit_field_expr(&mut self, expr_id: NodeId, receiver: &HirExpr, name: &str) -> ExprInfo {
+        if self.atomic_field_access(receiver, name) {
+            self.mark_observable_unknown(expr_id);
+        }
+        // A field on an untyped receiver (for example an MMIO device name
+        // that is not a HIR value binding) can lower to a volatile hardware
+        // access; never claim it as an ordinary struct load.
+        if receiver.ty.is_none() {
+            self.state.effect.unknown_effect_sites.insert(expr_id);
+        }
+        self.visit_expr(receiver);
+        ExprInfo::unknown()
+    }
+
+    fn visit_cast_expr(
+        &mut self,
+        expr_id: NodeId,
+        inner: &HirExpr,
+        via: &Option<Vec<crate::casting::graph::CastStep>>,
+    ) -> ExprInfo {
+        self.visit_expr(inner);
+        if cast_may_call(via) {
+            self.state.effect.unknown_effect_sites.insert(expr_id);
+        }
+        ExprInfo::unknown()
+    }
+
+    fn visit_reflect_expr(&mut self, expr_id: NodeId, receiver: &HirExpr, name: &str) -> ExprInfo {
+        if name == "Ptr" {
+            return self.visit_addr_of_expr(receiver);
+        }
+        self.visit_expr(receiver);
+        let compile_time_only = matches!(
+            name,
+            "Size" | "Bytes" | "Alignment" | "StorageClass" | "Length" | "Type" | "Element"
+        );
+        if !compile_time_only {
+            // `::Available` / `::Ready` call runtime probe helpers and any
+            // future target is not proven side-effect-free here.
+            self.mark_observable_unknown(expr_id);
+        }
+        ExprInfo::unknown()
+    }
+
+    fn visit_index_expr(&mut self, expr_id: NodeId, base: &HirExpr, index: &HirExpr) -> ExprInfo {
+        self.visit_expr(base);
+        self.visit_expr(index);
+        // A Tier-2 collection index inlines its user `op At` body. The body
+        // is not a HIR call edge, so an untyped receiver or a user-operator
+        // collection defeats the summary.
+        let unknown_tier2 = base.ty.is_none()
+            || base
+                .ty
+                .as_ref()
+                .and_then(nominal_type_name)
+                .is_some_and(|name| self.semantics.user_tier2_types.contains(name));
+        if unknown_tier2 {
+            self.state.effect.unknown_effect_sites.insert(expr_id);
+        }
+        ExprInfo::unknown()
+    }
+
+    fn visit_slice_expr(
+        &mut self,
+        expr_id: NodeId,
+        array: &HirExpr,
+        parts: [Option<&HirExpr>; 3],
+    ) -> ExprInfo {
+        self.visit_expr(array);
+        for part in parts.into_iter().flatten() {
+            self.visit_expr(part);
+        }
+        // Slicing a String or dynamic collection lowers to a runtime
+        // gather/allocate helper, not a pure register transform.
+        self.state.effect.unknown_effect_sites.insert(expr_id);
+        ExprInfo::unknown()
+    }
+
+    fn visit_sequence_alloc_expr(&mut self, expr_id: NodeId, items: &[HirExpr]) -> ExprInfo {
+        // Tuple/list materialization can allocate heap storage or write
+        // through a hidden sret destination; it is not a pure register tuple
+        // in the emitted ABI.
+        let info = self.visit_sequence_expr(items);
+        self.state.effect.unknown_effect_sites.insert(expr_id);
+        info
+    }
+
+    fn visit_struct_literal_expr(
+        &mut self,
+        expr_id: NodeId,
+        fields: &[(String, HirExpr)],
+        specs: &[(String, HirExpr)],
+    ) -> ExprInfo {
+        for (_, value) in fields.iter().chain(specs.iter()) {
+            self.visit_expr(value);
+        }
+        self.state.effect.unknown_effect_sites.insert(expr_id);
+        ExprInfo::fresh(None)
     }
 
     fn visit_identifier(&mut self, node: NodeId, name: &str) -> ExprInfo {
@@ -1580,7 +1798,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
                 };
             }
         }
-        if let Some(declaration) = self.globals.get(name).copied() {
+        if let Some(declaration) = self.semantics.globals.get(name).copied() {
             self.state
                 .effect
                 .reads
@@ -1640,6 +1858,17 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     fn visit_binary_expr(&mut self, op: BinaryOpKind, left: &HirExpr, right: &HirExpr) -> ExprInfo {
         let left_info = self.visit_expr(left);
         let right_info = self.visit_expr(right);
+        if binary_may_call(
+            op,
+            left.ty.as_ref(),
+            right.ty.as_ref(),
+            self.semantics.universe,
+        ) {
+            // String concat/equality/bitwise ops and unresolved generic
+            // arithmetic lower to runtime helpers (allocation or calls) that
+            // are not HIR call edges.
+            self.state.effect.unknown_effect_sites.insert(left.id);
+        }
         let range = match op {
             BinaryOpKind::Add => interval_add(left_info.range, right_info.range),
             BinaryOpKind::Sub => interval_sub(left_info.range, right_info.range),
@@ -1654,6 +1883,11 @@ impl<'a, 'b> Analyzer<'a, 'b> {
 
     fn visit_unary_expr(&mut self, op: UnaryOpKind, inner: &HirExpr) -> ExprInfo {
         let inner_info = self.visit_expr(inner);
+        if matches!(op, UnaryOpKind::BitNot)
+            && type_may_be_protocol(self.semantics.universe, inner.ty.as_ref(), "String")
+        {
+            self.state.effect.unknown_effect_sites.insert(inner.id);
+        }
         let range = match op {
             UnaryOpKind::Neg => inner_info.range.and_then(interval_neg),
             _ => None,
@@ -1830,12 +2064,21 @@ impl<'a, 'b> Analyzer<'a, 'b> {
     }
 
     fn resolve_call(&mut self, call: NodeId, callee: &str) {
-        if let Some(callables) = self.callables_by_name.get(callee) {
-            if callables.len() == 1 {
-                let target = callables[0];
-                self.layer.calls.insert(call, CallTarget::Callable(target));
-                self.state.effect.callees.insert(target);
-                return;
+        // Only an unshadowed spelling that the backend will lower as a
+        // direct user call may inherit one callee summary.  Intrinsics,
+        // constructors, foreign/asm names and local/param/global values are
+        // resolved by other emission paths and stay opaque.
+        let shadowed =
+            self.state.lookup(callee).is_some() || self.semantics.globals.contains_key(callee);
+        let opaque = callee.ends_with('#') || self.semantics.opaque_call_names.contains(callee);
+        if !shadowed && !opaque {
+            if let Some(callables) = self.semantics.callables_by_name.get(callee) {
+                if callables.len() == 1 {
+                    let target = callables[0];
+                    self.layer.calls.insert(call, CallTarget::Callable(target));
+                    self.state.effect.callees.insert(target);
+                    return;
+                }
             }
         }
         self.layer.calls.insert(call, CallTarget::Unknown);
@@ -1917,9 +2160,129 @@ fn top_callables_by_name(program: &HirProgram) -> BTreeMap<String, Vec<DefId>> {
     callables_by_name
 }
 
-fn build_value_and_effect_domains(program: &HirProgram, layer: &mut HirFactLayer) {
+fn opaque_call_names(program: &HirProgram) -> BTreeSet<String> {
+    use super::program::{HirEnumVariant, HirTypeDefKind};
+    let mut names = BTreeSet::new();
+    for foreign in &program.foreign {
+        names.insert(foreign.name.clone());
+    }
+    for name in &program.always_stateful {
+        names.insert(name.clone());
+    }
+    for ty in &program.type_defs {
+        match &ty.kind {
+            HirTypeDefKind::Enum { variants } => {
+                for variant in variants {
+                    let name = match variant {
+                        HirEnumVariant::Unit(n)
+                        | HirEnumVariant::Tuple(n, _)
+                        | HirEnumVariant::Struct(n, _) => n,
+                    };
+                    names.insert(name.clone());
+                }
+            }
+            HirTypeDefKind::Object { .. } | HirTypeDefKind::Struct { .. } => {
+                names.insert(ty.name.clone());
+            }
+        }
+    }
+    names
+}
+
+fn user_tier2_type_names(program: &HirProgram) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for ty in &program.type_defs {
+        let has_count = ty.op_bindings.iter().any(|op| op == "Count");
+        let has_at = ty.op_bindings.iter().any(|op| op == "At");
+        if has_count && has_at && (ty.has_user_operators || !ty.is_coll) {
+            names.insert(ty.name.clone());
+        }
+    }
+    names
+}
+
+fn nominal_type_name(ty: &crate::ast::Type) -> Option<&str> {
+    match ty {
+        crate::ast::Type::Custom(name)
+        | crate::ast::Type::Applied(name, _)
+        | crate::ast::Type::Generic(name, _) => Some(name),
+        _ => None,
+    }
+}
+
+fn type_is_protocol(
+    universe: Option<&crate::type_universe::TypeUniverse>,
+    ty: Option<&crate::ast::Type>,
+    protocol: &str,
+) -> Option<bool> {
+    let universe = universe?;
+    let ty = ty?;
+    let category = crate::type_universe::protocol_category(universe, ty)?;
+    Some(category == protocol)
+}
+
+fn type_may_be_protocol(
+    universe: Option<&crate::type_universe::TypeUniverse>,
+    ty: Option<&crate::ast::Type>,
+    protocol: &str,
+) -> bool {
+    match type_is_protocol(universe, ty, protocol) {
+        Some(member) => member,
+        None => true,
+    }
+}
+
+fn lane_may_call(lane: &crate::casting::graph::LaneKind) -> bool {
+    use crate::casting::graph::LaneKind;
+    match lane {
+        LaneKind::ExtCall(_) | LaneKind::ExtCallDyn(_) | LaneKind::CastFromBitCallback => true,
+        LaneKind::Chain(left, right) => lane_may_call(left) || lane_may_call(right),
+        _ => false,
+    }
+}
+
+fn cast_may_call(via: &Option<Vec<crate::casting::graph::CastStep>>) -> bool {
+    // An unresolved route can still lower to a runtime helper in the
+    // emitter; only a resolved, purely instructional route is trusted.
+    match via {
+        None => true,
+        Some(steps) => steps.iter().any(|step| lane_may_call(&step.lane)),
+    }
+}
+
+fn binary_may_call(
+    op: BinaryOpKind,
+    left: Option<&crate::ast::Type>,
+    right: Option<&crate::ast::Type>,
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) -> bool {
+    if matches!(op, BinaryOpKind::Concat) {
+        return true;
+    }
+    if !matches!(
+        op,
+        BinaryOpKind::Add
+            | BinaryOpKind::Eq
+            | BinaryOpKind::Neq
+            | BinaryOpKind::BitAnd
+            | BinaryOpKind::BitOr
+            | BinaryOpKind::BitXor
+    ) {
+        return false;
+    }
+    type_may_be_protocol(universe, left, "String")
+        || type_may_be_protocol(universe, right, "String")
+}
+
+fn build_value_and_effect_domains(
+    program: &HirProgram,
+    layer: &mut HirFactLayer,
+    universe: Option<&crate::type_universe::TypeUniverse>,
+) {
     let globals = global_nodes(program);
     let callables_by_name = top_callables_by_name(program);
+    let opaque_call_names = opaque_call_names(program);
+    let user_tier2_types = user_tier2_type_names(program);
     // Phase 1: effect summaries. This pass needs only the call graph and
     // expression effects; its value facts are discarded with the scratch
     // layer so phase 2 can consume the settled summaries.
@@ -1928,11 +2291,20 @@ fn build_value_and_effect_domains(program: &HirProgram, layer: &mut HirFactLayer
         context: layer.context.clone(),
         ..HirFactLayer::default()
     };
-    let locals = collect_local_effects(program, &mut scratch, &globals, &callables_by_name);
+    let atomic_fields = atomic_field_pairs(program);
+    let semantics = EffectSemantics {
+        globals: &globals,
+        callables_by_name: &callables_by_name,
+        atomic_fields: &atomic_fields,
+        opaque_call_names: &opaque_call_names,
+        user_tier2_types: &user_tier2_types,
+        universe,
+    };
+    let locals = collect_local_effects(program, &mut scratch, &semantics);
     let summaries = propagate_effect_summaries(&locals);
     register_global_value_facts(program, layer);
     insert_effect_records(layer, &locals, &summaries);
-    collect_value_facts(program, layer, &globals, &callables_by_name, &summaries);
+    collect_value_facts(program, layer, &semantics, &summaries);
 }
 
 /// Global values are identities, but their mutations are represented by
@@ -1986,18 +2358,49 @@ fn register_global_value_facts(program: &HirProgram, layer: &mut HirFactLayer) {
     }
 }
 
+fn atomic_field_pairs(program: &HirProgram) -> BTreeSet<(String, String)> {
+    use crate::ast::PropertyValue;
+    let mut fields = BTreeSet::new();
+    for ty in &program.type_defs {
+        let Some(PropertyValue::List(entries)) = ty.metadata.get("atomic_fields") else {
+            continue;
+        };
+        for entry in entries {
+            let PropertyValue::String(raw) = entry else {
+                continue;
+            };
+            let name = raw.split_once(':').map_or(raw.as_str(), |(name, _)| name);
+            fields.insert((ty.name.clone(), name.to_string()));
+        }
+    }
+    fields
+}
+
 fn collect_local_effects(
     program: &HirProgram,
     layer: &mut HirFactLayer,
-    globals: &BTreeMap<String, NodeId>,
-    callables_by_name: &BTreeMap<String, Vec<DefId>>,
+    semantics: &EffectSemantics<'_>,
 ) -> BTreeMap<DefId, LocalEffect> {
     let mut locals = BTreeMap::new();
     for callable in &program.callables {
-        let mut analyzer =
-            Analyzer::new(globals, callables_by_name, layer, Some(callable.id), None);
+        let mut analyzer = Analyzer::new(semantics, layer, Some(callable.id), None);
         analyzer.state.push_scope();
         analyzer.bind_params(callable);
+        // `out` marks an externally observable callable even when its body
+        // has no HIR memory operation.  Its call sites must not be folded
+        // into a read-only or cache-preserving contract.
+        if callable.modifiers.iter().any(|m| m == "out") {
+            analyzer.state.effect.observable = true;
+            analyzer
+                .state
+                .effect
+                .unknown_effect_sites
+                .insert(callable.node);
+        }
+        // A contract is emitted code: the postcondition runs at bare-term
+        // sites in the callee and the precondition at call sites. Summarising
+        // them here keeps every consumer conservative.
+        analyzer.visit_callable_contract(callable.contract.as_ref());
         analyzer.visit_stmts(&callable.body.statements);
         analyzer.state.pop_scope();
         locals.insert(callable.id, analyzer.finish());
@@ -2008,18 +2411,11 @@ fn collect_local_effects(
 fn collect_value_facts(
     program: &HirProgram,
     layer: &mut HirFactLayer,
-    globals: &BTreeMap<String, NodeId>,
-    callables_by_name: &BTreeMap<String, Vec<DefId>>,
+    semantics: &EffectSemantics<'_>,
     summaries: &BTreeMap<DefId, EffectSummary>,
 ) {
     for callable in &program.callables {
-        let mut analyzer = Analyzer::new(
-            globals,
-            callables_by_name,
-            layer,
-            Some(callable.id),
-            Some(summaries),
-        );
+        let mut analyzer = Analyzer::new(semantics, layer, Some(callable.id), Some(summaries));
         analyzer.state.push_scope();
         analyzer.bind_params(callable);
         analyzer.visit_stmts(&callable.body.statements);
@@ -2456,7 +2852,11 @@ mod tests {
     }
 
     fn lower(src: &str) -> HirProgram {
-        lower_program(&parse(src))
+        let mut program = lower_program(&parse(src));
+        let universe = crate::type_universe::TypeUniverse::new();
+        let graph = crate::casting::graph::CastingGraph::new();
+        crate::hir::typing::annotate_types(&mut program, &universe, &graph);
+        program
     }
 
     fn callable_id(program: &HirProgram, name: &str) -> DefId {

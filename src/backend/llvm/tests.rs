@@ -16707,3 +16707,278 @@ node report [beginprogram][true] {
         "Float element assignment must not reinterpret the integer bits:\n{body}"
     );
 }
+
+fn emitted_defn_line<'a>(ir: &'a str, name: &str) -> &'a str {
+    ir.lines()
+        .find(|line| line.starts_with("define ") && line.contains(&format!("@{name}(")))
+        .unwrap_or_else(|| panic!("missing definition @{name}:\n{ir}"))
+}
+
+fn pe2_backend(items: &mut [TopLevel]) -> LlvmBackend {
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    crate::backend::register_types::register_typedefs(items, &mut universe, 64)
+        .expect("type registration failed");
+    LlvmBackend::new()
+        .with_type_universe(universe)
+        .with_force_emit_all(true)
+}
+
+/// PE-2 first consumer: a settled read-only effect summary selects the
+/// dedicated #16 memory(argmem: read) group; unsafe controls retain the
+/// legacy group.
+#[test]
+fn pe2_readonly_fact_selects_argmem_read_attribute() {
+    let src = r#"
+let g: Int = 0;
+defn pure_add(a: Int, b: Int) -> Int { term a + b; };
+defn writes_one(a: Int) -> Int { g = g + a; term a; };
+defn reads_one(a: Int) -> Int { term a + g; };
+defn calls_unknown(a: Int) -> Int { missing(a); term a; };
+defn reads_ptr(p: Ptr<Int>) -> Int { term Load#(p); };
+defn vol_reader() -> Int { vol let x: Int = g; term x; };
+defn post_reader() -> Int [g != 1][g == 0] { term 0; };
+struct Counter { atomic count: Int; other: Int; };
+defn atomic_reader(c: Counter) -> Int { term c.count; };
+node run [beginprogram][true] { g = 1; endprogram 0; };
+"#;
+    let mut items = parse_bv_source(src);
+    let mut backend = pe2_backend(&mut items);
+    let ir = backend.generate(&items, None);
+
+    let pure = emitted_defn_line(&ir, "pure_add");
+    assert!(
+        pure.contains("#16"),
+        "proven read-only defn must use memory(argmem: read): {pure}\n{ir}"
+    );
+    assert!(
+        ir.contains("attributes #16 = {") && ir.contains("memory(argmem: read)"),
+        "the dedicated read-only group must be declared:\n{ir}"
+    );
+    for name in [
+        "writes_one",
+        "reads_one",
+        "calls_unknown",
+        "vol_reader",
+        "post_reader",
+        "atomic_reader",
+    ] {
+        let line = emitted_defn_line(&ir, name);
+        assert!(
+            !line.contains("#16")
+                && (line.contains("#8") || line.contains("#13") || line.contains("#15")),
+            "unsafe control @{name} must keep the conservative pre-PE-2 group: {line}"
+        );
+    }
+    let raw = emitted_defn_line(&ir, "reads_ptr");
+    assert!(
+        !raw.contains("#16") && raw.contains("#13"),
+        "raw-memory defn must keep #13: {raw}"
+    );
+}
+
+/// PE-2 safety controls: operations whose lowering injects runtime calls
+/// (String equality, callable casts, tuple materialization, indirect calls)
+/// must never inherit memory(argmem: read), even when their HIR body looks
+/// read-only.
+#[test]
+fn pe2_hidden_lowering_effects_force_conservative_attr() {
+    let src = r#"
+let g: Int = 0;
+defn pure_add(a: Int, b: Int) -> Int { term a + b; };
+defn same(a: String, b: String) -> Bool { term a == b; };
+defn to_s(n: Int) -> String { term n as String; };
+defn pair(x: Int, y: Int) -> (Int, Int) { term (x, y); };
+defn f(x: Int) -> Int { term x; };
+defn call_with(f: Int -> Int, x: Int) -> Int { term f(x); };
+node run [beginprogram][true] { g = 1; endprogram 0; };
+"#;
+    let mut items = parse_bv_source(src);
+    let mut backend = pe2_backend(&mut items);
+    let ir = backend.generate(&items, None);
+
+    assert!(
+        emitted_defn_line(&ir, "pure_add").contains("#16"),
+        "the pure numeric control must still consume the fact:
+{ir}"
+    );
+    for name in ["same", "to_s", "pair", "call_with"] {
+        let line = emitted_defn_line(&ir, name);
+        assert!(
+            !line.contains("#16"),
+            "{name} has hidden lowering effects and must not claim argmem read: {line}"
+        );
+    }
+}
+
+/// PE-2 safety control for the second consumer: a callee whose summary is
+/// unknown (here a tuple allocation) clears the cached state load.
+#[test]
+fn pe2_state_load_reuse_clears_on_unmodeled_callee_effects() {
+    let src = r#"
+let b: Int = 0;
+defn alloc_pair() -> (Int, Int) { term (1, 2); };
+defn caller_alloc() -> Int {
+    let x: Int = b;
+    alloc_pair();
+    term x + b;
+};
+node run [beginprogram][true] {
+    b = 1;
+    endprogram caller_alloc();
+};
+"#;
+    let mut items = parse_bv_source(src);
+    let mut backend = pe2_backend(&mut items);
+    let ir = backend.generate(&items, None);
+    let body = emitted_definition_body(&ir, "caller_alloc");
+    let loads = body.matches(" = load i64, ptr ").count();
+    assert_eq!(
+        loads, 2,
+        "an unmodeled callee effect must clear the cached state load:
+{body}"
+    );
+}
+
+/// The liveness fixpoint re-enters `generate_with_analysis` with the same
+/// analysis. The final-HIR fact layer must be restored for every round, not
+/// moved out on round one.
+#[test]
+fn pe2_fact_layer_survives_liveness_fixpoint_rounds() {
+    let src = r#"
+defn pure_add(a: Int, b: Int) -> Int { term a + b; };
+defn str_to_int(s: String) -> Int { term 0; };
+export defn parse_one(s: String) -> Int {
+    let x: Int = s as Int;
+    term pure_add(x, 1);
+};
+"#;
+    let mut items = parse_bv_source(src);
+    let mut universe = crate::type_universe::TypeUniverse::new();
+    crate::backend::register_types::register_typedefs(&mut items, &mut universe, 64)
+        .expect("type registration failed");
+    let mut backend = LlvmBackend::new().with_type_universe(universe);
+    let ir = backend.generate(&items, None);
+
+    assert!(
+        ir.contains("define i64 @str_to_int("),
+        "fixture must exercise the liveness fixpoint re-entry:
+{ir}"
+    );
+    let pure = emitted_defn_line(&ir, "pure_add");
+    assert!(
+        pure.contains("#16"),
+        "the fact layer must survive the fixpoint round: {pure}
+{ir}"
+    );
+}
+
+fn emitted_definition_body<'a>(ir: &'a str, name: &str) -> &'a str {
+    let marker = format!("@{}(", name);
+    let start = ir
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing @{name}:\n{ir}"));
+    let start = ir[..start].rfind("define ").unwrap_or(start);
+    let end = ir[start..]
+        .find("\n}\n")
+        .map(|offset| start + offset)
+        .unwrap_or(ir.len());
+    &ir[start..end]
+}
+
+/// PE-2 second consumer: a state-field load survives a direct call exactly
+/// when the settled effect summary proves the callee cannot read, write or
+/// escape that field; same-field, read, unknown and pointer-escape controls
+/// all force a fresh load.
+#[test]
+fn pe2_state_load_reuse_consumes_direct_call_effect_summary() {
+    let src = r#"
+let a: Int = 0;
+let b: Int = 0;
+defn write_a() { a = 1; };
+defn write_b() { b = 1; };
+defn read_b() -> Int { term b; };
+defn caller_write_a() -> Int {
+    let x: Int = b;
+    write_a();
+    term x + b;
+};
+defn caller_write_b() -> Int {
+    let x: Int = b;
+    write_b();
+    term x + b;
+};
+defn caller_read_b() -> Int {
+    let x: Int = b;
+    read_b();
+    term x + b;
+};
+defn caller_unknown() -> Int {
+    let x: Int = b;
+    missing();
+    term x + b;
+};
+defn read_via_ptr(p: Ptr<Int>) -> Int { term p[0]; };
+defn caller_ptr() -> Int {
+    let x: Int = b;
+    let t: Int = read_via_ptr(&b);
+    term x + b + t;
+};
+defn caller_vol() -> Int {
+    let x: Int = b;
+    vol let y: Int = b;
+    term x + b + y;
+};
+defn branch_read(c: Bool) -> Int {
+    let y: Int = 0;
+    when c { y = b; };
+    term y + b;
+};
+node run [beginprogram][true] {
+    a = 1;
+    b = 1;
+    endprogram caller_write_a();
+};
+"#;
+    let mut items = parse_bv_source(src);
+    let mut backend = pe2_backend(&mut items);
+    let ir = backend.generate(&items, None);
+
+    let load_count = |name: &str| {
+        emitted_definition_body(&ir, name)
+            .lines()
+            .filter(|line| line.contains(" = load i64, ptr "))
+            .count()
+    };
+    assert_eq!(
+        load_count("caller_write_a"),
+        1,
+        "writing an unrelated field must preserve the b load:\n{}",
+        emitted_definition_body(&ir, "caller_write_a")
+    );
+    for (name, label) in [
+        ("caller_write_b", "same-field write"),
+        ("caller_read_b", "same-field read"),
+        ("caller_unknown", "unknown call"),
+        ("caller_ptr", "pointer argument escape"),
+    ] {
+        assert_eq!(
+            load_count(name),
+            2,
+            "{label} must force a fresh b load:\n{}",
+            emitted_definition_body(&ir, name)
+        );
+    }
+    let vol_body = emitted_definition_body(&ir, "caller_vol");
+    assert!(
+        vol_body.matches(" = load i64, ptr ").count() >= 2,
+        "a volatile binding must invalidate the cached b load:\n{vol_body}"
+    );
+    let branch_body = emitted_definition_body(&ir, "branch_read");
+    assert_eq!(
+        branch_body
+            .matches("getelementptr inbounds %State, ptr %state")
+            .count(),
+        2,
+        "a guarded-arm load must not cross the merge into the tail load:\n{branch_body}"
+    );
+}

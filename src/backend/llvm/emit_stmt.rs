@@ -547,6 +547,7 @@ fn emit_statement_match(
     guards: &[Option<Expr>],
     indent: &str,
 ) -> TypedRegister {
+    backend.fun.invalidate_state_value_cache();
     let scrut = backend.emit_expr(out, scrutinee, indent);
     let counter = backend.fun.txn_counter;
     backend.fun.txn_counter += 1;
@@ -608,6 +609,7 @@ fn emit_statement_match(
 
     // Phase 2: body blocks.
     for (i, arm) in arms.iter().enumerate() {
+        backend.fun.invalidate_state_value_cache();
         let body_label = format!(".smt_body_{}_{}", counter, i);
         writeln!(out, "{}:", body_label).ok();
         backend.fun.cur_block = Some(body_label.clone());
@@ -648,6 +650,7 @@ fn emit_statement_match(
     writeln!(out, "{}:", merge).ok();
     backend.fun.terminated = false;
     backend.fun.cur_block = Some(merge);
+    backend.fun.invalidate_state_value_cache();
     TypedRegister {
         name: backend.fun.gen_reg(),
         ty: Type::void(),
@@ -708,6 +711,7 @@ pub fn emit_statement(
                     ty: Type::void(),
                 }
             } else if let Expr::Match(scrutinee, arms) = expr {
+                backend.fun.invalidate_state_value_cache();
                 // 2026-09-14 (rv64-finish plan): expression matches used as
                 // statements must route through the statement-match path
                 // (.smt_* blocks), not the expression-match path (boxing).
@@ -721,14 +725,16 @@ pub fn emit_statement(
                     })
                     .collect();
                 let guards: Vec<Option<Expr>> = arms.iter().map(|arm| arm.guard.clone()).collect();
-                emit_statement_match(
+                let reg = emit_statement_match(
                     backend,
                     out,
                     scrutinee.as_ref(),
                     &stmt_arms,
                     &guards,
                     indent,
-                )
+                );
+                backend.fun.invalidate_state_value_cache();
+                reg
             } else {
                 let reg = backend.emit_expr(out, expr, indent);
                 // 2026-09-14 (machine-entry plan): expression-bodied defns
@@ -755,12 +761,15 @@ pub fn emit_statement(
             value,
             consume,
         } => {
+            backend.fun.invalidate_state_value_cache();
             let ctx = ArrowAssignCtx {
                 target: target.as_ref().map(|t| ArrowOperand::Ast(t.as_ref())),
                 value: ArrowOperand::Ast(value.as_ref()),
                 consume: *consume,
             };
-            emit_arrow_assign_statement(backend, out, indent, &ctx)
+            let reg = emit_arrow_assign_statement(backend, out, indent, &ctx);
+            backend.fun.invalidate_state_value_cache();
+            reg
         }
         // 2026-10-16 (tails plan §2): a defn-body tail is an
         // UNCONDITIONAL value return — `term <value>` emission (the P-gate
@@ -893,6 +902,7 @@ pub fn emit_statement(
             }
         }
         Statement::Guarded(cond, body) => {
+            backend.fun.invalidate_state_value_cache();
             let cond_reg = backend.emit_expr(out, cond, indent);
             // 2026-08-22 (Phase 6b): last_val_temps are INTRA-GUARD values —
             // a register computed inside `when` A is not dominated by the
@@ -960,6 +970,7 @@ pub fn emit_statement(
             // CFG (invalid IR; clang's LoopDeletionPass then crashes). The
             // countdown engine's own If/Guarded handlers already do this.
             backend.fun.cur_block = Some(end_lbl.clone());
+            backend.fun.invalidate_state_value_cache();
             TypedRegister {
                 name: backend.fun.gen_reg(),
                 ty: Type::void(),
@@ -1083,6 +1094,7 @@ pub fn emit_statement(
             modifiers,
             ..
         } => {
+            backend.fun.invalidate_state_value_cache();
             let mod_names: Vec<String> = modifiers.iter().map(|m| m.name.clone()).collect();
             emit_foreach_statement(
                 backend,
@@ -1096,6 +1108,7 @@ pub fn emit_statement(
                 },
                 ForeachBody::Ast(body),
             );
+            backend.fun.invalidate_state_value_cache();
             TypedRegister {
                 name: backend.fun.gen_reg(),
                 ty: Type::void(),
@@ -1115,6 +1128,7 @@ pub fn emit_statement(
             }
         }
         Statement::Gate(cond) => {
+            backend.fun.invalidate_state_value_cache();
             // 2026-07-26: Convergence gate — if cond is true, continue;
             // otherwise branch to convergence_target (the loop header for retry).
             let cond_reg = backend.emit_expr(out, cond, indent);
@@ -1156,6 +1170,7 @@ pub fn emit_statement(
             }
             writeln!(out, "{}{}:", indent, pass_lbl).ok();
             backend.fun.terminated = false;
+            backend.fun.invalidate_state_value_cache();
             TypedRegister {
                 name: backend.fun.gen_reg(),
                 ty: Type::void(),
@@ -1240,7 +1255,10 @@ pub fn emit_statement(
             }
         }
         Statement::Match { expr, arms } => {
-            emit_statement_match(backend, out, expr, arms, &[], indent)
+            backend.fun.invalidate_state_value_cache();
+            let reg = emit_statement_match(backend, out, expr, arms, &[], indent);
+            backend.fun.invalidate_state_value_cache();
+            reg
         }
         // 2026-11-08 (P0 sibling audit): every remaining Statement variant is
         // a deliberate decision here — no silent wildcard. Compile-time /
@@ -2193,6 +2211,7 @@ pub(crate) fn emit_foreach_statement(
     meta: ForeachMeta<'_>,
     body: ForeachBody<'_>,
 ) {
+    backend.fun.invalidate_state_value_cache();
     let ForeachMeta {
         item,
         list,
@@ -2842,6 +2861,7 @@ pub(crate) fn emit_foreach_statement(
     backend.fun.float_licence = saved_licence;
     backend.fun.cur_block = Some(end_lbl.clone());
     backend.fun.terminated = false;
+    backend.fun.invalidate_state_value_cache();
     if let Some(tmp) = materialized_iter_temp {
         backend.fun.last_val_temps.remove(&tmp);
         backend.fun.last_val_types.remove(&tmp);
@@ -3586,6 +3606,25 @@ pub(crate) fn emit_assign_statement(
         AssignValue::Ast(a) => a,
         AssignValue::Hir(_, a) => a,
     };
+    // PE-2 state-load cache: a direct scalar state store invalidates exactly
+    // its own slot below. Every other target shape (index, deref, field,
+    // pooled/self column, object seed) may alias an unknown state slice and
+    // therefore clears the cache. A plain local store cannot reach `%State`.
+    let local_store = matches!(
+        lhs,
+        Expr::Identifier(name) if backend.fun.let_bindings.contains_key(name)
+    );
+    let direct_state_store = matches!(
+        lhs,
+        Expr::Identifier(name)
+            if backend.fun.self_prefix.is_none()
+                && backend.ctx.field_index_map.contains_key(name)
+                && !backend.fun.let_bindings.contains_key(name)
+                && !backend.ctx.obj_instance_inits.contains_key(name)
+    );
+    if !local_store && !direct_state_store {
+        backend.fun.invalidate_state_value_cache();
+    }
     // 2026-12-09 (W1, plan 2026-12-09-hardware-closure-and-allocation.md):
     // Device field assignment — `uart.data = 42` emits a `VolatileStore#` at
     // the derived offset (base + field offset). The LHS is a Field access
@@ -4786,6 +4825,7 @@ pub(crate) fn emit_let_statement(
             // value may change externally, so it must never be cached
             // or eliminated). Reset after the let.
             if is_vol {
+                backend.fun.invalidate_state_value_cache();
                 backend.fun.volatile_read = true;
             }
             // 2026-08-12 (Iterable protocol): a LOCAL collection
@@ -4881,6 +4921,9 @@ pub(crate) fn emit_let_statement(
                 None => emit_let_value_at(backend, out, indent, e, value, ty),
             };
             backend.fun.volatile_read = false;
+            if is_vol {
+                backend.fun.invalidate_state_value_cache();
+            }
             // 2026-12-16 (#293): an initializer can exit from an expression
             // block. The current edge has no value to convert or store.
             if backend.fun.terminated {

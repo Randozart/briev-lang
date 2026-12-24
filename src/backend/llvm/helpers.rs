@@ -405,6 +405,7 @@ impl LlvmBackend {
     /// no runtime argv needed — it still takes argv params for a uniform
     /// signature so the runtime can link).
     pub(crate) fn emit_main_header(&mut self, out: &mut String, attrs: &str, capture: bool) {
+        self.fun.invalidate_state_value_cache();
         // 2026-09-07 (init-block phi predecessor fix): a fresh function starts
         // with NO current block — the previous function's cur_block (a txn's
         // guard.end_N or a match's .match_end_N) is a label in that function,
@@ -937,6 +938,7 @@ impl LlvmBackend {
             indent, phi_reg, cache_val, hit_label, v, miss_label
         )
         .ok();
+        self.fun.invalidate_state_value_cache();
         Some(TypedRegister {
             name: phi_reg,
             ty: Type::int(),
@@ -3632,6 +3634,38 @@ impl LlvmBackend {
         self.store_field_type(out, indent, idx, val);
     }
 
+    /// A scalar state slot whose value the PE-2 load cache may carry across
+    /// a summary-checked direct call. Pointer slots keep their separate
+    /// provenance cache; aggregates/atomic/volatile slots are never cached.
+    fn state_field_value_cacheable(&self, idx: usize) -> bool {
+        if !self.fun.state_value_cache_enabled || self.fun.volatile_read {
+            return false;
+        }
+        let Some(llvm_ty) = self.ctx.field_types.get(idx).map(String::as_str) else {
+            return false;
+        };
+        let scalar = matches!(
+            llvm_ty,
+            "i8" | "i16" | "i32" | "i64" | "i128" | "float" | "double" | "half" | "bfloat"
+        );
+        if !scalar {
+            return false;
+        }
+        let Some(name) = self
+            .ctx
+            .field_index_map
+            .iter()
+            .find_map(|(name, &field_idx)| (field_idx == idx).then_some(name))
+        else {
+            return false;
+        };
+        !self
+            .ctx
+            .atomic_fields
+            .keys()
+            .any(|key| key.rsplit_once('.').is_some_and(|(_, field)| field == name))
+    }
+
     /// Internal helper: load a state field with its native LLVM type.
     pub(crate) fn load_field_type(
         &mut self,
@@ -3645,6 +3679,12 @@ impl LlvmBackend {
             .get(idx)
             .cloned()
             .unwrap_or(Type::int());
+        let cacheable = self.state_field_value_cacheable(idx);
+        if cacheable {
+            if let Some((val, ty)) = self.fun.state_value_cache.get(&idx) {
+                return Some((val.clone(), ty.clone()));
+            }
+        }
         // 2026-10-20 (pointer provenance): reuse the field's cached i64/ptr
         // pair. A Ptr field is not reassigned between nodes, and an
         // intra-function store invalidates the entry below.
@@ -3692,6 +3732,11 @@ impl LlvmBackend {
         // physical width so handle consumers derive instead of assuming the
         // target word.
         self.fun.record_value_width(val.clone(), llvm_ty.clone());
+        if cacheable {
+            self.fun
+                .state_value_cache
+                .insert(idx, (val.clone(), briev_ty.clone()));
+        }
         // 2026-10-20 (pointer provenance): Ptr-field caching is seeded once
         // at function entry by `preload_state_ptr_fields`; a load after a
         // store is emitted fresh and not re-cached, so it cannot be reused
@@ -3708,6 +3753,7 @@ impl LlvmBackend {
         idx: usize,
         val: &str,
     ) -> Option<()> {
+        self.fun.invalidate_state_value_field(idx);
         let llvm_ty = self
             .ctx
             .field_types
@@ -4728,6 +4774,7 @@ impl LlvmBackend {
         wd: &crate::ast::top::WatchdogSpec,
         g: &WatchdogGateLabels<'_>,
     ) {
+        self.fun.invalidate_state_value_cache();
         let n = self.fun.txn_counter;
         self.fun.txn_counter += 1;
         let fire_label = format!(".wsf_{}", n);
@@ -4759,6 +4806,7 @@ impl LlvmBackend {
         writeln!(out, "{}br label %{}", indent, g.exit_label).ok();
         writeln!(out, "{}:", g.hold_label).ok();
         self.fun.cur_block = Some(g.hold_label.to_string());
+        self.fun.invalidate_state_value_cache();
     }
 
     /// Readiness gate 1: the lightweight-async phase does not run the bodies

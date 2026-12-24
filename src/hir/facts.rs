@@ -93,6 +93,13 @@ impl<'a> FactView<'a> {
         self.layer.effects_for_callable(callable)
     }
 
+    pub fn effect_summary_for_callable(
+        &self,
+        callable: super::ids::DefId,
+    ) -> FactStatus<&EffectSummary> {
+        self.layer.effect_summary_for_callable(callable)
+    }
+
     pub fn effects_for_call(
         &self,
         call: super::ids::NodeId,

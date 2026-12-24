@@ -287,8 +287,10 @@ impl LlvmBackend {
         short_value: bool,
         indent: &str,
     ) -> TypedRegister {
+        self.fun.invalidate_state_value_cache();
         let left = self.logical_operand(out, inputs.left, inputs.exit, indent);
         if self.fun.terminated {
+            self.fun.invalidate_state_value_cache();
             return TypedRegister {
                 name: "0".into(),
                 ty: Type::bool_(),
@@ -335,6 +337,7 @@ impl LlvmBackend {
         .ok();
         self.fun.cur_block = Some(merge);
         self.fun.terminated = false;
+        self.fun.invalidate_state_value_cache();
         TypedRegister {
             name: result,
             ty: Type::bool_(),

@@ -218,6 +218,35 @@ struct PrologueOpts {
     reset_terminated: bool,
 }
 
+fn readonly_attr_rejection(
+    summary: &crate::hir::EffectSummary,
+    def_id: crate::hir::ids::DefId,
+) -> Option<String> {
+    use crate::hir::MemoryAccess;
+    if summary.observable {
+        return Some("observable-effect".to_string());
+    }
+    if let Some(site) = summary.unknown_effect_sites.iter().next() {
+        return Some(format!("unknown-effect@{}", site.0));
+    }
+    if summary.may_escape {
+        return Some("may-escape".to_string());
+    }
+    if !summary.writes.is_empty() {
+        return Some("write-effect".to_string());
+    }
+    // Only reads through this definition's own parameter arguments are
+    // compatible with memory(argmem: read). A transitive callee's Param
+    // access keeps the callee's DefId and cannot be mapped back to this
+    // caller's argument list here, so it is conservatively rejected.
+    if summary.reads.iter().any(
+        |access| !matches!(access, MemoryAccess::Param { callable, .. } if *callable == def_id),
+    ) {
+        return Some("read-outside-arguments".to_string());
+    }
+    None
+}
+
 impl LlvmBackend {
     /// 2026-08-04 (compiler-in-Briev): top-level `let` names in a body that are
     /// ASSIGNED later (incl. inside when/if/foreach/sync blocks). Such lets get
@@ -5599,7 +5628,11 @@ impl LlvmBackend {
         {
             "#13"
         } else {
-            "#8"
+            // PE-2: a settled effect summary with no writes, observable or
+            // unknown sites, no escape and no non-argument reads licenses the
+            // narrower read-only argmem contract. Every missing/defeated or
+            // unsafe fact falls back to the pre-existing #8 behaviour.
+            self.proven_readonly_defn_attr(d)
         };
         // 2026-09-23 (term_guard_value -O3 collapse): __exit calls
         // exit_group — it never returns. #13's willreturn lied to LLVM and
@@ -6235,6 +6268,86 @@ impl LlvmBackend {
                 self.fun.canonical_ptrs.insert(val, ptr);
             }
         }
+    }
+
+    /// PE-2 consumer: choose #16 only when the settled HIR effect summary
+    /// proves the definition is read-only, cannot escape, has no observable
+    /// or unknown sites, and reads no memory outside its parameter arguments.
+    /// The `DefId` is resolved once from the unique top-level spelling; the
+    /// fact lookup and census token use that stable identity, never the name.
+    fn proven_readonly_defn_attr(&mut self, d: &crate::ast::Definition) -> &'static str {
+        use crate::hir::{ConsumerId, FactStatus};
+        const CONSUMER: &str = "llvm.defn.memory_attr";
+        const OBLIGATION: &str = "llvm.memory_attr.argmem_read";
+        const ORIGIN: &str = "llvm.defn";
+        // Generic specializations carry a mangled symbol (`base$Type`). The
+        // fact layer is built from un-specialized HIR, so a base summary is
+        // not type-parameter-sensitive; use the conservative baseline until
+        // specialized HIR facts are available.
+        let Some(def_id) = self.hir_top_level_defn_ids.get(&d.name).copied() else {
+            return "#8";
+        };
+        let key = def_id.0.to_string();
+        let record = match self.hir_fact_layer.effects_for_callable(def_id) {
+            FactStatus::Proven(record) => record.clone(),
+            FactStatus::Defeated(terms) => {
+                let reason = terms
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                crate::proof_census::record_missing_fact(
+                    crate::proof_census::SiteKind::Other,
+                    OBLIGATION,
+                    ORIGIN,
+                    &key,
+                    &reason,
+                );
+                return "#8";
+            }
+            FactStatus::Unknown => {
+                crate::proof_census::record_missing_fact(
+                    crate::proof_census::SiteKind::Other,
+                    OBLIGATION,
+                    ORIGIN,
+                    &key,
+                    "unknown effect summary",
+                );
+                return "#8";
+            }
+        };
+        let Some(summary) = record.value() else {
+            crate::proof_census::record_missing_fact(
+                crate::proof_census::SiteKind::Other,
+                OBLIGATION,
+                ORIGIN,
+                &key,
+                "effect summary unavailable",
+            );
+            return "#8";
+        };
+        if let Some(reason) = readonly_attr_rejection(summary, def_id) {
+            crate::proof_census::record_missing_fact(
+                crate::proof_census::SiteKind::Other,
+                OBLIGATION,
+                ORIGIN,
+                &key,
+                &reason,
+            );
+            return "#8";
+        }
+        let consumer = ConsumerId::new(CONSUMER);
+        let consumed = crate::proof_census::consume_hir_fact_from_layer(
+            &self.hir_fact_layer,
+            &mut self.hir_consumer_registry,
+            &consumer,
+            &record.id,
+            crate::proof_census::SiteKind::Other,
+            OBLIGATION,
+            ORIGIN,
+            &key,
+        );
+        if consumed { "#16" } else { "#8" }
     }
 
     /// 2026-09-09 (Family C, briev-native runtime): does this defn body DIRECTLY
@@ -7982,6 +8095,7 @@ impl LlvmBackend {
         name: &str,
         has_beginprogram: bool,
     ) {
+        self.fun.invalidate_state_value_cache();
         let Some(&idx) = self.accel_kernel_idx.get(name) else {
             return;
         };
@@ -8133,6 +8247,7 @@ impl LlvmBackend {
     /// (the kernel dispatch then no-ops — callers should verify the bound
     /// shape at analysis time).
     fn emit_work_item_count(&mut self, out: &mut String, name: &str) -> String {
+        self.fun.invalidate_state_value_cache();
         let entry = &self.accel_entries[name];
         match &entry.shape.count_expr {
             Some(Expr::Decimal(n)) => n.to_string(),
@@ -8176,6 +8291,7 @@ impl LlvmBackend {
         name: &str,
         has_beginprogram: bool,
     ) {
+        self.fun.invalidate_state_value_cache();
         let Some(&idx) = self.accel_kernel_idx.get(name) else {
             return;
         };
@@ -8188,6 +8304,7 @@ impl LlvmBackend {
 
         // ── CPU lane: reset the counter to 0, then run the counted loop to
         //    completion (each @txn_<name>_cpu firing advances `i`).
+        self.fun.invalidate_state_value_cache();
         writeln!(
             out,
             "define void @briev_accel_probe_cpu_{}(ptr %state) {{",
@@ -8214,6 +8331,7 @@ impl LlvmBackend {
 
         // ── GPU lane: reset the counter, one dispatch of N work-items, then
         //    fast-forward the counter so the state matches the CPU lane's.
+        self.fun.invalidate_state_value_cache();
         writeln!(
             out,
             "define void @briev_accel_probe_gpu_{}(ptr %state) {{",
@@ -8237,6 +8355,7 @@ impl LlvmBackend {
         // ── Output-equality gate: compare every write buffer element-wise
         //    within tolerance (Float) / exactly (Int). The gate doubles as the
         //    safety net against GPU codegen bugs (D7).
+        self.fun.invalidate_state_value_cache();
         writeln!(
             out,
             "define i8 @briev_accel_gpu_ok_{}(ptr %a, ptr %b, double %tol) {{",
@@ -8253,6 +8372,7 @@ impl LlvmBackend {
         //    runtime, commit the verdict global. Tunables from
         //    config/ir-lowering.dbvl (config_tuning::ir_lowering).
         let tuning = crate::config_tuning::ir_lowering();
+        self.fun.invalidate_state_value_cache();
         writeln!(
             out,
             "define void @briev_accel_run_probe_{}(ptr %state) {{",

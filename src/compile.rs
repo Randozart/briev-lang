@@ -2727,6 +2727,11 @@ fn codegen(
                 .vector_min_width,
             type_universe: Some(&*universe),
             accel_mode: effective_accel_mode,
+            fact_context: briev_compiler::hir::FactContext {
+                target: Some(tuning_triple.clone()),
+                config: None,
+                abi: None,
+            },
         },
     );
     let validation_start = mark();

@@ -1162,6 +1162,7 @@ impl LlvmBackend {
             },
             HirExprKind::Identifier(name) => self.emit_identifier_load(out, &v, name, indent),
             HirExprKind::AddrOf(inner) => {
+                self.fun.invalidate_state_value_cache();
                 // Reconstruct the lvalue shape to share ONE address emitter
                 // with the AST path; HIR AddrOf remains lossless for all
                 // supported places (identifier, index, deref, array).
@@ -1170,20 +1171,19 @@ impl LlvmBackend {
                         return Some(reg);
                     }
                 }
-                match &inner.kind {
+                let reg = match &inner.kind {
                     HirExprKind::Identifier(name) => {
-                        return Some(self.emit_addr_of_identifier(out, indent, name));
+                        Some(self.emit_addr_of_identifier(out, indent, name))
                     }
-                    _ => {
-                        let Some(inner_reg) = self.emit_hir_operand(out, inner, indent) else {
-                            return None;
-                        };
-                        return Some(TypedRegister {
+                    _ => self
+                        .emit_hir_operand(out, inner, indent)
+                        .map(|inner_reg| TypedRegister {
                             name: inner_reg.name,
                             ty: inner_reg.ty,
-                        });
-                    }
-                }
+                        }),
+                };
+                self.fun.invalidate_state_value_cache();
+                return reg;
             }
             HirExprKind::Consume(inner) => {
                 let Some(reg) = self.emit_hir_operand(out, inner, indent) else {
@@ -1193,6 +1193,7 @@ impl LlvmBackend {
                 reg
             }
             HirExprKind::Await(inner) => {
+                self.fun.invalidate_state_value_cache();
                 let Some(h) = self.emit_hir_operand(out, inner, indent) else {
                     return None;
                 };
@@ -1264,13 +1265,16 @@ impl LlvmBackend {
                 // 2026-11-13 (H5 phase C): HIR-native dispatch — the
                 // scrutinee, patterns, guards and bodies all emit through the
                 // operand path; nothing is reconstructed for shape.
-                self.emit_match(
+                self.fun.invalidate_state_value_cache();
+                let reg = self.emit_match(
                     out,
                     &v,
                     MatchScrutinee::Hir(scrutinee),
                     &MatchArms::Hir(arms),
                     indent,
-                )
+                );
+                self.fun.invalidate_state_value_cache();
+                reg
             }
             HirExprKind::Lambda { params, body } => {
                 return Some(self.emit_lambda_value(out, indent, params, body));
@@ -1280,12 +1284,15 @@ impl LlvmBackend {
                 args,
                 storage,
             } => {
+                self.fun.invalidate_state_value_cache();
                 let spawn = SpawnCtx {
                     type_name,
                     storage: *storage,
                     args: &SpawnArgs::Hir(args),
                 };
-                return Some(self.emit_spawn_value(out, indent, &spawn));
+                let reg = self.emit_spawn_value(out, indent, &spawn);
+                self.fun.invalidate_state_value_cache();
+                return Some(reg);
             }
             HirExprKind::Block(children) => {
                 // 2026-11-05 (H4 slice D): children recurse through the
@@ -1461,14 +1468,17 @@ impl LlvmBackend {
                 if !hir_expr_lossless(receiver) || !args.iter().all(hir_expr_lossless) {
                     return None;
                 }
-                self.emit_method_call(
+                self.fun.invalidate_state_value_cache();
+                let reg = self.emit_method_call(
                     out,
                     &v,
                     ExprView::Hir(receiver),
                     name,
                     ArgsView::Hir(args),
                     indent,
-                )
+                );
+                self.fun.invalidate_state_value_cache();
+                reg
             }
             HirExprKind::IsType { .. } => {
                 writeln!(out, "{}{} = add i8 0, 1", indent, v).ok();
@@ -2725,7 +2735,11 @@ impl LlvmBackend {
             // through the C scheduler's round-robin and returns its result.
             // A non-task value passes through unchanged (briev_await returns
             // out-of-range handles as-is — the deadlock-posture identity).
-            Expr::Await(inner) => self.emit_await_handle(out, inner, indent),
+            Expr::Await(inner) => {
+                let reg = self.emit_await_handle(out, inner, indent);
+                self.fun.invalidate_state_value_cache();
+                reg
+            }
 
             Expr::Decimal(n) => self.emit_int(out, v, *n, indent),
             Expr::Char(c) => {
@@ -2795,7 +2809,10 @@ impl LlvmBackend {
 
             Expr::Call(name, args, analysis_id) => {
                 if name.ends_with('#') {
-                    self.emit_intrinsic_call_dispatch(out, v, name, args, *analysis_id, indent)
+                    let reg =
+                        self.emit_intrinsic_call_dispatch(out, v, name, args, *analysis_id, indent);
+                    self.fun.invalidate_state_value_cache();
+                    reg
                 }
                 // 2026-08-23 (Phase 5d): ENUM VARIANT CONSTRUCTION — `Ok(x)`
                 // boxes { tag: variant index, payload } as an i64 handle.
@@ -2918,6 +2935,7 @@ impl LlvmBackend {
 
             // ── If ───────────────────────────────────────────────────
             Expr::If(cond, then, else_) => {
+                self.fun.invalidate_state_value_cache();
                 let cond_reg = self.emit_expr(out, cond, indent);
                 let then_l = self.fun.gen_reg();
                 let else_l = self.fun.gen_reg();
@@ -2932,9 +2950,11 @@ impl LlvmBackend {
                 )
                 .ok();
                 writeln!(out, "{}{}:", indent, then_lbl).ok();
+                self.fun.invalidate_state_value_cache();
                 let then_reg = self.emit_expr(out, then, indent);
                 writeln!(out, "{}br label %{}", indent, end_lbl).ok();
                 writeln!(out, "{}{}:", indent, else_lbl).ok();
+                self.fun.invalidate_state_value_cache();
                 let else_reg = match else_ {
                     Some(e) => self.emit_expr(out, e, indent),
                     None => TypedRegister {
@@ -2944,6 +2964,7 @@ impl LlvmBackend {
                 };
                 writeln!(out, "{}br label %{}", indent, end_lbl).ok();
                 writeln!(out, "{}{}:", indent, end_lbl).ok();
+                self.fun.invalidate_state_value_cache();
                 TypedRegister {
                     name: v.to_string(),
                     ty: then_reg.ty,
@@ -3032,13 +3053,16 @@ impl LlvmBackend {
                         ty: Type::void(),
                     };
                 }
-                self.emit_match(
+                self.fun.invalidate_state_value_cache();
+                let reg = self.emit_match(
                     out,
                     v,
                     MatchScrutinee::Ast(scrutinee),
                     &MatchArms::Ast(arms),
                     indent,
-                )
+                );
+                self.fun.invalidate_state_value_cache();
+                reg
             }
 
             // ── Lambda ───────────────────────────────────────────────
@@ -3060,7 +3084,8 @@ impl LlvmBackend {
 
             // ── Address-of ────────────────────────────────────────────
             Expr::AddrOf(inner) => {
-                if let Some(reg) = self.emit_addr_of_expr(out, indent, inner) {
+                self.fun.invalidate_state_value_cache();
+                let reg = if let Some(reg) = self.emit_addr_of_expr(out, indent, inner) {
                     reg
                 } else if let Expr::Identifier(name) = inner.as_ref() {
                     self.emit_addr_of_identifier(out, indent, name)
@@ -3074,7 +3099,9 @@ impl LlvmBackend {
                         name: inner_reg.name,
                         ty: inner_reg.ty,
                     }
-                }
+                };
+                self.fun.invalidate_state_value_cache();
+                reg
             }
 
             // ── Dereference ───────────────────────────────────────────
@@ -3091,7 +3118,8 @@ impl LlvmBackend {
                 // 2026-07-31 (A5): self-bound member emission. Emit the
                 // receiver's struct address, bind `self`, bind the params,
                 // emit the member body inline, restore the previous binding.
-                return self.emit_method_call(
+                self.fun.invalidate_state_value_cache();
+                let reg = self.emit_method_call(
                     out,
                     v,
                     ExprView::Ast(recv),
@@ -3099,6 +3127,8 @@ impl LlvmBackend {
                     ArgsView::Ast(args),
                     indent,
                 );
+                self.fun.invalidate_state_value_cache();
+                return reg;
             }
             Expr::DerivationBlock(_) | Expr::FormattingAnnotation(_) => {
                 writeln!(out, "{}{} = add i64 0, 0", indent, v).ok();
@@ -3166,12 +3196,15 @@ impl LlvmBackend {
                 args,
                 storage,
             } => {
+                self.fun.invalidate_state_value_cache();
                 let spawn = SpawnCtx {
                     type_name,
                     storage: *storage,
                     args: &SpawnArgs::Ast(args.as_slice()),
                 };
-                return self.emit_spawn_value(out, indent, &spawn);
+                let reg = self.emit_spawn_value(out, indent, &spawn);
+                self.fun.invalidate_state_value_cache();
+                return reg;
             }
             Expr::UnitLiteral { value, unit } => {
                 // 2026-10-05 (Phase 0.6b): quantity literals lower EXACTLY
@@ -7015,6 +7048,7 @@ impl LlvmBackend {
         tag_reg: String,
         indent: &str,
     ) -> TypedRegister {
+        self.fun.invalidate_state_value_cache();
         // Load the fat pointer's DATA half once (the concrete heap handle) to
         // thread as the Self receiver in every arm.
         let fat_p = self.fun.gen_reg();
@@ -7069,6 +7103,7 @@ impl LlvmBackend {
         // member_result — the arm's result register), br to the end block.
         let mut arm_results: Vec<(String, String)> = Vec::new();
         for (i, concrete) in concretes.iter().enumerate() {
+            self.fun.invalidate_state_value_cache();
             writeln!(out, "{}:", arm_labels[i]).ok();
             self.fun.cur_block = Some(arm_labels[i].clone());
             let impl_key = format!("{}::{}", concrete, lookup_name);
@@ -7465,6 +7500,7 @@ impl LlvmBackend {
         inv: MemberInvocation<'_>,
         indent: &str,
     ) -> TypedRegister {
+        self.fun.invalidate_state_value_cache();
         let recv_reg = inv.recv_reg;
         let type_name = inv.type_name;
         let member = inv.member;
@@ -7874,6 +7910,7 @@ impl LlvmBackend {
         self.fun.let_original_types = saved_orig;
         self.fun.last_val_temps = saved_lvt;
         self.fun.last_val_types = saved_lvt_types;
+        self.fun.invalidate_state_value_cache();
         // 2026-09-24: cur_block intentionally NOT restored — see the removal
         // rationale above (block-tracking truth). The member body's end block
         // IS the live region; subsequent statements append there and every
@@ -10825,7 +10862,9 @@ impl LlvmBackend {
         // `call @f(...)` referenced an undefined symbol (broken IR) and
         // flattened the result to Int.
         if self.fun.closure_lets.contains_key(name) {
-            return Some(self.emit_closure_indirect_call(out, name, args, indent));
+            let reg = self.emit_closure_indirect_call(out, name, args, indent);
+            self.fun.invalidate_state_value_cache();
+            return Some(reg);
         }
         let is_fn_param = self
             .fun
@@ -10835,13 +10874,17 @@ impl LlvmBackend {
             .map(|t| matches!(t, Type::Function(_, _)))
             .unwrap_or(false);
         if is_fn_param {
-            return Some(self.emit_closure_indirect_call(out, name, args, indent));
+            let reg = self.emit_closure_indirect_call(out, name, args, indent);
+            self.fun.invalidate_state_value_cache();
+            return Some(reg);
         }
         // 2026-07-16: P5 — Check if this is a foreign function; if so, use emit_frgn_call
         // Clone the sig to avoid borrowing self.ctx while self.emit_expr needs &mut self.
         let frgn_sig = self.ctx.frgn_map.get(name).cloned();
         if let Some(sig) = frgn_sig {
-            return Some(self.emit_frgn_call(out, v, &sig, args, indent));
+            let reg = self.emit_frgn_call(out, v, &sig, args, indent);
+            self.fun.invalidate_state_value_cache();
+            return Some(reg);
         }
         // 2026-07-14: collect typed registers so call includes argument types
         // 2026-08-14 (Iterable protocol, slice-6 literal args): a List-literal
@@ -10982,6 +11025,7 @@ impl LlvmBackend {
         // is the concrete type, so M1 (below) resolves the trait method.
         if let Some(reg) = self.try_emit_monomorphized_generic_call(out, v, name, &arg_regs, indent)
         {
+            self.fun.invalidate_state_value_cache();
             return Some(reg);
         }
         // 2026-10-13 (static trait-constrained generics, SPEC §8.6, S6-M1):
@@ -10992,6 +11036,7 @@ impl LlvmBackend {
         // the typechecker applies. This is what resolves `bump(this, amount)`
         // inside a monomorphized trait-generic body (`this: Tally`).
         if let Some(reg) = self.try_emit_free_call_as_member(out, v, name, &arg_regs, indent) {
+            self.fun.invalidate_state_value_cache();
             return Some(reg);
         }
         Some(self.finish_user_call(out, v, name, &arg_regs, indent))
@@ -11008,6 +11053,7 @@ impl LlvmBackend {
         arg_regs: &[TypedRegister],
         indent: &str,
     ) -> Option<TypedRegister> {
+        self.fun.invalidate_state_value_cache();
         let v = self.fun.gen_reg();
         if self.fun.tail_loop_fn.as_deref() != Some(name) {
             return None;
@@ -11066,6 +11112,7 @@ impl LlvmBackend {
         self.fun.cur_block = Some(header);
         self.fun.terminated = true;
         self.fun.tail_loop_backedge = true;
+        self.fun.invalidate_state_value_cache();
         let ty = self
             .ctx
             .defn_return_types
@@ -11138,6 +11185,7 @@ impl LlvmBackend {
         if owned.is_empty() {
             return;
         }
+        self.fun.invalidate_state_value_cache();
         let param_tys = self
             .fun
             .tail_loop_fn
@@ -11187,6 +11235,7 @@ impl LlvmBackend {
                 writeln!(out, "{}:", keep.trim_start_matches('%')).ok();
             }
         }
+        self.fun.invalidate_state_value_cache();
     }
 
     /// 2026-10-27: enum/Result handles use target-width call ABI even when
@@ -11224,17 +11273,16 @@ impl LlvmBackend {
         indent: &str,
     ) -> Option<TypedRegister> {
         if name.ends_with('#') {
-            return Some(self.emit_intrinsic_call_dispatch(
-                out,
-                v,
-                name,
-                ast_args,
-                analysis_id,
-                indent,
-            ));
+            self.fun.invalidate_state_value_cache();
+            let reg =
+                self.emit_intrinsic_call_dispatch(out, v, name, ast_args, analysis_id, indent);
+            self.fun.invalidate_state_value_cache();
+            return Some(reg);
         }
         if let Some((_enum_name, tag_idx)) = self.enum_variant_ctor(name) {
-            return Some(self.emit_enum_construct(out, name, tag_idx, ast_args, indent));
+            let reg = self.emit_enum_construct(out, name, tag_idx, ast_args, indent);
+            self.fun.invalidate_state_value_cache();
+            return Some(reg);
         }
         if self.ctx.struct_types.contains_key(name) {
             let fields: Vec<(String, Expr)> = self
@@ -11250,7 +11298,9 @@ impl LlvmBackend {
                     (fname.clone(), value)
                 })
                 .collect();
-            return Some(self.emit_struct_literal(out, v, name, &fields, indent));
+            let reg = self.emit_struct_literal(out, v, name, &fields, indent);
+            self.fun.invalidate_state_value_cache();
+            return Some(reg);
         }
         self.emit_user_call_args(out, v, name, Some(hir_args), ast_args, indent)
     }
@@ -11318,6 +11368,75 @@ impl LlvmBackend {
         slot
     }
 
+    fn state_field_index_for_global_node(&self, node: crate::hir::ids::NodeId) -> Option<usize> {
+        let name = self
+            .hir_global_nodes
+            .iter()
+            .find_map(|(name, declaration)| (*declaration == node).then_some(name))?;
+        self.ctx.field_index_map.get(name).copied()
+    }
+
+    /// PE-2 second consumer: after a direct call, invalidate exactly the
+    /// cached state loads the settled effect summary says the callee may
+    /// read, write or escape. Unknown calls, unproven summaries, unknown
+    /// accesses, transitive parameter accesses and pointer-parameter aliasing
+    /// clear all entries.
+    fn invalidate_state_loads_after_call(&mut self, callee: &str) {
+        use crate::hir::{FactStatus, MemoryAccess};
+        // Mangled generic specializations are not represented by the
+        // un-specialized HIR summary. Keep them opaque rather than inheriting
+        // a type-parameter-insensitive base summary.
+        let Some(def_id) = self.hir_top_level_defn_ids.get(callee).copied() else {
+            self.fun.invalidate_state_value_cache();
+            return;
+        };
+        let summary = match self.hir_fact_layer.effect_summary_for_callable(def_id) {
+            FactStatus::Proven(summary) => summary.clone(),
+            _ => {
+                self.fun.invalidate_state_value_cache();
+                return;
+            }
+        };
+        if summary.may_escape || !summary.unknown_effect_sites.is_empty() {
+            self.fun.invalidate_state_value_cache();
+            return;
+        }
+        let pointer_params = self
+            .hir_pointer_param_indices
+            .get(&def_id)
+            .cloned()
+            .unwrap_or_default();
+        let mut touched = Vec::new();
+        for access in summary.reads.iter().chain(summary.writes.iter()) {
+            match access {
+                MemoryAccess::Global { declaration } => {
+                    let Some(idx) = self.state_field_index_for_global_node(*declaration) else {
+                        self.fun.invalidate_state_value_cache();
+                        return;
+                    };
+                    touched.push(idx);
+                }
+                MemoryAccess::Param { callable, index } => {
+                    // A transitive callee's parameter index is not in this
+                    // callee's parameter list. We cannot map it back to the
+                    // caller's arguments here, so clear everything.
+                    if *callable != def_id || pointer_params.contains(index) {
+                        self.fun.invalidate_state_value_cache();
+                        return;
+                    }
+                }
+                MemoryAccess::Local { .. } => {}
+                MemoryAccess::Unknown => {
+                    self.fun.invalidate_state_value_cache();
+                    return;
+                }
+            }
+        }
+        for idx in touched {
+            self.fun.invalidate_state_value_field(idx);
+        }
+    }
+
     fn finish_user_call(
         &mut self,
         out: &mut String,
@@ -11329,6 +11448,7 @@ impl LlvmBackend {
         let name = callee;
         if self.fun.tail_loop_fn.as_deref() == Some(name) && self.fun.tail_loop_header.is_some() {
             if let Some(reg) = self.try_emit_tail_loop_backedge(out, name, arg_regs, indent) {
+                self.fun.invalidate_state_value_cache();
                 return reg;
             }
         }
@@ -11766,6 +11886,7 @@ impl LlvmBackend {
                 call_args.join(", ")
             )
             .ok();
+            self.invalidate_state_loads_after_call(name);
             writeln!(out, "{}{} = add i64 0, 0", indent, dummy).ok();
             return TypedRegister {
                 name: dummy,
@@ -11783,6 +11904,7 @@ impl LlvmBackend {
             call_args.join(", ")
         )
         .ok();
+        self.invalidate_state_loads_after_call(name);
         // 2026-11-30 (#177): record the EMITTED width of the call result. A
         // by-value struct's return ABI is the i{int_bits} image handle
         // (`llvm_ret_abi_type`), while its parameter ABI is `ptr`
@@ -12122,6 +12244,7 @@ impl LlvmBackend {
         arms: &MatchArms<'_>,
         indent: &str,
     ) -> TypedRegister {
+        self.fun.invalidate_state_value_cache();
         let scrut = match scrutinee {
             // Both routes evaluate the scrutinee exactly once; HIR operand
             // recursion emits covered leaves natively and converts uncovered
@@ -12148,6 +12271,7 @@ impl LlvmBackend {
         // Phase 1: the condition chain — each arm's condition branches to the
         // arm block or the next arm's condition.
         for i in 0..n {
+            self.fun.invalidate_state_value_cache();
             let arm_label = format!(".match_arm_{}_{}", counter, i);
             let next_label = format!(".match_next_{}_{}", counter, i);
             let cond = match arms {
@@ -12290,6 +12414,7 @@ impl LlvmBackend {
         let saved_temp_types = self.fun.last_val_types.clone();
         let mut phi_incoming: Vec<(String, String, crate::ast::Type)> = Vec::with_capacity(n);
         for i in 0..n {
+            self.fun.invalidate_state_value_cache();
             writeln!(out, "{}:", arm_labels[i]).ok();
             self.fun.cur_block = Some(arm_labels[i].clone());
             // 2026-10-05 (json.bv): reset per arm — an arm that `term`s sets
@@ -12391,6 +12516,7 @@ impl LlvmBackend {
         // no empty block). This is the `expected instruction opcode` case: a
         // nested `match kv { Ok(f)=>…, Err(e)=>… }` whose arms all `term`.
         if phi_incoming.is_empty() {
+            self.fun.invalidate_state_value_cache();
             writeln!(out, "{}:", end_label).ok();
             writeln!(out, "  unreachable").ok();
             self.fun.terminated = true;
@@ -16118,6 +16244,7 @@ impl crate::backend::llvm::LlvmBackend {
         wire_name: &str,
         field: &str,
     ) -> TypedRegister {
+        self.fun.invalidate_state_value_cache();
         let slot = self.fun.gen_reg();
         writeln!(out, "{indent}{slot} = alloca i64, align 8").ok();
         if std::env::var("BRIEV_DBG_ALLOCA").is_ok() {

@@ -714,9 +714,33 @@ pub fn consume_hir_fact(
     origin: &str,
     key: &str,
 ) -> bool {
+    consume_hir_fact_from_layer(
+        view.layer(),
+        registry,
+        consumer,
+        fact,
+        kind,
+        obligation,
+        origin,
+        key,
+    )
+}
+
+/// Same consumer contract for a layer held directly by a backend that already
+/// owns the one final-HIR revision (never rebuilds a `FactView` per site).
+pub fn consume_hir_fact_from_layer(
+    layer: &crate::hir::HirFactLayer,
+    registry: &mut crate::hir::ConsumerRegistry,
+    consumer: &crate::hir::ConsumerId,
+    fact: &crate::hir::FactId,
+    kind: SiteKind,
+    obligation: &str,
+    origin: &str,
+    key: &str,
+) -> bool {
     use crate::hir::ConsumeOutcome;
     let token = fact.to_string();
-    match view.consume(registry, consumer, fact, obligation) {
+    match layer.consume(registry, consumer, fact, obligation) {
         ConsumeOutcome::Consumed => {
             record_consumed(kind, obligation, origin, key, &token, consumer.as_str());
             true

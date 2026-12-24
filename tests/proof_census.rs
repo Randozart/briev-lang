@@ -352,3 +352,67 @@ fn unwritable_output_is_a_warning_not_a_compile_failure() {
         "an unwritable census OUT path must be diagnosed:\n{stderr}"
     );
 }
+
+#[test]
+fn pe2_memory_attr_consumes_readonly_fact_and_reports_defeated_control() {
+    let dir = scratch("pe2-memory-attr");
+    let src = dir.join("pe2_memory_attr.bv");
+    std::fs::write(
+        &src,
+        r#"
+let g: Int = 0;
+defn pure_add(a: Int, b: Int) -> Int { term a + b; };
+defn vol_reader() -> Int { vol let x: Int = 1; term x; };
+node run [beginprogram][true] {
+    let p: Int = pure_add(1, 2);
+    let q: Int = vol_reader();
+    g = p + q;
+    endprogram 0;
+};
+"#,
+    )
+    .expect("write PE-2 census fixture");
+    let out_dir = dir.join("out");
+    let jsonl = dir.join("pe2.jsonl");
+    let output = compile_fixture(&src, &out_dir, &census_env(&jsonl));
+    assert!(
+        output.status.success(),
+        "PE-2 census build failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = parse_records(&jsonl);
+    let consumed: Vec<_> = records
+        .iter()
+        .filter(|r| {
+            r.obligation == "llvm.memory_attr.argmem_read"
+                && r.status == Status::Consumed
+                && r.consumer.as_deref() == Some("llvm.defn.memory_attr")
+        })
+        .collect();
+    assert!(
+        consumed.len() >= 1,
+        "the read-only defn must record one consumed effect fact: {records:#?}"
+    );
+    assert!(
+        consumed.iter().all(|r| {
+            r.fact
+                .as_deref()
+                .is_some_and(|fact| fact.contains("effects/callable/"))
+        }),
+        "the census token must be the canonical revision-bound FactId: {consumed:#?}"
+    );
+    let defeated: Vec<_> = records
+        .iter()
+        .filter(|r| {
+            r.obligation == "llvm.memory_attr.argmem_read"
+                && r.status == Status::MissingFact
+                && r.defeated_term.as_deref().is_some_and(|term| {
+                    term.contains("unknown-effect") || term.contains("observable-effect")
+                })
+        })
+        .collect();
+    assert!(
+        defeated.len() >= 1,
+        "the volatile control must report its defeated premise: {records:#?}"
+    );
+}

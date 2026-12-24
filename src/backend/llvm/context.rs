@@ -1910,6 +1910,18 @@ pub struct FunctionContext {
     /// producing distinct i64 SSA values and therefore distinct canonical
     /// pointers. Invalidate on `store_field_type`.
     pub state_ptr_cache: HashMap<usize, (String, String)>,
+
+    /// PE-2 second consumer: scalar state-field loads kept in SSA across a
+    /// direct call whose settled effect summary proves it cannot read, write
+    /// or escape the field. Every entry is opaque to dominance after control
+    /// flow; the emitter clears the whole map at a branch/loop boundary and
+    /// removes one field on a direct store. See
+    /// docs/architecture/backend-contracts.md (PE-2 memory contracts).
+    pub state_value_cache: HashMap<usize, (String, Type)>,
+    /// False while an emission engine owns a multi-block CFG (loop engines,
+    /// SSA main, callable folds). Those engines clear at their own boundaries
+    /// and must not carry a scalar load across their internal merges.
+    pub state_value_cache_enabled: bool,
 }
 
 pub(crate) use crate::backend::llvm::type_encoding::{BOXED_WORD, GEP_INDEX_WORD, slice_llvm_type};
@@ -1942,6 +1954,33 @@ impl FunctionContext {
         self.value_llvm_ty.clear();
     }
 
+    /// Invalidate every cached scalar state load. Called at any point where
+    /// an SSA register from an earlier block may no longer dominate or a
+    /// memory write could reach an unknown field.
+    pub fn invalidate_state_value_cache(&mut self) {
+        self.state_value_cache.clear();
+    }
+
+    /// Invalidate one state field after a direct store or a summary-proven
+    /// write/read by a direct callee.
+    pub fn invalidate_state_value_field(&mut self, idx: usize) {
+        self.state_value_cache.remove(&idx);
+    }
+
+    /// Suspend scalar state-load reuse for a multi-block engine and return
+    /// the previous setting for restoration at the function boundary.
+    pub fn suspend_state_value_cache(&mut self) -> bool {
+        let previous = self.state_value_cache_enabled;
+        self.state_value_cache_enabled = false;
+        self.state_value_cache.clear();
+        previous
+    }
+
+    pub fn restore_state_value_cache(&mut self, previous: bool) {
+        self.state_value_cache_enabled = previous;
+        self.state_value_cache.clear();
+    }
+
     /// Restart the register NAMES without ending the body.
     ///
     /// 2026-11-25 (P1): five emitters outline a body into the same buffer and
@@ -1968,6 +2007,7 @@ impl FunctionContext {
 
     fn begin_epoch(&mut self) {
         self.value_llvm_ty.start_epoch();
+        self.state_value_cache.clear();
     }
 
     /// Install the enclosing callable's numeric licence in both the current
@@ -1990,6 +2030,7 @@ impl FunctionContext {
     /// its earlier registers still carry (the slice/handle records the wasm32
     /// sweep depends on).
     pub fn begin_function(&mut self) {
+        self.state_value_cache_enabled = true;
         self.txn_counter = 0;
         self.within_counter = 0;
         // SPEC §2.4: the precise default licenses nothing. A callable that
@@ -2211,6 +2252,8 @@ impl FunctionContext {
             fat_ptrs: HashMap::new(),
             canonical_ptrs: HashMap::new(),
             state_ptr_cache: HashMap::new(),
+            state_value_cache: HashMap::new(),
+            state_value_cache_enabled: true,
         }
     }
 
@@ -2272,6 +2315,7 @@ impl FunctionContext {
         self.let_original_types.clear();
         self.boxed_scalar_regs.clear();
         self.value_llvm_ty.clear();
+        self.state_value_cache.clear();
         self.task_handle_regs.clear();
         self.task_handle_names.clear();
         self.is_task_segment = false;
@@ -2369,6 +2413,7 @@ impl FunctionContext {
         // leak across an emission pass or function.
         self.canonical_ptrs.clear();
         self.state_ptr_cache.clear();
+        self.state_value_cache.clear();
         self.enum_register_reprs.clear();
     }
 
@@ -2414,6 +2459,7 @@ impl FunctionContext {
         // 2026-10-20 (pointer provenance): caches are per-function SSA names.
         self.canonical_ptrs.clear();
         self.state_ptr_cache.clear();
+        self.state_value_cache.clear();
     }
 }
 
