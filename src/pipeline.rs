@@ -1791,6 +1791,56 @@ fn prepare_typed_boundary(
     Ok((universe, facts))
 }
 
+/// Move resolved CSS imports out of the AST and place them before any inline
+/// `<style>` content, preserving first-import order for the cascade.
+///
+/// Import resolution's provenance ids identify physical modules, including
+/// alias and diamond imports that share one cached module. A stylesheet
+/// module therefore contributes once at its first import site; two distinct
+/// stylesheet files with identical bytes remain distinct and both contribute.
+/// Keeping `origins` aligned with `items` preserves the resolver invariant for
+/// any later consumer.
+fn take_imported_stylesheets(
+    items: &mut Vec<TopLevel>,
+    origins: &mut Vec<Option<u32>>,
+    inline: Option<String>,
+) -> Result<Option<String>, String> {
+    if items.len() != origins.len() {
+        return Err(format!(
+            "internal: stylesheet provenance desync — {} items vs {} origins",
+            items.len(),
+            origins.len()
+        ));
+    }
+    let mut styles: Vec<String> = Vec::new();
+    let mut kept_items = Vec::with_capacity(items.len());
+    let mut kept_origins = Vec::with_capacity(origins.len());
+    let mut seen_stylesheet_origins = std::collections::HashSet::new();
+    for (item, origin) in std::mem::take(items)
+        .into_iter()
+        .zip(std::mem::take(origins))
+    {
+        if let TopLevel::Stylesheet(css) = item {
+            let duplicate =
+                origin.is_some_and(|module_id| !seen_stylesheet_origins.insert(module_id));
+            if !duplicate {
+                styles.push(css);
+            }
+        } else {
+            kept_items.push(item);
+            kept_origins.push(origin);
+        }
+    }
+    *items = kept_items;
+    *origins = kept_origins;
+    styles.extend(inline);
+    Ok(if styles.is_empty() {
+        None
+    } else {
+        Some(styles.join("\n"))
+    })
+}
+
 /// Run the single frontend preparation sequence from source to the Typed
 /// boundary. Entrypoints differ only in the policy carried by `config`; later
 /// stages continue with the returned plugin manager, resolver and AST.
@@ -1819,7 +1869,7 @@ pub fn prepare_frontend(
     let mut plugins = prepare_plugin_manager(file_path, opts)?;
     let setup = lap(&mut rolling_start);
     let ParsedFrontend {
-        preprocessed,
+        mut preprocessed,
         source: prelexed,
         mut items,
         pre_macro_items,
@@ -1830,6 +1880,11 @@ pub fn prepare_frontend(
     let mut resolver = prepare_import_resolver(file_path, opts, resolve_mode, compile_abv)?;
     validate_bad_gpu_target(&items, opts.backend, check_bad_gpu_target)?;
     items = resolver.resolve_imports(items, &std::path::PathBuf::from(file_path))?;
+    preprocessed.style_css = take_imported_stylesheets(
+        &mut items,
+        &mut resolver.item_origins,
+        preprocessed.style_css.take(),
+    )?;
     let resolve_imports = lap(&mut rolling_start);
     run_resolved_stages(file_path, opts, &mut plugins, &mut items)?;
     let resolved_plugins = lap(&mut rolling_start);
@@ -2568,6 +2623,62 @@ mod tests {
     use super::*;
     use crate::glue::web_generator::{BindRoute, ParamKind};
     use crate::view_compiler::{Binding, Directive, ItemBinding, ItemDirective};
+
+    #[test]
+    fn imported_stylesheets_move_before_inline_css_and_dedupe_module_origins() {
+        let mut items = vec![
+            TopLevel::Stylesheet(".imported { color: teal; }".to_string()),
+            TopLevel::Stylesheet(".second { display: block; }".to_string()),
+            TopLevel::Stylesheet(".imported { color: teal; }".to_string()),
+        ];
+        let mut origins = vec![Some(0), Some(1), Some(0)];
+
+        let css = take_imported_stylesheets(
+            &mut items,
+            &mut origins,
+            Some(".inline { color: coral; }".to_string()),
+        )
+        .unwrap();
+
+        assert!(items.is_empty());
+        assert!(origins.is_empty());
+        assert_eq!(
+            css.as_deref(),
+            Some(
+                ".imported { color: teal; }\n.second { display: block; }\n.inline { color: coral; }"
+            )
+        );
+    }
+
+    #[test]
+    fn distinct_stylesheet_modules_keep_identical_css_in_import_order() {
+        let mut items = vec![
+            TopLevel::Stylesheet(".shared { color: teal; }".to_string()),
+            TopLevel::Stylesheet(".shared { color: teal; }".to_string()),
+        ];
+        let mut origins = vec![Some(0), Some(1)];
+
+        let css = take_imported_stylesheets(&mut items, &mut origins, None).unwrap();
+
+        assert!(items.is_empty());
+        assert!(origins.is_empty());
+        assert_eq!(
+            css.as_deref(),
+            Some(".shared { color: teal; }\n.shared { color: teal; }")
+        );
+    }
+
+    #[test]
+    fn imported_stylesheet_provenance_desync_is_an_internal_error() {
+        let mut items = vec![TopLevel::Stylesheet(".imported {}".to_string())];
+        let mut origins = Vec::new();
+
+        let error = take_imported_stylesheets(&mut items, &mut origins, None).unwrap_err();
+
+        assert!(error.contains("stylesheet provenance desync"), "{error}");
+        assert_eq!(items.len(), 1);
+        assert!(origins.is_empty());
+    }
 
     #[test]
     fn formula_array_extents_refresh_after_constant_edits() {
