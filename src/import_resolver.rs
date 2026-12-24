@@ -1677,12 +1677,23 @@ impl ImportResolver {
         if !css_path.exists() {
             return Ok(None);
         }
+        let identity = css_path
+            .canonicalize()
+            .map_err(|e| format!("Cannot resolve CSS '{}': {}", css_path.display(), e))?;
+        let cache_key = ModuleKey::new(import, source_file);
+        if let Some((cached, _, cached_origins, _)) = self
+            .canonical_modules
+            .get(&identity)
+            .and_then(|key| self.loaded_modules.get(key))
+        {
+            return Ok(Some((cached.clone(), cached_origins.clone())));
+        }
         let css_content = std::fs::read_to_string(&css_path)
             .map_err(|e| format!("Failed to read CSS '{}': {}", css_path.display(), e))?;
         let css_for_cache = css_content.clone();
         let m_id = self.push_module(import.path(), &css_path);
         self.loaded_modules.insert(
-            ModuleKey::new(import, source_file),
+            cache_key.clone(),
             (
                 vec![TopLevel::Stylesheet(css_for_cache)],
                 vec![],
@@ -1690,6 +1701,7 @@ impl ImportResolver {
                 PublicAliases::new(),
             ),
         );
+        self.canonical_modules.insert(identity, cache_key);
         Ok(Some((
             vec![TopLevel::Stylesheet(css_content)],
             vec![Some(m_id)],
@@ -2605,6 +2617,30 @@ mod tests {
         resolver.add_search_path(dir.path().to_path_buf());
         let result = resolver.resolve_imports(items, &src).unwrap();
         assert!(result.iter().any(|i| matches!(i, TopLevel::Stylesheet(_))));
+    }
+
+    #[test]
+    fn test_css_alias_imports_share_one_module_origin() {
+        let dir = TempDir::new().unwrap();
+        let css_path = dir.path().join("styles.css");
+        fs::write(&css_path, "body { color: red; }").unwrap();
+        let src = dir.path().join("main.bv");
+        fs::write(&src, "").unwrap();
+
+        let items = vec![
+            TopLevel::Import(Import::literal("styles.css".to_string(), vec![])),
+            TopLevel::Import(Import::literal("./styles.css".to_string(), vec![])),
+        ];
+        let mut resolver = ImportResolver::new();
+        let result = resolver.resolve_imports(items, &src).unwrap();
+        let stylesheet_origins: Vec<_> = result
+            .iter()
+            .zip(&resolver.item_origins)
+            .filter_map(|(item, origin)| matches!(item, TopLevel::Stylesheet(_)).then_some(*origin))
+            .collect();
+
+        assert_eq!(stylesheet_origins, vec![Some(0), Some(0)]);
+        assert_eq!(resolver.modules.len(), 1);
     }
 
     #[test]
