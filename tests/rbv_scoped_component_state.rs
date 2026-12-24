@@ -150,4 +150,36 @@ render Root {
             && stderr.contains("set_b_0"),
         "ambiguous write diagnostic must name the qualified binding and both writers:\n{stderr}"
     );
+
+    std::fs::write(
+        root.join("controllers.bv"),
+        r#"let count: Int = 0;
+export txn bump_a(next: Int) [true][count == next] { count = next; term; };
+export txn bump_b(next: Int) [true][count == next] { count = next; term; };
+"#,
+    )
+    .unwrap();
+    let controller_conflict = root.join("controller_conflict.rbv");
+    std::fs::write(
+        &controller_conflict,
+        r#"import { bump_a } from "./controllers.bv";
+let ready: Bool = true;
+<view><main>ok</main></view>
+"#,
+    )
+    .unwrap();
+    let rejected = build(&controller_conflict, &root.join("controller-conflict-out"));
+    assert!(
+        !rejected.status.success(),
+        "two exported controllers over one private module state must fail without a b-bind"
+    );
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("exports multiple controller transactions")
+            && stderr.contains("private state 'count'")
+            && stderr.contains("bump_a")
+            && stderr.contains("bump_b")
+            && stderr.contains("controllers.bv"),
+        "controller diagnostic must name the module, private state and both exported controllers:\n{stderr}"
+    );
 }

@@ -919,6 +919,98 @@ impl ImportResolver {
         Ok(())
     }
 
+    /// C5 module controller surface: an explicit `export txn` is a controller
+    /// annotation. A module may expose at most one exported controller for
+    /// any private (non-exported) module state. Enforced at module-resolution
+    /// time so the rule does not depend on a root `b-bind`.
+    fn validate_exported_controller_surface(
+        items: &[TopLevel],
+        origins: &[Option<u32>],
+        module_id: u32,
+        specifier: &str,
+    ) -> Result<(), String> {
+        let mut exported_controllers: HashSet<String> = HashSet::new();
+        let mut exported_state: HashSet<String> = HashSet::new();
+        let mut private_state: HashSet<String> = HashSet::new();
+        for (item, origin) in items.iter().zip(origins) {
+            if *origin != Some(module_id) {
+                continue;
+            }
+            match item {
+                TopLevel::Export(export) => match export.inner.as_ref() {
+                    TopLevel::Transaction(txn) => {
+                        exported_controllers.insert(txn.name.clone());
+                    }
+                    TopLevel::Statement(stmt) => {
+                        if let crate::ast::Statement::Let { name, .. } = stmt.as_ref() {
+                            exported_state.insert(name.clone());
+                        }
+                    }
+                    TopLevel::StateDecl(state) => {
+                        exported_state.insert(state.name.clone());
+                    }
+                    _ => {}
+                },
+                TopLevel::Statement(stmt) => {
+                    if let crate::ast::Statement::Let { name, .. } = stmt.as_ref() {
+                        private_state.insert(name.clone());
+                    }
+                }
+                TopLevel::StateDecl(state) => {
+                    private_state.insert(state.name.clone());
+                }
+                _ => {}
+            }
+        }
+        private_state.retain(|state| !exported_state.contains(state));
+        if exported_controllers.len() < 2 {
+            return Ok(());
+        }
+        let graph =
+            crate::analysis::transition_graph::ReactorTransitionGraph::build(items, &None, &[]);
+        let mut controllers_by_state: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeSet<String>,
+        > = std::collections::BTreeMap::new();
+        for node in &graph.nodes {
+            if !exported_controllers.contains(&node.name) {
+                continue;
+            }
+            for state in &node.write_set {
+                if private_state.contains(state) {
+                    controllers_by_state
+                        .entry(state.clone())
+                        .or_default()
+                        .insert(node.name.clone());
+                }
+            }
+        }
+        let conflicts: Vec<_> = controllers_by_state
+            .into_iter()
+            .filter(|(_, controllers)| controllers.len() > 1)
+            .collect();
+        if conflicts.is_empty() {
+            return Ok(());
+        }
+        let detail = conflicts
+            .iter()
+            .map(|(state, controllers)| {
+                format!(
+                    "'{}' ({})",
+                    state,
+                    controllers.iter().cloned().collect::<Vec<_>>().join(", ")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        Err(format!(
+            "module '{}' exports multiple controller transactions for private state {} — \
+             export at most one controller transaction per private state, or export the \
+             state as an explicit shared cell",
+            specifier, detail
+        ))
+    }
+
     /// The message-side name for an origin: `None` = the main file.
     fn origin_side(modules: &[ModuleRecord], origin: Option<u32>) -> String {
         match origin {
@@ -1530,6 +1622,12 @@ impl ImportResolver {
             resolved.splice(0..0, component);
             resolved_origins.splice(0..0, vec![Some(m_id); n]);
         }
+        Self::validate_exported_controller_surface(
+            &resolved,
+            &resolved_origins,
+            m_id,
+            import.path(),
+        )?;
 
         // 2026-10-12 (daily-driver quick wins): a module's `export defn`/
         // `export let` items — the export marker publishes the item as the
@@ -4290,6 +4388,60 @@ mod tests {
             names.iter().any(|name| name == "read_b"),
             "module B reader stays public"
         );
+    }
+
+    fn resolve_temp_module(
+        dir: &TempDir,
+        module_source: &str,
+        root_source: &str,
+    ) -> Result<Vec<TopLevel>, String> {
+        let module_path = dir.path().join("a.bv");
+        fs::write(&module_path, module_source).unwrap();
+        let src = dir.path().join("main.bv");
+        fs::write(&src, root_source).unwrap();
+        let tokens = crate::pipeline::lex_for_path(&src.to_string_lossy(), root_source).unwrap();
+        let mut parser = crate::parser::Parser::new(tokens, root_source);
+        let root_items = parser.parse_program().unwrap();
+        let mut resolver = ImportResolver::new();
+        resolver.add_search_path(dir.path().to_path_buf());
+        resolver.resolve_imports(root_items, &src)
+    }
+
+    #[test]
+    fn module_exported_controllers_must_be_unique_per_private_state() {
+        let dir = TempDir::new().unwrap();
+        let module = "let count: Int = 0;\n\
+                      export txn bump_a(next: Int) [true][count == next] { count = next; term; };\n\
+                      export txn bump_b(next: Int) [true][count == next] { count = next; term; };\n";
+        let root = "import { bump_a } from \"./a.bv\";\n\
+                    test module_controller { expect bump_a(1) == 0; };\n";
+        let err = resolve_temp_module(&dir, module, root)
+            .expect_err("two exported controllers over one private state must fail");
+        assert!(err.contains("module './a.bv'"), "{err}");
+        assert!(err.contains("private state 'count'"), "{err}");
+        assert!(err.contains("bump_a") && err.contains("bump_b"), "{err}");
+    }
+
+    #[test]
+    fn exported_controllers_may_manage_distinct_private_states_or_exported_state() {
+        let dir = TempDir::new().unwrap();
+        let module = "let left: Int = 0;\n\
+                      let right: Int = 0;\n\
+                      export txn set_left(next: Int) [true][left == next] { left = next; term; };\n\
+                      export txn set_right(next: Int) [true][right == next] { right = next; term; };\n";
+        let root = "import { set_left, set_right } from \"./a.bv\";\n\
+                    test module_controllers { expect set_left(1) == 0 && set_right(2) == 0; };\n";
+        resolve_temp_module(&dir, module, root)
+            .expect("one controller per private state is allowed");
+
+        let dir = TempDir::new().unwrap();
+        let shared = "export let count: Int = 0;\n\
+                      export txn bump_a(next: Int) [true][count == next] { count = next; term; };\n\
+                      export txn bump_b(next: Int) [true][count == next] { count = next; term; };\n";
+        let root = "import { bump_a, bump_b } from \"./a.bv\";\n\
+                    test shared_cell { expect bump_a(1) == 0 && bump_b(2) == 0; };\n";
+        resolve_temp_module(&dir, shared, root)
+            .expect("explicitly exported shared state is not a private controller cell");
     }
 
     /// 2026-12-18 (#307): two modules may each keep a private helper with the

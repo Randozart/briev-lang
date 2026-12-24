@@ -1,7 +1,7 @@
 # Scoped reactive state decision record
 
 - **Date:** 2026-12-24
-- **Status:** accepted; first enforcement slice implemented
+- **Status:** accepted; component scope, controller uniqueness, and owner-aware bind diagnostics implemented
 - **Plan:** [`rbv-test-scaling-and-view-fixes`](../plans/2026-12-24-124137-rbv-test-scaling-and-view-fixes.md), work package C5
 - **Related contracts:** SPEC §7 (modules/imports), §21.3 (components), §21.4 (`b-bind:value`)
 
@@ -43,10 +43,11 @@ The qualified symbol is the key used by `resolve_bind_routes` and the binding ta
 
 - A module's unselected dependency closure is private. Its state and helpers receive origin-qualified private identities; an importer cannot name that state, so it cannot write it directly.
 - A module's selected public transaction is its **controller boundary**. The controller may mutate the module's private state; callers invoke the transaction instead of assigning the state.
+- `export txn` is the explicit controller annotation. A module may declare at most one exported controller transaction for any one non-exported module state, even when no root `b-bind` exists. Two exported controllers over the same private state are rejected at module resolution. Exporting the state itself (`export let`) makes it an explicit shared cell instead of a private controller-owned cell.
 - Publicly imported state is an explicit shared cell. It is not private, so its owner is the program scope after import selection. If the UI binds it with `b-bind:value`, exactly one transaction in the whole program may write that scope.
 - A module that needs private UI state should export an `obj` + `render` component. The importer mounts it; component scope then supplies isolated state and a per-mount writer without leaking the state name.
 
-This is opt-in: existing root state does not change. Extraction moves state behind a component or module controller without introducing a second hidden store.
+This is opt-in: existing root state does not change. Extraction moves state behind a component or module controller without introducing a second hidden store. The controller uniqueness rule applies to explicit `export txn` annotations; ordinary public transaction names are not retroactively inferred as controllers.
 
 ### 4. One writer per bound scope
 
@@ -76,8 +77,9 @@ The guarantee is scoped to bindings and exposed controller paths. Ordinary state
 | Render fragment references non-slot field / non-member transaction | Existing component-reference error names the fragment's component and offending name. |
 | Importer references unselected module-private state | Name is unresolved; private identity is not part of the public surface. |
 | Unseedable reset slot | Names the slot and explains that no seed or default exists. |
+| Two exported controllers over one private module state | Names the module, private state, and both exported transaction names; directs the author to keep one controller or export the state as an explicit shared cell. |
 
-Diagnostics should use source-facing component/module names where available. Today some module-private keys can expose the encoded compiler-private identity in low-level graph errors; replacing that display with the origin module path/name is a follow-up, not a semantic change.
+Bind-route diagnostics use source-facing owners: compiler-private module keys display as `module '<specifier>'::<original>`, while `Counter.0.count`-style mount keys remain readable. The encoded qualified key remains the semantic map key and is not exposed in the diagnostic.
 
 ## Alternatives rejected
 
@@ -100,8 +102,8 @@ Diagnostics should use source-facing component/module names where available. Tod
 
 ### Follow-up implementation map
 
-1. **Owner-aware diagnostics.** Thread `ImportResolver::item_origins` and component mount markers into `resolve_bind_routes` diagnostics so a private key prints `module <path>::count` rather than the encoded symbol. Keep the qualified key as the semantic identity.
-2. **Public controller uniqueness check.** Enforce at most one exported controller transaction per private module state when that module declares a controller surface, including when no root `b-bind` exists. Define the exact export annotation first; do not infer controllers from every public txn.
+1. **Owner-aware diagnostics — landed.** `pipeline::bind_route_label` maps compiler-private keys through the resolver's module table to `module '<specifier>'::<original>`; `resolve_bind_routes` and the no-writer build diagnostic use it, while component mount keys remain unchanged.
+2. **Public controller uniqueness check — landed.** `export txn` is the explicit controller annotation. `ImportResolver` validates each module's exported controllers against its non-exported state using the transition graph's write sets before unwrapping exports, independent of root `b-bind`; tests cover conflicts, distinct states, and exported shared state.
 3. **General scoped write barrier.** Reuse the component assignment-root walker for module-owned public state if a future rule makes all public module state read-only to importers. This is intentionally deferred because it changes existing shared-state programs.
 4. **Persistence hook.** Keep persistence explicit in application code. If a reusable store abstraction is added, it should be a stdlib controller, not implicit component retention.
 5. **Migration guidance.** Document extracting an AssemBLOCK feature as: move slots + member txns into `obj`, move markup into `render`, mount it, persist only through an explicit store controller.
