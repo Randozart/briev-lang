@@ -168,7 +168,7 @@ pub fn evaluate_synthesized(
             }
             Ok(Value::Sum {
                 name: name.clone(),
-                payload: values,
+                payload: std::rc::Rc::new(values),
             })
         }
         Expr::Field(inner, field_name) => {
@@ -2130,8 +2130,8 @@ mod tests {
             crate::interpreter::Value::Sum { name, payload } => {
                 assert_eq!(name, "Pair");
                 assert_eq!(
-                    payload,
-                    &vec![
+                    payload.as_slice(),
+                    &[
                         crate::interpreter::Value::int(3),
                         crate::interpreter::Value::int(9)
                     ]

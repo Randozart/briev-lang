@@ -336,11 +336,20 @@ pub(super) fn eval_expr_with_width(
         // environment. Application binds params into a fresh env seeded from
         // this snapshot (see eval_call), so captures are by-value and
         // re-entrant.
-        Expr::Lambda(params, body) => Ok(Value::Closure {
-            params: Arc::new(params.clone()),
-            body: Arc::new((**body).clone()),
-            env: Arc::new(bindings.clone()),
-        }),
+        Expr::Lambda(params, body) => {
+            let capture_names = closure_capture_names(body, params, functions);
+            let mut env = HashMap::with_capacity(capture_names.len());
+            for name in capture_names {
+                if let Some(value) = bindings.get(&name) {
+                    env.insert(name, value.clone());
+                }
+            }
+            Ok(Value::Closure {
+                params: Arc::new(params.clone()),
+                body: Arc::new((**body).clone()),
+                env: Arc::new(env),
+            })
+        }
 
         // ── Derivation block ─────────────────────────────────────
         // 2026-08-06 (Slice D): a derivation block is a meta-declaration, not
@@ -822,6 +831,83 @@ fn next_task_id() -> u64 {
     })
 }
 
+/// Capture only the dynamic-scope names a lambda body can reach, including the
+/// transitive dependencies of functions it calls and implicit cast lanes. The
+/// old implementation snapshotted the complete interpreter binding map into
+/// every closure and then cloned that map on every invocation.
+fn closure_capture_names(
+    body: &Expr,
+    params: &[String],
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut callees = std::collections::BTreeSet::new();
+    let mut methods = std::collections::BTreeSet::new();
+    let mut visit = |expr: &Expr| match expr {
+        Expr::Identifier(name) => {
+            names.insert(name.clone());
+        }
+        Expr::Call(name, _, _) => {
+            names.insert(name.clone());
+            callees.insert(name.clone());
+        }
+        Expr::MethodCall(_, name, _, _) => {
+            methods.insert(name.clone());
+        }
+        Expr::Cast(_, ty) => {
+            for lane in implicit_cast_lanes(ty) {
+                names.insert((*lane).to_string());
+                callees.insert((*lane).to_string());
+            }
+        }
+        _ => {}
+    };
+    crate::ast::visit::walk_expr(body, &mut visit);
+    for callee in callees {
+        if let Some(def) = functions.get(&callee) {
+            names.extend(def.binding_deps.iter().cloned());
+        } else {
+            let suffix = format!("::{callee}");
+            for (key, def) in functions {
+                if key.ends_with(&suffix) {
+                    names.extend(def.binding_deps.iter().cloned());
+                }
+            }
+        }
+    }
+    for method in methods {
+        let suffix = format!("::{method}");
+        for (key, def) in functions {
+            if key.ends_with(&suffix) {
+                names.extend(def.binding_deps.iter().cloned());
+            }
+        }
+    }
+    for param in params {
+        // A formal parameter shadows any same-named capture and is bound at
+        // application time, so it never needs to be snapshotted.
+        names.remove(param);
+    }
+    names
+}
+
+/// Build a dependency-scoped call frame from the caller's dynamic bindings.
+/// This is the exact subset `finalize_binding_dependencies` proved reachable
+/// from this callee; shared Values keep identity semantics without copying
+/// the complete interpreter state on every call.
+fn function_scope(
+    fn_def: &crate::interpreter::FunctionDef,
+    bindings: &HashMap<String, Value>,
+) -> HashMap<String, Value> {
+    let mut local = HashMap::with_capacity(fn_def.binding_deps.len() + fn_def.parameters.len());
+    for name in fn_def.binding_deps.iter() {
+        if let Some(value) = bindings.get(name) {
+            local.insert(name.clone(), value.clone());
+        }
+    }
+    local
+}
+
 /// Evaluate a function/intrinsic call.
 fn eval_call(
     name: &str,
@@ -902,7 +988,7 @@ fn eval_call(
                                 found: format!("{} arguments", evaluated.len()),
                             });
                         }
-                        let mut local: HashMap<String, Value> = bindings.clone();
+                        let mut local = function_scope(fn_def, bindings);
                         // 2026-11-19 (issue #137): a Float32-typed parameter
                         // receives binary32 storage — the declared width is
                         // static, so the binding coerces.
@@ -923,13 +1009,12 @@ fn eval_call(
                         // at registration, so the post lives at the term sites,
                         // not in a dispatch loop). Mirrors the backend (Rule 5).
                         if fn_def.kind == crate::interpreter::FnKind::Defn {
-                            let block = Expr::Block(fn_def.body.clone());
                             let return_width = fn_def
                                 .return_type
                                 .as_ref()
                                 .and_then(declared_float_width_u32);
                             return with_return_float_width(return_width, || {
-                                match eval_expr(&block, heap, &mut local, functions) {
+                                match eval_block(&fn_def.body, heap, &mut local, functions) {
                                     // 2026-11-19 (issue #137): a declared
                                     // return width lands the term value at the
                                     // boundary (the backend fpexts/truncs at
@@ -956,8 +1041,7 @@ fn eval_call(
                                     }
                                 }
                             }
-                            let block = Expr::Block(fn_def.body.clone());
-                            match eval_expr(&block, heap, &mut local, functions) {
+                            match eval_block(&fn_def.body, heap, &mut local, functions) {
                                 Ok(v) => result = v,
                                 Err(RuntimeError::TermReturn(v)) => result = v,
                                 Err(e) => return Err(e),
@@ -1028,20 +1112,19 @@ fn call_user_fn(
         Ok(guard) => guard,
         Err(error) => return Some(Err(error)),
     };
-    let mut local: HashMap<String, Value> = bindings.clone();
+    let mut local = function_scope(fn_def, bindings);
     // 2026-11-19 (issue #137): declared-width coercion at param binding and
     // at the returned value (same as the Expr::Call path above).
     for (i, (p, v)) in fn_def.parameters.iter().zip(args.into_iter()).enumerate() {
         let declared = fn_def.param_types.get(i);
         local.insert(p.clone(), coerce_declared_float_width(declared, v));
     }
-    let block = Expr::Block(fn_def.body.clone());
     let return_width = fn_def
         .return_type
         .as_ref()
         .and_then(declared_float_width_u32);
     Some(with_return_float_width(return_width, || {
-        match eval_expr(&block, heap, &mut local, functions) {
+        match eval_block(&fn_def.body, heap, &mut local, functions) {
             Err(RuntimeError::TermReturn(v)) => {
                 Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
             }
@@ -1135,35 +1218,35 @@ fn eval_atomic_at(
         .ok_or_else(|| RuntimeError::UndefinedVariable {
             name: buf_name.clone(),
         })?;
-    let mut fields = match cur {
-        Value::Product { fields, .. } => fields,
-        other => {
-            return Err(RuntimeError::TypeError {
-                expected: format!("an Int array binding for '{buf_name}'"),
-                found: format!("{}", describe_value(&other)),
-            });
-        }
+    let Value::Product { mut fields, .. } = cur else {
+        return Err(RuntimeError::TypeError {
+            expected: format!("an Int array binding for '{buf_name}'"),
+            found: format!("{}", describe_value(&cur)),
+        });
     };
-    let len = fields.len() as i64;
+    // Product fields are shared for cheap call-frame copies. These atomic
+    // operations are the rare mutating reads, so copy on write exactly once.
+    let vec = Rc::make_mut(&mut fields);
+    let len = vec.len() as i64;
     if i < 0 || i >= len {
         return Err(RuntimeError::HeapError(format!(
             "index {} out of bounds for '{}' ({} elements)",
             i, buf_name, len
         )));
     }
-    let old = fields[i as usize].as_i64().unwrap_or(0);
+    let old = vec[i as usize].as_i64().unwrap_or(0);
     match name {
         "AtomicAddAt#" => {
-            fields[i as usize] = Value::int(old.wrapping_add(v));
+            vec[i as usize] = Value::int(old.wrapping_add(v));
         }
         // 2026-10-01 (plan 2026-10-01-atomic-element-rmw.md): the family
         // expansion — Sub (the pattern is repeatable derivation).
         "AtomicSubAt#" => {
-            fields[i as usize] = Value::int(old.wrapping_sub(v));
+            vec[i as usize] = Value::int(old.wrapping_sub(v));
         }
         // 2026-10-01: Xchg — plain store-return-old (the exchange RMW).
         "AtomicXchgAt#" => {
-            fields[i as usize] = Value::int(v);
+            vec[i as usize] = Value::int(v);
         }
         // 2026-10-01: Cas — swap iff equal, ALWAYS return old (the same
         // contract as the pointer-family AtomicCas#). Takes (buf, i,
@@ -1172,7 +1255,7 @@ fn eval_atomic_at(
         "AtomicCasAt#" => {
             let (cmp, new_v) = eval_cas_operands(args, heap, bindings)?;
             if old == cmp {
-                fields[i as usize] = Value::int(new_v);
+                vec[i as usize] = Value::int(new_v);
             }
         }
         other => {
@@ -1182,7 +1265,13 @@ fn eval_atomic_at(
             });
         }
     }
-    bindings.insert(buf_name.clone(), Value::product(fields));
+    bindings.insert(
+        buf_name.clone(),
+        Value::Product {
+            fields,
+            names: None,
+        },
+    );
     Ok(Value::int(old))
 }
 
@@ -1436,6 +1525,7 @@ fn value_at_path_mut<'a>(
             });
         };
         let len = fields.len();
+        let fields = Rc::make_mut(fields);
         current = fields.get_mut(index).ok_or_else(|| index_oob(index, len))?;
     }
     Ok(current)
@@ -1563,6 +1653,37 @@ fn eval_index(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
+    // Common reference-interpreter hot path: `state.entries[i]` and
+    // `entries[i].field`. Resolve the container by reference and clone only
+    // the selected element. Pure scalar indices preserve evaluation order (no
+    // side effects); anything else uses the general path below.
+    if let Some(index_value) = pure_bound_index(index, bindings)
+        && let Some((container, depth)) = bound_place(obj, bindings)
+    {
+        let idx = index_from_value(index_value)?;
+        match container {
+            Value::Product { fields, .. } => {
+                for _ in 0..depth {
+                    charge_fuel()?;
+                }
+                return fields
+                    .get(idx)
+                    .cloned()
+                    .ok_or_else(|| index_oob(idx, fields.len()));
+            }
+            Value::Bits(bytes) => {
+                for _ in 0..depth {
+                    charge_fuel()?;
+                }
+                return bytes
+                    .get(idx)
+                    .copied()
+                    .map(|byte| Value::int(i64::from(byte)))
+                    .ok_or_else(|| index_oob(idx, bytes.len()));
+            }
+            _ => {}
+        }
+    }
     let obj_val = eval_expr(obj, heap, bindings, functions)?;
     let idx_val = eval_expr(index, heap, bindings, functions)?;
     // 2026-08-07 (Phase 7): a Bool-vector index is a MASK — `data[mask]`
@@ -1611,7 +1732,7 @@ fn bool_mask_from_value(v: &Value) -> Option<Vec<bool>> {
         return None;
     };
     let mut bits = Vec::with_capacity(fields.len());
-    for f in fields {
+    for f in fields.iter() {
         match f {
             Value::Atom(Atom::Bool(b)) => bits.push(*b),
             _ => return None,
@@ -1653,7 +1774,7 @@ fn eval_masked_index(obj_val: Value, mask: &[bool]) -> Result<Value, RuntimeErro
                 )
             });
             Ok(Value::Product {
-                fields: selected,
+                fields: Rc::new(selected),
                 names: selected_names,
             })
         }
@@ -1730,44 +1851,76 @@ fn describe_value(v: &Value) -> String {
     }
 }
 
-// 2026-12-22: borrow only uninterrupted product projections. Other
-// receivers need ordinary evaluation (alias resolution, byte refresh or
-// suspension). The probe has no effects, so failure can take that path.
-// Charge each skipped field expression before returning the selected value.
-fn bound_product<'a>(
-    obj: &Expr,
+/// One projection collected while walking a bound place expression before the
+/// live binding is borrowed. Keeping the projection as data lets field and
+/// index reads clone only the selected leaf instead of copying every
+/// intermediate product (the reference interpreter's largest hot-path cost).
+enum BoundStep<'a> {
+    Field(&'a str),
+    Index(usize),
+}
+
+/// Evaluate a side-effect-free scalar index without invoking arbitrary calls or
+/// mutations. `None` deliberately falls back to the general evaluator so error
+/// ordering and event/alias handling stay unchanged.
+fn pure_bound_index(expr: &Expr, bindings: &HashMap<String, Value>) -> Option<Value> {
+    match expr {
+        Expr::Decimal(n) => Some(Value::int(*n)),
+        Expr::Bool(b) => Some(Value::Atom(Atom::Bool(*b))),
+        Expr::Char(c) => Some(Value::Atom(Atom::Char(*c))),
+        Expr::Identifier(name) => match bindings.get(name)? {
+            value @ (Value::Atom(_) | Value::Data(_)) => Some(value.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Resolve a pure place expression (an identifier plus any chain of field and
+/// index projections) to a borrow of the live binding. The returned count is
+/// the number of projection steps skipped so callers can charge deterministic
+/// fuel as the general evaluator would.
+///
+/// Only products are traversed by reference. Alias/pointer receivers,
+/// byte-indexed values, event ports, calls, and dynamic projections fall back
+/// to ordinary evaluation rather than changing their semantics.
+fn bound_place<'a>(
+    expr: &'a Expr,
     bindings: &'a HashMap<String, Value>,
 ) -> Option<(&'a Value, usize)> {
-    if let Expr::Identifier(var) = obj {
-        let value = bindings.get(var)?;
-        return matches!(value, Value::Product { .. }).then_some((value, 0));
-    }
-    // 2026-12-22: the innermost step needs no scratch allocation for
-    // p.inner.field. Retain the iterative path for arbitrary depth.
-    if let Expr::Field(parent, field) = obj
-        && let Expr::Identifier(var) = parent.as_ref()
-    {
-        let value = product_field_ref(bindings.get(var)?, field).ok()?;
-        return matches!(value, Value::Product { .. }).then_some((value, 1));
-    }
-    let mut fields = Vec::new();
-    let mut base = obj;
-    while let Expr::Field(parent, field) = base {
-        fields.push(field);
-        base = parent;
-    }
-    let Expr::Identifier(var) = base else {
-        return None;
+    let mut steps: Vec<BoundStep<'a>> = Vec::new();
+    let mut cursor = expr;
+    let root_name = loop {
+        match cursor {
+            Expr::Identifier(name) => break name,
+            Expr::Field(parent, field) => {
+                steps.push(BoundStep::Field(field));
+                cursor = parent;
+            }
+            Expr::Index(parent, index) => {
+                let index_value = pure_bound_index(index, bindings)?;
+                let index = index_from_value(index_value).ok()?;
+                steps.push(BoundStep::Index(index));
+                cursor = parent;
+            }
+            _ => return None,
+        }
     };
-    let mut value = bindings.get(var)?;
-    let depth = fields.len();
-    for field in fields.into_iter().rev() {
-        let Value::Product { .. } = value else {
-            return None;
-        };
-        value = product_field_ref(value, field).ok()?;
+    let mut value = bindings.get(root_name)?;
+    // Alias cells and uninitialised placeholders need the normal read path.
+    if matches!(value, Value::Alias(_) | Value::UninitializedFloat(_)) {
+        return None;
     }
-    matches!(value, Value::Product { .. }).then_some((value, depth))
+    for step in steps.iter().rev() {
+        value = match (step, value) {
+            (BoundStep::Field(field), Value::Product { .. }) => {
+                product_field_ref(value, field).ok()?
+            }
+            (BoundStep::Index(index), Value::Product { fields, .. }) => fields.get(*index)?,
+            _ => return None,
+        };
+    }
+    Some((value, steps.len()))
 }
 
 /// 2026-08-06 (Slice D): field access on a struct value. The receiver must be
@@ -1780,7 +1933,9 @@ fn eval_field(
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
 ) -> Result<Value, RuntimeError> {
-    if let Some((value, depth)) = bound_product(obj, bindings) {
+    if let Some((value, depth)) = bound_place(obj, bindings)
+        && matches!(value, Value::Product { .. })
+    {
         for _ in 0..depth {
             charge_fuel()?;
         }
@@ -2023,7 +2178,7 @@ fn dispatch_method_value(
             .get(&key)
             .ok_or_else(|| RuntimeError::UndefinedFunction(key.clone()))?;
         let mut params = fn_def.parameters.clone();
-        let mut local: HashMap<String, Value> = scope.bindings.clone();
+        let mut local = function_scope(fn_def, scope.bindings);
         // Receiver threading by shape: one more parameter than call-site
         // arguments means the trait fn is Self-first — the object goes in
         // as that parameter.
@@ -2042,13 +2197,12 @@ fn dispatch_method_value(
             let declared = fn_def.param_types.get(i + usize::from(self_first));
             local.insert(p.clone(), coerce_declared_float_width(declared, v));
         }
-        let block = Expr::Block(fn_def.body.clone());
         let return_width = fn_def
             .return_type
             .as_ref()
             .and_then(declared_float_width_u32);
         return with_return_float_width(return_width, || {
-            match eval_expr(&block, heap, &mut local, scope.functions) {
+            match eval_block(&fn_def.body, heap, &mut local, scope.functions) {
                 Err(RuntimeError::TermReturn(v)) => {
                     Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
                 }
@@ -2067,7 +2221,7 @@ fn dispatch_method_value(
             .get(&key)
             .ok_or_else(|| RuntimeError::UndefinedFunction(key.clone()))?;
         let mut params = fn_def.parameters.clone();
-        let mut local: HashMap<String, Value> = scope.bindings.clone();
+        let mut local = function_scope(fn_def, scope.bindings);
         {
             let f = fields.borrow();
             for (k, v) in f.iter() {
@@ -2090,13 +2244,12 @@ fn dispatch_method_value(
             let declared = fn_def.param_types.get(i + usize::from(self_first));
             local.insert(p.clone(), coerce_declared_float_width(declared, v));
         }
-        let block = Expr::Block(fn_def.body.clone());
         let return_width = fn_def
             .return_type
             .as_ref()
             .and_then(declared_float_width_u32);
         let result = with_return_float_width(return_width, || {
-            match eval_expr(&block, heap, &mut local, scope.functions) {
+            match eval_block(&fn_def.body, heap, &mut local, scope.functions) {
                 Err(RuntimeError::TermReturn(v)) => {
                     Ok(coerce_declared_float_width(fn_def.return_type.as_ref(), v))
                 }
@@ -2166,7 +2319,7 @@ fn eval_slice(
                 )
             });
             Ok(Value::Product {
-                fields: sliced,
+                fields: Rc::new(sliced),
                 names: sliced_names,
             })
         }
@@ -2262,7 +2415,19 @@ fn eval_reflect(
     heap: &mut VirtualHeap,
     scope: &mut EvalScope,
 ) -> Result<Value, RuntimeError> {
-    let val = eval_expr(recv, heap, scope.bindings, scope.functions)?;
+    // Reflection is read-only. Borrow simple places (`entries::Length`,
+    // `state.entries::Length`, `entries[i]::Length`) so a count or category
+    // query does not clone the whole container first.
+    let owned;
+    let val: &Value = if let Some((value, depth)) = bound_place(recv, scope.bindings) {
+        for _ in 0..depth {
+            charge_fuel()?;
+        }
+        value
+    } else {
+        owned = eval_expr(recv, heap, scope.bindings, scope.functions)?;
+        &owned
+    };
     // 2026-11-21 (wave-9, one caret): `::` is the only surface spelling, so
     // every property dispatches by NAME here, not by tag. The old tag-matched
     // arms (Length/Ptr/Ready were "runtime"; Size/Bytes/Type/Element were
@@ -2272,7 +2437,7 @@ fn eval_reflect(
     let _ = kind;
     match name {
         // Event port readiness — per-instance stored state.
-        "Ready" => match &val {
+        "Ready" => match val {
             Value::EventQ(q) => {
                 let slot = q.borrow();
                 Ok(Value::Atom(Atom::Bool(slot.ready)))
@@ -2334,12 +2499,12 @@ fn eval_reflect(
         },
         // `Type` (compile-time) is a frozen descriptor: the protocol category
         // code (must match the codegen's type_category_code, rule #4).
-        "Type" => Ok(Value::int(reflect_type_code(&val))),
+        "Type" => Ok(Value::int(reflect_type_code(val))),
         // 2026-08-14 (boundary plan): `Element` (compile-time) = the ELEMENT
         // type's category code of an iterable value — a `String` operand's
         // chars (`Char`), a Product's field sequence, a Range's counter
         // (`Int`). Matches the codegen's `::Element` fold (rule #4 parity).
-        "Element" => Ok(Value::int(reflect_element_code(&val))),
+        "Element" => Ok(Value::int(reflect_element_code(val))),
         _ => Ok(Value::Void),
     }
 }
@@ -2377,7 +2542,7 @@ fn reflect_type_code(v: &Value) -> i64 {
         Value::Instance { fields, .. } => {
             let vals: Vec<Value> = fields.borrow().values().cloned().collect();
             reflect_type_code(&Value::Product {
-                fields: vals,
+                fields: Rc::new(vals),
                 names: None,
             })
         }
@@ -2434,7 +2599,8 @@ fn eval_match(
     for arm in arms {
         // Test the pattern against a SCRATCH map (a failed match may leave
         // partial bindings). On success install its bindings on the live map.
-        let mut scratch = bindings.clone();
+        // pattern_match only inserts bindings; it never reads existing ones.
+        let mut scratch = HashMap::with_capacity(4);
         if !pattern_match(&arm.pattern, &val, &mut scratch) {
             continue;
         }
@@ -2787,6 +2953,18 @@ fn parse_float_prefix(text: &str) -> f64 {
 /// primitives; custom types resolve to "Bit" (identity reinterpretation).
 fn target_protocol_category(ty: &Type) -> String {
     known_target_protocol_category(ty).unwrap_or_else(|| "Data".into())
+}
+
+/// User-defined cast lanes invoked implicitly by `eval_expr`'s `Expr::Cast`
+/// arm. Call-graph finalization unions their transitive binding dependencies
+/// so a caller's dependency-scoped frame carries globals needed downstream.
+pub(super) fn implicit_cast_lanes(ty: &Type) -> &'static [&'static str] {
+    match target_protocol_category(ty).as_str() {
+        "Int" => &["str_to_int"],
+        "UInt" => &["str_to_uint"],
+        "String" => &["char_to_str", "int_to_str", "float_to_str", "bool_to_str"],
+        _ => &[],
+    }
 }
 
 /// 2026-11-19 (issue #137): narrow a produced float to its declared storage
@@ -3404,7 +3582,7 @@ fn push_element(name: &str, val: &Value, bindings: &mut HashMap<String, Value>) 
             fields,
             names: None,
         }) => {
-            fields.push(val.clone());
+            Rc::make_mut(fields).push(val.clone());
             true
         }
         _ => false,
@@ -3676,7 +3854,7 @@ pub fn eval_statement(
                                 if index >= fields.len() {
                                     return Err(index_oob(index, fields.len()));
                                 }
-                                fields[index] = val;
+                                Rc::make_mut(&mut fields)[index] = val;
                                 bindings.insert(name.clone(), Value::Product { fields, names });
                             }
                             Some(other) => {
@@ -3881,7 +4059,7 @@ pub fn eval_statement(
                     }
                 }
                 Value::Product { fields, .. } => {
-                    for f in &fields {
+                    for f in fields.iter() {
                         bindings.insert(item.clone(), f.clone());
                         if !run_foreach_body(body, heap, bindings, functions, &mut result)? {
                             break;
@@ -4939,7 +5117,7 @@ defn go() -> Int {
     fn test_match_enum_variant_over_sum() {
         let scrut = Value::Sum {
             name: "Foo".into(),
-            payload: vec![Value::int(1), Value::int(2)],
+            payload: std::rc::Rc::new(vec![Value::int(1), Value::int(2)]),
         };
         let m = Expr::Match(
             Box::new(Expr::Identifier("scrut".into())),
@@ -4993,7 +5171,10 @@ defn go() -> Int {
         let r = eval1(&person());
         match r {
             Value::Product { fields, names } => {
-                assert_eq!(fields, vec![Value::bits(b"ada".to_vec()), Value::int(36)]);
+                assert_eq!(
+                    fields.as_slice(),
+                    &[Value::bits(b"ada".to_vec()), Value::int(36)]
+                );
                 assert_eq!(
                     names.as_ref().map(|n| n.as_ref()),
                     Some(&vec!["name".to_string(), "age".to_string()])
@@ -5036,7 +5217,7 @@ defn go() -> Int {
         );
         let mut measure = |width| {
             let inner = Value::Product {
-                fields: vec![Value::int(42); width],
+                fields: std::rc::Rc::new(vec![Value::int(42); width]),
                 names: None,
             };
             let mut bindings = HashMap::from([(
@@ -5127,6 +5308,107 @@ defn go() -> Int {
     }
 
     #[test]
+    fn indexed_field_access_reads_live_binding() {
+        let read = Expr::Field(
+            Box::new(Expr::Index(
+                Box::new(Expr::Identifier("rows".into())),
+                Box::new(Expr::Identifier("i".into())),
+            )),
+            "value".into(),
+        );
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        bindings.insert("i".into(), Value::int(1));
+        bindings.insert(
+            "rows".into(),
+            Value::Product {
+                fields: std::rc::Rc::new(vec![
+                    Value::named_product(vec![Value::int(36)], vec!["value".into()]),
+                    Value::named_product(vec![Value::int(41)], vec!["value".into()]),
+                ]),
+                names: None,
+            },
+        );
+        let functions = HashMap::new();
+        assert_eq!(
+            eval_expr(&read, &mut heap, &mut bindings, &functions)
+                .unwrap()
+                .as_i64(),
+            Some(41)
+        );
+        let Some(Value::Product { fields, .. }) = bindings.get_mut("rows") else {
+            panic!("expected rows product");
+        };
+        let Some(Value::Product { fields: row, .. }) = std::rc::Rc::make_mut(fields).get_mut(1)
+        else {
+            panic!("expected second row product");
+        };
+        std::rc::Rc::make_mut(row)[0] = Value::int(99);
+        assert_eq!(
+            eval_expr(&read, &mut heap, &mut bindings, &functions)
+                .unwrap()
+                .as_i64(),
+            Some(99)
+        );
+    }
+
+    #[test]
+    fn indexed_field_access_respects_fuel() {
+        use crate::interpreter::{ExecutionLimits, fuel_remaining, install_execution_limits};
+        let read = Expr::Field(
+            Box::new(Expr::Index(
+                Box::new(Expr::Identifier("rows".into())),
+                Box::new(Expr::Identifier("i".into())),
+            )),
+            "value".into(),
+        );
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        bindings.insert("i".into(), Value::int(1));
+        bindings.insert(
+            "rows".into(),
+            Value::Product {
+                fields: std::rc::Rc::new(vec![
+                    Value::named_product(vec![Value::int(36)], vec!["value".into()]),
+                    Value::named_product(vec![Value::int(41)], vec!["value".into()]),
+                ]),
+                names: None,
+            },
+        );
+        let old = install_execution_limits(Some(ExecutionLimits {
+            // One outer expression + one index projection; the outer field
+            // projection is the selected leaf, matching the nested-field test.
+            fuel_steps: 2,
+            max_call_depth: 4,
+        }));
+        let result = eval_expr(&read, &mut heap, &mut bindings, &HashMap::new());
+        let remaining = fuel_remaining();
+        install_execution_limits(old);
+        assert_eq!(remaining, Some(0));
+        assert_eq!(result.unwrap().as_i64(), Some(41));
+    }
+
+    #[test]
+    fn reflect_length_on_bound_list_avoids_container_clone() {
+        let reflect = Expr::Reflect(
+            Box::new(Expr::Identifier("rows".into())),
+            "Length".into(),
+            ReflectKind::Runtime,
+        );
+        let mut heap = VirtualHeap::new();
+        let mut bindings = HashMap::new();
+        bindings.insert(
+            "rows".into(),
+            Value::Product {
+                fields: std::rc::Rc::new((0..32).map(Value::int).collect()),
+                names: None,
+            },
+        );
+        let result = eval_expr(&reflect, &mut heap, &mut bindings, &HashMap::new()).unwrap();
+        assert_eq!(result.as_i64(), Some(32));
+    }
+
+    #[test]
     fn test_field_access_on_binding_reflects_field_mutation() {
         let read = Expr::Field(Box::new(Expr::Identifier("p".into())), "age".into());
         let mut heap = VirtualHeap::new();
@@ -5145,7 +5427,7 @@ defn go() -> Int {
         let Some(Value::Product { fields, .. }) = bindings.get_mut("p") else {
             panic!("expected product binding");
         };
-        fields[0] = Value::int(41);
+        std::rc::Rc::make_mut(fields)[0] = Value::int(41);
         assert_eq!(
             eval_expr(&read, &mut heap, &mut bindings, &functions)
                 .unwrap()
@@ -5604,7 +5886,7 @@ defn go() -> Int {
     // 2026-08-06 (fix): user-defined functions apply through the registry.
 
     fn term_fn(name: &str, params: Vec<&str>, body: Expr) -> crate::interpreter::FunctionDef {
-        crate::interpreter::FunctionDef {
+        let mut def = crate::interpreter::FunctionDef {
             name: name.to_string(),
             parameters: params.into_iter().map(|p| p.to_string()).collect(),
             param_types: Vec::new(),
@@ -5612,7 +5894,10 @@ defn go() -> Int {
             body: vec![Statement::Term(Some(body))],
             contract: None,
             kind: crate::interpreter::FnKind::Defn,
-        }
+            binding_deps: std::sync::Arc::new(Vec::new()),
+        };
+        def.refresh_binding_deps();
+        def
     }
 
     #[test]
