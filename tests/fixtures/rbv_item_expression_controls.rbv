@@ -1,0 +1,43 @@
+// Regression: item-scoped b-class/b-show expressions support string literals,
+// negation and bounded conjunctions over the current row.
+obj ItemRow {
+    id: String;
+    kind: String;
+    visible: Bool;
+    hidden: Bool;
+};
+let rows: List<ItemRow> = [];
+let ready: Int = 0;
+let flipped: Int = 0;
+defn initialRows() -> List<ItemRow> {
+    let items: List<ItemRow> = [];
+    items <- ItemRow { id: "alpha", kind: "read", visible: true, hidden: false };
+    items <- ItemRow { id: "beta", kind: "write", visible: false, hidden: false };
+    items <- ItemRow { id: "gamma", kind: "read", visible: true, hidden: true };
+    term items;
+};
+defn flippedRows() -> List<ItemRow> {
+    let items: List<ItemRow> = [];
+    items <- ItemRow { id: "alpha", kind: "write", visible: false, hidden: true };
+    items <- ItemRow { id: "beta", kind: "read", visible: true, hidden: false };
+    items <- ItemRow { id: "gamma", kind: "read", visible: true, hidden: false };
+    term items;
+};
+txn init [ready == 0][ready == 1] {
+    rows = initialRows();
+    ready = 1;
+    term;
+};
+txn flip [ready == 1 && flipped == 0][flipped == 1] {
+    rows = flippedRows();
+    flipped = 1;
+    term;
+};
+<view>
+<main b-window:load="init">
+<button id="flip" b-trigger:click="flip">flip</button>
+<div b-each:row="rows" b-key="row.id">
+    <span class="item" b-class="{ 'read': row.kind == 'read', 'ready': row.visible }" b-show="row.kind == 'read' && !row.hidden" b-text="row.id">x</span>
+</div>
+</main>
+</view>

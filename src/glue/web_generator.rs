@@ -936,6 +936,84 @@ export async function createApp(wasmBytes) {{
         format!(", event: {event:?}, txn: {txn:?}, params: {params:?}, paramKinds: {kinds:?}")
     }
 
+    /// Emit the bounded item-expression evaluator shared by the scalar-vector
+    /// and collection `b-each` renderers. This mirrors `b-show`'s validated
+    /// field/literal, negation and `&&` grammar without invoking JavaScript
+    /// `eval`; unsupported expressions never reach code generation.
+    fn item_expression_evaluator_js(&self, item_name: &str) -> String {
+        format!(
+            r#"const itemValue = (token, item) => {{
+  token = token.trim();
+  if (token === {item_name:?}) return item;
+  if (token.length >= 2 && (token.charCodeAt(0) === 39 || token.charCodeAt(0) === 34) && token[token.length - 1] === token[0]) return token.slice(1, -1);
+  const prefix = {item_name:?} + ".";
+  if (token.startsWith(prefix)) return item[token.slice(prefix.length)];
+  if (token === "true") return true;
+  if (token === "false") return false;
+  if (token !== "" && !Number.isNaN(Number(token))) return Number(token);
+  return undefined;
+}};
+const itemSplitAnd = (expr) => {{
+  const parts = [];
+  let start = 0;
+  let quote = 0;
+  for (let i = 0; i < expr.length; i++) {{
+    const c = expr.charCodeAt(i);
+    if (quote) {{ if (c === quote) quote = 0; continue; }}
+    if (c === 39 || c === 34) {{ quote = c; continue; }}
+    if (c === 38 && expr.charCodeAt(i + 1) === 38) {{
+      parts.push(expr.slice(start, i));
+      i++;
+      start = i + 1;
+    }}
+  }}
+  parts.push(expr.slice(start));
+  return parts;
+}};
+const itemCompare = (expr) => {{
+  let quote = 0;
+  for (let i = 0; i < expr.length; i++) {{
+    const c = expr.charCodeAt(i);
+    if (quote) {{ if (c === quote) quote = 0; continue; }}
+    if (c === 39 || c === 34) {{ quote = c; continue; }}
+    for (const op of ["==", "!=", "<=", ">=", "<", ">"]) {{
+      if (expr.startsWith(op, i)) return [i, op];
+    }}
+  }}
+  return null;
+}};
+const itemAtom = (expr, item) => {{
+  const e = expr.trim();
+  const direct = itemValue(e, item);
+  if (direct !== undefined) return direct;
+  const found = itemCompare(e);
+  if (!found) return Boolean(item);
+  const i = found[0], op = found[1];
+  const l = e.slice(0, i).trim(), r = e.slice(i + op.length).trim();
+  const lv = itemValue(l, item), rv = itemValue(r, item);
+  switch (op) {{
+    case "==": return lv === rv;
+    case "!=": return lv !== rv;
+    case "<=": return lv <= rv;
+    case ">=": return lv >= rv;
+    case "<": return lv < rv;
+    case ">": return lv > rv;
+  }}
+  return false;
+}};
+const evalItem = (expr, item) => {{
+  const parts = itemSplitAnd(expr.trim());
+  if (parts.length > 1) return parts.every((part) => Boolean(evalItem(part, item)));
+  let e = parts[0].trim();
+  let negated = false;
+  while (e.startsWith("!")) {{ negated = !negated; e = e.slice(1).trim(); }}
+  const value = itemAtom(e, item);
+  return negated ? !Boolean(value) : value;
+}};"#,
+            item_name = item_name
+        )
+    }
+
     /// 2026-08-12 (Iterable protocol, slice 4): a `b-each` over a COLLECTION
     /// iterable. The shim calls the `__view_items_<field>(statePtr)` wasm
     /// materializer — which drives the collection's own op Count/op At into a
@@ -1010,6 +1088,7 @@ export async function createApp(wasmBytes) {{
         // string POINTERS — the shim reads each `[len][bytes]` string. An Int
         // element is the raw number.
         let is_string_items = self.collection_string_iterables.contains(iterable);
+        let item_eval = self.item_expression_evaluator_js(item_name);
         let item_reader = if let Some(fields) = self.collection_struct_iterables.get(iterable) {
             let mut js = format!(
                 "const __row = snapPtr + 8 + i * {} * 8;\n             const item = {{}};",
@@ -1057,35 +1136,7 @@ export async function createApp(wasmBytes) {{
              \x20         const templateInner = {template_html:?};\n\
              \x20         anchor.remove();\n\
              \x20         const itemBindings = {ibs_js};\n\
-             \x20         const itemValue = (token, item) => {{\n\
-             \x20           if (token === {item_name:?}) return item; if (token.length >= 2 && (token.charCodeAt(0) === 39 || token.charCodeAt(0) === 34) && token[token.length - 1] === token[0]) return token.slice(1, -1);\n\
-             \x20           const prefix = {item_name:?} + \".\";\n\
-             \x20           if (token.startsWith(prefix)) return item[token.slice(prefix.length)];\n\
-             \x20           if (token === \"true\") return true;\n\
-             \x20           if (token === \"false\") return false;\n\
-             \x20           if (token !== \"\" && !Number.isNaN(Number(token))) return Number(token);\n\
-             \x20           return undefined;\n\
-             \x20         }};\n\
-             \x20         const evalItem = (expr, item) => {{\n\
-             \x20           const e = expr.trim();\n\
-             \x20           const direct = itemValue(e, item);\n\
-             \x20           if (direct !== undefined) return direct;\n\
-             \x20           for (const op of [\"==\", \"!=\", \"<=\", \">=\", \"<\", \">\"]) {{\n\
-             \x20             const i = e.indexOf(op);\n\
-             \x20             if (i < 0) continue;\n\
-             \x20             const l = e.slice(0, i).trim(), r = e.slice(i + op.length).trim();\n\
-             \x20             const lv = itemValue(l, item), rv = itemValue(r, item);\n\
-             \x20             switch (op) {{\n\
-             \x20               case \"==\": return lv === rv;\n\
-             \x20               case \"!=\": return lv !== rv;\n\
-             \x20               case \"<=\": return lv <= rv;\n\
-             \x20               case \">=\": return lv >= rv;\n\
-             \x20               case \"<\": return lv < rv;\n\
-             \x20               case \">\": return lv > rv;\n\
-             \x20             }}\n\
-             \x20           }}\n\
-             \x20           return Boolean(item);\n\
-             \x20         }};\n\
+             \x20         {item_eval}\n\
              \x20         const itemKey = (expr, item) => {{\n\
              \x20           const v = itemValue(expr.trim(), item);\n\
              \x20           return String(v === undefined ? item : v);\n\
@@ -1533,6 +1584,7 @@ export async function createApp(wasmBytes) {{
                     })
                     .collect();
                 let ibs_js = format!("[{}]", ibs.join(", "));
+                let item_eval = self.item_expression_evaluator_js(item_name);
                 // Only the bare item key is supported for scalar vectors.
                 if key_expr.trim() != item_name {
                     return String::new();
@@ -1547,31 +1599,13 @@ export async function createApp(wasmBytes) {{
                      \x20         const templateInner = {template_html:?};\n\
                      \x20         anchor.remove();\n\
                      \x20         const itemBindings = {ibs_js};\n\
-                     \x20         const evalItem = (expr, item) => {{\n\
-                     \x20           if (expr === {item_name:?}) return item; if (expr.length >= 2 && (expr.charCodeAt(0) === 39 || expr.charCodeAt(0) === 34) && expr[expr.length - 1] === expr[0]) return expr.slice(1, -1); if (expr === 'true' || expr === 'false' || !Number.isNaN(Number(expr))) return expr;\n\
-                     \x20           for (const op of [\"==\", \"!=\", \"<=\", \">=\", \"<\", \">\"]) {{\n\
-                     \x20             const i = expr.indexOf(op);\n\
-                     \x20             if (i < 0) continue;\n\
-                     \x20             const l = expr.slice(0, i).trim(), r = expr.slice(i + op.length).trim();\n\
-                     \x20             const lv = l === {item_name:?} ? item : Number(l);\n\
-                     \x20             const rv = r === {item_name:?} ? item : Number(r);\n\
-                     \x20             switch (op) {{\n\
-                     \x20               case \"==\": return lv === rv;\n\
-                     \x20               case \"!=\": return lv !== rv;\n\
-                     \x20               case \"<=\": return lv <= rv;\n\
-                     \x20               case \">=\": return lv >= rv;\n\
-                     \x20               case \"<\": return lv < rv;\n\
-                     \x20               case \">\": return lv > rv;\n\
-                     \x20             }}\n\
-                     \x20           }}\n\
-                     \x20           return Boolean(item);\n\
-                     \x20         }};\n\
+                     \x20         {item_eval}\n\
                      \x20         const applyItem = (el, item, bindTriggers) => {{ el.__brievItem = item;\n\
                      \x20           for (const ib of itemBindings) {{\n\
                      \x20             const target = ib.marker === 0 ? el : el.querySelector('[data-itm=\"' + ib.marker + '\"]');\n\
                      \x20             if (!target) continue;\n\
                      \x20             if (ib.kind === \"text\") {{\n\
-                     \x20               this._setText(target, item);\n\
+                     \x20               this._setText(target, evalItem(ib.expr, item));\n\
                      \x20             }} else if (ib.kind === \"class\") {{\n\
                      \x20               for (const [clsName, clsExpr] of (ib.cls || [])) {{\n\x20                 target.classList.toggle(clsName, evalItem(clsExpr, item));\n\x20               }}\n\
                      \x20             }} else if (ib.kind === \"style\") target.style.setProperty(ib.name, evalItem(ib.expr, item));\n\

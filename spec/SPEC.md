@@ -5783,7 +5783,7 @@ semantics (the likely author intent, "each item reacts to a window event,"
 does not map to DOM reality). A per-item trigger uses `b-trigger:event`/
 `b-on:event`.
 
-`b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state; `b-hide` is its inverse polarity. Both accept a bounded pure condition: a field, `field <op> <literal>`, a literal, `!condition`, or a conjunction of those terms with `&&`. Every referenced field is watched, so a conjunct changing updates visibility. Calls, ternaries, disjunction, and string concatenation remain compile errors, never silently dead DOM. `b-class`, `b-attr`, and `b-style` retain their existing single-field grammar.
+`b-when` structurally mounts/unmounts a subtree. `b-show` changes presentation only and preserves identity/state; `b-hide` is its inverse polarity. Both accept a bounded pure condition: a field, `field <op> <literal>`, a literal, `!condition`, or a conjunction of those terms with `&&`. Every referenced field is watched, so a conjunct changing updates visibility. Calls, ternaries, disjunction, and string concatenation remain compile errors, never silently dead DOM. `b-class`, `b-attr`, and `b-style` retain their existing single-field grammar. Inside a `b-each` template, item-scoped expressions use the same bounded grammar with the current item or its direct fields (`row`, `row.field`, literals, and item-rooted comparisons); item `b-show` supports `!` and `&&`, while item `b-class`/`b-text`/trigger arguments keep the single-field comparison form. Global state fields are not resolved by the item renderer until component-scoped state lands.
 
 Dynamic repetition requires a stable `b-key` whenever children may be inserted, removed, or reordered.
 

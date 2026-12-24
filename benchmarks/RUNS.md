@@ -149,3 +149,4 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-24T09:11:29+01:00 | 7f9e21fed-dirty | bench:build_and_bench | pass | rows=1 failures=0 unavailable=0 | benchmarks/results/ |
 | 2026-12-24T09:20:56+01:00 | 7f9e21fed-dirty | bench:build_and_bench | pass | rows=44 failures=0 unavailable=1 | benchmarks/results/ |
 | 2026-12-24T11:16:13+01:00 | b940d482f-dirty | gate:quick | pass | 4917/4917 tests, runner=nextest | target/gate-results/20261224T101214Z-40588936b778/manifest.json |
+| 2026-12-24T15:24:56+01:00 | 34d11132b-dirty | gate:quick | pass | 4921/4921 tests, runner=nextest | target/gate-results/20261224T142007Z-00c36ccb8e5b/manifest.json |
