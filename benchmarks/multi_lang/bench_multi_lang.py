@@ -78,6 +78,15 @@ def main():
     print("Multi-Language Bridge Benchmark — Briev export defn from Python")
     print("=" * 65)
 
+    # 2026-12-24 (WP-F): a missing build artifact is an unavailable optional
+    # prerequisite (exit 77), not a mismatch and not a pass. The harness
+    # builds these via `make -C benchmarks/multi_lang`; direct runs must too.
+    missing = [path for path in (SO_PATH, SHIM_PATH) if not os.path.exists(path)]
+    if missing:
+        print("UNAVAILABLE: missing benchmark artifact(s): " + ", ".join(missing))
+        print("  Build with: make -C benchmarks/multi_lang")
+        return 77
+
     a, b = 3, 4
 
     # Pure Python reference
@@ -90,28 +99,24 @@ def main():
     run_bench("ctypes add", bench_ctypes, lib, a, b)
 
     # Protocol bridge subprocess
-    if os.path.exists(SHIM_PATH):
-        print("\n[Protocol Bridge (subprocess)]")
-        run_bench("proto_shim add", bench_protocol, a, b, iterations=100)
-    else:
-        print(f"\n  (no proto shim at {SHIM_PATH}, skipping)")
+    print("\n[Protocol Bridge (subprocess)]")
+    run_bench("proto_shim add", bench_protocol, a, b, iterations=100)
 
     # Correctness
     c_result = bench_ctypes(lib, a, b)
     n_result = bench_native(a, b)
-    print(f"\n[Correctness]")
+    print("\n[Correctness]")
     print(f"  ctypes:  {c_result}")
     print(f"  native:  {n_result}")
-    if os.path.exists(SHIM_PATH):
-        p_result = bench_protocol(a, b)
-        print(f"  proto:   {p_result}")
-        if c_result == n_result == p_result:
-            print("  ✅ All match")
-        else:
-            print("  ❌ MISMATCH")
-    else:
-        if c_result == n_result:
-            print("  ✅ ctypes == native")
+    p_result = bench_protocol(a, b)
+    print(f"  proto:   {p_result}")
+    if c_result == n_result == p_result:
+        print("  ✅ All match")
+        return 0
+    # 2026-12-24 (WP-F): print alone used to exit 0, so the harness recorded a
+    # misleading PASS for a mismatched bridge. The exit status is the verdict.
+    print("  ❌ MISMATCH")
+    return 1
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -115,6 +115,19 @@ def main():
     print("GLUE Bridge vs C FFI — String Round-Trip Benchmark")
     print("=" * 60)
 
+    # 2026-12-24 (WP-F): missing built .so files are an unavailable
+    # prerequisite (exit 77), not a test failure and not a pass. The harness
+    # builds these via `make -C benchmarks/bridge`; direct runs must too.
+    required = [
+        os.path.join(BRIDGE_DIR, "libstr_prepend_c.so"),
+        os.path.join(BRIDGE_DIR, "libpp_types.so"),
+    ]
+    missing = [path for path in required if not os.path.exists(path)]
+    if missing:
+        print("UNAVAILABLE: missing bridge artifact(s): " + ", ".join(missing))
+        print("  Build with: make -C benchmarks/bridge")
+        return 77
+
     test_string = "42"  # simple, matches pp_type_bits("42")
 
     # Native reference
@@ -143,16 +156,16 @@ def main():
     print(f"  Native: {n_result!r}")
     if c_result == n_result == b_result:
         print("  ✅ All match")
-        return True
+        return 0
     print("  ❌ MISMATCH")
     # 2026-08-09 (Bug 5): a wrong bridge result must exit non-zero so the
     # harness records FAIL (previously the shell re-ran check_correctness
     # which SKIPped on a missing compiled binary, masking the mismatch).
-    return False
+    return 1
 
 if __name__ == "__main__":
     # 2026-08-09 (Bug 5): a wrong bridge result exits 1 so the shell harness
     # records FAIL instead of masking the mismatch behind a SKIP.
-    ok = main()
+    # 2026-12-24 (WP-F): 77 reports an unavailable build prerequisite.
     import sys
-    sys.exit(0 if ok else 1)
+    sys.exit(main())

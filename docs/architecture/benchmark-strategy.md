@@ -76,17 +76,42 @@ which launches ran on device. The caller must separately record driver
 execution, binary and model identity, process exit status and wall time.
 Finite sums can differ. This check provides no logit tolerance guarantee.
 
-## The Two Categories
+## Timing Models and Reporting Classes
 
-Every benchmark belongs to exactly one category:
+Every benchmark has exactly one **timing model** and one **reporting class**.
+The timing model says whether the hot loop may fold; the reporting class says
+what evidence the harness records.
 
-| Category | Tag | What it measures | Criteria |
-|----------|-----|------------------|----------|
+### Timing model
+
+| Model | Tag | What it measures | Criteria |
+|-------|-----|------------------|----------|
 | **Runtime** | `--runtime` | Throughput of compiled code | FFI call or observable intrinsic in the hot loop body. LLVM cannot eliminate the loop. |
 | **Optimizer** | `--optimizer` | Compile-time folding power | All `const` inputs + no FFI in the hot loop. LLVM may eliminate the loop. Both Briev and C must produce identical outputs. |
 
 A benchmark cannot be both. If it has no observable side effects in its hot
 loop, it is an optimizer benchmark — runtime timing is meaningless.
+
+### Reporting class
+
+| Class | Rows | Evidence recorded |
+|-------|------|-------------------|
+| **Parity** (default) | timed runtime/optimizer rows with a matched C reference | Output match at `BOUND=5` and the effective bound; user-CPU ratio and winner. |
+| **Native** | `queue_drain_idio` (no semantically matched C reference) | Briev output check; timed for observation only; `Winner=native`, no ratio. |
+| **Correctness-only** | `deep_recursion`, `series_converge`, `bit_clear` | Built and output-matched against C at `BOUND=5` and the effective bound; never timed; `Winner=correctness-only`, no ratio. |
+| **Bridge** | `bridge_glue`, `bridge_multi` | Custom cross-language scripts; `Correct` is `PASS`, `FAIL`, or `UNAVAILABLE`; no timing or ratio. |
+
+The three correctness-only rows are too short or folded for the timer to
+support a C-parity ratio, but their compile and output checks remain useful;
+classifying them explicitly keeps that evidence without publishing a
+misleading ratio.
+
+Bridge scripts use a status convention owned by the harness: exit 0 means the
+lane ran and matched, exit 77 means an optional prerequisite is unavailable
+(for example Node.js/`koffi` or missing `make` artifacts), and any other exit
+is a mismatch or harness error. `UNAVAILABLE` is visible in the `Correct`
+column and is not a `PASS`; a bridge row is `PASS` only when every lane ran
+and matched.
 
 ### Runtime Benchmarks (14)
 
@@ -103,7 +128,7 @@ loop, it is an optimizer benchmark — runtime timing is meaningless.
 | `nbody_sqrt` | Hardware sqrt via FFI | FFI `__sqrtf` in hot loop |
 | `sparse_dispatch` | Sparse conditional dispatch | FFI `__print_int` every 5M iters |
 | `cancel_math` | Expression cancellation patterns | FFI `__print_int` every 5M iters |
-| `bit_clear` | Bitwise ops + popcount | FFI `__print_int` conditionally (prevents fold) |
+| `bit_clear` | Bitwise ops + popcount | FFI `__print_int` conditionally; now correctness-only (no timing) |
 | `queue_drain` | Collection push/pop + dispatch | FFI `__print_int` every 5M iters |
 | `interval_step` | Interval arithmetic stepping | FFI `__print_int` every 5M iters |
 | `ring_buffer` | Folded while-loop with periodic output | FFI `__print_int` every 5M iters |
@@ -132,7 +157,9 @@ IR or binary for evidence of an observable loop:
    `precompute_ok` (compiler folded the loop).
 2. **IR check**: If the emitted `main()` contains `ret i32 0` and no loop
    back-edge, flag as `precompute_ok`.
-3. **Runtime timing**: Only performed for non-precompute_ok benchmarks.
+3. **Runtime timing**: Only performed for non-precompute_ok rows in the
+   `parity` or `native` reporting classes. `correctness-only` rows stop after
+   the output check; `bridge` rows run their custom scripts instead.
 
 ```
 === iir_filter ===
@@ -144,11 +171,15 @@ IR or binary for evidence of an observable loop:
 
 ## Correctness Verification
 
-Every benchmark, regardless of category, must produce the same output as
-its C reference when given the same input. The harness compares stdout at
-`BOUND=5` and again at the actual timed bound. A mismatch or failed process
-withholds the timing ratio. Both streams must contain at least one non-empty
-line: two empty streams (or newline-only output) are a mismatch, not a match.
+Every benchmark, regardless of timing model or reporting class, must produce
+the expected output when given the same input. Parity and correctness-only
+rows are compared with their C reference at `BOUND=5` and again at the actual
+effective bound. Native rows are checked on the Briev side; bridge rows are
+checked by their cross-language scripts. A mismatch or failed process withholds
+the timing ratio. Both streams must contain at least one non-empty line: two
+empty streams (or newline-only output) are a mismatch, not a match. A
+`correctness-only` row that mismatches is a failure even though it has no
+timing ratio.
 
 C references use `-O3 -march=native -ffp-contract=off` to preserve the
 default floating-point rounding and operation order. Label older fast-math
@@ -161,9 +192,15 @@ The timer reports the mean of `wait4` child user CPU, child system CPU, and
 the established metric; system/wall values are recorded to expose page faults,
 I/O and scheduling. A zero user mean on either side is `UNRESOLVED` and has no
 ratio or winner. Each timed row records the effective geometry (`BOUND`,
-benchmark environment, repetitions, wall-clock cap, and cross-reference) and
-the exact Briev/C build and link flags, so a result can be reproduced without
-consulting the harness source.
+benchmark environment, repetitions, wall-clock cap, cross-reference, and
+reporting class) and the exact Briev/C build and link flags, so a result can
+be reproduced without consulting the harness source.
+
+Rows whose source fixes its workload and ignores `BOUND` are declared fixed-work
+in both `benchmarks/build_and_bench.sh` (`BENCH_FIXED_WORK`) and
+`tests/benchmark_compile.rs` (`FIXED_WORK`); their geometry says
+`WORK=fixed(BOUND ignored)` instead of claiming an effective `BOUND`. The
+`ws_frame` row is fixed-work and uses that form.
 
 ## New Benchmarks
 
@@ -183,10 +220,14 @@ body that produces observable output. The canonical set from AGENTS.md:
 
 ```
 bash benchmarks/build_and_bench.sh               # all (current behavior)
-bash benchmarks/build_and_bench.sh --runtime     # runtime only
-bash benchmarks/build_and_bench.sh --optimizer   # optimizer only
-bash benchmarks/build_and_bench.sh --correctness # output verification only
+bash benchmarks/build_and_bench.sh --runtime     # runtime timing model
+bash benchmarks/build_and_bench.sh --optimizer   # optimizer timing model
+bash benchmarks/build_and_bench.sh --correctness # re-check existing binaries; no builds or timing
 ```
+
+`--correctness` skips builds and re-runs existing artifacts; it is an output
+re-check, not a clean-checkout build. A source change needs a normal build
+pass first.
 
 ## Anti-Overfit Doctrine (locked, 2026-09-02 — user)
 

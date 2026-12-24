@@ -67,6 +67,24 @@ fn harness_list() -> Vec<String> {
     names
 }
 
+/// One shell associative-array key list, e.g. `BENCH_FIXED_WORK[name]=1`.
+/// Comments are ignored, matching the harness parser's treatment of the list.
+fn harness_assoc_names(array: &str) -> Vec<String> {
+    let script = root().join("benchmarks/build_and_bench.sh");
+    let text = std::fs::read_to_string(&script)
+        .unwrap_or_else(|e| panic!("{} must be readable: {e}", script.display()));
+    let prefix = format!("{array}[");
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let rest = line.strip_prefix(&prefix)?;
+            let end = rest.find("]=")?;
+            Some(rest[..end].trim_matches('"').to_string())
+        })
+        .collect()
+}
+
 #[test]
 fn every_benchmark_compiles() {
     let out_dir = common::scratch_root("benchmark_compile");
@@ -195,6 +213,69 @@ fn every_benchmark_is_either_step_bounded_or_declared_fixed_work() {
          Give the benchmark a BOUND-driven loop, or add it to FIXED_WORK with its \
          measured runtime."
     );
+}
+
+#[test]
+fn harness_classification_matches_workload_declarations() {
+    // 2026-12-24 (WP-F): the harness's correctness-only and fixed-work sets
+    // are what reporting and geometry consume. Pin them against this file's
+    // workload declarations and against the listed benchmark files so a new
+    // classification cannot silently disappear from one side.
+    let listed = harness_list();
+    assert!(
+        listed.len() >= MIN_LISTED,
+        "the harness lists {} benchmarks, floor {MIN_LISTED}",
+        listed.len()
+    );
+
+    let mut correctness_only = harness_assoc_names("BENCH_CORRECTNESS_ONLY");
+    correctness_only.sort();
+    let expected_correctness_only = ["bit_clear", "deep_recursion", "series_converge"];
+    assert_eq!(
+        correctness_only,
+        expected_correctness_only,
+        "BENCH_CORRECTNESS_ONLY must keep the three non-timed rows (floor {}): \
+         a declaration that parses to nothing cannot pass",
+        expected_correctness_only.len()
+    );
+    let native_only = harness_assoc_names("BRIEV_NATIVE_ONLY");
+    for name in &correctness_only {
+        assert!(listed.contains(name), "{name} must be in BENCHMARKS");
+        assert!(
+            root()
+                .join("benchmarks")
+                .join(format!("{name}.bv"))
+                .exists(),
+            "{name} must retain its Briev source"
+        );
+        assert!(
+            root()
+                .join("benchmarks")
+                .join(format!("{name}_c.c"))
+                .exists(),
+            "{name} must retain its C reference for the output check"
+        );
+        assert!(
+            !native_only.contains(name),
+            "{name} is correctness-only (with a C reference), not native-only"
+        );
+    }
+
+    let mut harness_fixed = harness_assoc_names("BENCH_FIXED_WORK");
+    harness_fixed.sort();
+    let mut declared_fixed: Vec<String> = FIXED_WORK.iter().map(|name| name.to_string()).collect();
+    declared_fixed.sort();
+    assert_eq!(
+        harness_fixed, declared_fixed,
+        "BENCH_FIXED_WORK in the harness must match FIXED_WORK here; otherwise \
+         geometry either claims BOUND controls fixed work or hides a fixed row"
+    );
+    for name in &harness_fixed {
+        assert!(
+            listed.contains(name),
+            "{name} fixed-work declaration must be listed"
+        );
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@
 
 PROJECT_ROOT ?= $(abspath $(dir $(firstword $(MAKEFILE_LIST)))/../..)
 BUILD_DIR ?= $(PROJECT_ROOT)/target/multi_lang
-BRIEVC ?= $(PROJECT_ROOT)/target/release/briev-compiler
+BRIEVC ?= $(PROJECT_ROOT)/target/release/brievc
 CC ?= gcc
 
 .PHONY: all run clean

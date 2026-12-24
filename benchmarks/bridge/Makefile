@@ -13,7 +13,7 @@ BRIDGE_DIR ?= $(PROJECT_ROOT)/target/bridge_bench
 
 CC ?= gcc
 CFLAGS ?= -shared -fPIC -O2
-BRIEVC ?= $(PROJECT_ROOT)/target/debug/briev-compiler
+BRIEVC ?= $(PROJECT_ROOT)/target/release/brievc
 
 .PHONY: all c briev run clean
 

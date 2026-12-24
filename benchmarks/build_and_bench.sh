@@ -82,8 +82,11 @@ record_result() {
     local correct="$6"
     local geometry="${7:-}" flags="${8:-}"
     local bsys="${9:-}" csys="${10:-}" bwall="${11:-}" cwall="${12:-}"
+    # 2026-12-24: UNAVAILABLE is an explicit optional-prerequisite outcome for
+    # the custom bridge checks (node/koffi). It is visible in the Correct
+    # column and must not be read as PASS or as a benchmark failure.
     case "$correct" in
-        MATCH|PASS) ;;
+        MATCH|PASS|UNAVAILABLE) ;;
         *) build_failed "$1" || record_build_fail "$1: $correct" ;;
     esac
     RESULTS+=("$1|$2|$3|$4|$5|$correct|$geometry|$flags|$bsys|$csys|$bwall|$cwall")
@@ -464,6 +467,25 @@ check_native() {
     return 0
 }
 
+# Run a correctness-only row: compile and output-check it against its C
+# reference at the smoke and effective bounds, but never time it and never
+# record a ratio or winner. 2026-12-24 (WP-F) — replaces misleading ratios for
+# timer-granular/folded rows with an explicit class.
+run_correctness_only() {
+    local name=$1 bin=$2 ref=$3 bound=$4 cap=${BENCH_TIME_CAP}
+    local geometry flags
+    geometry=$(benchmark_geometry "$name" "$bound")
+    flags=$(benchmark_flags "$name")
+    if ! check_pair "$name" "$bin" "$ref" 5 10 1 ||
+       ! check_pair "$name" "$bin" "$ref" "$bound" "$cap" 0; then
+        echo "  correctness: $LAST_CORRECTNESS"
+        record_result "$name" "" "" "" "correctness-only" "$LAST_CORRECTNESS" "$geometry" "$flags"
+        return
+    fi
+    echo "  correctness: MATCH (correctness-only — no timing ratio)"
+    record_result "$name" "" "" "" "correctness-only" MATCH "$geometry" "$flags"
+}
+
 # Run a Briev-native benchmark with no C reference. It never records a
 # winner/ratio; timing is reported for observation only.
 run_native_only() {
@@ -615,13 +637,44 @@ declare -A BRIEV_CROSS_REF
 declare -A BRIEV_NATIVE_ONLY
 BRIEV_NATIVE_ONLY["queue_drain_idio"]=1
 
+# 2026-12-24 (plan 2026-12-24-075823-benchmark-validity-completion.md, WP-F):
+# Rows kept for compile and correctness evidence whose timings are not a valid
+# C-parity measure (the timer cannot resolve them, or LLVM folds the work).
+# They are still built and matched against their C references at BOUND=5 and
+# the effective bound, but never timed and never contribute a ratio/winner.
+declare -A BENCH_CORRECTNESS_ONLY
+BENCH_CORRECTNESS_ONLY[deep_recursion]=1
+BENCH_CORRECTNESS_ONLY[series_converge]=1
+BENCH_CORRECTNESS_ONLY[bit_clear]=1
+
+# 2026-12-24: Fixed-work rows ignore BOUND (the workload is fixed in the
+# source), so per-row geometry must say WORK=fixed instead of claiming BOUND
+# selected the work. Keep this set identical to FIXED_WORK in
+# tests/benchmark_compile.rs; that test pins both declarations.
+declare -A BENCH_FIXED_WORK
+BENCH_FIXED_WORK[async_counters_idio]=1
+BENCH_FIXED_WORK[bit_clear]=1
+BENCH_FIXED_WORK[iir_filter]=1
+BENCH_FIXED_WORK[precompute_sum]=1
+BENCH_FIXED_WORK[recommender]=1
+BENCH_FIXED_WORK[ring_buffer]=1
+BENCH_FIXED_WORK[ws_frame]=1
+
 # Describe the effective run geometry and the exact build/link flags for each
 # result row. Geometry includes values that override BOUND or scale the work.
 benchmark_geometry() {
     local name=$1 bound=$2
-    local geometry="BOUND=$bound"
+    local geometry
+    if [[ -n ${BENCH_FIXED_WORK[$name]:-} ]]; then
+        geometry="WORK=fixed(BOUND ignored)"
+    else
+        geometry="BOUND=$bound"
+    fi
     if [[ -n ${BENCH_ENV[$name]:-} ]]; then geometry+=" ENV=[${BENCH_ENV[$name]}]"; fi
     geometry+=" REPS=${BENCH_REPS:-5} CAP=${BENCH_TIME_CAP}s"
+    if [[ -n ${BENCH_CORRECTNESS_ONLY[$name]:-} ]]; then
+        geometry+=" CLASS=correctness-only"
+    fi
     if [[ -n ${BRIEV_NATIVE_ONLY[$name]:-} ]]; then
         geometry+=" C_REF=native-only"
     elif [[ -n ${BRIEV_CROSS_REF[$name]:-} ]]; then
@@ -759,6 +812,33 @@ run_pair() {
 
 # ── BENCHMARK RUNNER ─────────────────────────────────────────────────
 
+# Run one custom bridge lane and classify its exit status. Exit 0 = matched,
+# 77 = a documented optional prerequisite is unavailable, anything else =
+# FAIL. Output is indented as before so the row remains readable.
+bridge_run() {
+    local label=$1 rc=0
+    shift
+    "$@" 2>&1 | sed 's/^/    /' || rc=$?
+    case $rc in
+        0) echo "  $label: PASS" ;;
+        77) echo "  $label: UNAVAILABLE (optional prerequisite missing)" ;;
+        *) echo "  $label: FAIL (exit $rc)" ;;
+    esac
+    return "$rc"
+}
+
+# Custom bridge rows are not timed C-ratio rows: record a consistent class
+# (Winner column) and explicit verdict (Correct column), no placeholder in the
+# Briev/C/Ratio cells.
+record_bridge_result() {
+    local name=$1 verdict=$2
+    case "$verdict" in
+        PASS|UNAVAILABLE) ;;
+        *) verdict=FAIL ;;
+    esac
+    record_result "$name" "" "" "" "bridge" "$verdict" "CLASS=bridge"
+}
+
 bench_self_term() {
     local name="$1"
     local briev_bin="benchmarks/${name}"
@@ -773,18 +853,23 @@ bench_self_term() {
     # 2026-07-22: Bridge benchmark uses Python harness, not compiled binary
     if [ "$name" = "bridge_glue" ]; then
         local py_bench="benchmarks/bridge/bench_glue_cross.py"
-        if [ -f "$py_bench" ] && [ -x "$(command -v python3)" ]; then
-            # 2026-08-09 (Bug 5): honor the Python harness's verdict — a wrong
-            # bridge result exits 1 (FAIL), never SKIP.
-            if python3 "$py_bench"; then
-                LAST_CORRECTNESS="MATCH"
-            else
-                LAST_CORRECTNESS="FAIL"
-            fi
-            record_result "$name" "done" "" "" "" "$LAST_CORRECTNESS"
+        if [ ! -f "$py_bench" ]; then
+            echo "  bridge_glue: UNAVAILABLE (no Python harness)"
+            record_bridge_result "$name" UNAVAILABLE
+        elif [ ! -x "$(command -v python3)" ]; then
+            echo "  bridge_glue: UNAVAILABLE (python3 not installed)"
+            record_bridge_result "$name" UNAVAILABLE
         else
-            echo "  SKIP — no Python harness"
-            record_result "$name" "SKIP" "" "" "" "SKIP"
+            # 2026-08-09 (Bug 5): honor the Python harness's verdict — a wrong
+            # bridge result exits 1 (FAIL), never SKIP. 2026-12-24 (WP-F): 0
+            # is PASS and 77 is an unavailable optional prerequisite.
+            local rc=0
+            bridge_run "bridge_glue" python3 "$py_bench" || rc=$?
+            case $rc in
+                0) record_bridge_result "$name" PASS ;;
+                77) record_bridge_result "$name" UNAVAILABLE ;;
+                *) record_bridge_result "$name" FAIL ;;
+            esac
         fi
         return
     fi
@@ -792,29 +877,42 @@ bench_self_term() {
     # 2026-07-24: Multi-language bridge benchmark
     if [ "$name" = "bridge_multi" ]; then
         echo "  Python ctypes + protocol, Node.js koffi + protocol, shell protocol"
-        local verdict=PASS
+        local verdict=PASS rc=0
         local multi_dir="benchmarks/multi_lang"
-        if [ -d "$multi_dir" ] && [ -x "$(command -v python3)" ]; then
-            python3 "$multi_dir/bench_multi_lang.py" 2>&1 | sed 's/^/    /' || verdict=FAIL
+        # 2026-12-24 (WP-F): a lane exits 0 only when it ran and matched; 77
+        # means an optional prerequisite (Node/koffi) is unavailable. A
+        # mismatch is nonzero and fails the row. UNAVAILABLE never prints PASS.
+        bridge_run "python3" python3 "$multi_dir/bench_multi_lang.py" || rc=$?
+        case $rc in
+            0) ;;
+            77) [[ $verdict == FAIL ]] || verdict=UNAVAILABLE ;;
+            *) verdict=FAIL ;;
+        esac
+        if [ -x "$(command -v node)" ]; then
+            rc=0
+            bridge_run "node (koffi)" node "$multi_dir/bench_node.mjs" || rc=$?
+            case $rc in
+                0) ;;
+                77) [[ $verdict == FAIL ]] || verdict=UNAVAILABLE ;;
+                *) verdict=FAIL ;;
+            esac
         else
-            echo "  SKIP — no Python"
+            echo "  node (koffi): UNAVAILABLE (node not installed — optional prerequisite)"
+            [[ $verdict == FAIL ]] || verdict=UNAVAILABLE
+        fi
+        rc=0
+        if [ -x "$(command -v bash)" ] && [ -x "$multi_dir/bench_shell.sh" ]; then
+            bridge_run "shell" bash "$multi_dir/bench_shell.sh" || rc=$?
+            case $rc in
+                0) ;;
+                77) [[ $verdict == FAIL ]] || verdict=UNAVAILABLE ;;
+                *) verdict=FAIL ;;
+            esac
+        else
+            echo "  shell: FAIL (missing benchmark script or bash)"
             verdict=FAIL
         fi
-        if [ -d "$multi_dir" ] && [ -x "$(command -v node)" ]; then
-            # 2026-08-01: Guard against node bench failure (missing koffi) —
-            # under `set -e` a failing node bench aborted the whole suite before
-            # the summary table. A broken benchmark must not kill the run.
-            node "$multi_dir/bench_node.mjs" 2>&1 | sed 's/^/    /' || verdict=FAIL
-        else
-            echo "  SKIP — no Node.js"
-            verdict=FAIL
-        fi
-        if [ -d "$multi_dir" ] && [ -x "$(command -v bash)" ] && [ -x "$multi_dir/bench_shell.sh" ]; then
-            bash "$multi_dir/bench_shell.sh" 2>&1 | sed 's/^/    /' || verdict=FAIL
-        else
-            verdict=FAIL
-        fi
-        record_result "$name" "done" "" "" "" "$verdict"
+        record_bridge_result "$name" "$verdict"
         return
     fi
 
@@ -828,6 +926,16 @@ bench_self_term() {
                 bound=5000000
                 ;;
         esac
+    fi
+
+    if [[ -n ${BENCH_CORRECTNESS_ONLY[$name]:-} ]]; then
+        if build_failed "$ref_name"; then
+            record_result "$name" "" "" "" "correctness-only" FAIL \
+                "$(benchmark_geometry "$name" "$bound")" "$(benchmark_flags "$name")"
+            return
+        fi
+        run_correctness_only "$name" "$briev_bin" "$ref_c_bin" "$bound"
+        return
     fi
 
     if [[ -n ${BRIEV_NATIVE_ONLY[$name]:-} ]]; then
@@ -1013,6 +1121,8 @@ echo "  Default BOUND=${BOUND:-50000000}; effective bound/env/reps/cap and flags
 echo "  C reference: ${C_OPT_FLAGS[*]} ${C_FP_FLAGS[*]} -lm."
 echo "  Briev link: ${BRIEV_LINK_FLAGS[*]} -lm."
 echo "  Tags: runtime=FFI in hot loop, optimizer=precompute_ok."
+echo "  Winner/class: timed parity rows name the winner; native=timed no C ref,"
+echo "    correctness-only=compile+output check only, bridge=custom bridge check."
 echo "================================================"
 
 if [ ${#RESULTS[@]} -gt 0 ]; then
@@ -1024,7 +1134,14 @@ fi
 # 2026-12-12: one line per benchmark run in benchmarks/RUNS.md, so a number can
 # always be traced to a time and a commit. Best effort by design: a log failure
 # must never fail a benchmark suite.
-rec_detail="rows=${#RESULTS[@]} failures=${#BUILD_FAILURES[@]}"
+# 2026-12-24 (WP-F): keep optional-prerequisite gaps visible in the run log
+# instead of folding them into an unqualified pass count.
+unavailable=0
+for entry in ${RESULTS[@]+"${RESULTS[@]}"}; do
+    IFS='|' read -r _ _ _ _ _ correct _ <<< "$entry"
+    if [[ $correct == UNAVAILABLE ]]; then unavailable=$((unavailable + 1)); fi
+done
+rec_detail="rows=${#RESULTS[@]} failures=${#BUILD_FAILURES[@]} unavailable=$unavailable"
 python3 "$(dirname "$0")/../scripts/run_record.py" \
     --what "bench:build_and_bench" \
     --outcome "$([ ${#BUILD_FAILURES[@]} -eq 0 ] && echo pass || echo fail)" \

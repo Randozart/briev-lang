@@ -6,12 +6,15 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_DIR="$(cd "$SCRIPT_DIR/../../target/multi_lang" && pwd)"
+BUILD_DIR="$SCRIPT_DIR/../../target/multi_lang"
 SHIM="$BUILD_DIR/proto_shim"
 
-if [ ! -f "$SHIM" ]; then
-    echo "  (no proto shim, run 'make -C benchmarks/multi_lang' first)"
-    exit 0
+# 2026-12-24 (WP-F): a missing shim is an unavailable prerequisite (exit 77),
+# never a silent PASS. Build with `make -C benchmarks/multi_lang`.
+if [ ! -x "$SHIM" ]; then
+    echo "  UNAVAILABLE: no proto shim at $SHIM"
+    echo "  Build with: make -C benchmarks/multi_lang"
+    exit 77
 fi
 
 echo "  proto_shim per-call latency (fork+exec+wait)"
