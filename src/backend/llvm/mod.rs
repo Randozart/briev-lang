@@ -208,6 +208,90 @@ fn compute_transitive_raw_memory(
     raw
 }
 
+/// Map unique top-level definition spellings to their stable HIR identities.
+/// Duplicate names and non-definitions are deliberately omitted: callers must
+/// not guess a callee from an ambiguous spelling.
+fn unique_top_level_defn_ids(
+    program: &crate::hir::HirProgram,
+) -> std::collections::HashMap<String, crate::hir::ids::DefId> {
+    let mut by_name: std::collections::HashMap<String, Option<crate::hir::ids::DefId>> =
+        std::collections::HashMap::new();
+    for callable in &program.callables {
+        let eligible = matches!(callable.kind, crate::hir::HirCallableKind::Defn)
+            && callable.owner.is_none()
+            && !callable.is_isr
+            && !callable.trait_default;
+        if !eligible {
+            continue;
+        }
+        by_name
+            .entry(callable.name.clone())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(callable.id));
+    }
+    by_name
+        .into_iter()
+        .filter_map(|(name, id)| id.map(|id| (name, id)))
+        .collect()
+}
+
+fn global_nodes_by_name(
+    program: &crate::hir::HirProgram,
+) -> std::collections::HashMap<String, crate::hir::ids::NodeId> {
+    let mut map = std::collections::HashMap::new();
+    for global in &program.globals {
+        map.entry(global.name.clone()).or_insert(global.node);
+    }
+    map
+}
+
+fn param_may_alias_state(ty: &crate::ast::Type, type_params: &[String]) -> bool {
+    match ty {
+        crate::ast::Type::Ptr(_)
+        | crate::ast::Type::PtrConst(_)
+        | crate::ast::Type::Slice { .. }
+        | crate::ast::Type::Vector(..)
+        | crate::ast::Type::Dyn(_)
+        | crate::ast::Type::Function(..)
+        | crate::ast::Type::TypeVar(_) => true,
+        crate::ast::Type::Custom(name) | crate::ast::Type::Generic(name, _) => {
+            type_params.iter().any(|param| param == name)
+        }
+        crate::ast::Type::Applied(name, args) => {
+            type_params.iter().any(|param| param == name)
+                || args
+                    .iter()
+                    .any(|arg| param_may_alias_state(arg, type_params))
+        }
+        crate::ast::Type::Tuple(items) | crate::ast::Type::Union(items) => items
+            .iter()
+            .any(|item| param_may_alias_state(item, type_params)),
+        crate::ast::Type::Task(inner) | crate::ast::Type::IndexIn(_, inner) => {
+            param_may_alias_state(inner, type_params)
+        }
+        _ => false,
+    }
+}
+
+fn pointer_param_indices(
+    program: &crate::hir::HirProgram,
+) -> std::collections::HashMap<crate::hir::ids::DefId, std::collections::BTreeSet<u32>> {
+    let mut map = std::collections::HashMap::new();
+    for callable in &program.callables {
+        let indices: std::collections::BTreeSet<u32> = callable
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, param)| param_may_alias_state(&param.ty, &callable.type_params))
+            .map(|(index, _)| index as u32)
+            .collect();
+        if !indices.is_empty() {
+            map.insert(callable.id, indices);
+        }
+    }
+    map
+}
+
 /// Fixpoint: add every defn that calls a name already in `raw`, until stable.
 /// Split out of `compute_transitive_raw_memory` (Praetor complexity).
 fn close_over_calls(
@@ -1988,6 +2072,23 @@ pub struct LlvmBackend {
     /// on a possibly-static call result. Empty = no static-return fact known
     /// (direct-construction callers) — the free falls back to the legacy
     /// malloc assumption.
+    /// PE-2: one revision-bound HIR fact layer for this emission. Built once
+    /// from the final HIR in `generate_with_analysis` (or its self-computed
+    /// fallback); consumers never rebuild it per function or call site.
+    pub(crate) hir_fact_layer: crate::hir::HirFactLayer,
+    /// Name → HIR `DefId` for *unique* top-level definitions only. This is
+    /// the one mapping from the AST emitter's spelling to the stable identity
+    /// all fact keys use; absent/ambiguous names yield no fact claim.
+    pub(crate) hir_top_level_defn_ids: std::collections::HashMap<String, crate::hir::ids::DefId>,
+    /// Global/state declaration node ids for field-sensitive effect checks.
+    pub(crate) hir_global_nodes: std::collections::HashMap<String, crate::hir::ids::NodeId>,
+    /// Revision-bound consumption registry for default-on backend consumers.
+    pub(crate) hir_consumer_registry: crate::hir::ConsumerRegistry,
+    /// Per-callable parameter indices whose declared types may carry an
+    /// address into caller memory. A summary `Param` access on one of these
+    /// is an unknown alias with `%State`; a scalar param access is not.
+    pub(crate) hir_pointer_param_indices:
+        std::collections::HashMap<crate::hir::ids::DefId, std::collections::BTreeSet<u32>>,
     pub(crate) static_returns: crate::hir::owned_storage::StaticReturnSummary,
     /// 2026-09-14 (machine-entry plan): the `bootstrap node`'s name — the
     /// authored program entry. Its body is inlined at main's head (after the
@@ -2122,6 +2223,11 @@ impl LlvmBackend {
             resolved_frgns: None,
             precomputed_analysis: None,
             static_returns: std::collections::HashMap::new(),
+            hir_fact_layer: crate::hir::HirFactLayer::default(),
+            hir_top_level_defn_ids: std::collections::HashMap::new(),
+            hir_global_nodes: std::collections::HashMap::new(),
+            hir_consumer_registry: crate::hir::ConsumerRegistry::default(),
+            hir_pointer_param_indices: std::collections::HashMap::new(),
             bootstrap_txn: None,
             bootstrap_bad: None,
             trap_frame_emitted: false,
@@ -3751,6 +3857,21 @@ impl LlvmBackend {
         let hir_body_for = |name: &str| -> Option<&[crate::hir::stmt::HirStmt]> {
             hir_stmt_bodies.get(name).map(Vec::as_slice)
         };
+        // PE-2: move the single final-HIR fact layer into the backend before
+        // any function emission begins. The name → DefId map is construction
+        // input only; every consumer query below is keyed by DefId.
+        self.hir_fact_layer = std::mem::take(&mut analysis.hir_fact_layer);
+        self.hir_top_level_defn_ids = unique_top_level_defn_ids(&analysis.hir);
+        self.hir_global_nodes = global_nodes_by_name(&analysis.hir);
+        self.hir_pointer_param_indices = pointer_param_indices(&analysis.hir);
+        self.hir_consumer_registry =
+            crate::hir::ConsumerRegistry::new(self.hir_fact_layer.revision());
+        for consumer in ["llvm.defn.memory_attr", "llvm.state_load.effects"] {
+            self.hir_consumer_registry.register(
+                crate::hir::ConsumerId::new(consumer),
+                &[crate::hir::FactDomain::Effects],
+            );
+        }
         if crate::backend::hir_emit_enabled() {
             // 2026-11-05 (H3.6): base HIR callables for the specialization
             // site — unique top-level defns with declared type params.
@@ -6605,6 +6726,7 @@ impl LlvmBackend {
                                         }
                                         None => (reactive_txns[0].1.body.clone(), Vec::new()),
                                     };
+                                self.fun.invalidate_state_value_cache();
                                 let folded = self.emit_folded_loop_shape(
                                     &mut out,
                                     &analysis,
@@ -6615,6 +6737,7 @@ impl LlvmBackend {
                                     post_hoist,
                                     reactive_txns[0].1.contract.watchdog.as_ref(),
                                 );
+                                self.fun.invalidate_state_value_cache();
                                 // 2026-08-06 (diagnostics): the fold was
                                 // attempted but could not be emitted for this
                                 // bounded counter — the scheduler-planned frees
@@ -7465,6 +7588,17 @@ impl LlvmBackend {
         // emitted nothing). These defns may recurse, free or synchronize;
         // omit promises that their source/effect proofs do not establish.
         writeln!(out, "attributes #15 = {{ nounwind memory(readwrite) }}").ok();
+        // PE-2: dedicated read-only argmem group. Selected only when the
+        // settled HIR EffectSummary proves no writes, observable/unknown
+        // effects, may-escape, or non-argument reads. Existing #8/#13/#15
+        // groups remain unchanged and are the conservative fallback.
+        writeln!(out, "attributes #16 = {{").ok();
+        writeln!(
+            out,
+            "    mustprogress nofree norecurse nosync nounwind willreturn memory(argmem: read)"
+        )
+        .ok();
+        writeln!(out, "}}").ok();
         // Range metadata
         if !range_meta.is_empty() {
             writeln!(out).ok();
@@ -8185,6 +8319,11 @@ impl LlvmBackend {
                     .extend(closure.live.iter().cloned());
                 self.liveness_fixpoint_rounds += 1;
                 self.warnings = entry_warnings.clone();
+                // PE-2: `generate_with_analysis` re-enters with the same
+                // analysis. Restore the single final-HIR fact layer before
+                // recursing so every emission round consumes the same facts;
+                // a bare move would leave round two with an empty layer.
+                analysis.hir_fact_layer = std::mem::take(&mut self.hir_fact_layer);
                 return self.generate_with_analysis(
                     items,
                     exit_condition,
@@ -9110,8 +9249,10 @@ impl LlvmBackend {
         analysis: &crate::backend::AnalysisResults,
         info: InternalFoldInfo,
     ) {
+        let pe2_cache_enabled = self.fun.suspend_state_value_cache();
         // 2026-09-07: reset cur_block for the fresh function.
         self.fun.cur_block = None;
+        self.fun.invalidate_state_value_cache();
         writeln!(
             out,
             "define void @txn_{}({}) local_unnamed_addr #0 noinline {{",
@@ -9209,6 +9350,7 @@ impl LlvmBackend {
         self.fun.phi_field_regs.clear();
         self.fun.backedge_field_regs.clear();
         self.fun.current_loop_engine = None;
+        self.fun.restore_state_value_cache(pe2_cache_enabled);
     }
 
     /// 2026-08-16 (multi-node internal fold): a node's precondition may only

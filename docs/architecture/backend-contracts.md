@@ -12,6 +12,62 @@ update this document in the same commit and say why.
 
 ---
 
+## PE-2 effect-summary consumers (2026-12-24)
+
+The LLVM backend consumes the PE-1 `HirFactLayer` through one revision-bound
+instance built from the final checked HIR in `AnalysisResults`
+(`AnalysisParams.fact_context` carries the target triple). The backend maps a
+unique top-level definition spelling to its stable `DefId` once; all fact
+lookups, census tokens and invalidation keys are `DefId`/`NodeId` based.
+Names never key a fact.
+
+### Read-only function attributes
+
+LLVM attribute group **#16** is the dedicated `memory(argmem: read)` group
+(`mustprogress nofree norecurse nosync nounwind willreturn`). A definition
+selects #16 only when all existing guards are clear (not may-trap, not
+raw-memory, not `exit_prog`) and its settled `EffectSummary` proves:
+
+- no writes, no observable effects and no unknown effect sites;
+- no `may_escape`;
+- every recorded read is through a parameter (`MemoryAccess::Param`) — no
+  global or unknown read.
+
+Otherwise the pre-existing #8 (argmem readwrite) remains. A summary whose
+status is `Unknown`/`Defeated`, or a definition with no unique top-level
+`DefId`, never consumes the fact and stays on #8/#13/#15. Attribute selection
+records `llvm.memory_attr.argmem_read` in the proof census with the canonical
+`FactId`; rejected proven summaries record a `missing_fact` reason such as
+`write-effect`, `read-outside-arguments`, `observable-effect`,
+`unknown-effect@N` or `may-escape`.
+
+`EffectSummary` includes contract expressions (pre, post, watchdog) because
+they are emitted code, and `vol`-modified statements / atomic field accesses
+are explicitly defected. HIR `StructDef` lowering now preserves the parser's
+`atomic_fields` metadata so this test is structural, not a type-name match.
+
+### Summary-guided scalar state-load reuse
+
+`FunctionContext.state_value_cache` holds scalar state-field loads across
+statements. It is consumer evidence, not an alias oracle:
+
+- an intra-function state store removes that one field (all other stores
+  clear the map);
+- after a direct call, `llvm.state_load.effects` reads the callee's settled
+  summary and removes only the fields named by its `Global` reads/writes;
+- aggregates, pointer fields and atomic/volatile fields are never cached;
+- an unknown/unproven summary, any `may_escape`, unknown effect site, or a
+  `Param` access on an addressable parameter clears the whole map;
+- every control-flow/loop boundary, branch arm and merge clears the map; a
+  call through an intrinsic, foreign boundary, closure, indirect target or
+  inlined body clears it regardless of summary.
+
+The optimization is therefore limited to a proven direct-call boundary in
+one basic block/straight-line path. It preserves FP order and does not
+introduce any new language keyword or user-visible syntax.
+
+---
+
 ## Reactive exports and SSA function boundaries (2026-12-21)
 
 The executable's ABI symbol `@main` does not give a Briev node special

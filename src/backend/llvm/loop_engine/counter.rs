@@ -312,6 +312,8 @@ impl LlvmBackend {
         counter_var: Option<&str>,
         watchdog: Option<&crate::ast::top::WatchdogSpec>,
     ) {
+        let pe2_cache_enabled = self.fun.suspend_state_value_cache();
+        self.fun.invalidate_state_value_cache();
         self.emit_main_header(out, "#0", true);
         self.emit_state_base(out);
         self.emit_inline_init_stores(out, "%state");
@@ -337,6 +339,8 @@ impl LlvmBackend {
         writeln!(out, "  ret i32 0").ok();
         writeln!(out, "}}").ok();
         writeln!(out).ok();
+        self.fun.invalidate_state_value_cache();
+        self.fun.restore_state_value_cache(pe2_cache_enabled);
     }
 
     // 2026-07-29: emit_folded_memory_main and emit_while_main removed — dead code
@@ -424,6 +428,8 @@ impl LlvmBackend {
         watchdog: Option<&crate::ast::top::WatchdogSpec>,
         is_main: bool,
     ) {
+        let pe2_cache_enabled = self.fun.suspend_state_value_cache();
+        self.fun.invalidate_state_value_cache();
         let saved_term_publication = self.fun.counted_txn_term_publication;
         self.fun.counted_txn_term_publication = !is_main;
         if is_main {
@@ -922,6 +928,8 @@ impl LlvmBackend {
         self.flush_pending_struct_allocas(out);
         out.push_str(&loop_buf);
         self.fun.counted_txn_term_publication = saved_term_publication;
+        self.fun.invalidate_state_value_cache();
+        self.fun.restore_state_value_cache(pe2_cache_enabled);
     }
 
     /// 2026-11-10: successful terms bypass the counted loop's exit stores.
@@ -992,6 +1000,8 @@ impl LlvmBackend {
         watchdog: Option<&crate::ast::top::WatchdogSpec>,
         free_after: &[String],
     ) {
+        let pe2_cache_enabled = self.fun.suspend_state_value_cache();
+        self.fun.invalidate_state_value_cache();
         let batch_size = batch.batch_size as i64;
         self.emit_main_header(out, "#0", true);
         self.emit_state_base(out);
@@ -1637,6 +1647,8 @@ impl LlvmBackend {
         self.flush_pending_struct_allocas(real_out);
         real_out.push_str(&cd_buf);
         let _ = txn_name;
+        self.fun.invalidate_state_value_cache();
+        self.fun.restore_state_value_cache(pe2_cache_enabled);
     }
 
     // 2026-12-14: a zero-trip countdown never fired the node. Guard
@@ -1730,6 +1742,8 @@ impl LlvmBackend {
         node_name: &str,
         watchdog: Option<&crate::ast::top::WatchdogSpec>,
     ) -> bool {
+        let pe2_cache_enabled = self.fun.suspend_state_value_cache();
+        self.fun.invalidate_state_value_cache();
         use crate::analysis::node_decompose::{PredicateClass, Segment, split_into_segments};
         // 2026-08-23 (vd-phi repro fix): a body that ENDS THE PROGRAM mid-loop
         // (endprogram inside a guard) emits `ret` inside the present/latch
@@ -1751,6 +1765,8 @@ impl LlvmBackend {
             }
         });
         if body_terminates {
+            self.fun.invalidate_state_value_cache();
+            self.fun.restore_state_value_cache(pe2_cache_enabled);
             return false;
         }
         // 2026-09-07 (swan-song dominance fix): the exit block references the
@@ -1778,6 +1794,7 @@ impl LlvmBackend {
             watchdog,
         );
         self.fun.defer_struct_allocas = false;
+        self.fun.restore_state_value_cache(pe2_cache_enabled);
         wrote
     }
 
@@ -2889,6 +2906,7 @@ impl LlvmBackend {
                                     .ok();
                                 } else {
                                     let boxed = self.adapt_to_i64(out, "  ", &val);
+                                    self.fun.invalidate_state_value_cache();
                                     writeln!(out, "  store i64 {}, ptr {}, align 8", boxed, gep)
                                         .ok();
                                 }

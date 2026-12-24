@@ -199,6 +199,9 @@ pub struct AnalysisResults {
     pub parallel_loops: crate::analysis::parallel_loop::ParallelLoopAnalysis,
     /// Typed post-desugar HIR, including the owned-storage release pass.
     pub hir: crate::hir::HirProgram,
+    /// PE-1 revision-bound sidecar built once from the final HIR. LLVM
+    /// consumers query it by `DefId`; no consumer rebuilds it per call site.
+    pub hir_fact_layer: crate::hir::HirFactLayer,
     /// HIR tail-recursion and tail-loop plans, built once from the final HIR
     /// revision. HIR emission consumes these directly; AST fallback still
     /// builds plans from the reordered items.
@@ -354,6 +357,7 @@ pub struct AnalysisParams<'a> {
     pub min_width: usize,
     pub type_universe: Option<&'a crate::type_universe::TypeUniverse>,
     pub accel_mode: Option<crate::analysis::accel::AccelMode>,
+    pub fact_context: crate::hir::FactContext,
 }
 
 pub fn analyze_program(
@@ -372,6 +376,7 @@ pub fn analyze_program(
             min_width,
             type_universe,
             accel_mode,
+            fact_context: crate::hir::FactContext::default(),
         },
     )
 }
@@ -446,6 +451,7 @@ fn analyze_program_with_prepared_hir(
         min_width,
         type_universe,
         accel_mode,
+        fact_context,
     } = params;
     let transition_graph =
         crate::analysis::transition_graph::ReactorTransitionGraph::build(items, &None, &vec![]);
@@ -904,7 +910,11 @@ fn analyze_program_with_prepared_hir(
         crate::hir::owned_storage::insert_releases(&mut hir, &escapes)
     };
     timings.finish("releases");
-    let loop_descriptors = crate::hir::build_loop_descriptors(&hir, &loop_shapes);
+    let hir_fact_layer =
+        crate::hir::build_fact_layer_with_universe(&hir, fact_context, type_universe);
+    timings.finish("facts");
+    let loop_descriptors =
+        crate::hir::build_loop_descriptors_from_layer(&hir, &loop_shapes, &hir_fact_layer);
     timings.finish("loop-descriptors");
     let mut destination_ownership = crate::analysis::destination_ownership::analyze(items);
     // D6: LoopShape.local_fields is the canonical Local proof and joins the
@@ -1009,6 +1019,7 @@ fn analyze_program_with_prepared_hir(
         dyn_collection_info,
         parallel_loops,
         hir,
+        hir_fact_layer,
     };
     timings.finish("finalize");
     timings.report();
@@ -2121,6 +2132,7 @@ mod checked_hir_revision_tests {
             min_width: 4,
             type_universe: None,
             accel_mode: None,
+            fact_context: crate::hir::FactContext::default(),
         }
     }
 

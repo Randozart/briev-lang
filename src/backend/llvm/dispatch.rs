@@ -905,6 +905,7 @@ multi-node SSA loop can honor the gate.",
             // 2026-06-29: FunctionGuard snapshots ALL FunctionContext state;
             // restore() at the end puts it back. No more forgetting fields.
             let guard = FunctionGuard::new(&self.fun);
+            self.fun.invalidate_state_value_cache();
 
             self.fun.terminated = false;
             self.fun.returns_i64 = false;
@@ -926,6 +927,7 @@ multi-node SSA loop can honor the gate.",
             // across inlined bodies to prevent duplicate %t{N}/%dab{N}/%aa{N}
             // registers. Full restore() would rewind counters.
             guard.restore_preserve_counters(&mut self.fun);
+            self.fun.invalidate_state_value_cache();
         }
     }
 

@@ -281,7 +281,10 @@ mod tests {
         let tokens = crate::lexer::tokenize(src).expect("tokenize");
         let mut parser = crate::parser::Parser::new(tokens, src);
         let items = parser.parse_program().expect("parse");
-        let program = lower_program(&items);
+        let mut program = lower_program(&items);
+        let universe = crate::type_universe::TypeUniverse::new();
+        let casting = crate::casting::graph::CastingGraph::new();
+        crate::hir::typing::annotate_types(&mut program, &universe, &casting);
         let graph =
             crate::hir::transition_graph::HirReactorTransitionGraph::build(&program, None, &[]);
         let shapes = crate::hir::loop_shape::build_loop_shapes(&program, &graph, 1);

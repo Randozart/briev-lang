@@ -1085,7 +1085,11 @@ fn lower_struct(def: &crate::ast::StructDef, ids: &mut IdSupply, top_index: usiz
         binding_fns: Vec::new(),
         pins: Vec::new(),
         reference: None,
-        metadata: std::collections::BTreeMap::new(),
+        metadata: def
+            .metadata
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
         hold_laws: Vec::new(),
         modes: Vec::new(),
         mode_decls: Vec::new(),

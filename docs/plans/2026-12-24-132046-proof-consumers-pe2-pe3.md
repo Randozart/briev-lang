@@ -179,3 +179,49 @@ is attributable.
     `~/.cache/briev-pe2-pe3/tier1-pe1-raw/`, and
     `~/.cache/briev-pe2-pe3/accel-detector-pe1-audit.{json,log}` +
     `~/.cache/briev-pe2-pe3/accel-detector-raw/`.
+
+
+## PE-2 workstream amendment — 2026-12-24T13:41:00+01:00
+
+- **Workstream / branch:** `pe2-alias-effects`, isolated worktree
+  `../briev-pe2`; baseline `951723dab` (PE-2/PE-3 plan commit).
+- **Purpose (hypothesis):** a settled `EffectSummary` is a sound, narrower
+  LLVM memory contract for a unique top-level defn. Proving no writes,
+  observable effects, unknown sites, may-escape or non-parameter reads lets
+  the emitter choose a new `memory(argmem: read)` group instead of the
+  existing `memory(argmem: readwrite)` group. This is expected to expose
+  load CSE/hoisting across direct calls in the linked binary.
+- **Scope:** `src/hir/fact_layer.rs` (contract-expression effects and explicit
+  volatile/atomic defeat), `src/hir/facts.rs` / `src/hir/mod.rs` (fact-layer
+  query surface), `src/backend/mod.rs` (one revision-bound layer in
+  `AnalysisResults`), `src/backend/llvm/{context,mod,emit_toplevel}.rs`
+  (attribute #16, name→DefId mapping, consumption census), tests and
+  `docs/architecture/backend-contracts.md`.
+- **Approach:** build `HirFactLayer` once from the final HIR; map emitter
+  names to unique top-level `DefId`s (names never become fact keys); query
+  `effects_for_callable(def_id)`; select #16 only through the consumer’s
+  explicit eligibility predicate. A missing, unknown or defeated fact keeps
+  #8/#13/#15 unchanged. Contract expressions are part of the callee’s real
+  IR effects, so the PE-1 producer must include them; `vol`/atomic accesses
+  are explicitly defected rather than assumed harmless.
+- **Second consumer (after the first gate passes):** a scalar state-field
+  load cache that survives only direct calls whose settled summary proves no
+  read/write/escape of that field and no unknown/pointer-argument memory
+  effect. It is cleared at function/block boundaries, every non-state store,
+  unknown/intrinsic/raw call, `vol`/atomic access, and any control-flow
+  merge. The field identity is the HIR global `NodeId`, never a field name.
+- **Alternatives rejected:** (1) matching function names/known helpers —
+  violates Rule 15; (2) relying only on LLVM auto-inference — insufficient
+  for a callee that provably writes one unrelated field; (3) a whole-program
+  alias pass now — broader than the measured PE-2 slice.
+- **Falsifiers / verification:** forced controls must flip #16 back to #8:
+  callee writes a field, calls an unknown function, reads a global, uses
+  `vol`/atomic/raw memory, or has a postcondition with an external effect.
+  Fixtures use generic names and declare generic types only where syntax
+  needs them; assert IR attribute groups and the exact linked-binary load
+  count (`-O3 -flto -march=native -ffp-contract=off -fdata-sections
+  -ffunction-sections -Wl,--gc-sections`). Run quick gate, conformance
+  selection, praetor validate, determinism and baseline A/B.
+- **Docs/contracts:** update `docs/architecture/backend-contracts.md` and
+  `docs/architecture/proof-efficiency-inventory.md` in the same commit as
+  the implementation.

@@ -83,7 +83,7 @@ pub use fact_layer::{
     ConsumerRegistry, DefeatTerm, EffectSummary, FactConsumption, FactContext, FactDomain, FactId,
     FactKey, FactPremise, FactProvenance, FactRecord, FactStatus, HirFactLayer, HirValueVersions,
     LoopBound, LoopDirection, LoopFact, MemoryAccess, OwnershipFact, RangeFact, RevisionId,
-    ValueVersion, build_fact_layer, revision_id,
+    ValueVersion, build_fact_layer, build_fact_layer_with_universe, revision_id,
 };
 pub use facts::{FactView, HirFacts, build_facts};
 pub use frontend::lower_program_after_frontend;

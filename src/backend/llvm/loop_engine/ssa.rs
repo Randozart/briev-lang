@@ -249,6 +249,7 @@ impl LlvmBackend {
         writeln!(out, ".mr_latch:").ok();
         let next = self.fun.next_reg_with_prefix("mrn");
         writeln!(out, "  {} = add nuw nsw i64 {}, 1", next, c_val).ok();
+        self.fun.invalidate_state_value_cache();
         writeln!(out, "  store i64 {}, ptr {}, align 8", next, c_gep).ok();
         writeln!(out, "  br label %.mr_loop").ok();
         writeln!(out, ".mr_end:").ok();
@@ -389,6 +390,8 @@ impl LlvmBackend {
         has_wake_triggers: bool,
         bootstrap: Option<&crate::ast::Transaction>,
     ) {
+        let pe2_cache_enabled = self.fun.suspend_state_value_cache();
+        self.fun.invalidate_state_value_cache();
         // 2026-07-17: Early-return for modulo-gated dispatch (sparse_dispatch).
         // Checks if all reactive txns have counter % K == N preconditions and
         // emits an optimized modulo-rotated loop that branches directly to the
@@ -396,6 +399,8 @@ impl LlvmBackend {
         let reactive_txns: Vec<&(String, &crate::ast::Transaction)> =
             txns.iter().filter(|(_, t)| t.is_reactive).collect();
         if !self.reactor_trace_active() && self.try_modulo_switch_dispatch(out, &reactive_txns) {
+            self.fun.invalidate_state_value_cache();
+            self.fun.restore_state_value_cache(pe2_cache_enabled);
             return;
         }
 
@@ -737,6 +742,8 @@ impl LlvmBackend {
         out.push_str(&loop_buf);
         writeln!(out, "}}").ok();
         writeln!(out).ok();
+        self.fun.invalidate_state_value_cache();
+        self.fun.restore_state_value_cache(pe2_cache_enabled);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -826,6 +833,7 @@ impl LlvmBackend {
         }
         let next = self.fun.next_reg_with_prefix("fmn");
         writeln!(out, "  {} = add nuw nsw i64 {}, 1", next, c_val).ok();
+        self.fun.invalidate_state_value_cache();
         writeln!(out, "  store i64 {}, ptr {}, align 8", next, c_gep).ok();
         writeln!(out, "  br label %.fm_loop").ok();
         writeln!(out, ".fm_end:").ok();

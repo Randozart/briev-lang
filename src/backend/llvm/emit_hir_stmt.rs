@@ -1382,7 +1382,23 @@ pub(crate) fn emit_hir_statement(
     ast: Option<&Statement>,
     indent: &str,
 ) -> Option<TypedRegister> {
-    match &stmt.kind {
+    let control_flow = matches!(
+        &stmt.kind,
+        HirStmtKind::Guarded(..)
+            | HirStmtKind::Foreach { .. }
+            | HirStmtKind::Match { .. }
+            | HirStmtKind::Gate(_)
+            | HirStmtKind::Wait(_)
+            | HirStmtKind::Break
+            | HirStmtKind::Trap
+            | HirStmtKind::Halt
+            | HirStmtKind::Rollback(_)
+            | HirStmtKind::ArrowAssign { .. }
+    );
+    if control_flow {
+        backend.fun.invalidate_state_value_cache();
+    }
+    let result = match &stmt.kind {
         HirStmtKind::ReleaseOwned { storage, name } => {
             emit_release_owned_statement(backend, out, *storage, name, indent)
         }
@@ -1436,7 +1452,11 @@ pub(crate) fn emit_hir_statement(
         // caller splices the source statement, so return None like `Other`.
         HirStmtKind::InlineDefn(_) => None,
         HirStmtKind::Other(_) => None,
+    };
+    if control_flow {
+        backend.fun.invalidate_state_value_cache();
     }
+    result
 }
 
 #[cfg(test)]
