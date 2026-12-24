@@ -103,6 +103,7 @@ pub use ownership::{
 };
 pub use program::{HirCallable, HirCallableKind, HirOutput, HirProgram, ThreadPin};
 pub use range::{DifferenceConstraint, Divisibility, Interval};
+pub use reclamation::{RegionFrameFacts, TuplePlacementPlan};
 pub use render::{render_callable, render_program};
 pub use sinks::{HirAggregateKind, HirSinkFacts, HirSinkKey, build_sink_facts};
 pub use stats::{UnsupportedCounts, unsupported_counts};

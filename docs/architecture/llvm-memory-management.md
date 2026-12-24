@@ -1592,6 +1592,42 @@ constant ~230 bytes in 10 blocks is `arg()`'s process-lifetime copy of argv on
 the module-global variant); outputs match the reference for every case, and
 the no-global (entry-region) variant stays correct and valgrind-clean.
 
+## Frame-inheriting allocation fact (2026-12-24, PE-4 W1)
+
+A region frame is emitted only when at least one allocation can adopt into
+it. The HIR reclamation query surface now carries a typed
+`RegionFrameFacts` keyed by `(owner DefId, allocation NodeId)`; the AST
+parity mirror records a deterministic per-owner allocation ordinal, and both
+produce the same name-indexed `ReclamationPlan.frame_elided` verdict.
+
+The frame-inheriting set includes the owner's direct allocations, allocations
+of transparent non-region/non-barrier callees, inlined concrete member bodies
+(no child frame exists at runtime), and allocations returned by a transfer
+region (re-homed by `__briev_region_transfer`). It stops at a child region or
+a barrier that suspends inheritance. A closed region is the deliberate
+exception: its runtime closed-owner record survives ordinary descendant
+regions and barriers, so those allocations adopt into the closed owner until
+an independently closed child replaces it.
+
+Two consumers use the fact:
+
+- **Iteration eligibility.** A direct self-tail loop is an iteration region
+  only when its frame-inheriting set is non-empty. In `arena_bump`,
+  `bump_fill` reaches `print_int`/`put_char`, but those helpers own their own
+  allocations, so the caller no longer gets a per-iteration frame or tail-loop
+  boundary. A loop whose non-region helper returns a raw allocation keeps its
+  iteration frame (the forced-failure control).
+- **LLVM frame placement.** A proven-empty owner emits no
+  `%briev.region.frame`, `__briev_region_enter[_closed]`, or
+  `__briev_region_leave`; absent/unknown facts keep the conservative frame.
+  The pass is also gated by `frame_elided` for the AST emitter so HIR/AST
+  output remains byte-identical.
+
+The fact is evaluated against the final merged plan after escape barriers and
+publisher demotion settle. Intrinsic helper-effect edges used for escape
+closure are not runtime frame edges; a caller's frame does not own a helper's
+internal allocation merely because the liveness table mentions that helper.
+
 ## Publisher entry exports + implicit-receiver modeling (2026-12-06, #223)
 
 Two classification-evidence gaps kept the codebender turn path on plain

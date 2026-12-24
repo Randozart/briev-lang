@@ -1928,6 +1928,11 @@ impl Builder<'_> {
                 .unwrap()
                 .calls
                 .insert(name.into());
+            self.graph
+                .frame_calls
+                .entry(self.owner.into())
+                .or_default()
+                .insert(name.into());
             for (arg, param) in args.iter().zip(&callable.params) {
                 self.graph.copy(*arg, *param);
             }

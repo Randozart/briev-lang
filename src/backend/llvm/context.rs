@@ -211,6 +211,9 @@ pub struct CompilerContext {
     /// Per-owner HIR tuple sites proven unreachable from frame-exit/external
     /// roots. The LLVM materializer consumes this directly; empty stays heap.
     pub tuple_placements: crate::hir::reclamation::TuplePlacementPlan,
+    /// PE-4 W1: HIR-native frame-inheriting allocation facts consumed by the
+    /// reclamation frame-placement pass.
+    pub region_frames: crate::hir::reclamation::RegionFrameFacts,
     /// 2026-10-29 (enum value model groundwork): concrete value-class planner
     /// Copy#/Fill#/Volatile*/SysCall#), including through callees. Emitted
     /// with #13 (full memory(readwrite)) instead of the argmemonly #8 lie.
@@ -775,6 +778,7 @@ impl CompilerContext {
             destination_plan_attached: false,
             stack_object_types: std::collections::BTreeMap::new(),
             tuple_placements: crate::hir::reclamation::TuplePlacementPlan::default(),
+            region_frames: crate::hir::reclamation::RegionFrameFacts::default(),
             defn_touches_raw_memory: std::collections::HashSet::new(),
             defn_may_trap: std::collections::HashSet::new(),
             type_stateful_members: HashSet::new(),

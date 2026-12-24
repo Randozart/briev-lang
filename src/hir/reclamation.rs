@@ -6,7 +6,11 @@
 //! closed-initializer predicate the entry-region decision reads. HIR now
 //! drives reclamation by default, with AST parity and opt-out controls.
 
+use super::ids::{DefId, NodeId};
 use super::program::HirProgram;
+use crate::analysis::reclamation::frame::{
+    FrameAllocation, FrameInheritanceEvidence, FrameSummary, is_inlined_member_target,
+};
 use crate::analysis::reclamation::owner_jobs::RootFacts;
 use crate::analysis::reclamation::{
     GLOBAL_INIT_OWNER, GlobalInitializerAnalysis, initializer_type_is_scalar,
@@ -128,6 +132,48 @@ type OwnerFacts = RootFacts<(
     call_graph::RootDependencies,
     std::collections::BTreeSet<String>,
 )>;
+
+/// Typed region-frame fact produced by the HIR reclamation solver.
+///
+/// The canonical key is `(owner DefId, allocation NodeId)`; `empty_names`
+/// and the name-indexed consumer below are only the adapter for LLVM function
+/// names. A callable's allocation set lists every site that can adopt into
+/// its active frame, including direct sites, transparent callees, and
+/// transfer-region results re-homed to it. Absence from `known` (or membership
+/// in `unknown`) means the fact was not proven and keeps the conservative
+/// frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegionFrameFacts {
+    allocations: std::collections::BTreeMap<DefId, std::collections::BTreeSet<NodeId>>,
+    known: std::collections::BTreeSet<DefId>,
+    unknown: std::collections::BTreeSet<DefId>,
+    empty_names: std::collections::BTreeSet<String>,
+}
+
+impl RegionFrameFacts {
+    /// Allocation sites proven to adopt into `owner`'s active frame. `None`
+    /// means the fact is unknown or the owner was never reached; `Some(empty)`
+    /// is a proven-empty frame.
+    pub fn allocations_for_callable(
+        &self,
+        owner: DefId,
+    ) -> Option<&std::collections::BTreeSet<NodeId>> {
+        if self.unknown.contains(&owner) || !self.known.contains(&owner) {
+            return None;
+        }
+        Some(
+            self.allocations
+                .get(&owner)
+                .expect("known frame owner must carry an allocation set"),
+        )
+    }
+
+    /// Backend adapter: true only when the final plan proves no allocation can
+    /// adopt into this emitted function's frame.
+    pub fn is_proven_empty(&self, name: &str) -> bool {
+        self.empty_names.contains(name)
+    }
+}
 
 /// Frontend placement decisions consumed by LLVM tuple materialization.
 /// Keys are `(producer owner, HIR expression id)`; only allocations proven
@@ -254,6 +300,78 @@ impl OwnerTiming {
     }
 }
 
+fn frame_summary(graph: &graph::Graph) -> FrameSummary {
+    let mut summary = FrameSummary::default();
+    let method_targets = graph
+        .methods
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>();
+    for name in &graph.built {
+        summary.owners.insert(name.clone());
+        let mut direct = std::collections::BTreeSet::new();
+        for node in graph.owner_allocations.get(name).into_iter().flatten() {
+            if graph.image_nodes.contains(node) {
+                continue;
+            }
+            match graph.allocation_sites.get(node) {
+                Some(site) => {
+                    direct.insert(FrameAllocation::new(name.clone(), site.0));
+                }
+                None => {
+                    summary.unresolved.insert(name.clone());
+                }
+            }
+        }
+        if !direct.is_empty() {
+            summary.direct.insert(name.clone(), direct);
+        }
+        if let Some(callees) = graph.frame_calls.get(name) {
+            let mut direct = std::collections::BTreeSet::new();
+            let mut inlined = std::collections::BTreeSet::new();
+            for callee in callees {
+                if is_inlined_member_target(callee, &method_targets) {
+                    inlined.insert(callee.clone());
+                } else {
+                    direct.insert(callee.clone());
+                }
+            }
+            if !direct.is_empty() {
+                summary.calls.insert(name.clone(), direct);
+            }
+            if !inlined.is_empty() {
+                summary.inline_calls.insert(name.clone(), inlined);
+            }
+        }
+        let Some(callable) = graph.callables.get(name) else {
+            continue;
+        };
+        let reached = graph.reachable(graph.points[callable.result].iter());
+        let mut returned = std::collections::BTreeSet::new();
+        for node in &reached {
+            if graph.image_nodes.contains(node) {
+                continue;
+            }
+            let Some(owner) = graph.allocation_owner.get(node) else {
+                continue;
+            };
+            match graph.allocation_sites.get(node) {
+                Some(site) => {
+                    returned.insert(FrameAllocation::new(owner.clone(), site.0));
+                }
+                None => {
+                    summary.unresolved.insert(name.clone());
+                }
+            }
+        }
+        if !returned.is_empty() {
+            summary.returned.insert(name.clone(), returned);
+        }
+    }
+    summary
+}
+
 fn solve_owner(
     index: &graph::Graph,
     owner: &str,
@@ -266,6 +384,8 @@ fn solve_owner(
         std::collections::BTreeSet<String>,
         std::collections::BTreeSet<String>,
     ),
+    FrameSummary,
+    std::collections::BTreeMap<String, DefId>,
     OwnerTiming,
 ) {
     let mut clock = timed.then(std::time::Instant::now);
@@ -299,6 +419,8 @@ fn solve_owner(
             plan.barriers, plan.escape_barriers, graph.unsupported, graph.incoming_store_owners
         );
     }
+    let frame_summary = frame_summary(&graph);
+    let owner_ids = graph.owner_ids.clone();
     // 2026-12-14 (#236, #250): carry only the resolved components
     // and built names to the ordered reducer. Keep IDs root-local
     // until the reducer interns components across independent roots.
@@ -319,6 +441,8 @@ fn solve_owner(
         facts,
         plan,
         tuple_placement,
+        frame_summary,
+        owner_ids,
         OwnerTiming {
             clone,
             build,
@@ -370,6 +494,12 @@ impl<'a> Registered<'a> {
         solve_registered_with_placements(self.program, &self.index)
     }
 
+    pub(crate) fn solve_with_plans(
+        &self,
+    ) -> (ReclamationPlan, TuplePlacementPlan, RegionFrameFacts) {
+        solve_registered_with_plans(self.program, &self.index)
+    }
+
     pub(crate) fn overwrite_loops(&self, plan: &ReclamationPlan) -> overwrite_loop::Plan {
         overwrite::analyze(self.program, &self.index, self.items, plan)
     }
@@ -414,11 +544,21 @@ fn solve_registered_with_placements(
     program: &HirProgram,
     index: &graph::Graph,
 ) -> (ReclamationPlan, TuplePlacementPlan) {
+    let (plan, placements, _) = solve_registered_with_plans(program, index);
+    (plan, placements)
+}
+
+fn solve_registered_with_plans(
+    program: &HirProgram,
+    index: &graph::Graph,
+) -> (ReclamationPlan, TuplePlacementPlan, RegionFrameFacts) {
     let initializer = initializer_privacy(index);
     let owners: Vec<_> = index.bodies.keys().cloned().collect();
     let mut result = crate::analysis::reclamation::ReclamationPlan::default();
     let mut placement = PlacementAccumulator::default();
     let mut accumulator = Accumulator::default();
+    let mut frames = FrameSummary::default();
+    let mut frame_owner_ids = std::collections::BTreeMap::new();
     // 2026-12-22: each root starts with the same declarations, so copying
     // them into every partial plan made the ordered merge quadratic. Preserve
     // the empty union when there are no roots. Revisit if roots can unregister
@@ -437,9 +577,11 @@ fn solve_registered_with_placements(
     crate::analysis::reclamation::owner_jobs::for_each_ordered(
         &owners,
         |owner| solve_owner(index, owner, timed),
-        |owner, (facts, plan, tuple_facts, mut timing)| {
+        |owner, (facts, plan, tuple_facts, frame_facts, owner_ids, mut timing)| {
             let mut clock = timed.then(std::time::Instant::now);
             placement.absorb(tuple_facts);
+            frames.absorb(frame_facts);
+            frame_owner_ids.extend(owner_ids);
             accumulator.absorb(owner, facts, plan, &mut result);
             if timed {
                 timing.reduce = lap(&mut clock);
@@ -484,6 +626,11 @@ fn solve_registered_with_placements(
         || closed_initializers(program),
         initializer.reclaimable,
     );
+    let evidence = crate::analysis::reclamation::settle_frame_inheritance(
+        &mut result,
+        &frames,
+        &index.entry_nodes,
+    );
     result
         .regions
         .retain(|owner| !index.entry_nodes.contains(owner));
@@ -496,9 +643,51 @@ fn solve_registered_with_placements(
     result
         .iteration_regions
         .retain(|owner| result.regions.contains(owner));
+    result
+        .frame_elided
+        .retain(|owner| owner == "main" || result.regions.contains(owner));
     accumulator.finish_mutating(&mut result);
     crate::analysis::reclamation::assert_plan_soundness(&result);
-    (result, placement)
+    let frame_facts = region_frame_facts(&evidence, &frame_owner_ids, &result);
+    (result, placement, frame_facts)
+}
+
+fn region_frame_facts(
+    evidence: &FrameInheritanceEvidence,
+    owner_ids: &std::collections::BTreeMap<String, DefId>,
+    plan: &ReclamationPlan,
+) -> RegionFrameFacts {
+    let mut facts = RegionFrameFacts {
+        empty_names: plan.frame_elided.clone(),
+        ..RegionFrameFacts::default()
+    };
+    for name in &evidence.known_owners {
+        if evidence.proven_empty(name) && !plan.barriers.contains(name) {
+            facts.empty_names.insert(name.clone());
+        }
+    }
+    for name in &evidence.known_owners {
+        let owner = owner_ids.get(name).copied().or_else(|| {
+            name.split_once('$')
+                .and_then(|(base, _)| owner_ids.get(base).copied())
+        });
+        let Some(owner) = owner else {
+            continue;
+        };
+        facts.known.insert(owner);
+        if evidence.unresolved.contains(name) {
+            facts.unknown.insert(owner);
+        }
+        let sites = evidence
+            .inheriting
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|site| NodeId(site.site))
+            .collect::<std::collections::BTreeSet<_>>();
+        facts.allocations.entry(owner).or_default().extend(sites);
+    }
+    facts
 }
 
 /// Prove process-global initializer ownership from the HIR program graph.
@@ -1054,7 +1243,7 @@ mod tests {
         // 2026-12-05 (#223): a direct self-tail recursion that drops a fresh
         // value is an iteration region (the tail-loop lowering is the
         // iteration-boundary consumer). Both walks must classify it alike.
-        plan_parity(
+        let plan = plan_parity(
             "defn drop_at(i: Int, n: Int, sink: Int)\n\
                  [i >= 0 && n >= 0][term >= i]\n\
                  -> Int\n\
@@ -1065,6 +1254,162 @@ mod tests {
                  term drop_at(i + 1, n, sink + (Load#(p, 8) as Int));\n\
              };",
         );
+        // Positive floor: the direct allocation really adopts into the loop
+        // frame, so it must remain an iteration region and keep its frame.
+        assert!(plan.iteration_regions.contains("drop_at"), "{plan:?}");
+        assert!(!plan.frame_elided.contains("drop_at"), "{plan:?}");
+    }
+
+    #[test]
+    fn a_child_region_does_not_keep_a_self_tail_frame() {
+        // Forced negative control for the region/lifetime fact. `step` owns
+        // and releases its own allocation, so the caller's per-iteration frame
+        // has nothing to adopt and must disappear.
+        let src = r#"
+            defn step(x: Int) -> Int {
+                let p: Ptr = Malloc#(8);
+                Store#(p, x, 8);
+                term Load#(p, 8);
+            };
+            defn loop(i: Int) -> Int {
+                when i <= 0 { term 0; };
+                let value: Int = step(i);
+                term loop(i - 1);
+            };
+        "#;
+        let plan = plan_parity(src);
+        assert!(plan.regions.contains("step"), "{plan:?}");
+        assert!(!plan.regions.contains("loop"), "{plan:?}");
+        assert!(!plan.iteration_regions.contains("loop"), "{plan:?}");
+        assert_eq!(
+            plan.reasons.get("loop").map(String::as_str),
+            Some("recursive region needs an iteration-boundary consumer")
+        );
+
+        let (program, _plan, facts) = placed_plan(src);
+        let loop_id = program
+            .callables
+            .iter()
+            .find(|callable| callable.name == "loop")
+            .expect("loop callable")
+            .id;
+        assert_eq!(
+            facts
+                .allocations_for_callable(loop_id)
+                .map(|sites| sites.len()),
+            Some(0),
+            "the HIR fact must retain the proven-empty allocation set: {facts:?}"
+        );
+        assert!(facts.is_proven_empty("loop"), "{facts:?}");
+    }
+
+    #[test]
+    fn an_inheriting_callee_keeps_the_self_tail_frame() {
+        // Forced positive failure: `make` returns its raw allocation, so it is
+        // not a region or barrier. Its allocation adopts into `loop`'s frame
+        // and the iteration region (with its frame) must return.
+        let src = r#"
+            defn make(x: Int) -> Ptr {
+                let p: Ptr = Malloc#(8);
+                Store#(p, x, 8);
+                term p;
+            };
+            defn loop(i: Int) -> Int {
+                when i <= 0 { term 0; };
+                let p: Ptr = make(i);
+                Store#(p, i, 8);
+                term loop(i - 1);
+            };
+        "#;
+        let plan = plan_parity(src);
+        assert!(plan.iteration_regions.contains("loop"), "{plan:?}");
+        assert!(!plan.frame_elided.contains("loop"), "{plan:?}");
+
+        let (program, _plan, facts) = placed_plan(src);
+        let loop_id = program
+            .callables
+            .iter()
+            .find(|callable| callable.name == "loop")
+            .expect("loop callable")
+            .id;
+        assert!(
+            facts
+                .allocations_for_callable(loop_id)
+                .is_some_and(|sites| !sites.is_empty()),
+            "the HIR fact must name the inherited allocation: {facts:?}"
+        );
+    }
+
+    #[test]
+    fn inlined_member_allocation_keeps_the_caller_frame() {
+        // Concrete member bodies are inlined by the emitter, so their
+        // allocation adopts into the caller even when the standalone member
+        // is itself classified as a region.
+        let src = r#"
+            obj Box {
+                v: Int;
+                defn take(b: Box, x: Int) -> Int {
+                    let p: Ptr = Malloc#(8);
+                    Store#(p, x, 8);
+                    term Load#(p, 8);
+                };
+            };
+            defn run(b: Box, x: Int) -> Int { term b.take(x); };
+        "#;
+        let plan = plan_parity(src);
+        assert!(plan.regions.contains("run"), "{plan:?}");
+        assert!(!plan.frame_elided.contains("run"), "{plan:?}");
+
+        let (program, _plan, facts) = placed_plan(src);
+        let run = program
+            .callables
+            .iter()
+            .find(|callable| callable.name == "run")
+            .expect("run callable");
+        assert!(
+            facts
+                .allocations_for_callable(run.id)
+                .is_some_and(|sites| !sites.is_empty()),
+            "inlined member allocation must keep run's frame: {facts:?}"
+        );
+    }
+
+    #[test]
+    fn frame_facts_are_keyed_by_def_id_and_expression_node_id() {
+        let src = r#"
+            defn local(x: Int) -> Int {
+                let p: Ptr = Malloc#(8);
+                Store#(p, x, 8);
+                term Load#(p, 8);
+            };
+        "#;
+        let (program, _plan, facts) = placed_plan(src);
+        let local = program
+            .callables
+            .iter()
+            .find(|callable| callable.name == "local")
+            .expect("local callable");
+        let sites = facts
+            .allocations_for_callable(local.id)
+            .expect("the callable's frame fact is known");
+        assert!(!sites.is_empty(), "{facts:?}");
+        let mut expression_ids = std::collections::BTreeSet::new();
+        crate::hir::expr_walk::walk_stmts(&local.body.statements, &mut |expr| {
+            expression_ids.insert(expr.id);
+        });
+        assert!(
+            sites.iter().all(|site| expression_ids.contains(site)),
+            "allocation identities must be HIR expression NodeIds: {facts:?}"
+        );
+    }
+
+    fn placed_plan(src: &str) -> (HirProgram, ReclamationPlan, RegionFrameFacts) {
+        let tokens = crate::lexer::tokenize(src).expect("tokenize");
+        let mut parser = crate::parser::Parser::new(tokens, src);
+        let items = parser.parse_program().expect("parse");
+        let program = crate::hir::lower_program(&items);
+        let (plan, _placements, facts) = Registered::new(&program, &items, None).solve_with_plans();
+        (program, plan, facts)
     }
 
     #[test]
