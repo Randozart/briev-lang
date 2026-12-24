@@ -199,3 +199,32 @@ See [measurements and remaining questions](../plans/2026-12-22-203100-batch-fift
   charges the same fuel. No cached offset survives a change of binding.
 
 See the [Batch 16 checks](../plans/2026-12-22-223031-batch-sixteen.md).
+
+## 24 December — proof-efficiency inventory and the accel fallback
+
+The 2026-12-24 benchmark-validity re-baseline and IR follow-up produced a
+canonical map of how the prior-art mechanisms become Briev proof
+consumers:
+
+- [Proof Efficiency Inventory](proof-efficiency-inventory.md) — the complete
+  proof-family catalogue (F1–F17), HIR fact-layer blueprint, proof-deficit
+  census, win catalogue, soundness rules, and machinery map.
+- [2026-12-24 proof-efficiency programme](../plans/2026-12-24-102621-proof-efficiency-programme.md)
+  — work packages PE-0…PE-9, gates, sequencing, and acceptance criteria.
+
+Concrete evidence recorded there: `nbody_newton_accel` (11.44× C) runs its
+CPU fallback as one work item per reactor firing with a per-item verdict
+check and `briev_accel_invalidate_resident`; the same source with
+`async accel node` changed to `async node` emits the counted loop and runs
+in 0.103–0.139 s versus C's 0.1276 s, identifying the missing consumer as
+the loop/ACCEL lowering rather than an algorithmic difference. This is the
+Vx lesson applied: transfer/launch legality and cost are lane-scoped, and
+the CPU lane must inherit the host-loop lowering and cost check. Goose's
+loop shaping (`optimize_loops.h`) is the model for recording validity facts
+on the restatement; Rattle's independent claim verification is the model
+for checking “folded to O(1)” on both lanes; Plush's resolve-once guarded
+fast path is the model for hoisting the invariant verdict out of the item
+loop.
+
+No upstream code was incorporated; pinned links and attribution remain in
+the sections above.
