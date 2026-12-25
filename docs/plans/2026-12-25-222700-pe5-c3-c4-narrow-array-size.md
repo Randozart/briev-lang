@@ -70,6 +70,19 @@ No semantics changes; source guards stay; no stdlib match-arm special-casing;
 no producer-store changes (only additive).
 
 ## Change history
+- 2026-12-26T00:00:00+01:00 — C3 design brief (free tier, agnes/agnes-3.0-flash):
+  consumer must read pre-computed HIR range facts (`src/hir/range.rs`,
+  `src/hir/fact_layer.rs`), stay post-HIR/pre-LLVM, additive, fail-closed.
+  Safety floors: ABI/return/FFI boundaries, `Load#`/`Store#` observations,
+  `::StorageClass`, state slot layouts. Falsifiable hypothesis: narrowing
+  reduces binary size / L1 locality without increasing instruction count;
+  falsified if TRUNC/ZEXT at every use site or if layout or ABI effects bite.
+  Cross-check with the 2026-07-25 narrowing-by-proof design doc and the
+  existing C1/C2 consumption patterns before implementing; the
+  generic/rust-oriented parts of the brief (Drop/Move, Rust-specific
+  semantics) do not apply to Briev. Implementation is NOT authorized by
+  this brief alone — the C3 design must be read once the C4 findings and
+  the current pipeline structure are verified.
 - 2026-12-25T22:30:00+01:00 — Plan created before implementation.
 - 2026-12-25T23:59:00+01:00 — C4 findings: the top-level formula resolution already exists
   in the pipeline (`resolve_array_extents` in `src/pipeline.rs`, called before
