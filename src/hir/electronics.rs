@@ -5713,7 +5713,7 @@ fn derive_power(
             continue;
         };
         match rating_for(inst, info) {
- None => check.violations.push(format!(
+            None => check.violations.push(format!(
  "part '{}' ({}, {}) dissipates a derived {} but its type declares no power rating — \
  an unstated rating on a proven-dissipating part is an undeclared decision. \
  fix: add `spec Rating: <watts>W;` rated above the derived dissipation, or `spec Rating: any;` \
@@ -5723,23 +5723,23 @@ fn derive_power(
  p.raw,
  crate::analysis::electronics::format_watts_pub(watts)
  )),
- Some(rated) if watts > rated + f64::EPSILON => check.violations.push(format!(
- "part '{}' ({}, {}) dissipates a derived {} but is rated {} — the derived physics \
+            Some(rated) if watts > rated + f64::EPSILON => check.violations.push(format!(
+                "part '{}' ({}, {}) dissipates a derived {} but is rated {} — the derived physics \
  exceeds the declared rating. fix: raise the rating to a real part class, spread the \
  drop across more parts, or lower the drive.",
- p.name,
- inst.type_name,
- p.raw,
- crate::analysis::electronics::format_watts_pub(watts),
- crate::analysis::electronics::format_watts_pub(rated)
- )),
- Some(rated) => check.proved.push(format!(
- "P({}) = {} <= {} rating — within the declared rating",
- p.name,
- crate::analysis::electronics::format_watts_pub(watts),
- crate::analysis::electronics::format_watts_pub(rated)
- )),
- }
+                p.name,
+                inst.type_name,
+                p.raw,
+                crate::analysis::electronics::format_watts_pub(watts),
+                crate::analysis::electronics::format_watts_pub(rated)
+            )),
+            Some(rated) => check.proved.push(format!(
+                "P({}) = {} <= {} rating — within the declared rating",
+                p.name,
+                crate::analysis::electronics::format_watts_pub(watts),
+                crate::analysis::electronics::format_watts_pub(rated)
+            )),
+        }
     }
 }
 
@@ -5794,7 +5794,7 @@ fn derive_law_power(
             continue;
         }
         match rating_for(inst, info) {
- None => check.violations.push(format!(
+            None => check.violations.push(format!(
  "{state}component-law part '{}' ({}) dissipates a derived {} but its type declares no power \
  rating — an unstated rating on a proven-dissipating law part is an undeclared \
  decision. fix: add `spec Rating: <watts>W;` rated above the derived dissipation, or \
@@ -5803,7 +5803,7 @@ fn derive_law_power(
  inst.type_name,
  crate::analysis::electronics::format_watts_pub(power)
  )),
- Some(rated) if power > rated + f64::EPSILON => check.violations.push(format!(
+            Some(rated) if power > rated + f64::EPSILON => check.violations.push(format!(
  "{state}component-law part '{}' ({}) dissipates a derived {} but is rated {} — the solved \
  operating point exceeds the declared rating. fix: raise the rating to a real part \
  class, change the law parameters, or lower the boundary drive.",
@@ -5812,14 +5812,14 @@ fn derive_law_power(
  crate::analysis::electronics::format_watts_pub(power),
  crate::analysis::electronics::format_watts_pub(rated)
  )),
- Some(rated) => check.proved.push(format!(
- "{state}{} P({}) = {} <= {} rating — component-law DC",
- proof,
- law.instance,
- crate::analysis::electronics::format_watts_pub(power),
- crate::analysis::electronics::format_watts_pub(rated)
- )),
- }
+            Some(rated) => check.proved.push(format!(
+                "{state}{} P({}) = {} <= {} rating — component-law DC",
+                proof,
+                law.instance,
+                crate::analysis::electronics::format_watts_pub(power),
+                crate::analysis::electronics::format_watts_pub(rated)
+            )),
+        }
     }
 }
 

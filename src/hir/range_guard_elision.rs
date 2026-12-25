@@ -198,7 +198,7 @@ impl PlanBuilder<'_> {
     }
 }
 
-fn volatile_let_statements(program: &HirProgram) -> HashSet<NodeId> {
+pub(crate) fn volatile_let_statements(program: &HirProgram) -> HashSet<NodeId> {
     let mut out = HashSet::new();
     for callable in &program.callables {
         collect_volatile_lets(&callable.body.statements, &mut out);

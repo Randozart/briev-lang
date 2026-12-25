@@ -5,6 +5,7 @@ mod collection_assignment;
 pub mod context;
 pub mod directive;
 pub mod dispatch;
+mod divrem;
 pub mod emit_expr;
 pub mod emit_hir_stmt;
 pub mod emit_stmt;
@@ -31,6 +32,8 @@ pub mod vector_phi;
 #[cfg(test)]
 mod crash_regressions;
 #[cfg(test)]
+mod divrem_tests;
+#[cfg(test)]
 mod logical_tests;
 #[cfg(test)]
 mod match_termination_tests;
@@ -38,7 +41,6 @@ mod match_termination_tests;
 mod metadata_tests;
 #[cfg(test)]
 mod tests;
-
 pub use builder::LLVMBuilder;
 pub use context::{CompilerContext, FunctionContext, FunctionGuard};
 pub(crate) use helpers::WatchdogGateLabels;
@@ -2088,6 +2090,9 @@ pub struct LlvmBackend {
     /// PE-5 C1: HIR guard statement IDs proven unreachable from range facts.
     /// Consumed by the HIR guard emitter to omit the bounds-check branch.
     pub(crate) range_guard_elisions: crate::hir::RangeGuardElisionPlan,
+    /// PE-5 C2: volatile-let statement IDs — their facts must not lend range
+    /// facts to a division rewrite site.
+    pub(crate) volatile_let_statements: std::collections::HashSet<crate::hir::ids::NodeId>,
     /// Name → HIR `DefId` for *unique* top-level definitions only. This is
     /// the one mapping from the AST emitter's spelling to the stable identity
     /// all fact keys use; absent/ambiguous names yield no fact claim.
@@ -2239,6 +2244,7 @@ impl LlvmBackend {
             static_returns: std::collections::HashMap::new(),
             hir_fact_layer: crate::hir::HirFactLayer::default(),
             range_guard_elisions: crate::hir::RangeGuardElisionPlan::default(),
+            volatile_let_statements: std::collections::HashSet::new(),
             hir_top_level_defn_ids: std::collections::HashMap::new(),
             hir_global_nodes: std::collections::HashMap::new(),
             hir_consumer_registry: crate::hir::ConsumerRegistry::default(),
@@ -3889,6 +3895,12 @@ impl LlvmBackend {
                 &[crate::hir::FactDomain::Effects],
             );
         }
+        self.hir_consumer_registry.register(
+            crate::hir::ConsumerId::new(divrem::CONSUMER_ID),
+            &[crate::hir::FactDomain::Range],
+        );
+        self.volatile_let_statements =
+            crate::hir::range_guard_elision::volatile_let_statements(&analysis.hir);
         if crate::backend::hir_emit_enabled() {
             // 2026-11-05 (H3.6): base HIR callables for the specialization
             // site — unique top-level defns with declared type params.

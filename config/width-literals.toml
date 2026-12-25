@@ -80,8 +80,13 @@
 # allocation path and no longer spells the removed hardcoded i64 literal;
 # emit_expr 417 -> 416 (ratchet lowered).
 
+# 2026-12-25 (PE-5 C2, divrem range rewrite): new file. The literals are
+# genuinely fixed-width i64 logic constants (`i64::MIN`, `i64` return/struct
+# types, checked signed folds) — not target-width guesses. Reviewed, new entry.
+#
 [files]
 "builder.rs" = 14
+"divrem.rs" = 11
 "coll_scaffold.rs" = 7
 "collection_assignment.rs" = 10
 "context.rs" = 8

@@ -41,6 +41,7 @@
 use crate::analysis::generic_specialization::{mangle_specialization, unify_generic_binding};
 use crate::ast::*;
 use crate::ast::{Expr, Statement, Type};
+use crate::backend::llvm::divrem::DivRemProof;
 use crate::backend::llvm::emit_stmt;
 use crate::backend::llvm::helpers::WordImageCopy;
 
@@ -1600,7 +1601,21 @@ impl LlvmBackend {
                 // a branch target, so the loop never vectorised (118 scalar
                 // divisions in 1464 instructions vs 22 scalar + 25 four-lane in
                 // 669). Integer division keeps its own path below.
-                self.emit_normalized_binary_op(out, (&v, indent), op, (&conv_l, &conv_r))
+                let proof = if matches!(
+                    op,
+                    crate::ast::BinaryOpKind::Div | crate::ast::BinaryOpKind::Mod
+                ) {
+                    self.hir_divrem_proof(*op, left, right, expr.id)
+                } else {
+                    None
+                };
+                self.emit_normalized_binary_op_with_proof(
+                    out,
+                    (&v, indent),
+                    op,
+                    (&conv_l, &conv_r),
+                    proof.as_ref(),
+                )
             }
             _ => return None,
         };
@@ -8432,7 +8447,7 @@ impl LlvmBackend {
     /// forget — it IS the emission — so a `load i64, ptr %slot` already written
     /// into `out` is visible to the very next consumer in this body, which is
     /// exactly the ordering LLVM text guarantees (definitions precede uses).
-    fn value_width_or_target_width(&mut self, out: &str, reg: &str) -> String {
+    pub(super) fn value_width_or_target_width(&mut self, out: &str, reg: &str) -> String {
         self.harvest_emitted_widths(out);
         self.fun
             .value_llvm_ty
@@ -13976,6 +13991,22 @@ impl LlvmBackend {
         r: &TypedRegister,
         indent: &str,
     ) -> TypedRegister {
+        self.emit_binary_op_with_proof(out, v, kind, l, r, indent, None)
+    }
+
+    /// PE-5 C2: proof-bearing binary emission. The optional proof is consumed
+    /// only by the integer Div/Mod path; all other dispatch falls through to
+    /// the existing config/match arms unchanged.
+    pub(super) fn emit_binary_op_with_proof(
+        &mut self,
+        out: &mut String,
+        v: &str,
+        kind: &crate::ast::BinaryOpKind,
+        l: &TypedRegister,
+        r: &TypedRegister,
+        indent: &str,
+        proof: Option<&DivRemProof>,
+    ) -> TypedRegister {
         // 2026-07-26: SIMD vector ops — when both operands are Vector<T,N>,
         // emit LLVM vector instructions (<N x T>).
         if let Type::Vector(l_inner, l_dims) = &l.ty {
@@ -14065,6 +14096,13 @@ impl LlvmBackend {
         } else {
             Type::int()
         };
+        if let Some(proof) = proof {
+            if let Some(reg) =
+                self.try_emit_divrem_range_rewrite(out, v, kind, l, r, &ret_ty, proof, indent)
+            {
+                return reg;
+            }
+        }
         // 2026-11-28 (wasm32 width-channel completion, RC1): an integer operand
         // must be AT the op's width before any instruction names it — config
         // templates included. An argv word load is i64 by ABI even where the
@@ -14140,7 +14178,7 @@ impl LlvmBackend {
                     let mut r2 = r.clone();
                     l2.name = ln;
                     r2.name = rn;
-                    return self.emit_binary_op(out, v, kind, &l2, &r2, indent);
+                    return self.emit_binary_op_with_proof(out, v, kind, &l2, &r2, indent, proof);
                 }
             }
         }

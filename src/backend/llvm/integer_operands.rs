@@ -1,6 +1,7 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
+use super::divrem::DivRemProof;
 use super::{LlvmBackend, TypedRegister};
 use std::fmt::Write;
 
@@ -12,12 +13,25 @@ impl LlvmBackend {
         kind: &crate::ast::BinaryOpKind,
         operands: (&TypedRegister, &TypedRegister),
     ) -> TypedRegister {
+        self.emit_normalized_binary_op_with_proof(out, location, kind, operands, None)
+    }
+
+    /// PE-5 C2: normalized binary emission carrying an optional HIR range
+    /// proof. Existing callers use the wrapper above and stay unchanged.
+    pub(super) fn emit_normalized_binary_op_with_proof(
+        &mut self,
+        out: &mut String,
+        location: (&str, &str),
+        kind: &crate::ast::BinaryOpKind,
+        operands: (&TypedRegister, &TypedRegister),
+        proof: Option<&DivRemProof>,
+    ) -> TypedRegister {
         let (result, indent) = location;
         let (left, right) = operands;
         if let Some((left, right)) = self.normalize_integer_pair(out, indent, left, right) {
-            return self.emit_binary_op(out, result, kind, &left, &right, indent);
+            return self.emit_binary_op_with_proof(out, result, kind, &left, &right, indent, proof);
         }
-        self.emit_binary_op(out, result, kind, left, right, indent)
+        self.emit_binary_op_with_proof(out, result, kind, left, right, indent, proof)
     }
 
     /// 2026-11-06: scalar operands can share a source protocol while carrying

@@ -171,3 +171,5 @@ This is the only table in the file: anything added here must stay parseable by
 | 2026-12-24T20:47:03+01:00 | 1bc0f9dd6-dirty | gate:quick | pass | 4980/4980 tests, runner=nextest | target/gate-results/20261224T194146Z-6ebd1af56d48/manifest.json |
 | 2026-12-24T21:20:14+01:00 | 4dccd4711 | gate:quick | pass | 4997/4997 tests, runner=nextest | target/gate-results/20261224T201544Z-45a2c217f1f0/manifest.json |
 | 2026-12-24T21:52:01+01:00 | 4166b0976 | gate:quick | pass | 4997/4997 tests, runner=nextest | target/gate-results/20261224T204735Z-9a607448ef40/manifest.json |
+| 2026-12-25T13:11:48+01:00 | b482560eb-dirty | gate:quick | pass | 5011/5011 tests, runner=nextest | target/gate-results/20261225T120612Z-c02ec6571578/manifest.json |
+| 2026-12-25T21:24:37+01:00 | b482560eb-dirty | gate:quick | pass | 5011/5011 tests, runner=nextest | target/gate-results/20261225T202005Z-05f33211d3f1/manifest.json |
