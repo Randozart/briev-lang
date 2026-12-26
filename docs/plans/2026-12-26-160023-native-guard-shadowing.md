@@ -66,3 +66,16 @@ Both the AST and HIR guarded emitters save and restore the last-value
 cache. Trace binding and type state across both paths before selecting
 the implementation. The regression should fail at LLVM verification
 on the old emitter and must observe output on both native branches.
+
+## 2026-12-26 follow-up
+
+The reference interpreter was invoked directly on the same definition.
+With input 1 it printed 0 and returned 0. The expected return of 1 in
+the reproduction section is therefore a hypothesis about lexical scope.
+The typechecker also walks the guard children with the current locals.
+Establish the language rule before altering LLVM. If a redeclaration
+survives the guard, derive a branch join and diagnose incompatible types
+or missing definitions. If a guard creates a lexical scope, check that
+the typechecker, interpreter and HIR agree, and that writes to an outer
+binding still survive the guard. Use an additional control where the
+guard is false and the declaration never executes.
