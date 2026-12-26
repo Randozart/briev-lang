@@ -433,6 +433,11 @@ variable; v1 Int-only, plan `2026-10-01-atomic-element-rmw.md`):
 
 `Backtrace#`
 
+### Seeded test tape (§8.11, 2026-12-26)
+
+`Pick#` `Span#` — test-block-only draws from `tape`: `tape.Pick#(n)` in
+`0..n`, `tape.Span#(lo, hi)` in `lo..=hi`; reference interpreter only.
+
 ### Emitter-only / internal (not in the user-callable registry)
 
 | Intrinsic | Status |

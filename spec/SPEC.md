@@ -2010,6 +2010,43 @@ differential execution and effect expectations (`expect_trap`, `expect_exit`,
 `expect_stdout`) are follow-ups. Existing `brievc test` behavior — compiling
 and running the file as a program, `.golden`/comment directives — is retained.
 
+> **2026-12-26 (blood-adoption P4: seeded property tests).** A test block may
+declare the one parameter it accepts — the seed:
+>
+> ```briev
+> test parity (seed: Int) {
+>     let n: Int = tape.Pick#(1000);
+>     expect add(n, 0) == n;
+> };
+> ```
+>
+> A seeded block binds `tape`: the deterministic draw source for that block.
+> Its two operations are intrinsics: `tape.Pick#(n)` returns a value in
+> `0..n` and `tape.Span#(lo, hi)` returns a value in `lo..=hi` (bounds
+> validated; `n <= 0` or `lo > hi` is a diagnostic). The stream is SplitMix64
+> seeded from `--seed N` (default `0`) mixed with the block's `domain#n`
+> label, so every block gets its own stream and the same seed draws the same
+> values on every machine. The parameter list accepts only `(seed: Int)` —
+> any other name or type is a parse error naming the fix. `tape` is bound
+> only inside seeded blocks; other programs cannot name it (the typechecker
+> does not bind it elsewhere).
+>
+> On a failed seeded block the engine **shrinks**: each draw is walked down
+> (lower extreme first, then binary search) and a smaller value is kept only
+> when the block still fails on the SAME `expect` expression, within a
+> bounded re-run budget. The shrunk failure prints a **replay token**
+> (`b1v_` + lowercase hex of a versioned JSON record: label, seed, the exact
+> failed expectation text, and the draw list with each bound and value).
+> `brievc test FILE --replay TOKEN` re-runs exactly that recorded tape and
+> PASSES only when the same expectation fails again: a token that now passes,
+> fails at a different expectation, names a block the file no longer
+> declares, or draws more values than it records is a failure with the fix
+> named (re-record it, or delete the entry if the test was environment-
+> dependent — never add a sleep). `brievc test FILE --regress FILE` runs
+> every token in a regression file (`#` comments and blank lines skipped)
+> and fails if any no longer reproduces. A kept token is a regression entry.
+> Unseeded blocks keep the §8.11 semantics unchanged.
+
 ## 9. Functions, transactions, nodes, objects, and cells
 
 ### 9.1 Functions
@@ -4985,6 +5022,7 @@ width])` writes that many low bytes.
 | Host, OS, process, environment | `SysCall#` `SysConf#` `SetEnv#` `EnvGet#` `Environ#` `Argc#` `Args#` `GetCwd#` `ChDir#` `Spawn#` `SpawnWithOutput#` `ShellCmd#` `HttpFetch#` `DlOpen#` `DlSym#` `DlClose#` `StrSplit#` `SysQuery#` `TimeNow#` `ClockMonotonicNs#` `Print#` `Asm#` `AddressOf#` `CallPtr#` `TaskCall#` `CancelRequested#` `ClearCancel#` `Backtrace#` | the only family whose result is not a function of its arguments alone; every one is observable |
 | Physical registers | `ReadPhysReg#` `WritePhysReg#` | named by the target's own spelling (`rax`, `x0`), resolved through the `.bad` register table; a read is always legal, a write to a read-only register is rejected; `sp` writes are refused until the stack-balance obligation exists (§17.4) |
 | Conversion and control | `ToInt#` `ToFloat#` `ToString#` `Error#` | `Error#` never returns (a reachable compile-time failure); `As#`/`Cast#` are the cast pipeline, not callable intrinsics |
+| Seeded test tape | `Pick#` `Span#` | test-block-only draws from `tape` (§8.11, 2026-12-26): `tape.Pick#(n)` in `0..n`, `tape.Span#(lo, hi)` in `lo..=hi`; reference interpreter only, no codegen lane |
 
 **Atomics** carry a trailing ordering word as part of the call (`relaxed`, `acquire`,
 `release`, `bartered`, `seq`); the ordering is a *semantic* argument, not a tuning knob.

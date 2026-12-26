@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// 2026-12-26 (blood-adoption P4): seeded property-test fixture. Two domains:
+//   stable_span  — always passes (draws bounded by Pick#/Span#)
+//   failing_pick — always fails (`expect x < 0` on a Pick#(1000000) draw);
+//                  the engine shrinks the draw to 0 and mints a b1v_ token.
+
+test stable_span (seed: Int) {
+    let a: Int = tape.Pick#(1000);
+    let b: Int = tape.Span#(-5, 5);
+    expect a >= 0;
+    expect b >= -5 && b <= 5;
+};
+
+test failing_pick (seed: Int) {
+    let x: Int = tape.Pick#(1000000);
+    expect x < 0;
+};
+
+node entry [beginprogram][true] {
+    endprogram;
+};

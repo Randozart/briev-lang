@@ -1419,6 +1419,12 @@ pub struct ParticipationDecl {
 pub struct TestBlock {
     pub domain: String,
     pub body: Vec<Statement>,
+    /// 2026-12-26 (blood-adoption P4): `test domain (seed: Int) { … }` — a
+    /// seeded property block. The interpreter binds `tape` and `pick#`/
+    /// `span#` draw deterministically from the seed; a failure shrinks and
+    /// prints a replay token (`b1v_…`). Unseeded blocks keep the §8.11
+    /// reference-interpreter semantics unchanged.
+    pub seeded: bool,
     pub span: Option<Span>,
 }
 

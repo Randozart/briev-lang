@@ -2747,11 +2747,44 @@ impl<'a> Parser<'a> {
     fn parse_test_block(&mut self) -> Result<TopLevel, SyntaxError> {
         self.pos += 1; // consume 'test'
         let domain = self.expect_identifier()?;
+        // 2026-12-26 (blood-adoption P4): `test domain (seed: Int) { … }` — the
+        // ONLY declared parameter a test block takes is the seed. Any other
+        // shape is rejected here with the fix named (helpful diagnostics rule).
+        let seeded = if self.check(&Token::LParen) {
+            self.pos += 1; // consume '('
+            let span = self.current_span();
+            let param = self.expect_identifier()?;
+            if param != "seed" {
+                return Err(SyntaxError::InvalidStatement {
+                    reason: format!(
+                        "a test block takes only `(seed: Int)`; found parameter `{}`. Name the random source `seed`, or remove the parameter list for a plain test block.",
+                        param
+                    ),
+                    span,
+                });
+            }
+            self.expect(Token::Colon)?;
+            let ty = self.expect_identifier()?;
+            if ty != "Int" {
+                return Err(SyntaxError::InvalidStatement {
+                    reason: format!(
+                        "the seed parameter is an integer; `seed` was declared `{}`. Write `(seed: Int)` — the tape draws Ints deterministically from it.",
+                        ty
+                    ),
+                    span,
+                });
+            }
+            self.expect(Token::RParen)?;
+            true
+        } else {
+            false
+        };
         let body = self.parse_block()?;
         self.eat_body_terminator();
         Ok(TopLevel::TestBlock(crate::ast::top::TestBlock {
             domain,
             body,
+            seeded,
             span: None,
         }))
     }

@@ -1635,6 +1635,146 @@ pub fn values_within_tolerance(actual: &Value, expected: &Value, tol: f64) -> bo
     }
 }
 
+/// 2026-12-26 (blood-adoption P4): one draw a seeded test block made from
+/// the tape — the kind of call and the value it produced. Recorded live,
+/// shrunk on failure, and carried in the replay token so `brievc test
+/// --replay TOKEN` reproduces the exact failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TapeDrawKind {
+    /// `tape.pick#(n)` — a value in `0..n`.
+    Pick { n: i64 },
+    /// `tape.span#(lo, hi)` — a value in `lo..=hi`.
+    Span { lo: i64, hi: i64 },
+}
+
+/// 2026-12-26 (blood-adoption P4): one recorded tape draw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TapeDraw {
+    pub kind: TapeDrawKind,
+    pub value: i64,
+}
+
+/// 2026-12-26 (blood-adoption P4): the seeded test block's tape state.
+/// Live mode advances a SplitMix64 stream from the seed; replay mode serves
+/// recorded values in order and refuses a program that draws more values
+/// than the record holds (the test changed since the token was recorded).
+#[derive(Debug, Clone)]
+pub struct TapeState {
+    /// SplitMix64 cursor (live mode).
+    state: u64,
+    /// Recorded values (`Some` = replay mode).
+    recorded: Option<Vec<i64>>,
+    /// Next recorded value (replay mode).
+    cursor: usize,
+    /// Every draw this run made, in order.
+    draws: Vec<TapeDraw>,
+}
+
+impl TapeState {
+    /// Live tape seeded by `seed` (the test's seed mixed with its label).
+    pub fn live(seed: u64) -> Self {
+        TapeState {
+            state: seed,
+            recorded: None,
+            cursor: 0,
+            draws: Vec::new(),
+        }
+    }
+
+    /// Replay tape serving the recorded values. Used by the shrinker's judge
+    /// and by `--replay` — one mechanism for both.
+    pub fn recorded(values: Vec<i64>) -> Self {
+        TapeState {
+            state: 0,
+            recorded: Some(values),
+            cursor: 0,
+            draws: Vec::new(),
+        }
+    }
+
+    /// Draw a value in `0..n` through the live stream or the recorded list.
+    pub fn draw_pick(&mut self, n: i64) -> Result<i64, String> {
+        if n <= 0 {
+            return Err(format!(
+                "pick# needs a positive bound; got {n}. Pass an `Int` greater than zero."
+            ));
+        }
+        let value = match self.next_recorded()? {
+            Some(v) => {
+                if v < 0 || v >= n {
+                    return Err(format!(
+                        "replay tape value {v} is out of range for `pick#({n})` — the test changed since the token was recorded"
+                    ));
+                }
+                v
+            }
+            None => (splitmix64_next(&mut self.state) % n as u64) as i64,
+        };
+        self.draws.push(TapeDraw {
+            kind: TapeDrawKind::Pick { n },
+            value,
+        });
+        Ok(value)
+    }
+
+    /// Draw a value in `lo..=hi` through the live stream or the recorded list.
+    pub fn draw_span(&mut self, lo: i64, hi: i64) -> Result<i64, String> {
+        if lo > hi {
+            return Err(format!(
+                "span# needs lo <= hi; got span#({lo}, {hi}). Swap the bounds or use a non-empty range."
+            ));
+        }
+        let span = (hi as i128 - lo as i128 + 1) as u64;
+        let value = match self.next_recorded()? {
+            Some(v) => {
+                if v < lo || v > hi {
+                    return Err(format!(
+                        "replay tape value {v} is out of range for `span#({lo}, {hi})` — the test changed since the token was recorded"
+                    ));
+                }
+                v
+            }
+            None => lo + (splitmix64_next(&mut self.state) % span) as i64,
+        };
+        self.draws.push(TapeDraw {
+            kind: TapeDrawKind::Span { lo, hi },
+            value,
+        });
+        Ok(value)
+    }
+
+    /// Next replay value, or `Ok(None)` in live mode.
+    fn next_recorded(&mut self) -> Result<Option<i64>, String> {
+        let Some(recorded) = &self.recorded else {
+            return Ok(None);
+        };
+        let Some(v) = recorded.get(self.cursor).copied() else {
+            return Err(
+                "the test drew more tape values than the record holds — it changed since the token was recorded; re-record it"
+                    .to_string(),
+            );
+        };
+        self.cursor += 1;
+        Ok(Some(v))
+    }
+
+    /// Every draw this run made.
+    pub fn draws(&self) -> &[TapeDraw] {
+        &self.draws
+    }
+}
+
+/// SplitMix64 — the deterministic stream behind a live tape. Each draw is
+/// a pure function of the seed and the draw index, so the same seed and
+/// program produce the same values on every machine.
+fn splitmix64_next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// Sandboxed compile-time heap for pointer arithmetic and allocation.
 /// 2026-07-12: Phase 3.0 — Bounds-checked read/write.
 #[derive(Debug, Clone)]
@@ -1643,6 +1783,10 @@ pub struct VirtualHeap {
     literal_strings: HashMap<Vec<u8>, u64>,
     host_strings: HashMap<u64, u64>,
     next_address: u64,
+    /// 2026-12-26 (blood-adoption P4): the seeded test block's tape, when
+    /// one is active. Lives on the heap because `execute_intrinsic` receives
+    /// it — the tape is interpreter state, not a Value variant.
+    tape: Option<TapeState>,
 }
 
 #[derive(Debug, Clone)]
@@ -1658,7 +1802,31 @@ impl VirtualHeap {
             literal_strings: HashMap::new(),
             host_strings: HashMap::new(),
             next_address: 0x1000, // start at page-aligned address
+            tape: None,
         }
+    }
+
+    /// 2026-12-26 (blood-adoption P4): start a live tape seeded by `seed`.
+    pub fn start_tape(&mut self, seed: u64) {
+        self.tape = Some(TapeState::live(seed));
+    }
+
+    /// 2026-12-26 (blood-adoption P4): start a replay tape serving `values`.
+    pub fn replay_tape(&mut self, values: Vec<i64>) {
+        self.tape = Some(TapeState::recorded(values));
+    }
+
+    /// 2026-12-26 (blood-adoption P4): every draw the active tape made.
+    pub fn tape_draws(&self) -> Vec<TapeDraw> {
+        self.tape
+            .as_ref()
+            .map(|t| t.draws().to_vec())
+            .unwrap_or_default()
+    }
+
+    /// 2026-12-26 (blood-adoption P4): the active tape, if any.
+    pub fn tape_mut(&mut self) -> Option<&mut TapeState> {
+        self.tape.as_mut()
     }
 
     fn byte_address(&self, bytes: &InlineBytes) -> Option<u64> {

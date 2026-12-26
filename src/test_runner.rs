@@ -337,6 +337,58 @@ fn run_executable(
     ))
 }
 
+/// 2026-12-26 (blood-adoption P4): `--regress FILE` — every `b1v_…` token in
+/// the file (one per line; blank and `#` lines skipped) must still reproduce
+/// its recorded seeded failure against this source file. Any non-reproducing
+/// entry fails the run with that entry's reason (the test changed or the
+/// failure is non-deterministic).
+fn run_regress_file(bv: &Path, src: &str, file: &Path) -> TestOutcome {
+    let name = bv
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| bv.to_string_lossy().into_owned());
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) => t,
+        Err(e) => return TestOutcome::new(name, false, format!("read --regress file: {e}")),
+    };
+    let tokens: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    if tokens.is_empty() {
+        return TestOutcome::new(
+            name,
+            false,
+            "the --regress file holds no b1v_… tokens — add the kept tokens, one per line".into(),
+        );
+    }
+    let mut failures = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match briev_compiler::test_engine::replay_token(&bv.to_string_lossy(), src, token) {
+            Ok(()) => println!("REGRESS token ok (line {})", i + 1),
+            Err(err) => failures.push(format!("line {}: {err}", i + 1)),
+        }
+    }
+    if failures.is_empty() {
+        return TestOutcome {
+            tests_run: tokens.len(),
+            tests_failed: 0,
+            name,
+            passed: true,
+            detail: String::new(),
+        };
+    }
+    let failed = failures.len();
+    TestOutcome {
+        tests_run: tokens.len(),
+        tests_failed: failed,
+        name,
+        passed: false,
+        detail: failures.join("\n"),
+    }
+}
+
 fn run_one(exe: &Path, bv: &Path, root: &Path, args: &TestArgs) -> TestOutcome {
     let name = bv
         .file_stem()
@@ -355,11 +407,21 @@ fn run_one(exe: &Path, bv: &Path, root: &Path, args: &TestArgs) -> TestOutcome {
     dirs.reactor_stall_abort = args.reactor_stall_abort;
 
     // ── SPEC §8.11 test blocks (reference interpreter) ────────────────
+    if let Some(regress) = &args.regress {
+        return run_regress_file(&bv, &src, regress);
+    }
     if briev_compiler::test_engine::source_has_tests(&src) {
-        let run = match briev_compiler::test_engine::run_tests(
+        // 2026-12-26 (blood-adoption P4): `--seed` and `--replay` thread
+        // through TestOptions; a replay runs only the recorded block.
+        let opts = briev_compiler::test_engine::TestOptions {
+            seed: args.seed,
+            replay: args.replay.clone(),
+        };
+        let run = match briev_compiler::test_engine::run_tests_with(
             &bv.to_string_lossy(),
             &src,
             args.domain.as_deref(),
+            &opts,
         ) {
             Ok(Some(run)) => run,
             Ok(None) => {
@@ -395,6 +457,11 @@ fn run_one(exe: &Path, bv: &Path, root: &Path, args: &TestArgs) -> TestOutcome {
                 println!("TEST {} PASS", report.label);
             } else {
                 println!("TEST {} FAIL — {}", report.label, report.detail);
+                if let Some(token) = &report.replay_token {
+                    // 2026-12-26 (blood-adoption P4): the token to keep as a
+                    // regression entry (`--regress FILE`) is printed once.
+                    println!("  keep as regression: {token}");
+                }
                 failures.push(format!("{}: {}", report.label, report.detail));
             }
         }
@@ -553,6 +620,15 @@ struct TestArgs {
     list_tests: bool,
     /// Exact domain filter.
     domain: Option<String>,
+    /// 2026-12-26 (blood-adoption P4): base seed for seeded `(seed: Int)`
+    /// test blocks (default 0).
+    seed: u64,
+    /// 2026-12-26 (blood-adoption P4): replay one recorded seeded failure
+    /// from its `b1v_…` token instead of running the blocks.
+    replay: Option<String>,
+    /// 2026-12-26 (blood-adoption P4): a file of `b1v_…` tokens (one per
+    /// line, `#` comments allowed) — every entry must reproduce.
+    regress: Option<PathBuf>,
     /// #278: compile-time native reactor diagnostics for this test run.
     trace_reactor: bool,
     reactor_stall_ms: Option<u64>,
@@ -565,6 +641,9 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
     let mut tests_only = false;
     let mut list_tests = false;
     let mut domain = None;
+    let mut seed = 0u64;
+    let mut replay = None;
+    let mut regress = None;
     let mut trace_reactor = false;
     let mut reactor_stall_ms = None;
     let mut reactor_stall_abort = false;
@@ -590,6 +669,20 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
             "--domain" => {
                 domain = Some(it.next().ok_or("--domain needs a name")?.clone());
             }
+            "--seed" => {
+                let raw = it.next().ok_or("--seed needs a non-negative integer")?;
+                seed = raw.parse().map_err(|_| {
+                    format!("invalid --seed value '{raw}': pass an integer 0..2^64")
+                })?;
+            }
+            "--replay" => {
+                replay = Some(it.next().ok_or("--replay needs a b1v_… token")?.clone());
+            }
+            "--regress" => {
+                regress = Some(PathBuf::from(
+                    it.next().ok_or("--regress needs a file of b1v_… tokens")?,
+                ));
+            }
             other if target.is_none() => target = Some(PathBuf::from(other)),
             other => return Err(format!("unexpected argument '{other}'")),
         }
@@ -605,6 +698,9 @@ fn parse_test_args(args: &[String]) -> Result<TestArgs, String> {
         tests_only,
         list_tests,
         domain,
+        seed,
+        replay,
+        regress,
         trace_reactor,
         reactor_stall_ms,
         reactor_stall_abort,

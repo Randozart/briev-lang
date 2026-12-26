@@ -1609,6 +1609,31 @@ pub fn get_intrinsic_signature(name: &str) -> Option<Signature> {
             variadic: false,
         }),
 
+        // ── Seeded test-block tape (2026-12-26, blood-adoption P4) ───
+        // Test-only draw intrinsics. `tape` is the receiver-bind and `n` /
+        // `lo, hi` the draw bounds; the reference interpreter's tape
+        // executes them deterministically (interpreter/intrinsics.rs).
+        // `tape` is deliberately not readable outside seeded blocks: the
+        // typechecker binds it only there (typechecker/mod.rs TestBlock arm).
+        "Pick#" => Some(Signature {
+            name: "Pick#",
+            parameters: vec![("tape", Type::int()), ("n", Type::int())],
+            return_kind: ReturnKind::Native("Int"),
+            observable: false,
+            variadic: false,
+        }),
+        "Span#" => Some(Signature {
+            name: "Span#",
+            parameters: vec![
+                ("tape", Type::int()),
+                ("lo", Type::int()),
+                ("hi", Type::int()),
+            ],
+            return_kind: ReturnKind::Native("Int"),
+            observable: false,
+            variadic: false,
+        }),
+
         _ => None,
     }
 }
@@ -1791,6 +1816,8 @@ pub const REGISTERED_INTRINSICS: &[&str] = &[
     "HttpFetch#",
     "ShellCmd#",
     "Backtrace#",
+    "Pick#",
+    "Span#",
 ];
 
 /// Maximum declared width of a raw integer memory access, in bytes.

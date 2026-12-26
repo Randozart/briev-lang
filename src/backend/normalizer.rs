@@ -276,6 +276,12 @@ pub const NO_HINT_BY_DESIGN: &[&str] = &[
     "Neg#",
     "Neq#",
     "Not#",
+    // 2026-12-26 (blood-adoption P4): test-block-only tape draws — the
+    // reference interpreter executes them, no codegen lane exists, and a
+    // non-test program cannot reach them (the typechecker binds `tape`
+    // only inside seeded test blocks).
+    "Pick#",
+    "Span#",
     "Popcount#",
     "Pow#",
     "Print#",

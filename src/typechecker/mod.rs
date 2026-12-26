@@ -9716,11 +9716,36 @@ fn check_top_level<'a>(
         TopLevel::TestBlock(t) => {
             ctx.current_output_type = None;
             ctx.in_defn = false;
+            // 2026-12-26 (blood-adoption P4): a seeded block `(seed: Int)`
+            // binds `tape` — the deterministic draw source. `tape.pick#(n)`
+            // and `tape.span#(lo, hi)` resolve through their intrinsic
+            // signatures (intrinsic_signatures.rs), so the receiver only
+            // needs a binding; Int is the opaque-handle stand-in.
+            let prev_tape = if t.seeded {
+                ctx.bindings.insert("tape".to_string(), Type::int())
+            } else {
+                None
+            };
+            let mut outcome = Ok(());
             for stmt in &t.body {
-                validate_test_stmt(stmt)?;
-                infer_statement(stmt, &mut ctx)?;
+                if let Err(err) =
+                    validate_test_stmt(stmt).and_then(|()| infer_statement(stmt, &mut ctx))
+                {
+                    outcome = Err(err);
+                    break;
+                }
             }
-            Ok(())
+            if t.seeded {
+                match prev_tape {
+                    Some(v) => {
+                        ctx.bindings.insert("tape".to_string(), v);
+                    }
+                    None => {
+                        ctx.bindings.remove("tape");
+                    }
+                }
+            }
+            outcome
         }
         // 2026-07-31: Top-level `let` initializers are typechecked too (Phase 2).
         TopLevel::Statement(stmt) => {

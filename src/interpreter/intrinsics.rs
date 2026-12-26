@@ -72,6 +72,13 @@ pub fn execute_intrinsic(
         // 2026-08-12 (Iterable protocol): `CharCount#(s)` — the UTF8 CHAR
         // count of a String (a computed property, so an intrinsic; `::Length`
         // is the stored byte count).
+        // 2026-12-26 (blood-adoption P4): seeded test-block tape draws.
+        // `tape.pick#(n)` / `tape.span#(lo, hi)` — the `#` routes here with
+        // the receiver first; the tape state lives on the heap (the tape is
+        // interpreter state, not a Value variant), so a non-test program
+        // reaching either gets a named error, not a silent 0.
+        "Pick#" => execute_tape_pick(args, heap),
+        "Span#" => execute_tape_span(args, heap),
         "CharCount#" => {
             let s = args.first().ok_or_else(|| {
                 crate::errors::RuntimeError::HeapError("CharCount# takes one argument".into())
@@ -1175,6 +1182,37 @@ fn raw_access_bytes(args: &[Value], index: usize) -> Result<usize, RuntimeError>
     Err(RuntimeError::HeapError(format!(
         "raw memory access requires a byte width from 1 to {RAW_ACCESS_MAX_BYTES}, got {bytes}"
     )))
+}
+
+/// 2026-12-26 (blood-adoption P4): `tape.pick#(n)` — one deterministic draw
+/// in `0..n` from the seeded test block's tape. The receiver is arg 0 (the
+/// `tape` bind); `n` is arg 1. Outside a seeded test block the tape is
+/// absent, so the error names the fix rather than returning a silent 0.
+fn execute_tape_pick(args: &[Value], heap: &mut VirtualHeap) -> Result<Value, RuntimeError> {
+    let n = arg_as_i64(args, 1)?;
+    let tape = heap.tape_mut().ok_or_else(|| {
+        RuntimeError::HeapError(
+            "pick# needs a seeded test block: `test domain (seed: Int) { … tape.pick#(n) … };` — the tape exists only there"
+                .to_string(),
+        )
+    })?;
+    let value = tape.draw_pick(n).map_err(RuntimeError::HeapError)?;
+    Ok(Value::int(value))
+}
+
+/// 2026-12-26 (blood-adoption P4): `tape.span#(lo, hi)` — one deterministic
+/// draw in `lo..=hi` from the seeded test block's tape (receiver arg 0).
+fn execute_tape_span(args: &[Value], heap: &mut VirtualHeap) -> Result<Value, RuntimeError> {
+    let lo = arg_as_i64(args, 1)?;
+    let hi = arg_as_i64(args, 2)?;
+    let tape = heap.tape_mut().ok_or_else(|| {
+        RuntimeError::HeapError(
+            "span# needs a seeded test block: `test domain (seed: Int) { … tape.span#(lo, hi) … };` — the tape exists only there"
+                .to_string(),
+        )
+    })?;
+    let value = tape.draw_span(lo, hi).map_err(RuntimeError::HeapError)?;
+    Ok(Value::int(value))
 }
 
 fn arg_as_i64(args: &[Value], index: usize) -> Result<i64, RuntimeError> {
