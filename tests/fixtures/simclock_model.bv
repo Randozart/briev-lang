@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// 2026-12-26 (blood-adoption P6): std/simclock.bv fixture — deterministic
+// virtual-time periodic releases (SPEC §13.3). The seeded property test
+// drives random advances through the coalescing monitor and checks the
+// invariants on every step; the direct tests pin the boundary rules.
+import "std/simclock.bv";
+
+// 1. No early release: before the first period nothing is delivered; at the
+//    period boundary exactly one release is due.
+test release_never_early {
+    let c: SimClock = simclock_new(1000, 1);
+    let c1: SimClock = simclock_advance(c, 999);
+    let p1: SimClock = simclock_poll(c1);
+    expect p1.delivered == 0;
+    expect p1.cursor == 0;
+    let c2: SimClock = simclock_advance(p1, 1);
+    let p2: SimClock = simclock_poll(c2);
+    expect p2.delivered == 1;
+    expect p2.skipped == 0;
+    expect p2.cursor == 1;
+};
+
+// 2. Coalescing: five periods pass before the poll; one opportunity is
+//    delivered, four releases are reported skipped, the cursor advances
+//    through all five, and a re-poll at the same instant changes nothing.
+test coalesced_poll_reports_skipped {
+    let c: SimClock = simclock_new(1000, 1);
+    let adv: SimClock = simclock_advance(c, 5000);
+    let p: SimClock = simclock_poll(adv);
+    expect p.delivered == 1;
+    expect p.skipped == 4;
+    expect p.cursor == 5;
+    expect p.delivered + p.skipped == 5;
+    let again: SimClock = simclock_poll(p);
+    expect again.delivered == 1 && again.skipped == 4 && again.cursor == 5;
+};
+
+// 3. A restart is a fresh origin: pending releases discarded, the next
+//    delivery waits a full period, cumulative counters preserved.
+test restart_is_a_fresh_origin {
+    let c: SimClock = simclock_new(100, 1);
+    let adv: SimClock = simclock_advance(c, 350);
+    let p1: SimClock = simclock_poll(adv);
+    expect p1.delivered == 1 && p1.skipped == 2 && p1.cursor == 3;
+    let r: SimClock = simclock_restart(p1);
+    expect r.elapsed_ns == 0 && r.cursor == 0 && r.delivered == 1 && r.skipped == 2;
+    let p2: SimClock = simclock_poll(r);
+    expect p2.delivered == 1;
+    let a1: SimClock = simclock_advance(p2, 99);
+    let p3: SimClock = simclock_poll(a1);
+    expect p3.delivered == 1;
+    let a2: SimClock = simclock_advance(p3, 1);
+    let p4: SimClock = simclock_poll(a2);
+    expect p4.delivered == 2;
+};
+
+// 4. A non-positive advance moves nothing (the clock never runs backwards).
+test advance_never_runs_backwards {
+    let c: SimClock = simclock_new(1000, 1);
+    let c1: SimClock = simclock_advance(c, 1500);
+    let back: SimClock = simclock_advance(c1, -700);
+    let still: SimClock = simclock_advance(back, 0);
+    expect still.elapsed_ns == 1500;
+};
+
+// 5. Seeded property: over random advances, every poll delivers at most one
+//    opportunity, the cursor never passes the due count, conservation
+//    `delivered + skipped == cursor` holds, and a re-poll at the same
+//    instant advances nothing.
+test schedule_invariants (seed: Int) {
+    let c: SimClock = simclock_new(1000000, 7);
+    let rounds: Int = 0;
+    foreach _k in 0..20 {
+        let step: Int = tape.Pick#(400000);
+        c = simclock_advance(c, step);
+        let due: Int = simclock_due(c);
+        expect due >= 0;
+        let before: Int = c.delivered;
+        c = simclock_poll(c);
+        expect c.delivered <= before + 1;
+        expect c.delivered + c.skipped == c.cursor;
+        expect c.cursor <= due;
+        let again: SimClock = simclock_poll(c);
+        expect again.cursor == c.cursor;
+        expect again.delivered == c.delivered;
+        expect again.skipped == c.skipped;
+        rounds += 1;
+    };
+    expect rounds == 20;
+    expect c.delivered + c.skipped == c.cursor;
+};
+
+node entry [beginprogram][true] {
+    endprogram;
+};

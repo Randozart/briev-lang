@@ -60,3 +60,12 @@ stops when it encounters a directory already on its current path.
   callable closure (`interpreter/eval.rs::read_identifier` / `function_value`)
   — the typechecker and LLVM backend already admit the defn-name bridge.
   `txn` names stay non-values.
+- **Virtual time (P6)**: `std/simclock.bv` — a deterministic coalescing
+  periodic-release monitor over supplied virtual time (`simclock_new` /
+  `simclock_advance` / `simclock_poll` / `simclock_restart`; SPEC §13.3),
+  pinned by `tests/fixtures/simclock_model.bv` (incl. a seeded property
+  walk) + `tests/simclock_model.rs` (byte-identical output across re-runs +
+  a mutation control on a temp `lib/std` via `BRIEV_STDLIB_PATH`). No
+  `--sim-clock` mode: `reactor_speed` is never set from source and the
+  reactor is not on the run path (record in
+  `docs/architecture/reactor-flow-proofs.md`).

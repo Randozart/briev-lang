@@ -311,3 +311,24 @@ state-space checking (Proved/Bounded/Sampled/Violated/Unknown —
 comptime budgets, and cache-key soundness rules. Everything else —
 ownership, concurrency model, SMT posture — is a philosophy delta
 Briev already decided against, and the record says so.
+
+---
+
+## Execution record (2026-12-26)
+
+All six phases ground; two reject-ifs invoked on their own evidence. Each
+phase is a commit on `main` (quick gate green at each step).
+
+| Phase | Commit | Outcome |
+|---|---|---|
+| P1 | `98953ef8b` | Pain ritual added to AGENTS.md Working Rules. Ratchet audit table recorded above: every Briev ratchet is already one-way (width-literal budget, cross-target baseline, T1 floor, census floors); conversion part dropped per the phase's own reject-if. |
+| P2 | `a0a792559` | `COMPTIME_TXN_MAX_ITER` (1000) named const replaces the two hardcoded caps; `convergence_cap_error` names the remedy + home. `BROWSER_KERNEL_MACRO_BUDGET` (256) named const with provenance. SPEC §18.4 dated revision. Native `--macro-budget` default stays 0 = unlimited per the measured baseline (heaviest in-tree comptime fixture < 100 instructions; a default-on cap would starve heavier work). `tests/comptime_budgets.rs` 3 pins + fixtures. |
+| P3 | `0d7566614` | Three cache-key invariants into `incremental-compilation.md`; `test-runner.md` audit table (6 pass, 1 finding). Finding fixed: native fingerprint base key had no version tag — `KEY_VERSION = test-fingerprint-v1` added, pinned by `variant_keys_never_collide`. |
+| P4 | `d6f378dac` | SPEC §8.11 dated revision: `test domain (seed: Int)`, `tape.Pick#`/`tape.Span#` intrinsics (test-only registry entries + NO_HINT_BY_DESIGN disposition), interpreter `TapeState` on `VirtualHeap`, shrinker (lower extreme + binary search, 256 re-run budget), `b1v_…` hex-JSON v1 token, `--seed/--replay/--regress`, `tests/property_replay.rs` 6 pins. One pinned unit-test wording moved to the new message. |
+| P5 | `ebfba78d7` | `lib/std/verify.bv`: BFS model checker with honest lattice `Proved/Bounded/Violated(fail, shortest path)/Unknown`; interpreter defn-name-as-value parities (`read_identifier`/`function_value`). Driven from ordinary test blocks via `--domain` — the plan's `--verify` hook is that filter, no new CLI mode. `tests/fixtures/verify_model.bv` 7 pins + `tests/verify_model.rs` incl. mutation control. SPEC §17.3 + test-runner docs. |
+| P6 | (this commit) | Reject-if invoked: @Hz runtime is inert (`reactor_speed` never set from source; interpreter `Reactor` not on run path; backends use `is_async` only in linkage/strategy) — no `--sim-clock` mode. Virtual time lands as `lib/std/simclock.bv` coalescing monitor model (§13.3 absent=never-early, coalescing skipped count, restart, conservation) with seeded property test `schedule_invariants`; `tests/simclock_model.rs` pins + byte-identical-output determinism + mutation control over a temp `lib/std` (`BRIEV_STDLIB_PATH`). SPEC §13.3 note + `docs/architecture/reactor-flow-proofs.md` record the decision and the revisit trigger (a live @Hz scheduler). |
+
+**Deviation noted:** P5's planned `--verify` runner hook = the existing
+`--domain` filter over test blocks (the library is a stdlib module, not a
+new engine); P6's planned `--sim-clock` mode = rejected by the plan's own
+reject-if, virtual time was built as a model helper instead.

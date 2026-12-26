@@ -1,0 +1,110 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// simclock - deterministic virtual-time periodic releases (SPEC §13.3).
+//
+// 2026-12-26 (blood-adoption P6): virtual time for periodic tests. The @Hz
+// runtime path is not wired to source today: the interpreter reactor reads
+// `reactor_speed`, which nothing sets from parsed programs, and the native
+// backends treat `is_async` only in linkage/strategy. The §13.3 semantic
+// core IS pure functions over a supplied elapsed time (`std/periodic.bv`),
+// so virtual time lands as a MODEL helper instead of a second clock mode
+// (the P6 reject-if: two SimClocks is a maintenance tax over a runtime
+// that has no live scheduler to swap clocks in).
+//
+// A SimClock is the coalescing monitor of §13.3:
+//   * period is the rational `period_num_ns / period_den` nanoseconds, > 0
+//   * `elapsed_ns` is virtual time since the origin (a restart resets it)
+//   * `cursor` is the release count the delivery cursor has advanced past
+//   * `delivered` / `skipped` are cumulative poll outcomes
+//
+// A poll at `elapsed_ns` computes total due `floor(elapsed / period)` (via
+// periodic_release_count): when due > cursor it delivers ONE opportunity,
+// counts the additional releases it skipped (`due - cursor - 1`), and
+// advances the cursor through every release due at the poll. Nothing is
+// delivered early (release k is due at origin + k*period), and the rational
+// period and origin phase survive delayed polls: delivered + skipped == due.
+//
+// Undo: delete this file + its fixture; nothing imports it yet.
+
+import "std/periodic.bv";
+
+obj SimClock {
+    period_num_ns: Int;
+    period_den: Int;
+    elapsed_ns: Int;
+    cursor: Int;
+    delivered: Int;
+    skipped: Int;
+};
+
+// simclock_new - a monitor for the rational period `period_num_ns /
+// period_den` ns with its origin at virtual time 0.
+defn simclock_new(period_num_ns: Int, period_den: Int) -> SimClock {
+    term SimClock {
+        period_num_ns: period_num_ns,
+        period_den: period_den,
+        elapsed_ns: 0,
+        cursor: 0,
+        delivered: 0,
+        skipped: 0,
+    };
+};
+
+// simclock_advance - advance virtual time by `by_ns`; a non-positive step
+// moves nothing (the clock never runs backwards).
+defn simclock_advance(clock: SimClock, by_ns: Int) -> SimClock {
+    let next: Int = clock.elapsed_ns;
+    when by_ns > 0 {
+        next = next + by_ns;
+    };
+    term SimClock {
+        period_num_ns: clock.period_num_ns,
+        period_den: clock.period_den,
+        elapsed_ns: next,
+        cursor: clock.cursor,
+        delivered: clock.delivered,
+        skipped: clock.skipped,
+    };
+};
+
+// simclock_poll - one poll at the current virtual time: deliver at most one
+// opportunity and advance the cursor through all releases due. An invalid
+// period or range error from periodic_release_count (-1) delivers nothing.
+defn simclock_poll(clock: SimClock) -> SimClock {
+    let due: Int =
+        periodic_release_count(clock.elapsed_ns, clock.period_num_ns, clock.period_den);
+    when due < 0 {
+        term clock;
+    };
+    when due <= clock.cursor {
+        term clock;
+    };
+    term SimClock {
+        period_num_ns: clock.period_num_ns,
+        period_den: clock.period_den,
+        elapsed_ns: clock.elapsed_ns,
+        cursor: due,
+        delivered: clock.delivered + 1,
+        skipped: clock.skipped + (due - clock.cursor - 1),
+    };
+};
+
+// simclock_restart - an explicit restart: a fresh origin, pending releases
+// discarded (elapsed 0, cursor 0). The cumulative counters are kept.
+defn simclock_restart(clock: SimClock) -> SimClock {
+    term SimClock {
+        period_num_ns: clock.period_num_ns,
+        period_den: clock.period_den,
+        elapsed_ns: 0,
+        cursor: 0,
+        delivered: clock.delivered,
+        skipped: clock.skipped,
+    };
+};
+
+// simclock_due - total releases due at the current virtual time; -1 on an
+// invalid period or an arithmetic range error.
+defn simclock_due(clock: SimClock) -> Int {
+    term periodic_release_count(clock.elapsed_ns, clock.period_num_ns, clock.period_den);
+};

@@ -4034,6 +4034,21 @@ elapsed-time value in `std/periodic.bv` on native signed 64-bit `Int`.
 Its documented finite arithmetic range is part of the library interface.
 Anchor declarations and timed subscriptions are staged language features.
 
+> **2026-12-26 (blood-adoption P6, `std/simclock.bv`).** The coalescing
+> monitor of this section lands as a deterministic *model helper* over a
+> supplied virtual time: `simclock_new(period_num_ns, period_den)`,
+> `simclock_advance(clock, by_ns)`, `simclock_poll(clock)` — a poll delivers
+> one opportunity when `floor(elapsed / period)` exceeds the cursor,
+> reports the additional releases skipped, and advances the cursor through
+> every release due; `simclock_restart(clock)` resets the origin and discards
+> pending releases while keeping cumulative counters. Nothing reads a host
+> clock, so a poll sequence is byte-identical across runs. Virtual time is
+> NOT a separate runtime mode today: the interpreter reactor reads a
+> `reactor_speed` nothing sets from parsed programs, and the backends treat
+> `is_async` only in linkage/strategy — there is no live scheduler to swap a
+> clock into. Virtual tick counts are pinned as a seeded property test
+> (`tests/fixtures/simclock_model.bv`).
+
 ## 14. Ownership, lifetimes, and effects
 
 ### 14.1 Universal ownership algebra

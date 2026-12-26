@@ -25,3 +25,28 @@ require a wider model. The report is scoped to hosted `.bv` programs.
 
 The [Mermaid view](../../src/mermaid.rs) shows source-level references. It
 can help locate a witness reported by the proof pass.
+
+## Virtual time as a model helper (2026-12-26, blood-adoption P6)
+
+The @Hz / release-arithmetic path is inert at execution time: `Reactor`
+(`src/reactor.rs`) reads `reactor_speed`, which `build_from_program` always
+leaves `None` (no source syntax sets it), `run_reactor_continuous` is not
+called from the interpreter's run path, and the native backends mention
+`is_async` only in linkage/strategy (`src/backend/llvm/strategy.rs`). The
+SPEC §13.3 semantics themselves are pure functions over supplied elapsed
+time (`lib/std/periodic.bv`).
+
+Decision: no `--sim-clock` runtime mode (a second clock over an inert
+scheduler is a maintenance tax — the plan's P6 reject-if). Virtual time
+lands as the coalescing monitor model in `lib/std/simclock.bv`
+(`simclock_new`/`simclock_advance`/`simclock_poll`/`simclock_restart`),
+usable from test blocks and the seeded property machinery; pinned by
+`tests/fixtures/simclock_model.bv` + `tests/simclock_model.rs` (including
+a mutation control that removes the skipped-release accounting and
+requires the pins to fail, and a byte-identical-output determinism check
+across repeated runs).
+
+Trigger to revisit: source syntax for @Hz/`reactor_speed` lands and the
+reactor becomes a live scheduler — then thread a virtual clock through
+`Reactor::last_fired` (`Instant` -> `u64` ns source) instead of building a
+new mode; the simclock invariants remain the oracle either way.
