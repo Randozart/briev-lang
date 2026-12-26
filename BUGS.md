@@ -47,7 +47,7 @@ still exited with SIGILL (132). The full-gate failure is confirmed and the
 specific range-fact attribution still needs an in-bounds reproducer.
 See [triage evidence](docs/plans/2026-12-26-164912-auxv-range-failure-triage.md).
 
-## 2026-12-26 — Loop-obligation proofs miss early `term` returns (open)
+## 2026-12-26 — Loop-obligation proofs miss early `term` returns (fixed)
 
 `--verify-bodies` can report a `foreach` body carrying an `[invariant]` as
 proven while a reachable `term` inside the loop (or before it) violates the
@@ -71,12 +71,33 @@ defn sneaky(n: Int) [n >= 0 && n <= 10][term >= 0] -> Int {
 ```
 
 A `beginprogram` node calling `sneaky(5)` prints `-1`, but
-`brievc build ... --verify-report` reports `sneaky_init`, `sneaky_preserve`
+`brievc build ... --verify-report` reported `sneaky_init`, `sneaky_preserve`
 and `sneaky_exit` all `proven`, with empty `violated`/`unproven`/`skipped`
-arrays. The ignored refutation controls live in
-`tests/pe6_verify_return_coverage.rs`; they fail until the verifier covers
-every normal return. Do not project verified postconditions into call-result
-facts (`PE-6`) until this boundary is closed.
+arrays.
+
+**Resolution (2026-12-26).** `loop_obligations` now removes returning paths
+from `_init`/`_preserve` and emits separate `<fn>_return_prefix` and
+`<fn>_return_loop` obligations against the callable's postcondition, using the
+loop invariant and guard as appropriate. `_init` executes the real prefix;
+`_preserve` and `_exit` no longer re-assume the entry precondition after the
+loop may have mutated its parameters, and the range endpoints are snapshotted
+after the prefix so a body write cannot move the loop bound. Inferred foreach
+invariants exclude returning paths while filtering candidates, and a
+decomposed proof only reports `proven` siblings when every obligation holds.
+A loop-body return VC is a hard violation only when bounded symbolic replay
+from the executed prefix reaches a failing return; an abstract invariant
+state alone leaves the obligation unresolved (the weak-invariant control).
+For a convergent `txn`/`node`, `term` ends the current pass rather than the
+callable, so pass-end states remain invariant obligations. Source convergence
+gates in transactions veto loop-obligation proofs while preserving concrete
+violations, and the gate scan now descends into foreach bodies.
+`tests/pe6_verify_return_coverage.rs` and
+`tests/pe6_verify_loop_entry.rs` carry the refutation, valid-return,
+unsupported-return, inferred-loop, condition-table, gated-transaction,
+prefix-mutation, written-parameter, snapshotted-bound and weak-invariant
+controls. Do not project verified postconditions into call-result facts
+(`PE-6`) until the remaining callee-discharge and default-build boundaries are
+closed.
 
 ## 2026-12-23 — Float width default, literal context, and Half parameter IR (fixed)
 

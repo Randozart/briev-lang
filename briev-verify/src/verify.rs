@@ -753,11 +753,20 @@ fn verify_signature(
 /// Verify generated loop obligations when present; otherwise run the ordinary
 /// body walk with the convergent-txn limitation boundary.
 fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
-    let obligations = loop_obligations(ctx.name, ctx.contract, ctx.body)
-        .or_else(|| inferred_loop_obligations(ctx.name, ctx.contract, ctx.body))
-        .or_else(|| convergent_obligations(ctx.item, ctx.name, ctx.contract, ctx.body));
-    if let Some(obligations) = obligations {
-        verify_obligations(report, obligations, ctx.sums, ctx.sorts);
+    // A `defn` returns from the callable on `term`; a `txn`/`node` is a
+    // convergence loop whose `term` only ends the current pass, so only the
+    // former owes its early returns to the exit postcondition.
+    let early_returns_end_callable = transaction_of(ctx.item).is_none();
+    if let Some((obligations, selected_loop)) =
+        select_loop_obligations(ctx, early_returns_end_callable)
+    {
+        // A refutation that rests on an abstract invariant state is only a
+        // concrete program violation when bounded replay from the real prefix
+        // reaches it. Otherwise it is an unresolved proof obligation.
+        let concrete_return_violation = selected_loop
+            .filter(|_| early_returns_end_callable)
+            .map(|at| concrete_loop_return_violation(ctx, at));
+        verify_loop_obligations(report, ctx, obligations, concrete_return_violation);
         return;
     }
     let outcome = verify_body(
@@ -796,7 +805,7 @@ fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
                 ctx.body,
                 ctx.sums,
             ) {
-                verify_obligations(report, obligations, ctx.sums, ctx.sorts);
+                verify_obligations(report, ctx, obligations, None);
             } else {
                 // The one-pass walk is sound when it succeeds (the loop exits
                 // after one pass), but an Undecided result does not mean the
@@ -814,16 +823,121 @@ fn verify_with_loop_fallback(report: &mut BodyReport, ctx: &BodyContext<'_>) {
     }
 }
 
+/// Choose the first applicable proof bundle and remember a foreach loop index
+/// when the bundle came from one.
+fn select_loop_obligations(
+    ctx: &BodyContext<'_>,
+    early_returns_end_callable: bool,
+) -> Option<(Vec<(String, Expr, Expr, Vec<Statement>)>, Option<usize>)> {
+    if let Some((obligations, at)) =
+        loop_obligations(ctx.name, ctx.contract, ctx.body, early_returns_end_callable)
+    {
+        return Some((obligations, Some(at)));
+    }
+    if let Some((obligations, at)) =
+        inferred_loop_obligations(ctx.name, ctx.contract, ctx.body, early_returns_end_callable)
+    {
+        return Some((obligations, Some(at)));
+    }
+    convergent_obligations(ctx.item, ctx.name, ctx.contract, ctx.body)
+        .map(|obligations| (obligations, None))
+}
+
+/// Dispatch a bundle through the transaction convergence-gate veto.
+fn verify_loop_obligations(
+    report: &mut BodyReport,
+    ctx: &BodyContext<'_>,
+    obligations: Vec<(String, Expr, Expr, Vec<Statement>)>,
+    concrete_return_violation: Option<bool>,
+) {
+    if transaction_of(ctx.item).is_some() && ctx.source_has_gate {
+        verify_gated_transaction_obligations(report, ctx, obligations, concrete_return_violation);
+        return;
+    }
+    verify_obligations(report, ctx, obligations, concrete_return_violation);
+}
+
 /// Run a bundle of generated loop obligations and record each verdict.
 fn verify_obligations(
     report: &mut BodyReport,
+    ctx: &BodyContext<'_>,
     obligations: Vec<(String, Expr, Expr, Vec<Statement>)>,
-    sums: &HashMap<String, Summary>,
-    sorts: crate::smt::encoding::BodySorts<'_>,
+    concrete_return_violation: Option<bool>,
 ) {
+    let mut outcomes = Vec::with_capacity(obligations.len());
+    let mut all_proven = true;
     for (obligation, pre, post, obligation_body) in obligations {
-        let outcome = verify_body((&pre, &post), &obligation_body, sums, sorts);
-        record_verified(report, &obligation, outcome);
+        let outcome = qualify_return_loop(
+            &obligation,
+            verify_body((&pre, &post), &obligation_body, ctx.sums, ctx.sorts),
+            concrete_return_violation,
+        );
+        if !matches!(outcome, VerifiedBody::Proven) {
+            all_proven = false;
+        }
+        outcomes.push((obligation, outcome));
+    }
+    // A decomposed proof is a conjunction: a sibling that failed means the
+    // callable's contract was not proved, whatever the other obligations say.
+    // Reporting those siblings as proven would let a consumer read a partial
+    // set as a proof of the whole body.
+    for (obligation, outcome) in outcomes {
+        if all_proven || !matches!(outcome, VerifiedBody::Proven) {
+            record_verified(report, &obligation, outcome);
+        }
+    }
+}
+
+/// A loop-body return VC that fails only under an abstract invariant state is
+/// not a concrete counterexample. Promote it to a violation only when bounded
+/// replay from the executed prefix reached a failing return.
+fn qualify_return_loop(
+    obligation: &str,
+    outcome: VerifiedBody,
+    concrete_return_violation: Option<bool>,
+) -> VerifiedBody {
+    if !obligation.ends_with("_return_loop")
+        || !matches!(outcome, VerifiedBody::Violated(_))
+        || matches!(concrete_return_violation, Some(true))
+    {
+        return outcome;
+    }
+    VerifiedBody::Undecided(
+        "the invariant admits a return path that bounded concrete replay did not witness; strengthen the invariant or shorten the loop"
+            .to_string(),
+    )
+}
+
+/// A transaction with a source convergence gate can retry from the gate
+/// without checking its postcondition. Its loop obligations therefore cannot
+/// claim a proof, but a concrete violation is still a real failure.
+fn verify_gated_transaction_obligations(
+    report: &mut BodyReport,
+    ctx: &BodyContext<'_>,
+    obligations: Vec<(String, Expr, Expr, Vec<Statement>)>,
+    concrete_return_violation: Option<bool>,
+) {
+    let mut violated = false;
+    for (obligation, pre, post, obligation_body) in obligations {
+        let outcome = qualify_return_loop(
+            &obligation,
+            verify_body((&pre, &post), &obligation_body, ctx.sums, ctx.sorts),
+            concrete_return_violation,
+        );
+        if matches!(outcome, VerifiedBody::Violated(_)) {
+            violated = true;
+            record_verified(report, &obligation, outcome);
+        }
+    }
+    if !violated {
+        record_verified(
+            report,
+            ctx.name,
+            VerifiedBody::Skipped(
+                "convergent txn loop uses a convergence gate; the gate retry path is outside the single-pass body model"
+                    .to_string(),
+            ),
+        );
     }
 }
 
@@ -2854,7 +2968,8 @@ fn assigned_names(stmts: &[Statement]) -> Vec<String> {
     out
 }
 
-/// Collect assignment and binding targets, descending into guards.
+/// Collect assignment and binding targets, descending into guards and
+/// statement-position condition tables.
 fn collect_assigned(stmts: &[Statement], out: &mut Vec<String>) {
     for stmt in stmts {
         match stmt {
@@ -2864,6 +2979,17 @@ fn collect_assigned(stmts: &[Statement], out: &mut Vec<String>) {
                 }
             }
             Statement::Guarded(_, inner) => collect_assigned(inner, out),
+            Statement::Block(inner)
+            | Statement::SyncBlock(inner)
+            | Statement::Defer(inner)
+            | Statement::Mutex(inner) => collect_assigned(inner, out),
+            Statement::Expression(Expr::Match(_, arms)) => {
+                for arm in arms {
+                    if let Expr::Block(inner) = arm.body.as_ref() {
+                        collect_assigned(inner, out);
+                    }
+                }
+            }
             Statement::Let { name, .. } => {
                 if !out.contains(name) {
                     out.push(name.clone());
@@ -2928,7 +3054,7 @@ fn infer_invariant(
             // Established at entry. The pre-loop bindings are RUN so that a
             // candidate like `acc == i` sees `acc = 0`; the loop variable is
             // pinned to the lower bound, as the entry obligation does.
-            let mut entry_body = prefix.to_vec();
+            let mut entry_body = strip_callable_returns(prefix);
             entry_body.push(Statement::Term(Some(zero.clone())));
             let entry_pre = conjunction(vec![
                 contract.pre_condition.clone(),
@@ -2942,14 +3068,13 @@ fn infer_invariant(
                 return false;
             }
             // Preserved by one pass.
-            let mut step = loop_body.to_vec();
+            let mut step = strip_callable_returns(loop_body);
             step.push(Statement::Assign(
                 loop_var.clone(),
                 binop(BinaryOpKind::Add, loop_var.clone(), Expr::Decimal(1)),
             ));
             step.push(Statement::Term(Some(zero.clone())));
             let preserve = conjunction(vec![
-                contract.pre_condition.clone(),
                 candidate.clone(),
                 binop(BinaryOpKind::Ge, loop_var.clone(), lower.clone()),
                 within.clone(),
@@ -2970,7 +3095,8 @@ fn inferred_loop_obligations(
     name: &str,
     contract: &Contract,
     body: &[Statement],
-) -> Option<Vec<(String, Expr, Expr, Vec<Statement>)>> {
+    early_returns_end_callable: bool,
+) -> Option<(Vec<(String, Expr, Expr, Vec<Statement>)>, usize)> {
     let mut patched: Vec<Statement> = body.to_vec();
     let mut inferred = false;
     for at in 0..patched.len() {
@@ -3005,11 +3131,17 @@ fn inferred_loop_obligations(
             }
             _ => continue,
         };
+        let Some(frozen_lower) = frozen_endpoint(&lower, &patched[..at], &loop_body) else {
+            continue;
+        };
+        let Some(frozen_bound) = frozen_endpoint(&bound, &patched[..at], &loop_body) else {
+            continue;
+        };
         let Some(invariant) = infer_invariant(
             contract,
             &var,
-            &lower,
-            &bound,
+            &frozen_lower,
+            &frozen_bound,
             inclusive,
             &loop_body,
             &patched[..at],
@@ -3027,7 +3159,7 @@ fn inferred_loop_obligations(
     if !inferred {
         return None;
     }
-    loop_obligations(name, contract, &patched)
+    loop_obligations(name, contract, &patched, early_returns_end_callable)
 }
 
 /// The negation of a condition, preferring a flipped comparison.
@@ -3054,14 +3186,43 @@ fn negate(condition: &Expr) -> Expr {
 
 /// Whether a source statement list contains a convergence gate.
 fn contains_gate(stmts: &[Statement]) -> bool {
-    stmts.iter().any(|stmt| match stmt {
+    stmts.iter().any(statement_contains_gate)
+}
+
+fn statement_contains_gate(stmt: &Statement) -> bool {
+    match stmt {
         Statement::Gate(_) => true,
-        Statement::Guarded(_, inner) => contains_gate(inner),
-        Statement::Expression(Expr::Match(_, arms)) => arms
-            .iter()
-            .any(|arm| matches!(arm.body.as_ref(), Expr::Block(inner) if contains_gate(inner))),
+        Statement::Guarded(_, inner)
+        | Statement::Block(inner)
+        | Statement::SyncBlock(inner)
+        | Statement::Defer(inner)
+        | Statement::Mutex(inner)
+        | Statement::Foreach { body: inner, .. } => contains_gate(inner),
+        Statement::Match { arms, .. } => arms.iter().any(|arm| contains_gate(&arm.body)),
+        Statement::Expression(expr) => expression_contains_gate(expr),
+        Statement::Let {
+            expr: Some(expr), ..
+        }
+        | Statement::Assign(_, expr)
+        | Statement::Term(Some(expr))
+        | Statement::EndProgram(Some(expr))
+        | Statement::Tail(expr)
+        | Statement::Check(expr)
+        | Statement::Wait(expr) => expression_contains_gate(expr),
         _ => false,
-    })
+    }
+}
+
+/// A convergence gate can also sit in a statement block nested in an
+/// expression position. Visit every expression node so the veto sees it.
+fn expression_contains_gate(expr: &Expr) -> bool {
+    let mut found = false;
+    crate::ast::visit::walk_expr(expr, &mut |node| {
+        if let Expr::Block(inner) = node {
+            found |= contains_gate(inner);
+        }
+    });
+    found
 }
 
 /// A callable, non-reactive `txn` whose invariant was not written explicitly.
@@ -3390,122 +3551,527 @@ fn conjunction(parts: Vec<Expr>) -> Expr {
     combined
 }
 
-/// The three Hoare obligations for a loop carrying an `invariant` annotation.
-///
-/// Returns `None` when the body has no annotated loop, leaving the ordinary
-/// straight-line obligation in charge. All three obligations are loop-free:
-///
-///   VC1  pre && locals = initialisers && i = lo   =>  I
-///   VC2  pre && I && i in range                   =>  I   after the body and i+1
-///   VC3  pre && I && i past the end               =>  post
-fn loop_obligations(
-    name: &str,
-    contract: &Contract,
-    body: &[Statement],
-) -> Option<Vec<(String, Expr, Expr, Vec<Statement>)>> {
-    let (at, var, lower, bound, inclusive, loop_body, invariant) =
-        body.iter().enumerate().find_map(|(at, stmt)| {
-            let Statement::Foreach {
-                item,
-                list,
-                body: inner,
-                modifiers,
-            } = stmt
-            else {
-                return None;
-            };
-            let invariant = modifiers
-                .iter()
-                .find(|annotation| annotation.name == "invariant")?
-                .value
-                .clone()?;
-            let Expr::Range {
-                start,
-                end,
-                inclusive,
-            } = list.as_ref()
-            else {
-                return None;
-            };
-            Some((
-                at,
-                item.clone(),
-                (**start).clone(),
-                (**end).clone(),
-                *inclusive,
-                inner.as_slice(),
-                invariant,
-            ))
-        })?;
+/// Any statement that ends the current path (value return, result-less
+/// `term;`, or process exit). Continuation obligations must not continue past
+/// one of these even when its semantics are not part of the current model.
+fn is_path_exit(stmt: &Statement) -> bool {
+    matches!(
+        stmt,
+        Statement::Term(_) | Statement::EndProgram(_) | Statement::Tail(_)
+    )
+}
 
-    // The function's value is whatever follows the loop.
-    let exit_body: Vec<Statement> = body.iter().skip(at + 1).cloned().collect();
-    if exit_body.is_empty() {
-        return None;
+/// A value-producing return that owes the callable's postcondition. Result-less
+/// `term;` and `endprogram` are deliberately excluded until their semantics are
+/// modeled separately.
+fn is_value_return(stmt: &Statement) -> bool {
+    matches!(stmt, Statement::Term(Some(_)) | Statement::Tail(_))
+}
+
+/// Whether any path through `stmts` can return a value from the callable.
+fn has_callable_return(stmts: &[Statement]) -> bool {
+    stmts.iter().any(statement_has_callable_return)
+}
+
+fn statement_has_callable_return(stmt: &Statement) -> bool {
+    if is_value_return(stmt) {
+        return true;
     }
-    let loop_var = Expr::Identifier(var);
-    let zero = Expr::Decimal(0);
+    match stmt {
+        Statement::Guarded(_, inner) => has_callable_return(inner),
+        Statement::Expression(Expr::Match(_, arms)) => {
+            arms.iter().any(match_arm_has_callable_return)
+        }
+        _ => false,
+    }
+}
 
-    // VC1 — the locals the loop writes are pinned to the values they enter with.
-    let mut init = vec![contract.pre_condition.clone()];
-    for stmt in &body[..at] {
-        let Statement::Let {
-            name: local,
-            names,
-            expr: Some(value),
-            ..
+fn match_arm_has_callable_return(arm: &crate::ast::MatchArm) -> bool {
+    match arm.body.as_ref() {
+        Expr::Block(stmts) => has_callable_return(stmts),
+        _ => false,
+    }
+}
+
+/// Replace every path exit with `halt` so a continuation obligation sees only
+/// the paths that actually reach its end. The guard around the exit still
+/// contributes its negated fact to the fall-through path.
+fn strip_callable_returns(stmts: &[Statement]) -> Vec<Statement> {
+    stmts.iter().map(strip_return_in_statement).collect()
+}
+
+fn strip_return_in_statement(stmt: &Statement) -> Statement {
+    if is_path_exit(stmt) {
+        return Statement::Halt;
+    }
+    match stmt {
+        Statement::Guarded(cond, inner) => {
+            Statement::Guarded(cond.clone(), strip_callable_returns(inner))
+        }
+        Statement::Expression(Expr::Match(scrutinee, arms)) => Statement::Expression(Expr::Match(
+            scrutinee.clone(),
+            arms.iter().map(strip_return_in_arm).collect(),
+        )),
+        other => other.clone(),
+    }
+}
+
+fn strip_return_in_arm(arm: &crate::ast::MatchArm) -> crate::ast::MatchArm {
+    let mut cloned = arm.clone();
+    if let Expr::Block(stmts) = arm.body.as_ref() {
+        cloned.body = Box::new(Expr::Block(strip_callable_returns(stmts)));
+    }
+    cloned
+}
+
+/// Keep value returns for postcondition checking but deaden result-less terms
+/// and process exits, whose semantics are not postcondition returns.
+fn return_check_body(stmts: &[Statement]) -> Vec<Statement> {
+    stmts.iter().map(return_check_statement).collect()
+}
+
+fn return_check_statement(stmt: &Statement) -> Statement {
+    match stmt {
+        Statement::Term(None) | Statement::EndProgram(_) => Statement::Halt,
+        Statement::Guarded(cond, inner) => {
+            Statement::Guarded(cond.clone(), return_check_body(inner))
+        }
+        Statement::Expression(Expr::Match(scrutinee, arms)) => Statement::Expression(Expr::Match(
+            scrutinee.clone(),
+            arms.iter().map(return_check_arm).collect(),
+        )),
+        other => other.clone(),
+    }
+}
+
+fn return_check_arm(arm: &crate::ast::MatchArm) -> crate::ast::MatchArm {
+    let mut cloned = arm.clone();
+    if let Expr::Block(stmts) = arm.body.as_ref() {
+        cloned.body = Box::new(Expr::Block(return_check_body(stmts)));
+    }
+    cloned
+}
+
+/// A `foreach` carrying an explicit invariant and a range.
+struct AnnotatedForeach<'a> {
+    at: usize,
+    var: String,
+    lower: Expr,
+    bound: Expr,
+    inclusive: bool,
+    prefix: &'a [Statement],
+    body: &'a [Statement],
+    invariant: Expr,
+}
+
+/// Find the first `foreach` carrying an explicit invariant and a range.
+fn annotated_foreach(body: &[Statement]) -> Option<AnnotatedForeach<'_>> {
+    body.iter().enumerate().find_map(|(at, stmt)| {
+        let Statement::Foreach {
+            item,
+            list,
+            body: inner,
+            modifiers,
         } = stmt
         else {
-            continue;
+            return None;
         };
-        if names.len() <= 1 {
-            init.push(binop(
-                BinaryOpKind::Eq,
-                Expr::Identifier(local.clone()),
-                value.clone(),
-            ));
+        let invariant = modifiers
+            .iter()
+            .find(|annotation| annotation.name == "invariant")?
+            .value
+            .clone()?;
+        let Expr::Range {
+            start,
+            end,
+            inclusive,
+        } = list.as_ref()
+        else {
+            return None;
+        };
+        Some(AnnotatedForeach {
+            at,
+            var: item.clone(),
+            lower: (**start).clone(),
+            bound: (**end).clone(),
+            inclusive: *inclusive,
+            prefix: &body[..at],
+            body: inner.as_slice(),
+            invariant,
+        })
+    })
+}
+
+/// A `foreach` range with no invariant requirement, used for concrete replay.
+struct ForeachLoop<'a> {
+    var: String,
+    lower: Expr,
+    bound: Expr,
+    inclusive: bool,
+    prefix: &'a [Statement],
+    body: &'a [Statement],
+}
+
+fn foreach_loop_at(body: &[Statement], at: usize) -> Option<ForeachLoop<'_>> {
+    let Statement::Foreach {
+        item,
+        list,
+        body: inner,
+        ..
+    } = body.get(at)?
+    else {
+        return None;
+    };
+    let Expr::Range {
+        start,
+        end,
+        inclusive,
+    } = list.as_ref()
+    else {
+        return None;
+    };
+    Some(ForeachLoop {
+        var: item.clone(),
+        lower: (**start).clone(),
+        bound: (**end).clone(),
+        inclusive: *inclusive,
+        prefix: &body[..at],
+        body: inner.as_slice(),
+    })
+}
+
+/// Iteration and path budgets for bounded concrete replay of early returns.
+const REPLAY_ITERATIONS: usize = 16;
+const REPLAY_PATHS: usize = 64;
+
+/// Prepared bounded-replay inputs for one `foreach` loop.
+struct ReplayLoop {
+    var: String,
+    prefix: Vec<Statement>,
+    body: Vec<Statement>,
+    lower: Expr,
+    bound: Expr,
+    inclusive: bool,
+}
+
+fn prepare_replay_loop(ctx: &BodyContext<'_>, at: usize) -> Option<ReplayLoop> {
+    let loop_ = foreach_loop_at(ctx.body, at)?;
+    if unsupported_reason(loop_.prefix, &ctx.sums).is_some()
+        || unsupported_reason(loop_.body, &ctx.sums).is_some()
+        || crate::domain::unsupported_expression(&ctx.contract.pre_condition).is_some()
+        || crate::domain::unsupported_expression(&ctx.contract.post_condition).is_some()
+    {
+        return None;
+    }
+    let prefix = inline_body(loop_.prefix, &ctx.sums).ok()?;
+    let body = inline_body(loop_.body, &ctx.sums).ok()?;
+    let lower = inline_expr(&loop_.lower, &ctx.sums, 0).ok()?;
+    let bound = inline_expr(&loop_.bound, &ctx.sums, 0).ok()?;
+    let lower = frozen_endpoint(&lower, &prefix, &body)?;
+    let bound = frozen_endpoint(&bound, &prefix, &body)?;
+    Some(ReplayLoop {
+        var: loop_.var,
+        prefix,
+        body,
+        lower,
+        bound,
+        inclusive: loop_.inclusive,
+    })
+}
+
+fn replay_iteration(
+    loop_: &ReplayLoop,
+    post: &Expr,
+    states: Vec<SymbolicState>,
+    iteration: usize,
+) -> Result<(Vec<SymbolicState>, bool), ()> {
+    let mut next = Vec::new();
+    for mut state in states {
+        let i_expr = binop(
+            BinaryOpKind::Add,
+            loop_.lower.clone(),
+            Expr::Decimal(iteration as i64),
+        );
+        state.assign(&loop_.var, &i_expr);
+        let var_expr = Expr::Identifier(loop_.var.clone());
+        let lower_ok = binop(BinaryOpKind::Ge, var_expr.clone(), loop_.lower.clone());
+        let upper_ok = if loop_.inclusive {
+            binop(BinaryOpKind::Le, var_expr, loop_.bound.clone())
+        } else {
+            binop(BinaryOpKind::Lt, var_expr, loop_.bound.clone())
+        };
+        state.add_constraint(&binop(BinaryOpKind::And, lower_ok, upper_ok), true);
+
+        let mut terminated = Vec::new();
+        let conts = walk_block(&loop_.body, state, &mut terminated);
+        for returned in terminated {
+            if reachable_verdict(post, &returned) == ProofVerdict::Violated {
+                return Ok((Vec::new(), true));
+            }
+        }
+        next.extend(conts);
+        if next.len() > REPLAY_PATHS {
+            return Err(());
         }
     }
-    init.push(binop(BinaryOpKind::Eq, loop_var.clone(), lower.clone()));
+    Ok((next, false))
+}
 
-    // VC2 — the body preserves it, with the guard and the precondition available.
-    let within = if inclusive {
+/// Search for a concrete trace from a precondition-satisfying input through the
+/// executed prefix and at most [`REPLAY_ITERATIONS`] loop iterations that ends
+/// in an early `term` violating the callable's postcondition.
+///
+/// This is the only way a loop-body return VC may become a hard violation. The
+/// invariant obligations establish theorems; an abstract invariant state does
+/// not by itself prove a state is observable. Exceeding the iteration or path
+/// budget fails closed (returns `false`) so the caller leaves the obligation
+/// unresolved instead of guessing.
+fn concrete_loop_return_violation(ctx: &BodyContext<'_>, at: usize) -> bool {
+    let Some(loop_) = prepare_replay_loop(ctx, at) else {
+        return false;
+    };
+    let mut initial = SymbolicState::new(&ctx.contract.pre_condition);
+    pin_points(&mut initial, &ctx.contract.pre_condition);
+    let mut prefix_returns = Vec::new();
+    let mut current = walk_block(&loop_.prefix, initial, &mut prefix_returns);
+    if current.len() > REPLAY_PATHS {
+        return false;
+    }
+    for iteration in 0..REPLAY_ITERATIONS {
+        if current.is_empty() {
+            return false;
+        }
+        match replay_iteration(&loop_, &ctx.contract.post_condition, current, iteration) {
+            Ok((_, true)) => return true,
+            Ok((next, false)) => current = next,
+            Err(()) => return false,
+        }
+    }
+    false
+}
+
+/// The loop's range evaluated as it was after the prefix ran.
+///
+/// The runtime snapshots `lower` and `bound` before the first iteration. A
+/// body that mutates a variable named by the endpoint expression must not move
+/// that endpoint; resolve prefix bindings first and refuse when the survivor
+/// is still loop-mutated.
+struct FrozenRange {
+    lower: Expr,
+    bound: Expr,
+    within: Expr,
+}
+
+fn frozen_range(form: &AnnotatedForeach<'_>) -> Option<FrozenRange> {
+    let lower = frozen_endpoint(&form.lower, form.prefix, form.body)?;
+    let bound = frozen_endpoint(&form.bound, form.prefix, form.body)?;
+    let loop_var = Expr::Identifier(form.var.clone());
+    let upper = if form.inclusive {
         binop(BinaryOpKind::Le, loop_var.clone(), bound.clone())
     } else {
         binop(BinaryOpKind::Lt, loop_var.clone(), bound.clone())
     };
-    let preserve = vec![
-        contract.pre_condition.clone(),
-        invariant.clone(),
-        binop(BinaryOpKind::Ge, loop_var.clone(), lower),
+    let within = binop(
+        BinaryOpKind::And,
+        binop(BinaryOpKind::Ge, loop_var, lower.clone()),
+        upper,
+    );
+    Some(FrozenRange {
+        lower,
+        bound,
         within,
+    })
+}
+
+fn frozen_endpoint(expr: &Expr, prefix: &[Statement], loop_body: &[Statement]) -> Option<Expr> {
+    let bindings = prefix_value_bindings(prefix);
+    let conditional = nested_assigned_names(prefix);
+    let frozen = substitute_frozen(expr, &bindings, &conditional, 0)?;
+    let mutated = assigned_names(loop_body);
+    if free_idents(&frozen)
+        .iter()
+        .any(|name| mutated.contains(name))
+    {
+        return None;
+    }
+    Some(frozen)
+}
+
+/// Top-level prefix bindings in source order (the last one wins).
+fn prefix_value_bindings(prefix: &[Statement]) -> Vec<(String, Expr)> {
+    let mut bindings = Vec::new();
+    for stmt in prefix {
+        let (name, value) = match stmt {
+            Statement::Let {
+                name,
+                names,
+                expr: Some(value),
+                ..
+            } if names.len() <= 1 => (name, value),
+            Statement::Assign(Expr::Identifier(name), value) => (name, value),
+            _ => continue,
+        };
+        bindings.retain(|(bound, _)| bound != name);
+        bindings.push((name.clone(), value.clone()));
+    }
+    bindings
+}
+
+/// Names assigned inside a guard, block, or condition table in the prefix.
+fn nested_assigned_names(stmts: &[Statement]) -> Vec<String> {
+    let mut out = Vec::new();
+    for stmt in stmts {
+        match stmt {
+            Statement::Guarded(_, inner)
+            | Statement::Block(inner)
+            | Statement::SyncBlock(inner)
+            | Statement::Defer(inner)
+            | Statement::Mutex(inner) => collect_assigned(inner, &mut out),
+            Statement::Expression(Expr::Match(_, arms)) => {
+                for arm in arms {
+                    if let Expr::Block(inner) = arm.body.as_ref() {
+                        collect_assigned(inner, &mut out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Substitute prefix bindings into an interval endpoint without ever reading a
+/// later (loop-mutated) binding. Unsupported expression shapes fail closed.
+fn substitute_frozen(
+    expr: &Expr,
+    bindings: &[(String, Expr)],
+    conditional: &[String],
+    depth: usize,
+) -> Option<Expr> {
+    if depth > 16 {
+        return None;
+    }
+    match expr {
+        Expr::Identifier(name) => {
+            if conditional.iter().any(|bound| bound == name) {
+                return None;
+            }
+            match bindings.iter().rev().find(|(bound, _)| bound == name) {
+                Some((_, value)) => substitute_frozen(value, bindings, conditional, depth + 1),
+                None => Some(expr.clone()),
+            }
+        }
+        Expr::Decimal(_)
+        | Expr::Char(_)
+        | Expr::Bool(_)
+        | Expr::Float(_)
+        | Expr::UnitLiteral { .. }
+        | Expr::BeginProgram => Some(expr.clone()),
+        Expr::BinaryOp(op, left, right) => Some(binop(
+            *op,
+            substitute_frozen(left, bindings, conditional, depth + 1)?,
+            substitute_frozen(right, bindings, conditional, depth + 1)?,
+        )),
+        Expr::UnaryOp(op, inner) => Some(Expr::UnaryOp(
+            *op,
+            Box::new(substitute_frozen(inner, bindings, conditional, depth + 1)?),
+        )),
+        Expr::Cast(inner, ty) => Some(Expr::Cast(
+            Box::new(substitute_frozen(inner, bindings, conditional, depth + 1)?),
+            ty.clone(),
+        )),
+        Expr::Field(base, field) => Some(Expr::Field(
+            Box::new(substitute_frozen(base, bindings, conditional, depth + 1)?),
+            field.clone(),
+        )),
+        _ => None,
+    }
+}
+
+/// The Hoare obligations for a loop carrying an `invariant` annotation, plus
+/// one postcondition obligation for each region that can return early.
+///
+/// Returns the obligations and loop index, or `None` when the body has no
+/// annotated loop. The continuation obligations are loop-free:
+///
+///   VC1  pre && prefix                        =>  I
+///   VC2  I && i in range                      =>  I   after the body and i+1
+///   VC3  I && i past the end                  =>  post
+///
+/// VC2/VC3 do not re-assume the entry precondition: the loop may have mutated
+/// a parameter the precondition talks about. Facts that must survive an
+/// iteration belong in the invariant. Any `term` before or inside the loop is
+/// removed from VC1/VC2 and checked against the callable's postcondition.
+/// A convergent `txn`/`node` returns from a pass on `term` rather than from
+/// the callable, so those paths instead belong to its pass-end invariant.
+fn loop_obligations(
+    name: &str,
+    contract: &Contract,
+    body: &[Statement],
+    early_returns_end_callable: bool,
+) -> Option<(Vec<(String, Expr, Expr, Vec<Statement>)>, usize)> {
+    let form = annotated_foreach(body)?;
+    let range = frozen_range(&form)?;
+    let mut obligations = loop_continuation_obligations(name, contract, body, &form, &range)?;
+    if early_returns_end_callable {
+        append_early_return_obligations(&mut obligations, name, contract, &form, &range);
+    }
+    Some((obligations, form.at))
+}
+
+/// VC1/VC2/VC3 for the loop itself.
+fn loop_continuation_obligations(
+    name: &str,
+    contract: &Contract,
+    body: &[Statement],
+    form: &AnnotatedForeach<'_>,
+    range: &FrozenRange,
+) -> Option<Vec<(String, Expr, Expr, Vec<Statement>)>> {
+    let exit_body: Vec<Statement> = body.iter().skip(form.at + 1).cloned().collect();
+    if exit_body.is_empty() {
+        return None;
+    }
+    let loop_var = Expr::Identifier(form.var.clone());
+    let zero = Expr::Decimal(0);
+    let lower_bound = binop(BinaryOpKind::Ge, loop_var.clone(), range.lower.clone());
+
+    // VC1 — run the prefix (excluding its early returns) so entry sees every
+    // prefix binding, assignment and guard that leads into the loop.
+    let mut init_body = strip_callable_returns(form.prefix);
+    init_body.push(Statement::Assign(loop_var.clone(), range.lower.clone()));
+    init_body.push(Statement::Term(Some(zero.clone())));
+
+    // VC2 — the body preserves it under the invariant and range guard only.
+    let preserve = vec![
+        form.invariant.clone(),
+        lower_bound.clone(),
+        range.within.clone(),
     ];
-    let mut preserve_body = loop_body.to_vec();
+    let mut preserve_body = strip_callable_returns(form.body);
     preserve_body.push(Statement::Assign(
         loop_var.clone(),
         binop(BinaryOpKind::Add, loop_var.clone(), Expr::Decimal(1)),
     ));
-    preserve_body.push(Statement::Term(Some(zero.clone())));
+    preserve_body.push(Statement::Term(Some(zero)));
 
     // VC3 — the invariant at exit is enough for the contract.
-    let past = if inclusive {
-        binop(BinaryOpKind::Gt, loop_var, bound)
+    let past = if form.inclusive {
+        binop(BinaryOpKind::Gt, loop_var, range.bound.clone())
     } else {
-        binop(BinaryOpKind::Ge, loop_var, bound)
+        binop(BinaryOpKind::Ge, loop_var, range.bound.clone())
     };
-    let exit = vec![contract.pre_condition.clone(), invariant.clone(), past];
-
-    Some(vec![
+    let exit = vec![form.invariant.clone(), lower_bound, past];
+    let obligations = vec![
         (
             format!("{name}_init"),
-            conjunction(init),
-            invariant.clone(),
-            vec![Statement::Term(Some(zero))],
+            contract.pre_condition.clone(),
+            form.invariant.clone(),
+            init_body,
         ),
         (
             format!("{name}_preserve"),
             conjunction(preserve),
-            invariant.clone(),
+            form.invariant.clone(),
             preserve_body,
         ),
         (
@@ -3514,7 +4080,40 @@ fn loop_obligations(
             contract.post_condition.clone(),
             exit_body,
         ),
-    ])
+    ];
+    Some(obligations)
+}
+
+/// Discharge every prefix/loop-body return against the callable postcondition.
+fn append_early_return_obligations(
+    obligations: &mut Vec<(String, Expr, Expr, Vec<Statement>)>,
+    name: &str,
+    contract: &Contract,
+    form: &AnnotatedForeach<'_>,
+    range: &FrozenRange,
+) {
+    if has_callable_return(form.prefix) {
+        obligations.push((
+            format!("{name}_return_prefix"),
+            contract.pre_condition.clone(),
+            contract.post_condition.clone(),
+            return_check_body(form.prefix),
+        ));
+    }
+    if !has_callable_return(form.body) {
+        return;
+    }
+    let loop_var = Expr::Identifier(form.var.clone());
+    obligations.push((
+        format!("{name}_return_loop"),
+        conjunction(vec![
+            form.invariant.clone(),
+            binop(BinaryOpKind::Ge, loop_var, range.lower.clone()),
+            range.within.clone(),
+        ]),
+        contract.post_condition.clone(),
+        return_check_body(form.body),
+    ));
 }
 
 /// Whether the entire body is within the supported pure-integer surface.
@@ -3886,6 +4485,10 @@ fn inline_stmt(stmt: &Statement, sums: &HashMap<String, Summary>) -> Result<Stat
         Statement::Gate(c) => Statement::Gate(inline_expr(c, sums, 0)?),
         Statement::Check(c) => Statement::Check(inline_expr(c, sums, 0)?),
         Statement::Expression(e) => Statement::Expression(inline_expr(e, sums, 0)?),
+        // These statements were admitted as non-returning path ends; they carry
+        // no call to summarise, and rejecting them here would turn an admitted
+        // dead path into a misleading "call could not be inlined" skip.
+        Statement::Halt | Statement::Trap | Statement::Rollback(_) => stmt.clone(),
         // Everything else is rejected before inlining is attempted.
         _ => return Err(()),
     })

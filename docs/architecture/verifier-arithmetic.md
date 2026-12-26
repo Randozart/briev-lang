@@ -289,3 +289,44 @@ single-pass walker), the verifier reports an explicit skip naming the loop
 limitation rather than a misleading one-pass "could not prove the
 postcondition" warning. The full postcondition remains the loop exit condition;
 it is never weakened.
+
+## Early returns in loop obligations (2026-12-26)
+
+A `foreach` with an explicit or inferred invariant now keeps its induction
+obligations separate from its return paths. `_init` runs the supported prefix
+and `_preserve` runs the loop body with every returning statement replaced by a
+dead path, so neither continuation obligation assumes a path that already
+returned. The range endpoints are snapshotted after the prefix; a loop body that
+writes a variable named by the range does not change the frozen bound. Neither
+`_preserve` nor `_exit` re-assumes the entry precondition, because the loop may
+have mutated a parameter it describes. Reachable `term`/tail returns before the
+loop (`<fn>_return_prefix`) and inside its body (`<fn>_return_loop`) are
+discharged against the callable's postcondition. The invariant inference filter
+uses the same return-stripped and endpoint-frozen paths, so an early return
+does not poison candidate selection.
+
+An abstract invariant state can prove a return theorem, but it is not by itself
+a concrete counterexample. A failing `_return_loop` VC becomes a hard violation
+only when bounded symbolic replay from the executed prefix (16 iterations and
+64 paths, failing closed beyond either budget) reaches a failing return;
+otherwise the obligation is left unresolved. The prefix itself is replayed from
+the precondition rather than assumed, which keeps a weak invariant from
+inventing an unobservable `acc == 1` state.
+
+A `txn` or `node` is a convergent loop: `term` ends the current pass and the
+body runs again when the postcondition still fails, so pass-end states remain
+`_preserve` obligations against the invariant rather than postcondition returns.
+Source convergence gates (`[cond];`) can branch back to the loop header before
+the postcondition is checked, so they veto loop-obligation proof credit for a
+transaction; concrete violations are still reported. The source scan descends
+into foreach bodies and expression blocks so a nested gate cannot hide from the
+veto.
+
+The obligation bundle is a conjunction. If any obligation is violated, unproven
+or skipped, `verify_obligations` withholds the `proven` report entries for its
+siblings; a partial set must not be read as a proof of the callable. The
+controls live in `tests/pe6_verify_return_coverage.rs` and
+`tests/pe6_verify_loop_entry.rs` (explicit and inferred early-return
+refutations, valid early returns, unsupported returns, condition tables, gated
+transactions, prefix mutation, written parameters, snapshot bounds, and the
+weak-invariant non-counterexample).

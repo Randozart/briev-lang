@@ -2720,13 +2720,29 @@ while-rule, three loop-free obligations:
 
 | Obligation | Assumed | Required |
 |---|---|---|
-| entry — `<fn>_init` | the precondition, each written local at its initialiser, and `i == lo` | `I` |
-| preservation — `<fn>_preserve` | the precondition, `I`, and `i` in range | `I` after the body and `i + 1` |
-| exit — `<fn>_exit` | the precondition, `I`, and `i` past the end | the postcondition |
+| entry — `<fn>_init` | the precondition and the prefix statements that reach the loop | `I` |
+| preservation — `<fn>_preserve` | `I` and `i` in range against the snapshotted endpoints | `I` after the body and `i + 1` |
+| exit — `<fn>_exit` | `I` and `i` past the snapshotted end | the postcondition |
 
 All three must hold; a partial set proves nothing about the function. Each
 failing obligation is reported under its own name, so the author sees which one
 broke rather than a single undifferentiated failure.
+
+A reachable `term` before the loop (`<fn>_return_prefix`) or inside its body
+(`<fn>_return_loop`) is a normal return and must satisfy the callable's
+postcondition under the facts available at that point; returning paths are
+removed from `_init` and `_preserve`. A decomposed proof is a conjunction: when
+any obligation is not proven, its siblings are not reported as proven.
+
+The loop's lower and end endpoints are snapshotted after the prefix runs, so a
+body that mutates a variable used in the range does not move the loop bound.
+`_preserve` and `_exit` do not re-assume the entry precondition: the loop may
+have written a variable the precondition talks about, so facts that must
+survive an iteration belong in the invariant. A `_return_loop` VC that fails
+only under an abstract invariant state is not a concrete counterexample by
+itself: the verifier reports a hard violation only when bounded symbolic
+replay from the executed prefix reaches a failing return, and otherwise leaves
+the obligation unresolved.
 
 **Bound safety is the author's obligation.** `Int` wraps at 64 bits, so an
 invariant must bound the values it reasons about individually *and* survive the
@@ -2774,6 +2790,13 @@ proved:
 |---|---|---|
 | entry — `<fn>_init` | the precondition | `I` |
 | preservation — `<fn>_preserve` | the precondition, `I`, and `¬post` | `I` after one pass |
+
+A `term` in a `txn`/`node` body ends the current pass, not the callable: the
+loop repeats until the postcondition holds, so pass-end states remain invariant
+obligations. A source convergence gate (`[cond];`) can retry from the gate
+without checking the postcondition, so loop obligations do not claim a proof for
+a gated transaction; a concrete violation is still reported and the remaining
+case is skipped with that limitation.
 
 There is deliberately **no progress obligation**. Showing that the body actually
 drives `post` towards truth needs a *variant* — a measure that strictly decreases

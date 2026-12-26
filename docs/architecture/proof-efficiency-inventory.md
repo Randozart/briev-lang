@@ -470,15 +470,23 @@ type, or target; a failed proof must not yield a fact.
 
 **2026-12-26 (PE-6 first slice).** No call-result postcondition consumer has
 landed. The body prover (`briev-verify`) produces verdicts only under
-`--verify-bodies`/strict, its report is not carried into HIR facts, and two
-boundary defects block using a declared postcondition as an optimization fact:
-(a) a caller proof may assume a callee postcondition without an independent
-discharge of the callee, and (b) loop-obligation proofs do not check early
-`term` returns inside or before the loop against the callable postcondition
-(`BUGS.md`, 2026-12-26). A default build also compiles an invalid contract body
-without error, so declared postconditions cannot be imported into the default
-optimizer. The controlled refutation fixtures are
-`tests/pe6_verify_return_coverage.rs`; actual producer/consumer wiring remains
+`--verify-bodies`/strict and its report is not carried into HIR facts.
+`loop_obligations` now checks early `term` returns before and inside a loop
+against the callable postcondition (`<fn>_return_prefix` /
+`<fn>_return_loop`), keeps returning paths out of `_init`/`_preserve`, runs the
+real prefix for `_init`, snapshots loop endpoints after that prefix, stops
+re-assuming the entry precondition in `_preserve`/`_exit`, and withholds
+sibling `proven` credit when any obligation is not proven. A loop-body return
+is a hard violation only when bounded concrete replay reaches it; an abstract
+invariant state alone is unresolved. A convergent `txn`/`node` still treats
+`term` as a pass end rather than a callable return, and source convergence
+gates in transactions veto loop-proof credit while preserving violations
+(`BUGS.md`, 2026-12-26). The remaining boundary defects still block importing a
+declared postcondition as an optimization fact: (a) a caller proof may assume a
+callee postcondition without an independent discharge of the callee, and (b) a
+default build compiles an invalid contract body without error. The controlled
+fixtures are `tests/pe6_verify_return_coverage.rs` and
+`tests/pe6_verify_loop_entry.rs`; actual producer/consumer wiring remains
 blocked until the verification boundary supplies authoritative evidence.
 
 ### F8 — Loops, induction, trip counts, strides, recurrences, reductions
