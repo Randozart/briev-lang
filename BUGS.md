@@ -38,6 +38,15 @@ is narrowed to 0; it should print `neg` then `-1`). The reference
 interpreter prints `neg` / `-1`. Guard against the root (the Load# result
 range assumption or the narrowing consumer) — do not patch the fixture.
 
+**2026-12-26 follow-up.** The one-slot control above reads outside its
+allocation at index 1. Its output cannot distinguish a compiler error from
+an out-of-bounds read. Changing the allocation to 16 bytes and storing
+−1 at both offsets 0 and 8 produced `neg` and `-1` with the local debug
+compiler. The original `tests/fixtures/load/auxv_gate.bv` compiled and
+still exited with SIGILL (132). The full-gate failure is confirmed and the
+specific range-fact attribution still needs an in-bounds reproducer.
+See [triage evidence](docs/plans/2026-12-26-164912-auxv-range-failure-triage.md).
+
 ## 2026-12-26 — Loop-obligation proofs miss early `term` returns (open)
 
 `--verify-bodies` can report a `foreach` body carrying an `[invariant]` as
