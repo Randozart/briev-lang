@@ -1976,6 +1976,17 @@ impl LlvmBackend {
             .cloned();
         if let Some(slot) = slot_opt {
             let briev_ty = self.get_local_type(name);
+            // 2026-12-26 (PE-5 C3): a private scalar slot narrowed from the
+            // target word loads at its physical width and sign-extends back,
+            // so every downstream consumer sees the declared width unchanged.
+            if let Some(narrow) = self.fun.narrowed_slots.get(&slot).cloned() {
+                let target = self.value_slot_llvm_type(&briev_ty);
+                let loaded = self.load_narrow_slot(out, indent, &slot, &narrow, &target);
+                return TypedRegister {
+                    name: loaded,
+                    ty: briev_ty,
+                };
+            }
             // 2026-12-04 (issue #194 regression): a struct slot holds the
             // boxed-word handle, not the FFI pointer. value_slot_llvm_type
             // answers the storage form so the load matches the alloca.

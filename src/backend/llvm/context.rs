@@ -1381,6 +1381,10 @@ pub struct FunctionContext {
     pub let_original_types: HashMap<String, Type>,
     /// 2026-07-18: Tracks which let-bindings point to allocas (vs SSA registers).
     pub let_binding_allocas: HashSet<String>,
+    /// 2026-12-26 (PE-5 C3): private scalar slots whose physical width was
+    /// narrowed from the target word to a proven narrower signed width.
+    /// Keyed by the alloca register so the fact travels with the slot value.
+    pub narrowed_slots: HashMap<String, String>,
     /// 2026-10-22: reassigned ABI parameters retain their native physical type.
     /// Entry slots dominate skipped logical branches; retire with typed locals.
     pub native_parameter_slots: HashSet<String>,
@@ -1956,6 +1960,7 @@ impl FunctionContext {
         self.txn_counter = 0;
         self.begin_epoch();
         self.value_llvm_ty.clear();
+        self.narrowed_slots.clear();
     }
 
     /// Invalidate every cached scalar state load. Called at any point where
@@ -1999,6 +2004,7 @@ impl FunctionContext {
     pub fn restart_register_names(&mut self) {
         self.txn_counter = 0;
         self.begin_epoch();
+        self.narrowed_slots.clear();
     }
 
     /// Start a new body epoch. Called ONLY by the paths that restart register
@@ -2171,6 +2177,7 @@ impl FunctionContext {
             let_binding_types: HashMap::new(),
             let_original_types: HashMap::new(),
             let_binding_allocas: HashSet::new(),
+            narrowed_slots: HashMap::new(),
             native_parameter_slots: HashSet::new(),
             reassigned_lets: HashMap::new(),
             boxed_scalar_regs: HashSet::new(),
@@ -2357,6 +2364,7 @@ impl FunctionContext {
         self.tail_owned_slots.clear();
         self.pending_consumes.clear();
         self.let_binding_allocas.clear();
+        self.narrowed_slots.clear();
         self.struct_literal_allocas.clear();
         self.pending_struct_allocas.clear();
         self.defer_struct_allocas = false;

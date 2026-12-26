@@ -87,6 +87,11 @@
 [files]
 "builder.rs" = 14
 "divrem.rs" = 11
+# 2026-12-26 (PE-5 C3, private scalar-slot narrowing): new module. The two
+# `i64` tokens are the HIR range domain's mathematical bound type (the protocol
+# interval is i64 by construction); every emitted slot/extension width comes
+# from the proven hull and `ctx.int_bits`, never a target-width literal.
+"width_narrow.rs" = 2
 "coll_scaffold.rs" = 7
 "collection_assignment.rs" = 10
 "context.rs" = 8

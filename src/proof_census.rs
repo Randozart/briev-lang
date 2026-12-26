@@ -57,10 +57,12 @@ pub enum SiteKind {
     Transfer,
     ModuleSummary,
     Other,
+    /// PE-5 C3: private scalar-slot width proof (slot-lifetime range union).
+    ScalarWidth,
 }
 
 impl SiteKind {
-    pub const ALL: [SiteKind; 21] = [
+    pub const ALL: [SiteKind; 22] = [
         SiteKind::GuardBranch,
         SiteKind::Trap,
         SiteKind::BoundsCheck,
@@ -82,6 +84,7 @@ impl SiteKind {
         SiteKind::Transfer,
         SiteKind::ModuleSummary,
         SiteKind::Other,
+        SiteKind::ScalarWidth,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -107,6 +110,7 @@ impl SiteKind {
             SiteKind::Transfer => "transfer",
             SiteKind::ModuleSummary => "module_summary",
             SiteKind::Other => "other",
+            SiteKind::ScalarWidth => "scalar_width",
         }
     }
 }

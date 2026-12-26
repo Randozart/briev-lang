@@ -236,6 +236,21 @@ consumer uses the domain yet; bounds-check elision, division/remainder
 strength reduction, private-width narrowing, and array-size formulas remain
 PENDING in the proof-consumption ledger.
 
+**Status (2026-12-26).** All four PE-5 slices now have consumers: C1 guard
+elision (`range_guard_elision`), C2 division/remainder strength
+(`src/backend/llvm/divrem.rs`), C3 private scalar-slot width
+(`src/backend/llvm/width_narrow.rs`), and C4 array-size formulas (the pipeline
+extent resolver). C3 narrows only private scalar **storage slots** whose
+producer-generation range union is fully proven; parameters, returns, state
+slots, raw-access/address observations, `::StorageClass`, modifier pins, and
+loop-carried joins fail closed. The SSA value-width narrowing described in the
+historical design remains unimplemented. On the acyclic `branch_param2`
+fixture the emitted IR narrows `alloca i64` to `alloca i8` (with `trunc`/`sext`
+seams), but `clang -O3` assembly is byte-identical: SROA promotes and re-widens
+the slot. The performance hypothesis for storage-only narrowing is therefore
+refuted on optimized code; the consumer remains a sound proof-consumption
+baseline and IR-level evidence that the range facts reach codegen.
+
 ### F2 — Arithmetic and algebraic facts (overflow, signs, FP width, order)
 
 **Fact shape.** "This `Int` operation cannot overflow/wrap"; "this value is

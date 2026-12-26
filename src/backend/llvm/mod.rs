@@ -28,6 +28,7 @@ pub mod type_encoding;
 pub mod types;
 pub mod value_lowering;
 pub mod vector_phi;
+mod width_narrow;
 
 #[cfg(test)]
 mod crash_regressions;
@@ -41,6 +42,8 @@ mod match_termination_tests;
 mod metadata_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod width_narrow_tests;
 pub use builder::LLVMBuilder;
 pub use context::{CompilerContext, FunctionContext, FunctionGuard};
 pub(crate) use helpers::WatchdogGateLabels;
@@ -3899,6 +3902,10 @@ impl LlvmBackend {
             crate::hir::ConsumerId::new(divrem::CONSUMER_ID),
             &[crate::hir::FactDomain::Range],
         );
+        self.hir_consumer_registry.register(
+            crate::hir::ConsumerId::new(width_narrow::CONSUMER_ID),
+            &[crate::hir::FactDomain::Range],
+        );
         self.volatile_let_statements =
             crate::hir::range_guard_elision::volatile_let_statements(&analysis.hir);
         if crate::backend::hir_emit_enabled() {
@@ -6288,6 +6295,7 @@ impl LlvmBackend {
                             definition: d,
                             needs_state,
                             hir_body: hir_body_for(&d.name),
+                            hir_facts_aligned: true,
                         },
                     );
                     writeln!(out).ok();
@@ -6312,6 +6320,7 @@ impl LlvmBackend {
                                 definition: d,
                                 needs_state,
                                 hir_body: hir_body_for(&d.name),
+                                hir_facts_aligned: true,
                             },
                         );
                         writeln!(out).ok();

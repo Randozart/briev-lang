@@ -3689,13 +3689,24 @@ pub(crate) fn emit_assign_statement(
             // slot may be an i32 alloca (a wasm32 Int binding) and `result`
             // may carry an i32 record. Adapt to the SLOT's recorded type via
             // the value's record (piggybank member-exit store failure).
-            let slot_ty = backend
-                .fun
-                .let_binding_types
-                .get(name)
-                .map(|t| backend.llvm_type(t))
-                .unwrap_or_else(|| "i64".to_string());
-            let adapted = backend.adapt_emitted_to_width(out, indent, &result, &slot_ty);
+            let narrow = backend.fun.narrowed_slots.get(&reg).cloned();
+            let slot_ty = narrow.clone().unwrap_or_else(|| {
+                backend
+                    .fun
+                    .let_binding_types
+                    .get(name)
+                    .map(|t| backend.llvm_type(t))
+                    .unwrap_or_else(|| "i64".to_string())
+            });
+            let adapted = if let Some(width) = narrow.as_deref() {
+                let value = TypedRegister {
+                    name: result.to_string(),
+                    ty: crate::ast::Type::int(),
+                };
+                backend.convert_signed_int_for_slot(out, indent, &value, width)
+            } else {
+                backend.adapt_emitted_to_width(out, indent, &result, &slot_ty)
+            };
             writeln!(out, "{}store {} {}, ptr {}", indent, slot_ty, adapted, reg).ok();
         } else if backend.ctx.field_index_map.contains_key(name) {
             backend.emit_state_store_i64(out, indent, name, &result);
@@ -4133,12 +4144,19 @@ pub(crate) fn emit_assign_statement(
                     .cloned()
                     .unwrap_or_else(|| val.ty.clone());
                 let coerced = backend.coerce_register_value(out, indent, &val, &bind_ty);
-                let store_ty = backend.llvm_type(&coerced.ty);
+                // 2026-12-26 (PE-5 C3): store through the physical width of a
+                // narrowed private scalar slot (see width_narrow.rs).
+                let narrow = backend.fun.narrowed_slots.get(&slot).cloned();
+                let store_ty = narrow
+                    .clone()
+                    .unwrap_or_else(|| backend.llvm_type(&coerced.ty));
                 // The slot holds the value representation: a struct value is
                 // the boxed word handle, the slot is the `ptr` image address
                 // (issue #205). A fixed-array RHS may be an exposed place
                 // address; load the aggregate image before storing the value.
-                let store_val = if matches!(bind_ty, Type::Vector(..)) {
+                let store_val = if let Some(width) = narrow.as_deref() {
+                    backend.convert_signed_int_for_slot(out, indent, &coerced, width)
+                } else if matches!(bind_ty, Type::Vector(..)) {
                     backend.fixed_array_value(out, indent, &coerced, &store_ty)
                 } else {
                     backend.adapt_emitted_to_slot(out, indent, &coerced, &store_ty)
@@ -5183,13 +5201,19 @@ pub(crate) fn emit_let_statement(
             // already the binding.
             let is_self_slot = expr.is_none() && slot == val.name;
             if !is_self_slot {
-                let store_ty = backend.llvm_type(&val.ty);
+                // 2026-12-26 (PE-5 C3): a narrowed private scalar slot stores
+                // at its physical width; the truncation is exact under the
+                // proven hull and loads sign-extend back to the declared width.
+                let narrow = backend.fun.narrowed_slots.get(&slot).cloned();
+                let store_ty = narrow.clone().unwrap_or_else(|| backend.llvm_type(&val.ty));
                 // The slot holds the value representation: a struct value is
                 // the boxed word handle, the slot is the `ptr` image address
                 // (issue #205). Fixed arrays may arrive as an aggregate value
                 // or as a pointer to another array's storage; normalize both
                 // to the aggregate image that the declared slot stores.
-                let store_val = if matches!(val.ty, Type::Vector(..)) {
+                let store_val = if let Some(width) = narrow.as_deref() {
+                    backend.convert_signed_int_for_slot(out, indent, &val, width)
+                } else if matches!(val.ty, Type::Vector(..)) {
                     backend.fixed_array_value(out, indent, &val, &store_ty)
                 } else {
                     backend.adapt_emitted_to_slot(out, indent, &val, &store_ty)

@@ -475,7 +475,13 @@ impl LlvmBackend {
     /// aggregate (loop_engine/ssa.rs) is a DIFFERENT mechanism (one map over
     /// all txns) and stays explicit with a cross-reference. Undo: re-inline
     /// the sequences at the call sites.
-    fn emit_body_prologue(&mut self, out: &mut String, body: &[Statement], opts: PrologueOpts) {
+    fn emit_body_prologue(
+        &mut self,
+        out: &mut String,
+        body: &[Statement],
+        opts: PrologueOpts,
+        narrow: Option<(&[crate::hir::stmt::HirStmt], &[(String, Type)])>,
+    ) {
         if opts.reset_ssa_caches {
             self.fun.ssa_old_int_regs.clear();
             self.fun.ssa_old_float_regs.clear();
@@ -486,7 +492,7 @@ impl LlvmBackend {
         if opts.reset_terminated {
             self.fun.terminated = false;
         }
-        self.predeclare_reassigned_lets(out, body);
+        self.predeclare_reassigned_lets(out, body, narrow);
         self.allocate_sret_entry_slots(out, body);
         if opts.reset_callable_flag {
             self.fun.in_callable_txn = false;
@@ -497,7 +503,12 @@ impl LlvmBackend {
         }
     }
 
-    fn predeclare_reassigned_lets(&mut self, out: &mut String, body: &[Statement]) {
+    fn predeclare_reassigned_lets(
+        &mut self,
+        out: &mut String,
+        body: &[Statement],
+        narrow: Option<(&[crate::hir::stmt::HirStmt], &[(String, Type)])>,
+    ) {
         self.fun.reassigned_lets = Self::collect_reassigned_lets(body);
         // 2026-12-04 (issue #194 regression): a bare `let o: Struct;` mutated
         // only through projections (`o.x = …`, `o.a[0] = …`) is not a
@@ -520,8 +531,14 @@ impl LlvmBackend {
             .map(|(n, t)| (n.clone(), t.clone()))
             .collect();
         reassigned.sort_by(|a, b| a.0.cmp(&b.0));
+        // 2026-12-26 (PE-5 C3): one HIR scan proves which private scalar
+        // local slots can narrow; every other slot keeps the original width.
+        let scan = narrow.map(|(hir, params)| super::width_narrow::BodyScan::new(hir, params));
         for (name, ty) in &reassigned {
-            self.declare_reassigned_slot(out, "  ", name, ty.as_ref());
+            let width = scan
+                .as_ref()
+                .and_then(|scan| self.private_slot_width(name, ty.as_ref(), scan));
+            self.declare_reassigned_slot(out, "  ", name, ty.as_ref(), width);
         }
     }
 
@@ -563,7 +580,7 @@ impl LlvmBackend {
             if self.fun.let_bindings.contains_key(name) {
                 continue;
             }
-            self.declare_reassigned_slot(out, indent, name, ty.as_ref());
+            self.declare_reassigned_slot(out, indent, name, ty.as_ref(), None);
             self.fun.reassigned_lets.insert(name.clone(), ty.clone());
         }
     }
@@ -575,15 +592,25 @@ impl LlvmBackend {
         indent: &str,
         name: &str,
         ty: Option<&Type>,
+        narrow: Option<super::width_narrow::SlotWidth>,
     ) {
         let slot = self.fun.gen_reg();
         // 2026-12-01 (issue #194): a slot holds the VALUE's SSA form, so an
         // inline aggregate's slot is the boxed-word HANDLE, not `llvm_type`'s
         // `ptr` spelling (which is the FFI ABI, not the stored form).
-        let slot_ty = ty
+        let original_slot_ty = ty
             .map(|t| self.value_slot_llvm_type(t))
             .unwrap_or_else(|| "i64".to_string());
+        let slot_ty = narrow
+            .map(|width| width.llvm().to_string())
+            .unwrap_or(original_slot_ty);
         writeln!(out, "{}{} = alloca {}, align 8", indent, slot, slot_ty).ok();
+        if let Some(width) = narrow {
+            // PE-5 C3: the width fact travels with this exact slot register.
+            self.fun
+                .narrowed_slots
+                .insert(slot.clone(), width.llvm().to_string());
+        }
         self.fun.let_bindings.insert(name.to_string(), slot.clone());
         self.fun.let_binding_allocas.insert(slot);
         self.fun
@@ -5834,6 +5861,10 @@ impl LlvmBackend {
                 reset_terminated: true,
                 ..Default::default()
             },
+            (spec.hir_facts_aligned)
+                .then_some(pair_hir)
+                .flatten()
+                .map(|hir| (hir, d.parameters.as_slice())),
         );
         // 2026-12-01 (#190): if the defn returns a struct, force all struct
         // literals in the body to be heap-allocated — the handles may escape
@@ -6275,6 +6306,7 @@ impl LlvmBackend {
                 definition: &specialized,
                 needs_state,
                 hir_body: spec_hir_body.as_deref(),
+                hir_facts_aligned: false,
             },
         );
     }
@@ -7294,6 +7326,7 @@ impl LlvmBackend {
                     reset_terminated: true,
                     ..Default::default()
                 },
+                pair_hir.map(|hir| (hir, txn.parameters.as_slice())),
             );
             self.fun.returns_i64 = false;
             self.fun.fn_ret_ty = "void".to_string();
@@ -7668,6 +7701,7 @@ impl LlvmBackend {
                     reset_terminated: true,
                     ..Default::default()
                 },
+                pair_hir.map(|hir| (hir, txn.parameters.as_slice())),
             );
             self.preload_state_ptr_fields(out);
             self.emit_arena_init(out, "  ");
@@ -9345,7 +9379,12 @@ impl LlvmBackend {
         };
         writeln!(out, ") local_unnamed_addr {attributes}{inline_str} {{").ok();
         writeln!(out, "  entry:").ok();
-        self.emit_body_prologue(out, &txn.body, PrologueOpts::default());
+        self.emit_body_prologue(
+            out,
+            &txn.body,
+            PrologueOpts::default(),
+            pair_hir.map(|hir| (hir, txn.parameters.as_slice())),
+        );
 
         // 2026-07-18: Use the function's return type for %result, not always i64.
         // Bool-returning functions need i8 result type to match the define i8 signature.
@@ -9860,7 +9899,7 @@ impl LlvmBackend {
         // here get the shared prologue (default opts = predeclare only, the
         // allocas land at the top of the txn_fire_N block — entry is taken by
         // the precondition branch, so it dominates every guard block).
-        self.emit_body_prologue(out, &txn.body, PrologueOpts::default());
+        self.emit_body_prologue(out, &txn.body, PrologueOpts::default(), None);
         for s in &txn.body {
             if self.fun.terminated {
                 break;
@@ -10082,6 +10121,11 @@ pub(super) struct DefinitionEmitSpec<'a> {
     pub(super) definition: &'a crate::ast::Definition,
     pub(super) needs_state: bool,
     pub(super) hir_body: Option<&'a [crate::hir::stmt::HirStmt]>,
+    /// True only when `hir_body` is the exact final-HIR body the fact layer
+    /// was built from (not a specialized/stale body). Range-fact consumers
+    /// must fail closed otherwise: freshly minted NodeIds can collide with an
+    /// unrelated callable's ids in the shared fact layer.
+    pub(super) hir_facts_aligned: bool,
 }
 
 struct ExportWrapperSpec<'a> {
@@ -11318,6 +11362,7 @@ impl LlvmBackend {
                 definition: &body_defn,
                 needs_state: self.ctx.state_is_global,
                 hir_body: None,
+                hir_facts_aligned: false,
             },
         );
         writeln!(out).ok();

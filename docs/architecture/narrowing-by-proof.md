@@ -13,6 +13,20 @@
 > formulas) are PENDING in the proof-consumption ledger. The body below is
 > retained as historical rationale for those consumers.
 
+> **2026-12-26 status (PE-5 C3).** A private scalar-slot width consumer now
+> lands in `src/backend/llvm/width_narrow.rs`. It narrows only backend-created
+> local storage slots (the entry `alloca` of a reassigned `let`) whose
+> producer-generation range union is fully proven, no observation/pin
+> (`&`, `Load#`/`Store#`, `::StorageClass`, modifiers) applies, and the binding
+> is a unique target-word `Int` local. Stores truncate and loads sign-extend
+> back to the declared width, so downstream SSA/ABI arithmetic is unchanged.
+> This is deliberately **not** the SSA register-width narrowing described in
+> the body below: that remains unimplemented. Measured A/B on the acyclic
+> `branch_param2` fixture: the emitted `.ll` narrows the slot (`alloca i64` →
+> `alloca i8` plus `trunc`/`sext`), while `clang -O3` assembly is byte-identical
+> because SROA promotes and re-widens the slot. The storage-only mechanism is a
+> sound proof-consumption baseline, not an optimized-code speedup.
+
 ### Overview
 
 Every `Int`-typed value in Briev is a *range*, not a fixed-width word.

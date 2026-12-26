@@ -562,14 +562,43 @@ impl HirFactLayer {
             };
             return FactStatus::Defeated(BTreeSet::from([term]));
         }
-        let status = match &id.key {
-            FactKey::Alias { .. } => query_status(self.aliases.get(&id.key)),
-            FactKey::Ownership { .. } => query_status(self.ownership.get(&id.key)),
-            FactKey::Range { .. } => query_status(self.ranges.get(&id.key)),
-            FactKey::Effects { .. } => query_status(self.effects.get(&id.key)),
-            FactKey::Loop { .. } => query_status(self.loops.get(&id.key)),
-        };
-        status
+        self.record_status(&id.key)
+    }
+
+    /// Record status without the current-generation gate. Used only by
+    /// generation-scoped consumers (e.g. a slot-lifetime width proof) that
+    /// deliberately read each write generation as the evidence for the value
+    /// stored by that write, never as a claim about the current value.
+    fn record_status(&self, key: &FactKey) -> FactStatus<()> {
+        match key {
+            FactKey::Alias { .. } => query_status(self.aliases.get(key)),
+            FactKey::Ownership { .. } => query_status(self.ownership.get(key)),
+            FactKey::Range { .. } => query_status(self.ranges.get(key)),
+            FactKey::Effects { .. } => query_status(self.effects.get(key)),
+            FactKey::Loop { .. } => query_status(self.loops.get(key)),
+        }
+    }
+
+    fn record_consumed(
+        &self,
+        registry: &mut ConsumerRegistry,
+        consumer: &ConsumerId,
+        id: &FactId,
+        obligation: &str,
+    ) -> ConsumeOutcome {
+        match self.record_status(&id.key) {
+            FactStatus::Proven(()) => {
+                registry.record(FactConsumption {
+                    fact: id.clone(),
+                    consumer: consumer.clone(),
+                    obligation: obligation.to_string(),
+                    outcome: ConsumerOutcome::Consumed,
+                });
+                ConsumeOutcome::Consumed
+            }
+            FactStatus::Defeated(terms) => ConsumeOutcome::Defeated(terms),
+            FactStatus::Unknown => ConsumeOutcome::Unknown,
+        }
     }
 
     pub fn consume(
@@ -598,6 +627,30 @@ impl HirFactLayer {
             FactStatus::Defeated(terms) => ConsumeOutcome::Defeated(terms),
             FactStatus::Unknown => ConsumeOutcome::Unknown,
         }
+    }
+
+    /// Consume a fact tied to a specific historical generation (PE-5 C3 slot
+    /// width). The current-value `consume` rejects any version superseded by a
+    /// later write (`StaleValueVersion`); a slot-lifetime proof must account
+    /// for every value ever stored, so each generation is consumed as the
+    /// evidence for that write. Revision, domain registration, and the
+    /// record's own Proven status are still enforced; defeated/unknown records
+    /// never consume. Undo: remove once the range domain exposes a first-class
+    /// slot-lifetime fact.
+    pub fn consume_generation_scoped(
+        &self,
+        registry: &mut ConsumerRegistry,
+        consumer: &ConsumerId,
+        id: &FactId,
+        obligation: &str,
+    ) -> ConsumeOutcome {
+        if registry.revision != self.revision || id.revision != self.revision {
+            return ConsumeOutcome::Stale;
+        }
+        if !registry.allows(consumer, id.key.domain()) {
+            return ConsumeOutcome::Unregistered;
+        }
+        self.record_consumed(registry, consumer, id, obligation)
     }
 }
 
@@ -3742,6 +3795,76 @@ mod tests {
         ));
         assert_eq!(unbounded_ast.min_value("no_bound", "y"), None);
         assert_eq!(unbounded_ast.max_value("no_bound", "y"), None);
+    }
+
+    #[test]
+    fn generation_scoped_consume_accepts_superseded_range_only_for_slot_proofs() {
+        let program = lower("defn f() -> Int { let x: Int = 1; x = 2; term x; };\n");
+        let layer = build_fact_layer(&program, FactContext::default());
+        let callable = callable_id(&program, "f");
+        let statement = program
+            .callables
+            .iter()
+            .find(|c| c.id == callable)
+            .and_then(|c| {
+                c.body.statements.iter().find_map(|stmt| match &stmt.kind {
+                    HirStmtKind::Let { name, .. } if name == "x" => Some(stmt.id),
+                    _ => None,
+                })
+            })
+            .expect("let x");
+        let key = HirValueKey::Let {
+            statement,
+            binding: 0,
+        };
+        let latest = *layer
+            .value_versions
+            .latest
+            .get(&key)
+            .expect("latest generation");
+        assert!(latest >= 1, "fixture must supersede the initial generation");
+        let old = layer
+            .ranges
+            .get(&FactKey::Range {
+                value: ValueVersion {
+                    value: key.clone(),
+                    generation: 0,
+                },
+            })
+            .expect("initial range record")
+            .id
+            .clone();
+        let consumer = ConsumerId::new("test.generation.scoped");
+        let mut registry = ConsumerRegistry::new(layer.revision());
+        registry.register(consumer.clone(), &[FactDomain::Range]);
+
+        // Current-value consumption must stay stale-sensitive.
+        assert!(
+            matches!(
+                layer.consume(&mut registry, &consumer, &old, "current-control"),
+                ConsumeOutcome::Defeated(_)
+            ),
+            "current-value consume must reject a superseded generation"
+        );
+        // Slot-lifetime proofs consume the historical generation as that
+        // write's evidence.
+        assert_eq!(
+            layer.consume_generation_scoped(&mut registry, &consumer, &old, "slot-proof"),
+            ConsumeOutcome::Consumed
+        );
+
+        // Domain registration and revision gates still apply.
+        let mut unregistered = ConsumerRegistry::new(layer.revision());
+        assert_eq!(
+            layer.consume_generation_scoped(&mut unregistered, &consumer, &old, "slot-proof"),
+            ConsumeOutcome::Unregistered
+        );
+        let mut stale = ConsumerRegistry::new(RevisionId([9; 32]));
+        stale.register(consumer.clone(), &[FactDomain::Range]);
+        assert_eq!(
+            layer.consume_generation_scoped(&mut stale, &consumer, &old, "slot-proof"),
+            ConsumeOutcome::Stale
+        );
     }
 
     fn prove_range<'view>(view: &'view FactView<'_>, key: &HirValueKey) -> &'view RangeFact {
