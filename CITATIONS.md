@@ -83,3 +83,12 @@ Briev utilizes a highly specialized, multi-rate polling scheduler to manage hete
     *   *System Correlation:* Establishes the formal clock-calculus and temporal semantics for multi-rate variables and multi-frequency reactive event loops [1].
 *   **Berry, G., & Gonthier, G.** (1992). *The Esterel synchronous programming language: Design, semantics, implementation*. *Science of Computer Programming*, 19(2), 87-152.
     *   *System Correlation:* Establishes the reactive compilation model [1], proving how asynchronous, trigger-driven program states can be compressed statically into deterministic, high-efficiency, flat sequential code [1].
+
+---
+
+## 8. Prior Art and Sibling Languages
+
+These are compiler sources and sibling languages, not academic literature. The detailed record lives in `docs/architecture/`:
+
+*   **[Optimization prior art](docs/architecture/optimization-prior-art.md)** — Rattle, Goose, Vx, and Plush: which mechanisms were reviewed and which experiments they motivate.
+*   **[Blood provenance](docs/architecture/blood-provenance.md)** — anomalyco/blood, pinned at `ba9c35bb9e3e3d6dbcdc4bcb030f88851f117a48`: what Briev adopted, what it parked or rejected, and the adaptation deltas.

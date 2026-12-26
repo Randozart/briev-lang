@@ -8,6 +8,8 @@ candidate carries a "measure first" precondition, not a "do it" instruction.
 repo on branch `dev` (URL citation per claim). Blood is early pre-alpha, MIT
 licensed, ~12.7k stars, ~3.7k commits, 3.6M lines (README,
 `https://github.com/anomalyco/blood`).
+**Canonical provenance:** `docs/architecture/blood-provenance.md` indexes
+the landed and rejected items against the pinned snapshot.
 
 ---
 

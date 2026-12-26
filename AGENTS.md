@@ -477,6 +477,7 @@ contracts.
   A workaround with no pain record is a regression defect; the record is
   what lets someone later fix the root instead of inheriting the scar.
   (Adopted from Blood's `pain`-issue ritual; see
+  `docs/architecture/blood-provenance.md` and
   `docs/plans/2026-12-26-blood-adoption-plan.md` P1.)
 - **Regression guard**: inspect every match arm (silent regressions come from
   removed arms); verify optimized IR, not just tests; update architecture

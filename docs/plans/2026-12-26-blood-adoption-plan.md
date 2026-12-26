@@ -5,6 +5,9 @@
 2026-12-26-blood-adoption-research.md`). Blood reference clone at
 `/home/randozart/Desktop/Projects/blood-ref` (dev branch, read-only
 reference).
+**Lineage:** canonical provenance index in
+`docs/architecture/blood-provenance.md` (Blood source pin, what landed,
+what was rejected); this plan remains the execution record.
 **Status:** plan. No code yet. Six phases, ordered by (value / collision),
 cheap first. Each phase has: what, where, docs updated, gate, benchmark
 baseline, and its disproof ("reject if").
