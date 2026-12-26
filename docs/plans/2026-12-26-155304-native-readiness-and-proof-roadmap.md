@@ -248,3 +248,68 @@ revisions. This snapshot includes no fresh Rubedo inference run.
 - 2026-12-26 — Recorded the evidence and dependencies. Reconciled the
   previously omitted `sparse_dispatch` comparison (1.1819×) in the full table.
   The implementation workstreams remain open.
+
+## 2026-12-26T17:23:21+01:00 — Blood performance follow-up
+
+Timezone is Europe/Amsterdam. This amendment extends workstreams 6 and 8.
+Blood P5 and P6 are recorded in the adoption plan. The performance work
+below is prospective and requires its own baselines before implementation.
+[Blood adoption record](2026-12-26-blood-adoption-plan.md)
+
+### Workstream 8a — Reuse checked Briev work across edits
+
+Start with a resident compiler session on one representative multi-module
+Briev project. Measure how much work a private body edit repeats in
+resolution, typing and proof checking. Recompute the edited body and its
+obligations. Reuse dependent results only when their recorded premises
+still hold, including an unchanged resolved interface and any observed
+body, macro or proof dependencies. Begin with the existing session-scoped
+HIR design. Consider persistent semantic caching after measuring the
+session and its memory cost.
+[Briev incremental HIR design](../architecture/incremental-compilation.md) ·
+[Blood resident query cache at ba9c35b](https://github.com/anomalyco/blood/blob/ba9c35bb9e3e3d6dbcdc4bcb030f88851f117a48/compiler/query/cache/resident.blood)
+
+Measure clean and repeated edit-to-diagnostic times, checked bodies and
+proof obligations, and peak memory. Compare diagnostics, proof verdicts
+and emitted results with fresh builds. Exercise a private body edit,
+an exported contract change, a newly available import candidate and a
+changed compile-time input. Drop the approach if dependency changes
+serve stale results or validation and bookkeeping erase the latency gain.
+
+### Workstream 8b — Reuse native compilation units where LLVM dominates
+
+Profile emission, LLVM optimization and linking before trying object
+reuse. If they dominate, split an independently reusable part of a large
+Briev application and key the artifact on the emitted unit, toolchain,
+target and flags. Compare edit-to-executable time with the existing
+whole-program LTO pipeline. Measure clean build time, final link time,
+binary size and linked runtime on the same inputs. Include a cross-unit
+edit that changes an interface or invalidates an optimization assumption.
+Reject the approach if it costs runtime performance or produces no
+repeatable end-to-end rebuild gain. Keep whole-program LTO available
+throughout the experiment.
+[Blood object cache at ba9c35b](https://github.com/anomalyco/blood/blob/ba9c35bb9e3e3d6dbcdc4bcb030f88851f117a48/compiler/emit/cc/objcache.blood)
+
+### Workstream 8c — Profile Cargo rebuilds of the compiler
+
+Keep a separate Rust edit-to-test baseline. The archived analysis-module
+edit took a median of 13.72 s. Profile rustc and linking, and compare
+clean, unchanged, CLI-only, analysis-edit and test-only runs before
+proposing crate boundaries or build configuration changes. Require a
+repeatable improvement on representative analysis edits. The HIR and
+object reuse experiments measure the compilation of Briev source.
+[Cargo baseline and methodology](2026-12-26-142705-pe6-and-compiler-measurement.md)
+
+### Workstream 6 — Test the proof for arena allocation reuse
+
+Borrow Blood's refusal tests for calls that can retain or access
+arena-backed storage. First measure allocation count, linked runtime and
+peak memory on `arena_bump` and an independent workload. If allocation
+overhead accounts for the gap, extend Briev's existing lifetime analysis
+with caller-checked facts about which arguments may escape or be
+retained. Test a nonescaping call, an indirect or opaque call and a
+callee edit that invalidates a prior assumption. Preserve ownership,
+aliasing and observable storage behavior. Require a linked improvement
+with matching output before adopting the change. The measured CPU
+fallback opportunity remains on workstream 5.
+[Blood arena controls at ba9c35b](https://github.com/anomalyco/blood/blob/ba9c35bb9e3e3d6dbcdc4bcb030f88851f117a48/compiler/own/arena_lift_tests.blood)
