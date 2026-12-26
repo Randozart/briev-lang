@@ -89,3 +89,26 @@ Two consecutive `cargo test --test comptime_budgets -- --test-threads=1` runs af
 Default-build control, same fixture and binary: omitting `--verify-bodies` lets the invalid variant link, and the executable prints `9`. Any default optimizer that imported the declared interval `[1, 7]` for that result would therefore license a rewrite that changes observable behavior. Keep the existing default program behavior as a control when adding a proof source.
 
 The delegated latency probe ran on a clean archive of `98953ef8b`, debug profile, `jobs=2`, incremental compilation enabled, offline with no compiler wrapper and an empty target directory. Two fresh builds took 185.2–186.9 s. The unchanged build took 0.22–0.58 s. A `src/main.rs` comment edit rebuilt only the binary in 1.80 s. An analysis module comment edit rebuilt the library and binary in a median of 13.72 s across three runs. With a focused integration test, the analysis edit took 19.57 s (15.96 s build), and a test-only edit took 3.78 s (0.30 s build). The selected integration target `issue312_no_std_prelude` passed 3/3 in all runs. The fresh Cargo timing report shows the compiler library as the largest unit at 94.9 s. The existing feedback script measures a CLI-only edit. Keep a second representative analysis-unit measurement before evaluating compiler build changes. Preserve native cache invalidation evidence separately. This was a shared host and release/full-gate latency was outside this probe.
+
+### PE-6 loop-obligation return-coverage control (2026-12-26)
+
+A second boundary defect was found while checking whether a loop proof covers
+every normal return: `loop_obligations` (and the inferred/convergent
+decomposition) checks `init`, `preserve` and `exit` only. A `term` before the
+loop is ignored by `init`; a `term` in the loop body is checked against the
+invariant by `preserve`, not against the callable's `[term ...]`
+postcondition. The same shape underlies explicit and inferred `foreach`
+invariants.
+
+Control: `defn sneaky(n: Int) [n >= 0 && n <= 10][term >= 0] -> Int` with an
+`[acc == i && i <= n]` `foreach` whose body has `when i == 3 { term -1; };`.
+A `beginprogram` node calls `sneaky(5)` and prints the result. The built
+executable prints `-1`, while `brievc build ... --verify-report` reports
+`sneaky_init`, `sneaky_preserve` and `sneaky_exit` all `proven` with empty
+`violated`/`unproven`/`skipped` arrays. A pre-loop early return has the same
+result (probe at `n == 0`). Both fixtures are the ignored refutation controls
+in `tests/pe6_verify_return_coverage.rs`; the positive floor (no early return)
+is non-ignored and proves. This blocks importing verified postconditions into
+call-result facts until the verifier covers every normal return; no emission
+wiring was attempted. Recorded in `BUGS.md` and the F7 status in
+`docs/architecture/proof-efficiency-inventory.md`.

@@ -468,6 +468,19 @@ type, or target; a failed proof must not yield a fact.
 
 **Status.** Proof production exists in places; consumption is the gap.
 
+**2026-12-26 (PE-6 first slice).** No call-result postcondition consumer has
+landed. The body prover (`briev-verify`) produces verdicts only under
+`--verify-bodies`/strict, its report is not carried into HIR facts, and two
+boundary defects block using a declared postcondition as an optimization fact:
+(a) a caller proof may assume a callee postcondition without an independent
+discharge of the callee, and (b) loop-obligation proofs do not check early
+`term` returns inside or before the loop against the callable postcondition
+(`BUGS.md`, 2026-12-26). A default build also compiles an invalid contract body
+without error, so declared postconditions cannot be imported into the default
+optimizer. The controlled refutation fixtures are
+`tests/pe6_verify_return_coverage.rs`; actual producer/consumer wiring remains
+blocked until the verification boundary supplies authoritative evidence.
+
 ### F8 — Loops, induction, trip counts, strides, recurrences, reductions
 
 **Fact shape.** For a canonical loop: header/latch/exits; induction

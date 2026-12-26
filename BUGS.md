@@ -1,3 +1,34 @@
+## 2026-12-26 — Loop-obligation proofs miss early `term` returns (open)
+
+`--verify-bodies` can report a `foreach` body carrying an `[invariant]` as
+proven while a reachable `term` inside the loop (or before it) violates the
+callable's postcondition. `loop_obligations` decomposes the body into
+`_init`/`_preserve`/`_exit` obligations; only `_exit` checks the postcondition.
+A `term` before the loop is ignored by `_init`, and a `term` in the loop body
+is checked against the invariant in `_preserve`, not against `[term ...]`.
+The same decomposition underlies inferred and convergent-txn invariants.
+
+Control (2026-12-26, `brievc` debug build from `a0a792559`):
+
+```briev
+defn sneaky(n: Int) [n >= 0 && n <= 10][term >= 0] -> Int {
+    let acc: Int = 0;
+    foreach i [acc == i && i <= n] in 0..n {
+        when i == 3 { term -1; };
+        acc = acc + 1;
+    };
+    term acc;
+};
+```
+
+A `beginprogram` node calling `sneaky(5)` prints `-1`, but
+`brievc build ... --verify-report` reports `sneaky_init`, `sneaky_preserve`
+and `sneaky_exit` all `proven`, with empty `violated`/`unproven`/`skipped`
+arrays. The ignored refutation controls live in
+`tests/pe6_verify_return_coverage.rs`; they fail until the verifier covers
+every normal return. Do not project verified postconditions into call-result
+facts (`PE-6`) until this boundary is closed.
+
 ## 2026-12-23 — Float width default, literal context, and Half parameter IR (fixed)
 
 `Float`/`Float32` is binary32, `Double`/`Float64` is binary64, and
