@@ -183,3 +183,61 @@ Before changing compiler performance code, collect the full runtime suite in a c
 ## What follows this batch
 
 Resume the [accelerator CPU fallback](2026-12-26-153929-accelerator-cpu-fallback-ssa.md) certificate once identity and effect consumers agree. Require stable runtime bounds, array extents, interference freedom, progress and observability before selecting counted lowering. Keep the existing fallback on missing proof. Continue environment registration and conditional frame effects under the wider programme. Evaluate ideas from Blood, Rattle, Plush, Vx and Goose against measured compiler costs and general proof consumers. This batch makes no new language decisions or runtime speed claims.
+
+## 2026-12-26 23:14 CET — Qualification and dispatch results
+
+A fresh release build from `7e920d788` used the compiler sources at
+`43e6ee7e9`. Its warning count matched the earlier release build.
+The reduced RBV regression passed Chromium with `BRIEV_HIR_EMIT=0`
+and `BRIEV_HIR_EMIT=1`. LLVM rejected a deliberately mixed-width
+comparison with the expected i32/i64 diagnostic.
+
+AssemBLOCK `ecd96d1` was restored from Git and compared with the
+saved application sources. The only controller change restored direct
+Boolean equality. The build finished frontend work in 349.46 seconds
+and the interval labeled allocation in 333.39 seconds. The latter
+includes the second resource walk. Both walks reported 1,341 roots
+with retained entries, of which 95 reached the cap. Each reported
+551,339 retained and 286,189 repeated contexts. These counts establish
+repeated work. Normalization, stage plugin opportunities, slice
+narrowing and allocation ID stamping between the calls require an
+independent equivalence test before any result is shared.
+
+The checked HIR and 2,030-root ownership solve completed. The ownership
+report showed 92.79 seconds solving and 63.17 seconds planning,
+summed across workers. The subsequent backend analysis grew to
+22.18 GiB peak resident memory with 26.23 GiB of swap at termination.
+The run was stopped at 19m 27s with no HTML output. The four application
+interactions remain unverified and #335 remains open. The next profile
+must identify the phase between the ownership report and the backend
+analysis summary. Launch the compiler under a debugger or add phase
+markers around overwrite planning, release insertion, allocation
+lifetime and fact construction. Compare stack or milestone evidence
+with RSS and swap samples. The growth alone does not identify a pass.
+
+The most direct resource experiment is demand-driven analysis. The
+concurrency gate can decide whether it has a pair before computing
+full effects. The thread gate already computes placement before
+checking dispatch. Invoke the resource supplier only on paths that
+consume it. Exercise real pair and worker diagnostics with full
+regions and use a failing supplier to prove the no-demand path does
+not call it. Record actual demand on AssemBLOCK before projecting a
+gain. A clean runtime baseline was started in a detached worktree
+after stopping the application build. Candidate timing remains pending.
+
+All four ignored guarded-binding controls reproduced on the saved debug
+compiler. The current release check separately accepted conditional
+revival of a consumed outer binding and rejected consumption of an
+independent shadow. The baseline accepts a single precondition and
+the balanced array-literal control. It rejects both asymmetric
+spellings.
+
+Kintsugi returned HTTP 503. Agnes 3.0 Flash and GLM 4.7 Flash
+returned profiling and resource-demand proposals. DeepSeek V4.1 Flash
+returned parser and checker diffs through OpenCode Go after some
+Caduceus calls exhausted their output budgets. The binding proposal
+keeps name-keyed facts and does not carry declaration IDs into storage.
+The parser proposal leaves one-sided postconditions outside existing
+proof admission. These are review inputs. No compiler diff from this
+run was integrated. Evidence and proposal review are in the local
+`briev-native-batch.HduO3K` cache.
