@@ -35,6 +35,12 @@ println!(double(21));
 
 The first bracket states the caller's obligation. The second states the promised result for a successful call. Within the postcondition, `term` names the returned value. Inside the body, `term x + x;` produces that value. Substituting 21 for `x` lets you check both sides of the equality by hand.
 
+## When you need only one side
+
+A `defn` can omit both clauses. A single `[room > 0]` on `fit` would require positive room. The target grammar also allows `[room > 0]]` for that requirement and `[[term <= room]` for just the result bound. Ordinary functions in the December 26 baseline reject the asymmetric spellings. Use `[true][term <= room]` for that result bound with this compiler.
+
+The [staged reflection design](../docs/architecture/semantic-transparency.md) also lets a library promise `[[!::Allocates]` or a caller require `check !fit::Allocates;`. These ask about the selected implementation. The logical allocation effect is a separate question.
+
 ## What changes for a node?
 
 A caller chooses the arguments to a function. The reactor evaluates node guards against the current state. The dock's first arrival can finish at four while the overall goal remains ten. To reason about progress, track the distance `capacity - loaded`. Every positive delivery that fits reduces that distance without passing zero.

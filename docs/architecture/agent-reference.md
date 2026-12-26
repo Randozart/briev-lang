@@ -192,8 +192,8 @@ resolved against the value's representation rather than its declared members.
 
 ## 2. Contracts
 
-1. **`defn` needs no contract** — straight-line translation is inherently
-   provable. Add contracts only for the optimization leverage they unlock.
+1. **`defn` contracts are optional.** Declare caller requirements and
+   implementation guarantees. Redundant facts grant no optimization rights.
 2. **`txn` needs at least one contract side** — `[pre][post]`, `[pre]]`, or
    `[[post]`. Convergence must be provable.
 3. **Intrinsics have no body** — `Sqrt#(x)` is never declared in source; the
@@ -201,7 +201,10 @@ resolved against the value's representation rather than its declared members.
 4. **`[true][true]` is rejected** — use `[[post]` or `[pre]]` sugar.
 5. **`[[post]` = `[true][post]`** (postcondition-only);
    **`[pre]]` = `[pre][true]`** (precondition-only).
-6. **Single-bracket `[expr]` is ambiguous** — parser rejects it.
+6. **`[expr]` is precondition-only.** Preserve omitted-side provenance.
+   Ordinary `defn` rejected both asymmetric forms in the December 26 probe.
+   Use `[true][post]` there until parser support agrees with the SPEC.
+   See [semantic transparency](semantic-transparency.md) for staged checks.
 7. **`[true][term == true || term == false]` is a useless tautology** — write a
    contract that constrains behavior.
 8. **Never weaken contracts** — never change `[product > 0]` to `[true]`.

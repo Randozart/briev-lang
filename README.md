@@ -145,7 +145,7 @@ Use a typed assignment such as `count = count + 1;` for a counter, or
 If a foreign buffer explicitly specifies a one-byte field at offset four,
 `Store#(buffer + 4, value, 1);` and `Load#(buffer + 4, 1)` express that
 address and width. A measured speed difference between equivalent typed
-and raw code is a compiler optimization lead. [Storage rules](spec/SPEC.md#21-types-have-no-canonical-layout)
+and raw code is a compiler optimization lead. [Storage rules](spec/SPEC.md#21-types-have-no-canonical-layout) · [Semantic transparency and staged guarantees](docs/architecture/semantic-transparency.md)
 
 ## Ecosystem
 
