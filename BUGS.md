@@ -1,3 +1,43 @@
+## 2026-12-26 — Range-fact narrowing miscompiles a value loaded from memory (open)
+
+Native (LLVM) codegen reads a `Load#` result as non-negative for range
+narrowing: a value stored as `-1` and loaded back is treated as `0`, the
+`when value < 0` guard is elided, and `println!(value)` prints `0`. Found
+while verifying the blood-adoption full gate: `measurement_primitives`
+(`tests/fixtures/load/auxv_gate.bv`) SIGILLs (`ud2` at the `unwrap_err`
+trap) because `auxv_value`'s `value < 0` → `Err(-34)` branch is elided and
+the call returns `Ok(-1)` instead. Present at `b29697ba7` (pre-P1) —
+introduced during the PE-5 range-fact series (`b482560eb..b29697ba7`); the
+`frontend_timings` pin failure from the same series (`range-guards` timing
+field) is fixed alongside this record.
+
+Minimal control (native build, debug or release):
+
+```briev
+let done: Bool = false;
+node main [!done][done] {
+    let storage: Int = Malloc#(8) as Int;
+    Store#(storage, -1, 8);
+    let value: Int = 0;
+    foreach index in 0..2 {
+        value = Load#(storage + index * 8, 8);
+        when index == 1 {
+            when value < 0 { println!("neg"); };
+            when value >= 0 { println!("nonneg"); };
+            println!(value);
+        };
+    };
+    Free#(storage as Ptr);
+    done = true;
+    endprogram;
+};
+```
+
+Observed: prints `nonneg` then `0` (the `value < 0` arm is gone, the value
+is narrowed to 0; it should print `neg` then `-1`). The reference
+interpreter prints `neg` / `-1`. Guard against the root (the Load# result
+range assumption or the narrowing consumer) — do not patch the fixture.
+
 ## 2026-12-26 — Loop-obligation proofs miss early `term` returns (open)
 
 `--verify-bodies` can report a `foreach` body carrying an `[invariant]` as

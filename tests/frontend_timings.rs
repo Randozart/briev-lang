@@ -265,6 +265,7 @@ fn check_codegen_report(off: &str, on: &str) {
             "escapes",
             "releases",
             "facts",
+            "range-guards",
             "loop-descriptors",
             "destinations",
             "parallel",
