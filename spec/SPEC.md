@@ -5159,6 +5159,19 @@ $txn scale(x: Int) [x < 16][x >= 16] {
 };
 ```
 
+> **2026-12-26 (blood-adoption P2).** The iteration bound is the named
+> constant `COMPTIME_TXN_MAX_ITER` (1000 body iterations) in
+> `src/macros/eval.rs`, and the compile error it names states the remedy:
+> make the postcondition reachable, drop the `'$'` for a runtime
+> `defn`/`txn`, or raise the cap only for formulas known to need it. The
+> comptime instruction budget is the `--macro-budget N` CLI option: `0`
+> (the native CLI default) is unlimited, and an exhausted budget fails the
+> build with `instruction budget exceeded (limit N)` naming the offending
+> intrinsic. The browser kernel builds with `BROWSER_KERNEL_MACRO_BUDGET`
+> (256) as a guardrail — it rejects user stage macros outright, so the
+> value bounds a runaway, not headroom (measured 2026-12-26: the heaviest
+> in-tree comptime fixture consumes fewer than 100 instructions).
+
 ### 18.5 Quotation
 
 Quotation and interpolation operate on AST values during compile time. They must preserve hygiene unless an explicit compiler capability requests generated names.

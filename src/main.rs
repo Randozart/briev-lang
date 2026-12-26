@@ -1533,7 +1533,9 @@ fn run_bounty(args: &[String]) -> Result<(), String> {
         allow_run: false,
         allow_sys_query: false,
         allow_net: false,
-        macro_budget: 256,
+        // 2026-12-26 (blood-adoption P2): named guardrail — see
+        // BROWSER_KERNEL_MACRO_BUDGET (src/macros/eval.rs).
+        macro_budget: briev_compiler::macros::eval::BROWSER_KERNEL_MACRO_BUDGET,
         dump_vfs: false,
         update_lockfile: false,
         dump_traces: false,

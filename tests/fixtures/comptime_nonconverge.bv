@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// 2026-12-26 (blood-adoption P2): a `$txn` whose postcondition never becomes
+// true. Invoked from a `$(...)` stage block, the convergence loop must hit
+// COMPTIME_TXN_MAX_ITER and fail the build with the named diagnostic:
+// "postcondition never became true after 1000 iterations".
+import "std/meta.bv";
+
+$txn stuck(x: Int) [true][false] {
+    x = x + 1;
+};
+
+$(Typed) {
+    let v: Int = stuck(0);
+};
+
+node entry [beginprogram][true] {
+    endprogram;
+};

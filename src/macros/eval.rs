@@ -8,6 +8,27 @@
 //
 // Max 2 levels per function. Flat dispatch: one arm per intrinsic name.
 
+// 2026-12-26 (blood-adoption P2): comptime budget constants. `--macro-budget`
+// already existed (0 = unlimited, the native CLI default); the browser kernel
+// pins BROWSER_KERNEL_MACRO_BUDGET as a guardrail (it rejects user stage
+// macros — this is defense in depth, not headroom). Measured 2026-12-26:
+// the heaviest comptime fixture in the tree (comptime_build_inputs.bv, the
+// only $defn/$txn user) consumes < 100 intrinsics under the default flow,
+// so no in-tree work comes close to any reasonable default; the native
+// CLI therefore keeps 0 = unlimited (a default-on cap would starve future
+// heavier comptime work — the "maximum efficient default" rule decides it).
+/// 2026-12-26 (blood-adoption P2): convergence cap for the `$txn` loop.
+/// A `$txn` loops pre → body → post until the postcondition is truthy; the
+/// cap is what makes a non-converging formula a named diagnostic instead of
+/// a pinned compiler. The cap counts body iterations, not instructions.
+pub const COMPTIME_TXN_MAX_ITER: usize = 1000;
+/// 2026-12-26 (blood-adoption P2): the browser kernel's compile-time
+/// instruction budget. Guardrail value: the kernel rejects user stage
+/// macros outright (its sandbox is deny-all), so 256 exists only to bound a
+/// runaway in the unlikely case one slips through. Measured floor: the
+/// heaviest in-tree comptime fixture consumes < 100 instructions.
+pub const BROWSER_KERNEL_MACRO_BUDGET: u64 = 256;
+
 use super::actions::{
     Position, collect_toplevel_indices, delete_selection, insert_after_each, insert_before_each,
     insert_items, rename_selection, replace_selection, set_metadata,
@@ -309,10 +330,9 @@ fn execute_txn_at_compile_time(
         let arg_val = eval_nav_chain(arg_expr, program, universe, stage, scope, sandbox, pm)?;
         fn_scope.insert(param_name.clone(), arg_val);
     }
-    let max_iter = 1000;
     let mut term_val = NavValue::Void;
     let mut term_hit = false;
-    for _iter in 0..max_iter {
+    for _iter in 0..COMPTIME_TXN_MAX_ITER {
         let pre_result = eval_nav_chain(
             &txn.contract.pre_condition,
             program,
@@ -354,10 +374,18 @@ fn execute_txn_at_compile_time(
             };
         }
     }
-    Err(format!(
-        "{}: exceeded max iterations ({}) without convergence",
-        txn.name, max_iter
-    ))
+    Err(convergence_cap_error(&txn.name))
+}
+
+/// 2026-12-26 (blood-adoption P2): the named diagnostic for a `$txn` that ran
+/// out of convergence iterations. House style: state what is wrong and give
+/// the concrete fix — the formula does not converge, or the `:=` spelling
+/// was the wrong tool for a runtime quantity.
+fn convergence_cap_error(name: &str) -> String {
+    format!(
+        "'$txn' '{}': postcondition never became true after {} iterations — the formula does not converge. Make the postcondition reachable (fix the derivation), or drop the '$' and use a runtime defn/txn. Raise the cap only for formulas known to need it (COMPTIME_TXN_MAX_ITER, src/macros/eval.rs).",
+        name, COMPTIME_TXN_MAX_ITER
+    )
 }
 
 /// Execute a compile-time function ($defn or $txn) with the given arguments.
@@ -432,10 +460,9 @@ fn eval_compile_time_fn(
                 }
                 fn_scope.insert(rest_name, NavValue::List(rest));
             }
-            let max_iter = 1000;
             let mut term_val = NavValue::Void;
             let mut term_hit = false;
-            for _iter in 0..max_iter {
+            for _iter in 0..COMPTIME_TXN_MAX_ITER {
                 // Evaluate precondition — if false, converged
                 let pre_result = eval_nav_chain(
                     &t.contract.pre_condition,
@@ -494,10 +521,7 @@ fn eval_compile_time_fn(
                 }
                 // Postcondition not met — continue loop
             }
-            Err(format!(
-                "{}: exceeded max iterations ({}) without convergence",
-                t.name, max_iter
-            ))
+            Err(convergence_cap_error(&t.name))
         }
     }
 }
@@ -4525,8 +4549,10 @@ mod tests {
 
     #[test]
     fn txn_exceeds_max_iterations_without_convergence() {
-        // Precondition always true, postcondition never met → timeout. The
+        // Precondition always true, postcondition never met → cap. The
         // body does NOT mutate x (no overflow — it just never converges).
+        // 2026-12-26 (blood-adoption P2): the diagnostic now names the
+        // remedy and the cap's home; this is what the pin asserts.
         let txn = Transaction {
             contract: Contract::new(Expr::Bool(true), Expr::Bool(false)),
             body: vec![Statement::Expression(Expr::Decimal(1))],
@@ -4545,7 +4571,14 @@ mod tests {
             &mut None,
         )
         .unwrap_err();
-        assert!(err.contains("max iterations"), "timeout message: {err}");
+        assert!(
+            err.contains("postcondition never became true after 1000 iterations"),
+            "cap message names the count: {err}"
+        );
+        assert!(
+            err.contains("COMPTIME_TXN_MAX_ITER"),
+            "cap message names the cap and its home: {err}"
+        );
     }
 
     #[test]
