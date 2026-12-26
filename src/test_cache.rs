@@ -10,7 +10,16 @@ use std::process::Command;
 
 pub const REQUEST: &str = "BRIEVC_TEST_DEPENDENCIES";
 const INPUTS: &str = ".test-inputs.json";
-const STAMP: &str = ".test-fingerprint";
+pub const STAMP: &str = ".test-fingerprint";
+/// 2026-12-26 (blood-adoption P3): the key's domain version. The fingerprint
+/// algorithm is a domain of its own; a structural change to key construction
+/// (new input classes, new ordering) bumps this to `v2` so pre-bump stamps
+/// cannot hit under post-bump semantics. The compiler digest is already
+/// embedded in the key, so compiler-image changes invalidate stamps on
+/// their own — this tag covers *this file's* logic changing while the
+/// shipped compiler image does not. The LLVM smoke variant adds its own
+/// variant tag on top of the native base (`llvm()` below).
+const KEY_VERSION: &[u8] = b"test-fingerprint-v1";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Inputs {
@@ -345,6 +354,7 @@ impl<'a> Cache<'a> {
             return None;
         }
         let mut key = blake3::Hasher::new();
+        key.update(KEY_VERSION);
         key.update(compiler.as_bytes());
         let env = effective_build_env(cmd);
         let args: Vec<_> = cmd.get_args().collect();
@@ -522,6 +532,28 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
+    /// 2026-12-26 (blood-adoption P3): the LLVM smoke variant keys on top
+    /// of the native base (which is tagged with KEY_VERSION). Two variant
+    /// keys built from identical inputs must never collide — a collision
+    /// would let a smoke gate serve an executable stamp or vice versa.
+    #[test]
+    fn variant_keys_never_collide() {
+        let dir = tempfile::tempdir().expect("create variant-key fixture directory");
+        let root = fs::canonicalize(dir.path()).expect("resolve absolute root");
+        let compiler = root.join("compiler");
+        let source = root.join("fixture.bv");
+        fs::write(&compiler, b"compiler").expect("write fake compiler");
+        fs::write(&source, b"source").expect("write source input");
+        let cmd = std::process::Command::new(&compiler);
+        let native = Cache::new(&cmd, &root, &source).expect("build native key");
+        let llvm = Cache::llvm(&cmd, &root, &source).expect("build llvm key");
+        assert_ne!(
+            native.key.finalize(),
+            llvm.key.finalize(),
+            "the llvm variant tag must keep the smoke key distinct from the native key"
+        );
+    }
+
     #[test]
     fn rejects_changed_command_cwd() {
         let dir = tempfile::tempdir().expect("create temporary command directory");

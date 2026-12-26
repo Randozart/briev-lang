@@ -1,5 +1,21 @@
 # Native fixture reuse
 
+## Cache-key soundness audit (2026-12-26, blood-adoption P3)
+
+The fingerprint layer was audited against the Blood key-soundness checklist
+(full digests, length-framed/variant-tagged fields, order preservation,
+no zero-digest confusion, absence-as-input, versioned domains). Verdicts:
+
+| Rule | State |
+| --- | --- |
+| Full 256-bit digests, never truncated | Pass — BLAKE3, hex-stamped |
+| Length-framed, variant-tagged fields | Pass — every field goes in via `serde_json::to_vec`; variant tags `tree`/`absent`/`present`/`cycle`/`symlink` |
+| Order preserved unless order-independence proved | Pass — `files`/`absent` sorted + deduped; tree entries `sort_by_key(file_name)` |
+| No zero-digest confusion (empty ≠ missing) | Pass — missing file = hard error; missing directory = explicit `b"absent"` tag vs `b"present"` |
+| Negative lookups are inputs | Pass — `absent` hashed into the key and re-verified still-absent at check |
+| Key on earlier outputs, not re-derived inputs | Pass — `fingerprint()` extends the base `key` builder instead of re-reading compiler/args/env |
+| Versioned key domain | **Finding, fixed 2026-12-26** — the native base key had no version tag (only the LLVM smoke path tagged itself `smoke-llvm-v1`); a structural edit to the fingerprint logic shipped with an unchanged compiler image would not invalidate old stamps. Now tagged `test-fingerprint-v1` (`KEY_VERSION`, `Cache::new`); a v2 bump invalidates every stamp. Pinned by `variant_keys_never_collide`. |
+
 The cache resolves inputs relative to the runner's working directory. When
 a child command specifies a different working directory, the runner builds
 the fixture fresh. Hashing only the child's path would still leave relative

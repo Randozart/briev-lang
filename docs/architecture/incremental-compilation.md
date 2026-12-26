@@ -10,6 +10,32 @@ Proposed is session-scoped incremental typed HIR with complete dependency eviden
 
 Each reusable node records its compiler and toolchain identity, source bytes, resolved import graph and every missing search candidate, options, target and layout metadata, configuration, plugins, macros, compile-time reads, environment, working directory and external inputs. Body nodes depend on local syntax and final resolved interfaces. Interface facts include exported types, signatures, aliases, lifetimes, contracts, layout constraints, macros and compile-time effects. Proof obligations depend on their premises and proof checker identity. Missing, corrupt, partial or ambiguous evidence forces a full rebuild. Reuse never crosses a late AST mutation and never imposes a canonical layout.
 
+## Cache-key soundness invariants (2026-12-26)
+
+Normative for any implementation of the proposed design, adopted from the
+Blood adoption audit (docs/plans/2026-12-26-blood-adoption-plan.md P3).
+Three rules, each with its provenance in the landed test-cache layer:
+
+- **Absence is input.** Every missing-candidate lookup enters the key, not
+  just the hits. The landed layer already does this: `.test-inputs.json`
+  records `absent` alongside `files`, and a hit is refused when any
+  recorded absence has since appeared (`src/test_cache.rs`).
+- **Key on earlier outputs, never re-derived inputs.** A downstream
+  reusable node's key carries the upstream node's *output digest* (a
+  recorded fact), never a re-read of the upstream inputs. Re-deriving
+  inputs re-opens the whole upstream closure on every reuse and makes
+  "did the upstream change" a two-sided question with no single record.
+- **Evidence is data, never permission.** A cache entry ships with its
+  own evidence record (key + outputs + peer digests); a hit without
+  complete, current evidence is not served. The landed layer's analogue
+  is the `.test-fingerprint` stamp published only after a successful
+  build, re-validated against live inputs on every check.
+
+The domain-versioning rule from the same audit applies: the key's
+construction is a versioned domain (`test-fingerprint-v1` in the landed
+layer), and any structural change to key construction bumps the version
+so pre-bump stamps cannot hit under post-bump semantics.
+
 ## Specific invalidation
 
 - A body edit rebuilds that body and its proof obligations then revalidates dependent checks.
