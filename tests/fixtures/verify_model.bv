@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// 2026-12-26 (blood-adoption P5): std/verify.bv fixture. Two Int-encoded
+// models driven from test blocks:
+//
+//   ring4 — a 4-state ring (one action: s -> (s+1) % 4), invariant check(s)
+//           holds except at state 3 (failure id 7): the BFS must find the
+//           shortest witness [0, 0, 0], prove the safe ring, and report
+//           Bounded (never Proved) when the state cap stops it early.
+//   switch — a 3-state model with two actions and a branch: proves the
+//           witness is SHORTEST in action count (BFS order, not DFS luck).
+import "std/option.bv";
+import "std/verify.bv";
+
+// ring_step — the single legal action advances the ring: 0->1->2->3->0.
+defn ring_step(s: Int, a: Int) -> Option<Int> {
+    term Option.Some((s + 1) % 4);
+};
+
+// ring_check — failure id 7 at state 3, else 0 (holds).
+defn ring_check(s: Int) -> Int {
+    when s == 3 {
+        term 7;
+    };
+    term 0;
+};
+
+// switch_step — two actions from state 0: a=0 -> 1, a=1 -> 2; from 1: a=0
+// -> 2; from 2: no legal action. The only path to the violation at state 2
+// from a=1 is ONE action (shortest), even though a=0 then a=0 also reaches
+// it in two.
+defn switch_step(s: Int, a: Int) -> Option<Int> {
+    when s == 0 && a == 0 {
+        term Option.Some(1);
+    };
+    when s == 0 && a == 1 {
+        term Option.Some(2);
+    };
+    when s == 1 && a == 0 {
+        term Option.Some(2);
+    };
+    term Option.None;
+};
+
+// switch_check — the invariant breaks at state 2 (failure id 4).
+defn switch_check(s: Int) -> Int {
+    when s == 2 {
+        term 4;
+    };
+    term 0;
+};
+
+// assert_verdict_is — small test helper: `expect` accepts Bool only, so
+// verdict comparisons live in defn.
+defn is_violated(v: VerifyVerdict, fail: Int, steps: Int) -> Bool {
+    term match v {
+        Violated(id, path) => id == fail && path.Count#() == steps,
+        _ => false,
+    };
+};
+
+test ring_violation { expect is_violated(verify_explore(4, 1, [0], ring_step, ring_check, 16), 7, 3); };
+test ring_path_is_breadth_first {
+    let v: VerifyVerdict = verify_explore(4, 1, [0], ring_step, ring_check, 16);
+    expect match v {
+        Violated(_, path) => path[0] == 0 && path[1] == 0 && path[2] == 0,
+        _ => false,
+    };
+};
+test switch_witness_is_shortest { expect is_violated(verify_explore(3, 2, [0], switch_step, switch_check, 16), 4, 1); };
+test safe_model_is_proved {
+    // A model whose check always holds: 4-state ring, 1 action, all reachable.
+    let v: VerifyVerdict = verify_explore(4, 1, [0], ring_step, always_ok, 16);
+    expect match v { Proved(4, 4, 3) => true, _ => false };
+};
+test capped_walk_is_bounded_never_proved {
+    // max_states 2 stops the ring before the reachable set is covered:
+    // Bounded(states, edges, depth) — never Proved.
+    let v: VerifyVerdict = verify_explore(4, 1, [0], ring_step, always_ok, 2);
+    expect match v { Bounded(2, _, 1) => true, _ => false };
+};
+test broken_init_is_violated_with_empty_path {
+    // The start state already breaks the invariant: witness path is empty.
+    let v: VerifyVerdict = verify_explore(4, 1, [3], ring_step, ring_check, 16);
+    expect match v { Violated(7, path) => path.Count#() == 0, _ => false };
+};
+test unusable_models_are_unknown {
+    expect match verify_explore(4, 1, [], ring_step, always_ok, 16) { Unknown(r) => r == 0, _ => false };
+    expect match verify_explore(0, 1, [0], ring_step, always_ok, 16) { Unknown(r) => r == 1, _ => false };
+    expect match verify_explore(4, 1, [9], ring_step, always_ok, 16) { Unknown(r) => r == 2, _ => false };
+};
+
+// always_ok — an invariant that holds in every state.
+defn always_ok(s: Int) -> Int {
+    term 0;
+};
+
+node entry [beginprogram][true] {
+    endprogram;
+};

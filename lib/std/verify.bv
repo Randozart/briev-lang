@@ -1,0 +1,250 @@
+//===----------------------------------------------------------------------===//
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//===----------------------------------------------------------------------===//
+// verify - bounded model checking for finite Int-encoded state machines.
+//
+// 2026-12-26 (blood-adoption P5): the honest verdict lattice of Blood's
+// `pkg/verify` model family, as a Briev stdlib module. A model is DATA:
+// states and actions are Int codes, and `step` / `check` are ordinary
+// functions - no traits, no vtables, nothing the compiler must know about.
+//
+//   * states    0 .. n_states - 1
+//   * actions   0 .. n_actions - 1
+//   * init      the starting state codes (List<Int>)
+//   * step(state, action) -> Option<Int>: Some(next) when the action is
+//               legal in `state`, None otherwise
+//   * check(state) -> Int: 0 when the invariant holds, else a failure id
+//
+// THE VERDICT IS DATA AND HONEST - a walk that stops early is NEVER a proof:
+//   Proved(states, edges, depth)   every reachable state was visited and every
+//                                  legal edge out of it checked; `check` held
+//                                  everywhere (the whole reachable set)
+//   Bounded(states, edges, depth)  max_states was hit before the reachable
+//                                  set was covered - evidence, not a proof
+//   Violated(fail, steps)          `check` returned `fail` at a reachable
+//                                  state; `steps` is the SHORTEST action
+//                                  sequence from an init state (BFS order)
+//   Unknown(reason)                the model was unusable: 0 = empty init,
+//                                  1 = non-positive bound, 2 = init state out
+//                                  of range
+//
+// Reachability is breadth-first, so a witness is shortest in ACTION COUNT
+// (not in cost - this is an unweighted model). The caller runs it from any
+// test block or defn:
+//
+//   let v: VerifyVerdict = verify_explore(4, 2, [0], step_fn, check_fn, 16);
+//   expect match v { Proved(_, _, _) => true, _ => false };
+//
+// Undo: delete this file; nothing imports it yet.
+
+import "std/option.bv";
+
+enum VerifyVerdict {
+    Proved(Int, Int, Int),
+    Bounded(Int, Int, Int),
+    Violated(Int, List<Int>),
+    Unknown(Int),
+};
+
+// verify_contains - linear membership in the visited set (the state spaces
+// this library walks are the small finite models a test can enumerate).
+defn verify_contains(xs: List<Int>, x: Int) -> Bool {
+    foreach v in xs {
+        when v == x {
+            term true;
+        };
+    };
+    term false;
+};
+
+// verify_max_depth - the deepest visited state; 0 for an empty frontier.
+defn verify_max_depth(depth: List<Int>) -> Int {
+    let best: Int = 0;
+    foreach v in depth {
+        when v > best {
+            best = v;
+        };
+    };
+    term best;
+};
+
+// verify_path - the shortest action sequence from an init state to the
+// violated state at visited index `at`. Walks the BFS parent chain back to
+// the root (parent -1) and reverses the collected actions.
+defn verify_path(parent: List<Int>, action: List<Int>, at: Int) -> List<Int> {
+    let rev: List<Int> = [];
+    let i: Int = at;
+    foreach k in 0..(at + 1) {
+        when i >= 0 {
+            let pi: Int = parent[i];
+            when pi >= 0 {
+                rev <- action[i];
+                i = pi;
+            };
+        };
+    };
+    let path: List<Int> = [];
+    let n: Int = rev.Count#();
+    foreach k in 0..n {
+        path <- rev[n - 1 - k];
+    };
+    term path;
+};
+
+// verify_decide - fold the BFS counters into the verdict lattice. `found >= 0`
+// (a violated state) wins over `truncated == 1` (cap hit): a failure that was
+// actually reached is reported even when the cap stopped the walk around it.
+defn verify_decide(
+    found: Int,
+    failed_id: Int,
+    truncated: Int,
+    edges: Int,
+    visited: List<Int>,
+    parent: List<Int>,
+    action: List<Int>,
+    depth: List<Int>
+) -> VerifyVerdict {
+    let states: Int = visited.Count#();
+    let maxd: Int = verify_max_depth(depth);
+    when found >= 0 {
+        term VerifyVerdict.Violated(failed_id, verify_path(parent, action, found));
+    };
+    when truncated == 1 {
+        term VerifyVerdict.Bounded(states, edges, maxd);
+    };
+    term VerifyVerdict.Proved(states, edges, maxd);
+};
+
+// verify_bfs - the breadth-first walk. `visited`/`parent`/`action`/`depth`
+// are parallel arrays in discovery order; `qi` is the queue read head; and
+// `found` / `truncated` latch the two stops. The loop advances `qi` one
+// visited state per pass until the queue drains, a violated state is found,
+// or the state cap truncates the frontier.
+txn verify_bfs(
+    n_actions: Int,
+    step: (Int, Int) -> Option<Int>,
+    check: (Int) -> Int,
+    max_states: Int,
+    visited: List<Int>,
+    parent: List<Int>,
+    action: List<Int>,
+    depth: List<Int>,
+    qi: Int,
+    found: Int,
+    failed_id: Int,
+    truncated: Int,
+    edges: Int
+) [qi < visited.Count#() && found < 0 && truncated == 0]
+  [qi >= visited.Count#() || found >= 0 || truncated == 1]
+  -> VerifyVerdict
+{
+    let u: Int = visited[qi];
+    let du: Int = depth[qi];
+    foreach a in 0..n_actions {
+        when found < 0 && truncated == 0 {
+            let nxt: Option<Int> = step(u, a);
+            match nxt {
+                Some(v) => {
+                    edges += 1;
+                    let bad: Int = check(v);
+                    when bad != 0 {
+                        visited <- v;
+                        parent <- qi;
+                        action <- a;
+                        depth <- du + 1;
+                        found = visited.Count#() - 1;
+                        failed_id = bad;
+                    };
+                    when bad == 0 && found < 0 {
+                        when !verify_contains(visited, v) {
+                            when visited.Count#() < max_states {
+                                visited <- v;
+                                parent <- qi;
+                                action <- a;
+                                depth <- du + 1;
+                            };
+                        };
+                    };
+                    when bad == 0 && found < 0 && !verify_contains(visited, v) && visited.Count#() >= max_states {
+                        truncated = 1;
+                    };
+                },
+                None => {},
+            };
+        };
+    };
+    qi += 1;
+    term verify_decide(found, failed_id, truncated, edges, visited, parent, action, depth);
+};
+
+// verify_explore - check `check` in every reachable state of the model.
+// Bounds: n_states > 0, n_actions > 0, max_states > 0, every init code in
+// range. Init states are checked too (a model whose start already breaks
+// its invariant is Violated with an empty witness).
+defn verify_explore(
+    n_states: Int,
+    n_actions: Int,
+    init: List<Int>,
+    step: (Int, Int) -> Option<Int>,
+    check: (Int) -> Int,
+    max_states: Int
+) -> VerifyVerdict {
+    when n_states <= 0 || n_actions <= 0 || max_states <= 0 {
+        term VerifyVerdict.Unknown(1);
+    };
+    when init.Count#() == 0 {
+        term VerifyVerdict.Unknown(0);
+    };
+    foreach k in 0..init.Count#() {
+        when init[k] < 0 || init[k] >= n_states {
+            term VerifyVerdict.Unknown(2);
+        };
+    };
+    let visited: List<Int> = [];
+    let parent: List<Int> = [];
+    let action: List<Int> = [];
+    let depth: List<Int> = [];
+    let found: Int = -1;
+    let failed_id: Int = 0;
+    let truncated: Int = 0;
+    foreach k in 0..init.Count#() {
+        let s: Int = init[k];
+        when !verify_contains(visited, s) && found < 0 && truncated == 0 {
+            when visited.Count#() < max_states {
+                visited <- s;
+                parent <- -1;
+                action <- -1;
+                depth <- 0;
+                let bad: Int = check(s);
+                when bad != 0 {
+                    found = visited.Count#() - 1;
+                    failed_id = bad;
+                };
+            };
+        };
+        when !verify_contains(visited, s) && found < 0 && visited.Count#() >= max_states {
+            truncated = 1;
+        };
+    };
+    when found >= 0 {
+        term VerifyVerdict.Violated(failed_id, verify_path(parent, action, found));
+    };
+    when truncated == 1 {
+        term VerifyVerdict.Bounded(visited.Count#(), 0, 0);
+    };
+    term verify_bfs(
+        n_actions,
+        step,
+        check,
+        max_states,
+        visited,
+        parent,
+        action,
+        depth,
+        0,
+        found,
+        failed_id,
+        0,
+        0
+    );
+};

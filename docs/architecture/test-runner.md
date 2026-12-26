@@ -33,3 +33,30 @@ Directory links in resource trees contribute their link destination as
 well as the files reached through them. Retargeting a directory link to a
 second copy with identical bytes invalidates reuse. The traversal still
 stops when it encounters a directory already on its current path.
+
+## §8.11 test-block tooling (2026-12-26, blood-adoption P4 + P5)
+
+- **Seeded property blocks** `test domain (seed: Int) { … };` bind `tape`
+  (`tape.Pick#(n)` in `0..n`, `tape.Span#(lo, hi)` in `lo..=hi`,
+  `interpreter/intrinsics.rs`) — deterministic SplitMix64 from `--seed N`
+  mixed with the block label (`test_engine.rs::block_seed`). The tape state
+  is `TapeState` on `VirtualHeap`; `tape` is a typechecker binding only in
+  seeded blocks.
+- **Shrink + replay token**: a failed seeded block shrinks each draw (lower
+  extreme, then binary search) while the SAME `expect` expression still
+  fails, within `SHRINK_STEP_BUDGET = 256` re-runs. The failure prints a
+  `b1v_…` token (hex JSON v1: label, seed, failed `expect` text, draws).
+  `--replay TOKEN` must reproduce the same `expect` failure or it fails
+  with the fix named; `--regress FILE` runs every token in a file (blank
+  and `#` lines skipped) and fails if any no longer reproduces; an empty
+  file is a failure (no vacuous green).
+- **`std/verify.bv`**: bounded model checking for finite Int-encoded state
+  machines (`verify_explore` → `VerifyVerdict` lattice `Proved`/`Bounded`/
+  `Violated(fail, shortest steps)`/`Unknown`). Driven from ordinary test
+  blocks — `--domain` selects, no extra CLI mode. Pinned by
+  `tests/fixtures/verify_model.bv` + `tests/verify_model.rs` (the harness
+  also mutates the invariant and requires the pin to fail).
+- **Interpreter parity**: a `defn` name used as a value resolves to a
+  callable closure (`interpreter/eval.rs::read_identifier` / `function_value`)
+  — the typechecker and LLVM backend already admit the defn-name bridge.
+  `txn` names stay non-values.

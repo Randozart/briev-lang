@@ -4848,6 +4848,21 @@ error directing to `Abs#`.
 > verified block's length. A hostile block claiming an absurd length is
 > rejected without dereferencing the claim.
 
+> **2026-12-26 (blood-adoption P5, `std/verify.bv`).** `std/verify.bv`
+> provides bounded model checking for finite Int-encoded state machines:
+> states `0..n_states-1`, actions `0..n_actions-1`, an `init` list, a
+> `step(state, action) -> Option<Int>`, and a `check(state) -> Int`
+> invariant (`0` holds, else a failure id). `verify_explore(n_states,
+> n_actions, init, step, check, max_states)` walks reachability
+> breadth-first and returns `VerifyVerdict` — the honest lattice: `Proved
+> (states, edges, depth)` (every reachable state visited and every legal
+> edge checked), `Bounded(states, edges, depth)` (`max_states` hit before
+> the reachable set was covered — evidence, never a proof), `Violated
+> (fail, steps)` (`steps` is the shortest action sequence from an init
+> state; empty at a broken init), or `Unknown(reason)` (`0` empty `init`,
+> `1` non-positive bound, `2` init out of range). It is driven from
+> ordinary `test` blocks (`--domain` selects); nothing new is emitted.
+
 ### 17.4 Primitive arithmetic and memory intrinsics (2026-12-05)
 
 The compiler owns a small set of operations that are one hardware instruction,

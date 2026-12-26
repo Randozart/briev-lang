@@ -92,7 +92,7 @@ pub(super) fn eval_expr_with_width(
         }),
 
         // ── References ──────────────────────────────────────────
-        Expr::Identifier(name) => read_binding(name, bindings),
+        Expr::Identifier(name) => read_identifier(name, bindings, functions),
 
         // ── Calls ───────────────────────────────────────────────
         Expr::Call(name, args, _) => {
@@ -962,7 +962,19 @@ fn eval_call(
                 }
                 eval_expr(body, heap, &mut local, functions)
             }
-            Some(v) => Ok(v.clone()),
+            Some(v) => {
+                // 2026-12-26 (blood-adoption P5): the synthesized defn-value
+                // closure calls the defn by name while its parameters are in
+                // scope; a parameter sharing the defn's name must not shadow
+                // the call (the typechecker resolves `name(...)` to the
+                // defn, so the runtime resolves it the same way).
+                if functions.contains_key(name) {
+                    if let Some(result) = call_user_fn(heap, bindings, functions, name, evaluated) {
+                        return result;
+                    }
+                }
+                Ok(v.clone())
+            }
             // 2026-08-06 (fix): a user-defined function (defn/txn) applies with
             // DYNAMIC scoping — its body reads the CALLER's state, so the local
             // env is seeded from the caller's bindings (not a captured
@@ -1303,6 +1315,57 @@ fn read_binding(name: &str, bindings: &HashMap<String, Value>) -> Result<Value, 
         });
     }
     Ok(value)
+}
+
+/// 2026-12-26 (blood-adoption P5): an identifier naming a top-level `defn`
+/// evaluates to a callable value — the closure ABI the typechecker and LLVM
+/// already give `f: T -> U` arguments (the defn-name bridge). A binding
+/// wins when the name is bound, so this only fires for an unbound
+/// identifier naming a registered defn. `txn` names stay undefined: a
+/// converging command is not a value. Undo: return `UndefinedVariable`
+/// here when the typechecker stops admitting defn-name values.
+fn read_identifier(
+    name: &str,
+    bindings: &HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    match read_binding(name, bindings) {
+        Ok(value) => Ok(value),
+        Err(err @ RuntimeError::UndefinedVariable { .. }) => {
+            let Some(def) = functions.get(name) else {
+                return Err(err);
+            };
+            if def.kind != crate::interpreter::FnKind::Defn {
+                return Err(err);
+            }
+            Ok(function_value(def, bindings))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// 2026-12-26 (blood-adoption P5): a registered `defn` as a callable value.
+/// The closure body calls the defn by name with the parameters as
+/// arguments, so application runs the ordinary call path (dynamic scope,
+/// declared float widths, `term` return). The capture set is the defn's
+/// `binding_deps` — the same dynamic-scope names `function_scope` copies at
+/// a direct call site.
+fn function_value(
+    def: &crate::interpreter::FunctionDef,
+    bindings: &HashMap<String, Value>,
+) -> Value {
+    let params = def.parameters.clone();
+    let args: Vec<Expr> = params.iter().map(|p| Expr::Identifier(p.clone())).collect();
+    let env: HashMap<String, Value> = def
+        .binding_deps
+        .iter()
+        .filter_map(|n| bindings.get(n).map(|v| (n.clone(), v.clone())))
+        .collect();
+    Value::Closure {
+        params: Arc::new(params),
+        body: Arc::new(Expr::Call(def.name.clone(), args, None)),
+        env: Arc::new(env),
+    }
 }
 
 /// Convert a binding to shared storage if it is not already shared, preserving
