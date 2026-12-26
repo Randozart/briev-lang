@@ -4,6 +4,8 @@ Briev is a general-purpose programming language built around state transitions a
 
 Native Briev can [match or beat C on some workloads](#benchmarks). When the compiler can determine how to schedule the work, it can turn reactive rules into a direct loop that LLVM can optimize. The [design philosophy](docs/philosophy.md#native-performance) explains how this works and where C still wins.
 
+The [compiler roadmap](docs/ROADMAP.md) tracks native correctness, HIR integration, language features, build times and runtime performance.
+
 Briev follows a principle of [progressive disclosure](docs/philosophy.md#progressive-disclosure-of-complexity). A script can be one line. When the order of events matters, you can say exactly when a step may run and what it should achieve.
 
 When I draw a flowchart, I usually know what has to be true to get from one box to the next. I wanted a way to put that knowledge in the program.

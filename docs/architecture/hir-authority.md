@@ -1,0 +1,99 @@
+# Where Briev establishes and checks compiler decisions
+
+This is the target architecture for the [compiler roadmap](../ROADMAP.md). The [execution plan](../plans/2026-12-26-195257-native-stability-hir-programme.md) sets the order for migrating existing paths. [SPEC §2.5](../../spec/SPEC.md#25-semantic-transparency-and-declarations-of-intent) defines the obligations visible to programmers.
+
+## Current boundary
+
+The parser and AST carry source spelling and spans. [Frontend expansion](../../src/hir/frontend.rs) covers early syntax stages. The checked programme builds semantic HIR from the final typed AST revision as described in [incremental compilation](incremental-compilation.md). An early projection cannot authorize transformations after a late rewrite. [HIR identities](../../src/hir/ids.rs) are allocated during lowering. Their numeric equality across compilations does not establish identity. The [fact layer](../../src/hir/fact_layer.rs) already models versions, domains, invalidation and consumers. Strengthen those boundaries before introducing new storage for facts.
+
+A successful parse or checked AST does not prove a generated comparison has compatible widths. Likewise, a valid LLVM module says nothing about whether it used the right shadowed binding. The two independent checks below address different failures.
+
+## Decision flow
+
+```mermaid
+flowchart TD
+    A[Source and syntax AST] --> B[Resolve imports, env and lexical bindings]
+    B --> C[Elaborate and lower final typed revision]
+    C --> D[Semantic HIR with identities and control flow]
+    D --> E[Effects, ownership, access regions and progress]
+    D --> F[Contracts, ranges and proof obligations]
+    E --> G[Validated facts and their dependencies]
+    F --> G
+    G --> H[Semantic reflection and interface summaries]
+    G --> I[Legal lowering choices]
+    I --> J[Target selection and value representations]
+    J --> K[Verify emitted values and physical requirements]
+    K --> L[Native, Wasm, accelerator and hardware artifacts]
+    G --> M[Diagnostics and explanations]
+    K --> M
+```
+
+Compilation stages may run repeatedly. Each result belongs to a specific revision and set of premises. A changed input triggers fresh evaluation of dependent decisions. No later physical result can justify the premise used to select that same result.
+
+## Ownership of decisions
+
+| Question | Authority | Consumer and failure behavior |
+|---|---|---|
+| Which declaration does this use reference? | Resolver and elaborator, projected as a declaration identity | Checker, interpreter, HIR and storage selection agree. Reject missing or out-of-scope uses |
+| Which value reaches this point? | HIR transfer on continuing control-flow edges | Recompute or discard stale ranges and initialization facts at joins |
+| Can the call retain, mutate, suspend or exit? | Transitive effect and ownership summary with explicit external assumptions | Reclamation, concurrency, reflection and lowering preserve all feasible effects |
+| Are the accesses independent? | Rooted, versioned regions with offset, stride, extent and access kind | Unknown overlap declines a rewrite. A required disjointness contract needs proof |
+| Does the guarantee hold here? | Proof result plus its preconditions, path and dependency set | Consumer checks applicability before removing work |
+| Which realizations are legal? | Frontend lowering decisions, constrained by ABI, metadata and strategies | Target machinery selects among legal implementations using target cost information |
+| How was this particular operand emitted? | Function-local emitted definition and representation | Reconcile operands at the boundary or diagnose an unsupported conversion |
+| Did the selected implementation satisfy its requirements? | Independent final verification and resource evidence | Reject broken hard obligations. Explanations report the actual decision and evidence |
+
+The HIR can contain unknown or conditional facts. A verified programme need not have answered every possible optimization question. Preserve the general path when optional evidence is incomplete. An unresolved semantic requirement, unsafe ownership ambiguity or mandatory resource guarantee cannot be bypassed this way.
+
+## Bindings and flow
+
+In the [guard example](../../spec/SPEC.md#112-when), the first assignment updates the existing integer. The later Boolean declaration introduces a different identity. On block exit, remove the Boolean from lexical lookup while carrying the updated integer along the taken edge. Join that version with the skipped path. Restoring a saved copy of the complete pre-guard state would lose the write and could resurrect a consumed resource.
+
+1. Resolve initializer reads in their proper scope, including tuple and pattern binders, overloaded operators and references captured by tasks.
+2. Keep scope membership separate from mutable value and ownership state. A shadow never inherits a previous binding's storage simply because the strings match.
+3. At a join, include every path that reaches the use. Preserve conditional evidence when supported. Otherwise keep only universally entailed facts and conservatively track possible consumption. Keep exits and cleanup separate.
+4. For loops, establish header versions for carried values before proving the body. Preserve zero-trip, break, continuation and return behavior. A preheader range needs a preservation proof before reuse at a later iteration.
+
+[Guarded binding controls](../../tests/guarded_lexical_bindings.rs) cover the immediate mismatch. [Loop-header evidence](../plans/2026-12-26-164912-auxv-range-failure-triage.md) records why the observed negative-load failure required a scalar control independent of memory.
+
+## Proof lifecycle
+
+A reusable decision needs the producer revision, typed subject and value version, program point, path, predicate, evidence strength, assumptions, dependency identities and invalidation events. Keep evidence about an assumed foreign interface distinct from an independently checked body. These are conceptual requirements. Reuse existing representations wherever possible.
+
+For call results, verify all reachable return sites, substitute actual arguments, establish the precondition and include nested callee dependencies. Reject circular self-justification. Invalidate affected facts after aliased writes, address escape, unknown calls, suspension, provider replacement and changed external premises. Never turn a bounded exploration into an unrestricted proof.
+
+A descriptor, diagnostic, cache entry and optimizer consuming the same predicate must point to the same decision. In particular, a refusal to prove non-retention must be visible to reclamation and explanations. Count unsupported queries separately from successful proofs of absence.
+
+## Emission and verification
+
+Record the emitted definition, actual physical type and width, logical identity and relevant representation properties together within the function's lifetime. Constants, parameters, calls, loads, phi inputs and aggregate projections need equivalent treatment. Resolve legal representations through the type universe, casting graph and ABI machinery. No global width rule follows from one failing comparison.
+
+For [#335](https://github.com/Randozart/briev-lang/issues/335), the report describes a zero extension to i32 followed by an equality use at i64. Trace the defining instruction, recorded value and both operand conversions. Check the first divergence before choosing a repair. Pin all four truth pairs and both operand orders. Verify the generated module before optimization, inspect optimized IR and run the actual rendered interaction. Forcing a stale width must fail independently of application output.
+
+For resource checks, separate semantic allocation from the heap operations introduced or removed by lowering. Include generated helpers, nested work and simultaneous lifetimes in physical bounds. Verify after specialization and final lowering. An unknown maximum is insufficient for a numerical guarantee. A query may report eliminated storage without causing materialization.
+
+## Accelerator example
+
+The [accelerator inventory](accelerator-hir-inventory.md) records the current projection and bridge boundary. A user-selected import alias cannot control legality. For a counted CPU fallback, [loop descriptors](../../src/hir/loop_descriptor.rs) must establish the same induction identity and compatible width, exactly one unit step on each continuing edge, stable bounds and nontrapping residual conditions, valid array extents and no observable intermediate counters. Check interfering writes and host/device invalidation independently.
+
+A stalled transition must remain stalled. Zero trips must preserve published negative bounds. Reject an extra reset, a volatile or escaped counter, an unstable guard or a lost cleanup. Only a complete certificate makes the shared counted emitter eligible. Compare cost after proving equivalence. A failed performance hypothesis leaves the existing implementation available.
+
+## Persistence and migration
+
+The reuse key records resolved inputs and outputs, including absence, configuration, target, toolchain, selected provider, default provider surface for inferred interfaces, and body dependencies for inlined code. Compare fresh and warm builds after relevant and irrelevant edits. See [verified reuse](../../spec/SPEC.md#236-explanations-and-verified-reuse-staged) and [environment substitution](semantic-transparency.md#9-environmental-dependencies).
+
+For each migrating decision, maintain one inventory row with location, fact domain, producer, consumer, legacy source, reason for any bypass, positive coverage floor, negative fixture, target coverage and retirement criterion. Include direct AST walks, HIR-to-AST projections and name-based lookups. A syntactic visitor used only for source diagnostics is legitimate. Classify its purpose before proposing removal.
+
+| Boundary | Replace when | Retire only after |
+|---|---|---|
+| Name-based semantic lookup | Every use has its resolved binding and relevant version | Shadow, branch, closure and consumption controls agree across consumers |
+| Backend semantic reconstruction | Shared HIR supplies a decision or explicit refusal | Differential execution and forced stale-premise checks cover every migrated case |
+| Register-name representation maps | Writers and readers use actual function-local definitions | Cross-function reuse, ABI and cross-target IR checks detect injected disagreement |
+| Old syntax support during migration | Replacement is available to every affected target and tool | Active sources, formatter, highlighting, examples and diagnostics migrate together |
+| Repeated whole-program analysis | Dependencies are complete and reuse is profitable | Cold/warm differential edits, invalidation controls and bounded retention pass |
+
+Run old and new decisions side by side for diagnosis before switching. Resolve differences against language behavior and interpreter controls. Keep the safe general fallback. Remove a redundant implementation in a separate reviewed change only after its consumers are accounted for. Preserve rationale and refusal tests. If evidence fails, withhold the new selection and retain the failing case.
+
+## Prior art and continuity
+
+The [proof inventory](proof-efficiency-inventory.md) and [pinned research](optimization-prior-art.md) motivate independent checks from Rattle, value-bound loop reasoning from Goose, transfer legality before cost from Vx and guarded resolution from Plush. [Blood](blood-provenance.md) informs interface dependencies, arena refusal tests, deterministic verification and simulation. The [earlier proof programme](../plans/2026-12-24-102621-proof-efficiency-programme.md) supplies the original PE-0 through PE-9 rationale. The new roadmap measures coverage, consumption and retirement separately so a fact producer alone cannot count as a completed optimization.

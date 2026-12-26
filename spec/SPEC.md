@@ -3322,6 +3322,33 @@ when ready {
 
 A `when` block has no implicit complementary branch.
 
+**Lexical scope and continuing paths.** Each guarded block has its own
+lexical bindings. A local declaration that shadows an enclosing binding
+does not change the enclosing binding's type, ownership or value. This
+applies on every exit. An assignment resolved to the enclosing binding
+before the shadow takes effect still updates that binding. A branch-local
+declaration is unavailable after the block.
+
+For example, the following function must yield 17 for false and 42 for true.
+
+```briev
+defn selected(flag: Bool) -> Int {
+    let value = 17;
+    when flag {
+        value = 42;
+        let value = false;
+    }
+    value
+}
+```
+
+After a guard, rely only on facts entailed by the paths that reach the
+use. Account for the skipped path when possible. A resource consumed on
+one path cannot be used later without establishing availability on the
+path of the use. Leaving scope does not undo a write or consumption of
+an outer binding. This is the required behavior even where checker or
+native conformance remains incomplete.
+
 A no-subject condition table selects the first true predicate:
 
 ```briev
@@ -3472,6 +3499,15 @@ tail and `term expression;` both return their expression's value.
 ### 11.4 Iteration
 
 `foreach` is the sole iteration keyword.
+
+A read in an iteration observes all preceding writes in the specified
+execution order. A fact from loop entry can justify a decision on every
+iteration only if it survives all feasible paths to that decision,
+including later visits. A zero-trip execution contributes the unmodified
+entry state to the exit when feasible. Replacing repeated steps with a
+counted execution must preserve guard evaluation effects, progress or
+lack of progress, observable intermediate states and the final values
+on every exit (§2.5).
 
 ```briev
 foreach(item in items) {
@@ -4405,6 +4441,14 @@ Compiler-known operand hashwords include:
 - `#Self`: semantic self-reference.
 
 The compiler knows operation identities but not stdlib collection type names.
+
+For built-in Boolean equality, two operands compare equal exactly when
+they have the same truth value. An argument, local, field or returned
+value retains that meaning across call and target boundaries. If operands
+have different physical representations, the implementation must reconcile
+them before comparison (§2.1). This imposes no common storage width on
+all Boolean values. User-defined comparisons retain their resolved
+operation contracts.
 
 ### 15.2 Operator classes
 

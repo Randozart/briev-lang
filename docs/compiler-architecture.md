@@ -41,11 +41,20 @@ graph TD
     style Backends fill:#484,color:#fff
 ```
 
+## HIR and physical verification
+
+The diagram above is an overview of existing components. The final typed
+revision supplies semantic HIR. The [decision guide](architecture/hir-authority.md)
+describes which decisions migrate there, where physical verification belongs
+and which controls permit retiring an older implementation. Follow the
+[compiler roadmap](ROADMAP.md) for milestones and outstanding gaps.
+
 ## The frontend-driven principle
 
-The LLVM backend CONSUMES decisions computed once in `AnalysisResults`
+The LLVM backend should consume decisions computed once in shared analysis
 (loop shapes, swan-song hoists, density, modulo partitions, inline decisions,
-batch shapes) and derives type knowledge from the casting graph — it never
-re-derives a decision from a body re-walk, and never matches Briev type names.
-Tunables live in `config/targets.toml` + `config/ir-lowering.toml`. See
+batch shapes) and derive type knowledge from the casting graph.
+Inventory remaining body re-walks before migrating their semantic decisions.
+Never dispatch on Briev type names.
+Tunables live in `config/targets.dbvl` + `config/ir-lowering.dbvl`. See
 `docs/architecture/backend-architecture.md`.
