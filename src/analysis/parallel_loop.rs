@@ -15,7 +15,7 @@
 //! `FloatLicence` during loop-body emission.
 
 use crate::analysis::accel::ProgramInfo;
-use crate::analysis::resource_effects::{ResourceMap, analyze_resource_effects};
+use crate::analysis::resource_effects::{ResourceMap, analyze_base_resource_effects};
 use crate::ast::visit::{walk_expr, walk_stmts};
 use crate::ast::{Expr, Statement, TopLevel};
 use crate::intrinsic_signatures::get_intrinsic_signature;
@@ -63,7 +63,7 @@ pub fn analyze(items: &[TopLevel]) -> ParallelLoopAnalysis {
         return ParallelLoopAnalysis::default();
     }
     let program = ProgramInfo::build(items);
-    let resources = analyze_resource_effects(items, &HashSet::new());
+    let resources = analyze_base_resource_effects(items, &HashSet::new());
     let (bodies, ambiguous) = collect_callable_bodies(items);
     let pure_callees = compute_pure_callees(
         &bodies,

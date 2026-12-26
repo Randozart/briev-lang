@@ -554,6 +554,17 @@ impl ResourceMap {
 /// `needs_arena` is `analyze_arena_need`'s result — already propagated through
 /// the call graph — so `allocates` is taken rather than recomputed.
 pub fn analyze_resource_effects(items: &[TopLevel], needs_arena: &HashSet<String>) -> ResourceMap {
+    let mut resources = analyze_base_resource_effects(items, needs_arena);
+    attach_regions(items, &mut resources);
+    resources
+}
+
+/// Effects needed by pointer safety and parallel-loop purity. These checks
+/// use parameter writes, name-level access and observability.
+pub(crate) fn analyze_base_resource_effects(
+    items: &[TopLevel],
+    needs_arena: &HashSet<String>,
+) -> ResourceMap {
     let globals = global_bindings(items);
     let global_names: HashSet<String> = globals.iter().map(|(n, _)| (*n).to_owned()).collect();
     let global_types: HashMap<String, Option<Type>> = globals
@@ -584,15 +595,27 @@ pub fn analyze_resource_effects(items: &[TopLevel], needs_arena: &HashSet<String
         body_by_callable.insert(callable.name.clone(), callable.body);
     }
     let graph = build_call_graph(&callables);
-    let mut effects = propagate(
+    let effects = propagate(
         direct,
         &graph,
         &body_by_callable,
         &roots_by_callable,
         &pointer_scope,
     );
+    ResourceMap {
+        effects,
+        fixed_arrays: globals
+            .into_iter()
+            .filter(|(_, ty)| matches!(ty, Some(Type::Vector(_, _))))
+            .map(|(name, _)| name.to_owned())
+            .collect(),
+        ..ResourceMap::default()
+    }
+}
+
+fn attach_regions(items: &[TopLevel], resources: &mut ResourceMap) {
     let region_analysis = array_regions::analyze(items);
-    for (name, effect) in &mut effects {
+    for (name, effect) in &mut resources.effects {
         let Some(regions) = region_analysis.by_callable.get(name) else {
             effect.regions_complete = false;
             continue;
@@ -617,16 +640,8 @@ pub fn analyze_resource_effects(items: &[TopLevel], needs_arena: &HashSet<String
             }
         }
     }
-    ResourceMap {
-        effects,
-        fixed_arrays: globals
-            .into_iter()
-            .filter(|(_, ty)| matches!(ty, Some(Type::Vector(_, _))))
-            .map(|(name, _)| name.to_owned())
-            .collect(),
-        constants: region_analysis.constants,
-        global_types: region_analysis.global_types,
-    }
+    resources.constants = region_analysis.constants;
+    resources.global_types = region_analysis.global_types;
 }
 
 /// Every user-defined callable in the program. A call to a name outside this
@@ -1291,6 +1306,29 @@ mod tests {
     /// Summarise a program with no arena users.
     fn summarize(src: &str) -> ResourceMap {
         analyze_resource_effects(&parse(src), &HashSet::new())
+    }
+
+    #[test]
+    fn attaching_regions_preserves_base_effects() {
+        let items = parse(
+            "let a: Int[8];
+             defn fill(p: Ptr<Int>) { p[0] = 4; };
+             node n [true][true] { fill(&a[2]); Print#(a[2]); term; };",
+        );
+        let arena = HashSet::from(["n".to_string()]);
+        let base = analyze_base_resource_effects(&items, &arena);
+        let full = analyze_resource_effects(&items, &arena);
+        let node = base.of("n");
+        assert!(node.observable && node.allocates && node.writes.contains("a"));
+        assert_eq!(base.of("fill").param_writes, BTreeSet::from([0]));
+        assert!(!node.regions_complete && node.write_regions.is_empty());
+        assert!(full.of("n").regions_complete);
+        for (name, mut effects) in full.effects {
+            effects.regions_complete = false;
+            effects.read_regions.clear();
+            effects.write_regions.clear();
+            assert_eq!(base.of(&name), effects, "{name}");
+        }
     }
 
     #[test]

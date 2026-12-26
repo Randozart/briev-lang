@@ -16,7 +16,7 @@
 //! The pass is intentionally structural: it tracks the declared place root
 //! (local/global/parameter/heap), never a specific type name or algorithm.
 
-use crate::analysis::resource_effects::analyze_resource_effects;
+use crate::analysis::resource_effects::analyze_base_resource_effects;
 use crate::ast::{Expr, Statement, TopLevel, Type};
 use crate::errors::TypeError;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -53,7 +53,7 @@ struct AliasInfo {
 /// Full program check invoked by the typechecker after body checking.
 pub fn check(items: &[TopLevel]) -> Vec<TypeError> {
     let global_types = top_level_globals(items);
-    let resources = analyze_resource_effects(items, &HashSet::new());
+    let resources = analyze_base_resource_effects(items, &HashSet::new());
     let callables = callables(items);
     let return_carriers: HashMap<String, bool> = callables
         .iter()
