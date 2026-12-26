@@ -140,3 +140,32 @@ Caduceus GLM 4.7 Flash reviewed the rewriter. Its proposal made references
 unique by scope depth without giving declarations matching identities, so it
 was not applied. Agnes was rate-limited and DeepSeek returned an output-limit
 status without a usable implementation.
+
+## Interpreter implementation slice
+
+Restore guard-local `let` declarations on all exits from the guard body. A
+snapshot of the entire environment would undo ordinary assignments and may
+lose the storage identity of address-taken bindings. Instead, capture the value
+or alias displaced by the first declaration of each name, after the initializer
+has executed. Leave writes to all other names in the live environment. A bare
+local without a float-width placeholder temporarily removes a prior binding so
+reads cannot see the outer value. Use the existing let evaluator for scalar and
+destructured locals. Apply the same restoration to explicit nested blocks and expression blocks,
+where HIR also uses scoped declarations. Foreach iteration binder handling
+remains separate. Check the direct interpreter and parsed-program entry point, including
+alias writes, tuple declaration and unwind. The source checker and native
+backend remain separate work on the same recorded defect.
+
+Validate the final interpreter slice with `cargo test --test
+ guarded_lexical_bindings`, `bash scripts/gate.sh quick`, complementary
+`conformance_sweep`, `cargo build`, and `praetor validate --warn --target
+src/interpreter`. Retain command output beside the isolated worktree in
+`guard-shadow-*.log`. Keep frontend and native disproofs ignored until those
+paths share the lexical binding identity.
+
+The shared interpreter restore logic also puts back a match-pattern binding
+when its initial value equals the outer value. Equal values still belong to
+different bindings. A direct AST control assigns through such a pattern and
+observes the restored outer value. Agnes reviewed the patch through Caduceus.
+The review's suspected constructor and float-width issues were checked against
+existing interpreter APIs and did not require a change.

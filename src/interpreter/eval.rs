@@ -125,7 +125,7 @@ pub(super) fn eval_expr_with_width(
         }
 
         // ── Block ────────────────────────────────────────────────
-        Expr::Block(stmts) => eval_block(stmts, heap, bindings, functions),
+        Expr::Block(stmts) => eval_scoped_block(stmts, heap, bindings, functions),
 
         // ── If ───────────────────────────────────────────────────
         Expr::If(cond, then, else_) => eval_if(
@@ -2649,7 +2649,7 @@ fn reflect_element_code(v: &Value) -> i64 {
 /// arms may hold `Expr::Block` of statements — discarded all of its writes.
 /// json's `parse_array_elems` therefore never advanced `pos` and its `txn`
 /// postcondition never held: the convergence loop spun forever. Pattern
-/// bindings are now installed on the LIVE map (arm-scoped via `PatternScope`)
+/// bindings are now installed on the LIVE map (arm-scoped via `BindingScope`)
 /// so the body's writes (`x = …`, `coll <- …`, `term`) reach the caller.
 fn eval_match(
     scrutinee: &Expr,
@@ -2667,7 +2667,7 @@ fn eval_match(
         if !pattern_match(&arm.pattern, &val, &mut scratch) {
             continue;
         }
-        let scope = PatternScope::install(bindings, &scratch);
+        let scope = BindingScope::install(bindings, &scratch);
         if let Some(guard) = &arm.guard {
             let gv = eval_expr(guard, heap, bindings, functions);
             let passes = matches!(&gv, Ok(v) if v.is_true());
@@ -2684,33 +2684,33 @@ fn eval_match(
     Err(RuntimeError::NonExhaustiveMatch(describe_value(&val)))
 }
 
-/// 2026-10-06: arm-scoped pattern bindings for `eval_match`. `install` copies
-/// the names the pattern bound (the diff of the scratch map against the live
-/// map) onto the live map, remembering their prior values; `restore` puts the
-/// prior values back. This keeps pattern variables arm-scoped while letting the
-/// arm body's writes to OTHER names reach the caller.
-struct PatternScope {
+/// 2026-12-26: a lexical binder replaces one slot in the live environment.
+/// Restore displaced slots in reverse declaration order, including repeated
+/// shadowing. Keep ordinary writes and existing aliases live across the scope.
+/// Remove when the interpreter stores values by resolved binding identity.
+#[derive(Default)]
+struct BindingScope {
     saved: Vec<(String, Option<Value>)>,
 }
 
-impl PatternScope {
+impl BindingScope {
     fn install(live: &mut HashMap<String, Value>, scratch: &HashMap<String, Value>) -> Self {
-        let mut names: Vec<&String> = scratch
-            .iter()
-            .filter(|(n, v)| live.get(*n) != Some(*v))
-            .map(|(n, _)| n)
-            .collect();
-        names.sort(); // deterministic restore order (HashMap iteration varies)
-        let mut saved = Vec::with_capacity(names.len());
+        let mut names: Vec<_> = scratch.keys().collect();
+        names.sort();
+        let mut scope = Self::default();
         for name in names {
-            let val = scratch.get(name).cloned().expect("key from scratch");
-            saved.push((name.clone(), live.insert(name.clone(), val)));
+            scope.bind(live, name, Some(scratch[name].clone()));
         }
-        Self { saved }
+        scope
+    }
+
+    fn bind(&mut self, live: &mut HashMap<String, Value>, name: &str, value: Option<Value>) {
+        let previous = bind_local(live, name, value);
+        self.saved.push((name.to_string(), previous));
     }
 
     fn restore(self, live: &mut HashMap<String, Value>) {
-        for (name, old) in self.saved {
+        for (name, old) in self.saved.into_iter().rev() {
             match old {
                 Some(v) => {
                     live.insert(name, v);
@@ -3446,6 +3446,22 @@ fn eval_block(
     Ok(result)
 }
 
+/// Run lexical children against the live map, restoring declarations on
+/// ordinary completion and on control signals such as `term` or `break`.
+fn eval_scoped_block(
+    stmts: &[Statement],
+    heap: &mut VirtualHeap,
+    bindings: &mut HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    let mut scope = BindingScope::default();
+    let result = stmts.iter().try_fold(Value::Void, |_, stmt| {
+        eval_statement_in_scope(stmt, heap, bindings, functions, Some(&mut scope))
+    });
+    scope.restore(bindings);
+    result
+}
+
 // ── 2026-10-16 (term-semantics plan §1): P-gated bare `term;` ──────────────
 //
 // A bare `term;` is the item asking "am I done?": the postcondition is
@@ -3797,10 +3813,10 @@ fn bind_let_binding(
     name: &str,
     names: &[String],
     val: Value,
-    bindings: &mut HashMap<String, Value>,
+    mut bind: impl FnMut(&str, Option<Value>),
 ) -> Result<(), RuntimeError> {
     if names.len() <= 1 {
-        bindings.insert(name.to_string(), val);
+        bind(name, Some(val));
         return Ok(());
     }
     let Value::Product { fields, .. } = &val else {
@@ -3816,7 +3832,7 @@ fn bind_let_binding(
         });
     }
     for (binding, value) in names.iter().zip(fields.iter()) {
-        bindings.insert(binding.clone(), value.clone());
+        bind(binding, Some(value.clone()));
     }
     Ok(())
 }
@@ -3826,6 +3842,27 @@ pub fn eval_statement(
     heap: &mut VirtualHeap,
     bindings: &mut HashMap<String, Value>,
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
+) -> Result<Value, RuntimeError> {
+    eval_statement_in_scope(stmt, heap, bindings, functions, None)
+}
+
+fn bind_local(
+    bindings: &mut HashMap<String, Value>,
+    name: &str,
+    value: Option<Value>,
+) -> Option<Value> {
+    match value {
+        Some(value) => bindings.insert(name.to_string(), value),
+        None => bindings.remove(name),
+    }
+}
+
+fn eval_statement_in_scope(
+    stmt: &Statement,
+    heap: &mut VirtualHeap,
+    bindings: &mut HashMap<String, Value>,
+    functions: &HashMap<String, crate::interpreter::FunctionDef>,
+    mut scope: Option<&mut BindingScope>,
 ) -> Result<Value, RuntimeError> {
     charge_fuel()?;
     match stmt {
@@ -3856,15 +3893,28 @@ pub fn eval_statement(
             expr,
             ..
         } => {
-            if let Some(expr) = expr {
-                let val = eval_let_binding(ty.as_ref(), expr, heap, bindings, functions)?;
-                bind_let_binding(name, names, val, bindings)?;
+            let value = expr
+                .as_ref()
+                .map(|expr| eval_let_binding(ty.as_ref(), expr, heap, bindings, functions))
+                .transpose()?;
+            let has_scope = scope.is_some();
+            let mut bind = |name: &str, value: Option<Value>| match &mut scope {
+                Some(scope) => scope.bind(bindings, name, value),
+                None => {
+                    bind_local(bindings, name, value);
+                }
+            };
+            if let Some(value) = value {
+                bind_let_binding(name, names, value, bind)?;
             } else if names.len() <= 1 {
-                // A bare float local still has a static storage width. Carry
-                // it in a non-readable slot so the first assignment encodes
-                // its RHS at that width (e.g. `let d: Double; d = 1.1;`).
-                if let Some(width) = ty.as_ref().and_then(declared_float_width_u32) {
-                    bindings.insert(name.clone(), Value::UninitializedFloat(width));
+                // Uninitialized floats carry their declared width for assignment;
+                // other bare declarations hide any outer value until assigned.
+                let placeholder = ty
+                    .as_ref()
+                    .and_then(declared_float_width_u32)
+                    .map(Value::UninitializedFloat);
+                if placeholder.is_some() || has_scope {
+                    bind(name, placeholder);
                 }
             }
             Ok(Value::Void)
@@ -4024,11 +4074,7 @@ pub fn eval_statement(
         Statement::Guarded(cond, body) => {
             let cv = eval_expr(cond, heap, bindings, functions)?;
             if cv.is_true() {
-                let mut result = Value::Void;
-                for stmt in body {
-                    result = eval_statement(stmt, heap, bindings, functions)?;
-                }
-                Ok(result)
+                eval_scoped_block(body, heap, bindings, functions)
             } else {
                 Ok(Value::Void)
             }
@@ -4047,12 +4093,8 @@ pub fn eval_statement(
             eval_expr(cond, heap, bindings, functions)?;
             Ok(Value::Void)
         }
-        Statement::Block(stmts) => {
-            let mut result = Value::Void;
-            for stmt in stmts {
-                result = eval_statement(stmt, heap, bindings, functions)?;
-            }
-            Ok(result)
+        Statement::Block(body) | Statement::SyncBlock(body) | Statement::Mutex(body) => {
+            eval_scoped_block(body, heap, bindings, functions)
         }
         Statement::EndProgram(val) => {
             // 2026-08-06 (endprogram plan): process boundary — a distinct
@@ -4072,20 +4114,6 @@ pub fn eval_statement(
         // 2026-09-22 (D16 p3b): `open` — the netlist analysis consumes it,
         // not the runtime. No-op here.
         Statement::Open(..) => Ok(Value::Void),
-        Statement::SyncBlock(body) => {
-            let mut result = Value::Void;
-            for stmt in body {
-                result = eval_statement(stmt, heap, bindings, functions)?;
-            }
-            Ok(result)
-        }
-        Statement::Mutex(body) => {
-            let mut result = Value::Void;
-            for stmt in body {
-                result = eval_statement(stmt, heap, bindings, functions)?;
-            }
-            Ok(result)
-        }
         // 2026-08-09 (Phase 10): `defer` is handled by the Interpreter wrapper
         // (exec_stmt pushes the body onto the defer stack, flushed LIFO on
         // term/rollback/endprogram). This standalone arm is a defensive

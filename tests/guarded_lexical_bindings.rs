@@ -47,7 +47,6 @@ defn update(n: Int) -> Int {
 }
 
 #[test]
-#[ignore = "open guarded binding identity defect: interpreter leaks the local after the guard"]
 fn interpreter_keeps_outer_binding_after_a_guard_shadows_it() {
     let (items, _) = parse_and_check("<scope>", SHADOW).expect("shadowing is valid source");
     let mut interpreter = Interpreter::new();
@@ -145,4 +144,84 @@ fn assert_native_branches(source: &str, callable: &str, on_false: &str, on_true:
             );
         }
     }
+}
+
+#[test]
+fn interpreter_restores_guard_declarations_after_unwind() {
+    use briev_compiler::ast::{BinaryOpKind, Expr, Statement};
+
+    let mut interpreter = Interpreter::new();
+    let name = "value".to_string();
+    interpreter.state.insert(name.clone(), Value::int(1));
+    let value = Expr::Identifier(name.clone());
+    let guard = Statement::Guarded(
+        Expr::Bool(true),
+        vec![
+            Statement::Assign(value.clone(), Expr::Decimal(3)),
+            Statement::Let {
+                name: name.clone(),
+                names: vec![name.clone()],
+                ty: None,
+                expr: Some(Expr::BinaryOp(
+                    BinaryOpKind::Add,
+                    Box::new(value.clone()),
+                    Box::new(Expr::Decimal(10)),
+                )),
+                modifiers: vec![],
+            },
+            Statement::Term(Some(value)),
+        ],
+    );
+    let returned = interpreter.exec_stmt(&guard);
+    assert!(
+        matches!(returned, Err(briev_compiler::errors::RuntimeError::TermReturn(v)) if v.as_i64() == Some(13))
+    );
+    assert_eq!(interpreter.state[&name].as_i64(), Some(3));
+}
+
+#[test]
+fn interpreter_guarded_tuple_bindings_restore_distinct_storage() {
+    let source = r#"
+defn tuple_shadow(n: Int) -> Int {
+    let a: Int = n;
+    let b: Int = 0;
+    let outer = &a;
+    when n > 0 {
+        a = n + 4;
+        let (a, b) = (a, 8);
+        a = a + b;
+        when *outer != n + 4 { term -99; };
+    };
+    term a + b;
+};
+"#;
+    let (items, _) = parse_and_check("<scope>", source).expect("ordinary tuple shadow");
+    let mut interpreter = Interpreter::new();
+    interpreter.load_program(&items);
+    for (input, expected) in [(1, 5), (-1, -1)] {
+        let result = interpreter.call_function("tuple_shadow", &[Value::int(input)]);
+        assert_eq!(result.unwrap().as_i64(), Some(expected));
+    }
+}
+
+#[test]
+fn interpreter_match_pattern_shadows_an_equal_outer_value() {
+    use briev_compiler::ast::{Expr, MatchArm, Pattern, Statement};
+
+    let mut interpreter = Interpreter::new();
+    let name = "value".to_string();
+    interpreter.state.insert(name.clone(), Value::int(1));
+    let expr = Expr::Match(
+        Box::new(Expr::Decimal(1)),
+        vec![MatchArm {
+            pattern: Pattern::Binding(name.clone()),
+            guard: None,
+            body: Box::new(Expr::Block(vec![Statement::Assign(
+                Expr::Identifier(name.clone()),
+                Expr::Decimal(9),
+            )])),
+        }],
+    );
+    interpreter.eval_expr(&expr).unwrap();
+    assert_eq!(interpreter.state[&name].as_i64(), Some(1));
 }

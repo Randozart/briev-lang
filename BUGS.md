@@ -21242,3 +21242,19 @@ accumulator even when the frontend had admitted the selection and Vulkan
 could execute it. The index emitter now branches on a single evaluation
 and rejects a literal outside the index width. The upload contract test
 exercises nested choices and overflow on both sides of the comparison.
+
+## 2026-12-26 — Guard branch declarations escape lexical scope (partially fixed)
+
+A declaration made by a `when` body leaked into the surrounding scope. If it
+shared an outer name, the reference interpreter retained the new binding and
+LLVM could reuse the branch-local SSA value after the merge even on a skipped
+branch. The source checker could also replace the outer type or allow use of a
+name that was declared only on the taken path.
+
+The interpreter now restores declarations on scope exit and leaves assignments
+to visible outer slots intact. This includes nested blocks and match arms.
+The source checker and LLVM still need a shared binding
+identity. Active interpreter tests and pending frontend/native disproofs are in
+`tests/guarded_lexical_bindings.rs`. The scope and independent LLVM
+reproduction are recorded in
+[the guarded shadowing plan](docs/plans/2026-12-26-160023-native-guard-shadowing.md).
