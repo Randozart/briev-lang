@@ -169,3 +169,31 @@ different bindings. A direct AST control assigns through such a pattern and
 observes the restored outer value. Agnes reviewed the patch through Caduceus.
 The review's suspected constructor and float-width issues were checked against
 existing interpreter APIs and did not require a change.
+
+## 2026-12-26T17:51:29+01:00 — Checker design review
+
+Timezone is Europe/Amsterdam. Review of the isolated checker draft found
+that restoring the pre-guard environment wholesale can revive invalid
+proof and ownership state. Keep the four checker and native controls
+pending while the lexical identities are carried through both branch paths.
+
+- A guard can assign an outer variable after its range was established.
+  The join may retain a fact only when every continuing path entails it.
+  Test a later call whose precondition needs the former value.
+- A declaration can shadow an outer variable used in its initializer.
+  Evaluate the initializer in the previous scope. Attach any relation to
+  the identities of the old inputs and the new binding. A fact expressed
+  only by the spelling of `x` cannot establish `let x = x + 1`.
+- A guard can consume an outer value on its taken path. Preserve that
+  possibility at the join and diagnose a later use that cannot establish
+  an available value. Include a same-spelled local whose consumption
+  leaves the outer value available.
+- Resolve guard locals consistently in operator elaboration and source
+  checking before lowering. Use the same identity in LLVM storage
+  selection and preserve assignments that target the outer binding.
+
+The draft remains isolated. The interpreter fix and its existing
+controls are unaffected by this review. A checker implementation must
+activate the two existing checker controls and cover these proof and
+ownership cases before enabling the native controls.
+[Guarded binding controls](../../tests/guarded_lexical_bindings.rs)
