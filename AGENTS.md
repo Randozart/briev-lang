@@ -471,6 +471,13 @@ contracts.
     Update architecture docs when API contracts change and log bugs in BUGS.md.
   - Run `bash scripts/gate.sh full` before pushes touching shared analysis.
     The local checklist applies alongside the existing CI and release gates.
+- **Pain before workaround (2026-12-26)**: when a tooling or design flaw
+  tempts you to work around it, record the pain FIRST — a `BUGS.md` entry or
+  a dated plan note stating what annoyed you and which workaround you chose.
+  A workaround with no pain record is a regression defect; the record is
+  what lets someone later fix the root instead of inheriting the scar.
+  (Adopted from Blood's `pain`-issue ritual; see
+  `docs/plans/2026-12-26-blood-adoption-plan.md` P1.)
 - **Regression guard**: inspect every match arm (silent regressions come from
   removed arms); verify optimized IR, not just tests; update architecture
   comments; never delete rationale comments — rewrite them.
