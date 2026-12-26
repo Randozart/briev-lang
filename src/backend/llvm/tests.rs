@@ -4515,6 +4515,7 @@ fn test_accel_wrapper_emits_dispatch() {
             status: crate::hir::LoopDescriptorStatus::Unknown,
             shape: None,
             exact_unit_progress: None,
+            stable_residual_guard: None,
         },
     );
     let mut unknown_out = String::new();
@@ -4680,6 +4681,7 @@ fn proven_accel_descriptor() -> crate::hir::LoopDescriptor {
         status: crate::hir::LoopDescriptorStatus::Proven { fact, parity: true },
         shape: Some(shape),
         exact_unit_progress: None,
+        stable_residual_guard: None,
     }
 }
 

@@ -7,6 +7,31 @@ use std::process::Command;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+const TRUTH_FIXTURE: &str = r#"let feedback: String = "";
+
+defn feedbackFor(predicted: Bool, number: Int) -> String {
+    let allowed: Bool = number % 2 == 0;
+    when (allowed == predicted) != (predicted == allowed) { term "Disagreement"; };
+    term match predicted == allowed {
+        true => "Correct",
+        false => "Try again",
+    };
+};
+
+txn predict(predicted: Bool, number: Int) [true][feedback::Length > 0] {
+    feedback = feedbackFor(predicted, number);
+    term;
+};
+
+<view>
+<button b-on:click="predict(true, 4)">EvenTrue</button>
+<button b-on:click="predict(false, 4)">EvenFalse</button>
+<button b-on:click="predict(false, 3)">OddFalse</button>
+<button b-on:click="predict(true, 3)">OddTrue</button>
+<output b-text="feedback"></output>
+</view>
+"#;
+
 const PROBE_FIXTURE: &str = r#"import { Result } from "std/result";
 struct Rectangle { x: Int; };
 struct Primitive { bounds: Rectangle; };
@@ -92,6 +117,12 @@ fn issue331_333_browser_regressions() {
     std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::create_dir_all(&out).unwrap();
 
+    let truth_source = source_dir.join("issue335_truth.rbv");
+    std::fs::write(&truth_source, TRUTH_FIXTURE).unwrap();
+    build_fixture(brievc, &truth_source, &out);
+    let truth_html = out.join("issue335_truth.html");
+    assert!(truth_html.exists(), "missing issue #335 HTML bundle");
+
     let probe_source = source_dir.join("issue331_probe.rbv");
     let keyed_source = source_dir.join("issue333_keyed.rbv");
     std::fs::write(&probe_source, PROBE_FIXTURE).unwrap();
@@ -123,6 +154,7 @@ fn issue331_333_browser_regressions() {
         .arg(&browser_harness)
         .arg(&probe_html)
         .arg(&keyed_html)
+        .arg(&truth_html)
         .output()
         .expect("spawn headless browser harness");
     assert!(

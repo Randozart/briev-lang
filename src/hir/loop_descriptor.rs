@@ -9,12 +9,12 @@
 
 use super::expr::{HirExpr, HirExprKind, HirLiteral};
 use super::fact_layer::{
-    DefeatTerm, FactId, FactKey, FactRecord, FactStatus, HirFactLayer, LoopBound, LoopDirection,
-    LoopFact,
+    DefeatTerm, EffectSummary, FactId, FactKey, FactRecord, FactStatus, HirFactLayer, LoopBound,
+    LoopDirection, LoopFact, MemoryAccess,
 };
 use super::ids::{DefId, NodeId};
 use super::ownership::HirValueKey;
-use super::program::{HirCallable, HirCallableKind, HirProgram};
+use super::program::{HirCallable, HirCallableKind, HirGlobal, HirProgram};
 use super::stmt::{HirStmt, HirStmtKind};
 use crate::analysis::loop_shape::{Bound, LoopShape};
 use crate::analysis::transition_graph::ConvergeDirection;
@@ -40,6 +40,7 @@ pub struct LoopDescriptor {
     pub status: LoopDescriptorStatus,
     pub shape: Option<LoopShape>,
     pub(crate) exact_unit_progress: Option<ExactUnitProgress>,
+    pub(crate) stable_residual_guard: Option<StableResidualGuard>,
 }
 
 /// 2026-12-26: a straight-line firing executes one explicit unit update of
@@ -53,10 +54,27 @@ pub struct ExactUnitProgress {
     pub assignment: NodeId,
 }
 
+/// 2026-12-26: removing later residual tests requires that each residual
+/// is a total scalar read unaffected by the modeled callable's effects.
+/// The result says nothing about initial truth, external mutation, or
+/// observation of the loop counter. IDs are local to the descriptor revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StableResidualGuard {
+    pub precondition: NodeId,
+    pub bound_comparison: NodeId,
+    pub inputs: Vec<NodeId>,
+}
+
 impl LoopDescriptor {
     /// An exact unit assignment witness accompanying the parity-gated loop.
     pub fn exact_unit_progress(&self) -> Option<ExactUnitProgress> {
         self.exact_unit_progress
+    }
+
+    /// The local residual-preservation witness, when the admitted guard is
+    /// exactly a positive-bound comparison and Boolean literals or reads.
+    pub fn stable_residual_guard(&self) -> Option<&StableResidualGuard> {
+        self.stable_residual_guard.as_ref()
     }
 
     /// Return the parity shape only when the revision-bound fact proved the
@@ -130,7 +148,11 @@ pub fn build_loop_descriptors_from_layer(
         let key = FactKey::Loop {
             callable: callable.id,
         };
-        let descriptor = describe_loop(program, callable, shape, layer.loops.get(&key));
+        let effects = match layer.effect_summary_for_callable(callable.id) {
+            FactStatus::Proven(effects) => Some(effects),
+            _ => None,
+        };
+        let descriptor = describe_loop(program, callable, shape, layer.loops.get(&key), effects);
         out.insert(name.to_string(), descriptor);
     }
     out
@@ -163,6 +185,7 @@ fn describe_loop(
     callable: &HirCallable,
     shape: Option<LoopShape>,
     record: Option<&FactRecord<LoopFact>>,
+    effects: Option<&EffectSummary>,
 ) -> LoopDescriptor {
     let Some(record) = record else {
         return LoopDescriptor {
@@ -171,6 +194,7 @@ fn describe_loop(
             status: LoopDescriptorStatus::Unknown,
             shape,
             exact_unit_progress: None,
+            stable_residual_guard: None,
         };
     };
     let status = match &record.status {
@@ -183,13 +207,15 @@ fn describe_loop(
         FactStatus::Defeated(terms) => LoopDescriptorStatus::Defeated(terms.clone()),
         FactStatus::Unknown => LoopDescriptorStatus::Unknown,
     };
-    let exact_unit_progress = match &status {
+    let (exact_unit_progress, stable_residual_guard) = match &status {
         LoopDescriptorStatus::Proven {
             fact, parity: true, ..
-        } if fact.direction == LoopDirection::Increasing => {
-            prove_exact_unit_progress(program, callable, fact)
-        }
-        _ => None,
+        } if fact.direction == LoopDirection::Increasing => (
+            prove_exact_unit_progress(program, callable, fact),
+            effects
+                .and_then(|effects| prove_stable_residual_guard(program, callable, fact, effects)),
+        ),
+        _ => (None, None),
     };
     LoopDescriptor {
         callable: callable.id,
@@ -197,6 +223,7 @@ fn describe_loop(
         status,
         shape,
         exact_unit_progress,
+        stable_residual_guard,
     }
 }
 
@@ -212,22 +239,8 @@ fn prove_exact_unit_progress(
     let HirValueKey::Global { declaration } = fact.counter.as_ref()? else {
         return None;
     };
-    let counter = program
-        .globals
-        .iter()
-        .find(|global| global.node == *declaration)?;
     let int = Type::int();
-    if counter.ty.as_ref() != Some(&int)
-        || counter.is_state_decl
-        || !counter.modifiers.is_empty()
-        || counter.names.as_slice() != [counter.name.as_str()]
-        || program
-            .globals
-            .iter()
-            .any(|global| global.node != *declaration && global.names.contains(&counter.name))
-    {
-        return None;
-    }
+    let counter = ordinary_global(program, *declaration, &int)?;
     let body = &callable.body.statements[..];
     let (last, prefix) = body.split_last()?;
     let (assignment, prefix) = match &last.kind {
@@ -285,6 +298,108 @@ fn is_unit_assignment(stmt: &HirStmt, counter: &str, int: &Type) -> bool {
         HirExprKind::Binary { op: BinaryOpKind::Add, left, right }
         if (is_counter(left) && is_one(right)) || (is_one(left) && is_counter(right))
     )
+}
+
+/// Keep the same ordinary-storage boundary for the induction variable and
+/// residual reads. Pinned state or duplicate spellings are outside this model.
+fn ordinary_global<'a>(
+    program: &'a HirProgram,
+    declaration: NodeId,
+    ty: &Type,
+) -> Option<&'a HirGlobal> {
+    let global = program
+        .globals
+        .iter()
+        .find(|global| global.node == declaration)?;
+    if global.ty.as_ref() != Some(ty)
+        || global.is_state_decl
+        || !global.modifiers.is_empty()
+        || global.names.as_slice() != [global.name.as_str()]
+    {
+        return None;
+    }
+    let name = &global.name;
+    let duplicate = program.globals.iter().any(|other| {
+        other.node != declaration && (other.name == *name || other.names.contains(name))
+    });
+    let reserved = program.constants.contains(name)
+        || program
+            .const_types
+            .iter()
+            .any(|(constant, _)| constant == name)
+        || program.inits.iter().any(|init| init.name == *name)
+        || program.trigger_names.contains(name)
+        || program.trigger_bindings.contains(name);
+    (!duplicate && !reserved).then_some(global)
+}
+
+fn prove_stable_residual_guard(
+    program: &HirProgram,
+    callable: &HirCallable,
+    fact: &LoopFact,
+    effects: &EffectSummary,
+) -> Option<StableResidualGuard> {
+    let pre = &callable.contract.as_ref()?.pre;
+    if !callable.params.is_empty()
+        || !effects.unknown_effect_sites.is_empty()
+        || effects.may_escape
+        || effects.writes.contains(&MemoryAccess::Unknown)
+    {
+        return None;
+    }
+    let (Some(HirValueKey::Global { declaration }), LoopBound::Literal(bound)) =
+        (&fact.counter, &fact.bound)
+    else {
+        return None;
+    };
+    let counter = ordinary_global(program, *declaration, &Type::int())?;
+    if *bound <= 0 {
+        return None;
+    }
+    let mut leaves = vec![pre];
+    let mut comparison = None;
+    let mut inputs = BTreeSet::new();
+    while let Some(expr) = leaves.pop() {
+        match &expr.kind {
+            HirExprKind::Binary {
+                op: BinaryOpKind::And,
+                left,
+                right,
+            } if expr.ty.as_ref() == Some(&Type::bool_()) => {
+                leaves.extend([left.as_ref(), right.as_ref()]);
+            }
+            HirExprKind::Literal(HirLiteral::Bool(_)) => {}
+            HirExprKind::Identifier(name) if expr.ty.as_ref() == Some(&Type::bool_()) => {
+                let global = program.globals.iter().find(|global| global.name == *name)?;
+                ordinary_global(program, global.node, &Type::bool_())?;
+                if effects.writes.contains(&MemoryAccess::Global {
+                    declaration: global.node,
+                }) {
+                    return None;
+                }
+                inputs.insert(global.node);
+            }
+            _ if is_positive_bound_comparison(expr, &counter.name, *bound) => {
+                if comparison.replace(expr.id).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(StableResidualGuard {
+        precondition: pre.id,
+        bound_comparison: comparison?,
+        inputs: inputs.into_iter().collect(),
+    })
+}
+
+fn is_positive_bound_comparison(expr: &HirExpr, counter: &str, bound: i64) -> bool {
+    matches!(&expr.kind, HirExprKind::Binary { op: BinaryOpKind::Lt, left, right }
+        if left.ty.as_ref() == Some(&Type::int())
+            && right.ty.as_ref() == Some(&Type::int())
+            && matches!(&left.kind, HirExprKind::Identifier(name) if name == counter)
+            && matches!(right.kind, HirExprKind::Literal(HirLiteral::Int(value)) if value == bound))
 }
 
 /// Parity gate between the typed loop fact and the legacy shape.
@@ -494,6 +609,69 @@ mod tests {
         }
     }
 
+    const RESIDUAL: &str = "let count: Int = 0;
+        let armed: Bool = true;
+        node tick [count < 8 && armed && false][true] { count = count + 1; term; };";
+
+    #[test]
+    fn residual_witness_identifies_stable_inputs_even_when_guard_is_false() {
+        let (program, shapes) = program_and_shapes(RESIDUAL);
+        let descriptors = build_loop_descriptors(&program, &shapes);
+        let proof = descriptors["tick"]
+            .stable_residual_guard()
+            .expect("stable guard");
+        assert_eq!(
+            proof.precondition,
+            program.callables[0].contract.as_ref().unwrap().pre.id
+        );
+        assert_eq!(proof.inputs, vec![program.globals[1].node]);
+        assert_ne!(proof.precondition, proof.bound_comparison);
+    }
+
+    #[test]
+    fn residual_witness_declines_unsupported_or_changing_inputs() {
+        for (case, source) in [
+            (
+                "body write",
+                RESIDUAL.replace("term;", "armed = false; term;"),
+            ),
+            ("volatile", RESIDUAL.replace("let armed", "vol let armed")),
+            (
+                "begin flag",
+                RESIDUAL.replace("armed && false", "beginprogram"),
+            ),
+            ("operator", RESIDUAL.replace("armed && false", "!armed")),
+            (
+                "duplicate comparison",
+                RESIDUAL.replace("armed && false", "count < 8"),
+            ),
+            (
+                "guard call",
+                RESIDUAL.replace("armed && false", "is_ready()"),
+            ),
+            (
+                "unknown body effect",
+                RESIDUAL.replace("term;", "mystery(); term;"),
+            ),
+            ("global bound", BOUNDED.to_string()),
+            ("zero bound", RESIDUAL.replace("count < 8", "count < 0")),
+        ] {
+            let (program, shapes) = program_and_shapes(&source);
+            let descriptors = build_loop_descriptors(&program, &shapes);
+            let descriptor = &descriptors["tick"];
+            if matches!(
+                case,
+                "body write" | "volatile" | "begin flag" | "operator" | "global bound"
+            ) {
+                assert!(
+                    descriptor.canonical_shape().is_some(),
+                    "{case}: expected canonical loop control"
+                );
+            }
+            assert!(descriptor.stable_residual_guard().is_none(), "{case}");
+        }
+    }
+
     #[test]
     fn decreasing_loop_descriptor_preserves_direction_parity() {
         let src = "let count: Int = 8;\n\
@@ -588,6 +766,7 @@ mod tests {
             status: LoopDescriptorStatus::Unknown,
             shape: None,
             exact_unit_progress: None,
+            stable_residual_guard: None,
         };
         assert!(descriptor.canonical_shape().is_none());
         assert_eq!(

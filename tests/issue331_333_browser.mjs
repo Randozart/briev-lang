@@ -1,10 +1,10 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-// Headless Chromium assertions for RBV issues #331 and #333.
+// Headless Chromium assertions for RBV issues #331, #333 and #335.
 //
 // Usage:
-//   node tests/issue331_333_browser.mjs <probe.html> <keyed.html>
+//   node tests/issue331_333_browser.mjs <probe.html> <keyed.html> <truth.html>
 //
 // Environment:
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.js   (optional module override)
@@ -18,9 +18,9 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [probeArg, keyedArg] = process.argv.slice(2);
-if (!probeArg || !keyedArg) {
-    console.error('usage: node issue331_333_browser.mjs <probe.html> <keyed.html>');
+const [probeArg, keyedArg, truthArg] = process.argv.slice(2);
+if (!probeArg || !keyedArg || !truthArg) {
+    console.error('usage: node issue331_333_browser.mjs <probe.html> <keyed.html> <truth.html>');
     process.exit(2);
 }
 const probePath = resolve(probeArg);
@@ -64,6 +64,21 @@ async function load(pagePath, booted) {
 }
 
 try {
+    await load(resolve(truthArg), () => document.querySelectorAll('button').length === 4);
+    for (const [label, expected] of [
+        ['EvenTrue', 'Correct'], ['EvenFalse', 'Try again'],
+        ['OddFalse', 'Correct'], ['OddTrue', 'Try again'],
+    ]) {
+        await page.getByRole('button', { name: label, exact: true }).click();
+        await page.waitForFunction(
+            (text) => document.querySelector('output')?.textContent.trim() === text,
+            expected,
+            { timeout: 5000 },
+        );
+    }
+    assert.deepEqual(pageErrors, [], '335 page errors');
+    assert.deepEqual(consoleErrors, [], '335 console errors');
+
     await load(probePath, () => {
         const button = document.querySelector('button');
         const output = document.querySelector('span');

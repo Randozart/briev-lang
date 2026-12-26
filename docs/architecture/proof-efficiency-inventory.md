@@ -533,6 +533,15 @@ no-wrap fact cannot be counted/normalized.
 **Status.** Strong building blocks; accel CPU fallback is a concrete
 missing consumer; vectorization is limited by F2/F3.
 
+**2026-12-26.** `LoopDescriptor::stable_residual_guard` records the source
+precondition, positive literal-bound comparison and ordinary Boolean input
+identities. The typed producer accepts Boolean literals and unchanged Boolean
+global reads in conjunctions. This establishes local preservation against
+modeled callable effects. It has no lowering consumer yet. Entry evaluation,
+concurrent and external writers, address exposure, target width and completion
+behavior remain required before removing any recheck. The producer declines
+`beginprogram` because its flag can be retired by generated completion code.
+
 ### F9 — Guards, predicates, partitions, exhaustiveness, reachability
 
 **Fact shape.** "Predicates `g0..gk` cover the space exactly once"; "these

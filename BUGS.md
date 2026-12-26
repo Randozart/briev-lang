@@ -1,4 +1,24 @@
-## 2026-12-26 — Range-fact narrowing miscompiles a value loaded from memory (open)
+## 2026-12-26 — Boxed argument compared with a narrow local (#335, fixed locally)
+
+A rendered Boolean parameter entered the function as i8 and was boxed
+to i64. Its logical integer carrier lowered to i32 on wasm32. Pair
+promotion extended a computed Boolean local to i32 while the comparison
+used the first operand's recorded width. Reversing the operands reversed
+the verifier error. Both the [issue](https://github.com/Randozart/briev-lang/issues/335)
+and the expanded [browser fixture](tests/issue331_333_browser.rs) failed
+before the repair. The shared integer operand path now narrows a wider
+boxed argument to its carrier before comparison promotion. Chromium
+exercised both operand orders and all four truth pairs under both HIR
+settings. This does not impose a storage width on Boolean values.
+
+## 2026-12-26 — Stale loop-header facts in auxv (fixed in `47fb8268a`)
+
+The scalar reproducer and [triage](docs/plans/2026-12-26-164912-auxv-range-failure-triage.md)
+supersede the initial attribution below. The initialized memory control
+passed. The scalar now produces 17 then 42 at bounds one and two, and
+the combined full gate passed on the repair revision.
+
+**Initial report, retained for context.**
 
 Native (LLVM) codegen reads a `Load#` result as non-negative for range
 narrowing: a value stored as `-1` and loaded back is treated as `0`, the

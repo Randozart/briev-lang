@@ -97,3 +97,43 @@ Run old and new decisions side by side for diagnosis before switching. Resolve d
 ## Prior art and continuity
 
 The [proof inventory](proof-efficiency-inventory.md) and [pinned research](optimization-prior-art.md) motivate independent checks from Rattle, value-bound loop reasoning from Goose, transfer legality before cost from Vx and guarded resolution from Plush. [Blood](blood-provenance.md) informs interface dependencies, arena refusal tests, deterministic verification and simulation. The [earlier proof programme](../plans/2026-12-24-102621-proof-efficiency-programme.md) supplies the original PE-0 through PE-9 rationale. The new roadmap measures coverage, consumption and retirement separately so a fact producer alone cannot count as a completed optimization.
+
+## Batch A inspection, 26 December 2026
+
+### Comparison boundary
+
+The [integer operand adapter](../../src/backend/llvm/integer_operands.rs)
+receives both AST and HIR binary expressions. In #335, the argument was
+boxed to a wider ABI word than its target integer carrier. The local
+comparison result was extended only to that carrier. Choosing a width
+from either operand then failed on the other. Before pair promotion,
+use the existing boxed-scalar provenance and emitted-width conversion
+on each comparison operand. The conversion records its result. Leave
+arithmetic and noninteger operands on their established paths. No change
+to the casting graph, ABI or application is needed.
+
+This still relies on the existing function-local boxed parameter set.
+Retire the adapter when emitted arguments carry their logical and physical
+representations together and mixed-width tests pass without it.
+
+### HIR boundary inventory, initial sample
+
+Static inspection of [expression emission](../../src/backend/llvm/emit_expr.rs),
+[statement emission](../../src/backend/llvm/emit_stmt.rs) and
+[inserted statements](../../src/backend/llvm/emit_hir_stmt.rs) found the
+following distinct cases. These rows describe code paths, not measured
+execution counts. Before retiring a path require at least one reached
+fixture per row and demonstrate the corresponding negative control.
+
+| Consumer | Current source and purpose | Control before migration |
+|---|---|---|
+| `emit_hir_expr` address-of | Reconstructs a place for a common address emitter | Check an indexed place with a side effect. Reject duplicate evaluation and lost root identity |
+| `emit_hir_expr` block | Preflights child statement conversion before output | An unsupported later child must fall back without duplicating earlier effects |
+| `emit_let_insert_statement` | List construction converts an expression for contextual element typing, despite the older module overview | Check empty and typed list inserts plus exactly one paired release. Reject wrong element width |
+| `ArrowOperand::to_ast` | Clones the paired source operand for output. It does not reconstruct syntax from HIR | Preserve observable print order and exactly one evaluation |
+| `hir_stmt_lossless` | Refuses inline definitions and unsupported statements as reconstruction inputs | Require source fallback or an explicit refusal. Never synthesize a missing body |
+| `emit_hir_pattern_condition` | HIR-native pattern dispatch. A comment mentioning conversion is not an executed conversion | Count as a negative control for a textual census and verify nested bindings |
+
+Next measure reached branches and refusal reasons. Keep user-visible
+syntax provenance distinct from places where an AST projection must
+rediscover types, regions or effects.

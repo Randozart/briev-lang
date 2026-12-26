@@ -28,10 +28,42 @@ impl LlvmBackend {
     ) -> TypedRegister {
         let (result, indent) = location;
         let (left, right) = operands;
+        let (lhs, rhs) = if kind.is_comparison() {
+            (
+                self.comparison_operand(out, indent, left),
+                self.comparison_operand(out, indent, right),
+            )
+        } else {
+            (None, None)
+        };
+        let left = lhs.as_ref().unwrap_or(left);
+        let right = rhs.as_ref().unwrap_or(right);
         if let Some((left, right)) = self.normalize_integer_pair(out, indent, left, right) {
             return self.emit_binary_op_with_proof(out, result, kind, &left, &right, indent, proof);
         }
         self.emit_binary_op_with_proof(out, result, kind, left, right, indent, proof)
+    }
+
+    /// 2026-12-26 (#335): a boxed parameter can occupy a wider ABI word
+    /// than its logical integer carrier. Land it before pair promotion so
+    /// both comparison emitters see compatible operands in either order.
+    /// Retire when parameters carry their unboxed representation directly.
+    fn comparison_operand(
+        &mut self,
+        out: &mut String,
+        indent: &str,
+        operand: &TypedRegister,
+    ) -> Option<TypedRegister> {
+        if !self.fun.boxed_scalar_regs.contains(&operand.name) {
+            return None;
+        }
+        let target = self.llvm_type(&operand.ty);
+        target.strip_prefix('i')?.parse::<u32>().ok()?;
+        let name = self.narrow_emitted_to_width(out, indent, &operand.name, &target);
+        (name != operand.name).then(|| TypedRegister {
+            name,
+            ty: operand.ty.clone(),
+        })
     }
 
     /// 2026-11-06: scalar operands can share a source protocol while carrying

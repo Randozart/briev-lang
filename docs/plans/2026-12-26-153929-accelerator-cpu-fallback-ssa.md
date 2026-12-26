@@ -137,3 +137,33 @@ Start with a typed HIR witness for a single explicit tail increment of a named, 
 Keep the guard, array bounds, whole-program exposure, and backend decisions for later slices. Add the contract to the existing architecture ledger. Use an actual focused unit test, quick gate, conformance complement, build, and the changed directory validation. No runtime lowering changes in this slice.
 
 The producer is `src/hir/loop_descriptor.rs` and the witness is carried only by a proven, parity-matched increasing descriptor. The first accepted prefix uses only local `Int` bindings initialized by a literal. Completion also allows the update as the last statement. The witness licenses no lowering on its own. Final evidence is local beside the worktree in `unit-progress-focused.log`, `unit-progress-quick.log`, `unit-progress-conformance.log`, `unit-progress-build.log`, and `unit-progress-praetor-*.log`. The two-step design above remains the follow-up for guards, arrays, storage, and a consumer.
+
+## 2026-12-26 — Narrow residual-guard producer
+
+At `ef9edab7d`, add a producer-only witness on parity-matched increasing
+loops. Accept exactly one typed `global_counter < positive_int_literal`
+comparison, with all other conjunction leaves being Boolean literals or
+unambiguous ordinary Boolean global reads. False is stable too and still
+requires the original entry guard to be evaluated. Decline `beginprogram`,
+nonliteral bounds, arbitrary operators and known or unknown writes that may
+alter a residual input. The witness describes local preservation against
+this callable's complete modeled effects. External observers, alias exposure,
+concurrency, target width and actual lowering all require separate evidence.
+Keep the existing emitter untouched. The broader residual expression grammar
+was rejected because effect summaries do not establish totality for every
+operator and the begin flag is changed by generated completion code.
+
+Require one positive fixture and mutations for writes, volatile storage,
+`beginprogram`, additional comparisons, unsupported calls/operators and
+nonpositive bounds. Run focused loop-descriptor tests, the quick gate,
+complementary conformance, Cargo build and HIR Praetor validation. Record
+logs beside the isolated worktree. There is no runtime speedup claimed.
+
+The revision-bound descriptor now carries a producer-only witness. It
+records the full guard, its single bound comparison and the sorted input
+identities. Direct writes to a guard input and unsupported operations defeat
+the witness even where the old canonical loop shape still succeeds. The final
+focused log is `stable-residual-focused-final.log`; project logs use
+`stable-residual-quick.log`, `stable-residual-build.log` and
+`stable-residual-conformance.log`. Free GLM returned an output-limit status
+without a review result. No runtime or device change is part of this slice.
