@@ -1,5 +1,7 @@
 # Plan Index — START HERE (current status)
 
+**2026-12-26.** [Native readiness and proof roadmap](2026-12-26-155304-native-readiness-and-proof-roadmap.md) covers verifier failures, the full CPU baseline, build latency and the next ten workstreams.
+
 **`.bad` portability ledger (2026-12-23).** The [portability ledger plan](2026-12-23-110125-bad-portability-ledger.md) makes strict `.bad` lowerings, register bindings, allocator policy and declared inactive rewrites inspectable with `brievc bad --portability`; the generated reference lives at `docs/architecture/bad-portability-ledger.md`.
 
 **Rubedo inference (2026-12-21).** The [compiler qualification roadmap](2026-12-21-185649-rubedo-inference-qualification.md)
