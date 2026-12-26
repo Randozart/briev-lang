@@ -47,6 +47,14 @@ still exited with SIGILL (132). The full-gate failure is confirmed and the
 specific range-fact attribution still needs an in-bounds reproducer.
 See [triage evidence](docs/plans/2026-12-26-164912-auxv-range-failure-triage.md).
 
+**2026-12-26 root cause.** A scalar control with no raw memory reproduced
+the same stale-range error on a read before a later `foreach` update. The
+fact producer published the preheader version for body reads and joined
+the loop only after the body walk. The fix discovers carried bindings
+with a scratch scoped transfer and introduces their loop-header versions
+before analyzing the body. The separate exit join retains the possible
+zero-iteration path. The earlier raw-load attribution is superseded.
+
 ## 2026-12-26 — Loop-obligation proofs miss early `term` returns (fixed)
 
 `--verify-bodies` can report a `foreach` body carrying an `[invariant]` as

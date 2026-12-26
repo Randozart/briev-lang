@@ -426,6 +426,40 @@ mod tests {
     }
 
     #[test]
+    fn loop_carried_read_before_assignment_stays_emitted() {
+        let (program, plan) = plan(
+            "export defn f(x: Int) -> Int {\n\
+                 let stable: Int = 1;\n\
+                 let carried: Int = 0;\n\
+                 foreach i in 0..2 {\n\
+                     let fresh: Int = 7;\n\
+                     when carried < 0 { trap; };\n\
+                     when stable < 0 { trap; };\n\
+                     when fresh < 0 { trap; };\n\
+                     carried = x;\n\
+                 };\n\
+                 term carried;\n\
+             };\n",
+        );
+        let ids = guard_ids(&program);
+        assert_eq!(ids.len(), 3, "source guards stay in HIR");
+        assert!(
+            !plan.is_elided(ids[0]),
+            "loop-carried read before assignment must not see the pre-header zero"
+        );
+        assert!(
+            plan.is_elided(ids[1]),
+            "stable outer local must keep its proven range"
+        );
+        assert!(
+            plan.is_elided(ids[2]),
+            "fresh body producer must keep its proven range"
+        );
+        assert_eq!(plan.elided_count(), 2);
+        assert_eq!(plan.inspected_guards(), 3);
+    }
+
+    #[test]
     fn false_premise_keeps_reachable_bounds_guard() {
         let (program, plan) = plan(
             "export defn f() -> Int {\n\

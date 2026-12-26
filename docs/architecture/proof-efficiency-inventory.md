@@ -1000,6 +1000,12 @@ do not inherit PE-1 fields in their equality projections.
   loop joins allocate a fresh unknown generation and record `BranchJoin` or
   `LoopJoin` in the range domain. Old generations remain historical records
   but fail `is_current`, and `status_of` reports a stale-value defeat.
+  A `foreach` qualifies its carried bindings before the authoritative body
+  walk, with a scratch transfer using the same scoped binding identities and
+  write or escape effects. A body read can therefore see a loop-header
+  generation even when its update is later in the source. The iteration
+  expression reads the preheader and the exit separately joins the zero-trip
+  path with the body. See the [auxv triage](../plans/2026-12-26-164912-auxv-range-failure-triage.md).
 - **Domains landed.** `AliasStatus` is conservative (`Unique` only for a
   fresh non-escaping producer, `MayAlias` for identifier copies/pointers,
   `Unknown` otherwise). `AddrOf` marks the target generation escaped,

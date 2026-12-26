@@ -896,6 +896,7 @@ struct Analyzer<'a, 'b> {
     callable: Option<DefId>,
     effects: Option<&'a BTreeMap<DefId, EffectSummary>>,
     state: AnalysisState,
+    discover_loop_headers: bool,
 }
 
 impl<'a, 'b> Analyzer<'a, 'b> {
@@ -911,6 +912,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             callable,
             effects,
             state: AnalysisState::default(),
+            discover_loop_headers: effects.is_some(),
         }
     }
 
@@ -1492,12 +1494,76 @@ impl<'a, 'b> Analyzer<'a, 'b> {
             self.state.effect.unknown_effect_sites.insert(statement);
         }
         let snapshot = self.state.current.clone();
+        let header_escapes = self.qualify_foreach_header(statement, item, body);
+        self.visit_foreach_body(statement, item, body);
+        let changed = self.changed_since(&snapshot);
+        let mut escaped = self.escaped_join_keys(&snapshot, &changed);
+        escaped.extend(header_escapes);
+        self.state.current = snapshot;
+        // The exit joins the zero-trip preheader with the loop body's writes.
+        for key in changed {
+            let is_escaped = escaped.contains(&key);
+            self.insert_join_generation(key, is_escaped, true);
+        }
+    }
+
+    /// The published body use must cover the first iteration and the
+    /// backedge. Discover version changes with the same scoped transfers,
+    /// but leave the discovery's first-iteration records in its own layer.
+    /// No recursive discovery is needed to find writes inside nested loops.
+    fn qualify_foreach_header(
+        &mut self,
+        statement: NodeId,
+        item: &str,
+        body: &[HirStmt],
+    ) -> BTreeSet<HirValueKey> {
+        let Some(effects) = self.effects else {
+            return BTreeSet::new();
+        };
+        if !self.discover_loop_headers || self.state.current.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut scratch = HirFactLayer {
+            revision: self.layer.revision,
+            context: self.layer.context.clone(),
+            ..HirFactLayer::default()
+        };
+        let mut probe = Analyzer::new(self.semantics, &mut scratch, self.callable, Some(effects));
+        probe.state.scopes.clone_from(&self.state.scopes);
+        probe.state.current.clone_from(&self.state.current);
+        probe.state.next.clone_from(&self.state.next);
+        probe
+            .state
+            .escaped_versions
+            .clone_from(&self.state.escaped_versions);
+        probe.discover_loop_headers = false;
+        probe.visit_foreach_body(statement, item, body);
+        let changed = probe.changed_since(&self.state.current);
+        let mut escaped = self.escaped_join_keys(&self.state.current, &changed);
+        // Keep exposure on any path even when a later assignment has
+        // replaced the escaped generation at the end of the scratch walk.
+        escaped.extend(
+            probe
+                .state
+                .escaped_versions
+                .difference(&self.state.escaped_versions)
+                .filter(|version| changed.contains(&version.value))
+                .map(|version| version.value.clone()),
+        );
+        for key in changed {
+            let is_escaped = escaped.contains(&key);
+            self.insert_join_generation(key, is_escaped, true);
+        }
+        escaped
+    }
+
+    fn visit_foreach_body(&mut self, statement: NodeId, item: &str, body: &[HirStmt]) {
         self.state.push_scope();
         let key = HirValueKey::ForeachItem { statement };
         self.state.bind(item, key.clone());
         let generation = self.state.allocate_generation(&key);
         let version = ValueVersion {
-            value: key.clone(),
+            value: key,
             generation,
         };
         self.add_alias_record(
@@ -1514,11 +1580,6 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         );
         self.visit_stmts(body);
         self.state.pop_scope();
-        let changed = self.changed_since(&snapshot);
-        self.state
-            .current
-            .retain(|key, _| snapshot.contains_key(key));
-        self.join_versions(snapshot, changed, true);
     }
 
     fn visit_match_stmt(&mut self, expr: &HirExpr, arms: &[super::stmt::HirStmtMatchArm]) {
@@ -3427,6 +3488,66 @@ mod tests {
             view.status_of(&old_range.id),
             FactStatus::Defeated(_)
         ));
+    }
+
+    #[test]
+    fn foreach_header_joins_outer_writes_by_binding_identity() {
+        let program = lower(
+            r#"defn f(y: Int) -> Int {
+                let carried: Int = 0;
+                let stable: Int = 1;
+                foreach i in 0..carried {
+                    when carried < 0 { trap; };
+                    when stable < 0 { trap; };
+                    foreach j in 0..2 {
+                        let stable: Int = 2;
+                        stable = y;
+                        carried = y;
+                    };
+                };
+                term carried;
+            };"#,
+        );
+        let candidates = &program.callables[0].body.statements;
+        let HirStmtKind::Foreach { body, list, .. } = &candidates[2].kind else {
+            panic!("outer foreach");
+        };
+        let HirExprKind::Range { end, .. } = &list.kind else {
+            panic!("iteration range");
+        };
+        let guard_use = |index: usize| {
+            let HirStmtKind::Guarded(condition, _) = &body[index].kind else {
+                panic!("guard");
+            };
+            let HirExprKind::Binary { left, .. } = &condition.kind else {
+                panic!("comparison");
+            };
+            left.id
+        };
+
+        let layer = build_fact_layer(&program, FactContext::default());
+        let uses = &layer.value_versions.expression_uses;
+        let preheader = &uses[&end.id];
+        let carried = &uses[&guard_use(0)];
+        let stable = &uses[&guard_use(1)];
+        assert_eq!(carried.value, let_key(&program, "f", 0, 0));
+        assert_eq!(preheader.value, carried.value);
+        assert_ne!(preheader, carried);
+        assert_eq!(preheader.generation, 0);
+        assert!(layer.range(preheader).is_proven());
+        assert_eq!(
+            layer.range(carried),
+            FactStatus::Defeated(BTreeSet::from([DefeatTerm::LoopJoin(
+                carried.value.clone()
+            )]))
+        );
+        assert_eq!(stable.value, let_key(&program, "f", 1, 0));
+        assert_eq!(stable.generation, 0, "inner write only changes the shadow");
+        assert!(layer.range(stable).is_proven());
+        let exit = &uses[&term_expr(&program, "f").id];
+        assert_eq!(exit.value, carried.value);
+        assert_ne!(exit, carried);
+        assert!(!layer.range(exit).is_proven());
     }
 
     #[test]
