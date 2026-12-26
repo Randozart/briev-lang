@@ -7,15 +7,18 @@
 //! read this view, so the fact layer and the legacy shape cannot silently
 //! disagree about whether a counted loop is eligible.
 
+use super::expr::{HirExpr, HirExprKind, HirLiteral};
 use super::fact_layer::{
     DefeatTerm, FactId, FactKey, FactRecord, FactStatus, HirFactLayer, LoopBound, LoopDirection,
     LoopFact,
 };
-use super::ids::DefId;
+use super::ids::{DefId, NodeId};
 use super::ownership::HirValueKey;
 use super::program::{HirCallable, HirCallableKind, HirProgram};
+use super::stmt::{HirStmt, HirStmtKind};
 use crate::analysis::loop_shape::{Bound, LoopShape};
 use crate::analysis::transition_graph::ConvergeDirection;
+use crate::ast::{BinaryOpKind, Type};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Settled status of one loop fact, plus whether the parity `LoopShape`
@@ -36,9 +39,26 @@ pub struct LoopDescriptor {
     pub fact_id: Option<FactId>,
     pub status: LoopDescriptorStatus,
     pub shape: Option<LoopShape>,
+    pub(crate) exact_unit_progress: Option<ExactUnitProgress>,
+}
+
+/// 2026-12-26: a straight-line firing executes one explicit unit update of
+/// an ordinary signed counter. The IDs belong to the enclosing descriptor's
+/// HIR revision. Guard stability, overflow, and storage exposure require
+/// separate evidence before this may license a lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExactUnitProgress {
+    pub callable: DefId,
+    pub counter: NodeId,
+    pub assignment: NodeId,
 }
 
 impl LoopDescriptor {
+    /// An exact unit assignment witness accompanying the parity-gated loop.
+    pub fn exact_unit_progress(&self) -> Option<ExactUnitProgress> {
+        self.exact_unit_progress
+    }
+
     /// Return the parity shape only when the revision-bound fact proved the
     /// loop AND the legacy shape agreed with every settled field.
     pub fn canonical_shape(&self) -> Option<&LoopShape> {
@@ -110,7 +130,7 @@ pub fn build_loop_descriptors_from_layer(
         let key = FactKey::Loop {
             callable: callable.id,
         };
-        let descriptor = describe_loop(program, callable.id, shape, layer.loops.get(&key));
+        let descriptor = describe_loop(program, callable, shape, layer.loops.get(&key));
         out.insert(name.to_string(), descriptor);
     }
     out
@@ -140,16 +160,17 @@ fn unique_reactive_transactions(program: &HirProgram) -> BTreeMap<&str, &HirCall
 
 fn describe_loop(
     program: &HirProgram,
-    callable: DefId,
+    callable: &HirCallable,
     shape: Option<LoopShape>,
     record: Option<&FactRecord<LoopFact>>,
 ) -> LoopDescriptor {
     let Some(record) = record else {
         return LoopDescriptor {
-            callable,
+            callable: callable.id,
             fact_id: None,
             status: LoopDescriptorStatus::Unknown,
             shape,
+            exact_unit_progress: None,
         };
     };
     let status = match &record.status {
@@ -162,12 +183,108 @@ fn describe_loop(
         FactStatus::Defeated(terms) => LoopDescriptorStatus::Defeated(terms.clone()),
         FactStatus::Unknown => LoopDescriptorStatus::Unknown,
     };
+    let exact_unit_progress = match &status {
+        LoopDescriptorStatus::Proven {
+            fact, parity: true, ..
+        } if fact.direction == LoopDirection::Increasing => {
+            prove_exact_unit_progress(program, callable, fact)
+        }
+        _ => None,
+    };
     LoopDescriptor {
-        callable,
+        callable: callable.id,
         fact_id: Some(record.id.clone()),
         status,
         shape,
+        exact_unit_progress,
     }
+}
+
+fn prove_exact_unit_progress(
+    program: &HirProgram,
+    callable: &HirCallable,
+    fact: &LoopFact,
+) -> Option<ExactUnitProgress> {
+    let contract = callable.contract.as_ref()?;
+    if !callable.params.is_empty() || contract.watchdog.is_some() {
+        return None;
+    }
+    let HirValueKey::Global { declaration } = fact.counter.as_ref()? else {
+        return None;
+    };
+    let counter = program
+        .globals
+        .iter()
+        .find(|global| global.node == *declaration)?;
+    let int = Type::int();
+    if counter.ty.as_ref() != Some(&int)
+        || counter.is_state_decl
+        || !counter.modifiers.is_empty()
+        || counter.names.as_slice() != [counter.name.as_str()]
+        || program
+            .globals
+            .iter()
+            .any(|global| global.node != *declaration && global.names.contains(&counter.name))
+    {
+        return None;
+    }
+    let body = &callable.body.statements[..];
+    let (last, prefix) = body.split_last()?;
+    let (assignment, prefix) = match &last.kind {
+        HirStmtKind::Term(None)
+            if matches!(
+                contract.post.kind,
+                HirExprKind::Literal(HirLiteral::Bool(true))
+            ) =>
+        {
+            prefix.split_last()?
+        }
+        _ => (last, prefix),
+    };
+    if !prefix
+        .iter()
+        .all(|stmt| is_counter_independent_let(stmt, &counter.name, &int))
+    {
+        return None;
+    }
+    is_unit_assignment(assignment, &counter.name, &int).then_some(ExactUnitProgress {
+        callable: callable.id,
+        counter: *declaration,
+        assignment: assignment.id,
+    })
+}
+
+fn is_counter_independent_let(stmt: &HirStmt, counter: &str, int: &Type) -> bool {
+    matches!(&stmt.kind,
+        HirStmtKind::Let { name, names, ty, expr: Some(expr), modifiers }
+        if name != counter
+            && names.as_slice() == [name.as_str()]
+            && modifiers.is_empty()
+            && ty.as_ref().is_none_or(|ty| ty == int)
+            && expr.ty.as_ref() == Some(int)
+            && matches!(expr.kind, HirExprKind::Literal(HirLiteral::Int(_)))
+    )
+}
+
+fn is_unit_assignment(stmt: &HirStmt, counter: &str, int: &Type) -> bool {
+    let HirStmtKind::Assign(lhs, rhs) = &stmt.kind else {
+        return false;
+    };
+    let is_counter = |expr: &HirExpr| {
+        expr.ty.as_ref() == Some(int)
+            && matches!(&expr.kind, HirExprKind::Identifier(name) if name == counter)
+    };
+    let is_one = |expr: &HirExpr| {
+        expr.ty.as_ref() == Some(int)
+            && matches!(expr.kind, HirExprKind::Literal(HirLiteral::Int(1)))
+    };
+    if !is_counter(lhs) || rhs.ty.as_ref() != Some(int) {
+        return false;
+    }
+    matches!(&rhs.kind,
+        HirExprKind::Binary { op: BinaryOpKind::Add, left, right }
+        if (is_counter(left) && is_one(right)) || (is_one(left) && is_counter(right))
+    )
 }
 
 /// Parity gate between the typed loop fact and the legacy shape.
@@ -310,6 +427,74 @@ mod tests {
     }
 
     #[test]
+    fn exact_unit_progress_identifies_the_tail_update() {
+        for update in ["count = count + 1;", "count = 1 + count;"] {
+            let source = BOUNDED.replace(
+                "count = count + 1;",
+                &format!("let local: Int = 0; {update}"),
+            );
+            let (program, shapes) = program_and_shapes(&source);
+            let descriptors = build_loop_descriptors(&program, &shapes);
+            let descriptor = &descriptors["tick"];
+            let callable = program
+                .callables
+                .iter()
+                .find(|callable| callable.id == descriptor.callable)
+                .unwrap();
+            let proof = descriptor
+                .exact_unit_progress()
+                .expect("exact unit progress");
+            assert_eq!(proof.callable, callable.id);
+            assert_eq!(proof.counter, program.globals[0].node);
+            assert_eq!(proof.assignment, callable.body.statements[1].id);
+        }
+    }
+
+    #[test]
+    fn exact_unit_progress_refuses_additional_or_unproven_effects() {
+        for (case, source) in [
+            (
+                "reset",
+                BOUNDED.replace("count = count + 1;", "count = count + 1; count = 0;"),
+            ),
+            (
+                "surplus",
+                BOUNDED.replace(
+                    "count = count + 1;",
+                    "count = count + 1; count = count + 1;",
+                ),
+            ),
+            ("non-unit", BOUNDED.replace("count + 1", "count + 2")),
+            ("volatile", BOUNDED.replace("let count:", "vol let count:")),
+            (
+                "shadow",
+                BOUNDED.replace(
+                    "count = count + 1;",
+                    "let count: Int = 0; count = count + 1;",
+                ),
+            ),
+            (
+                "conditional",
+                BOUNDED.replace(
+                    "count = count + 1;",
+                    "when count == 0 { count = count + 1; };",
+                ),
+            ),
+        ] {
+            let (program, shapes) = program_and_shapes(&source);
+            let descriptors = build_loop_descriptors(&program, &shapes);
+            let descriptor = &descriptors["tick"];
+            if matches!(case, "reset" | "surplus" | "volatile") {
+                assert!(
+                    descriptor.canonical_shape().is_some(),
+                    "{case}: fixture must exercise the extra proof"
+                );
+            }
+            assert!(descriptor.exact_unit_progress().is_none(), "{case}");
+        }
+    }
+
+    #[test]
     fn decreasing_loop_descriptor_preserves_direction_parity() {
         let src = "let count: Int = 8;\n\
             node tick [count > 0][count == 0] { count = count - 1; term; };\n";
@@ -402,6 +587,7 @@ mod tests {
             fact_id: None,
             status: LoopDescriptorStatus::Unknown,
             shape: None,
+            exact_unit_progress: None,
         };
         assert!(descriptor.canonical_shape().is_none());
         assert_eq!(

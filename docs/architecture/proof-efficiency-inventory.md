@@ -1674,3 +1674,19 @@ HIR (after compiler-inserted owned releases) and stored on `AnalysisResults`.
   element allocations, lambdas, unknown-call retention, and conditionally
   freed sites remain on the adoption-record path. No benchmark name, type name,
   or algorithm shape is matched.
+
+### PE-3 follow-up — exact unit counter assignment
+
+The HIR loop descriptor can carry an exact unit assignment witness keyed by
+its callable, counter declaration, and assignment IDs. The producer starts
+from a proven increasing descriptor and checks a typed, ordinary global
+`Int` counter, a straight-line prefix of literal-initialized local integer
+bindings, and one tail `counter = counter + 1` or `counter = 1 + counter`
+update. An optional final bare `term` requires a literal true postcondition.
+Extra writes, conditional progress, shadowing, and storage modifiers defeat
+this witness even when the ordinary loop descriptor remains usable.
+
+The witness describes the update in the HIR body. A consumer still needs
+guard stability, non-wrapping induction, access bounds, and storage
+visibility evidence. Accelerator CPU fallback continues to use its checked
+single-item body inside the existing batch. See the [fallback plan](../plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md).
