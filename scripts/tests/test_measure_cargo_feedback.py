@@ -14,6 +14,7 @@ import json, os, pathlib, sys
 w = pathlib.Path(os.getcwd())
 main = w / 'src' / 'main.rs'
 rec = {'cwd': str(w), 'rev': main.read_text().endswith('\\n\\n'),
+       'analysis_edit': (w / 'src/analysis/mod.rs').read_text().endswith('\\n\\n'),
        'td': os.environ.get('CARGO_TARGET_DIR'), 'bd': os.environ.get('CARGO_BUILD_BUILD_DIR'),
        'btd': os.environ.get('CARGO_BUILD_TARGET_DIR')}
 with open(os.environ['CARGO_FEEDBACK_TEST_LOG'], 'a') as f: f.write(json.dumps(rec) + '\\n')
@@ -32,6 +33,9 @@ class TestMeasureCargoFeedback(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
             (repo / "src").mkdir()
             (repo / "src" / "main.rs").write_text("fn main() {}\n")
+            analysis = repo / "src" / "analysis" / "mod.rs"
+            analysis.parent.mkdir()
+            analysis.write_text("// analysis\n")
             (repo / ".gitignore").write_text("target/\n")
             subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
             subprocess.run(
@@ -83,7 +87,10 @@ class TestMeasureCargoFeedback(unittest.TestCase):
             out = json.loads(r.stdout)
             self.assertEqual(out["git_revision"], rev)
             recs = [json.loads(x) for x in log.read_text().splitlines()]
-            self.assertEqual([x["rev"] for x in recs], [False, False, True])
+            self.assertEqual([x["rev"] for x in recs], [False, False, True, True])
+            self.assertEqual([x["analysis_edit"] for x in recs], [False, False, False, True])
+            self.assertGreaterEqual(out["analysis_module_rebuild_s"], 0)
+            self.assertEqual(analysis.read_text(), "// analysis\n")
             self.assertEqual(len({x["cwd"] for x in recs}), 1)
             for x in recs:
                 self.assertIn(str(repo / "target"), x["cwd"])

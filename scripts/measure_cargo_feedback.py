@@ -5,7 +5,7 @@
 
 Usage: python3 scripts/measure_cargo_feedback.py (run at git root).
 Limits: offline Cargo cache required; no original files changed; inherits
-RUSTC_WRAPPER and reports its basename; only three builds are measured.
+RUSTC_WRAPPER and reports its basename; four builds are measured: fresh, unchanged, CLI edit, and analysis edit.
 """
 
 import io
@@ -66,10 +66,14 @@ def main():
         with main_rs.open("a", encoding="utf-8") as fh:
             fh.write("\n")
         whitespace = timed_build(work)
+        with (work / "src" / "analysis" / "mod.rs").open("a", encoding="utf-8") as fh:
+            fh.write("\n")
+        analysis_rebuild = timed_build(work)
     report = {
         "fresh_build_s": fresh,
         "unchanged_build_s": unchanged,
         "whitespace_rebuild_s": whitespace,
+        "analysis_module_rebuild_s": analysis_rebuild,
         "git_revision": revision,
     }
     wrapper = os.environ.get("RUSTC_WRAPPER")
