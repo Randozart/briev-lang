@@ -98,3 +98,45 @@ to `shadow(1)` printed 0 and returned 0. HIR type annotation uses
 drops its local identities and joins versions of existing bindings.
 This supports treating guard declarations as lexical. Prove agreement
 with declaration typing, interpreter execution and native emission.
+
+## 2026-12-26 executable controls and implementation boundary
+
+`tests/guarded_lexical_bindings.rs` pins the checker, interpreter and native
+behavior. The unignored outer-assignment control passes on both paths. Running
+the ignored cases on the baseline produces five expected failures. A new
+branch-local name passes source checking when used after the branch. A Bool
+shadow replaces the type of a later Int return. A same-type shadow changes the
+interpreter's return from 1 to 0 on the taken path, and the same fixture without
+the mixed-type callable reaches LLVM verification and fails dominance. The
+mixed-type native case currently stops at type checking. Once fixed, both native
+cases run with HIR emission disabled and enabled, with taken and skipped guards.
+
+The local test runner linked the new test file against the existing debug
+compiler library and used the existing debug CLI. This supplies baseline
+behavioral evidence, not a clean build or a fresh gate result. The terminal
+control output is retained outside the checkout in `guard-shadow-failures.log`.
+
+The checker and backend have independent name-keyed state beyond the escaping
+SSA temporary. Type elaboration and checking share `bindings` and proof facts
+across a guard. LLVM predeclares reassigned locals recursively in a map keyed
+by spelling, so same-name outer and inner declarations can share a slot even
+if the emitter restores its maps after the branch. Interpreter aliases also
+hold storage after address-taking. Fixing only the name-to-register map or
+cloning the interpreter's binding table would miss writes to outer bindings and
+existing aliases.
+
+The import rewriter already scopes guards, patterns, lambdas and loops, and
+visits a let initializer before binding its names. Reuse those resolution rules
+for a frontend binding-identity pass or carry checked identities directly into
+HIR. Keep the written name on diagnostics; preserve declaration restrictions
+such as shadowing an `init`; make repeat checking and late AST edits refresh
+binding provenance. Distinct identities must reach proof joins and predeclared
+LLVM slots. For direct interpreter evaluation, distinguish declaration from
+assignment so a same-name branch declaration cannot overwrite an outer value
+or alias. Confirm against expressions, destructured lets, nested guards, early
+exits and reachable outer writes before activating the disproofs.
+
+Caduceus GLM 4.7 Flash reviewed the rewriter. Its proposal made references
+unique by scope depth without giving declarations matching identities, so it
+was not applied. Agnes was rate-limited and DeepSeek returned an output-limit
+status without a usable implementation.
