@@ -31,9 +31,8 @@
 // request through the parser in CHUNKS rather than a byte at a time. Two
 // facts make it verifiable under config/contracts.dbvl `policy: deny`:
 // recv_into takes the bounds as ARGUMENTS (nothing loop-carried to reason
-// about), and ByteBuf.claim advances the valid length as an obj-method
-// POSTCONDITION (a mid-body `len` write leaves no projection - see issue
-// #150 for the free-defn/obj-method asymmetry behind that choice).
+// about), and buf_received exposes the initialized prefix with an explicit
+// count and capacity guarantee on the returned view.
 //
 // RESUMPTION CONTRACT: a partial request PARKS instead of restarting. Every
 // exit (and every descent) publishes the running count through `buffer.len`;
@@ -242,11 +241,9 @@ defn recv_into(socket: Socket, buffer: ByteBuf, offset: Int, room: Int, flags: I
 // fill_request - read one request through the parser in CHUNKS.
 //
 // The read lands straight in the destination buffer (no staging copy); the
-// landed bytes are made valid by ByteBuf.claim, whose POSTCONDITION is the
-// fact the next iteration needs (`len` advanced by exactly the count). A
-// mid-body `buffer.len = …` write would leave the projection unprovable —
-// obj field facts do not survive a field write — which is why this shape,
-// not the obvious one, verifies under the config/contracts deny gate.
+// landed bytes become valid through buf_received. Its result contract
+// ties length and capacity to the new scalar byte count. Those facts
+// survive publication through the original buffer reference.
 //
 // Stops on a terminal parse (HTTP_COMPLETE or an error shape), a full
 // window, EOF, or EAGAIN. The last three return HTTP_NEED_MORE: the evented
@@ -281,7 +278,7 @@ defn fill_request(socket: Socket, buffer: ByteBuf, fed: Int, flags: Int)
         buffer.len = fed;
         term parsed;
     };
-    let extended: ByteBuf = buffer.claim(got);
+    let extended: ByteBuf = buf_received(buffer, fed + got);
     // Publish BEFORE descending: `extended` is a fresh value, so a write
     // from the deeper frame would land on that temporary instead of the
     // caller's object. Writing here, in the frame that still holds the

@@ -3962,6 +3962,7 @@ fn elaborate_stmt(stmt: &mut Statement, ctx: &mut TypecheckContext, errors: &mut
         Statement::Assign(l, r) => {
             elaborate_expr(l, ctx, errors);
             elaborate_expr(r, ctx, errors);
+            invalidate_assignment_facts(l, ctx);
         }
         Statement::ArrowAssign { value, .. } => elaborate_expr(value, ctx, errors),
         Statement::Term(Some(e))
@@ -3978,34 +3979,9 @@ fn elaborate_stmt(stmt: &mut Statement, ctx: &mut TypecheckContext, errors: &mut
         }
         Statement::Guarded(cond, body) => {
             elaborate_expr(cond, ctx, errors);
-            let base = ctx.known_facts.len();
-            ctx.known_facts
-                .extend(crate::proof_engine::callgate::facts_of(cond));
+            let skipped = begin_guard(cond, ctx);
             elaborate_stmts(body, ctx, errors);
-            ctx.known_facts.truncate(base);
-            // 2026-11-22 (wave-10, owner decision): `endprogram`/`trap`/
-            // `halt` are UNCONDITIONAL in any body — encountering them stops
-            // the program. Their guard therefore refines the fall-through in
-            // nodes and txns too. `term` (value or bare) stays defn-gated: a
-            // defn's term is gated by its postcondition (wave-8), and a
-            // node's bare `term;` is a convergence checkpoint that may
-            // continue — the boundary the term design draws stays intact.
-            let unconditional_exit = body.iter().any(|s| {
-                matches!(
-                    s,
-                    Statement::EndProgram(_) | Statement::Trap | Statement::Halt
-                )
-            });
-            if unconditional_exit
-                || (ctx.in_defn
-                    && crate::analysis::termination::stmts_end_defn(
-                        body,
-                        current_defn_post_is_vacuous(ctx),
-                    ))
-            {
-                ctx.known_facts
-                    .extend(crate::proof_engine::callgate::fallthrough_facts(cond));
-            }
+            finish_guard(cond, body, skipped, ctx);
         }
         Statement::Block(body)
         | Statement::SyncBlock(body)
@@ -5129,34 +5105,73 @@ fn call_site(
     }
 }
 
-/// Collect the identifiers REASSIGNED anywhere in a statement list (the
-/// assignment targets of `Assign`, recursively through guards/blocks/bodies).
-/// The fact-join needs to know which variables a guard body may have rewritten.
-fn collect_reassigned_idents(stmt: &Statement, out: &mut Vec<String>) {
+/// Facts available if a guard is skipped. Keep the two paths separate until
+/// the join because statements in the taken path can kill earlier facts.
+fn begin_guard(cond: &Expr, ctx: &mut TypecheckContext) -> Vec<Expr> {
+    let mut skipped = ctx.known_facts.clone();
+    skipped.extend(crate::proof_engine::callgate::fallthrough_facts(cond));
+    ctx.known_facts
+        .extend(crate::proof_engine::callgate::facts_of(cond));
+    skipped
+}
+
+fn finish_guard(cond: &Expr, body: &[Statement], skipped: Vec<Expr>, ctx: &mut TypecheckContext) {
+    use crate::proof_engine::callgate::{Verdict, prove_precondition};
+
+    // 2026-11-22: endprogram, trap and halt exit in all callable kinds.
+    // Defn term follows its postcondition rules. A txn or node term may
+    // converge and resume, so it cannot establish the skipped guard.
+    let defn = ctx.in_defn;
+    let bare_term_exits = defn && current_defn_post_is_vacuous(ctx);
+    let exits = body
+        .iter()
+        .any(|stmt| exits_guard(stmt, defn, bare_term_exits));
+    if exits || matches!(cond, Expr::Bool(false)) {
+        ctx.known_facts = skipped;
+        return;
+    }
+    if matches!(cond, Expr::Bool(true)) {
+        return;
+    }
+
+    // 2026-12-26: a prefix length can retain a taken-path fact after an
+    // assignment kills an incoming fact. Join by entailment across paths.
+    // Include candidates from both paths so a common weaker bound survives.
+    let taken = std::mem::take(&mut ctx.known_facts);
+    let common = |fact: &Expr, other: &[Expr]| {
+        other.contains(fact) || prove_precondition(fact, other) == Verdict::Proven
+    };
+    ctx.known_facts
+        .extend(skipped.iter().filter(|fact| common(fact, &taken)).cloned());
+    for fact in taken {
+        if !ctx.known_facts.contains(&fact) && common(&fact, &skipped) {
+            ctx.known_facts.push(fact);
+        }
+    }
+}
+
+// A guard's final expression can be discarded. Callable output totality also
+// admits implicit value tails, so it is too broad for this fall-through check.
+fn exits_guard(stmt: &Statement, defn: bool, bare_term_exits: bool) -> bool {
     match stmt {
-        Statement::Assign(lhs, _) => {
-            if let Expr::Identifier(v) = lhs {
-                if !out.iter().any(|n| n == v) {
-                    out.push(v.clone());
-                }
-            }
-        }
-        Statement::Guarded(_, body) => {
-            for s in body {
-                collect_reassigned_idents(s, out);
-            }
-        }
-        Statement::Block(body) | Statement::SyncBlock(body) | Statement::Defer(body) => {
-            for s in body {
-                collect_reassigned_idents(s, out);
-            }
-        }
-        Statement::Foreach { body, .. } => {
-            for s in body {
-                collect_reassigned_idents(s, out);
-            }
-        }
-        _ => {}
+        Statement::EndProgram(_) | Statement::Trap | Statement::Halt => true,
+        Statement::Term(Some(_)) | Statement::Tail(_) => defn,
+        Statement::Term(None) => bare_term_exits,
+        Statement::Block(body) => body
+            .iter()
+            .any(|stmt| exits_guard(stmt, defn, bare_term_exits)),
+        _ => false,
+    }
+}
+
+fn invalidate_assignment_facts(lhs: &Expr, ctx: &mut TypecheckContext) {
+    let mut root = lhs;
+    while let Expr::Field(base, _) | Expr::Index(base, _) = root {
+        root = base;
+    }
+    if let Expr::Identifier(name) = root {
+        ctx.known_facts
+            .retain(|fact| !crate::proof_engine::callgate::mentions(fact, name));
     }
 }
 
@@ -5834,25 +5849,9 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
         }
         Statement::Assign(lhs, rhs) => {
             index_assignment::validate(lhs, rhs, ctx)?;
-            // 2026-10-19 (contract tiers): an assignment conservatively kills
-            // every fact mentioning the written variable (a bare-identifier
-            // target invalidates its facts; field/index writes kill the BASE
-            // name — buffer contents changed).
+            // 2026-10-19: a write invalidates facts about the prior value.
             {
-                let mut kill: Vec<String> = Vec::new();
-                match lhs {
-                    Expr::Identifier(v) => kill.push(v.clone()),
-                    Expr::Index(base, _) | Expr::Field(base, _) => {
-                        if let Expr::Identifier(b) = base.as_ref() {
-                            kill.push(b.clone());
-                        }
-                    }
-                    _ => {}
-                }
-                for v in kill {
-                    ctx.known_facts
-                        .retain(|f| !crate::proof_engine::callgate::mentions(f, &v));
-                }
+                invalidate_assignment_facts(lhs, ctx);
                 // v2 re-derivation: `v = v + e` (or mirrored) keeps `v >= 0`
                 // when the pre-assignment facts knew `v >= 0` and every atom
                 // of `e` is known non-negative — accumulators and counters
@@ -6265,79 +6264,10 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
             if ctx.in_defn && is_assertion_guard {
                 audit_guard_condition(cond, ctx);
             }
-            // 2026-10-19 (contract tiers, Option 1): a guard ESTABLISHES its
-            // condition as fact inside the body — this is exactly how
-            // bounds-checked reads discharge (`when off + 4 <= buf.len {
-            // get_u16_be(buf, off + 2) }`).
-            let established = crate::proof_engine::callgate::facts_of(cond);
-            let base = ctx.known_facts.len();
-            ctx.known_facts.extend(established);
-            // 2026-11-22 (wave-10, the fact-join fix): a variable REASSIGNED
-            // inside the guard body leaves the body carrying facts that hold on
-            // BOTH paths — the reassignment happened whenever the guard was
-            // true, and the pre-guard value's facts hold whenever it was false.
-            // The killer in the Assign arm removes the old value's facts at the
-            // reassignment site, so whatever SURVIVED the body walk for that
-            // variable is body-derived and join-valid. Capture it before the
-            // truncate drops it.
-            let mut join_facts: Vec<Expr> = Vec::new();
-            let mut reassigned: Vec<String> = Vec::new();
-            for stmt in body {
-                collect_reassigned_idents(stmt, &mut reassigned);
-                infer_statement(stmt, ctx)?;
-            }
-            // Snapshot AFTER the walk (nested guards may have grown AND shrunk
-            // the stack; `base` may even exceed the current length). The join
-            // takes body-window facts that survived: they were derived inside
-            // the guard, so they hold on the fall-through path too.
-            let body_facts: Vec<Expr> = ctx
-                .known_facts
-                .iter()
-                .skip(base.min(ctx.known_facts.len()))
-                .cloned()
-                .collect();
-            for v in &reassigned {
-                for f in &body_facts {
-                    if crate::proof_engine::callgate::mentions(f, v)
-                        && !join_facts.iter().any(|j| j == f)
-                    {
-                        join_facts.push(f.clone());
-                    }
-                }
-            }
-            ctx.known_facts.truncate(base);
-            // 2026-10-20 (bucket 2): when the guard body ALWAYS returns, the
-            // code after it runs only when the guard is false — record the
-            // negation. This is the missing half of every recursive base case
-            // (`when n == 0 { term 1; }; term pow2(n-1)*2;`). Defn context
-            // only: a txn `term` is P-gated, not an unconditional return.
-            // 2026-11-22 (wave-10, owner decision): `endprogram`/`trap`/
-            // `halt` are UNCONDITIONAL in any body — encountering them stops
-            // the program. Their guard therefore refines the fall-through in
-            // nodes and txns too. `term` (value or bare) stays defn-gated: a
-            // defn's term is gated by its postcondition (wave-8), and a
-            // node's bare `term;` is a convergence checkpoint that may
-            // continue — the boundary the term design draws stays intact.
-            let unconditional_exit = body.iter().any(|s| {
-                matches!(
-                    s,
-                    Statement::EndProgram(_) | Statement::Trap | Statement::Halt
-                )
-            });
-            if unconditional_exit
-                || (ctx.in_defn
-                    && crate::analysis::termination::stmts_end_defn(
-                        body,
-                        current_defn_post_is_vacuous(ctx),
-                    ))
-            {
-                ctx.known_facts
-                    .extend(crate::proof_engine::callgate::fallthrough_facts(cond));
-            }
-            // The join: body-derived facts about reassigned variables hold on
-            // both paths (see the capture above), so they survive the guard.
-            ctx.known_facts.extend(join_facts);
-            Ok(())
+            let skipped = begin_guard(cond, ctx);
+            let result = body.iter().try_for_each(|stmt| infer_statement(stmt, ctx));
+            finish_guard(cond, body, skipped, ctx);
+            result
         }
         Statement::Gate(cond) => {
             if is_voltage_obligation(cond, ctx) {

@@ -1,3 +1,29 @@
+## 2026-12-26 — Guarded transaction checkpoint could produce invalid LLVM (#336)
+
+An early `term;` and the end of the body both reached the convergence
+block. That block reused a cached state load emitted after the early
+checkpoint. LLVM rejected the use because the load did not dominate
+both paths. Invalidate cached scalar state loads on entry to the shared
+postcondition block. The browser regression exercises a skipped guard,
+a checkpoint that stops the firing, and a checkpoint that permits the
+increment to run.
+
+## 2026-12-26 — Guarded writes could leave stale facts after the branch
+
+The checker accepted `check index > 0` after a guard assigned a positive
+value, even when skipping the branch would leave the index at zero.
+The former join truncated the taken path by an incoming fact count.
+A write could shrink the fact list first, so that count no longer marked
+the boundary. The checker and operator elaborator now keep separate path
+facts and carry a fact forward only when each continuing path proves it.
+An explicit exit preserves the skipped path's facts. A discarded
+expression at the end of a guard does not count as an exit. The evented
+reader now obtains its next length and capacity guarantee from the
+returned buffer view so publishing through the input view can invalidate
+its own facts. Guarded declaration identities and native storage have
+separate controls in
+[guarded_lexical_bindings.rs](tests/guarded_lexical_bindings.rs).
+
 ## 2026-12-26 — Formatter drops a precondition written on its own
 
 A single precondition such as `[x > 0]` leaves the parser's paired-contract

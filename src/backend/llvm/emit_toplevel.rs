@@ -9576,6 +9576,10 @@ impl LlvmBackend {
         // must evaluate the gate here rather than inherit that stale flag.
         self.fun.terminated = false;
         self.fun.cur_block = Some("post".to_string());
+        // 2026-12-26 (#336): an early term can reach this join without
+        // executing the statements that populated the state load cache.
+        // Begin the convergence check with loads that dominate all its uses.
+        self.fun.invalidate_state_value_cache();
         // 2026-10-05 (callable-txn convergence): the postcondition is the
         // convergence GOAL — satisfied → done (return), else → loop (body
         // re-runs). Unconditional for callable txns.

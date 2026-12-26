@@ -7,6 +7,31 @@ use std::process::Command;
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
+const GUARDED_TERM_FIXTURE: &str = r#"let blocked: Bool = false;
+let count: Int = 0;
+
+txn add [true][count >= 0] {
+    when blocked { term; };
+    count += 1;
+    term;
+};
+txn toggle [true][count >= 0] {
+    blocked = !blocked;
+    term;
+};
+txn reset [blocked][true] {
+    count = -1;
+    term;
+};
+
+<view>
+<button b-on:click="add">Add</button>
+<button b-on:click="toggle">Toggle</button>
+<button b-on:click="reset">Reset</button>
+<output b-text="count"></output>
+</view>
+"#;
+
 const TRUTH_FIXTURE: &str = r#"let feedback: String = "";
 
 defn feedbackFor(predicted: Bool, number: Int) -> String {
@@ -123,6 +148,12 @@ fn issue331_333_browser_regressions() {
     let truth_html = out.join("issue335_truth.html");
     assert!(truth_html.exists(), "missing issue #335 HTML bundle");
 
+    let guarded_term_source = source_dir.join("issue336_guarded_term.rbv");
+    std::fs::write(&guarded_term_source, GUARDED_TERM_FIXTURE).unwrap();
+    build_fixture(brievc, &guarded_term_source, &out);
+    let guarded_term_html = out.join("issue336_guarded_term.html");
+    assert!(guarded_term_html.exists(), "missing issue #336 HTML bundle");
+
     let probe_source = source_dir.join("issue331_probe.rbv");
     let keyed_source = source_dir.join("issue333_keyed.rbv");
     std::fs::write(&probe_source, PROBE_FIXTURE).unwrap();
@@ -155,6 +186,7 @@ fn issue331_333_browser_regressions() {
         .arg(&probe_html)
         .arg(&keyed_html)
         .arg(&truth_html)
+        .arg(&guarded_term_html)
         .output()
         .expect("spawn headless browser harness");
     assert!(

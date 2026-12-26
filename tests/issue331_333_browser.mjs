@@ -1,10 +1,10 @@
 //===----------------------------------------------------------------------===//
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 //===----------------------------------------------------------------------===//
-// Headless Chromium assertions for RBV issues #331, #333 and #335.
+// Headless Chromium assertions for RBV issues #331, #333, #335 and #336.
 //
 // Usage:
-//   node tests/issue331_333_browser.mjs <probe.html> <keyed.html> <truth.html>
+//   node tests/issue331_333_browser.mjs <probe.html> <keyed.html> <truth.html> <guarded-term.html>
 //
 // Environment:
 //   PLAYWRIGHT_MODULE=/path/to/playwright/index.js   (optional module override)
@@ -18,9 +18,9 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [probeArg, keyedArg, truthArg] = process.argv.slice(2);
-if (!probeArg || !keyedArg || !truthArg) {
-    console.error('usage: node issue331_333_browser.mjs <probe.html> <keyed.html> <truth.html>');
+const [probeArg, keyedArg, truthArg, guardedTermArg] = process.argv.slice(2);
+if (!probeArg || !keyedArg || !truthArg || !guardedTermArg) {
+    console.error('usage: node issue331_333_browser.mjs <probe.html> <keyed.html> <truth.html> <guarded-term.html>');
     process.exit(2);
 }
 const probePath = resolve(probeArg);
@@ -78,6 +78,30 @@ try {
     }
     assert.deepEqual(pageErrors, [], '335 page errors');
     assert.deepEqual(consoleErrors, [], '335 console errors');
+
+    await load(resolve(guardedTermArg), () =>
+        document.querySelector('output')?.textContent.trim() === '0');
+    for (const [label, expected] of [
+        ['Add', '1'],
+        ['Toggle', '1'],
+        ['Add', '1'],
+        ['Reset', '-1'],
+        ['Add', '0'],
+    ]) {
+        // Read after the click handler returns, including when a successful
+        // checkpoint is supposed to leave the displayed value unchanged.
+        const actual = await page.evaluate((name) => {
+            const button = [...document.querySelectorAll('button')]
+                .find((candidate) => candidate.textContent.trim() === name);
+            if (!button) throw new Error(`missing control: ${name}`);
+            button.click();
+            return document.querySelector('output')?.textContent.trim();
+
+        }, label);
+        assert.equal(actual, expected, `336 ${label}`);
+    }
+    assert.deepEqual(pageErrors, [], '336 page errors');
+    assert.deepEqual(consoleErrors, [], '336 console errors');
 
     await load(probePath, () => {
         const button = document.querySelector('button');

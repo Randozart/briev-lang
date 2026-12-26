@@ -225,3 +225,92 @@ fn interpreter_match_pattern_shadows_an_equal_outer_value() {
     interpreter.eval_expr(&expr).unwrap();
     assert_eq!(interpreter.state[&name].as_i64(), Some(1));
 }
+
+fn check_guard_bounds(source: &str) -> Result<(), String> {
+    use briev_compiler::config_tuning::{
+        ContractGatePolicy, install_thread_local_contract_gate_policy,
+    };
+
+    install_thread_local_contract_gate_policy(Some(ContractGatePolicy::Deny));
+    let result = parse_and_check("<scope>", source).map(|_| ());
+    install_thread_local_contract_gate_policy(None);
+    result
+}
+
+#[test]
+fn guarded_write_does_not_export_the_taken_paths_bound() {
+    let source = r#"
+defn positive(x: Int) -> Int [x > 0][term > 0] {
+    term x;
+}
+defn lookup(flag: Bool) -> Int {
+    let index: Int = 0;
+    when flag {
+        index = positive(1);
+    };
+    check index > 0;
+    term index;
+}
+"#;
+    for source in [
+        source.to_owned(),
+        source.replace(
+            "index = positive(1);",
+            "index = positive(1); Print#(index);",
+        ),
+    ] {
+        let err = check_guard_bounds(&source).expect_err("the skipped path leaves index at zero");
+        assert!(err.contains("check 'index > 0'"), "{err}");
+    }
+}
+
+#[test]
+fn a_discarded_guard_expression_does_not_make_the_guard_exit() {
+    let source = r#"
+defn lookup(flag: Bool) -> Int {
+    let n: Int = 0;
+    when flag {
+        n = 3;
+        Print#(n);
+    };
+    check n < 2;
+    term n;
+}
+"#;
+    let err = check_guard_bounds(source).expect_err("the taken path can reach the check");
+    assert!(err.contains("check 'n < 2'"), "{err}");
+}
+
+#[test]
+fn terminating_guard_preserves_the_bound_on_the_skipped_path() {
+    let source = r#"
+defn lookup(flag: Bool, initial: Int) [initial == 0] -> Int {
+    let index: Int = initial;
+    when flag {
+        index = 3;
+        term index;
+    };
+    check index < 2;
+    term index;
+}
+"#;
+    check_guard_bounds(source).expect("only the unmodified index reaches the check");
+}
+
+#[test]
+fn guarded_write_preserves_a_bound_proven_on_both_paths() {
+    let source = r#"
+defn replacement(value: Int) -> Int [value >= 0][term >= 0] {
+    term value;
+}
+defn lookup(flag: Bool, initial: Int) [initial >= 0] -> Int {
+    let index: Int = initial;
+    when flag {
+        index = replacement(1);
+    };
+    check index >= 0;
+    term index;
+}
+"#;
+    check_guard_bounds(source).expect("both paths establish a nonnegative index");
+}
