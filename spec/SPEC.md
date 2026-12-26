@@ -18,7 +18,7 @@ A conforming implementation must:
 
 A section marked **Staged** is normative design that may not yet be implemented. Until implemented, the compiler must reject it explicitly.
 
-The [semantic transparency reference](../docs/architecture/semantic-transparency.md) gives worked examples, implementation gaps and design lineage. **Design question** marks non-normative syntax under discussion. Staged requirements below supersede conflicting older design advice. They do not certify implementation support.
+The [semantic transparency reference](../docs/architecture/semantic-transparency.md) gives worked examples, implementation gaps and design lineage. Staged requirements below supersede conflicting older design advice. They do not certify implementation support.
 
 ## 2. Core model
 
@@ -187,7 +187,7 @@ Suppressing vectorization/parallelization is a **consequence**, never the purpos
 
 **Intrinsics and fundamentals** — `Sqrt#`, `Mmap#`, `SubgroupFAdd#`, … and the fundamental types of §2.1. They name hardware machinery, not behaviour or ambiguity. Author-facing access to one is legitimate only for a *required hardware semantics* or as a *retirement-gated derivation gap* — never as a speed lever.
 
-**The observability razor.** A keyword is legitimate if and only if removing it changes observable behaviour. Speed is never the argument — at most a consequence. A keyword whose removal preserves all observable behaviour is a performance hint in disguise: fix the default, never keyword it. A new keyword solely to recover an optimization already justified by contracts is redundant. A checked assertion may restate a derived property to constrain future implementations (`2.5).
+**The observability razor.** A keyword is legitimate if and only if removing it changes observable behaviour. Speed is never the argument — at most a consequence. A keyword whose removal preserves all observable behaviour is a performance hint in disguise: fix the default, never keyword it. A new keyword solely to recover an optimization already justified by contracts is redundant. A checked assertion may restate a derived property to constrain future implementations (§2.5).
 
 **The ambiguity resolution rule.** The compiler never resolves an ambiguity silently.
 
@@ -210,7 +210,7 @@ Below any keyword sits the escape ladder: shape-level modifiers where the surfac
 
 Infer properties established by bindings, operations, contracts and observable behavior. A programmer may state a derivable property to constrain an interface or protect it against future changes. Verify it wherever its implementation is visible. Repeating an established fact grants no extra optimization rights. Expose relevant semantic facts, physical decisions and their evidence through descriptors, diagnostics or explanations.
 
-When intent determines otherwise ambiguous observable behavior, require the applicable declaration. For equivalent representations select an efficient correct realization automatically. In particular, a safe copy can resolve a representation choice (`2.1) but cannot decide whether a foreign callee takes ownership. Preserve every pinned property. Inspecting the result must never silently introduce a pin.
+When intent determines otherwise ambiguous observable behavior, require the applicable declaration. For equivalent representations select an efficient correct realization automatically. In particular, a safe copy can resolve a representation choice (§2.1) but cannot decide whether a foreign callee takes ownership. Preserve every pinned property. Inspecting the result must never silently introduce a pin.
 
 **Staged evidence requirements.** Preserve declaration identities, value versions, path conditions, origins and trust dependencies. Distinguish a declared obligation, a proven fact, an explicitly assumed premise, a refutation and an unknown. A conditional fact is usable only under its established condition. Preserve assumption dependencies even after deriving consequences. A recursive chain of promises cannot prove itself. Recheck facts after writes, alias changes, control-flow joins, suspension and lowering. A loop entry fact must hold on carried paths before it can justify an optimization on every iteration.
 
@@ -315,8 +315,9 @@ System interaction reaches the OS through:
 - Briev-native standard library wrappers over those primitives.
 
 Foreign C interop remains a **user-facing** feature, never a compiler
-dependency: `frgn ... from #System` (→ the selected system library),
-`from "path"`, `#Link<name>`, and GLUE bridges are unchanged.
+dependency. The staged `env system: System;` and `frgn ... from system`
+select a registered system linkage provider (§7.6, §19.2). Explicit paths,
+`#Link<name>` and GLUE bridges retain their own meanings.
 
 Consequently there is one runtime for every target. Freestanding (bare-metal)
 compilation is selected by a freestanding target triple — the same triple
@@ -848,12 +849,12 @@ values are available through `brievc vocab`.
 
 | Form | Meaning |
 |---|---|
-| `#Target` | target hashword (`#System`, `#Link<name>`) — the base system library or a linker flag; never a type category. There is no `#<Name>` protocol namespace: a language is reached by file extension, a browser host by a host-module path (`from "glue/web/web.js"`) |
-| `Intrinsic#` | compiler intrinsic |
+| `#Link<name>` | explicit linker dependency. Environment namespaces use `env` (§7.6). `#Web` stays retired and §19.2 records the transition from `#System`. |
+| `Intrinsic#` | Compiler-known operations use PascalCase followed by `#` and a call, for example `ClockMonotonicNs#()`. They need no source declaration or environment registration. |
 | `$name` | compile-time-only declaration/binding |
 | `name!(...)` | explicit compile-time expansion |
 | `$(Stage)` | staged compile-time execution |
-| `value::Field`, `::Field` | frame or descriptor access (`17), including staged semantic and physical properties. Omission selects the enclosing callable. |
+| `value::Field`, `::Field` | frame or descriptor access (§17), including staged semantic and physical properties. Omission selects the enclosing callable. |
 
 `#` may occur only in recognized prefix hashwords or as the terminal intrinsic suffix. Embedded forms such as `foo#bar` are invalid.
 
@@ -939,6 +940,7 @@ The grammar below is normative at the structural level. Expression precedence is
 program          ::= item*
 
 item             ::= import_decl
+                   | env_decl
                    | export_import_decl
                    | export_decl
                    | const_decl
@@ -1084,7 +1086,76 @@ An imported module runs its own dialect's Parsed-stage prelude, not the root fil
 
 Provenance: every item in the resolved program carries its module of origin (the root's items have none). The origin is used for the cross-module collision gate (§7.2) and is recorded for reproducibility.
 
-**Environmental substitution (staged semantics, design question for syntax).** A provider may supply a dependency through a checked interface. Verify signatures, contracts, retention and effects at composition. Record the provider identity and its transitive dependencies in proofs and compiled artifacts. A statically known provider can specialize without dynamic dispatch. A test may supply a simulated clock where the program expects a clock meeting the same requirements. Ordinary imports retain their private identities and deterministic resolution. Substitution cannot silently capture same-named helpers or change existing fixed imports. The composition syntax remains open. No provider name or function named `main` has implicit privileges.
+### 7.6 Environment namespaces (staged)
+
+`env` imports an explicitly registered compilation environment namespace. Its left operand binds a local identifier. Its right operand names the registration in §22.8. The keyword discloses compiler-mediated resolution at the binding site. The local spelling carries no special meaning.
+
+```ebnf
+env_decl          ::= "env" identifier ":" identifier ";"
+provider_bindings ::= "{" provider_binding ("," provider_binding)* "}"
+provider_binding  ::= identifier ":" identifier
+```
+
+```briev
+env clock: Clock;
+env os: System;
+
+let started = clock.now();
+frgn getpid() -> Int from os;
+```
+
+These fragments assume suitable providers on the selected target. A member such as `clock.now()` is an ordinary operation of the selected interface. `env timer: Clock;` gives the same requirement a different local name. Neither the alias nor the namespace name triggers a built-in operation. The compiler implements resolution and capability checks. A project may register a new interface and ordinary Briev provider without compiler source changes.
+
+`env` is contextual in declaration position. Preserve existing ordinary identifiers and `import <env>;`. Reading process environment variables, importing a fixed module, binding foreign symbols and invoking an intrinsic remain distinct operations. No `intrinsic obj` or `intrinsic defn` declaration is introduced. `::System` is not an implicit namespace import. Compiler-supplied capabilities must have explicit registration and provenance (§22.8). No function named `main` has a privileged role.
+
+Ordinary imports, environment bindings and foreign declarations serve different purposes. The intrinsic needs none of them.
+
+```briev
+import math: "./math.bv";
+env timer: Clock;
+env platform: System;
+frgn getpid() -> Int from platform;
+```
+
+For example, a clock provider may implement its operation using `ClockMonotonicNs#()`. The intrinsic remains available under its existing target rules regardless of the name of the selected provider.
+
+#### 7.6.1 Composition and substitution
+
+A module import may append a provider binding block before its semicolon. Without a block, resolve the imported instance's declared requirements through its environment. With a block, each left name identifies an exposed `env` binding of that instance and each right name resolves in the importing context. For a module declaring `env clock: Clock;` the following imports select different providers.
+
+```briev
+import simulated: "./simulated-clock.bv";
+import application: "./application.bv" { clock: simulated };
+```
+
+Multiple dependencies can be supplied together. This alternative assumes matching declarations and visible providers.
+
+```briev
+import application: "./application.bv" {
+    clock: simulatedClock,
+    filesystem: memoryFilesystem,
+    network: recordedNetwork
+};
+```
+
+Bindings belong to the imported instance. Allow two instances of the same source with different environments. Propagate the resolved environment through the dependency graph by declared namespace identity. A private helper or ordinary import with the same spelling is never a substitution point. Each explicit binding applies to its dependency in that composition, never globally. Reject duplicate or unknown bindings, unresolved requirements and ambiguous resolution. Import order must not select a winner.
+
+#### 7.6.2 Interface and evidence
+
+Resolve the registered interface before applying substitutions. Check exports, types, calling conventions, preconditions, postconditions, ownership, retention and effects. A provider may require no stronger precondition and must uphold every promised guarantee. Check representation and target requirements wherever applicable. A replacement cannot redefine the contract against which it is checked. An external implementation's trusted declarations remain visible in the evidence (§2.5).
+
+Derive the actual provider's transitive effects and preserve the identities of the registration, interface, provider, target and instance in semantic analysis. A statically resolved provider may specialize without runtime lookup. Selection alone licenses no change to observable calls, cancellation, ordering or storage. Include registry inputs, selection policy, provider dependencies and failed lookups in reuse decisions (§23.6). Revalidate affected contracts, `check` statements, `$hold` laws and lowered artifacts after changes.
+
+```briev
+env clock: Clock;
+check !clock.now::Blocks;
+$hold realtime {
+    check !clock.now::Allocates;
+    check !clock.now::Blocks;
+}
+```
+
+An unavailable or unregistered namespace is an error at the declaration. Name the namespace, target and missing registration, and explain how to supply a matching record. For ambiguity identify the competing records. For a rejected substitution identify the binding, required interface and failing obligation. Never guess a provider from a filename or silently switch to a different interface.
 
 ## 8. Declarations
 
@@ -2602,14 +2673,14 @@ defn square(x: Int) -> Int [x >= 0 && x <= 1000][term == x * x] {
 | `[!/x]` | Precondition `!x` and postcondition `x` |
 | `[!/!x]` | Precondition `x` and postcondition `!x` |
 
-**Staged consistency.** The one-sided forms apply in callable contract positions. No filler `[true]` is required. Parse delimiters in contract context, preserving nested expressions and subsequent watchdogs. An omitted side contributes logical truth while remaining distinguishable from written truth. A single bracket guarding a statement retains `10.2 semantics. Ordinary `defn` rejected the asymmetric spellings in the 2026-12-26 debug probe. Until support agrees, `[p]` and `[true][q]` express the corresponding conditions there.
+**Staged consistency.** The one-sided forms apply in callable contract positions. No filler `[true]` is required. Parse delimiters in contract context, preserving nested expressions and subsequent watchdogs. An omitted side contributes logical truth while remaining distinguishable from written truth. A single bracket guarding a statement retains §10.2 semantics. Ordinary `defn` rejected the asymmetric spellings in the 2026-12-26 debug probe. Until support agrees, `[p]` and `[true][q]` express the corresponding conditions there.
 
 ```briev
 defn identity(x: Int) -> Int [[term == x] { x }
 defn positive(x: Int) -> Int [x > 0]] { x }
 ```
 
-**Staged effect guarantees.** Both callable contracts and consumer `check` statements can require `17.2 descriptors. In `[[term == x && !::Blocks]` the equality covers successful returns and the blocking restriction covers every reachable execution, even a path that never returns. Static requirements apply independently of exit, including cleanup and failure. For `[[data.Count#() > 64 || !::Allocates]` establish physical allocation freedom for every admitted input of length at most 64. Track dependencies on the appropriate input version. An unknown effect cannot discharge a hard guarantee. An effect clause alone cannot establish progress.
+**Staged effect guarantees.** Both callable contracts and consumer `check` statements can require §17.2 descriptors. In `[[term == x && !::Blocks]` the equality covers successful returns and the blocking restriction covers every reachable execution, even a path that never returns. Static requirements apply independently of exit, including cleanup and failure. For `[[data.Count#() > 64 || !::Allocates]` establish physical allocation freedom for every admitted input of length at most 64. Track dependencies on the appropriate input version. An unknown effect cannot discharge a hard guarantee. An effect clause alone cannot establish progress.
 
 Omitted clauses retain implicit provenance. The compiler must distinguish omission from an explicitly written tautology.
 
@@ -3914,7 +3985,7 @@ never spawned it draws an advisory warning.
 
 The reference interpreter uses a deterministic semantic scheduler for normal execution. Verification mode explores all legal interleavings. Host-thread nondeterminism does not define language meaning.
 
-### Staged task containment and conditional cleanup
+### 12.4 Task containment and conditional cleanup (staged)
 
 Track every captured lifetime and handle across branches, suspension, exit and cleanup. Proved containment may permit local storage. Ordinary blocks keep the linear handle rules. No automatic cancellation follows from a bare block.
 
@@ -4144,12 +4215,13 @@ Boundary and callable ownership uses:
 - `shared`: ownership uses a declared retain/release policy.
 
 ```briev
+env system: System;
 frgn parse(
     borrow input: Ptr<Byte>,
     consume arena: Arena
-) -> owned Node from #System;
+) -> owned Node from system;
 
-frgn view(borrow source: Buffer) -> borrowed<source> Slice from #System;
+frgn view(borrow source: Buffer) -> borrowed<source> Slice from system;
 ```
 
 **Staged.** Infer ownership in visible bodies. Explicit declarations on ordinary Briev callables bind the implementation and must be checked. A returned `borrowed<source>` view cannot outlive its source. Verify the relationship through intermediate calls and reject release before the last dependent use. Shared owner identity alone cannot prove lifetime validity or exclusivity. Record each opaque retention or transfer declaration as a trust dependency. Require explicit intent where a material transfer or retention decision cannot be derived.
@@ -4310,7 +4382,7 @@ defn copy(src: Slice<Int>, dst: Slice<Int>)
 }
 ```
 
-Adjacent slices on the same root can satisfy this precondition. Overlapping nonempty slices cannot. Without a disjointness requirement, preserve all legal overlapping behavior. Establishing read/write and write/write independence does not replace `12 classification.
+Adjacent slices on the same root can satisfy this precondition. Overlapping nonempty slices cannot. Without a disjointness requirement, preserve all legal overlapping behavior. Establishing read/write and write/write independence does not replace §12 classification.
 
 ## 15. Expressions and operations
 
@@ -4810,7 +4882,7 @@ array return type in the grouped type syntax: `-> (Int[N * 2])`.
 value::Field
 ```
 
-A stored-slot accessor reads a declared/materialized logical field of the value's representation. Missing properties are compile-time errors for the selected program/target. The closed inventory in this subsection concerns the existing frame surface only. Additional compile-time descriptors follow in `17.2. Existing accessors include `Length`, `Ptr`, `Size`, `Bytes`, `Alignment`, `Type`, `Element`, `Available`, `Ready`.
+A stored-slot accessor reads a declared/materialized logical field of the value's representation. Missing properties are compile-time errors for the selected program/target. The closed inventory in this subsection concerns the existing frame surface only. Additional compile-time descriptors follow in §17.2. Existing accessors include `Length`, `Ptr`, `Size`, `Bytes`, `Alignment`, `Type`, `Element`, `Available`, `Ready`.
 
 `value::Length` is a **stored-length frame accessor**: it reads a length that is an
 intrinsic property of the value's representation and unreachable through the
@@ -4893,7 +4965,8 @@ value::Effects
 | `::StackBytes`, `::HeapBytes` | Proven upper bounds on peak stack and dynamic heap storage required by the implementation, including dependent work within the guarantee |
 | `value::Materialized` | Whether the selected realization has storage for the value |
 | `value::Owner`, `::Ownership`, `::Borrowed`, `::Shared`, `::Lifetime`, `::Escapes` | Logical identity, policy, source relationships, lifetime and escape facts for the selected value |
-| `value::Region`, `value::Initialized` | Logical access set and initialization coverage (`14.5) |
+| `value::Region`, `value::Initialized` | Logical access set and initialization coverage (§14.5) |
+| `clock::Environment`, `clock::Interface`, `clock::Provider` | Registered namespace identity, effective required interface and selected implementation respectively. These compile-time descriptors follow aliases and distinguish substitutions without exposing runtime storage. |
 | `kernel::DeviceEligible` | Established eligibility under the selected device capabilities and obligations |
 
 `::Effects.Allocation` can hold when a logical allocation disappears and `::Allocates` is false. A generated heap temporary can produce the opposite pair. A fixed array alone establishes neither dynamic allocation nor its necessity. Unknown bounds cannot satisfy `check decode::StackBytes <= 4096;`. Establish bounds over applicable inputs, paths, nested calls and concurrent lifetimes. Never silently substitute zero for an unknown.
@@ -5234,7 +5307,7 @@ $defn build(...) { ... };
 
 `$` declarations exist only during compilation and are erased before runtime.
 
-**Staged compile-time control and reflection.** `$when` selects a block at compile-time evaluation. `$foreach` iterates a compile-time collection, including typed `::Ops` descriptors, with deterministic binding identities and order. `$hold` maintains a compile-time invariant wherever its guard holds across applicable specializations and later lowering. Revalidate it when its premises change. It cannot certify itself or suppress observable effects. Ordinary `hold` retains `9 semantics.
+**Staged compile-time control and reflection.** `$when` selects a block at compile-time evaluation. `$foreach` iterates a compile-time collection, including typed `::Ops` descriptors, with deterministic binding identities and order. `$hold` maintains a compile-time invariant wherever its guard holds across applicable specializations and later lowering. Revalidate it when its premises change. It cannot certify itself or suppress observable effects. Ordinary `hold` retains §9 semantics.
 
 ```briev
 $when embedded {
@@ -5250,7 +5323,15 @@ $hold realtime {
 }
 ```
 
-Track membership dependencies, including additions. Descriptors may feed compile-time bindings within `17.2 staging rules. Evaluation must be reproducible with declared inputs, isolated from undeclared environmental effects and subject to explicit work limits. Report exhaustion or nonconvergence with the limit, expression and evaluation chain. Failed evaluation supplies no proof or placeholder.
+Track membership dependencies, including additions. Descriptors may feed compile-time bindings within §17.2 staging rules. Evaluation must be reproducible with declared inputs, isolated from undeclared environmental effects and subject to explicit work limits. Report exhaustion or nonconvergence with the limit, expression and evaluation chain. Failed evaluation supplies no proof or placeholder.
+
+For example, the following staged law must be rechecked after target or provider specialization. §17.2 controls the point at which a physical fact may be read.
+
+```briev
+$hold accelerated {
+    check kernel::DeviceEligible;
+}
+```
 
 ### 18.2 Expansion
 
@@ -5444,10 +5525,11 @@ process state, never to a C runtime dependency (§3.4).
 ### 19.1 Foreign declaration
 
 ```briev
+env system: System;
 frgn local_name(
     borrow input: Ptr<Byte>,
     consume arena: Arena
-) -> owned Node: external_symbol from #System;
+) -> owned Node: external_symbol from system;
 ```
 
 The declaration name is the local Briev name. `:` binds a different external symbol. `as` is not an alias operator.
@@ -5458,26 +5540,29 @@ GLUE configuration explicitly maps errno, status codes, exceptions, or delivery 
 
 ### 19.2 Provenance
 
-Exactly four provenance forms exist:
+Four provenance forms exist in the target grammar. The final form below uses an environment binding declared with `env system: System;`. That form and the related examples in §14 and §19 are staged.
 
 ```briev
 from "path"
 from <configured/path>
 from #Link<name>
-from #System
+from system
 ```
 
 - Quoted paths are exact/project-relative.
 - Angle paths use ordered configured roots.
 - `#Link<name>` declares a linker dependency.
-- `#System` uses the selected system/runtime profile.
+- `from system` resolves the local `env` alias. Require a provider with foreign linkage capability for the selected ABI. An ordinary module or service cannot confer that capability by its name. For example, `env os: System;` allows `from os` under the same conditions.
+
+**Migration (2026-12-26).** The current compiler accepts `frgn getpid() -> Int from #System;` and rejects `env os: System;`. The staged environment binding supersedes that hashword. It does not introduce another prefix namespace or revive `#Web`. Explicit host-module paths such as `from "glue/web/web.js"` remain available. A registered web provider, where supplied, uses normal §7.6 rules. `#Link<name>` and operation operand markers are unaffected.
 
 Platform families such as POSIX are target configuration, not source hashwords.
 
 ### 19.3 Optional symbols
 
 ```briev
-optional frgn feature(...) -> T from #System;
+env system: System;
+optional frgn feature(...) -> T from system;
 
 when feature::Available {
     use(feature(...));
@@ -5489,14 +5574,15 @@ There is no `frgn?` or declaration-level `fallback` clause. Fallback behavior us
 ### 19.4 Variadics
 
 ```briev
-frgn log(format: String, variadic args: ForeignArgs) -> Void from #System;
+env system: System;
+frgn log(format: String, variadic args: ForeignArgs) -> Void from system;
 ```
 
 A variadic foreign signature has an explicit final named variadic parameter. GLUE supplies ABI behavior. `...` is reserved for slicing.
 
 ### 19.5 Raw system transitions
 
-Named system APIs use `frgn ... from #System`. Raw target-specific kernel transitions use an explicit intrinsic such as `SysCall#(...)`. There is no `syscall` keyword.
+Named system APIs use `frgn ... from system`. Raw target-specific kernel transitions use an explicit intrinsic such as `SysCall#(...)`. There is no `syscall` keyword.
 
 The first argument names the transition. Two spellings are accepted:
 
@@ -6190,6 +6276,42 @@ lib/glue/<language>/glue.dbv
 
 Generated `bridge-exports.dbvl` remains line-oriented machine metadata.
 
+### 22.8 Environment registry (staged)
+
+`environment.dbvl` is the Data Briev registry for §7.6. Both compiler-distributed namespaces and project additions require explicit registration. Use the existing configuration search order, highest priority first.
+
+1. An explicit `--config-dir`.
+2. `BRIEV_CONFIG_DIR`.
+3. Project-local `.briev/config/`.
+4. The active user compiler profile.
+5. The embedded configuration.
+
+The selected environment can extend the distributed registrations. An explicit test configuration can therefore select a simulated provider without changing application source. Record the effective configuration and preserve the required interface. A broken or ambiguous registration is an error, never a reason to silently fall back. This registry is separate from `module-registry.dbvl` and its ordinary import search.
+
+Each provider record occupies one line. The key names the namespace. One field supplies a default provider with an inferred interface. Two fields name the explicit interface and default provider. A third field restricts the row to a target. Paths follow configured module resolution. The following independent examples use illustrative paths.
+
+```dbvl
+Clock: src/interfaces/clock.bv; src/providers/system-clock.bv;
+Database: src/database-api.bv; src/postgres.bv;
+Renderer: src/graphics-api.bv; src/vulkan.bv;
+```
+
+Alternatively, derive the interface from the default provider's public surface, including its contracts, ownership and effects. Private helpers remain private. Capture that surface before substituting a provider. A change to the default can therefore change the inferred interface and requires revalidation. Use an explicit interface to keep a stable contract across independently evolving providers.
+
+```dbvl
+Clock: providers/system-clock.bv;
+```
+
+Target-specific alternatives share the same interface. The registration key includes the selector. Duplicate keys are errors. Resolve against the compilation target, including cross-compilation, and require a unique applicable provider. Do not select by row order.
+
+```dbvl
+Clock: std/interfaces/clock.bv; std/providers/posix-clock.bv; linux;
+Clock: std/interfaces/clock.bv; std/providers/windows-clock.bv; windows;
+Clock: std/interfaces/clock.bv; std/providers/web-clock.bv; wasm;
+```
+
+A provider supplied directly by the compiler, such as a platform linkage capability, must be identified explicitly as compiler-backed by its registered provider metadata. An ordinary file cannot acquire compiler privileges through its name. Registration supplies a checked interface and selection mechanism. It cannot register a new intrinsic, grant unchecked effects or override a target restriction.
+
 ## 23. Diagnostics, tooling, and documentation
 
 ### 23.1 Shared language manifest
@@ -6219,13 +6341,17 @@ Excluded legacy material belongs under `archive/`.
 
 ### 23.6 Explanations and verified reuse (staged)
 
-Expose the evidence actually consumed by analysis and lowering, including source locations, trust boundaries, remaining uncertainty, selected target and specialization. Distinguish eligibility from the chosen implementation. The tooling design is `brievc explain program.bv` with ownership, effect, proof, allocation, parallelism, layout and optimization views and structured JSON. See the [worked explanations](../docs/architecture/semantic-transparency.md#11-asking-the-compiler-for-evidence) for proposed flags.
+Expose the evidence actually consumed by analysis and lowering, including source locations, trust boundaries, remaining uncertainty, selected target and specialization. Distinguish eligibility from the chosen implementation. The tooling design is `brievc explain program.bv` with `--ownership`, `--effects`, `--proofs`, `--allocation`, `--parallelism`, `--layout` and `--optimization` views and structured JSON. See the [worked explanations](../docs/architecture/semantic-transparency.md#11-asking-the-compiler-for-evidence) for proposed flags.
 
 A separately compiled summary must preserve contracts, conditional facts, provenance, effects, ownership and relevant dependencies. Revalidate a changed implementation before reusing its promises. Reuse dependent proofs only when their premises remain valid. Generated callers containing inlined code also depend on the body. Track unsuccessful lookups, provider identity, compile-time inputs, tools, ABI, target and policy where relevant. Cached and cold compilation must agree on semantics and obligations.
 
+Resolved, typed HIR is the semantic authority. Preserve syntax provenance through binding resolution. Derive shared value, region, effect, ownership, initialization and progress facts before target selection. Keep the emitted representation attached to each value through physical verification. Explanations and proof consumers must use the same decisions. Reuse may cover parsed modules, typed HIR, summaries, evaluation, proofs and generated artifacts only with evidence appropriate to each layer.
+
+Proof consumers may eliminate checks, temporary storage and redundant work, select direct destinations, or license bulk transfers, vectorization and parallel execution. Each transformation must preserve observable failure, termination, arithmetic, aliasing, explicit strategies and reactor classification. Retain the source guard. No source algorithm or provider spelling grants an optimization.
+
 ### 23.7 Verification evidence (staged)
 
-Distinguish proof, bounded exploration, sampling, violation with witness and unknown. Preserve replay inputs and shrink counterexamples within the relevant assumptions. Virtual-time model tests establish model behavior only. Claims about a live scheduler or device require corresponding evidence. Verification gates must demonstrate coverage and detect a forced violation for the intended reason. A zero violation count without evidence of inspected cases cannot certify a sweep.
+Distinguish proof, bounded exploration, sampling, violation with witness and unknown. Generate cases within declared bounds and contracts. Preserve replay inputs, seeds and witnesses and shrink counterexamples within the relevant assumptions. Use simulated clocks to exercise deadlines, missed releases, watchdogs and cancellation deterministically. Virtual-time model tests establish model behavior only. Claims about a live scheduler or device require corresponding evidence. Verification gates must demonstrate coverage and detect a forced violation for the intended reason. A zero violation count without evidence of inspected cases cannot certify a sweep.
 
 ## 24. Standard-library boundary
 

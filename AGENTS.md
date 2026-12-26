@@ -328,9 +328,11 @@ clang -O3 -flto -march=native -ffast-math -fdata-sections -ffunction-sections \
   (`AnalysisResults`) and read by the backend. Tunables live in
   `config/targets.toml` + `config/ir-lowering.toml`. See
   `docs/plans/2026-07-31-frontend-driven-dispatch.md`.
-- **Hash-words**: `#Link<name>` emits `-l<name>`; `#System` is the one base
-  protocol hashword (the platform's system library). Any other `#<Name>`
-  protocol (e.g. `#Web`) is a GLUE target resolved by name. Category
+- **Hash-words**: `#Link<name>` emits `-l<name>`; the current parser still
+  uses `#System`. The [staged environment grammar](spec/SPEC.md#76-environment-namespaces-staged)
+  replaces it with `env os: System;` and `from os`. Resolve registered
+  capabilities by binding identity. Never hardcode aliases or provider names.
+  `#Web` is retired. Intrinsics remain undeclared PascalCase#() calls. Category
   hashwords (`#Int`, `#Float`, `#String`, …) are **retired** (Phase A4,
   2026-09-11 — the parser rejects them with the bare-name fix; write `Int`,
   not `#Int`). `#Lh`/`#Rh`/`#T`/`#Self` remain exact op-contract markers.

@@ -41,6 +41,10 @@ A `defn` can omit both clauses. A single `[room > 0]` on `fit` would require pos
 
 The [staged reflection design](../docs/architecture/semantic-transparency.md) also lets a library promise `[[!::Allocates]` or a caller require `check !fit::Allocates;`. These ask about the selected implementation. The logical allocation effect is a separate question.
 
+## What if a test supplies a different clock?
+
+In the [staged environment design](../docs/architecture/semantic-transparency.md#9-environmental-dependencies), `env clock: Clock;` asks for a registered provider. A test can supply a simulated clock at import. If the caller requires `check !clock.now::Blocks;`, the substitute must meet that requirement too. A matching result type alone cannot establish it. Direct intrinsic calls such as `ClockMonotonicNs#()` need no declaration.
+
 ## What changes for a node?
 
 A caller chooses the arguments to a function. The reactor evaluates node guards against the current state. The dock's first arrival can finish at four while the overall goal remains ten. To reason about progress, track the distance `capacity - loaded`. Every positive delivery that fits reduces that distance without passing zero.

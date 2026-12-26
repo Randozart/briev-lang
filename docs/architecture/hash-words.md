@@ -3,6 +3,17 @@
 Compiler-internal tokens prefixed with `#` that carry special meaning.
 They are lexed as distinct tokens, never as identifiers.
 
+## Environment bindings (2026-12-26, staged)
+
+The [target grammar](../../spec/SPEC.md#76-environment-namespaces-staged)
+replaces system provenance via `#System` with `env os: System;` and
+`from os`. The [registry](../../spec/SPEC.md#228-environment-registry-staged)
+must explicitly supply that capability. The current parser still accepts
+`#System`. `#Web` stays retired. No environment declaration is needed for
+`ClockMonotonicNs#()` or any other intrinsic. Linker and operand markers
+retain their existing meanings. The historical account below describes the
+earlier compiler.
+
 ## 2026-09-11 (FUNDAMENTALS DOCTRINE — category hashwords retired)
 
 The fundamentals stand alone: **the fundamental name is both the base

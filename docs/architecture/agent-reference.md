@@ -18,9 +18,11 @@ The **fundamental types** (`Data`, `Bit<N>`, `Int`, `UInt`, `Float`,
 `String`, `Bool`, `Char`, `Blob`, `Ptr`, `Void`) are compiler-native
 primordials — they appear directly in op signatures (`op Add(Int)`) and
 carry no `#`. Parameterized protocol variants (`String<UTF8>`,
-`Float<IEEE754>`) keep their `#` and select representations; `#Link<name>`
-emits `-l<name>`; `#System` is the only protocol hashword (the platform's
-system library). There is no `#<Name>` protocol namespace — a language is
+`Float<IEEE754>`) select representations. `#Link<name>` emits `-l<name>`.
+The current compiler uses `#System` for system linkage. The staged
+[environment grammar](../../spec/SPEC.md#76-environment-namespaces-staged)
+uses `env os: System;` and `from os`. Only explicitly registered namespaces
+participate. Never infer provider behavior from an alias. There is no `#<Name>` protocol namespace — a language is
 reached by file extension (`from "x.py"`), a browser host by a host-module
 path (`from "glue/web/web.js"`); `#Web` is retired. `Data` is
 the universal reflective floor (every value observable as raw storage — not

@@ -10,6 +10,8 @@ Proposed is session-scoped incremental typed HIR with complete dependency eviden
 
 Each reusable node records its compiler and toolchain identity, source bytes, resolved import graph and every missing search candidate, options, target and layout metadata, configuration, plugins, macros, compile-time reads, environment, working directory and external inputs. Body nodes depend on local syntax and final resolved interfaces. Interface facts include exported types, signatures, aliases, lifetimes, contracts, layout constraints, macros and compile-time effects. Proof obligations depend on their premises and proof checker identity. Missing, corrupt, partial or ambiguous evidence forces a full rebuild. Reuse never crosses a late AST mutation and never imposes a canonical layout.
 
+Under the staged [environment registry](../../spec/SPEC.md#228-environment-registry-staged), key each instance by resolved registration and target, required interface, selected provider and substitution bindings. With an inferred interface retain the default provider’s exported surface even when a test substitutes its own implementation. Record unsuccessful lookups. A provider change can invalidate physical guarantees and §18 compile-time laws even when signatures match.
+
 ## Cache-key soundness invariants (2026-12-26)
 
 Normative for any implementation of the proposed design, adopted from the

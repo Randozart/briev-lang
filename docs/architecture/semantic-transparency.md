@@ -1,6 +1,6 @@
 # Semantic transparency in Briev
 
-Design agreed on 26 December 2026. The [language specification](../../spec/SPEC.md) defines conformance. This document explains the complete design, including the open question of environmental substitution. **Staged** examples describe the language target. Staging covers the new descriptors, compile-time forms and lifetime rules throughout this document. It does not imply that today's compiler accepts the example.
+Design agreed on 26 December 2026. The [language specification](../../spec/SPEC.md) defines conformance. This document explains the complete design, including registered environments and per-instance substitution. **Staged** examples describe the language target. Staging covers the new descriptors, compile-time forms and lifetime rules throughout this document. It does not imply that today's compiler accepts the example.
 
 A library author can write a sum without choosing an allocator, a stack layout or a parallel execution strategy.
 
@@ -109,10 +109,11 @@ The compiler first establishes logical facts, collects requirements and selects 
 [Ownership algebra](../../spec/SPEC.md#141-universal-ownership-algebra) already gives us the words. Visible Briev bodies should usually need none of them.
 
 ```briev
-frgn inspect(borrow data: Ptr<Byte>) from #System;
-frgn submit(consume data: Ptr<Byte>) from #System;
-frgn allocate(size: Int) -> owned Ptr<Byte> from #System;
-frgn view(borrow source: Buffer) -> borrowed<source> Slice<Byte> from #System;
+env system: System;
+frgn inspect(borrow data: Ptr<Byte>) from system;
+frgn submit(consume data: Ptr<Byte>) from system;
+frgn allocate(size: Int) -> owned Ptr<Byte> from system;
+frgn view(borrow source: Buffer) -> borrowed<source> Slice<Byte> from system;
 ```
 
 The first call permits use during the call. The second transfers ownership. The third gives ownership to the caller. The fourth returns a view limited by its source. Shared ownership additionally requires a declared retain and release policy. Borrowing alone establishes neither immutability nor disjointness. Foreign promises enter the trust ledger.
@@ -236,18 +237,88 @@ Track the source, compiler configuration, target facts and permitted external in
 
 ## 9. Environmental dependencies
 
-A caller can pass a clock satisfying a trait. A statically known provider can specialize the implementation, provided resolution and observed effects are preserved.
+### Binding a registered namespace
+
+The staged [environment grammar](../../spec/SPEC.md#76-environment-namespaces-staged) makes provenance visible once, at the binding. An ordinary call then uses the selected provider.
 
 ```briev
-txn update(clock: Clock)[ready][done] {
-    currentTime = clock.now();
-    done = true;
+import math: "./math.bv";
+env clock: Clock;
+env os: System;
+
+frgn getpid() -> Int from os;
+
+let started = clock.now();
+performWork();
+let elapsed = clock.now() - started;
+```
+
+The author chooses `clock` and `os`. Renaming them to `timer` and `platform` changes no resolution. `Clock` names an explicitly registered interface. `System` in this example identifies a provider with system linkage capability. `ClockMonotonicNs#()` is a compiler intrinsic a provider could use directly. It needs no declaration. A user module named Clock cannot acquire compiler privileges through its name.
+
+The current [foreign parser](../../src/parser/definitions.rs) still handles `from #System`. A debug compiler probe on 26 December accepted that form and rejected a top-level `env`. Only the staged surface uses `from os` here. `#Web` remains retired. Existing host paths, `#Link<name>`, operand markers and trailing intrinsic sigils keep their independent roles.
+
+### Registering the interface
+
+A project adds `.briev/config/environment.dbvl`. The [registry specification](../../spec/SPEC.md#228-environment-registry-staged) uses the line-oriented conventions of the [module registry](../../config/module-registry.dbvl), with a separate meaning. Example filenames illustrate a project layout. No providers are installed by this document.
+
+```dbvl
+Clock: src/interfaces/clock.bv; src/providers/system-clock.bv;
+Filesystem: src/interfaces/filesystem.bv; src/providers/native-fs.bv;
+Renderer: src/interfaces/renderer.bv; src/providers/vulkan.bv;
+```
+
+The first field points to a Briev interface. Its declarations constrain signatures, behavior, retention and effects. The second selects a default provider. A library can keep that agreement stable while changing implementations. For a smaller project, the alternative one-field form is enough.
+
+```dbvl
+Clock: providers/system-clock.bv;
+```
+
+Infer the interface from the **default** provider's public surface, before looking at a replacement. Otherwise any substitute could pass by supplying its own definition of the requirements. An explicit interface avoids accidental changes when the default gains another export. Compiler-backed providers must identify their capability in registration metadata. The compiler owns resolution, while new ordinary project providers need no Rust changes.
+
+### Choosing a target and a configuration
+
+```dbvl
+Clock: std/interfaces/clock.bv; std/providers/posix-clock.bv; linux;
+Clock: std/interfaces/clock.bv; std/providers/windows-clock.bv; windows;
+Clock: std/interfaces/clock.bv; std/providers/web-clock.bv; wasm;
+```
+
+Resolve against the compilation target. Cross-compiling a WebAssembly program on Linux must not silently select the Linux clock. Require a unique applicable provider. Duplicate or ambiguous rows fail regardless of file order.
+
+The existing [configuration resolver](../../src/config_resolver.rs) looks first at `--config-dir`, then `BRIEV_CONFIG_DIR`, project `.briev/config/`, the active user profile and the embedded defaults. The staged registry follows that selection order. A test configuration can map the same explicit interface to `tests/simulated-clock.bv`. A missing namespace such as `Database` should lead to a diagnostic naming the target and how to register it. It must never trigger a filename guess.
+
+### Substituting within one compilation
+
+Suppose an application exposes `env clock: Clock;`. A test can select a provider for that application alone.
+
+```briev
+import simulated: "./simulated-clock.bv";
+import application: "./application.bv" { clock: simulated };
+```
+
+For multiple requirements the binding list grows in the same direction as import aliases.
+
+```briev
+import application: "./application.bv" {
+    clock: simulatedClock,
+    filesystem: memoryFilesystem,
+    network: recordedNetwork
+};
+```
+
+The left side names an environmental requirement. The right side supplies a provider visible to the importer. Check the original interface first. A simulation that retains a borrowed input or blocks where blocking is forbidden fails even when every type matches. A fixed import or a private helper called `clock` stays fixed. Two instances may coexist with different providers. Ordinary parameter passing remains available when the caller wants a runtime choice.
+
+### What changes when the provider changes?
+
+```briev
+env clock: Clock;
+$hold realtime {
+    check !clock.now::Allocates;
+    check !clock.now::Blocks;
 }
 ```
 
-In this sketch the application supplies a system clock and a test supplies a simulated clock. The same arrangement applies to a memory filesystem, seeded randomness, recorded network responses and a reference accelerator. The provider must satisfy the required interface, including its effects.
-
-The open issue is composition through many layers. Can an application select a provider once through ordinary imports or bindings and substitute it in tests without editing a dependency? Prefer those mechanisms and trait specialization before introducing service syntax. Resolution must disclose which provider supplied each fact. No function named `main` gains special status.
+`clock::Environment` identifies the registration, `clock::Interface` the effective requirements and `clock::Provider` the selected implementation. The last can differ across instances with the same interface. Revalidate every affected proof, specialization and physical guarantee. No runtime registry lookup is necessary for a statically resolved provider. A simulated clock cannot certify the physical behavior of a production clock.
 
 ## 10. Task lifetime and cancellation
 
@@ -387,13 +458,13 @@ For every new gate, force the violation it claims to catch and check that it fai
 
 These are possible consumers, never benchmark-specific rules or measured speed claims. Compare observable results before drawing conclusions from linked artifacts and timings.
 
-## 17. Status and remaining language choices
+## 17. Design and implementation status
 
 **Existing foundations** include contracts, ordinary assignment, lifetime operations, lexical tasks with linear handles, explicit reactor classification, compile-time bindings, frame accessors and partial foreign ownership checking.
 
-**Staged commitments** include consistent one-sided contracts, current-frame reflection, separate semantic and physical queries, effect obligations through both contracts and checks, transparent ownership and access relationships, evidence-backed explanations and reusable summaries. Consult the SPEC for the boundary between required behavior and exploratory syntax.
+**Staged commitments** include consistent one-sided contracts, current-frame reflection, separate semantic and physical queries, effect obligations through both contracts and checks, transparent ownership and access relationships, evidence-backed explanations and reusable summaries. The same staging applies to registered environments, provider substitution, compile-time iteration and laws, conditional cleanup and task scopes.
 
-**Open language question.** How should an importer supply an environmental provider across a dependency graph? Both region predicate spellings denote the same relationship. `::StackBytes` and `::HeapBytes` expose proven upper bounds for the selected implementation. Unknown resource bounds cannot certify a numerical limit under any spelling.
+Both region predicate spellings denote the same relationship. `::StackBytes` and `::HeapBytes` expose proven upper bounds for the selected implementation. Unknown resource bounds cannot certify a numerical limit under any spelling.
 
 ## 18. Sources and design lineage
 

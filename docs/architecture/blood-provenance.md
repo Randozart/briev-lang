@@ -41,7 +41,7 @@ they state a local decision, not the lineage. Lineage lives in this note.
 | Blood idea | Disposition and reason |
 |---|---|
 | Ownership without lifetimes — `docs/features/ownership-spec.md` | Not adopted. Its frame/lifetime freedom rules collide with Briev's layout-independence doctrine (SPEC §2.1, Golden Rule 21). Briev stages its own [verified summaries](semantic-transparency.md) for borrowed arguments |
-| Services as layers — `docs/guide/effects.md` (`needs` / `provide`) | Parked. Trigger: a test needing a fake clock or effect that would otherwise require `#System` surgery |
+| Services as layers — `docs/guide/effects.md` (`needs` / `provide`) | Briev stages [registered environment bindings](semantic-transparency.md#9-environmental-dependencies) and per-import substitution. Blood’s service syntax is not adopted. |
 | Incremental query store — `docs/invariants.md`, `compiler/query/cache/resident.blood` | Not ported. Invariants only (P3). A resident compiler session is a prospective experiment in the native-readiness roadmap, workstream 8a |
 | Reusable native object cache — `compiler/emit/cc/objcache.blood` | Prospective experiment only (roadmap workstream 8b), runs after profiling shows emission/LLVM/linking dominates |
 | Arena allocation reuse / refusal tests — `compiler/own/arena_lift_tests.blood` | Prospective experiment only (roadmap workstream 6), gated on a measured allocation-cost gap |
