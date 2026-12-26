@@ -129,13 +129,13 @@ impl Affine {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Value {
     Affine(Affine),
     Opaque,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Root {
     Global(String),
     Param(usize),
@@ -147,7 +147,7 @@ enum Root {
 /// A pointer/slice/array place. `element` is true when the place denotes one
 /// element (the result of an index or dereference), so a known affine offset
 /// becomes a finite range instead of a whole-root access.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     root: Root,
     offset: Option<Affine>,
@@ -172,13 +172,13 @@ impl Place {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct LoopDomain {
     lo: Affine,
     hi: Affine,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct WalkState {
     values: BTreeMap<String, Value>,
     pointers: BTreeMap<String, Place>,
@@ -192,6 +192,17 @@ struct RegionSink {
     complete: bool,
 }
 
+// The limit caps retained analysis state. Exhausting it preserves precision
+// by walking new contexts normally.
+const MAX_RETAINED_CALL_CONTEXTS: usize = 4096;
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CallContext {
+    stack: Vec<String>,
+    callee: String,
+    inputs: WalkState,
+}
+
 #[derive(Debug)]
 struct RunState {
     next_loop: u32,
@@ -199,6 +210,8 @@ struct RunState {
     sink: RegionSink,
     depth: usize,
     guard_only: bool,
+    visited_calls: BTreeSet<CallContext>,
+    repeated_calls: usize,
 }
 
 impl RunState {
@@ -212,7 +225,25 @@ impl RunState {
             },
             depth: 0,
             guard_only: false,
+            visited_calls: BTreeSet::new(),
+            repeated_calls: 0,
         }
+    }
+
+    fn already_walked(&mut self, callee: &str, inputs: &WalkState) -> bool {
+        let key = CallContext {
+            stack: self.call_stack.clone(),
+            callee: callee.to_owned(),
+            inputs: inputs.clone(),
+        };
+        if self.visited_calls.contains(&key) {
+            self.repeated_calls += 1;
+            return true;
+        }
+        if self.visited_calls.len() < MAX_RETAINED_CALL_CONTEXTS {
+            self.visited_calls.insert(key);
+        }
+        false
     }
 }
 
@@ -240,10 +271,18 @@ pub(crate) fn analyze(items: &[TopLevel]) -> RegionAnalysis {
         globals: &global_types,
     };
     let mut by_callable = BTreeMap::new();
+    let profile = std::env::var_os("BRIEV_ARRAY_REGION_COUNTS").is_some();
     for (name, callable) in &callables {
         let mut state = analyzer.initial_state(callable);
         let mut run = RunState::new(Some(name), callable.params.is_empty());
         analyzer.visit_stmts(callable.body, &mut state, &mut run);
+        if profile && !run.visited_calls.is_empty() {
+            eprintln!(
+                "array regions {name}: retained={} repeated={}",
+                run.visited_calls.len(),
+                run.repeated_calls,
+            );
+        }
         by_callable.insert(
             name.clone(),
             RegionEffects {
@@ -855,6 +894,14 @@ impl<'a> Analyzer<'a> {
                     .map_or(Value::Opaque, Value::Affine);
                 callee_state.values.insert(param.clone(), value);
             }
+        }
+        // 2026-12-26: shared call graphs can revisit identical contexts
+        // exponentially. Effects only accumulate in this root traversal.
+        // Callee-local loop IDs are fresh and collapse to numeric ranges
+        // before publication. Keep the active caller domains and call stack
+        // in the key because bounds and recursion refusals depend on them.
+        if run.already_walked(&callee.name, &callee_state) {
+            return;
         }
         run.call_stack.push(callee.name.clone());
         run.depth += 1;
@@ -1655,6 +1702,67 @@ mod tests {
             ranges(&analysis.by_callable["w1"].writes),
             vec![("acc".into(), 8, 1, 8)]
         );
+    }
+
+    #[test]
+    fn repeated_calls_retain_distinct_roots_offsets_and_bounds() {
+        let items = parse(
+            "let a: Int[16]; let b: Int[16];
+             defn fill(p: Ptr<Int>, n: Int) {
+                 foreach i in 0..n { p[i] = 1; };
+             };
+             node run [true][true] {
+                 fill(&a[0], 2); fill(&a[0], 2);
+                 fill(&a[0], 4); fill(&a[8], 2); fill(&b[0], 2);
+                 term;
+             };",
+        );
+        let (effects, repeated) = root_effects(&items, "run");
+        assert_eq!(repeated, 1);
+        assert!(effects.complete);
+        assert_eq!(
+            ranges(&effects.writes),
+            vec![
+                ("a".into(), 0, 1, 2),
+                ("a".into(), 0, 1, 4),
+                ("a".into(), 8, 1, 2),
+                ("b".into(), 0, 1, 2),
+            ],
+        );
+    }
+
+    #[test]
+    fn repeated_incomplete_calls_keep_the_recursion_refusal() {
+        let items = parse(
+            "let a: Int[16];
+             defn recurse() { a[0] = 1; recurse(); };
+             node run [true][true] { recurse(); recurse(); term; };",
+        );
+        let (effects, repeated) = root_effects(&items, "run");
+        assert_eq!(repeated, 1);
+        assert_eq!(ranges(&effects.writes), vec![("a".into(), 0, 1, 1)]);
+        assert!(!effects.complete);
+    }
+
+    fn root_effects(items: &[TopLevel], root: &str) -> (RegionSink, usize) {
+        let globals = global_bindings(items)
+            .into_iter()
+            .map(|(name, ty)| (name.to_owned(), ty.cloned()))
+            .collect();
+        let callables = callable_bodies(items)
+            .into_iter()
+            .map(|info| (info.name.clone(), info))
+            .collect();
+        let analyzer = Analyzer {
+            callables: &callables,
+            consts: &BTreeMap::new(),
+            globals: &globals,
+        };
+        let callable = &callables[root];
+        let mut state = analyzer.initial_state(callable);
+        let mut run = RunState::new(Some(root), true);
+        analyzer.visit_stmts(callable.body, &mut state, &mut run);
+        (run.sink, run.repeated_calls)
     }
 
     #[test]

@@ -1,3 +1,15 @@
+## 2026-12-26 — Repeated array-region analysis expanded identical calls
+
+A root traversal walked the same callee repeatedly for equal affine
+arguments, pointer places, active loop domains and call stacks. Shared
+call graphs amplified the cost at every depth. The walker now retains a
+bounded set of those contexts within each root. The first walk contributes
+its effects and any refusal to the root's summary. Later identical calls
+still analyze their arguments and reuse the body's contribution. New
+contexts beyond the retention limit use the existing complete walk.
+The distinct-root, offset, extent and recursive-refusal controls live
+in the array-region analysis tests.
+
 ## 2026-12-26 — Guarded transaction checkpoint could produce invalid LLVM (#336)
 
 An early `term;` and the end of the body both reached the convergence
