@@ -87,6 +87,24 @@ mod canonical_roundtrip {
     }
 
     #[test]
+    fn formatter_retains_a_single_precondition() {
+        let source = "defn positive(x: Int) -> Int [x > 0] { x }";
+        let items = parse(source).expect("parse the one-sided contract");
+        let formatted = format_program(&items);
+        let reparsed = parse(&formatted).expect("parse the formatted contract");
+        let [TopLevel::Definition(original)] = items.as_slice() else {
+            panic!("expected one original definition");
+        };
+        let [TopLevel::Definition(roundtrip)] = reparsed.as_slice() else {
+            panic!("expected one formatted definition");
+        };
+        assert_eq!(
+            original.contract.pre_condition, roundtrip.contract.pre_condition,
+            "formatter changed the caller's obligation: {formatted}"
+        );
+    }
+
+    #[test]
     fn formatter_handles_blocky_statements() {
         assert_idempotent(
             "defn nested(x: Int) -> Int [true][true] {\n  when x > 0 {\n    term x;\n  };\n  term 0;\n};\n",

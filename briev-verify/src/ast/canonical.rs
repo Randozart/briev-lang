@@ -781,16 +781,17 @@ fn format_stmt_into(stmt: &Statement, out: &mut String, level: usize) {
 /// comment argued the brackets were needed for idempotence, but the value
 /// that must round-trip is `explicit`, not the bracket text: emitting no
 /// brackets re-parses to `explicit == false`, which formats to no brackets
-/// again. `explicit` is therefore the authority.
-///
-/// A watchdog is still emitted when present (it is authored syntax and only
-/// exists on an explicit contract).
+/// again. The flag distinguishes a written pair from default predicates.
+/// 2026-12-26: a single precondition also has `explicit == false`.
+/// Preserve its non-default predicate. This branch can retire once each
+/// contract side carries its own source provenance.
 pub fn format_contract(c: &Contract) -> String {
-    if !c.explicit && c.watchdog.is_none() {
-        return String::new();
-    }
     let mut out = String::new();
-    let _ = write!(out, "[{}][{}]", c.pre_condition, c.post_condition);
+    if c.explicit || c.watchdog.is_some() {
+        let _ = write!(out, "[{}][{}]", c.pre_condition, c.post_condition);
+    } else if c.post_condition == Expr::Bool(true) && c.pre_condition != Expr::Bool(true) {
+        let _ = write!(out, "[{}]", c.pre_condition);
+    }
     if let Some(w) = &c.watchdog {
         format_watchdog(&mut out, w);
     }

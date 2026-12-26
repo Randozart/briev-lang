@@ -1,3 +1,12 @@
+## 2026-12-26 — Formatter drops a precondition written on its own
+
+A single precondition such as `[x > 0]` leaves the parser's paired-contract
+flag clear. The formatter used that flag to omit the entire clause, allowing
+callers of the formatted declaration to lose a requirement. The formatter
+now keeps the non-default precondition and leaves the implicit postcondition
+omitted. A round-trip control compares the original and reparsed predicates.
+The asymmetric contract syntax and per-side provenance are tracked separately.
+
 ## 2026-12-26 — Boxed argument compared with a narrow local (#335, fixed locally)
 
 A rendered Boolean parameter entered the function as i8 and was boxed
