@@ -79,3 +79,22 @@ or missing definitions. If a guard creates a lexical scope, check that
 the typechecker, interpreter and HIR agree, and that writes to an outer
 binding still survive the guard. Use an additional control where the
 guard is false and the declaration never executes.
+
+The separate declaration-escape probe below passed source checking.
+It reaches the return with no declaration executed when `flag` is false.
+
+```briev
+defn scope_escape(flag: Bool) -> Int {
+    when flag {
+        let local_value: Int = 1;
+    };
+    term local_value;
+};
+```
+
+The interpreter's direct call to `shadow(-1)` returned −1. Its direct call
+to `shadow(1)` printed 0 and returned 0. HIR type annotation uses
+`annotate_scoped` for `Guarded`, and HIR fact derivation pushes a scope,
+drops its local identities and joins versions of existing bindings.
+This supports treating guard declarations as lexical. Prove agreement
+with declaration typing, interpreter execution and native emission.
