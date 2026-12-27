@@ -21,10 +21,14 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 ## Next batch
 
 [Reusable ownership evidence and worktree lifecycle](plans/2026-12-27-215124-reusable-evidence-and-worktree-lifecycle.md)
-tracks the direct destination, changed-root and callable summary experiments.
-The [worktree policy](../AGENTS.md#working-rules) protects the comparison baseline
-and requires a qualified replacement for downstream compiler dependencies.
-Keep F5 proof reuse gated on independent validation of persisted evidence.
+records the [HIR lifetime solver](architecture/hir-authority.md#allocation-lifetime-certificates)
+and its differential checks. Across three provisional application comparisons,
+median explicit-free analysis fell from 21.11 to 14.84 seconds. The direct
+destination and changed-root experiments remain unshipped. All 42 non-bridge
+benchmark LLVM files were identical. Next, measure the duplicated owner ID
+maps in reclamation and retain specialized identities. The [worktree policy](../AGENTS.md#working-rules)
+protects the locked baseline. AssemBLOCK now pins the previously promoted
+compiler. Investigate the 512-instruction browser import before upgrading.
 
 **27 December 2026** · [Ownership and parallel qualification](plans/2026-12-27-194920-ownership-edge-propagation-and-parallel-qualification.md) follows the [Compiler feedback and HIR batch](plans/2026-12-27-190846-compiler-feedback-and-hir-batch.md). The [fragment replay fix](plans/2026-12-27-162533-width-fragment-evidence.md) landed. The current batch starts from `e39c5caf9` after 5,876 workspace tests passed with 26 skipped. GitHub listed no open issues or pull requests at review. Focus on the cost of ownership propagation, durable binding identities and incremental feedback. Keep the [earlier measurements](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md) for comparison.
 
@@ -136,7 +140,7 @@ Keep compiler development latency separate from the time Briev users wait for th
 | F2 | Open | Cache parsed modules | Source, dialect and parser changes invalidate results |
 | F3 | Open | Reuse resolution | Adding a missing higher-priority candidate changes the resolution |
 | F4 | Open | Reuse typed HIR | Late transformations and changes in resolved dependencies force fresh typing |
-| F5 | Open | Cache verified summaries | Reprove changed guarantees, distinguish unchanged interfaces from inlined bodies |
+| F5 | Partial | [Callable summaries](architecture/incremental-compilation.md#persistent-proof-boundary--27-december-2026) are reused within one lifetime solve. Disk flags cannot prove claims. | Independently check persisted evidence, reprove changed guarantees and distinguish unchanged interfaces from inlined bodies |
 | F6 | Open | Cache compile-time evaluation | Track permissions, budgets, target, effects, files, missing inputs and provider |
 | F7 | Open | Investigate reusable native units | Proceed only where LLVM or linking dominates. Compare linked output and execution |
 | F8 | Partial | Qualify the opt-in dev-fast profile and optional static archive production | Interleave real edits on an idle host, preserve packaging and full debugging, measure aggregate memory |

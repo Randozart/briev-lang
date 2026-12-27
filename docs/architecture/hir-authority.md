@@ -229,3 +229,22 @@ instance invalidates record elision for that site. Unsupported operations
 and transfer exhaustion prevent publication of affected optional facts.
 The region runtime continues to track those allocations. Required
 ownership and resource checks run independently.
+
+### Callable summary reuse · 27 December 2026
+
+Within that single immutable HIR revision, the [lifetime pass](../../src/hir/allocation_lifetime.rs)
+starts at the same top summaries and evaluates every callable once.
+Each transfer records every direct summary lookup, including missing
+entries. A changed summary schedules each reader for the following
+synchronous wave. No transfer can observe a partially published wave.
+A skipped body has unchanged inputs, so its previous summary and
+explicit-free sites still describe the current wave. Reanalysis replaces
+both its dependencies and sites. Inconclusive transfers withdraw old
+evidence. Failure to converge in 64 waves publishes no sites.
+
+The converged wave already used the final summaries. Reuse its projected
+site sets instead of interpreting all bodies again. Diagnostic mode keeps
+full sweeps and the tests compare these against dependency tracking.
+This evidence expires at the end of the invocation. The earlier
+reclamation graph precedes release insertion and cannot substitute for
+this proof.

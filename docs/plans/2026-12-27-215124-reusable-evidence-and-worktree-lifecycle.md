@@ -111,3 +111,130 @@ These times establish coverage. They cannot establish a speedup.
 ║ bridge_glue               ║            ║            ║          ║ bridge ║ PASS      ║
 ║ bridge_multi              ║            ║            ║          ║ bridge ║ PASS      ║
 ```
+
+### 27 December · Results and adoption boundary
+
+Six tool-free DeepSeek Flash reviews supplied transfer, worklist, summary
+and cache proposals. All measurements used local builds. The changed-root
+arm used an epoch-indexed write list with a full-read fallback to avoid a
+pending set per reader. Both this and direct field merging were scratch
+experiments. Neither ships. Direct merging reduced union input pages from
+13,707,950,984 to 13,651,004,985 (0.42%). The incremental arm did not
+further reduce that count and required an additional write log. One run
+each took 134.217 and 133.538 seconds with peak RSS of 1,172,932 and
+1,194,128 KiB. That evidence does not justify either change.
+
+The [lifetime pass](../../src/hir/allocation_lifetime.rs) can reuse
+facts within a solve because its only changing inputs are the callee
+summaries. The implementation records actual lookups including failures,
+keeps synchronous publication and projects site evidence from the
+converged wave. See [authority](../architecture/hir-authority.md#allocation-lifetime-certificates).
+This also avoids the final redundant body traversal. Dropping dependency
+recording made three tests fail. The transitive case incorrectly allowed
+sites 23 and 30 where only 30 was proven. All 14 focused tests passed
+after restoring the lookup. The comparison exercises a full-sweep oracle
+and explicit positive and negative site expectations.
+
+| Frozen application run | Lifetime seconds | Elapsed seconds | Peak KiB |
+|---|---:|---:|---:|
+| Control 1 | 19.699 | 136.736 | 1151256 |
+| Summary 1 | 15.298 | 129.920 | 1122632 |
+| Summary 2 | 14.843 | 129.913 | 1123344 |
+| Control 2 | 21.111 | 145.939 | 1130596 |
+| Control 3 | 24.451 | 167.882 | 1308100 |
+| Summary 3 | 14.584 | 126.211 | 1258996 |
+
+Each invocation checked 89 input hashes and used a 24 GiB address-space
+limit. All eight arms matched the control byte for byte on LLVM, release,
+tuple placement, region frame and explicit-free plans. The application's
+explicit-free set was empty, so the positive unit controls matter.
+Median lifetime fell about 30%. Parallel builds and gates varied during
+these measurements. Treat elapsed times as provisional. Timings cover
+the instrumented experiment before helper extraction and diagnostic
+refactoring. No hardware throughput claim follows from these runs.
+
+The owner registry in the earlier reclamation pass remains a separate
+opportunity. Each owner currently clones the declaration map and the
+ordered reducer extends it. Specialized calls register additional IDs.
+Before sharing a base map, verify same-name replacement and ordering,
+empty graphs and initializer handling. A cached body cannot stand in for
+root-dependent incoming storage and escape facts.
+
+The generic manifest tests exposed stale importer hits and persisted
+proof flags. Both controls failed before the fix and passed afterwards.
+[Persistent proof boundary](../architecture/incremental-compilation.md#persistent-proof-boundary--27-december-2026)
+records the remaining independent checker and invalidation requirements.
+No persistent semantic hits are enabled.
+
+### Runtime after summary reuse
+
+Locked release with the final compiler changes, same harness and one
+repetition. All 44 cases passed. All 42 non-bridge LLVM files matched
+the control exactly. Of those linked binaries, 41 matched. The accelerator
+binary differs and embeds different absolute Rust runtime paths. Its
+text sections also differ. No device performance conclusion is warranted.
+
+```text
+║ Benchmark                 ║ Briev      ║ C          ║ Ratio    ║ Winner ║ Correct   ║
+║ ring_buffer               ║ 0.093203s  ║ 0.069062s  ║ 1.3495x  ║ C      ║ MATCH     ║
+║ float_math                ║ 0.048907s  ║ 0.086310s  ║ 0.5666x  ║ Briev  ║ MATCH     ║
+║ float_math_nonzero        ║ 0.168858s  ║ 0.187594s  ║ 0.9001x  ║ Briev  ║ MATCH     ║
+║ sparse_dispatch           ║ 0.055327s  ║ 0.046536s  ║ 1.1889x  ║ C      ║ MATCH     ║
+║ print_loop                ║ 0.030821s  ║ 0.054487s  ║ 0.5656x  ║ Briev  ║ MATCH     ║
+║ nbody_newton              ║ 4.984648s  ║ 7.304013s  ║ 0.6824x  ║ Briev  ║ MATCH     ║
+║ nbody_newton_accel        ║ 0.877655s  ║ 0.095839s  ║ 9.1575x  ║ C      ║ MATCH     ║
+║ nbody_sqrt                ║ 2.457914s  ║ 3.295761s  ║ 0.7457x  ║ Briev  ║ MATCH     ║
+║ nbody_sqrt_idio           ║ 1.856935s  ║ 2.043864s  ║ 0.9085x  ║ Briev  ║ MATCH     ║
+║ fasta                     ║ 0.226598s  ║ 0.289811s  ║ 0.7818x  ║ Briev  ║ MATCH     ║
+║ fannkuch_redux            ║ 0.057301s  ║ 0.087289s  ║ 0.6564x  ║ Briev  ║ MATCH     ║
+║ mandelbrot                ║ 0.773803s  ║ 0.686728s  ║ 1.1267x  ║ C      ║ MATCH     ║
+║ kalman_filter_runtime     ║ 0.481810s  ║ 0.482149s  ║ 0.9992x  ║ Briev  ║ MATCH     ║
+║ knucleotide               ║ 0.216331s  ║ 0.198914s  ║ 1.0875x  ║ C      ║ MATCH     ║
+║ cancel_math               ║ 0.053287s  ║ 0.056571s  ║ 0.9419x  ║ Briev  ║ MATCH     ║
+║ bit_clear                 ║            ║            ║          ║ correctness-only ║ MATCH     ║
+║ queue_drain               ║ 0.098061s  ║ 0.071904s  ║ 1.3637x  ║ C      ║ MATCH     ║
+║ queue_drain_sym           ║ 0.030466s  ║ 0.056823s  ║ 0.5361x  ║ Briev  ║ MATCH     ║
+║ queue_drain_idio          ║ 0.194761s  ║ -          ║ N/A      ║ native ║ PASS      ║
+║ stack_push_pop            ║ 0.063594s  ║ 0.072289s  ║ 0.8797x  ║ Briev  ║ MATCH     ║
+║ interval_step             ║ 0.055663s  ║ 0.055630s  ║ 1.0005x  ║ C      ║ MATCH     ║
+║ telemetry_stream          ║ 0.146243s  ║ 0.160152s  ║ 0.9131x  ║ Briev  ║ MATCH     ║
+║ pid_control               ║ 0.357638s  ║ 0.396218s  ║ 0.9026x  ║ Briev  ║ MATCH     ║
+║ matrix_pipeline           ║ 0.308021s  ║ 0.274709s  ║ 1.1212x  ║ C      ║ MATCH     ║
+║ accumulator_flush         ║ 0.088046s  ║ 0.134949s  ║ 0.6524x  ║ Briev  ║ MATCH     ║
+║ sweep_sparse              ║ 0.183678s  ║ 0.165626s  ║ 1.1089x  ║ C      ║ MATCH     ║
+║ sweep_mid                 ║ 0.180048s  ║ 0.175390s  ║ 1.0265x  ║ C      ║ MATCH     ║
+║ sweep_dense               ║ 0.392026s  ║ 0.379053s  ║ 1.0342x  ║ C      ║ MATCH     ║
+║ sweep_arr                 ║ 0.398280s  ║ 0.378988s  ║ 1.0509x  ║ C      ║ MATCH     ║
+║ series_converge           ║            ║            ║          ║ correctness-only ║ MATCH     ║
+║ global_lifetime           ║ 0.069217s  ║ 0.079123s  ║ 0.8748x  ║ Briev  ║ MATCH     ║
+║ deep_recursion            ║            ║            ║          ║ correctness-only ║ MATCH     ║
+║ arena_churn               ║ 0.035538s  ║ 0.069804s  ║ 0.5091x  ║ Briev  ║ MATCH     ║
+║ linked_list               ║ 1.912244s  ║ 1.819107s  ║ 1.0511x  ║ C      ║ MATCH     ║
+║ hash_ops                  ║ 0.800870s  ║ 0.723116s  ║ 1.1075x  ║ C      ║ MATCH     ║
+║ hash_ops_idio             ║ 0.730937s  ║ 0.683303s  ║ 1.0697x  ║ C      ║ MATCH     ║
+║ enemy_swarm               ║ 0.097944s  ║ 0.124066s  ║ 0.7894x  ║ Briev  ║ MATCH     ║
+║ recommender               ║ 0.016611s  ║ 0.014720s  ║ 1.1284x  ║ C      ║ MATCH     ║
+║ ws_frame                  ║ 0.061144s  ║ 0.057785s  ║ 1.0581x  ║ C      ║ MATCH     ║
+║ fsm_dispatch              ║ 0.183207s  ║ 0.197319s  ║ 0.9284x  ║ Briev  ║ MATCH     ║
+║ arena_bump                ║ 0.392270s  ║ 0.174866s  ║ 2.2432x  ║ C      ║ MATCH     ║
+║ spsc_ring                 ║ 0.216400s  ║ 0.082310s  ║ 2.6290x  ║ C      ║ MATCH     ║
+║ bridge_glue               ║            ║            ║          ║ bridge ║ PASS      ║
+║ bridge_multi              ║            ║            ║          ║ bridge ║ PASS      ║
+```
+
+### Verification and application follow-up at 22:31 CET
+
+The final quick gate passed 5,056 tests and the complementary conformance
+sweep passed. Six allocation lifetime integration tests passed. Cargo build
+completed with existing warnings. Praetor reported 2,188 diagnostics across
+src on the cache change and 149 across src/hir on the final solver. None
+named the respective changed file. No Kani, full push gate or device
+qualification was run for this local change.
+
+Twenty-one idle worktrees were retired including three under the private
+cache. Thirty-six registrations remain, including 33 outside Projects.
+The primary checkout, locked baseline and an active downstream dependency
+remain in Projects. AssemBLOCK commit `2bd4444` reproduces the previously
+promoted compiler from `843782d0c` byte for byte. The other session's
+word-lens checkout still invokes the old path. Retain it until consumers
+migrate. The newer candidate has a separate browser regression to isolate.

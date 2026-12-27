@@ -344,6 +344,7 @@ struct Analyzer<'a> {
     facts: &'a HirFactLayer,
     outcome: Outcome,
     transfers_left: usize,
+    dependencies: BTreeSet<DefId>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -359,6 +360,7 @@ impl<'a> Analyzer<'a> {
             facts,
             outcome: Outcome::new(params, all_fields.clone()),
             transfers_left: MAX_TRANSFERS_PER_CALLABLE,
+            dependencies: BTreeSet::new(),
         }
     }
 
@@ -1471,6 +1473,8 @@ impl<'a> Analyzer<'a> {
             return self.call_allocation(state, expr.id, args.len());
         }
         if let Some(CallTarget::Callable(id)) = self.facts.calls.get(&expr.id) {
+            // A missing summary also influences the escape decision.
+            self.dependencies.insert(*id);
             if let Some(summary) = self.summaries.get(id) {
                 return self.call_summary(state, summary, &arg_tokens);
             }
@@ -1865,17 +1869,13 @@ pub(crate) fn analyze(program: &HirProgram, facts: &HirFactLayer) -> AllocationL
     if all_sites.is_empty() {
         return AllocationLifetimePlan::default();
     }
-    let Some(summaries) = compute_summaries(&program.callables, &all_fields, facts, diag) else {
-        return AllocationLifetimePlan::default();
-    };
     let scope = AnalysisScope {
-        summaries: &summaries,
         all_fields: &all_fields,
         facts,
         lambda_ids: &lambda_ids,
         diag,
     };
-    let plan = collect_explicit_free_sites(program, &scope);
+    let plan = solve_lifetimes(&program.callables, &scope, !diag).unwrap_or_default();
     if diag {
         eprintln!(
             "[alloc-lifetime] proven {} / {} sites",
@@ -1886,113 +1886,152 @@ pub(crate) fn analyze(program: &HirProgram, facts: &HirFactLayer) -> AllocationL
     plan
 }
 
-fn compute_summaries(
-    callables: &[HirCallable],
-    all_fields: &BTreeSet<String>,
-    facts: &HirFactLayer,
-    diag: bool,
-) -> Option<SummaryMap> {
-    let mut summaries: SummaryMap = callables
-        .iter()
-        .map(|callable| {
-            let params = vec![ParamSummary::top(all_fields); callable.params.len()];
-            (callable.id, params)
-        })
-        .collect();
-    for _ in 0..64 {
-        let next = summary_round(callables, &summaries, all_fields, facts, diag);
-        if next == summaries {
-            return Some(summaries);
-        }
-        summaries = next;
-    }
-    if diag {
-        eprintln!("[alloc-lifetime] summary fixed point did not converge");
-    }
-    None
-}
-
-fn summary_round(
-    callables: &[HirCallable],
-    previous: &SummaryMap,
-    all_fields: &BTreeSet<String>,
-    facts: &HirFactLayer,
-    diag: bool,
-) -> SummaryMap {
-    let mut next = SummaryMap::new();
-    for callable in callables {
-        let mut analyzer = Analyzer::new(previous, all_fields, facts, callable.params.len());
-        analyzer.analyze_callable(callable);
-        if analyzer.outcome.inconclusive {
-            if diag {
-                eprintln!(
-                    "[alloc-lifetime] summary inconclusive for {}",
-                    callable.name
-                );
-            }
-            continue;
-        }
-        next.insert(callable.id, analyzer.outcome.summaries());
-    }
-    next
-}
-
 struct AnalysisScope<'a> {
-    summaries: &'a SummaryMap,
     all_fields: &'a BTreeSet<String>,
     facts: &'a HirFactLayer,
     lambda_ids: &'a BTreeSet<u32>,
     diag: bool,
 }
 
-fn collect_explicit_free_sites(
-    program: &HirProgram,
-    scope: &AnalysisScope<'_>,
-) -> AllocationLifetimePlan {
-    let mut explicit_free_sites = BTreeSet::new();
-    for callable in &program.callables {
-        if let Some(sites) = callable_explicit_free_sites(callable, scope) {
-            explicit_free_sites.extend(sites);
-        }
-    }
-    AllocationLifetimePlan {
-        explicit_free_sites,
-    }
+#[derive(Default)]
+struct CallableEvidence {
+    dependencies: BTreeSet<DefId>,
+    sites: BTreeSet<u32>,
+    inconclusive: bool,
 }
 
-fn callable_explicit_free_sites(
-    callable: &HirCallable,
+// 2026-12-27: each transfer observes immutable HIR and facts plus exactly
+// the summaries looked up by Analyzer::call. Publish changes after a whole
+// wave so recursive callers see the same inputs as a synchronous full sweep.
+// Disabling reuse restores full sweeps for the differential oracle.
+fn solve_lifetimes(
+    callables: &[HirCallable],
     scope: &AnalysisScope<'_>,
-) -> Option<BTreeSet<u32>> {
+    reuse: bool,
+) -> Option<AllocationLifetimePlan> {
+    let mut summaries: SummaryMap = callables
+        .iter()
+        .map(|callable| {
+            let params = vec![ParamSummary::top(scope.all_fields); callable.params.len()];
+            (callable.id, params)
+        })
+        .collect();
+    let mut evidence: Vec<_> = callables
+        .iter()
+        .map(|_| CallableEvidence::default())
+        .collect();
+    let mut changed = BTreeSet::new();
+    for round in 0..64 {
+        let dirty = (reuse && round > 0).then_some(&changed);
+        let updates = summary_round(callables, &summaries, scope, &mut evidence, dirty);
+        if updates.is_empty() {
+            return Some(finish_plan(callables, evidence, scope.diag));
+        }
+        changed = publish_wave(&mut summaries, updates);
+    }
+    if scope.diag {
+        eprintln!("[alloc-lifetime] summary fixed point did not converge");
+    }
+    None
+}
+
+type SummaryUpdates = Vec<(DefId, Option<Vec<ParamSummary>>)>;
+
+fn summary_round(
+    callables: &[HirCallable],
+    summaries: &SummaryMap,
+    scope: &AnalysisScope<'_>,
+    evidence: &mut [CallableEvidence],
+    dirty: Option<&BTreeSet<DefId>>,
+) -> SummaryUpdates {
+    let mut updates = Vec::new();
+    for (callable, result) in callables.iter().zip(evidence) {
+        if dirty.is_some_and(|changed| result.dependencies.is_disjoint(changed)) {
+            continue;
+        }
+        let next = analyze_summary(callable, summaries, scope, result);
+        if summaries.get(&callable.id) != next.as_ref() {
+            updates.push((callable.id, next));
+        }
+    }
+    updates
+}
+
+fn publish_wave(summaries: &mut SummaryMap, updates: SummaryUpdates) -> BTreeSet<DefId> {
+    let mut changed = BTreeSet::new();
+    for (id, value) in updates {
+        changed.insert(id);
+        if let Some(params) = value {
+            summaries.insert(id, params);
+        } else {
+            summaries.remove(&id);
+        }
+    }
+    changed
+}
+
+fn analyze_summary(
+    callable: &HirCallable,
+    summaries: &SummaryMap,
+    scope: &AnalysisScope<'_>,
+    result: &mut CallableEvidence,
+) -> Option<Vec<ParamSummary>> {
     let mut analyzer = Analyzer::new(
-        scope.summaries,
+        summaries,
         scope.all_fields,
         scope.facts,
         callable.params.len(),
     );
     analyzer.analyze_callable(callable);
-    if analyzer.outcome.inconclusive {
+    result.dependencies = analyzer.dependencies;
+    result.inconclusive = analyzer.outcome.inconclusive;
+    result.sites.clear();
+    if result.inconclusive {
         if scope.diag {
             eprintln!(
-                "[alloc-lifetime] final analysis inconclusive for {}",
+                "[alloc-lifetime] summary inconclusive for {}",
                 callable.name
             );
         }
         return None;
     }
-    Some(collect_proven_sites(
-        &callable.body.statements,
-        &analyzer.outcome,
-        scope,
-        &callable.name,
-    ))
+    if !analyzer.outcome.visited_sites.is_empty() {
+        result.sites = collect_proven_sites(&callable.body.statements, &analyzer.outcome, scope);
+    }
+    Some(analyzer.outcome.summaries())
+}
+
+fn finish_plan(
+    callables: &[HirCallable],
+    evidence: Vec<CallableEvidence>,
+    diag: bool,
+) -> AllocationLifetimePlan {
+    let mut plan = AllocationLifetimePlan::default();
+    for (callable, result) in callables.iter().zip(evidence) {
+        if diag {
+            report_callable(callable, &result);
+        }
+        plan.explicit_free_sites.extend(result.sites);
+    }
+    plan
+}
+
+fn report_callable(callable: &HirCallable, result: &CallableEvidence) {
+    if result.inconclusive {
+        eprintln!(
+            "[alloc-lifetime] final analysis inconclusive for {}",
+            callable.name
+        );
+    }
+    for site in &result.sites {
+        eprintln!("[alloc-lifetime] proven site {site} in {}", callable.name);
+    }
 }
 
 fn collect_proven_sites(
     statements: &[HirStmt],
     outcome: &Outcome,
     scope: &AnalysisScope<'_>,
-    callable: &str,
 ) -> BTreeSet<u32> {
     let mut sites = BTreeSet::new();
     walk_stmts(statements, &mut |expr| {
@@ -2003,9 +2042,6 @@ fn collect_proven_sites(
             proven_site(expr, &outcome.failed).filter(|site| outcome.visited_sites.contains(site))
         {
             sites.insert(site);
-            if scope.diag {
-                eprintln!("[alloc-lifetime] proven site {site} in {callable}");
-            }
         }
     });
     sites
@@ -2034,7 +2070,18 @@ mod tests {
     fn plan(src: &str) -> AllocationLifetimePlan {
         let program = lower_program(&parse(src));
         let facts = super::super::build_fact_layer(&program, Default::default());
-        analyze(&program, &facts)
+        let (fields, _, lambda_ids) = collect_program_facts(&program);
+        let scope = AnalysisScope {
+            all_fields: &fields,
+            facts: &facts,
+            lambda_ids: &lambda_ids,
+            diag: false,
+        };
+        let expected = solve_lifetimes(&program.callables, &scope, false);
+        assert_eq!(solve_lifetimes(&program.callables, &scope, true), expected);
+        let actual = analyze(&program, &facts);
+        assert_eq!(actual, expected.unwrap_or_default());
+        actual
     }
 
     fn sites(src: &str) -> Vec<u32> {
@@ -2042,6 +2089,43 @@ mod tests {
         let (_, mut sites, _) = collect_program_facts(&program);
         assert!(!sites.is_empty());
         sites.into_iter().collect()
+    }
+
+    #[test]
+    fn changed_summary_retracts_transitive_free_but_preserves_local_free() {
+        let src = "defn maybe(p: Ptr, flag: Bool) -> Void {
+                       when flag { Free#(p); };
+                       term;
+                   };
+                   defn forward(p: Ptr, flag: Bool) -> Void { maybe(p, flag); term; };
+                   defn run(flag: Bool) -> Void {
+                       let p: Ptr = Malloc#(16);
+                       forward(p, flag);
+                       let q: Ptr = Malloc#(32);
+                       Free#(q);
+                       term;
+                   };";
+        let ids = sites(src);
+        assert_eq!(ids.len(), 2);
+        let result = plan(src);
+        assert_eq!(result, AllocationLifetimePlan::from_sites([ids[1]]));
+    }
+
+    #[test]
+    fn missing_callee_summary_is_still_a_dependency() {
+        let src = "defn release(p: Ptr) -> Void { Free#(p); term; };
+                   defn run() -> Void { let q: Ptr = Malloc#(16); release(q); term; };";
+        let program = lower_program(&parse(src));
+        let facts = super::super::build_fact_layer(&program, Default::default());
+        let (fields, _, _) = collect_program_facts(&program);
+        let summaries = SummaryMap::new();
+        let mut analyzer = Analyzer::new(&summaries, &fields, &facts, 0);
+        analyzer.analyze_callable(&program.callables[1]);
+        assert_eq!(
+            analyzer.dependencies,
+            BTreeSet::from([program.callables[0].id])
+        );
+        assert_eq!(plan(src).len(), 1);
     }
 
     #[test]

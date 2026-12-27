@@ -1,3 +1,15 @@
+## 2026-12-27 — AssemBLOCK 512-instruction browser timeout on 10d98d4cb
+
+Open. On AssemBLOCK `ed4fc43`, the unmodified Chromium smoke suite
+timed out four times in `uiWindow` using Briev `10d98d4cb`. Three were
+clicks on `#importProjectBtn` and one was a read of `#source`. A separate
+instrumented run completed with a 13.878-second import click. The promoted
+`843782d0c` compiler passed this boundary on the same application.
+Both candidate installation methods emitted identical HTML. Preserve the
+five-second limit. Compare idle browser traces and narrow the compiler
+revision range before attributing the stall to a specific pass. See the
+[qualification record](docs/plans/2026-12-27-215124-reusable-evidence-and-worktree-lifecycle.md).
+
 ## 2026-12-27 — Generic file cache ignored importer invalidation
 
 An explicitly invalidated importer still matched unchanged source after
