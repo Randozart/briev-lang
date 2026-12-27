@@ -1,6 +1,6 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 27 December 2026 · integration based on `f3ff944da`**
+**Current delivery status and priorities · 27 December 2026 · compiler `0b387f528`**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
@@ -11,8 +11,8 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 | Evidence through this revision | Remaining limit |
 |---|---|
-| Full gate on `bcb8d8e85` passed 5,831 tests with 28 skipped. Local and upstream main agreed at review. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
-| `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) was the only open GitHub issue at review, with no open PRs. Native truth tables passed in both modes and Chromium accepted all four application interactions. The rebuilt bundle passed with an inverted expectation as a negative control. Counted fallback still needs P1. |
+| Full gate on the source in `0b387f528` passed 5,838 tests with 24 skipped. Both debug and release compilers passed the same 166-program O0/O2/O3 matrix. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
+| `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) closed as completed on 27 December. GitHub then listed zero open issues and zero open PRs. Native truth tables passed in both modes and Chromium accepted all four application interactions. The rebuilt bundle passed with an inverted expectation as a negative control. Counted fallback still needs P1. |
 | `6734a0874` connected lifetime analysis to final HIR identities, bounded optional proof work and deferred resource summaries until needed. [Regression tests](../tests/allocation_lifetime.rs) cover pointer choice and repeated allocations. | Inconclusive proofs retain tracking. [Lifetime and resource plan](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md) and [authority boundaries](architecture/hir-authority.md) describe the scope. Shared ownership and task evidence remain incomplete. |
 | The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. 73 of 77 sampled LLVM stacks included register-width harvesting. Measure repeated scans and ownership set operations before optimizing. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
 
@@ -24,7 +24,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 
 | Slot | IDs | Next result and dependencies |
 |---|---|---|
-| 01 | S1, S8, V2 | Native truth tables, rebuilt application and deliberate failures verified. Track #335 disposition. |
+| 01 | S1, S8, V2 | Native truth tables, rebuilt application and deliberate failures verified. #335 closed. Retain the application regression. |
 | 02 | S2, H1 | Both checker cases enabled. Carry resolved declaration identity into HIR. |
 | 03 | S2, C1, C2 | Both native cases enabled. Member scopes isolated. IR checks confirmed three slots moved outside the reactor loop. |
 | 04 | S4, H4 | Move and terminating-edge controls active. Extend proof to mutually exclusive conditional uses. |
@@ -45,8 +45,8 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 
 | ID | Status | Outcome | Evidence required |
 |---|---|---|---|
-| S1 | Verified · `52a8761cf` | Repair #335 at the first incorrect representation boundary | AssemBLOCK reproducer and independent Boolean truth-table cases build and run with valid Wasm and native IR |
-| S2 | Partial | Resolve guarded locals throughout elaboration, checking and lowering | All four original controls active and both branches agree with the interpreter |
+| S1 | Verified · `0b387f528` | Repair #335 at the first incorrect representation boundary | AssemBLOCK reproducer and independent Boolean truth-table cases build and run with valid Wasm and native IR |
+| S2 | Verified · `0b387f528` | Resolve guarded locals throughout elaboration, checking and lowering | All four original controls active and both branches agree with the interpreter |
 | S3 | Partial | Audit loop-carried HIR facts | Zero, one and several trips, nested loops, resets and unaffected facts pass |
 | S4 | Partial | Preserve conditional ownership | Reject possible use after consumption, accept exclusive safe use and independent shadows |
 | S5 | Open | Requalify historical findings | Each ledger entry has a revision, reproducer, disposition and hardware availability |

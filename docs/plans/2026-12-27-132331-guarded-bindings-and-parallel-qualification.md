@@ -263,3 +263,21 @@ both before and after O3. Praetor reported 2,190 unproven diagnostics in
 src versus 2,192 at baseline, 65 versus 67 in the checker and 575 on
 both revisions in LLVM. The tests, snapshots and library directory scans
 reported no findings. No bounded proof or device performance claim.
+
+### 2026-12-27 14:22 CET — Qualification result for 0b387f528
+
+The full workspace passed 5,838 tests with 24 skipped. All 17 focused
+scope and browser checks passed. Both debug and release compiler builds
+completed the full optimization matrix. The two inventories matched at
+166 programs, each tested at O0, O2 and O3. The nightly release command
+rebuilt the compiler with SHA-256
+`196532516aeb38ec332f9a904da237e146367dfae089122efaab70c4ee350a25`.
+Replaying the complete application produced byte-identical HTML to
+the preceding qualification, passed all four interactions and failed
+the inverted expectation at the intended wait. The compiler checksum
+matched before and after the replay. GitHub confirmed #335 closed as
+completed, with no remaining open issues or pull requests at review.
+
+The guarded scope regressions meet S2. Durable cross-pass identity,
+exclusive ownership paths, AST opt-out differences, typed cache evidence
+and the staged language surface remain separate objectives.
