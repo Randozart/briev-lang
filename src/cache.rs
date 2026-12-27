@@ -42,6 +42,8 @@ pub struct FileCache {
     pub interface_hash: String,
     pub ast_valid: bool,
     pub types_valid: bool,
+    /// Legacy in-memory flag. A source update or disk record cannot prove a claim.
+    #[serde(skip)]
     pub proofs_valid: bool,
     pub last_modified: std::time::SystemTime,
 }
@@ -52,6 +54,7 @@ pub struct ModuleCache {
     pub interface_hash: String,
     pub ast: Option<String>,
     pub types: Option<String>,
+    /// Untrusted serialized evidence. Consumers must replay it against live premises.
     pub proofs: Option<String>,
 }
 
@@ -79,11 +82,13 @@ impl CacheManager {
         }
 
         let manifest_path = cache_dir.join("manifest.json");
-        let manifest = if manifest_path.exists() {
-            let content = fs::read_to_string(&manifest_path)?;
-            serde_json::from_str(&content).unwrap_or_default()
-        } else {
-            CacheManifest::default()
+        let manifest = match fs::read(manifest_path) {
+            Ok(bytes) => serde_json::from_slice::<CacheManifest>(&bytes)
+                .ok()
+                .filter(|data| data.version == env!("CARGO_PKG_VERSION"))
+                .unwrap_or_default(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => CacheManifest::default(),
+            Err(err) => return Err(err.into()),
         };
 
         Ok(CacheManager {
@@ -106,10 +111,11 @@ impl CacheManager {
         hash.to_hex().to_string()
     }
 
+    /// Source and invalidation check only. Callers must still validate dependencies.
     pub fn is_file_cache_valid(&self, file_path: &str, current_source: &str) -> bool {
         let current_hash = self.source_hash(current_source);
         if let Some(cache) = self.manifest.files.get(file_path) {
-            cache.source_hash == current_hash
+            cache.ast_valid && cache.types_valid && cache.source_hash == current_hash
         } else {
             false
         }
@@ -131,7 +137,7 @@ impl CacheManager {
             interface_hash: interface_hash.clone(),
             ast_valid: true,
             types_valid: true,
-            proofs_valid: true,
+            proofs_valid: false,
             last_modified: std::time::SystemTime::now(),
         };
 
@@ -320,8 +326,43 @@ mod tests {
 
         let manifest = cache.manifest();
         let dep = manifest.files.get("dep.bv").unwrap();
-        assert!(dep.ast_valid && dep.types_valid && dep.proofs_valid);
+        assert!(dep.ast_valid && dep.types_valid);
+        assert!(!dep.proofs_valid);
         let importer = manifest.files.get("importer.bv").unwrap();
         assert!(!importer.ast_valid && !importer.types_valid && !importer.proofs_valid);
+    }
+
+    #[test]
+    fn invalidation_survives_reopen_with_unchanged_source() {
+        let tmp = TempDir::new().unwrap();
+        let open = || CacheManager::new(tmp.path().to_path_buf()).unwrap();
+        let mut cache = open();
+        cache.update_file_cache("caller".into(), "body", "iface".into());
+        cache.save().unwrap();
+        assert!(open().is_file_cache_valid("caller", "body"));
+        cache.invalidate_importers(&["caller".into()]);
+        cache.save().unwrap();
+        assert!(!open().is_file_cache_valid("caller", "body"));
+    }
+
+    #[test]
+    fn persisted_claim_cannot_establish_a_proof() {
+        let tmp = TempDir::new().unwrap();
+        let mut cache = CacheManager::new(tmp.path().to_path_buf()).unwrap();
+        cache.update_file_cache("caller".into(), "body", "iface".into());
+        let mut manifest = serde_json::to_value(cache.manifest()).unwrap();
+        manifest["files"]["caller"]["proofs_valid"] = true.into();
+        let path = tmp.path().join("manifest.json");
+        fs::write(&path, manifest.to_string()).unwrap();
+        let reopened = CacheManager::new(tmp.path().to_path_buf()).unwrap();
+        assert!(reopened.is_file_cache_valid("caller", "body"));
+        assert!(!reopened.manifest().files["caller"].proofs_valid);
+        manifest["version"] = "incompatible".into();
+        fs::write(&path, manifest.to_string()).unwrap();
+        let stale = CacheManager::new(tmp.path().to_path_buf()).unwrap();
+        assert!(!stale.is_file_cache_valid("caller", "body"));
+        fs::write(&path, [0xff]).unwrap();
+        let corrupt = CacheManager::new(tmp.path().to_path_buf()).unwrap();
+        assert!(!corrupt.is_file_cache_valid("caller", "body"));
     }
 }

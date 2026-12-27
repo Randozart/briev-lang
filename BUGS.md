@@ -1,3 +1,12 @@
+## 2026-12-27 — Generic file cache ignored importer invalidation
+
+An explicitly invalidated importer still matched unchanged source after
+reopening the manifest. Recording a file also set the proof flag and the
+reader accepted that flag from disk. Both [cache regressions](src/cache.rs)
+failed against the old implementation. The reader now checks validity
+and version, ignores persisted proof claims and treats corrupt data as a
+miss. No production verifier was found using that flag.
+
 ## 2026-12-27 — Loop declarations and first-iteration proofs escaped their scope
 
 A Bool declared before a loop break displaced an enclosing Int in both

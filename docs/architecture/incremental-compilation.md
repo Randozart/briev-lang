@@ -54,3 +54,25 @@ Incremental results must preserve the SPEC, frontend path, observable behavior a
 ## Refusal cases
 
 Reject the design on any stale acceptance, changed diagnostic or output, missing invalidation, unsafe concurrent reuse, debug-only success or lookup and memory cost that erases measured gain. Reject if any complete gate slows down. Disable reuse whenever evidence is incomplete and leave the current full-build path active.
+
+## Persistent proof boundary · 27 December 2026
+
+The [generic manifest](../../src/cache.rs) can report a source match for
+a file whose AST and type entries have not been invalidated. An explicit
+importer invalidation survives a save and reload even if its source is
+unchanged. A corrupt or incompatible manifest gives no hits. The legacy
+proof flag starts false and cannot be restored from disk. Module payloads
+remain untrusted bytes. No production verifier consumes this manifest.
+
+To reuse a callable certificate across processes, first reconstruct the
+current obligation from checked HIR and identify the checker, budget,
+target, effect assumptions, import resolution and callee outputs. Recheck
+each proposed derivation against that obligation. For recursive groups,
+replay from the specified initial facts through the synchronous waves.
+Equality at an arbitrary fixed point cannot establish reachability from
+those initial facts. Missing summaries and inconclusive results are inputs
+too. Reject incomplete, oversized, malformed or incompatible evidence and
+fall back to normal analysis. Publish complete entries atomically after
+successful checking. A cache key or solver verdict alone cannot discharge
+an obligation. Until a cheaper checker and the validation matrix above
+exist, persistent proof hits remain disabled.
