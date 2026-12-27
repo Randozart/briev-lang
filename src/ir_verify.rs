@@ -1056,6 +1056,26 @@ impl HarvestState {
         Self::default()
     }
 
+    /// 2026-12-27: a fresh helper has no live registers from prior functions.
+    /// Start immediately BEFORE its define so the ordinary epoch transition
+    /// still runs. Require an append-only, complete-line module prefix.
+    pub(crate) fn before_definition(module: &str) -> Self {
+        debug_assert!(module.is_empty() || module.ends_with('\n'));
+        Self {
+            harvested: module.len(),
+            inside_body: false,
+        }
+    }
+
+    /// 2026-12-27: an instruction fragment belongs to the enclosing function
+    /// but has its own byte offsets. Retire when all widths travel with values.
+    pub(crate) fn fragment() -> Self {
+        Self {
+            harvested: 0,
+            inside_body: true,
+        }
+    }
+
     /// Parse the not-yet-seen suffix of `text` and apply `f` to each defined
     /// register. Lines must not be split across calls: call this after a
     /// `writeln!` completes a line (the emitters' text is line-oriented).

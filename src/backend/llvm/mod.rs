@@ -2831,6 +2831,26 @@ impl LlvmBackend {
             .harvest_new_definitions(out, &mut self.fun.harvest_state);
     }
 
+    /// 2026-12-27: a discarded operand or match probe must not publish
+    /// widths or rewind the module scanner. Keep instruction numbering
+    /// monotone. Retire as producers stop querying text for widths.
+    fn with_width_fragment<T>(
+        &mut self,
+        parent: &str,
+        emit: impl FnOnce(&mut Self) -> (T, bool),
+    ) -> T {
+        self.harvest_emitted_widths(parent);
+        let cursor = std::mem::replace(
+            &mut self.fun.harvest_state,
+            crate::ir_verify::HarvestState::fragment(),
+        );
+        self.fun.value_llvm_ty.begin_fragment();
+        let (result, commit) = emit(self);
+        self.fun.harvest_state = cursor;
+        self.fun.value_llvm_ty.finish_fragment(commit);
+        result
+    }
+
     /// Return the canonical `ptr` value for an i64 pointer register, emitting
     /// the `inttoptr` only on first use. This is the provenance fix for raw
     /// `Ptr<T>` accesses: every load/store through the same address SSA value
@@ -8773,7 +8793,7 @@ impl LlvmBackend {
             let item_fields = self.view_item_fields(&briev_ty);
             let row_size = item_fields.len();
             let fn_name = format!("__view_items_{}", field);
-            self.fun = FunctionContext::new();
+            self.fun = FunctionContext::for_appended_definition(out);
             self.fun.txn_name = fn_name.clone();
             self.fun.stateless_body = true;
             writeln!(out, "define i32 @{}(ptr noundef noalias nocapture align 8 %state) local_unnamed_addr #0 {{", fn_name).ok();
@@ -8936,7 +8956,7 @@ impl LlvmBackend {
         out: &mut String,
         c: &crate::backend::llvm::context::PendingClosure,
     ) {
-        self.fun = crate::backend::llvm::context::FunctionContext::new();
+        self.fun = FunctionContext::for_appended_definition(out);
         // 2026-12-07 (wasm32 re-baseline): a closure param is an Int on the
         // target's word width (i32 on wasm32) — the body's arithmetic operates
         // at that width, so a hardcoded i64 param over an i32 body was invalid
@@ -9043,7 +9063,7 @@ impl LlvmBackend {
         out: &mut String,
         b: &crate::backend::llvm::context::PendingDefnBridge,
     ) {
-        self.fun = crate::backend::llvm::context::FunctionContext::new();
+        self.fun = FunctionContext::for_appended_definition(out);
         let n = b.param_tys.len();
         let param_list: Vec<String> = (0..n).map(|i| format!("i64 %p{}", i)).collect();
         let params = if n == 0 {
