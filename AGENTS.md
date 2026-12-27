@@ -505,6 +505,27 @@ plans for evidence. Routine edits that change none of these need no roadmap edit
   timing-only verification missed a 3-day fill corruption (dd5f5e26, 2026-09-08;
   BUGS.md). Emitted-SPIR-V bitwise ops are additionally pinned by
   `coopmat_fill_bitwise_rhs_are_mask_consts`.
+- **Worktree lifecycle (2026-12-27)**. Keep the primary checkout and the
+  locked `../briev-compiler-baseline` in Projects. Put temporary worktrees in
+  a private, task-specific scratch directory outside Projects. Record the
+  owner, purpose, base revision, path and retirement condition in the private
+  task checkpoint. Prefer a commit archive for read-only qualification.
+  Give concurrent builds separate target directories. Applications should pin
+  a qualified compiler revision and matching configuration and library. A
+  temporary worktree path must never become their default dependency.
+  - At handoff and completion, inventory `git worktree list --porcelain`.
+    Check registration, HEAD, locks, active processes, open files, external
+    references, branch ancestry, staged, unstaged, untracked and ignored
+    files. A clean status alone cannot establish that a tree is disposable.
+  - Integrate unique work first. Verify patch equivalence for rewritten
+    history. Preserve evidence outside disposable build directories and
+    qualify downstream replacements before retiring dependencies. Keep and
+    record any active, locked, dirty, shared or uncertain checkout.
+  - Recheck immediately before removal. Use `git worktree remove <exact-path>`
+    for each verified idle, integrated scratch checkout. Never force removal,
+    bulk prune or delete by wildcard. Apply branch hygiene below afterwards.
+    Clean only owned, reproducible scratch outputs. Report retained trees and
+    their release conditions in the handoff.
 - **Branch hygiene (2026-12-03)**: branches are temporary work surfaces, not
   permanent artifacts. After a branch is merged into main, delete it locally and
   on the remote (`git branch -d <name>` + `git push origin --delete <name>`).

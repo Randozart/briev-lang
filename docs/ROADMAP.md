@@ -20,6 +20,12 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Next batch
 
+[Reusable ownership evidence and worktree lifecycle](plans/2026-12-27-215124-reusable-evidence-and-worktree-lifecycle.md)
+tracks the direct destination, changed-root and callable summary experiments.
+The [worktree policy](../AGENTS.md#working-rules) protects the comparison baseline
+and requires a qualified replacement for downstream compiler dependencies.
+Keep F5 proof reuse gated on independent validation of persisted evidence.
+
 **27 December 2026** · [Ownership and parallel qualification](plans/2026-12-27-194920-ownership-edge-propagation-and-parallel-qualification.md) follows the [Compiler feedback and HIR batch](plans/2026-12-27-190846-compiler-feedback-and-hir-batch.md). The [fragment replay fix](plans/2026-12-27-162533-width-fragment-evidence.md) landed. The current batch starts from `e39c5caf9` after 5,876 workspace tests passed with 26 skipped. GitHub listed no open issues or pull requests at review. Focus on the cost of ownership propagation, durable binding identities and incremental feedback. Keep the [earlier measurements](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md) for comparison.
 
 These assignments track the active batch and outstanding dependencies. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
