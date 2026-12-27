@@ -11,3 +11,8 @@ frgn gl_draw(programId: Int, vertices: Int, instances: Int) -> Bool from "glue/w
 frgn gl_release(resourceId: Int) -> Bool from "glue/web/webgl.js";
 frgn gl_log() -> String from "glue/web/webgl.js";
 frgn gl_clear(contextId: Int, red: Float, green: Float, blue: Float, alpha: Float) -> Bool from "glue/web/webgl.js";
+// Resize to the CSS client area at device resolution, capped by longest edge.
+// Give the canvas explicit CSS dimensions independent of its backing store.
+frgn gl_fit(contextId: Int, maxEdge: Int) -> Bool from "glue/web/webgl.js";
+frgn gl_aspect(contextId: Int) -> Float from "glue/web/webgl.js";
+frgn gl_depth(contextId: Int, enabled: Bool) -> Bool from "glue/web/webgl.js";

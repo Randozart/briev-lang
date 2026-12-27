@@ -138,6 +138,22 @@ cargo build --release --bin brievc
 BRIEV_HOME="$PWD" node tests/webgl_host.mjs target/release/brievc
 ```
 
+### Depth and canvas dimensions
+
+Call `gl_depth(ctx, true)` to enable the default less-than depth test.
+The default is disabled. A missing depth buffer returns false when enabling.
+`gl_clear` clears both colour and depth, including between successive frames.
+After context restoration configure depth again.
+
+Give the canvas an explicit CSS size independent of its pixel dimensions.
+At startup and on resize, call `gl_fit(ctx, maxEdge)` with a positive pixel
+limit. It uses client width and height, device pixel ratio and the smaller
+of the requested cap and the maximum renderbuffer size. Empty boxes fail.
+Only changed dimensions are written. Resizing discards the frame, so redraw
+with the actual drawing buffer ratio from `gl_aspect(ctx)` (zero on error).
+The next draw resets the viewport. The [browser checks](../../tests/webgl_host.mjs)
+exercise portrait, landscape, draw order and depth clearing.
+
 ## Reading the interface
 
 In [surface](../../examples/gpu/graphics/surface.abv), the draw binds one

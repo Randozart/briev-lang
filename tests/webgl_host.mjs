@@ -64,11 +64,11 @@ async function exercise({ host, paint, lit }) {
     check(foreign && !api.gl_bind(prog, 'light', foreign), 'ownership');
     check(api.gl_release(other) && !api.gl_put(foreign, 0, 1), 'cascade');
 
-    function bind(path, values) {
+    function bind(path, values, target = prog) {
         const id = api.gl_data(ctx, values.length);
         check(id && !api.gl_put(id, values.length, 1) && !api.gl_put(id, -1, 1), 'bounds');
         values.forEach((v, i) => check(api.gl_put(id, i, v), 'write'));
-        check(api.gl_bind(prog, path, id), path);
+        check(api.gl_bind(target, path, id), path);
         check(api.gl_release(id) && !api.gl_release(id), 'double release');
     }
     const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
@@ -87,6 +87,32 @@ async function exercise({ host, paint, lit }) {
         return pixel[0];
     }
     check(red(1) === 0 && red(2) === 128, 'instance columns');
+    // Both layers cover the centre. Disabling depth must change the result.
+    const layers = api.gl_program(ctx, ...paint);
+    function layer(z, r) {
+        const xyz = [-1,-1,z,1, 1,-1,z,1, 0,1,z,1];
+        const rgba = [r,0,0,1, r,0,0,1, r,0,0,1];
+        bind('clip', xyz, layers);
+        bind('tint', rgba, layers);
+        check(api.gl_draw(layers, 3, 1), 'draw layer');
+    }
+    function overlap(depth, first, last) {
+        check(api.gl_depth(ctx, depth) && api.gl_clear(ctx, 0, 0, 0, 1), 'clear layers');
+        layer(first, 1);
+        layer(last, 0);
+        const pixel = new Uint8Array(4);
+        gl.readPixels(16, 16, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return pixel[0];
+    }
+    check(overlap(true, -0.8, 0.6) === 255, 'near layer');
+    check(overlap(true, 0.8, 0.2) === 0, 'later near layer');
+    check(overlap(true, 0.4, 0.6) === 255, 'fresh depth buffer');
+    check(overlap(false, -0.8, 0.6) === 0, 'disabled depth');
+    canvas.style.cssText = 'width:120px;height:60px';
+    check(!api.gl_fit(ctx, 0) && api.gl_fit(ctx, 80), 'size limit');
+    check(canvas.width === 80 && canvas.height === 40 && api.gl_aspect(ctx) === 2, 'landscape');
+    canvas.style.cssText = 'width:60px;height:120px';
+    check(api.gl_fit(ctx, 80) && api.gl_aspect(ctx) === 0.5, 'portrait');
     const lose = gl.getExtension('WEBGL_lose_context');
     check(lose, 'context loss extension');
     const event = name => new Promise((resolve, reject) => {
