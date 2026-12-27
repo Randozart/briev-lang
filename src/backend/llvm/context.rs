@@ -1406,6 +1406,8 @@ impl FloatLicence {
 // emitted register facts and counters still belong to the enclosing function.
 #[derive(Clone, Debug)]
 pub(super) struct GuardLocal {
+    temp: Option<String>,
+    temp_ty: Option<Type>,
     value: Option<String>,
     ty: Option<Type>,
     original: Option<Type>,
@@ -1419,6 +1421,8 @@ pub(super) struct GuardLocal {
 impl FunctionContext {
     pub(super) fn guard_declaration(&mut self, name: &str) -> bool {
         self.guard_bindings.declare(name, || GuardLocal {
+            temp: self.last_val_temps.get(name).cloned(),
+            temp_ty: self.last_val_types.get(name).cloned(),
             value: self.let_bindings.get(name).cloned(),
             ty: self.let_binding_types.get(name).cloned(),
             original: self.let_original_types.get(name).cloned(),
@@ -1433,6 +1437,8 @@ impl FunctionContext {
     pub(super) fn leave_guard(&mut self) {
         use crate::ast_helpers::{restore_binding, restore_membership};
         for (name, old) in self.guard_bindings.leave() {
+            restore_binding(&mut self.last_val_temps, &name, old.temp);
+            restore_binding(&mut self.last_val_types, &name, old.temp_ty);
             restore_binding(&mut self.let_bindings, &name, old.value);
             restore_binding(&mut self.let_binding_types, &name, old.ty);
             restore_binding(&mut self.let_original_types, &name, old.original);

@@ -635,7 +635,10 @@ mod tests {
         let foreach = Statement::Foreach {
             item: "v".into(),
             list: Box::new(Expr::List(vec![Expr::Decimal(10), Expr::Decimal(20)])),
-            body: vec![],
+            body: vec![Statement::Assign(
+                Expr::Identifier("last".into()),
+                Expr::Identifier("v".into()),
+            )],
             modifiers: vec![],
         };
         let txn = make_rct_txn(
@@ -645,10 +648,14 @@ mod tests {
             vec![foreach, Statement::Term(None)],
         );
         let mut interp = Interpreter::new();
+        interp
+            .state
+            .insert("last".into(), crate::interpreter::i64_to_bits(-1));
         let reactor = build_reactor(&simple_program(vec![txn]));
         let result = reactor.run(&mut interp).unwrap();
         assert!(result);
-        assert_eq!(interp.state.get("v").and_then(|v| v.as_i64()), Some(20));
+        assert!(!interp.state.contains_key("v"));
+        assert_eq!(interp.state.get("last").and_then(|v| v.as_i64()), Some(20));
     }
 
     #[test]
@@ -662,7 +669,10 @@ mod tests {
                 end: Box::new(Expr::Decimal(3)),
                 inclusive: false,
             }),
-            body: vec![],
+            body: vec![Statement::Assign(
+                Expr::Identifier("last".into()),
+                Expr::Identifier("v".into()),
+            )],
             modifiers: vec![],
         };
         let txn = make_rct_txn(
@@ -672,10 +682,14 @@ mod tests {
             vec![foreach, Statement::Term(None)],
         );
         let mut interp = Interpreter::new();
+        interp
+            .state
+            .insert("last".into(), crate::interpreter::i64_to_bits(-1));
         let reactor = build_reactor(&simple_program(vec![txn]));
         let result = reactor.run(&mut interp).unwrap();
         assert!(result);
-        assert_eq!(interp.state.get("v").and_then(|v| v.as_i64()), Some(2));
+        assert!(!interp.state.contains_key("v"));
+        assert_eq!(interp.state.get("last").and_then(|v| v.as_i64()), Some(2));
     }
 
     #[test]

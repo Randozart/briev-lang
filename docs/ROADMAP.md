@@ -27,15 +27,15 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | Slot | IDs | Next result and dependencies |
 |---|---|---|
 | 01 | S1, S8, V2 | Native truth tables, rebuilt application and deliberate failures verified. #335 closed. Retain the application regression. |
-| 02 | S2, H1 | Nested shadow initializers and restoration passed on both native routes. Both checker cases enabled. HIR now checks a shadow initializer and the prior outer write. Carry resolved declaration identity across elaboration and lowering. |
+| 02 | S2, H1 | Nested shadow initializers and restoration passed on both native routes. Both checker cases enabled. HIR now checks a shadow initializer and the prior outer write. Loop items and body locals now restore enclosing declarations. Carry resolved declaration identity across elaboration and lowering. |
 | 03 | S2, C1, C2 | Both native cases enabled. Member scopes isolated. IR checks confirmed three slots moved outside the reactor loop. |
 | 04 | S4, H4 | Move and terminating-edge controls active. Extend proof to mutually exclusive conditional uses. |
-| 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. A conditional reset leaves header and exit unproved. Audit remaining backedges and termination paths. |
+| 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. A conditional reset leaves header and exit unproved. Entry-only, mutable endpoint, inclusive count and self-shadow bounds now have negative controls. Audit remaining backedges and termination paths. |
 | 06 | H3, H8 | Reclamation and paired arithmetic and allocation sites now share HIR evidence. Audit unpaired expressions and competing effect producers. H6 needs entry evidence. The [warning-policy control](../tests/contract_gate_parity.rs) shows why a declared bound alone is unsound. |
-| 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
+| 07 | T1 | Preserve authored contract sides through parsing and HIR. A release probe accepts `[[x, x][0] == x]` as an ordinary precondition. A leading double bracket alone cannot disambiguate it. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
 | 09 | F1, C2, C5 | Fragment isolation and fresh helper offsets reduced application parsing from 636.7× to 1.98×. Extend typed value coverage and independent width verification. |
-| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges borrow disjoint fact sets. Late interior aliases now wake consumers. FieldLoad accounts for 79.8% of pages and Load another 15.2%. Separate temporary merges from destination updates and compare against exact release decisions. |
+| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges borrow disjoint fact sets. Late interior aliases now wake consumers. FieldLoad accounts for 79.8% of pages and Load another 15.2%. Temporary merges account for 99.5% of read pages. Test field-specific wakeups against exact release decisions. |
 | 11 | F4, F5, H6 | Import resolution matches cold lookup on creation, replacement and deletion. Repeat at typed HIR and proof cache boundaries. |
 | 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |

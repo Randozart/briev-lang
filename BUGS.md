@@ -1,3 +1,17 @@
+## 2026-12-27 — Loop declarations and first-iteration proofs escaped their scope
+
+A Bool declared before a loop break displaced an enclosing Int in both
+native routes. Nested iteration also discarded a same-named outer item.
+The [scope tests](tests/guarded_lexical_bindings.rs) exercise restoration,
+mutation and zero iterations. The interpreter now handles an exclusive
+minimum integer endpoint without subtracting one.
+
+Four invalid checks compiled on the old release. A later iteration could
+reuse a counter's initial zero or compare against a changed endpoint.
+An item could shadow its endpoint and introduce a self-comparison.
+Inclusive iteration used the smaller exclusive trip count. The checker
+now rejects these proofs and retains valid stable half-open induction.
+
 ## 2026-12-27 — HIR lost a late interior alias
 
 A store through a copy of an interior address could fail to reach an

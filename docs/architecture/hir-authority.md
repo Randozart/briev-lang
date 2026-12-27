@@ -8,6 +8,31 @@ The parser and AST carry source spelling and spans. [Frontend expansion](../../s
 
 A successful parse or checked AST does not prove a generated comparison has compatible widths. Likewise, a valid LLVM module says nothing about whether it used the right shadowed binding. The two independent checks below address different failures.
 
+### Loop binding boundary
+
+The checker and operator elaborator share loop entry and exit. They
+evaluate the iterable in the surrounding scope. Both remove entry
+facts about written roots before checking a backedge, and only stable
+entry facts and proved exit bounds survive a possible empty loop.
+Both passes treat a bare integer count as a half-open range. For
+literal half-open ranges, one non-nested intrinsic integer update can
+preserve positivity. The checker bounds the number of updates before
+the last body entry, then checks the endpoints of a monotone addition,
+subtraction or positive multiplication using checked 32-bit arithmetic.
+Overflow or missing evidence abandons this proof. A skipped update can
+only reduce the number of steps. This fact applies at the loop header
+and does not establish a positive value after the final update.
+
+The current name-based write set can conservatively lose evidence for
+an untouched outer declaration when an inner declaration uses the same
+name. Resolved HIR declaration identities should replace this approximation.
+
+The interpreter restores body declarations per iteration and the item at
+loop exit. LLVM restores displaced bindings and their temporary types.
+Assignments to surrounding variables still reach those variables.
+[Regression tests](../../tests/guarded_lexical_bindings.rs) exercise
+both native emission routes and the interpreter.
+
 ## Decision flow
 
 ```mermaid

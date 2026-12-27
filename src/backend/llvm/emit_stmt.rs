@@ -2701,6 +2701,8 @@ pub(crate) fn emit_foreach_statement(
         IterKind::String { .. } => Type::char_(),
         _ => Type::int(),
     };
+    backend.fun.guard_bindings.enter();
+    backend.fun.guard_declaration(item);
     backend
         .fun
         .last_val_temps
@@ -2760,13 +2762,9 @@ pub(crate) fn emit_foreach_statement(
     // register in the second emission pass (the alwaysinline @txn_go
     // copy + the SSA-main replay), so the hash probe read a register
     // defined by a LATER statement (undefined forward ref, wrong
-    // inserts/gets). The item's let_bindings entry is also removed —
-    // the item is dead after the loop.
-    backend.fun.last_val_temps.remove(item);
-    backend.fun.last_val_types.remove(item);
-    backend.fun.let_bindings.remove(item);
-    backend.fun.let_binding_types.remove(item);
-    backend.fun.let_original_types.remove(item);
+    // inserts/gets). 2026-12-27: retire the inner item and body locals
+    // together, restoring any displaced enclosing values on the exit edge.
+    backend.fun.leave_guard();
     let loop_metadata = if !backend.fun.terminated && (is_parallel || is_seq) {
         let access_group = if is_parallel && parallel_facts.memory_parallel {
             let group = parallel_loop_emit::allocate_access_group(backend);

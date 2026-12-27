@@ -384,3 +384,82 @@ defn nested(n: Int) -> Int {
         "8\n4\n1\n",
     );
 }
+
+const LOOP_SHADOW: &str = r#"
+defn loop_shadow(n: Int) -> Int {
+    let value: Int = n;
+    foreach i in 2 {
+        let value: Bool = n > i;
+        Print#(value); Print#("\n");
+        break;
+    };
+    term value;
+};
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn loop_break_restores_the_outer_binding_in_both_emitters() {
+    assert_native_branches(LOOP_SHADOW, "loop_shadow", "false\n-1\n", "true\n1\n");
+}
+
+#[test]
+fn loop_break_restores_the_outer_binding_in_the_interpreter() {
+    let (items, _) = parse_and_check("<scope>", LOOP_SHADOW).expect("loop shadow");
+    let mut interpreter = Interpreter::new();
+    interpreter.load_program(&items);
+    for n in [-1, 1] {
+        let value = interpreter
+            .call_function("loop_shadow", &[Value::int(n)])
+            .unwrap();
+        assert_eq!(value.as_i64(), Some(n));
+    }
+}
+
+const LOOP_ITEM: &str = r#"
+defn loop_item(n: Int) -> Int {
+    let i: Int = n;
+    let acc: Int = 0;
+    foreach i in 2 {
+        acc = acc + i;
+        foreach i in 2 {
+            acc = acc + i;
+        };
+        acc = acc + i;
+    };
+    term i + acc;
+};
+"#;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn nested_foreach_restores_items_and_keeps_writes() {
+    assert_native_branches(LOOP_ITEM, "loop_item", "3\n", "5\n");
+}
+
+#[test]
+fn interpreter_restores_items_and_keeps_writes() {
+    let (items, _) = parse_and_check("<scope>", LOOP_ITEM).expect("nested foreach");
+    let mut interpreter = Interpreter::new();
+    interpreter.load_program(&items);
+    let value = interpreter
+        .call_function("loop_item", &[Value::int(7)])
+        .unwrap();
+    assert_eq!(value.as_i64(), Some(11));
+}
+
+#[test]
+fn loop_declarations_cannot_escape_an_empty_iteration_space() {
+    for name in ["i", "local"] {
+        let source = format!(
+            "defn f() -> Int {{ foreach i in 0 {{ let local: Int = i; }}; term {name}; }};"
+        );
+        let error = parse_and_check("<scope>", &source)
+            .err()
+            .expect("scope error");
+        assert!(
+            error.contains(&format!("undefined variable '{name}'")),
+            "{error}"
+        );
+    }
+}

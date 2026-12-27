@@ -3995,32 +3995,81 @@ fn elaborate_foreach(
             return;
         }
     };
-    // 2026-12-17 (integer-bound shorthand, SPEC §11.4): a bare Int operand
-    // desugars to the half-open range `0..N`. Only a bare `Identifier` or
-    // `Decimal` whose type is Int qualifies — a String/array/collection
-    // operand is not Int-typed and is left to normal iteration. The rewrite
-    // must precede `foreach_range_facts` so the synthesized Range yields the
-    // correct loop bounds and proof facts (same as the explicit `0..N`).
-    if list_ty == crate::ast::Type::int() {
-        if let Expr::Identifier(_) | Expr::Decimal(_) = *list {
-            let end = std::mem::replace(list, Expr::Decimal(0));
-            *list = Expr::Range {
-                start: Box::new(Expr::Decimal(0)),
-                end: Box::new(end),
-                inclusive: false,
-            };
-        }
+    if let Some(range) = counted_range(list, &list_ty) {
+        *list = range;
     }
-    let bindings = ctx.bindings.clone();
-    let facts = ctx.known_facts.clone();
-    ctx.bindings
-        .insert(item.to_string(), foreach_item_type(ctx, &list_ty));
-    ctx.known_facts.extend(foreach_range_facts(list, item));
-    ctx.foreach_depth += 1;
+    let element = foreach_item_type(ctx, &list_ty);
+    let exit = enter_foreach(ctx, item, element, list, body);
     elaborate_stmts(body, ctx, errors);
+    leave_foreach(ctx, exit);
+}
+
+// 2026-12-17 (integer-bound shorthand, SPEC §11.4): a bare Int operand
+// desugars to the half-open range `0..N`. Only a bare `Identifier` or
+// `Decimal` whose type is Int qualifies — a String/array/collection
+// operand is not Int-typed and is left to normal iteration. The rewrite
+// must precede `foreach_range_facts` so the synthesized Range yields the
+// correct loop bounds and proof facts (same as the explicit `0..N`).
+fn counted_range(list: &Expr, ty: &Type) -> Option<Expr> {
+    if *ty != Type::int() || !matches!(list, Expr::Identifier(_) | Expr::Decimal(_)) {
+        return None;
+    }
+    Some(Expr::Range {
+        start: Box::new(Expr::Decimal(0)),
+        end: Box::new(list.clone()),
+        inclusive: false,
+    })
+}
+
+// 2026-12-27: loops share lexical frames with guarded bodies. Evaluate the
+// iterable before hiding the outer name and restore declarations on every
+// exit. Retire when all walks consume resolved declaration identities.
+fn enter_foreach(
+    ctx: &mut TypecheckContext,
+    item: &str,
+    ty: Type,
+    list: &Expr,
+    body: &[Statement],
+) -> Vec<Expr> {
+    use crate::proof_engine::callgate::mentions;
+    // 2026-12-27: entry equalities license induction once. A backedge
+    // invalidates facts about written roots even before the first statement.
+    let assigned = crate::ast_helpers::collect_assigned_identifiers(body);
+    let stable = |expr: &Expr| !assigned.iter().any(|name| mentions(expr, name));
+    let mut exit = ctx
+        .known_facts
+        .iter()
+        .filter(|f| stable(f))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    ctx.guard_bindings.enter();
+    let item = item.to_owned();
+    declare_locals(ctx, std::slice::from_ref(&item), None);
+    ctx.bindings.insert(item.clone(), ty);
+    ctx.foreach_depth += 1;
+    let bounds = foreach_range_facts(list, &item);
+    let valid = matches!(list, Expr::Range { start, end, .. }
+        if !bounds.is_empty() && stable(start) && stable(end)
+        && !mentions(start, &item) && !mentions(end, &item));
+    let (pre, post) = if valid {
+        foreach_counter_facts(list, &item, body, ctx, &assigned)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    ctx.known_facts.retain(stable);
+    if valid {
+        ctx.known_facts.extend(bounds);
+    }
+    ctx.known_facts.extend(pre);
+    exit.extend(post);
+    exit
+}
+
+fn leave_foreach(ctx: &mut TypecheckContext, exit: Vec<Expr>) {
     ctx.foreach_depth -= 1;
-    ctx.known_facts = facts;
-    ctx.bindings = bindings;
+    leave_guard_bindings(ctx);
+    ctx.known_facts = exit;
 }
 
 fn elaborate_expr(expr: &mut Expr, ctx: &mut TypecheckContext, errors: &mut Vec<TypeError>) {
@@ -5264,6 +5313,91 @@ fn collect_loop_assignments(
     }
 }
 
+// 2026-12-27: recover a positive lower bound across a bounded number
+// of backedges. Use checked arithmetic within the narrowest supported
+// Int ABI (32 bits), never a wrapping host result. Replace with typed
+// HIR range evidence once available during checking.
+fn positive_recurrence(
+    ctx: &TypecheckContext,
+    name: &str,
+    rhs: &Expr,
+    start: &Expr,
+    end: &Expr,
+) -> Option<Expr> {
+    let (Expr::Decimal(first), Expr::Decimal(limit)) = (start, end) else {
+        return None;
+    };
+    let visits = i32::try_from(*limit)
+        .ok()?
+        .checked_sub(i32::try_from(*first).ok()?)?;
+    let Expr::BinaryOp(op, left, right) = rhs else {
+        return None;
+    };
+    let ty = ctx.bindings.get(name)?;
+    if ty != &Type::int()
+        || visits <= 0
+        || !matches!(
+            ctx.resolve_binary_op_binding(op, ty, ty),
+            Some(crate::ast::OpBinding::Intrinsic(_))
+        )
+    {
+        return None;
+    }
+    let factor = match (left.as_ref(), right.as_ref()) {
+        (Expr::Identifier(n), Expr::Decimal(k)) if n == name => i32::try_from(*k).ok()?,
+        (Expr::Decimal(k), Expr::Identifier(n)) if n == name && *op != BinaryOpKind::Sub => {
+            i32::try_from(*k).ok()?
+        }
+        _ => return None,
+    };
+    let initial = ctx.known_facts.iter().find_map(|fact| match fact {
+        Expr::BinaryOp(BinaryOpKind::Eq, l, r) if matches!(l.as_ref(), Expr::Identifier(n) if n == name) => match r.as_ref() {
+            Expr::Decimal(v) => i32::try_from(*v).ok(),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    let steps = visits - 1;
+    let last = match op {
+        BinaryOpKind::Mul if factor > 0 => {
+            initial.checked_mul(factor.checked_pow(steps as u32)?)?
+        }
+        BinaryOpKind::Add => initial.checked_add(factor.checked_mul(steps)?)?,
+        BinaryOpKind::Sub => initial.checked_sub(factor.checked_mul(steps)?)?,
+        _ => return None,
+    };
+    (initial > 0 && last > 0).then(|| {
+        Expr::BinaryOp(
+            BinaryOpKind::Gt,
+            Box::new(Expr::Identifier(name.to_owned())),
+            Box::new(Expr::Decimal(0)),
+        )
+    })
+}
+
+// The full visitor also sees writes inside sync, defer and match.
+// Only a unique, non-nested update can license induction. Preserve
+// deterministic name order without scanning the body once per name.
+fn single_loop_updates(
+    body: &[Statement],
+    assigned: &[String],
+    item: &str,
+) -> std::collections::BTreeMap<String, Expr> {
+    let mut writes = std::collections::HashMap::new();
+    for name in assigned {
+        *writes.entry(name.as_str()).or_insert(0usize) += 1;
+    }
+    let mut assigns = Vec::new();
+    collect_loop_assignments(body, false, &mut assigns);
+    assigns
+        .into_iter()
+        .filter(|(name, _, nested)| {
+            !nested && name != item && writes.get(name.as_str()) == Some(&1)
+        })
+        .map(|(name, rhs, _)| (name, rhs))
+        .collect()
+}
+
 /// `count = count + 1` induction for `foreach i in start..end`: at the body
 /// head `count <= i - start`; after the loop `count <= end - start` when the
 /// range is non-empty. Only variables initialized to zero and assigned by
@@ -5273,28 +5407,24 @@ fn foreach_counter_facts(
     item: &str,
     body: &[Statement],
     ctx: &TypecheckContext,
-) -> (Vec<Expr>, Vec<Expr>, Vec<String>) {
-    let Expr::Range { start, end, .. } = list else {
-        return (Vec::new(), Vec::new(), Vec::new());
-    };
-    let mut assigns: Vec<(String, Expr, bool)> = Vec::new();
-    collect_loop_assignments(body, false, &mut assigns);
-    let assigned: Vec<String> = {
-        let mut v: Vec<String> = assigns.iter().map(|(n, _, _)| n.clone()).collect();
-        v.sort();
-        v.dedup();
-        v
+    assigned: &[String],
+) -> (Vec<Expr>, Vec<Expr>) {
+    // Inclusive iteration can include one extra increment. Do not
+    // manufacture an exclusive trip count or an overflowing successor.
+    let Expr::Range {
+        start,
+        end,
+        inclusive: false,
+    } = list
+    else {
+        return (Vec::new(), Vec::new());
     };
     let mut pre = Vec::new();
     let mut post = Vec::new();
-    for name in &assigned {
-        let mine: Vec<&(String, Expr, bool)> =
-            assigns.iter().filter(|(n, _, _)| n == name).collect();
-        if mine.len() != 1 || mine[0].2 {
-            continue;
-        }
+    for (name, rhs) in &single_loop_updates(body, assigned, item) {
+        pre.extend(positive_recurrence(ctx, name, rhs, start, end));
         let increment = matches!(
-            &mine[0].1,
+            rhs,
             Expr::BinaryOp(BinaryOpKind::Add, l, r)
                 if matches!(l.as_ref(), Expr::Identifier(n) if n == name)
                     && matches!(r.as_ref(), Expr::Decimal(1))
@@ -5342,7 +5472,7 @@ fn foreach_counter_facts(
             ));
         }
     }
-    (pre, post, assigned)
+    (pre, post)
 }
 
 /// Range facts established inside `foreach i in a..b` (or `a..=b`): the loop
@@ -6317,33 +6447,11 @@ pub fn infer_statement(stmt: &Statement, ctx: &mut TypecheckContext) -> Result<(
             // return, substituted with the concrete generic args. Never a
             // hardcoded Int.
             let element_ty = foreach_item_type(ctx, &list_ty);
-            if ctx.constant_defs.contains_key(item) {
-                ctx.local_shadows.insert(item.clone());
-            }
-            ctx.bindings.insert(item.clone(), element_ty);
-            let fact_base = ctx.known_facts.len();
-            let (counter_pre, counter_post, assigned) =
-                foreach_counter_facts(list, item, body, ctx);
-            ctx.known_facts.extend(foreach_range_facts(list, item));
-            ctx.known_facts.extend(counter_pre);
-            ctx.foreach_depth += 1;
-            for stmt in body {
-                if let Err(e) = infer_statement(stmt, ctx) {
-                    ctx.foreach_depth -= 1;
-                    ctx.known_facts.truncate(fact_base);
-                    return Err(e);
-                }
-            }
-            ctx.foreach_depth -= 1;
-            ctx.known_facts.truncate(fact_base);
-            // The body may have mutated these locals; pre-loop facts about
-            // them are no longer valid after the loop.
-            ctx.known_facts.retain(|f| {
-                !assigned
-                    .iter()
-                    .any(|n| crate::proof_engine::callgate::mentions(f, n))
-            });
-            ctx.known_facts.extend(counter_post);
+            let range = counted_range(list, &list_ty);
+            let exit = enter_foreach(ctx, item, element_ty, range.as_ref().unwrap_or(list), body);
+            let result = body.iter().try_for_each(|stmt| infer_statement(stmt, ctx));
+            leave_foreach(ctx, exit);
+            result?;
             Ok(())
         }
         // 2026-08-17 (foreach break): `break;` is valid only lexically inside
@@ -12420,6 +12528,60 @@ defn peek(xs: List<Int>, i: Int) -> Int {
                 .any(|e| format!("{e:?}").contains("cannot be proven")),
             "expected unproven, not a stale proof: {errs:#?}"
         );
+    }
+
+    #[test]
+    fn foreach_positive_recurrences_respect_zero_and_overflow() {
+        let _deny = DenyGate::install();
+        for (start, trips, update, safe) in [
+            (1, 4, "v * 2", true),
+            (2, 3, "3 * v", true),
+            (1, 8, "v + 3", true),
+            (4, 4, "v - 1", true),
+            (4, 5, "v - 1", false),
+            (1, 65, "v * 2", false),
+            (1, 2, "v * 0", false),
+            (1, 2, "v / 2", false),
+        ] {
+            let code = format!(
+                "defn f(x: Int) -> Int {{ let v: Int = {start}; foreach idx in {trips} {{ let a: Int = x / v; v = {update}; }}; term v; }};"
+            );
+            let result = check(&code);
+            if safe {
+                result.expect(&code);
+            } else {
+                assert!(
+                    result
+                        .expect_err(&code)
+                        .iter()
+                        .any(|e| e.to_string().contains("divisor")),
+                    "{code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn foreach_rejects_stale_bounds_and_entry_only_facts() {
+        let _deny = DenyGate::install();
+        for body in [
+            "foreach i in 2 { check count == 0; count = count + 1; };",
+            "foreach i in 0..=1 { count = count + 1; }; check count <= 1;",
+            "foreach i in 0..n { check i < n; n = 0; };",
+            "foreach n in 0..n { check n < n; };",
+        ] {
+            let source = format!(
+                "defn f() -> Int {{ let n: Int = 2; let count: Int = 0; {body} term count; }};"
+            );
+            let errors = check(&source).expect_err(body);
+            assert!(
+                errors.iter().any(|e| {
+                    let text = e.to_string();
+                    text.contains("cannot be proven") || text.contains("REFUTED")
+                }),
+                "{body}: {errors:?}"
+            );
+        }
     }
 
     /// Arithmetic range endpoints (`(a + 1)..n`) establish the item bound.

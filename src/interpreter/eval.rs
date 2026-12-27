@@ -3559,14 +3559,17 @@ fn run_foreach_body(
     functions: &HashMap<String, crate::interpreter::FunctionDef>,
     result: &mut Value,
 ) -> Result<bool, RuntimeError> {
-    for stmt in body {
-        match eval_statement(stmt, heap, bindings, functions) {
-            Ok(v) => *result = v,
-            Err(RuntimeError::Break) => return Ok(false),
-            Err(e) => return Err(e),
-        }
+    let mut scope = BindingScope::default();
+    let outcome = body.iter().try_for_each(|stmt| {
+        *result = eval_statement_in_scope(stmt, heap, bindings, functions, Some(&mut scope))?;
+        Ok(())
+    });
+    scope.restore(bindings);
+    match outcome {
+        Ok(()) => Ok(true),
+        Err(RuntimeError::Break) => Ok(false),
+        Err(error) => Err(error),
     }
-    Ok(true)
 }
 
 /// 2026-10-06 (BUGS.md "List<T> + List<T> silently miscompiles", Rule 5
@@ -4132,86 +4135,84 @@ fn eval_statement_in_scope(
             item, list, body, ..
         } => {
             let iterable = eval_expr(list, heap, bindings, functions)?;
+            let previous = bindings.remove(item);
             let mut result = Value::Void;
-            match iterable {
-                Value::Range {
-                    start,
-                    end,
-                    inclusive,
-                } => {
-                    let last = if inclusive { end } else { end - 1 };
-                    if start <= last {
-                        for cur in start..=last {
-                            bindings.insert(item.clone(), Value::Atom(Atom::Int(cur)));
-                            if !run_foreach_body(body, heap, bindings, functions, &mut result)? {
-                                break;
-                            }
-                        }
-                    }
-                }
-                Value::Product { fields, .. } => {
-                    for f in fields.iter() {
-                        bindings.insert(item.clone(), f.clone());
-                        if !run_foreach_body(body, heap, bindings, functions, &mut result)? {
-                            break;
-                        }
-                    }
-                }
-                Value::Bits(bytes) => {
-                    // 2026-08-14 (String unification): a `String` operand
-                    // iterates CHARs — decode UTF8 codepoints, one per
-                    // iteration, matching the codegen's `briev_str_next_char`
-                    // lane (SPEC §17.2 String → Char). Data (raw bytes) has no
-                    // distinct value representation in the interpreter (both
-                    // are `Value::Bits`); the Quoted-literal path types as
-                    // String, so char decode is the reference semantics.
-                    let mut i = 0usize;
-                    while i < bytes.len() {
-                        let b0 = bytes[i];
-                        let (cp, width) = if b0 < 0x80 {
-                            (b0 as u32, 1)
-                        } else if b0 & 0xE0 == 0xC0 && i + 1 < bytes.len() {
-                            (((b0 & 0x1F) as u32) << 6 | (bytes[i + 1] & 0x3F) as u32, 2)
-                        } else if b0 & 0xF0 == 0xE0 && i + 2 < bytes.len() {
-                            (
-                                ((b0 & 0x0F) as u32) << 12
-                                    | ((bytes[i + 1] & 0x3F) as u32) << 6
-                                    | (bytes[i + 2] & 0x3F) as u32,
-                                3,
-                            )
-                        } else if b0 & 0xF8 == 0xF0 && i + 3 < bytes.len() {
-                            (
-                                ((b0 & 0x07) as u32) << 18
-                                    | ((bytes[i + 1] & 0x3F) as u32) << 12
-                                    | ((bytes[i + 2] & 0x3F) as u32) << 6
-                                    | (bytes[i + 3] & 0x3F) as u32,
-                                4,
-                            )
-                        } else {
-                            (b0 as u32, 1)
-                        };
-                        bindings.insert(
-                            item.clone(),
-                            Value::Atom(Atom::Char(char::from_u32(cp).unwrap_or('?'))),
-                        );
-                        if !run_foreach_body(body, heap, bindings, functions, &mut result)? {
-                            break;
-                        }
-                        i += width;
-                    }
-                }
-                other => {
-                    return Err(RuntimeError::TypeError {
-                        expected: "an iterable (a range, list, or byte data)".into(),
-                        found: format!("{}", describe_value(&other)),
-                    });
-                }
-            }
-            Ok(result)
+            let outcome = visit_foreach_values(iterable, |value| {
+                bindings.insert(item.to_owned(), value);
+                run_foreach_body(body, heap, bindings, functions, &mut result)
+            });
+            crate::ast_helpers::restore_binding(bindings, item, previous);
+            outcome.map(|()| result)
         }
         Statement::TrgBinding { .. } => Ok(Value::Void),
         Statement::Match { .. } => unreachable!("match only in $defn"),
     }
+}
+
+fn visit_foreach_values(
+    iterable: Value,
+    mut visit: impl FnMut(Value) -> Result<bool, RuntimeError>,
+) -> Result<(), RuntimeError> {
+    match iterable {
+        Value::Range {
+            start,
+            end,
+            inclusive,
+        } => {
+            for cur in (start..=end).take_while(|&cur| inclusive || cur < end) {
+                if !visit(Value::Atom(Atom::Int(cur)))? {
+                    break;
+                }
+            }
+        }
+        Value::Product { fields, .. } => {
+            for f in fields.iter() {
+                if !visit(f.clone())? {
+                    break;
+                }
+            }
+        }
+        Value::Bits(bytes) => {
+            // 2026-08-14 (String unification): a `String` operand
+            // iterates CHARs — decode UTF8 codepoints, one per
+            // iteration, matching the codegen's `briev_str_next_char`
+            // lane (SPEC §17.2 String → Char). Data (raw bytes) has no
+            // distinct value representation in the interpreter (both
+            // are `Value::Bits`); the Quoted-literal path types as
+            // String, so char decode is the reference semantics.
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let (ch, width) = foreach_char(rest);
+                if !visit(Value::char(ch))? {
+                    break;
+                }
+                rest = &rest[width..];
+            }
+        }
+        other => {
+            return Err(RuntimeError::TypeError {
+                expected: "an iterable (a range, list, or byte data)".into(),
+                found: format!("{}", describe_value(&other)),
+            });
+        }
+    }
+    Ok(())
+}
+
+// Preserve the interpreter's one-byte fallback for truncated sequences.
+fn foreach_char(bytes: &[u8]) -> (char, usize) {
+    let first = bytes[0];
+    let (cp, width) = match first {
+        0xc0..=0xdf if bytes.len() >= 2 => (first & 0x1f, 2),
+        0xe0..=0xef if bytes.len() >= 3 => (first & 0x0f, 3),
+        0xf0..=0xf7 if bytes.len() >= 4 => (first & 0x07, 4),
+        _ => return (char::from(first), 1),
+    };
+    let mut scalar = u32::from(cp);
+    for byte in &bytes[1..width] {
+        scalar = (scalar << 6) | u32::from(byte & 0x3f);
+    }
+    (char::from_u32(scalar).unwrap_or('?'), width)
 }
 
 #[cfg(test)]
@@ -4780,6 +4781,39 @@ defn go() -> Int {
         // is the LAST value seen before the break — 2 — proving the loop did
         // NOT continue past i==3 to 100.
         assert_eq!(bindings.get("seen_last").and_then(|v| v.as_i64()), Some(2));
+    }
+
+    #[test]
+    fn foreach_char_preserves_width_and_truncated_fallback() {
+        for ch in ['A', 'é', '水', '🦀'] {
+            let bytes = ch.to_string();
+            assert_eq!(foreach_char(bytes.as_bytes()), (ch, bytes.len()));
+        }
+        assert_eq!(foreach_char(&[0xe0]), ('à', 1));
+        assert_eq!(foreach_char(&[0xf7, 0xbf, 0xbf, 0xbf]), ('?', 4));
+    }
+
+    #[test]
+    fn exclusive_minimum_is_empty_and_restores_the_item() {
+        let mut bindings = HashMap::from([("i".to_owned(), Value::int(42))]);
+        let stmt = Statement::Foreach {
+            item: "i".into(),
+            list: Box::new(Expr::Range {
+                start: Box::new(Expr::Decimal(i64::MIN)),
+                end: Box::new(Expr::Decimal(i64::MIN)),
+                inclusive: false,
+            }),
+            body: vec![Statement::Trap],
+            modifiers: vec![],
+        };
+        eval_statement(
+            &stmt,
+            &mut VirtualHeap::new(),
+            &mut bindings,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(bindings["i"].as_i64(), Some(42));
     }
 
     #[test]

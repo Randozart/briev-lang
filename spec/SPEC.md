@@ -3613,6 +3613,12 @@ tail and `term expression;` both return their expression's value.
 
 `foreach` is the sole iteration keyword.
 
+The iterable is evaluated in the enclosing scope. The item and declarations
+in the body are local to the iteration. Leaving the body, including by
+`break`, restores any declarations they shadowed. Assignments to enclosing
+bindings remain visible. An empty iteration space introduces no binding
+after the loop.
+
 A read in an iteration observes all preceding writes in the specified
 execution order. A fact from loop entry can justify a decision on every
 iteration only if it survives all feasible paths to that decision,
