@@ -1061,7 +1061,8 @@ impl HarvestState {
     /// `writeln!` completes a line (the emitters' text is line-oriented).
     pub fn harvest_new(&mut self, text: &str, mut f: impl FnMut(Option<&str>, &str)) {
         // Nothing new (or the text shrank — a fresh buffer): re-sync cheaply.
-        if text.len() < self.harvested {
+        let shrank = text.len() < self.harvested;
+        if shrank {
             self.harvested = 0;
         }
         // Only COMPLETE lines are parsed: a partial trailing line (the caller
@@ -1073,6 +1074,7 @@ impl HarvestState {
             Some(pos) => &new[..=pos],
             None => "",
         };
+        let mut definitions = 0;
         for line in complete.lines() {
             let trimmed = line.trim_start();
             if trimmed.starts_with("define ") {
@@ -1096,10 +1098,18 @@ impl HarvestState {
                 // keeps by trimming first. Passing the raw indented line silently
                 // harvested nothing.
                 if let Some((reg, ty)) = defined_register(line.trim_start()) {
+                    definitions += 1;
                     f(Some(&reg), &ty);
                 }
             }
         }
+        crate::compiler_work::record(|work| {
+            work.calls += 1;
+            work.parsed += complete.len() as u64;
+            work.shrinks += u64::from(shrank);
+            work.from_start += u64::from(self.harvested == 0 && !complete.is_empty());
+            work.definitions += definitions;
+        });
         self.harvested += complete.len();
     }
 }

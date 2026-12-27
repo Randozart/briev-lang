@@ -56,6 +56,16 @@ impl NodeSet {
     }
 
     pub(crate) fn union_with(&mut self, other: &Self) -> bool {
+        let changed = self.merge_pages(other);
+        crate::compiler_work::record(|work| {
+            work.unions += 1;
+            work.changed += u64::from(changed);
+            work.pages += other.pages.len() as u64;
+        });
+        changed
+    }
+
+    fn merge_pages(&mut self, other: &Self) -> bool {
         if self.len == 0 {
             self.clone_from(other);
             return self.len != 0;
@@ -114,6 +124,10 @@ impl NodeSet {
             }
         }
         self.len += added;
+        crate::compiler_work::record(|work| {
+            work.pending += 1;
+            work.enqueued += added as u64;
+        });
     }
 
     /// Nonempty words in node-ID order, for waking groups of constraints.

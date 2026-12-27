@@ -264,6 +264,7 @@ impl PlacementAccumulator {
 // so only compare them with other worker totals, never with wall time.
 #[derive(Default)]
 struct OwnerTiming {
+    work: crate::compiler_work::Work,
     clone: u128,
     build: u128,
     solve: u128,
@@ -281,6 +282,7 @@ fn lap(clock: &mut Option<std::time::Instant>) -> u128 {
 
 impl OwnerTiming {
     fn add(&mut self, other: Self) {
+        self.work.add_owner(other.work);
         self.clone += other.clone;
         self.build += other.build;
         self.solve += other.solve;
@@ -289,6 +291,7 @@ impl OwnerTiming {
     }
 
     fn report(self, roots: usize) {
+        self.work.report_owners();
         eprintln!(
             "owner_timings roots={roots} clone={}us build={}us solve={}us plan={}us reduce={}us",
             self.clone / 1000,
@@ -411,6 +414,7 @@ fn solve_owner(
     OwnerTiming,
 ) {
     let mut clock = timed.then(std::time::Instant::now);
+    let work = timed.then(crate::compiler_work::Scope::start);
     let mut graph = index.clone();
     let clone = lap(&mut clock);
     graph
@@ -466,6 +470,7 @@ fn solve_owner(
         frame_summary,
         owner_ids,
         OwnerTiming {
+            work: work.map(|scope| scope.counts()).unwrap_or_default(),
             clone,
             build,
             solve,

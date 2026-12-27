@@ -2703,6 +2703,37 @@ mod tests {
     }
 
     #[test]
+    fn repeated_root_rechecks_missing_candidates_and_source() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let src = root.join("main.bv");
+        let fallback = root.join("helper.bv");
+        let preferred = root.join("imports/helper.bv");
+        fs::write(&src, "").unwrap();
+        fs::write(&fallback, "defn first() -> Int { term 1; };").unwrap();
+        fs::create_dir(root.join("imports")).unwrap();
+        let mut reused = ImportResolver::new();
+        let resolve = |resolver: &mut ImportResolver| {
+            let items = resolver
+                .resolve_imports(import_program("helper", vec![]), &src)
+                .unwrap();
+            crate::ast::format_program(&items)
+        };
+        resolve(&mut reused);
+        assert!(reused.missing_candidates.contains(&preferred));
+        for name in ["second", "third"] {
+            fs::write(&preferred, format!("defn {name}() -> Int {{ term 2; }};")).unwrap();
+            let items = resolve(&mut reused);
+            assert!(items.contains(name), "{items}");
+            assert_eq!(items, resolve(&mut ImportResolver::new()));
+            assert!(!reused.missing_candidates.contains(&preferred));
+        }
+        fs::remove_file(&preferred).unwrap();
+        assert_eq!(resolve(&mut reused), resolve(&mut ImportResolver::new()));
+        assert!(reused.missing_candidates.contains(&preferred));
+    }
+
+    #[test]
     fn test_import_css_file() {
         let dir = TempDir::new().unwrap();
         let css_path = dir.path().join("styles.m.css");

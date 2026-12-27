@@ -161,6 +161,20 @@ fn build_timings_are_gated_and_keep_llvm_output_identical() {
     let on_stderr = String::from_utf8_lossy(&on_output.stderr);
     check_hir_reports(&off_stderr, &on_stderr);
     check_codegen_report(&off_stderr, &on_stderr);
+    for (prefix, field) in [("width_work ", "parsed"), ("owner_work ", "unions")] {
+        assert!(!off_stderr.contains(prefix));
+        let report = on_stderr
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix}in {on_stderr}"));
+        let count = report
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix(&format!("{field}=")))
+            .expect("measured field")
+            .parse::<u64>()
+            .unwrap();
+        assert!(count > 0, "{report}");
+    }
     check_owner_report(&off_stderr, &on_stderr);
     for label in [
         "frontend",

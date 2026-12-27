@@ -3504,6 +3504,77 @@ mod tests {
     }
 
     #[test]
+    fn guarded_shadow_identity_keeps_the_prior_outer_write() {
+        let program = lower(
+            r#"defn f(v: Int) -> Int {
+                let x: Int = 1;
+                x = 3;
+                when v == 0 {
+                    let x: Int = x;
+                    let copy: Int = x;
+                };
+                term x;
+            };"#,
+        );
+        let statements = &program.callables[0].body.statements;
+        let HirStmtKind::Guarded(_, body) = &statements[2].kind else {
+            panic!("guard");
+        };
+        let layer = build_fact_layer(&program, FactContext::default());
+        let uses = &layer.value_versions.expression_uses;
+        let initializer = |index: usize| {
+            let HirStmtKind::Let { expr: Some(e), .. } = &body[index].kind else {
+                panic!("initialized local");
+            };
+            &uses[&e.id]
+        };
+        let exit = &uses[&term_expr(&program, "f").id];
+        assert_eq!(exit.value, let_key(&program, "f", 0, 0));
+        assert_eq!(exit, initializer(0));
+        assert_ne!(exit.generation, 0);
+        assert_eq!(
+            initializer(1).value,
+            HirValueKey::Let {
+                statement: body[0].id,
+                binding: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn conditional_reset_does_not_prove_a_loop_exit_range() {
+        let program = lower(
+            r#"defn f(n: Int) -> Int {
+                let carried: Int = 10;
+                foreach i in 0..n {
+                    let seen: Int = carried;
+                    when i > 0 { carried = 0; };
+                };
+                term carried;
+            };"#,
+        );
+        let HirStmtKind::Foreach { body, .. } = &program.callables[0].body.statements[1].kind
+        else {
+            panic!("foreach");
+        };
+        let HirStmtKind::Let {
+            expr: Some(read), ..
+        } = &body[0].kind
+        else {
+            panic!("read before the conditional reset");
+        };
+        let layer = build_fact_layer(&program, FactContext::default());
+        let uses = &layer.value_versions.expression_uses;
+        let header = &uses[&read.id];
+        let exit = &uses[&term_expr(&program, "f").id];
+        assert_eq!(header.value, let_key(&program, "f", 0, 0));
+        assert_eq!(exit.value, header.value);
+        assert_ne!(header, exit);
+        assert!(!layer.range(header).is_proven());
+        assert!(!layer.range(exit).is_proven());
+    }
+
+    #[test]
     fn foreach_header_joins_outer_writes_by_binding_identity() {
         let program = lower(
             r#"defn f(y: Int) -> Int {

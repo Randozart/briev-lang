@@ -74,9 +74,17 @@ For call results, verify all reachable return sites, substitute actual arguments
 
 A descriptor, diagnostic, cache entry and optimizer consuming the same predicate must point to the same decision. In particular, a refusal to prove non-retention must be visible to reclamation and explanations. Count unsupported queries separately from successful proofs of absence.
 
+### When a parameter bound is usable
+
+A definition's declared precondition is a caller obligation. The [call gate](../../src/typechecker/mod.rs) can record a proven verdict, reject the call or permit it under a migration policy. Merely reaching code generation does not establish a proof. In the [warning-policy regression](../../tests/contract_gate_parity.rs), a negative argument reaches a body declaring a nonnegative input. Signed quotient and remainder remain observable.
+
+For a shared body, require evidence covering every possible entry, including externally callable and indirect paths. A proof for one call can only license a specialization restricted to that call's premises. Retain the original path for unresolved entries. Invalidate evidence when the actual arguments, guard, binding version, target definition or entry set change. Policy determines admission and cannot replace evidence.
+
 ## Emission and verification
 
 Record the emitted definition, actual physical type and width, logical identity and relevant representation properties together within the function's lifetime. Constants, parameters, calls, loads, phi inputs and aggregate projections need equivalent treatment. Resolve legal representations through the type universe, casting graph and ABI machinery. No global width rule follows from one failing comparison.
+
+With `BRIEV_PHASE_TIMINGS=1`, [compiler work counters](../../src/compiler_work.rs) report complete bytes passed through width harvesting, starts at offset zero, buffer shrinks and recognized register definitions per LLVM emission. Compare with the returned IR length. This ratio measures total parsing relative to output. It does not identify which buffer was replayed. A new body can restart a cursor without a shrink. Ownership totals add the work of individual roots across workers. They distinguish set unions that added facts from all unions, count source pages and separate pending extensions from newly enqueued nodes. These counts never authorize a rewrite.
 
 For [#335](https://github.com/Randozart/briev-lang/issues/335), the report describes a zero extension to i32 followed by an equality use at i64. Trace the defining instruction, recorded value and both operand conversions. Check the first divergence before choosing a repair. Pin all four truth pairs and both operand orders. Verify the generated module before optimization, inspect optimized IR and run the actual rendered interaction. Forcing a stale width must fail independently of application output.
 

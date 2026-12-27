@@ -1,6 +1,6 @@
 # Briev compiler roadmap
 
-**Current delivery status and priorities · 27 December 2026 · [opt-out qualification](plans/2026-12-27-143034-optout-proof-and-artifact-parity.md)**
+**Current delivery status and priorities · 27 December 2026 · [compiler work and proof evidence](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md)**
 Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) defines language semantics. [Dated plans](plans/INDEX.md) preserve decisions and experiments. The [original programme](plans/2026-12-26-195257-native-stability-hir-programme.md) records the first assignments and integration constraints.
 
 [Next batch](#next-batch) · [Stability](#i-correctness-and-native-stability) · [HIR](#ii-authoritative-semantic-hir) · [Lowering](#iii-compiler-structure-and-lowering) · [Syntax](#iv-semantic-transparency) · [Environments](#v-environments-and-task-lifetime) · [Build times](#vi-compilation-and-test-feedback) · [Runtime](#vii-runtime-performance) · [Qualification](#viii-verification-and-applications) · [Maintenance](#keeping-this-current)
@@ -14,7 +14,7 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 | Full default workspace passed 5,839 tests with 24 skipped. AST opt-out passed 5,837 with 26 skipped. The 166-program debug and release O0/O2/O3 comparison was on `0b387f528`. | Account for skipped cases and reproduce the [bug ledger](../BUGS.md) on named targets. |
 | `52a8761cf` repaired boxed comparisons and integrated the [local residual guard proof](../src/hir/loop_descriptor.rs). [RBV controls](../tests/issue331_333_browser.rs) exercise Boolean equality. | [#335](https://github.com/Randozart/briev-lang/issues/335) closed as completed on 27 December. GitHub then listed zero open issues and zero open PRs. Native truth tables passed in both modes and Chromium accepted all four application interactions. The rebuilt bundle passed with an inverted expectation as a negative control. Counted fallback still needs P1. |
 | `6734a0874` connected lifetime analysis to final HIR identities, bounded optional proof work and deferred resource summaries until needed. [Regression tests](../tests/allocation_lifetime.rs) cover pointer choice and repeated allocations. | Inconclusive proofs retain tracking. [Lifetime and resource plan](plans/2026-12-27-091939-hir-lifetime-proofs-and-resource-demand.md) and [authority boundaries](architecture/hir-authority.md) describe the scope. Shared ownership and task evidence remain incomplete. |
-| The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. 73 of 77 sampled LLVM stacks included register-width harvesting. Measure repeated scans and ownership set operations before optimizing. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
+| The full AssemBLOCK build previously aborted under a 24 GiB address-space cap. The release candidate for `6734a0874` completed in 353.5 s with 1,294,336 KiB peak RSS. Four stage-42 interactions matched in Chromium. | The cap and RSS measure different things. 73 of 77 sampled LLVM stacks included register-width harvesting. The [new application probe](plans/2026-12-27-152006-parallel-hir-evidence-and-compiler-cost.md) measured 19.0 GB parsed for 29.8 MB of LLVM. HTML matched and four browser interactions passed. Trace width cursor resets first. See the [application protocol](plans/2026-12-26-224951-native-stability-parallel-batch.md). |
 
 **Status key.** Verified means the stated criterion has evidence on the named revision. Partial means a subset has evidence. Open means completion still needs evidence. Staged means the SPEC settles the design and complete compiler support is pending. Blocked names a prerequisite. A queued assignment does not imply a running worker.
 
@@ -25,16 +25,16 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | Slot | IDs | Next result and dependencies |
 |---|---|---|
 | 01 | S1, S8, V2 | Native truth tables, rebuilt application and deliberate failures verified. #335 closed. Retain the application regression. |
-| 02 | S2, H1 | Both checker cases enabled. Carry resolved declaration identity into HIR. |
+| 02 | S2, H1 | Both checker cases enabled. HIR now checks a shadow initializer and the prior outer write. Carry resolved declaration identity across elaboration and lowering. |
 | 03 | S2, C1, C2 | Both native cases enabled. Member scopes isolated. IR checks confirmed three slots moved outside the reactor loop. |
 | 04 | S4, H4 | Move and terminating-edge controls active. Extend proof to mutually exclusive conditional uses. |
-| 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. Audit carried facts across continue edges. |
-| 06 | H3, H8 | Reclamation and paired arithmetic and allocation sites now share HIR evidence. Audit unpaired expressions and competing effect producers. H6 must establish when defn preconditions can supply the same range facts as transactions. |
+| 05 | S3, H2 | Nested reset, shadow and early break passed for six bounds on both routes. A conditional reset leaves header and exit unproved. Audit remaining backedges and termination paths. |
+| 06 | H3, H8 | Reclamation and paired arithmetic and allocation sites now share HIR evidence. Audit unpaired expressions and competing effect producers. H6 needs entry evidence. The [warning-policy control](../tests/contract_gate_parity.rs) shows why a declared bound alone is unsound. |
 | 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
-| 09 | F1, C5 | Count width harvesting by output stream and compare with independent parsing. |
-| 10 | H4, F1 | Attribute ownership cost by operation and check identical release decisions. |
-| 11 | F4, F5, H6 | Test typed HIR and proof reuse against changed dependencies and fresh builds. |
+| 09 | F1, C5 | Opt-in width counts and three byte-identical LLVM pairs. Separate buffer replays from fresh bodies in the application. |
+| 10 | H4, F1 | Only 43.6M of 317M unions changed a set on AssemBLOCK. Separate empty extensions from repeated facts and compare release decisions. |
+| 11 | F4, F5, H6 | Import resolution matches cold lookup on creation, replacement and deletion. Repeat at typed HIR and proof cache boundaries. |
 | 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |
 | 14 | P2, P7 | Isolate allocation and synchronization costs in linked code using 12’s controls. |

@@ -3837,7 +3837,13 @@ impl LlvmBackend {
         self.hir_coverage = std::env::var_os("BRIEV_HIR_COVERAGE")
             .is_some()
             .then(emit_hir_stmt::HirCoverage::default);
+        let work = (std::env::var_os("BRIEV_PHASE_TIMINGS").as_deref()
+            == Some(std::ffi::OsStr::new("1")))
+        .then(crate::compiler_work::Scope::start);
         let ir = self.generate_with_analysis(items, exit_condition, analysis, entry_warnings);
+        if let Some(scope) = work {
+            scope.counts().report_widths(ir.len());
+        }
         crate::proof_census::scan_llvm_ir(&ir);
         if let Some(coverage) = &self.hir_coverage {
             eprintln!("{coverage}");

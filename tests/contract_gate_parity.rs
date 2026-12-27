@@ -284,3 +284,57 @@ fn config_deny_is_what_the_cli_reads() {
          tests would then prove nothing about enforcement:\n{config}"
     );
 }
+
+/// 2026-12-27: a warning permits the call. A declared lower bound cannot
+/// license unsigned arithmetic until every entry actually establishes it.
+#[test]
+fn warned_precondition_does_not_authorize_unsigned_division() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    std::os::unix::fs::symlink(root.join("lib"), home.join("lib")).unwrap();
+    fs::create_dir(home.join("config")).unwrap();
+    fs::write(home.join("config/contracts.dbvl"), "policy: warn;\n").unwrap();
+    let source = home.join("signed.bv");
+    fs::write(
+        &source,
+        r#"
+defn combine(x: Int) -> Int [x >= 0] {
+    term 4 + (x / 8) + (x % 8);
+}
+node example [beginprogram][true] {
+    let n: Int = get_env_int!("BOUND");
+    Print#(combine(n));
+    endprogram 0;
+}
+"#,
+    )
+    .unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_brievc"))
+        .current_dir(root)
+        .env("BRIEV_HOME", home)
+        .arg("build")
+        .arg(source)
+        .args(["--stdlib-path", "lib", "--config-dir", "config", "--out"])
+        .arg(home)
+        .output()
+        .unwrap();
+    let diagnostic = String::from_utf8_lossy(&build.stderr);
+    assert!(build.status.success(), "{diagnostic}");
+    assert!(
+        diagnostic.contains("is not provable at this call site"),
+        "{diagnostic}"
+    );
+    for (bound, expected) in [("-9", "2"), ("-1", "3"), ("0", "4"), ("11", "8")] {
+        let run = Command::new(home.join("signed"))
+            .env("BOUND", bound)
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            expected,
+            "BOUND={bound}"
+        );
+    }
+}
