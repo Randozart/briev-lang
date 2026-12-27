@@ -64,6 +64,13 @@ The checker discards name-based facts about the local and joins possible consump
 
 The [analysis driver](../../src/backend/mod.rs) runs registered HIR reclamation in both emission modes. It supplies tuple placement, region frames and the plan used by overwrite analysis. The AST walk independently builds constraints for audit runs. As of 27 December 2026 both graphs use [the same copy transfer](../../src/analysis/reclamation.rs). Distinct nodes borrow disjoint slots. The destination accumulates aliases, known constants and inexactness even when the first set changes. A self-edge adds nothing. The [tree oracle](../../src/analysis/reclamation/solver_tests.rs) independently checks alias propagation, and explicit expectations check late constants and self-edges. A change of emitter cannot substitute empty lifetime plans.
 
+The [HIR worklist](../../src/hir/reclamation/worklist.rs) must wake every
+consumer of a growing output, including an interior address whose base
+became known after a reader ran. Memory writes separately notify readers
+of affected roots. Syscalls and escape observations consume the fixed point
+after solving. The cyclic comparison retains the original 96 graphs and
+adds 96 that can generate interior addresses.
+
 The paired [statement walk](../../src/backend/llvm/emit_hir_stmt.rs) gives an initializer or assignment both its source and its HIR value. In AST opt-out mode, [value routing](../../src/backend/llvm/emit_expr.rs) retains HIR for expressions containing division, remainder or an allocation site with an explicit-free proof. Routing alone confers no proof. The consumer queries the actual expression and its operands. A neighboring dividend can still require signed arithmetic. Unpaired AST expressions and unsupported conversions retain conservative behavior. This boundary leaves other AST paths available for comparison.
 
 ## Proof lifecycle

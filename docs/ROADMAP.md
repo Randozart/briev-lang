@@ -20,7 +20,7 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Next batch
 
-**27 December 2026** · [Compiler feedback and HIR batch](plans/2026-12-27-190846-compiler-feedback-and-hir-batch.md). The [fragment replay fix](plans/2026-12-27-162533-width-fragment-evidence.md) landed. The new batch starts from `cefd496ff`. GitHub listed no open issues or pull requests at review. Focus on the cost of ownership propagation, durable binding identities and incremental feedback. Keep the [earlier measurements](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md) for comparison.
+**27 December 2026** · [Ownership and parallel qualification](plans/2026-12-27-194920-ownership-edge-propagation-and-parallel-qualification.md) follows the [Compiler feedback and HIR batch](plans/2026-12-27-190846-compiler-feedback-and-hir-batch.md). The [fragment replay fix](plans/2026-12-27-162533-width-fragment-evidence.md) landed. The current batch starts from `e39c5caf9` after 5,876 workspace tests passed with 26 skipped. GitHub listed no open issues or pull requests at review. Focus on the cost of ownership propagation, durable binding identities and incremental feedback. Keep the [earlier measurements](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md) for comparison.
 
 These assignments track the active batch and outstanding dependencies. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
 
@@ -35,7 +35,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
 | 09 | F1, C2, C5 | Fragment isolation and fresh helper offsets reduced application parsing from 636.7× to 1.98×. Extend typed value coverage and independent width verification. |
-| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges now borrow disjoint fact sets. Measure where repeated pages arise and compare a delta propagation trial against exact release decisions. |
+| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges borrow disjoint fact sets. Late interior aliases now wake consumers. FieldLoad accounts for 79.8% of pages and Load another 15.2%. Separate temporary merges from destination updates and compare against exact release decisions. |
 | 11 | F4, F5, H6 | Import resolution matches cold lookup on creation, replacement and deletion. Repeat at typed HIR and proof cache boundaries. |
 | 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |

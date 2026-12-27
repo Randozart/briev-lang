@@ -165,13 +165,19 @@ impl Worklist {
                 continue;
             }
             match *rule {
-                Copy(_, out) | Load(_, out) | FieldLoad(_, _, out) | Bitwise(_, _, _, out) => {
+                // 2026-12-27: an interior address may gain roots after its readers ran.
+                // Keep wakeups exhaustive until transfer outputs drive scheduling.
+                Copy(_, out)
+                | InteriorAddress(_, out)
+                | Load(_, out)
+                | FieldLoad(_, _, out)
+                | Bitwise(_, _, _, out) => {
                     for &consumer in &queue.consumers[out] {
                         queue.ready.insert(consumer);
                     }
                 }
                 Store(..) | FieldStore(..) | CopyMemory(..) => epoch += 1,
-                _ => {}
+                Syscall(..) | BorrowingSyscall { .. } | EscapeContents(_) => {}
             }
         }
     }
@@ -181,6 +187,34 @@ impl Worklist {
 mod tests {
     use super::*;
     use crate::ast::BinaryOpKind;
+
+    #[test]
+    fn late_interior_alias_reaches_prior_readers_and_stores() {
+        let mut graph = Graph::default();
+        let root = graph.root();
+        let payload = graph.root();
+        let base = graph.node();
+        let address = graph.node();
+        let alias = graph.node();
+        let read = graph.node();
+        use Constraint::*;
+        let rules = [
+            Load(root, read),
+            Store(alias, payload),
+            Copy(address, alias),
+            InteriorAddress(base, address),
+            Copy(root, base),
+        ];
+        let mut reference = graph.clone();
+        sweep(&mut reference, &rules);
+        assert!(reference.points[read].contains(&payload));
+        Worklist::solve(&mut graph, &rules);
+        assert!(graph.points[alias].contains(&root));
+        assert!(graph.points[read].contains(&payload));
+        assert_eq!(graph.points, reference.points);
+        assert_eq!(graph.inexact_constants, reference.inexact_constants);
+        assert_eq!(graph.memory, reference.memory);
+    }
 
     #[test]
     fn late_roots_wake_all_loads_without_materializing_unrelated_nodes() {
@@ -234,7 +268,9 @@ mod tests {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
             ((seed >> 32) as usize) % limit
         };
-        for _ in 0..96 {
+        // Preserve the original 96 cases before exercising interior pointers.
+        for case in 0..192 {
+            let kinds = if case < 96 { 7 } else { 8 };
             let mut graph = Graph::default();
             for i in 0..14 {
                 graph.root();
@@ -244,13 +280,14 @@ mod tests {
             for _ in 0..75 {
                 let (a, b, c) = (draw(14), draw(14), draw(14));
                 use Constraint::*;
-                rules.push(match draw(7) {
+                rules.push(match draw(kinds) {
                     0 => Copy(a, b),
                     1 => Load(a, b),
                     2 => Store(a, b),
                     3 => CopyMemory(a, b),
                     4 => FieldLoad(a, "f".into(), b),
                     5 => FieldStore(a, "f".into(), b),
+                    7 => InteriorAddress(a, b),
                     _ => Bitwise(BinaryOpKind::BitOr, a, b, c),
                 });
             }

@@ -1,3 +1,14 @@
+## 2026-12-27 — HIR lost a late interior alias
+
+A store through a copy of an interior address could fail to reach an
+earlier load. When the base acquired a new allocation root, the worklist
+revisited the interior address but did not notify its consumers. This
+could leave ownership analysis with incomplete reachability. The
+[worklist regression](src/hir/reclamation/worklist.rs) failed on
+`e39c5caf9` while a full sweep reached the payload. Scheduling now
+accounts explicitly for all constraint variants. The reproducer is a
+solver graph, with no confirmed application-level miscompilation.
+
 ## 2026-12-27 — Matrix state in accelerated modules
 
 A 4×4 Float32 matrix produced scalar SPIR-V storage with indexed access,
