@@ -35,7 +35,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 07 | T1 | Preserve authored contract sides through parsing and HIR. A release probe accepts `[[x, x][0] == x]` as an ordinary precondition. A leading double bracket alone cannot disambiguate it. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
 | 09 | F1, C2, C5 | Fragment isolation and fresh helper offsets reduced application parsing from 636.7× to 1.98×. Extend typed value coverage and independent width verification. |
-| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges borrow disjoint fact sets. Late interior aliases now wake consumers. FieldLoad accounts for 79.8% of pages and Load another 15.2%. Temporary merges account for 99.5% of read pages. Test field-specific wakeups against exact release decisions. |
+| 10 | H4, F1 | Unchanged unions received 97.7% of source pages. Copy edges borrow disjoint fact sets. Late interior aliases now wake consumers. FieldLoad accounts for 79.8% of pages and Load another 15.2%. Temporary merges account for 99.5% of read pages. [Field-specific wakeups](plans/2026-12-27-205541-field-read-propagation.md) preserved all three plans and LLVM IR but increased time and memory. Compare direct destination merges and root deltas next. |
 | 11 | F4, F5, H6 | Import resolution matches cold lookup on creation, replacement and deletion. Repeat at typed HIR and proof cache boundaries. |
 | 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
 | 13 | P1, H5 | Extend the [fallback proof](plans/2026-12-26-153929-accelerator-cpu-fallback-ssa.md) after 05 and 06 establish progress and interference facts. |
