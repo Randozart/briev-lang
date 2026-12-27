@@ -265,6 +265,7 @@ fn check_codegen_report(off: &str, on: &str) {
             "escapes",
             "releases",
             "facts",
+            "allocation-lifetime",
             "range-guards",
             "loop-descriptors",
             "destinations",
