@@ -20,6 +20,8 @@ use crate::ast::{Definition, Expr, Type};
 use crate::type_universe::TypeUniverse;
 use std::collections::{HashMap, HashSet};
 
+mod tensor_product;
+
 /// The internal marker name (parser + this pass must agree).
 pub const MULTIINDEX_MARKER: &str = "__briev_multiindex__";
 
@@ -188,6 +190,7 @@ pub fn rewrite_multi_index(items: &mut Vec<TopLevel>) -> Result<(), String> {
         }
     }
 
+    tensor_product::expand(items, &universe, &fields)?;
     for item in items.iter_mut() {
         rewrite_item(item, &universe, &fields)?;
     }

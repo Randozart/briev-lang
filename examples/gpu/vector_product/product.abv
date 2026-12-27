@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+import { Matrix, Vector } from "std/types/tensor.bv";
+
+// The flat matrix is row-major: each output component is one row dot product.
+// The host reuses this 3×4 matrix for both a point (w=1) and a direction (w=0).
+let matrix: Matrix<Float32, 3, 4>;
+let position: Vector<Float32, 4>;
+let result: Vector<Float32, 3>;
+let i: Int = 0;
+
+async node project [i < 3][i == 3] {
+    result = matrix * position;
+    i = i + 1;
+    term;
+};

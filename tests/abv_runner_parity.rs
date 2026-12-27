@@ -1829,3 +1829,107 @@ async node copy_grid [i < 24][i == 24] {
         import_rejected(dir, "build", "grid.abv", "invalid GPU buffer dimensions");
     }
 }
+
+const VECTOR_PRODUCT: &str = include_str!("../examples/gpu/vector_product/product.abv");
+const VECTOR_HOST: &str = include_str!("../examples/gpu/vector_product/host.bv");
+const MATRIX_PRODUCT: &str = r#"
+import { Matrix } from "std/types/tensor.bv";
+let a: Matrix<Float32, 2, 3>;
+let b: Matrix<Float32, 3, 2>;
+let y: Matrix<Float32, 2, 2>;
+let i: Int = 0;
+const Count: Int = 2 * 2;
+async node product [i < Count][i == Count] {
+    y = a * b;
+    i = i + 1;
+    term;
+};
+"#;
+const MATRIX_HOST: &str = r#"
+import gpu: "./product.abv";
+let a: Float32[6] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+let b: Float32[6] = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
+let y: Float32[4];
+let session: Int = gpu.prepare();
+when gpu.upload_a(session, &a) != 0 { endprogram 2; };
+when gpu.upload_b(session, &b) != 0 { endprogram 3; };
+when gpu.execute(session) != 0 { endprogram 4; };
+when gpu.read_y(session, &y) != 0 { endprogram 5; };
+when gpu.close(session) != 0 { endprogram 6; };
+when y[0] != 58.0 || y[1] != 64.0 || y[2] != 139.0 || y[3] != 154.0 { endprogram 7; };
+endprogram Print#(4);
+"#;
+
+fn product_project(device: &str, host: &str) -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("product.abv"), device).unwrap();
+    std::fs::write(project.path().join("host.bv"), host).unwrap();
+    project
+}
+
+#[test]
+fn tensor_product_builds_for_spirv_and_ptx() {
+    for (device, host) in [(VECTOR_PRODUCT, VECTOR_HOST), (MATRIX_PRODUCT, MATRIX_HOST)] {
+        let project = product_project(device, host);
+        let dir = project.path();
+        successful(run_in(dir, &["check", "host.bv"]));
+        for backend in ["vulkan", "ptx"] {
+            successful(run_in(
+                dir,
+                &[
+                    "build",
+                    "product.abv",
+                    "--backend",
+                    backend,
+                    "--out",
+                    backend,
+                ],
+            ));
+        }
+        validate_spirv_if_available(&dir.join("vulkan/product.spv"));
+        assert!(dir.join("ptx/product.ptx").metadata().unwrap().len() > 0);
+    }
+}
+
+#[test]
+#[ignore = "requires a resident Vulkan or CUDA device"]
+fn tensor_product_runs_on_device() {
+    for (device, host, count) in [
+        (VECTOR_PRODUCT, VECTOR_HOST, "6"),
+        (MATRIX_PRODUCT, MATRIX_HOST, "4"),
+    ] {
+        let project = product_project(device, host);
+        let output = successful(run_in(
+            project.path(),
+            &["run", "host.bv", "--out", "native"],
+        ));
+        assert_eq!(output.lines().last(), Some(count));
+    }
+}
+
+#[test]
+fn tensor_product_rejects_bad_dimensions_aliases_and_partial_dispatch() {
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path();
+    for (old, new, diagnostic) in [
+        ("Vector<Float32, 4>", "Vector<Float32, 3>", "cannot produce"),
+        ("Vector<Float32, 3>", "Vector<Float32, 4>", "cannot produce"),
+        (
+            "Vector<Float32, 4>",
+            "Vector<Int, 4>",
+            "element types must agree",
+        ),
+        ("result = matrix", "position = matrix", "in-place"),
+        ("i < 3", "i < 2", "expected 3 work items"),
+        ("i == 3", "i == 2", "completion guard"),
+        ("i: Int = 0", "i: Int = 1", "start at zero"),
+        ("i = i + 1", "i = i + 2", "follow the assignment"),
+        ("i: Int = 0", "i: Int8 = 0", "type Int"),
+        ("i < 3", "i < i", "expected 3 work items"),
+    ] {
+        let source = VECTOR_PRODUCT.replace(old, new);
+        assert_ne!(source, VECTOR_PRODUCT);
+        std::fs::write(dir.join("bad.abv"), source).unwrap();
+        import_rejected(dir, "check", "bad.abv", diagnostic);
+    }
+}

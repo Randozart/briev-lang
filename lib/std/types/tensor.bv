@@ -18,3 +18,10 @@ type Matrix<T, R, C> {
     spec Rows: R;
     spec Cols: C;
 };
+
+// A column vector is an N-by-one shape. Its physical packing follows the
+// selected backend's buffer contract, just as it does for Matrix.
+type Vector<T, N> {
+    spec Rows: N;
+    spec Cols: 1;
+};

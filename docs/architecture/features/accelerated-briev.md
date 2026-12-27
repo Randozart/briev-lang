@@ -34,6 +34,47 @@ Run `target/release/brievc run examples/gpu/transform/host.bv --out target/trans
 with a supported GPU. The program prints 16 after checking every component
 of four transformed vectors, including a direction and a non-unit w.
 
+## Counted matrix and vector products
+
+A column vector carries N rows and one column. Import both types from
+`std/types/tensor.bv`. The [point and direction example](../../../examples/gpu/vector_product/host.bv)
+uploads the same matrix once and uses two inputs to check the translation.
+
+```briev
+import { Matrix, Vector } from "std/types/tensor.bv";
+let matrix: Matrix<Float32, 3, 4>;
+let position: Vector<Float32, 4>;
+let result: Vector<Float32, 3>;
+let i: Int = 0;
+
+async node project [i < 3][i == 3] {
+    result = matrix * position;
+    i = i + 1;
+    term;
+};
+```
+
+Run `target/release/brievc run examples/gpu/vector_product/host.bv --out target/vector-product`
+on a supported device. The host prints 6 after checking both sets of three coordinates.
+
+For M×K times K×N, declare an M×N destination and dispatch M×N work items.
+Each invocation writes one component in row-major order. A 2×3 times 3×2
+product therefore needs four work items. The compiler checks the shape
+metadata of all three fields, their common numeric element type and the
+dispatch bounds. Each component starts at zero and accumulates the products
+along K using the ordinary scalar arithmetic of that element type. Shape
+metadata drives the rule, so an N×1 matrix can also represent a column.
+
+The supported form is a parameterless async node with a single product
+assignment, a unit counter increment and an optional final `term`. Use a
+dedicated `Int` counter initialized to zero. The guard and completion bound
+must be the output count as a literal or folded integer constant. Give the
+output its own buffer to avoid concurrent input overwrites. For a chain,
+store each intermediate in a separate buffer and order the dispatches.
+General expression temporaries, in-place products and broadcasting are
+outside this first form. The compiler lowers the assignment to a counted
+dot product before ordinary type checking and accelerator analysis.
+
 ## Syntax
 
 `.abv` uses the same syntax as `.bv`. Key differences are enforced by the
