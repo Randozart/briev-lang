@@ -20,6 +20,8 @@ Start here for the eight tracks and 66 objectives. The [SPEC](../spec/SPEC.md) d
 
 ## Next batch
 
+**First priority · 27 December 2026** — [Stop repeated LLVM parsing and measure ownership propagation](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md). The eight assignments in that plan cover slots 09 and 10, with independent verification and contract work alongside them. Start from compiler `7f89fea4c`. GitHub listed no open issues or pull requests at review. Implementation and controlled timing are pending.
+
 These assignments track the active batch and outstanding dependencies. Keep the [previous batch](plans/2026-12-26-224951-native-stability-parallel-batch.md) for reproduction details. The IDs below refer to the acceptance tables further down.
 
 | Slot | IDs | Next result and dependencies |
@@ -32,7 +34,7 @@ These assignments track the active batch and outstanding dependencies. Keep the 
 | 06 | H3, H8 | Reclamation and paired arithmetic and allocation sites now share HIR evidence. Audit unpaired expressions and competing effect producers. H6 needs entry evidence. The [warning-policy control](../tests/contract_gate_parity.rs) shows why a declared bound alone is unsound. |
 | 07 | T1 | Preserve authored contract sides through parsing and HIR, including nested brackets. |
 | 08 | T1, T5 | Use 07 for verifier, formatter, BEAST, tutorial and highlighting checks. |
-| 09 | F1, C5 | Opt-in width counts and three byte-identical LLVM pairs. Separate buffer replays from fresh bodies in the application. |
+| 09 | F1, C2, C5 | Opt-in width counts and three byte-identical LLVM pairs. Separate buffer replays from fresh bodies in the application. |
 | 10 | H4, F1 | Only 43.6M of 317M unions changed a set on AssemBLOCK. Separate empty extensions from repeated facts and compare release decisions. |
 | 11 | F4, F5, H6 | Import resolution matches cold lookup on creation, replacement and deletion. Repeat at typed HIR and proof cache boundaries. |
 | 12 | P10 | Six retained pairs were byte identical. Requalify differing fallback code under controlled load. |
