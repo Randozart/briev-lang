@@ -25,10 +25,18 @@ records the [HIR lifetime solver](architecture/hir-authority.md#allocation-lifet
 and its differential checks. Across three provisional application comparisons,
 median explicit-free analysis fell from 21.11 to 14.84 seconds. The direct
 destination and changed-root experiments remain unshipped. All 42 non-bridge
-benchmark LLVM files were identical. Next, measure the duplicated owner ID
-maps in reclamation and retain specialized identities. The [worktree policy](../AGENTS.md#working-rules)
-protects the locked baseline. AssemBLOCK now pins the previously promoted
-compiler. Investigate the 512-instruction browser import before upgrading.
+benchmark LLVM files were identical. The [qualification and ownership wave](plans/2026-12-27-225426-qualification-and-ownership-wave.md)
+now shares declaration IDs across roots, checks counter assignments against
+HIR identities and restricts return transfers to actual producer frames.
+The [worktree policy](../AGENTS.md#working-rules) protects the locked
+baseline. Keep AssemBLOCK on its promoted compiler until the new candidate
+qualifies on the current application revision.
+
+Next, prove that a leaf cannot observe or change the current
+region before eliding suspension. Carry resolved declaration IDs into
+transition analysis. Preserve which contract sides were written before
+enabling asymmetric delimiters across parsing, formatting and verification.
+Keep proof replay revision-bound.
 
 **27 December 2026** · [Ownership and parallel qualification](plans/2026-12-27-194920-ownership-edge-propagation-and-parallel-qualification.md) follows the [Compiler feedback and HIR batch](plans/2026-12-27-190846-compiler-feedback-and-hir-batch.md). The [fragment replay fix](plans/2026-12-27-162533-width-fragment-evidence.md) landed. The current batch starts from `e39c5caf9` after 5,876 workspace tests passed with 26 skipped. GitHub listed no open issues or pull requests at review. Focus on the cost of ownership propagation, durable binding identities and incremental feedback. Keep the [earlier measurements](plans/2026-12-27-160223-llvm-width-replay-and-ownership-cost.md) for comparison.
 

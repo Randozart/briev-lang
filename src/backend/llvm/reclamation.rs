@@ -291,7 +291,6 @@ impl ModuleLowering<'_> {
         self.mode =
             name.map(|name| effective_mode(self.plan, self.frames, name, self.iteration_lowered));
         self.entry = self.mode.is_some_and(|mode| mode != Mode::Inherit);
-        self.transfer = name.is_some_and(|name| self.plan.transfer_returns.contains(name));
         self.header = None;
         self.iteration_closed = name.is_some_and(|name| self.plan.closed_regions.contains(name));
         // 2026-12-06 (escape partitioning): a publisher whose stored values
@@ -317,6 +316,10 @@ impl ModuleLowering<'_> {
                     | Mode::ClosedIteration
             )
         );
+        // 2026-12-27: after frame elision the current record chain belongs
+        // to an ancestor. Only a local scope can hand a result to its parent.
+        self.transfer =
+            scoped && name.is_some_and(|name| self.plan.transfer_returns.contains(name));
         let line = if scoped {
             strip_inline_attributes(line)
         } else {

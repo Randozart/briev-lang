@@ -418,7 +418,7 @@ fn register_callable(
     let params = (0..count).map(|_| graph.root()).collect();
     let result = graph.node();
     if let Some(id) = id {
-        graph.owner_ids.insert(name.into(), id);
+        std::sync::Arc::make_mut(&mut graph.owner_ids).insert(name.into(), id);
     }
     std::sync::Arc::make_mut(&mut graph.callables).insert(name.into(), Callable { params, result });
 }

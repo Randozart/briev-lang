@@ -364,3 +364,40 @@ fn alloc_site_text_outside_a_malloc_call_is_not_stripped() {
     let line = "  call void asm sideeffect \"; briev.alloc_site=7\", \"\"()";
     assert_eq!(strip_alloc_site_markers(line.to_string()), line);
 }
+
+#[test]
+fn return_transfers_require_the_returning_functions_own_frame() {
+    let module = r#"declare ptr @malloc(i64)
+define ptr @producer() {
+entry:
+  %fresh = call ptr @malloc(i64 16)
+  ret ptr %fresh
+}
+define ptr @relay() {
+entry:
+  %result = call ptr @producer()
+  ret ptr %result
+}
+"#;
+    let mut plan = ReclamationPlan::default();
+    plan.known.extend(["producer".into(), "relay".into()]);
+    plan.regions = plan.known.clone();
+    plan.transfer_returns = plan.known.clone();
+    for elide in [false, true] {
+        if elide {
+            plan.frame_elided.insert("relay".into());
+        }
+        let ir = lower(module.into(), &plan, &BTreeSet::new());
+        let transfer = "call void @__briev_region_transfer(ptr ";
+        assert_eq!(ir.matches(&format!("{transfer}%fresh)")).count(), 1);
+        let relay = ir
+            .split_once("define ptr @relay")
+            .unwrap()
+            .1
+            .split_once("\n}")
+            .unwrap()
+            .0;
+        assert_eq!(relay.contains("call void @__briev_region_enter("), !elide);
+        assert_eq!(relay.contains(transfer), !elide, "{relay}");
+    }
+}

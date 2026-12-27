@@ -248,3 +248,28 @@ full sweeps and the tests compare these against dependency tracking.
 This evidence expires at the end of the invocation. The earlier
 reclamation graph precedes release insertion and cannot substitute for
 this proof.
+
+### Reclamation and loop proof boundaries · 27 December 2026
+
+A registered declaration index owns the common callable-to-`DefId` map.
+Each independent reclamation solve records only the specializations it
+registers. The ordered reducer starts with the common IDs once when at
+least one root exists, then adds the per-root entries. A specialization
+keeps its generic declaration's ID. This relies on append-only registration
+and on no solve reading the reducer's IDs. Revisit the split if either
+condition changes. No identity survives a revision boundary by implication.
+
+Permission to transfer a returned pointer is conditional on the producer
+actually owning the active frame. LLVM checks the effective scope after
+empty-frame elimination and iteration fallback. Inherited functions must
+leave the caller's record chain untouched. Suspension barriers do not
+own a frame either. A scoped producer still transfers its record before
+teardown. This rule does not remove publication exports.
+
+The loop fact layer now compares top-level counter assignment targets with
+the guard's expected declaration using the current revision's expression
+versions. A missing or mismatched target defeats the fact. Unresolved
+writes also contribute defeat terms. This check covers the current
+top-level increment recognizer. Extending it to other control flow requires
+corresponding identity evidence. Transition analysis still uses names and
+the check alone does not establish progress on every path.

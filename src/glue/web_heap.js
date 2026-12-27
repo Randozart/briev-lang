@@ -61,17 +61,30 @@ class WebHeap {
     const size = this.allocations.get(pointer);
     if (size === undefined) throw new RangeError('Invalid allocation pointer');
     this.allocations.delete(pointer);
-    this.available.push({ pointer, size });
-    this.available.sort((a, b) => a.pointer - b.pointer);
-    this.coalesce();
-  }
-  coalesce() {
-    for (let i = this.available.length - 2; i >= 0; i--) {
-      const current = this.available[i];
-      const next = this.available[i + 1];
-      if (current.pointer + current.size !== next.pointer) continue;
-      current.size += next.size;
-      this.available.splice(i + 1, 1);
+    // 2026-12-27: splitting the lowest first fit preserves address order.
+    // In a coalesced list only the neighbors of this gap can now touch.
+    const blocks = this.available;
+    let low = 0;
+    let high = blocks.length;
+    while (low < high) {
+      const mid = low + ((high - low) >>> 1);
+      if (blocks[mid].pointer < pointer) low = mid + 1;
+      else high = mid;
+    }
+    const left = blocks[low - 1];
+    const right = blocks[low];
+    const joinsRight = right && pointer + size === right.pointer;
+    if (left && left.pointer + left.size === pointer) {
+      left.size += size;
+      if (joinsRight) {
+        left.size += right.size;
+        blocks.splice(low, 1);
+      }
+    } else if (joinsRight) {
+      right.pointer = pointer;
+      right.size += size;
+    } else {
+      blocks.splice(low, 0, { pointer, size });
     }
   }
   realloc(value, length) {

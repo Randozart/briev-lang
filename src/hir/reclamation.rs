@@ -416,6 +416,10 @@ fn solve_owner(
     let mut clock = timed.then(std::time::Instant::now);
     let work = timed.then(crate::compiler_work::Scope::start);
     let mut graph = index.clone();
+    // 2026-12-27: only the ordered frame reducer consumes these IDs.
+    // The declaration index supplies the common prefix. Record only new
+    // specializations, whose names are absent from the callable registry.
+    graph.owner_ids = Default::default();
     let clone = lap(&mut clock);
     graph
         .inexact_constants
@@ -446,11 +450,16 @@ fn solve_owner(
         );
     }
     let frame_summary = frame_summary(&graph);
-    let owner_ids = graph.owner_ids.clone();
     // 2026-12-14 (#236, #250): carry only the resolved components
     // and built names to the ordered reducer. Keep IDs root-local
     // until the reducer interns components across independent roots.
     let dependencies = (calls.dependencies(), graph.built);
+    let owner_ids = std::sync::Arc::unwrap_or_clone(graph.owner_ids);
+    debug_assert!(
+        owner_ids
+            .keys()
+            .all(|key| !index.owner_ids.contains_key(key))
+    );
     let facts = RootFacts {
         allocating: graph
             .owner_allocations
@@ -591,6 +600,7 @@ fn solve_registered_with_plans(
     // the empty union when there are no roots. Revisit if roots can unregister
     // an indexed callable instead of only adding specializations.
     if !owners.is_empty() {
+        frame_owner_ids.clone_from(index.owner_ids.as_ref());
         result.known.extend(index.callables.keys().cloned());
         // Registered return images contribute to every root. Seed their
         // owners once, retaining the zero-root case and specialization delta.
@@ -1735,6 +1745,37 @@ defn escape() -> Ptr {
              };\n\
              defn use() -> Int { term bump(32); };",
         );
+    }
+
+    #[test]
+    fn independent_roots_return_only_their_specialized_declaration_ids() {
+        let src = "defn keep_value<T>(x: T) -> T { term x; };
+                   defn first(x: Int) -> Int { term keep_value(x); };
+                   defn second(y: Float) -> Float { term keep_value(y); };";
+        let tokens = crate::lexer::tokenize(src).unwrap();
+        let items = crate::parser::Parser::new(tokens, src)
+            .parse_program()
+            .unwrap();
+        let program = crate::hir::lower_program(&items);
+        let index = declaration_index(&program, &items, None);
+        let generic = program
+            .callables
+            .iter()
+            .find(|c| c.name == "keep_value")
+            .unwrap();
+        for (root, ty) in [
+            ("first", crate::ast::Type::int()),
+            ("second", crate::ast::Type::float()),
+        ] {
+            let name =
+                crate::analysis::generic_specialization::mangle_specialization("keep_value", &[ty]);
+            let (_, _, _, _, ids, _) = solve_owner(&index, root, false);
+            assert_eq!(ids, [(name, generic.id)].into());
+        }
+        let (_, _, frames) = Registered::new(&program, &items, None).solve_with_plans();
+        for callable in &program.callables {
+            assert!(frames.known.contains(&callable.id), "{}", callable.name);
+        }
     }
 
     #[test]

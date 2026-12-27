@@ -2900,17 +2900,13 @@ fn build_loop_domain(program: &HirProgram, layer: &mut HirFactLayer) {
         if !matches!(callable.kind, HirCallableKind::Transaction) || !node.is_reactive {
             continue;
         }
-        let effects = match layer.effects_for_callable(callable.id) {
-            FactStatus::Proven(record) => record.value().cloned(),
-            _ => None,
-        };
         let status = build_loop_status(
             program,
             &globals,
             callable,
             node,
             shapes.get(&node.name),
-            effects.as_ref(),
+            layer,
         );
         let key = FactKey::Loop {
             callable: callable.id,
@@ -2965,19 +2961,23 @@ fn build_loop_status(
     callable: &HirCallable,
     node: &super::transition_graph::HirReactorNode,
     shape: Option<&crate::analysis::loop_shape::LoopShape>,
-    effects: Option<&EffectSummary>,
+    layer: &HirFactLayer,
 ) -> FactStatus<LoopFact> {
     let Some(shape) = shape else {
         return FactStatus::Defeated(defeated_loop_terms(node, callable.id));
     };
     let mut terms = BTreeSet::new();
     let counter = resolve_loop_value(shape.counter.as_str(), program, callable, globals);
-    if counter.is_none() {
+    if !counter.as_ref().is_some_and(|key| {
+        counter_writes_match(callable, &shape.counter, key, &layer.value_versions)
+    }) {
         terms.insert(DefeatTerm::UnresolvedLoopCounter(callable.id));
     }
     let bound = resolve_loop_bound(&shape.bound, program, callable, globals, &mut terms);
     check_loop_bound_write(node, callable.id, &shape.bound, &mut terms);
-    check_loop_bound_effects(callable.id, &bound, effects, &mut terms);
+    if let FactStatus::Proven(effects) = layer.effect_summary_for_callable(callable.id) {
+        check_loop_bound_effects(callable.id, &bound, Some(effects), &mut terms);
+    }
     let carried = resolve_loop_fields(
         &shape.carried_fields,
         program,
@@ -2990,7 +2990,7 @@ fn build_loop_status(
         program,
         callable,
         globals,
-        &mut BTreeSet::new(),
+        &mut terms,
     );
     let fact = LoopFact {
         counter,
@@ -3007,6 +3007,34 @@ fn build_loop_status(
     } else {
         FactStatus::Defeated(terms)
     }
+}
+
+// 2026-12-27: transition analysis identifies top-level increments by spelling.
+// Until it carries declaration IDs, require every candidate assignment to
+// resolve to the guard's binding. A body local cannot supply a guard value.
+fn counter_writes_match(
+    callable: &HirCallable,
+    name: &str,
+    key: &HirValueKey,
+    versions: &HirValueVersions,
+) -> bool {
+    if !matches!(key, HirValueKey::Global { .. } | HirValueKey::Param { .. }) {
+        return false;
+    }
+    let mut found = false;
+    for stmt in &callable.body.statements {
+        let HirStmtKind::Assign(lhs, _) = &stmt.kind else {
+            continue;
+        };
+        if !matches!(&lhs.kind, HirExprKind::Identifier(target) if target == name) {
+            continue;
+        }
+        if versions.expression_uses.get(&lhs.id).map(|v| &v.value) != Some(key) {
+            return false;
+        }
+        found = true;
+    }
+    found
 }
 
 fn check_loop_bound_effects(
@@ -3632,6 +3660,18 @@ mod tests {
         assert_eq!(exit.value, carried.value);
         assert_ne!(exit, carried);
         assert!(!layer.range(exit).is_proven());
+    }
+
+    #[test]
+    fn shadowed_counter_does_not_prove_global_progress() {
+        let program = lower(
+            "let count: Int = 0;
+             node tick [count < 8][true] { let count: Int = 100; count = count + 1; term; };",
+        );
+        let view = FactView::new(&program);
+        let id = callable_id(&program, "tick");
+        let fact = view.loop_fact(id);
+        assert!(matches!(fact, FactStatus::Defeated(_)), "{fact:?}");
     }
 
     #[test]

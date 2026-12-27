@@ -1,14 +1,25 @@
 ## 2026-12-27 — AssemBLOCK 512-instruction browser timeout on 10d98d4cb
 
-Open. On AssemBLOCK `ed4fc43`, the unmodified Chromium smoke suite
+Reproduced and corrected in the compiler. On AssemBLOCK `ed4fc43`, the unmodified Chromium smoke suite
 timed out four times in `uiWindow` using Briev `10d98d4cb`. Three were
 clicks on `#importProjectBtn` and one was a read of `#source`. A separate
 instrumented run completed with a 13.878-second import click. The promoted
 `843782d0c` compiler passed this boundary on the same application.
-Both candidate installation methods emitted identical HTML. Preserve the
-five-second limit. Compare idle browser traces and narrow the compiler
-revision range before attributing the stall to a specific pass. See the
-[qualification record](docs/plans/2026-12-27-215124-reusable-evidence-and-worktree-lifecycle.md).
+The [original qualification](docs/plans/2026-12-27-215124-reusable-evidence-and-worktree-lifecycle.md)
+used two installation methods with identical HTML. In the follow-up, 96
+functions requested transfers without entering frames. The runtime then
+searched an ancestor's records and could move a matching record out of
+that ancestor. No application data loss was demonstrated. Require a real
+producer frame for transfer. Independent free-list coalescing improvements
+reduce browser overhead. See the [controlled comparison](docs/plans/2026-12-27-225426-qualification-and-ownership-wave.md).
+
+## 2026-12-27 — A shadowed local supplied false evidence of global progress
+
+A reactive guard read a global counter, but the body incremented a
+same-named local. The HIR loop fact reported a proven global update.
+The [regression](src/hir/fact_layer.rs) now requires defeat. A matching
+global assignment still proves the ordinary bounded loop. This was an
+incorrect proof record. No particular native miscompilation was established.
 
 ## 2026-12-27 — Generic file cache ignored importer invalidation
 

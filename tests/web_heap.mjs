@@ -44,3 +44,35 @@ assert.throws(() => heap.memmove(0, -2147483649, 1), RangeError);
 assert.throws(() => heap.calloc(Number.MAX_SAFE_INTEGER, 2), RangeError);
 assert.throws(() => heap.malloc(6 * 65536), RangeError);
 console.log('Browser heap: growth, stack isolation, reuse, realloc, zeroing and bounds pass');
+
+// A free between two runs must bridge both neighbors. Enumerate release
+// orders so each insertion position and both one-sided joins occur.
+function orders(values) {
+  if (!values.length) return [[]];
+  return values.flatMap(first =>
+    orders(values.filter(value => value !== first)).map(rest => [first, ...rest]));
+}
+let checked = 0;
+for (const order of orders([0, 1, 2, 3, 4])) {
+  const linear = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+  const h = createWebHeap(() => linear);
+  const blocks = Array.from({length: 5}, () => h.malloc(16));
+  const guard = h.malloc(16);
+  h.free(0);
+  for (const index of order) h.free(blocks[index]);
+  assert.equal(h.malloc(80), blocks[0], String(order));
+  assert.equal(h.malloc(16), guard + 16);
+  checked++;
+}
+assert.equal(checked, 120);
+{
+  const linear = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+  const h = createWebHeap(() => linear);
+  const blocks = Array.from({length: 8}, () => h.malloc(32));
+  for (const i of [6, 2, 4, 3, 0]) h.free(blocks[i]);
+  assert.equal(h.malloc(48), blocks[2]);
+  assert.equal(h.malloc(16), blocks[0]);
+  assert.equal(h.malloc(16), blocks[0] + 16);
+  assert.equal(h.malloc(48), blocks[2] + 48);
+  assert.equal(h.malloc(32), blocks[6]);
+}

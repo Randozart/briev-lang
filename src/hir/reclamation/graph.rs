@@ -60,7 +60,7 @@ pub(super) struct Graph {
     pub(super) allocation_sites: BTreeMap<Node, crate::hir::ids::NodeId>,
     /// Stable DefId for each registered callable name (generic specialized
     /// names retain their declaration's DefId).
-    pub(super) owner_ids: BTreeMap<String, crate::hir::ids::DefId>,
+    pub(super) owner_ids: std::sync::Arc<BTreeMap<String, crate::hir::ids::DefId>>,
     // 2026-12-22: declarations are shared until specialization, while
     // resolved edges depend on this root. Keep writes to edges independent
     // so building a call never detaches the entire declaration index.
@@ -155,7 +155,7 @@ impl Default for Graph {
             allocation_owner: BTreeMap::new(),
             owner_allocations: BTreeMap::new(),
             allocation_sites: BTreeMap::new(),
-            owner_ids: BTreeMap::new(),
+            owner_ids: Default::default(),
             callables: Default::default(),
             calls: BTreeMap::new(),
             frame_calls: BTreeMap::new(),
