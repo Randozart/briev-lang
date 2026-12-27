@@ -1,5 +1,5 @@
 // 2026-07-26: HTML Canvas API wrappers for frgn from "glue/web/web.js".
-// get_canvas retrieves a WebGL2 rendering context by canvas element ID.
+// get_canvas retrieves the canvas element. Use std/web/webgl.bv for WebGL2.
 // present_frame is a no-op for WebGPU (frame submission is automatic).
 // For WebGL, the browser swaps buffers at the next vsync automatically.
 

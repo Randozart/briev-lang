@@ -1,0 +1,51 @@
+import { gl_clear, gl_open, gl_ready, gl_data, gl_put, gl_program, gl_bind, gl_draw, gl_release, gl_log } from "std/web/webgl.bv";
+let ctx: Int = 0;
+hold true { reside; };
+let message: String = "Idle";
+txn paint() [ctx == 0][ctx >= 0] {
+    ctx = gl_open("scene");
+    let cleared: Bool = gl_clear(ctx, 0.0, 0.0, 0.0, 1.0);
+    let shader: Int = gl_program(ctx, "VERTEX_SOURCE", "FRAGMENT_SOURCE", "BINDINGS_JSON");
+    when shader == 0 { message = gl_log(); };
+    when shader > 0 {
+        let clip: Int = gl_data(ctx, 12);
+        let clip0: Bool = gl_put(clip, 0, -1.0);
+        let clip1: Bool = gl_put(clip, 1, -1.0);
+        let clip2: Bool = gl_put(clip, 2, 0.0);
+        let clip3: Bool = gl_put(clip, 3, 1.0);
+        let clip4: Bool = gl_put(clip, 4, 1.0);
+        let clip5: Bool = gl_put(clip, 5, -1.0);
+        let clip6: Bool = gl_put(clip, 6, 0.0);
+        let clip7: Bool = gl_put(clip, 7, 1.0);
+        let clip8: Bool = gl_put(clip, 8, 0.0);
+        let clip9: Bool = gl_put(clip, 9, 1.0);
+        let clip10: Bool = gl_put(clip, 10, 0.0);
+        let clip11: Bool = gl_put(clip, 11, 1.0);
+        let bindclip: Bool = gl_bind(shader, "clip", clip);
+        let tint: Int = gl_data(ctx, 12);
+        let tint0: Bool = gl_put(tint, 0, 0.25);
+        let tint1: Bool = gl_put(tint, 1, 0.0);
+        let tint2: Bool = gl_put(tint, 2, 0.0);
+        let tint3: Bool = gl_put(tint, 3, 1.0);
+        let tint4: Bool = gl_put(tint, 4, 0.25);
+        let tint5: Bool = gl_put(tint, 5, 0.0);
+        let tint6: Bool = gl_put(tint, 6, 0.0);
+        let tint7: Bool = gl_put(tint, 7, 1.0);
+        let tint8: Bool = gl_put(tint, 8, 0.25);
+        let tint9: Bool = gl_put(tint, 9, 0.0);
+        let tint10: Bool = gl_put(tint, 10, 0.0);
+        let tint11: Bool = gl_put(tint, 11, 1.0);
+        let bindtint: Bool = gl_bind(shader, "tint", tint);
+        let releasedClip: Bool = gl_release(clip);
+        let releasedTint: Bool = gl_release(tint);
+        let drawn: Bool = gl_draw(shader, 3, 1);
+        message = gl_log();
+    };
+    let closed: Bool = gl_release(ctx);
+    term;
+};
+<view>
+<canvas id="scene" width="32" height="32"></canvas>
+<button b-trigger:click="paint">Draw</button>
+<span b-text="message"></span>
+</view>

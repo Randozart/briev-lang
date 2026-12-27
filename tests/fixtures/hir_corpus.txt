@@ -104,6 +104,7 @@ lib/std/web/random.bv
 lib/std/web/router.bv
 lib/std/web/storage.bv
 lib/std/web/time.bv
+lib/std/web/webgl.bv
 lib/std/web/websocket.bv
 tests/tier1/accel_lane_report.bv
 tests/tier1/alloc_small_node.bv

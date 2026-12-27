@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+// WebGL2 handles are positive, context-owned wasm32 Ints. Zero means failure.
+// After context restoration recreate programs and data. Read gl_log immediately.
+frgn gl_open(canvasId: String) -> Int from "glue/web/webgl.js";
+frgn gl_ready(contextId: Int) -> Bool from "glue/web/webgl.js";
+frgn gl_program(contextId: Int, vertexSource: String, fragmentSource: String, bindings: String) -> Int from "glue/web/webgl.js";
+frgn gl_data(contextId: Int, count: Int) -> Int from "glue/web/webgl.js";
+frgn gl_put(dataId: Int, index: Int, value: Float) -> Bool from "glue/web/webgl.js";
+frgn gl_bind(programId: Int, path: String, dataId: Int) -> Bool from "glue/web/webgl.js";
+frgn gl_draw(programId: Int, vertices: Int, instances: Int) -> Bool from "glue/web/webgl.js";
+frgn gl_release(resourceId: Int) -> Bool from "glue/web/webgl.js";
+frgn gl_log() -> String from "glue/web/webgl.js";
+frgn gl_clear(contextId: Int, red: Float, green: Float, blue: Float, alpha: Float) -> Bool from "glue/web/webgl.js";

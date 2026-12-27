@@ -44,7 +44,7 @@ It makes no claim that an instance expression executes exactly once on hardware.
   vectors and matrices with dimensions 1 through 4. Scalar and vector transfers
   carry interpolation requests. Matrix products check inner dimensions.
 - The current draw assumes triangles and one inferred colour result.
-  General control flow, derivatives, automatic packing and host submission
+  General control flow, derivatives, automatic packing and multi-attachment draws
   remain staged. Use `build` to generate shader sources. See the
   [CLI tests](../../tests/graphics_plan.rs) for rejection cases.
 
@@ -91,9 +91,52 @@ names and locations, since generated identifiers can change between builds.
   A number points to the corresponding `%id` in the draw report. Null marks
   scaffolding. Exact Briev source spans are unavailable.
 
-The next host layer needs WebGL2 context and resource handles, typed buffer
-and uniform uploads, compile and link logs, cleanup and context-loss handling.
-The compiler does not open a browser or submit draws.
+## Draw from Briev
+
+Import the functions you use from [std/web/webgl.bv](../../lib/std/web/webgl.bv).
+The [browser module](../../lib/glue/web/webgl.js) ships through ordinary
+`frgn` imports. The game supplies the canvas, geometry and draw decisions.
+
+1. Call `gl_open("scene")` with a canvas ID. Opening the same canvas again
+   returns its existing context handle. The module assumes exclusive use
+   of this WebGL2 context and sets the viewport to the full drawing buffer.
+2. Pass the contents of the three generated files as strings to
+   `gl_program(ctx, vertex, fragment, bindings)`. Each program owns a vertex
+   array and its attribute buffers. The host checks active shader inputs
+   against the manifest. Rebuild all three artifacts together, since
+   reflection cannot detect every stale path or change of divisor.
+3. Allocate zeroed staging storage with `gl_data(ctx, count)` for 1 to
+   16,777,216 Float32 values per allocation. Fill it using
+   `gl_put(data, index, value)` with zero-based indices and finite values.
+   `gl_bind(program, "clip", data)` copies a whole stream or one uniform by
+   its source path. Use column order for matrix data. Bind every active
+   input before drawing. Rebind to upload changes. Staging data may be
+   released immediately after upload. Scalar writes cross the WASM boundary
+   individually, so retain static GPU buffers between frames.
+4. Use `gl_clear(ctx, red, green, blue, alpha)` when starting a fresh frame.
+   `gl_draw(program, vertices, instances)` draws complete triangles with
+   positive counts and checks each stream has enough records.
+5. Call `gl_release(handle)` on unused resources. Releasing a context
+   retires all its children and listeners. Browser context loss also
+   invalidates children. After restoration `gl_ready(ctx)` returns true
+   again. Recreate programs and upload the data again.
+
+Handles are positive wasm32 integers. Creation returns zero on failure.
+Other operations return Bool. Read `gl_log()` immediately after failure
+for a diagnostic, including shader or linker errors. The next operation
+clears the log. Handle checks enforce resource kinds and context ownership
+at runtime. Browser effects cannot be undone by transaction rollback.
+
+To reproduce from the repository root with the browser prerequisites above,
+run the following commands. The [test](../../tests/webgl_host.mjs) builds
+the shaders and embeds them in a temporary copy of the
+[RBV fixture](../../tests/fixtures/webgl_draw.rbv) before compiling the page.
+The fixture contains placeholders and requires this build step.
+
+```sh
+cargo build --release --bin brievc
+BRIEV_HOME="$PWD" node tests/webgl_host.mjs target/release/brievc
+```
 
 ## Reading the interface
 
