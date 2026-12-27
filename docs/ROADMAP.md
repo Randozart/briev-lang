@@ -122,7 +122,7 @@ The [worked language examples](architecture/semantic-transparency.md) distinguis
 
 ## VI. Compilation and test feedback
 
-Keep compiler development latency separate from the time Briev users wait for their own builds. The [pilot](plans/2026-12-26-173155-blood-performance-baseline-probes.md) attributed about 94 of 117 ms to import resolution and typing and about 7 ms to final HIR phases. The binary was fingerprinted without an independently established source revision. One shared-host Cargo pilot measured 192.53 s clean, 0.40 s unchanged, 1.73 s for a CLI edit and 16.42 s for an analysis edit. Repeat before selecting a reuse boundary.
+Keep compiler development latency separate from the time Briev users wait for their own builds. The [pilot](plans/2026-12-26-173155-blood-performance-baseline-probes.md) attributed about 94 of 117 ms to import resolution and typing and about 7 ms to final HIR phases. The binary was fingerprinted without an independently established source revision. One shared-host Cargo pilot measured 192.53 s clean, 0.40 s unchanged, 1.73 s for a CLI edit and 16.42 s for an analysis edit. The [F8 investigation](plans/2026-12-27-183817-rust-build-and-clone-investigation.md) traced most analysis rebuild time to the Rust library. Removing unused type registry copies separately reduced Briev backend work on large array probes in debug builds.
 
 | ID | Status | Experiment | Required control |
 |---|---|---|---|
@@ -133,7 +133,7 @@ Keep compiler development latency separate from the time Briev users wait for th
 | F5 | Open | Cache verified summaries | Reprove changed guarantees, distinguish unchanged interfaces from inlined bodies |
 | F6 | Open | Cache compile-time evaluation | Track permissions, budgets, target, effects, files, missing inputs and provider |
 | F7 | Open | Investigate reusable native units | Proceed only where LLVM or linking dominates. Compare linked output and execution |
-| F8 | Partial | Profile Cargo and linker | Repeated analysis edits on an idle host with unchanged and CLI controls |
+| F8 | Partial | Compare limited debug information and optional static archive production | Interleave real edits on an idle host, preserve packaging and full debugging, measure aggregate memory |
 | F9 | Open | Reduce redundant test builds | Same selected tests, devices, verifier obligations and freshness checks |
 | F10 | Open | Evaluate a resident compiler | Warm results equal fresh processes after graph edits, session isolation and bounded memory |
 
